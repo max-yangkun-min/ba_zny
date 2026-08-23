@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 )
@@ -24,10 +25,11 @@ func envOr(k, d string) string {
 }
 
 type launchRequest struct {
-	Exec   string   `json:"exec"`
-	Args   []string `json:"args"`
-	Width  int      `json:"width"`
-	Height int      `json:"height"`
+	SessionID string   `json:"session_id"`
+	Exec      string   `json:"exec"`
+	Args      []string `json:"args"`
+	Width     int      `json:"width"`
+	Height    int      `json:"height"`
 }
 
 type launchResponse struct {
@@ -45,11 +47,21 @@ type statusResponse struct {
 	Height  int      `json:"height,omitempty"`
 }
 
+// apiErrorInfo 是 appmirrord 结构化错误响应体的客户端镜像（见服务端
+// app.go 的 apiError）。实现 error 接口，Code/Retryable 供上层（主要是
+// interact.go 的 ensureAlive）判断"该不该自动重试"，不再依赖对 Message
+// 文案做字符串匹配——谁改一下服务端措辞，判断逻辑就会静默失效。
+type apiErrorInfo struct {
+	Message   string `json:"message"`
+	Code      string `json:"code"`
+	Retryable bool   `json:"retryable"`
+}
+
+func (e *apiErrorInfo) Error() string { return e.Message }
+
 type apiEnvelope struct {
 	Data  json.RawMessage `json:"data"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
+	Error *apiErrorInfo   `json:"error"`
 }
 
 func decodeEnvelope(body io.Reader, out any) error {
@@ -62,7 +74,7 @@ func decodeEnvelope(body io.Reader, out any) error {
 		return fmt.Errorf("解析 appmirrord 响应失败: %w", err)
 	}
 	if env.Error != nil {
-		return fmt.Errorf("%s", env.Error.Message)
+		return env.Error
 	}
 	if out == nil {
 		return nil
@@ -87,8 +99,12 @@ func callLaunch(req launchRequest) (*launchResponse, error) {
 	return &out, nil
 }
 
-func callStatus() (*statusResponse, error) {
-	resp, err := httpClient.Get(appmirrordBase + "/internal/status")
+func callStatus(sessionID string) (*statusResponse, error) {
+	u := appmirrordBase + "/internal/status"
+	if sessionID != "" {
+		u += "?session=" + url.QueryEscape(sessionID)
+	}
+	resp, err := httpClient.Get(u)
 	if err != nil {
 		return nil, fmt.Errorf("连接 appmirrord 失败: %w（appmirrord 是否已随沙盒启动？）", err)
 	}

@@ -372,6 +372,46 @@ def test_app_mirror_health_running_defaults_false_when_status_query_fails(
     assert resp.json()["data"]["running"] is False
 
 
+def test_app_mirror_stream_forwards_authenticated_session_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """appmirrord 现在按 session 隔离目标（同一容器内可能同时有多份虚拟
+    屏幕），/stream 转发时必须带上服务端已鉴权的 session_id，而不能相信
+    客户端 query 里可能带的 session——否则一个会话能通过伪造 ?session=
+    读到另一个会话的画面，绕过会话归属校验（见 _strip_extra_params 丢弃
+    客户端 session 参数、app_mirror_stream 显式改拼真实 session_id 的注释）。
+    """
+    client = _make_client(tmp_path)
+    session_id = _create_session(client, "owner-9")
+    appmirrord_port_file(session_id).write_text("49173")
+
+    captured_urls: list[str] = []
+
+    def _fake_connect(url: str, **kwargs):
+        captured_urls.append(url)
+        raise OSError("stop-before-real-connect: 只用来截获转发 URL")
+
+    monkeypatch.setattr(
+        "blade_agent.server.routes.session_app_mirror.websockets.connect",
+        _fake_connect,
+    )
+
+    # 连接本身能握手成功（appmirrord 端口已就绪），断线发生在握手之后——跟
+    # test_app_mirror_stream_closes_when_not_ready（未就绪、握手阶段就拒绝）
+    # 是不同的失败点，所以这里要先进 with 块再等断线，而不是指望 connect 本身
+    # 抛异常。
+    with client.websocket_connect(
+        f"/api/sessions/{session_id}/app-mirror/stream?session=someone-elses-session",
+        headers=_auth("owner-9"),
+    ) as ws:
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+
+    assert len(captured_urls) == 1
+    assert f"session={session_id}" in captured_urls[0]
+    assert "someone-elses-session" not in captured_urls[0]
+
+
 def test_app_mirror_stream_closes_when_not_ready(tmp_path: Path) -> None:
     """appmirrord 未就绪时，/stream 应该在握手阶段就拒绝，而不是接受连接后
     再挂起——同 _appmirrord_base 503 分支复用的鉴权判断。"""

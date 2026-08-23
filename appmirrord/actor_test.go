@@ -1,0 +1,415 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestActorTwoSessionsIndependentDisplays(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 160, 16400)
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+
+	type result struct {
+		r   launchReply
+		err error
+	}
+	ra := make(chan result, 1)
+	rb := make(chan result, 1)
+	go func() {
+		r, err := testLaunch(t, actor, "a", appA, nil, 800, 600)
+		ra <- result{r, err}
+	}()
+	go func() {
+		r, err := testLaunch(t, actor, "b", appB, nil, 1024, 768)
+		rb <- result{r, err}
+	}()
+
+	resA := <-ra
+	resB := <-rb
+	if resA.err != nil {
+		t.Fatalf("session a launch 应该成功: %v", resA.err)
+	}
+	if resB.err != nil {
+		t.Fatalf("session b launch 应该成功: %v", resB.err)
+	}
+	if resA.r.display == resB.r.display {
+		t.Fatalf("两个 session 应该拿到不同的 display，实际都是 %q", resA.r.display)
+	}
+}
+
+// TestActorSessionAXvncDeathDoesNotAffectSessionB 是这次重写要验证的核心
+// 正确性：两个 session 都在跑时，A 的 Xvnc 意外死掉，只能牵连 A 自己——B
+// 的目标进程、display、状态必须完全不受影响。旧的单目标模型下这个问题根本
+// 不存在（只有一个目标），是这次引入多 session 支持之后才需要专门保证的
+// 隔离性；新模型靠 generation+phase 天然做到（A 的 xvncExitedMsg 只会命中
+// A 的 sessionState，不会碰 B 的）。
+func TestActorSessionAXvncDeathDoesNotAffectSessionB(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 170, 16410)
+
+	xvncPidFileFor := func(name string) string { return filepath.Join(root, name+".xvnc.pid") }
+	stubXvnc := filepath.Join(root, "stub-xvnc-record-pid.sh")
+	writeExecutable(t, stubXvnc, `#!/bin/sh
+DISP="${1#:}"
+echo $$ > "`+root+`/xvnc-$DISP.pid"
+mkdir -p "$STUB_X11_DIR"
+touch "$STUB_X11_DIR/X$DISP"
+sleep 300
+`)
+	xvncBin = stubXvnc
+	_ = xvncPidFileFor
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+
+	rA, err := testLaunch(t, actor, "a", appA, nil, 800, 600)
+	if err != nil {
+		t.Fatalf("session a launch 应该成功: %v", err)
+	}
+	rB, err := testLaunch(t, actor, "b", appB, nil, 800, 600)
+	if err != nil {
+		t.Fatalf("session b launch 应该成功: %v", err)
+	}
+
+	displayA := strings.TrimPrefix(rA.display, ":")
+	pidFileA := filepath.Join(root, "xvnc-"+displayA+".pid")
+	pidBytes, err := os.ReadFile(pidFileA)
+	if err != nil {
+		t.Fatalf("应该能读到 session a 的 Xvnc pid: %v", err)
+	}
+	xvncPidA := strings.TrimSpace(string(pidBytes))
+
+	// 只杀 session a 的 Xvnc。
+	if err := exec.Command("kill", "-9", xvncPidA).Run(); err != nil {
+		t.Fatalf("杀 session a 的 Xvnc 失败: %v", err)
+	}
+
+	ok := waitUntil(t, 3*time.Second, func() bool {
+		return !testStatus(t, actor, "a").running
+	})
+	if !ok {
+		t.Fatal("session a 的 Xvnc 死了之后，session a 应该被回收（status 变成未运行）")
+	}
+
+	// session b 全程不受影响：仍然 running，display 不变。
+	statusB := testStatus(t, actor, "b")
+	if !statusB.running {
+		t.Fatal("session a 的 Xvnc 死亡不应该牵连 session b，session b 应该仍在运行")
+	}
+	if statusB.display != rB.display {
+		t.Fatalf("session b 的 display 不应该变化: 原 %q 现 %q", rB.display, statusB.display)
+	}
+}
+
+// TestActorXvncDeathTearsDownDependentTarget 单 session 场景（旧场景：
+// xvnc_test.go 的 TestXvncDeathTearsDownStuckTarget）：Xvnc 崩溃或者被系统
+// OOM killer 杀掉时，依赖它的目标应用即使还活着，也要被一并收掉，不能卡在
+// "记成 running 但连不上画面"的坏状态。
+func TestActorXvncDeathTearsDownDependentTarget(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 180, 16420)
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
+	}
+
+	var xvncPID, targetPID int
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets["s1"]
+		if s == nil || s.xvncCmd == nil || s.xvncCmd.Process == nil {
+			t.Fatal("Xvnc 应该已经在跑")
+		}
+		xvncPID = s.xvncCmd.Process.Pid
+		targetPID = s.cmd.Process.Pid
+	})
+
+	if err := exec.Command("kill", "-9", strconv.Itoa(xvncPID)).Run(); err != nil {
+		t.Fatalf("杀 Xvnc 失败: %v", err)
+	}
+
+	ok := waitUntil(t, 3*time.Second, func() bool { return !testStatus(t, actor, "s1").running })
+	if !ok {
+		t.Fatal("Xvnc 死了之后，还在依赖它的目标应该被一并收掉，status 应该变成未运行")
+	}
+
+	ok = waitUntil(t, 2*time.Second, func() bool { return !processAlive(targetPID) })
+	if !ok {
+		t.Fatal("Xvnc 死了之后，依赖它的目标进程也应该被一并杀掉，不能留成孤儿")
+	}
+}
+
+// TestActorStaleWorkerCompletionIgnoredAfterGenerationBump 验证 generation
+// 计数器确实能挡住"迟到"的 worker 完成消息：直接往 inbox 塞一条 generation
+// 落后（0，任何真实 launch 至少是 1）的 launchWorkerDone，不应该覆盖或
+// 污染当前状态。
+func TestActorStaleWorkerCompletionIgnoredAfterGenerationBump(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 190, 16430)
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	r1, err := testLaunch(t, actor, "s1", app, nil, 800, 600)
+	if err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
+	}
+
+	// 塞一条 generation=0（必然落后于任何真实成功过的尝试）的迟到完成消息，
+	// 且故意带一个不同的分辨率——如果没被正确丢弃，会污染当前状态。
+	stale := launchWorkerDone{
+		sessionID: "s1", generation: 0,
+		resolvedExec: app, width: 1, height: 1,
+	}
+	actor.inbox <- stale
+
+	// inbox 是单一 FIFO 队列，紧跟着发一条同步的 testRunMsg 就足以确保上面
+	// 这条 stale 消息已经被处理完，不需要额外等待。
+	runOnActor(t, actor, func(a *daemonActor) {})
+
+	got := testStatus(t, actor, "s1")
+	if got.display != r1.display || got.width != r1.width || got.height != r1.height {
+		t.Fatalf("迟到的过期完成消息不应该污染当前状态: 原 %+v 现 %+v", r1, got)
+	}
+}
+
+// TestActorIdleReapOnlyAffectsExpiredSessions 两个 session 都在运行，只把
+// 其中一个的 lastBusyMs 拨过期，发一次 idleTickMsg，应该只有它被回收——
+// 替代旧代码全局唯一的 atomic lastBusy（要么全体存活要么全体回收）。
+func TestActorIdleReapOnlyAffectsExpiredSessions(t *testing.T) {
+	root := setupStubEnv(t)
+	origTimeout := idleTimeout
+	idleTimeout = time.Minute
+	t.Cleanup(func() { idleTimeout = origTimeout })
+
+	actor := newTestActor(t, 4, 200, 16440)
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("session a launch 应该成功: %v", err)
+	}
+	if _, err := testLaunch(t, actor, "b", appB, nil, 800, 600); err != nil {
+		t.Fatalf("session b launch 应该成功: %v", err)
+	}
+
+	// 只把 a 拨到很久以前，b 保持刚刚活跃。
+	runOnActor(t, actor, func(a *daemonActor) {
+		a.targets["a"].lastBusyMs = time.Now().Add(-2 * idleTimeout).UnixMilli()
+	})
+
+	actor.inbox <- idleTickMsg{now: time.Now()}
+
+	ok := waitUntil(t, 3*time.Second, func() bool { return !testStatus(t, actor, "a").running })
+	if !ok {
+		t.Fatal("session a 空闲超时，应该被回收")
+	}
+	if !testStatus(t, actor, "b").running {
+		t.Fatal("session b 没有空闲超时，不应该被 idle reap 牵连回收")
+	}
+}
+
+// TestActorCapacityExceededReturnsStructuredError 池子灌满之后，新 session
+// 应该收到结构化的 capacity_exceeded 错误；已经在池子里的 session 幂等
+// 复用不受影响。
+func TestActorCapacityExceededReturnsStructuredError(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 2, 210, 16450)
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+	appC := filepath.Join(root, "app-c.sh")
+	writeExecutable(t, appC, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("session a launch 应该成功: %v", err)
+	}
+	if _, err := testLaunch(t, actor, "b", appB, nil, 800, 600); err != nil {
+		t.Fatalf("session b launch 应该成功: %v", err)
+	}
+
+	_, err := testLaunch(t, actor, "c", appC, nil, 800, 600)
+	if err == nil {
+		t.Fatal("池子已满（max=2），第三个 session 应该被拒绝")
+	}
+	var apiErr *apiError
+	if !asAPIError(err, &apiErr) || apiErr.Code != "capacity_exceeded" {
+		t.Fatalf("应该收到 capacity_exceeded: %v", err)
+	}
+
+	// 已经在池子里的 session 幂等复用不受"池子已满"影响。
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("已在池子里的 session 幂等复用不应该受满池影响: %v", err)
+	}
+}
+
+// TestActorConcurrentLaunchSameSessionRejected 同一 session 并发两个
+// launchReq，第二个必须立刻收到 launch_in_progress，不阻塞等第一个完成。
+func TestActorConcurrentLaunchSameSessionRejected(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 220, 16460)
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	reply1 := make(chan launchReply, 1)
+	actor.inbox <- launchReq{sessionID: "s1", exec: app, width: 800, height: 600, reply: reply1}
+
+	// 立刻发第二个（不等第一个完成）——actor 串行处理消息，这个请求会在
+	// 第一个转入 phaseLaunching 之后被处理，必然拿到 launch_in_progress。
+	time.Sleep(5 * time.Millisecond)
+	reply2 := make(chan launchReply, 1)
+	actor.inbox <- launchReq{sessionID: "s1", exec: app, width: 800, height: 600, reply: reply2}
+
+	start := time.Now()
+	res2 := <-reply2
+	elapsed := time.Since(start)
+	if res2.err == nil {
+		t.Fatal("同一 session 并发的第二个 launch 应该被拒绝")
+	}
+	var apiErr *apiError
+	if !asAPIError(res2.err, &apiErr) || apiErr.Code != "launch_in_progress" {
+		t.Fatalf("应该是 launch_in_progress: %v", res2.err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("第二个请求应该立刻被拒绝，不应该阻塞等第一个完成，实际耗时 %v", elapsed)
+	}
+
+	res1 := <-reply1
+	if res1.err != nil {
+		t.Fatalf("第一个请求最终应该成功: %v", res1.err)
+	}
+}
+
+// TestActorLaunchDuringTeardownIsRejectedThenSucceedsAfterTeardownCompletes
+// 新模型下才会出现的合法中间态（旧代码的 shutdownTarget 是同步持锁完成，
+// 不存在这个状态）：teardown 是异步的，phaseStopping 期间到达的新 launch
+// 请求必须被拒绝（retryable），不能跟正在进行的回收撞在一起；teardown 真正
+// 完成之后，同一 session 应该能重新正常 launch。
+func TestActorLaunchDuringTeardownIsRejectedThenSucceedsAfterTeardownCompletes(t *testing.T) {
+	root := setupStubEnv(t)
+	origTimeout := idleTimeout
+	idleTimeout = time.Minute
+	t.Cleanup(func() { idleTimeout = origTimeout })
+
+	actor := newTestActor(t, 4, 230, 16470)
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
+	}
+
+	runOnActor(t, actor, func(a *daemonActor) {
+		a.targets["s1"].lastBusyMs = time.Now().Add(-2 * idleTimeout).UnixMilli()
+	})
+	actor.inbox <- idleTickMsg{now: time.Now()}
+
+	// teardown 刚触发、大概率还没跑完的这个窗口里立刻尝试重新 launch。
+	_, err := testLaunch(t, actor, "s1", app, nil, 800, 600)
+	if err != nil {
+		var apiErr *apiError
+		if asAPIError(err, &apiErr) && apiErr.Code == "launch_in_progress" {
+			// 命中了 phaseStopping 窗口，符合预期；teardown 完成后重试应该成功。
+			ok := waitUntil(t, 3*time.Second, func() bool {
+				_, err := testLaunch(t, actor, "s1", app, nil, 800, 600)
+				return err == nil
+			})
+			if !ok {
+				t.Fatal("teardown 完成后应该能重新 launch 成功")
+			}
+			return
+		}
+		t.Fatalf("teardown 期间的 launch 只应该收到 launch_in_progress，实际: %v", err)
+	}
+	// 没命中窗口（teardown 已经跑完了）也是合法结果，直接算通过。
+}
+
+// TestActorStreamInfoLazyStartsAndSelfHealsWebsockify 旧场景（websockify_test.go
+// 的 TestEnsureWebsockifyIdempotent/TestEnsureWebsockifySelfHealsAfterCrash）在
+// 新模型下的等价覆盖：websockify 现在懒启动（见 launchWorker 里的说明），
+// 第一次 streamInfoReq 才真正拉起它；它中途崩溃后，下一次 streamInfoReq 应该
+// 自动重新拉起一个新的实例（不同 pid），而不是一直返回一个死掉的端口。
+func TestActorStreamInfoLazyStartsAndSelfHealsWebsockify(t *testing.T) {
+	root := setupStubEnv(t)
+	logFile := setupWebsockifyStub(t, root)
+	actor := newTestActor(t, 4, 240, 16480)
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
+	}
+
+	// launch 阶段不应该已经拉起 websockify（懒启动）。
+	if b, _ := os.ReadFile(logFile); len(b) != 0 {
+		t.Fatalf("launch 阶段不应该拉起 websockify，实际日志：%q", b)
+	}
+
+	streamInfo := func() streamInfoReply {
+		reply := make(chan streamInfoReply, 1)
+		actor.inbox <- streamInfoReq{sessionID: "s1", reply: reply}
+		return <-reply
+	}
+
+	res1 := streamInfo()
+	if res1.err != nil {
+		t.Fatalf("第一次 streamInfoReq 应该成功懒启动 websockify: %v", res1.err)
+	}
+	var firstPID int
+	runOnActor(t, actor, func(a *daemonActor) {
+		firstPID = a.targets["s1"].websockifyCmd.Process.Pid
+	})
+
+	// 幂等：第二次立刻再查一次，不应该重新拉起（同一个 pid）。
+	streamInfo()
+	var secondPID int
+	runOnActor(t, actor, func(a *daemonActor) {
+		secondPID = a.targets["s1"].websockifyCmd.Process.Pid
+	})
+	if secondPID != firstPID {
+		t.Fatalf("websockify 还活着时不应该重复拉起: first=%d second=%d", firstPID, secondPID)
+	}
+
+	// 杀掉它，模拟中途崩溃。
+	if err := exec.Command("kill", "-9", strconv.Itoa(firstPID)).Run(); err != nil {
+		t.Fatalf("杀 websockify 失败: %v", err)
+	}
+	ok := waitUntil(t, 2*time.Second, func() bool { return !processAlive(firstPID) })
+	if !ok {
+		t.Fatal("websockify 应该已经被杀死")
+	}
+
+	res3 := streamInfo()
+	if res3.err != nil {
+		t.Fatalf("websockify 崩溃后，streamInfoReq 应该自动重新拉起: %v", res3.err)
+	}
+	var thirdPID int
+	runOnActor(t, actor, func(a *daemonActor) {
+		thirdPID = a.targets["s1"].websockifyCmd.Process.Pid
+	})
+	if thirdPID == firstPID || thirdPID == 0 {
+		t.Fatalf("自愈应该拉起一个新进程，而不是复用已经死掉的 pid: first=%d third=%d", firstPID, thirdPID)
+	}
+}

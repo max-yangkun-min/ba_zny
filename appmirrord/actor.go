@@ -1,0 +1,604 @@
+// actor.go：核心状态机。单个 goroutine（daemonActor.run）串行处理全部状态
+// 变更，替代旧版"3 组全局变量 + 3 把锁 + guard 传值重新校验"的模型——同一
+// 时刻只有一条逻辑在改 targets/pool，不需要锁，也不需要 guard 校验去防
+// ABA 问题（旧模型下"判断+动手"之间会被别的 goroutine 抢先改状态；这里
+// 判断和动手在同一条消息处理里，中间不会被别的消息插进来）。
+//
+// 唯一的例外是"这条消息是不是还对应我认的这次尝试"——起 Xvnc/websockify/
+// 目标进程这类耗时 I/O 由 worker goroutine 异步做，结果通过消息回传给
+// actor，回传路上这个 session 完全可能已经被别的操作（重新 launch、idle
+// 回收）取代。generation 计数器就是用来识别这种"迟到消息"的：每次 actor
+// 开始一次新的"拉起尝试"就 +1，worker 回传消息里带着它发起时的那个值，
+// actor 收到消息时如果发现 generation 对不上，就知道这条消息已经作废，
+// 直接清理掉它可能创建出的进程，不碰当前状态。
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"syscall"
+	"time"
+)
+
+type sessionPhase int
+
+const (
+	phaseIdle sessionPhase = iota
+	phaseLaunching
+	phaseRunning
+	phaseStopping
+)
+
+type sessionState struct {
+	sessionID  string
+	generation uint64
+	phase      sessionPhase
+	slot       int // -1 = 未持有槽位
+
+	displayNum     string
+	websockifyPort string
+	rfbPort        int
+
+	exec          string
+	args          []string
+	width, height int
+
+	cmd           *exec.Cmd
+	xvncCmd       *exec.Cmd
+	websockifyCmd *exec.Cmd
+
+	lastBusyMs int64
+
+	inFlightReply chan launchReply
+}
+
+// ---- 消息类型 ----
+
+type actorMsg any
+
+// launchReq/statusReq/streamInfoReq：HTTP handler 发给 actor，带 reply
+// channel，handler 阻塞等待自己那一条回复（不影响 actor 处理其它消息）。
+type launchReq struct {
+	sessionID     string
+	exec          string
+	args          []string
+	width, height int
+	reply         chan launchReply
+}
+type launchReply struct {
+	display       string
+	width, height int
+	err           *apiError
+}
+
+type statusReq struct {
+	sessionID string
+	reply     chan statusReply
+}
+type statusReply struct {
+	running       bool
+	exec          string
+	args          []string
+	display       string
+	width, height int
+}
+
+type streamInfoReq struct {
+	sessionID string
+	reply     chan streamInfoReply
+}
+type streamInfoReply struct {
+	websockifyPort string
+	err            *apiError
+}
+
+// touchBusyReq 是非阻塞 fire-and-forget 消息，见 daemonActor.touchBusyAsync。
+type touchBusyReq struct{ sessionID string }
+
+type idleTickMsg struct{ now time.Time }
+
+// launchWorkerDone/targetExitedMsg/xvncExitedMsg/websockifyExitedMsg/
+// teardownDoneMsg/websockifyRestartedMsg：worker goroutine 异步做完 I/O 后
+// 回报，全部带 generation，只有 actor 自己会读它们、改状态。
+type launchWorkerDone struct {
+	sessionID        string
+	generation       uint64
+	resolvedExec     string
+	args             []string
+	width, height    int
+	cmd              *exec.Cmd
+	targetExited     <-chan error
+	xvncCmd          *exec.Cmd
+	xvncExited       <-chan struct{}
+	websockifyCmd    *exec.Cmd
+	websockifyExited <-chan struct{}
+	err              *apiError
+}
+
+type targetExitedMsg struct {
+	sessionID  string
+	generation uint64
+}
+type xvncExitedMsg struct {
+	sessionID  string
+	generation uint64
+}
+type websockifyExitedMsg struct {
+	sessionID  string
+	generation uint64
+}
+type teardownDoneMsg struct {
+	sessionID  string
+	generation uint64
+}
+type websockifyRestartedMsg struct {
+	sessionID  string
+	generation uint64
+	cmd        *exec.Cmd
+	exited     <-chan struct{}
+	err        *apiError
+	reply      chan streamInfoReply
+}
+
+// testRunMsg 仅供测试使用：把一个函数放到 actor 自己的 goroutine 里同步
+// 执行，用来在不引入任何新锁的前提下安全地读写 sessionState 内部未导出
+// 字段（白盒测试需要，比如把某个 session 的 lastBusyMs 拨到过去触发 idle
+// 回收）——直接从测试 goroutine 读写会跟 actor 处理其它消息时的写入产生
+// 数据竞争，这个钩子把读写也序列化进 actor 的消息队列，天然无竞争。生产
+// 路径永远不会发送这个消息类型。
+type testRunMsg struct {
+	fn   func(*daemonActor)
+	done chan struct{}
+}
+
+// ---- 结构化错误 ----
+
+func errLaunchInProgress(msg string) *apiError {
+	return &apiError{Message: msg, Code: "launch_in_progress", Retryable: true}
+}
+func errTargetConflict(desc string) *apiError {
+	return &apiError{
+		Message: fmt.Sprintf("已有其他目标在运行: %s，请先处理旧目标再启动新的", desc),
+		Code:    "target_conflict",
+	}
+}
+func errCapacityExceeded(max int) *apiError {
+	return &apiError{
+		Message: fmt.Sprintf("已达到并发目标上限(%d)，请先关闭其他会话的电脑镜像", max),
+		Code:    "capacity_exceeded",
+	}
+}
+func errNoTarget() *apiError {
+	return &apiError{Message: "没有正在运行的目标，先调用 computer launch", Code: "no_target"}
+}
+func errLaunchFailed(msg string) *apiError {
+	return &apiError{Message: msg, Code: "launch_failed"}
+}
+func errInvalidRequest(msg string) *apiError {
+	return &apiError{Message: msg, Code: "invalid_request"}
+}
+
+// ---- actor 本体 ----
+
+type daemonActor struct {
+	inbox   chan actorMsg
+	targets map[string]*sessionState
+	pool    *slotPool
+}
+
+func newDaemonActor(pool *slotPool) *daemonActor {
+	return &daemonActor{
+		inbox:   make(chan actorMsg, 256),
+		targets: make(map[string]*sessionState),
+		pool:    pool,
+	}
+}
+
+// touchBusyAsync 供其它 goroutine（HTTP handler 之外的路径，如 stream.go 的
+// pumpWS）非阻塞地上报活跃——inbox 满时直接丢弃这次 touch，不阻塞调用方，
+// 下一帧/下一次调用还会再 touch，丢一次不影响正确性。
+func (a *daemonActor) touchBusyAsync(sessionID string) {
+	select {
+	case a.inbox <- touchBusyReq{sessionID: sessionID}:
+	default:
+	}
+}
+
+// run 是 actor 的唯一入口，逐条处理消息，绝不在这里做阻塞 I/O（起进程/等
+// socket 就绪/等进程退出全部丢给 worker goroutine 异步做，结果通过消息
+// 回传）——这样一个 session 的慢启动不会挡住 actor 处理其它 session 的请求。
+func (a *daemonActor) run() {
+	for msg := range a.inbox {
+		switch m := msg.(type) {
+		case launchReq:
+			a.handleLaunch(m)
+		case statusReq:
+			a.handleStatus(m)
+		case streamInfoReq:
+			a.handleStreamInfo(m)
+		case touchBusyReq:
+			if s := a.targets[m.sessionID]; s != nil {
+				s.lastBusyMs = time.Now().UnixMilli()
+			}
+		case idleTickMsg:
+			a.reapIdle(m.now)
+		case launchWorkerDone:
+			a.applyLaunchResult(m)
+		case targetExitedMsg:
+			a.handleTargetExited(m)
+		case xvncExitedMsg:
+			a.handleXvncExited(m)
+		case websockifyExitedMsg:
+			a.handleWebsockifyExited(m)
+		case teardownDoneMsg:
+			a.handleTeardownDone(m)
+		case websockifyRestartedMsg:
+			a.handleWebsockifyRestarted(m)
+		case testRunMsg:
+			m.fn(a)
+			close(m.done)
+		}
+	}
+}
+
+func (a *daemonActor) handleLaunch(m launchReq) {
+	width, height := m.width, m.height
+	if width <= 0 {
+		width = defaultWidth
+	}
+	if height <= 0 {
+		height = defaultHeight
+	}
+	resolved, verr := validateExec(m.exec)
+	if verr != nil {
+		m.reply <- launchReply{err: errInvalidRequest(verr.Error())}
+		return
+	}
+
+	s := a.targets[m.sessionID]
+	if s == nil {
+		s = &sessionState{sessionID: m.sessionID, phase: phaseIdle, slot: -1}
+		a.targets[m.sessionID] = s
+	}
+
+	switch s.phase {
+	case phaseLaunching:
+		m.reply <- launchReply{err: errLaunchInProgress("已有一个 launch 请求正在处理中，请稍后重试")}
+	case phaseStopping:
+		m.reply <- launchReply{err: errLaunchInProgress("上一次回收还未完成，请稍后重试")}
+	case phaseRunning:
+		if s.exec == resolved && argsEqual(s.args, m.args) {
+			s.lastBusyMs = time.Now().UnixMilli()
+			m.reply <- launchReply{display: ":" + s.displayNum, width: s.width, height: s.height}
+			return
+		}
+		m.reply <- launchReply{err: errTargetConflict(fmt.Sprintf("%s %v", s.exec, s.args))}
+	case phaseIdle:
+		if s.slot < 0 {
+			slot, ok := a.pool.acquire(m.sessionID)
+			if !ok {
+				m.reply <- launchReply{err: errCapacityExceeded(a.pool.max)}
+				return
+			}
+			s.slot = slot
+		}
+		s.generation++
+		s.phase = phaseLaunching
+		s.inFlightReply = m.reply
+		gen := s.generation
+		displayNum := a.pool.displayNumFor(s.slot)
+		wsPort := a.pool.wsPortFor(s.slot)
+		rfbPort := a.pool.rfbPortFor(s.slot)
+		go launchWorker(a.inbox, m.sessionID, gen, resolved, m.args, width, height, displayNum, wsPort, rfbPort)
+	}
+}
+
+// launchWorker 在独立 goroutine 里做全部耗时 I/O（拉起 Xvnc/目标进程/
+// websockify），不持有任何共享状态，只通过 inbox 把结果回传给 actor。
+// 内部复用 xvnc.go/websockify.go 里"如何正确拉起单个进程"的既有逻辑，只是
+// display 号/端口从全局单值改成了参数传入。
+func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved string, args []string, width, height int, displayNum, wsPort string, rfbPort int) {
+	xvncCmd, xvncExited, err := startXvnc(displayNum, width, height)
+	if err != nil {
+		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen, err: errLaunchFailed(err.Error())}
+		return
+	}
+
+	stderr := &boundedWriter{limit: stderrCaptureLimit}
+	cmd := exec.Command(resolved, args...)
+	cmd.Env = append(os.Environ(), "DISPLAY=:"+displayNum)
+	cmd.Stdout = nil
+	cmd.Stderr = stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if startErr := cmd.Start(); startErr != nil {
+		// ensureXvnc 已经成功拉起的 Xvnc 不能留着不管——不收拾会在持久沙盒里
+		// 一直跑到容器销毁，current 从未发布过，谁都不会去收（旧代码真实踩过
+		// 的资源泄漏，见 xvnc.go 头注释）。
+		killXvncProcessAndWaitForExit(xvncCmd)
+		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen,
+			err: errLaunchFailed(fmt.Sprintf("拉起目标应用失败(%s): %v", resolved, startErr))}
+		return
+	}
+
+	targetDone := make(chan error, 1)
+	go func() { targetDone <- cmd.Wait() }()
+
+	select {
+	case werr := <-targetDone:
+		msg := stderr.String()
+		if stderr.Len() >= stderrCaptureLimit {
+			msg += "...(截断)"
+		}
+		// 不少桌面启动器自己会先 fork 出真正的 GUI 子进程再退出，Setpgid 建的
+		// 进程组不会因为这个直接子进程退出就跟着消失——杀掉整个进程组，不只是
+		// 这一个直接子进程。
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		killXvncProcessAndWaitForExit(xvncCmd)
+		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen,
+			err: errLaunchFailed(fmt.Sprintf("目标应用启动后随即退出: %v\nstderr: %s", werr, msg))}
+		return
+	case <-time.After(launchGrace):
+		// 宽限期内没退出，视为启动成功；真正退出由下面发布成功之后启动的
+		// watcher goroutine 收尾清理状态。
+	}
+
+	if !xvncAliveFor(displayNum, xvncCmd) {
+		// 宽限期这段时间里 Xvnc 有可能自己死掉（崩溃、被系统 OOM killer
+		// 杀掉）。发布成功之前重新确认一次，死了的话按跟宽限期内直接退出
+		// 同样的失败语义处理，不发布这次尝试——只是把窗口从两秒缩到这几行
+		// 代码的执行时间，不是彻底消除竞态。
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen,
+			err: errLaunchFailed("虚拟显示器在目标应用启动过程中意外退出，请重试")}
+		return
+	}
+
+	// websockify 不在这里拉起——沿用旧代码的懒启动语义：launch 只负责
+	// Xvnc + 目标应用，websockify 只在真的有人打开「电脑镜像」面板发起
+	// /stream 时才由 actor.handleStreamInfo 按需拉起（见那里的注释）。这样
+	// agent 只用 computer 系列命令、从不打开镜像面板的会话完全不需要
+	// websockify 可用，不会仅仅因为这个二进制缺失/启动失败就让 launch 本身
+	// 报错。
+	inbox <- launchWorkerDone{
+		sessionID: sessionID, generation: gen,
+		resolvedExec: resolved, args: args, width: width, height: height,
+		cmd: cmd, targetExited: targetDone,
+		xvncCmd: xvncCmd, xvncExited: xvncExited,
+	}
+}
+
+// applyLaunchResult 是本次重写里唯一一处"把 worker 干完的活正式并入状态"的
+// 地方，且只在 actor 这一个 goroutine 里执行——不需要像旧代码 guard 模式
+// 那样在锁外重新校验一遍，因为从收到消息到处理完之间不会被别的消息打断。
+func (a *daemonActor) applyLaunchResult(m launchWorkerDone) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation {
+		// 这次尝试已经作废（session 被回收、或者又发起了新一轮 launch）——
+		// 清理掉这个"迟到"worker 刚建出来的进程，不让它变成孤儿。
+		go teardownOrphan(m.cmd, m.xvncCmd, m.websockifyCmd)
+		return
+	}
+	reply := s.inFlightReply
+	s.inFlightReply = nil
+	if m.err != nil {
+		s.phase = phaseIdle
+		if s.slot >= 0 {
+			a.pool.release(s.slot, m.sessionID)
+			s.slot = -1
+		}
+		if reply != nil {
+			reply <- launchReply{err: m.err}
+		}
+		return
+	}
+
+	s.phase = phaseRunning
+	s.exec, s.args = m.resolvedExec, m.args
+	s.width, s.height = m.width, m.height
+	s.cmd, s.xvncCmd = m.cmd, m.xvncCmd
+	s.websockifyCmd = nil // 懒启动，见 launchWorker 里的说明；此刻还没拉起
+	s.displayNum = a.pool.displayNumFor(s.slot)
+	s.websockifyPort = a.pool.wsPortFor(s.slot)
+	s.rfbPort = a.pool.rfbPortFor(s.slot)
+	s.lastBusyMs = time.Now().UnixMilli()
+
+	gen, sessionID, inbox := s.generation, s.sessionID, a.inbox
+	targetExited, xvncExited := m.targetExited, m.xvncExited
+	go func() {
+		<-targetExited
+		inbox <- targetExitedMsg{sessionID: sessionID, generation: gen}
+	}()
+	go func() {
+		<-xvncExited
+		inbox <- xvncExitedMsg{sessionID: sessionID, generation: gen}
+	}()
+
+	go fitWindow(xdotoolBin, m.cmd.Process.Pid, ":"+s.displayNum, s.width, s.height)
+
+	if reply != nil {
+		reply <- launchReply{display: ":" + s.displayNum, width: s.width, height: s.height}
+	}
+}
+
+// teardownOrphan 杀掉一次已经作废的 launch 尝试留下的进程，不等它们真正
+// 退出（这条路径本身就是极少发生的防御性分支，不值得为它专门阻塞 actor
+// 之外的又一个 goroutine太久）。
+func teardownOrphan(cmd, xvncCmd, websockifyCmd *exec.Cmd) {
+	if cmd != nil && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	killXvncProcessAndWaitForExit(xvncCmd)
+	if websockifyCmd != nil && websockifyCmd.Process != nil {
+		_ = websockifyCmd.Process.Kill()
+	}
+}
+
+func (a *daemonActor) handleStatus(m statusReq) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.phase != phaseRunning || s.cmd == nil || s.cmd.Process == nil || !processAlive(s.cmd.Process.Pid) {
+		if s != nil {
+			s.lastBusyMs = time.Now().UnixMilli()
+		}
+		m.reply <- statusReply{running: false}
+		return
+	}
+	s.lastBusyMs = time.Now().UnixMilli()
+	m.reply <- statusReply{
+		running: true, exec: s.exec, args: s.args,
+		display: ":" + s.displayNum, width: s.width, height: s.height,
+	}
+}
+
+// handleStreamInfo 供 stream.go 的 handleStream 查询"这个 session 该连哪个
+// websockify 端口"。websockify 单独死掉不牵连 target/xvnc（沿用旧代码
+// 语义），发现死了就懒重启——真正拉起进程是慢 I/O，丢给 worker goroutine，
+// 不在 actor 里同步等。
+func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.phase != phaseRunning {
+		m.reply <- streamInfoReply{err: errNoTarget()}
+		return
+	}
+	if s.websockifyCmd != nil && s.websockifyCmd.Process != nil && processAlive(s.websockifyCmd.Process.Pid) {
+		s.lastBusyMs = time.Now().UnixMilli()
+		m.reply <- streamInfoReply{websockifyPort: s.websockifyPort}
+		return
+	}
+	gen, sessionID := s.generation, s.sessionID
+	wsPort, rfbPort := s.websockifyPort, s.rfbPort
+	inbox, reply := a.inbox, m.reply
+	go func() {
+		cmd, exited, err := startWebsockify(wsPort, rfbPort)
+		if err != nil {
+			inbox <- websockifyRestartedMsg{sessionID: sessionID, generation: gen,
+				err: errLaunchFailed(err.Error()), reply: reply}
+			return
+		}
+		inbox <- websockifyRestartedMsg{sessionID: sessionID, generation: gen,
+			cmd: cmd, exited: exited, reply: reply}
+	}()
+}
+
+func (a *daemonActor) handleWebsockifyRestarted(m websockifyRestartedMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation || s.phase != phaseRunning {
+		if m.cmd != nil && m.cmd.Process != nil {
+			_ = m.cmd.Process.Kill()
+		}
+		if m.reply != nil {
+			m.reply <- streamInfoReply{err: errNoTarget()}
+		}
+		return
+	}
+	if m.err != nil {
+		if m.reply != nil {
+			m.reply <- streamInfoReply{err: m.err}
+		}
+		return
+	}
+	s.websockifyCmd = m.cmd
+	s.lastBusyMs = time.Now().UnixMilli()
+
+	gen, sessionID, inbox, exited := s.generation, m.sessionID, a.inbox, m.exited
+	go func() {
+		<-exited
+		inbox <- websockifyExitedMsg{sessionID: sessionID, generation: gen}
+	}()
+	if m.reply != nil {
+		m.reply <- streamInfoReply{websockifyPort: s.websockifyPort}
+	}
+}
+
+// handleTargetExited/handleXvncExited/handleWebsockifyExited：目标进程/
+// Xvnc/websockify 三者中任意一个意外退出的收尾入口，替代旧代码里
+// xvnc.go 收尸 goroutine 那段最复杂的交叉清理（先读 guard、放锁、再交给
+// killAndClearTargetIfCurrent 处理，靠加锁顺序约定避免死锁）——这里只是
+// 单线程地检查 generation/phase 再决定要不要收，天然没有死锁风险。
+
+func (a *daemonActor) handleTargetExited(m targetExitedMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation || s.phase != phaseRunning {
+		return
+	}
+	// 目标进程"自己退出"这句话只对 Setpgid 建组时的直接子进程成立——不少
+	// 桌面启动器会先 fork 出真正的 GUI 子进程再退出，直接子进程（cmd.Wait()
+	// 等到的就是它）退出不代表整个进程组空了，fork 出来的子进程可能还在
+	// 这块虚拟屏幕上跑。仍然要杀一次进程组（对已经空了的组是无副作用的
+	// ESRCH），不能因为"已经退出"就跳过——这正是早期实现真实漏掉、又在
+	// launchGrace 宽限期内退出那条分支修过的同一类坑，收尾路径必须同样处理。
+	// Xvnc/websockify 顺手一起收掉，否则镜像面板会一直连着一块没有任何
+	// 应用的空桌面。
+	a.beginTeardown(s, true, true, true)
+}
+
+func (a *daemonActor) handleXvncExited(m xvncExitedMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation || s.phase != phaseRunning {
+		return
+	}
+	// Xvnc 死了但依赖它的目标进程可能还活着，必须显式杀掉，否则变成孤儿
+	// 进程继续占资源；Xvnc 自己已经死了不需要再杀一次。
+	a.beginTeardown(s, true, false, true)
+}
+
+func (a *daemonActor) handleWebsockifyExited(m websockifyExitedMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation {
+		return
+	}
+	// 沿用旧代码语义：websockify 单独死掉不牵连 target/xvnc，下次
+	// streamInfoReq 会发现并懒重启。
+	if s.phase == phaseRunning {
+		s.websockifyCmd = nil
+	}
+}
+
+func (a *daemonActor) beginTeardown(s *sessionState, killTarget, killXvnc, killWs bool) {
+	s.phase = phaseStopping
+	gen, sessionID := s.generation, s.sessionID
+	cmd, xvncCmd, wsCmd := s.cmd, s.xvncCmd, s.websockifyCmd
+	inbox := a.inbox
+	go func() {
+		if killTarget && cmd != nil && cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		if killXvnc {
+			killXvncProcessAndWaitForExit(xvncCmd)
+		}
+		if killWs && wsCmd != nil && wsCmd.Process != nil {
+			_ = wsCmd.Process.Kill()
+		}
+		inbox <- teardownDoneMsg{sessionID: sessionID, generation: gen}
+	}()
+}
+
+func (a *daemonActor) handleTeardownDone(m teardownDoneMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation {
+		return
+	}
+	if s.slot >= 0 {
+		a.pool.release(s.slot, m.sessionID)
+	}
+	delete(a.targets, m.sessionID)
+}
+
+// reapIdle 按 session 各自维护的 lastBusyMs 逐个判断空闲，替代旧代码全局
+// 唯一的 atomic lastBusy——不再是"要么全体存活要么全体回收"，一个 session
+// 空闲超时只影响它自己。
+func (a *daemonActor) reapIdle(now time.Time) {
+	if idleTimeout <= 0 {
+		return
+	}
+	for _, s := range a.targets {
+		if s.phase != phaseRunning {
+			continue
+		}
+		if now.UnixMilli()-s.lastBusyMs > idleTimeout.Milliseconds() {
+			log.Printf("会话 %s 空闲 %s 无操作，回收虚拟屏幕与目标应用", s.sessionID, idleTimeout)
+			a.beginTeardown(s, true, true, true)
+		}
+	}
+}

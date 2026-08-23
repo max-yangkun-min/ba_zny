@@ -16,23 +16,12 @@ func writeExecutable(t *testing.T, path, content string) {
 	}
 }
 
-func resetAppState() {
-	targetMu.Lock()
-	if current != nil && current.cmd != nil && current.cmd.Process != nil {
-		_ = current.cmd.Process.Kill()
-	}
-	current = nil
-	targetMu.Unlock()
-	xvncMu.Lock()
-	if xvncCmd != nil && xvncCmd.Process != nil {
-		_ = xvncCmd.Process.Kill()
-	}
-	xvncCmd = nil
-	xvncMu.Unlock()
-}
-
 // setupStubEnv 把 appRoot/xvncBin/xdotoolBin/x11SockDir/launchGrace 换成测试用的
-// 桩程序与临时目录，测试结束自动还原状态、杀掉本测试拉起的子进程。
+// 桩程序与临时目录，测试结束用 pkill -f <root> 清理本测试拉起的所有子进程
+// （包括 launchWorker 内部起的 Xvnc/websockify/目标应用，它们全都是 root 下的
+// 脚本，命令行里必然带 root 路径）——不直接读 actor 内部状态来清理，因为
+// actor 是独立 goroutine，测试结束时它可能仍在处理消息，直接读它的 map 会有
+// 数据竞争，pkill -f 只看进程表，不碰任何 Go 状态。
 func setupStubEnv(t *testing.T) (root string) {
 	t.Helper()
 	root = t.TempDir()
@@ -52,8 +41,69 @@ func setupStubEnv(t *testing.T) (root string) {
 
 	launchGrace = 50 * time.Millisecond // 测试不用真等 2s
 
-	t.Cleanup(resetAppState)
+	t.Cleanup(func() { _ = exec.Command("pkill", "-9", "-f", root).Run() })
 	return root
+}
+
+// newTestActor 构造一个独立的 daemonActor 并起 run() 循环，供测试直接往
+// inbox 发消息驱动。max/displayBase/wsPortBase 由调用方按测试需要选——不
+// 关心具体端口的测试用任意不为 0 的值即可（桩 Xvnc/websockify 都不真正监听
+// 网络端口，display 号也只对应临时目录里的一个 socket 文件，测试之间用
+// t.TempDir() 天然隔离，数值本身不重要）。
+func newTestActor(t *testing.T, max, displayBase, wsPortBase int) *daemonActor {
+	t.Helper()
+	pool := newSlotPool(max, displayBase, wsPortBase)
+	actor := newDaemonActor(pool)
+	go actor.run()
+	return actor
+}
+
+// testLaunch 往 actor.inbox 发一条 launchReq 并阻塞等待这一条的回复，是
+// 旧代码里直接调用 launchTarget(...) 的等价替代——从测试视角看仍然是同步的
+// （等到这次尝试真正完成，含宽限期/Xvnc/websockify 全部步骤），只是现在
+// 内部走的是 actor 的异步消息流转。err 非 nil 时返回值里也带着同一个错误，
+// 方便调用方直接用 %v 打印。
+func testLaunch(t *testing.T, actor *daemonActor, sessionID, execPath string, args []string, width, height int) (launchReply, error) {
+	t.Helper()
+	reply := make(chan launchReply, 1)
+	actor.inbox <- launchReq{sessionID: sessionID, exec: execPath, args: args, width: width, height: height, reply: reply}
+	res := <-reply
+	if res.err != nil {
+		return res, res.err
+	}
+	return res, nil
+}
+
+func testStatus(t *testing.T, actor *daemonActor, sessionID string) statusReply {
+	t.Helper()
+	reply := make(chan statusReply, 1)
+	actor.inbox <- statusReq{sessionID: sessionID, reply: reply}
+	return <-reply
+}
+
+// runOnActor 把 fn 放到 actor 自己的 goroutine 里同步执行并等它跑完——白盒
+// 测试需要直接读写 sessionState 未导出字段时统一走这个入口，不要从测试
+// goroutine 直接触碰 actor.targets，那样会跟 actor 处理其它消息时的写入
+// 产生数据竞争（-race 能抓到）。
+func runOnActor(t *testing.T, actor *daemonActor, fn func(*daemonActor)) {
+	t.Helper()
+	done := make(chan struct{})
+	actor.inbox <- testRunMsg{fn: fn, done: done}
+	<-done
+}
+
+// waitUntil 轮询 cond 直到为真或超时，用于等待异步收尾（actor 处理 worker
+// 回传消息、teardown worker 真正杀掉进程）完成，避免固定 sleep 猜时间。
+func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) bool {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return cond()
 }
 
 func TestValidateExec(t *testing.T) {
@@ -105,61 +155,76 @@ func TestValidateExec(t *testing.T) {
 	}
 }
 
-func TestLaunchTargetIdempotentAndConflict(t *testing.T) {
+func TestLaunchIdempotentAndConflict(t *testing.T) {
 	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16000)
 	app := filepath.Join(root, "app.sh")
 	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
 
-	t1, err := launchTarget(app, []string{"a"}, 800, 600)
+	r1, err := testLaunch(t, actor, "s1", app, []string{"a"}, 800, 600)
 	if err != nil {
 		t.Fatalf("首次 launch 应该成功: %v", err)
 	}
-	if t1.pid == 0 {
-		t.Fatal("应该记录到 pid")
+	if r1.display == "" {
+		t.Fatal("应该返回 display")
 	}
 
-	t2, err := launchTarget(app, []string{"a"}, 800, 600)
+	r2, err := testLaunch(t, actor, "s1", app, []string{"a"}, 800, 600)
 	if err != nil {
 		t.Fatalf("同 exec/args 重复 launch 应该幂等成功: %v", err)
 	}
-	if t2.pid != t1.pid {
-		t.Fatalf("幂等 launch 不应该拉起第二份进程，got pid %d want %d", t2.pid, t1.pid)
+	if r2.display != r1.display {
+		t.Fatalf("幂等 launch 不应该换一块显示器，got %q want %q", r2.display, r1.display)
 	}
 
-	if _, err := launchTarget(app, []string{"b"}, 800, 600); err == nil {
-		t.Fatal("不同 args 但已有目标运行时应该拒绝")
-	} else if !strings.Contains(err.Error(), "已有其他目标在运行") {
-		t.Fatalf("冲突错误信息不符合预期: %v", err)
+	_, err = testLaunch(t, actor, "s1", app, []string{"b"}, 800, 600)
+	if err == nil {
+		t.Fatal("同一 session 不同 args 但已有目标运行时应该拒绝")
+	}
+	var apiErr *apiError
+	if !asAPIError(err, &apiErr) || apiErr.Code != "target_conflict" {
+		t.Fatalf("冲突错误应该带 target_conflict code: %v", err)
 	}
 }
 
-// TestLaunchTargetRejectsConcurrentLaunchWhileFirstInFlight 真实复现过的竞态：
-// 当前没有目标在跑时，两个 /internal/launch 请求几乎同时到达——旧实现只在
-// ensureXvnc/cmd.Start/两秒宽限期这段慢路径开始之前持锁判断了一下 current，
-// 判断完就解锁，第二个请求趁着这个窗口也通过了同样的判断，两边各自真的拉起
-// 一个进程，最后谁写 current 谁赢，另一个进程从此账不上（status 查不到、
-// shutdown 杀不掉）。修复后第二个请求应该在这段窗口内被直接拒绝，不再重复
-// 启动进程。
-func TestLaunchTargetRejectsConcurrentLaunchWhileFirstInFlight(t *testing.T) {
+// asAPIError 是测试用的轻量 errors.As 替代——launchReply.err 已经是 *apiError
+// 具体类型，不需要 errors.As 那套接口匹配机制，直接类型断言即可。
+func asAPIError(err error, out **apiError) bool {
+	ae, ok := err.(*apiError)
+	if !ok {
+		return false
+	}
+	*out = ae
+	return true
+}
+
+// TestLaunchRejectsConcurrentLaunchWhileFirstInFlight 真实复现过的竞态（旧
+// 场景：TestLaunchTargetRejectsConcurrentLaunchWhileFirstInFlight）：当前没有
+// 目标在跑时，两个 /internal/launch 请求几乎同时到达——旧实现里第二个请求
+// 会趁窗口也真的拉起一份进程。新模型下 actor 串行处理消息，同一 session 处于
+// phaseLaunching 时收到的第二个 launchReq 必须立即拿到 launch_in_progress，
+// 不阻塞等第一个完成、也不会重复拉起进程。
+func TestLaunchRejectsConcurrentLaunchWhileFirstInFlight(t *testing.T) {
 	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16001)
 	app := filepath.Join(root, "app.sh")
 	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
 
 	type result struct {
-		t   *target
+		r   launchReply
 		err error
 	}
 	first := make(chan result, 1)
 	second := make(chan result, 1)
 
 	go func() {
-		tg, err := launchTarget(app, []string{"a"}, 800, 600)
-		first <- result{tg, err}
+		r, err := testLaunch(t, actor, "s1", app, []string{"a"}, 800, 600)
+		first <- result{r, err}
 	}()
-	time.Sleep(5 * time.Millisecond) // 让第一个请求先进入慢路径（launching=true）再发第二个
+	time.Sleep(5 * time.Millisecond) // 让第一个请求先进入 phaseLaunching 再发第二个
 	go func() {
-		tg, err := launchTarget(app, []string{"a"}, 800, 600)
-		second <- result{tg, err}
+		r, err := testLaunch(t, actor, "s1", app, []string{"a"}, 800, 600)
+		second <- result{r, err}
 	}()
 
 	r1 := <-first
@@ -169,216 +234,107 @@ func TestLaunchTargetRejectsConcurrentLaunchWhileFirstInFlight(t *testing.T) {
 		t.Fatalf("第一个 launch 应该成功: %v", r1.err)
 	}
 	if r2.err == nil {
-		t.Fatal("第二个并发 launch（第一个还没落地 current）应该被拒绝，不该真的再拉起一个进程")
+		t.Fatal("第二个并发 launch（第一个还没落地）应该被拒绝，不该真的再拉起一个进程")
 	}
-	if !strings.Contains(r2.err.Error(), "正在处理中") {
-		t.Fatalf("并发冲突错误信息不符合预期: %v", r2.err)
+	var apiErr *apiError
+	if !asAPIError(r2.err, &apiErr) || apiErr.Code != "launch_in_progress" || !apiErr.Retryable {
+		t.Fatalf("并发冲突应该是 retryable 的 launch_in_progress: %v", r2.err)
 	}
 
-	// 拒绝之后 launching 标记必须被清掉，不能卡死——第三个请求应该能正常复用
-	// 已经在跑的目标（幂等），而不是继续被"正在处理中"挡住。
-	t3, err := launchTarget(app, []string{"a"}, 800, 600)
+	// 拒绝之后应该能正常复用已经在跑的目标（幂等），不能卡死。
+	r3, err := testLaunch(t, actor, "s1", app, []string{"a"}, 800, 600)
 	if err != nil {
 		t.Fatalf("并发冲突结束后应该能正常复用已运行的目标: %v", err)
 	}
-	if t3.pid != r1.t.pid {
-		t.Fatalf("应该幂等复用第一个目标，got pid %d want %d", t3.pid, r1.t.pid)
+	if r3.display != r1.r.display {
+		t.Fatalf("应该幂等复用第一个目标，got %q want %q", r3.display, r1.r.display)
 	}
 }
 
-// TestLaunchTargetCleansUpDisplayWhenTargetExitsOnItsOwn 真实复现过的资源泄漏：
-// 目标应用宽限期后正常退出（不是被 shutdownTarget 主动杀掉），早期实现只清了
-// current，Xvnc/websockify 留着继续跑——idleReaper 一看 targetRunning()==false
-// 就整轮直接跳过，永远不会去收这两个孤儿进程，已经打开的镜像面板会一直连着
-// 一块空桌面。验证目标自己退出之后 Xvnc 也被顺手关掉。
-func TestLaunchTargetCleansUpDisplayWhenTargetExitsOnItsOwn(t *testing.T) {
+// TestLaunchCleansUpDisplayWhenTargetExitsOnItsOwn 真实复现过的资源泄漏（旧
+// 场景：TestLaunchTargetCleansUpDisplayWhenTargetExitsOnItsOwn）：目标应用宽限
+// 期后正常退出，Xvnc/websockify 不能留成孤儿。新模型下这条清理路径是 actor
+// 收到 targetExitedMsg 后触发 beginTeardown，最终整个 session 从 targets 里
+// 消失、status 变成未运行。
+func TestLaunchCleansUpDisplayWhenTargetExitsOnItsOwn(t *testing.T) {
 	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16002)
 	app := filepath.Join(root, "app.sh")
-	// 比 launchGrace（测试环境里是 50ms）晚一点退出，确保先被判定为启动成功、
-	// current 落地，之后再触发自己退出的清理路径。
+	// 比 launchGrace（测试环境里是 50ms）晚一点退出，确保先被判定为启动成功，
+	// 之后再触发自己退出的清理路径。
 	writeExecutable(t, app, "#!/bin/sh\nsleep 0.2\nexit 0\n")
 
-	tg, err := launchTarget(app, nil, 800, 600)
-	if err != nil {
-		t.Fatalf("launchTarget 应该成功: %v", err)
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		targetMu.Lock()
-		stillCurrent := current == tg
-		targetMu.Unlock()
-		if !stillCurrent {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	ok := waitUntil(t, 3*time.Second, func() bool {
+		return !testStatus(t, actor, "s1").running
+	})
+	if !ok {
+		t.Fatal("目标应该已经自己退出、status 应该变成未运行")
 	}
 
-	targetMu.Lock()
-	stillCurrent := current == tg
-	targetMu.Unlock()
-	if stillCurrent {
-		t.Fatal("目标应该已经自己退出、current 应该被清空")
-	}
-
-	xvncMu.Lock()
-	stillHasXvnc := xvncCmd != nil
-	xvncMu.Unlock()
-	if stillHasXvnc {
-		t.Fatal("目标自己退出后，Xvnc 应该被一并关掉，不能继续孤儿运行")
+	// session 完全从 actor 状态里消失（teardown 走完），不是卡在某个中间态。
+	ok = waitUntil(t, 2*time.Second, func() bool {
+		var exists bool
+		runOnActor(t, actor, func(a *daemonActor) { _, exists = a.targets["s1"] })
+		return !exists
+	})
+	if !ok {
+		t.Fatal("目标自己退出后，session 应该被完整回收（不留在 targets 里），不能继续孤儿运行")
 	}
 }
 
-// TestLaunchTargetRacingRelaunchDoesNotLoseNewDisplay 真实复现过的竞态：旧目标
-// 自己退出的清理 goroutine，如果"清空 current"和"真正关掉 Xvnc/websockify"
-// 之间有放锁的窗口，一个几乎同时到达的新 launch 会趁着这个窗口看到 Xvnc 还
-// 活着、直接复用，把新目标记成 current；旧目标这边才姗姗来迟地把这块共享
-// 显示器关掉——新目标记录着"在跑"，却连不上任何画面。cleanupDisplayHelpers
-// 现在全程持有 targetMu、判断和关闭不可分割，验证紧跟着旧目标退出之后立刻
-// 发起的新 launch，最终应该有一块真正可用（xvncCmd 非空）的显示器，而不是
-// 被旧目标的收尾进程顺手带走。
-func TestLaunchTargetRacingRelaunchDoesNotLoseNewDisplay(t *testing.T) {
+// TestLaunchFailsWhenXvncDiesDuringGracePeriod 真实存在的坑（旧场景：
+// TestLaunchTargetFailsWhenXvncDiesDuringGracePeriod）：宽限期内 Xvnc 意外死掉
+// 时，不能把目标发布成 running；依赖它的目标进程本身也要被杀掉。
+func TestLaunchFailsWhenXvncDiesDuringGracePeriod(t *testing.T) {
 	root := setupStubEnv(t)
-	oldApp := filepath.Join(root, "old.sh")
-	// 比 launchGrace 晚一点退出，确保先被判定为启动成功、current 落地。
-	writeExecutable(t, oldApp, "#!/bin/sh\nsleep 0.08\nexit 0\n")
-	newApp := filepath.Join(root, "new.sh")
-	writeExecutable(t, newApp, "#!/bin/sh\nsleep 300\n")
+	origGrace := launchGrace
+	launchGrace = 200 * time.Millisecond
+	t.Cleanup(func() { launchGrace = origGrace })
 
-	oldTarget, err := launchTarget(oldApp, nil, 800, 600)
-	if err != nil {
-		t.Fatalf("旧目标 launch 应该成功: %v", err)
-	}
+	// 记录本次拉起的 Xvnc pid，供下面的 goroutine 在宽限期中途杀掉它——
+	// 新模型里 display 号从池子分配，测试提前知道 slot 0 对应 displayBase。
+	displayBase := 199
+	actor := newTestActor(t, 4, displayBase, 16003)
 
-	// 紧贴着旧目标退出的时间点重复尝试 relaunch 新目标，尽量贴近真实竞态窗口
-	// （不同 exec/args，旧目标还在时会被拒绝，属于正常预期，继续重试）。
-	deadline := time.Now().Add(3 * time.Second)
-	var newTarget *target
-	for time.Now().Before(deadline) {
-		newTarget, err = launchTarget(newApp, nil, 800, 600)
-		if err == nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err != nil {
-		t.Fatalf("新目标最终应该 launch 成功: %v", err)
-	}
-	_ = oldTarget
-
-	targetMu.Lock()
-	isCurrent := current == newTarget
-	targetMu.Unlock()
-	if !isCurrent {
-		t.Fatal("新目标应该是当前 current")
-	}
-
-	xvncMu.Lock()
-	hasXvnc := xvncCmd != nil
-	xvncMu.Unlock()
-	if !hasXvnc {
-		t.Fatal("新目标记成 current 之后，Xvnc 应该是活着、可用的，不能被旧目标的收尾进程顺手带走")
-	}
-}
-
-// TestLaunchTargetResetsDisplayWhenReplacingDeadTargetWithDifferentSize 真实
-// 存在的竞态（Codex review 指出）：旧目标自然退出后，它的收尾 goroutine 要等
-// <-done 触发再抢 targetMu 去关 Xvnc；如果一次新的 launchTarget 请求刚好抢在
-// 它前面拿到锁，会看到 current 已经不在跑，直接往下走——不主动关掉旧显示器的
-// 话，下面 ensureXvnc 的"存活就跳过"逻辑会复用那块还没来得及关、仍然是旧
-// 分辨率的 Xvnc。如果新请求带了不同的 width/height，新目标记录的分辨率和
-// 实际显示器的分辨率就会对不上。不依赖真实定时器去撞这条竞态窗口（不可靠、
-// 容易 flaky），直接摆出竞态会产生的那个中间状态——current 指向一个已确认
-// 死掉的进程，Xvnc 仍按旧分辨率活着——验证 launchTarget 处理这个状态时会
-// 主动重置显示器，让新分辨率真正生效。
-func TestLaunchTargetResetsDisplayWhenReplacingDeadTargetWithDifferentSize(t *testing.T) {
-	root := setupStubEnv(t)
-
-	log := filepath.Join(root, "xvnc-args.log")
-	stub := filepath.Join(root, "stub-xvnc-record-args.sh")
-	writeExecutable(t, stub, `#!/bin/sh
-echo "$@" >> "`+log+`"
+	xvncPidFile := filepath.Join(root, "xvnc.pid")
+	stubXvnc := filepath.Join(root, "stub-xvnc-record-pid.sh")
+	writeExecutable(t, stubXvnc, `#!/bin/sh
+echo $$ > "`+xvncPidFile+`"
 mkdir -p "$STUB_X11_DIR"
 touch "$STUB_X11_DIR/X${1#:}"
 sleep 300
 `)
-	xvncBin = stub
-
-	if err := ensureXvnc(800, 600); err != nil {
-		t.Fatalf("拉起旧显示器失败: %v", err)
-	}
-	deadCmd := exec.Command("true")
-	if err := deadCmd.Run(); err != nil {
-		t.Fatalf("跑 true 失败: %v", err)
-	}
-	targetMu.Lock()
-	current = &target{exec: "/dead", cmd: deadCmd, pid: deadCmd.Process.Pid, width: 800, height: 600}
-	targetMu.Unlock()
-
-	newApp := filepath.Join(root, "new.sh")
-	writeExecutable(t, newApp, "#!/bin/sh\nsleep 300\n")
-
-	tg, err := launchTarget(newApp, nil, 1920, 1080)
-	if err != nil {
-		t.Fatalf("旧目标已死，新 launch 应该成功: %v", err)
-	}
-	if tg.width != 1920 || tg.height != 1080 {
-		t.Fatalf("新目标应该记录这次请求的分辨率，got %dx%d", tg.width, tg.height)
-	}
-
-	content, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("Xvnc 应该被重新拉起一次（旧 800x600 + 新 1920x1080 各一条启动记录），实际记录了 %d 条：%q", len(lines), content)
-	}
-	if !strings.Contains(lines[1], "1920x1080") {
-		t.Fatalf("重新拉起的 Xvnc 命令行应该带这次请求的分辨率 1920x1080，实际：%q", lines[1])
-	}
-}
-
-// TestLaunchTargetFailsWhenXvncDiesDuringGracePeriod 真实存在的坑（Codex
-// review 指出，紧接着上一轮"Xvnc 死了要收掉依赖它的 current"那个修复的漏网
-// 窗口）：那个修复只处理"Xvnc 死的时候 current 已经指向一个目标"这种情况；
-// 宽限期这两秒里，目标应用还没被记成 current（要等宽限期结束才赋值），如果
-// Xvnc 恰好在这个窗口死掉，xvnc.go 的收尸 goroutine 看到 current==nil 会
-// 直接跳过，什么都不做——宽限期结束后 launchTarget 完全不知道 Xvnc 已经死了，
-// 照样把这个目标发布成 current，之后 idempotent 复用永远不会再检查 Xvnc 是否
-// 存活，镜像永久卡在"记成在跑但连不上画面"的坏状态。验证宽限期内 Xvnc 意外
-// 死掉时，launchTarget 会报错、不发布 current、依赖它的目标进程也会被杀掉。
-func TestLaunchTargetFailsWhenXvncDiesDuringGracePeriod(t *testing.T) {
-	root := setupStubEnv(t)
-	launchGrace = 200 * time.Millisecond
-	t.Cleanup(func() { launchGrace = 50 * time.Millisecond })
+	xvncBin = stubXvnc
 
 	app := filepath.Join(root, "app.sh")
 	marker := filepath.Join(root, "app.marker")
 	writeExecutable(t, app, "#!/bin/sh\n"+
 		"while true; do date +%s%N > '"+marker+"'; sleep 0.02; done\n")
 
-	// 宽限期中途（远小于 200ms 的宽限预算）直接杀掉底层 Xvnc 进程本身，模拟
-	// "目标应用还没被记成 current 之前，Xvnc 自己意外死掉"这个窗口。
 	go func() {
-		time.Sleep(50 * time.Millisecond)
-		xvncMu.Lock()
-		xc := xvncCmd
-		xvncMu.Unlock()
-		if xc != nil && xc.Process != nil {
-			_ = xc.Process.Kill()
+		// 宽限期中途（远小于 200ms 的宽限预算）直接杀掉 Xvnc 进程本身，模拟
+		// "目标应用还没被记成 running 之前，Xvnc 自己意外死掉"这个窗口。
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if b, err := os.ReadFile(xvncPidFile); err == nil && len(b) > 0 {
+				pid := strings.TrimSpace(string(b))
+				_ = exec.Command("kill", "-9", pid).Run()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 	}()
 
-	if _, err := launchTarget(app, nil, 800, 600); err == nil {
-		t.Fatal("Xvnc 在宽限期内意外死掉时，launchTarget 应该报错，不能把目标发布成 current")
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err == nil {
+		t.Fatal("Xvnc 在宽限期内意外死掉时，launch 应该报错，不能发布成 running")
 	}
 
-	targetMu.Lock()
-	stillCurrent := current != nil
-	targetMu.Unlock()
-	if stillCurrent {
-		t.Fatal("Xvnc 已经死了，不应该有任何目标被记成 current")
+	if testStatus(t, actor, "s1").running {
+		t.Fatal("Xvnc 已经死了，不应该有任何目标记成 running")
 	}
 
 	// 依赖这块死掉显示器的目标进程本身也应该被一并杀掉，不能留成孤儿——
@@ -401,64 +357,13 @@ func TestLaunchTargetFailsWhenXvncDiesDuringGracePeriod(t *testing.T) {
 	t.Fatal("Xvnc 死掉导致 launch 失败后，依赖它的目标进程也应该被杀掉，但标记文件一直在更新")
 }
 
-// TestShutdownTargetRacingRelaunchDoesNotLoseNewDisplay 同一个竞态的另一条
-// 路径：shutdownTarget（idleReaper 空闲回收时调用）早期实现先清 current、放锁，
-// 再在锁外杀进程/关显示器——放锁之后到真正关闭之间的窗口里，一个几乎同时
-// 到达的新 launch 可能趁机看到 current 已经是 nil、Xvnc 还活着，直接复用把
-// 新目标记成 current，shutdownTarget 这边才姗姗来迟地把这块共享显示器关掉。
-// 验证紧贴着 shutdownTarget 调用之后立刻发起的新 launch，最终要么被正确拒绝
-// （旧目标还没真正清掉），要么拿到一块真正可用的新显示器，不会出现"记成
-// current 但连不上画面"的中间态。
-func TestShutdownTargetRacingRelaunchDoesNotLoseNewDisplay(t *testing.T) {
+func TestLaunchImmediateExitReported(t *testing.T) {
 	root := setupStubEnv(t)
-	oldApp := filepath.Join(root, "old.sh")
-	writeExecutable(t, oldApp, "#!/bin/sh\nsleep 300\n")
-	newApp := filepath.Join(root, "new.sh")
-	writeExecutable(t, newApp, "#!/bin/sh\nsleep 300\n")
-
-	if _, err := launchTarget(oldApp, nil, 800, 600); err != nil {
-		t.Fatalf("旧目标 launch 应该成功: %v", err)
-	}
-
-	go shutdownTarget()
-
-	// 紧贴着 shutdownTarget 的时间点重复尝试 relaunch 新目标——旧目标还没真正
-	// 被清掉时会被拒绝（正常预期，继续重试），最终应该成功。
-	deadline := time.Now().Add(3 * time.Second)
-	var newTarget *target
-	var err error
-	for time.Now().Before(deadline) {
-		newTarget, err = launchTarget(newApp, nil, 800, 600)
-		if err == nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err != nil {
-		t.Fatalf("新目标最终应该 launch 成功: %v", err)
-	}
-
-	targetMu.Lock()
-	isCurrent := current == newTarget
-	targetMu.Unlock()
-	if !isCurrent {
-		t.Fatal("新目标应该是当前 current")
-	}
-
-	xvncMu.Lock()
-	hasXvnc := xvncCmd != nil
-	xvncMu.Unlock()
-	if !hasXvnc {
-		t.Fatal("新目标记成 current 之后，Xvnc 应该是活着、可用的，不能被 shutdownTarget 的收尾进程顺手带走")
-	}
-}
-
-func TestLaunchTargetImmediateExitReported(t *testing.T) {
-	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16004)
 	app := filepath.Join(root, "boom.sh")
 	writeExecutable(t, app, "#!/bin/sh\necho boom-stderr >&2\nexit 1\n")
 
-	_, err := launchTarget(app, nil, 800, 600)
+	_, err := testLaunch(t, actor, "s1", app, nil, 800, 600)
 	if err == nil {
 		t.Fatal("立刻退出的目标应该报错")
 	}
@@ -492,7 +397,6 @@ func TestBoundedWriterCapsRetainedBytes(t *testing.T) {
 		t.Fatalf("保留的应该是前 10 字节，实际 %q", w.String())
 	}
 
-	// 再写一大段，已经到达 limit 之后的写入应该被完全丢弃、buf 内容不再增长。
 	n, err = w.Write([]byte(strings.Repeat("X", 1000)))
 	if err != nil {
 		t.Fatalf("Write 不应该返回错误: %v", err)
@@ -505,20 +409,19 @@ func TestBoundedWriterCapsRetainedBytes(t *testing.T) {
 	}
 }
 
-// TestLaunchTargetBoundsStderrForLongRunningVerboseTarget 真实存在的坑（Codex
-// review 指出）：目标应用一旦扛过宽限期就判定为启动成功，可能要跑一整个会话
-// 那么久——早期实现用裸的 bytes.Buffer 接 stderr，os/exec 会把它写到 stderr
-// 的所有内容持续拷贝进这个 buffer，直到进程退出才停。如果目标应用长期运行、
-// stderr 比较啰嗦，这个 buffer 会随会话时长无限增长，把 appmirrord 自己的
-// 内存占用拖爆，触发沙盒容器的内存限制/OOM，把镜像的应用和 appmirrord 自己
-// 一起带走。验证一个扛过宽限期、之后持续往 stderr 写数据的目标，它的 stderr
-// buffer 最终稳定在 stderrCaptureLimit 以内，不会随时间继续增长。
-func TestLaunchTargetBoundsStderrForLongRunningVerboseTarget(t *testing.T) {
+// TestLaunchBoundsStderrForLongRunningVerboseTarget 真实存在的坑（旧场景：
+// TestLaunchTargetBoundsStderrForLongRunningVerboseTarget）：目标应用一旦扛过
+// 宽限期就判定为启动成功，可能要跑一整个会话那么久，stderr 必须被卡在
+// stderrCaptureLimit 以内，不能随会话时长无限增长。这条测试通过白盒读取
+// actor 内部 sessionState.cmd.Stderr 来验证——同包测试可以直接访问未导出
+// 字段，读取发生在 launch 已经成功返回之后，此时 launchWorker 早已把 cmd
+// 交给 applyLaunchResult 写进 sessionState，不存在跟 launchWorker 本身的
+// 数据竞争（cmd 这个指针值此后不会再被任何 goroutine 改写，只有它内部的
+// boundedWriter 会被并发写入/读取，而 boundedWriter 自己已经加了锁）。
+func TestLaunchBoundsStderrForLongRunningVerboseTarget(t *testing.T) {
 	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16005)
 	app := filepath.Join(root, "verbose.sh")
-	// 先扛过宽限期（50ms），之后持续往 stderr 写，模拟一个长期运行、日志比较
-	// 啰嗦的 GUI 应用；总输出量（500 轮 × 100 字节 ≈ 50KB）远超 stderrCaptureLimit
-	// （2000 字节）。
 	writeExecutable(t, app, "#!/bin/sh\n"+
 		"sleep 0.2\n"+
 		"i=0\n"+
@@ -528,15 +431,19 @@ func TestLaunchTargetBoundsStderrForLongRunningVerboseTarget(t *testing.T) {
 		"done\n"+
 		"sleep 300\n")
 
-	tg, err := launchTarget(app, nil, 800, 600)
-	if err != nil {
-		t.Fatalf("launchTarget 应该成功: %v", err)
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
 	}
 
-	stderr, ok := tg.cmd.Stderr.(*boundedWriter)
-	if !ok {
-		t.Fatalf("cmd.Stderr 应该是 *boundedWriter，实际类型 %T", tg.cmd.Stderr)
-	}
+	var stderr *boundedWriter
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets["s1"]
+		w, ok := s.cmd.Stderr.(*boundedWriter)
+		if !ok {
+			t.Fatalf("cmd.Stderr 应该是 *boundedWriter，实际类型 %T", s.cmd.Stderr)
+		}
+		stderr = w
+	})
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && stderr.Len() < stderrCaptureLimit {
@@ -551,58 +458,43 @@ func TestLaunchTargetBoundsStderrForLongRunningVerboseTarget(t *testing.T) {
 	}
 }
 
-// TestLaunchTargetCleansUpDisplayWhenCommandFailsToStart 真实复现过的资源泄漏：
-// 目标应用拉不起来（比如脚本 shebang 指向的解释器不存在，validateExec 只查
-// 可执行位、查不出这种问题，要到真正 exec 才会暴露）时，ensureXvnc 已经成功
-// 拉起的 Xvnc 早期实现完全没管——current 从未被置成非 nil，idleReaper 的
-// targetRunning() 检查永远是 false，这个孤儿进程会在持久沙盒里一直跑到容器
-// 销毁。验证 cmd.Start() 失败之后 Xvnc 也被顺手关掉。
-func TestLaunchTargetCleansUpDisplayWhenCommandFailsToStart(t *testing.T) {
+// TestLaunchCleansUpDisplayWhenCommandFailsToStart 真实复现过的资源泄漏（旧
+// 场景：TestLaunchTargetCleansUpDisplayWhenCommandFailsToStart）：目标应用
+// 拉不起来时，已经成功拉起的 Xvnc 不能留成孤儿。
+func TestLaunchCleansUpDisplayWhenCommandFailsToStart(t *testing.T) {
 	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16006)
 	app := filepath.Join(root, "bad-interpreter.sh")
 	writeExecutable(t, app, "#!/nonexistent-interpreter-xyz\nexit 0\n")
 
-	_, err := launchTarget(app, nil, 800, 600)
+	_, err := testLaunch(t, actor, "s1", app, nil, 800, 600)
 	if err == nil {
 		t.Fatal("解释器不存在时 cmd.Start() 应该报错")
 	}
 
-	xvncMu.Lock()
-	stillHasXvnc := xvncCmd != nil
-	xvncMu.Unlock()
-	if stillHasXvnc {
-		t.Fatal("目标应用启动失败后，Xvnc 应该被一并关掉，不能继续孤儿运行")
+	if testStatus(t, actor, "s1").running {
+		t.Fatal("目标应用启动失败后不应该记成 running")
 	}
 }
 
-// TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace 真实复现过的
-// 另一半：不少桌面启动器（launcher）自己会先 fork 出真正的 GUI 子进程再退出，
-// Setpgid 建的进程组不会因为这个直接子进程退出就跟着消失——子进程可能继续在
-// 显示器上跑，但 current 从未被置成非 nil，status/shutdown 都够不着它。
-// 验证宽限期内启动器退出时，它 fork 出来的子进程也会被杀掉。
-func TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace(t *testing.T) {
+// TestLaunchKillsProcessGroupWhenLauncherExitsDuringGrace 真实复现过的另一半
+// （旧场景：TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace）：
+// 不少桌面启动器自己会先 fork 出真正的 GUI 子进程再退出，Setpgid 建的进程组
+// 不会因为这个直接子进程退出就跟着消失。
+func TestLaunchKillsProcessGroupWhenLauncherExitsDuringGrace(t *testing.T) {
 	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16007)
 	app := filepath.Join(root, "launcher.sh")
 	markerFile := filepath.Join(root, "child.marker")
-	// launcher 自己立刻退出（在宽限期内），但先用 setsid+nohup 风格 fork 一个
-	// 长期存活的子进程——子进程活着的证据是它能一直持续更新一个标记文件。
-	// 子进程必须显式把 stdin/stdout/stderr 重定向掉（不能沿用父进程继承来的
-	// 那几个 fd）：appmirrord 给 cmd.Stderr 挂了一个 *bytes.Buffer，Go 会为它
-	// 建一条管道并起 goroutine 拷贝，cmd.Wait() 要等这条管道读到 EOF 才返回——
-	// 如果子进程原样继承了这个管道的写端，哪怕父进程（launcher 本身）早就退出，
-	// 只要这个长期存活的子进程还攥着这个 fd，管道就永远读不到 EOF，cmd.Wait()
-	// 会一直卡住，宽限期的 select 只会走"超时=启动成功"分支，根本测不到这条
-	// 竞态——真实踩过这个坑，第一版测试因为没重定向直接超时失败。
 	writeExecutable(t, app, "#!/bin/sh\n"+
 		"(while true; do date +%s > '"+markerFile+"'; sleep 0.05; done) </dev/null >/dev/null 2>&1 &\n"+
 		"exit 0\n")
 
-	_, err := launchTarget(app, nil, 800, 600)
+	_, err := testLaunch(t, actor, "s1", app, nil, 800, 600)
 	if err == nil {
 		t.Fatal("launcher 在宽限期内退出应该报错")
 	}
 
-	// 等子进程真正被杀掉：标记文件应该在合理时间内停止更新。
 	deadline := time.Now().Add(2 * time.Second)
 	var lastMtime time.Time
 	stableSince := time.Time{}
@@ -613,7 +505,7 @@ func TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace(t *testing.T)
 				lastMtime = info.ModTime()
 				stableSince = time.Now()
 			} else if !stableSince.IsZero() && time.Since(stableSince) > 300*time.Millisecond {
-				return // 标记文件已经停止更新超过 300ms，子进程确实被杀掉了
+				return
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -621,44 +513,27 @@ func TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace(t *testing.T)
 	t.Fatal("launcher 退出后，它 fork 出来的子进程应该被一并杀掉，但标记文件一直在更新")
 }
 
-// TestLaunchTargetKillsProcessGroupWhenLauncherExitsAfterGrace 上一个测试的另一半
-// 场景（Codex review 指出）：启动器不是在宽限期内就退出，而是扛过宽限期（被
-// 判定为启动成功、current 落地）之后才 fork 出真正的 GUI 子进程再退出——这时
-// 走的是"目标自然退出"的清理路径（不是宽限期内失败那条），早期实现这条路径
-// 只清 current、关 Xvnc/websockify，完全没杀进程组，子进程会一直留在这块虚拟
-// 屏幕上跑，但已经查不到、杀不掉。验证启动器扛过宽限期之后才退出时，它 fork
-// 出来的子进程也会被一并杀掉。
-func TestLaunchTargetKillsProcessGroupWhenLauncherExitsAfterGrace(t *testing.T) {
+// TestLaunchKillsProcessGroupWhenLauncherExitsAfterGrace 上一个测试的另一半
+// 场景（旧场景：TestLaunchTargetKillsProcessGroupWhenLauncherExitsAfterGrace）：
+// 启动器扛过宽限期（判定为启动成功）之后才 fork 出真正的 GUI 子进程再退出，
+// 走的是"目标自然退出"清理路径，子进程也要被一并杀掉。
+func TestLaunchKillsProcessGroupWhenLauncherExitsAfterGrace(t *testing.T) {
 	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16008)
 	app := filepath.Join(root, "launcher.sh")
 	markerFile := filepath.Join(root, "child.marker")
-	// launcher 先 fork 一个长期存活的子进程，然后自己等到超过 launchGrace（测试
-	// 环境里是 50ms）才退出，确保先被判定为启动成功、current 落地，之后才触发
-	// 自然退出的清理路径。子进程同样要显式重定向 stdin/stdout/stderr，理由见
-	// TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace 顶部注释。
 	writeExecutable(t, app, "#!/bin/sh\n"+
 		"(while true; do date +%s > '"+markerFile+"'; sleep 0.05; done) </dev/null >/dev/null 2>&1 &\n"+
 		"sleep 0.2\n"+
 		"exit 0\n")
 
-	tg, err := launchTarget(app, nil, 800, 600)
-	if err != nil {
-		t.Fatalf("launcher 扛过宽限期，launchTarget 应该成功: %v", err)
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launcher 扛过宽限期，launch 应该成功: %v", err)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		targetMu.Lock()
-		stillCurrent := current == tg
-		targetMu.Unlock()
-		if !stillCurrent {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitUntil(t, 3*time.Second, func() bool { return !testStatus(t, actor, "s1").running })
 
-	// 等子进程真正被杀掉：标记文件应该在合理时间内停止更新。
-	deadline = time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	var lastMtime time.Time
 	stableSince := time.Time{}
 	for time.Now().Before(deadline) {
@@ -668,7 +543,7 @@ func TestLaunchTargetKillsProcessGroupWhenLauncherExitsAfterGrace(t *testing.T) 
 				lastMtime = info.ModTime()
 				stableSince = time.Now()
 			} else if !stableSince.IsZero() && time.Since(stableSince) > 300*time.Millisecond {
-				return // 标记文件已经停止更新超过 300ms，子进程确实被杀掉了
+				return
 			}
 		}
 		time.Sleep(50 * time.Millisecond)

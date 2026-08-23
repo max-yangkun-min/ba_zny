@@ -1,7 +1,7 @@
 // stream.go：GET /stream — 把 websockify 的 WS 端口反向代理给调用方（后端代理/
 // 前端查看器）。这是公开路由（不在 /internal/* 下）：它是纯只读像素流转发，不
-// 触发任何 launch/spawn 行为，不违反 WP1 design.md 第 3-4 节"launch 语义只走
-// computer CLI"的边界，只是把只读观看单独放行，边界见 design-wp2-wp3.md 第 2.2 节。
+// 触发任何 launch/spawn 行为。按 ?session= 区分要连哪个 session 的 websockify
+// 实例——appmirrord 内部现在可能同时有多份虚拟屏幕在跑（见 actor.go）。
 package main
 
 import (
@@ -22,12 +22,17 @@ var streamUpgrader = websocket.Upgrader{
 }
 
 func handleStream(w http.ResponseWriter, r *http.Request) {
-	if !targetRunning() {
-		http.Error(w, "没有正在运行的目标，先调用 computer launch", http.StatusConflict)
-		return
-	}
-	if err := ensureWebsockify(); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	sessionID := r.URL.Query().Get("session")
+
+	reply := make(chan streamInfoReply, 1)
+	globalActor.inbox <- streamInfoReq{sessionID: sessionID, reply: reply}
+	res := <-reply
+	if res.err != nil {
+		status := http.StatusConflict
+		if res.err.Code == "launch_failed" {
+			status = http.StatusInternalServerError
+		}
+		http.Error(w, res.err.Message, status)
 		return
 	}
 
@@ -38,7 +43,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer clientConn.Close()
 
-	upstreamURL := fmt.Sprintf("ws://127.0.0.1:%s/", websockifyPort)
+	upstreamURL := fmt.Sprintf("ws://127.0.0.1:%s/", res.websockifyPort)
 	upstreamConn, _, err := websocket.DefaultDialer.Dial(upstreamURL, nil)
 	if err != nil {
 		log.Printf("/stream 连接本地 websockify 失败: %v", err)
@@ -62,31 +67,30 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		_ = upstreamConn.Close()
 	}
 	go func() {
-		pumpWS(upstreamConn, clientConn) // 画面：websockify -> 调用方
+		pumpWS(upstreamConn, clientConn, sessionID) // 画面：websockify -> 调用方
 		closeBoth()
 	}()
-	pumpWS(clientConn, upstreamConn) // 输入：调用方 -> websockify（阻塞到任一方断开）
+	pumpWS(clientConn, upstreamConn, sessionID) // 输入：调用方 -> websockify（阻塞到任一方断开）
 	closeBoth()
 }
 
 // pumpWS 把 src 收到的每一帧原样转发给 dst，直到出错（对端断开/网络错误）为止。
 // 不解析 RFB 协议内容，纯字节管道。
 //
-// 每转发成功一帧就 touchBusy 一次：真实复现过的问题——idleReaper 只认
+// 每转发成功一帧就上报一次活跃：真实复现过的问题——idleReaper 只认
 // launch/status 调用，人在「电脑镜像」面板里看画面、点鼠标、敲键盘完全不会
-// 触发这两个接口，只会产生持续的 WS 帧流量（画面：websockify -> 调用方；
-// 输入：调用方 -> websockify）。不touch的话，一段没人调用 computer CLI 但确实
-// 有人在盯着画面操作的时间超过 idleTimeout（默认 10 分钟），会被当成"空闲"
-// 直接回收掉目标和虚拟屏幕——用户正操作到一半，画面突然消失。画面帧本身天然
-// 高频（哪怕只是静态画面，noVNC 也会有周期性心跳/刷新帧），只要连接还开着
-// 就有帧流过，touch 频率完全够用，不需要额外的定时器。
-func pumpWS(src, dst *websocket.Conn) {
+// 触发这两个接口，只会产生持续的 WS 帧流量。不 touch 的话，一段没人调用
+// computer CLI 但确实有人在盯着画面操作的时间超过 idleTimeout（默认 10
+// 分钟），会被当成"空闲"直接回收掉目标和虚拟屏幕——用户正操作到一半，画面
+// 突然消失。画面帧本身天然高频，只要连接还开着就有帧流过，touch 频率完全
+// 够用，不需要额外的定时器。
+func pumpWS(src, dst *websocket.Conn, sessionID string) {
 	for {
 		mt, data, err := src.ReadMessage()
 		if err != nil {
 			return
 		}
-		touchBusy()
+		globalActor.touchBusyAsync(sessionID)
 		if err := dst.WriteMessage(mt, data); err != nil {
 			return
 		}

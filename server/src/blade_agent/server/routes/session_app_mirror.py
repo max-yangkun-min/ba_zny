@@ -75,9 +75,13 @@ def _is_daemon_session(session_id: str) -> bool:
 
 
 def _strip_extra_params(raw_query: str) -> str:
-    """appmirrord 的 /stream 不认识 session 维度参数（跟 browserd 不同，appmirrord
-    没有标签页/会话分组概念，见 design.md 第 8 节），丢弃客户端可能带的这类参数，
-    只透传其余查询参数（目前没有已知用途，留出扩展位）。
+    """appmirrord 现在按 session 维度隔离目标（多会话各自一份虚拟屏幕），
+    /stream 需要知道该连哪个 session 的 websockify 实例——但这个 session 标识
+    必须是本函数下面 app_mirror_stream 用已鉴权的路径参数显式拼上去的那个，
+    不能相信客户端 query 里可能带的 session（客户端可以伪造，会绕过会话归属
+    校验，读到别的会话的画面）。所以仍然要丢弃客户端传来的 session，只是丢的
+    理由从"appmirrord 不认识这个维度"变成了"这个维度必须由服务端而不是客户端
+    决定"。只透传其余查询参数（目前没有已知用途，留出扩展位）。
 
     同时必须丢弃 token：前端 getAuthedUrl 给这条 WS 地址拼的 ?token=<用户 bearer
     token>，只是给上面 authenticate_request 做服务端鉴权用的——那一步已经在
@@ -124,14 +128,25 @@ async def _passthrough(
     )
 
 
-async def _appmirrord_target_running(base: str, headers: dict[str, str]) -> bool:
+async def _appmirrord_target_running(
+    base: str, headers: dict[str, str], session_id: str
+) -> bool:
     """查一次 /internal/status，只取出 running 这一个布尔值——不透传
     exec/args/display 等其余字段，保持 /internal/* 仍然"不整体暴露给外部调用方"
     这条边界。查询失败（超时、appmirrord 恰好在自愈重启中）时按"没有运行"处理，
-    不阻塞 /health 本身返回。"""
+    不阻塞 /health 本身返回。
+
+    appmirrord 现在按 session 隔离目标（同一容器内可能同时有多份虚拟屏幕），
+    必须带上 session 才能查到这个会话自己的状态，否则会落到 appmirrord 那边
+    "session 参数缺省"的默认桶，在多会话场景下查到别的会话或者查不到任何东西。
+    """
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            resp = await client.get(f"{base}/internal/status", headers=headers)
+            resp = await client.get(
+                f"{base}/internal/status",
+                params={"session": session_id},
+                headers=headers,
+            )
     except httpx.HTTPError:
         return False
     if resp.status_code != 200:
@@ -150,7 +165,7 @@ async def app_mirror_health(
     health_resp = await _passthrough("GET", f"{base}/health", None, headers)
     if health_resp.status_code != 200:
         return health_resp
-    running = await _appmirrord_target_running(base, headers)
+    running = await _appmirrord_target_running(base, headers, session_id)
     try:
         payload = json.loads(bytes(health_resp.body))
     except (ValueError, TypeError):
@@ -178,10 +193,13 @@ async def app_mirror_stream(websocket: WebSocket, session_id: str) -> None:
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
         return
+    # session 必须是这里、用路径参数里已经鉴权过的 session_id 显式拼上去的
+    # 那个，不能采信 websocket.url.query 里客户端可能带的同名参数（那个已经
+    # 被 _strip_extra_params 丢弃）——appmirrord 现在按 session 隔离目标，
+    # 用客户端自己声明的 session 会绕过会话归属校验，读到别的会话的画面。
     query = _strip_extra_params(websocket.url.query or "")
-    ws_url = (
-        base.replace("http://", "ws://") + "/stream" + (f"?{query}" if query else "")
-    )
+    query = urlencode([("session", session_id), *parse_qsl(query)])
+    ws_url = base.replace("http://", "ws://") + "/stream" + f"?{query}"
 
     await websocket.accept()
     try:

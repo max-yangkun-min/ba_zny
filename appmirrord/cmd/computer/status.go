@@ -3,7 +3,7 @@ package main
 import "fmt"
 
 func cmdStatus(args []string) int {
-	resp, err := callStatus()
+	resp, err := callStatus(sessionID)
 	if err != nil {
 		die(err.Error())
 		return 1

@@ -49,7 +49,7 @@ func TestEnsureAliveRetriesWhileLaunchInFlight(t *testing.T) {
 		if n < 3 {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": map[string]string{"message": "已有一个 launch 请求正在处理中，请稍后重试"},
+				"error": apiErrorInfo{Message: "已有一个 launch 请求正在处理中，请稍后重试", Code: "launch_in_progress", Retryable: true},
 			})
 			return
 		}
@@ -82,8 +82,9 @@ func TestEnsureAliveDoesNotRetryGenuineConflict(t *testing.T) {
 		atomic.AddInt32(&callCount, 1)
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]string{
-				"message": "已有其他目标在运行: /opt/apps/bar/bin/bar []，请先处理旧目标再启动新的",
+			"error": apiErrorInfo{
+				Message: "已有其他目标在运行: /opt/apps/bar/bin/bar []，请先处理旧目标再启动新的",
+				Code:    "target_conflict",
 			},
 		})
 	})
@@ -119,12 +120,42 @@ func TestEnsureAliveGivesUpAfterMaxWaitOnPersistentInFlight(t *testing.T) {
 	pointAtFakeAppmirrord(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]string{"message": "已有一个 launch 请求正在处理中，请稍后重试"},
+			"error": apiErrorInfo{Message: "已有一个 launch 请求正在处理中，请稍后重试", Code: "launch_in_progress", Retryable: true},
 		})
 	})
 
 	if _, err := ensureAlive(); err == nil {
 		t.Fatal("第一个 launch 一直没跑完时，超过重试预算之后应该报错，不能无限等下去")
+	}
+}
+
+// TestEnsureAliveDoesNotRetryOnNonRetryableCapacityExceeded 负向用例：
+// capacity_exceeded 明确是不可重试的（不会随时间自愈，需要人工/其它 session
+// 让出容量），跟 launch_in_progress 必须区分对待——命中它应该立刻报错，
+// 不能被当成可重试的临时状态吞掉。
+func TestEnsureAliveDoesNotRetryOnNonRetryableCapacityExceeded(t *testing.T) {
+	seedCacheForEnsureAlive(t)
+
+	var callCount int32
+	pointAtFakeAppmirrord(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&callCount, 1)
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": apiErrorInfo{Message: "已达到并发目标上限(4)，请先关闭其他会话的电脑镜像", Code: "capacity_exceeded"},
+		})
+	})
+
+	start := time.Now()
+	_, err := ensureAlive()
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("capacity_exceeded 不可重试，应该报错")
+	}
+	if got := atomic.LoadInt32(&callCount); got != 1 {
+		t.Fatalf("不可重试的错误应该只调用一次，实际调用了 %d 次", got)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("不该重试的错误应该立刻返回，实际耗时 %v", elapsed)
 	}
 }
 

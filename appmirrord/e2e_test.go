@@ -1,8 +1,8 @@
 // e2e_test.go：端到端冒烟验证——真实 daemon（httptest 起在同进程内，走真实
-// HTTP）+ 真实编译出来的 computer CLI 二进制，配合桩程序（假 Xvnc/xdotool/import）
-// 跑通 launch/幂等/冲突拒绝/坐标越界/全部交互动词。真实 Xvnc/TigerVNC/xdotool/
-// ImageMagick 联调需要装了这套桌面协议栈的真实沙盒容器，这台开发机没有，已在
-// 真实沙盒容器里手工验证通过，见 tasks.md 任务 4 与 tasks-wp2-wp3.md 任务 9。
+// HTTP，globalActor 指向测试构造的 actor）+ 真实编译出来的 computer CLI 二进制，
+// 配合桩程序（假 Xvnc/xdotool/import）跑通 launch/幂等/冲突拒绝/坐标越界/
+// 全部交互动词。真实 Xvnc/TigerVNC/xdotool/ImageMagick 联调需要装了这套桌面
+// 协议栈的真实沙盒容器，这台开发机没有，已在真实沙盒容器里手工验证通过。
 package main
 
 import (
@@ -27,15 +27,22 @@ func buildComputerCLI(t *testing.T) string {
 	return bin
 }
 
-func startTestDaemon(t *testing.T) *httptest.Server {
+// startTestDaemon 起一个真实 HTTP server 承载 handleHealth/handleLaunch/
+// handleStatus/handleStream，并把 globalActor 指向新构造的测试 actor——
+// CLI 二进制通过 BLADE_APPMIRRORD 指向这个 server，走的是完整的
+// HTTP 请求/响应链路，不是直接函数调用。
+func startTestDaemon(t *testing.T, max, displayBase, wsPortBase int) (*httptest.Server, *daemonActor) {
 	t.Helper()
+	actor := newTestActor(t, max, displayBase, wsPortBase)
+	setGlobalActorForTest(actor)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handleHealth)
 	mux.HandleFunc("POST /internal/launch", handleLaunch)
 	mux.HandleFunc("GET /internal/status", handleStatus)
 	srv := httptest.NewServer(requireAuth("test-token", mux))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, actor
 }
 
 func runCLI(t *testing.T, bin string, env []string, args ...string) (stdout, stderr string, exitCode int) {
@@ -68,7 +75,7 @@ func TestEndToEndSmoke(t *testing.T) {
 	app := filepath.Join(root, "app.sh")
 	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
 
-	srv := startTestDaemon(t)
+	srv, actor := startTestDaemon(t, 4, 99, 16200)
 	bin := buildComputerCLI(t)
 
 	env := append(os.Environ(),
@@ -90,12 +97,10 @@ func TestEndToEndSmoke(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("launch 应该成功: stdout=%q stderr=%q", out, errOut)
 	}
-	targetMu.Lock()
-	firstPID := current.pid
-	targetMu.Unlock()
-	if firstPID == 0 {
-		t.Fatal("launch 后 daemon 侧应该记录到 pid")
+	if !testStatus(t, actor, "e2e-test").running {
+		t.Fatal("launch 后 daemon 侧应该记录到正在运行的目标")
 	}
+	firstDisplay := testStatus(t, actor, "e2e-test").display
 
 	// 3. status
 	out, _, code = runCLI(t, bin, env, "status")
@@ -108,11 +113,8 @@ func TestEndToEndSmoke(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("幂等 launch 应该成功: %s", errOut)
 	}
-	targetMu.Lock()
-	secondPID := current.pid
-	targetMu.Unlock()
-	if secondPID != firstPID {
-		t.Fatalf("幂等 launch 不应该拉起第二份进程: first=%d second=%d", firstPID, secondPID)
+	if got := testStatus(t, actor, "e2e-test").display; got != firstDisplay {
+		t.Fatalf("幂等 launch 不应该换一块显示器: first=%q second=%q", firstDisplay, got)
 	}
 
 	// 5. 冲突 launch：不同 args，已有目标在运行时应该拒绝
@@ -172,5 +174,61 @@ func TestEndToEndSmoke(t *testing.T) {
 	}
 	if _, err := os.Stat(shot); err != nil {
 		t.Fatalf("screenshot 应该落盘: %v", err)
+	}
+}
+
+// TestEndToEndMultiSession 是这次重写的核心验收场景：同一用户的两个并发
+// 会话（不同 BLADE_SESSION_ID）各自 launch 不同的应用，应该都成功拿到
+// 各自独立的虚拟屏幕（不同 display），互不阻塞、互不可见对方的状态——
+// 这在旧的单目标模型下是做不到的（第二个 session 会被"已有其他目标在运行"
+// 拒绝）。
+func TestEndToEndMultiSession(t *testing.T) {
+	root := setupStubEnv(t)
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+
+	srv, actor := startTestDaemon(t, 4, 150, 16300)
+	bin := buildComputerCLI(t)
+
+	envFor := func(sessionID string) []string {
+		return append(os.Environ(),
+			"BLADE_APPMIRRORD="+srv.URL,
+			"BLADE_SESSION_ID="+sessionID,
+			"BLADE_COMPUTER_CACHE="+filepath.Join(root, "cache-"+sessionID+".json"),
+		)
+	}
+
+	_, errOut, code := runCLI(t, bin, envFor("session-a"), "launch", "--exec", appA, "--width", "800", "--height", "600")
+	if code != 0 {
+		t.Fatalf("session-a launch 应该成功: %s", errOut)
+	}
+	_, errOut, code = runCLI(t, bin, envFor("session-b"), "launch", "--exec", appB, "--width", "1024", "--height", "768")
+	if code != 0 {
+		t.Fatalf("session-b launch 应该成功（不应该被 session-a 的目标挡住）: %s", errOut)
+	}
+
+	statusA := testStatus(t, actor, "session-a")
+	statusB := testStatus(t, actor, "session-b")
+	if !statusA.running || !statusB.running {
+		t.Fatalf("两个 session 都应该处于运行中: A=%+v B=%+v", statusA, statusB)
+	}
+	if statusA.display == statusB.display {
+		t.Fatalf("两个 session 应该拿到不同的 display，实际都是 %q", statusA.display)
+	}
+	if statusA.exec == statusB.exec {
+		t.Fatal("两个 session 应该各自记录自己的 exec，不应该串台")
+	}
+
+	// CLI 侧 status 也要各自只看到自己的目标，互不可见对方。
+	outA, _, code := runCLI(t, bin, envFor("session-a"), "status")
+	if code != 0 || !strings.Contains(outA, filepath.Base(appA)) || strings.Contains(outA, filepath.Base(appB)) {
+		t.Fatalf("session-a 的 status 应该只看到自己的目标: %q", outA)
+	}
+	outB, _, code := runCLI(t, bin, envFor("session-b"), "status")
+	if code != 0 || !strings.Contains(outB, filepath.Base(appB)) || strings.Contains(outB, filepath.Base(appA)) {
+		t.Fatalf("session-b 的 status 应该只看到自己的目标: %q", outB)
 	}
 }

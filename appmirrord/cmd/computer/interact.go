@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -43,7 +44,7 @@ func ensureAlive() (*cachedTarget, error) {
 	if cached == nil {
 		return nil, fmt.Errorf("本会话还没有 launch 过任何目标，先调用 computer launch --exec <path> [-- ARG...]")
 	}
-	req := launchRequest{Exec: cached.Exec, Args: cached.Args, Width: cached.Width, Height: cached.Height}
+	req := launchRequest{SessionID: sessionID, Exec: cached.Exec, Args: cached.Args, Width: cached.Width, Height: cached.Height}
 	deadline := time.Now().Add(launchInFlightMaxWait)
 	var resp *launchResponse
 	for {
@@ -51,10 +52,15 @@ func ensureAlive() (*cachedTarget, error) {
 		if err == nil {
 			break
 		}
-		// 只重试"正在处理中"这一种——它是唯一保证会自己收敛（第一个请求跑完
-		// 就会释放 launching 标记）的情况；"已有其他目标在运行"这类真实业务
-		// 冲突不会随时间自愈，重试只是在浪费这份预算，应该立刻如实报错。
-		if !strings.Contains(err.Error(), "正在处理中") || time.Now().After(deadline) {
+		// 只重试服务端标记为 retryable 的错误（比如"正在处理中"——它是唯一
+		// 保证会自己收敛的情况，第一个请求跑完就会释放占位标记）；"已有其他
+		// 目标在运行"这类真实业务冲突不会随时间自愈，重试只是在浪费这份
+		// 预算，应该立刻如实报错。判断依据是服务端返回的结构化 Code/
+		// Retryable 字段，不是对错误文案做字符串匹配——文案随时可能因为
+		// 措辞润色而改变，字符串匹配会随之静默失效。
+		var apiErr *apiErrorInfo
+		retryable := errors.As(err, &apiErr) && apiErr.Retryable
+		if !retryable || time.Now().After(deadline) {
 			return nil, fmt.Errorf("唤醒目标失败: %w", err)
 		}
 		time.Sleep(launchInFlightPollDelay)

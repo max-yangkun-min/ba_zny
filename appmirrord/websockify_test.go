@@ -7,129 +7,69 @@ import (
 	"time"
 )
 
-// setupWebsockifyStub 把 websockifyBin 换成一个只记录调用参数、然后常驻的桩程序，
-// 测试结束自动清理状态。
+// setupWebsockifyStub 把 websockifyBin 换成一个只记录调用参数、然后常驻的桩程序。
 func setupWebsockifyStub(t *testing.T, root string) (logFile string) {
 	t.Helper()
 	logFile = filepath.Join(root, "websockify-calls.log")
 	stub := filepath.Join(root, "stub-websockify.sh")
 	writeExecutable(t, stub, "#!/bin/sh\necho \"$@\" >> \""+logFile+"\"\nsleep 300\n")
 	websockifyBin = stub
-	t.Cleanup(func() {
-		websockifyMu.Lock()
-		if websockifyCmd != nil && websockifyCmd.Process != nil {
-			_ = websockifyCmd.Process.Kill()
-		}
-		websockifyCmd = nil
-		websockifyMu.Unlock()
-	})
 	return logFile
 }
 
-func TestEnsureWebsockifyIdempotent(t *testing.T) {
+// TestStartWebsockify 旧场景 TestEnsureWebsockifyIdempotent 里"幂等跳过"这条
+// 语义现在归 actor（同一个 sessionState 的 streamInfoReq 发现 websockifyCmd
+// 仍存活就直接复用，不重新调用 startWebsockify），startWebsockify 本身现在
+// 是无状态的纯拉起函数，每次调用都会真的起一个新进程——这条测试改成验证
+// startWebsockify 本身能正确拉起并返回可用的 cmd/exited。
+func TestStartWebsockify(t *testing.T) {
 	root := t.TempDir()
 	logFile := setupWebsockifyStub(t, root)
-	websockifyPort = "16080"
 
-	if err := ensureWebsockify(); err != nil {
-		t.Fatalf("首次 ensureWebsockify 应该成功: %v", err)
+	cmd, exited, err := startWebsockify("16080", 5999)
+	if err != nil {
+		t.Fatalf("startWebsockify 应该成功: %v", err)
 	}
-	websockifyMu.Lock()
-	firstPID := websockifyCmd.Process.Pid
-	websockifyMu.Unlock()
-
-	if err := ensureWebsockify(); err != nil {
-		t.Fatalf("重复 ensureWebsockify 应该成功: %v", err)
+	t.Cleanup(func() {
+		if cmd != nil && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	if cmd == nil || cmd.Process == nil {
+		t.Fatal("应该返回可用的 cmd")
 	}
-	websockifyMu.Lock()
-	secondPID := websockifyCmd.Process.Pid
-	websockifyMu.Unlock()
-	if secondPID != firstPID {
-		t.Fatalf("重复调用不应该拉起第二个 websockify 进程: first=%d second=%d", firstPID, secondPID)
+	if exited == nil {
+		t.Fatal("应该返回 exited channel")
 	}
 
 	calls, err := os.ReadFile(logFile)
 	if err != nil {
 		t.Fatalf("桩程序应该被调用过一次: %v", err)
 	}
-	lines := 0
-	for _, b := range calls {
-		if b == '\n' {
-			lines++
-		}
-	}
-	if lines != 1 {
-		t.Fatalf("桩程序应该只被拉起一次（幂等），实际记录了 %d 次调用: %s", lines, calls)
+	if string(calls) != "127.0.0.1:16080 127.0.0.1:5999\n" {
+		t.Fatalf("桩程序应该收到 listen/target 两个参数，实际记录：%q", calls)
 	}
 }
 
-func TestEnsureWebsockifySelfHealsAfterCrash(t *testing.T) {
+// TestStartWebsockifyExitedChannelClosesOnProcessDeath 验证 exited channel
+// 在进程真正退出后会被关闭——这是 actor.go 里"不重复调用 Wait()"设计的
+// 基础保证：调用方（actor 派生的 watcher goroutine）只能读这个 channel，
+// 不能自己再调一次 cmd.Wait()。
+func TestStartWebsockifyExitedChannelClosesOnProcessDeath(t *testing.T) {
 	root := t.TempDir()
-	logFile := setupWebsockifyStub(t, root)
-	websockifyPort = "16081"
+	setupWebsockifyStub(t, root)
 
-	if err := ensureWebsockify(); err != nil {
-		t.Fatalf("首次 ensureWebsockify 应该成功: %v", err)
+	cmd, exited, err := startWebsockify("16081", 5999)
+	if err != nil {
+		t.Fatalf("startWebsockify 应该成功: %v", err)
 	}
-	websockifyMu.Lock()
-	firstPID := websockifyCmd.Process.Pid
-	proc := websockifyCmd.Process
-	websockifyMu.Unlock()
-
-	if err := proc.Kill(); err != nil {
+	if err := cmd.Process.Kill(); err != nil {
 		t.Fatalf("杀死桩进程失败: %v", err)
 	}
-	// 等收尸 goroutine 跑完（cmd.Wait 返回后清空 websockifyCmd），
-	// 而不是固定 sleep 猜时间。
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		websockifyMu.Lock()
-		dead := websockifyCmd == nil
-		websockifyMu.Unlock()
-		if dead {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("等待桩进程被收尸超时，websockifyCmd 一直没被清空")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 
-	if err := ensureWebsockify(); err != nil {
-		t.Fatalf("崩溃后重新 ensureWebsockify 应该成功自愈: %v", err)
-	}
-	websockifyMu.Lock()
-	secondPID := websockifyCmd.Process.Pid
-	websockifyMu.Unlock()
-	if secondPID == firstPID {
-		t.Fatal("自愈应该拉起一个新进程，而不是复用已经死掉的 pid")
-	}
-
-	calls, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatalf("桩程序应该被调用过: %v", err)
-	}
-	lines := 0
-	for _, b := range calls {
-		if b == '\n' {
-			lines++
-		}
-	}
-	if lines != 2 {
-		t.Fatalf("崩溃前 1 次 + 自愈后 1 次，应该记录 2 次调用，实际 %d 次: %s", lines, calls)
-	}
-}
-
-func TestRfbPort(t *testing.T) {
-	orig := displayNum
-	t.Cleanup(func() { displayNum = orig })
-
-	displayNum = "99"
-	if got := rfbPort(); got != 5999 {
-		t.Fatalf("rfbPort() = %d, want 5999", got)
-	}
-	displayNum = "not-a-number"
-	if got := rfbPort(); got != 5999 {
-		t.Fatalf("非法 displayNum 应该回退到 99 号 display 的换算结果, got %d", got)
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("进程被杀死后，exited channel 应该在合理时间内关闭")
 	}
 }

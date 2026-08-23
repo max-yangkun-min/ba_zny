@@ -4,7 +4,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,8 +38,16 @@ func waitForPort(t *testing.T, port string) {
 	t.Fatalf("端口 %s 在超时前一直没起来", port)
 }
 
+// setGlobalActorForTest 把 handleStream/handleLaunch/handleStatus 依赖的
+// globalActor 换成测试构造的实例，测试结束不需要恢复（每个测试跑在同一个
+// 串行执行的包内，下一个用到 globalActor 的测试会自己重新赋值）。
+func setGlobalActorForTest(actor *daemonActor) {
+	globalActor = actor
+}
+
 func TestHandleStreamRejectsWhenNoTarget(t *testing.T) {
 	setupStubEnv(t)
+	setGlobalActorForTest(newTestActor(t, 4, 99, 16100))
 
 	srv := httptest.NewServer(http.HandlerFunc(handleStream))
 	defer srv.Close()
@@ -55,19 +62,42 @@ func TestHandleStreamRejectsWhenNoTarget(t *testing.T) {
 	}
 }
 
-func TestHandleStreamProxiesBytesBothWays(t *testing.T) {
-	root := setupStubEnv(t)
-	setupWebsockifyStub(t, root) // 桩进程只用来让 ensureWebsockify 认为"进程活着"
+// launchWithFakeUpstream 是本文件几条测试共用的搭建逻辑：起一个真实的
+// in-process WS server 顶替真实 websockify，把 slotPool 的 wsPortBase 设成
+// 这个 server 监听的端口（单 session、slot 0，wsPortFor(0)==wsPortBase），
+// 这样 actor 发布的 websockifyPort 会直接指向这个假 upstream；websockify
+// 桩程序本身只是个 sleep 300 的装饰进程，用来让 processAlive 判断为真，
+// 真正的字节流量走的是这个假 upstream。
+func launchWithFakeUpstream(t *testing.T, handler http.HandlerFunc) (root string, actor *daemonActor, upstreamPort string) {
+	t.Helper()
+	root = setupStubEnv(t)
+	setupWebsockifyStub(t, root)
 
-	// 用一个真实的 in-process WS server 顶替真实 websockify，绑到 websockifyPort，
-	// 验证 handleStream 双向转发字节不丢不改。
 	port := freeTCPPort(t)
-	websockifyPort = port
+	upstream := &http.Server{Addr: "127.0.0.1:" + port, Handler: http.HandlerFunc(handler)}
+	go upstream.ListenAndServe()
+	t.Cleanup(func() { _ = upstream.Close() })
+	waitForPort(t, port)
 
+	portNum, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor = newTestActor(t, 1, 99, portNum)
+	setGlobalActorForTest(actor)
+
+	app := root + "/app.sh"
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 失败: %v", err)
+	}
+	return root, actor, port
+}
+
+func TestHandleStreamProxiesBytesBothWays(t *testing.T) {
 	echoUpgrader := websocket.Upgrader{}
-	upstreamMux := http.NewServeMux()
 	received := make(chan string, 4)
-	upstreamMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	_, _, _ = launchWithFakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, err := echoUpgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -82,20 +112,10 @@ func TestHandleStreamProxiesBytesBothWays(t *testing.T) {
 			_ = conn.WriteMessage(mt, []byte("upstream-echo:"+string(data)))
 		}
 	})
-	upstream := &http.Server{Addr: "127.0.0.1:" + port, Handler: upstreamMux}
-	go upstream.ListenAndServe()
-	defer upstream.Close()
-	waitForPort(t, port)
-
-	app := filepath.Join(root, "app.sh")
-	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
-	if _, err := launchTarget(app, nil, 800, 600); err != nil {
-		t.Fatalf("launchTarget 失败: %v", err)
-	}
 
 	streamSrv := httptest.NewServer(http.HandlerFunc(handleStream))
 	defer streamSrv.Close()
-	wsURL := "ws" + strings.TrimPrefix(streamSrv.URL, "http")
+	wsURL := "ws" + strings.TrimPrefix(streamSrv.URL, "http") + "?session=s1"
 
 	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	if err != nil {
@@ -126,43 +146,21 @@ func TestHandleStreamProxiesBytesBothWays(t *testing.T) {
 }
 
 // TestHandleStreamClosesClientWhenUpstreamClosesFirst 真实复现过的 bug：
-// upstream（websockify）先断开时（目标被空闲回收、websockify 自身异常退出），
-// upstream->client 这路 pumpWS 先返回，但 client->upstream 那路仍然阻塞在
-// clientConn.ReadMessage() 上等浏览器发消息——浏览器什么都不知道，永远不会发，
-// handleStream 因此永久卡住，前端看到的是一条冻结但"看起来还连着"的死连接，
-// 收不到断开事件。修复后任一路先返回都要主动关掉两个连接，client 这边的读
-// 应该在很短时间内就收到断开，而不是无限期挂起。
+// upstream（websockify）先断开时，client->upstream 那路不能永久卡住，任一路
+// 先返回都要主动关掉两个连接。
 func TestHandleStreamClosesClientWhenUpstreamClosesFirst(t *testing.T) {
-	root := setupStubEnv(t)
-	setupWebsockifyStub(t, root)
-
-	port := freeTCPPort(t)
-	websockifyPort = port
-
-	// 上游一连上就立刻主动断开，模拟 websockify 先退出——不等 client 发任何消息。
 	echoUpgrader := websocket.Upgrader{}
-	upstreamMux := http.NewServeMux()
-	upstreamMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	_, _, _ = launchWithFakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, err := echoUpgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
 		conn.Close()
 	})
-	upstream := &http.Server{Addr: "127.0.0.1:" + port, Handler: upstreamMux}
-	go upstream.ListenAndServe()
-	defer upstream.Close()
-	waitForPort(t, port)
-
-	app := filepath.Join(root, "app.sh")
-	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
-	if _, err := launchTarget(app, nil, 800, 600); err != nil {
-		t.Fatalf("launchTarget 失败: %v", err)
-	}
 
 	streamSrv := httptest.NewServer(http.HandlerFunc(handleStream))
 	defer streamSrv.Close()
-	wsURL := "ws" + strings.TrimPrefix(streamSrv.URL, "http")
+	wsURL := "ws" + strings.TrimPrefix(streamSrv.URL, "http") + "?session=s1"
 
 	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	if err != nil {
@@ -188,19 +186,11 @@ func TestHandleStreamClosesClientWhenUpstreamClosesFirst(t *testing.T) {
 
 // TestHandleStreamTouchesBusyOnFrameTraffic 真实复现过的问题：idleReaper 只认
 // launch/status 调用，人在「电脑镜像」面板里围观/操作产生的是持续的 WS 帧
-// 流量，不经过这两个接口。不 touch 的话，一段没人调用 computer CLI 但确实
-// 有人在盯着画面操作的时间超过 idleTimeout，会被当成空闲直接回收掉目标，
-// 用户操作到一半画面突然消失。验证 /stream 转发帧确实会刷新 lastBusy。
+// 流量，不经过这两个接口。验证 /stream 转发帧确实会刷新这个 session 的
+// lastBusyMs（新模型下按 session 各自维护，不是旧代码的全局 lastBusy）。
 func TestHandleStreamTouchesBusyOnFrameTraffic(t *testing.T) {
-	root := setupStubEnv(t)
-	setupWebsockifyStub(t, root)
-
-	port := freeTCPPort(t)
-	websockifyPort = port
-
 	echoUpgrader := websocket.Upgrader{}
-	upstreamMux := http.NewServeMux()
-	upstreamMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	_, actor, _ := launchWithFakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, err := echoUpgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -214,20 +204,10 @@ func TestHandleStreamTouchesBusyOnFrameTraffic(t *testing.T) {
 			_ = conn.WriteMessage(mt, data)
 		}
 	})
-	upstream := &http.Server{Addr: "127.0.0.1:" + port, Handler: upstreamMux}
-	go upstream.ListenAndServe()
-	defer upstream.Close()
-	waitForPort(t, port)
-
-	app := filepath.Join(root, "app.sh")
-	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
-	if _, err := launchTarget(app, nil, 800, 600); err != nil {
-		t.Fatalf("launchTarget 失败: %v", err)
-	}
 
 	streamSrv := httptest.NewServer(http.HandlerFunc(handleStream))
 	defer streamSrv.Close()
-	wsURL := "ws" + strings.TrimPrefix(streamSrv.URL, "http")
+	wsURL := "ws" + strings.TrimPrefix(streamSrv.URL, "http") + "?session=s1"
 
 	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	if err != nil {
@@ -235,9 +215,15 @@ func TestHandleStreamTouchesBusyOnFrameTraffic(t *testing.T) {
 	}
 	defer clientConn.Close()
 
-	// 故意把 lastBusy 拨回很久以前，模拟"距上次 launch/status 调用已经很久"
+	// 故意把 lastBusyMs 拨回很久以前，模拟"距上次 launch/status 调用已经很久"
 	// 这个真实会发生的状态——此时唯一的活跃信号就是这条 /stream 连接本身。
-	lastBusy.Store(time.Now().Add(-time.Hour).UnixMilli())
+	// 通过 touchBusyReq 消息去改（不直接从测试 goroutine 写 actor 内部字段，
+	// 避免跟 actor 自己的 goroutine 产生数据竞争）。
+	reply := make(chan statusReply, 1)
+	actor.inbox <- statusReq{sessionID: "s1", reply: reply}
+	<-reply // 确保上面 launch 产生的状态已经落地，再直接操作内部字段前先同步一次
+
+	setLastBusyFarInThePast(t, actor, "s1")
 
 	if err := clientConn.WriteMessage(websocket.TextMessage, []byte("ping")); err != nil {
 		t.Fatalf("写消息失败: %v", err)
@@ -246,7 +232,41 @@ func TestHandleStreamTouchesBusyOnFrameTraffic(t *testing.T) {
 		t.Fatalf("读回程消息失败: %v", err)
 	}
 
-	if age := time.Now().UnixMilli() - lastBusy.Load(); age > 5000 {
-		t.Fatalf("转发过帧之后 lastBusy 应该被刷新到最近，实际距今 %dms", age)
+	// 帧转发之后立刻查一次 status（跟 /stream 的 touchBusyAsync 走的是同一个
+	// actor.inbox，天然排在它后面处理，不需要额外 sleep 等待）。
+	reply2 := make(chan statusReply, 1)
+	actor.inbox <- statusReq{sessionID: "s1", reply: reply2}
+	<-reply2
+
+	if age := time.Now().UnixMilli() - readLastBusyMs(t, actor, "s1"); age > 5000 {
+		t.Fatalf("转发过帧之后 lastBusyMs 应该被刷新到最近，实际距今 %dms", age)
 	}
+}
+
+// setLastBusyFarInThePast/readLastBusyMs：白盒读写 actor 内部 sessionState
+// 未导出字段，统一走 runOnActor（见 app_test.go）在 actor 自己的 goroutine
+// 里执行，不直接从测试 goroutine 触碰 actor.targets——/stream 转发帧的
+// goroutine 会通过 touchBusyAsync 并发写这个字段，直接读写会被 -race 抓到。
+func setLastBusyFarInThePast(t *testing.T, actor *daemonActor, sessionID string) {
+	t.Helper()
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets[sessionID]
+		if s == nil {
+			t.Fatalf("session %s 应该已经存在", sessionID)
+		}
+		s.lastBusyMs = time.Now().Add(-time.Hour).UnixMilli()
+	})
+}
+
+func readLastBusyMs(t *testing.T, actor *daemonActor, sessionID string) int64 {
+	t.Helper()
+	var ms int64
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets[sessionID]
+		if s == nil {
+			t.Fatalf("session %s 应该已经存在", sessionID)
+		}
+		ms = s.lastBusyMs
+	})
+	return ms
 }
