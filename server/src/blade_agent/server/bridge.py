@@ -70,6 +70,7 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
         "llm:content:delta",
         "llm:stream:reset",
         "llm:tool_call:created",
+        "llm:tool_call:arguments:delta",
         "llm:response:done",
         "tool:result:delta",
         "tool:result:done",
@@ -96,19 +97,30 @@ _RAW_FORWARDED_EVENTS = frozenset(
     }
 )
 _STREAM_DELTA_EVENTS = frozenset(
-    {"llm:thinking:delta", "llm:content:delta", "tool:result:delta"}
+    {
+        "llm:thinking:delta",
+        "llm:content:delta",
+        "llm:tool_call:arguments:delta",
+        "tool:result:delta",
+    }
 )
 _TOKEN_OVERLAY_EVENTS = frozenset(
     {
         "llm:thinking:delta",
         "llm:content:delta",
-        "llm:tool_call:created",
+        "llm:tool_call:arguments:delta",
         "tool:result:delta",
     }
 )
 _FILE_OP_ACTIONS = frozenset({"Write", "Edit", "MultiEdit"})
 _FILE_OP_CONTENT_PREVIEW_LIMIT = 200_000
-_AGENT_BOARD_FILE_OP_EVENTS = frozenset({"llm:tool_call:created", "llm:response:done"})
+_AGENT_BOARD_FILE_OP_EVENTS = frozenset(
+    {
+        "llm:tool_call:created",
+        "llm:tool_call:arguments:delta",
+        "llm:response:done",
+    }
+)
 # Five visible updates per second keep text perceptibly streaming while avoiding
 # tiny Socket.IO packets that dominate event-loop scheduling under concurrency.
 _RAW_EVENT_FLUSH_INTERVAL = 0.2
@@ -515,7 +527,11 @@ class SocketBridge(EventHandler):
             payload = dict(event.payload)
             payload["_ba_observed_monotonic_ns"] = time.monotonic_ns()
             return {"type": event.type, "payload": payload}
-        if event.type in ("llm:tool_call:created", "tool:approval:required"):
+        if event.type in (
+            "llm:tool_call:created",
+            "llm:tool_call:arguments:delta",
+            "tool:approval:required",
+        ):
             payload = dict(event.payload)
             tool_name = self._tool_name_from_event_payload(payload)
             if tool_name:
@@ -739,7 +755,10 @@ class SocketBridge(EventHandler):
             project = self._get_agent_board_project(event.session_id or self.session_id)
             if project is None:
                 return
-            if event.type == "llm:tool_call:created":
+            if event.type in (
+                "llm:tool_call:created",
+                "llm:tool_call:arguments:delta",
+            ):
                 payloads = self._agent_board_file_op_payloads_from_partial(event, project)
             else:
                 payloads = self._agent_board_file_op_payloads_from_response(event)

@@ -604,7 +604,7 @@ def test_socket_bridge_stream_reset_drops_agent_board_partial_state() -> None:
 
 def _write_tool_call_event(arguments_delta: str, tool_call_id: str) -> Event:
     return Event(
-        type="llm:tool_call:created",
+        type="llm:tool_call:arguments:delta",
         session_id="session-1",
         payload={
             "loop_name": "root",
@@ -614,6 +614,99 @@ def _write_tool_call_event(arguments_delta: str, tool_call_id: str) -> Event:
             "arguments_delta": arguments_delta,
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_first_subscription_replays_tool_call_events_in_wire_order() -> None:
+    class _ReplaySocketServer(_FakeSocketServer):
+        async def emit(
+            self,
+            event: str,
+            payload: dict[str, object],
+            room: str | None = None,
+            to: str | None = None,
+        ) -> None:
+            self.emitted.append((event, payload, to or room))
+
+        async def leave_room(self, sid: str, room: str) -> None:
+            pass
+
+        async def enter_room(self, sid: str, room: str) -> None:
+            pass
+
+    sio = _ReplaySocketServer()
+    bridge = SocketBridge(sio, "session-1")
+    for event_type, payload in [
+        ("loop:turn", {"loop_name": "root"}),
+        (
+            "llm:tool_call:created",
+            {
+                "loop_name": "root",
+                "index": 0,
+                "id": "call-1",
+                "function": {"name": "Write", "arguments": ""},
+            },
+        ),
+        (
+            "llm:tool_call:arguments:delta",
+            {
+                "loop_name": "root",
+                "index": 0,
+                "id": "call-1",
+                "function": {"name": "Write"},
+                "arguments_delta": "{}",
+            },
+        ),
+        (
+            "llm:response:done",
+            {
+                "loop_name": "root",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "function": {"name": "Write", "arguments": "{}"},
+                    }
+                ],
+            },
+        ),
+    ]:
+        bridge.on_event(
+            Event(type=event_type, session_id="session-1", payload=payload)
+        )
+
+    buffered = bridge.get_event_buffer()
+    assert bridge._is_token_overlay_event(buffered[1]) is False
+    assert bridge._is_token_overlay_event(buffered[2]) is True
+    await bridge.replay_and_subscribe("sid-1", "session-1")
+
+    replayed = [
+        raw_event
+        for event, batch, target in sio.emitted
+        if event == "turn:events" and target == "sid-1"
+        for raw_event in batch["events"]
+    ]
+    assert [item["type"] for item in replayed] == [
+        "loop:turn",
+        "llm:tool_call:created",
+        "llm:tool_call:arguments:delta",
+        "llm:response:done",
+    ]
+    assert [item["stream_sequence"] for item in replayed] == [1, 2, 3, 4]
+
+    await bridge.replay_and_subscribe(
+        "sid-without-tokens", "session-1", stream_tokens=False
+    )
+    semantic_replay = [
+        raw_event
+        for event, batch, target in sio.emitted
+        if event == "turn:events" and target == "sid-without-tokens"
+        for raw_event in batch["events"]
+    ]
+    assert [item["type"] for item in semantic_replay] == [
+        "loop:turn",
+        "llm:tool_call:created",
+        "llm:response:done",
+    ]
 
 
 def test_agent_board_partial_preview_replaces_instead_of_appending_after_reset(

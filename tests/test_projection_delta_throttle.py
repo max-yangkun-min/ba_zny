@@ -114,7 +114,7 @@ def test_tool_call_argument_deltas_merge_within_flush_window() -> None:
 
     def arg_delta(delta: str) -> Event:
         return event(
-            "llm:tool_call:created",
+            "llm:tool_call:arguments:delta",
             seconds=1,
             payload={"loop_name": "root", "id": "call_1", "arguments_delta": delta},
         )

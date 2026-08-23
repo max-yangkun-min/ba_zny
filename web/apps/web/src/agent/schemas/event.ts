@@ -13,6 +13,16 @@ export interface ToolCallCreated {
   }
 }
 
+export interface ToolCallArgumentsDelta {
+  index: number
+  id: string
+  loop_name?: string
+  function: {
+    name: string
+  }
+  arguments_delta: string
+}
+
 export interface ToolResultDone {
   tool_call_id: string
   loop_name?: string

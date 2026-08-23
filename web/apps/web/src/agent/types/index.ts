@@ -17,6 +17,7 @@ export type {
 } from "../schemas/projection"
 export type {
   ContentDelta,
+  ToolCallArgumentsDelta,
   ToolCallCreated,
   ToolResultDelta,
   ToolResultDone,

@@ -337,13 +337,16 @@ class ProjectionBuilder:
                 str(payload.get("content") or ""),
             )
 
+        if event_type == "llm:tool_call:arguments:delta" or (
+            event_type == "llm:tool_call:created" and "arguments_delta" in payload
+        ):
+            delta = str(payload.get("arguments_delta") or "")
+            tool_call_id = str(payload.get("id") or "")
+            if delta and tool_call_id:
+                return self._buffer_stream_delta(state, "tool_args", tool_call_id, delta)
+            return None
+
         if event_type == "llm:tool_call:created":
-            if "arguments_delta" in payload:
-                delta = str(payload.get("arguments_delta") or "")
-                tool_call_id = str(payload.get("id") or "")
-                if delta and tool_call_id:
-                    return self._buffer_stream_delta(state, "tool_args", tool_call_id, delta)
-                return None
             self._upsert_tool_call(
                 state,
                 tool_call_id=str(payload.get("id") or ""),
@@ -809,7 +812,9 @@ class ProjectionBuilder:
             return True
         if event_type == "tool:result:delta":
             return True
-        return event_type == "llm:tool_call:created" and "arguments_delta" in payload
+        return event_type == "llm:tool_call:arguments:delta" or (
+            event_type == "llm:tool_call:created" and "arguments_delta" in payload
+        )
 
     def _buffer_stream_delta(
         self,

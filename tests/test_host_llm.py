@@ -1410,7 +1410,9 @@ async def test_complete_streams_tool_call_argument_deltas(
                 name="Write",
                 arguments="{",
             ),
-            _fake_tool_chunk(arguments='"file_path":"demo.py",'),
+            # Some compatible providers repeat the function name on later chunks.
+            # The semantic created callback must still fire only once per index.
+            _fake_tool_chunk(name="Write", arguments='"file_path":"demo.py",'),
             _fake_tool_chunk(arguments='"content":"print(1)"}'),
             _fake_tool_chunk(arguments="", finish_reason="tool_calls"),
         ],

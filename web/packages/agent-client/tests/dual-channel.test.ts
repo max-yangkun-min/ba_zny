@@ -110,6 +110,102 @@ describe("双通道等价性", () => {
     expect(legacy[0].tool_calls[0].display_name).toBe("Bash")
   })
 
+  it("独立 arguments delta 与历史完整参数生成相同工具调用", async () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "tool-args-turn" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          index: 0,
+          id: "call-1",
+          function: { name: "Write", arguments: "" },
+        },
+      },
+      ...['{"file_path":', '"demo.py"}'].map((arguments_delta) => ({
+        type: "llm:tool_call:arguments:delta",
+        payload: {
+          loop_name: "root",
+          index: 0,
+          id: "call-1",
+          function: { name: "Write" },
+          arguments_delta,
+        },
+      })),
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          tool_calls: [
+            {
+              id: "call-1",
+              function: { name: "Write", arguments: '{"file_path":"demo.py"}' },
+            },
+          ],
+        },
+      },
+    ])
+    const streamed = [...updates]
+      .reverse()
+      .find((update) => update.kind === "upsert" && update.turn.turn_id === "tool-args-turn")
+    if (!streamed || streamed.kind !== "upsert") throw new Error("missing streamed turn")
+
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const historical = projectHistory([
+      {
+        id: "tool-args-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call-1",
+              function: { name: "Write", arguments: '{"file_path":"demo.py"}' },
+            },
+          ],
+        },
+      },
+    ] as never)[0]
+
+    expect(streamed.turn.tool_calls[0]).toMatchObject({
+      id: historical?.tool_calls[0]?.id,
+      tool_name: historical?.tool_calls[0]?.tool_name,
+      arguments: historical?.tool_calls[0]?.arguments,
+    })
+    expect(streamed.turn.tool_calls).toHaveLength(1)
+  })
+
+  it("继续接受旧 created 事件承载的 arguments delta", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "legacy-turn" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "legacy-call",
+          function: { name: "Write", arguments: "" },
+        },
+      },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "legacy-call",
+          function: { name: "Write" },
+          arguments_delta: "{}",
+        },
+      },
+    ])
+    const final = [...updates]
+      .reverse()
+      .find((update) => update.kind === "upsert" && update.turn.turn_id === "legacy-turn")
+    if (!final || final.kind !== "upsert") throw new Error("missing legacy turn")
+    expect(final.turn.tool_calls).toHaveLength(1)
+    expect(final.turn.tool_calls[0]?.arguments).toBe("{}")
+  })
+
   it("Context 实时事件与 REST 历史生成深度相同的 projection", async () => {
     const entry = {
       id: "context-1",

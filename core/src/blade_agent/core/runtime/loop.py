@@ -669,12 +669,17 @@ async def agent_loop(
                 )
 
             def _on_tool_call_created(tool_call: Any) -> None:
+                payload = _to_payload(tool_call)
                 emit(
                     handler,
-                    "llm:tool_call:created",
+                    (
+                        "llm:tool_call:arguments:delta"
+                        if "arguments_delta" in payload
+                        else "llm:tool_call:created"
+                    ),
                     context.session_id,
                     loop_name=context.loop_name,
-                    **_to_payload(tool_call),
+                    **payload,
                 )
 
             if hook_runner is not None and hook_ctx is not None:

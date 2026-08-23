@@ -281,6 +281,7 @@ export type {
   LlmResponseDone,
   SessionStatusEvent,
   SystemError,
+  ToolCallArgumentsDelta,
   ToolCallCreated,
   ToolResultDelta,
   ToolResultDone,

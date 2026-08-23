@@ -215,6 +215,8 @@ export class ClientProjectionBuilder {
         return this.syncPatch(state)
       case "llm:tool_call:created":
         return this.onToolCallCreated(state, payload)
+      case "llm:tool_call:arguments:delta":
+        return this.onToolCallArgumentsDelta(state, payload)
       case "llm:response:done":
         return this.onResponseDone(state, loopId, payload)
       case "tool:result:delta":
@@ -572,20 +574,26 @@ export class ClientProjectionBuilder {
     state: TurnState,
     payload: Record<string, unknown>,
   ): ProjectionUpdate[] | null {
+    // Compatibility with servers that used created for argument fragments.
     if ("arguments_delta" in payload) {
-      const delta = String(payload.arguments_delta ?? "")
-      const toolCallId = String(payload.id ?? "")
-      if (delta && toolCallId) {
-        appendToolCallArguments(state, toolCallId, delta)
-        return this.syncPatch(state)
-      }
-      return null
+      return this.onToolCallArgumentsDelta(state, payload)
     }
     const toolCallId = String(payload.id ?? "")
     const toolName = toolNameFromPayload(payload)
     const displayName = String(payload.display_name ?? "") || this.displayNameResolver(toolName)
     const args = toolArgsFromPayload(payload)
     upsertToolCall(state, toolCallId, toolName, displayName, args)
+    return this.syncPatch(state)
+  }
+
+  private onToolCallArgumentsDelta(
+    state: TurnState,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const delta = String(payload.arguments_delta ?? "")
+    const toolCallId = String(payload.id ?? "")
+    if (!delta || !toolCallId) return null
+    appendToolCallArguments(state, toolCallId, delta)
     return this.syncPatch(state)
   }
 

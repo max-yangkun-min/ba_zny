@@ -705,7 +705,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         reasoning_details: list[dict[str, Any]] = []
-        tool_calls_acc: dict[int, dict[str, str]] = {}
+        tool_calls_acc: dict[int, dict[str, Any]] = {}
         usage: CompletionUsage | None = None
         finish_reason: str | None = None
 
@@ -779,6 +779,8 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                     "id": "",
                                     "name": "",
                                     "arguments": "",
+                                    "created": False,
+                                    "pending_argument_deltas": [],
                                 }
                             acc = tool_calls_acc[index]
                             tool_call_id = _stream_field(tool_call_delta, "id")
@@ -789,23 +791,32 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                 function_name = _stream_field(function, "name")
                                 if function_name:
                                     acc["name"] = str(function_name)
-                                    if on_tool_call_created:
-                                        on_tool_call_created(
-                                            ChoiceDeltaToolCall(
-                                                index=index,
-                                                id=acc["id"],
-                                                type="function",
-                                                function=ChoiceDeltaToolCallFunction(
-                                                    name=acc["name"],
-                                                    arguments="",
-                                                ),
-                                            )
-                                        )
                                 function_arguments = _stream_field(function, "arguments")
                                 if function_arguments:
                                     arguments_delta = str(function_arguments)
                                     acc["arguments"] += arguments_delta
-                                    if on_tool_call_created:
+                                    acc["pending_argument_deltas"].append(arguments_delta)
+                            if (
+                                not acc["created"]
+                                and acc["id"]
+                                and acc["name"]
+                            ):
+                                if on_tool_call_created:
+                                    on_tool_call_created(
+                                        ChoiceDeltaToolCall(
+                                            index=index,
+                                            id=acc["id"],
+                                            type="function",
+                                            function=ChoiceDeltaToolCallFunction(
+                                                name=acc["name"],
+                                                arguments="",
+                                            ),
+                                        )
+                                    )
+                                acc["created"] = True
+                            if acc["created"]:
+                                if on_tool_call_created:
+                                    for arguments_delta in acc["pending_argument_deltas"]:
                                         on_tool_call_created(
                                             {
                                                 "index": index,
@@ -817,6 +828,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                                 "arguments_delta": arguments_delta,
                                             }
                                         )
+                                acc["pending_argument_deltas"].clear()
             except APIError as exc:
                 if not _is_provider_empty_stream_error(exc):
                     _raise_if_image_input_unsupported(exc, profile)

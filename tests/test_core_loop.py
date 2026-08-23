@@ -298,17 +298,19 @@ async def test_agent_loop_emits_streaming_tool_call_argument_deltas() -> None:
     )
 
     assert result.output == "完成"
-    tool_events = [
+    created_events = [
         event for event in recorder.events if event.type == "llm:tool_call:created"
     ]
-    assert tool_events[0].payload["id"] == "call-1"
-    assert tool_events[0].payload["function"]["name"] == "Write"
-    deltas = [
-        event.payload["arguments_delta"]
-        for event in tool_events
-        if "arguments_delta" in event.payload
+    assert len(created_events) == 1
+    assert created_events[0].payload["id"] == "call-1"
+    assert created_events[0].payload["function"]["name"] == "Write"
+    delta_events = [
+        event
+        for event in recorder.events
+        if event.type == "llm:tool_call:arguments:delta"
     ]
-    assert "".join(deltas) == arguments
+    assert all(event.payload["id"] == "call-1" for event in delta_events)
+    assert "".join(event.payload["arguments_delta"] for event in delta_events) == arguments
     response_event = next(
         event for event in recorder.events if event.type == "llm:response:done"
     )

@@ -359,7 +359,7 @@ def test_projection_builder_streams_tool_call_argument_delta() -> None:
 
     patch = builder.on_event(
         event(
-            "llm:tool_call:created",
+            "llm:tool_call:arguments:delta",
             seconds=2,
             payload={
                 "loop_name": "root",
@@ -372,7 +372,7 @@ def test_projection_builder_streams_tool_call_argument_delta() -> None:
     assert isinstance(patch, PatchEnvelope)
     patch = builder.on_event(
         event(
-            "llm:tool_call:created",
+            "llm:tool_call:arguments:delta",
             seconds=3,
             payload={
                 "loop_name": "root",
