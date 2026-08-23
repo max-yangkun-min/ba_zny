@@ -324,6 +324,40 @@ func TestActorIdleReapOnlyAffectsExpiredSessions(t *testing.T) {
 	}
 }
 
+// TestActorIdleReapExemptsSessionWithActiveStream 真实存在的坑（Codex review
+// 指出）：用户开着「电脑镜像」面板盯着一块长时间没变化的静态画面看，RFB 帧
+// /输入事件都不会触发 lastBusyMs 刷新——跟 findEvictionCandidate 挑驱逐候选
+// 用的是同一条"activeStreams > 0 就跳过"豁免规则，reapIdle 也要遵守，不能因为
+// lastBusyMs 长期没被 touch 就把用户正看着的目标连带杀掉（可能丢未保存状态）。
+func TestActorIdleReapExemptsSessionWithActiveStream(t *testing.T) {
+	root := setupStubEnv(t)
+	origTimeout := idleTimeout
+	idleTimeout = time.Minute
+	t.Cleanup(func() { idleTimeout = origTimeout })
+
+	actor := newTestActor(t, 4, 200, 16441)
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("session a launch 应该成功: %v", err)
+	}
+
+	// lastBusyMs 拨到很久以前（模拟长时间没有新交互/画面变化），但标记成
+	// 有人正开着 /stream 在看。
+	setLastBusyAt(t, actor, "a", time.Now().Add(-2*idleTimeout))
+	markActiveStream(t, actor, "a")
+
+	actor.inbox <- idleTickMsg{now: time.Now()}
+
+	// 没有确定性的"不会发生"信号，用短暂等待代替；到点还在跑就算通过。
+	time.Sleep(300 * time.Millisecond)
+	if !testStatus(t, actor, "a").running {
+		t.Fatal("session a 有活跃 /stream 连接，不该被 idle reap 回收")
+	}
+}
+
 // TestActorCapacityExceededReturnsStructuredError 池子灌满之后，新 session
 // 应该收到结构化的 capacity_exceeded 错误；已经在池子里的 session 幂等
 // 复用不受影响。

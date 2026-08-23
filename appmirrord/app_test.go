@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -515,11 +516,12 @@ func TestLaunchCleansUpDisplayWhenCommandFailsToStart(t *testing.T) {
 	}
 }
 
-// TestLaunchKillsProcessGroupWhenLauncherExitsDuringGrace 真实复现过的另一半
-// （旧场景：TestLaunchTargetKillsProcessGroupWhenLauncherExitsDuringGrace）：
-// 不少桌面启动器自己会先 fork 出真正的 GUI 子进程再退出，Setpgid 建的进程组
-// 不会因为这个直接子进程退出就跟着消失。
-func TestLaunchKillsProcessGroupWhenLauncherExitsDuringGrace(t *testing.T) {
+// TestLaunchSucceedsWhenLauncherForksAndExitsDuringGrace 真实存在的坑
+// （Codex review 指出）：不少桌面启动器会在宽限期内就先 fork 出真正的 GUI
+// 子进程、自己随即退出——这是正常的交接，不是失败。旧实现只要直接子进程一
+// 退出就判失败、杀掉整个进程组，连刚交接成功的子进程也杀了。现在这种场景
+// 应该判定 launch 成功，子进程留在原地继续跑，status 也要报告 running。
+func TestLaunchSucceedsWhenLauncherForksAndExitsDuringGrace(t *testing.T) {
 	root := setupStubEnv(t)
 	actor := newTestActor(t, 4, 99, 16007)
 	app := filepath.Join(root, "launcher.sh")
@@ -528,34 +530,24 @@ func TestLaunchKillsProcessGroupWhenLauncherExitsDuringGrace(t *testing.T) {
 		"(while true; do date +%s > '"+markerFile+"'; sleep 0.05; done) </dev/null >/dev/null 2>&1 &\n"+
 		"exit 0\n")
 
-	_, err := testLaunch(t, actor, "s1", app, nil, 800, 600)
-	if err == nil {
-		t.Fatal("launcher 在宽限期内退出应该报错")
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("启动器在宽限期内 fork 子进程后退出，launch 应该判定成功: %v", err)
+	}
+	killLingeringSessionProcessGroup(t, actor, "s1")
+
+	if !testStatus(t, actor, "s1").running {
+		t.Fatal("进程组里 fork 出来的子进程还活着，status 应该报告 running")
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	var lastMtime time.Time
-	stableSince := time.Time{}
-	for time.Now().Before(deadline) {
-		info, statErr := os.Stat(markerFile)
-		if statErr == nil {
-			if !info.ModTime().Equal(lastMtime) {
-				lastMtime = info.ModTime()
-				stableSince = time.Now()
-			} else if !stableSince.IsZero() && time.Since(stableSince) > 300*time.Millisecond {
-				return
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatal("launcher 退出后，它 fork 出来的子进程应该被一并杀掉，但标记文件一直在更新")
+	assertMarkerFileStillAdvancing(t, markerFile)
 }
 
-// TestLaunchKillsProcessGroupWhenLauncherExitsAfterGrace 上一个测试的另一半
-// 场景（旧场景：TestLaunchTargetKillsProcessGroupWhenLauncherExitsAfterGrace）：
-// 启动器扛过宽限期（判定为启动成功）之后才 fork 出真正的 GUI 子进程再退出，
-// 走的是"目标自然退出"清理路径，子进程也要被一并杀掉。
-func TestLaunchKillsProcessGroupWhenLauncherExitsAfterGrace(t *testing.T) {
+// TestLaunchSucceedsWhenLauncherForksAndExitsAfterGrace 上一个测试的另一半
+// 场景：启动器扛过宽限期（判定为启动成功）之后才 fork 出真正的 GUI 子进程
+// 再退出——直接子进程的退出交给 handleTargetExited 收尾，同样要先看进程组
+// 是否还有人活着，不能因为"已经过了宽限期"就换一套判定标准；子进程应该
+// 继续跑，status 应该一直报告 running，不能被当成"目标自然退出"回收掉。
+func TestLaunchSucceedsWhenLauncherForksAndExitsAfterGrace(t *testing.T) {
 	root := setupStubEnv(t)
 	actor := newTestActor(t, 4, 99, 16008)
 	app := filepath.Join(root, "launcher.sh")
@@ -568,25 +560,62 @@ func TestLaunchKillsProcessGroupWhenLauncherExitsAfterGrace(t *testing.T) {
 	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
 		t.Fatalf("launcher 扛过宽限期，launch 应该成功: %v", err)
 	}
+	killLingeringSessionProcessGroup(t, actor, "s1")
 
-	waitUntil(t, 3*time.Second, func() bool { return !testStatus(t, actor, "s1").running })
+	// 给直接子进程（launcher 自己）足够时间在宽限期之后自然退出、走完
+	// handleTargetExited 的收尾判断。
+	time.Sleep(500 * time.Millisecond)
 
-	deadline := time.Now().Add(2 * time.Second)
-	var lastMtime time.Time
-	stableSince := time.Time{}
-	for time.Now().Before(deadline) {
-		info, statErr := os.Stat(markerFile)
-		if statErr == nil {
-			if !info.ModTime().Equal(lastMtime) {
-				lastMtime = info.ModTime()
-				stableSince = time.Now()
-			} else if !stableSince.IsZero() && time.Since(stableSince) > 300*time.Millisecond {
-				return
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
+	if !testStatus(t, actor, "s1").running {
+		t.Fatal("launcher 扛过宽限期后才 fork 子进程再退出，进程组里子进程还活着，status 不该变成 not running")
 	}
-	t.Fatal("launcher 扛过宽限期后才 fork 子进程再退出，子进程应该被一并杀掉，但标记文件一直在更新")
+
+	assertMarkerFileStillAdvancing(t, markerFile)
+}
+
+// killLingeringSessionProcessGroup 这两个测试验证的就是"子进程被 fork 出来后
+// 存活、不受直接子进程退出影响"，测试本身结束时不会有任何自动机制去收拾这个
+// 还活着的进程组（真实场景里要么用户主动关掉、要么下次 launch 换目标时才会
+// 被替换掉）——测试跑完自己善后，不然 -count>1 反复跑会越攒越多孤儿循环。
+func killLingeringSessionProcessGroup(t *testing.T, actor *daemonActor, sessionID string) {
+	t.Helper()
+	t.Cleanup(func() {
+		var pid int
+		runOnActor(t, actor, func(a *daemonActor) {
+			if s := a.targets[sessionID]; s != nil && s.cmd != nil && s.cmd.Process != nil {
+				pid = s.cmd.Process.Pid
+			}
+		})
+		if pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+	})
+}
+
+// assertMarkerFileStillAdvancing 断言标记文件的 mtime 在等待期间继续前进——
+// 证明写它的后台循环（daemonizing 启动器 fork 出来的"真正 GUI 进程"替身）
+// 还活着，没有被连带误杀。
+func assertMarkerFileStillAdvancing(t *testing.T, markerFile string) {
+	t.Helper()
+	ok := waitUntil(t, 1*time.Second, func() bool {
+		_, err := os.Stat(markerFile)
+		return err == nil
+	})
+	if !ok {
+		t.Fatal("标记文件应该已经被子进程创建")
+	}
+	before, err := os.Stat(markerFile)
+	if err != nil {
+		t.Fatalf("标记文件应该存在: %v", err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	after, err := os.Stat(markerFile)
+	if err != nil {
+		t.Fatalf("标记文件应该仍然存在: %v", err)
+	}
+	if !after.ModTime().After(before.ModTime()) {
+		t.Fatal("子进程应该还活着、持续更新标记文件，但文件没有变化——被误杀了")
+	}
 }
 
 func TestProcessAlive(t *testing.T) {

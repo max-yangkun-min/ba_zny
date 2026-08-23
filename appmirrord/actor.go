@@ -459,16 +459,35 @@ func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved st
 
 	targetDone := make(chan error, 1)
 	go func() { targetDone <- cmd.Wait() }()
+	// exitWatch 是发布成功之后真正用来侦测"目标退出了"的 channel，默认就是
+	// cmd.Wait() 本身；daemonizing 交接成功那条分支会把它换成轮询进程组存活
+	// 状态的版本（见下面注释）。
+	exitWatch := (<-chan error)(targetDone)
 
 	select {
 	case werr := <-targetDone:
+		// 不少桌面启动器自己会先 fork 出真正的 GUI 子进程再退出——这是正常的
+		// 交接，不是失败：Setpgid 建的进程组不会因为组长（这个直接子进程）
+		// 退出就跟着消失，只要被 fork 出来的 GUI 进程还在同一个组里就还活着。
+		// 之前这里不分青红皂白，只要直接子进程一退出就判失败、杀掉整个进程
+		// 组——连刚交接成功、正常运行的 GUI 进程也一起杀了（Codex review
+		// 指出）。先看进程组里还有没有活着的成员，有就当作交接成功，直接走
+		// 到下面的成功发布路径，不再等完整宽限期；组里真的空了（进程组随组长
+		// 一起消失，说明没有留下任何东西）才是货真价实的启动失败。
+		if processGroupAlive(cmd.Process.Pid) {
+			// targetDone 这次已经被上面的 case 消费掉——cmd.Wait() 只会返回
+			// 一次，之后不会再往这个 channel 发东西了，没法继续拿它侦测进程
+			// 组之后真正退出的时刻（Codex review 同一条指出的后半段：不换掉
+			// 这个 channel，后续 watcher 会永远收不到这个 session 的退出
+			// 信号，appmirrord 也就永远不知道该收拾它）。换成轮询进程组存活
+			// 状态的版本。
+			exitWatch = watchProcessGroupExit(cmd.Process.Pid)
+			break
+		}
 		msg := stderr.String()
 		if stderr.Len() >= stderrCaptureLimit {
 			msg += "...(截断)"
 		}
-		// 不少桌面启动器自己会先 fork 出真正的 GUI 子进程再退出，Setpgid 建的
-		// 进程组不会因为这个直接子进程退出就跟着消失——杀掉整个进程组，不只是
-		// 这一个直接子进程。
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		killXvncProcessAndWaitForExit(xvncCmd)
 		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen,
@@ -499,7 +518,7 @@ func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved st
 	inbox <- launchWorkerDone{
 		sessionID: sessionID, generation: gen,
 		resolvedExec: resolved, args: args, width: width, height: height,
-		cmd: cmd, targetExited: targetDone,
+		cmd: cmd, targetExited: exitWatch,
 		xvncCmd: xvncCmd, xvncExited: xvncExited,
 	}
 }
@@ -572,7 +591,11 @@ func teardownOrphan(cmd, xvncCmd, websockifyCmd *exec.Cmd) {
 
 func (a *daemonActor) handleStatus(m statusReq) {
 	s := a.targets[m.sessionID]
-	if s == nil || s.phase != phaseRunning || s.cmd == nil || s.cmd.Process == nil || !processAlive(s.cmd.Process.Pid) {
+	// 用 processGroupAlive 而不是 processAlive：目标进程可能是 daemonizing
+	// 启动器，直接子进程已经退出、真正的 GUI 进程活在同一个进程组里（见
+	// launchWorker 里 processGroupAlive 那段注释）——只查直接子进程会把这种
+	// 场景误判成"没在跑"，明明用户还在用画面却告诉调用方 running:false。
+	if s == nil || s.phase != phaseRunning || s.cmd == nil || s.cmd.Process == nil || !processGroupAlive(s.cmd.Process.Pid) {
 		if s != nil {
 			s.lastBusyMs = time.Now().UnixMilli()
 		}
@@ -705,11 +728,25 @@ func (a *daemonActor) handleTargetExited(m targetExitedMsg) {
 	// 目标进程"自己退出"这句话只对 Setpgid 建组时的直接子进程成立——不少
 	// 桌面启动器会先 fork 出真正的 GUI 子进程再退出，直接子进程（cmd.Wait()
 	// 等到的就是它）退出不代表整个进程组空了，fork 出来的子进程可能还在
-	// 这块虚拟屏幕上跑。仍然要杀一次进程组（对已经空了的组是无副作用的
-	// ESRCH），不能因为"已经退出"就跳过——这正是早期实现真实漏掉、又在
-	// launchGrace 宽限期内退出那条分支修过的同一类坑，收尾路径必须同样处理。
-	// Xvnc/websockify 顺手一起收掉，否则镜像面板会一直连着一块没有任何
-	// 应用的空桌面。
+	// 这块虚拟屏幕上跑。这不只是 launchGrace 宽限期内才会发生的事——启动器
+	// 扛过宽限期、之后才 fork 子进程再退出是同一种模式，只是晚发生而已，
+	// 收尾路径要跟宽限期内那条分支一样处理，不能因为走到了这里就默认"直接
+	// 子进程死了=整个目标死了"（早期实现在这两处都真实漏过，Codex review
+	// 指出宽限期内那半、连带发现收尾这半也是同一个坑）。
+	//
+	// 先看进程组是不是还有人活着：还活着说明只是又一次"直接子进程退出、
+	// 真正的 GUI 进程留在组里"的正常交接，不该现在收尾——重新挂一个轮询
+	// 进程组存活状态的 watcher，等组真的空了再收到这条消息；组已经空了
+	// 才是这个会话真正结束，走完整收尾（Xvnc/websockify 顺手一起收掉，
+	// 否则镜像面板会一直连着一块没有任何应用的空桌面）。
+	if s.cmd != nil && s.cmd.Process != nil && processGroupAlive(s.cmd.Process.Pid) {
+		pid, gen, sessionID, inbox := s.cmd.Process.Pid, s.generation, s.sessionID, a.inbox
+		go func() {
+			<-watchProcessGroupExit(pid)
+			inbox <- targetExitedMsg{sessionID: sessionID, generation: gen}
+		}()
+		return
+	}
 	a.beginTeardown(s, true, true, true)
 }
 
@@ -799,6 +836,14 @@ func (a *daemonActor) reapIdle(now time.Time) {
 	}
 	for _, s := range a.targets {
 		if s.phase != phaseRunning {
+			continue
+		}
+		// 有人正开着 /stream 在看，就算画面长时间没变化（静态界面、lastBusyMs
+		// 迟迟没被 touch）也不能回收——跟 findEvictionCandidate 用的是同一条
+		// "activeStreams > 0 就跳过"豁免规则（那边豁免的是"池子满了要挑一个
+		// 驱逐"，这里豁免的是"空闲超时要不要自动回收"，理由相同：用户正盯着
+		// 看的目标不该被悄悄杀掉，尤其可能丢未保存的状态）。
+		if s.activeStreams > 0 {
 			continue
 		}
 		if now.UnixMilli()-s.lastBusyMs > idleTimeout.Milliseconds() {

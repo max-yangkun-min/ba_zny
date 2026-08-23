@@ -77,6 +77,14 @@ const (
 // 而不是 const 是为了单测能调小，不必真等 2s。
 var launchGrace = 2 * time.Second
 
+// processGroupPollInterval 是 watchProcessGroupExit 轮询进程组存活状态的间隔
+// ——daemonizing 启动器交接成功后，直接子进程的 cmd.Wait() 一次性 channel 已经
+// 在宽限期检查时被消费掉，没法继续复用它侦测进程组之后真正退出的时刻，只能
+// 换成轮询。这不是操作路径，晚一点感知到退出不影响用户体验，不用跟
+// fitWindowRetryDelay 那种要紧跟画面变化的场景一样密集。定义成 var 是为了
+// 单测能调小。
+var processGroupPollInterval = 1 * time.Second
+
 // apiError 是统一的结构化错误响应体。Code/Retryable 供调用方（主要是
 // computer CLI）判断"该不该自动重试"，不再依赖对 Message 文案做字符串
 // 匹配——谁改一下措辞，判断逻辑就会静默失效。HTTP 状态码不因错误类型区分，
@@ -153,6 +161,39 @@ func processAlive(pid int) bool {
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || err == syscall.EPERM
+}
+
+// processGroupAlive 探测某个进程组里是否还有进程存活。daemonizing 启动器
+// 常见模式：父进程 fork 出真正的 GUI 子进程后自己退出——Setpgid 建的进程组
+// 不会因为组长退出就跟着消失，只要被 fork 出来的子进程还在同一个组里就还
+// 活着，判定"直接子进程退出=启动失败"时要先排除这种正常交接的情况。
+func processGroupAlive(pgid int) bool {
+	if pgid <= 0 {
+		return false
+	}
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || err == syscall.EPERM
+}
+
+// watchProcessGroupExit 轮询进程组是否还有存活成员，组变空时往返回的 channel
+// 发一次值再关闭，签名对齐 cmd.Wait() 那种一次性 <-chan error，方便替换进
+// launchWorkerDone.targetExited 这类原本假设"直接子进程退出=目标退出"的位置。
+// 用在 daemonizing 启动器交接成功之后——那次 cmd.Wait() 的结果已经在宽限期
+// 检查时被消费掉，没法继续复用同一个 channel。
+func watchProcessGroupExit(pgid int) <-chan error {
+	ch := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(processGroupPollInterval)
+		defer ticker.Stop()
+		for range ticker.C {
+			if !processGroupAlive(pgid) {
+				ch <- nil
+				close(ch)
+				return
+			}
+		}
+	}()
+	return ch
 }
 
 type launchRequest struct {
