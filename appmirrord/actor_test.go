@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -625,6 +626,89 @@ func TestActorInvalidExecSwitchDoesNotTearDownOwnRunningTarget(t *testing.T) {
 	}
 	if status.exec != appA {
 		t.Fatalf("原来的目标应该还是 appA，实际 exec=%q", status.exec)
+	}
+}
+
+// TestActorFailedValidationRechecksOldTargetInsteadOfBlindlyRestoringRunning
+// 真实存在的坑（Codex review 指出）：exec 校验期间 s.phase 被标成
+// phaseLaunching，正常的 targetExitedMsg 收尾路径（handleTargetExited）
+// 要求 s.phase == phaseRunning 才处理——如果旧目标恰好在这段校验窗口内
+// 自己意外退出（崩溃、被 OOM killer 杀掉），退出通知会因为 phase 不匹配
+// 被直接忽略掉。校验最终失败、要把 s 恢复成 phaseRunning 时，如果不重新
+// 确认旧目标是不是还真的活着，就会把一个其实已经死了的目标继续当成
+// "活着"：ensureAlive() 的幂等快路径只比较 exec/args/cwd 字符串，不检查
+// 进程存活，会永远返回这个死掉的 display，没有任何自然触发的路径能再把
+// 这个 session 救回来。验证：旧目标在校验窗口内被杀掉，校验失败之后，
+// session 应该被判定成"已经死了"走正常收尾（槽位被释放、可以被新
+// session 复用），不能停留在一个假的 phaseRunning 状态。
+func TestActorFailedValidationRechecksOldTargetInsteadOfBlindlyRestoringRunning(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 1, 215, 16455) // max=1：方便验证槽位真的被释放了
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("首次 launch 应该成功: %v", err)
+	}
+
+	// 白盒模拟"校验正在进行中，旧目标这时候意外退出"：直接把 phase 拨成
+	// phaseLaunching（校验期间的真实状态），杀掉真实的目标进程，然后手工
+	// 构造一条校验失败的 execValidatedMsg——跳过真实的异步校验时序，直接
+	// 验证 handleExecValidated 收到失败结果时的收尾逻辑本身，不依赖真实
+	// 撞上这个窄时间窗口的运气。
+	var gen uint64
+	var targetPID int
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets["a"]
+		if s == nil {
+			t.Fatal("session a 应该存在")
+		}
+		targetPID = s.cmd.Process.Pid
+		s.phase = phaseLaunching
+		gen = s.generation
+	})
+	if err := syscall.Kill(-targetPID, syscall.SIGKILL); err != nil {
+		t.Fatalf("杀目标进程失败: %v", err)
+	}
+	if !waitUntil(t, 2*time.Second, func() bool { return !processAlive(targetPID) }) {
+		t.Fatal("目标进程应该已经被杀掉")
+	}
+
+	invalidExec := filepath.Join(root, "does-not-exist.sh")
+	reply := make(chan launchReply, 1)
+	actor.inbox <- execValidatedMsg{
+		sessionID: "a", generation: gen, previousPhase: phaseRunning,
+		execPath: invalidExec, err: errInvalidRequest("模拟校验失败"),
+		reply: reply,
+	}
+	res := <-reply
+	if res.err == nil {
+		t.Fatal("应该收到校验失败的错误")
+	}
+
+	if testStatus(t, actor, "a").running {
+		t.Fatal("旧目标在校验期间已经死了，不该被恢复成 running:true")
+	}
+
+	// beginTeardown 是异步的（起 goroutine 杀 Xvnc 并等它真正退出，见
+	// killXvncProcessAndWaitForExit），要等它真正跑完、handleTeardownDone
+	// 把 session a 从 a.targets 里删掉、槽位释放之后，池子只有 1 个槽位的
+	// session b 才可能拿到它。
+	if !waitUntil(t, 2*time.Second, func() bool {
+		var exists bool
+		runOnActor(t, actor, func(a *daemonActor) { _, exists = a.targets["a"] })
+		return !exists
+	}) {
+		t.Fatal("session a 应该在收尾完成之后被从 a.targets 里删掉")
+	}
+
+	// 池子只有 1 个槽位——如果收尾正确释放了槽位，新 session 应该能正常
+	// 拿到它；如果 session a 卡在一个假的 phaseRunning 状态占着槽位不放，
+	// 这次 launch 会拿不到槽位。
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+	if _, err := testLaunch(t, actor, "b", appB, nil, 800, 600); err != nil {
+		t.Fatalf("session a 的槽位应该已经被正确释放，session b 应该能拿到它: %v", err)
 	}
 }
 

@@ -560,13 +560,11 @@ func (a *daemonActor) handleExecValidated(m execValidatedMsg) {
 		return
 	}
 	if a.shuttingDown {
-		s.phase = m.previousPhase
-		m.reply <- launchReply{err: errShuttingDown()}
+		a.finishExecValidatedWithError(s, m.previousPhase, m.reply, errShuttingDown())
 		return
 	}
 	if m.err != nil {
-		s.phase = m.previousPhase
-		m.reply <- launchReply{err: m.err}
+		a.finishExecValidatedWithError(s, m.previousPhase, m.reply, m.err)
 		return
 	}
 	if m.previousPhase == phaseRunning {
@@ -575,6 +573,39 @@ func (a *daemonActor) handleExecValidated(m execValidatedMsg) {
 		return
 	}
 	a.beginLaunchOrQueue(s, m.execPath, m.resolved, m.args, m.width, m.height, m.cwd, m.reply)
+}
+
+// finishExecValidatedWithError 处理 handleExecValidated 的两条失败路径
+// （shutdown 中收到结果 / exec 校验失败）共同的收尾：previousPhase 不是
+// phaseRunning（也就是这次是全新 launch，没有旧目标要保护）时直接恢复；
+// 是 phaseRunning 时必须先用 sessionOldTargetOrXvncDied 重新确认旧目标/
+// Xvnc 是不是还真的活着——见它的头注释，不能盲目相信 phaseRunning 这个
+// 标签本身。
+func (a *daemonActor) finishExecValidatedWithError(s *sessionState, previousPhase sessionPhase, reply chan launchReply, err *apiError) {
+	if previousPhase == phaseRunning && sessionOldTargetOrXvncDied(s) {
+		reply <- launchReply{err: err}
+		a.beginTeardown(s, true, true, true)
+		return
+	}
+	s.phase = previousPhase
+	reply <- launchReply{err: err}
+}
+
+// sessionOldTargetOrXvncDied 见 beginValidatedLaunch/execValidatedMsg 头
+// 注释：校验期间 s.phase 被标成 phaseLaunching，正常的
+// targetExitedMsg/xvncExitedMsg 收尾路径（handleTargetExited/
+// handleXvncExited）都要求 s.phase == phaseRunning 才处理，这段窗口里
+// 旧目标/Xvnc 真的意外退出的话，退出通知会被直接忽略掉。如果这次请求
+// 最终没能成功（shutdown 或者 exec 校验失败）、要把 s 恢复成
+// phaseRunning，必须先在这里补一次真实的存活检查——不能假装旧目标还在跑：
+// ensureAlive() 的幂等快路径只比较 exec/args/cwd 字符串，不检查进程存活，
+// 一旦盲目恢复成 phaseRunning、底下的进程其实已经死了，这个 session 会
+// 永远卡在"看起来在跑、实际上什么都没有"的状态，没有任何自然触发的路径
+// 能再把它救回来（Codex review 指出）。
+func sessionOldTargetOrXvncDied(s *sessionState) bool {
+	targetDead := s.cmd == nil || s.cmd.Process == nil || !processGroupAlive(s.cmd.Process.Pid)
+	xvncDead := s.xvncCmd == nil || !xvncAliveFor(s.displayNum, s.xvncCmd)
+	return targetDead || xvncDead
 }
 
 // beginLaunchOrQueue 尝试给 s 分配一个槽位并起 launchWorker；池子满了但
