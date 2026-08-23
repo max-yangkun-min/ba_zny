@@ -56,7 +56,6 @@ const CUSTOM_ALLOWED_TAGS: NonNullable<StreamdownProps["allowedTags"]> = {
 const HIDDEN_SYSTEM_REMINDER_COMPONENTS = {
   [SYSTEM_REMINDER_TAG]: () => null,
 } as NonNullable<StreamdownProps["components"]>
-const TOOL_CALL_BLOCK_RE = /<tool_call>\s*[\s\S]*?\s*<\/tool_call>/gi
 const malformedToolCallContent = new Map<string, string>()
 
 type SanitizeSchema = {
@@ -390,14 +389,105 @@ function resolveSessionImageMarkdown(children: string, sessionId: string): strin
 }
 
 export function collapseInlineToolCalls(children: string): string {
-  return children.replace(
-    TOOL_CALL_BLOCK_RE,
-    (match) => {
-      const key = malformedToolCallKey(match)
-      malformedToolCallContent.set(key, match)
-      return `<${TOOL_CALL_TAG} data-key="${key}">${key}</${TOOL_CALL_TAG}>`
-    },
-  )
+  const protectedRanges = findCodeRanges(children)
+  const lower = children.toLowerCase()
+  let result = ""
+  let cursor = 0
+  let rangeIndex = 0
+  while (cursor < children.length) {
+    while (rangeIndex < protectedRanges.length && protectedRanges[rangeIndex][1] <= cursor) {
+      rangeIndex += 1
+    }
+    const range = protectedRanges[rangeIndex]
+    if (range && range[0] <= cursor) {
+      result += children.slice(cursor, range[1])
+      cursor = range[1]
+      continue
+    }
+
+    const start = lower.indexOf("<tool_call>", cursor)
+    if (start === -1) {
+      result += children.slice(cursor)
+      break
+    }
+    const containingRange = protectedRanges[rangeIndex]
+    if (containingRange && start >= containingRange[0] && start < containingRange[1]) {
+      result += children.slice(cursor, containingRange[1])
+      cursor = containingRange[1]
+      continue
+    }
+    const endTag = lower.indexOf("</tool_call>", start + "<tool_call>".length)
+    if (endTag === -1) {
+      result += children.slice(cursor)
+      break
+    }
+    const end = endTag + "</tool_call>".length
+    const match = children.slice(start, end)
+    const key = malformedToolCallKey(match)
+    malformedToolCallContent.set(key, match)
+    result += children.slice(cursor, start)
+    result += `<${TOOL_CALL_TAG} data-key="${key}">${key}</${TOOL_CALL_TAG}>`
+    cursor = end
+  }
+  return result
+}
+
+function findCodeRanges(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = []
+  let index = 0
+  while (index < text.length) {
+    const fencedEnd = findFencedCodeEnd(text, index)
+    if (fencedEnd !== null) {
+      ranges.push([index, fencedEnd])
+      index = fencedEnd
+      continue
+    }
+    if (text[index] === "`") {
+      const runLength = countRun(text, index, "`")
+      const closing = text.indexOf("`".repeat(runLength), index + runLength)
+      if (closing !== -1) {
+        ranges.push([index, closing + runLength])
+        index = closing + runLength
+        continue
+      }
+    }
+    index += 1
+  }
+  return ranges
+}
+
+function countRun(text: string, start: number, character: string): number {
+  let end = start
+  while (text[end] === character) end += 1
+  return end - start
+}
+
+function findFencedCodeEnd(text: string, start: number): number | null {
+  if (start > 0 && text[start - 1] !== "\n") return null
+  let markerStart = start
+  while (text[markerStart] === " " && markerStart - start < 3) markerStart += 1
+  const marker = text[markerStart]
+  if (marker !== "`" && marker !== "~") return null
+  const runLength = countRun(text, markerStart, marker)
+  if (runLength < 3) return null
+
+  let lineStart = text.indexOf("\n", markerStart)
+  if (lineStart === -1) return text.length
+  lineStart += 1
+  while (lineStart < text.length) {
+    let contentStart = lineStart
+    while (text[contentStart] === " " && contentStart - lineStart < 3) contentStart += 1
+    if (text[contentStart] === marker && countRun(text, contentStart, marker) >= runLength) {
+      const newline = text.indexOf("\n", contentStart)
+      const lineEnd = newline === -1 ? text.length : newline
+      const trailing = text.slice(contentStart + countRun(text, contentStart, marker), lineEnd)
+      if (/^[ \t]*$/.test(trailing)) return newline === -1 ? text.length : newline + 1
+    }
+    const newline = text.indexOf("\n", lineStart)
+    if (newline === -1) return text.length
+    lineStart = newline + 1
+  }
+  return text.length
 }
 
 function malformedToolCallKey(value: string): string {
