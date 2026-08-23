@@ -18,6 +18,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -290,6 +291,15 @@ type daemonActor struct {
 	inbox   chan actorMsg
 	targets map[string]*sessionState
 	pool    *slotPool
+
+	// shuttingDown/asyncWorkers 见 handleShutdown 头注释——处理"进程正在收到
+	// SIGTERM 的这一刻，某个 launchWorker/websockify 重启 worker 恰好卡在
+	// cmd.Start() 已经成功、但对应的 xvncStartedMsg/targetStartedMsg/
+	// websockifyRestartedMsg 还没被 actor 处理到"这个窗口——这种情况下这个
+	// 刚创建出来的子进程还不在任何 sessionState 里，handleShutdown 遍历
+	// targets 那一轮完全看不到它，会变成孤儿（Codex review 指出）。
+	shuttingDown bool
+	asyncWorkers sync.WaitGroup
 }
 
 func newDaemonActor(pool *slotPool) *daemonActor {
@@ -464,7 +474,11 @@ func (a *daemonActor) startLaunchWorker(s *sessionState, resolved string, args [
 	displayNum := a.pool.displayNumFor(s.slot)
 	wsPort := a.pool.wsPortFor(s.slot)
 	rfbPort := a.pool.rfbPortFor(s.slot)
-	go launchWorker(a.inbox, s.sessionID, gen, resolved, args, width, height, cwd, displayNum, wsPort, rfbPort)
+	// Add 必须在 go 之前做——handleShutdown 那边靠 Wait() 确认"所有 worker
+	// 都已经交出了它们创建的进程句柄"，如果 Add 晚于 goroutine 真正开始
+	// 执行，Wait() 有极小概率在 Add 调用之前就先跑到、误判成"没有在途 worker"。
+	a.asyncWorkers.Add(1)
+	go launchWorker(a.inbox, &a.asyncWorkers, s.sessionID, gen, resolved, args, width, height, cwd, displayNum, wsPort, rfbPort)
 }
 
 // resumeNextWaitingLaunch 在刚释放一个槽位之后（handleTeardownDone），
@@ -495,7 +509,15 @@ func (a *daemonActor) resumeNextWaitingLaunch() {
 // websockify），不持有任何共享状态，只通过 inbox 把结果回传给 actor。
 // 内部复用 xvnc.go/websockify.go 里"如何正确拉起单个进程"的既有逻辑，只是
 // display 号/端口从全局单值改成了参数传入。
-func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved string, args []string, width, height int, cwd string, displayNum, wsPort string, rfbPort int) {
+//
+// wg 由调用方（startLaunchWorker）Add(1)，这里 defer Done()——handleShutdown
+// 靠 wg.Wait() 确认所有在途 launchWorker 都已经交出（或自己收拾掉）它们
+// 创建的进程句柄之后才让整个进程退出，不然 cmd.Start() 已经成功、但对应的
+// xvncStartedMsg/targetStartedMsg 还没被 actor 处理到这段窗口期里创建出来
+// 的子进程，会变成 handleShutdown 那一轮遍历 targets 完全看不到的孤儿
+// （Codex review 指出）。
+func launchWorker(inbox chan actorMsg, wg *sync.WaitGroup, sessionID string, gen uint64, resolved string, args []string, width, height int, cwd string, displayNum, wsPort string, rfbPort int) {
+	defer wg.Done()
 	xvncCmd, xvncExited, err := startXvnc(displayNum, width, height)
 	if err != nil {
 		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen, err: errLaunchFailed(err.Error())}
@@ -677,6 +699,15 @@ func (a *daemonActor) applyLaunchResult(m launchWorkerDone) {
 // sessionState，让 handleShutdown 在 phaseLaunching 期间也能杀到它们；
 // generation 不匹配说明这次尝试已经作废，直接杀掉这一个不再需要的进程，
 // 不碰当前状态（当前状态可能已经是另一次全新的尝试）。
+//
+// a.shuttingDown 为真时额外立刻杀掉这个刚注册的进程：这条消息处理的到达
+// 时刻本身就晚于 handleShutdown 那一轮"杀掉当前 targets 里看得到的全部
+// 进程"的遍历（否则 handleShutdown 早就已经杀过它了），说明这个进程是在
+// shutdown 已经开始之后才真正创建出来、姗姗来迟才把自己报给 actor 的——
+// 不补这一下它会活下来变成孤儿。这里只管发信号，不等它真正退出（actor
+// 自己这个 goroutine 不能阻塞）——launchWorker 自己会在下一轮检查里发现
+// 进程已死、正常收尾并触发 asyncWorkers.Done()，handleShutdown 那边靠
+// asyncWorkers.Wait() 等它，不需要在这里重复等一次。
 func (a *daemonActor) handleXvncStarted(m xvncStartedMsg) {
 	s := a.targets[m.sessionID]
 	if s == nil || s.generation != m.generation {
@@ -684,6 +715,9 @@ func (a *daemonActor) handleXvncStarted(m xvncStartedMsg) {
 		return
 	}
 	s.xvncCmd = m.cmd
+	if a.shuttingDown && m.cmd != nil && m.cmd.Process != nil {
+		_ = m.cmd.Process.Kill()
+	}
 }
 
 func (a *daemonActor) handleTargetStarted(m targetStartedMsg) {
@@ -695,6 +729,9 @@ func (a *daemonActor) handleTargetStarted(m targetStartedMsg) {
 		return
 	}
 	s.cmd = m.cmd
+	if a.shuttingDown && m.cmd != nil && m.cmd.Process != nil {
+		_ = syscall.Kill(-m.cmd.Process.Pid, syscall.SIGKILL)
+	}
 }
 
 // teardownOrphan 杀掉一次已经作废的 launch 尝试留下的进程，不等它们真正
@@ -773,7 +810,12 @@ func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
 	gen, sessionID := s.generation, s.sessionID
 	wsPort, rfbPort := s.websockifyPort, s.rfbPort
 	inbox := a.inbox
+	// 同 launchWorker：让 handleShutdown 的 asyncWorkers.Wait() 也能等到这个
+	// worker 交出它可能创建出的 websockify 进程句柄，覆盖同一类"cmd.Start()
+	// 已经成功、但对应的 websockifyRestartedMsg 还没被 actor 处理到"窗口。
+	a.asyncWorkers.Add(1)
 	go func() {
+		defer a.asyncWorkers.Done()
 		cmd, exited, err := startWebsockify(wsPort, rfbPort)
 		if err != nil {
 			inbox <- websockifyRestartedMsg{sessionID: sessionID, generation: gen, err: errLaunchFailed(err.Error())}
@@ -806,6 +848,14 @@ func (a *daemonActor) handleWebsockifyRestarted(m websockifyRestartedMsg) {
 	s.lastBusyMs = time.Now().UnixMilli()
 	// 换上一个新实例，见 sessionState.websockifyGeneration 字段头注释。
 	s.websockifyGeneration++
+	if a.shuttingDown {
+		// 见 handleXvncStarted/handleTargetStarted 同样的处理：这条消息的
+		// 到达时刻晚于 handleShutdown 的清理遍历，说明这个 websockify 是
+		// shutdown 已经开始之后才真正拉起来的，不补这一下会变成孤儿。
+		if m.cmd != nil && m.cmd.Process != nil {
+			_ = m.cmd.Process.Kill()
+		}
+	}
 
 	gen, wsGen, sessionID, inbox, exited := s.generation, s.websockifyGeneration, m.sessionID, a.inbox, m.exited
 	go func() {
@@ -901,13 +951,29 @@ func (a *daemonActor) handleWebsockifyExited(m websockifyExitedMsg) {
 	}
 }
 
-// handleShutdown 进程优雅退出前的最后一步：同步杀掉所有 session 当前持有
-// 的目标/Xvnc/websockify 进程组。不走 beginTeardown 那套 phase/generation/
-// 消息回传流程——进程马上就要整个退出了，不需要再维护 sessionState 一致性，
-// 只需要确保这些子进程不会变成下一个 appmirrord 进程认不出来的孤儿。逐个
-// syscall.Kill 都是本地非阻塞调用，不等它们真正退出（main.go 那边有整体
-// 超时兜底，这里没必要重复等待拖慢关闭）。
+// handleShutdown 进程优雅退出前的最后一步：杀掉所有 session 当前持有的
+// 目标/Xvnc/websockify 进程，并等所有在途的异步 worker（launchWorker、
+// handleStreamInfo 里拉起 websockify 的 worker）都交出了它们各自创建的
+// 进程句柄，才通知调用方（main.go）可以退出。不走 beginTeardown 那套
+// phase/generation/消息回传流程——进程马上就要整个退出了，不需要再维护
+// sessionState 一致性，只需要确保这些子进程不会变成下一个 appmirrord 进程
+// 认不出来的孤儿。
+//
+// 只杀"当前 targets 里已经看得到"的进程不够：某个 launchWorker 可能正卡在
+// cmd.Start() 已经成功、但对应的 xvncStartedMsg/targetStartedMsg 还没被
+// actor 处理到这个窗口——这一轮遍历完全看不到它，它会变成孤儿（Codex
+// review 指出）。a.shuttingDown 置为 true 之后，这类姗姗来迟的注册消息
+// （handleXvncStarted/handleTargetStarted/handleWebsockifyRestarted）会在
+// 写入 sessionState 的同时立刻把这个进程也杀掉；asyncWorkers.Wait() 保证
+// 在真正通知 main.go 之前，所有在途 worker 都已经跑到这一步或自然收尾。
+//
+// Wait() 本身可能阻塞（等 launchWorker 检测到进程被杀、正常退出），所以
+// 放进一个独立 goroutine 里做，不能占着 actor 自己的 run() 循环——不然
+// 后续到达的 xvncStartedMsg/targetStartedMsg 这些消息永远排不上号处理，
+// Wait() 反而会因为等不到对应 worker 的 Done() 而死锁。main.go 那边有
+// 整体超时兜底，即使这个 goroutine 迟迟等不到也不会无限期卡住整个进程。
 func (a *daemonActor) handleShutdown(m shutdownMsg) {
+	a.shuttingDown = true
 	for _, s := range a.targets {
 		if s.cmd != nil && s.cmd.Process != nil {
 			// 目标进程用 Setpgid:true 拉起（见 launchWorker），自成一个以
@@ -929,7 +995,10 @@ func (a *daemonActor) handleShutdown(m shutdownMsg) {
 			_ = s.websockifyCmd.Process.Kill()
 		}
 	}
-	close(m.done)
+	go func() {
+		a.asyncWorkers.Wait()
+		close(m.done)
+	}()
 }
 
 func (a *daemonActor) beginTeardown(s *sessionState, killTarget, killXvnc, killWs bool) {

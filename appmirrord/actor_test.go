@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -936,5 +937,76 @@ func TestActorShutdownKillsXvncDirectlyNotAsProcessGroup(t *testing.T) {
 		t.Fatal("handleShutdown 应该能直接杀掉 Xvnc（它不是 Setpgid 起的，" +
 			"不能当成进程组去杀），但它还活着——升级重启后会变成孤儿，" +
 			"带着 display/RFB 端口跟新进程撞车")
+	}
+}
+
+// TestActorShutdownWaitsForLateArrivingLaunchWorkerRegistration 真实存在的坑
+// （Codex review 指出）：handleShutdown 只杀"当前 sessionState 里已经看得到"
+// 的进程——如果某个 launchWorker 正卡在 cmd.Start() 已经成功、但对应的
+// targetStartedMsg 还没被 actor 处理到这个窗口，这一轮遍历完全看不到它，
+// 会变成孤儿。验证：shutdownMsg 发出后，在这条姗姗来迟的 targetStartedMsg
+// 真正被处理、进程被杀、对应的 asyncWorkers.Done() 被调用之前，
+// shutdownMsg.done 不应该关闭；一旦这条消息被处理，进程应该立刻被杀掉，
+// done 也应该随即关闭。
+func TestActorShutdownWaitsForLateArrivingLaunchWorkerRegistration(t *testing.T) {
+	actor := newTestActor(t, 4, 280, 16800)
+
+	// 模拟一个"卡在 cmd.Start() 已经成功、还没来得及上报"的 launchWorker：
+	// 手动 Add(1)（真实 startLaunchWorker 会在起 goroutine 之前做这件事），
+	// 真的起一个进程代表它拉起的目标，但故意不立刻发 targetStartedMsg——
+	// 这段延迟就是 Codex review 指出的那个窗口。
+	fakeTarget := exec.Command("sleep", "300")
+	// 真实目标进程用 Setpgid:true 拉起（见 launchWorker），handleTargetStarted
+	// 的 shuttingDown 分支按这个假设用负数 pid 去杀——假目标也得配一样，
+	// 不然验证的就不是真实场景。
+	fakeTarget.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := fakeTarget.Start(); err != nil {
+		t.Fatalf("启动假目标进程失败: %v", err)
+	}
+	go func() { _ = fakeTarget.Wait() }() // 同 xvnc 那条隔离测试：不 reap 会变僵尸
+	targetPid := fakeTarget.Process.Pid
+	t.Cleanup(func() {
+		if processAlive(targetPid) {
+			_ = syscall.Kill(-targetPid, syscall.SIGKILL)
+		}
+	})
+
+	runOnActor(t, actor, func(a *daemonActor) {
+		a.targets["s1"] = &sessionState{
+			sessionID: "s1", phase: phaseLaunching, slot: -1, generation: 1,
+		}
+		a.asyncWorkers.Add(1)
+	})
+
+	done := make(chan struct{})
+	actor.inbox <- shutdownMsg{done: done}
+
+	// 这条消息还没处理，asyncWorkers 计数还没清零——done 不该在这个时间点
+	// 就关闭。给一点点余量确认不是碰巧还没轮到 select，而是真的在等。
+	select {
+	case <-done:
+		t.Fatal("还有一个 launchWorker 没有交出它的进程句柄，shutdownMsg 不应该这么快就完成")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !processAlive(targetPid) {
+		t.Fatal("姗姗来迟的目标进程在它自己上报之前不该被杀——这里验证的是上报之后才杀")
+	}
+
+	// 现在补发这条"迟到"的注册消息，模拟 launchWorker 终于追上来了。
+	actor.inbox <- targetStartedMsg{sessionID: "s1", generation: 1, cmd: fakeTarget}
+	// 真实 launchWorker 在自己的 cmd.Wait() 检测到进程被杀之后才会调用
+	// asyncWorkers.Done()（defer 在 launchWorker 函数体里）——这里手动模拟
+	// 这最后一步，不需要把整个 launchWorker 的宽限期/失败路径都跑一遍。
+	runOnActor(t, actor, func(a *daemonActor) { a.asyncWorkers.Done() })
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("补发注册消息、asyncWorkers 清零之后，shutdownMsg 应该很快完成")
+	}
+
+	if !waitUntil(t, 1*time.Second, func() bool { return !processAlive(targetPid) }) {
+		t.Fatal("迟到的目标进程一旦上报就应该立刻被 handleShutdown 补杀，但它还活着——" +
+			"升级重启后会变成孤儿，可能跟新进程的 display/应用进程撞车")
 	}
 }
