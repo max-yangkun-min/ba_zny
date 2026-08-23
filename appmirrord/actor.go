@@ -731,16 +731,20 @@ func (a *daemonActor) applyLaunchResult(m launchWorkerDone) {
 	reply := s.inFlightReply
 	s.inFlightReply = nil
 	if m.err != nil {
-		s.phase = phaseIdle
-		// launchWorker 在发这条失败消息之前已经自己杀掉了它期间起过的
-		// Xvnc/目标进程（各条失败路径见 launchWorker）。这两个字段还可能
-		// 留着上一次成功 launch（这次是替换掉它的新尝试）的陈旧句柄——清掉，
-		// 不留着指向已经死掉的进程。
-		s.cmd, s.xvncCmd = nil, nil
 		if s.slot >= 0 {
 			a.pool.release(s.slot, m.sessionID)
-			s.slot = -1
 		}
+		// 失败之后这个 sessionState 不再持有任何 slot/进程（launchWorker
+		// 在发这条失败消息之前已经自己杀掉了它期间起过的 Xvnc/目标进程，
+		// 各条失败路径见 launchWorker），留着一条空的 phaseIdle 记录没有
+		// 意义——reapIdle/findEvictionCandidate 只处理 phaseRunning，永远
+		// 不会碰它，池子紧张期间反复有不同 session 撞上启动失败，a.targets
+		// 会无限增长，拖慢后续每一次遍历（Codex review 指出，跟
+		// capacity_exceeded 那条是同一类问题）。删掉它，下次这个 session
+		// 再 launch 时 handleLaunch 会重新建一个等价的空记录，不丢失任何
+		// 有意义的状态（此时不可能有排队中的 pendingLaunch，见
+		// startLaunchWorker 调用方在转入 phaseLaunching 前已经消费掉它）。
+		delete(a.targets, m.sessionID)
 		if reply != nil {
 			reply <- launchReply{err: m.err}
 		}

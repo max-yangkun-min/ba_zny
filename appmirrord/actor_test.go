@@ -1122,3 +1122,32 @@ func TestActorCapacityExceededRemovesRejectedSessionFromMap(t *testing.T) {
 			"不然池子紧张期间反复撞上这条路径的不同 session 会让这个 map 无限增长")
 	}
 }
+
+// TestActorFailedLaunchRemovesSessionFromMap 真实存在的坑（Codex review
+// 指出，跟 capacity_exceeded 那条是同一类问题）：launch 失败（目标应用启动
+// 后随即退出、Xvnc 死掉等 launchWorker 报错的场景）时，applyLaunchResult
+// 只是把 session 放回 phaseIdle、释放槽位，没有把它从 a.targets 里删掉。
+// 这条空记录不持有任何 slot/进程，reapIdle/findEvictionCandidate 只处理
+// phaseRunning，永远不会碰它——池子紧张期间反复有不同 session 撞上启动
+// 失败，a.targets 会无限增长。验证：launch 失败之后，这个 session 不应该
+// 继续留在 a.targets 里。
+func TestActorFailedLaunchRemovesSessionFromMap(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 293, 16903)
+
+	app := filepath.Join(root, "boom.sh")
+	writeExecutable(t, app, "#!/bin/sh\nexit 1\n")
+
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err == nil {
+		t.Fatal("立刻退出的目标应该报错")
+	}
+
+	var stillTracked bool
+	runOnActor(t, actor, func(a *daemonActor) {
+		_, stillTracked = a.targets["s1"]
+	})
+	if stillTracked {
+		t.Fatal("launch 失败、从没成功持有过任何资源的 session 不该继续留在 a.targets 里，" +
+			"不然池子紧张期间反复撞上启动失败的不同 session 会让这个 map 无限增长")
+	}
+}
