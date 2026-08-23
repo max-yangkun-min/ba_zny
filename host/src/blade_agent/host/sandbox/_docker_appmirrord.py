@@ -165,6 +165,7 @@ class DockerAppmirrordMixin:
         import asyncio
         import time
 
+        to_thread = asyncio.to_thread
         cache: dict[str, float] | None = getattr(self, "_appmirrord_alive_until", None)
         if cache is None:
             cache = {}
@@ -180,7 +181,7 @@ class DockerAppmirrordMixin:
                 ">/dev/null 2>&1"
             )
             with docker_operation_source("containers.exec_run", "probe_appmirrord"):
-                result = await asyncio.to_thread(
+                result = await to_thread(
                     container.exec_run,
                     cmd=["sh", "-lc", command],
                     detach=False,
@@ -192,6 +193,16 @@ class DockerAppmirrordMixin:
         if not alive:
             logger.info("appmirrord 存活探测未通过，触发 self-heal 重新注入/启动")
             await self._ensure_appmirrord(container, sandbox_type)
+        else:
+            # 探活通过不代表宿主侧的端口/token 文件（/tmp/blade-appmirrord-ports/
+            # 下那两个）还在——tmpfiles 清理或运维手动删除会让它们消失，之前只有
+            # _ensure_appmirrord（真正重新拉起/注入二进制时）才会重新发布，这条
+            # 健康探针快路径完全不碰它们：容器里的 appmirrord 其实一直正常运行，
+            # 后端代理却因为读不到这两个文件永远返回 503 或者带着空 token 鉴权
+            # 失败（Codex review 指出）。这条路径本来就要做一次容器内 exec_run，
+            # 顺手把发布也做一遍，成本可忽略（跟 ALIVE_TTL_SEC 一样低频）。
+            await self._publish_appmirrord_host_port(container, to_thread)
+            await self._publish_appmirrord_token(container, to_thread)
         cache[key] = now + APPMIRRORD_ALIVE_TTL_SEC
 
     async def _publish_appmirrord_host_port(

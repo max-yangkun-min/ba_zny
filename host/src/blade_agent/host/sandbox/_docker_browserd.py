@@ -199,7 +199,8 @@ class DockerBrowserdMixin:
         import asyncio
         import time
 
-        await self._refresh_browser_auth_best_effort(container, asyncio.to_thread)
+        to_thread = asyncio.to_thread
+        await self._refresh_browser_auth_best_effort(container, to_thread)
         cache: dict[str, float] | None = getattr(self, "_browserd_alive_until", None)
         if cache is None:
             cache = {}
@@ -215,7 +216,7 @@ class DockerBrowserdMixin:
                 ">/dev/null 2>&1"
             )
             with docker_operation_source("containers.exec_run", "probe_browserd"):
-                result = await asyncio.to_thread(
+                result = await to_thread(
                     container.exec_run,
                     cmd=["sh", "-lc", command],
                     detach=False,
@@ -228,6 +229,17 @@ class DockerBrowserdMixin:
         if not alive:
             logger.info("browserd 存活探测未通过，触发 self-heal 重新注入/启动")
             await self._ensure_browserd(container, sandbox_type)
+        else:
+            # 探活通过不代表宿主侧的端口/token 文件还在——tmpfiles 清理或运维
+            # 手动删除会让它们消失，之前只有 _ensure_browserd（真正重新拉起/
+            # 注入二进制时）才会重新发布，这条健康探针快路径完全不碰它们：
+            # 容器里的 browserd 其实一直正常运行，后端代理却因为读不到这两个
+            # 文件永远返回 503 或者带着空 token 鉴权失败（appmirrord 那边
+            # Codex review 指出的同款问题，见 _docker_appmirrord.py 同名函数）。
+            # 这条路径本来就要做一次容器内 exec_run，顺手把发布也做一遍，成本
+            # 可忽略（跟 ALIVE_TTL_SEC 一样低频）。
+            await self._publish_browserd_host_port(container, to_thread)
+            await self._publish_browserd_token(container, to_thread)
         cache[key] = now + BROWSERD_ALIVE_TTL_SEC
 
     async def _refresh_browser_auth_best_effort(
