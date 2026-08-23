@@ -69,6 +69,11 @@ import {
   type OversizedFileInfo,
 } from "../../lib/attachment-upload"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
+import {
+  getUnsupportedImageFiles,
+  IMAGE_INPUT_UNSUPPORTED_MESSAGE,
+  isImageFile,
+} from "../../lib/image-input-availability"
 import type { MessageContent, MessageContentPart } from "../../schemas/message"
 import { skillDisplayName } from "../../schemas/skill"
 import { useConnectionStore } from "../../stores/connection-store"
@@ -378,7 +383,10 @@ function isMessageContentEmpty(content: MessageContent) {
 function isImageAttachment(
   attachment: ComposerAttachment,
 ): attachment is FileComposerAttachment {
-  return attachment.kind === "file" && attachment.mimeType.startsWith("image/")
+  return (
+    attachment.kind === "file" &&
+    isImageFile({ type: attachment.mimeType, name: attachment.name })
+  )
 }
 
 export async function buildSubmitPayload(
@@ -1054,6 +1062,7 @@ export function ChatInput({
     reasoningLevels,
     defaultReasoningLevel,
     modelAvailabilityMessage,
+    supportsImage,
     isLoading: isModelLoading,
   } = useResolvedModel(activeSessionModel)
   useEffect(() => {
@@ -1112,7 +1121,18 @@ export function ChatInput({
   )
 
   const appendFiles = async (files: FileList | File[]) => {
-    const { accepted, rejected } = splitFilesBySize(files, ATTACHMENT_SIZE_LIMIT_BYTES)
+    const fileArray = Array.from(files)
+    const unsupportedImages = getUnsupportedImageFiles(fileArray, supportsImage)
+    if (unsupportedImages.length > 0) {
+      toast.error(IMAGE_INPUT_UNSUPPORTED_MESSAGE)
+    }
+    const filesToAppend = fileArray.filter(
+      (file) => !unsupportedImages.includes(file),
+    )
+    if (filesToAppend.length === 0) {
+      return
+    }
+    const { accepted, rejected } = splitFilesBySize(filesToAppend, ATTACHMENT_SIZE_LIMIT_BYTES)
 
     if (rejected.length > 0) {
       setOversizedFiles(rejected)
@@ -1641,6 +1661,10 @@ export function ChatInput({
       toast.error(modelAvailabilityMessage)
       return
     }
+    if (supportsImage === false && composerAttachments.some(isImageAttachment)) {
+      toast.error(IMAGE_INPUT_UNSUPPORTED_MESSAGE)
+      return
+    }
     if (submittingRef.current) {
       return
     }
@@ -1862,6 +1886,8 @@ export function ChatInput({
     (attachment) => attachment.status === "uploading",
   )
   const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
+  const hasUnsupportedImageAttachments =
+    supportsImage === false && composerAttachments.some(isImageAttachment)
   const isSendDisabled =
     connectionStatus !== "connected" ||
     isCompacting ||
@@ -1869,6 +1895,7 @@ export function ChatInput({
     !hasAvailableModel ||
     isSubmitting ||
     hasUploadingFiles ||
+    hasUnsupportedImageAttachments ||
     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
 
   return (
