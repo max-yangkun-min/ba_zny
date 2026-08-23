@@ -1062,12 +1062,16 @@ func TestShutdownGuardRunsCleanupImmediatelyIfAlreadyShutDown(t *testing.T) {
 // 来处理的进程。
 //
 // stop() 和 close(shutdownCh) 紧挨着发生（同一微小时间窗口内）时，内部
-// select 命中哪个分支本身就是无法约束的竞态——这不是这个类型需要保证的
-// 不变量：real 场景下 worker 调 stop() 后随即返回，若这时 shutdown 恰好
-// 也在同一瞬间发生，不管 guard 选中哪个分支，进程最终都会被杀掉（要么是
-// 这里的清理函数，要么是 handleShutdown 自己那轮遍历，因为这两件事本来
-// 就没有严格的先后关系）——真正要保证的是"隔了一段时间之后才发生的 shutdown
-// 不会翻旧账"，用一点点延迟把这条测试和上面这种良性竞态区分开。
+// select 命中哪个分支本身是无法约束的竞态（Codex review 指出）——这不需要
+// 由这个类型自己保证，因为调用方（launchWorker、handleStreamInfo 里的
+// websockify 重启 worker）现在只在确认资源所有权已经真正转交给
+// sessionState 之后才调用 stop()：launchWorkerDone/websockifyRestartedMsg
+// 都带 ack，worker 发完成功消息后会等 actor 处理完（把进程句柄写进
+// sessionState）才解除阻塞，defer 的 stop() 因此永远晚于这次转交完成。
+// 走到 stop() 真正被调用的那一刻，不管这个 select 内部选中哪个分支，进程
+// 都已经在 handleShutdown 自己那轮遍历的保护范围内了——两条防线不是互斥
+// 的，会不会撞上这个内部竞态不影响最终有没有人负责杀掉这个进程。用一点
+// 延迟把这条测试和上面这种真实存在、但对正确性无影响的竞态区分开。
 func TestShutdownGuardStopPreventsCleanup(t *testing.T) {
 	shutdownCh := make(chan struct{})
 	g := newShutdownGuard(shutdownCh)
@@ -1076,7 +1080,7 @@ func TestShutdownGuardStopPreventsCleanup(t *testing.T) {
 	g.register(func() { ran <- struct{}{} })
 	g.stop()
 	// 给内部监听 goroutine 充分时间真正从 select 的 <-g.done 分支退出，
-	// 避免跟紧接着的 close(shutdownCh) 撞上前面说的那种良性竞态。
+	// 避免跟紧接着的 close(shutdownCh) 撞上上面说的那种无害竞态。
 	time.Sleep(100 * time.Millisecond)
 
 	close(shutdownCh)
@@ -1149,5 +1153,66 @@ func TestActorFailedLaunchRemovesSessionFromMap(t *testing.T) {
 	if stillTracked {
 		t.Fatal("launch 失败、从没成功持有过任何资源的 session 不该继续留在 a.targets 里，" +
 			"不然池子紧张期间反复撞上启动失败的不同 session 会让这个 map 无限增长")
+	}
+}
+
+// TestActorShutdownNeverOrphansProcessEvenWhenRacingLaunchCompletion 真实
+// 存在的坑（Codex review 指出，紧跟着上一轮 shutdownGuard 重做之后发现）：
+// shutdownGuard 内部靠 select 在 shutdownCh 和 worker 自己的 done（由
+// guard.stop() 关闭）之间二选一——如果 launchWorker 发完成功消息、紧跟着
+// 就调用 guard.stop()，而这一刻 shutdownCh 恰好也被关闭，两个 channel
+// 同时 ready，select 可能随机选中 done，跳过所有已登记的清理函数，留下
+// 孤儿进程。根子是 guard.stop() 调用得太早——它是在"消息刚发进 inbox"这一
+// 刻就触发的，而不是"actor 真的把这次结果并入 sessionState"之后，中间有
+// 一段真实的处理延迟。验证：让发 shutdown 前的等待时长在一个范围内递增
+// 扫描（launchGrace 已经调小，整个 launch 生命周期很短），尽量让至少一轮
+// 落在"worker 刚要发完成消息、正准备调用 guard.stop()"这个窗口附近——不管
+// 具体是哪一轮、哪一边先到，最终都不应该留下存活的目标进程。
+func TestActorShutdownNeverOrphansProcessEvenWhenRacingLaunchCompletion(t *testing.T) {
+	for i := 0; i < 30; i++ {
+		func() {
+			root := setupStubEnv(t)
+			actor := newTestActor(t, 4, 400+i, 18000+i)
+
+			targetPidFile := filepath.Join(root, "target.pid")
+			app := filepath.Join(root, "app.sh")
+			writeExecutable(t, app, "#!/bin/sh\necho $$ > \""+targetPidFile+"\"\nsleep 300\n")
+
+			reply := make(chan launchReply, 1)
+			actor.inbox <- launchReq{sessionID: "s1", exec: app, width: 800, height: 600, reply: reply}
+			// 延迟时长在 0～87ms 之间递增扫描（launchGrace 已经调小到
+			// 50ms，覆盖"worker 还没起步"到"worker 刚发完成功消息"的
+			// 整个窗口），尽量让某一轮真的撞上 Codex review 指出的那条
+			// 竞态。
+			time.Sleep(time.Duration(i*3) * time.Millisecond)
+			done := make(chan struct{})
+			actor.inbox <- shutdownMsg{done: done}
+
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("第 %d 轮：shutdownMsg 应该能完成，不该超时", i)
+			}
+
+			// launch 请求最终会有个结果（成功或失败都可能，取决于跟
+			// shutdown 谁先到），排空避免 goroutine 泄漏。
+			select {
+			case <-reply:
+			case <-time.After(1 * time.Second):
+			}
+
+			pidRaw, err := waitForFileContent(t, targetPidFile, 1*time.Second)
+			if err != nil {
+				return // 目标进程还没来得及启动/写 pid，天然没有孤儿风险
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(pidRaw))
+			if err != nil {
+				t.Fatalf("第 %d 轮：解析 pid 失败: %v", i, err)
+			}
+			if !waitUntil(t, 1*time.Second, func() bool { return !processAlive(pid) }) {
+				t.Fatalf("第 %d 轮：目标进程（pid %d）应该已经被杀掉，但还活着——"+
+					"shutdown 和 launch 完成撞在了同一时刻，出现孤儿", i, pid)
+			}
+		}()
 	}
 }

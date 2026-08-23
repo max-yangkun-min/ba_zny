@@ -205,6 +205,14 @@ type launchWorkerDone struct {
 	websockifyCmd    *exec.Cmd
 	websockifyExited <-chan struct{}
 	err              *apiError
+	// ack 只在成功路径上非空——launchWorker 发完这条消息之后会等它被关闭
+	// 才让 shutdownGuard 停止监控（见 shutdownGuard 头注释、launchWorker
+	// 结尾处的等待）：从"消息进了 inbox"到"applyLaunchResult 真的把这次
+	// 结果并入 sessionState"之间还有一段真实的处理延迟，这段时间里进程
+	// 句柄哪儿都还没登记，提前停止监控会让恰好卡在这个窗口的 shutdown
+	// 找不到它们（Codex review 指出）。applyLaunchResult 处理完这条消息
+	// （不管命中哪条分支）都要 close 它。
+	ack chan struct{}
 }
 
 type targetExitedMsg struct {
@@ -231,6 +239,10 @@ type websockifyRestartedMsg struct {
 	cmd        *exec.Cmd
 	exited     <-chan struct{}
 	err        *apiError
+	// ack 见 launchWorkerDone.ack 头注释，同样的道理：只在成功路径上非空，
+	// handleWebsockifyRestarted 处理完（不管命中哪条分支）都要 close 它，
+	// worker 才能安全停止监控。
+	ack chan struct{}
 }
 
 // testRunMsg 仅供测试使用：把一个函数放到 actor 自己的 goroutine 里同步
@@ -709,18 +721,31 @@ func launchWorker(inbox chan actorMsg, shutdownCh <-chan struct{}, wg *sync.Wait
 	// agent 只用 computer 系列命令、从不打开镜像面板的会话完全不需要
 	// websockify 可用，不会仅仅因为这个二进制缺失/启动失败就让 launch 本身
 	// 报错。
+	ack := make(chan struct{})
 	inbox <- launchWorkerDone{
 		sessionID: sessionID, generation: gen,
 		resolvedExec: resolved, args: args, cwd: cwd, width: width, height: height,
 		cmd: cmd, targetExited: exitWatch,
 		xvncCmd: xvncCmd, xvncExited: xvncExited,
+		ack: ack,
 	}
+	// 等 actor 真的处理完这条成功消息（把进程句柄并入 sessionState）之后，
+	// defer 的 guard.stop() 才能安全生效——见 launchWorkerDone.ack 头注释。
+	<-ack
 }
 
 // applyLaunchResult 是本次重写里唯一一处"把 worker 干完的活正式并入状态"的
 // 地方，且只在 actor 这一个 goroutine 里执行——不需要像旧代码 guard 模式
 // 那样在锁外重新校验一遍，因为从收到消息到处理完之间不会被别的消息打断。
 func (a *daemonActor) applyLaunchResult(m launchWorkerDone) {
+	// 见 launchWorkerDone.ack 头注释：不管这条消息最终命中下面哪条分支，
+	// 都要 close 它，放行 launchWorker 结尾处的等待，让它的 shutdownGuard
+	// 安全停止监控——defer 保证覆盖每一条 return 路径，不用在每条分支里
+	// 各自记得写一遍。m.ack 只在成功路径的消息上非空，nil 时不能 close，
+	// 所以先判一次。
+	if m.ack != nil {
+		defer close(m.ack)
+	}
 	s := a.targets[m.sessionID]
 	if s == nil || s.generation != m.generation {
 		// 这次尝试已经作废（session 被回收、或者又发起了新一轮 launch）——
@@ -872,11 +897,20 @@ func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
 				_ = cmd.Process.Kill()
 			}
 		})
-		inbox <- websockifyRestartedMsg{sessionID: sessionID, generation: gen, cmd: cmd, exited: exited}
+		ack := make(chan struct{})
+		inbox <- websockifyRestartedMsg{sessionID: sessionID, generation: gen, cmd: cmd, exited: exited, ack: ack}
+		// 等 actor 真的处理完这条成功消息（把进程句柄并入 sessionState）
+		// 之后，defer 的 guard.stop() 才能安全生效——见
+		// websockifyRestartedMsg.ack 头注释。
+		<-ack
 	}()
 }
 
 func (a *daemonActor) handleWebsockifyRestarted(m websockifyRestartedMsg) {
+	// 见 websockifyRestartedMsg.ack 头注释——defer 覆盖每一条 return 路径。
+	if m.ack != nil {
+		defer close(m.ack)
+	}
 	s := a.targets[m.sessionID]
 	if s == nil || s.generation != m.generation || s.phase != phaseRunning {
 		// 这个 session 已经不在了（被回收、或者又发起了新一轮 launch）——
