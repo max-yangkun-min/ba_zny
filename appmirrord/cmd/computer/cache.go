@@ -34,11 +34,20 @@ func cachePath() string {
 }
 
 type cachedTarget struct {
-	Exec    string   `json:"exec"`
-	Args    []string `json:"args"`
-	Display string   `json:"display"`
-	Width   int      `json:"width"`
-	Height  int      `json:"height"`
+	Exec string   `json:"exec"`
+	Args []string `json:"args"`
+	// Cwd 是最初那次 computer launch 时的工作目录（见 launchRequest.Cwd
+	// 头注释），不是"当前调用这条命令时"的工作目录——ensureAlive 用缓存的
+	// exec/args/cwd 重新调用一次 launch 做静默唤醒时必须原样复用这份，不能
+	// 换成 currentCwd()：交互动词（screenshot/click 等）完全可能在跟最初
+	// launch 不同的目录下执行，appmirrord 现在把 cwd 也算进"这是不是同一次
+	// launch"的判据里（Codex review 指出），唤醒调用如果带着错误的 cwd，
+	// 会被当成一次新的 launch 请求，把正在跑的目标当场收掉重启，用户还没
+	// 保存的状态就丢了。
+	Cwd     string `json:"cwd"`
+	Display string `json:"display"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
 }
 
 // loadCache 返回 nil（无 error）表示本会话尚未 launch 过任何目标，或缓存文件

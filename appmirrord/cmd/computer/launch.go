@@ -31,13 +31,14 @@ func cmdLaunch(args []string) int {
 		return 1
 	}
 
-	resp, err := callLaunch(launchRequest{SessionID: sessionID, Exec: *execPath, Args: targetArgs, Width: *width, Height: *height, Cwd: currentCwd()})
+	cwd := currentCwd()
+	resp, err := callLaunch(launchRequest{SessionID: sessionID, Exec: *execPath, Args: targetArgs, Width: *width, Height: *height, Cwd: cwd})
 	if err != nil {
 		die(err.Error())
 		return 1
 	}
 	if err := saveCache(cachedTarget{
-		Exec: *execPath, Args: targetArgs,
+		Exec: *execPath, Args: targetArgs, Cwd: cwd,
 		Display: resp.Display, Width: resp.Width, Height: resp.Height,
 	}); err != nil {
 		die(fmt.Sprintf("launch 成功但写本地缓存失败: %v", err))

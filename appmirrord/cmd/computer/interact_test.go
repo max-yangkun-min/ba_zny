@@ -233,3 +233,43 @@ func TestScrollClicksForCapsUnreasonableDeltas(t *testing.T) {
 		})
 	}
 }
+
+// TestEnsureAliveReusesOriginalLaunchCwdNotCurrentCwd 真实存在的坑（Codex
+// review 指出）：交互动词（screenshot/click 等）完全可能在跟最初
+// computer launch 不同的目录下执行——appmirrord 现在把 cwd 也算进"这是不是
+// 同一次 launch"的判据（见 appmirrord/actor.go handleLaunch），ensureAlive
+// 做静默唤醒时如果带的是当前这条交互命令自己的 cwd 而不是最初 launch 时的
+// cwd，appmirrord 会把这次唤醒误判成一次新的 launch 请求，把正在跑的目标
+// 当场收掉重启，用户还没保存的状态就丢了。验证：ensureAlive 发给 appmirrord
+// 的 cwd 应该是缓存里最初 launch 时那份，不是测试进程当前的工作目录。
+func TestEnsureAliveReusesOriginalLaunchCwdNotCurrentCwd(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BLADE_COMPUTER_CACHE", filepath.Join(dir, "cache.json"))
+	originalLaunchCwd := "/opt/apps/foo/case-a" // 跟测试进程真实的当前工作目录必然不同
+	if err := saveCache(cachedTarget{
+		Exec: "/opt/apps/foo/bin/foo", Cwd: originalLaunchCwd,
+		Display: ":99", Width: 800, Height: 600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotCwd string
+	pointAtFakeAppmirrord(t, func(w http.ResponseWriter, r *http.Request) {
+		var req launchRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("解析请求体失败: %v", err)
+		}
+		gotCwd = req.Cwd
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": launchResponse{Display: ":99", Width: 800, Height: 600},
+		})
+	})
+
+	if _, err := ensureAlive(); err != nil {
+		t.Fatalf("ensureAlive 应该成功: %v", err)
+	}
+	if gotCwd != originalLaunchCwd {
+		t.Fatalf("ensureAlive 唤醒时应该带缓存里最初 launch 的 cwd，实际发了 %q，期望 %q",
+			gotCwd, originalLaunchCwd)
+	}
+}

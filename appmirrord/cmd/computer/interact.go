@@ -52,7 +52,10 @@ func ensureAlive() (*cachedTarget, error) {
 	if cached == nil {
 		return nil, fmt.Errorf("本会话还没有 launch 过任何目标，先调用 computer launch --exec <path> [-- ARG...]")
 	}
-	req := launchRequest{SessionID: sessionID, Exec: cached.Exec, Args: cached.Args, Width: cached.Width, Height: cached.Height, Cwd: currentCwd()}
+	// 用缓存里最初 launch 时的 cwd，不是当前这条交互命令自己的 cwd（见
+	// cachedTarget.Cwd 头注释）——appmirrord 把 cwd 算进"是不是同一次
+	// launch"的判据，带错 cwd 会被当成一次新 launch，把正在跑的目标收掉。
+	req := launchRequest{SessionID: sessionID, Exec: cached.Exec, Args: cached.Args, Width: cached.Width, Height: cached.Height, Cwd: cached.Cwd}
 	deadline := time.Now().Add(launchInFlightMaxWait)
 	var resp *launchResponse
 	for {

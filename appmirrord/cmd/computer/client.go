@@ -41,12 +41,16 @@ type launchRequest struct {
 	Args      []string `json:"args"`
 	Width     int      `json:"width"`
 	Height    int      `json:"height"`
-	// Cwd 是这个 CLI 进程当前的工作目录，appmirrord 侧用它设置目标进程的
-	// cmd.Dir——appmirrord 是常驻进程，同一个持久沙盒容器会被多个 session
-	// 复用，不带上这个字段的话目标进程会默认继承 appmirrord 自己启动那一刻
-	// 的 cwd（某个更早、不相关 session 的工作目录），用相对路径读写文件的
-	// 目标程序会读写错工作区（Codex review 指出）。callLaunch 调用方（launch.go/
-	// interact.go）负责用 os.Getwd() 现取，这里只是透传字段。
+	// Cwd 是这次 launch 应该使用的工作目录，appmirrord 侧用它设置目标进程的
+	// cmd.Dir，也把它算进"这是不是同一次 launch"的判据——appmirrord 是常驻
+	// 进程，同一个持久沙盒容器会被多个 session 复用，不带上这个字段的话
+	// 目标进程会默认继承 appmirrord 自己启动那一刻的 cwd（某个更早、不相关
+	// session 的工作目录），用相对路径读写文件的目标程序会读写错工作区
+	// （Codex review 指出）。launch.go 的 cmdLaunch 用 os.Getwd() 现取并存进
+	// 缓存；interact.go 的 ensureAlive 用来做静默唤醒时必须复用缓存里那份，
+	// 不能重新取一次当前 cwd——交互命令自己的 cwd 跟最初 launch 的 cwd
+	// 完全可能不一样，带错了会被当成一次新的 launch 请求，把正在跑的目标
+	// 收掉重启（同样是 Codex review 指出，见 cachedTarget.Cwd 头注释）。
 	Cwd string `json:"cwd"`
 }
 
