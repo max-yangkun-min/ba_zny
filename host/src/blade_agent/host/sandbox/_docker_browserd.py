@@ -495,10 +495,22 @@ class DockerBrowserdMixin:
             # pkill 只负责发一次信号，不等目标进程真正退出、让出它占用的端口——
             # SIGKILL 投递和内核真正回收该进程（含它的监听 socket）之间有一段
             # 短暂窗口，紧跟着起的新进程可能在旧进程还没真正让出端口时就抢着
-            # bind，直接 EADDRINUSE 退出（appmirrord 同款，见 _docker_appmirrord.py，
-            # Codex review 指出）。这里等旧进程真的从进程表里消失再往下走，预算
-            # 给到 1 秒（10×100ms），足够覆盖正常的内核回收延迟。
+            # bind，直接 EADDRINUSE 退出（appmirrord 同款，见 _docker_appmirrord.py）。
+            #
+            # 不能一上来就 SIGKILL：browserd 的 recordShutdownHook（main.go）只在
+            # 收到 SIGTERM/SIGINT 时才会先封盘所有正在跑的 chrome record 再退出，
+            # SIGKILL 拦不住这个钩子——录到一半的帧随临时目录一起消失，agent 拿
+            # 不到任何文件（Codex review 指出）。先发不带 -9 的 pkill（SIGTERM），
+            # 给足预算等它自己收尾：封盘要跑 ffmpeg 拼接/编码，见 record.go
+            # stopAllRecordings 头注释"可能耗秒级"，给到 8 秒（40×200ms）。旧版本
+            # browserd 不认 SIGTERM 时走默认行为（立即终止，同 SIGKILL 效果），
+            # pgrep 探测会在第一轮就发现进程已经不在了，不会真的等满 8 秒；没有
+            # 正在录制时 stopAllRecordings 也几乎立即返回。8 秒后如果还活着（比如
+            # 卡在 ffmpeg 封盘的过程中），兜底补一次真正的 SIGKILL，再给 1 秒确认。
             restart_prefix = (
+                f'pkill -f "^{BROWSERD_CONTAINER_PATH}" >/dev/null 2>&1; '
+                f'for i in $(seq 1 40); do pgrep -f "^{BROWSERD_CONTAINER_PATH}" '
+                f">/dev/null 2>&1 || break; sleep 0.2; done; "
                 f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}" >/dev/null 2>&1; '
                 f'for i in $(seq 1 10); do pgrep -f "^{BROWSERD_CONTAINER_PATH}" '
                 f">/dev/null 2>&1 || break; sleep 0.1; done; "

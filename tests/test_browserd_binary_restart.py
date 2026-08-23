@@ -74,6 +74,17 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
     # 那是重启完再验证新进程有没有真的起来。
     before_nohup = command.split("nohup", 1)[0]
     assert "curl" not in before_nohup
+    # 不能一上来就 SIGKILL（Codex review 指出）：browserd 的
+    # recordShutdownHook（main.go）只在收到能被捕获的 SIGTERM/SIGINT 时才会
+    # 先封盘所有正在跑的 chrome record 再退出，SIGKILL 拦不住这个钩子——
+    # 录到一半的帧随临时目录一起消失，agent 拿不到任何文件。不带 -9 的
+    # pkill（SIGTERM）必须先于兜底的 pkill -9（SIGKILL）出现。
+    plain_pkill = f'pkill -f "^{BROWSERD_CONTAINER_PATH}"'
+    force_pkill = f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}"'
+    assert command.index(plain_pkill) < command.index(force_pkill), (
+        "应该先发不带 -9 的 pkill（SIGTERM）让 browserd 有机会封盘正在跑的"
+        "录制，SIGKILL 只能是超时后的兜底"
+    )
 
 
 @pytest.mark.asyncio
@@ -103,6 +114,108 @@ async def test_keeps_idempotent_health_check_when_digest_unchanged() -> None:
     command = _command_of(container)
     assert "pkill" not in command
     assert "curl" in command and "health" in command
+
+
+def test_restart_command_gives_process_a_chance_to_finalize_recording_before_force_kill(
+    tmp_path: Path,
+) -> None:
+    """真实验证 SIGTERM 优先于 SIGKILL 这条改动本身有意义（Codex review 指出，
+    appmirrord 同款见 tests/test_appmirrord_ensure.py 同名测试）：browserd
+    收到 SIGTERM 时会先封盘正在跑的录制再退出（见 browserd/main.go
+    recordShutdownHook）——不满足于命令字符串里 SIGTERM 出现在 SIGKILL 之前，
+    这里真的起一个会 trap SIGTERM、写一个"已封盘"标记文件再退出的假进程，
+    验证只发 SIGTERM 就足够让它优雅退出、标记文件被写出来了，全程不需要用到
+    SIGKILL 兜底。
+    """
+    # 用 exec -a 让假进程的 argv[0]/cmdline 首段匹配 fake_binary 路径（同
+    # tests/test_appmirrord_ensure.py 同名测试头注释：shebang 脚本直接 exec
+    # 时 cmdline 是"/bin/sh <脚本路径>"，路径不在开头，`^` 锚定匹配不上）。
+    fake_binary = tmp_path / "fake-browserd-graceful"
+    fake_binary.write_text(
+        "#!/bin/sh\n"
+        f'trap \'touch "{tmp_path}/recording-finalized"; exit 0\' TERM\n'
+        "while true; do sleep 0.05; done\n"
+    )
+    fake_binary.chmod(0o755)
+
+    restart_command = (
+        f'pkill -f "^{fake_binary}" >/dev/null 2>&1; '
+        f'for i in $(seq 1 10); do pgrep -f "^{fake_binary}" '
+        f'>/dev/null 2>&1 || break; sleep 0.1; done; '
+        f'pkill -9 -f "^{fake_binary}" >/dev/null 2>&1; '
+        f'for i in $(seq 1 10); do pgrep -f "^{fake_binary}" '
+        f">/dev/null 2>&1 || break; sleep 0.1; done"
+    )
+
+    old_proc = subprocess.Popen(
+        ["bash", "-c", f'exec -a "{fake_binary}" bash "{fake_binary}"']
+    )
+    try:
+        time.sleep(0.2)
+        assert old_proc.poll() is None, "假进程应该先正常启动"
+
+        result = subprocess.run(
+            ["sh", "-c", restart_command], capture_output=True, text=True, timeout=5
+        )
+        assert result.returncode == 0
+
+        marker = tmp_path / "recording-finalized"
+        assert marker.exists(), (
+            "进程 trap 了 SIGTERM 并会自己封盘退出，只发 SIGTERM 就该等到它"
+            "自己写出封盘标记，不该直接跳到 SIGKILL 把它粗暴杀掉——那样正在"
+            "录制的帧会随临时目录一起消失，标记文件也永远不会被写出来"
+        )
+    finally:
+        if old_proc.poll() is None:
+            old_proc.kill()
+            old_proc.wait(timeout=5)
+
+
+def test_restart_command_force_kills_process_that_ignores_sigterm(
+    tmp_path: Path,
+) -> None:
+    """跟上一条对称的兜底路径：进程完全不理会 SIGTERM（可能是旧版本 browserd，
+    还没有 recordShutdownHook；也可能是卡死在 ffmpeg 封盘的过程中）时，不能
+    永远等下去——预算耗尽后必须补一次真正的 SIGKILL，确保重启流程本身不会被
+    一个拒不退出的旧进程卡住。
+    """
+    fake_binary = tmp_path / "fake-browserd-stubborn"
+    fake_binary.write_text(
+        "#!/bin/sh\ntrap '' TERM\nwhile true; do sleep 0.05; done\n"
+    )
+    fake_binary.chmod(0o755)
+
+    restart_command = (
+        f'pkill -f "^{fake_binary}" >/dev/null 2>&1; '
+        # 测试环境不用真等 browserd 那边 8 秒的预算，缩短成几轮就够验证
+        # "等了几轮还活着→兜底 SIGKILL"这条路径本身，不是在测具体等多久。
+        f'for i in $(seq 1 3); do pgrep -f "^{fake_binary}" '
+        f'>/dev/null 2>&1 || break; sleep 0.1; done; '
+        f'pkill -9 -f "^{fake_binary}" >/dev/null 2>&1; '
+        f'for i in $(seq 1 10); do pgrep -f "^{fake_binary}" '
+        f">/dev/null 2>&1 || break; sleep 0.1; done"
+    )
+
+    old_proc = subprocess.Popen(
+        ["bash", "-c", f'exec -a "{fake_binary}" bash "{fake_binary}"']
+    )
+    try:
+        time.sleep(0.2)
+        assert old_proc.poll() is None, "假进程应该先正常启动"
+
+        subprocess.run(
+            ["sh", "-c", restart_command], capture_output=True, text=True, timeout=5
+        )
+
+        time.sleep(0.2)
+        assert old_proc.poll() is not None, (
+            "进程忽略 SIGTERM 时，兜底的 SIGKILL 应该最终还是把它杀掉，"
+            "不能让重启流程被一个拒不退出的旧进程卡住"
+        )
+    finally:
+        if old_proc.poll() is None:
+            old_proc.kill()
+            old_proc.wait(timeout=5)
 
 
 def test_restart_command_does_not_kill_its_own_invoking_shell(tmp_path: Path) -> None:
