@@ -254,6 +254,14 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		} else if owner := tabOwners.ownerOf(targetID); owner != "" && owner != session {
 			fail(front, "该标签页归属其他会话")
 			return
+		} else if owner == "" {
+			// 指定的 target 存在但无主（chrome-cli 创建时 claim 竞态漏登记、页面自己
+			// 弹出的新窗口还没被 adoptNewestOrphan 收养、或任何其它路径产生的无主
+			// 存活标签）：本会话既然显式点名要看它，就该算这个会话的，否则它会一直
+			// 卡在无主状态——之后任何不带 target 的重连（sessionPages 按归属过滤）都
+			// 找不到它，会误判"本会话没有标签"进而新建一个空白 tab，把这个明明还活
+			// 着、用户正在看的标签晾在一边，堆出重复的死/空标签。
+			tabOwners.claim(targetID, session)
 		}
 	}
 	wsURL, err := targetWS(targetID) // 空 = 第一个标签页（无会话维度的旧行为）

@@ -693,26 +693,29 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   }, [target, tabs])
 
   const switchTab = (id: string) => {
-    setTarget(id)
+    // 点的就是当前已选中的标签时，setTarget(id) 是 no-op（React 状态没变化，
+    // 建连接的 effect 不会重跑）。这个标签如果恰好在 8 次退避重连耗尽后停在
+    // 断开状态（比如 browserd 重启期间没连上），用户点它会看起来毫无反应，
+    // 只有点别的标签（target 真的变了）才会重新触发连接——误导成"这个标签
+    // 死了，只有新建才行"。同一个标签重复点即视作"手动重连"请求，走跟顶部
+    // 「重连」按钮一样的路径，重置退避计数、强制重新建连接。
+    if (id === target) {
+      if (!connected) reconnectBrowser()
+    } else {
+      setTarget(id)
+    }
     browserApi(sessionId, "POST", `/tabs/${id}/activate`).catch(() => {})
   }
 
-  // 用户手动点标签条切标签：只是换一下面板里显示哪个标签（纯查看），不改变
-  // Agent 模式/手动模式——模式只认那个全局按钮，点标签条本身不算接管，不然光是
-  // 点标签条切着看一圈，模式就在两种状态间跳来跳去（实测出现过：同一次会话，
-  // 面板显示 A 标签时是"Agent 模式"，切到 B 标签时又变成"手动模式"）。
-  //
-  // Agent 模式下不能带着调 switchTab 里的 /activate：那个端点会把 Chrome 全局
-  // 的"前置标签"真的切过去（screencast 连的是具体 target id，不依赖前置状态，
-  // 面板照样能正常显示切换后的标签，不需要靠 /activate），有录制在跑时录制画面
-  // 跟的正是这个全局前置状态（见 record.go 的 frontSnapshot），单纯点标签条切着
-  // 看一圈就可能把录制画面带偏——跟"Agent 模式下点击不会影响页面"这条承诺矛盾。
-  // 手动模式下才带 /activate：这时候是人在真的接管、有意切过去操作。
+  // 用户手动点标签条切标签：跟 act()/newTab()/closeTab() 同一条规则——没接管，
+  // 浏览器相关的任何操作都不许做，切标签也不例外（产品明确要求过，不是遗漏）。
+  // 手动模式下才真的切（switchTab 会带 /activate，让 Chrome 全局前置标签真的
+  // 切过去，此时是人在真接管、有意切过去操作，跟录制画面跟的全局前置状态不冲突）。
   const onUserTabClick = (id: string) => {
     if (followPausedRef.current) {
       switchTab(id)
     } else {
-      setTarget(id)
+      toast.info("当前浏览器由 agent 操作，请先点\"接管\"再切换标签页")
     }
   }
 

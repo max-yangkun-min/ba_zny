@@ -13,7 +13,10 @@ import {
   useSkills,
   useUiStore,
 } from "@/agent"
-import { isAgentBrowserToolCall } from "@/agent/lib/agent-browser-command"
+import {
+  isAgentBrowserShutdownToolCall,
+  isAgentBrowserToolCall,
+} from "@/agent/lib/agent-browser-command"
 import {
   BROWSER_HEALTH_RETRY_LIMIT,
   browserHealthRetryable,
@@ -493,6 +496,23 @@ export function RightPanel({
     )
     if (used) setAgentUsedBrowser(true)
   }, [agentUsedBrowser, messages])
+  // 「AI 正在使用电脑」这句文案只在智能体**此刻**真的在操作浏览器时才该出现——
+  // agentUsedBrowser 只管页签存不存在（历史上用过、粘住不消失，理由见上面注释），
+  // 这里另外算一个当下是否活跃的信号，跟它分开。判定复用 ToolCallInfo.status（流式
+  // 增量与历史重放共用同一个 builder 产出，两条路径天然一致，不需要另起一套状态）：
+  // 有一条浏览器相关的工具调用还处于 pending 且不是纯 chrome shutdown。额外挂
+  // isStreaming 兜底——会话流已经结束（比如刷新前中断）时不该显示"正在使用"。
+  const agentBrowserActive = useMemo(() => {
+    if (!isStreaming) return false
+    return messages.some((message) =>
+      message.tool_calls?.some(
+        (toolCall) =>
+          toolCall.status === "pending" &&
+          isAgentBrowserToolCall(toolCall.arguments) &&
+          !isAgentBrowserShutdownToolCall(toolCall.arguments),
+      ),
+    )
+  }, [isStreaming, messages])
   const shouldHideEmptyPreview =
     !hasPlan &&
     !hasSkillTest &&
@@ -627,9 +647,11 @@ export function RightPanel({
     if (isAppDev) {
       result.push(["vibe-preview", "预览"])
       // 智能体自己在用的那台浏览器：只有它真的开过浏览器才给入口，否则是一个
-      // 点开永远空着的页签。名字要说清「谁在用」，用户看的是 AI 在操作电脑。
+      // 点开永远空着的页签。入口存不存在仍然粘住（agentUsedBrowser），但文案改成
+      // 实时的——只有此刻真的在操作时才说「AI 正在使用电脑」，闲置时是中性的
+      // 「浏览器」，不能让用户以为智能体一直在动，其实只是在生成文字。
       if (activeSessionId && hasBrowserMirror && agentUsedBrowser) {
-        result.push(["browser", "AI 正在使用电脑"])
+        result.push(["browser", agentBrowserActive ? "AI 正在使用电脑" : "浏览器"])
       }
       if (showAppDevBoard) {
         result.push(["vibe-board", "看板（任务进度）"])
