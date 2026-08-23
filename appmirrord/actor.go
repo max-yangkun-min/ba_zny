@@ -71,11 +71,17 @@ type sessionState struct {
 	// 面对的调用方语义不一样，不需要用同一种应对模式。
 	pendingStreamInfoReplies []chan streamInfoReply
 
-	// activeStreams 是当前打开着的 /stream 连接数（stream.go 在连接建立/
-	// 结束时通过 streamConnectedMsg/streamDisconnectedMsg 上报）。>0 表示
-	// 真的有人在看画面/操作，findEvictionCandidate 挑"没人正在用"的自动
-	// 驱逐对象时，只在这个值为 0 的会话里选——不能池子紧张就把用户正盯着
-	// 看的画面强行踢掉，那比直接拒绝新请求体验更差。
+	// activeStreams 既是"当前打开着的 /stream 连接数"，也充当"已经把
+	// websockify 端口发给某个 /stream 请求、但对方还没真正连上"的预占计数
+	// ——handleStreamInfo 在把 reply 发出去的同一条消息处理里就 +1（见那
+	// 里的注释），stream.go 的 handleStream 保证从收到这次成功 reply 起，
+	// 不管后续走成功建流还是任何一条失败路径，都会发恰好一次
+	// streamDisconnectedMsg 把这次预占还回来。findEvictionCandidate 挑
+	// "没人正在用"的自动驱逐对象时，只在这个值为 0 的会话里选——不能把
+	// 一个 reply 已经发出去、noVNC 正在路上建连接的会话当成"没人用"抢先
+	// 驱逐掉（早期实现的真实竞态，Codex review 指出：reply 发出到
+	// handleStream 真正建好连接之间有 WS 升级/连本地 websockify 这段
+	// I/O，这段窗口期旧代码里 activeStreams 仍是 0）。
 	activeStreams int
 
 	// pendingLaunch 只在 phase == phaseWaitingForSlot 时有效，存着这次
@@ -135,22 +141,20 @@ type streamInfoReq struct {
 }
 type streamInfoReply struct {
 	websockifyPort string
-	// generation 让 stream.go 后续上报 streamConnectedMsg/streamDisconnectedMsg
-	// 时能带上"这是对应哪一次拉起尝试"，防止这次 /stream 连接跨越了一次
+	// generation 让 stream.go 后续上报 streamDisconnectedMsg 时能带上"这是
+	// 对应哪一次拉起尝试"，防止这次 /stream 连接跨越了一次
 	// session 被回收又重新 launch 的边界时，错误地改动了新一轮 session 的
 	// activeStreams 计数。
 	generation uint64
 	err        *apiError
 }
 
-// streamConnectedMsg/streamDisconnectedMsg：stream.go 的 handleStream 在
-// /stream 这条 WS 连接真正建立、以及连接结束时上报，用来维护
-// sessionState.activeStreams——这个计数是 findEvictionCandidate 判断"这个
-// 会话现在是不是真的有人在看"的唯一依据。
-type streamConnectedMsg struct {
-	sessionID  string
-	generation uint64
-}
+// streamDisconnectedMsg：stream.go 的 handleStream 在 handleStreamInfo 成功
+// 回复之后，不管最终走成功建流还是任何一条失败路径退出，都要发恰好一次这个
+// 消息，把 handleStreamInfo/handleWebsockifyRestarted 那次成功回复时预占的
+// sessionState.activeStreams 还回去——预占本身发生在 reply 发出的同一条
+// actor 消息处理里，不再有专门的"连接真正建立"上报（没有 streamConnectedMsg
+// 这个类型了，历史上曾经有，预占改到 reply 时刻做之后就不再需要）。
 type streamDisconnectedMsg struct {
 	sessionID  string
 	generation uint64
@@ -300,8 +304,6 @@ func (a *daemonActor) run() {
 			a.handleTeardownDone(m)
 		case websockifyRestartedMsg:
 			a.handleWebsockifyRestarted(m)
-		case streamConnectedMsg:
-			a.handleStreamConnected(m)
 		case streamDisconnectedMsg:
 			a.handleStreamDisconnected(m)
 		case shutdownMsg:
@@ -669,6 +671,9 @@ func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
 	}
 	if s.websockifyCmd != nil && s.websockifyCmd.Process != nil && processAlive(s.websockifyCmd.Process.Pid) {
 		s.lastBusyMs = time.Now().UnixMilli()
+		// 预占：见 activeStreams 字段头注释。跟下面 handleWebsockifyRestarted
+		// 里排队路径的预占是同一件事，只是这条快路径不用等 websockify 重启。
+		s.activeStreams++
 		m.reply <- streamInfoReply{websockifyPort: s.websockifyPort, generation: s.generation}
 		return
 	}
@@ -720,23 +725,19 @@ func (a *daemonActor) handleWebsockifyRestarted(m websockifyRestartedMsg) {
 		inbox <- websockifyExitedMsg{sessionID: sessionID, generation: gen}
 	}()
 	for _, reply := range waiters {
+		// 预占：见 activeStreams 字段头注释。每个 waiter 各自代表一次独立的
+		// /stream 请求，各自要占一份，不是整批只占一次。
+		s.activeStreams++
 		reply <- streamInfoReply{websockifyPort: s.websockifyPort, generation: s.generation}
 	}
 }
 
-// handleStreamConnected/handleStreamDisconnected 维护
-// sessionState.activeStreams——只在 generation 仍然匹配时才动它，防止一条
-// 跨越了"session 被回收又重新 launch"边界的迟到消息，错误地改动新一轮
-// session 的计数（同一个 sessionID 复用同一个 *sessionState，但 generation
-// 变了就代表逻辑上是另一次拉起）。
-func (a *daemonActor) handleStreamConnected(m streamConnectedMsg) {
-	s := a.targets[m.sessionID]
-	if s == nil || s.generation != m.generation {
-		return
-	}
-	s.activeStreams++
-}
-
+// handleStreamDisconnected 把 handleStreamInfo/handleWebsockifyRestarted 那
+// 次成功回复时预占的 sessionState.activeStreams 还回去（见 activeStreams 字段
+// 头注释）——只在 generation 仍然匹配时才动它，防止一条跨越了"session 被
+// 回收又重新 launch"边界的迟到消息，错误地改动新一轮 session 的计数（同一个
+// sessionID 复用同一个 *sessionState，但 generation 变了就代表逻辑上是另
+// 一次拉起，这种情况下预占早已经在 beginTeardown 里被清空/不会再被归还）。
 func (a *daemonActor) handleStreamDisconnected(m streamDisconnectedMsg) {
 	s := a.targets[m.sessionID]
 	if s == nil || s.generation != m.generation {

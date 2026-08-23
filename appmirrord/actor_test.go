@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -671,5 +672,49 @@ func TestActorStreamInfoLazyStartsAndSelfHealsWebsockify(t *testing.T) {
 	})
 	if thirdPID == firstPID || thirdPID == 0 {
 		t.Fatalf("自愈应该拉起一个新进程，而不是复用已经死掉的 pid: first=%d third=%d", firstPID, thirdPID)
+	}
+}
+
+// TestActorReservesStreamSlotBeforeConnectionEstablishes 真实存在的坑（Codex
+// review 指出）：handleStreamInfo 把 websockify 端口发给调用方之后，调用方
+// （noVNC）还要经过 WS 升级 + 连本地 websockify 这段真实 I/O 才会真正把
+// /stream 连接建立起来（见 stream.go handleStream）。旧代码只在连接真正建立
+// 后才 +1 activeStreams，这段窗口期里 findEvictionCandidate 会把这个 session
+// 误判成"没人在用"，池子紧张时能被另一个 launch 请求抢先驱逐掉——用户刚点开
+// 「电脑镜像」面板，画面还没出来就被踢了。验证：streamInfoReq 一旦成功回复，
+// 即使调用方还没真正发起 /stream 连接，这个 session 也不该再被选为驱逐对象。
+func TestActorReservesStreamSlotBeforeConnectionEstablishes(t *testing.T) {
+	root := setupStubEnv(t)
+	setupWebsockifyStub(t, root)
+	actor := newTestActor(t, 1, 250, 16560) // max=1：逼着第二个 launch 必须靠驱逐才能拿到槽位
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("s1 launch 失败: %v", err)
+	}
+
+	streamReply := make(chan streamInfoReply, 1)
+	actor.inbox <- streamInfoReq{sessionID: "s1", reply: streamReply}
+	res := <-streamReply
+	if res.err != nil {
+		t.Fatalf("streamInfoReq 应该成功懒启动 websockify: %v", res.err)
+	}
+	// 到这里为止就是真实时序：handleStreamInfo 已经把 websockify 端口发给了
+	// 调用方，但调用方（noVNC/浏览器）还没真正发起 WS 升级去连 /stream——这
+	// 正是 Codex review 指出的竞态窗口。
+
+	_, err := testLaunch(t, actor, "s2", app, nil, 800, 600)
+	if err == nil {
+		t.Fatal("池子只有一个槽位、s1 正等着有人连 /stream，s2 不该能直接抢到槽位")
+	}
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) || apiErr.Code != "capacity_exceeded" {
+		t.Fatalf("s1 预占着槽位时，s2 应该拿到 capacity_exceeded，而不是把 s1 驱逐掉，实际: %v", err)
+	}
+
+	if !testStatus(t, actor, "s1").running {
+		t.Fatal("s1 不该在还没人连上 /stream 的这段窗口期被误驱逐")
 	}
 }
