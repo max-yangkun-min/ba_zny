@@ -104,9 +104,16 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 - 正式版和 fix 长期保留；rc 保留到对应 LTS EOL；beta 保留到对应 LTS 发布并完成一个月观察期。删除历史预发布后仍不复用原 tag。
 - EOL 记录在客户台账和交付文档中，不写入镜像运行时逻辑。fix 不延长所属交付线的支持期限。
 
-### 已知问题
+### 沙盒镜像跟发
 
-- **沙盒镜像跟发会算错基准。** `sandbox-followup` 用 `git diff <最新 sandbox-v* tag> HEAD -- docker/sandbox-images/` 判断有无变更。旧交付线（`is_maintenance=true`）现在已经不触发这个 job，但**当前 LTS 分支上发 fix 仍会触发**，而交付线分支的分叉点比 main 上的 sandbox tag 旧，于是「交付线缺少 main 的沙盒改动」也会被算成变更，用交付线的旧沙盒内容打出一个更高的 sandbox 版本号——版本号前进、内容回退，不报错。**在当前 LTS 上发 fix 前，先确认本次是否真的动了 `docker/sandbox-images/`；没动就要盯着这个 job 有没有误触发。**
+`sandbox-followup` 判断 `docker/sandbox-images/` 有没有变更，有就自动 bump patch 并跟发。
+
+它取两个**不同**的 sandbox tag，不要合并成一个——合并的那一刻就会静默出错：
+
+- **变更检测基准**用从本次发布 commit 可达的最新 sandbox tag（`git tag --merged HEAD`）。用全局最高的那个，会把「本条线还没有另一条线的沙盒改动」也算成变更，于是拿本条线的旧沙盒内容打出更高的版本号——版本号前进、内容回退，不报错。
+- **版本号分配基准**用全局最高的 sandbox tag。用可达的那个，会在另一条线已经占住更高版本号时重复分配，或者让版本号倒退。
+
+交付线自己改了沙盒也会正常跟发，版本号从全局最高递增，不会跟别的线撞号。
 
 ## 建议并确认 tag
 

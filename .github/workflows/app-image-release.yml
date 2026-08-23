@@ -657,22 +657,32 @@ jobs:
         run: |
           set -euo pipefail
 
-          last_tag="$(git tag -l 'sandbox-v*' | sort -V | tail -1)"
-          if [ -z "${last_tag}" ]; then
-            echo "::error::找不到任何 sandbox-v* tag,无法确定变更基准。"
+          # 沙盒 tag 有两个互不相同的用途,必须分开取,用同一个会静默出错:
+          #
+          # 变更检测基准 base_tag —— 必须是从本次发布 commit 可达的那个。用全局最高的会把
+          # 「本条线还没有另一条线的沙盒改动」也算成变更,于是用本条线的旧沙盒内容打出一个
+          # 更高的版本号:版本号前进、内容回退,而且不报错。
+          #
+          # 版本号分配基准 latest_tag —— 必须是全局最高的那个。用可达的那个会在另一条线已经
+          # 占用了更高版本号时重复分配,或者让版本号倒退。
+          base_tag="$(git tag -l 'sandbox-v*' --merged HEAD | sort -V | tail -1)"
+          latest_tag="$(git tag -l 'sandbox-v*' | sort -V | tail -1)"
+          if [ -z "${base_tag}" ] || [ -z "${latest_tag}" ]; then
+            echo "::error::找不到可用的 sandbox-v* tag,无法确定变更基准。"
             exit 1
           fi
-          echo "上个沙盒版本: ${last_tag}"
+          echo "变更检测基准: ${base_tag}"
+          echo "版本号分配基准: ${latest_tag}"
 
-          if git diff --quiet "${last_tag}" HEAD -- docker/sandbox-images/; then
-            echo "docker/sandbox-images/ 自 ${last_tag} 以来无变更,跳过沙盒发版。"
+          if git diff --quiet "${base_tag}" HEAD -- docker/sandbox-images/; then
+            echo "docker/sandbox-images/ 自 ${base_tag} 以来无变更,跳过沙盒发版。"
             exit 0
           fi
 
           echo "检测到沙盒相关变更:"
-          git diff --stat "${last_tag}" HEAD -- docker/sandbox-images/
+          git diff --stat "${base_tag}" HEAD -- docker/sandbox-images/
 
-          base="${last_tag#sandbox-v}"
+          base="${latest_tag#sandbox-v}"
           major="${base%%.*}"
           rest="${base#*.}"
           minor="${rest%%.*}"
