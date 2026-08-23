@@ -595,6 +595,37 @@ func TestActorInvalidExecDoesNotEvictAnotherRunningSession(t *testing.T) {
 	}
 }
 
+// TestActorRemovesEmptyIdleSessionAfterFirstLaunchValidationFails 真实存在
+// 的坑（Codex review 指出）：session 第一次 launch（phaseIdle）就撞上无效
+// exec 时，beginValidatedLaunch 只是把 phase 标成 phaseLaunching，从没真正
+// 拿到过任何 slot/进程；校验失败之后，finishExecValidatedWithError 如果
+// 只是把 phase 恢复成 phaseIdle、不把这条空记录从 a.targets 里删掉，
+// reapIdle/findEvictionCandidate 都只处理 phaseRunning，永远不会碰它——
+// SKILL.md 明确教 agent 不确定路径就直接 launch 试，无效 exec 不是罕见
+// 情况，不同 session 反复撞上会让 a.targets 无限增长，拖慢后续每一次
+// 遍历。验证：一个从未成功过的 session 撞上无效 exec 之后，应该被完全
+// 从 a.targets 里删掉，不是留一条空的 phaseIdle 记录。
+func TestActorRemovesEmptyIdleSessionAfterFirstLaunchValidationFails(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 216, 16456)
+
+	invalidExec := filepath.Join(root, "does-not-exist.sh")
+	_, err := testLaunch(t, actor, "never-launched", invalidExec, nil, 800, 600)
+	if err == nil {
+		t.Fatal("exec 路径不存在，首次 launch 应该失败")
+	}
+	var apiErr *apiError
+	if !asAPIError(err, &apiErr) || apiErr.Code != "invalid_request" {
+		t.Fatalf("应该收到 invalid_request 错误，实际: %v", err)
+	}
+
+	var exists bool
+	runOnActor(t, actor, func(a *daemonActor) { _, exists = a.targets["never-launched"] })
+	if exists {
+		t.Fatal("从未成功 launch 过、这次又校验失败的 session 不该留一条空的 phaseIdle 记录在 a.targets 里，应该被删掉")
+	}
+}
+
 // TestActorInvalidExecSwitchDoesNotTearDownOwnRunningTarget 跟上一条同一个
 // 坑的另一半：同一个 session 已经有目标在跑，这次用一个无效 exec 尝试切换
 // 目标（不是幂等重放，是真的换了 exec）——旧代码会先把自己正在跑的旧目标

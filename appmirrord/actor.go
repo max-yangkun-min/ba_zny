@@ -582,12 +582,28 @@ func (a *daemonActor) handleExecValidated(m execValidatedMsg) {
 // Xvnc 是不是还真的活着——见它的头注释，不能盲目相信 phaseRunning 这个
 // 标签本身。
 func (a *daemonActor) finishExecValidatedWithError(s *sessionState, previousPhase sessionPhase, reply chan launchReply, err *apiError) {
-	if previousPhase == phaseRunning && sessionOldTargetOrXvncDied(s) {
+	if previousPhase == phaseRunning {
+		if sessionOldTargetOrXvncDied(s) {
+			reply <- launchReply{err: err}
+			a.beginTeardown(s, true, true, true)
+			return
+		}
+		s.phase = previousPhase
 		reply <- launchReply{err: err}
-		a.beginTeardown(s, true, true, true)
 		return
 	}
-	s.phase = previousPhase
+	// previousPhase == phaseIdle：这是这个 session 第一次尝试 launch，
+	// beginValidatedLaunch 只是把 phase 标成 phaseLaunching，从没真正拿到
+	// 过任何 slot/进程（handleLaunch 里刚为这次请求新建时 slot 就是 -1）。
+	// 校验失败之后留着一条空的 phaseIdle 记录没有意义——跟
+	// beginLaunchOrQueue 的 capacity_exceeded 分支、applyLaunchResult 的
+	// 失败分支是同一类问题：reapIdle/findEvictionCandidate 只处理
+	// phaseRunning，永远不会碰它，SKILL.md 明确教 agent 不确定路径就直接
+	// launch 试，无效 exec 不是罕见情况，不同 session 反复撞上会让
+	// a.targets 无限增长、拖慢后续每一次遍历（Codex review 指出）。删掉它，
+	// 下次这个 session 再 launch 时 handleLaunch 会重新建一个等价的空
+	// 记录，不丢失任何东西。
+	delete(a.targets, s.sessionID)
 	reply <- launchReply{err: err}
 }
 
