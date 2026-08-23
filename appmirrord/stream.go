@@ -149,8 +149,19 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	// 流过。hostHeartbeatInterval<=0 时跳过（time.NewTicker 对非正数会
 	// panic；这个值只在测试里为了关掉节流才会被设成 0，见
 	// touchHostHeartbeat 头注释，生产路径永远是正数默认值）。
+	// handleStream 返回之前要等这里起的所有后台 goroutine 真正退出，不能
+	// 只是发出关闭信号就不管了——单测里 hostHeartbeatInterval 是可以被
+	// 改写的包级变量，如果心跳 ticker goroutine 活过了这次请求处理（哪怕
+	// 只是还没来得及退出的一瞬间），跟下一个用例改写同一个变量就会撞上真实
+	// 的数据竞争（-race 能抓到，且不是测试代码的问题——是这个函数没有兑现
+	// "我负责的后台工作在我返回之前全部收尾"这个承诺）。两路 pumpWS 只有
+	// 调用方那一路（下面直接调用的这个）是同步等待的，另一路（画面方向）
+	// 原来是纯 fire-and-forget，一并纳入这个 WaitGroup。
+	var background sync.WaitGroup
 	if hostHeartbeatInterval > 0 {
+		background.Add(1)
 		go func() {
+			defer background.Done()
 			ticker := time.NewTicker(hostHeartbeatInterval)
 			defer ticker.Stop()
 			for {
@@ -163,12 +174,15 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
+	background.Add(1)
 	go func() {
+		defer background.Done()
 		pumpWS(upstreamConn, clientConn, sessionID) // 画面：websockify -> 调用方
 		closeBoth()
 	}()
 	pumpWS(clientConn, upstreamConn, sessionID) // 输入：调用方 -> websockify（阻塞到任一方断开）
 	closeBoth()
+	background.Wait()
 }
 
 // pumpWS 把 src 收到的每一帧原样转发给 dst，直到出错（对端断开/网络错误）为止。
