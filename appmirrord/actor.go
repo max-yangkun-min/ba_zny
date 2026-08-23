@@ -910,10 +910,20 @@ func (a *daemonActor) handleWebsockifyExited(m websockifyExitedMsg) {
 func (a *daemonActor) handleShutdown(m shutdownMsg) {
 	for _, s := range a.targets {
 		if s.cmd != nil && s.cmd.Process != nil {
+			// 目标进程用 Setpgid:true 拉起（见 launchWorker），自成一个以
+			// 自己 pid 命名的进程组——负数 pid 杀的是整个组，daemonizing
+			// 启动器 fork 出的 GUI 子进程也在同一个组里，一并收掉。
 			_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
 		}
 		if s.xvncCmd != nil && s.xvncCmd.Process != nil {
-			_ = syscall.Kill(-s.xvncCmd.Process.Pid, syscall.SIGKILL)
+			// Xvnc（startXvnc）没有设置 Setpgid，进程组是 appmirrord 自己的
+			// 那个，不是以它自己 pid 命名的组——用负数 pid 杀相当于杀一个
+			// 不存在的进程组，返回 ESRCH，Xvnc 完全没被动到，appmirrord
+			// 升级重启后它会带着 display/RFB 端口一直活着，新进程对它一无
+			// 所知，下次 launch 在同一个槽位上直接撞车（Codex review 指出）。
+			// 跟正常收尾路径（killXvncProcessAndWaitForExit）保持一致，直接
+			// 杀这一个 PID，不当成进程组处理。
+			_ = s.xvncCmd.Process.Kill()
 		}
 		if s.websockifyCmd != nil && s.websockifyCmd.Process != nil {
 			_ = s.websockifyCmd.Process.Kill()

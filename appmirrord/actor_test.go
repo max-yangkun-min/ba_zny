@@ -878,3 +878,63 @@ func TestActorIgnoresStaleWebsockifyExitAfterSelfHealRestart(t *testing.T) {
 		t.Fatal("对应当前实例的退出消息应该正常清掉句柄")
 	}
 }
+
+// TestActorShutdownKillsXvncDirectlyNotAsProcessGroup 真实存在的坑（Codex
+// review 指出）：startXvnc（xvnc.go）拉起 Xvnc 时没有设置 Setpgid，Xvnc 进程
+// 留在 appmirrord 自己的进程组里，不是以它自己 pid 命名的独立组——handleShutdown
+// 却用 syscall.Kill(-s.xvncCmd.Process.Pid, ...) 当成进程组去杀，内核找不到
+// 这样一个进程组，返回 ESRCH，Xvnc 完全没被动到。
+//
+// TestActorShutdownKillsAllManagedProcessGroups 那条测试测不出这个问题：它
+// 同时起了 target（真的 Setpgid，组关掉有效）和 Xvnc，杀掉 target 触发的
+// targetExitedMsg -> handleTargetExited -> beginTeardown 这条正常收尾链路
+// 会顺带用正确的直接 kill 把 Xvnc 也收掉，掩盖了 handleShutdown 自己那行
+// 坏掉的 kill 逻辑——生产环境里 main.go 在 shutdownMsg 完成后几乎立刻
+// os.Exit(0)，等不到这条异步链路真正跑完。这里直接往 actor 内部注入一个
+// 只有 xvncCmd、没有 cmd/没有任何 watcher goroutine 的 sessionState，隔离掉
+// 这条侥幸生效的连带清理路径，只验证 handleShutdown 自己对 Xvnc 的 kill
+// 逻辑本身是否有效。
+func TestActorShutdownKillsXvncDirectlyNotAsProcessGroup(t *testing.T) {
+	actor := newTestActor(t, 4, 270, 16700)
+
+	// 真实 startXvnc 的拉起方式：不设置 Setpgid，子进程留在调用方自己的
+	// 进程组里。
+	xvncCmd := exec.Command("sleep", "300")
+	if err := xvncCmd.Start(); err != nil {
+		t.Fatalf("启动假 Xvnc 失败: %v", err)
+	}
+	// 真实 startXvnc 会起一个后台 goroutine reap 这个进程（见 xvnc.go），
+	// 不这样做的话 SIGKILL 之后进程会变成僵尸而不是真正消失——kill(pid, 0)
+	// 对僵尸进程仍然返回成功，processAlive 会一直误判成"还活着"，跟这里
+	// 要验证的东西无关，纯粹是不 reap 导致的测试假象。
+	go func() { _ = xvncCmd.Wait() }()
+	xvncPid := xvncCmd.Process.Pid
+	t.Cleanup(func() {
+		if processAlive(xvncPid) {
+			_ = xvncCmd.Process.Kill()
+		}
+	})
+	if !processAlive(xvncPid) {
+		t.Fatal("假 Xvnc 应该先正常启动")
+	}
+
+	runOnActor(t, actor, func(a *daemonActor) {
+		a.targets["s1"] = &sessionState{
+			sessionID: "s1", phase: phaseRunning, slot: -1, xvncCmd: xvncCmd,
+		}
+	})
+
+	done := make(chan struct{})
+	actor.inbox <- shutdownMsg{done: done}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdownMsg 应该很快完成，不该超时")
+	}
+
+	if !waitUntil(t, 1*time.Second, func() bool { return !processAlive(xvncPid) }) {
+		t.Fatal("handleShutdown 应该能直接杀掉 Xvnc（它不是 Setpgid 起的，" +
+			"不能当成进程组去杀），但它还活着——升级重启后会变成孤儿，" +
+			"带着 display/RFB 端口跟新进程撞车")
+	}
+}
