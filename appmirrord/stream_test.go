@@ -347,6 +347,62 @@ func TestHandleStreamRefreshesHostHeartbeatFileOnFrameTraffic(t *testing.T) {
 	}
 }
 
+// TestHandleStreamRefreshesHostHeartbeatFileEvenWithoutAnyTraffic 真实存在
+// 的坑（Codex review 指出，比上一条只覆盖"有帧流量"更进一步）：pumpWS 里的
+// 心跳 touch 只在真的转发一帧的时候触发——如果画面是静态的（没有新帧）、
+// 用户也没有点鼠标敲键盘，两路 ReadMessage() 都会一直阻塞，
+// touchHostHeartbeat 从头到尾一次都不会被调用。用户可能正盯着一个静止
+// 画面看（比如等一个长任务跑完），这段时间只要超过持久沙盒的默认回收
+// 超时，容器就会被直接 stop 掉。验证：一条已经建立、但从头到尾没有任何
+// 帧/输入流过的 /stream 连接，心跳文件依然会被周期性刷新——靠的是跟连接
+// 生命周期绑定的独立 ticker，不是帧流量本身。
+func TestHandleStreamRefreshesHostHeartbeatFileEvenWithoutAnyTraffic(t *testing.T) {
+	origFile, origInterval := hostHeartbeatFile, hostHeartbeatInterval
+	heartbeatFile := filepath.Join(t.TempDir(), "blade_last_active")
+	hostHeartbeatFile = heartbeatFile
+	hostHeartbeatInterval = 20 * time.Millisecond // 必须是正数，见 handleStream 里的判断
+	lastHostHeartbeatWriteNano.Store(0)
+	t.Cleanup(func() {
+		hostHeartbeatFile, hostHeartbeatInterval = origFile, origInterval
+		lastHostHeartbeatWriteNano.Store(0)
+	})
+
+	// 假上游只做 WS 升级，之后不主动发任何消息——模拟"画面静止、用户不
+	// 操作"这个真实场景，验证心跳不依赖帧流量本身。仍然阻塞在
+	// ReadMessage() 上（不是 select{} 那种永久挂起），双方全程都不写
+	// 东西所以读不到任何数据，但连接关闭时能正常收到错误退出，不会
+	// 泄漏 goroutine。
+	upgrader := websocket.Upgrader{}
+	_, _, _ = launchWithFakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	})
+
+	streamSrv := httptest.NewServer(http.HandlerFunc(handleStream))
+	defer streamSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(streamSrv.URL, "http") + "?session=s1"
+
+	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("连接 /stream 失败: %v", err)
+	}
+	defer clientConn.Close()
+
+	// 全程不发送任何消息——只是等连接建立之后过几个心跳周期，验证心跳
+	// 文件依然会出现。
+	if _, err := waitForFileContent(t, heartbeatFile, 1*time.Second); err != nil {
+		t.Fatalf("连接建立后即使没有任何帧/输入流过，也应该按周期刷新宿主心跳文件，但没有: %v", err)
+	}
+}
+
 // setLastBusyFarInThePast/readLastBusyMs：白盒读写 actor 内部 sessionState
 // 未导出字段，统一走 runOnActor（见 app_test.go）在 actor 自己的 goroutine
 // 里执行，不直接从测试 goroutine 触碰 actor.targets——/stream 转发帧的

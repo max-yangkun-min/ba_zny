@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -125,9 +126,42 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	// "看起来还连着、画面却冻住"的死连接，收不到断开事件，进不了自己的重连/
 	// 恢复 UI。任一路先返回，就立刻主动关掉两个连接，把还阻塞着的另一路的 Read
 	// 顶出来，让 handleStream 真正走完、defer 生效、前端拿到一次干净的断开。
+	//
+	// closeBoth 顺带关掉 streamDone，让下面的心跳 ticker goroutine 退出——
+	// 两路 pumpWS 各自的 goroutine 都会调用 closeBoth，用 sync.Once 保证
+	// streamDone 只被关一次（channel 重复 close 会 panic）。
+	var closeOnce sync.Once
+	streamDone := make(chan struct{})
 	closeBoth := func() {
 		_ = clientConn.Close()
 		_ = upstreamConn.Close()
+		closeOnce.Do(func() { close(streamDone) })
+	}
+	// 真实存在的坑（Codex review 指出，比只在帧流量里刷新心跳更进一步）：
+	// pumpWS 里的心跳 touch 只在真的转发一帧的时候触发——如果画面是静态的
+	// （没有新帧）、用户也没有点鼠标敲键盘，两路 ReadMessage() 都会一直
+	// 阻塞，touchHostHeartbeat 从头到尾一次都不会被调用。用户可能正盯着
+	// 一个静止画面看（比如等一个长任务跑完），这段时间只要超过持久沙盒的
+	// 默认回收超时（30 分钟），容器就会被直接 stop 掉，正在被镜像的 GUI
+	// 应用未保存状态一起丢失。心跳需要跟"这条 /stream 连接是否还活着"绑定，
+	// 不能只跟着帧流量走——起一个独立的 ticker，只要连接没断就按
+	// hostHeartbeatInterval 周期性刷新，不管这段时间里有没有真实帧/输入
+	// 流过。hostHeartbeatInterval<=0 时跳过（time.NewTicker 对非正数会
+	// panic；这个值只在测试里为了关掉节流才会被设成 0，见
+	// touchHostHeartbeat 头注释，生产路径永远是正数默认值）。
+	if hostHeartbeatInterval > 0 {
+		go func() {
+			ticker := time.NewTicker(hostHeartbeatInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					touchHostHeartbeat()
+				case <-streamDone:
+					return
+				}
+			}
+		}()
 	}
 	go func() {
 		pumpWS(upstreamConn, clientConn, sessionID) // 画面：websockify -> 调用方
