@@ -1086,3 +1086,39 @@ func TestShutdownGuardStopPreventsCleanup(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+// TestActorCapacityExceededRemovesRejectedSessionFromMap 真实存在的坑（Codex
+// review 指出）：handleLaunch 为一次新请求先在 a.targets 里建一条 phaseIdle
+// 记录（slot: -1），如果这次请求最终因为池子已满、找不到可驱逐对象而被拒绝
+// （capacity_exceeded），这条记录之前会一直留在 a.targets 里——它不持有任何
+// slot/进程，reapIdle/findEvictionCandidate 只处理 phaseRunning，永远不会
+// 碰它，池子紧张期间反复有不同的新 session 撞上这条拒绝路径，a.targets 会
+// 无限增长，拖慢后续每一次遍历。验证：被拒绝的 session 不应该继续留在
+// a.targets 里。
+func TestActorCapacityExceededRemovesRejectedSessionFromMap(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 1, 292, 16902)
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("session a launch 应该成功: %v", err)
+	}
+	markActiveStream(t, actor, "a") // 唯一的槽位有人正在看，没有可驱逐的候选
+
+	if _, err := testLaunch(t, actor, "b", appB, nil, 800, 600); err == nil {
+		t.Fatal("池子已满且没有可驱逐的候选时，session b 应该被拒绝")
+	}
+
+	var stillTracked bool
+	runOnActor(t, actor, func(a *daemonActor) {
+		_, stillTracked = a.targets["b"]
+	})
+	if stillTracked {
+		t.Fatal("被 capacity_exceeded 拒绝、从没拿到过任何资源的 session 不该继续留在 a.targets 里，" +
+			"不然池子紧张期间反复撞上这条路径的不同 session 会让这个 map 无限增长")
+	}
+}

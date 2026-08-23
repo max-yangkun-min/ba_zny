@@ -435,6 +435,17 @@ func (a *daemonActor) beginLaunchOrQueue(s *sessionState, resolved string, args 
 		if !ok {
 			candidate := a.findEvictionCandidate()
 			if candidate == nil {
+				// 走到这里说明 s.slot 从头到尾都没被赋过值（还是 -1）——
+				// s 要么是 handleLaunch 刚为这次请求新建的（这次直接被拒绝，
+				// 从没真正拿到过任何资源），要么是更早一次失败尝试留下的
+				// phaseIdle 记录。两种情况这个 sessionState 都不持有任何
+				// slot/进程，留着不删纯粹是死重量：reapIdle/
+				// findEvictionCandidate 都只处理 phaseRunning，永远不会
+				// 碰它，多个不同 session 反复撞上池子已满时，a.targets
+				// 会无限增长，拖慢后续每一次遍历（Codex review 指出）。
+				// 删掉它，下次这个 session 再 launch 时 handleLaunch 会
+				// 重新建一个等价的空记录，不丢失任何东西。
+				delete(a.targets, s.sessionID)
 				reply <- launchReply{err: errCapacityExceeded(a.pool.max)}
 				return
 			}
