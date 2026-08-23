@@ -132,7 +132,11 @@ type sessionState struct {
 }
 
 type pendingLaunchIntent struct {
-	exec          string
+	// exec/resolved 见 execValidatedMsg 头注释：这里存的都是已经过
+	// validateExec 校验成功之后的结果，不需要在 startLaunchWorker/
+	// launchWorker 里再校验一次。
+	exec          string // 原始（未解析）字符串，用于收尾时写回 sessionState.rawExec
+	resolved      string // validateExec 解析并校验通过的绝对路径
 	args          []string
 	width, height int
 	cwd           string
@@ -194,6 +198,36 @@ type streamInfoReply struct {
 type streamDisconnectedMsg struct {
 	sessionID  string
 	generation uint64
+}
+
+// execValidatedMsg：beginValidatedLaunch 起的校验 worker 回传 validateExec
+// 结果。真实存在的坑（Codex review 指出）：validateExec 之前在
+// handleLaunch 之后、真正驱逐/拆除任何目标之前同步做，改成异步挪进
+// launchWorker 之后，校验反而变成了"先拆、后验"——池子满时会先把另一个
+// session 正在跑的目标（可能带着未保存状态）驱逐掉，再发现这次请求的
+// exec 根本不存在/不可执行，白白造成一次不可逆的破坏。`builtin/skills/
+// app-mirror/SKILL.md` 明确教 agent"不确定路径就直接 launch 试"，命中
+// 无效 exec 不是罕见的 agent 端笔误，是被文档鼓励的常规路径，这个时序
+// 问题因此是真实会撞上的、不是理论风险。
+//
+// 校验本身仍然异步做（不阻塞 actor），但校验通过之前，不允许拆除/驱逐
+// 任何目标——不管是同一个 session 自己正在跑的旧目标（切换目标场景），
+// 还是池子满时选中的别的 session（自动驱逐场景）。previousPhase 记着
+// 发起这次校验之前 s 的原始 phase（只可能是 phaseIdle 或 phaseRunning），
+// 校验失败时用它把 s 恢复原状——这个阶段还没有拆除/驱逐任何东西，只是把
+// s 标成 phaseLaunching 挡住这个 session 自己的并发 launchReq，恢复只需要
+// 把 phase 改回去，不需要恢复任何进程句柄。
+type execValidatedMsg struct {
+	sessionID     string
+	generation    uint64
+	previousPhase sessionPhase
+	execPath      string // 原始（未解析）字符串
+	resolved      string // 只在 err == nil 时有意义
+	args          []string
+	width, height int
+	cwd           string
+	reply         chan launchReply
+	err           *apiError
 }
 
 // touchBusyReq 是非阻塞 fire-and-forget 消息，见 daemonActor.touchBusyAsync。
@@ -387,6 +421,8 @@ func (a *daemonActor) run() {
 			}
 		case idleTickMsg:
 			a.reapIdle(m.now)
+		case execValidatedMsg:
+			a.handleExecValidated(m)
 		case launchWorkerDone:
 			a.applyLaunchResult(m)
 		case targetExitedMsg:
@@ -465,11 +501,71 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 		// 不经过 appmirrord 自己的收尾流程，agent 体感上是"莫名其妙重启
 		// 了一次"。先收掉旧目标，收完直接用同一个槽位启新的，调用方全程
 		// 只是等得久一点，不需要自己动手杀进程、也不需要重试。
-		s.pendingLaunch = &pendingLaunchIntent{exec: m.exec, args: m.args, width: width, height: height, cwd: m.cwd, reply: m.reply}
-		a.beginTeardown(s, true, true, true)
+		//
+		// 但"收掉旧目标"必须等这次新请求的 exec 通过校验之后才能做——见
+		// execValidatedMsg 头注释：exec 校验失败不是罕见情况（SKILL.md 明确
+		// 教 agent 不确定路径就直接试），先拆后验会把这个 session 自己还
+		// 在跑、可能带着未保存状态的旧目标白白拆掉。
+		a.beginValidatedLaunch(s, phaseRunning, m.exec, m.args, width, height, m.cwd, m.reply)
 	case phaseIdle:
-		a.beginLaunchOrQueue(s, m.exec, m.args, width, height, m.cwd, m.reply)
+		a.beginValidatedLaunch(s, phaseIdle, m.exec, m.args, width, height, m.cwd, m.reply)
 	}
+}
+
+// beginValidatedLaunch 是 phaseIdle 首次 launch 和 phaseRunning 切换目标
+// 两条路径共用的第一步：先把 s 标成 phaseLaunching（挡住这个 session 自己
+// 的并发 launchReq，语义跟直接进 launchWorker 一致），起一个不持有任何
+// 共享状态的 goroutine 异步做 validateExec（EvalSymlinks+Stat 是系统调用，
+// 不能在 actor 这个唯一 goroutine 里同步做，见 sessionState.rawExec 头
+// 注释），结果通过 execValidatedMsg 回传。校验通过之前，不会拆除/驱逐任何
+// 目标——这正是 execValidatedMsg 要解决的问题。
+func (a *daemonActor) beginValidatedLaunch(s *sessionState, previousPhase sessionPhase, execPath string, args []string, width, height int, cwd string, reply chan launchReply) {
+	s.phase = phaseLaunching
+	gen, sessionID, inbox := s.generation, s.sessionID, a.inbox
+	go func() {
+		resolved, verr := validateExec(execPath)
+		inbox <- execValidatedMsg{
+			sessionID: sessionID, generation: gen, previousPhase: previousPhase,
+			execPath: execPath, resolved: resolved, args: args,
+			width: width, height: height, cwd: cwd, reply: reply,
+			err: apiErrorFromValidation(verr),
+		}
+	}()
+}
+
+// apiErrorFromValidation 把 validateExec 的 error 包成结构化 apiError，nil
+// 原样传递——避免调用方各自重复写这个判断。
+func apiErrorFromValidation(err error) *apiError {
+	if err == nil {
+		return nil
+	}
+	return errInvalidRequest(err.Error())
+}
+
+// handleExecValidated 处理 beginValidatedLaunch 起的校验 worker 回传的结果。
+func (a *daemonActor) handleExecValidated(m execValidatedMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation || s.phase != phaseLaunching {
+		// 理论上不会发生（见 execValidatedMsg 头注释：phaseLaunching 期间
+		// 没有任何其它路径会碰这个 session），防御性丢弃。
+		return
+	}
+	if a.shuttingDown {
+		s.phase = m.previousPhase
+		m.reply <- launchReply{err: errShuttingDown()}
+		return
+	}
+	if m.err != nil {
+		s.phase = m.previousPhase
+		m.reply <- launchReply{err: m.err}
+		return
+	}
+	if m.previousPhase == phaseRunning {
+		s.pendingLaunch = &pendingLaunchIntent{exec: m.execPath, resolved: m.resolved, args: m.args, width: m.width, height: m.height, cwd: m.cwd, reply: m.reply}
+		a.beginTeardown(s, true, true, true)
+		return
+	}
+	a.beginLaunchOrQueue(s, m.execPath, m.resolved, m.args, m.width, m.height, m.cwd, m.reply)
 }
 
 // beginLaunchOrQueue 尝试给 s 分配一个槽位并起 launchWorker；池子满了但
@@ -477,7 +573,10 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 // 把这次的 launch 参数存进 s.pendingLaunch 排队等——等它真正腾出槽位后
 // （resumeNextWaitingLaunch）恢复；实在找不到可驱逐的对象（所有槽位都
 // 正被人看着）才如实拒绝。
-func (a *daemonActor) beginLaunchOrQueue(s *sessionState, execPath string, args []string, width, height int, cwd string, reply chan launchReply) {
+// execPath/resolved 都已经过 beginValidatedLaunch 校验通过——见
+// execValidatedMsg 头注释：这个函数会驱逐别的 session，必须保证走到这里
+// 时这次请求的 exec 已知合法，不能在驱逐之后才发现请求本身是错的。
+func (a *daemonActor) beginLaunchOrQueue(s *sessionState, execPath, resolved string, args []string, width, height int, cwd string, reply chan launchReply) {
 	slot := s.slot
 	if slot < 0 {
 		var ok bool
@@ -500,13 +599,13 @@ func (a *daemonActor) beginLaunchOrQueue(s *sessionState, execPath string, args 
 				return
 			}
 			s.phase = phaseWaitingForSlot
-			s.pendingLaunch = &pendingLaunchIntent{exec: execPath, args: args, width: width, height: height, cwd: cwd, reply: reply}
+			s.pendingLaunch = &pendingLaunchIntent{exec: execPath, resolved: resolved, args: args, width: width, height: height, cwd: cwd, reply: reply}
 			a.beginTeardown(candidate, true, true, true)
 			return
 		}
 	}
 	s.slot = slot
-	a.startLaunchWorker(s, execPath, args, width, height, cwd, reply)
+	a.startLaunchWorker(s, execPath, resolved, args, width, height, cwd, reply)
 }
 
 // interactionLeaseMs：computer CLI 的交互动词（click/drag/type/screenshot...）
@@ -561,7 +660,9 @@ func (a *daemonActor) findEvictionCandidate() *sessionState {
 
 // startLaunchWorker 是 phaseIdle 直接有槽位可用、和排队等到槽位之后两条
 // 路径共用的收尾：占好槽位、切到 phaseLaunching、起 launchWorker。
-func (a *daemonActor) startLaunchWorker(s *sessionState, execPath string, args []string, width, height int, cwd string, reply chan launchReply) {
+// execPath/resolved 都已经过 beginValidatedLaunch 校验通过——launchWorker
+// 不再自己重复校验，见 execValidatedMsg 头注释。
+func (a *daemonActor) startLaunchWorker(s *sessionState, execPath, resolved string, args []string, width, height int, cwd string, reply chan launchReply) {
 	// 见 daemonActor.shuttingDown 头注释：这是 beginLaunchOrQueue 的直接
 	// 路径和 resumeNextWaitingLaunch 的排队恢复路径唯一共同经过的收口，
 	// 两条路径都必须在这里挡住，不能只挡其中一条——排队恢复路径触发的
@@ -588,7 +689,7 @@ func (a *daemonActor) startLaunchWorker(s *sessionState, execPath string, args [
 	// 自己负责在真正返回时 Done()（见它头注释——它会自己响应 shutdownCh，
 	// 不需要 actor 反过来在消息处理里判断"是不是正在关闭"）。
 	a.asyncWorkers.Add(1)
-	go launchWorker(a.inbox, a.shutdownCh, &a.asyncWorkers, s.sessionID, gen, execPath, args, width, height, cwd, displayNum, wsPort, rfbPort)
+	go launchWorker(a.inbox, a.shutdownCh, &a.asyncWorkers, s.sessionID, gen, execPath, resolved, args, width, height, cwd, displayNum, wsPort, rfbPort)
 }
 
 // resumeNextWaitingLaunch 在刚释放一个槽位之后（handleTeardownDone），
@@ -610,7 +711,7 @@ func (a *daemonActor) resumeNextWaitingLaunch() {
 		intent := s.pendingLaunch
 		s.pendingLaunch = nil
 		s.slot = newSlot
-		a.startLaunchWorker(s, intent.exec, intent.args, intent.width, intent.height, intent.cwd, intent.reply)
+		a.startLaunchWorker(s, intent.exec, intent.resolved, intent.args, intent.width, intent.height, intent.cwd, intent.reply)
 		return
 	}
 }
@@ -678,38 +779,23 @@ func (g *shutdownGuard) stop() {
 	close(g.done)
 }
 
-// launchWorker 在独立 goroutine 里做全部耗时 I/O（校验 exec、拉起 Xvnc/
-// 目标进程/websockify），不持有任何共享状态，只通过 inbox 把结果回传给
-// actor。内部复用 xvnc.go/websockify.go 里"如何正确拉起单个进程"的既有
-// 逻辑，只是 display 号/端口从全局单值改成了参数传入。
-//
-// validateExec 这一步也放在这里而不是 handleLaunch 里同步做，理由跟
-// Xvnc/目标进程完全一样：EvalSymlinks+Stat 是系统调用，/opt/apps 这类
-// 挂载点变慢/卡住时会挡住 actor 唯一的那个 goroutine，牵连所有其它
-// session 的 status/stream/launch（Codex review 指出）。代价是校验失败
-// 发生在"槽位已分配/可能已经驱逐了另一个 session"之后——之前是校验通过
-// 才会有这些副作用。这是刻意接受的权衡：exec 校验失败本来就是罕见的
-// agent 端错误（传参笔误），不是高频路径；真正高频的路径（computer CLI
-// 交互动词每次都经 ensureAlive() 幂等重放一次 launch）根本不会走到这个
-// 函数——见 sessionState.rawExec 头注释，命中幂等分支时 handleLaunch 直接
-// 返回，不会为已经验证过的同一个目标重新校验、也不会分配槽位或驱逐任何
-// 人。被误驱逐的 session 不是死结：下次它自己被交互时 ensureAlive() 会
-// 用缓存的（未受这次失败请求影响的）exec/args 自动重新 launch，自愈。
+// launchWorker 在独立 goroutine 里做全部耗时 I/O（拉起 Xvnc/目标进程/
+// websockify），不持有任何共享状态，只通过 inbox 把结果回传给 actor。
+// 内部复用 xvnc.go/websockify.go 里"如何正确拉起单个进程"的既有逻辑，只是
+// display 号/端口从全局单值改成了参数传入。exec 校验（validateExec）不在
+// 这里做——调用方（beginValidatedLaunch）已经在决定要不要拆除/驱逐任何
+// 目标之前异步校验过一次，resolved 是那次校验通过的结果，直接拿来用，
+// 见 execValidatedMsg 头注释：exec 校验失败不是罕见情况，必须先验证再
+// 产生副作用，不能像早期实现那样倒过来。
 //
 // 调用方（startLaunchWorker）在起这个 goroutine 之前会 asyncWorkers.Add(1)，
 // 这里 defer Done()——见 shutdownGuard 头注释，这个 Done() 现在只是单纯汇报
 // "这个 worker 彻底跑完了"，不需要再操心跟消息处理时机对齐，因为杀不杀
 // 进程这件事已经不依赖 actor 处理到哪条消息了。
-func launchWorker(inbox chan actorMsg, shutdownCh <-chan struct{}, wg *sync.WaitGroup, sessionID string, gen uint64, execPath string, args []string, width, height int, cwd string, displayNum, wsPort string, rfbPort int) {
+func launchWorker(inbox chan actorMsg, shutdownCh <-chan struct{}, wg *sync.WaitGroup, sessionID string, gen uint64, execPath, resolved string, args []string, width, height int, cwd string, displayNum, wsPort string, rfbPort int) {
 	defer wg.Done()
 	guard := newShutdownGuard(shutdownCh)
 	defer guard.stop()
-
-	resolved, verr := validateExec(execPath)
-	if verr != nil {
-		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen, err: errInvalidRequest(verr.Error())}
-		return
-	}
 
 	xvncCmd, xvncExited, err := startXvnc(displayNum, width, height)
 	if err != nil {
@@ -1232,7 +1318,7 @@ func (a *daemonActor) handleTeardownDone(m teardownDoneMsg) {
 		// resumeNextWaitingLaunch。
 		intent := s.pendingLaunch
 		s.pendingLaunch = nil
-		a.startLaunchWorker(s, intent.exec, intent.args, intent.width, intent.height, intent.cwd, intent.reply)
+		a.startLaunchWorker(s, intent.exec, intent.resolved, intent.args, intent.width, intent.height, intent.cwd, intent.reply)
 		return
 	}
 	if s.slot >= 0 {

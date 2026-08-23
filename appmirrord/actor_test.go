@@ -499,6 +499,75 @@ func TestActorAutoEvictsLeastRecentlyUsedUnwatchedSessionWhenPoolFull(t *testing
 	}
 }
 
+// TestActorInvalidExecDoesNotEvictAnotherRunningSession 真实存在的坑
+// （Codex review 指出）：exec 校验一度被挪进了 launchWorker 异步做，代价是
+// "先分配槽位/驱逐别的 session，再校验"——`builtin/skills/app-mirror/
+// SKILL.md` 明确教 agent "不确定路径就直接 launch 试"，命中无效 exec 不是
+// 罕见的 agent 端笔误，是被文档鼓励的常规路径。池子满、找到可驱逐的候选
+// session 时，如果这次新请求的 exec 本身就不合法，旧代码会先把候选（可能
+// 带着未保存状态）拆掉，再发现请求本身是错的，造成不可逆的破坏。验证：
+// 用一个不存在的 exec 路径触发驱逐场景，候选 session 应该完全不受影响，
+// 新请求应该收到 invalid_request 错误。
+func TestActorInvalidExecDoesNotEvictAnotherRunningSession(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 1, 213, 16453) // max=1：逼着新请求必须靠驱逐才能拿到槽位
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("session a launch 应该成功: %v", err)
+	}
+	setLastBusyAt(t, actor, "a", time.Now().Add(-time.Hour)) // 确保 a 会被选为驱逐候选
+
+	invalidExec := filepath.Join(root, "does-not-exist.sh")
+	_, err := testLaunch(t, actor, "b", invalidExec, nil, 800, 600)
+	if err == nil {
+		t.Fatal("exec 路径不存在，session b 的 launch 应该失败")
+	}
+	var apiErr *apiError
+	if !asAPIError(err, &apiErr) || apiErr.Code != "invalid_request" {
+		t.Fatalf("应该收到 invalid_request 错误，实际: %v", err)
+	}
+
+	if !testStatus(t, actor, "a").running {
+		t.Fatal("session a 不该被一个本身就无效的新请求驱逐掉——校验必须先于驱逐发生")
+	}
+}
+
+// TestActorInvalidExecSwitchDoesNotTearDownOwnRunningTarget 跟上一条同一个
+// 坑的另一半：同一个 session 已经有目标在跑，这次用一个无效 exec 尝试切换
+// 目标（不是幂等重放，是真的换了 exec）——旧代码会先把自己正在跑的旧目标
+// 拆掉，再发现新 exec 无效，同一个 session 自己的未保存状态被自己的一次
+// 笔误误伤。验证：旧目标应该保持不受影响。
+func TestActorInvalidExecSwitchDoesNotTearDownOwnRunningTarget(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 214, 16454)
+
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
+		t.Fatalf("首次 launch 应该成功: %v", err)
+	}
+
+	invalidExec := filepath.Join(root, "does-not-exist.sh")
+	_, err := testLaunch(t, actor, "a", invalidExec, nil, 800, 600)
+	if err == nil {
+		t.Fatal("exec 路径不存在，这次切换目标的 launch 应该失败")
+	}
+	var apiErr *apiError
+	if !asAPIError(err, &apiErr) || apiErr.Code != "invalid_request" {
+		t.Fatalf("应该收到 invalid_request 错误，实际: %v", err)
+	}
+
+	status := testStatus(t, actor, "a")
+	if !status.running {
+		t.Fatal("原来的目标不该被一次无效的切换请求拆掉——校验必须先于拆除发生")
+	}
+	if status.exec != appA {
+		t.Fatalf("原来的目标应该还是 appA，实际 exec=%q", status.exec)
+	}
+}
+
 // TestActorProtectsRecentlyTouchedSessionFromEvictionEvenAsSoleCandidate
 // 真实存在的坑（Codex review 指出）：computer CLI 的交互动词（click/drag/
 // type/screenshot...）不经过 appmirrord 转发——ensureAlive() 拿到存活确认
