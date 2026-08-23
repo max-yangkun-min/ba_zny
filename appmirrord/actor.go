@@ -217,12 +217,6 @@ type testRunMsg struct {
 func errLaunchInProgress(msg string) *apiError {
 	return &apiError{Message: msg, Code: "launch_in_progress", Retryable: true}
 }
-func errTargetConflict(desc string) *apiError {
-	return &apiError{
-		Message: fmt.Sprintf("已有其他目标在运行: %s，请先处理旧目标再启动新的", desc),
-		Code:    "target_conflict",
-	}
-}
 func errCapacityExceeded(max int) *apiError {
 	return &apiError{
 		Message: fmt.Sprintf("已达到并发目标上限(%d)，请先关闭其他会话的电脑镜像", max),
@@ -339,7 +333,17 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 			m.reply <- launchReply{display: ":" + s.displayNum, width: s.width, height: s.height}
 			return
 		}
-		m.reply <- launchReply{err: errTargetConflict(fmt.Sprintf("%s %v", s.exec, s.args))}
+		// 同一 session、不同 exec/args 但已有目标在跑：不拒绝，直接换——
+		// 调用 computer launch 本身就是一次显式、有意图的动作，不需要再
+		// 加一道"先确认"的关卡。真实使用中观察到过这道关卡挡不住真实
+		// 发生的事：agent 撞上拒绝之后会自己想办法把旧目标进程杀掉
+		// （沙盒里它有 shell 权限，做得到），appmirrord 只是被动地对这次
+		// 意外退出收尾——效果等同于换了一个，只是走的是更糙的路径，
+		// 不经过 appmirrord 自己的收尾流程，agent 体感上是"莫名其妙重启
+		// 了一次"。先收掉旧目标，收完直接用同一个槽位启新的，调用方全程
+		// 只是等得久一点，不需要自己动手杀进程、也不需要重试。
+		s.pendingLaunch = &pendingLaunchIntent{exec: resolved, args: m.args, width: width, height: height, reply: m.reply}
+		a.beginTeardown(s, true, true, true)
 	case phaseIdle:
 		a.beginLaunchOrQueue(s, resolved, m.args, width, height, m.reply)
 	}
@@ -763,6 +767,17 @@ func (a *daemonActor) beginTeardown(s *sessionState, killTarget, killXvnc, killW
 func (a *daemonActor) handleTeardownDone(m teardownDoneMsg) {
 	s := a.targets[m.sessionID]
 	if s == nil || s.generation != m.generation {
+		return
+	}
+	if s.pendingLaunch != nil {
+		// 这次回收是同一个 session 自己换目标触发的（不同 exec/args 的
+		// launch 撞上已有目标在跑，见 handleLaunch 的 phaseRunning 分支）
+		// ——槽位继续留给它，不释放、不从 targets 里删掉，原地起新的
+		// launchWorker；不涉及池子/别的排队 session，不需要走
+		// resumeNextWaitingLaunch。
+		intent := s.pendingLaunch
+		s.pendingLaunch = nil
+		a.startLaunchWorker(s, intent.exec, intent.args, intent.width, intent.height, intent.reply)
 		return
 	}
 	if s.slot >= 0 {

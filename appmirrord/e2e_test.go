@@ -117,10 +117,19 @@ func TestEndToEndSmoke(t *testing.T) {
 		t.Fatalf("幂等 launch 不应该换一块显示器: first=%q second=%q", firstDisplay, got)
 	}
 
-	// 5. 冲突 launch：不同 args，已有目标在运行时应该拒绝
-	_, errOut, code = runCLI(t, bin, env, "launch", "--exec", app, "--", "other-scene.txt")
-	if code == 0 || !strings.Contains(errOut, "已有其他目标在运行") {
-		t.Fatalf("不同 args 的 launch 应该被拒绝: code=%d stderr=%q", code, errOut)
+	// 5. 换目标 launch：不同 args，已有目标在运行时不再拒绝，而是自动换成
+	// 新的（深度 review 抓出来的问题：拒绝这道关卡挡不住真实发生的事，
+	// agent 撞上拒绝之后会自己动手 pkill 掉旧目标，效果一样、只是更糙）。
+	out, errOut, code = runCLI(t, bin, env, "launch", "--exec", app, "--", "other-scene.txt")
+	if code != 0 {
+		t.Fatalf("不同 args 的 launch 应该自动换成新目标，不应该被拒绝: stdout=%q stderr=%q", out, errOut)
+	}
+	statusAfterReplace := testStatus(t, actor, "e2e-test")
+	if !statusAfterReplace.running {
+		t.Fatal("换目标之后新的应该在跑")
+	}
+	if len(statusAfterReplace.args) != 1 || statusAfterReplace.args[0] != "other-scene.txt" {
+		t.Fatalf("应该记录成新的 args，实际 %v", statusAfterReplace.args)
 	}
 
 	// 6. click 越界坐标：本地拒绝，不应该真的调用 xdotool

@@ -70,10 +70,16 @@ func TestEnsureAliveRetriesWhileLaunchInFlight(t *testing.T) {
 	}
 }
 
-// TestEnsureAliveDoesNotRetryGenuineConflict "已有其他目标在运行"是真实的
-// 业务冲突（不同 exec/args 撞上正在跑的旧目标），不会随时间自己收敛，重试
-// 只是在浪费预算——跟"正在处理中"必须区分对待，命中这种错误应该立刻如实
-// 报错，不能被当成可重试的临时状态吞掉。
+// TestEnsureAliveDoesNotRetryGenuineConflict "并发目标槽位已满"是真实的
+// 业务冲突（池子满了、且没有可自动驱逐的候选，见 appmirrord/actor.go
+// findEvictionCandidate），不会随时间自己收敛，重试只是在浪费预算——跟
+// "正在处理中"必须区分对待，命中这种错误应该立刻如实报错，不能被当成
+// 可重试的临时状态吞掉。
+//
+// 早期版本这里用的例子是"已有其他目标在运行"（target_conflict）——那种
+// 场景现在已经不再拒绝，而是自动收掉旧目标换成新的（同一 session 不同
+// exec/args 的 launch 不再是"业务冲突"），换成 capacity_exceeded 这个仍然
+// 真实存在的不可重试场景。
 func TestEnsureAliveDoesNotRetryGenuineConflict(t *testing.T) {
 	seedCacheForEnsureAlive(t)
 
@@ -83,8 +89,8 @@ func TestEnsureAliveDoesNotRetryGenuineConflict(t *testing.T) {
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error": apiErrorInfo{
-				Message: "已有其他目标在运行: /opt/apps/bar/bin/bar []，请先处理旧目标再启动新的",
-				Code:    "target_conflict",
+				Message: "已达到并发目标上限(8)，请先关闭其他会话的电脑镜像",
+				Code:    "capacity_exceeded",
 			},
 		})
 	})

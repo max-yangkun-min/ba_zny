@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -176,14 +177,51 @@ func TestLaunchIdempotentAndConflict(t *testing.T) {
 	if r2.display != r1.display {
 		t.Fatalf("幂等 launch 不应该换一块显示器，got %q want %q", r2.display, r1.display)
 	}
+}
 
-	_, err = testLaunch(t, actor, "s1", app, []string{"b"}, 800, 600)
-	if err == nil {
-		t.Fatal("同一 session 不同 args 但已有目标运行时应该拒绝")
+// TestLaunchDifferentArgsReplacesRunningTargetInPlace 深度 review 抓出来的
+// 真实问题：同一 session、不同 args 但已有目标在跑时，早期实现直接拒绝
+// （target_conflict）——真实使用中观察到这挡不住真实发生的事：agent 撞上
+// 拒绝之后会自己想办法把旧目标进程杀掉（沙盒里它有 shell 权限），
+// appmirrord 只是被动地对这次意外退出收尾，效果等同于换了一个，只是走的
+// 是更糙的路径。改成不拒绝、直接换：先收掉旧目标，收完用同一个槽位启新的。
+func TestLaunchDifferentArgsReplacesRunningTargetInPlace(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 100, 16010)
+
+	pidFile := filepath.Join(root, "app.pid")
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\necho $$ > \""+pidFile+"\"\nsleep 300\n")
+
+	r1, err := testLaunch(t, actor, "s1", app, []string{"a"}, 800, 600)
+	if err != nil {
+		t.Fatalf("首次 launch 应该成功: %v", err)
 	}
-	var apiErr *apiError
-	if !asAPIError(err, &apiErr) || apiErr.Code != "target_conflict" {
-		t.Fatalf("冲突错误应该带 target_conflict code: %v", err)
+	oldPidBytes, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("应该能读到旧目标的 pid: %v", err)
+	}
+	oldPid, err := strconv.Atoi(strings.TrimSpace(string(oldPidBytes)))
+	if err != nil {
+		t.Fatalf("旧 pid 解析失败: %v", err)
+	}
+
+	r2, err := testLaunch(t, actor, "s1", app, []string{"b"}, 800, 600)
+	if err != nil {
+		t.Fatalf("不同 args 时不应该被拒绝，应该自动换成新的: %v", err)
+	}
+	if r2.display != r1.display {
+		t.Fatalf("换目标应该复用同一个槽位/display，got %q want %q", r2.display, r1.display)
+	}
+	status2 := testStatus(t, actor, "s1")
+	if !status2.running {
+		t.Fatal("换目标之后新的应该在跑")
+	}
+	if len(status2.args) != 1 || status2.args[0] != "b" {
+		t.Fatalf("应该记录成新的 args，实际 %v", status2.args)
+	}
+	if processAlive(oldPid) {
+		t.Fatalf("旧目标进程（pid %d）应该被真正杀掉，不应该继续存活", oldPid)
 	}
 }
 
