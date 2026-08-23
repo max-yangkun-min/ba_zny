@@ -160,12 +160,12 @@ export function StickyStatusBar({
       data-sticky-status-bar="true"
       type="button"
       onClick={onJumpToLatest}
-      className="sticky top-0 z-20 mb-4 flex w-full items-center gap-3 rounded-2xl border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--background)/0.92)] px-4 py-3 text-left shadow-[0_12px_32px_-24px_hsl(var(--foreground)/0.6)] backdrop-blur"
+      className="status-sweep relative isolate sticky top-0 z-20 mb-4 flex w-full items-center gap-3 overflow-hidden rounded-2xl border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--background)/0.92)] px-4 py-3 text-left shadow-[0_12px_32px_-24px_hsl(var(--foreground)/0.6)] backdrop-blur"
     >
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))]">
+      <span className="relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))]">
         <Icon size={18} className={Icon === LoaderCircle ? "animate-spin" : undefined} />
       </span>
-      <div className="min-w-0 flex-1">
+      <div className="relative z-10 min-w-0 flex-1">
         <div className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
           {action.label}
         </div>
