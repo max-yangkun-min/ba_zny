@@ -10,11 +10,22 @@ export function loadBladeChat(): Promise<void> {
   return loading ??= new Promise<void>((resolve, reject) => {
     const script = document.createElement("script")
     script.src = `${baUrl}/sdk/blade-agent.js`
-    script.onload = () => resolve()
-    script.onerror = () => {
+    const timeout = window.setTimeout(() => {
       script.remove()
       loading = undefined
-      reject(new Error("聊天组件加载失败"))
+      reject(new Error("聊天组件加载超时，请检查网络和 SDK 地址"))
+    }, 10_000)
+    script.onload = () => {
+      customElements.whenDefined("blade-chat").then(() => {
+        window.clearTimeout(timeout)
+        resolve()
+      })
+    }
+    script.onerror = () => {
+      window.clearTimeout(timeout)
+      script.remove()
+      loading = undefined
+      reject(new Error("聊天组件加载失败，请检查网络、跨域设置和 SDK 地址"))
     }
     document.head.append(script)
   })

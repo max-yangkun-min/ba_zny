@@ -1,0 +1,18 @@
+<!doctype html>
+<style>
+  blade-chat { display: block; height: 160px; }
+  blade-chat:not(:defined)::after, blade-chat[data-blade-chat-error]::after { content: "正在加载聊天组件…"; display: grid; min-height: 120px; place-items: center; color: #667085; }
+  blade-chat[data-blade-chat-error]::after { content: attr(data-blade-chat-error); color: #a12d24; }
+</style>
+<script>
+  (() => {
+    let errorMessage = ""
+    const show = (message) => { console.log("SHOW", message, document.querySelectorAll("blade-chat").length); errorMessage = message; document.querySelectorAll("blade-chat").forEach((chat) => chat.setAttribute("data-blade-chat-error", message)) }
+    new MutationObserver(() => { if (errorMessage) show(errorMessage) }).observe(document, { childList: true, subtree: true })
+    window.addEventListener("error", (event) => { if (event.target instanceof HTMLScriptElement) show("聊天组件加载失败，请检查网络、跨域设置和 SDK 地址") }, true)
+    window.addEventListener("blade-agent:ready", () => { errorMessage = "" }, { once: true })
+    window.setTimeout(() => { if (!customElements.get("blade-chat")) show("聊天组件加载超时，请检查网络和 SDK 地址") }, 1000)
+  })()
+</script>
+<script src="/missing-blade-agent.js"></script>
+<blade-chat></blade-chat>

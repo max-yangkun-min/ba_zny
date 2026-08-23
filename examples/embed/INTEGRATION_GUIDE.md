@@ -5,10 +5,35 @@
 ## 一、两步接入
 
 ```html
-<!-- 1. 引入单文件产物（由 Blade 前端静态托管，路径固定为 /sdk/blade-agent.js） -->
+<!-- 1. 主脚本前放宿主兜底，避免地址错误、网络/CORS 失败或定义超时导致空白。 -->
+<style>
+  blade-chat:not(:defined)::after,
+  blade-chat[data-blade-chat-error]::after {
+    content: "正在加载聊天组件…"; display: grid; min-height: 120px;
+    place-items: center; padding: 24px; color: #667085; text-align: center;
+  }
+  blade-chat[data-blade-chat-error]::after { content: attr(data-blade-chat-error); color: #a12d24; }
+</style>
+<script>
+  (() => {
+    const chats = () => document.querySelectorAll("blade-chat")
+    let errorMessage = ""
+    const show = (message) => { errorMessage = message; chats().forEach((chat) => chat.setAttribute("data-blade-chat-error", message)) }
+    const clear = () => { errorMessage = ""; chats().forEach((chat) => chat.removeAttribute("data-blade-chat-error")) }
+    new MutationObserver(() => { if (errorMessage) show(errorMessage) }).observe(document, { childList: true, subtree: true })
+    const timer = setTimeout(() => { if (!customElements.get("blade-chat")) show("聊天组件加载超时，请检查网络和 SDK 地址") }, 10_000)
+    const onScriptError = (event) => {
+      if (!(event.target instanceof HTMLScriptElement)) return
+      clearTimeout(timer); show("聊天组件加载失败，请检查网络、跨域设置和 SDK 地址")
+    }
+    window.addEventListener("error", onScriptError, true)
+    window.addEventListener("blade-agent:ready", () => { clearTimeout(timer); window.removeEventListener("error", onScriptError, true); clear() }, { once: true })
+  })()
+</script>
+<!-- 2. 引入单文件产物（由 Blade 前端静态托管，路径固定为 /sdk/blade-agent.js） -->
 <script src="https://<Blade 前端地址>/sdk/blade-agent.js"></script>
 
-<!-- 2. 放一个 <blade-chat> 自定义元素 -->
+<!-- 3. 放一个 <blade-chat> 自定义元素 -->
 <blade-chat base-url="https://<Blade 后端地址>"></blade-chat>
 ```
 

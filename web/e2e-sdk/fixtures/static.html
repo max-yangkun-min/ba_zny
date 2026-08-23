@@ -6,11 +6,50 @@
   <style>
     body { margin: 0; font-family: sans-serif; }
     blade-chat { display: block; height: 480px; border: 1px solid #ccc; }
+    /* 这段样式不依赖 SDK；主脚本失败时未知自定义元素也不能空白。 */
+    blade-chat:not(:defined)::after,
+    blade-chat[data-blade-chat-error]::after {
+      display: grid;
+      min-height: 120px;
+      place-items: center;
+      padding: 24px;
+      color: #667085;
+      text-align: center;
+      white-space: pre-wrap;
+    }
+    blade-chat:not(:defined)::after { content: "正在加载聊天组件…"; }
+    blade-chat[data-blade-chat-error]::after { content: attr(data-blade-chat-error); color: #a12d24; }
   </style>
 </head>
 <body>
   <h1>静态页面嵌入</h1>
   <div id="chats"></div>
+  <script>
+    // 必须放在主脚本前：这样连主脚本自己的 error 事件也不会错过。
+    (() => {
+      const onScriptError = (event) => {
+        if (!(event.target instanceof HTMLScriptElement)) return
+        window.clearTimeout(timer)
+        show("聊天组件加载失败，请检查网络、跨域设置和 SDK 地址")
+        window.removeEventListener("error", onScriptError, true)
+      }
+      const timeout = Number(new URLSearchParams(location.search).get("fallback-timeout")) || 10_000
+      let errorMessage = ""
+      const chats = () => document.querySelectorAll("blade-chat")
+      const show = (message) => { errorMessage = message; chats().forEach((chat) => chat.setAttribute("data-blade-chat-error", message)) }
+      const clear = () => { errorMessage = ""; chats().forEach((chat) => chat.removeAttribute("data-blade-chat-error")) }
+      new MutationObserver(() => { if (errorMessage) show(errorMessage) }).observe(document, { childList: true, subtree: true })
+      const timer = window.setTimeout(() => {
+        if (!customElements.get("blade-chat")) show("聊天组件加载超时，请检查网络和 SDK 地址")
+      }, timeout)
+      window.addEventListener("error", onScriptError, true)
+      window.addEventListener("blade-agent:ready", () => {
+        window.clearTimeout(timer)
+        window.removeEventListener("error", onScriptError, true)
+        clear()
+      }, { once: true })
+    })()
+  </script>
   <script src="/sdk/blade-agent.js"></script>
   <script>
     // 由测试通过 ?backend=... 注入后端 origin（跨域场景两个 origin 不同）

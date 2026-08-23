@@ -69,6 +69,22 @@ test("同源：加载 IIFE、自动建会话、发送并收到流式回复", asy
   await expect(chat.getByText("echo: 你好")).toBeVisible({ timeout: 10_000 })
 })
 
+test("主脚本地址错误：未知元素显示明确失败提示", async ({ page }) => {
+  await page.goto(`${backendOrigin}/fallback-error.html`)
+  await expect(page.locator("blade-chat")).toHaveAttribute(
+    "data-blade-chat-error",
+    "聊天组件加载失败，请检查网络、跨域设置和 SDK 地址",
+  )
+})
+
+test("主脚本未注册元素：定义超时显示明确提示", async ({ page }) => {
+  await page.goto(`${backendOrigin}/fallback-timeout.html`)
+  await expect(page.locator("blade-chat")).toHaveAttribute(
+    "data-blade-chat-error",
+    "聊天组件加载超时，请检查网络和 SDK 地址",
+  )
+})
+
 test("跨域：页面与后端不同 origin，REST + Socket 全链路可用", async ({ page }) => {
   await seedToken(page, backendOrigin)
   await page.goto(`${pageOrigin}/static.html?backend=${encodeURIComponent(backendOrigin)}`)
