@@ -84,25 +84,19 @@ describe("轻量消息筛选", () => {
       followup,
     })
 
-    expect(rows).toHaveLength(5)
+    expect(rows).toHaveLength(4)
     expect(rows[0]).toMatchObject({ type: "text", role: "user", text: "请生成报告" })
     expect(rows[1]).toMatchObject({
       type: "text",
       role: "assistant",
       text: "先分析数据",
     })
-    expect(rows[2]).toEqual({
-      type: "tool-description",
-      key: "tool-description-tool-1",
-      description: "读取上传的数据",
-      running: false,
-    })
-    expect(rows[3]).toMatchObject({
+    expect(rows[2]).toMatchObject({
       type: "text",
       role: "assistant",
       text: "报告已经生成",
     })
-    expect(rows[4]).toEqual({
+    expect(rows[3]).toEqual({
       type: "followup",
       key: "followup-assistant-final",
       followup,
@@ -113,6 +107,37 @@ describe("轻量消息筛选", () => {
     expect(displayedText).not.toContain("思考过程")
     expect(displayedText).not.toContain("工具结果")
     expect(displayedText).not.toContain("不应单独显示的小结")
+  })
+
+  it("仅在工具运行中显示步骤，结束后自动收起", () => {
+    const running = message("assistant", "assistant-tool", "", {
+      status: "streaming",
+      tool_calls: [
+        {
+          id: "tool-1",
+          name: "Read",
+          arguments: JSON.stringify({ description: "读取上传的数据" }),
+          status: "pending",
+        },
+      ],
+    })
+
+    expect(buildLiteRows({ messages: [running], followup: null })).toContainEqual({
+      type: "tool-description",
+      key: "tool-description-tool-1",
+      description: "读取上传的数据",
+      running: true,
+    })
+
+    const completed = {
+      ...running,
+      status: "completed" as const,
+      tool_calls: running.tool_calls?.map((toolCall) => ({
+        ...toolCall,
+        status: "done" as const,
+      })),
+    }
+    expect(buildLiteRows({ messages: [completed], followup: null })).toEqual([])
   })
 
   it("忽略流式回复和思考增量，直到每条 assistant message 完成", () => {

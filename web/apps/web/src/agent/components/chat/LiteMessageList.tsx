@@ -11,6 +11,7 @@ import { useBladeClient } from "../../provider"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
+import { useMessagePin } from "@blade-hq/agent-react"
 import { useChatStore } from "../../stores/chat-store"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
@@ -166,12 +167,15 @@ export function buildLiteRows({
         }
         for (const toolCall of message.tool_calls ?? []) {
           const description = getToolDescription(toolCall)
-          if (!description) continue
+          const running = getToolTone(toolCall.status) === "running"
+          // 轻量模式只用步骤说明当前正在做什么；结束后自动收起，避免完成态
+          // 重新变成长步骤列表（完整模式仍可展开查看全部详情）。
+          if (!description || !running) continue
           rows.push({
             type: "tool-description",
             key: `tool-description-${toolCall.id}`,
             description,
-            running: getToolTone(toolCall.status) === "running",
+            running,
           })
         }
       })
@@ -240,6 +244,7 @@ export function LiteMessageList({
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
+  const trailingSpacerRef = useRef<HTMLDivElement>(null)
   const stickToBottomRef = useRef(true)
   const scrollFrameRef = useRef<number | null>(null)
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? {})
@@ -255,6 +260,14 @@ export function LiteMessageList({
       }),
     [agentLoops, followup, messages, resultFeedbackByEntry],
   )
+  const latestUserRow = useMemo(() => {
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const row = rows[index]
+      if (row?.type === "text" && row.role === "user") return { row, index }
+    }
+    return null
+  }, [rows])
+  const latestUserEntryId = latestUserRow?.row.entryIds.at(-1)
   const scrollToLatest = useCallback(() => {
     if (scrollFrameRef.current != null) cancelAnimationFrame(scrollFrameRef.current)
     scrollFrameRef.current = requestAnimationFrame(() => {
@@ -301,6 +314,50 @@ export function LiteMessageList({
     )
     .join("|")
 
+  const getScrollElement = useCallback(() => scrollRef.current, [])
+  const getTargetElement = useCallback(() => {
+    const key = latestUserRow?.row.key
+    if (!key) return null
+    return (
+      Array.from(
+        scrollRef.current?.querySelectorAll<HTMLElement>("[data-lite-row-key]") ?? [],
+      ).find((candidate) => candidate.dataset.liteRowKey === key) ?? null
+    )
+  }, [latestUserRow])
+  const getEstimatedTargetScrollTop = useCallback(
+    () =>
+      latestUserRow
+        ? Math.max(0, (virtualizer.getOffsetForIndex(latestUserRow.index, "start")?.[0] ?? 0) - 24)
+        : null,
+    [latestUserRow, virtualizer],
+  )
+  const getSpacerHeight = useCallback(
+    () => trailingSpacerRef.current?.getBoundingClientRect().height ?? 0,
+    [],
+  )
+  const setSpacerHeight = useCallback((height: number) => {
+    if (trailingSpacerRef.current) trailingSpacerRef.current.style.height = `${height}px`
+  }, [])
+  const stopAutoScroll = useCallback(() => {
+    stickToBottomRef.current = false
+  }, [])
+  const followToBottom = useCallback(() => {
+    stickToBottomRef.current = true
+    scrollToLatest()
+  }, [scrollToLatest])
+  const { isActive: isMessagePinActive } = useMessagePin({
+    targetKey: latestUserRow?.row.key ?? null,
+    pinTarget: latestUserEntryId?.startsWith("local-user-") ?? false,
+    layoutKey: `${isStreaming}:${latestSignature}:${totalSize}`,
+    getScrollElement,
+    getTargetElement,
+    getTargetScrollTop: getEstimatedTargetScrollTop,
+    getSpacerHeight,
+    setSpacerHeight,
+    stopAutoScroll,
+    scrollToBottom: followToBottom,
+  })
+
   useEffect(() => {
     if (!isLoadingHistory && latestSignature && stickToBottomRef.current) scrollToLatest()
   }, [isLoadingHistory, latestSignature, scrollToLatest])
@@ -322,6 +379,10 @@ export function LiteMessageList({
       ref={scrollRef}
       onScroll={(event) => {
         const element = event.currentTarget
+        if (isMessagePinActive()) {
+          stickToBottomRef.current = false
+          return
+        }
         stickToBottomRef.current =
           element.scrollHeight - element.scrollTop - element.clientHeight < 80
       }}
@@ -347,6 +408,7 @@ export function LiteMessageList({
                 key={row.key}
                 ref={virtualizer.measureElement}
                 data-index={virtualRow.index}
+                data-lite-row-key={row.key}
                 className="absolute left-0 top-0 w-full pb-5"
                 style={{ transform: `translateY(${virtualRow.start}px)` }}
               >
@@ -397,6 +459,7 @@ export function LiteMessageList({
         </div>
       )}
       {rows.length === 0 && isStreaming ? <LiteLoadingIndicator /> : null}
+      <div ref={trailingSpacerRef} aria-hidden="true" className="pointer-events-none w-full" />
     </div>
   )
 }

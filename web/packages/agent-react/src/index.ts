@@ -6,6 +6,8 @@ export type { UseAgentSessionOptions, UseAgentSessionResult } from "./hooks/use-
 export { useReplay } from "./hooks/use-replay"
 export type { ReplayMismatch, UseReplayResult } from "./hooks/use-replay"
 export { useLlmChat } from "./hooks/use-llm-chat"
+export { useMessagePin } from "./hooks/use-message-pin"
+export type { UseMessagePinOptions } from "./hooks/use-message-pin"
 export type {
   ChatCompletionTool,
   LlmChatOptions,

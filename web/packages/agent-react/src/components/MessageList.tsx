@@ -9,6 +9,7 @@ import { ChevronDown, Layers, Lightbulb, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import { cn } from "../lib/utils"
+import { useMessagePin } from "../hooks/use-message-pin"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { ContextCard } from "./ContextCard"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
@@ -111,6 +112,13 @@ export function MessageList({
   resultFeedbackByEntry = new Map(),
   onResultFeedbackSaved,
 }: Props) {
+  const userMessages = messages.filter((message) => isUserMessage(message))
+  const latestUserMessage = userMessages.at(-1)
+  // AgentSession 的真实发送会先插入 local-user 乐观消息；历史加载是服务端 ID，
+  // 仍应落到底部。纯 LLM 消息没有 entry_id，也属于本地即时发送。
+  const shouldPinLatestUser =
+    latestUserMessage != null &&
+    (latestUserMessage.entry_id == null || latestUserMessage.entry_id.startsWith("local-user-"))
   const renderBlocks = useMemo(() => {
     const visible = messages.filter((message) => {
       if ((message.loop_name ?? "root") !== "root") return false
@@ -208,7 +216,12 @@ export function MessageList({
 
   return (
     <div className={cn("blade-chat-messages relative min-h-0 flex-1", className)}>
-      <StickToBottom className="h-full overflow-y-hidden" initial="instant" resize="instant">
+      <StickToBottom
+        key={sessionId ?? "no-session"}
+        className="h-full overflow-y-hidden"
+        initial="instant"
+        resize="instant"
+      >
         <StickToBottom.Content className="blade-chat-messages-scroll">
           <div className="blade-chat-messages-content mx-auto max-w-[748px]">
             <div className="flex min-w-0 flex-col">
@@ -315,23 +328,74 @@ export function MessageList({
             </div>
           </div>
         </StickToBottom.Content>
-        <AutoScrollOnUserSend userMessageCount={messages.filter((m) => isUserMessage(m)).length} />
+        <PinLatestUserMessage
+          key={sessionId ?? "no-session"}
+          userMessageCount={userMessages.length}
+          shouldPinLatestUser={shouldPinLatestUser}
+          targetKey={
+            latestUserMessage?.render_id ??
+            latestUserMessage?.entry_id ??
+            (latestUserMessage ? `user:${userMessages.length}` : null)
+          }
+        />
         <ScrollToBottomButton />
       </StickToBottom>
     </div>
   )
 }
 
-/** 用户每发一条消息就滚到底部；流式期间用户向上翻阅历史则不打扰。 */
-function AutoScrollOnUserSend({ userMessageCount }: { userMessageCount: number }) {
-  const { scrollToBottom } = useStickToBottomContext()
+/** SDK 与内置 Web 使用相同的新发言契约：把本轮用户消息放到视口顶部。 */
+function PinLatestUserMessage({
+  userMessageCount,
+  shouldPinLatestUser,
+  targetKey,
+}: {
+  userMessageCount: number
+  shouldPinLatestUser: boolean
+  targetKey: string | null
+}) {
+  const { contentRef, scrollRef, scrollToBottom, stopScroll } = useStickToBottomContext()
   const previousCountRef = useRef(userMessageCount)
+  const spacerHeightRef = useRef(0)
+  const getScrollElement = useCallback(() => scrollRef.current, [scrollRef])
+  const getContentElement = useCallback(() => contentRef.current, [contentRef])
+  const getTargetElement = useCallback(() => {
+    const rows = contentRef.current?.querySelectorAll<HTMLElement>(".blade-chat-user-row")
+    return rows?.item((rows?.length ?? 0) - 1) ?? null
+  }, [contentRef])
+  const getSpacerHeight = useCallback(() => spacerHeightRef.current, [])
+  const setSpacerHeight = useCallback(
+    (height: number) => {
+      spacerHeightRef.current = height
+      const content = contentRef.current
+      if (!content) return
+      if (height > 0) content.style.setProperty("--blade-chat-pin-spacer", `${height}px`)
+      else content.style.removeProperty("--blade-chat-pin-spacer")
+    },
+    [contentRef],
+  )
+
+  useMessagePin({
+    targetKey,
+    pinTarget: shouldPinLatestUser,
+    getScrollElement,
+    getContentElement,
+    getTargetElement,
+    getSpacerHeight,
+    setSpacerHeight,
+    stopAutoScroll: stopScroll,
+    scrollToBottom,
+  })
+
   useEffect(() => {
-    if (userMessageCount > previousCountRef.current) {
+    if (
+      userMessageCount > previousCountRef.current &&
+      !shouldPinLatestUser
+    ) {
       scrollToBottom("instant")
     }
     previousCountRef.current = userMessageCount
-  }, [userMessageCount, scrollToBottom])
+  }, [scrollToBottom, shouldPinLatestUser, userMessageCount])
   return null
 }
 

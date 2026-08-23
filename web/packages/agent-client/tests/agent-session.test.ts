@@ -967,6 +967,29 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
+  it("题卡回答也注入乐观 user 消息", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    await session.send("继续", {
+      askUserAnswer: {
+        tool_call_id: "ask-1",
+        selections: { 0: [0] },
+        custom: {},
+      },
+    })
+
+    expect(session.getState().messages.at(-1)).toMatchObject({
+      role: "user",
+      content: "继续",
+      entry_id: expect.stringMatching(/^local-user-/),
+    })
+    expect(session.getState().askAnswers["ask-1"]).toEqual({
+      selections: { 0: [0] },
+      custom: {},
+    })
+  })
+
   it("服务端确认用户消息时保留乐观消息的渲染 ID", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")

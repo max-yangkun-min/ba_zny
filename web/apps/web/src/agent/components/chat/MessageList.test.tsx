@@ -102,6 +102,7 @@ vi.mock("@tanstack/react-virtual", () => ({
 vi.mock("use-stick-to-bottom", () => {
   const contextValue = {
     isAtBottom: true,
+    state: { isAtBottom: true },
     scrollToBottom: vi.fn(),
     stopScroll: vi.fn(),
   }
@@ -602,13 +603,13 @@ describe("MessageList active turn observer", () => {
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockReturnValue(rect(0, 100))
 
-    const view = renderMessageList(initialMessages, { sessionId, newUserMessageKey: 1 })
+    const view = renderMessageList(initialMessages, { sessionId })
     mountedRoots.push(view)
     act(() => vi.runAllTimers())
 
     const nextMessages = [...initialMessages]
     nextMessages[1] = { ...nextMessages[1], reasoning: "开始分析" }
-    view.render(nextMessages, { sessionId, newUserMessageKey: 1 })
+    view.render(nextMessages, { sessionId })
     measureSpy.mockClear()
     act(() => vi.runAllTimers())
     expect(measureSpy).toHaveBeenCalled()
@@ -668,11 +669,11 @@ describe("MessageList 新发言滚动", () => {
     ) as HTMLElement
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
     Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 3000 })
-    return scrollContainer
+    return { scrollContainer, view }
   }
 
   it("逐帧把新发言滚到顶部，而不是一次跳到位", () => {
-    const scrollContainer = setupNewUserMessage()
+    const { scrollContainer } = setupNewUserMessage()
 
     act(() => vi.advanceTimersByTime(16))
     expect(scrollContainer.scrollTop).toBe(0)
@@ -687,14 +688,14 @@ describe("MessageList 新发言滚动", () => {
   })
 
   it("StrictMode 重放 effect 后仍会滚到新发言", () => {
-    const scrollContainer = setupNewUserMessage({ strict: true })
+    const { scrollContainer } = setupNewUserMessage({ strict: true })
 
     act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
     expect(Math.round(scrollContainer.scrollTop)).toBe(ANCHORED_SCROLL_TOP)
   })
 
   it("用户中途自己滚动时立刻停下动画", () => {
-    const scrollContainer = setupNewUserMessage()
+    const { scrollContainer } = setupNewUserMessage()
 
     act(() => vi.advanceTimersByTime(32))
     const interrupted = scrollContainer.scrollTop
@@ -708,7 +709,7 @@ describe("MessageList 新发言滚动", () => {
   })
 
   it("用户拖滚动条或键盘翻页时也让位", () => {
-    const scrollContainer = setupNewUserMessage()
+    const { scrollContainer } = setupNewUserMessage()
 
     act(() => vi.advanceTimersByTime(32))
     expect(scrollContainer.scrollTop).toBeGreaterThan(0)
@@ -721,10 +722,29 @@ describe("MessageList 新发言滚动", () => {
 
   it("用户关闭动效时直接落位", () => {
     vi.stubGlobal("matchMedia", (media: string) => ({ matches: true, media }))
-    const scrollContainer = setupNewUserMessage()
+    const { scrollContainer } = setupNewUserMessage()
 
     act(() => vi.advanceTimersByTime(16))
     expect(scrollContainer.scrollTop).toBe(ANCHORED_SCROLL_TOP)
+  })
+
+  it("乐观用户消息回滚时释放顶置空白", () => {
+    const { scrollContainer, view } = setupNewUserMessage()
+    Object.defineProperty(scrollContainer, "scrollHeight", {
+      configurable: true,
+      value: 1200,
+    })
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
+    const spacer = view.container.querySelector(
+      "[data-test-scroll-content='true'] > [aria-hidden='true']",
+    ) as HTMLElement
+    expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
+
+    view.render(completeTurns(3))
+    act(() => vi.runAllTimers())
+
+    expect(spacer.style.height).toBe("0px")
+    expect(scrollContainer.scrollTop).toBeLessThanOrEqual(ANCHORED_SCROLL_TOP)
   })
 })
 

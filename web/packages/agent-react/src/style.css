@@ -118,7 +118,7 @@
 /* 滚动内容的内边距。这一层过去只有 Tailwind class，宿主没装 Tailwind 时消息完全贴边。 */
 .blade-chat-messages-scroll {
   padding: calc(var(--blade-chat-gutter) * 1.4) var(--blade-chat-gutter)
-    calc(var(--blade-chat-gutter) * 1.1);
+    calc(var(--blade-chat-gutter) * 1.1 + var(--blade-chat-pin-spacer, 0px));
 }
 
 .blade-chat-messages-content {
