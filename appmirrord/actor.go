@@ -46,8 +46,21 @@ type sessionState struct {
 	websockifyPort string
 	rfbPort        int
 
+	// exec 是 validateExec 解析过的绝对路径，只用于 handleStatus 上报给
+	// 调用方——展示的是目标真正在跑的文件，不是 agent 传入的原始字符串
+	// （可能是相对路径、可能经过符号链接）。
 	exec string
-	args []string
+	// rawExec 是这次成功 launch 时 launchReq.exec 的原始值（未解析、未校验）。
+	// handleLaunch 的 phaseRunning 幂等判据只跟这个比较，不跟 exec 比较——
+	// computer CLI 的交互动词几乎每次操作都会先经 ensureAlive() 幂等重放
+	// 一次 launch（见 interact.go 头注释），如果每次都要重新 validateExec
+	// （EvalSymlinks+Stat 两次系统调用），/opt/apps 这类挂载点一旦变慢/
+	// 卡住，会挡住 actor 这个单 goroutine 处理其它所有 session 的 status/
+	// stream/launch（Codex review 指出）。同一个 session 重复用同一个原始
+	// 字符串请求同一个已经在跑的目标，不需要重新验证——第一次成功 launch
+	// 时已经验证过。
+	rawExec string
+	args    []string
 	// cwd 是这次成功 launch 时使用的工作目录（见 launchReq.cwd 头注释），
 	// 跟 exec/args 一起构成"这是不是同一次 launch"的判据（handleLaunch 的
 	// phaseRunning 分支）——同一个 session、同样的 exec/args 但从不同目录
@@ -192,8 +205,11 @@ type idleTickMsg struct{ now time.Time }
 // teardownDoneMsg/websockifyRestartedMsg：worker goroutine 异步做完 I/O 后
 // 回报，全部带 generation，只有 actor 自己会读它们、改状态。
 type launchWorkerDone struct {
-	sessionID        string
-	generation       uint64
+	sessionID  string
+	generation uint64
+	// execPath 是 launchReq.exec 的原始值，只在成功路径上非空——见
+	// sessionState.rawExec 头注释，applyLaunchResult 把它存进那个字段。
+	execPath         string
 	resolvedExec     string
 	args             []string
 	cwd              string
@@ -387,12 +403,6 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 		))}
 		return
 	}
-	resolved, verr := validateExec(m.exec)
-	if verr != nil {
-		m.reply <- launchReply{err: errInvalidRequest(verr.Error())}
-		return
-	}
-
 	s := a.targets[m.sessionID]
 	if s == nil {
 		s = &sessionState{sessionID: m.sessionID, phase: phaseIdle, slot: -1}
@@ -413,7 +423,14 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 		// case-b 目录用同样的命令再跑一次），只看 exec/args 相等就直接复用
 		// 旧 display 会让目标其实还在 case-a 下运行、读写的是 case-a 的
 		// 文件，不是这次真正想要的 case-b（Codex review 指出）。
-		if s.exec == resolved && s.cwd == m.cwd && argsEqual(s.args, m.args) {
+		//
+		// 跟 s.rawExec（未解析的原始字符串）比较，不跟 s.exec（validateExec
+		// 解析过的绝对路径）比较——见 sessionState.rawExec 头注释：这是
+		// computer CLI 交互动词的高频路径（每次 click/drag/type/screenshot
+		// 都先经 ensureAlive() 幂等重放一次 launch），命中这条分支就直接
+		// 返回，不会为一个已经验证过的目标重新触发 EvalSymlinks+Stat 挡住
+		// actor 处理其它 session 的请求。
+		if s.rawExec == m.exec && s.cwd == m.cwd && argsEqual(s.args, m.args) {
 			s.lastBusyMs = time.Now().UnixMilli()
 			m.reply <- launchReply{display: ":" + s.displayNum, width: s.width, height: s.height}
 			return
@@ -427,10 +444,10 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 		// 不经过 appmirrord 自己的收尾流程，agent 体感上是"莫名其妙重启
 		// 了一次"。先收掉旧目标，收完直接用同一个槽位启新的，调用方全程
 		// 只是等得久一点，不需要自己动手杀进程、也不需要重试。
-		s.pendingLaunch = &pendingLaunchIntent{exec: resolved, args: m.args, width: width, height: height, cwd: m.cwd, reply: m.reply}
+		s.pendingLaunch = &pendingLaunchIntent{exec: m.exec, args: m.args, width: width, height: height, cwd: m.cwd, reply: m.reply}
 		a.beginTeardown(s, true, true, true)
 	case phaseIdle:
-		a.beginLaunchOrQueue(s, resolved, m.args, width, height, m.cwd, m.reply)
+		a.beginLaunchOrQueue(s, m.exec, m.args, width, height, m.cwd, m.reply)
 	}
 }
 
@@ -439,7 +456,7 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 // 把这次的 launch 参数存进 s.pendingLaunch 排队等——等它真正腾出槽位后
 // （resumeNextWaitingLaunch）恢复；实在找不到可驱逐的对象（所有槽位都
 // 正被人看着）才如实拒绝。
-func (a *daemonActor) beginLaunchOrQueue(s *sessionState, resolved string, args []string, width, height int, cwd string, reply chan launchReply) {
+func (a *daemonActor) beginLaunchOrQueue(s *sessionState, execPath string, args []string, width, height int, cwd string, reply chan launchReply) {
 	slot := s.slot
 	if slot < 0 {
 		var ok bool
@@ -462,23 +479,56 @@ func (a *daemonActor) beginLaunchOrQueue(s *sessionState, resolved string, args 
 				return
 			}
 			s.phase = phaseWaitingForSlot
-			s.pendingLaunch = &pendingLaunchIntent{exec: resolved, args: args, width: width, height: height, cwd: cwd, reply: reply}
+			s.pendingLaunch = &pendingLaunchIntent{exec: execPath, args: args, width: width, height: height, cwd: cwd, reply: reply}
 			a.beginTeardown(candidate, true, true, true)
 			return
 		}
 	}
 	s.slot = slot
-	a.startLaunchWorker(s, resolved, args, width, height, cwd, reply)
+	a.startLaunchWorker(s, execPath, args, width, height, cwd, reply)
 }
 
-// findEvictionCandidate 在所有 phaseRunning 且当前没有活跃 /stream 连接
-// 的会话里，挑 lastBusyMs 最老（最久没被 touch 过）的一个。找不到符合
-// 条件的候选（所有正在跑的会话要么当前有人在看，要么已经在被别的驱逐/
-// 排队占用）时返回 nil。
+// interactionLeaseMs：computer CLI 的交互动词（click/drag/type/screenshot...）
+// 不经过 appmirrord 转发，是 ensureAlive() 拿到存活确认和 display 号之后，
+// CLI 进程自己直连 X11 跑完整套 xdotool 步骤（见 interact.go 头注释）。这
+// 段"确认存活"到"真正操作完"之间的窗口里，appmirrord 完全不知道这个
+// session 正被使用——如果这时候池子满了、另一个 session 发起 launch 触发
+// 驱逐，findEvictionCandidate 只看 activeStreams（只统计 /stream 画面连接）
+// 会把它当成可驱逐对象杀掉，多步动作（比如 drag 的 mousedown→mousemove→
+// mouseup 四步）可能中途失败，更严重的是这个 session 的 display 号会被
+// 复用给新目标，若失败发生在杀之后、复用之前的窄窗口，后续步骤会把输入
+// 事件送进另一个 session 的窗口——这不只是体验问题，是跨 session 隔离被
+// 绕过（Codex review 指出）。
+//
+// ensureAlive() 命中幂等分支时已经会 touch lastBusyMs（handleLaunch 的
+// phaseRunning 分支），天然是"这个 session 马上要被交互动词使用"的信号，
+// 不需要 CLI 侧另外声明一次意图、appmirrord 也不需要等一个显式的"动作
+// 结束"消息才能解除保护——CLI 进程用完就退出，若要求它显式释放，一旦
+// 进程中途崩溃（比如被信号杀掉）就会留下一个永久钉住不能被驱逐的 session，
+// 比现在这个问题更糟。改成时间窗口：lastBusyMs 落在这个窗口内的
+// phaseRunning 会话，跟有活跃 /stream 连接一样不参与驱逐候选。窗口本身
+// 会随时间自动过期，不依赖任何一方显式确认完成，也不会让某个 session
+// 永久钉死。
+//
+// 5s 覆盖 interact.go 里最长的多步动作（drag 四步、scroll 最多
+// maxScrollClicks 次 --repeat click）加上进程调度/系统负载的余量，
+// 同时远小于 idleTimeout（默认 10 分钟）的量级，不会实质影响真正空闲
+// 会话的回收时机。
+const interactionLeaseMs = 5000
+
+// findEvictionCandidate 在所有 phaseRunning、当前没有活跃 /stream 连接、
+// 且不在 interactionLeaseMs 保护窗口内的会话里，挑 lastBusyMs 最老（最久
+// 没被 touch 过）的一个。找不到符合条件的候选（所有正在跑的会话要么当前
+// 有人在看，要么刚被交互动词用过，要么已经在被别的驱逐/排队占用）时返回
+// nil。
 func (a *daemonActor) findEvictionCandidate() *sessionState {
+	now := time.Now().UnixMilli()
 	var oldest *sessionState
 	for _, s := range a.targets {
 		if s.phase != phaseRunning || s.activeStreams > 0 {
+			continue
+		}
+		if now-s.lastBusyMs < interactionLeaseMs {
 			continue
 		}
 		if oldest == nil || s.lastBusyMs < oldest.lastBusyMs {
@@ -490,7 +540,7 @@ func (a *daemonActor) findEvictionCandidate() *sessionState {
 
 // startLaunchWorker 是 phaseIdle 直接有槽位可用、和排队等到槽位之后两条
 // 路径共用的收尾：占好槽位、切到 phaseLaunching、起 launchWorker。
-func (a *daemonActor) startLaunchWorker(s *sessionState, resolved string, args []string, width, height int, cwd string, reply chan launchReply) {
+func (a *daemonActor) startLaunchWorker(s *sessionState, execPath string, args []string, width, height int, cwd string, reply chan launchReply) {
 	s.activeStreams = 0
 	s.generation++
 	s.phase = phaseLaunching
@@ -505,7 +555,7 @@ func (a *daemonActor) startLaunchWorker(s *sessionState, resolved string, args [
 	// 自己负责在真正返回时 Done()（见它头注释——它会自己响应 shutdownCh，
 	// 不需要 actor 反过来在消息处理里判断"是不是正在关闭"）。
 	a.asyncWorkers.Add(1)
-	go launchWorker(a.inbox, a.shutdownCh, &a.asyncWorkers, s.sessionID, gen, resolved, args, width, height, cwd, displayNum, wsPort, rfbPort)
+	go launchWorker(a.inbox, a.shutdownCh, &a.asyncWorkers, s.sessionID, gen, execPath, args, width, height, cwd, displayNum, wsPort, rfbPort)
 }
 
 // resumeNextWaitingLaunch 在刚释放一个槽位之后（handleTeardownDone），
@@ -595,19 +645,38 @@ func (g *shutdownGuard) stop() {
 	close(g.done)
 }
 
-// launchWorker 在独立 goroutine 里做全部耗时 I/O（拉起 Xvnc/目标进程/
-// websockify），不持有任何共享状态，只通过 inbox 把结果回传给 actor。
-// 内部复用 xvnc.go/websockify.go 里"如何正确拉起单个进程"的既有逻辑，只是
-// display 号/端口从全局单值改成了参数传入。
+// launchWorker 在独立 goroutine 里做全部耗时 I/O（校验 exec、拉起 Xvnc/
+// 目标进程/websockify），不持有任何共享状态，只通过 inbox 把结果回传给
+// actor。内部复用 xvnc.go/websockify.go 里"如何正确拉起单个进程"的既有
+// 逻辑，只是 display 号/端口从全局单值改成了参数传入。
+//
+// validateExec 这一步也放在这里而不是 handleLaunch 里同步做，理由跟
+// Xvnc/目标进程完全一样：EvalSymlinks+Stat 是系统调用，/opt/apps 这类
+// 挂载点变慢/卡住时会挡住 actor 唯一的那个 goroutine，牵连所有其它
+// session 的 status/stream/launch（Codex review 指出）。代价是校验失败
+// 发生在"槽位已分配/可能已经驱逐了另一个 session"之后——之前是校验通过
+// 才会有这些副作用。这是刻意接受的权衡：exec 校验失败本来就是罕见的
+// agent 端错误（传参笔误），不是高频路径；真正高频的路径（computer CLI
+// 交互动词每次都经 ensureAlive() 幂等重放一次 launch）根本不会走到这个
+// 函数——见 sessionState.rawExec 头注释，命中幂等分支时 handleLaunch 直接
+// 返回，不会为已经验证过的同一个目标重新校验、也不会分配槽位或驱逐任何
+// 人。被误驱逐的 session 不是死结：下次它自己被交互时 ensureAlive() 会
+// 用缓存的（未受这次失败请求影响的）exec/args 自动重新 launch，自愈。
 //
 // 调用方（startLaunchWorker）在起这个 goroutine 之前会 asyncWorkers.Add(1)，
 // 这里 defer Done()——见 shutdownGuard 头注释，这个 Done() 现在只是单纯汇报
 // "这个 worker 彻底跑完了"，不需要再操心跟消息处理时机对齐，因为杀不杀
 // 进程这件事已经不依赖 actor 处理到哪条消息了。
-func launchWorker(inbox chan actorMsg, shutdownCh <-chan struct{}, wg *sync.WaitGroup, sessionID string, gen uint64, resolved string, args []string, width, height int, cwd string, displayNum, wsPort string, rfbPort int) {
+func launchWorker(inbox chan actorMsg, shutdownCh <-chan struct{}, wg *sync.WaitGroup, sessionID string, gen uint64, execPath string, args []string, width, height int, cwd string, displayNum, wsPort string, rfbPort int) {
 	defer wg.Done()
 	guard := newShutdownGuard(shutdownCh)
 	defer guard.stop()
+
+	resolved, verr := validateExec(execPath)
+	if verr != nil {
+		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen, err: errInvalidRequest(verr.Error())}
+		return
+	}
 
 	xvncCmd, xvncExited, err := startXvnc(displayNum, width, height)
 	if err != nil {
@@ -724,7 +793,7 @@ func launchWorker(inbox chan actorMsg, shutdownCh <-chan struct{}, wg *sync.Wait
 	ack := make(chan struct{})
 	inbox <- launchWorkerDone{
 		sessionID: sessionID, generation: gen,
-		resolvedExec: resolved, args: args, cwd: cwd, width: width, height: height,
+		execPath: execPath, resolvedExec: resolved, args: args, cwd: cwd, width: width, height: height,
 		cmd: cmd, targetExited: exitWatch,
 		xvncCmd: xvncCmd, xvncExited: xvncExited,
 		ack: ack,
@@ -777,7 +846,7 @@ func (a *daemonActor) applyLaunchResult(m launchWorkerDone) {
 	}
 
 	s.phase = phaseRunning
-	s.exec, s.args, s.cwd = m.resolvedExec, m.args, m.cwd
+	s.exec, s.rawExec, s.args, s.cwd = m.resolvedExec, m.execPath, m.args, m.cwd
 	s.width, s.height = m.width, m.height
 	s.cmd, s.xvncCmd = m.cmd, m.xvncCmd
 	s.websockifyCmd = nil // 懒启动，见 launchWorker 里的说明；此刻还没拉起

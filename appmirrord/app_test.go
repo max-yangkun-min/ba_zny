@@ -182,6 +182,43 @@ func TestLaunchIdempotentAndConflict(t *testing.T) {
 	}
 }
 
+// TestLaunchIdempotentReplaySkipsExecValidation 真实存在的坑（Codex review
+// 指出）：computer CLI 的交互动词（click/drag/type/screenshot...）不直接
+// 转发给 appmirrord，而是先经 ensureAlive() 幂等重放一次 launch 确认存活、
+// 拿到 display 号，再直连 X11——这意味着几乎每一次用户操作都会触发一次
+// launch 请求。旧代码不管幂等命中与否，都会先同步跑一遍 validateExec
+// （EvalSymlinks+Stat 两次系统调用），而且是在 actor 唯一的那个 goroutine
+// 里做，其它所有 session 的 status/stream/launch 都会被这次系统调用挡住
+// ——/opt/apps 这类挂载点一旦变慢/卡住，全体 session 遭殃，不只是发起这次
+// 请求的这一个。验证：目标成功 launch 之后，把底层可执行文件删掉（模拟
+// exec 校验必然会失败的状态），用完全相同的 session/exec/args/cwd 再
+// launch 一次——如果命中的是幂等快路径（不重新校验），应该照样成功、拿到
+// 同一块 display；如果代码退化回"每次都重新 validateExec"，这次重放会
+// 因为文件已经不存在而失败，是能直接观测到的行为差异。
+func TestLaunchIdempotentReplaySkipsExecValidation(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 100, 16010)
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	r1, err := testLaunch(t, actor, "s1", app, []string{"a"}, 800, 600)
+	if err != nil {
+		t.Fatalf("首次 launch 应该成功: %v", err)
+	}
+
+	if err := os.Remove(app); err != nil {
+		t.Fatalf("删除可执行文件失败: %v", err)
+	}
+
+	r2, err := testLaunch(t, actor, "s1", app, []string{"a"}, 800, 600)
+	if err != nil {
+		t.Fatalf("底层文件已删除的情况下，同 exec/args 的幂等重放不该重新校验、也不该失败: %v", err)
+	}
+	if r2.display != r1.display {
+		t.Fatalf("幂等重放不应该换一块显示器，got %q want %q", r2.display, r1.display)
+	}
+}
+
 // TestLaunchDifferentArgsReplacesRunningTargetInPlace 深度 review 抓出来的
 // 真实问题：同一 session、不同 args 但已有目标在跑时，早期实现直接拒绝
 // （target_conflict）——真实使用中观察到这挡不住真实发生的事：agent 撞上

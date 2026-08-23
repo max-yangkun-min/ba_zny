@@ -499,6 +499,62 @@ func TestActorAutoEvictsLeastRecentlyUsedUnwatchedSessionWhenPoolFull(t *testing
 	}
 }
 
+// TestActorProtectsRecentlyTouchedSessionFromEvictionEvenAsSoleCandidate
+// 真实存在的坑（Codex review 指出）：computer CLI 的交互动词（click/drag/
+// type/screenshot...）不经过 appmirrord 转发——ensureAlive() 拿到存活确认
+// 后，CLI 进程直接连 X11 跑完 xdotool 步骤（比如 drag 的 mousedown→
+// mousemove→mouseup 四步），appmirrord 对这段"确认存活"到"真正操作完"
+// 之间的窗口完全不知情。ensureAlive() 命中的正是 handleLaunch 幂等分支，
+// 会 touch lastBusyMs——如果这一刻恰好有另一个 session 因为池子满了触发
+// 驱逐，且这个刚被 touch 的 session 是唯一没有活跃 /stream 连接的候选，
+// 旧代码的 findEvictionCandidate 只看"是不是最老"，唯一候选无论多新都会
+// 被选中并杀掉：正在跑的多步交互动作可能中途失败，更严重的是这个
+// session 的 display 号会被复用给新目标，若失败点落在杀掉之后、复用
+// 之前，后续步骤会把输入事件送进另一个 session 的窗口，等于跨 session
+// 隔离被绕过。验证：s1 launch 后模拟 ensureAlive 刚 touch 过（lastBusyMs
+// 设为当下），此时 s2 触发驱逐应该因为找不到候选而如实拒绝，不能把 s1
+// 评为可驱逐对象——即使 s1 是当前唯一的候选。
+func TestActorProtectsRecentlyTouchedSessionFromEvictionEvenAsSoleCandidate(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 1, 213, 16453) // max=1：s1 天然是唯一候选
+
+	app1 := filepath.Join(root, "app-1.sh")
+	writeExecutable(t, app1, "#!/bin/sh\nsleep 300\n")
+	app2 := filepath.Join(root, "app-2.sh")
+	writeExecutable(t, app2, "#!/bin/sh\nsleep 300\n")
+
+	if _, err := testLaunch(t, actor, "s1", app1, nil, 800, 600); err != nil {
+		t.Fatalf("s1 launch 应该成功: %v", err)
+	}
+	// 模拟 ensureAlive() 刚为一次交互动作 touch 过——CLI 马上要直连 X11 跑
+	// xdotool，appmirrord 对这段窗口不知情，只能靠这次 touch 判断"最近被
+	// 用过，不该被驱逐"。
+	setLastBusyAt(t, actor, "s1", time.Now())
+
+	_, err := testLaunch(t, actor, "s2", app2, nil, 800, 600)
+	if err == nil {
+		t.Fatal("s1 刚被交互动词 touch 过，即使是唯一候选也不该被驱逐，s2 应该拿到 capacity_exceeded")
+	}
+	var apiErr *apiError
+	if !asAPIError(err, &apiErr) || apiErr.Code != "capacity_exceeded" {
+		t.Fatalf("应该收到 capacity_exceeded: %v", err)
+	}
+	if !testStatus(t, actor, "s1").running {
+		t.Fatal("s1 不该在刚被 touch 过的保护窗口内被驱逐")
+	}
+
+	// 保护窗口本身是时间限定的，不是永久豁免——touch 时间落在窗口外之后，
+	// 同一个 s1 应该恢复成正常可驱逐候选，不然池子会被一个早已不再交互的
+	// session 永久占死。
+	setLastBusyAt(t, actor, "s1", time.Now().Add(-2*time.Duration(interactionLeaseMs)*time.Millisecond))
+	if _, err := testLaunch(t, actor, "s2", app2, nil, 800, 600); err != nil {
+		t.Fatalf("s1 的保护窗口已经过期，s2 应该能正常驱逐它拿到槽位: %v", err)
+	}
+	if testStatus(t, actor, "s1").running {
+		t.Fatal("保护窗口过期后 s1 应该能被正常驱逐")
+	}
+}
+
 // markActiveStream/setLastBusyAt：白盒测试辅助，统一走 runOnActor 避免跟
 // actor 自己的 goroutine 产生数据竞争（同 stream_test.go 的既有约定）。
 func markActiveStream(t *testing.T, actor *daemonActor, sessionID string) {
