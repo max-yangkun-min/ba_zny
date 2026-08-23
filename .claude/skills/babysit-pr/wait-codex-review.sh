@@ -73,8 +73,6 @@ resolve_head() {
         # after a force-push to an older commit). Reset reaction evidence at the
         # moment this watcher observes the new head instead.
         HEAD_CHANGE_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    elif [ -z "$HEAD_CHANGE_AT" ]; then
-        HEAD_CHANGE_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     fi
     OBSERVED_HEAD_SHA="$head_sha"
     HEAD_SHA="$head_sha"
@@ -102,8 +100,8 @@ if ! resolve_head || ! resolve_invocation_boundary; then
     echo "[babysit] WARNING: Failed to resolve current PR review boundary; waiting for a successful lookup." >&2
 fi
 
-POLL_INTERVAL=60    # seconds between polls
-MAX_POLLS=60        # max polls (~60 min)
+POLL_INTERVAL="${BABYSIT_POLL_INTERVAL:-60}" # seconds between polls
+MAX_POLLS="${BABYSIT_MAX_POLLS:-60}"         # max polls (~60 min)
 
 responder_login=$(gh api user --jq '.login' 2>&1) || {
     echo "[babysit] WARNING: Failed to resolve authenticated GitHub user: $responder_login" >&2
@@ -234,34 +232,45 @@ while (( poll_count < MAX_POLLS )); do
         local issue_comment_reactions='[]'
         local review_comment_reactions='[]'
         local review_reactions='[]'
-        local comment_id
-        local reactions
-
         pr_reactions=$(gh api "repos/${REPO}/issues/${PR}/reactions" --paginate --slurp 2>/dev/null \
             | jq --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" \
               '[.[][] | select((.user.login // "") == $bot and (.created_at // "") >= $after) | {content, created_at}]') || pr_reactions='[]'
 
-        # Conversation comments and inline review comments have separate REST
-        # reaction endpoints. Only inspect Codex trigger/review comments instead
-        # of making one reaction request for every comment on a large PR.
-        while IFS= read -r comment_id; do
-            [ -n "$comment_id" ] || continue
-            reactions=$(gh api "repos/${REPO}/issues/comments/${comment_id}/reactions" --paginate --slurp 2>/dev/null \
-                | jq --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" \
-                  '[.[][] | select((.user.login // "") == $bot and (.created_at // "") >= $after) | {content, created_at}]') || reactions='[]'
-            issue_comment_reactions=$(jq -cn --argjson left "$issue_comment_reactions" --argjson right "$reactions" '$left + $right')
-        done < <(gh api "repos/${REPO}/issues/${PR}/comments" --paginate 2>/dev/null \
-            | jq -r '.[] | select((.body // "") | contains("@codex")) | .id')
-
-        while IFS= read -r comment_id; do
-            [ -n "$comment_id" ] || continue
-            reactions=$(gh api "repos/${REPO}/pulls/comments/${comment_id}/reactions" --paginate --slurp 2>/dev/null \
-                | jq --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" \
-                  '[.[][] | select((.user.login // "") == $bot and (.created_at // "") >= $after) | {content, created_at}]') || reactions='[]'
-            review_comment_reactions=$(jq -cn --argjson left "$review_comment_reactions" --argjson right "$reactions" '$left + $right')
-        done < <(gh api "repos/${REPO}/pulls/${PR}/comments" --paginate 2>/dev/null \
-            | jq -r --arg bot "${CODEX_BOT}[bot]" \
-              '.[] | select((.user.login // "") == $bot or ((.body // "") | contains("@codex"))) | .id')
+        # Fetch comment reactions through one GraphQL traversal. REST comment
+        # list responses only contain aggregate reaction counts, while asking
+        # `/reactions` once per comment creates an N+1 pattern that made large
+        # PRs take minutes before the first decision.
+        comment_reactions=$(gh api graphql \
+            -f query='
+              query($owner: String!, $repo: String!, $pr: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $pr) {
+                    comments(last: 100) {
+                      nodes { body reactions(last: 10) { nodes { content user { login } createdAt } } }
+                    }
+                    reviewThreads(first: 100) {
+                      nodes {
+                        comments(last: 10) {
+                          nodes { body author { login } reactions(last: 10) { nodes { content user { login } createdAt } } }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' \
+            -f owner="$OWNER" -f repo="$NAME" -F pr="$PR" 2>/dev/null) || comment_reactions='{}'
+        issue_comment_reactions=$(jq -c --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" '
+            [.data.repository.pullRequest.comments.nodes[]
+             | select((.body // "") | contains("@codex"))
+             | .reactions.nodes[]?
+             | select((.user.login // "") == $bot and (.createdAt // "") >= $after)
+             | {content: (.content | if . == "THUMBS_UP" then "+1" elif . == "EYES" then "eyes" else . end), created_at: .createdAt}]' <<<"$comment_reactions") || issue_comment_reactions='[]'
+        review_comment_reactions=$(jq -c --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" '
+            [.data.repository.pullRequest.reviewThreads.nodes[].comments.nodes[]
+             | select((.author.login // "") == $bot or ((.body // "") | contains("@codex")))
+             | .reactions.nodes[]?
+             | select((.user.login // "") == $bot and (.createdAt // "") >= $after)
+             | {content: (.content | if . == "THUMBS_UP" then "+1" elif . == "EYES" then "eyes" else . end), created_at: .createdAt}]' <<<"$comment_reactions") || review_comment_reactions='[]'
 
         # Pull-request review reactions are exposed through GraphQL, unlike
         # review-comment reactions. Keep this query narrow to avoid traversing

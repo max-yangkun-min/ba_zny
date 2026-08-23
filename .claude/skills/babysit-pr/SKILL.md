@@ -81,6 +81,11 @@ description: 持续监控 PR 的 review、CI 和合并状态，判断反馈、�
 bash wait-codex-review.sh {owner/repo} {pr_number}
 ```
 
+等待器会把 reaction 边界设为当前 head 的提交时间与最新 `@codex` invocation
+时间中较晚者；重启 watcher 不会再用“当前时间”抹掉该 head 上已经存在的终止 👍。
+head 在 watcher 运行中变化，或出现新的 invocation，旧 reaction 仍会失效。评论
+reaction 通过单次 GraphQL 查询收集，避免按评论逐个请求造成大 PR 的 N+1 延迟。
+
 脚本只是轮询辅助，不是唯一允许的监控方式。运行环境有更合适的定时等待、后台任务或 `gh` 查询能力时可以使用它们，但要保持持续监控。
 
 退出码：
