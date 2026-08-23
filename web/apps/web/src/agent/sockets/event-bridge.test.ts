@@ -954,6 +954,14 @@ describe("电脑镜像独立窗口已打开时不抢面板标签", () => {
           display_name: "运行命令",
           arguments: '{"command":"computer launch --exec /opt/apps/afsim/bin/warlock.sh"}',
           status: "done",
+          // 判定唯一认输出里的成功标记（见 agent-computer-command.ts）——这两条
+          // 用例要测的是"独立窗口开没开"这条逻辑本身，必须先让 launch 本身被
+          // 判定为真的成功，不能让它在更早的 outcome==="failed" 分支就短路
+          // 返回，那样测的就不是这两条用例名字里说的场景了。
+          result: JSON.stringify({
+            exit_code: 0,
+            output: "已启动 /opt/apps/afsim/bin/warlock.sh（display=:99, 1920x1080）。用 screenshot 确认画面。",
+          }),
         },
       ],
     }
@@ -985,6 +993,14 @@ describe("电脑镜像独立窗口已打开时不抢面板标签", () => {
           display_name: "运行命令",
           arguments: '{"command":"computer launch --exec /opt/apps/afsim/bin/warlock.sh"}',
           status: "done",
+          // 判定唯一认输出里的成功标记（见 agent-computer-command.ts）——这两条
+          // 用例要测的是"独立窗口开没开"这条逻辑本身，必须先让 launch 本身被
+          // 判定为真的成功，不能让它在更早的 outcome==="failed" 分支就短路
+          // 返回，那样测的就不是这两条用例名字里说的场景了。
+          result: JSON.stringify({
+            exit_code: 0,
+            output: "已启动 /opt/apps/afsim/bin/warlock.sh（display=:99, 1920x1080）。用 screenshot 确认画面。",
+          }),
         },
       ],
     }
@@ -1042,6 +1058,13 @@ describe("computer launch 只有真的启动成功才展示/跳转电脑镜像�
         {
           ...pendingTurn.tool_calls[0],
           status: "done",
+          // 判定唯一认的是这行成功标记（见 agent-computer-command.ts），不
+          // 再有"没有 result 就当成功"这种退回——构造真实的成功输出，不能
+          // 只留 status:"done" 空着就指望它被判成功。
+          result: JSON.stringify({
+            exit_code: 0,
+            output: "已启动 /opt/apps/afsim/bin/warlock.sh（display=:99, 1920x1080）。用 screenshot 确认画面。",
+          }),
         },
       ],
     }

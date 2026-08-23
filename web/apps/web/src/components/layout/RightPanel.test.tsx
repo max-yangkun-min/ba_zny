@@ -161,10 +161,35 @@ afterEach(() => {
 })
 
 describe("RightPanel 电脑镜像标签页出现条件", () => {
-  it("历史消息（非流式）里含 computer launch 时，标签页应该出现", async () => {
+  it("历史消息（非流式）里含 computer launch 且真的启动成功时，标签页应该出现", async () => {
+    // 判定唯一认输出里的成功标记（见 agent-computer-command.ts），不能只用
+    // seedMessagesWithToolCommands 那个不带 result 的通用 fixture——那个会
+    // 被判成"没有成功标记"从而不出现，这里要构造真实的成功输出。
     const sessionId = "session-app-mirror-history"
     seedSession(sessionId)
-    seedMessagesWithToolCommands(sessionId, ["computer launch --exec /opt/apps/foo/bin/foo"])
+    const turn: TurnProjection = {
+      id: "turn-1",
+      sequence: 1,
+      turn_id: "turn-1",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "call-0",
+          tool_name: "Bash",
+          display_name: "运行命令",
+          arguments: JSON.stringify({ command: "computer launch --exec /opt/apps/foo/bin/foo" }),
+          status: "done",
+          result: JSON.stringify({
+            exit_code: 0,
+            output: "已启动 /opt/apps/foo/bin/foo（display=:99, 1920x1080）。用 screenshot 确认画面。",
+          }),
+        },
+      ],
+    }
+    useChatStore.getState().setTurns(sessionId, [turn])
 
     await renderPanel()
 

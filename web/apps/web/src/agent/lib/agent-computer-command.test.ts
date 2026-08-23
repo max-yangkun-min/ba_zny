@@ -109,17 +109,40 @@ describe("classifyAgentComputerLaunchOutcome（computer launch 是不是真的�
     ).toBe("failed")
   })
 
-  it("status:done 且 result.exit_code 是 0 或缺失/不可解析时判成功", () => {
+  it("status:done 但输出里没有成功标记时一律判失败，不再退回看 exit_code", () => {
+    // launch.go 的 cmdLaunch 只要走到成功分支就一定会打印这行标记，不存在
+    // "成功了但没打印"的路径——标记缺失就等价于没有真的成功，不管 exit_code
+    // 读出来是什么都不该采信。以前这里退回看 exit_code 为 0/缺失/不可解析时
+    // 判成功，被 `computer launch ... || echo failed` 绕过（见下面单独一条
+    // 用例），深度 review 抓出来后改成不再有这个退回分支。
     expect(
       classifyAgentComputerLaunchOutcome({ status: "done", result: { exit_code: 0 } }),
-    ).toBe("succeeded")
-    expect(classifyAgentComputerLaunchOutcome({ status: "done" })).toBe("succeeded")
+    ).toBe("failed")
+    expect(classifyAgentComputerLaunchOutcome({ status: "done" })).toBe("failed")
     expect(
       classifyAgentComputerLaunchOutcome({ status: "done", result: "not json" }),
-    ).toBe("succeeded")
+    ).toBe("failed")
     expect(
       classifyAgentComputerLaunchOutcome({ status: "done", result: { output: "ok" } }),
-    ).toBe("succeeded")
+    ).toBe("failed")
+  })
+
+  it("`computer launch ... || echo failed` 绕过 exit_code 判定的场景，现在能被正确挡住", () => {
+    // 真实存在过的绕过（深度 review 抓出来的）：launch 真的失败了，但 shell
+    // 的 `||` 语义让整条复合命令的最终 exit_code 变成 0（echo 本身成功退出）。
+    // 旧逻辑标记缺失时退回看 exit_code，会把这次读成"succeeded"——agent 据此
+    // 以为镜像已经启动，用户点开面板却看不到任何画面。现在不再有这个退回，
+    // 标记缺失直接判失败，跟 exit_code 是不是被 shell 操纵过无关。
+    expect(
+      classifyAgentComputerLaunchOutcome({
+        status: "done",
+        result: JSON.stringify({
+          exit_code: 0,
+          output:
+            "computer: 拉起目标应用失败(/opt/apps/missing/bin/foo): exec: no such file or directory\nfailed",
+        }),
+      }),
+    ).toBe("failed")
   })
 
   it("复合命令 `computer launch ... && computer screenshot`，launch 成功但后续命令失败时仍判成功", () => {

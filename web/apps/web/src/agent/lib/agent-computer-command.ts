@@ -74,51 +74,31 @@ function resultContainsLaunchSuccessMarker(result: unknown, depth = 0): boolean 
   return false
 }
 
-function extractExitCode(result: unknown): number | null {
-  let parsed: unknown = result
-  if (typeof parsed === "string") {
-    try {
-      parsed = JSON.parse(parsed)
-    } catch {
-      return null
-    }
-  }
-  if (typeof parsed !== "object" || parsed === null) return null
-  const exitCode = (parsed as { exit_code?: unknown }).exit_code
-  return typeof exitCode === "number" ? exitCode : null
-}
-
 /** `computer launch` 这条 Bash 工具调用最终是不是真的启动成功了——不能只看
  * `isAgentComputerToolCall` 命中参数就当作成功：可执行文件缺失/不可执行、
  * 启动后随即退出这些 appmirrord 侧的失败，Bash 工具调用本身仍然会走完
  * `status: "done"`（Bash 工具的职责是"跑完这条命令"，命令自己返回非零退出码
  * 不算工具调用失败）。
  *
- * 优先看输出里有没有 `LAUNCH_SUCCESS_MARKER`（launch 自己成功时的专属打印，
- * 不受复合命令 `&&`/`||` 后半段成不成功影响，见上面注释）；标记不存在时才
- * 退回看 `result.exit_code`（跟 BashRenderer.tsx 判断 hasFailure 用的是同一
- * 个字段、同一套语义）——这个退回分支处理的是"命令本身就是单独一条
- * `computer launch ...`，没有复合结构"这种最常见的情况，exit_code 此时就是
- * launch 自己的退出码，可信。仍然有一种更刁钻的复合命令骗不过去：
- * `computer launch ... || echo failed`（launch 真的失败了，但 `||` 分支让
- * 整条命令退出码变成 0）——这种情况下标记缺失、exit_code 又读不出真实失败，
- * 会被误判成功；这是已知的残留局限，不是没考虑到，只是修起来需要真正解析
- * shell 复合命令结构、按分段对应各自的退出码，收益跟复杂度不成比例，而且
- * 这不是 agent 实际会写的常见写法（对照组：`&&` 链式确认反而是 agent 常见的
- * 用法，这个才是本次要修的真实场景）。
+ * 唯一的判据是输出里有没有出现 `LAUNCH_SUCCESS_MARKER`——launch.go 的
+ * cmdLaunch 只要走到成功分支就一定会打印这行文本，不存在"成功了但没打印"
+ * 的路径。标记缺失就等价于没有走到那条成功路径，不再退回看
+ * `result.exit_code` 当兜底：早期实现里退回看 exit_code 是为了兼容"标记
+ * 因为某种原因没出现在 result 里、但其实是成功的"这种假设场景，但这个假设
+ * 场景在 launch.go 的实现下根本不存在——exit_code 退回唯一的真实效果，是给
+ * `computer launch ... || echo failed` 这类复合命令开了口子：launch 真的
+ * 失败了，`||` 分支让整条命令的最终 exit_code 变成 0，退回逻辑会把它误判成
+ * "succeeded"。这不是"标签页多余"这种小事——agent 会据此认为镜像已经启动、
+ * 用户点开"电脑镜像"却看不到任何画面，等同于亲口告诉用户一件没发生的事，
+ * 必须堵住，不能留作已知局限。
  *
  * "pending"：还没跑完（status 既不是终态失败也不是 done），调用方不该现在
- * 就下结论，也不该把这次调用标记成"已处理"——等下一次状态更新再重新判断。
- * 标记和 exit_code 都拿不到确定信息时，按"没有相反证据"处理，判成功——保持
- * 跟改动前"参数命中就算数"这个宽松基线一致，只堵住"明确失败还被当成功"这种
- * 真实场景，不额外收紧其它模糊情况。 */
+ * 就下结论，也不该把这次调用标记成"已处理"——等下一次状态更新再重新判断。 */
 export function classifyAgentComputerLaunchOutcome(toolCall: {
   status?: string
   result?: unknown
 }): AgentComputerLaunchOutcome {
   if (toolCall.status === "error" || toolCall.status === "cancelled") return "failed"
   if (toolCall.status !== "done") return "pending"
-  if (resultContainsLaunchSuccessMarker(toolCall.result)) return "succeeded"
-  const exitCode = extractExitCode(toolCall.result)
-  return exitCode !== null && exitCode !== 0 ? "failed" : "succeeded"
+  return resultContainsLaunchSuccessMarker(toolCall.result) ? "succeeded" : "failed"
 }
