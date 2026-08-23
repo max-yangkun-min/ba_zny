@@ -48,14 +48,24 @@ type sessionState struct {
 	cmd           *exec.Cmd
 	xvncCmd       *exec.Cmd
 	websockifyCmd *exec.Cmd
-	// websockifyRestarting 挡住 handleStreamInfo 的懒重启并发触发：见该函数
-	// 头注释，两个 /stream 请求在同一个 session 上前后脚到达、都撞见
-	// websockifyCmd 已死时，如果不挡，会各自起一个 worker 去 startWebsockify，
-	// 绑同一个 wsPort/rfbPort，最后 handleWebsockifyRestarted 谁的消息后到就
-	// 覆盖 websockifyCmd，先到那个成功绑定的进程从此再没人引用，变成一个
-	// 占着端口不放的孤儿——直到进程自己退出，这块槽位实际上被永久性地少一个
-	// 可用端口（真实复现过，深度 review 抓出来的）。
-	websockifyRestarting bool
+	// pendingStreamInfoReplies 是 handleStreamInfo 懒重启 websockify 期间
+	// 排队等结果的 reply 列表——两个 /stream 请求在同一个 session 上前后脚
+	// 到达、都撞见 websockifyCmd 已死时，第一个触发 startWebsockify（约
+	// 300ms），第二个（及之后更多）不重复起 worker、也不直接拒绝，而是把
+	// 自己的 reply 也塞进这个列表，等那次 startWebsockify 真正跑完后一起
+	// 收到结果。非空表示"当前有一次重启正在路上"，这就是替代旧版单个
+	// bool 标记的判据。
+	//
+	// 为什么不能直接拒绝（早期实现踩过的坑，深度 review 抓出来的）：这个
+	// 函数的调用方是浏览器端 noVNC 的重连逻辑（AppMirrorViewer.tsx），它
+	// 完全不认识"launch_in_progress/retryable"这套语义，收到失败只会按
+	// 自己的指数退避节奏（2s/4s/8s/15s）重新连——本来 300ms 就能等到的
+	// 结果，会被拉长成以秒计的等待，而且每次重连都要重新起一个 RFB 实例、
+	// 重新画一次画面容器，表现为连接慢、画面反复闪烁。跟 handleLaunch 的
+	// "第二个请求直接拒绝"不是一回事：handleLaunch 的调用方是 computer
+	// CLI 的 ensureAlive()，它自己就有一套认这个语义的重试循环，两个函数
+	// 面对的调用方语义不一样，不需要用同一种应对模式。
+	pendingStreamInfoReplies []chan streamInfoReply
 
 	lastBusyMs int64
 
@@ -147,7 +157,6 @@ type websockifyRestartedMsg struct {
 	cmd        *exec.Cmd
 	exited     <-chan struct{}
 	err        *apiError
-	reply      chan streamInfoReply
 }
 
 // testRunMsg 仅供测试使用：把一个函数放到 actor 自己的 goroutine 里同步
@@ -464,14 +473,20 @@ func (a *daemonActor) handleStatus(m statusReq) {
 // 语义），发现死了就懒重启——真正拉起进程是慢 I/O，丢给 worker goroutine，
 // 不在 actor 里同步等。
 //
-// websockifyRestarting 是这里的关键：两个 /stream 请求前后脚到达同一个
-// session（两个浏览器标签页开着同一个电脑镜像面板、或者一次断线重连撞上
-// 原连接还没判定为断开）时，第二个到达 actor 处理的时刻，第一个 worker
-// 可能还没跑完——如果不挡，两次都会看到 websockifyCmd 已死，各自起一个
-// worker 去 startWebsockify，绑同一个端口，其中一个成功绑定的进程从此
-// 再也没人引用，变成占着端口不放的孤儿。这里挡住第二个请求，让它跟
-// launchReq 在 phaseLaunching 期间被拒绝一样，返回一个 retryable 的错误，
-// 交给调用方（前端的重连退避逻辑）稍后重试，不在 actor 内部排队等待。
+// 两个 /stream 请求前后脚到达同一个 session（两个浏览器标签页开着同一个
+// 电脑镜像面板、或者一次断线重连撞上原连接还没判定为断开）时，第二个到达
+// actor 处理的时刻，第一个 worker 可能还没跑完——不能不管，会各自起一个
+// worker 去 startWebsockify、绑同一个端口，其中一个成功绑定的进程从此
+// 再也没人引用，变成占着端口不放的孤儿（真实复现过的坑）。
+//
+// 处理方式是排队，不是像 handleLaunch 那样直接拒绝：这个函数的调用方是
+// 浏览器端 noVNC 的重连逻辑（AppMirrorViewer.tsx），完全不认识
+// "launch_in_progress/retryable"这套语义，收到拒绝只会按自己的指数退避
+// 节奏（2s/4s/8s/15s）重新连——本来 300ms 就能等到的结果，会被拉长成以秒
+// 计的等待，而且每次重连都要重新起一个 RFB 实例、重新画一次画面容器，
+// 表现为连接慢、画面反复闪烁。handleLaunch 沿用现状直接拒绝是因为它的
+// 调用方（computer CLI 的 ensureAlive()）自己就有一套认这个语义的重试
+// 循环，两个函数面对的调用方语义不一样，不用统一成同一种应对模式。
 func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
 	s := a.targets[m.sessionID]
 	if s == nil || s.phase != phaseRunning {
@@ -483,41 +498,42 @@ func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
 		m.reply <- streamInfoReply{websockifyPort: s.websockifyPort}
 		return
 	}
-	if s.websockifyRestarting {
-		m.reply <- streamInfoReply{err: errLaunchInProgress("画面通道正在重新拉起，请稍后重试")}
+	if len(s.pendingStreamInfoReplies) > 0 {
+		// 已经有一次重启在路上，把这次也挂进去等结果一起回，不重复起
+		// worker。
+		s.pendingStreamInfoReplies = append(s.pendingStreamInfoReplies, m.reply)
 		return
 	}
-	s.websockifyRestarting = true
+	s.pendingStreamInfoReplies = []chan streamInfoReply{m.reply}
 	gen, sessionID := s.generation, s.sessionID
 	wsPort, rfbPort := s.websockifyPort, s.rfbPort
-	inbox, reply := a.inbox, m.reply
+	inbox := a.inbox
 	go func() {
 		cmd, exited, err := startWebsockify(wsPort, rfbPort)
 		if err != nil {
-			inbox <- websockifyRestartedMsg{sessionID: sessionID, generation: gen,
-				err: errLaunchFailed(err.Error()), reply: reply}
+			inbox <- websockifyRestartedMsg{sessionID: sessionID, generation: gen, err: errLaunchFailed(err.Error())}
 			return
 		}
-		inbox <- websockifyRestartedMsg{sessionID: sessionID, generation: gen,
-			cmd: cmd, exited: exited, reply: reply}
+		inbox <- websockifyRestartedMsg{sessionID: sessionID, generation: gen, cmd: cmd, exited: exited}
 	}()
 }
 
 func (a *daemonActor) handleWebsockifyRestarted(m websockifyRestartedMsg) {
 	s := a.targets[m.sessionID]
 	if s == nil || s.generation != m.generation || s.phase != phaseRunning {
+		// 这个 session 已经不在了（被回收、或者又发起了新一轮 launch）——
+		// 排队等着的 reply 在这种情况下已经被 beginTeardown 提前打发过了
+		// （见那边注释），这里只需要收拾这次 worker 自己拉起的孤儿进程。
 		if m.cmd != nil && m.cmd.Process != nil {
 			_ = m.cmd.Process.Kill()
 		}
-		if m.reply != nil {
-			m.reply <- streamInfoReply{err: errNoTarget()}
-		}
 		return
 	}
-	s.websockifyRestarting = false
+	waiters := s.pendingStreamInfoReplies
+	s.pendingStreamInfoReplies = nil
 	if m.err != nil {
-		if m.reply != nil {
-			m.reply <- streamInfoReply{err: m.err}
+		for _, reply := range waiters {
+			reply <- streamInfoReply{err: m.err}
 		}
 		return
 	}
@@ -529,8 +545,8 @@ func (a *daemonActor) handleWebsockifyRestarted(m websockifyRestartedMsg) {
 		<-exited
 		inbox <- websockifyExitedMsg{sessionID: sessionID, generation: gen}
 	}()
-	if m.reply != nil {
-		m.reply <- streamInfoReply{websockifyPort: s.websockifyPort}
+	for _, reply := range waiters {
+		reply <- streamInfoReply{websockifyPort: s.websockifyPort}
 	}
 }
 
@@ -580,6 +596,16 @@ func (a *daemonActor) handleWebsockifyExited(m websockifyExitedMsg) {
 
 func (a *daemonActor) beginTeardown(s *sessionState, killTarget, killXvnc, killWs bool) {
 	s.phase = phaseStopping
+	// 任何还在排队等 websockify 重启结果的 /stream 请求，从这一刻起都不会
+	// 再被 handleWebsockifyRestarted 正常 resolve 了（那个函数的防御分支
+	// 只负责收拾孤儿进程，不知道也不该知道这个队列）——立刻用 errNoTarget
+	// 打发掉，不能让调用方（stream.go 的 handleStream）永远卡在等 reply
+	// 上。这次可能仍在路上的 startWebsockify 不用管，它跑完了自然会命中
+	// handleWebsockifyRestarted 的防御分支被当孤儿收掉。
+	for _, reply := range s.pendingStreamInfoReplies {
+		reply <- streamInfoReply{err: errNoTarget()}
+	}
+	s.pendingStreamInfoReplies = nil
 	gen, sessionID := s.generation, s.sessionID
 	cmd, xvncCmd, wsCmd := s.cmd, s.xvncCmd, s.websockifyCmd
 	inbox := a.inbox

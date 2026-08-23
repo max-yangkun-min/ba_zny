@@ -15,9 +15,14 @@ import (
 // 同一个 session、都撞见 websockifyCmd 已死时，如果 handleStreamInfo 不挡，
 // 会各自起一个 worker 去 startWebsockify，绑同一个 wsPort/rfbPort——先绑定
 // 成功那个进程从此没人引用，变成占着端口不放的孤儿，直到进程自己退出。
-// 验证第二个并发请求会被 websockifyRestarting 挡住、立刻拿到 retryable 的
-// 错误（重试语义跟 launchReq 撞上 phaseLaunching 一致），而不是也去起一个
-// websockify——websockify 桩程序全程只应该被调用一次。
+//
+// 验证策略是排队而不是拒绝第二个（同样是深度 review 抓出来的：拒绝这个
+// 模式适合 handleLaunch，因为它的调用方 computer CLI 自己有一套认
+// launch_in_progress 语义的重试循环；handleStreamInfo 的调用方是前端
+// noVNC 的通用重连逻辑，不认识这套语义，拒绝只会让它按自己的指数退避
+// 节奏重连，把本来几百毫秒就能等到的结果拖成秒级、还伴随可见的画面
+// 闪烁）——两个请求最终都应该拿到同一个 websockifyPort 的成功结果，
+// websockify 桩程序全程只应该被调用一次。
 func TestActorConcurrentStreamInfoDoesNotDoubleSpawnWebsockify(t *testing.T) {
 	root := setupStubEnv(t)
 	actor := newTestActor(t, 4, 180, 16420)
@@ -38,20 +43,15 @@ func TestActorConcurrentStreamInfoDoesNotDoubleSpawnWebsockify(t *testing.T) {
 	res1 := <-reply1
 	res2 := <-reply2
 
-	successes, rejections := 0, 0
-	for _, r := range []streamInfoReply{res1, res2} {
-		switch {
-		case r.err == nil:
-			successes++
-		case r.err.Code == "launch_in_progress" && r.err.Retryable:
-			rejections++
-		default:
-			t.Fatalf("非预期的错误: %+v", r.err)
-		}
+	if res1.err != nil {
+		t.Fatalf("第一个请求应该成功: %+v", res1.err)
 	}
-	if successes != 1 || rejections != 1 {
-		t.Fatalf("应该恰好一个成功一个被挡住重试，实际 successes=%d rejections=%d（res1=%+v res2=%+v）",
-			successes, rejections, res1, res2)
+	if res2.err != nil {
+		t.Fatalf("第二个请求排队之后也应该成功，不该被拒绝: %+v", res2.err)
+	}
+	if res1.websockifyPort != res2.websockifyPort {
+		t.Fatalf("两个请求应该拿到同一个 websockifyPort，实际 res1=%q res2=%q",
+			res1.websockifyPort, res2.websockifyPort)
 	}
 
 	calls, err := os.ReadFile(logFile)
@@ -60,6 +60,51 @@ func TestActorConcurrentStreamInfoDoesNotDoubleSpawnWebsockify(t *testing.T) {
 	}
 	if lines := strings.Count(strings.TrimSpace(string(calls)), "\n") + 1; lines != 1 {
 		t.Fatalf("websockify 应该只被起过一次，实际调用了 %d 次:\n%s", lines, calls)
+	}
+}
+
+// TestActorTeardownDuringPendingStreamInfoResolvesWaiters 验证
+// beginTeardown 会立刻打发掉还在排队等 websockify 重启结果的
+// /stream 请求，不会让它们永远卡在等 reply 上——session 被回收
+// （这里用 idle 回收触发）发生在 handleStreamInfo 排队之后、
+// handleWebsockifyRestarted 真正处理完之前这个时间窗口内。
+func TestActorTeardownDuringPendingStreamInfoResolvesWaiters(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 190, 16430)
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	// websockify 桩程序睡足够久，保证 startWebsockify 还没跑完时
+	// beginTeardown 就已经触发。
+	logFile := filepath.Join(root, "websockify-calls.log")
+	stub := filepath.Join(root, "stub-websockify-slow.sh")
+	writeExecutable(t, stub, "#!/bin/sh\necho \"$@\" >> \""+logFile+"\"\nsleep 300\n")
+	websockifyBin = stub
+
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
+	}
+
+	reply := make(chan streamInfoReply, 1)
+	actor.inbox <- streamInfoReq{sessionID: "s1", reply: reply}
+
+	// 直接在 actor 自己的 goroutine 里同步触发回收，不等真实的 idle tick。
+	runOnActor(t, actor, func(a *daemonActor) {
+		s := a.targets["s1"]
+		if s == nil {
+			t.Fatal("session 应该存在")
+		}
+		a.beginTeardown(s, true, true, true)
+	})
+
+	select {
+	case res := <-reply:
+		if res.err == nil {
+			t.Fatal("session 正在被回收，排队的请求应该收到错误，不应该成功")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("session 被回收时，排队等待的 /stream 请求应该立刻被打发掉，不该永远卡住")
 	}
 }
 
