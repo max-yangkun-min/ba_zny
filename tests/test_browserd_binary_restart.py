@@ -85,6 +85,20 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
         "应该先发不带 -9 的 pkill（SIGTERM）让 browserd 有机会封盘正在跑的"
         "录制，SIGKILL 只能是超时后的兜底"
     )
+    # 真实存在的坑（Codex review 指出）：SIGTERM 之后给的等待预算必须真的
+    # 盖住 record.go BROWSERD_RECORD_MAX 允许的最长单次录制（默认 10 分钟）
+    # 的 ffmpeg 封盘耗时，不能是一个"看起来够用"但没有依据的短数字——沙盒
+    # 负载高、录制时长接近上限时，finalize() 转码没跑完就被 SIGKILL 掉，
+    # 整段录制随临时目录一起消失。只解析 SIGTERM 那个 for 循环（在 SIGKILL
+    # 之前的那段命令），按 `sleep 0.2` 换算成秒数，要求至少覆盖 10 分钟。
+    sigterm_wait_segment = command[: command.index(force_pkill)]
+    loop_count = int(sigterm_wait_segment.rsplit("seq 1 ", 1)[1].split(")", 1)[0])
+    sigterm_budget_seconds = loop_count * 0.2
+    assert sigterm_budget_seconds >= 600, (
+        f"SIGTERM 等待预算应该至少覆盖 10 分钟（BROWSERD_RECORD_MAX 默认值），"
+        f"实际只有 {sigterm_budget_seconds:.0f} 秒——录制接近上限时 ffmpeg 封盘"
+        f"很可能来不及跑完就被 SIGKILL"
+    )
 
 
 @pytest.mark.asyncio

@@ -513,15 +513,23 @@ class DockerBrowserdMixin:
             # 收到 SIGTERM/SIGINT 时才会先封盘所有正在跑的 chrome record 再退出，
             # SIGKILL 拦不住这个钩子——录到一半的帧随临时目录一起消失，agent 拿
             # 不到任何文件（Codex review 指出）。先发不带 -9 的 pkill（SIGTERM），
-            # 给足预算等它自己收尾：封盘要跑 ffmpeg 拼接/编码，见 record.go
-            # stopAllRecordings 头注释"可能耗秒级"，给到 8 秒（40×200ms）。旧版本
-            # browserd 不认 SIGTERM 时走默认行为（立即终止，同 SIGKILL 效果），
-            # pgrep 探测会在第一轮就发现进程已经不在了，不会真的等满 8 秒；没有
-            # 正在录制时 stopAllRecordings 也几乎立即返回。8 秒后如果还活着（比如
-            # 卡在 ffmpeg 封盘的过程中），兜底补一次真正的 SIGKILL，再给 1 秒确认。
+            # 给足预算等它自己收尾：封盘要跑 ffmpeg 拼接/编码，record.go
+            # BROWSERD_RECORD_MAX 默认允许单次录制最长 10 分钟、约 10fps 抽帧，
+            # finalize() 同步转码全部帧，没有任何机制保证这个过程能在几秒内
+            # 完成——之前给的 8 秒预算在沙盒负载高、录制时长接近上限时明显不够，
+            # 会在 ffmpeg 还在跑的时候直接 SIGKILL 掉，录了一半的内容随启动清理
+            # 一起被删掉，整段录制全部丢失（Codex review 指出，是上一版"给 8
+            # 秒"这个数值本身不够的问题，不是"要不要等"的问题）。预算改成跟
+            # BROWSERD_RECORD_MAX 的上限对齐（10 分钟，3000×200ms）——没有正在
+            # 录制、或者录制很快就封盘完的场景不受影响：pgrep 探测到进程已经
+            # 退出就立刻 break，不会真的等满整个预算，只有确实卡在长时间 ffmpeg
+            # 编码时才会用到这个更大的上限。旧版本 browserd 不认 SIGTERM 时走
+            # 默认行为（立即终止，同 SIGKILL 效果），同样在第一轮就会 break。
+            # 预算耗尽后仍然活着（比如进程真的卡死，不是在正常编码）才兜底补一次
+            # 真正的 SIGKILL，再给 1 秒确认。
             restart_prefix = (
                 f'pkill -f "^{BROWSERD_CONTAINER_PATH}" >/dev/null 2>&1; '
-                f'for i in $(seq 1 40); do pgrep -f "^{BROWSERD_CONTAINER_PATH}" '
+                f'for i in $(seq 1 3000); do pgrep -f "^{BROWSERD_CONTAINER_PATH}" '
                 f">/dev/null 2>&1 || break; sleep 0.2; done; "
                 f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}" >/dev/null 2>&1; '
                 f'for i in $(seq 1 10); do pgrep -f "^{BROWSERD_CONTAINER_PATH}" '
