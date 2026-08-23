@@ -12,16 +12,16 @@
  * 「电脑镜像」页签出不出现。两边必须用同一份规则，否则流式和历史加载会得出
  * 不同结论（跟 isAgentBrowserToolCall 头注释同一个约束）。
  *
- * `isAgentComputerCommand`/`isAgentComputerToolCall` 与 `@blade-hq/agent-react`
- * 的 `lib/agent-computer-command.ts` 保持同名同签名（判定逻辑不许各写一份，
- * 见仓库 CLAUDE.md）——两边内容目前完全一致，改一处记得同步另一处。这里没有
- * 直接从 `@blade-hq/agent-react` import 而是各写一份，是因为 apps/web 目前
- * 完全没有从这个包实际消费过任何 runtime 代码（历史遗留，更大范围的既有
- * 技术债，不在这次改动里一并解决），不想让这一条判定成为 apps/web 第一次
- * 引入这个依赖的理由，贸然改变一个从没被验证过的引用路径。下面的
- * `classifyAgentComputerLaunchOutcome` 是这次新加的、只有 apps/web 这边在用——
- * SDK 侧那份文件自己的注释已经写明"目前没有对应的「电脑镜像」标签页 UI"，
- * 没有平行的面板展示/跳转逻辑需要同步这条判定，不是漏做了。
+ * `isAgentComputerCommand`/`isAgentComputerToolCall`/`classifyAgentComputerLaunchOutcome`
+ * 与 `@blade-hq/agent-react` 的 `lib/agent-computer-command.ts` 保持同名同签名
+ * （判定逻辑不许各写一份，见仓库 CLAUDE.md）——两边内容目前完全一致，**改一处
+ * 记得同步另一处**（Codex review 指出：SDK 侧一度只导出前两个弱判据，接入方
+ * 只能判断"是不是一次 launch 尝试"，判断不了"是不是真的成功"，会把待定/失败
+ * 的 launch 也展示出来）。这里没有直接从 `@blade-hq/agent-react` import 而是
+ * 各写一份，是因为 apps/web 目前完全没有从这个包实际消费过任何 runtime 代码
+ * （历史遗留，更大范围的既有技术债，不在这次改动里一并解决），不想让这一条
+ * 判定成为 apps/web 第一次引入这个依赖的理由，贸然改变一个从没被验证过的
+ * 引用路径。
  */
 const COMPUTER_LAUNCH_COMMAND_PATTERN = /(?:^|[\n;&|(]\s*)computer\s+launch(?:\s|$)/
 

@@ -69,6 +69,14 @@ export function AppMirrorViewer({
       if (cancelled || !containerRef.current) return
       setState("connecting")
       setErrorMsg("")
+      // RFB 的构造函数会把自己的画面 <div>（含 <canvas>）appendChild 进 target，
+      // disconnect() 只处理 socket/状态，不会把这个 <div> 从 DOM 里摘掉（noVNC
+      // 源码 core/rfb.js 确认过）。不清空的话，每次 scheduleReconnect 重连都是
+      // 往同一个容器里再叠一份新画面，旧的那份定格画面还在，新画面在它下面，
+      // 表现为"重连成功了但看到的还是断线前最后一帧"，要整个组件重新挂载才会
+      // 消失（Codex review 指出）。这里手动清空，保证每次 connect() 前容器里
+      // 最多只有上一个 RFB 实例的画面，创建新实例前先摘掉它。
+      containerRef.current.replaceChildren()
       const authed = getAuthedUrl(`/api/sessions/${sessionId}/app-mirror/stream`)
       const wsUrl = authed.replace(/^http/, "ws")
       const rfb = new RFB(containerRef.current, wsUrl)

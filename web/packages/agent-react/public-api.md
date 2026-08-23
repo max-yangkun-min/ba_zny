@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 188 个公开声明。
+共 190 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -50,6 +50,12 @@ renderers: ChatViewRenderers | undefined
 sessionId: string | undefined
 slots: ChatViewSlots | undefined
 theme: "light" | "dark" | undefined
+```
+
+## `AgentComputerLaunchOutcome` (type)
+
+```ts
+export type AgentComputerLaunchOutcome = "pending" | "succeeded" | "failed"
 ```
 
 ## `AgentLoopInfo` (interface)
@@ -367,6 +373,12 @@ toolCall: ToolCallRenderer | undefined
 emptyState: ReactNode
 footer: ReactNode
 header: ReactNode
+```
+
+## `classifyAgentComputerLaunchOutcome` (function)
+
+```ts
+classifyAgentComputerLaunchOutcome: (toolCall: { status?: string; result?: unknown; }) => AgentComputerLaunchOutcome
 ```
 
 ## `ClientProjectionBuilder` (class)
