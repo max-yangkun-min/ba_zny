@@ -375,6 +375,9 @@ export function AssistantTurnBlock({
   sessionId,
 }: Props) {
   const hasInterrupted = messages.some((message) => message.status === "interrupted")
+  const hasFailedWithoutContent = messages.some(
+    (message) => message.status === "failed" && !hasRenderableMessageContent(message),
+  )
   const finalMessage = getLastContentMessage(messages)
   const hasExecutionProcess = messages.some(
     (message) => message.reasoning || (message.tool_calls?.length ?? 0) > 0,
@@ -436,6 +439,11 @@ export function AssistantTurnBlock({
             已中断
           </div>
         )}
+        {hasFailedWithoutContent && (
+          <div className="ml-4 w-fit rounded-full border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[10px] font-medium text-red-400">
+            生成失败
+          </div>
+        )}
         {messages.map((message, index) => {
           return hasRenderableMessageContent(message) ? (
             <div
@@ -460,6 +468,11 @@ export function AssistantTurnBlock({
       {hasInterrupted && (
         <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
           已中断
+        </div>
+      )}
+      {hasFailedWithoutContent && (
+        <div className="ml-4 w-fit rounded-full border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[10px] font-medium text-red-400">
+          生成失败
         </div>
       )}
       <div className="flex w-full items-start gap-2.5">
@@ -587,6 +600,12 @@ function AssistantMessageContent({
   const text = getMessageText(message)
   const imageParts = getImageParts(message.content)
   const fileParts = getFileParts(message.content)
+  const failed = message.status === "failed"
+  const failedBadge = failed ? (
+    <div className="w-fit rounded-full border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[10px] font-medium text-red-400">
+      生成失败
+    </div>
+  ) : null
   const textContent = text ? (
     <div
       className={cn(
@@ -606,10 +625,19 @@ function AssistantMessageContent({
     </div>
   ) : null
 
-  if (imageParts.length === 0 && fileParts.length === 0) return textContent
+  if (imageParts.length === 0 && fileParts.length === 0) {
+    if (!failed) return textContent
+    return failedBadge || textContent ? (
+      <div className="flex flex-col gap-2">
+        {failedBadge}
+        {textContent}
+      </div>
+    ) : null
+  }
 
   return (
     <div className="flex flex-col gap-3">
+      {failedBadge}
       {imageParts.length > 0 ? (
         <div className="grid gap-2">
           {imageParts.map((part) => (

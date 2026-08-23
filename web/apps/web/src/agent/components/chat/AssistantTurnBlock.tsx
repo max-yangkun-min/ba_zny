@@ -557,6 +557,9 @@ function AssistantTurnBlockBase({
     [finalMessage],
   )
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
+  const hasFailedWithoutContent = messages.some(
+    (message) => message.status === "failed" && !hasRenderableMessageContent(message),
+  )
   const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
   const hasExecutionProcess =
     detailToolCalls.length > 0 ||
@@ -601,6 +604,11 @@ function AssistantTurnBlockBase({
       {hasInterruptedState && (
         <div className="ml-4 w-fit rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--swf-warning))]">
           已中断
+        </div>
+      )}
+      {hasFailedWithoutContent && (
+        <div className="ml-4 w-fit rounded-full border border-[hsl(var(--destructive)/0.3)] bg-[hsl(var(--destructive)/0.1)] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--destructive))]">
+          生成失败
         </div>
       )}
       {hasExecutionProcess && (
@@ -1016,12 +1024,25 @@ function AssistantMessageContent({
           .join("")
           .trim()
 
-  if (!text && imageParts.length === 0 && fileParts.length === 0 && !isStreaming && !reasoning) {
+  const failed = message.status === "failed"
+  if (
+    !text &&
+    imageParts.length === 0 &&
+    fileParts.length === 0 &&
+    !isStreaming &&
+    !reasoning &&
+    !failed
+  ) {
     return null
   }
 
   return (
     <div className="flex flex-col gap-3">
+      {failed ? (
+        <div className="w-fit rounded-full border border-[hsl(var(--destructive)/0.3)] bg-[hsl(var(--destructive)/0.1)] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--destructive))]">
+          生成失败
+        </div>
+      ) : null}
       {imageParts.length > 0 && (
         <div className="grid gap-2">
           {imageParts.map((part) => (

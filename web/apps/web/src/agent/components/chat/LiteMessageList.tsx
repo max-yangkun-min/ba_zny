@@ -39,6 +39,7 @@ type TextRow = {
   role: "user" | "assistant" | "error"
   text: string
   entryIds: string[]
+  failed?: boolean
 }
 
 type FollowupRow = {
@@ -155,13 +156,14 @@ export function buildLiteRows({
           message.status === "interrupted"
         ) {
           const text = messageText(message)
-          if (text) {
+          if (text || message.status === "failed") {
             rows.push({
               type: "text",
               key: message.entry_id ?? `${block.key}-assistant-${index}`,
               role: "assistant",
               text,
               entryIds: message.entry_id ? [message.entry_id] : [],
+              ...(message.status === "failed" ? { failed: true } : {}),
             })
           }
         }
@@ -518,6 +520,11 @@ function PlainTextMessage({
           : "text-[hsl(var(--foreground))]"
       }`}
     >
+      {row.failed ? (
+        <div className="mb-1 w-fit rounded-full border border-[hsl(var(--destructive)/0.3)] bg-[hsl(var(--destructive)/0.1)] px-2.5 py-1 text-[10px] font-medium text-[hsl(var(--destructive))]">
+          生成失败
+        </div>
+      ) : null}
       {markdown}
     </div>
   )

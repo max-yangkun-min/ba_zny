@@ -107,6 +107,23 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.getByText("最终回复")).toBeTruthy()
   })
 
+  it("失败回合保留已生成正文并明确标记失败", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[{
+          role: "assistant",
+          content: "保留的部分回复",
+          entry_id: "sdk-failed-message-1",
+          status: "failed",
+        }]}
+        sessionId="sdk-failed-message-session"
+      />,
+    )
+
+    expect(screen.getByText("生成失败")).toBeTruthy()
+    expect(screen.getByText("保留的部分回复")).toBeTruthy()
+  })
+
   it("等待输入时问题卡始终显示在折叠区外", () => {
     render(
       <AssistantTurnBlock

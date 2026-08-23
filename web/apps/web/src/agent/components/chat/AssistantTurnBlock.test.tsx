@@ -284,6 +284,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     )
 
     expect(html).toContain("执行失败")
+    expect(html).toContain("生成失败")
     expect(html).toContain('aria-expanded="true"')
     expect(html).toContain("已思考")
   })

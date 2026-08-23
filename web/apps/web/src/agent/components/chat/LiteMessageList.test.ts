@@ -178,6 +178,7 @@ describe("轻量消息筛选", () => {
         role: "assistant",
         text: "已经生成的部分回复",
         entryIds: [`assistant-${status}`],
+        ...(status === "failed" ? { failed: true } : {}),
       },
     ])
   })
