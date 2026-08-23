@@ -718,3 +718,73 @@ func TestActorReservesStreamSlotBeforeConnectionEstablishes(t *testing.T) {
 		t.Fatal("s1 不该在还没人连上 /stream 的这段窗口期被误驱逐")
 	}
 }
+
+// TestActorShutdownKillsInFlightLaunchBeforeItCompletes 真实存在的坑（Codex
+// review 指出）：session 处于 phaseLaunching 期间（Xvnc/目标进程已经真实
+// 拉起，还没跑完宽限期判定），这两个进程句柄之前只活在 launchWorker 自己的
+// 局部变量里，要等 applyLaunchResult 才会写进 sessionState——这个窗口期内
+// 如果 appmirrord 收到 SIGTERM（二进制升级重启），handleShutdown 遍历
+// targets 看到的 s.cmd/s.xvncCmd 还是 nil，杀不到这两个已经真实存在的
+// 进程，会变成孤儿一直占着 display/端口，下次 launch 在同一个 display 上
+// 撞车。验证：故意拉长 launchGrace 把 session 卡在 phaseLaunching，确认此时
+// 已经能从 sessionState 里读到目标/Xvnc 的进程句柄，且 shutdownMsg 确实
+// 能把它们杀掉。
+func TestActorShutdownKillsInFlightLaunchBeforeItCompletes(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 200, 16500)
+
+	oldGrace := launchGrace
+	launchGrace = 3 * time.Second // 撑住宽限期，保证 shutdown 发生在 phaseLaunching 期间
+	t.Cleanup(func() { launchGrace = oldGrace })
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	reply := make(chan launchReply, 1)
+	actor.inbox <- launchReq{sessionID: "s1", exec: app, width: 800, height: 600, reply: reply}
+
+	var targetPID, xvncPID int
+	if !waitUntil(t, 2*time.Second, func() bool {
+		var phase sessionPhase
+		runOnActor(t, actor, func(a *daemonActor) {
+			s := a.targets["s1"]
+			if s == nil {
+				return
+			}
+			phase = s.phase
+			if s.cmd != nil && s.cmd.Process != nil {
+				targetPID = s.cmd.Process.Pid
+			}
+			if s.xvncCmd != nil && s.xvncCmd.Process != nil {
+				xvncPID = s.xvncCmd.Process.Pid
+			}
+		})
+		return phase == phaseLaunching && targetPID != 0 && xvncPID != 0
+	}) {
+		t.Fatal("没能等到 phaseLaunching 期间目标/Xvnc 进程句柄被提前写入 sessionState")
+	}
+	if !processAlive(targetPID) || !processAlive(xvncPID) {
+		t.Fatal("前置条件不成立：目标/Xvnc 进程应该都还活着")
+	}
+
+	done := make(chan struct{})
+	actor.inbox <- shutdownMsg{done: done}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdownMsg 应该很快完成，不该超时")
+	}
+
+	for name, pid := range map[string]int{"目标进程": targetPID, "Xvnc": xvncPID} {
+		if !waitUntil(t, 2*time.Second, func() bool { return !processAlive(pid) }) {
+			t.Fatalf("%s(pid %d) 应该在 phaseLaunching 期间就被 shutdownMsg 杀掉，但还活着——升级重启后会变成孤儿", name, pid)
+		}
+	}
+
+	// 排空这次被 shutdown 打断而失败的 launch 请求，避免测试提前退出时
+	// 遗留一个永远等不到 reply 的 goroutine。
+	select {
+	case <-reply:
+	case <-time.After(3 * time.Second):
+	}
+}

@@ -183,6 +183,27 @@ type launchWorkerDone struct {
 	err              *apiError
 }
 
+// xvncStartedMsg/targetStartedMsg：launchWorker 在 phaseLaunching 期间，
+// Xvnc/目标进程刚起来（不是等到整次 launch 全部成功）就各发一次，让 actor
+// 尽早知道这两个进程句柄——不这样做的话，sessionState.cmd/xvncCmd 要等到
+// applyLaunchResult 才会被填上，中间从起进程到宽限期判定成功这段时间（正常
+// 情况下 ~2s，含 fitWindow 等待更久）如果 appmirrord 自己被 SIGTERM
+// （二进制升级重启），handleShutdown 遍历 targets 时看到的还是 nil 字段，
+// 杀不到这些已经真实拉起的子进程，会变成孤儿一直占着 display/端口（Codex
+// review 指出）。只在 generation 仍然匹配时才写入——不匹配说明这次尝试已经
+// 作废（被回收/重新 launch），交给发消息的 launchWorker goroutine 自己在
+// 后续失败路径里收拾，这里只需要杀掉这一个不再需要的进程，不碰当前状态。
+type xvncStartedMsg struct {
+	sessionID  string
+	generation uint64
+	cmd        *exec.Cmd
+}
+type targetStartedMsg struct {
+	sessionID  string
+	generation uint64
+	cmd        *exec.Cmd
+}
+
 type targetExitedMsg struct {
 	sessionID  string
 	generation uint64
@@ -294,6 +315,10 @@ func (a *daemonActor) run() {
 			a.reapIdle(m.now)
 		case launchWorkerDone:
 			a.applyLaunchResult(m)
+		case xvncStartedMsg:
+			a.handleXvncStarted(m)
+		case targetStartedMsg:
+			a.handleTargetStarted(m)
 		case targetExitedMsg:
 			a.handleTargetExited(m)
 		case xvncExitedMsg:
@@ -461,6 +486,10 @@ func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved st
 		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen, err: errLaunchFailed(err.Error())}
 		return
 	}
+	// 尽早（不等整次 launch 全部成功）把这个句柄报给 actor——见
+	// xvncStartedMsg 类型头注释：这是 handleShutdown 能在 phaseLaunching
+	// 期间杀到这个进程的唯一途径。
+	inbox <- xvncStartedMsg{sessionID: sessionID, generation: gen, cmd: xvncCmd}
 
 	stderr := &boundedWriter{limit: stderrCaptureLimit}
 	cmd := exec.Command(resolved, args...)
@@ -491,6 +520,8 @@ func launchWorker(inbox chan actorMsg, sessionID string, gen uint64, resolved st
 			err: errLaunchFailed(fmt.Sprintf("拉起目标应用失败(%s): %v", resolved, startErr))}
 		return
 	}
+	// 同上，目标进程一起来就报给 actor，不等宽限期判定完。
+	inbox <- targetStartedMsg{sessionID: sessionID, generation: gen, cmd: cmd}
 
 	targetDone := make(chan error, 1)
 	go func() { targetDone <- cmd.Wait() }()
@@ -573,6 +604,11 @@ func (a *daemonActor) applyLaunchResult(m launchWorkerDone) {
 	s.inFlightReply = nil
 	if m.err != nil {
 		s.phase = phaseIdle
+		// launchWorker 在发这条失败消息之前已经自己杀掉了它期间起过的
+		// Xvnc/目标进程（各条失败路径见 launchWorker），这两个字段可能是
+		// handleXvncStarted/handleTargetStarted 提前写入的——清掉，不留
+		// 指向已经死掉的进程的陈旧句柄。
+		s.cmd, s.xvncCmd = nil, nil
 		if s.slot >= 0 {
 			a.pool.release(s.slot, m.sessionID)
 			s.slot = -1
@@ -609,6 +645,31 @@ func (a *daemonActor) applyLaunchResult(m launchWorkerDone) {
 	if reply != nil {
 		reply <- launchReply{display: ":" + s.displayNum, width: s.width, height: s.height}
 	}
+}
+
+// handleXvncStarted/handleTargetStarted：见 xvncStartedMsg/targetStartedMsg
+// 类型头注释——只在 generation 仍然匹配时才把进程句柄提前写进
+// sessionState，让 handleShutdown 在 phaseLaunching 期间也能杀到它们；
+// generation 不匹配说明这次尝试已经作废，直接杀掉这一个不再需要的进程，
+// 不碰当前状态（当前状态可能已经是另一次全新的尝试）。
+func (a *daemonActor) handleXvncStarted(m xvncStartedMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation {
+		killXvncProcessAndWaitForExit(m.cmd)
+		return
+	}
+	s.xvncCmd = m.cmd
+}
+
+func (a *daemonActor) handleTargetStarted(m targetStartedMsg) {
+	s := a.targets[m.sessionID]
+	if s == nil || s.generation != m.generation {
+		if m.cmd != nil && m.cmd.Process != nil {
+			_ = syscall.Kill(-m.cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return
+	}
+	s.cmd = m.cmd
 }
 
 // teardownOrphan 杀掉一次已经作废的 launch 尝试留下的进程，不等它们真正
