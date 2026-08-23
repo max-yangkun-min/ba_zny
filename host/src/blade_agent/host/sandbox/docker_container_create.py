@@ -37,6 +37,39 @@ logger = logging.getLogger(__name__)
 _to_thread = asyncio.to_thread
 
 
+def _path_overlaps(a: str, b: str) -> bool:
+    """判断两个挂载源路径是不是同一棵目录树上的祖先/后代关系（含相等）。
+
+    只用来判 extra_app_mount 的宿主路径跟既有**可写**挂载有没有目录树重叠——
+    不能只查字符串相等：extra_app_mount 的源如果是某个既有可写挂载（比如
+    user_home，根路径 /srv/users/alice）下面的子目录（比如
+    /srv/users/alice/licensed-app），字符串完全不同，会被现有的相等判断
+    放过，容器建出来后这条路径会以只读身份挂到 /opt/apps/... 下，但沙盒
+    代码照样能通过前面那个可写的 user_home 挂载点找到同一份宿主文件改掉
+    ——对外宣称的只读边界名存实亡（Codex review 指出）。两个方向都要查
+    （extra 是既有挂载的子目录，或者既有挂载是 extra 的子目录），只要
+    目录树上有重叠就是同一类风险，不分谁包含谁。
+
+    a/b 不是同一种路径形态（比如其中一个其实是 Docker 具名 volume 而不是
+    真实文件系统路径）时，Path.relative_to 会直接返回不匹配，天然安全
+    地跳过——不需要额外分支去区分。
+    """
+    if a == b:
+        return True
+    pa, pb = Path(a), Path(b)
+    try:
+        pb.relative_to(pa)
+        return True
+    except ValueError:
+        pass
+    try:
+        pa.relative_to(pb)
+        return True
+    except ValueError:
+        pass
+    return False
+
+
 class DockerContainerCreateMixin:
     """Create Docker containers for sandbox sessions."""
 
@@ -208,6 +241,25 @@ class DockerContainerCreateMixin:
                     f"extra_app_mount 的宿主路径与既有挂载冲突，拒绝创建 sandbox: "
                     f"{extra_key} 已经绑定到 {volumes[extra_key]['bind']}，"
                     f"不能再绑到 {container_path}"
+                )
+            # 只读边界能不能守住，取决于这条路径底下的文件是不是也能通过别的
+            # 可写挂载点摸到——只查字符串相等挡不住子目录/父目录重叠这种更
+            # 隐蔽的情况，见 _path_overlaps 头注释。只跟 mode=="rw" 的既有
+            # 挂载比：两个只读挂载即使目录树重叠，暴露的仍然只是只读视图，
+            # 不构成这条边界要防的风险。
+            writable_overlap = next(
+                (
+                    src
+                    for src, spec in volumes.items()
+                    if spec["mode"] == "rw" and _path_overlaps(extra_key, src)
+                ),
+                None,
+            )
+            if writable_overlap is not None:
+                raise SandboxCreateError(
+                    f"extra_app_mount 的宿主路径跟既有可写挂载 {writable_overlap} 在目录树上"
+                    f"重叠，拒绝创建 sandbox：{extra_key} 底下的文件能通过那个可写挂载点"
+                    f"改动，只读挂载到 {container_path} 起不到隔离作用"
                 )
             dest_conflict = next(
                 (src for src, spec in volumes.items() if spec["bind"] == container_path),
