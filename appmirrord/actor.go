@@ -1277,10 +1277,28 @@ func (a *daemonActor) handleShutdown(m shutdownMsg) {
 			// 那个，不是以它自己 pid 命名的组——用负数 pid 杀相当于杀一个
 			// 不存在的进程组，返回 ESRCH，Xvnc 完全没被动到，appmirrord
 			// 升级重启后它会带着 display/RFB 端口一直活着，新进程对它一无
-			// 所知，下次 launch 在同一个槽位上直接撞车（Codex review 指出）。
-			// 跟正常收尾路径（killXvncProcessAndWaitForExit）保持一致，直接
-			// 杀这一个 PID，不当成进程组处理。
-			_ = s.xvncCmd.Process.Kill()
+			// 所知，下次 launch 在同一个槽位上直接撞车。跟正常收尾路径
+			// 保持一致，直接杀这一个 PID，不当成进程组处理。
+			//
+			// 不能只发信号就算完——用 killXvncProcessAndWaitForExit（不是
+			// 直接 Process.Kill()），理由是它自己头注释写的那条：SIGKILL
+			// 投递和内核真正回收该进程（含它占用的 RFB 端口/X11 socket）
+			// 之间有一段短暂窗口，这里只发信号不等，紧跟着 close(m.done)
+			// 就可能触发 main() 走到 os.Exit，appmirrord 二进制升级换上来
+			// 的新进程可能在旧 Xvnc 还没真正让出端口时就抢着 bind 到同一个
+			// display，直接启动失败（Codex review 指出：这条路径此前没
+			// 跟其它所有调用 killXvncProcessAndWaitForExit 的地方保持一致，
+			// 是唯一漏掉"等真正退出"这一步的）。等待本身会阻塞
+			// （最长 xvncShutdownWaitMaxAttempts×xvncShutdownWaitPollDelay），
+			// 不能在 actor 自己的 goroutine 里同步做——起一个 goroutine 并
+			// 用 asyncWorkers 追踪，让下面的 Wait() 正确等到它完成，多个
+			// session 各自的等待并行进行，不会互相拖累。
+			xvncCmd := s.xvncCmd
+			a.asyncWorkers.Add(1)
+			go func() {
+				defer a.asyncWorkers.Done()
+				killXvncProcessAndWaitForExit(xvncCmd)
+			}()
 		}
 		if s.websockifyCmd != nil && s.websockifyCmd.Process != nil {
 			_ = s.websockifyCmd.Process.Kill()

@@ -198,6 +198,66 @@ func TestActorShutdownKillsAllManagedProcessGroups(t *testing.T) {
 	}
 }
 
+// TestActorShutdownWaitsForXvncToActuallyExitBeforeAcknowledging 真实存在
+// 的坑（Codex review 指出）：handleShutdown 遍历 a.targets 里已经在跑
+// （已经并入 sessionState，不是还在 launchWorker 里的在途尝试）的会话，
+// 之前只是给 Xvnc 发一次 SIGKILL 就算完事，不像别处所有杀 Xvnc 的地方
+// 那样调 killXvncProcessAndWaitForExit 真正等它被收割——SIGKILL 投递和
+// 内核真正回收该进程（含它占用的 RFB 端口/X11 socket）之间有一段短暂
+// 窗口，紧跟着 close(m.done) 就可能让 main() 走到 os.Exit，appmirrord
+// 二进制升级换上来的新进程可能在旧 Xvnc 还没真正让出端口时就抢着 bind
+// 到同一个 display，直接启动失败。验证：用一个故意延后收割（模拟真实
+// 存在的僵尸态窗口）的假 Xvnc 进程，shutdownMsg 的 done 必须等到这个
+// 进程真正被收割之后才关闭，不能提前确认完成——同款技巧见
+// xvnc_test.go 的 TestKillXvncProcessAndWaitForExitWaitsForZombieToBeReaped。
+func TestActorShutdownWaitsForXvncToActuallyExitBeforeAcknowledging(t *testing.T) {
+	actor := newTestActor(t, 4, 250, 16600)
+	origMaxAttempts, origPollDelay := xvncShutdownWaitMaxAttempts, xvncShutdownWaitPollDelay
+	xvncShutdownWaitMaxAttempts = 20
+	xvncShutdownWaitPollDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		xvncShutdownWaitMaxAttempts = origMaxAttempts
+		xvncShutdownWaitPollDelay = origPollDelay
+	})
+
+	cmd := exec.Command("sleep", "300")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("启动测试进程失败: %v", err)
+	}
+	pid := cmd.Process.Pid
+	reapDelay := 150 * time.Millisecond
+	go func() {
+		time.Sleep(reapDelay)
+		_ = cmd.Wait() // 故意延后收割，模拟真实存在的"僵尸态"窗口
+	}()
+
+	// 直接把这个会话构造成"已经并入 sessionState、正在跑"的状态，不需要
+	// 走完整的 launchWorker 流程——handleShutdown 的这段收尾只关心
+	// a.targets 里已经登记的 xvncCmd，不关心它是怎么落地的。
+	runOnActor(t, actor, func(a *daemonActor) {
+		a.targets["s1"] = &sessionState{sessionID: "s1", phase: phaseRunning, slot: -1, xvncCmd: cmd}
+	})
+
+	start := time.Now()
+	done := make(chan struct{})
+	actor.inbox <- shutdownMsg{done: done}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdownMsg 应该能完成，不该超时")
+	}
+	elapsed := time.Since(start)
+
+	if processAlive(pid) {
+		t.Fatal("shutdownMsg 完成之后，Xvnc 进程不应该还能被判定为存活——" +
+			"下次在同一个 display 上 launch 可能撞见端口还没真正释放")
+	}
+	if elapsed < reapDelay {
+		t.Fatalf("shutdownMsg 应该真正等到 Xvnc 进程被收割之后才确认完成，"+
+			"实际只等了 %v（预期至少 %v）", elapsed, reapDelay)
+	}
+}
+
 // TestActorSessionAXvncDeathDoesNotAffectSessionB 是这次重写要验证的核心
 // 正确性：两个 session 都在跑时，A 的 Xvnc 意外死掉，只能牵连 A 自己——B
 // 的目标进程、display、状态必须完全不受影响。旧的单目标模型下这个问题根本
