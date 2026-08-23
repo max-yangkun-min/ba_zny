@@ -932,6 +932,76 @@ sleep 300
 	}
 }
 
+// TestActorShutdownKillsXvncEvenWhileStillWaitingForItsSocketToBeReady 真实
+// 存在的坑（Codex review 指出），比
+// TestActorShutdownKillsInFlightLaunchBeforeItCompletes 覆盖的窗口更早：
+// 那条测试里的桩 Xvnc 一起来就立刻建好了 socket，shutdown 撞上的是"Xvnc 已
+// 就绪、还在等目标进程宽限期"这个阶段；这里验证更靠前的阶段——Xvnc 进程
+// 已经真的拉起来了，但它自己的 X11 socket 还没出现，launchWorker 还卡在
+// waitXvncReady 的轮询里。早期实现（startXvnc 没拆分之前）这段窗口里
+// shutdownGuard 根本没登记这个进程，是真正的 OS 级孤儿风险；拆分之后
+// guard 会在 cmd 一拿到手（startXvncProcess 成功返回）就立刻登记，
+// 这条测试验证的正是这一步：shutdown 发生在"进程已存在、socket 还没建好"
+// 这个窗口内时，进程依然会被杀掉，且 shutdownMsg 本身能在合理时间内完成
+// （不会被 waitXvncReady 自己的轮询循环拖到耗尽整个超时预算，见
+// waitXvncReady 头注释）。
+func TestActorShutdownKillsXvncEvenWhileStillWaitingForItsSocketToBeReady(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 201, 16501)
+	origMax, origDelay := xvncReadyMaxAttempts, xvncReadyPollDelay
+	xvncReadyMaxAttempts = 100 // 给足轮询预算，保证 shutdown 会撞在这个窗口内
+	xvncReadyPollDelay = 20 * time.Millisecond
+	t.Cleanup(func() {
+		xvncReadyMaxAttempts = origMax
+		xvncReadyPollDelay = origDelay
+	})
+
+	xvncPidFile := filepath.Join(root, "xvnc.pid")
+	// 故意不建 socket 文件——让 waitXvncReady 一直等，模拟"进程已经真的拉起，
+	// 但还没就绪"这个窗口。
+	stubXvnc := filepath.Join(root, "stub-xvnc-never-ready.sh")
+	writeExecutable(t, stubXvnc, `#!/bin/sh
+echo $$ > "`+xvncPidFile+`"
+sleep 300
+`)
+	xvncBin = stubXvnc
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	reply := make(chan launchReply, 1)
+	actor.inbox <- launchReq{sessionID: "s1", exec: app, width: 800, height: 600, reply: reply}
+
+	xvncPIDRaw, err := waitForFileContent(t, xvncPidFile, 2*time.Second)
+	if err != nil {
+		t.Fatalf("没能读到 Xvnc pid: %v", err)
+	}
+	xvncPID, err := strconv.Atoi(strings.TrimSpace(xvncPIDRaw))
+	if err != nil {
+		t.Fatalf("解析 Xvnc pid 失败: %v", err)
+	}
+	if !processAlive(xvncPID) {
+		t.Fatal("前置条件不成立：Xvnc 进程应该还活着")
+	}
+
+	done := make(chan struct{})
+	actor.inbox <- shutdownMsg{done: done}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdownMsg 应该在合理时间内完成——不该被 waitXvncReady 自己的轮询循环拖到耗尽整个超时预算")
+	}
+
+	if !waitUntil(t, 2*time.Second, func() bool { return !processAlive(xvncPID) }) {
+		t.Fatalf("Xvnc(pid %d) 应该在 waitXvncReady 还没返回时就被 shutdownMsg 杀掉，但还活着——升级重启后会变成孤儿", xvncPID)
+	}
+
+	select {
+	case <-reply:
+	case <-time.After(3 * time.Second):
+	}
+}
+
 // TestActorIgnoresStaleWebsockifyExitAfterSelfHealRestart 真实存在的坑
 // （Codex review 指出）：websockify 意外死亡触发的退出消息和自愈重启各自走
 // 独立的 goroutine 往 actor.inbox 发消息，先后顺序不保证——如果旧实例的退出

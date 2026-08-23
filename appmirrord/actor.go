@@ -520,6 +520,15 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 // 注释），结果通过 execValidatedMsg 回传。校验通过之前，不会拆除/驱逐任何
 // 目标——这正是 execValidatedMsg 要解决的问题。
 func (a *daemonActor) beginValidatedLaunch(s *sessionState, previousPhase sessionPhase, execPath string, args []string, width, height int, cwd string, reply chan launchReply) {
+	// 同 startLaunchWorker/handleStreamInfo 的 shuttingDown 检查：shutdown
+	// 已经开始之后收到的新 launchReq 不需要真的起一个校验 goroutine——反正
+	// handleExecValidated 收到结果时也会因为 a.shuttingDown 拒绝，这里提前
+	// 挡住只是省一次没有意义的异步往返，不是新增的正确性要求。
+	if a.shuttingDown {
+		s.phase = previousPhase
+		reply <- launchReply{err: errShuttingDown()}
+		return
+	}
 	s.phase = phaseLaunching
 	gen, sessionID, inbox := s.generation, s.sessionID, a.inbox
 	go func() {
@@ -797,15 +806,22 @@ func launchWorker(inbox chan actorMsg, shutdownCh <-chan struct{}, wg *sync.Wait
 	guard := newShutdownGuard(shutdownCh)
 	defer guard.stop()
 
-	xvncCmd, xvncExited, err := startXvnc(displayNum, width, height)
+	// 分两步（先拉起进程、再等 socket 就绪），不用组合版 startXvnc——见
+	// startXvncProcess 头注释：等就绪最长要 5s，如果先等就绪再登记
+	// shutdownGuard，这段窗口里进程已经真实存在却没人知道，main.go 优雅
+	// 关闭只给 2s 预算，等不到就直接 os.Exit，进程会变成真正的 OS 级孤儿
+	// （Codex review 指出）。cmd 一旦非 nil（进程已经真的起来）就立刻登记，
+	// 不等 waitXvncReady 返回。
+	xvncCmd, xvncExited, err := startXvncProcess(displayNum, width, height)
 	if err != nil {
 		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen, err: errLaunchFailed(err.Error())}
 		return
 	}
-	// 尽早（不等整次 launch 全部成功）登记清理函数——见 shutdownGuard 头
-	// 注释：这是 shutdown 期间这个进程能被杀到的唯一途径，不依赖 actor 是否
-	// 已经把它写进 sessionState。
 	guard.register(func() { killXvncProcessAndWaitForExit(xvncCmd) })
+	if err := waitXvncReady(xvncCmd, displayNum); err != nil {
+		inbox <- launchWorkerDone{sessionID: sessionID, generation: gen, err: errLaunchFailed(err.Error())}
+		return
+	}
 
 	stderr := &boundedWriter{limit: stderrCaptureLimit}
 	cmd := exec.Command(resolved, args...)

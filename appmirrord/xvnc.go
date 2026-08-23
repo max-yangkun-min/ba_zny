@@ -58,15 +58,24 @@ func xvncAliveFor(displayNum string, cmd *exec.Cmd) bool {
 	return cmd != nil && cmd.Process != nil && processAlive(cmd.Process.Pid)
 }
 
-// startXvnc 拉起一块新的虚拟显示器，返回代表它的 *exec.Cmd 与一个在进程
-// 真正退出时会被关闭的 channel（exited）。调用方（launchWorker）拿到这个
-// channel 后交给 actor 派生的 watcher goroutine 去等待，不需要、也不能再
-// 对同一个 *exec.Cmd 调用一次 Wait()（Go 标准库不允许对同一个 Cmd 并发或
-// 重复调用 Wait）——这里内部只调用一次，通过 channel 把结果广播出去。
+// startXvncProcess 只负责把 Xvnc 进程本身拉起来（exec.Command+Start），不
+// 等它的 X11 socket 真正就绪。真实存在的坑（Codex review 指出）：等 socket
+// 就绪最长要 xvncReadyMaxAttempts×xvncReadyPollDelay（默认 5s），如果这一步
+// 跟 startXvnc 合在一起做，调用方（launchWorker）只能在整个函数返回之后才
+// 把这个进程登记进 shutdownGuard——这 5 秒窗口里进程已经真实存在，却没有
+// 任何机制知道它，main.go 的优雅关闭只给 2 秒预算，等不到就直接 os.Exit，
+// 这个刚拉起、还没来得及登记的 Xvnc 会变成真正的 OS 级孤儿，占着
+// display/RFB 端口不放，换上来的新进程对它一无所知，下次在同一个端口上
+// 直接撞车。调用方必须在这个函数成功返回、拿到非 nil 的 cmd 之后立刻登记
+// 清理函数，再调用 waitXvncReady 等就绪——不能颠倒这个顺序。
+//
+// 返回值语义（cmd/exited）同原 startXvnc：exited 是一个在进程真正退出时
+// 会被关闭的 channel，调用方交给 actor 派生的 watcher goroutine 去等，不
+// 需要、也不能再对同一个 *exec.Cmd 调用一次 Wait()。
 //
 // width/height 只在这次启动时生效——运行期动态 resize 是既有范围（前端面板
 // 联动 SetDesktopSize），这个函数不涉及。
-func startXvnc(displayNum string, width, height int) (cmd *exec.Cmd, exited <-chan struct{}, err error) {
+func startXvncProcess(displayNum string, width, height int) (cmd *exec.Cmd, exited <-chan struct{}, err error) {
 	socketPath := x11SocketPath(displayNum)
 	// SIGKILL 不会给旧的 Xtigervnc 机会清理自己创建的 X11 unix socket 文件——
 	// socket 路径名在进程被强杀之后依然留在文件系统上。下面的就绪判据只看
@@ -100,17 +109,50 @@ func startXvnc(displayNum string, width, height int) (cmd *exec.Cmd, exited <-ch
 		_ = c.Wait() // 收尸，避免僵尸进程；同时是这个进程唯一一次 Wait 调用
 		close(done)
 	}()
+	return c, done, nil
+}
 
+// waitXvncReady 轮询等 cmd 对应的 Xvnc 真正建好它的 X11 socket——调用方
+// 必须已经把 cmd 登记进 shutdownGuard（见 startXvncProcess 头注释）再调用
+// 这个函数。超时未就绪时会自己杀掉这个卡住的进程再返回错误，调用方不需要
+// 额外清理，也不会有任何 session 引用这个实例。
+//
+// 每轮除了看 socket 存不存在，还顺带查一下进程是否还活着（Codex review
+// 指出）：早期实现只登记了 shutdownGuard、没管这个循环本身——shutdown 期间
+// guard 确实会立刻杀掉这个进程，但这个循环对此一无所知，还是会傻等到
+// xvncReadyMaxAttempts×xvncReadyPollDelay（默认 5s）耗尽才返回，把
+// launchWorker（进而 asyncWorkers.Wait()）拖住这么久，只是把"进程变成 OS
+// 孤儿"换成了"优雅关闭被一个已经死掉的进程的收尾拖慢"，没有把问题彻底
+// 解决。进程一旦不在了就没有理由继续等它的 socket 出现，立刻返回错误，
+// 不需要再调用 killXvncProcessAndWaitForExit——它已经死了，c.Wait() 那个
+// 收尸 goroutine（见 startXvncProcess）会正常收掉，不会有僵尸进程。
+func waitXvncReady(cmd *exec.Cmd, displayNum string) error {
+	socketPath := x11SocketPath(displayNum)
 	for i := 0; i < xvncReadyMaxAttempts; i++ {
 		if _, statErr := os.Stat(socketPath); statErr == nil {
-			return c, done, nil
+			return nil
+		}
+		if cmd.Process == nil || !processAlive(cmd.Process.Pid) {
+			return fmt.Errorf("虚拟显示器 :%s 的进程已经退出，等不到 socket 就绪", displayNum)
 		}
 		time.Sleep(xvncReadyPollDelay)
 	}
-	// 就绪超时：杀掉这个卡住的进程，不把它返回给调用方——调用方（launchWorker）
-	// 会把这次尝试当失败处理，不会有任何 session 引用这个实例。
-	killXvncProcessAndWaitForExit(c)
-	return nil, nil, fmt.Errorf("虚拟显示器 :%s 启动后 socket 未就绪", displayNum)
+	killXvncProcessAndWaitForExit(cmd)
+	return fmt.Errorf("虚拟显示器 :%s 启动后 socket 未就绪", displayNum)
+}
+
+// startXvnc 是 startXvncProcess+waitXvncReady 的组合便利封装，只供不需要
+// 精细控制 shutdownGuard 登记时机的调用方（单测）使用——生产路径
+// （launchWorker）必须分开调用两步，见 startXvncProcess 头注释。
+func startXvnc(displayNum string, width, height int) (cmd *exec.Cmd, exited <-chan struct{}, err error) {
+	cmd, exited, err = startXvncProcess(displayNum, width, height)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := waitXvncReady(cmd, displayNum); err != nil {
+		return nil, nil, err
+	}
+	return cmd, exited, nil
 }
 
 // killXvncProcessAndWaitForExit 杀掉 cmd 代表的 Xvnc 进程，并尽量等它真正从

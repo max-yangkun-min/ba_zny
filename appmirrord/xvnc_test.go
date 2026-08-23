@@ -133,6 +133,54 @@ func TestStartXvncClearsStaleHandleAfterReadyTimeout(t *testing.T) {
 	}
 }
 
+// TestWaitXvncReadyReturnsPromptlyWhenProcessDiesInsteadOfWaitingFullTimeout
+// 真实存在的坑（Codex review 指出）：startXvncProcess/waitXvncReady 拆开之后，
+// launchWorker 会在进程刚拉起、还没等 socket 就绪之前就把它登记进
+// shutdownGuard——shutdown 期间 guard 确实会立刻杀掉这个进程，但如果
+// waitXvncReady 的轮询循环对此一无所知，还是会傻等到
+// xvncReadyMaxAttempts×xvncReadyPollDelay（默认 5s）耗尽才返回，只是把
+// "进程变成 OS 孤儿"换成了"优雅关闭被一个已经死掉的进程的收尾拖住 5 秒"，
+// 没有真正解决问题（main.go 的优雅关闭预算只有 2s）。验证：进程在轮询期间
+// 被外部杀掉（模拟 shutdownGuard 的行为）时，waitXvncReady 应该在下一轮
+// 检查时就发现进程已经不在了并立刻返回错误，不需要等满整个超时预算。
+func TestWaitXvncReadyReturnsPromptlyWhenProcessDiesInsteadOfWaitingFullTimeout(t *testing.T) {
+	setupStubEnv(t)
+	origMax, origDelay := xvncReadyMaxAttempts, xvncReadyPollDelay
+	xvncReadyMaxAttempts = 100 // 给足轮询次数
+	xvncReadyPollDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		xvncReadyMaxAttempts = origMax
+		xvncReadyPollDelay = origDelay
+	})
+
+	root := t.TempDir()
+	stuckXvnc := filepath.Join(root, "stub-xvnc-stuck.sh")
+	writeExecutable(t, stuckXvnc, "#!/bin/sh\nsleep 300\n")
+	xvncBin = stuckXvnc
+
+	cmd, _, err := startXvncProcess("199", 800, 600)
+	if err != nil {
+		t.Fatalf("startXvncProcess 应该成功: %v", err)
+	}
+
+	// 模拟 shutdownGuard 在 waitXvncReady 还在轮询期间就把进程杀掉。
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_ = cmd.Process.Kill()
+	}()
+
+	start := time.Now()
+	if err := waitXvncReady(cmd, "199"); err == nil {
+		t.Fatal("进程已经被杀掉，socket 永远不会就绪，waitXvncReady 应该返回错误")
+	}
+	elapsed := time.Since(start)
+	// 100×10ms = 1s 是完整超时预算；进程在 30ms 时被杀，应该在下一轮（最多
+	// 一个 pollDelay 之后）就发现并返回，远小于完整预算。
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("进程已经死了，waitXvncReady 应该很快发现并返回，不该傻等到完整超时预算——实际耗时 %v", elapsed)
+	}
+}
+
 // TestStartXvncBindsToLoopbackOnly 真实的跨用户隔离缺口（旧场景：
 // TestEnsureXvncBindsToLoopbackOnly）：-SecurityTypes None 关掉了 VNC 密码
 // 认证，这个决策成立的前提是 RFB 端口本身不可能被鉴权代理以外的人直接连上。
