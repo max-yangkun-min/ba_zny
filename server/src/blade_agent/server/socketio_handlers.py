@@ -103,6 +103,7 @@ _SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
 _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
 _SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|pk-[A-Za-z0-9_-]{8,})\b")
+_BATCH_SUBSCRIBE_MAX_CONCURRENCY = 8
 
 def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
     """校验 chat:send 的 runtime_env，必须是扁平的 str->str 对象。非法返回 None。"""
@@ -918,54 +919,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if payload is None:
             return
         bg = get_background_sessions()
-        results: list[dict[str, Any]] = []
-        for item in payload.sessions:
+        results: list[dict[str, Any] | None] = [None] * len(payload.sessions)
+        local_tasks: list[asyncio.Task[None]] = []
+        local_task_limit = asyncio.Semaphore(_BATCH_SUBSCRIBE_MAX_CONCURRENCY)
+        completed_session_ids: set[tuple[str, str]] = set()
+        local_task_tails: dict[str, asyncio.Task[None]] = {}
+
+        async def subscribe_local(
+            index: int, item: SessionSubscribe, owner_service_url: str | None
+        ) -> None:
             session_id = item.session_id
-            owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
-            if not owned_here:
-                log_socket_session_route(
-                    event="session:subscribe_batch",
-                    session_id=session_id,
-                    owner_service_url=owner_service_url,
-                    action="proxy",
-                    sid=sid,
-                )
-                if owner_service_url is None:
-                    results.append(
-                        {
-                            "session_id": session_id,
-                            "ok": False,
-                            "message": "Session route owner is unknown",
-                        }
-                    )
-                    continue
-                try:
-                    result = await _socket_session_route_proxy.subscribe(
-                        sio=sio,
-                        sid=sid,
-                        payload=item.model_dump(mode="python", exclude_none=True),
-                        session_id=session_id,
-                        service_url=owner_service_url,
-                    )
-                except Exception as exc:
-                    log.warning(
-                        "socket session route subscribe_batch failed: sid=%s session=%s owner=%s error=%s",
-                        sid,
-                        session_id,
-                        owner_service_url,
-                        exc,
-                        exc_info=True,
-                    )
-                    results.append(
-                        {
-                            "session_id": session_id,
-                            "ok": False,
-                            "message": "Session owner service unavailable",
-                        }
-                    )
-                else:
-                    results.append(result if isinstance(result, dict) else {"session_id": session_id, "ok": True})
-                continue
             log_socket_session_route(
                 event="session:subscribe_batch",
                 session_id=session_id,
@@ -975,32 +938,86 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             )
             access_level = await _resolve_session_access_level(sio, sid, session_id)
             if access_level is None:
-                results.append({"session_id": session_id, "ok": False, "message": "Access denied"})
-                continue
+                results[index] = {"session_id": session_id, "ok": False, "message": "Access denied"}
+                return
             if item.mode == "status":
                 if access_level != "owner":
-                    results.append({"session_id": session_id, "ok": False, "message": "Status subscription requires owner access"})
-                    continue
+                    results[index] = {"session_id": session_id, "ok": False, "message": "Status subscription requires owner access"}
+                    return
                 room = status_room(session_id)
-                await sio.enter_room(sid, room)
+                if (session_id, room) not in completed_session_ids:
+                    await sio.enter_room(sid, room)
+                    completed_session_ids.add((session_id, room))
                 is_running = session_id in bg and not bg[session_id].done()
-                results.append({"session_id": session_id, "ok": True, "room": room, "is_running": is_running})
-            else:
-                room = session_id if access_level == "owner" else shared_viewer_room(session_id)
-                overlay_room = (
-                    token_room(session_id)
-                    if access_level == "owner"
-                    else shared_viewer_token_room(session_id)
-                )
-                await sio.enter_room(sid, room)
-                if item.stream_tokens:
-                    await sio.enter_room(sid, overlay_room)
+                results[index] = {"session_id": session_id, "ok": True, "room": room, "is_running": is_running}
+                return
+
+            room = session_id if access_level == "owner" else shared_viewer_room(session_id)
+            overlay_room = token_room(session_id) if access_level == "owner" else shared_viewer_token_room(session_id)
+            already_done = (session_id, room) in completed_session_ids or room in set(sio.rooms(sid))
+            async with local_task_limit:
+                current_bg = get_background_sessions()
+                is_running = session_id in current_bg and not current_bg[session_id].done()
+                active_bridge = _active_socket_bridges.get(session_id) if is_running and access_level == "owner" else None
+                if active_bridge is not None and not already_done:
+                    await active_bridge.replay_and_subscribe(sid, room, stream_tokens=item.stream_tokens)
                 else:
-                    await sio.leave_room(sid, overlay_room)
-                await _refresh_session_access_host(sio, sid, session_id)
-                is_running = session_id in bg and not bg[session_id].done()
-                results.append({"session_id": session_id, "ok": True, "room": room, "is_running": is_running})
-        return {"ok": True, "results": results}
+                    await sio.enter_room(sid, room)
+                    if item.stream_tokens:
+                        await sio.enter_room(sid, overlay_room)
+                    else:
+                        await sio.leave_room(sid, overlay_room)
+            completed_session_ids.add((session_id, room))
+            await _refresh_session_access_host(sio, sid, session_id)
+            engine = get_engine()
+            session = engine.get_session(session_id)
+            if session is not None:
+                await asyncio.to_thread(ensure_session_user_home, engine, session)
+            runtime_binding = get_session_runtime_index().get(session_id)
+            workspace_path = engine.get_session_sandbox(session_id)
+            if isinstance(workspace_path, Path) and (runtime_binding is None or runtime_binding.runtime_type != "daemon"):
+                await workspace_watchers.subscribe(sid, session_id, workspace_path)
+            if not is_running and item.resume:
+                terminal = _recent_raw_terminal_events.get(session_id)
+                if terminal is not None:
+                    await sio.emit("chat:end", terminal, to=sid)
+            results[index] = {"session_id": session_id, "ok": True, "room": room, "is_running": is_running}
+
+        for index, item in enumerate(payload.sessions):
+            session_id = item.session_id
+            owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
+            if not owned_here:
+                log_socket_session_route(event="session:subscribe_batch", session_id=session_id, owner_service_url=owner_service_url, action="proxy", sid=sid)
+                if owner_service_url is None:
+                    results[index] = {"session_id": session_id, "ok": False, "message": "Session route owner is unknown"}
+                    continue
+                try:
+                    result = await _socket_session_route_proxy.subscribe(sio=sio, sid=sid, payload=item.model_dump(mode="python", exclude_none=True), session_id=session_id, service_url=owner_service_url)
+                except Exception as exc:
+                    log.warning("socket session route subscribe_batch failed: sid=%s session=%s owner=%s error=%s", sid, session_id, owner_service_url, exc, exc_info=True)
+                    results[index] = {"session_id": session_id, "ok": False, "message": "Session owner service unavailable"}
+                else:
+                    results[index] = result if isinstance(result, dict) else {"session_id": session_id, "ok": True}
+                continue
+
+            previous_task = local_task_tails.get(session_id)
+
+            async def run_in_session_order(
+                item_index: int = index,
+                session_item: SessionSubscribe = item,
+                predecessor: asyncio.Task[None] | None = previous_task,
+                local_owner_service_url: str | None = owner_service_url,
+            ) -> None:
+                if predecessor is not None:
+                    await predecessor
+                await subscribe_local(item_index, session_item, local_owner_service_url)
+
+            task = asyncio.create_task(run_in_session_order())
+            local_task_tails[session_id] = task
+            local_tasks.append(task)
+        if local_tasks:
+            await asyncio.gather(*local_tasks)
+        return {"ok": True, "results": [result for result in results if result is not None]}
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:

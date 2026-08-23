@@ -2799,3 +2799,195 @@ async def test_subscribe_batch_joins_multiple_status_rooms(
 
     expected_rooms = [("sid-owner", status_room(sid)) for sid in session_ids]
     assert entered_rooms == expected_rooms
+
+
+@pytest.mark.asyncio
+async def test_subscribe_batch_replays_only_running_owner_event_streams(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    sessions = {
+        "session01": SimpleNamespace(user_id="user-1", shared=False),
+        "session02": SimpleNamespace(user_id="user-2", shared=True),
+        "session03": SimpleNamespace(user_id="user-1", shared=False),
+        "session04": SimpleNamespace(user_id="user-1", shared=False),
+    }
+
+    class Engine(_FakeEngine):
+        def get_session(self, session_id: str):
+            return sessions.get(session_id)
+
+        def get_session_sandbox(self, session_id: str):
+            return tmp_path / session_id
+
+    class Watchers:
+        calls: list[tuple[str, str, object]] = []
+
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+
+        async def subscribe(self, sid: str, session_id: str, workspace_path) -> None:
+            self.calls.append((sid, session_id, workspace_path))
+
+    replay_calls: list[tuple[str, str, bool]] = []
+
+    class Bridge:
+        async def replay_and_subscribe(
+            self, sid: str, room: str, *, stream_tokens: bool = True
+        ) -> None:
+            replay_calls.append((sid, room, stream_tokens))
+
+    running = asyncio.get_running_loop().create_future()
+    engine = Engine()
+    refreshed: list[str] = []
+    ensured: list[str] = []
+    entered_rooms: list[tuple[str, str]] = []
+    left_rooms: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(socketio_handlers, "WorkspaceWatcherRegistry", Watchers)
+    monkeypatch.setattr(socketio_handlers, "set_active_workspace_watcher_registry", lambda registry: None)
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: {"session01": running, "session02": running, "session04": running},
+    )
+    monkeypatch.setattr(socketio_handlers, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda session_id: None))
+    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", lambda session_id: (True, "local"))
+    monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda engine, session: ensured.append(next(key for key, value in sessions.items() if value is session)))
+
+    async def refresh(sio, sid: str, session_id: str) -> None:
+        del sio, sid
+        refreshed.append(session_id)
+
+    monkeypatch.setattr(socketio_handlers, "_refresh_session_access_host", refresh)
+    monkeypatch.setitem(socketio_handlers._active_socket_bridges, "session01", Bridge())
+    monkeypatch.setitem(socketio_handlers._active_socket_bridges, "session02", Bridge())
+
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-owner"
+        return {"user_id": "user-1"}
+
+    async def fake_enter_room(sid: str, room: str) -> None:
+        entered_rooms.append((sid, room))
+
+    async def fake_leave_room(sid: str, room: str) -> None:
+        left_rooms.append((sid, room))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.enter_room = fake_enter_room  # type: ignore[method-assign]
+    sio.leave_room = fake_leave_room  # type: ignore[method-assign]
+    sio.rooms = lambda sid: []  # type: ignore[method-assign]
+
+    result = await sio.handlers["/"]["session:subscribe_batch"](
+        "sid-owner",
+        {
+            "sessions": [
+                {"session_id": "session01"},
+                {"session_id": "session02"},
+                {"session_id": "session03", "stream_tokens": False},
+                {"session_id": "session04", "mode": "status"},
+                {"session_id": "session01"},
+            ]
+        },
+    )
+
+    assert result is not None
+    assert [item["session_id"] for item in result["results"]] == [
+        "session01",
+        "session02",
+        "session03",
+        "session04",
+        "session01",
+    ]
+    assert replay_calls == [("sid-owner", "session01", True)]
+    assert ("sid-owner", shared_viewer_room("session02")) in entered_rooms
+    assert ("sid-owner", "session03") in entered_rooms
+    assert ("sid-owner", status_room("session04")) in entered_rooms
+    assert ("sid-owner", token_room("session03")) in left_rooms
+    assert sorted(refreshed) == ["session01", "session01", "session02", "session03"]
+    assert sorted(ensured) == ["session01", "session01", "session02", "session03"]
+    assert sorted(call[1] for call in Watchers.calls) == [
+        "session01",
+        "session01",
+        "session02",
+        "session03",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_subscribe_batch_rechecks_running_state_after_replay_slot_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions = {
+        "session01": SimpleNamespace(user_id="user-1", shared=False),
+        "session02": SimpleNamespace(user_id="user-1", shared=False),
+    }
+    engine = _FakeEngine()
+    engine.get_session = lambda session_id: sessions.get(session_id)  # type: ignore[method-assign]
+    engine.get_session_sandbox = lambda session_id: None  # type: ignore[method-assign]
+    running_sessions: dict[str, asyncio.Future[None]] = {
+        session_id: asyncio.get_running_loop().create_future() for session_id in sessions
+    }
+    replay_started = asyncio.Event()
+    release_replay = asyncio.Event()
+    replayed: list[str] = []
+
+    class Bridge:
+        def __init__(self, session_id: str) -> None:
+            self.session_id = session_id
+
+        async def replay_and_subscribe(self, sid: str, room: str, *, stream_tokens: bool = True) -> None:
+            del sid, room, stream_tokens
+            replayed.append(self.session_id)
+            if self.session_id == "session01":
+                replay_started.set()
+                await release_replay.wait()
+
+    class Watchers:
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+
+        async def subscribe(self, sid: str, session_id: str, workspace_path) -> None:
+            del sid, session_id, workspace_path
+
+    monkeypatch.setattr(socketio_handlers, "WorkspaceWatcherRegistry", Watchers)
+    monkeypatch.setattr(socketio_handlers, "set_active_workspace_watcher_registry", lambda registry: None)
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: running_sessions)
+    monkeypatch.setattr(socketio_handlers, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda session_id: None))
+    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", lambda session_id: (True, "local"))
+    monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda engine, session: None)
+
+    async def refresh(*args) -> None:
+        del args
+
+    monkeypatch.setattr(socketio_handlers, "_refresh_session_access_host", refresh)
+    monkeypatch.setattr(socketio_handlers, "_BATCH_SUBSCRIBE_MAX_CONCURRENCY", 1)
+    monkeypatch.setitem(socketio_handlers._active_socket_bridges, "session01", Bridge("session01"))
+    monkeypatch.setitem(socketio_handlers._active_socket_bridges, "session02", Bridge("session02"))
+
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    sio.get_session = lambda sid: _async_result({"user_id": "user-1"})  # type: ignore[method-assign]
+    sio.enter_room = lambda sid, room: _async_result(None)  # type: ignore[method-assign]
+    sio.leave_room = lambda sid, room: _async_result(None)  # type: ignore[method-assign]
+    sio.rooms = lambda sid: []  # type: ignore[method-assign]
+
+    subscribe_task = asyncio.create_task(
+        sio.handlers["/"]["session:subscribe_batch"](
+            "sid-owner",
+            {"sessions": [{"session_id": "session01"}, {"session_id": "session02"}]},
+        )
+    )
+    await replay_started.wait()
+    running_sessions["session02"].set_result(None)
+    release_replay.set()
+    result = await subscribe_task
+
+    assert result is not None
+    assert replayed == ["session01"]
+    assert result["results"][1]["is_running"] is False
