@@ -276,7 +276,48 @@ async def test_extra_app_mounts_rejects_container_path_colliding_with_skills_mou
         docker_module, "load_current_container_mounts", lambda _client: ()
     )
 
-    with pytest.raises(SandboxCreateError, match="冲突"):
+    with pytest.raises(SandboxCreateError, match="重叠"):
+        await provider._create_container("default")
+
+    assert fake_client.containers.run_calls == []
+
+
+@pytest.mark.asyncio
+async def test_extra_app_mounts_rejects_container_path_nested_under_container_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实的数据被悄悄遮盖（Codex review 指出）：上一条测试只覆盖了容器内
+    路径跟既有挂载**完全相同**的情况。这里测的是更隐蔽的一种——extra_app_mount
+    的容器内路径是既有挂载（CONTAINER_HOME="/root"，用户 home，可写）的
+    子目录，比如把应用挂到 /root/.ssh。这在容器里会产生一层嵌套 bind
+    mount，把 /root 下这部分路径悄悄换成这条 extra_app_mount 的只读内容——
+    用户在 /root/.ssh 原本应该看到的东西（他自己的 ssh 配置）被直接遮住，
+    是悄悄改写/隐藏了用户已有的数据，不只是多暴露了一个应用。"""
+    user_home = tmp_path / "user-home"
+    user_home.mkdir()
+    workspace = user_home / "projects" / "session-extra-mounts" / "workspace"
+    workspace.mkdir(parents=True)
+    app_dir = tmp_path / "some-gui-app"
+    app_dir.mkdir()
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-extra-mounts",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        user_home_host_path=user_home,
+        # 容器内路径是既有 CONTAINER_HOME（/root）挂载的子目录，不是完全
+        # 相同的路径——旧的相等判断查不出这种重叠。
+        extra_app_mounts=[(str(app_dir), f"{docker_module.CONTAINER_HOME}/.ssh")],
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+
+    with pytest.raises(SandboxCreateError, match="重叠"):
         await provider._create_container("default")
 
     assert fake_client.containers.run_calls == []

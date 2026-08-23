@@ -261,14 +261,32 @@ class DockerContainerCreateMixin:
                     f"重叠，拒绝创建 sandbox：{extra_key} 底下的文件能通过那个可写挂载点"
                     f"改动，只读挂载到 {container_path} 起不到隔离作用"
                 )
-            dest_conflict = next(
-                (src for src, spec in volumes.items() if spec["bind"] == container_path),
+            # 容器内目的地也要查目录树重叠，不只是完全相同——挂到既有挂载
+            # 的子目录（比如 /root/.ssh，/root 已经整个绑成了可写的
+            # CONTAINER_HOME）会在容器里产生一层嵌套 bind mount，把 /root
+            # 下这部分路径悄悄换成这条 extra_app_mount 的只读内容，用户在
+            # 那个位置原本应该看到的东西（不管是他自己的可写数据，还是别的
+            # 只读挂载暴露的内容）被直接遮住，这不只是"多暴露了一个应用"，
+            # 是悄悄改写/隐藏了用户已有的数据（Codex review 指出）。反过来
+            # （extra_app_mount 的目的地是既有挂载目的地的祖先目录）同样会
+            # 让既有挂载被这条新挂载盖住，取决于 Docker 挂载生效的顺序，是
+            # 同一类不可预期的问题。不区分既有挂载是 ro 还是 rw——遮住只读
+            # 内容同样是"用户预期能看到的东西不见了"，跟遮住可写内容一样
+            # 都是数据可见性被破坏，不是只读边界被绕过那类安全问题，不需要
+            # 像宿主路径那边一样只挑 rw 的比。
+            dest_overlap = next(
+                (
+                    src
+                    for src, spec in volumes.items()
+                    if _path_overlaps(container_path, spec["bind"])
+                ),
                 None,
             )
-            if dest_conflict is not None:
+            if dest_overlap is not None:
                 raise SandboxCreateError(
-                    f"extra_app_mount 的容器内路径与既有挂载冲突，拒绝创建 sandbox: "
-                    f"{container_path} 已经被 {dest_conflict} 占用"
+                    f"extra_app_mount 的容器内路径与既有挂载在目录树上重叠，拒绝创建 sandbox: "
+                    f"{container_path} 跟 {dest_overlap}（绑到 {volumes[dest_overlap]['bind']}）"
+                    f"存在祖先/后代关系，会互相遮盖对方的内容"
                 )
             volumes[extra_key] = {"bind": container_path, "mode": "ro"}
 
