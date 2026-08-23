@@ -48,6 +48,14 @@ type sessionState struct {
 	cmd           *exec.Cmd
 	xvncCmd       *exec.Cmd
 	websockifyCmd *exec.Cmd
+	// websockifyRestarting 挡住 handleStreamInfo 的懒重启并发触发：见该函数
+	// 头注释，两个 /stream 请求在同一个 session 上前后脚到达、都撞见
+	// websockifyCmd 已死时，如果不挡，会各自起一个 worker 去 startWebsockify，
+	// 绑同一个 wsPort/rfbPort，最后 handleWebsockifyRestarted 谁的消息后到就
+	// 覆盖 websockifyCmd，先到那个成功绑定的进程从此再没人引用，变成一个
+	// 占着端口不放的孤儿——直到进程自己退出，这块槽位实际上被永久性地少一个
+	// 可用端口（真实复现过，深度 review 抓出来的）。
+	websockifyRestarting bool
 
 	lastBusyMs int64
 
@@ -455,6 +463,15 @@ func (a *daemonActor) handleStatus(m statusReq) {
 // websockify 端口"。websockify 单独死掉不牵连 target/xvnc（沿用旧代码
 // 语义），发现死了就懒重启——真正拉起进程是慢 I/O，丢给 worker goroutine，
 // 不在 actor 里同步等。
+//
+// websockifyRestarting 是这里的关键：两个 /stream 请求前后脚到达同一个
+// session（两个浏览器标签页开着同一个电脑镜像面板、或者一次断线重连撞上
+// 原连接还没判定为断开）时，第二个到达 actor 处理的时刻，第一个 worker
+// 可能还没跑完——如果不挡，两次都会看到 websockifyCmd 已死，各自起一个
+// worker 去 startWebsockify，绑同一个端口，其中一个成功绑定的进程从此
+// 再也没人引用，变成占着端口不放的孤儿。这里挡住第二个请求，让它跟
+// launchReq 在 phaseLaunching 期间被拒绝一样，返回一个 retryable 的错误，
+// 交给调用方（前端的重连退避逻辑）稍后重试，不在 actor 内部排队等待。
 func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
 	s := a.targets[m.sessionID]
 	if s == nil || s.phase != phaseRunning {
@@ -466,6 +483,11 @@ func (a *daemonActor) handleStreamInfo(m streamInfoReq) {
 		m.reply <- streamInfoReply{websockifyPort: s.websockifyPort}
 		return
 	}
+	if s.websockifyRestarting {
+		m.reply <- streamInfoReply{err: errLaunchInProgress("画面通道正在重新拉起，请稍后重试")}
+		return
+	}
+	s.websockifyRestarting = true
 	gen, sessionID := s.generation, s.sessionID
 	wsPort, rfbPort := s.websockifyPort, s.rfbPort
 	inbox, reply := a.inbox, m.reply
@@ -492,6 +514,7 @@ func (a *daemonActor) handleWebsockifyRestarted(m websockifyRestartedMsg) {
 		}
 		return
 	}
+	s.websockifyRestarting = false
 	if m.err != nil {
 		if m.reply != nil {
 			m.reply <- streamInfoReply{err: m.err}

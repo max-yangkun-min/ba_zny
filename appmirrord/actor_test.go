@@ -10,6 +10,59 @@ import (
 	"time"
 )
 
+// TestActorConcurrentStreamInfoDoesNotDoubleSpawnWebsockify 真实竞态（深度
+// review 抓出来的、这次重写自己引入的 bug）：两个 /stream 请求前后脚到达
+// 同一个 session、都撞见 websockifyCmd 已死时，如果 handleStreamInfo 不挡，
+// 会各自起一个 worker 去 startWebsockify，绑同一个 wsPort/rfbPort——先绑定
+// 成功那个进程从此没人引用，变成占着端口不放的孤儿，直到进程自己退出。
+// 验证第二个并发请求会被 websockifyRestarting 挡住、立刻拿到 retryable 的
+// 错误（重试语义跟 launchReq 撞上 phaseLaunching 一致），而不是也去起一个
+// websockify——websockify 桩程序全程只应该被调用一次。
+func TestActorConcurrentStreamInfoDoesNotDoubleSpawnWebsockify(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 180, 16420)
+
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+	logFile := setupWebsockifyStub(t, root)
+
+	if _, err := testLaunch(t, actor, "s1", app, nil, 800, 600); err != nil {
+		t.Fatalf("launch 应该成功: %v", err)
+	}
+
+	reply1 := make(chan streamInfoReply, 1)
+	reply2 := make(chan streamInfoReply, 1)
+	actor.inbox <- streamInfoReq{sessionID: "s1", reply: reply1}
+	actor.inbox <- streamInfoReq{sessionID: "s1", reply: reply2}
+
+	res1 := <-reply1
+	res2 := <-reply2
+
+	successes, rejections := 0, 0
+	for _, r := range []streamInfoReply{res1, res2} {
+		switch {
+		case r.err == nil:
+			successes++
+		case r.err.Code == "launch_in_progress" && r.err.Retryable:
+			rejections++
+		default:
+			t.Fatalf("非预期的错误: %+v", r.err)
+		}
+	}
+	if successes != 1 || rejections != 1 {
+		t.Fatalf("应该恰好一个成功一个被挡住重试，实际 successes=%d rejections=%d（res1=%+v res2=%+v）",
+			successes, rejections, res1, res2)
+	}
+
+	calls, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("桩程序应该被调用过: %v", err)
+	}
+	if lines := strings.Count(strings.TrimSpace(string(calls)), "\n") + 1; lines != 1 {
+		t.Fatalf("websockify 应该只被起过一次，实际调用了 %d 次:\n%s", lines, calls)
+	}
+}
+
 func TestActorTwoSessionsIndependentDisplays(t *testing.T) {
 	root := setupStubEnv(t)
 	actor := newTestActor(t, 4, 160, 16400)
