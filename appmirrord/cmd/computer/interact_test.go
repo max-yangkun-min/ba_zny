@@ -202,3 +202,34 @@ func TestCmdWaitFailsWithoutPriorLaunch(t *testing.T) {
 		t.Fatal("本会话从未 launch 过任何目标时，wait 应该跟其它交互动词一样报错，不能静默通过")
 	}
 }
+
+// TestScrollClicksForCapsUnreasonableDeltas 真实存在的坑（Codex review 指出）：
+// --dx/--dy 换算成 xdotool click --repeat 的次数之前没有上限，agent 手滑传错
+// 一个数量级（比如 --dy 1000000000）会算出几千万次 click，让 xdotool 卡着
+// 刷屏刷很久，而不是拿到一个可恢复的校验提示。同 cmdWait 的 maxWaitSeconds
+// 一样钳到上限，不直接拒绝。
+func TestScrollClicksForCapsUnreasonableDeltas(t *testing.T) {
+	cases := []struct {
+		name  string
+		delta int
+		want  int
+	}{
+		{"零值以下的非零量至少一次", 1, 1},
+		{"常规量级按步长换算", scrollStepPixels * 5, 5},
+		{"负值按绝对值换算", -scrollStepPixels * 5, 5},
+		{"超过上限的正值被钳住", 1_000_000_000, maxScrollClicks},
+		{"超过上限的负值被钳住", -1_000_000_000, maxScrollClicks},
+		{"恰好等于上限不被误钳", scrollStepPixels * maxScrollClicks, maxScrollClicks},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := scrollClicksFor(c.delta, "dy")
+			if got != c.want {
+				t.Fatalf("scrollClicksFor(%d) = %d, want %d", c.delta, got, c.want)
+			}
+			if got > maxScrollClicks {
+				t.Fatalf("scrollClicksFor(%d) = %d 超过上限 %d", c.delta, got, maxScrollClicks)
+			}
+		})
+	}
+}

@@ -16,6 +16,14 @@ import (
 const (
 	scrollStepPixels = 40 // 每次 xdotool click 模拟约一格滚轮的像素换算，不追求像素级精确
 	maxWaitSeconds   = 30
+	// maxScrollClicks：agent 手滑传错一个数量级的 --dx/--dy（比如
+	// 1000000000）换算下来是几千万次 click，不像 wait 秒数/appmirrord 那边
+	// 的分辨率参数有上限保护，这里之前完全没有——会让 xdotool click --repeat
+	// 卡着刷屏刷很久，而不是拿到一个可恢复的校验提示（Codex review 指出）。
+	// 100 次已经远超单次滚动手势的常见量级（一屏内容大概几次到十几次），
+	// 留了充足余量给"跳到文档末尾"这类大幅滚动，同 maxWaitSeconds 一样用
+	// 钳到上限 + 提示而不是硬拒绝，不打断当前这次操作的其余部分。
+	maxScrollClicks = 100
 )
 
 // 唤醒撞上另一个正在进行中的 launch 请求时的重试预算——appmirrord 那边
@@ -237,10 +245,7 @@ func cmdScroll(args []string) int {
 		if *dy > 0 {
 			btn = 5 // 下
 		}
-		clicks := abs(*dy) / scrollStepPixels
-		if clicks < 1 {
-			clicks = 1
-		}
+		clicks := scrollClicksFor(*dy, "dy")
 		if err := runXdotool(t.Display, "click", "--repeat", fmt.Sprint(clicks), fmt.Sprint(btn)); err != nil {
 			die(fmt.Sprintf("垂直滚动失败: %v", err))
 			return 1
@@ -251,10 +256,7 @@ func cmdScroll(args []string) int {
 		if *dx > 0 {
 			btn = 7 // 右
 		}
-		clicks := abs(*dx) / scrollStepPixels
-		if clicks < 1 {
-			clicks = 1
-		}
+		clicks := scrollClicksFor(*dx, "dx")
 		if err := runXdotool(t.Display, "click", "--repeat", fmt.Sprint(clicks), fmt.Sprint(btn)); err != nil {
 			die(fmt.Sprintf("水平滚动失败: %v", err))
 			return 1
@@ -262,6 +264,23 @@ func cmdScroll(args []string) int {
 	}
 	fmt.Println("已滚动，用 screenshot 确认结果")
 	return 0
+}
+
+// scrollClicksFor 把像素量换算成 xdotool click --repeat 的次数，钳到
+// [1, maxScrollClicks] 区间——不到一格的滚动至少模拟一次，避免"传了非零值
+// 却什么都没发生"；超过上限的钳到上限并提示，同 cmdWait 的 maxWaitSeconds
+// 钳值风格一致（见 maxScrollClicks 头注释）。flagName 只用于提示文案，帮
+// 调用方定位到底是 --dx 还是 --dy 传大了。
+func scrollClicksFor(delta int, flagName string) int {
+	clicks := abs(delta) / scrollStepPixels
+	if clicks < 1 {
+		clicks = 1
+	}
+	if clicks > maxScrollClicks {
+		clicks = maxScrollClicks
+		fmt.Fprintf(os.Stderr, "computer: scroll --%s 换算出的滚动量超过上限，已钳到 %d 次\n", flagName, maxScrollClicks)
+	}
+	return clicks
 }
 
 func cmdDrag(args []string) int {
