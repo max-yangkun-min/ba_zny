@@ -27,6 +27,7 @@ subprocess 调用它，前端从 bash 命令文本里正则匹配不到这种间
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -162,10 +163,17 @@ async def app_mirror_health(
     session_id: str, user_id: str = Depends(get_current_user_id)
 ) -> Response:
     base, headers = _appmirrord_base(get_engine(), session_id, user_id)
-    health_resp = await _passthrough("GET", f"{base}/health", None, headers)
+    # 两次探测互不依赖（各自开自己的 httpx.AsyncClient），并发发出去而不是
+    # 串行等两轮——这个端点被 RightPanel.tsx 按固定间隔轮询，串行等于让每次
+    # 轮询都白白多付一轮网络延迟。/health 失败时下面直接把 running 探测结果
+    # 丢弃、按错误响应返回，那次 /internal/status 请求算是提前预支的成本，
+    # 换来的是成功路径下延迟减半，这笔账划算。
+    health_resp, running = await asyncio.gather(
+        _passthrough("GET", f"{base}/health", None, headers),
+        _appmirrord_target_running(base, headers, session_id),
+    )
     if health_resp.status_code != 200:
         return health_resp
-    running = await _appmirrord_target_running(base, headers, session_id)
     try:
         payload = json.loads(bytes(health_resp.body))
     except (ValueError, TypeError):

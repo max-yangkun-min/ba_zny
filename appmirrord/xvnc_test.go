@@ -197,12 +197,15 @@ func TestLargestWindowForPIDPicksBiggerArea(t *testing.T) {
 		"200": {800, 600},
 	})
 
-	id, ok := largestWindowForPID(stub, 12345, ":99")
+	id, w, h, ok := largestWindowForPID(stub, 12345, ":99")
 	if !ok {
 		t.Fatal("应该找到窗口")
 	}
 	if id != "200" {
 		t.Fatalf("应该选中面积更大的窗口 200（800x600 > 200x80），实际选中 %q", id)
+	}
+	if w != 800 || h != 600 {
+		t.Fatalf("应该顺带返回赢家窗口的尺寸 800x600，实际 %dx%d", w, h)
 	}
 }
 
@@ -211,7 +214,7 @@ func TestLargestWindowForPIDNoWindows(t *testing.T) {
 	stub := filepath.Join(root, "stub-xdotool-empty.sh")
 	writeExecutable(t, stub, "#!/bin/sh\nexit 0\n") // search 不输出任何窗口 id
 
-	_, ok := largestWindowForPID(stub, 12345, ":99")
+	_, _, _, ok := largestWindowForPID(stub, 12345, ":99")
 	if ok {
 		t.Fatal("没有窗口时应该返回 ok=false")
 	}

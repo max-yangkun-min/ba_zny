@@ -158,13 +158,13 @@ func fitWindow(bin string, pid int, display string, width, height int) {
 		if !processAlive(pid) {
 			return // 目标已经退出，别再白等
 		}
-		id, ok := largestWindowForPID(bin, pid, display)
+		id, curW, curH, ok := largestWindowForPID(bin, pid, display)
 		if !ok {
 			stable = 0
 			time.Sleep(fitWindowRetryDelay)
 			continue
 		}
-		if w, h, sizeOK := windowSize(bin, id, display); sizeOK && w == width && h == height {
+		if curW == width && curH == height {
 			stable++
 			if stable >= fitWindowStableRounds {
 				return
@@ -184,26 +184,28 @@ func fitWindow(bin string, pid int, display string, width, height int) {
 	}
 }
 
-// largestWindowForPID 返回 pid 名下面积最大的窗口 ID（xdotool 认的字符串形式）；
+// largestWindowForPID 返回 pid 名下面积最大的窗口 ID（xdotool 认的字符串形式）
+// 及其当前宽高——挑赢家的过程本来就要给每个候选窗口测一次尺寸，顺手把赢家
+// 那次的测量结果一并返回，调用方（fitWindow）不用为同一个窗口再测一次。
 // 一个窗口都找不到时返回 ok=false。
-func largestWindowForPID(bin string, pid int, display string) (id string, ok bool) {
+func largestWindowForPID(bin string, pid int, display string) (id string, width, height int, ok bool) {
 	searchCmd := exec.Command(bin, "search", "--pid", fmt.Sprint(pid))
 	searchCmd.Env = append(os.Environ(), "DISPLAY="+display)
 	out, err := searchCmd.Output()
 	if err != nil {
-		return "", false
+		return "", 0, 0, false
 	}
-	bestID, bestArea := "", -1
+	bestID, bestW, bestH, bestArea := "", 0, 0, -1
 	for _, candidate := range strings.Fields(string(out)) {
 		w, h, sizeOK := windowSize(bin, candidate, display)
 		if !sizeOK {
 			continue
 		}
 		if area := w * h; area > bestArea {
-			bestID, bestArea = candidate, area
+			bestID, bestW, bestH, bestArea = candidate, w, h, area
 		}
 	}
-	return bestID, bestID != ""
+	return bestID, bestW, bestH, bestID != ""
 }
 
 // windowSize 用 `xdotool getwindowgeometry --shell` 拿 WIDTH/HEIGHT——shell 变量
