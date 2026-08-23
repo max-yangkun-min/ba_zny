@@ -321,6 +321,12 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 	if height <= 0 {
 		height = defaultHeight
 	}
+	if width > maxWidth || height > maxHeight {
+		m.reply <- launchReply{err: errInvalidRequest(fmt.Sprintf(
+			"分辨率过大(%dx%d)，上限 %dx%d", width, height, maxWidth, maxHeight,
+		))}
+		return
+	}
 	resolved, verr := validateExec(m.exec)
 	if verr != nil {
 		m.reply <- launchReply{err: errInvalidRequest(verr.Error())}

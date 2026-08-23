@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -454,6 +455,31 @@ sleep 300
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("Xvnc 死掉导致 launch 失败后，依赖它的目标进程也应该被杀掉，但标记文件一直在更新")
+}
+
+// TestLaunchRejectsUnreasonablyLargeResolution 真实存在的坑（Codex review
+// 指出）：宽高直接透传给 Xvnc，没有上限校验——agent 手滑传错一个数量级（比如
+// --width 30000 --height 30000）会让 Xvnc 尝试分配以 GB 计的帧缓冲，在内存
+// 有限的沙盒里直接把用户正在跑的其它工作一起 OOM 掉，而不是拿到一个可恢复的
+// 校验错误。验证超过上限时直接拒绝、不去尝试拉起 Xvnc。
+func TestLaunchRejectsUnreasonablyLargeResolution(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 99, 16010)
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\nsleep 300\n")
+
+	_, err := testLaunch(t, actor, "s1", app, nil, 30000, 30000)
+	if err == nil {
+		t.Fatal("超大分辨率应该被拒绝，不该真的去拉起 Xvnc")
+	}
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) || apiErr.Code != "invalid_request" {
+		t.Fatalf("应该是结构化的 invalid_request 错误，实际: %v", err)
+	}
+
+	if testStatus(t, actor, "s1").running {
+		t.Fatal("被拒绝的 launch 不该留下任何 running 状态")
+	}
 }
 
 func TestLaunchImmediateExitReported(t *testing.T) {
