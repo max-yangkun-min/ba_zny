@@ -46,8 +46,17 @@ type sessionState struct {
 	websockifyPort string
 	rfbPort        int
 
-	exec          string
-	args          []string
+	exec string
+	args []string
+	// cwd 是这次成功 launch 时使用的工作目录（见 launchReq.cwd 头注释），
+	// 跟 exec/args 一起构成"这是不是同一次 launch"的判据（handleLaunch 的
+	// phaseRunning 分支）——同一个 session、同样的 exec/args 但从不同目录
+	// 发起时，目标进程里的相对路径参数会解析到不同的文件，不能被当成
+	// "同一个目标，幂等直接复用"（Codex review 指出：agent 在 case-a 目录
+	// launch 过一次，切到 case-b 目录用同样的 exec/args 再 launch，之前会
+	// 直接返回旧 display，目标进程其实还在 case-a 下跑，读写的是 case-a
+	// 的文件，不是 agent 这次真正想要的 case-b）。
+	cwd           string
 	width, height int
 
 	cmd           *exec.Cmd
@@ -187,6 +196,7 @@ type launchWorkerDone struct {
 	generation       uint64
 	resolvedExec     string
 	args             []string
+	cwd              string
 	width, height    int
 	cmd              *exec.Cmd
 	targetExited     <-chan error
@@ -385,12 +395,18 @@ func (a *daemonActor) handleLaunch(m launchReq) {
 	case phaseStopping:
 		m.reply <- launchReply{err: errLaunchInProgress("上一次回收还未完成，请稍后重试")}
 	case phaseRunning:
-		if s.exec == resolved && argsEqual(s.args, m.args) {
+		// cwd 必须一起比较，不能只看 exec/args：同一个 session、同样的
+		// exec/args 但从不同目录发起时，目标进程里的相对路径参数会解析到
+		// 不同的文件（比如 `app -- scenario.txt` 在 case-a 目录跑一次，切到
+		// case-b 目录用同样的命令再跑一次），只看 exec/args 相等就直接复用
+		// 旧 display 会让目标其实还在 case-a 下运行、读写的是 case-a 的
+		// 文件，不是这次真正想要的 case-b（Codex review 指出）。
+		if s.exec == resolved && s.cwd == m.cwd && argsEqual(s.args, m.args) {
 			s.lastBusyMs = time.Now().UnixMilli()
 			m.reply <- launchReply{display: ":" + s.displayNum, width: s.width, height: s.height}
 			return
 		}
-		// 同一 session、不同 exec/args 但已有目标在跑：不拒绝，直接换——
+		// 同一 session、不同 exec/args/cwd 但已有目标在跑：不拒绝，直接换——
 		// 调用 computer launch 本身就是一次显式、有意图的动作，不需要再
 		// 加一道"先确认"的关卡。真实使用中观察到过这道关卡挡不住真实
 		// 发生的事：agent 撞上拒绝之后会自己想办法把旧目标进程杀掉
@@ -684,7 +700,7 @@ func launchWorker(inbox chan actorMsg, shutdownCh <-chan struct{}, wg *sync.Wait
 	// 报错。
 	inbox <- launchWorkerDone{
 		sessionID: sessionID, generation: gen,
-		resolvedExec: resolved, args: args, width: width, height: height,
+		resolvedExec: resolved, args: args, cwd: cwd, width: width, height: height,
 		cmd: cmd, targetExited: exitWatch,
 		xvncCmd: xvncCmd, xvncExited: xvncExited,
 	}
@@ -721,7 +737,7 @@ func (a *daemonActor) applyLaunchResult(m launchWorkerDone) {
 	}
 
 	s.phase = phaseRunning
-	s.exec, s.args = m.resolvedExec, m.args
+	s.exec, s.args, s.cwd = m.resolvedExec, m.args, m.cwd
 	s.width, s.height = m.width, m.height
 	s.cmd, s.xvncCmd = m.cmd, m.xvncCmd
 	s.websockifyCmd = nil // 懒启动，见 launchWorker 里的说明；此刻还没拉起

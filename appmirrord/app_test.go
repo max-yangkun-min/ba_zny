@@ -823,3 +823,79 @@ func waitForFileContent(t *testing.T, path string, timeout time.Duration) (strin
 	}
 	return "", fmt.Errorf("等待文件 %s 出现内容超时", path)
 }
+
+// TestLaunchDifferentCwdReplacesRunningTargetInPlace 真实存在的坑（Codex
+// review 指出）：同一 session、完全相同的 exec/args 但从不同目录发起两次
+// launch，之前的幂等判断只比较 exec/args，会把第二次直接当成"跟现有目标是
+// 同一个"，原样返回旧 display——目标进程其实还在第一次那个 cwd 下跑，用
+// 相对路径读写文件时读写的是第一次那个目录的文件，不是这次真正想要的
+// 目录（比如 `app -- scenario.txt` 先在 case-a 目录跑一次，切到 case-b
+// 目录用同样的命令再跑一次，agent 以为在操作 case-b 的想定，实际操作的
+// 还是 case-a 的）。验证：exec/args 不变、只有 cwd 变了，也应该跟"不同
+// args"一样触发换目标——杀掉旧进程、新进程真的跑在新的 cwd 下。
+func TestLaunchDifferentCwdReplacesRunningTargetInPlace(t *testing.T) {
+	root := setupStubEnv(t)
+	actor := newTestActor(t, 4, 220, 16020)
+
+	pidFile := filepath.Join(root, "app.pid")
+	markerFile := filepath.Join(root, "pwd.marker")
+	app := filepath.Join(root, "app.sh")
+	writeExecutable(t, app, "#!/bin/sh\necho $$ > \""+pidFile+"\"\npwd > \""+markerFile+"\"\nsleep 300\n")
+
+	cwdA := t.TempDir()
+	cwdB := t.TempDir()
+
+	launch := func(cwd string) (launchReply, error) {
+		reply := make(chan launchReply, 1)
+		actor.inbox <- launchReq{sessionID: "s1", exec: app, width: 800, height: 600, cwd: cwd, reply: reply}
+		res := <-reply
+		if res.err != nil {
+			return res, res.err
+		}
+		return res, nil
+	}
+
+	r1, err := launch(cwdA)
+	if err != nil {
+		t.Fatalf("首次 launch（cwd=%s）应该成功: %v", cwdA, err)
+	}
+	if !waitUntil(t, 2*time.Second, func() bool {
+		data, err := os.ReadFile(pidFile)
+		return err == nil && len(data) > 0
+	}) {
+		t.Fatal("应该能读到旧目标的 pid 文件")
+	}
+	oldPidBytes, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("读旧 pid 失败: %v", err)
+	}
+	oldPid, err := strconv.Atoi(strings.TrimSpace(string(oldPidBytes)))
+	if err != nil {
+		t.Fatalf("旧 pid 解析失败: %v", err)
+	}
+
+	r2, err := launch(cwdB)
+	if err != nil {
+		t.Fatalf("exec/args 不变、只有 cwd 变了时不应该被当成幂等直接复用，应该自动换成新的: %v", err)
+	}
+	if r2.display != r1.display {
+		t.Fatalf("换目标应该复用同一个槽位/display，got %q want %q", r2.display, r1.display)
+	}
+	if !waitUntil(t, 2*time.Second, func() bool { return !processAlive(oldPid) }) {
+		t.Fatalf("旧目标进程（pid %d，cwd=%s）应该被真正杀掉，不应该继续在旧目录下存活", oldPid, cwdA)
+	}
+
+	if !waitUntil(t, 2*time.Second, func() bool {
+		got := strings.TrimSpace(readFile(t, markerFile))
+		resolved, err := filepath.EvalSymlinks(cwdB)
+		if err != nil {
+			resolved = cwdB
+		}
+		if gotResolved, err := filepath.EvalSymlinks(got); err == nil {
+			got = gotResolved
+		}
+		return got == resolved
+	}) {
+		t.Fatalf("新目标进程应该真的跑在新的 cwd（%s）下，不是旧的 cwd（%s）", cwdB, cwdA)
+	}
+}
