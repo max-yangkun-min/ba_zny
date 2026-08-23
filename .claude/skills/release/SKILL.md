@@ -72,7 +72,7 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 | `next` | 最新 rc | 公网第三方接入方 |
 | `beta` | 最新 beta | 研发 |
 
-**默认路径必须落在当前 LTS 上。** 交付同事和他们的 CC/Codex 不读文档、不跑技能，敲的就是 `npm i @blade-hq/agent-client` 和 `pip install agent-kit-python`。任何改动先问一句「会不会让这两行的结果变」。
+**默认路径必须落在当前 LTS 上。** 交付同事和他们的 CC/Codex 不读文档、不跑技能，敲的就是 `npm i @blade-hq/agent-client` 和 `pip install blade-agent-kit`。任何改动先问一句「会不会让这两行的结果变」。
 
 不要为了「不让人无脑装」去删 `latest`：npm 解析不到 latest 会直接报错，而智能体遇到 install 失败不会停下来问人，它会从版本列表里自己挑一个装上，结果更不可控。
 
@@ -96,7 +96,7 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 
 - 每个阶段都从各自明确的 commit 重新构建，不提升或复用上一阶段镜像。唯一例外是 LTS 首发必须用最后一个 rc 的同一 SHA（重新构建，但 source 相同）。
 - 镜像和 SDK 使用同一版本号。**npm dist-tag 由 CI 自动决定**，发布命令写死在 workflow 里。不要手工 `npm publish` 或 `npm dist-tag add`。PyPI 的 beta/rc 是 prerelease 版本，pip 默认跳过，无需额外渠道。
-- 只有 `agent-kit-python` 一个包发到 PyPI；npm 只发 `@blade-hq/agent-client` 和 `@blade-hq/agent-react`。仓库里其它 `pyproject.toml` 的 `version = "0.1.0"` 是 workspace 占位，不参与发版，也不需要跟着改。
+- 只有 `agent-kit-python/` 目录下的 `blade-agent-kit` 一个包发到 PyPI（**包名是 `blade-agent-kit`，不是目录名**）；npm 只发 `@blade-hq/agent-client` 和 `@blade-hq/agent-react`。仓库里其它 `pyproject.toml` 的 `version = "0.1.0"` 是 workspace 占位，不参与发版，也不需要跟着改。
 - **接入方按 `GET /api/version` 返回的版本钉死 SDK**，不依赖 npm `latest`。但交付同事用 CC/Codex 在自己机器上开发时不会跑到那个技能，所以 dist-tag 指向哪里仍然是实打实的第一道防线。
 - 主应用镜像不提供 `latest`、`stable`、`beta` 等浮动分发 tag。厂内交付走事先构建好的确定离线包。
 - 不增加 nightly、定时发布或其他发布阶段。

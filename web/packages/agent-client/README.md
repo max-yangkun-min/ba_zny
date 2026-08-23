@@ -13,6 +13,10 @@ Blade Agent 的框架无关客户端。浏览器和 Node.js 都能用；用 Vue�
 npm install @blade-hq/agent-client
 ```
 
+默认装到的是当前长期支持版（LTS），厂内离线交付按它开发。要跟两周一发的公网版本，改用 `@next`。
+
+最稳妥的做法是先读目标 Server 的 `GET /api/version`，按返回的版本号在 `package.json` 里钉死——NPM 的 `latest` 不一定和目标环境跑的版本一致。
+
 ## 快速开始
 
 ```html
