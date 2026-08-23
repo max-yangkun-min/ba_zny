@@ -14,8 +14,12 @@ import {
   useRuntimeFeaturesStore,
   useUiStore,
 } from "@/agent"
+import {
+  AuthQueryClientProvider,
+  getActiveQueryClient,
+} from "@/agent/lib/auth-query-cache"
 import "@/agent/cards/register"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { QueryClient } from "@tanstack/react-query"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { Toaster } from "sonner"
@@ -88,14 +92,17 @@ window.addEventListener("blade:workspace-files-changed", (event) => {
   ).detail
   void useEditorStore.getState().refreshFiles(sessionId, filePath ? [filePath] : undefined)
   if (workspacePath) {
-    void queryClient.invalidateQueries({
+    void getActiveQueryClient().invalidateQueries({
       queryKey: appDevBoardProjectQueryKey(sessionId),
     })
   }
   if (!filePath || filePath === "skill_data/SKILL.md") {
-    void queryClient.invalidateQueries({ queryKey: ["skill-content", sessionId] })
-    void queryClient.invalidateQueries({ queryKey: ["skill-info", sessionId] })
-    void queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
+    const activeQueryClient = getActiveQueryClient()
+    void activeQueryClient.invalidateQueries({ queryKey: ["skill-content", sessionId] })
+    void activeQueryClient.invalidateQueries({ queryKey: ["skill-info", sessionId] })
+    void activeQueryClient.invalidateQueries({
+      queryKey: ["sessions", sessionId, "skill-info"],
+    })
   }
 })
 
@@ -268,12 +275,12 @@ async function mountApp() {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <BladeClientProvider client={client}>
-        <QueryClientProvider client={queryClient}>
+        <AuthQueryClientProvider>
           <AppCrashBoundary>
             <App />
           </AppCrashBoundary>
           <AppToaster />
-        </QueryClientProvider>
+        </AuthQueryClientProvider>
       </BladeClientProvider>
     </StrictMode>,
   )

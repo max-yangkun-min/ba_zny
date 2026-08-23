@@ -1,6 +1,10 @@
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
 import * as authApi from "../api/auth"
+import {
+  clearAuthenticatedQueryCache,
+  replaceAuthenticatedQueryClient,
+} from "../lib/auth-query-cache"
 import { agentSocket } from "../sockets/socket-state"
 import { createClientActions, type ClientAwareState } from "./client-aware"
 import { useSessionStore } from "./session-store"
@@ -98,6 +102,12 @@ function toUser(info: authApi.UserInfo): User {
   }
 }
 
+function finishLocalLogout(set: (partial: Partial<AuthState>) => void) {
+  set({ token: null, socketAuthToken: null, user: null, error: null })
+  // 旧 mutation 无法取消；更换 client 后，它们的回调只能写入已脱离 Provider 的旧缓存。
+  replaceAuthenticatedQueryClient()
+}
+
 export const useAuthStore = create<AuthState>()(
   persist(
     (set, get) => ({
@@ -111,12 +121,13 @@ export const useAuthStore = create<AuthState>()(
       logout: () => {
         agentSocket?.disconnect()
         useSessionStore.getState().reset()
+        clearAuthenticatedQueryCache()
         // 先调后端清本地 session + 拿 OAuth logout URL，再跳转清 SSO cookie
         // 不提前 set token=null，避免 LoginPage 渲染后自动跳 OAuth 和 logout 跳转竞争
         void authApi
           .logout()
           .then(({ logout_url }) => {
-            set({ token: null, socketAuthToken: null, user: null, error: null })
+            finishLocalLogout(set)
             if (logout_url) {
               const redirect = encodeURIComponent(window.location.origin)
               const sep = logout_url.includes("?") ? "&" : "?"
@@ -125,7 +136,7 @@ export const useAuthStore = create<AuthState>()(
           })
           .catch(() => {
             // 即使后端调用失败也要清本地状态
-            set({ token: null, socketAuthToken: null, user: null, error: null })
+            finishLocalLogout(set)
           })
       },
 
