@@ -28,7 +28,6 @@ from typing import TYPE_CHECKING, Any
 
 from ._docker_browserd import user_port_key
 from ._docker_provider_utils import (
-    legacy_endpoint_file_key,
     resolve_appmirrord_binary,
     resolve_computer_cli_binary,
     safe_endpoint_file_key,
@@ -70,33 +69,20 @@ def appmirrord_token_file(session_id: str) -> Path:
     return appmirrord_port_file(session_id).with_suffix(".token")
 
 
-def _legacy_appmirrord_port_file(session_id: str) -> Path:
-    """只用于读取兼容 fallback，见 legacy_endpoint_file_key 头注释——绝不用来
-    发布新文件。"""
-    safe = legacy_endpoint_file_key(session_id)
-    return Path(tempfile.gettempdir()) / "blade-appmirrord-ports" / f"{safe}.port"
-
-
 def _read_port_file(key: str) -> int | None:
-    for path in (appmirrord_port_file(key), _legacy_appmirrord_port_file(key)):
-        try:
-            port = int(path.read_text().strip())
-        except (OSError, ValueError):
-            continue
-        if port > 0:
-            return port
-    return None
+    try:
+        port = int(appmirrord_port_file(key).read_text().strip())
+        return port if port > 0 else None
+    except (OSError, ValueError):
+        return None
 
 
 def _read_token_file(key: str) -> str | None:
-    for path in (appmirrord_token_file(key), _legacy_appmirrord_port_file(key).with_suffix(".token")):
-        try:
-            token = path.read_text().strip()
-        except OSError:
-            continue
-        if token:
-            return token
-    return None
+    try:
+        token = appmirrord_token_file(key).read_text().strip()
+        return token or None
+    except OSError:
+        return None
 
 
 def read_appmirrord_token(session_id: str, user_id: str | None = None) -> str | None:
