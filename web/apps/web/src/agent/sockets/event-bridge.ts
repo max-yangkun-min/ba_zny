@@ -1433,7 +1433,12 @@ export class AgentSocket {
     const outcome = classifyAgentComputerLaunchOutcome(toolCall)
     if (outcome === "pending") return
     this.computerMirrorRevealedToolCalls.add(toolCall.id)
-    if (outcome === "failed") return
+    // "unknown"（result 缺失，见 classifyAgentComputerLaunchOutcome 头注释）
+    // 正常不会出现在实时流里——这条 tool_call 是刚跑完、还没被压缩过的，
+    // result 应该是完整的；真出现了大概率是别的异常。跟 RightPanel.tsx 的
+    // 历史标签页展示不同，这里决定的是"要不要自动把用户跳过去"，证据不足时
+    // 保守起见不跳转，不能反过来按"succeeded"处理。
+    if (outcome === "failed" || outcome === "unknown") return
     if (isAppMirrorPopupOpen(sessionId)) return
     const uiStore = useUiStore.getState()
     if (uiStore.rightPanelAutoJump) {

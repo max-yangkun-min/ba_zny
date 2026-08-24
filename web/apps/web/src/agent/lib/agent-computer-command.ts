@@ -43,7 +43,7 @@ export function isAgentComputerToolCall(argumentsJson: string | null | undefined
   return typeof command === "string" && isAgentComputerCommand(command)
 }
 
-export type AgentComputerLaunchOutcome = "pending" | "succeeded" | "failed"
+export type AgentComputerLaunchOutcome = "pending" | "succeeded" | "failed" | "unknown"
 
 // computer launch 自己成功时唯一打印的这行文本（见 appmirrord/cmd/computer/
 // launch.go 的 cmdLaunch），不会被任何其它 computer 子命令打印。判定"launch
@@ -93,12 +93,23 @@ function resultContainsLaunchSuccessMarker(result: unknown, depth = 0): boolean 
  * 必须堵住，不能留作已知局限。
  *
  * "pending"：还没跑完（status 既不是终态失败也不是 done），调用方不该现在
- * 就下结论，也不该把这次调用标记成"已处理"——等下一次状态更新再重新判断。 */
+ * 就下结论，也不该把这次调用标记成"已处理"——等下一次状态更新再重新判断。
+ *
+ * "unknown"：`status: "done"` 但 `result` 本身缺失（不是"有 result、没有标记"，
+ * 是根本没有 result 这个字段）——历史会话被整理（compaction）之后，归档的
+ * 工具调用只保留 `arguments`/`status` 这类摘要字段，完整 `result` payload 不
+ * 会重新序列化进历史投影，这是已知且刻意的压缩形状，不是数据丢失异常
+ * （Codex review 指出）。这种情况下"没看到成功标记"不能说明"这次 launch
+ * 失败了"，只能说明"证据被裁剪了"——跟"result 确实回来了、里面就是没有这行
+ * 文本"是两种不同性质的证据，前者不能定性为 failed，调用方要按各自场景
+ * （是当作"大概率成功过，标签页可以继续展示"还是"证据不足，保守起见按未展示
+ * 处理"）自己决定怎么用，不在这个函数里替调用方选边。 */
 export function classifyAgentComputerLaunchOutcome(toolCall: {
   status?: string
   result?: unknown
 }): AgentComputerLaunchOutcome {
   if (toolCall.status === "error" || toolCall.status === "cancelled") return "failed"
   if (toolCall.status !== "done") return "pending"
+  if (toolCall.result === undefined || toolCall.result === null) return "unknown"
   return resultContainsLaunchSuccessMarker(toolCall.result) ? "succeeded" : "failed"
 }

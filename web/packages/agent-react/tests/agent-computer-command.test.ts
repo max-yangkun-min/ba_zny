@@ -46,14 +46,30 @@ describe("classifyAgentComputerLaunchOutcome（computer launch 是不是真的�
 
   it("status:done 但输出里没有成功标记时判失败", () => {
     // launch.go 的 cmdLaunch 只要走到成功分支就一定会打印这行标记，不存在
-    // "成功了但没打印"的路径——标记缺失就等价于没有真的成功。
+    // "成功了但没打印"的路径——标记缺失就等价于没有真的成功。这里的前提是
+    // result 字段本身存在（哪怕内容不含标记）；result 整个缺失是另一种情况，
+    // 见下面 "unknown" 那条用例。
     expect(
       classifyAgentComputerLaunchOutcome({ status: "done", result: { exit_code: 0 } }),
     ).toBe("failed")
-    expect(classifyAgentComputerLaunchOutcome({ status: "done" })).toBe("failed")
     expect(
       classifyAgentComputerLaunchOutcome({ status: "done", result: "not json" }),
     ).toBe("failed")
+  })
+
+  it("status:done 但 result 本身缺失（不是有 result 没标记）时判 unknown，不是 failed", () => {
+    // 会话被整理（compaction）之后，归档的工具调用只保留 arguments/status
+    // 这类摘要字段，完整 result payload 不会重新序列化进历史投影——这是已知
+    // 且刻意的压缩形状，不是数据丢失异常。"没有 result 这个字段"和"result
+    // 回来了、里面就是没有成功标记"是两种不同性质的证据，前者不能定性为
+    // failed（Codex review 指出：早期实现两者一律判 failed，接入方拿这个
+    // 结果渲染历史"电脑镜像"标签页时，压缩过的老会话会悄悄把真正启动成功过
+    // 的记录判失败）。
+    expect(classifyAgentComputerLaunchOutcome({ status: "done" })).toBe("unknown")
+    expect(classifyAgentComputerLaunchOutcome({ status: "done", result: undefined })).toBe(
+      "unknown",
+    )
+    expect(classifyAgentComputerLaunchOutcome({ status: "done", result: null })).toBe("unknown")
   })
 
   it("复合命令 `computer launch ... && computer screenshot`，launch 成功但后续命令失败时仍判成功", () => {

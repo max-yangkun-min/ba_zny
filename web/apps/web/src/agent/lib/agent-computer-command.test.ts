@@ -74,6 +74,28 @@ describe("智能体是否启动了通用应用镜像", () => {
       message.tool_calls?.some((toolCall) => isAgentComputerToolCall(toolCall.arguments)),
     )
     expect(usedComputer).toBe(true)
+
+    // 只认 isAgentComputerToolCall 不够——RightPanel.tsx 真正决定标签页展不
+    // 展示的判据是 isAgentComputerToolCall && outcome !== "failed" &&
+    // outcome !== "pending"，压缩后的 tool_call 没有 result 字段（这条用例的
+    // launchTurn 本来就没给 result），必须验证 classifyAgentComputerLaunchOutcome
+    // 对它返回 "unknown" 而不是 "failed"，否则上面这条断言过了也掩盖不住
+    // RightPanel.tsx 里标签页照样消失的真实 bug（Codex review 指出：早期
+    // 这条用例只测了弱判据，没测完整判定，压缩后标签页消失这个真实缺陷因此
+    // 一直没被测试网住）。
+    const outcome = messages
+      .flatMap((message) => message.tool_calls ?? [])
+      .filter((toolCall) => isAgentComputerToolCall(toolCall.arguments))
+      .map((toolCall) => classifyAgentComputerLaunchOutcome(toolCall))
+    expect(outcome).toEqual(["unknown"])
+    const shownInRightPanel = messages.some((message) =>
+      message.tool_calls?.some((toolCall) => {
+        if (!isAgentComputerToolCall(toolCall.arguments)) return false
+        const o = classifyAgentComputerLaunchOutcome(toolCall)
+        return o !== "failed" && o !== "pending"
+      }),
+    )
+    expect(shownInRightPanel).toBe(true)
   })
 })
 
@@ -118,13 +140,28 @@ describe("classifyAgentComputerLaunchOutcome（computer launch 是不是真的�
     expect(
       classifyAgentComputerLaunchOutcome({ status: "done", result: { exit_code: 0 } }),
     ).toBe("failed")
-    expect(classifyAgentComputerLaunchOutcome({ status: "done" })).toBe("failed")
     expect(
       classifyAgentComputerLaunchOutcome({ status: "done", result: "not json" }),
     ).toBe("failed")
     expect(
       classifyAgentComputerLaunchOutcome({ status: "done", result: { output: "ok" } }),
     ).toBe("failed")
+  })
+
+  it("status:done 但 result 本身缺失（不是有 result 没标记）时判 unknown，不是 failed", () => {
+    // 会话被整理（compaction）之后，归档的工具调用只保留 arguments/status
+    // 这类摘要字段，完整 result payload 不会重新序列化进历史投影——这是已知
+    // 且刻意的压缩形状（见下面"会话被整理过之后"用例），不是数据丢失异常。
+    // "没有 result 这个字段"和"result 回来了、里面就是没有成功标记"是两种
+    // 不同性质的证据：前者说明不了这次 launch 到底成没成功，不能定性为
+    // failed（Codex review 指出：早期实现两者一律判 failed，历史加载出的
+    // 「电脑镜像」标签页因此在压缩过的老会话里悄悄消失，即使当时确实启动
+    // 成功过）。
+    expect(classifyAgentComputerLaunchOutcome({ status: "done" })).toBe("unknown")
+    expect(classifyAgentComputerLaunchOutcome({ status: "done", result: undefined })).toBe(
+      "unknown",
+    )
+    expect(classifyAgentComputerLaunchOutcome({ status: "done", result: null })).toBe("unknown")
   })
 
   it("`computer launch ... || echo failed` 绕过 exit_code 判定的场景，现在能被正确挡住", () => {

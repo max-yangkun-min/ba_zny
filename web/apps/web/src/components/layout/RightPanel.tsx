@@ -648,18 +648,26 @@ export function RightPanel({
     // 只认参数命中 `computer launch` 还不够——必须是真的跑成功的那一次
     // （event-bridge.ts 的 _maybeRevealComputerMirrorPanel 是同一个判据，见
     // 那边头注释）：可执行文件缺失、不可执行、启动后随即退出这些 appmirrord
-    // 侧的失败，Bash 工具调用本身仍然是 status:"done"，真实成败信息在
-    // result.exit_code 里，不看这个字段会把"启动失败过一次"也当成"标签页
-    // 应该永远出现"的理由，历史加载出一个从来没真正连上过画面的空标签页
+    // 侧的失败，Bash 工具调用本身仍然是 status:"done"（判据是
+    // classifyAgentComputerLaunchOutcome 用输出里的成功标记做的完整判定，不是
+    // 简单看这条 Bash 调用有没有报错），不看这个结果会把"启动失败过一次"也当成
+    // "标签页应该永远出现"的理由，历史加载出一个从来没真正连上过画面的空标签页
     // （Codex review 指出）。
+    //
+    // 这里只排除明确的 "failed"，"unknown"（会话整理之后 result 被裁剪，见
+    // classifyAgentComputerLaunchOutcome 头注释）也当作足够展示标签页——两种
+    // 误判代价不对等：真正失败过的 launch 被误展示，用户点开顶多看到
+    // AppMirrorViewer 自己的"未连接"空状态；真正成功过的 launch 被漏判，
+    // 标签页直接消失，用户连"这个会话用过电脑镜像"这件事本身都看不到，后一种
+    // 伤害更大（Codex review 指出）。
     const used =
       appMirrorRunning ||
       messages.some((message) =>
-        message.tool_calls?.some(
-          (toolCall) =>
-            isAgentComputerToolCall(toolCall.arguments) &&
-            classifyAgentComputerLaunchOutcome(toolCall) === "succeeded",
-        ),
+        message.tool_calls?.some((toolCall) => {
+          if (!isAgentComputerToolCall(toolCall.arguments)) return false
+          const outcome = classifyAgentComputerLaunchOutcome(toolCall)
+          return outcome !== "failed" && outcome !== "pending"
+        }),
       )
     if (used) setAgentUsedComputerMirror(true)
   }, [agentUsedComputerMirror, appMirrorRunning, messages])
