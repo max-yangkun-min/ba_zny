@@ -868,7 +868,10 @@ async def test_open_step_persists_contexts_before_direct_user_on_real_parent_cha
     assert [item.payload["entry"]["id"] for item in recorder.events] == [
         entry["id"] for entry in chain[:3]
     ]
-    assert all("message" not in item.payload["entry"] for item in recorder.events)
+    assert all("message" in item.payload["entry"] for item in recorder.events)
+    assert recorder.events[1].payload["entry"]["message"]["content"].endswith(
+        "context-200"
+    )
     assert [message.get("_context", False) for message in opened.history] == [
         True,
         True,
@@ -1386,3 +1389,4 @@ async def test_compactor_folds_context_but_excludes_it_from_summary_input(
     assert len(historical_contexts) == 1
     assert historical_contexts[0].context_action == "published"
     assert historical_contexts[0].context_kind == "test-context"
+    assert historical_contexts[0].context_content.endswith("CONTEXT_SECRET")

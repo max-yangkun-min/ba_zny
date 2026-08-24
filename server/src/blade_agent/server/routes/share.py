@@ -74,4 +74,4 @@ def get_shared_session(token: str):
     session_id = engine.session_manager.index.resolve_share(token)
     if session_id is None or engine.get_session(session_id) is None:
         raise HTTPException(410, "Share link expired")
-    return _get_session_turns(engine, session_id)
+    return _get_session_turns(engine, session_id, include_context_content=False)

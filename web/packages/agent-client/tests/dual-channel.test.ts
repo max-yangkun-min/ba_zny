@@ -212,21 +212,25 @@ describe("双通道等价性", () => {
       kind: "context",
       loop_name: "root",
       source: {
-        kind: "agent-instructions",
+        kind: "skill-catalog",
         form: "instructions",
         key: "baseline",
         version: 1,
       },
       data: {
-        contribution_name: "agent-instructions",
+        contribution_name: "skill-catalog",
         order: 100,
         action: "published",
         revision: "sha256:context-1",
         display: {
-          title: "项目说明",
-          summary: "已读取项目说明",
+          title: "可用能力",
+          summary: "已更新本次可用能力",
           sources: [{ scope: "workspace", adopted: true }],
         },
+      },
+      message: {
+        role: "user",
+        content: "<available_skills>\n<skill>spreadsheet</skill>\n</available_skills>",
       },
     }
     const streamed = new ClientProjectionBuilder().processBatch([
@@ -242,9 +246,10 @@ describe("双通道等价性", () => {
       kind: "context",
       role: "system",
       blocks: [],
-      context_kind: "agent-instructions",
+      context_kind: "skill-catalog",
       context_action: "published",
-      display_title: "项目说明",
+      display_title: "可用能力",
+      context_content: "<available_skills>\n<skill>spreadsheet</skill>\n</available_skills>",
     })
   })
 

@@ -404,12 +404,15 @@ async def test_routed_context_raw_event_matches_real_rest_history_projection(
         ("turn:events", artifact_batches[0], "sid-1"),
         ("turn:events", artifact_batches[1], "sid-1"),
     ]
-    assert all(
-        "message" not in raw_event["payload"]["entry"]
+    forwarded_context_entries = [
+        raw_event["payload"]["entry"]
         for _event_name, payload, _sid in forwarded
         for raw_event in payload["events"]
         if raw_event["type"] == "context:entry"
-    )
+    ]
+    assert [entry["message"] for entry in forwarded_context_entries] == [
+        entry["message"] for entry in rest_history[:3]
+    ]
 
     local_builder = ProjectionBuilder()
     routed_builder = ProjectionBuilder()

@@ -85,6 +85,8 @@ export interface TurnProjection {
   context_order?: number | null
   context_action?: import("@blade-hq/agent-client").ContextAction | null
   context_revision?: string | null
+  /** 原始 Context 内容仅供开发者模式诊断；常规消息投影不消费。 */
+  context_content?: unknown
   display_title?: string | null
   display_summary?: string | null
   sources?: import("@blade-hq/agent-client").ContextSourceInfo[] | null

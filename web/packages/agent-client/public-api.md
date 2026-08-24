@@ -1438,6 +1438,7 @@ blocks: ContentBlock[]
 client_render_id: string | null | undefined
 compaction_id: string | null | undefined
 context_action: ContextAction | null | undefined
+context_content: unknown
 context_key: string | null | undefined
 context_kind: string | null | undefined
 context_name: string | null | undefined

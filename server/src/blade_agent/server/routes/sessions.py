@@ -1824,8 +1824,12 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
 @router.get("/{session_id}/messages")
 def get_session_messages(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    _get_readable_session(engine, session_id, user_id)
-    return _get_session_turns(engine, session_id)
+    session = _get_readable_session(engine, session_id, user_id)
+    return _get_session_turns(
+        engine,
+        session_id,
+        include_context_content=session.user_id == user_id,
+    )
 
 
 def _result_feedback_to_dict(feedback: Any) -> dict[str, Any]:

@@ -402,8 +402,24 @@ def _get_readable_session(engine, session_id: str, user_id: str):
     raise HTTPException(403, "Access denied")
 
 
-def _get_session_turns(engine, session_id: str):
-    return engine.get_messages(session_id)
+def _get_session_turns(
+    engine,
+    session_id: str,
+    *,
+    include_context_content: bool = True,
+):
+    entries = engine.get_messages(session_id)
+    if include_context_content:
+        return entries
+    redacted: list[dict[str, Any]] = []
+    for entry in entries:
+        if entry.get("kind") != "context" or "message" not in entry:
+            redacted.append(entry)
+            continue
+        safe_entry = dict(entry)
+        safe_entry.pop("message", None)
+        redacted.append(safe_entry)
+    return redacted
 
 
 class SandboxContext:

@@ -19,12 +19,13 @@ def emit_context_entry(
     entry_id: str,
     entry: dict[str, Any],
 ) -> None:
-    """Emit projection metadata without duplicating model-only Context content."""
+    """Emit the persisted Context entry used by live and history projections."""
     persisted_entry = {
         "id": entry_id,
         "kind": entry.get("kind"),
         "loop_name": entry.get("loop_name"),
         "source": entry.get("source"),
+        "message": entry.get("message"),
         "data": entry.get("data"),
     }
     emit(
@@ -79,6 +80,8 @@ def build_context_turn(
     raw_sources = display.get("sources")
     sources = list(raw_sources) if isinstance(raw_sources, list) else []
     entry_id = entry.get("id")
+    message = entry.get("message")
+    context_content = message.get("content") if isinstance(message, dict) else None
     turn_id = entry_id if isinstance(entry_id, str) and entry_id else fallback_turn_id()
     return TurnProjection(
         id=turn_id,
@@ -99,6 +102,7 @@ def build_context_turn(
         context_order=context_order,
         context_action=context_action,
         context_revision=context_revision,
+        context_content=context_content,
         display_title=(
             str(display["title"]) if isinstance(display.get("title"), str) else None
         ),

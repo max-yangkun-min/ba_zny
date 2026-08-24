@@ -14,6 +14,7 @@ export function buildContextTurn(
     return null
   }
   const display = isRecord(entry.data.display) ? entry.data.display : {}
+  const message = isRecord(entry.message) ? entry.message : {}
   const context = contextProjectionData({
     context_kind: typeof entry.source.kind === "string" ? entry.source.kind : null,
     context_key: typeof entry.source.key === "string" ? entry.source.key : null,
@@ -43,6 +44,7 @@ export function buildContextTurn(
     model: null,
     usage: null,
     duration_ms: 0,
+    context_content: Object.hasOwn(message, "content") ? message.content : null,
     ...context,
   }
 }

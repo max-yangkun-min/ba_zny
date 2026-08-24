@@ -87,6 +87,8 @@ class TurnProjection(BaseModel):
     context_order: int | None = None
     context_action: ContextAction | None = None
     context_revision: str | None = None
+    # 原始 Context 消息仅供开发者时间线诊断；常规消息投影不消费。
+    context_content: Any = None
     display_title: str | None = None
     display_summary: str | None = None
     sources: list[Any] | None = None

@@ -51,12 +51,12 @@ function turn(overrides: Partial<TurnProjection>): TurnProjection {
   }
 }
 
-function renderDeveloperTurns(turns: TurnProjection[]) {
+function renderDeveloperTurns(turns: TurnProjection[], isViewer = false) {
   return renderToStaticMarkup(
     createElement(DeveloperMessageList, {
       sessionId: "session-1",
       turns,
-      isViewer: true,
+      isViewer,
       isLoadingHistory: false,
       sessionStatus: "idle",
     }),
@@ -81,6 +81,51 @@ describe("开发者模式消息块", () => {
       context_revision: "sha256:1",
       sources: [],
     })).toMatchObject({ context_kind: "agent-instructions", sources: [] })
+  })
+
+  it("开发者模式显示原始上下文内容，不用友好摘要替代", () => {
+    const rawContext = "<available_skills>\n<skill>spreadsheet</skill>\n</available_skills>"
+    const html = renderDeveloperTurns([
+      turn({
+        id: "context-skills",
+        turn_id: "context-skills",
+        kind: "context",
+        role: "system",
+        context_kind: "skill-catalog",
+        context_key: "available-skills",
+        context_name: "skill-catalog",
+        context_order: 200,
+        context_action: "published",
+        context_revision: "sha256:skills",
+        display_summary: "已更新本次可用能力",
+        context_content: rawContext,
+      }),
+    ])
+
+    expect(html).toContain("&lt;available_skills&gt;")
+    expect(html).toContain("spreadsheet")
+    expect(html).not.toContain("这些能力会帮助智能体选择合适的方式完成任务。")
+  })
+
+  it("只读查看者的开发者模式不显示原始上下文", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        id: "context-viewer",
+        turn_id: "context-viewer",
+        kind: "context",
+        role: "system",
+        context_kind: "skill-catalog",
+        context_key: "available-skills",
+        context_name: "skill-catalog",
+        context_order: 200,
+        context_action: "published",
+        context_revision: "sha256:viewer",
+        context_content: "<available_skills>private</available_skills>",
+      }),
+    ], true)
+
+    expect(html).toContain("这些能力会帮助智能体选择合适的方式完成任务。")
+    expect(html).not.toContain("available_skills&gt;private")
   })
 
   it("直接显示事件内容并隐藏内部类型标签和重复工具结果", () => {

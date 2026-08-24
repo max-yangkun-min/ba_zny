@@ -186,11 +186,11 @@ function contextKindLabel(kind: string): string {
   return kind.replace(/-/g, "_")
 }
 
-function ContextEvent({ turn }: { turn: TurnProjection }) {
+function ContextEvent({ turn, showRawContext }: { turn: TurnProjection; showRawContext: boolean }) {
   const context = contextProjectionData(turn)
   if (!context) return null
   const display = getContextDisplayState(context)
-  const content = display.detail
+  const content = showRawContext ? (turn.context_content ?? display.detail) : display.detail
   const Icon = context.context_kind === "skill-catalog" ? ClipboardList : FileText
   return (
     <details className="group py-1.5">
@@ -294,7 +294,7 @@ function TurnTimeline({
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }) {
-  if (turn.kind === "context") return <ContextEvent turn={turn} />
+  if (turn.kind === "context") return <ContextEvent turn={turn} showRawContext={!isViewer} />
   if (turn.kind === "compaction" && turn.compaction_id) {
     return (
       <CompactionCard

@@ -95,7 +95,7 @@ async def test_socket_bridge_emits_only_raw_turn_events() -> None:
 
 
 @pytest.mark.asyncio
-async def test_socket_bridge_context_event_keeps_display_metadata_not_model_content() -> None:
+async def test_socket_bridge_context_event_keeps_display_metadata_and_model_content() -> None:
     sio = _FakeSocketServer()
     bridge = SocketBridge(sio, "session-1")
 
@@ -123,7 +123,10 @@ async def test_socket_bridge_context_event_keeps_display_metadata_not_model_cont
     payload = next(payload for event, payload, _room in sio.emitted if event == "turn:events")
     raw_entry = payload["events"][0]["payload"]["entry"]
     assert raw_entry["data"]["display"]["title"] == "当前工作环境"
-    assert "message" not in raw_entry
+    assert raw_entry["message"] == {
+        "role": "user",
+        "content": "model-only snapshot",
+    }
 
 
 @pytest.mark.asyncio
@@ -170,7 +173,10 @@ async def test_socket_bridge_sanitizes_direct_context_event_payload() -> None:
     )
     raw_entry = payload["events"][0]["payload"]["entry"]
     assert raw_entry["data"]["display"]["title"] == "当前工作环境"
-    assert "message" not in raw_entry
+    assert raw_entry["message"] == {
+        "role": "user",
+        "content": "model-only context",
+    }
     assert "data" not in raw_entry["source"]
     assert "internal" not in raw_entry["data"]
 
@@ -208,6 +214,107 @@ async def test_socket_bridge_forwards_raw_events_to_shared_viewer() -> None:
         event == "turn:events" and room == shared_viewer_room("session-1")
         for event, _, room in sio.emitted
     )
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_redacts_context_content_for_shared_viewer() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(
+        sio,
+        "session-1",
+        is_session_shared=lambda _session_id: True,
+    )
+
+    emit_context_entry(
+        bridge,
+        session_id="session-1",
+        entry_id="context-1",
+        entry={
+            "kind": "context",
+            "loop_name": "root",
+            "source": {"kind": "skill-catalog", "key": "available-skills"},
+            "message": {
+                "role": "user",
+                "content": "<available_skills>private-skill</available_skills>",
+            },
+            "data": {
+                "contribution_name": "skill-catalog",
+                "order": 200,
+                "action": "published",
+                "revision": "sha256:skills",
+                "display": {"title": "可用能力", "sources": []},
+            },
+        },
+    )
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+
+    owner_batch = next(
+        payload
+        for event, payload, room in sio.emitted
+        if event == "turn:events" and room == "session-1"
+    )
+    viewer_batch = next(
+        payload
+        for event, payload, room in sio.emitted
+        if event == "turn:events" and room == shared_viewer_room("session-1")
+    )
+    assert owner_batch["events"][0]["payload"]["entry"]["message"][
+        "content"
+    ].startswith("<available_skills>")
+    assert "message" not in viewer_batch["events"][0]["payload"]["entry"]
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_redacts_context_content_for_viewer_replay() -> None:
+    class ReplaySocket(_FakeSocketServer):
+        async def emit(
+            self,
+            event: str,
+            payload: dict[str, object],
+            room: str | None = None,
+            to: str | None = None,
+        ) -> None:
+            self.emitted.append((event, payload, to or room))
+
+        async def leave_room(self, _sid: str, _room: str) -> None:
+            return None
+
+        async def enter_room(self, _sid: str, _room: str) -> None:
+            return None
+
+    sio = ReplaySocket()
+    bridge = SocketBridge(sio, "session-1", session_shared=True)
+    emit_context_entry(
+        bridge,
+        session_id="session-1",
+        entry_id="context-1",
+        entry={
+            "kind": "context",
+            "loop_name": "root",
+            "source": {"kind": "skill-catalog", "key": "available-skills"},
+            "message": {"role": "user", "content": "private-skill"},
+            "data": {
+                "contribution_name": "skill-catalog",
+                "order": 200,
+                "action": "published",
+                "revision": "sha256:skills",
+                "display": {"title": "可用能力", "sources": []},
+            },
+        },
+    )
+
+    await bridge.replay_and_subscribe(
+        "viewer-sid",
+        shared_viewer_room("session-1"),
+    )
+
+    replay = next(
+        payload
+        for event, payload, target in sio.emitted
+        if event == "turn:events" and target == "viewer-sid"
+    )
+    assert "message" not in replay["events"][0]["payload"]["entry"]
 
 
 @pytest.mark.asyncio

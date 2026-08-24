@@ -47,6 +47,29 @@ def _append_demo_history(session_id: str) -> None:
     history = engine.session_manager.history_store(session_id)
     history.append(
         {
+            "kind": "context",
+            "loop_name": "root",
+            "source": {
+                "kind": "skill-catalog",
+                "form": "instructions",
+                "key": "available-skills",
+                "version": 1,
+            },
+            "message": {
+                "role": "user",
+                "content": "<available_skills>private-skill</available_skills>",
+            },
+            "data": {
+                "contribution_name": "skill-catalog",
+                "order": 200,
+                "action": "published",
+                "revision": "sha256:skills",
+                "display": {"title": "可用能力", "sources": []},
+            },
+        }
+    )
+    history.append(
+        {
             "kind": "message",
             "loop_name": "root",
             "message": {"role": "user", "content": "hello"},
@@ -96,8 +119,13 @@ def test_create_and_read_share_without_auth(tmp_path: Path, monkeypatch) -> None
 
     assert public_response.status_code == 200
     entries = public_response.json()
-    assert [entry["message"]["role"] for entry in entries] == ["user", "assistant"]
+    assert [entry["message"]["role"] for entry in entries if "message" in entry] == [
+        "user",
+        "assistant",
+    ]
+    assert [entry["kind"] for entry in entries] == ["context", "message", "message"]
     raw_response = public_response.text
+    assert "private-skill" not in raw_response
     assert "workspace secret" not in raw_response
     assert "secret.txt" not in raw_response
 

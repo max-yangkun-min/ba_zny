@@ -549,6 +549,13 @@ class SocketBridge(EventHandler):
                         for key in ("kind", "form", "key", "version")
                         if key in source
                     }
+                message = entry.get("message")
+                if isinstance(message, dict):
+                    safe_entry["message"] = {
+                        key: message[key]
+                        for key in ("role", "content")
+                        if key in message
+                    }
                 data = entry.get("data")
                 if isinstance(data, dict):
                     safe_entry["data"] = {
@@ -695,8 +702,30 @@ class SocketBridge(EventHandler):
             for payload, size in self._raw_event_frames(segment):
                 observe_socket_emit("turn:events", size)
                 await self.sio.emit("turn:events", payload, room=owner_room)
-                if shared:
+            if shared:
+                for payload, _size in self._raw_event_frames(
+                    self._viewer_safe_events(segment)
+                ):
                     await self.sio.emit("turn:events", payload, room=viewer_room)
+
+    @staticmethod
+    def _viewer_safe_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        safe_events: list[dict[str, Any]] = []
+        for event in events:
+            payload = event.get("payload")
+            if event.get("type") != "context:entry" or not isinstance(payload, dict):
+                safe_events.append(event)
+                continue
+            entry = payload.get("entry")
+            if not isinstance(entry, dict) or "message" not in entry:
+                safe_events.append(event)
+                continue
+            safe_entry = dict(entry)
+            safe_entry.pop("message", None)
+            safe_events.append(
+                {**event, "payload": {**payload, "entry": safe_entry}}
+            )
+        return safe_events
 
     def _flush_raw_events_then_chat_end(self, terminal: dict[str, Any]) -> None:
         """Emit the final raw batch before the terminal control event."""
@@ -766,6 +795,8 @@ class SocketBridge(EventHandler):
                 for event in self.get_event_buffer()
                 if stream_tokens or not self._is_token_overlay_event(event)
             ]
+            if room == shared_viewer_room(self.session_id):
+                replay_events = self._viewer_safe_events(replay_events)
             for event_payload, _ in self._raw_event_frames(replay_events):
                 await self.sio.emit("turn:events", event_payload, to=sid)
             await self.sio.enter_room(sid, room)
