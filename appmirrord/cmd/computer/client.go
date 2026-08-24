@@ -151,13 +151,21 @@ func callLaunch(req launchRequest) (*launchResponse, error) {
 }
 
 // callLaunchWithRetry 包一层 callLaunch：appmirrord 明确标成 Retryable 的
-// 失败（目前只有 session_token_required——全新沙盒的第一条命令，宿主侧的
-// per-session token 注册可能还没跑完，见 auth.go 的 requireAuth；以及原有的
-// "正在处理中"）才重试，真实业务冲突（比如已有其他目标在运行）立刻如实
-// 报错，重试只是在浪费预算。ensureAlive 静默唤醒时一直是这个逻辑；cmdLaunch
-// 之前没有重试，第一条命令撞上 session token 还没注册好的窗口会直接失败，
-// 不像交互动词那样能自愈（Codex review 指出）——两处现在共用同一份判断，
-// 不再各写一份。
+// 失败才重试，真实业务冲突（比如已有其他目标在运行）立刻如实报错，重试
+// 只是在浪费预算。ensureAlive 静默唤醒时一直是这个逻辑；cmdLaunch 之前
+// 没有重试，第一条命令撞上 session token 还没注册好的窗口会直接失败，
+// 不像交互动词那样能自愈——两处现在共用同一份判断，不再各写一份。
+//
+// session_token_required 明确排除在这个循环之外，不当普通 Retryable 处理
+// （Codex review 指出，真实存在的坑）：这个错误意味着宿主侧还没来得及给
+// 这个 session 注册 per-session token，但 sessionTokenHeader（client.go
+// 顶部那个包级变量）是这个 computer 进程启动时从环境变量里读的一次性快照，
+// Go 进程运行期间环境变量不会自己变——在同一个进程里原地重试 N 次，读到的
+// 永远是启动时那个空值，appmirrord 会一直拒绝到超时，纯粹在空转，不会有
+// 任何一次真的成功。真正能解决这个的是"换一次新的 computer 进程调用"（宿主
+// 侧到时候已经完成注册、会给新进程注入正确的环境变量），不是"在这次调用里
+// 死等"。命中这个 code 直接返回一条能让 agent 明白"该怎么办"的错误，不占用
+// 重试预算空转。
 func callLaunchWithRetry(req launchRequest, maxWait, pollDelay time.Duration) (*launchResponse, error) {
 	deadline := time.Now().Add(maxWait)
 	for {
@@ -166,6 +174,10 @@ func callLaunchWithRetry(req launchRequest, maxWait, pollDelay time.Duration) (*
 			return resp, nil
 		}
 		var apiErr *apiErrorInfo
+		if errors.As(err, &apiErr) && apiErr.Code == "session_token_required" {
+			return nil, fmt.Errorf("appmirrord 还没完成这个会话的鉴权注册，本次调用无法自愈——"+
+				"请用一条新的 computer 命令重试（不是在这次调用里原地重试）: %w", err)
+		}
 		retryable := errors.As(err, &apiErr) && apiErr.Retryable
 		if !retryable || time.Now().After(deadline) {
 			return nil, err
