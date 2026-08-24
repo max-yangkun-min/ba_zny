@@ -53,11 +53,21 @@ func TestGroupReaperKillsSurvivorsOnParentDeath(t *testing.T) {
 	// 模拟 CLI 被 SIGKILL:起一个自成一组、带后台子孙的 shell,给看门狗的写端
 	// 直接 EOF(不发 disarm 的 "done" 行,等价于持有写端的 CLI 死亡),整组必须被补刀。
 	// 无法真杀本测试进程,故用与 armGroupReaper 相同的脚本+管道直接驱动 EOF 路径。
+	// 全组(含后台子孙)持有 lifeW;组里最后一个进程死掉的瞬间读端 EOF——这是
+	// 唯一与僵尸回收语义无关的死亡探针(Linux 上 kill(-pgid,0) 对只剩僵尸的组
+	// 仍返回成功,按组探活在 CI 上必然误判)。
+	lifeR, lifeW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	proc := exec.Command("/bin/sh", "-c", "sleep 30 & sleep 30")
+	proc.Stdout = lifeW
 	setProcessGroup(proc)
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)
 	}
+	_ = lifeW.Close() // 只留组内子孙持有写端
+	go func() { _ = proc.Wait() }()
 	// Start() 返回时子进程可能还没执行完 setpgid;等组可探测再触发 EOF,
 	// 否则看门狗的 kill 撞 ESRCH 空放(生产无此竞态:看门狗只在 CLI 死亡时才触发)。
 	for i := 0; i < 200; i++ {
@@ -80,13 +90,10 @@ func TestGroupReaperKillsSurvivorsOnParentDeath(t *testing.T) {
 	_ = w.Close() // EOF,无 done 行 → 补刀整组
 	_ = reaper.Wait()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(-proc.Process.Pid, 0); err != nil {
-			_ = proc.Wait()
-			return // 整组已死
-		}
-		time.Sleep(50 * time.Millisecond)
+	_ = lifeR.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 1)
+	if _, err := lifeR.Read(buf); err == nil || strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("process group survived reaper EOF: read err=%v", err)
 	}
-	t.Fatal("process group survived reaper EOF")
+	// err == io.EOF:组里最后一个持有写端的进程已死
 }
