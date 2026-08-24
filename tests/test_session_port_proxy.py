@@ -739,7 +739,22 @@ async def test_app_auth_logout_clears_parent_domain_cookies(
     ]
     assert any(value.startswith("blade_session=") for value in set_cookies)
     assert any(value.startswith("blade_refresh=") for value in set_cookies)
-    assert all("Domain=app.ba.test" in value for value in set_cookies)
+    assert any(
+        value.startswith("blade_session=") and "Domain=app.ba.test" in value
+        for value in set_cookies
+    )
+    assert any(
+        value.startswith("blade_session=") and "Domain=app.ba.test" not in value
+        for value in set_cookies
+    )
+    assert any(
+        value.startswith("blade_refresh=") and "Domain=app.ba.test" in value
+        for value in set_cookies
+    )
+    assert any(
+        value.startswith("blade_refresh=") and "Domain=app.ba.test" not in value
+        for value in set_cookies
+    )
     assert all("Max-Age=0" in value for value in set_cookies)
 
 

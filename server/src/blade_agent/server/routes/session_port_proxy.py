@@ -344,6 +344,13 @@ def _clear_parent_session_cookies(response: Response) -> None:
             httponly=True,
             samesite=cookie.same_site,
         )
+        response.delete_cookie(
+            key=key,
+            path="/",
+            secure=cookie.secure,
+            httponly=True,
+            samesite=cookie.same_site,
+        )
 
 
 def _app_auth_broker_callback_url(request: Request, redirect: str) -> str:
