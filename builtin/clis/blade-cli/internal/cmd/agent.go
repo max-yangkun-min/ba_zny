@@ -42,16 +42,13 @@ func newAgentRunCmd() *cobra.Command {
 				return err
 			}
 			runID := strings.TrimSpace(os.Getenv("BLADE_WORKFLOW_RUN_ID"))
-			if runID == "" {
-				return fmt.Errorf("BLADE_WORKFLOW_RUN_ID required (only valid inside a workflow run)")
-			}
 			raw, err := io.ReadAll(os.Stdin)
 			if err != nil {
 				return fmt.Errorf("read prompt: %w", err)
 			}
 			prompt := strings.TrimSpace(string(raw))
-			if prompt == "" {
-				return fmt.Errorf("prompt required on stdin")
+			if err := validateAgentRunInputs(runID, prompt); err != nil {
+				return err
 			}
 			cli, err := newClient()
 			if err != nil {
@@ -81,4 +78,14 @@ func newAgentRunCmd() *cobra.Command {
 	c.Flags().StringVar(&skill, "skill", "", "绑定技能(可选)")
 	c.Flags().IntVar(&maxTurns, "max-turns", 60, "子智能体最大轮数")
 	return c
+}
+
+func validateAgentRunInputs(runID, prompt string) error {
+	if runID == "" {
+		return fmt.Errorf("BLADE_WORKFLOW_RUN_ID required (only valid inside a workflow run)")
+	}
+	if prompt == "" {
+		return fmt.Errorf("prompt required on stdin")
+	}
+	return nil
 }
