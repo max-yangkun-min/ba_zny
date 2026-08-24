@@ -380,9 +380,10 @@ def test_login_challenge_auto_triggers_login_once_for_app_subdomain() -> None:
     assert resp.status_code == 401
     body = resp.body.decode()
     assert 'id="login-link" href="/api/auth/login?next=' in body
+    frame_branch = "if(window.self!==window.top){link.target='_blank';link.rel='noopener';return;}"
+    assert frame_branch in body
+    assert body.index(frame_branch) < body.index("sessionStorage.setItem(key,'1')")
     assert "sessionStorage.setItem(key,'1')" in body
-    assert "window.self!==window.top" in body
-    assert "link.target='_blank'" in body
     assert "window.location.replace(link.href)" in body
     assert "frame.src" not in body
     assert "http%3A%2F%2F21000-2026-0820-0853-ghto0vmq-test.app.ba.test%2F" in body
