@@ -65,21 +65,49 @@ func loadGlobalToken() string {
 	return tok
 }
 
+// bootID 每次进程启动各生成一份、只在内存里存在，/health 会带上它（见
+// main.go handleHealth）。sessionTokens 这张登记表只在进程存活期间有效，
+// 重启（不管是自愈重启还是二进制升级触发的重启）之后是空的——宿主侧靠
+// 这个值判断"appmirrord 是不是换了一个新实例"：变了就知道自己缓存的
+// per-session token 已经失效，需要重新走一遍注册（见 _docker_appmirrord.py
+// 头注释），不会一直拿着一个新实例根本不认识的旧 token 反复被 403。
+var bootID = generateBootID()
+
+func generateBootID() string {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		log.Fatalf("生成 boot id 失败: %v", err)
+	}
+	return hex.EncodeToString(buf)
+}
+
 // sessionTokens 是 session_id -> 宿主侧生成的随机 per-session token 的内存
 // 映射，只在这个进程存活期间有效，appmirrord 重启后需要宿主侧重新注册
-// （host/_docker_appmirrord.py 的 _ensure_appmirrord_alive 检测到 appmirrord
-// 是新起的实例时会这么做，跟它现在已经在做的"重新发布全局 token"是同一类
-// 幂等操作）。不持久化到任何地方——这正是要堵住的那条"容器内文件可读"
-// 漏洞的根本对策。
+// （host/_docker_appmirrord.py 的 _ensure_appmirrord_alive 检测到 bootID 变了
+// 会这么做，见该文件头注释）。不持久化到任何地方——这正是要堵住的那条
+// "容器内文件可读"漏洞的根本对策。
 var (
 	sessionTokensMu sync.Mutex
 	sessionTokens   = map[string]string{}
 )
 
-func registerSessionToken(sessionID, token string) {
+// registerSessionToken 只允许"首次登记"或者"用同一个值重复登记"（幂等），
+// 已经登记过、且这次带的是不同值时拒绝——不能无条件覆盖。全局 token 本身
+// 仍然可能被同容器内其它 root 进程通过 /proc/<pid>/environ 读到（见本文件
+// 头注释，这是当前信任模型下无法完全消除的残留），如果覆盖不设限，拿到
+// 全局 token 的攻击者不需要赶在宿主侧注册之前抢注——随时都能拿它把某个
+// session 已经登记过的 token 换成自己选的值，重新夺回对那个 session 的
+// 控制权，不再只是"抢注册窗口"这种更窄的风险（Codex review 指出）。这条
+// 限制不影响宿主侧在 appmirrord 真正重启后的合法重新注册——重启后这张表
+// 是空的，"首次登记"分支照常放行。
+func registerSessionToken(sessionID, token string) bool {
 	sessionTokensMu.Lock()
+	defer sessionTokensMu.Unlock()
+	if existing, ok := sessionTokens[sessionID]; ok {
+		return existing == token
+	}
 	sessionTokens[sessionID] = token
-	sessionTokensMu.Unlock()
+	return true
 }
 
 func validSessionToken(sessionID, token string) bool {

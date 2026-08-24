@@ -110,9 +110,15 @@ def read_appmirrord_host_port(
 
 
 #: session_id -> 已经成功注册进 appmirrord 的 per-session token。进程内缓存，
-#: 只在这个宿主进程存活期间有效——appmirrord 自己也不持久化这份注册表
-#: （见 auth.go 头注释），两边"忘记"的时机是一致的，不需要单独失效逻辑。
+#: appmirrord 自愈重启（不影响宿主自己的进程）会让它持有的登记表清空，这份
+#: 缓存不会自动跟着失效——靠 _ensure_appmirrord_alive 探活时顺带比对
+#: boot_id（见该方法内注释）主动清空，不能假设两边"忘记"的时机总是一致的
+#: （Codex review 指出：appmirrord 自愈重启是常规存在的场景，不是边缘情况）。
 _session_tokens: dict[str, str] = {}
+
+#: container.id -> 上一次探活时看到的 appmirrord boot_id，用于识别"这次
+#: 探活到的是不是同一个 appmirrord 实例"。
+_appmirrord_boot_ids: dict[str, str] = {}
 
 
 def ensure_appmirrord_session_token(
@@ -123,11 +129,15 @@ def ensure_appmirrord_session_token(
     （BLADE_APPMIRRORD_SESSION_TOKEN）。
 
     同一个 session 只在第一次调用时真的发一次注册请求（命中进程内缓存直接
-    返回），不会每次 bash 工具调用都打一次网络请求。appmirrord 还没起来
-    （宿主端口/全局 token 任一读不到）时返回 None——调用方不设这个环境变量，
-    真的发起 computer launch 时会收到结构化的 403（session_token_required，
-    Retryable），computer CLI 已有的重试逻辑负责兜住这个时序窗口，这里不用
-    重试等待去堵它。
+    返回），不会每次 bash 工具调用都打一次网络请求；appmirrord 自愈重启后
+    _ensure_appmirrord_alive 会主动清空这份缓存（见该方法内注释），逼下一次
+    调用重新走一遍。appmirrord 还没起来（宿主端口/全局 token 任一读不到）
+    时返回 None——调用方不设这个环境变量，真的发起 computer launch 时会
+    收到结构化的 403（session_token_required，Retryable），computer CLI
+    已有的重试逻辑负责兜住这个时序窗口，这里不用重试等待去堵它。注册请求
+    本身被拒（appmirrord 已经给这个 session 登记过不同的值，见 auth.go 的
+    registerSessionToken）跟其它网络失败一样走下面的 httpx.HTTPError 分支
+    优雅降级，不单独处理。
     """
     if session_id in _session_tokens:
         return _session_tokens[session_id]
@@ -224,11 +234,11 @@ class DockerAppmirrordMixin:
         if now < cache.get(key, 0.0):
             return
         alive = False
+        boot_id: str | None = None
         try:
-            command = (
-                f"curl -sf -m 1 http://127.0.0.1:{APPMIRRORD_PORT}/health "
-                ">/dev/null 2>&1"
-            )
+            # 捕获响应体（不再丢进 /dev/null）——要读里面的 boot_id，见下面
+            # 判断 appmirrord 是不是换了个新实例那段。
+            command = f"curl -sf -m 1 http://127.0.0.1:{APPMIRRORD_PORT}/health"
             with docker_operation_source("containers.exec_run", "probe_appmirrord"):
                 result = await to_thread(
                     container.exec_run,
@@ -237,6 +247,11 @@ class DockerAppmirrordMixin:
                     workdir=self.CONTAINER_SESSION_DIR,
                 )
             alive = getattr(result, "exit_code", None) == 0
+            if alive:
+                import json
+
+                output = (getattr(result, "output", b"") or b"").decode(errors="replace")
+                boot_id = ((json.loads(output).get("data") or {}).get("boot_id")) or None
         except Exception:
             alive = False
         if not alive:
@@ -257,6 +272,21 @@ class DockerAppmirrordMixin:
             # 已知但很窄的残留缺口（需要连端口文件都还在、token 文件单独丢失
             # 这种巧合），不在这次改动的范围内处理。
             await self._publish_appmirrord_host_port(container, to_thread)
+            # per-session token 是 appmirrord 进程内存里的登记表，appmirrord
+            # 自愈重启（或者二进制升级触发的重启）之后这张表是空的——宿主侧
+            # 如果继续拿着重启前缓存的 per-session token，会一直被新实例
+            # 拒绝，"电脑镜像"功能对这个 session 就此失效，直到宿主自己的
+            # 进程也重启（Codex review 指出）。boot_id 每次进程启动各不相同
+            # （见 appmirrord/auth.go），变了就说明是个新实例，清空所有
+            # session 的缓存 token，逼下一次 compose_blade_cli_env 重新走
+            # 一遍注册。按容器粒度记，不按 session 粒度——一个容器下同一个
+            # 用户的其它并发 session 用的是同一个 appmirrord 实例，重启对
+            # 它们的影响是一样的。
+            if boot_id and _appmirrord_boot_ids.get(key) != boot_id:
+                if key in _appmirrord_boot_ids:
+                    logger.info("appmirrord 实例已重启（boot_id 变化），清空缓存的 session token")
+                    _session_tokens.clear()
+                _appmirrord_boot_ids[key] = boot_id
         cache[key] = now + APPMIRRORD_ALIVE_TTL_SEC
 
     async def _publish_appmirrord_host_port(

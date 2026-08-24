@@ -34,10 +34,18 @@ def _mixin(**config: Any) -> DockerAppmirrordMixin:
     return m
 
 
-def _container(exec_exit_code: int | Exception = 0, host_port: int = 34567) -> Any:
+def _container(
+    exec_exit_code: int | Exception = 0,
+    host_port: int = 34567,
+    boot_id: str = "boot-1",
+) -> Any:
     """带调用计数的假容器；exec_exit_code 传异常时 exec_run 直接抛。
 
-    同时实现 reload()/attrs，供 _publish_appmirrord_host_port 使用。
+    同时实现 reload()/attrs，供 _publish_appmirrord_host_port 使用。健康探针
+    的 exec_run 现在会解析响应体里的 boot_id（见 _ensure_appmirrord_alive），
+    这里返回跟真实 /health 一致的 JSON 形状；同一个假容器多次调用
+    _ensure_appmirrord_alive 时 boot_id 保持不变，模拟"同一个 appmirrord
+    实例一直健康运行"。
     """
     calls: list[dict[str, Any]] = []
 
@@ -45,7 +53,8 @@ def _container(exec_exit_code: int | Exception = 0, host_port: int = 34567) -> A
         calls.append(kwargs)
         if isinstance(exec_exit_code, Exception):
             raise exec_exit_code
-        return SimpleNamespace(exit_code=exec_exit_code, output=b"")
+        body = f'{{"data":{{"ok":true,"boot_id":"{boot_id}"}}}}'.encode()
+        return SimpleNamespace(exit_code=exec_exit_code, output=body)
 
     def reload() -> None:
         pass
@@ -127,6 +136,43 @@ async def test_alive_check_republishes_endpoint_metadata_when_healthy() -> None:
     finally:
         port_file.unlink(missing_ok=True)
         user_port_file.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_alive_check_clears_cached_session_tokens_when_boot_id_changes() -> None:
+    """真实存在的坑（Codex review 指出）：appmirrord 自愈重启（或者二进制
+    升级触发的重启）之后，它进程内存里的 per-session token 登记表是空的，
+    但宿主侧 ensure_appmirrord_session_token 的缓存不知道这件事，会继续
+    拿着重启前缓存的旧值注入进 computer CLI，被新实例一律拒绝，"电脑镜像"
+    功能对这个 session 就此失效，直到宿主自己的进程也重启。验证：探活时
+    发现 boot_id 变了（同一个容器，前后两次探活拿到不同的值，模拟 appmirrord
+    在这中间重启过），应该清空缓存的 session token，逼下一次调用重新注册。"""
+    from blade_agent.host.sandbox import _docker_appmirrord as mod
+
+    mod._session_tokens.clear()
+    mod._appmirrord_boot_ids.clear()
+    mod._session_tokens["some-other-session"] = "stale-token"
+
+    m = _mixin()
+    _spy_ensure_appmirrord(m)
+    container = _container(exec_exit_code=0, boot_id="boot-before-restart")
+    await m._ensure_appmirrord_alive(container)
+    assert mod._session_tokens.get("some-other-session") == "stale-token", (
+        "第一次看到这个容器（之前没有记录过 boot_id），不应该当成重启处理"
+    )
+
+    # 强制让 TTL 过期，模拟下一次探活真的会再 exec 一次而不是命中缓存。
+    m._appmirrord_alive_until[
+        getattr(container, "id", None) or getattr(container, "short_id", "")
+    ] = 0.0
+    container2 = _container(exec_exit_code=0, boot_id="boot-after-restart")
+    container2.id = container.id
+    container2.short_id = container.short_id
+    await m._ensure_appmirrord_alive(container2)
+
+    assert "some-other-session" not in mod._session_tokens, (
+        "boot_id 变化说明 appmirrord 重启过，应该清空缓存的 session token"
+    )
 
 
 @pytest.mark.asyncio

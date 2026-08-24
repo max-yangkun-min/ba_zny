@@ -347,6 +347,17 @@ func handleRegisterSessionToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errInvalidRequest("session_id 和 token 都不能为空"))
 		return
 	}
-	registerSessionToken(req.SessionID, req.Token)
+	// registerSessionToken 不允许把一个已经登记过的 session 换成不同的值
+	// （见 auth.go 头注释）——这里返回 409 而不是静默成功或者报别的错误，
+	// 让调用方（正常情况下只有宿主侧，见 requireAuth 对这条路径的校验）
+	// 能明确分辨出"这个 session 已经有人登记过、且值不一样"这种情况，而不是
+	// 误以为自己这次登记生效了。
+	if !registerSessionToken(req.SessionID, req.Token) {
+		writeError(w, http.StatusConflict, &apiError{
+			Message: "这个 session 已经登记过不同的 token，拒绝覆盖",
+			Code:    "session_token_already_registered",
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"ok": true}})
 }
