@@ -77,10 +77,27 @@ def test_app_localhost_nginx_routes_published_apps_to_app_proxy() -> None:
     assert sandbox_idx < published_idx
 
 
+def test_app_localhost_nginx_routes_parent_app_domain_to_backend() -> None:
+    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
+
+    parent_idx = config.index("server_name app.ba.test;")
+    sandbox_idx = config.index(
+        r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-test\.app\.ba\.test$;"
+    )
+    published_idx = config.index(r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;")
+    parent_block = config[parent_idx:sandbox_idx]
+
+    assert parent_idx < published_idx
+    assert "proxy_pass http://blade_agent_backend;" in parent_block
+    assert "proxy_set_header Host $http_host;" in parent_block
+
+
 def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
 
-    sandbox_idx = config.index(r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-test\.app\.ba\.test$;")
+    sandbox_idx = config.index(
+        r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-test\.app\.ba\.test$;"
+    )
     published_idx = config.index(r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;")
     sandbox_block = config[sandbox_idx:published_idx]
     published_block = config[published_idx:]
