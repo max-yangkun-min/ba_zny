@@ -1347,6 +1347,44 @@ func TestBrowserWaitIgnoresIntentUpdateFailure(t *testing.T) {
 	}
 }
 
+func TestBrowserEvaluateForwardsScriptAndFormatsResult(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"result":      []any{"第一行", "第二行"},
+				"result_type": "object",
+			},
+		})
+	})
+
+	script := `return [...document.querySelectorAll("tr")].map(row => row.innerText)`
+	out, err := runBrowserForTest(t, server.URL, "browser", "evaluate", script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "evaluate" || got.Args["script"] != script {
+		t.Fatalf("unexpected request: %#v", got)
+	}
+	if !strings.Contains(out, "第一行") || !strings.Contains(out, "第二行") {
+		t.Fatalf("unexpected output: %q", out)
+	}
+}
+
+func TestBrowserEvaluateRequiresExactlyOneScript(t *testing.T) {
+	_, err := runBrowserForTest(t, "http://127.0.0.1:1", "browser", "evaluate")
+	if err == nil {
+		t.Fatal("expected missing script error")
+	}
+}
+
 func TestBrowserMissingSessionID(t *testing.T) {
 	t.Setenv("BLADE_API_URL", "http://127.0.0.1:1")
 	t.Setenv("BLADE_API_TOKEN", "test-token")

@@ -56,6 +56,7 @@ ALLOWED_ACTIONS = frozenset(
         "read",
         "click",
         "drag",
+        "evaluate",
         "select",
         "fill",
         "upload",

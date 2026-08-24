@@ -535,6 +535,44 @@ async def test_select_command_is_allowed_by_rest_handler(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_evaluate_command_is_allowed_by_rest_handler(monkeypatch) -> None:
+    manager = BrowserChannelManager()
+    sent: list[dict] = []
+
+    async def plugin_send(message: dict) -> None:
+        sent.append(message)
+        if message["type"] == "execute":
+            manager.resolve_result(
+                client,
+                message["id"],
+                {
+                    "ok": True,
+                    "data": {"result": "Example", "result_type": "string"},
+                    "error": None,
+                },
+            )
+
+    client = manager.register_client("u1", "ext-1", plugin_send)
+    await manager.bind(client, tab_id=7, session_id="sess-1")
+    monkeypatch.setattr(browser_routes, "get_engine", lambda: _FakeEngine({"sess-1": "u1"}))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(browser_manager=manager)))
+
+    body = await browser_routes.post_browser_command(
+        browser_routes.BrowserCommand(
+            session_id="sess-1",
+            action="evaluate",
+            args={"script": "return document.title"},
+        ),
+        request,
+        user_id="u1",
+    )
+
+    assert body["data"] == {"result": "Example", "result_type": "string"}
+    assert sent[0]["action"] == "evaluate"
+    assert sent[0]["args"]["script"] == "return document.title"
+
+
+@pytest.mark.asyncio
 async def test_fill_command_is_allowed_by_rest_handler(monkeypatch) -> None:
     manager = BrowserChannelManager()
     sent: list[dict] = []

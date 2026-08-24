@@ -87,6 +87,7 @@ func newBrowserCmd() *cobra.Command {
 		newBrowserReadCmd(),
 		newBrowserClickCmd(),
 		newBrowserDragCmd(),
+		newBrowserEvaluateCmd(),
 		newBrowserIntentCmd(),
 		newBrowserSelectCmd(),
 		newBrowserFillCmd(),
@@ -812,6 +813,8 @@ func defaultBrowserDescription(action string, args map[string]any) string {
 		return "点击页面元素"
 	case "drag":
 		return "拖动页面元素"
+	case "evaluate":
+		return "执行用户指定的网页脚本"
 	case "select":
 		if option := strings.TrimSpace(fmt.Sprint(args["option"])); option != "" && option != "<nil>" {
 			return "选择" + option
@@ -1370,6 +1373,54 @@ func newBrowserKeyCmd() *cobra.Command {
 	}
 	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
 	return c
+}
+
+func newBrowserEvaluateCmd() *cobra.Command {
+	var description string
+	c := &cobra.Command{
+		Use:   "evaluate <JavaScript>",
+		Short: "在当前绑定网页执行用户明确要求的 JavaScript",
+		Long: `在当前绑定网页的主执行上下文运行 JavaScript。
+
+仅当用户在当前任务中明确要求使用 JavaScript 时调用。脚本会包在 async 函数中，
+因此可以使用顶层 await；使用 return 返回需要输出的可 JSON 序列化结果。
+
+示例：
+  blade browser evaluate 'return document.title'
+  blade browser evaluate 'return [...document.querySelectorAll("table tr")].map(row => row.innerText)'`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cmdArgs := map[string]any{"script": args[0]}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("evaluate", cmdArgs)
+			if err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, func(any) string {
+				return formatBrowserEvaluateResult(resp.Data)
+			})
+		},
+	}
+	c.Flags().StringVar(&description, "description", "", "展示在页面上的本次脚本用途")
+	return c
+}
+
+func formatBrowserEvaluateResult(data map[string]any) string {
+	if data == nil || data["result_type"] == "undefined" {
+		return "undefined\n"
+	}
+	value, ok := data["result"]
+	if !ok {
+		return "undefined\n"
+	}
+	if text, ok := value.(string); ok {
+		return text + "\n"
+	}
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("%v\n", value)
+	}
+	return string(raw) + "\n"
 }
 
 func newBrowserScrollCmd() *cobra.Command {

@@ -25,6 +25,7 @@ import { executeClick, rejectIfBladeOverlayAt } from "./src/bg/actions/click.js"
 import { executeDrag } from "./src/bg/actions/drag.js";
 import { executeSelect, executeFill, executeChoose } from "./src/bg/actions/form.js";
 import { executeUpload } from "./src/bg/actions/upload.js";
+import { executeEvaluate } from "./src/bg/actions/evaluate.js";
 
 // 网页内 bot 面板发起的任务与 side panel 走完全相同的后端链路（同一 session、同一
 // engine.chat），只是复用 REST 适配层 /api/browser-extension/sessions/{id}/send。
@@ -1614,6 +1615,7 @@ async function runCommand(cmd) {
     case "read_page": return executeReadPage(tabId, args);
     case "click": return executeClick(tabId, args);
     case "drag": return executeDrag(tabId, args);
+    case "evaluate": return executeEvaluate(tabId, args);
     case "select": return executeSelect(tabId, args);
     case "fill": return executeFill(tabId, args);
     case "upload": return executeUpload(tabId, args);
