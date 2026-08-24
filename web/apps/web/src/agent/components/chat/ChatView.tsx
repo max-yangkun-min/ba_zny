@@ -34,6 +34,8 @@ const DeveloperMessageList = lazy(async () => {
   return { default: module.DeveloperMessageList }
 })
 
+const EMPTY_TURNS: never[] = []
+
 export interface ChatViewProps extends ChatViewCustomization {
   sessionId: string
   renderAttachments?: () => ReactNode
@@ -91,7 +93,7 @@ export function ChatView({
   const errorMessage = useSessionStore((s) => s.errorMessages[sessionId])
   const isLoadingHistory = useIsSessionHistoryLoading(sessionId)
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
-  const turns = useChatStore((s) => s.turns[sessionId] ?? [])
+  const turns = useChatStore((s) => s.turns[sessionId] ?? EMPTY_TURNS)
   const acceptedRunVersion = useChatStore((s) => s.acceptedRunVersion[sessionId] ?? 0)
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
