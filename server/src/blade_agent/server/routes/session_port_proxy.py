@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import logging
 import os
+import time
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import httpx
+import jwt
 import websockets
 from fastapi import (
     APIRouter,
@@ -17,8 +20,14 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from starlette.background import BackgroundTask
-from starlette.responses import HTMLResponse, Response, StreamingResponse
+from starlette.responses import (
+    HTMLResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 
+from blade_agent.host import app_domain
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request, get_auth
 from blade_agent.server.deps import (
@@ -128,15 +137,13 @@ async def _resolve_published_port(label: str) -> int:
 
 
 # --------------------------------------------------------------------------
-# 子域登录:未登录浏览器访问 → 302 到 SDK 登录端点(/api/auth/login),由它按当前子域
-# host 拼 redirect_uri、跳 Casdoor;Casdoor 已有会话则静默回 code → 回调种该子域自己
-# host-only 的 cookie(跟 agent/hub 各站独立 cookie 完全一致,靠 Casdoor SSO 无缝)。
-# 这些 /api/auth/* 路径由 nginx 直接转到 BA 真路由(不进 /app-proxy,见 app-localhost.conf)。
-# 转发给上游 app 时会把这个 cookie 剥掉——app 永远看不到 blade 凭据(见 _strip_auth_cookie)。
+# 子域登录:未登录浏览器访问 → 父域首页 http://app.ba.test/?redirect=...。
+# 父域首页自己作为 OAuth redirect_uri,OAuth 回来后在 app.ba.test 补写
+# Domain=<BLADE_APP_DOMAIN> 的平台 cookie,再跳回原子域。转发给上游 app 时会把这些
+# cookie 剥掉——app 永远看不到 blade 凭据(见 _strip_auth_cookie)。
 # --------------------------------------------------------------------------
 
-# SDK 认证路由前缀(app.py: include_router(auth.router, prefix="/api/auth"))。登录端点
-# 是 /api/auth/login,接受 ?next= 决定登录后回跳到哪。
+# SDK 认证路由前缀(app.py: include_router(auth.router, prefix="/api/auth"))。
 _SDK_LOGIN_PATH = "/api/auth/login"
 _APP_DOMAIN_MARKER = ".app."
 
@@ -145,16 +152,27 @@ def _auth_cookie_name() -> str:
     return get_auth().config.cookie.name
 
 
+def _auth_cookie_names() -> set[str]:
+    names = {_auth_cookie_name()}
+    try:
+        refresh_name = get_auth().config.cookie.refresh_name
+    except Exception:
+        refresh_name = ""
+    if refresh_name:
+        names.add(refresh_name)
+    return names
+
+
 def _strip_auth_cookie(cookie_header: str) -> str:
     """把 blade 鉴权 cookie 从转发给上游 app 的 Cookie 头里删掉,别的 cookie 原样保留。
-    上游 app 是不可信代码,不能让它看到我们种在子域上的会话 JWT。"""
+    上游 app 是不可信代码,不能让它看到我们种在父域上的平台凭据。"""
     if not cookie_header:
         return ""
-    name = _auth_cookie_name()
+    names = _auth_cookie_names()
     kept = [
         part.strip()
         for part in cookie_header.split(";")
-        if part.strip() and part.strip().split("=", 1)[0].strip() != name
+        if part.strip() and part.strip().split("=", 1)[0].strip() not in names
     ]
     return "; ".join(kept)
 
@@ -184,48 +202,216 @@ def _is_app_subdomain_request(request: Request) -> bool:
     return _APP_DOMAIN_MARKER in hostname
 
 
+def _is_app_parent_domain_request(request: Request) -> bool:
+    configured = _configured_app_domain_parts()
+    if configured is None:
+        return False
+    domain_host, domain_port = configured
+    host_header = request.headers.get("host", "")
+    try:
+        parsed = urlsplit(f"//{host_header}")
+    except ValueError:
+        return False
+    if (parsed.hostname or "").lower() != domain_host:
+        return False
+    if domain_port is not None and parsed.port != domain_port:
+        return False
+    return True
+
+
+def _external_origin(request: Request) -> str:
+    host = request.headers.get("host", "")
+    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme
+    return f"{scheme}://{host}"
+
+
+def _configured_app_domain_parts() -> tuple[str, int | None] | None:
+    domain = app_domain.app_domain()
+    if domain is None:
+        return None
+    try:
+        parsed = urlsplit(f"//{domain}")
+    except ValueError:
+        return None
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        return None
+    return hostname, parsed.port
+
+
+def _is_allowed_app_redirect(redirect_url: str) -> bool:
+    configured = _configured_app_domain_parts()
+    if configured is None:
+        return False
+    domain_host, domain_port = configured
+    try:
+        parsed = urlsplit(redirect_url)
+    except ValueError:
+        return False
+    if parsed.scheme != (app_domain.app_scheme() or "http"):
+        return False
+    hostname = (parsed.hostname or "").lower()
+    if hostname != domain_host and not hostname.endswith(f".{domain_host}"):
+        return False
+    if domain_port is not None and parsed.port != domain_port:
+        return False
+    return True
+
+
+def _app_auth_broker_url(request: Request, redirect_url: str) -> str | None:
+    configured = _configured_app_domain_parts()
+    if configured is None:
+        return None
+    domain_host, domain_port = configured
+    scheme = (
+        app_domain.app_scheme()
+        or request.headers.get("x-forwarded-proto")
+        or request.url.scheme
+    )
+    host = domain_host if domain_port is None else f"{domain_host}:{domain_port}"
+    return f"{scheme}://{host}/?{urlencode({'redirect': redirect_url})}"
+
+
+def _token_max_age_seconds(token: str | None) -> int | None:
+    if not token:
+        return None
+    try:
+        claims = jwt.decode(token, options={"verify_signature": False})
+    except jwt.PyJWTError:
+        return None
+    exp = claims.get("exp") if isinstance(claims, dict) else None
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        return None
+    remaining = int(exp - time.time())
+    return remaining if remaining > 0 else None
+
+
+def _set_parent_cookie(
+    response: Response,
+    *,
+    key: str,
+    value: str,
+    max_age: int | None,
+) -> None:
+    configured = _configured_app_domain_parts()
+    if configured is None:
+        return
+    domain_host, _ = configured
+    cookie = get_auth().config.cookie
+    response.set_cookie(
+        key=key,
+        value=value,
+        max_age=max_age,
+        httponly=True,
+        path="/",
+        samesite=cookie.same_site,
+        secure=cookie.secure,
+        domain=domain_host,
+    )
+
+
+def _set_parent_session_cookies(response: Response, token_set) -> None:
+    cookie = get_auth().config.cookie
+    _set_parent_cookie(
+        response,
+        key=cookie.name,
+        value=token_set.access_token,
+        max_age=token_set.expires_in or _token_max_age_seconds(token_set.access_token),
+    )
+    if token_set.refresh_token:
+        _set_parent_cookie(
+            response,
+            key=cookie.refresh_name,
+            value=token_set.refresh_token,
+            max_age=cookie.refresh_max_age_seconds,
+        )
+
+
+def _clear_parent_session_cookies(response: Response) -> None:
+    configured = _configured_app_domain_parts()
+    if configured is None:
+        return
+    domain_host, _ = configured
+    cookie = get_auth().config.cookie
+    for key in (cookie.name, cookie.refresh_name):
+        if not key:
+            continue
+        response.delete_cookie(
+            key=key,
+            path="/",
+            domain=domain_host,
+            secure=cookie.secure,
+            httponly=True,
+            samesite=cookie.same_site,
+        )
+        response.delete_cookie(
+            key=key,
+            path="/",
+            secure=cookie.secure,
+            httponly=True,
+            samesite=cookie.same_site,
+        )
+
+
+def _app_auth_broker_callback_url(request: Request, redirect: str) -> str:
+    return f"{_external_origin(request)}/?{urlencode({'redirect': redirect})}"
+
+
+def _app_auth_sdk_login_url(request: Request, redirect: str) -> str:
+    next_url = _app_auth_broker_callback_url(request, redirect)
+    return f"{_SDK_LOGIN_PATH}?next={quote(next_url, safe='')}"
+
+
 def _login_challenge(request: Request, next_url: str) -> Response:
     """浏览器未登录:给一个「需要登录」提示页 + 一个「登录」按钮。
     用户点按钮后去当前 host 自己的 /api/auth/login 完成登录。
     非浏览器(XHR/API)不给页面,仍回 401,让调用方自己处理。"""
     if not _wants_html(request):
         raise HTTPException(401, "Unauthorized")
-    encoded_next = quote(next_url, safe="")
-    login_url = f"{_SDK_LOGIN_PATH}?next={encoded_next}"
+    broker_url = (
+        _app_auth_broker_url(request, next_url)
+        if _is_allowed_app_redirect(next_url)
+        else None
+    )
+    if broker_url is None:
+        encoded_next = quote(next_url, safe="")
+        login_url = f"{_SDK_LOGIN_PATH}?next={encoded_next}"
+    else:
+        login_url = broker_url
     auto_login_script = ""
-    if _is_app_subdomain_request(request):
-        auto_key = quote(f"blade-app-login-auto:{next_url}", safe="")
+    if broker_url is not None and _is_app_subdomain_request(request):
         auto_login_script = (
             "<script>"
             "(function(){"
-            f"var key='{auto_key}';"
-            "try{"
-            "if(window.sessionStorage&&sessionStorage.getItem(key)==='1')return;"
-            "if(window.sessionStorage)sessionStorage.setItem(key,'1');"
-            "}catch(e){}"
-            "window.setTimeout(function(){"
+            "var tries=0;"
+            "function go(){"
             "var link=document.getElementById('login-link');"
-            "if(!link)return;"
-            "if(window.self!==window.top){link.target='_blank';return;}"
+            "if(!link){if(tries++<5)window.setTimeout(go,50);return;}"
+            "try{"
+            "if(window.self!==window.top){window.top.location.href=link.href;return;}"
             "window.location.replace(link.href);"
-            "},200);"
+            "}catch(e){link.target='_blank';}"
+            "}"
+            "if(document.readyState==='loading'){"
+            "document.addEventListener('DOMContentLoaded',function(){window.setTimeout(go,0);},{once:true});"
+            "}else{window.setTimeout(go,0);}"
             "})();"
             "</script>"
         )
     html = (
         '<!doctype html><html lang="zh"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        "<title>需要登录</title></head>"
+        "<title>需要授权</title></head>"
         '<body style="font-family:system-ui,-apple-system,sans-serif;color:#1f2937;'
         "display:flex;min-height:100vh;align-items:center;justify-content:center;"
         'margin:0;background:#f9fafb">'
         '<div style="text-align:center;max-width:26rem;padding:2rem">'
-        '<h1 style="font-size:1.25rem;margin:0 0 .5rem">访问此页面需要登录</h1>'
+        '<h1 style="font-size:1.25rem;margin:0 0 .5rem">访问此页面需要授权</h1>'
         '<p style="color:#6b7280;line-height:1.7;margin:0 0 1.5rem">'
-        "登录后即可访问该应用。</p>"
-        f'<a id="login-link" href="{login_url}" style="display:inline-block;padding:.6rem 1.6rem;'
+        "登录一次授权后即可访问该应用</p>"
+        f'<a id="login-link" href="{html_lib.escape(login_url, quote=True)}" style="display:inline-block;padding:.6rem 1.6rem;'
         "background:#2563eb;color:#fff;text-decoration:none;border-radius:.5rem;"
-        'font-size:.95rem">登录</a>'
+        'font-size:.95rem">点击授权</a>'
         f"</div>{auto_login_script}</body></html>"
     )
     return HTMLResponse(html, status_code=401)
@@ -267,7 +453,63 @@ async def _proxy_gate(
     return auth, None
 
 
-def _request_headers(request: Request, *, preserve_public_host: bool = False) -> dict[str, str]:
+@router.get("/app-auth/root")
+async def app_auth_root(
+    request: Request,
+    redirect: str | None = None,
+) -> Response:
+    if not _is_app_parent_domain_request(request):
+        raise HTTPException(404, "Not Found")
+    if redirect is None:
+        raise HTTPException(400, "redirect is required")
+    if not _is_allowed_app_redirect(redirect):
+        raise HTTPException(400, "redirect origin is not allowed")
+    try:
+        auth = await authenticate_request(request)
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            raise
+        return RedirectResponse(
+            _app_auth_sdk_login_url(request, redirect), status_code=302
+        )
+    if not auth.token:
+        raise HTTPException(401, "Unauthorized")
+    cookie = get_auth().config.cookie
+    token_set = type(
+        "AppAuthTokenSet",
+        (),
+        {
+            "access_token": auth.token,
+            "refresh_token": request.cookies.get(cookie.refresh_name),
+            "expires_in": _token_max_age_seconds(auth.token),
+        },
+    )()
+    response = RedirectResponse(redirect, status_code=302)
+    _set_parent_session_cookies(response, token_set)
+    return response
+
+
+@router.api_route("/app-auth/logout", methods=["GET", "POST"])
+async def app_auth_logout(
+    request: Request,
+    redirect: str | None = None,
+) -> Response:
+    if not _is_app_parent_domain_request(request):
+        raise HTTPException(404, "Not Found")
+    if redirect is not None and not _is_allowed_app_redirect(redirect):
+        raise HTTPException(400, "redirect origin is not allowed")
+    response: Response
+    if redirect:
+        response = RedirectResponse(redirect, status_code=302)
+    else:
+        response = Response(status_code=204)
+    _clear_parent_session_cookies(response)
+    return response
+
+
+def _request_headers(
+    request: Request, *, preserve_public_host: bool = False
+) -> dict[str, str]:
     headers: dict[str, str] = {}
     for key, value in request.headers.items():
         lower = key.lower()
@@ -293,7 +535,7 @@ def _set_cookie_values(headers: httpx.Headers) -> list[str]:
 def _is_platform_set_cookie(value: str) -> bool:
     first = value.split(";", 1)[0]
     name = first.split("=", 1)[0].strip()
-    return name == _auth_cookie_name()
+    return name in _auth_cookie_names()
 
 
 def _response_headers_for_app_proxy(headers: httpx.Headers) -> dict[str, str]:
@@ -344,7 +586,9 @@ async def _forward_http(
         req = _client.build_request(
             request.method,
             target,
-            headers=_request_headers(request, preserve_public_host=preserve_public_host),
+            headers=_request_headers(
+                request, preserve_public_host=preserve_public_host
+            ),
             content=request.stream(),
         )
         resp = await _client.send(req, stream=True)
@@ -514,11 +758,15 @@ async def _proxy_published_app(request: Request, label: str, path: str) -> Respo
             raise
         if exc.status_code == 404:
             return _friendly_error(
-                request, 404, "应用不存在或已下线",
+                request,
+                404,
+                "应用不存在或已下线",
                 "没有找到这个应用，它可能尚未发布，或者已经下线。",
             )
         return _friendly_error(
-            request, exc.status_code, "应用暂时无法访问",
+            request,
+            exc.status_code,
+            "应用暂时无法访问",
             "可能是服务未启动或异常退出。请让智能体进行排查或重启后再访问。",
         )
     return await _forward_http(request, port, path, preserve_public_host=True)

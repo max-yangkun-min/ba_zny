@@ -12,7 +12,7 @@ import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import { useMessagePin } from "@blade-hq/agent-react"
-import { useChatStore } from "../../stores/chat-store"
+import { useChatStore, type AgentLoopInfo } from "../../stores/chat-store"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { isErrorMessage, isUserMessage } from "./UserMessageBubble"
@@ -26,6 +26,9 @@ import { ContextCard } from "./ContextCard"
 import { formatToolName, getToolDescription, getToolTone } from "./display-utils"
 import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
 import { MarkdownContent } from "../markdown/MarkdownContent"
+
+// zustand v5 用 Object.is 比较快照，selector 每次返回新对象会导致无限重渲染。
+const EMPTY_AGENT_LOOPS: Record<string, AgentLoopInfo> = {}
 
 // 只有真实存在交互提问时才加载题卡及其工具渲染依赖。
 const QuestionBlock = lazy(async () => {
@@ -251,7 +254,7 @@ export function LiteMessageList({
   const stickToBottomRef = useRef(true)
   const scrollFrameRef = useRef<number | null>(null)
   const showContexts = true
-  const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? {})
+  const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const rows = useMemo(
     () =>
