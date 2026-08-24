@@ -18,11 +18,11 @@ flowchart TB
     E --> A
 ```
 
-壳只做三件事：加载 URL、桥接原生能力、处理生命周期。**任何业务逻辑都不进壳**，这样壳的发版频率极低，iOS 无法自升级这个限制才不会成为负担。
+壳只做三件事：加载 URL、桥接原生能力、处理生命周期。**任何业务逻辑都不进壳**，这样壳的发版频率极低。
 
 ### 为什么不是 PWA
 
-Service Worker 要求 secure context，当前后端是明文 HTTP，PWA 无法注册，不构成可选项。即便两周后切到 HTTPS，原生壳在 iOS 推送、登录态保持、可控升级提示这几项上仍不可替代。
+Service Worker 要求 secure context，当前后端是明文 HTTP，PWA 无法注册，不构成可选项。即便两周后切到 HTTPS，原生壳在 iOS 推送、登录态保持这些方面仍不可替代。
 
 ## 目录结构
 
@@ -103,58 +103,13 @@ day:19000 callback → day:8020 callback`；如果只放行 Blade 域名，飞�
 | 文件选择 | WKWebView 原生支持；Android 需 `onShowFileChooser` | Capacitor 默认已处理 |
 | `blob:` 下载 | Android `DownloadListener` 抓不到 `blob:` URL。**这一项与 HTTPS 无关，切换后依然存在** | **本期不做**，见「已知限制」 |
 
-壳内唯一需要的适配是 `apps/web/src/lib/native-shell.ts`：通过 Capacitor 注入的 `window.Capacitor` 全局对象访问插件，不给 `apps/web` 增加 `@capacitor/*` 依赖，浏览器里是空操作。它负责两件事：后台超时回前台重载、壳版本提示。
+壳内唯一需要的适配是 `apps/web/src/lib/native-shell.ts`：通过 Capacitor 注入的 `window.Capacitor` 全局对象访问插件，不给 `apps/web` 增加 `@capacitor/*` 依赖，浏览器里是空操作。它负责后台超时回前台重载。
 
-## 升级机制
-
-分两层，第一层已经就绪，第二层要新建。
-
-### 第一层：前端资源（两端相同，已就绪）
+## 前端更新机制
 
 壳加载远程页面，后端发版即生效。`server/app.py:132-133` 已配置正确的缓存策略（`index.html` 为 `no-cache`，hash 资源为 `immutable`），无需改动。
 
-壳需补一项：监听 Capacitor 的 `appStateChange`，后台停留超过阈值后回前台时 reload，避免用户长期挂在旧版前端。
-
-### 第二层：壳自身
-
-新增接口（**不改动 `GET /api/version`**，该接口有既定契约且在鉴权白名单中）：
-
-```
-GET /api/mobile/release   （无需鉴权）
-{
-  "android": { "version": "1.0.0", "url": "...", "sha256": "..." },
-  "ios":     { "min_version": "1.0.0" }
-}
-```
-
-| 平台 | 行为 |
-|---|---|
-| Android | 比对版本，有新版时弹出带「下载」按钮的提示，点击后由系统下载管理器接手 |
-| iOS | 无法自升级。版本低于 `min_version` 时展示不可关闭的提示，引导前往 TestFlight |
-
-### 安卓用户的升级路径
-
-**主路径**：App 内提示 → 点「下载」→ 系统通知栏显示进度 → 下载完点一下即安装。全程在手机上完成，不需要电脑。
-
-实现上只需给 WebView 设 `DownloadListener`，把下载请求转交 `DownloadManager`（`MainActivity.java`，约 20 行）。关键收益是：**发起安装的是下载管理器这个系统组件，不是本应用，所以不需要 `REQUEST_INSTALL_PACKAGES` 权限**。用户只要在系统提示时允许下载管理器安装一次，之后每次更新都不再需要授权。
-
-**兜底路径**：`GET /api/mobile/latest.apk` 永远指向当前最新包。存成手机书签，任何时候用浏览器打开就能下载——App 白屏、崩溃、版本太旧连不上时仍然可用。前端提示里的下载按钮也走这个固定地址而非清单里的具体文件名，这样即使那段前端代码是旧版本，拿到的也始终是最新包。
-
-### 签名是这套机制的前提
-
-Android 不允许不同签名的包覆盖安装。签名一变，所有用户都得先卸载（丢登录态、重走安装授权）。因此：
-
-- 签名凭据放在本机 `~/.blade-mobile/`，由 `~/.gradle/gradle.properties` 注入，**不入库**
-- `build.gradle` 在没有凭据的环境（如 CI）仍能构建 unsigned 包，不直接失败
-- **这把密钥必须长期备份**，丢失等同于所有用户被迫卸载重装
-
-**不做 App 内下载与安装。** Android 覆盖安装会强制校验签名一致，中间人替换的包根本装不上，比自己算 SHA256 更强；而「下载 → 校验 → 拉起安装器」这套原生代码会让壳变厚、改一次就要重新发包，与「壳做薄」直接冲突。因此也不需要 `REQUEST_INSTALL_PACKAGES` 权限。
-
-发布清单仍声明 SHA256，供人工核对。发布用 `web/apps/mobile/scripts/publish-android.sh <版本号>`，它负责校验版本一致、复制安装包、计算摘要、写 `release.json`。
-
-**发布目录按服务进程的工作目录解析**（`data/mobile-releases/`，容器里即 `/app/data/mobile-releases`），与 `FRONTEND_CONFIG_DIR` 同款。不能用源码相对路径——那会指向镜像里不存在的位置，导致部署后接口永远返回 null。目录不入库。
-
-**APK 的原生版本号必须随发布号变化**：构建时用 `-PbladeVersionName=<版本> -PbladeVersionCode=<递增整数>` 注入。否则 `App.getInfo()` 一直报旧版，升级提示会无限重复；发布脚本会校验并拦下这种情况。
+壳监听 Capacitor 的 `appStateChange`，后台停留超过阈值后回前台时 reload，避免用户长期挂在旧版前端。
 
 ## iOS 推送 **（本期不做，延后）**
 
@@ -206,8 +161,6 @@ push_devices: id, user_id, platform, token, created_at, updated_at
 ### 面板内容
 
 ```
-可用
-  连接到手机            → 展开 Android 二维码 + 安装步骤；iOS 走文字说明
 即将支持
   连接到我的电脑         [敬请期待]
   连接代码仓库           [敬请期待]   副标题：GitHub / GitLab / Gitea
@@ -218,13 +171,7 @@ push_devices: id, user_id, platform, token, created_at, updated_at
 
 ### 不进 SDK
 
-本入口引导下载 Blade 官方 App，属于内置产品的自有入口。第三方通过 `agent-react` 嵌入聊天组件时，不应在其产品中出现此内容。因此只实现在 `web/apps/web/`，`web/packages/agent-react/src/components/ChatInput.tsx` 不同步。
-
-这是对 CLAUDE.md「新增共享能力先做进 SDK」的一处有意偏离，理由如上。若将来「连接代码仓库/飞书」成为平台级能力，届时应将连接框架下沉到 SDK、条目做成可注入，内置 Web 注入「下载 App」这一项。
-
-### 二维码
-
-本地生成，不依赖外部服务或 CDN（离线部署约束）。引入 `qrcode` 类库。
+这些条目尚未开放，只用于展示内置产品未来可能支持的连接方向，因此暂时只实现在 `web/apps/web/`。实际开放共享能力时，应先将连接框架下沉到 SDK、条目做成可注入。
 
 ## 覆盖面
 
@@ -233,12 +180,11 @@ push_devices: id, user_id, platform, token, created_at, updated_at
 | 检查项 | 结论 |
 |---|---|
 | 谁调用 `ChatInput` | `ChatView`、`SessionDetail`、`AppDevPage`、ship-attack 全家、**`MobileChatPage`** |
-| 手机端会不会看到连接入口 | **会**。`MobileChatPage.tsx:54` 直接使用完整 `ChatInput`，新按钮会自动出现。必须按需求 6.6 显式隐藏「连接到手机」 |
+| 手机端会不会看到连接入口 | `MobileChatPage` 直接使用完整 `ChatInput`；当前条目均未开放，因此继续在手机端隐藏整个入口 |
 | 两份平行聊天 UI | `agent-react` 有独立 `ChatInput`，本次有意不同步，理由见上 |
 | **`agent/` 层的第三个消费者** | `browser-extension` 通过 `#blade-agent-ui` 别名直接编译 `apps/web/src/agent/`，但该别名**只映射 `src/agent/`**。因此 `agent/` 下不得反向依赖 `@/components/`、`@/hooks/`（现状是 0 处引用）。连接入口据此改为放在 `agent/components/chat/` 并只用内部依赖 |
 | REST 与 Socket.IO 两条路径 | 推送触发点在 Socket.IO 侧；REST 侧无对应场景 |
 | 流式与历史两条通道 | 本次不改变事件序列与渲染结果，不涉及 |
-| 生成的 REST 类型 | 新增 `/api/mobile/release` 与 device token 接口后需跑 `pnpm gen:types:check` |
 | 移动端样式 | `app.css` 的 `chat-compact` / `mobile-input-compact` 会作用到新按钮，需实际验证尺寸 |
 
 ## 测试策略
@@ -254,7 +200,6 @@ push_devices: id, user_id, platform, token, created_at, updated_at
 ## 安全考虑
 
 - **明文传输**：两周内 token 与会话内容在公网明文传输，团队已知悉并接受。切 HTTPS 后自动消除
-- **安装包完整性**：靠 Android 的签名校验兜底——覆盖安装时系统强制要求签名一致，被替换的包装不上。首次安装（扫码）仍有明文链路风险，切 HTTPS 后消除；发布清单里的 SHA256 供人工核对
 - **签名密钥**：Android 签名密钥必须妥善备份，丢失后所有用户需卸载重装
 - **明文例外范围**：Android 与 iOS 的明文放行都限定到单个域名，不做全局放开
 - **device token**：与 user_id 绑定，跨用户隔离沿用现有鉴权
@@ -264,7 +209,6 @@ push_devices: id, user_id, platform, token, created_at, updated_at
 | 限制 | 影响 | 处理 |
 |---|---|---|
 | HarmonyOS NEXT 装不了 APK | 华为新机同事无法使用 App | 走手机浏览器 |
-| 国内 Android 安装摩擦 | 小米浏览器拦 APK、纯净模式、未知来源授权 | 二维码落地页写明步骤；提示不要用微信扫码 |
 | TestFlight 构建 90 天过期 | 到期后 App 打不开 | 需要定期重传，设日历提醒 |
 | iOS 在离线部署环境不可用 | TestFlight 需要外网 | 本次为公网内测，不受影响；对外说明时需注明 |
 | Android 无推送 | 与 iOS 体验不对等 | 推送整体延后 |

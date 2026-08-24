@@ -7,12 +7,8 @@ android {
         applicationId "cn.com.bladeai.agent"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        // 由构建命令注入，与发布清单里的版本保持一致：
-        //   ./gradlew assembleRelease -PbladeVersionName=1.0.1 -PbladeVersionCode=2
-        // 不注入时用占位值。若原生版本不随发布号变化，App.getInfo() 会一直报旧版，
-        // 升级提示就会无限重复出现。
-        versionCode project.hasProperty("bladeVersionCode") ? bladeVersionCode.toInteger() : 1
-        versionName project.hasProperty("bladeVersionName") ? bladeVersionName : "1.0"
+        versionCode 1
+        versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

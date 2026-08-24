@@ -1,15 +1,10 @@
 package cn.com.bladeai.agent;
 
-import android.app.DownloadManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
-import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
-import android.webkit.URLUtil;
-import android.widget.Toast;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -36,46 +31,6 @@ public class MainActivity extends BridgeActivity implements SensorEventListener 
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
-        setupDownloadListener();
-    }
-
-    /**
-     * 把 WebView 里的下载请求转交系统下载管理器。
-     *
-     * WebView 默认不处理下载，点安装包链接毫无反应。转交之后由系统负责下载与通知，
-     * 用户在通知栏点一下就能安装——而且发起安装的是下载管理器这个系统组件，不是本应用，
-     * 所以不需要申请 REQUEST_INSTALL_PACKAGES 这个敏感权限。
-     *
-     * 注意 blob: URL 到不了这里（WebView 不会为它回调），文件下载的限制见 spec。
-     */
-    private void setupDownloadListener() {
-        getBridge()
-            .getWebView()
-            .setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
-                try {
-                    String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
-                    DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-                    request.setTitle(fileName);
-                    // mimeType 决定通知栏点击后能否直接拉起安装器，不能省
-                    request.setMimeType(mimeType);
-                    request.setNotificationVisibility(
-                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                    );
-                    request.setDestinationInExternalPublicDir(
-                        Environment.DIRECTORY_DOWNLOADS, fileName
-                    );
-
-                    DownloadManager manager =
-                        (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-                    if (manager == null) {
-                        return;
-                    }
-                    manager.enqueue(request);
-                    Toast.makeText(this, "开始下载 " + fileName, Toast.LENGTH_SHORT).show();
-                } catch (Exception error) {
-                    Toast.makeText(this, "下载失败：" + error.getMessage(), Toast.LENGTH_LONG).show();
-                }
-            });
     }
 
     @Override

@@ -1,18 +1,4 @@
-import { ChevronDown, FolderGit2, MessageSquare, Monitor, Plug, Smartphone } from "lucide-react"
-import { QRCodeSVG } from "qrcode.react"
-import { useRef, useState } from "react"
-import { apiFetch, getBaseUrl } from "../../api/client"
-
-type AndroidRelease = {
-  version: string | null
-  url: string
-  sha256: string | null
-}
-
-type MobileRelease = {
-  android: AndroidRelease | null
-  ios: { min_version?: string; testflight_url?: string } | null
-}
+import { FolderGit2, MessageSquare, Monitor, Plug } from "lucide-react"
 
 const COMING_SOON: Array<{
   icon: typeof Monitor
@@ -24,11 +10,6 @@ const COMING_SOON: Array<{
   { icon: MessageSquare, label: "连接飞书" },
 ]
 
-function toAbsoluteUrl(path: string): string {
-  // 二维码要被手机扫，必须是完整地址；getBaseUrl() 为空时退回当前页面来源
-  return new URL(path, getBaseUrl() || window.location.origin).toString()
-}
-
 /**
  * 输入框工具条的「连接」入口。
  *
@@ -37,39 +18,11 @@ function toAbsoluteUrl(path: string): string {
  * `src/agent/`，反向依赖 `@/components/` 会让扩展编译不过。
  *
  * 手机端整个入口隐藏（`hidden md:flex`，断点与 `useIsMobile` 的 767px 对齐）：
- * 「连接到手机」在手机上是自指的，去掉后剩下全是「敬请期待」，占位没有价值。
+ * 当前条目都还未开放，在空间紧张的移动端工具条里没有展示价值。
  */
 export function ConnectButton() {
-  const detailsRef = useRef<HTMLDetailsElement>(null)
-  const [phoneExpanded, setPhoneExpanded] = useState(false)
-  const [release, setRelease] = useState<MobileRelease | null>(null)
-  const [loadFailed, setLoadFailed] = useState(false)
-  const [loaded, setLoaded] = useState(false)
-
-  const loadRelease = async () => {
-    try {
-      setRelease(await apiFetch<MobileRelease>("/api/mobile/release"))
-    } catch {
-      // 接口不可用时不阻断面板，下面按「安装包准备中」降级展示
-      setLoadFailed(true)
-    } finally {
-      setLoaded(true)
-    }
-  }
-
-  const android = release?.android ?? null
-  const testflightUrl = release?.ios?.testflight_url
-
   return (
-    <details
-      ref={detailsRef}
-      className="relative hidden md:block"
-      onToggle={(event) => {
-        if (event.currentTarget.open && !loaded) {
-          void loadRelease()
-        }
-      }}
-    >
+    <details className="relative hidden md:block">
       <summary
         aria-label="连接"
         title="连接"
@@ -79,66 +32,7 @@ export function ConnectButton() {
       </summary>
 
       <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(340px,calc(100vw-2rem))] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
-        <div className="px-3 pt-1 pb-1 text-[10px] text-[hsl(var(--muted-foreground))]">可用</div>
-
-        <button
-          type="button"
-          onClick={() => setPhoneExpanded((value) => !value)}
-          // w-full：button 宽度按 fit-content 算，不加会被内容顶出弹层
-          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-        >
-          <Smartphone size={14} className="shrink-0" />
-          <span className="flex-1 truncate">连接到手机</span>
-          <ChevronDown
-            size={12}
-            className={`shrink-0 transition-transform ${phoneExpanded ? "rotate-180" : ""}`}
-          />
-        </button>
-
-        {phoneExpanded ? (
-          <div className="mx-3 mb-2 rounded border border-[hsl(var(--border))] p-3">
-            {!loaded ? (
-              <div className="text-[hsl(var(--muted-foreground))]">正在读取安装包信息…</div>
-            ) : android ? (
-              <div className="flex flex-col items-center gap-2">
-                {/* 二维码需要白底才能被稳定识别，深色主题下不能透传背景 */}
-                <div className="rounded bg-white p-2">
-                  <QRCodeSVG value={toAbsoluteUrl(android.url)} size={132} />
-                </div>
-                <div className="text-[hsl(var(--muted-foreground))]">
-                  安卓手机扫码下载{android.version ? ` · ${android.version}` : ""}
-                </div>
-                <ol className="w-full list-decimal space-y-0.5 pl-4 text-[hsl(var(--muted-foreground))]">
-                  <li>用系统相机或浏览器扫码，不要用微信扫</li>
-                  <li>下载后按提示允许「安装未知应用」</li>
-                  <li>小米需关闭「安装监控」，华为需关闭「纯净模式」</li>
-                </ol>
-              </div>
-            ) : (
-              <div className="text-[hsl(var(--muted-foreground))]">
-                {loadFailed ? "暂时读取不到安装包信息" : "安卓安装包准备中"}
-              </div>
-            )}
-
-            <div className="mt-3 border-t border-[hsl(var(--border))] pt-2 text-[hsl(var(--muted-foreground))]">
-              iPhone 用户：
-              {testflightUrl ? (
-                <a
-                  href={testflightUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline underline-offset-2"
-                >
-                  通过 TestFlight 安装
-                </a>
-              ) : (
-                "请联系管理员通过 TestFlight 邀请安装"
-              )}
-            </div>
-          </div>
-        ) : null}
-
-        <div className="px-3 pt-2 pb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
+        <div className="px-3 pt-1 pb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
           即将支持
         </div>
 

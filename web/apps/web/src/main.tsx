@@ -29,7 +29,7 @@ import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-project"
 import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
 import { APP_VERSION } from "./lib/app-version"
-import { checkForAppUpdate, setupNativeShell } from "./lib/native-shell"
+import { setupNativeShell } from "./lib/native-shell"
 import { initializePlatformEndpoints } from "./lib/platform-endpoints"
 import { useRenderModeStore } from "./stores/render-mode-store"
 
@@ -231,8 +231,6 @@ const initialAnalyticsGeneration = setAnalyticsLoading()
 waitForConfig()
   .then(() => {
     void loadRuntimeConfig(currentBackendUrl, initialAnalyticsGeneration)
-    // 放在配置就绪后：版本检查要走 BladeClient，需要 baseUrl 已确定
-    void checkForAppUpdate()
   })
   .finally(() => {
     useConfigStore.subscribe((state) => {

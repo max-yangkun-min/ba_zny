@@ -80,7 +80,6 @@ from .routes import (
     health,
     market_publish,
     memories,
-    mobile,
     observability,
     payload_logs,
     published_apps,
@@ -858,7 +857,6 @@ def create_app(
     app.include_router(config.router)
     app.include_router(endpoints.router)
     app.include_router(health.router)
-    app.include_router(mobile.router)
     app.include_router(auth.router, prefix="/api/auth")
     app.include_router(extension_auth.router)
     app.include_router(sdk_auth.router)
