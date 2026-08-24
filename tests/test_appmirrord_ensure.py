@@ -449,6 +449,7 @@ def test_ensure_appmirrord_session_token_caches_after_first_registration(
     import blade_agent.host.sandbox._docker_appmirrord as mod
 
     monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
     monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
     monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
 
@@ -486,6 +487,7 @@ def test_ensure_appmirrord_session_token_reregisters_after_container_recreated(
     import blade_agent.host.sandbox._docker_appmirrord as mod
 
     monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
     monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
 
     calls: list[dict] = []
@@ -518,6 +520,7 @@ def test_ensure_appmirrord_session_token_returns_none_when_appmirrord_not_ready(
     import blade_agent.host.sandbox._docker_appmirrord as mod
 
     monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
     monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: None)
     monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
 
@@ -539,6 +542,7 @@ def test_ensure_appmirrord_session_token_returns_none_on_registration_failure(
     import blade_agent.host.sandbox._docker_appmirrord as mod
 
     monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
     monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
     monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
 
@@ -548,3 +552,84 @@ def test_ensure_appmirrord_session_token_returns_none_on_registration_failure(
     monkeypatch.setattr(mod.httpx, "post", fake_post)
 
     assert mod.ensure_appmirrord_session_token("sess-z") is None
+
+
+def test_ensure_appmirrord_session_token_does_not_repost_during_failure_cooldown(
+    monkeypatch,
+) -> None:
+    """真实存在的坑（Codex review 指出）：这个函数是从 bash.py/skill.py 等
+    异步工具执行路径同步调用的，httpx.post 会真实阻塞共享的 asyncio 事件
+    循环。之前失败结果完全不缓存——appmirrord 还没就绪那段窗口内，每一次
+    工具调用都会重新触发一次同样的阻塞请求。冷却期内的后续调用必须直接
+    短路返回 None，不能再发请求。"""
+    import httpx
+
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+
+    calls: list[dict] = []
+
+    def fake_post(*args, **kwargs):
+        calls.append(kwargs)
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock["now"])
+
+    assert mod.ensure_appmirrord_session_token("sess-cooldown") is None
+    assert len(calls) == 1
+
+    # 冷却期内再来一次工具调用（比如同一个 session 连续跑了好几条 bash 命令），
+    # 不应该再发一次网络请求。
+    assert mod.ensure_appmirrord_session_token("sess-cooldown") is None
+    assert len(calls) == 1, "冷却期内应该直接短路返回 None，不该再发请求"
+
+    # 冷却期过后应该允许重新尝试。
+    clock["now"] += mod.APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC + 0.1
+    assert mod.ensure_appmirrord_session_token("sess-cooldown") is None
+    assert len(calls) == 2, "冷却期过后应该允许重新发起一次注册尝试"
+
+
+def test_ensure_appmirrord_session_token_clears_cooldown_after_success(
+    monkeypatch,
+) -> None:
+    """先失败进入冷却期，appmirrord 后来恢复正常之后，成功注册要顺手清掉
+    冷却标记——不然下一次 appmirrord 又短暂抖动时，会拿着一个早已过期、
+    对应"上一轮失败"的冷却时间点误判还在冷却中（虽然时间点在过去不会真的
+    挡住重试，但残留的 key 没有实际意义，留着只会让人误读缓存状态）。"""
+    import httpx
+
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+
+    state = {"fail": True}
+
+    def fake_post(*args, **kwargs):
+        if state["fail"]:
+            raise httpx.ConnectError("connection refused")
+        return SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+
+    clock = {"now": 2000.0}
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock["now"])
+
+    assert mod.ensure_appmirrord_session_token("sess-recover") is None
+    cache_key = (12345, "sess-recover")
+    assert cache_key in mod._session_token_register_cooldown_until
+
+    clock["now"] += mod.APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC + 0.1
+    state["fail"] = False
+    token = mod.ensure_appmirrord_session_token("sess-recover")
+    assert token
+    assert cache_key not in mod._session_token_register_cooldown_until

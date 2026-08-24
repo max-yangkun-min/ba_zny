@@ -25,6 +25,7 @@ import os
 import secrets
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -54,6 +55,14 @@ REGISTER_SESSION_TOKEN_PATH = "/internal/register-session-token"
 _PROXY_HOST = os.environ.get("BLADE_APPMIRRORD_PROXY_HOST", "127.0.0.1")
 #: 缓存命中快路径上 appmirrord 存活探测的结果缓存时长（秒），同 browserd 的做法。
 APPMIRRORD_ALIVE_TTL_SEC = 60.0
+#: ensure_appmirrord_session_token 注册失败后的重试冷却时长（秒）。这个函数是
+#: 从 bash.py/skill.py 等异步工具执行路径里被同步调用的（EnvResolver 协议本身
+#: 是同步的，改成 async 要牵动 core 的协议签名和所有实现方，不在这次改动范围
+#: 内），内部的 httpx.post 会真实阻塞共享的 asyncio 事件循环，直到 2 秒超时。
+#: 不缓存失败结果的话，appmirrord 还没就绪那段窗口内每一次工具调用都会重新
+#: 触发一次同样的阻塞请求（Codex review 指出）。这个冷却时长比 ALIVE_TTL_SEC
+#: 短，是为了 appmirrord 一旦就绪就能较快恢复注册，不用等一整分钟。
+APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC = 15.0
 #: 沙盒内落盘的二进制内容摘要，供 _start_appmirrord_process 判断"这次要注入的
 #: 二进制跟容器里已经在跑的是不是同一份"——见该函数头注释。
 APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH = "/usr/local/bin/.blade-appmirrord.sha256"
@@ -121,6 +130,13 @@ def read_appmirrord_host_port(
 #: 不需要额外的失效动作。
 _session_tokens: dict[tuple[int, str], str] = {}
 
+#: (host_port, session_id) -> 下一次允许重试注册的 time.monotonic() 时间点。
+#: 只记注册失败（网络错误/appmirrord 未就绪），不记"host_port 还读不到"那种
+#: 更早的失败——appmirrord 都还没发布端口时本来就是零成本的提前返回，不占用
+#: 这份冷却。跟 _session_tokens 一样按 (host_port, session_id) 分区，理由同上：
+#: 不能让一个用户/容器的失败误伤其它用户/容器的重试时机。
+_session_token_register_cooldown_until: dict[tuple[int, str], float] = {}
+
 #: host_port -> 上一次探活时看到的 appmirrord boot_id，用于识别"这次探活
 #: 到的是不是同一个 appmirrord 实例"——按 host_port 记而不是 container.id，
 #: 是为了跟 _session_tokens 用同一个维度，清缓存时才能精确按这个维度过滤，
@@ -146,6 +162,12 @@ def ensure_appmirrord_session_token(
     本身被拒（appmirrord 已经给这个 session 登记过不同的值，见 auth.go 的
     registerSessionToken）跟其它网络失败一样走下面的 httpx.HTTPError 分支
     优雅降级，不单独处理。
+
+    这个函数被 bash.py/skill.py 等异步工具执行路径同步调用（EnvResolver
+    协议本身是同步的），下面这次 httpx.post 会真实阻塞共享的 asyncio 事件
+    循环。失败结果按 APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC 冷却缓存，
+    避免 appmirrord 还没就绪那段窗口内，每一次工具调用都重新触发一次同样
+    的阻塞请求（Codex review 指出）。
     """
     host_port = read_appmirrord_host_port(session_id, user_id)
     if host_port is None:
@@ -153,6 +175,9 @@ def ensure_appmirrord_session_token(
     cache_key = (host_port, session_id)
     if cache_key in _session_tokens:
         return _session_tokens[cache_key]
+    now = time.monotonic()
+    if now < _session_token_register_cooldown_until.get(cache_key, 0.0):
+        return None
     global_token = read_appmirrord_token(session_id, user_id)
     if not global_token:
         return None
@@ -168,8 +193,12 @@ def ensure_appmirrord_session_token(
         resp.raise_for_status()
     except httpx.HTTPError:
         logger.warning("向 appmirrord 注册 session token 失败，本次先不注入", exc_info=True)
+        _session_token_register_cooldown_until[cache_key] = (
+            now + APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC
+        )
         return None
     _session_tokens[cache_key] = token
+    _session_token_register_cooldown_until.pop(cache_key, None)
     return token
 
 
