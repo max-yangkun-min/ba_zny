@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,9 +29,24 @@ var (
 
 	// 杀掉旧 Xvnc 进程之后，等它真正从进程表消失的预算：默认 10×100ms=1s，
 	// 测试用桩进程验证时调小。见 killXvncProcessAndWaitForExit 头注释。
-	xvncShutdownWaitMaxAttempts = 10
-	xvncShutdownWaitPollDelay   = 100 * time.Millisecond
+	//
+	// 用 atomic 而不是普通 var（CI 上真实炸过的坑）：actor 的 teardown 是
+	// 一个不受 asyncWorkers 追踪、脱离测试生命周期的 fire-and-forget
+	// goroutine（见 beginTeardown），上一个测试起的 actor 可能仍有这样的
+	// goroutine在跑（比如它管理的目标进程碰巧此时退出，触发
+	// handleTargetExited→beginTeardown→这里的轮询），跟当前测试
+	// t.Cleanup 里对这两个值的写入并发，被 -race 抓到。普通 int/Duration
+	// 在这种跨测试生命周期重叠下不是并发安全的，改成 atomic 类型后读写
+	// 双方都不再是数据竞争，不需要保证"上一个测试的所有 goroutine 都已
+	// 退出"这个更难维护的时序前提。
+	xvncShutdownWaitMaxAttempts atomic.Int32
+	xvncShutdownWaitPollDelayNs atomic.Int64
 )
+
+func init() {
+	xvncShutdownWaitMaxAttempts.Store(10)
+	xvncShutdownWaitPollDelayNs.Store(int64(100 * time.Millisecond))
+}
 
 // displayNumBase 是 display 号池子的起始值，池子里第 i 个槽位用
 // displayNumBase()+i。max=1 时退化成现状的单一固定值。
@@ -168,8 +184,10 @@ func killXvncProcessAndWaitForExit(cmd *exec.Cmd) {
 	}
 	pid := cmd.Process.Pid
 	_ = cmd.Process.Kill()
-	for i := 0; i < xvncShutdownWaitMaxAttempts && processAlive(pid); i++ {
-		time.Sleep(xvncShutdownWaitPollDelay)
+	maxAttempts := xvncShutdownWaitMaxAttempts.Load()
+	pollDelay := time.Duration(xvncShutdownWaitPollDelayNs.Load())
+	for i := int32(0); i < maxAttempts && processAlive(pid); i++ {
+		time.Sleep(pollDelay)
 	}
 }
 

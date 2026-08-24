@@ -214,12 +214,12 @@ func TestActorShutdownKillsAllManagedProcessGroups(t *testing.T) {
 // xvnc_test.go 的 TestKillXvncProcessAndWaitForExitWaitsForZombieToBeReaped。
 func TestActorShutdownWaitsForXvncToActuallyExitBeforeAcknowledging(t *testing.T) {
 	actor := newTestActor(t, 4, 250, 16600)
-	origMaxAttempts, origPollDelay := xvncShutdownWaitMaxAttempts, xvncShutdownWaitPollDelay
-	xvncShutdownWaitMaxAttempts = 20
-	xvncShutdownWaitPollDelay = 10 * time.Millisecond
+	origMaxAttempts, origPollDelayNs := xvncShutdownWaitMaxAttempts.Load(), xvncShutdownWaitPollDelayNs.Load()
+	xvncShutdownWaitMaxAttempts.Store(20)
+	xvncShutdownWaitPollDelayNs.Store(int64(10 * time.Millisecond))
 	t.Cleanup(func() {
-		xvncShutdownWaitMaxAttempts = origMaxAttempts
-		xvncShutdownWaitPollDelay = origPollDelay
+		xvncShutdownWaitMaxAttempts.Store(origMaxAttempts)
+		xvncShutdownWaitPollDelayNs.Store(origPollDelayNs)
 	})
 
 	cmd := exec.Command("sleep", "300")

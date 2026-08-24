@@ -374,13 +374,13 @@ func TestFitWindowGivesUpWhenNoWindowEverAppears(t *testing.T) {
 // 这一步发生的时机：故意延迟调用 cmd.Wait()，验证 killXvncProcessAndWaitForExit
 // 会等到收割真的发生之后才返回。
 func TestKillXvncProcessAndWaitForExitWaitsForZombieToBeReaped(t *testing.T) {
-	origMaxAttempts := xvncShutdownWaitMaxAttempts
-	origPollDelay := xvncShutdownWaitPollDelay
-	xvncShutdownWaitMaxAttempts = 20
-	xvncShutdownWaitPollDelay = 10 * time.Millisecond
+	origMaxAttempts := xvncShutdownWaitMaxAttempts.Load()
+	origPollDelayNs := xvncShutdownWaitPollDelayNs.Load()
+	xvncShutdownWaitMaxAttempts.Store(20)
+	xvncShutdownWaitPollDelayNs.Store(int64(10 * time.Millisecond))
 	t.Cleanup(func() {
-		xvncShutdownWaitMaxAttempts = origMaxAttempts
-		xvncShutdownWaitPollDelay = origPollDelay
+		xvncShutdownWaitMaxAttempts.Store(origMaxAttempts)
+		xvncShutdownWaitPollDelayNs.Store(origPollDelayNs)
 	})
 
 	cmd := exec.Command("sleep", "300")
