@@ -60,6 +60,7 @@ import {
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
+import { ComposerAttachmentViewport } from "../../agent/components/chat/ComposerAttachmentViewport"
 
 interface HomeInputProps {
   onSend: (
@@ -652,31 +653,33 @@ export function HomeInput({
         ) : null}
         {attachments.length > 0 && (
           <div className="flex flex-col gap-2 border-b border-[hsl(var(--border))] pb-3">
-            <div className="flex flex-wrap gap-2">
-              {attachments.map((attachment) => (
-                <div
-                  key={attachment.id}
-                  className="flex max-w-full items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))]"
-                >
-                  <span className="truncate">{attachment.name}</span>
-                  <span className="shrink-0 text-[hsl(var(--muted-foreground))]">{formatFileSize(attachment.size)}</span>
-                  <button
-                    type="button"
-                    disabled={isSubmitting}
-                    onClick={() =>
-                      setAttachments((current) =>
-                        current.filter((item) => item.id !== attachment.id),
-                      )
-                    }
-                    className="flex h-4 w-4 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
-                    aria-label={`移除 ${attachment.name}`}
-                    title="移除"
+            <ComposerAttachmentViewport>
+              <div className="flex flex-wrap gap-2">
+                {attachments.map((attachment) => (
+                  <div
+                    key={attachment.id}
+                    className="flex max-w-full items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))]"
                   >
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
+                    <span className="truncate">{attachment.name}</span>
+                    <span className="shrink-0 text-[hsl(var(--muted-foreground))]">{formatFileSize(attachment.size)}</span>
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() =>
+                        setAttachments((current) =>
+                          current.filter((item) => item.id !== attachment.id),
+                        )
+                      }
+                      className="flex h-4 w-4 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label={`移除 ${attachment.name}`}
+                      title="移除"
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </ComposerAttachmentViewport>
             {uploadProgress !== null ? (
               <output aria-live="polite" className="rounded-md bg-[hsl(var(--muted))]/40 px-2 py-1.5">
                 <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">

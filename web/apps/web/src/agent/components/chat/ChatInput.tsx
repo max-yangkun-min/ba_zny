@@ -114,6 +114,7 @@ import {
   shouldHandleHistoryKey,
   shouldSubmitChatInput,
 } from "./input-keyboard"
+import { ComposerAttachmentViewport } from "./ComposerAttachmentViewport"
 
 /** Max gap between the two Escape presses that open the rewind gesture. */
 const DOUBLE_ESCAPE_MS = 450
@@ -1971,7 +1972,7 @@ export function ChatInput({
             )}
             {planPanel}
             {composerAttachments.length > 0 && (
-              <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-b border-[hsl(var(--border))] px-4 py-2">
+              <ComposerAttachmentViewport className="flex flex-col gap-2 border-b border-[hsl(var(--border))] px-4 py-2">
                 {imageAttachments.length > 0 && (
                   <div className="grid grid-cols-3 gap-2">
                     {imageAttachments.map((attachment) => (
@@ -2008,7 +2009,7 @@ export function ChatInput({
                     ))}
                   </div>
                 )}
-              </div>
+              </ComposerAttachmentViewport>
             )}
             {(hasPendingContexts || isSkillEditor) ? (
               <div className="flex flex-wrap items-center gap-1.5 border-b border-[hsl(var(--border))] px-4 py-2">
