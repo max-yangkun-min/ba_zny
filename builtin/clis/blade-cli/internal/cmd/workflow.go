@@ -113,6 +113,11 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 	if err := proc.Start(); err != nil {
 		return workflowShResult{Stderr: err.Error(), ExitCode: 127}
 	}
+	// 看门狗兜底:CLI 自己被杀(含 SIGKILL,Pdeathsig 只打到直接子进程,组里的
+	// 管道/后台子孙够不着)时,靠管道 EOF 触发整组补刀。正常/超时路径会先发
+	// "done" 行,看门狗读到即安静退出,不会误杀复用了同 pgid 的新进程。
+	disarm := armGroupReaper(proc.Process.Pid)
+	defer disarm()
 	done := make(chan error, 1)
 	go func() { done <- proc.Wait() }()
 

@@ -1122,10 +1122,11 @@ class ChatOrchestrator:
                     logger.info("ChatStart hook deny: %s", start_result.reason)
                     from blade_agent.core.runtime.types import AgentLoopResult
 
-                    return AgentLoopResult(
-                        output=start_result.reason or "本条消息被 ChatStart hook 拒绝",
-                        turns_used=0,
-                    )
+                    reason = start_result.reason or "本条消息被 ChatStart hook 拒绝"
+                    # 拒绝语必须像正常回复一样持久化并广播——绕过 agent_loop 就没有
+                    # on_entry,Web 端 chat:end 刷新只会看到一个空回合。
+                    _record_interaction_message({"role": "assistant", "content": reason})
+                    return AgentLoopResult(output=reason, turns_used=0)
 
             def _current_tool_cwd() -> str:
                 return self._workspace_context(request.session_id).tool_cwd
