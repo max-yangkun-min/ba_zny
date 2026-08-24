@@ -133,9 +133,21 @@ class ResourceStore:
             # skills/mcp-x 目录和名为 x 的 MCP server 导致 mkdir 冲突),
             # 旧版本的包目录和技能投影都还原封不动,下轮对账 digest 不命中会重试;
             # 反过来先换包再投影,失败时旧版已被 _swap_in 丢弃,会话就没插件可用了。
+            # 旧投影保留到包交换成功之后:投影已换新、包交换却失败时,必须把旧投影
+            # 换回来,不能留下"技能是新版、包还是旧版"的错拼状态。
+            proj_old: Path | None = None
+            projected = False
             if kind == "plugins":
-                self._project_plugin(name, tmp)
-            self._swap_in(tmp, target)
+                proj_old = self._project_plugin(name, tmp)
+                projected = True
+            try:
+                self._swap_in(tmp, target)
+            except BaseException:
+                if projected:
+                    self._restore_projection(name, proj_old)
+                raise
+            if proj_old is not None:
+                shutil.rmtree(proj_old, ignore_errors=True)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
@@ -165,8 +177,8 @@ class ResourceStore:
 
     def cleanup_stray(self) -> int:
         n = 0
-        for kind in KINDS:
-            base = self.root / kind
+        # skills 投影目录与三类资源目录同一套 stage/swap 约定,一并清扫/恢复
+        for base in [self.root / kind for kind in KINDS] + [self.skill_root()]:
             if not base.is_dir():
                 continue
             for p in base.iterdir():
@@ -199,7 +211,7 @@ class ResourceStore:
     def skill_root(self) -> Path:
         return self.root / "skills"
 
-    def _project_plugin(self, plugin: str, package: Path) -> None:
+    def _project_plugin(self, plugin: str, package: Path) -> Path | None:
         """插件的 skills/ 与 mcp.json 投影为 ``skills/<plugin>/…``,整命名空间替换。"""
         ns = self.skill_root() / plugin
         if ns.is_dir():
@@ -227,10 +239,29 @@ class ResourceStore:
                     "utf-8",
                 )
             (tmp / OWNER_MARKER).write_text(plugin, "utf-8")
-            self._swap_in(tmp, ns)
+            # 保留旧投影(返回给调用方):包交换成功前不能丢——见 install() 的回滚
+            old = ns.parent / f".{plugin}.{uuid.uuid4().hex}.old"
+            moved = False
+            if ns.exists():
+                ns.replace(old)
+                moved = True
+            try:
+                tmp.replace(ns)
+            except BaseException:
+                if moved and old.exists() and not ns.exists():
+                    old.replace(ns)
+                raise
+            return old if moved else None
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
+
+    def _restore_projection(self, plugin: str, old: Path | None) -> None:
+        """包交换失败:丢掉刚换入的新投影,把旧投影(如有)换回去。"""
+        ns = self.skill_root() / plugin
+        shutil.rmtree(ns, ignore_errors=True)
+        if old is not None and old.exists():
+            old.replace(ns)
 
     def _unproject_plugin(self, plugin: str) -> None:
         ns = self.skill_root() / plugin

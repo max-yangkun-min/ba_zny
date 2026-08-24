@@ -85,6 +85,10 @@ class ResourceRuntime:
         return ResourceStore(root, blade_dir / "registry-cache")
 
     def list_workflows(self, session_id: str) -> list[dict[str, Any]]:
+        if self._is_daemon_session(session_id):
+            # run_workflow 对 daemon 会话一律拒绝(§3.6):/ 菜单不能把一个
+            # 发出去必失败的能力摆给用户选
+            return []
         return [
             {"name": w.name, "display_name": w.display_name, "description": w.description, "kind": w.kind}
             for w in discover_workflows(self.store_for(session_id))
@@ -180,11 +184,11 @@ class ResourceRuntime:
             await asyncio.to_thread(shutil.rmtree, snapshot, True)
             return ToolResult(output=f"工作流「{name}」快照失败: {exc}", is_error=True)
         display_dir = self._display_path(session_id) / "workflows" / snapshot.name
-        env = {
-            **self._env_for(session_id),
-            "BLADE_WORKFLOW_RUN_ID": run.run_id,
-            "PYTHONPATH": str(display_dir),
-        }
+        env = {**self._env_for(session_id), "BLADE_WORKFLOW_RUN_ID": run.run_id}
+        # 快照目录进 PYTHONPATH 是为了 import harness;管理员/用户配置的 PYTHONPATH
+        # 不能被顶掉——前置拼接(沙盒是 POSIX,分隔符固定 ":")
+        configured = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = str(display_dir) + (f":{configured}" if configured else "")
         command = f"cd {shlex.quote(str(display_dir))} && python3 main.py"
 
         async def _settle(status: str) -> None:
