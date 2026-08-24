@@ -447,6 +447,10 @@ async def spawn_fork_agent(
     # 后续 hook 必须在新目录里执行,构造时抓死初始值会查/改错项目。
     def _child_hook_cwd() -> str:
         if request.context.path_namespace == "native":
+            # native/daemon 也要动态:父上下文若带 cwd_resolver 就现取,
+            # 冻结快照会让子体 workspace:CD 之后的工具/hook 留在旧项目
+            if request.context.cwd_resolver is not None:
+                return request.context.cwd_resolver()
             return request.context.cwd
         return str(session_manager.sandbox_workspace_for_session(session_id))
 

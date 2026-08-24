@@ -173,8 +173,18 @@ class ResourceRuntime:
         # 复制期间持磁盘变更窄锁(store_lock):对账不能在 copytree 走到一半时换目录/
         # 删除;但不能用横跨整轮对账(含 Hub 网络 IO)的会话锁,否则本地工作流要陪
         # Hub 慢请求白等 20s+。
+        def _reap_orphan_snapshots() -> None:
+            # 进程崩溃/重启会留下没人认领的 .run-*(可达 200MiB):起跑前顺手回收,
+            # 只放过仍在注册表里的活跃 run
+            active = {f".run-{r.run_id}" for r in self.runs.for_session(session_id)}
+            base = info.path.parent
+            for p in base.iterdir():
+                if p.is_dir() and p.name.startswith(".run-") and p.name not in active:
+                    shutil.rmtree(p, ignore_errors=True)
+
         async def _copy_under_sync_lock() -> None:
             async with self.sync.state(session_id).store_lock:
+                await asyncio.to_thread(_reap_orphan_snapshots)
                 await asyncio.to_thread(_make_snapshot)
 
         snap_fut = asyncio.ensure_future(_copy_under_sync_lock())

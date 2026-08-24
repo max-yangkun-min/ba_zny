@@ -52,7 +52,9 @@ def discover_hook_files(store: ResourceStore) -> list[Path]:
                 logger.warning("hook %s 的 hook.json 超过 %d 字节,跳过", item.name, LIMITS.hook_manifest_bytes)
                 continue
             data = json.loads(path.read_text("utf-8"))
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
+            # RecursionError:字节数达标但嵌套极深的合法 JSON 也能打穿解析器,
+            # 一样按坏包跳过,不能让每轮 chat 的构造跟着炸
             logger.warning("hook %s 的 hook.json 不可读,跳过: %s", item.name, exc)
             continue
         hooks = data.get("hooks") if isinstance(data, dict) else None

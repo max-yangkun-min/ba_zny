@@ -121,7 +121,8 @@ def discover_workflows(store: ResourceStore) -> list[WorkflowInfo]:
                 logger.warning("workflow %s 的 workflow.json 超过 %d 字节,跳过", item.name, LIMITS.workflow_manifest_bytes)
                 continue
             manifest = json.loads(manifest_path.read_text("utf-8"))
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
+            # 深嵌套合法 JSON 打穿解析器也按坏包跳过,与 hooks 侧一致
             logger.warning("workflow %s 的 workflow.json 不可读,跳过: %s", item.name, exc)
             continue
         if not isinstance(manifest, dict):
