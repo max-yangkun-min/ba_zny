@@ -402,6 +402,7 @@ async def test_engine_assembles_services_and_delegates_chat(
         "file_ops",
             "fork",
             "skill",
+            "workflow",
             "workspace",
         }
 
@@ -1955,7 +1956,7 @@ def test_engine_registers_tool_providers_by_capability(
         execution_runtime=_FileOnlyRuntime(),
     )
 
-    assert engine.tool_registry.provider_names() == ["builtin", "fork"]
+    assert engine.tool_registry.provider_names() == ["builtin", "fork", "workflow"]
 
 
 def test_instruction_runtime_resolver_uses_run_command_capability() -> None:
