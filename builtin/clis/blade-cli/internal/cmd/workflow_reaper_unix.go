@@ -22,8 +22,9 @@ func armGroupReaper(pgid int) (disarm func()) {
 		return func() {}
 	}
 	// read 读到整行(disarm)→ 退出;EOF(CLI 死亡)→ 补刀整组。
-	// 负数 pgid 前必须有 "--":dash(Ubuntu /bin/sh)把 "-123" 当选项解析,bash 才容忍。
-	script := fmt.Sprintf("if ! read -r line; then kill -9 -- -%d 2>/dev/null; fi", pgid)
+	// 写法必须是 `kill -9 -PGID`:dash(Ubuntu /bin/sh)不认符号信号名 -KILL,
+	// 也不认 `--` 分隔;数字信号 + 直接负数是 dash/bash/macOS sh 的交集。
+	script := fmt.Sprintf("if ! read -r line; then kill -9 -%d 2>/dev/null; fi", pgid)
 	reaper := exec.Command("/bin/sh", "-c", script)
 	reaper.Stdin = r
 	if err := reaper.Start(); err != nil {

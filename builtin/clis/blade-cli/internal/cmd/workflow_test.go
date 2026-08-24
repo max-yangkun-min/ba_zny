@@ -70,7 +70,7 @@ func TestGroupReaperKillsSurvivorsOnParentDeath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("if ! read -r line; then kill -9 -- -%d 2>/dev/null; fi", proc.Process.Pid)
+	script := fmt.Sprintf("if ! read -r line; then kill -9 -%d 2>/dev/null; fi", proc.Process.Pid)
 	reaper := exec.Command("/bin/sh", "-c", script)
 	reaper.Stdin = r
 	if err := reaper.Start(); err != nil {
