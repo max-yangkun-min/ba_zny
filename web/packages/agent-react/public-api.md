@@ -55,7 +55,7 @@ theme: "light" | "dark" | undefined
 ## `AgentComputerLaunchOutcome` (type)
 
 ```ts
-export type AgentComputerLaunchOutcome = "pending" | "succeeded" | "failed"
+export type AgentComputerLaunchOutcome = "pending" | "succeeded" | "failed" | "unknown"
 ```
 
 ## `AgentLoopInfo` (interface)
