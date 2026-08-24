@@ -167,6 +167,7 @@ async def spawn_fork_agent(
     user_profile_subject_resolver: Callable[[str], str | None] | None = None,
     instruction_runtime_resolver: Callable[[str], Any] | None = None,
     sandbox_agents_md_resolver: Callable[[str], Any] | None = None,
+    hook_runner_resolver: Callable[[str, str], Any] | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -440,6 +441,14 @@ async def spawn_fork_agent(
         prompt=request.prompt,
         parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
     )
+    # 会话级 hook 对子智能体同样生效——否则任何被 hook 拦截的操作,换成
+    # fork/工作流步骤来做就能绕过。解析失败不阻断 fork,记日志继续。
+    child_hook_runner = None
+    if hook_runner_resolver is not None:
+        try:
+            child_hook_runner = hook_runner_resolver(session_id, child_cwd)
+        except Exception:
+            logger.warning("fork hook runner 解析失败,子智能体本次无 hook", exc_info=True)
     try:
         result = await agent_loop(
             llm=llm,
@@ -469,6 +478,7 @@ async def spawn_fork_agent(
             ),
             pause_on_tools={"builtin:AskUserQuestion"},
             max_turns=request.max_turns,
+            hook_runner=child_hook_runner,
             event_handler=handler,
             on_entry=(
                 lambda entry: on_entry(

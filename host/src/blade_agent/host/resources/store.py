@@ -134,7 +134,13 @@ class ResourceStore:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
         if kind == "plugins":
-            self._project_plugin(name, target)
+            try:
+                self._project_plugin(name, target)
+            except BaseException:
+                # 投影失败不能留下"marker 已写 + 投影残缺"的状态:digest 命中会让
+                # 下轮对账永久跳过重装。删掉本次安装,让下轮重试。
+                shutil.rmtree(target, ignore_errors=True)
+                raise
         return Installed(kind, name, digest, source, target)
 
     def uninstall(self, kind: str, name: str) -> None:
@@ -220,10 +226,17 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
             # 也会在每次调用时确定性报错——不合成一个用不了的技能,直接跳过并留痕。
             logger.warning("插件 mcp.json 的 server %r 没有 command(仅支持 stdio),跳过投影", name)
             continue
+        args = spec.get("args") or []
+        env = spec.get("env") or {}
+        if not isinstance(args, list) or not isinstance(env, dict):
+            # args/env 也是外部数据:形状不对不能在投影中途抛异常(那会留下
+            # marker 已写、投影残缺、digest 又命中导致下轮对账永久跳过的状态)
+            logger.warning("插件 mcp.json 的 server %r args/env 形状非法,跳过投影", name)
+            continue
         out[name] = {
             "command": command,
-            "args": [str(a) for a in spec.get("args") or []],
-            "env": {str(k): str(v) for k, v in (spec.get("env") or {}).items()},
+            "args": [str(a) for a in args],
+            "env": {str(k): str(v) for k, v in env.items()},
         }
     return out
 

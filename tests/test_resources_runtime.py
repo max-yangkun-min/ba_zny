@@ -120,6 +120,43 @@ def test_store_rejects_unsafe_hub_names_and_digests(store: ResourceStore):
         store.cache_put("bogus-kind", "ok", "d1", _zip(PLUGIN))
 
 
+def test_store_skips_malformed_mcp_args_env_and_survives(store: ResourceStore):
+    # env/args 形状非法(合法 JSON 但类型不对)不能让安装中途抛异常——那会留下
+    # marker 已写、投影残缺、digest 又命中导致下轮对账永久跳过的状态
+    pkg = store.cache_put(
+        "plugins",
+        "demo",
+        "d1",
+        _zip(
+            {
+                "plugin.json": json.dumps({"name": "demo"}),
+                "mcp.json": json.dumps(
+                    {
+                        "mcpServers": {
+                            "good": {"command": "uvx"},
+                            "badenv": {"command": "uvx", "env": ["not-a-map"]},
+                            "badargs": {"command": "uvx", "args": {"not": "a-list"}},
+                        }
+                    }
+                ),
+            }
+        ),
+    )
+    item = store.install("plugins", "demo", "d1", pkg)
+    assert item.digest == "d1"
+    ns = store.skill_root() / "demo"
+    assert (ns / "mcp-good").is_dir()
+    assert not (ns / "mcp-badenv").exists() and not (ns / "mcp-badargs").exists()
+
+
+def test_discover_hook_files_skips_non_list_nested_hooks(store: ResourceStore):
+    # {"hooks": {"PreToolUse": [{"hooks": 1}]}} 是合法 JSON,不能让 len() 炸掉整个会话
+    bad = store.dir("hooks", "badshape")
+    bad.mkdir(parents=True)
+    (bad / "hook.json").write_text(json.dumps({"name": "badshape", "hooks": {"PreToolUse": [{"hooks": 1}]}}))
+    assert discover_hook_files(store) == []
+
+
 def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
     store.cache_put("hooks", "guard", "a", _zip(HOOK))
     store.cache_put("hooks", "guard", "b", _zip(HOOK))

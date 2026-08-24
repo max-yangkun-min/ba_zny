@@ -1960,6 +1960,40 @@ def test_engine_registers_tool_providers_by_capability(
 
 
 @pytest.mark.asyncio
+async def test_spawn_fork_threads_session_hook_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """会话级 hook 必须同样约束子智能体——否则被 hook 拦截的操作换成
+    fork/工作流步骤来做就能绕过。"""
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    captured: dict[str, Any] = {}
+
+    async def fake_spawn(**kwargs: Any):
+        captured.update(kwargs)
+        return ToolResult(output="ok")
+
+    monkeypatch.setattr("blade_agent.host._engine_runtime.spawn_fork_agent", fake_spawn)
+    from blade_agent.host.tool_host.fork import ForkRequest
+
+    session_id = engine.create_session("intent")
+    request = ForkRequest(
+        description="d",
+        prompt="p",
+        context=ToolCallContext(session_id=session_id, loop_name="root", cwd="."),
+        tool_registry=engine.tool_registry,
+    )
+    await engine._spawn_fork_agent(request)
+    assert captured["hook_runner_resolver"] == engine.resources.hook_runner_for
+
+
+@pytest.mark.asyncio
 async def test_resolve_account_sync_token_is_independent_of_chat_turn_scope(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

@@ -41,7 +41,25 @@ def discover_hook_files(store: ResourceStore) -> list[Path]:
         if not isinstance(hooks, dict):
             logger.warning("hook %s 缺少 hooks 段,跳过", item.name)
             continue
-        entries = sum(len(g.get("hooks") or []) for rules in hooks.values() if isinstance(rules, list) for g in rules if isinstance(g, dict))
+        # 嵌套结构也是外部数据:任何一层形状不对(如 {"hooks": 1})都整包拒掉,
+        # 不能留给 HookRunner 在每轮 chat 构造时抛异常把会话搞瘫。
+        entries = 0
+        malformed = False
+        for rules in hooks.values():
+            if not isinstance(rules, list):
+                malformed = True
+                break
+            for g in rules:
+                nested = g.get("hooks") if isinstance(g, dict) else None
+                if not isinstance(nested, list):
+                    malformed = True
+                    break
+                entries += len(nested)
+            if malformed:
+                break
+        if malformed:
+            logger.warning("hook %s 的 hooks 结构非法,跳过", item.name)
+            continue
         if entries > LIMITS.hook_entries_per_package:
             logger.warning("hook %s 条目超过 %d,跳过", item.name, LIMITS.hook_entries_per_package)
             continue
