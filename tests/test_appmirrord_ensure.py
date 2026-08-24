@@ -471,6 +471,44 @@ def test_ensure_appmirrord_session_token_caches_after_first_registration(
     assert calls[0]["headers"] == {"X-Appmirrord-Token": "global-tok"}
 
 
+def test_ensure_appmirrord_session_token_reregisters_after_container_recreated(
+    monkeypatch,
+) -> None:
+    """真实存在的坑（Codex review 指出）：持久沙盒容器被整个销毁重建（不是
+    appmirrord 进程自愈重启那种，是容器本身换了一个）时，宿主侧缓存的旧
+    per-session token 是拿旧容器里那个已经不存在的 appmirrord 实例注册的，
+    新容器里的新实例完全不认识它——但重建走的是 _ensure_appmirrord 那条路，
+    不会经过 _ensure_appmirrord_alive 里那段按 boot_id 失效缓存的逻辑，容易
+    被漏掉。docker_container_create.py 里 APPMIRRORD_PORT 的宿主端口是
+    Docker 动态分配的，容器重建后端口会变——缓存 key 带上 host_port（不只是
+    session_id）之后，这个场景不需要额外的失效动作：端口变了，旧 key 天然
+    查不到，直接会走一次新的注册。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+
+    calls: list[dict] = []
+
+    def fake_post(url: str, *, json: dict, headers: dict, timeout: float):
+        calls.append({"url": url, "json": json})
+        return SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 11111)
+    first = mod.ensure_appmirrord_session_token("sess-x", "user-x")
+    assert len(calls) == 1
+
+    # 容器被重建，Docker 给 APPMIRRORD_PORT 分配了一个新的宿主端口。
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 22222)
+    second = mod.ensure_appmirrord_session_token("sess-x", "user-x")
+
+    assert len(calls) == 2, "host_port 变了应该视为新实例，重新走一遍注册，不能命中旧缓存"
+    assert first != second, "两次注册应该拿到不同的随机 token"
+    assert calls[1]["url"] == f"http://127.0.0.1:22222{mod.REGISTER_SESSION_TOKEN_PATH}"
+
+
 def test_ensure_appmirrord_session_token_returns_none_when_appmirrord_not_ready(
     monkeypatch,
 ) -> None:

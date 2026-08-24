@@ -146,18 +146,22 @@ async def test_alive_check_clears_cached_session_tokens_when_boot_id_changes() -
     拿着重启前缓存的旧值注入进 computer CLI，被新实例一律拒绝，"电脑镜像"
     功能对这个 session 就此失效，直到宿主自己的进程也重启。验证：探活时
     发现 boot_id 变了（同一个容器，前后两次探活拿到不同的值，模拟 appmirrord
-    在这中间重启过），应该清空缓存的 session token，逼下一次调用重新注册。"""
+    在这中间重启过），应该清空**这个 host_port 下**缓存的 session token；
+    另一个 host_port（模拟同一台宿主机上另一个用户/容器）的缓存不该被这次
+    清理误伤——第一版实现是无差别 clear() 整张表，被 Codex review 指出会
+    误伤其它用户/容器还在正常运行的 session。"""
     from blade_agent.host.sandbox import _docker_appmirrord as mod
 
     mod._session_tokens.clear()
     mod._appmirrord_boot_ids.clear()
-    mod._session_tokens["some-other-session"] = "stale-token"
+    mod._session_tokens[(34567, "test-appmirrord-alive")] = "stale-token-this-container"
+    mod._session_tokens[(99999, "other-user-other-container")] = "unrelated-token"
 
     m = _mixin()
     _spy_ensure_appmirrord(m)
-    container = _container(exec_exit_code=0, boot_id="boot-before-restart")
+    container = _container(exec_exit_code=0, host_port=34567, boot_id="boot-before-restart")
     await m._ensure_appmirrord_alive(container)
-    assert mod._session_tokens.get("some-other-session") == "stale-token", (
+    assert (34567, "test-appmirrord-alive") in mod._session_tokens, (
         "第一次看到这个容器（之前没有记录过 boot_id），不应该当成重启处理"
     )
 
@@ -165,13 +169,16 @@ async def test_alive_check_clears_cached_session_tokens_when_boot_id_changes() -
     m._appmirrord_alive_until[
         getattr(container, "id", None) or getattr(container, "short_id", "")
     ] = 0.0
-    container2 = _container(exec_exit_code=0, boot_id="boot-after-restart")
+    container2 = _container(exec_exit_code=0, host_port=34567, boot_id="boot-after-restart")
     container2.id = container.id
     container2.short_id = container.short_id
     await m._ensure_appmirrord_alive(container2)
 
-    assert "some-other-session" not in mod._session_tokens, (
-        "boot_id 变化说明 appmirrord 重启过，应该清空缓存的 session token"
+    assert (34567, "test-appmirrord-alive") not in mod._session_tokens, (
+        "boot_id 变化说明这个 host_port 下的 appmirrord 重启过，应该清空对应缓存"
+    )
+    assert mod._session_tokens.get((99999, "other-user-other-container")) == "unrelated-token", (
+        "另一个 host_port 下的缓存不应该被这次清理波及"
     )
 
 

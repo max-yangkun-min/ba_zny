@@ -109,16 +109,24 @@ def read_appmirrord_host_port(
     return port
 
 
-#: session_id -> 已经成功注册进 appmirrord 的 per-session token。进程内缓存，
-#: appmirrord 自愈重启（不影响宿主自己的进程）会让它持有的登记表清空，这份
-#: 缓存不会自动跟着失效——靠 _ensure_appmirrord_alive 探活时顺带比对
-#: boot_id（见该方法内注释）主动清空，不能假设两边"忘记"的时机总是一致的
-#: （Codex review 指出：appmirrord 自愈重启是常规存在的场景，不是边缘情况）。
-_session_tokens: dict[str, str] = {}
+#: (host_port, session_id) -> 已经成功注册进 appmirrord 的 per-session
+#: token。进程内缓存，appmirrord 自愈重启（不影响宿主自己的进程、也不影响
+#: host_port——同一个容器重启的是容器内的 appmirrord 进程，端口映射不变）
+#: 会让它持有的登记表清空，这份缓存不会自动跟着失效——靠 _ensure_appmirrord_
+#: alive 探活时顺带比对 boot_id（见该方法内注释）主动清掉同一个 host_port
+#: 下的缓存条目。key 带上 host_port（不只是 session_id）另外顺手解决了持久
+#: 沙盒容器被整个销毁重建的场景（Codex review 指出）：容器重建后 Docker会
+#: 重新分配一个新的宿主端口（docker_container_create.py 里这个端口是动态
+#: 分配的，不是固定值），host_port 变了，旧的缓存条目天然对不上、查不到，
+#: 不需要额外的失效动作。
+_session_tokens: dict[tuple[int, str], str] = {}
 
-#: container.id -> 上一次探活时看到的 appmirrord boot_id，用于识别"这次
-#: 探活到的是不是同一个 appmirrord 实例"。
-_appmirrord_boot_ids: dict[str, str] = {}
+#: host_port -> 上一次探活时看到的 appmirrord boot_id，用于识别"这次探活
+#: 到的是不是同一个 appmirrord 实例"——按 host_port 记而不是 container.id，
+#: 是为了跟 _session_tokens 用同一个维度，清缓存时才能精确按这个维度过滤，
+#: 不会像最初那版实现一样把所有容器的缓存一起清掉、误伤其它用户/容器还在
+#: 正常运行的 session（Codex review 指出）。
+_appmirrord_boot_ids: dict[int, str] = {}
 
 
 def ensure_appmirrord_session_token(
@@ -139,11 +147,14 @@ def ensure_appmirrord_session_token(
     registerSessionToken）跟其它网络失败一样走下面的 httpx.HTTPError 分支
     优雅降级，不单独处理。
     """
-    if session_id in _session_tokens:
-        return _session_tokens[session_id]
     host_port = read_appmirrord_host_port(session_id, user_id)
+    if host_port is None:
+        return None
+    cache_key = (host_port, session_id)
+    if cache_key in _session_tokens:
+        return _session_tokens[cache_key]
     global_token = read_appmirrord_token(session_id, user_id)
-    if host_port is None or not global_token:
+    if not global_token:
         return None
     token = secrets.token_hex(16)
     url = f"http://{_PROXY_HOST}:{host_port}{REGISTER_SESSION_TOKEN_PATH}"
@@ -158,7 +169,7 @@ def ensure_appmirrord_session_token(
     except httpx.HTTPError:
         logger.warning("向 appmirrord 注册 session token 失败，本次先不注入", exc_info=True)
         return None
-    _session_tokens[session_id] = token
+    _session_tokens[cache_key] = token
     return token
 
 
@@ -277,16 +288,24 @@ class DockerAppmirrordMixin:
             # 如果继续拿着重启前缓存的 per-session token，会一直被新实例
             # 拒绝，"电脑镜像"功能对这个 session 就此失效，直到宿主自己的
             # 进程也重启（Codex review 指出）。boot_id 每次进程启动各不相同
-            # （见 appmirrord/auth.go），变了就说明是个新实例，清空所有
-            # session 的缓存 token，逼下一次 compose_blade_cli_env 重新走
-            # 一遍注册。按容器粒度记，不按 session 粒度——一个容器下同一个
-            # 用户的其它并发 session 用的是同一个 appmirrord 实例，重启对
-            # 它们的影响是一样的。
-            if boot_id and _appmirrord_boot_ids.get(key) != boot_id:
-                if key in _appmirrord_boot_ids:
-                    logger.info("appmirrord 实例已重启（boot_id 变化），清空缓存的 session token")
-                    _session_tokens.clear()
-                _appmirrord_boot_ids[key] = boot_id
+            # （见 appmirrord/auth.go），变了就说明是个新实例，需要清掉缓存
+            # 逼下一次 compose_blade_cli_env 重新走一遍注册——但只清这个
+            # host_port 下的条目，不能像最初那版实现一样把整张 _session_tokens
+            # 清空：那样会误伤其它用户/其它容器还在正常运行的 session（Codex
+            # review 指出，同一台宿主机上跑着好几个用户各自的持久容器，
+            # 一个用户的 appmirrord 重启不该影响别人）。
+            host_port = read_appmirrord_host_port(
+                self._session_id, getattr(self, "_user_id", None)
+            )
+            if boot_id and host_port is not None and _appmirrord_boot_ids.get(host_port) != boot_id:
+                if host_port in _appmirrord_boot_ids:
+                    logger.info(
+                        "appmirrord 实例已重启（boot_id 变化），清空 host_port=%s 下缓存的 session token",
+                        host_port,
+                    )
+                    for cache_key in [k for k in _session_tokens if k[0] == host_port]:
+                        del _session_tokens[cache_key]
+                _appmirrord_boot_ids[host_port] = boot_id
         cache[key] = now + APPMIRRORD_ALIVE_TTL_SEC
 
     async def _publish_appmirrord_host_port(
