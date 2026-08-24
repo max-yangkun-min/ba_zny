@@ -121,11 +121,11 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     fireEvent.click(summary)
     expect(summary.getAttribute("aria-expanded")).toBe("true")
     expect(screen.queryByRole("button", { name: "已思考" })).toBeNull()
-    expect(screen.queryByText("命令执行：分析订单数据")).toBeNull()
-    const fileResult = screen.getAllByTestId("execution-tool-intent")[2]
+    expect(screen.getByText("命令执行：分析订单数据")).toBeTruthy()
+    const fileResult = screen.getByRole("button", { name: "文件处理：批量更新销售报告" })
     expect(screen.queryByText("文件：/workspace/销售报告.md")).toBeNull()
     fireEvent.click(fileResult)
-    expect(screen.getByText("/workspace/销售报告.md")).toBeTruthy()
+    expect(screen.getByText("文件：/workspace/销售报告.md")).toBeTruthy()
     const agentResult = screen.getByRole("button", { name: "子任务：收集竞品信息" })
     expect(screen.queryByText("已完成竞品收集")).toBeNull()
     fireEvent.click(agentResult)
@@ -149,6 +149,55 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
 
     expect(screen.getByText("生成失败")).toBeTruthy()
     expect(screen.getByText("保留的部分回复")).toBeTruthy()
+  })
+
+  it("自定义工具的原始名称不作为业务标签展示", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[{
+          role: "assistant",
+          content: "已完成查询",
+          entry_id: "sdk-custom-tool-1",
+          status: "completed",
+          tool_calls: [{
+            id: "sdk-custom-tool-call-1",
+            name: "custom:query_orders",
+            display_name: "query_orders",
+            arguments: "{}",
+            status: "done",
+          }],
+        }]}
+        sessionId="sdk-custom-tool-session"
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+    expect(screen.getByTestId("execution-tool-intent").textContent).toBe("执行步骤")
+    expect(screen.queryByText(/query_orders/)).toBeNull()
+  })
+
+  it("自定义工具的业务展示名只显示一次", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[{
+          role: "assistant",
+          content: "已完成查询",
+          entry_id: "sdk-custom-display-name-1",
+          status: "completed",
+          tool_calls: [{
+            id: "sdk-custom-display-name-call-1",
+            name: "custom:query_orders",
+            display_name: "查询订单",
+            arguments: "{}",
+            status: "done",
+          }],
+        }]}
+        sessionId="sdk-custom-display-name-session"
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+    expect(screen.getByTestId("execution-tool-intent").textContent).toBe("查询订单")
   })
 
   it("等待输入时问题卡始终显示在折叠区外", () => {

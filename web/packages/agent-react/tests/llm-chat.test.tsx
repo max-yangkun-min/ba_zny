@@ -156,9 +156,9 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
       },
       { role: "tool", tool_call_id: "call_1", content: '{"total":28500}' },
     ])
-    // 执行详情只展示面向用户的意图行，不泄露原始工具名
+    // 执行详情显示业务兜底，不把原始工具名泄露给用户。
     await expandLatestExecutionProcess()
-    expect(screen.getByTestId("execution-tool-intent").textContent).toBe("")
+    expect(screen.getByTestId("execution-tool-intent").textContent).toBe("执行步骤")
     expect(screen.queryByText(/query_orders/)).toBeNull()
   })
 

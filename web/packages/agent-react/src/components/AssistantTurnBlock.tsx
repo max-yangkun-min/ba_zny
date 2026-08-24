@@ -219,6 +219,16 @@ function executionSummaryLabel({
   return completedLabel
 }
 // 开发者模式之外不需要暴露固定工具类别；常规界面只由行为图标表达差异。
+// 与 apps/web 的同名同签名函数保持一致：原始运行时名称不是面向用户的展示名。
+function businessToolDisplayName(toolCall: ToolCallInfo) {
+  const displayName = toolCall.display_name?.trim() ?? ""
+  if (!displayName) return ""
+  const rawName = toolCall.name.trim()
+  return displayName !== rawName && formatToolName(displayName) !== formatToolName(rawName)
+    ? displayName
+    : ""
+}
+
 function executionToolTypeLabel(toolCall: ToolCallInfo) {
   switch (formatToolName(toolCall.name)) {
     case "WebSearch":
@@ -239,8 +249,14 @@ function executionToolTypeLabel(toolCall: ToolCallInfo) {
       return "内容搜索"
     case "Agent":
       return "子任务"
+    case "search_skills":
+      return "技能检索"
+    case "get_skill_content":
+      return "读取技能"
+    case "run_skill_tool":
+      return "执行技能"
     default:
-      return toolCall.display_name?.trim() || "执行步骤"
+      return businessToolDisplayName(toolCall) || "执行步骤"
   }
 }
 
@@ -262,7 +278,6 @@ function executionToolIntent(toolCall: ToolCallInfo) {
     getString("description") ||
     getString("_meta_display_name") ||
     getString("display_name") ||
-    toolCall.display_name?.trim() ||
     ""
   if (explicitIntent) return explicitIntent
   if (normalizedName === "search_skills") return getString("query")
@@ -274,6 +289,9 @@ function executionToolIntent(toolCall: ToolCallInfo) {
 }
 function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
   const normalizedName = formatToolName(toolCall.name)
+  const typeLabel = executionToolTypeLabel(toolCall)
+  const intent = executionToolIntent(toolCall)
+  const label = intent ? `${typeLabel}：${intent}` : typeLabel
   const failed = toolCall.status === "error" || toolCall.status === "cancelled"
   const filePath =
     toolCall.status === "done" &&
@@ -309,7 +327,12 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
     failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
   )
   if (!filePath) {
-    return <div data-testid="execution-tool-intent" className={rowClassName}>{icon}</div>
+    return (
+      <div data-testid="execution-tool-intent" className={rowClassName} title={label}>
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
+      </div>
+    )
   }
   return (
     <div className="min-w-0">
@@ -317,13 +340,26 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
         type="button"
         data-testid="execution-tool-intent"
         className={cn(rowClassName, "w-full text-left")}
+        title={label}
         aria-expanded={fileOpen}
         onClick={() => setFileOpen((open) => !open)}
       >
         {icon}
-        <ChevronRight size={14} className={cn("shrink-0 transition-transform", fileOpen && "rotate-90")} aria-hidden="true" />
+        <span className="min-w-0 truncate">{label}</span>
+        <ChevronRight
+          size={14}
+          className={cn("shrink-0 transition-transform", fileOpen && "rotate-90")}
+          aria-hidden="true"
+        />
       </button>
-      {fileOpen ? <div className="ml-[18px] truncate text-xs leading-[22px] text-[hsl(var(--muted-foreground))]" title={filePath}>{filePath}</div> : null}
+      {fileOpen ? (
+        <div
+          className="ml-[18px] truncate text-xs leading-[22px] text-[hsl(var(--muted-foreground))]"
+          title={filePath}
+        >
+          文件：{filePath}
+        </div>
+      ) : null}
     </div>
   )
 }

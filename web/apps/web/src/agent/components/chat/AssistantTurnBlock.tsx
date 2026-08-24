@@ -339,6 +339,15 @@ function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
 
 
 // 与 packages/agent-react 的同名同签名函数保持一致。
+function businessToolDisplayName(toolCall: ToolCallInfo) {
+  const displayName = toolCall.display_name?.trim() ?? ""
+  if (!displayName) return ""
+  const rawName = toolCall.name.trim()
+  return displayName !== rawName && formatToolName(displayName) !== formatToolName(rawName)
+    ? displayName
+    : ""
+}
+
 function executionToolTypeLabel(toolCall: ToolCallInfo) {
   switch (formatToolName(toolCall.name)) {
     case "WebSearch":
@@ -366,7 +375,7 @@ function executionToolTypeLabel(toolCall: ToolCallInfo) {
     case "run_skill_tool":
       return "执行技能"
     default:
-      return toolCall.display_name?.trim() || "执行步骤"
+      return businessToolDisplayName(toolCall) || "执行步骤"
   }
 }
 function executionToolIntent(toolCall: ToolCallInfo) {
@@ -386,7 +395,6 @@ function executionToolIntent(toolCall: ToolCallInfo) {
     getString("description") ||
     getString("_meta_display_name") ||
     getString("display_name") ||
-    toolCall.display_name?.trim() ||
     ""
   if (explicitIntent) return explicitIntent
   if (normalizedName === "search_skills") return getString("query")
