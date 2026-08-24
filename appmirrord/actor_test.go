@@ -1429,19 +1429,22 @@ func TestShutdownGuardRunsCleanupImmediatelyIfAlreadyShutDown(t *testing.T) {
 // sessionState）之后调用 stop，之后（不是紧跟着的同一时刻，而是真正过了
 // 一段时间）才发生的 shutdown 不应该再触发已经登记过的清理函数——不然会
 // 误杀一个已经转交给 sessionState、应该由 handleShutdown 自己那一轮遍历
-// 来处理的进程。
+// 来处理的进程。用一点延迟保证 stop() 和 close(shutdownCh) 不落在同一个
+// 时间窗口里，这条用例测的是"确实先 stop 完了才 shutdown"这个正常顺序，
+// 不是下面 TestShutdownGuardRaceBetweenStopAndShutdownAlwaysRunsCleanup 测的
+// 那个真正的竞态窗口。
 //
-// stop() 和 close(shutdownCh) 紧挨着发生（同一微小时间窗口内）时，内部
-// select 命中哪个分支本身是无法约束的竞态（Codex review 指出）——这不需要
-// 由这个类型自己保证，因为调用方（launchWorker、handleStreamInfo 里的
-// websockify 重启 worker）现在只在确认资源所有权已经真正转交给
-// sessionState 之后才调用 stop()：launchWorkerDone/websockifyRestartedMsg
-// 都带 ack，worker 发完成功消息后会等 actor 处理完（把进程句柄写进
-// sessionState）才解除阻塞，defer 的 stop() 因此永远晚于这次转交完成。
-// 走到 stop() 真正被调用的那一刻，不管这个 select 内部选中哪个分支，进程
-// 都已经在 handleShutdown 自己那轮遍历的保护范围内了——两条防线不是互斥
-// 的，会不会撞上这个内部竞态不影响最终有没有人负责杀掉这个进程。用一点
-// 延迟把这条测试和上面这种真实存在、但对正确性无影响的竞态区分开。
+// 这条注释曾经认为"stop() 和 close(shutdownCh) 撞在同一个窗口"这种竞态
+// 对正确性无影响，理由是 handleShutdown 自己那轮遍历会兜底——这个假设是
+// 错的：launchWorkerDone 消息还在 actor inbox 里排队等处理时，handleShutdown
+// 先被取出执行，会先把当时还没被这条消息填充进去的 sessionState 扫一遍
+// （这个 session 此刻在 a.targets 里根本不存在，扫不到），之后 actor 才
+// 处理这条消息、把这次刚拉起的资源正式并入 sessionState、ack 放行
+// launchWorker，launchWorker 才走到 defer 的 stop()——这时 shutdownCh 早就
+// 关了，handleShutdown 那轮遍历却已经跑完、不会再跑第二次，两条防线在这个
+// 时序下根本没有重叠，谁都没兜住（Codex review 指出）。已经在 newShutdownGuard
+// 内部堵住这个竞态本身（select 命中 g.done 之后非阻塞地再确认一次
+// shutdownCh），不再依赖 handleShutdown 的遍历时序凑巧兜得住。
 func TestShutdownGuardStopPreventsCleanup(t *testing.T) {
 	shutdownCh := make(chan struct{})
 	g := newShutdownGuard(shutdownCh)
@@ -1458,6 +1461,39 @@ func TestShutdownGuardStopPreventsCleanup(t *testing.T) {
 	case <-ran:
 		t.Fatal("worker 已经正常收尾（调用过 stop）之后，不该再执行登记过的清理函数")
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestShutdownGuardRaceBetweenStopAndShutdownAlwaysRunsCleanup 直接复现
+// Codex review 指出的那个真实场景：shutdownCh 已经关闭、stop() 也几乎在
+// 同一时刻被调用（launchWorkerDone 消息排队等处理期间 handleShutdown 先
+// 关了 shutdownCh，actor 才处理完这条消息、ack 放行 worker 走到 stop()）——
+// 这种情况下清理函数必须被执行，不能因为内部 select 随机选中了 g.done
+// 就漏掉，否则这次刚整进 sessionState 的进程会变成真正的 OS 级孤儿。
+//
+// 因为 select 在两个 case 同时 ready 时是均匀随机选择的，只跑一次不足以
+// 暴露旧代码的问题（大约一半概率恰好蒙对）；跑够多轮，旧代码里"cleanup
+// 有时候被跳过"这件事必然会在某一轮暴露出来。
+func TestShutdownGuardRaceBetweenStopAndShutdownAlwaysRunsCleanup(t *testing.T) {
+	const iterations = 500
+	for i := 0; i < iterations; i++ {
+		shutdownCh := make(chan struct{})
+		g := newShutdownGuard(shutdownCh)
+
+		ran := make(chan struct{}, 1)
+		g.register(func() { ran <- struct{}{} })
+
+		// 不加任何延迟，让 close(shutdownCh) 和 g.stop()（内部 close(g.done)）
+		// 尽量落在同一个调度窗口里，让内部 goroutine 的 select 真正面对
+		// "两个 case 都已经 ready" 的局面，而不是先后分明、根本不构成竞态。
+		close(shutdownCh)
+		g.stop()
+
+		select {
+		case <-ran:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("第 %d 轮：shutdownCh 和 stop() 竞态时，清理函数应该总是被执行，不能被漏掉", i)
+		}
 	}
 }
 

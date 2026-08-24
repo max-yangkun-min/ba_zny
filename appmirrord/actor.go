@@ -799,18 +799,42 @@ type shutdownGuard struct {
 
 func newShutdownGuard(shutdownCh <-chan struct{}) *shutdownGuard {
 	g := &shutdownGuard{done: make(chan struct{})}
+	runCleanup := func() {
+		g.mu.Lock()
+		g.shutdown = true
+		fns := g.cleanup
+		g.cleanup = nil
+		g.mu.Unlock()
+		for _, f := range fns {
+			f()
+		}
+	}
 	go func() {
 		select {
 		case <-shutdownCh:
-			g.mu.Lock()
-			g.shutdown = true
-			fns := g.cleanup
-			g.cleanup = nil
-			g.mu.Unlock()
-			for _, f := range fns {
-				f()
-			}
+			runCleanup()
 		case <-g.done:
+			// stop() 是 worker 正常收尾时调的（不该再触发清理），但
+			// shutdownCh 关闭和这里的 g.done 关闭完全可能落在同一个
+			// 极短窗口里——真实场景：launchWorkerDone 消息还在 actor
+			// inbox 里排队等处理时 handleShutdown 先被取出执行，关掉了
+			// shutdownCh；之后 actor 才处理那条消息、把这次刚拉起的
+			// Xvnc/目标进程正式并入 sessionState、ack 放行 launchWorker，
+			// launchWorker 收到 ack 之后才走到 defer 的 guard.stop()——
+			// 这时 shutdownCh 早就关了。select 两个 case 同时 ready 时
+			// Go 会随机选一个，选中 g.done 就会把这次刚整进 sessionState、
+			// 本该被回收的进程漏掉，appmirrord 退出后变成真正的 OS 级
+			// 孤儿，下次同一个 display/端口被复用时直接撞车（Codex
+			// review 指出）。select 的随机性只保证"选中某个 ready 的
+			// case"，不保证"shutdown 语义优先于正常收尾"这条我们真正
+			// 需要的优先级，选中 g.done 之后必须用非阻塞方式再确认一次
+			// shutdownCh——它是被 close 掉的 channel，一旦关闭就永远
+			// 处于可读状态，这次确认不会漏判也不会误判。
+			select {
+			case <-shutdownCh:
+				runCleanup()
+			default:
+			}
 		}
 	}()
 	return g
