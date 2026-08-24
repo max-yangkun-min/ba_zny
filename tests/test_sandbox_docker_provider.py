@@ -1161,10 +1161,11 @@ async def test_create_container_uses_root_by_default(
 async def test_create_container_skips_browserd_seccomp_and_port_for_non_default(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """browserd/headless Chrome 只在 default 沙盒里跑（见 _ensure_browserd），
-    seccomp 放宽和 9223 端口发布只该对 default 生效——非 default（skill 专用
-    容器）拿不到 browserd，放宽 seccomp 只是白白扩大 syscall 过滤面，发布端口
-    只是白占一个宿主端口。"""
+    """browserd/headless Chrome 和 appmirrord 都只在 default 沙盒里跑（见
+    _ensure_browserd/_ensure_appmirrord），seccomp 放宽和端口发布只该对 default
+    生效——非 default（skill 专用容器）拿不到 browserd/appmirrord，放宽 seccomp
+    只是白白扩大 syscall 过滤面，发布端口只是白占一个宿主端口（appmirrord 那条
+    是真实复现过的坑：早期实现漏了这层判断，无条件发布了 9224 端口）。"""
     user_workspace = tmp_path / "workspace" / "session-f" / "workspace"
     user_workspace.mkdir(parents=True)
 
@@ -1195,8 +1196,10 @@ async def test_create_container_skips_browserd_seccomp_and_port_for_non_default(
     non_default_call, default_call = fake_client.containers.run_calls
     assert "security_opt" not in non_default_call
     assert "9223/tcp" not in non_default_call.get("ports", {})
+    assert "9224/tcp" not in non_default_call.get("ports", {})
     assert default_call["security_opt"] == ["seccomp=unconfined"]
     assert "9223/tcp" in default_call["ports"]
+    assert "9224/tcp" in default_call["ports"]
 
 
 def test_background_paths_reject_path_traversal(tmp_path: Path) -> None:
@@ -1443,6 +1446,11 @@ async def test_create_container_installs_sandbox_cli_assets(
         docker_module, "load_current_container_mounts", lambda _client: ()
     )
 
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+
     await provider._create_container("default")
 
     container = fake_client.containers.created[0]
@@ -1464,6 +1472,434 @@ async def test_create_container_installs_sandbox_cli_assets(
     assert b"echo blade" in archive
     assert b"legacy_skill_mcp.py" in archive
     assert b"bin/langchain2cli" in archive
+
+
+@pytest.mark.asyncio
+async def test_create_container_passes_through_gpu_render_node_when_detected(
+    tmp_path: Path, monkeypatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-gpu" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-gpu",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+    monkeypatch.setattr(
+        docker_create_module, "detect_dri_render_node", lambda: "/dev/dri/renderD128"
+    )
+
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+
+    await provider._create_container("default")
+
+    run_kwargs = fake_client.containers.run_calls[0]
+    assert run_kwargs["devices"] == ["/dev/dri/renderD128:/dev/dri/renderD128:rwm"]
+
+
+@pytest.mark.asyncio
+async def test_create_container_skips_gpu_device_when_host_has_none(
+    tmp_path: Path, monkeypatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-nogpu" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-nogpu",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+    monkeypatch.setattr(
+        docker_create_module, "detect_dri_render_node", lambda: None
+    )
+
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+
+    await provider._create_container("default")
+
+    run_kwargs = fake_client.containers.run_calls[0]
+    assert "devices" not in run_kwargs
+
+
+@pytest.mark.asyncio
+async def test_create_container_skips_gpu_device_for_non_default_sandbox_type(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """GPU 只有配合 appmirrord 做 GUI 渲染才用得上，跟 browserd/appmirrord 现有的
+    default-only 限定一致——非 default 沙盒不该无谓拿到宿主机设备访问权限。"""
+    user_workspace = tmp_path / "workspace" / "session-skill" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-skill",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+    monkeypatch.setattr(
+        docker_create_module, "detect_dri_render_node", lambda: "/dev/dri/renderD128"
+    )
+
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+
+    await provider._create_container("skill-example")
+
+    run_kwargs = fake_client.containers.run_calls[0]
+    assert "devices" not in run_kwargs
+
+
+@pytest.mark.asyncio
+async def test_create_container_retries_without_gpu_device_when_docker_rejects_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """detect_dri_render_node 只探测 blade-agent 进程自己能看到的 /dev/dri，不代表
+    Docker daemon 一定能把同一个设备路径直通进容器（rootless/远程 daemon 等场景）。
+    GPU 直通是纯粹的性能增强，不该因为 daemon 拒绝这个映射就让整个 default 沙盒
+    创建失败——验证 containers.run 第一次因为 devices 报错时，会去掉 devices 重试
+    一次并最终成功（Codex review 指出的缺口）。"""
+    import docker
+
+    user_workspace = tmp_path / "workspace" / "session-gpu-reject" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-gpu-reject",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+    monkeypatch.setattr(
+        docker_create_module, "detect_dri_render_node", lambda: "/dev/dri/renderD128"
+    )
+
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+
+    original_run = fake_client.containers.run
+    call_count = 0
+
+    def _run_rejecting_devices_once(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        fake_client.containers.run_calls.append(kwargs)
+        if call_count == 1:
+            assert "devices" in kwargs
+            raise docker.errors.APIError(
+                'error gathering device information while adding custom '
+                'device "/dev/dri/renderD128": no such file or directory'
+            )
+        container = _FakeContainer()
+        fake_client.containers.created.append(container)
+        return container
+
+    monkeypatch.setattr(fake_client.containers, "run", _run_rejecting_devices_once)
+    del original_run  # 不再委托给原始 run（会重复 append 到 run_calls）
+
+    container = await provider._create_container("default")
+
+    assert container is not None
+    assert call_count == 2
+    first_call, second_call = fake_client.containers.run_calls
+    assert "devices" in first_call
+    assert "devices" not in second_call
+
+
+@pytest.mark.asyncio
+async def test_create_container_retries_through_both_rejected_optional_settings(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """真实存在的复合失败场景（Codex review 指出）：storage_opt（配额，取决于
+    宿主文件系统是不是 overlay2-over-xfs）和 devices（GPU 直通，取决于设备
+    命名空间可见性）由完全独立的宿主机特征决定，同一次部署里两个都被拒绝并不
+    矛盾。如果只做一次性重试（剥掉第一个报错命中的可选项就重试，重试再失败
+    直接报错），第二次失败暴露出的是另一个本来也会被拒绝的可选项，即使把
+    两者都去掉本可以成功，也会被当成"重试失败"直接报错。验证 containers.run
+    连续两次失败（先因为 storage_opt，再因为 devices）时，会依次剥离两者，
+    最终第三次调用成功。"""
+    import docker
+
+    user_workspace = tmp_path / "workspace" / "session-double-reject" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-double-reject",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+    monkeypatch.setattr(
+        docker_create_module, "detect_dri_render_node", lambda: "/dev/dri/renderD128"
+    )
+    # 绕开真实的 Docker info 探测，强制两个可选增强都会被带上。
+    monkeypatch.setattr(provider, "_storage_quota_supported", lambda info: True)
+
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+
+    call_count = 0
+
+    def _run_rejecting_storage_opt_then_devices(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        fake_client.containers.run_calls.append(kwargs)
+        if call_count == 1:
+            assert "storage_opt" in kwargs
+            raise docker.errors.APIError(
+                "invalid storage-opt: size options are supported only on overlay2/xfs"
+            )
+        if call_count == 2:
+            assert "storage_opt" not in kwargs
+            assert "devices" in kwargs
+            raise docker.errors.APIError(
+                'error gathering device information while adding custom '
+                'device "/dev/dri/renderD128": no such file or directory'
+            )
+        container = _FakeContainer()
+        fake_client.containers.created.append(container)
+        return container
+
+    monkeypatch.setattr(
+        fake_client.containers, "run", _run_rejecting_storage_opt_then_devices
+    )
+
+    container = await provider._create_container("default")
+
+    assert container is not None
+    assert call_count == 3
+    first_call, second_call, third_call = fake_client.containers.run_calls
+    assert "storage_opt" in first_call
+    assert "storage_opt" not in second_call and "devices" in second_call
+    assert "storage_opt" not in third_call and "devices" not in third_call
+
+
+@pytest.mark.asyncio
+async def test_create_container_rejects_port_bindings_colliding_with_appmirrord_port(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """真实存在的坑（Codex review 指出）：appmirrord 固定占用容器内 9224 端口，
+    调用方声明的 port_bindings 如果也把某个宿主端口映射到容器内 9224（不管是不是
+    故意的），`run_kwargs.setdefault("ports", {})[...]` 在这个键已经存在时不会
+    生效，appmirrord 那行赋值会直接覆盖调用方声明的映射——沙盒建出来后调用方
+    以为自己的端口发布了，实际上被 appmirrord 顶替；容器内调用方自己的进程和
+    appmirrord 还会争抢同一个监听端口。应该在建容器阶段就显式拒绝，不能悄悄
+    覆盖调用方声明的映射。"""
+    user_workspace = tmp_path / "workspace" / "session-port-collide-appmirrord" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-port-collide-appmirrord",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    provider._docker_client = _FakeClient()
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+
+    with pytest.raises(
+        docker_module.SandboxCreateError,
+        match="跟 appmirrord 固定占用",
+    ):
+        await provider._create_container(
+            "default", port_bindings=[(15000, docker_create_module.APPMIRRORD_PORT)]
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_container_rejects_port_bindings_colliding_with_browserd_port(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """跟上面 appmirrord 那条同款回归：browserd 固定占用容器内 9223 端口，同样要
+    拒绝调用方 port_bindings 里声明的冲突映射，不能悄悄覆盖。"""
+    user_workspace = tmp_path / "workspace" / "session-port-collide-browserd" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-port-collide-browserd",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    provider._docker_client = _FakeClient()
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
+
+    with pytest.raises(
+        docker_module.SandboxCreateError,
+        match="跟 browserd 固定占用",
+    ):
+        await provider._create_container(
+            "default", port_bindings=[(15001, docker_create_module.BROWSERD_PORT)]
+        )
+
+
+def test_detect_dri_render_node_returns_none_without_dri_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing_dir = tmp_path / "no-dri-here"
+    monkeypatch.setattr(docker_helpers_module, "Path", lambda p: missing_dir if p == "/dev/dri" else Path(p))
+
+    assert docker_helpers_module.detect_dri_render_node() is None
+
+
+def test_detect_dri_render_node_finds_render_node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dri_dir = tmp_path / "dri"
+    dri_dir.mkdir()
+    # 普通文件模拟 render node 存在性检查之外的干扰项（card 节点不该被选中）。
+    (dri_dir / "card0").write_text("")
+    (dri_dir / "renderD128").write_text("")
+    monkeypatch.setattr(docker_helpers_module, "Path", lambda p: dri_dir if p == "/dev/dri" else Path(p))
+    monkeypatch.setattr(Path, "is_char_device", lambda self: self.name.startswith("renderD"))
+
+    assert docker_helpers_module.detect_dri_render_node() == str(dri_dir / "renderD128")
+
+
+def test_detect_dri_render_node_ignores_non_render_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dri_dir = tmp_path / "dri"
+    dri_dir.mkdir()
+    (dri_dir / "card0").write_text("")
+    monkeypatch.setattr(docker_helpers_module, "Path", lambda p: dri_dir if p == "/dev/dri" else Path(p))
+    monkeypatch.setattr(Path, "is_char_device", lambda self: self.name.startswith("renderD"))
+
+    assert docker_helpers_module.detect_dri_render_node() is None
+
+
+def _install_fake_gpu_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    vendors: dict[str, str],
+    nvidia_module_loaded: bool = False,
+) -> Path:
+    """伪造 /dev/dri（每个 vendors 的 key 是一个 renderD 节点名）+ 对应的
+    /sys/class/drm/<node>/device/vendor + /proc/modules，供多卡选卡逻辑测试用。"""
+    dri_dir = tmp_path / "dri"
+    dri_dir.mkdir()
+    sys_drm_dir = tmp_path / "sys-drm"
+    for name, vendor in vendors.items():
+        (dri_dir / name).write_text("")
+        node_dir = sys_drm_dir / name / "device"
+        node_dir.mkdir(parents=True)
+        (node_dir / "vendor").write_text(vendor)
+
+    modules_file = tmp_path / "proc-modules"
+    modules_file.write_text(
+        "nvidia 105349120 120 nvidia_uvm,nvidia_drm\n" if nvidia_module_loaded else "i915 1000 0 -\n"
+    )
+
+    def fake_path(p: str) -> Path:
+        s = str(p)
+        if s == "/dev/dri":
+            return dri_dir
+        if s == "/proc/modules":
+            return modules_file
+        if s.startswith("/sys/class/drm/") and s.endswith("/device/vendor"):
+            node_name = s.split("/")[4]
+            return sys_drm_dir / node_name / "device" / "vendor"
+        return Path(p)
+
+    monkeypatch.setattr(docker_helpers_module, "Path", fake_path)
+    monkeypatch.setattr(Path, "is_char_device", lambda self: self.name.startswith("renderD"))
+    return dri_dir
+
+
+def test_detect_dri_render_node_prefers_discrete_gpu_over_intel_igpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dri_dir = _install_fake_gpu_env(
+        monkeypatch,
+        tmp_path,
+        vendors={"renderD128": "0x8086", "renderD129": "0x1002"},  # Intel 核显 + AMD 独显
+    )
+
+    assert docker_helpers_module.detect_dri_render_node() == str(dri_dir / "renderD129")
+
+
+def test_detect_dri_render_node_skips_nvidia_when_proprietary_driver_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dri_dir = _install_fake_gpu_env(
+        monkeypatch,
+        tmp_path,
+        vendors={"renderD128": "0x8086", "renderD129": "0x10de"},  # Intel 核显 + NVIDIA 独显
+        nvidia_module_loaded=True,
+    )
+
+    # NVIDIA 卡本该因为“非 Intel”被优先选中，但宿主机跑专有驱动时容器里的开源
+    # nouveau 驱动必然初始化失败，要被排除，退回选中唯一可用的核显。
+    assert docker_helpers_module.detect_dri_render_node() == str(dri_dir / "renderD128")
+
+
+def test_detect_dri_render_node_falls_back_when_only_unusable_gpu_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dri_dir = _install_fake_gpu_env(
+        monkeypatch,
+        tmp_path,
+        vendors={"renderD129": "0x10de"},  # 只有一块 NVIDIA 独显，且专有驱动已加载
+        nvidia_module_loaded=True,
+    )
+
+    # 排除后一个能用的都没有——退回原始候选，好歹给个 GPU 而不是彻底不透传。
+    assert docker_helpers_module.detect_dri_render_node() == str(dri_dir / "renderD129")
+
+
+def test_detect_dri_render_node_nvidia_usable_without_proprietary_driver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dri_dir = _install_fake_gpu_env(
+        monkeypatch,
+        tmp_path,
+        vendors={"renderD128": "0x8086", "renderD129": "0x10de"},
+        nvidia_module_loaded=False,  # 宿主机走开源 nouveau，容器里能正常驱动
+    )
+
+    assert docker_helpers_module.detect_dri_render_node() == str(dri_dir / "renderD129")
 
 
 @pytest.mark.asyncio
@@ -1678,6 +2114,16 @@ async def test_ensure_persistent_container_installs_builtin_cli_on_reused_contai
 
     monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
 
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+    # _FakeContainer 默认没有 PortBindings，不打这个补丁会被 _needs_appmirrord_port_rebuild
+    # 误判成"缺端口映射的存量容器"、触发跟本测试目的无关的重建路径。
+    monkeypatch.setattr(
+        provider, "_needs_appmirrord_port_rebuild", lambda *_a, **_k: False
+    )
+
     reused = await provider._ensure_persistent_container("default")
 
     assert reused is container
@@ -1725,6 +2171,14 @@ async def test_ensure_persistent_container_retries_cli_install_after_failure(
         return None
 
     monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
+
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
+    monkeypatch.setattr(
+        provider, "_needs_appmirrord_port_rebuild", lambda *_a, **_k: False
+    )
 
     with pytest.raises(Exception, match="安装沙盒内置 CLI 失败"):
         await provider._ensure_persistent_container("default")
@@ -1781,6 +2235,11 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
         return None
 
     monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
+
+    async def _noop_appmirrord(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(provider, "_ensure_appmirrord", _noop_appmirrord)
 
     recreated = await provider._ensure_persistent_container("default")
 

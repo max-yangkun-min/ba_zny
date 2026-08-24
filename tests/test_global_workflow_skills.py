@@ -11,6 +11,7 @@ from blade_agent.host.skills.frontmatter import extract_skill_attrs_from_content
 
 
 EXPECTED_BUILTIN_SKILLS = {
+    "app-mirror",
     "sandbox-browser",
     "user-browser",
     "connect-blade-agent-frontend",

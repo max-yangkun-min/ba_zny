@@ -32,6 +32,11 @@ SKILLS_MOUNT_PATH = "/opt/blade/skills"
 CONTAINER_HOME = "/root"
 CreateError = TypeVar("CreateError", bound=Exception)
 
+#: extra_app_mounts 容器内路径的约定俗成前缀（appmirrord 的 APPMIRRORD_APP_ROOT
+#: 默认值，见 appmirrord/main.go），仅用于 persistent_container_mount_mismatch
+#: 的反向核对启发式——Python 侧不强制这条约定，只是文档约定的默认值。
+_APPMIRRORD_APP_ROOT_PREFIX = "/opt/apps/"
+
 
 @dataclass(frozen=True)
 class PersistentMountMismatch:
@@ -101,6 +106,55 @@ def persistent_container_mount_mismatch_detail(
                 actual,
                 mismatch.is_legacy_copy_only_skills,
             )
+    # 反向核对：extra_app_mounts 被从配置里整条移除/清空时，上面的正向核对看不
+    # 出来——expected 里只是少了那一条 key，不代表实际容器上的旧挂载会跟着消失，
+    # Docker 不会自动收回一个已创建容器的挂载，只有重建才行。真实后果：licensed
+    # 软件从 BLADE_APPMIRRORD_EXTRA_APP_MOUNT 里撤下之后，沙盒容器里其实还留着，
+    # 直到有人手工删容器。
+    #
+    # 不能直接"expected 之外的挂载一律判不匹配"——expected 本身就会因为
+    # provider 状态不同而少算某些核心挂载（比如 BACKGROUND_MOUNT_PATH 只在
+    # _needs_background_bind_mount() 为真时才出现在 expected 里，同一个持久
+    # 容器换一个不需要它的会话来复用时，容器上仍然可能留着这条历史挂载，这是
+    # 已经接受、要容忍的情况，不该触发重建），直接这么判会把这类正常场景也
+    # 误杀掉。只用 extra_app_mounts 的目的地约定俗成落在 APPMIRRORD_APP_ROOT
+    # 前缀下（默认 /opt/apps，见 docs/specs/260721-generic-gui-app-mirror/
+    # deployment.html 第 4 节"容器内路径约定"）这条来缩小范围：容器上任何一个
+    # 落在这个前缀下、但不在当前配置的 extra_app_mounts 目的地集合里的挂载，
+    # 才判定为被移除的旧 extra_app_mount。这是按文档约定的启发式，不是强校验——
+    # 部署方把 APPMIRRORD_APP_ROOT 改成非默认值时探测不到，如实记录这个局限，
+    # 不假装靠路径前缀能覆盖所有情况。
+    current_extra_destinations = {
+        container_path for _, container_path in provider._extra_app_mounts
+    }
+    stale_extra = [
+        destination
+        for destination in mounts
+        if (
+            destination.startswith(_APPMIRRORD_APP_ROOT_PREFIX)
+            # 直接挂在 app root 本身（不带尾部斜杠，比如 <host>:/opt/apps）
+            # 这条合法配置，startswith 前缀（带尾斜杠）匹配不上自己——
+            # "/opt/apps" 比 "/opt/apps/" 短，不满足 startswith。撤掉这条
+            # 挂载时会被反向核对漏掉，旧的（可能是 licensed 软件）挂载会在
+            # 持久容器里一直留到有人手工删容器（Codex review 指出）。
+            or destination == _APPMIRRORD_APP_ROOT_PREFIX.rstrip("/")
+        )
+        and destination not in current_extra_destinations
+    ]
+    if stale_extra:
+        logger.info(
+            "持久沙盒容器上存在已从配置移除的 extra_app_mount 挂载: %s",
+            stale_extra,
+        )
+        # 用空字符串占位 expected_source：这类挂载的问题是"不该存在"，不是
+        # "指向了错误的 source"，没有对应的期望值可填。is_legacy_copy_only_skills
+        # 只在 destination == GLOBAL_SKILLS_DIR 时可能为真，这里的 destination
+        # 落在 APPMIRRORD_APP_ROOT 前缀下，恒为 False，不会被下面的"优先非
+        # legacy"选择逻辑意外延后处理。
+        mismatches.extend(
+            PersistentMountMismatch(destination, "", mounts.get(destination))
+            for destination in stale_extra
+        )
     if not mismatches:
         return None
     # A legacy skills directory is deferrable only when it is the sole drift.
@@ -205,4 +259,17 @@ def expected_persistent_mount_sources(
         except ValueError as exc:
             raise create_error_cls(str(exc)) from exc
         expected[CONTAINER_HOME] = str(user_home_source)
+    for host_path, container_path in provider._extra_app_mounts:
+        # 同 docker_container_create.py 里的解析方式：extra_app_mounts 的 host_path
+        # 就是 blade-agent 自己容器视角下能直接看到的路径，不走 _remap_to_host——
+        # 少了这一条，BLADE_APPMIRRORD_EXTRA_APP_MOUNT 配置变化（新增/改路径）时，
+        # 已存在的持久容器会被无限期复用，沙盒里永远看不到新挂的应用目录，
+        # computer launch 找不到目标，只能靠人工删容器才能生效。
+        try:
+            extra_resolved = safe_resolve_dir(
+                Path(host_path), f"extra_app_mount:{container_path}"
+            )
+        except ValueError as exc:
+            raise create_error_cls(str(exc)) from exc
+        expected[container_path] = str(extra_resolved)
     return expected

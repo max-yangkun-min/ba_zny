@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from blade_agent.host.sandbox._docker_browserd import (
+    BROWSERD_PORT,
     DockerBrowserdMixin,
     browserd_port_file,
     browserd_token_file,
@@ -76,17 +77,41 @@ def _mixin(**config: Any) -> DockerBrowserdMixin:
     return m
 
 
-def _container(exec_exit_code: int | Exception = 0) -> Any:
-    """带调用计数的假容器；exec_exit_code 传异常时 exec_run 直接抛。"""
+def _container(exec_exit_code: int | Exception = 0, host_port: int = 34567) -> Any:
+    """带调用计数的假容器；exec_exit_code 传异常时 exec_run 直接抛。
+
+    同时实现 reload()/attrs，供 _publish_browserd_host_port 使用（存活探测通过
+    时的快路径现在也会重新发布端口/token，见
+    test_alive_check_republishes_endpoint_metadata_when_healthy）；exec_run 对
+    `cat <token路径>` 这类调用返回非空 token，避免 _publish_browserd_token 内部
+    的重试循环拖慢测试。
+    """
     calls: list[dict[str, Any]] = []
 
     def exec_run(**kwargs: Any) -> Any:
         calls.append(kwargs)
         if isinstance(exec_exit_code, Exception):
             raise exec_exit_code
+        cmd = kwargs.get("cmd") or []
+        if isinstance(cmd, list) and cmd[:1] == ["cat"]:
+            return SimpleNamespace(exit_code=0, output=b"test-browserd-token")
         return SimpleNamespace(exit_code=exec_exit_code, output=b"")
 
-    return SimpleNamespace(id="cid-alive-1", short_id="cid-alive-1", exec_run=exec_run, calls=calls)
+    def reload() -> None:
+        pass
+
+    return SimpleNamespace(
+        id="cid-alive-1",
+        short_id="cid-alive-1",
+        exec_run=exec_run,
+        reload=reload,
+        attrs={
+            "NetworkSettings": {
+                "Ports": {f"{BROWSERD_PORT}/tcp": [{"HostPort": str(host_port)}]}
+            }
+        },
+        calls=calls,
+    )
 
 
 def _spy_ensure_browserd(m: DockerBrowserdMixin) -> list[Any]:
@@ -105,10 +130,16 @@ async def test_alive_check_skips_heal_when_browserd_healthy() -> None:
     m = _mixin()
     heals = _spy_ensure_browserd(m)
     container = _container(exec_exit_code=0)
-    await m._ensure_browserd_alive(container)
-    assert len(container.calls) == 1
-    assert container.calls[0]["workdir"] == m.CONTAINER_SESSION_DIR
-    assert heals == []  # 存活：不触发重注入
+    try:
+        await m._ensure_browserd_alive(container)
+        # 存活探测本身一次 exec_run + 健康时顺带重新发布 token 又一次
+        # exec_run（见 test_alive_check_republishes_endpoint_metadata_when_healthy）。
+        assert len(container.calls) == 2
+        assert container.calls[0]["workdir"] == m.CONTAINER_SESSION_DIR
+        assert heals == []  # 存活：不触发重注入
+    finally:
+        browserd_port_file(m._session_id).unlink(missing_ok=True)
+        browserd_token_file(m._session_id).unlink(missing_ok=True)
 
 
 @pytest.mark.asyncio
@@ -157,9 +188,14 @@ async def test_alive_check_result_cached_within_ttl() -> None:
     m = _mixin()
     _spy_ensure_browserd(m)
     container = _container(exec_exit_code=0)
-    await m._ensure_browserd_alive(container)
-    await m._ensure_browserd_alive(container)
-    assert len(container.calls) == 1
+    try:
+        await m._ensure_browserd_alive(container)
+        calls_after_first = len(container.calls)
+        await m._ensure_browserd_alive(container)
+        assert len(container.calls) == calls_after_first
+    finally:
+        browserd_port_file(m._session_id).unlink(missing_ok=True)
+        browserd_token_file(m._session_id).unlink(missing_ok=True)
 
 
 @pytest.mark.asyncio
@@ -172,6 +208,36 @@ async def test_alive_check_failure_also_cached_within_ttl() -> None:
     await m._ensure_browserd_alive(container)
     assert len(container.calls) == 1
     assert len(heals) == 1
+
+
+@pytest.mark.asyncio
+async def test_alive_check_republishes_endpoint_metadata_when_healthy() -> None:
+    """真实存在的坑（Codex review on PR #1832 指出，appmirrord 侧同款问题见
+    tests/test_appmirrord_alive.py 同名测试）：宿主侧端口/token 文件被外部
+    删除，容器里的 browserd 其实一直健康——探活通过的快路径也必须重新发布
+    这两个文件，不能只在真正触发 self-heal（_ensure_browserd）时才发布。"""
+    m = _mixin()
+    _spy_ensure_browserd(m)
+    m._user_id = "u-browserd-alive-1"
+    port_file = browserd_port_file(m._session_id)
+    user_port_file = browserd_port_file(user_port_key(m._user_id))
+    token_file = browserd_token_file(m._session_id)
+    port_file.unlink(missing_ok=True)
+    user_port_file.unlink(missing_ok=True)
+    token_file.unlink(missing_ok=True)
+    try:
+        container = _container(exec_exit_code=0, host_port=56789)
+        await m._ensure_browserd_alive(container)
+
+        assert port_file.read_text() == "56789", (
+            "探活通过时也应该重新发布宿主端口文件，不能只信任探测通过就跳过"
+        )
+        assert user_port_file.read_text() == "56789"
+        assert token_file.read_text() == "test-browserd-token"
+    finally:
+        port_file.unlink(missing_ok=True)
+        user_port_file.unlink(missing_ok=True)
+        token_file.unlink(missing_ok=True)
 
 
 @pytest.mark.asyncio

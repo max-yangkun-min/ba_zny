@@ -4,6 +4,7 @@ import {
   Database,
   Globe,
   ListChecks,
+  Monitor,
   MonitorPlay,
   Package,
   PieChart,
@@ -17,6 +18,7 @@ export type FileAreaTab =
   | "preview"
   | "code"
   | "browser"
+  | "app-mirror"
   | "elite-design"
   | "dashboard"
   | "database"
@@ -28,6 +30,7 @@ const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   preview: { label: "预览", icon: MonitorPlay },
   code: { label: "代码", icon: Code2 },
   browser: { label: "浏览器", icon: Globe },
+  "app-mirror": { label: "电脑镜像", icon: Monitor },
   "elite-design": { label: "专业设计", icon: WandSparkles },
   dashboard: { label: "仪表盘", icon: PieChart },
   database: { label: "数据库", icon: Database },

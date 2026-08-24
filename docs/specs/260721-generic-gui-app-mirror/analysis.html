@@ -1,0 +1,246 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>通用 GUI 软件镜像框架(appmirrord)方案汇报</title><style>:root{--ink:#18212f;--muted:#637083;--line:#dce3ec;--bg:#f5f7fa;--card:#fff;--blue:#2563eb;--red:#b42318;--green:#067647}*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}main{max-width:1120px;margin:auto;padding:44px 24px 72px}.hero{padding:34px 38px;border-radius:18px;color:#fff;background:linear-gradient(135deg,#14213d,#2563eb)}h1{margin:0 0 10px;font-size:29px;line-height:1.3}.hero p{margin:0;opacity:.86;font-size:16px}section{margin-top:24px;padding:26px 30px;border:1px solid var(--line);border-radius:14px;background:var(--card);box-shadow:0 2px 7px #22304d08}h2{margin:0 0 14px;font-size:21px}h3{margin:18px 0 8px;font-size:16px}p{margin:10px 0}ul,ol{padding-left:22px}li+li{margin-top:4px}table{width:100%;border-collapse:collapse;margin:14px 0;font-size:14px}th,td{padding:10px 12px;vertical-align:top;text-align:left;border:1px solid var(--line)}th{background:#f0f5ff}code{padding:1px 5px;border-radius:4px;background:#eef2f7;font:12px ui-monospace,monospace;word-break:break-word}pre{margin:14px 0;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:#eef2f7;overflow-x:auto;font:13px/1.6 ui-monospace,monospace;color:var(--ink)}pre code{padding:0;background:none}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.tile{padding:16px;border:1px solid var(--line);border-radius:10px;background:#fbfcfe}.tile strong{display:block;margin-bottom:5px;color:var(--blue)}.note{padding:14px 16px;border-left:4px solid var(--blue);border-radius:7px;background:#eff6ff}.warning{border-color:#e5a321;background:#fff8e8}.danger{border-color:#e05b52;background:#fff3f2}.done{border-color:#12b76a;background:#f0fdf4}.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}.tag.ok{background:#dcfce7;color:var(--green)}.tag.todo{background:#fef0c7;color:#93540b}.tag.danger{background:#fee4e2;color:var(--red)}.tag.gone{background:#eef2f7;color:var(--muted);text-decoration:line-through}footer{margin-top:22px;text-align:center;color:var(--muted);font-size:13px}details{margin:14px 0;padding:12px 16px;border:1px dashed var(--line);border-radius:8px;background:#fbfcfe}summary{cursor:pointer;color:var(--blue);font-weight:600;font-size:14px;list-style:revert}details[open] summary{margin-bottom:12px}@media(max-width:640px){main{padding:24px 12px 48px}.hero,section{padding:22px 18px}h1{font-size:24px}table{font-size:13px}th,td{padding:8px}}.arch-figure{margin:22px 0 6px}.arch-figure svg{width:100%;height:auto;display:block;overflow:visible}.arch-box-title{font-size:15px;font-weight:700;letter-spacing:-.01em}.arch-box-sub{font-size:11.5px;color:var(--muted);margin:2px 0 10px}.arch-item{font-size:12.5px;color:#334155;line-height:1.5;padding:6px 0;border-top:1px solid var(--line)}.arch-item:first-of-type{border-top:0;padding-top:0}.arch-item code{font-size:.95em}.arch-sub-title{font-size:12.5px;font-weight:700}.arch-sub-item{font-size:11.5px;color:#475569;line-height:1.48;margin-top:6px}.arch-panel-title{font-size:15px;font-weight:700;color:var(--blue)}.arch-panel-sub{font-size:11.5px;color:var(--muted);margin:2px 0 14px}.arch-tier{font-size:12.5px;color:#334155;padding:10px 0;border-top:1px solid var(--line)}.arch-tier:first-of-type{border-top:0;padding-top:0}.arch-tier b{display:block;color:var(--ink);font-size:13px;margin-bottom:3px}.arch-tier code{font-size:.95em}</style></head><body><main>
+
+<header class="hero"><h1>通用 GUI 软件镜像框架方案汇报<br><span style="font-size:17px;font-weight:400;opacity:.9">v1.6 · 2026-08-05 · agent 侧统一收敛为 computer CLI,appmirrord 不再对外暴露 /launch</span></h1><p>用 AFSIM Warlock 作为首个真实案例完整验证——目标是新增 <strong>appmirrord</strong>,一条跟现有 <code>browserd</code>(Chrome 镜像)平级、可复用给任意桌面软件的通用镜像通道</p></header>
+
+<section><h2>结论速览</h2><p>blade-agent 现有的浏览器镜像 <code>browserd</code> 只能镜像 Chrome(用的是 Chrome 私有协议),没法用来镜像 Warlock、Office 等普通桌面软件。<strong>方案是新增 <code>appmirrord</code> 服务</strong>,用 <strong>Xvnc(虚拟显示器)+ websockify + noVNC</strong> 这套成熟开源组合搭一条跟具体软件完全解耦的通用镜像通道——<strong>接入新软件只需要一份"启动描述",不用重写代码</strong>。用 AFSIM Warlock 做了一轮完整的<strong>真实验证</strong>(不是纸面推演):画面能正常渲染、用户自己用鼠标点击拖拽确认能操作、能在现有沙盒环境里跑起来、而且<strong>不会让所有用户的沙盒一起变大</strong>、资源占用也摸了底。<strong>技术路径已经跑通</strong>,下一步是排期开发;人工接管已拍板需要支持,还有 1 项 AFSIM 授权问题需要拍板,见文末「需要拍板的问题」。</p></section>
+
+<section><h2>产品架构图:调用链 + 部署形态</h2>
+<p>下图左侧是一次完整调用的真实顺序(①→③),右侧是同一套组件实际"装在哪一层"——两者合起来回答"appmirrord 是什么、怎么被调用、装在哪"这三个问题,细节展开见后续各节。</p>
+<figure class="arch-figure">
+<svg viewBox="0 0 1120 925" role="img" aria-labelledby="arch-title" aria-describedby="arch-desc">
+<title id="arch-title">appmirrord 产品架构图</title>
+<desc id="arch-desc">调用方(Solution 定制工具函数或通用 Skill)统一调用 computer CLI;CLI 内部请求 appmirrord 懒启动 Xvnc 虚拟显示器并拉起目标应用(这层内部通信不对外暴露成接口),exec 路径来自这次容器挂载,但挂载本身不会自动启动进程;应用画面写入 framebuffer,经 websockify 转成 WebSocket 推给基于 noVNC 的前端通用查看器,同时支持人工接管的双向输入,agent 侧的交互动作(点击/输入/截图)则由 computer CLI 直接对虚拟屏幕发送,不经过 appmirrord 转发。右侧面板说明这些组件分别固化进共享沙盒镜像、容器创建时动态注入,还是只读挂载不进镜像。</desc>
+<defs>
+<marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--blue)"></path></marker>
+<marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b45309"></path></marker>
+</defs>
+
+<!-- Box A: 调用方 -->
+<rect x="20" y="20" width="620" height="195" rx="14" fill="rgba(37,99,235,.05)" stroke="var(--blue)" stroke-opacity=".55"></rect>
+<foreignObject x="40" y="36" width="580" height="163">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:var(--blue)">调用方:Solution 定制 或 通用 Skill,统一只调 <code>computer</code> CLI</div>
+<div class="arch-box-sub">appmirrord 不对 CLI 之外的任何调用方开放,没有对外文档化的接口</div>
+<div class="arch-item">Solution 定制路径:如 AFSIM Solution 的 <code>tools.py</code> 里的 <code>launch_display()</code>,内部已经拼好 <code>exec</code>/<code>args</code>,shell out 调 <code>computer launch</code>,适合固定反复用同一个软件的场景</div>
+<div class="arch-item">通用 Skill 路径:按需加载,把 <code>exec</code>/<code>args</code> 暴露成参数,由 agent 调用 <code>computer launch</code> 时自己传,适合临时/跨场景镜像任意可执行文件</div>
+<div class="arch-item">Solution 的"定制化"只体现在参数怎么拼、怎么编排(说到底就是一堆 Skill + 代码的组合),不体现为另一条绕开 CLI 直连 appmirrord 的路</div>
+</div>
+</foreignObject>
+
+<line x1="330" y1="215" x2="330" y2="265" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"></line>
+<text x="350" y="236" font-size="12" fill="var(--muted)">① computer launch --exec ... --args ...</text>
+<text x="350" y="253" font-size="10.5" fill="var(--muted)">(不管走哪条路径,落点相同)</text>
+
+<!-- Box B: appmirrord -->
+<rect x="20" y="265" width="620" height="220" rx="14" fill="rgba(8,145,178,.06)" stroke="#0891b2" stroke-opacity=".55"></rect>
+<foreignObject x="40" y="281" width="580" height="188">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:#0891b2">appmirrord(沙盒内,Go 二进制)</div>
+<div class="arch-box-sub">跟 browserd 平级,通用、跟具体软件解耦</div>
+<div class="arch-item">收到 <code>computer launch</code> 内部转来的请求才用 <code>ensureXvnc</code> 懒启动虚拟显示器——即使 <code>exec</code> 路径的文件早就挂载好了,没人调用也不会自动启动,不占资源</div>
+<div class="arch-item">拉起目标应用进程(如 Warlock),不写任何应用专属分支逻辑</div>
+<div class="arch-item">照抄 browserd 的 CDP 视口模拟思路:虚拟屏幕分辨率跟前端面板尺寸同步(已实测 xrandr 动态改分辨率 9ms 生效、不重启进程),resize 后把应用窗口重新撑满——不需要前端做"适应窗口/原始像素"二选一</div>
+</div>
+</foreignObject>
+
+<line x1="330" y1="485" x2="330" y2="520" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"></line>
+<text x="350" y="506" font-size="12" fill="var(--muted)">② ensureXvnc 懒启动 + spawn 应用进程</text>
+
+<!-- Box C: Xvnc + websockify -->
+<rect x="20" y="520" width="620" height="195" rx="14" fill="rgba(180,83,9,.06)" stroke="#b45309" stroke-opacity=".55"></rect>
+<foreignObject x="40" y="536" width="580" height="163">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-box-title" style="color:#b45309">Xvnc + websockify</div>
+<div class="arch-box-sub">成熟开源组合,预装进共享沙盒镜像</div>
+<div class="arch-item">Xvnc(TigerVNC 自带):虚拟显示器,软件光栅化渲染,不需要真实 GPU</div>
+<div class="arch-item">websockify:VNC 协议 ↔ 浏览器 WebSocket 转换桥,只做透明协议转换</div>
+<div class="arch-item">RFB(VNC)协议本身双向——鼠标/键盘输入不用自己写转发逻辑,天然支持人工接管</div>
+</div>
+</foreignObject>
+
+<line x1="165" y1="715" x2="165" y2="750" stroke="#b45309" stroke-width="1.8" marker-end="url(#arrow-amber)"></line>
+<text x="180" y="737" font-size="11" fill="var(--muted)">渲染进 framebuffer</text>
+<line x1="485" y1="715" x2="485" y2="750" stroke="#b45309" stroke-width="1.8" marker-end="url(#arrow-amber)"></line>
+<text x="500" y="737" font-size="11" fill="var(--muted)">③ RFB→WS 推流</text>
+
+<!-- Sub box: 被镜像的应用进程 -->
+<rect x="20" y="750" width="290" height="150" rx="12" fill="rgba(180,35,24,.05)" stroke="var(--red)" stroke-opacity=".45" stroke-dasharray="5 4"></rect>
+<foreignObject x="36" y="764" width="258" height="122">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-sub-title" style="color:var(--red)">被镜像的应用进程</div>
+<div class="arch-sub-item">如 Warlock——软件专属、体积最大的部分(如 AFSIM 7.8GB+37MB 老版本库),只读目录挂载,不进共享镜像。挂载只决定"能不能用",不等于"现在就启动"</div>
+</div>
+</foreignObject>
+
+<!-- Sub box: 前端通用查看器 -->
+<rect x="330" y="750" width="310" height="150" rx="12" fill="rgba(6,118,71,.05)" stroke="var(--green)" stroke-opacity=".45" stroke-dasharray="5 4"></rect>
+<foreignObject x="346" y="764" width="278" height="122">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-sub-title" style="color:var(--green)">前端通用查看器</div>
+<div class="arch-sub-item">基于 noVNC 官方 JS 客户端封装,随 Web 前端本地打包,零沙盒占用;WebSocket 收流 + 双向输入,支持用户人工接管操作。面板 resize 时发 RFB <code>SetDesktopSize</code>(noVNC 标准能力,Xvnc 默认接受)驱动虚拟屏幕跟着变,画面始终 1:1 显示,不缩放,点击坐标不用换算</div>
+</div>
+</foreignObject>
+
+<!-- 右侧:部署形态面板 -->
+<rect x="700" y="20" width="400" height="560" rx="14" fill="#fbfcfe" stroke="var(--line)"></rect>
+<foreignObject x="720" y="40" width="360" height="520">
+<div xmlns="http://www.w3.org/1999/xhtml">
+<div class="arch-panel-title">部署形态:哪些东西放在哪</div>
+<div class="arch-panel-sub">小的、通用的预装;大的、专属的挂载,不进镜像。这张面板跟左边"谁调用"是两回事——它回答的是"文件在不在沙盒里",不是"进程起没起来"</div>
+<div class="arch-tier"><b>共享沙盒镜像(固定增量)</b>Xvnc / websockify / 通用窗口管理——几十 MB,所有用户都有一份,不随以后接入的软件数量增长</div>
+<div class="arch-tier"><b>容器创建时动态注入</b><code>appmirrord</code> 本体(Go 二进制)——几十 MB,照抄 <code>browserd</code> 做法,跟镜像版本解耦</div>
+<div class="arch-tier"><b>只读目录挂载(按需,不进镜像)</b>软件专属文件,如 AFSIM 程序 + 老版本库共 7.8GB+37MB——只有真正用到的用户才挂载;挂载只是让 <code>exec</code> 这个路径存在,进程起不起来看有没有人调 <code>computer launch</code></div>
+<div class="arch-tier"><b>随 Web 前端本地打包</b>noVNC 播放器(浏览器端 JS)——几 MB 网页代码,根本不在沙盒里,零影响</div>
+</div>
+</foreignObject>
+</svg>
+</figure>
+<p style="font-size:12.5px;color:var(--muted);margin-top:2px">appmirrord 与 browserd 是两条独立的镜像通道,分别服务"任意可执行文件"与 Chrome;这张图只画 appmirrord 自身的调用链和部署形态,不改变 browserd 现有行为。</p>
+</section>
+
+<section><h2>要做什么:新增 appmirrord,与 browserd 平级</h2>
+<p>参照 <code>browserd</code> 现有设计(懒启动、会话隔离、WS 推流、REST 管理接口)复刻一份,把"Chrome 专属"换成"任意可执行文件":</p>
+<table><thead><tr><th></th><th><code>browserd</code>(现有,Chrome 专属)</th><th><code>appmirrord</code>(新增,通用)</th></tr></thead><tbody>
+<tr><td>沙盒内进程管理</td><td><code>ensureChrome</code>(懒启动 Chrome)</td><td><code>ensureXvnc</code>(懒启动虚拟显示器) + 通用窗口管理</td></tr>
+<tr><td>画面通道</td><td>CDP <code>Page.startScreencast</code> → WS 推流</td><td>Xvnc framebuffer → websockify → WS 推流</td></tr>
+<tr><td>输入通道</td><td>CDP <code>Input.dispatchMouseEvent/Key</code></td><td>VNC(RFB)协议自带双向输入,不用自己写转发逻辑</td></tr>
+<tr><td>agent 侧调用入口</td><td><code>chrome</code> CLI(bash 里敲 <code>chrome click ...</code>)</td><td><code>computer</code> CLI(<code>computer launch/screenshot/click/type/key/scroll/drag/wait</code>);"用这个可执行文件+参数启动一个应用"是 <code>computer launch</code>,appmirrord 不对 CLI 之外的调用方开放</td></tr>
+<tr><td>前端查看器</td><td><code>BrowserMirror.tsx</code>(CDP-JPEG 协议)</td><td>新增通用查看器组件(直接套 noVNC 官方 JS 客户端)</td></tr>
+</tbody></table>
+<p><strong>每接入一个新软件,只需要一份"启动描述"</strong>,不需要新写镜像/传输代码:</p>
+<pre><code>// 示例：接入 AFSIM Warlock
+{ "app": "afsim-warlock", "exec": "/opt/afsim/bin/warlock", "args": ["&lt;场景文件路径&gt;"] }
+// 示例：以后接入 Office（如果走这条路而不是 web 版 Office 服务）
+{ "app": "libreoffice-impress", "exec": "soffice", "args": ["--impress", "&lt;文件路径&gt;"] }</code></pre>
+<div class="note"><strong>边界:这条通道是给"人围观 + 人工接管"用的,不是给 agent 操作软件用的。</strong>VNC 是像素级协议,agent 靠"看截图算坐标点鼠标"是低效、不可靠的操作方式,不符合项目一贯的 AI-native 设计原则。Agent 如果要操作 AFSIM,应该走无头的脚本/API 接口,跟这条镜像通道完全独立、互不依赖。<strong>已拍板支持人工接管</strong>(用户可通过 VNC 客户端手动操作,见「需要拍板的问题」),因此"人手动操作"与"agent 通过 API 下发指令"之间的一致性设计,是 WP1 要一并解决的真实需求,不再是可以搁置的假设情况。</div>
+
+<h3>谁来调用 appmirrord:统一收敛为 computer CLI,不对外暴露 /launch</h3>
+<p><strong>核心结论(v1.6 修正):appmirrord 只对 <code>computer</code> CLI 开放,不存在给 Solution 代码或任何 Python 层直接调用的公开 <code>/launch</code> 接口</strong>——早期草稿(v1.5)设想"Solution 定制路径直接调 <code>/launch</code>、通用 Skill 路径也直接调 <code>/launch</code>",两条路径都绕过了 CLI。这跟项目里 <code>chrome-cli</code> 的实际做法不一致:<code>chrome-cli</code> 是 agent、Solution、Skill 共同的唯一入口,没有人绕开它直接打 <code>browserd</code>。appmirrord 现在照此修正:不管走 Solution 定制路径还是通用 Skill 路径,都只调 <code>computer</code> 这一个 CLI 命令,appmirrord 与 CLI 之间"怎么问要状态"降级为 CLI 内部实现细节,不写成文档化接口(详见 <code>computer-cli-design.html</code>)。</p>
+<table><thead><tr><th></th><th><code>browserd</code>(现有)</th><th><code>appmirrord</code>(新增)</th></tr></thead><tbody>
+<tr><td>默认镜像对象</td><td>有,固定是 Chrome</td><td><span class="tag danger">没有</span>,取决于具体场景要镜像什么</td></tr>
+<tr><td>Skill 怎么挂</td><td><code>builtin-skills/browser/SKILL.md</code>,<code>blade_builtin: true</code>,配置开关打开就<strong>自动注入所有会话</strong></td><td><span class="tag ok">不做常驻自动注入</span>,但可以是<strong>按需加载的通用 Skill</strong>(exec/args 做成技能参数),<strong>也可以是</strong> Solution 自己的 <code>SKILL.md</code>——两条路径都调同一个 <code>computer</code> CLI,不直连 appmirrord</td></tr>
+<tr><td>agent 怎么调用</td><td>bash 里直接敲 <code>chrome click ...</code>(CLI 命令)</td><td>bash 里直接敲 <code>computer click ...</code>(CLI 命令);Solution 路径是 <code>tools.py</code> 里的 <code>launch_display()</code> 之类的函数内部 shell out 到同一个 CLI,不是另开一条 REST 调用</td></tr>
+<tr><td>谁负责"唤醒"后端</td><td><code>chrome-cli</code> 内部自动请求 <code>ensureChrome</code> 预热</td><td><code>computer</code> CLI 内部自动请求 appmirrord 懒启动(同一个道理,只是从 REST 改成"CLI 是唯一调用方")</td></tr>
+<tr><td>agent 需不需要知道后端服务名</td><td>不需要,只认 <code>chrome</code> 命令</td><td>不需要,只认 <code>computer</code> 命令,appmirrord 这个服务名本身对 agent 不可见</td></tr>
+</tbody></table>
+<p><strong>调用链(以 Solution 定制路径为例)</strong>:</p>
+<div class="flow">
+<span class="node">agent 调 launch_display()</span><span class="arrow">→</span>
+<span class="node">AFSIM Solution 的 tools.py</span><span class="arrow">→</span>
+<span class="node">computer launch --exec ... --args ...</span><span class="arrow">→</span>
+<span class="node">appmirrord:ensureXvnc 懒启动 + 拉起 Warlock</span>
+</div>
+<p>如果走<strong>通用 Skill 路径</strong>,链路是:agent 装载一个通用镜像 Skill(比如 <code>app-mirror</code>,调用时自己传 <code>exec</code>/<code>args</code>)→ 同一个 <code>computer launch</code> → appmirrord 内部同样的 <code>ensureXvnc</code> 懒启动。两条路径落点相同,都是这一个 CLI,appmirrord 这一层完全不用改、也不感知调用方来自哪条路径。<strong>怎么选</strong>:一个软件在某个 Solution 里反复固定使用(如 AFSIM 场景固定用 Warlock)适合写进该 Solution 的工具函数,内部固定好 <code>exec</code>/<code>args</code> 后调 CLI、体验更顺;临时或跨 Solution 通用地镜像"任意可执行文件",适合走通用 Skill,agent 自己传参调同一个 CLI,不用为每个软件各写一个 Solution 专属函数。以后接 WPS,可以走它自己一份 <code>SKILL.md</code>+工具函数,也可以直接用已有的通用 Skill 传不同的 <code>exec</code>/<code>args</code>——两种情况都不涉及 appmirrord 的对外接口设计,只是 CLI 参数怎么拼。</p>
+<div class="note warning"><strong>还没定的点:前端镜像面板什么时候出现</strong>——<code>browser</code> 面板假设一直存在于界面上(配置开关打开的话),内容随 Chrome 有没有画面而变化;appmirrord 的通用查看器(WP3)要不要照抄这个"常驻面板"模式,还是只在某个 Solution 真正调用过 <code>computer launch</code> 之后才动态出现一个标签页——前者更像浏览器面板的一致体验,后者更省资源(没用 AFSIM 之类 Solution 的会话不用背一个空面板),这个前端交互细节留给 WP3 落地时再定。</div>
+<div class="note done"><strong>agent 侧的操作能力(v1.6 新增结论)</strong>:v1.5 曾把这条镜像通道定义为"只给人围观+人工接管用,agent 操作应该走无头脚本/API,与镜像通道完全独立"。现在修正为:<strong>新增 <code>computer</code> CLI</strong>(screenshot/click/type/key/scroll/drag/wait,动作命名参考 Anthropic computer-use 规范降低模型认知成本,不绑定任何模型厂商的原生工具类型),作为"没有专属无头 API 的软件"的兜底操作手段,与已规划的软件专属无头 API(如 AFSIM WP5)并行存在、互不替代——AFSIM 若已具备无头 API 优先用 WP5,不强制接入 computer CLI。完整需求/设计见同目录 <code>requirements.md</code>/<code>design.md</code>/<code>computer-cli-design.html</code>。</div>
+</section>
+
+<section><h2>为什么做通用底座,不为 AFSIM 单独定制</h2>
+<p>如果只为 AFSIM 写一套专属链路,以后接 Office、接别的软件就要重复造轮子——协议、前端组件、生命周期管理全部再写一遍,项目会越滚越大。<strong>这个通用底座不需要自己发明,是业界成熟的开源组合</strong>(远程桌面类云产品、CI 可视化调试容器、云游戏轻量版都是这个模式):</p>
+<table><thead><tr><th>组件</th><th>角色</th><th>是否需要自研</th></tr></thead><tbody>
+<tr><td><strong>Xvnc</strong>(TigerVNC 自带)</td><td>虚拟显示器,任意 Linux 图形软件都能往里渲染,不关心跑的是什么</td><td>否,直接用现成二进制</td></tr>
+<tr><td><strong>noVNC</strong></td><td>纯网页版 VNC 客户端,浏览器直接看/操作,不用装软件</td><td>否,开源库,前端组件基于它封装</td></tr>
+<tr><td><strong>websockify</strong></td><td>VNC 协议 ↔ 浏览器 WebSocket 的转换桥</td><td>否,现成工具</td></tr>
+</tbody></table>
+<p>2026-07-28 至 07-30 的对照测试已经确认这条链路可以承载 Warlock 的完整 3D 场景、双向鼠标输入和浏览器显示,<strong>已拍板做成通用底座,WP1 实现时不允许写任何 AFSIM 专属分支逻辑</strong>。</p></section>
+
+<section><h2>验证结果:真实跑通,不是纸面方案</h2>
+<p>用户想在沙盒里跑 AFSIM(美国空军研究实验室的作战仿真框架),像围观 agent 操作浏览器一样实时看到 Warlock(AFSIM 的交互式可视化工具)的画面。逐项验证结果:</p>
+<table><thead><tr><th>验证项</th><th>结果</th></tr></thead><tbody>
+<tr><td>Warlock 能不能在没有真实显卡的虚拟环境里启动、渲染,不崩溃</td><td><span class="tag ok">已验证通过</span></td></tr>
+<tr><td>人工鼠标/键盘交互能不能通过镜像通道真实传导进软件</td><td><span class="tag ok">已验证通过</span> 用户用自己的鼠标实测确认</td></tr>
+<tr><td>正式技术路线(Xvnc)能不能完整替代早期验证用的临时方案</td><td><span class="tag ok">对照测试通过</span> 用户人工对比确认画面更清晰</td></tr>
+<tr><td>能不能在现有沙盒环境里跑起来,不需要重新编译软件</td><td><span class="tag ok">已验证通过</span></td></tr>
+<tr><td>资源占用量级(内存、CPU,配额规划输入)</td><td><span class="tag ok">已初测</span> 见下方数字</td></tr>
+</tbody></table>
+<div class="note done"><b>结论:</b>Warlock 在虚拟显示器里能正常渲染 3D 地图并实时刷新平台图标,全程<strong>不需要真实 GPU</strong>(软件模拟显卡即可);<strong>人工交互真实可用</strong>,不只是单向画面直播——这是"值得把这套方案放进 blade-agent"而不是"直接在一台 Linux 机器上跑软件录屏给用户看"的关键前提。技术阻断项已解除。</div>
+<h3>资源占用(配额规划参考)</h3>
+<div class="grid">
+<div class="tile"><strong>镜像通道本身</strong>Xvnc + websockify 合计约 97~112MB 内存,CPU 几乎可忽略——通道本身很轻。</div>
+<div class="tile"><strong>被镜像的软件(Warlock)</strong>约 692~870MB 内存、持续占用 1.7~2.6 个 CPU 核心——真正的资源开销来自软件本身,比 Chrome(~124MB)明显更重,配额规划要按"这是一个重量级原生应用"设计。</div>
+</div>
+<details><summary>▸ 完整验证过程与依赖问题排查细节(技术团队参考)</summary>
+<h3>验证链路</h3>
+<pre><code># 2026-07-27~28:兼容性基线
+Xvfb :99 -screen 0 1920x1080x24 &amp;
+x11vnc -display :99 ...
+
+# 2026-07-30:正式路线对照测试
+Xtigervnc :99 -geometry 1920x1080 -depth 24 ...
+websockify --web /usr/share/novnc 6080 localhost:5900
+DISPLAY=:99 /path/to/afsim/warlock &lt;场景文件&gt;</code></pre>
+<p><b>Xvnc 对照结论(2026-07-30):</b>在 <code>blade-sandbox:v0.0.24</code> 中安装 TigerVNC 1.15.0、noVNC 1.6.0 和 websockify 0.12.0 后,Xvnc 提供完整 GLX,Warlock 继续使用 Mesa <code>llvmpipe</code> 和 OpenGL 4.5 正常渲染 heatmap 场景。RFB 抓取画面为 1920×1080、24 位色,文字和经纬网细线清楚;noVNC 页面返回 200,WebSocket 成功升级并进入 RFB 3.8;真实 RFB 鼠标输入坐标精确传入 X11(从 (10,10) 移到 (1500,700),X11 端读取到完全一致坐标)。用户在浏览器中人工对比后确认<strong>Xvnc → websockify → noVNC 比 Xvfb + x11vnc 链路更清晰</strong>,因此正式路线选 Xvnc,不再引入 x11vnc 进程。websockify 只做透明协议转换,清晰度差异来自显示服务器、VNC 编码和前端缩放组合。</p>
+<div class="note warning"><b>窗口管理要求(服务端,WP1 范围):</b>没有窗口管理器时,Warlock 主窗口默认不是 1920×1080,测试中通过 <code>xdotool</code> 调整后才填满画布。正式实现不能写 Warlock 专属窗口逻辑;WP1 需要加入轻量窗口管理器或通用的窗口最大化/尺寸同步机制,确保应用窗口撑满虚拟屏幕、不出现大片空白背景——这一步是必须的,不管虚拟屏幕当前是多大分辨率,少了它画面都会很奇怪。</div>
+<div class="note done"><b>2026-08-04 补充验证:前端显示不需要"适应窗口/原始像素"二选一,直接照抄 browserd 的思路即可。</b>browserd 的做法是通过 CDP 让 Chrome 按前端面板的实际尺寸重新渲染,画面分辨率本来就等于面板分辨率,不用缩放,点击坐标天然不会有换算误差(<code>BrowserMirror.tsx</code> 里 <code>emulatePayload()</code> 的实现)。appmirrord 能走同一条路:<b>让虚拟屏幕分辨率跟着前端面板尺寸变</b>,而不是固定死一个分辨率再在前端缩放。已在 <code>blade-sandbox:v0.0.24</code> 里用 TigerVNC + xrandr + glxgears(Mesa 软渲染,渲染路径同 Warlock)实测:<code>xrandr --size</code> 动态改分辨率(1280×800 ↔ 1920×1080 ↔ 800×600 来回测试)耗时 9ms、不重启进程,画面 resize 前后渲染均正常、无花屏撕裂;<code>Xtigervnc -help</code> 确认 <code>AcceptSetDesktopSize</code>(接受客户端发起的 RFB <code>SetDesktopSize</code> 请求)是默认开启项,noVNC 标准能力,不需要额外开发协议层。<b>结论:appmirrord 不需要给前端做两种显示模式,虚拟屏幕跟前端面板同步 resize 即可,窗口管理组件只需要在每次 resize 后把应用窗口重新撑满。</b>唯一没覆盖到的:glxgears 只是单一 GL 视口,证明不了 Warlock 这种带工具栏/面板的 Qt 应用 resize 时内部布局会不会优雅重排——这需要真实 Warlock 二进制单独验证,是"这个具体软件配合得好不好"的问题,不影响这里验证的通用机制结论。</div>
+<h3>依赖库版本落差(影响 WP0→WP1 落地方式)</h3>
+<ol>
+<li><strong>Warlock 自带的 <code>3rd_party/</code> 目录只打包了 OSG/osgEarth/Qt/GDAL 等"业务库",不包含 ICU、PCRE、OpenEXR、libxcb 系列这些"系统库"</strong>,官方 <code>readme.txt</code> 假设这些由宿主 OS 提供。实测 <code>ldd bin/warlock</code>(含 Qt xcb 平台插件)缺失 ICU 66、PCRE1、OpenEXR 2.3 老 ABI、<code>libOpenGL.so.0</code> 以及一整套 xcb 库——这些都是 Qt 5.12 GUI 程序在 Linux 上正常渲染窗口的标配依赖,不是 Warlock 专属的特殊要求。</li>
+<li><strong>这批库版本对应的是一个 2020~2021 年代的 Linux 基线</strong>(ICU 66 / PCRE1 8.39 / OpenEXR 2.3,均是 Ubuntu 20.04 focal 默认版本),跟目前 <code>blade-sandbox</code> 的 Debian 13 trixie 基线不匹配,trixie 官方源里已经没有对应旧包。<strong>"Warlock 能在虚拟显示器里渲染"已确认,但"直接扔进现有沙盒镜像就能跑"还不成立</strong>,接入时把这批老版本 <code>.so</code>(约 37MB)放在 AFSIM 专属挂载目录中,通过 <code>LD_LIBRARY_PATH</code> 隔离,不进入共享沙盒镜像——2026-07-28 和 07-30 均实测验证可行,<code>ldd bin/warlock</code> 零缺失,不需要重新编译。</li>
+<li><strong>资源占用细分</strong>:Xvfb + x11vnc + websockify 旧链路约 75MB RSS;Xvnc 正式链路实测 Xvnc 61~76MB、websockify 35~36MB,合计约 97~112MB RSS,CPU 相比 Warlock 基本可忽略。<strong>Xvnc 的选择依据是链路更短、画面更清晰、生命周期更简单,不是内存更省</strong>。</li>
+</ol>
+</details>
+</section>
+
+<section><h2>appmirrord 部署在哪:不会让沙盒越来越大</h2>
+<p>AFSIM 这类重型软件如果跟 browserd 一样打进沙盒,会不会导致<strong>沙盒越来越大</strong>?结论:<strong>不会</strong>。小的、通用的东西预装进沙盒;大的、软件专属的东西挂载进去、不进镜像。</p>
+
+<h3>各部分放在哪</h3>
+<table><thead><tr><th>组件</th><th>放在哪</th><th>体积</th><th>对共享沙盒镜像的影响</th></tr></thead><tbody>
+<tr><td>Xvnc / websockify / 通用窗口管理<br><small style="color:var(--muted)">appmirrord 的通用基建</small></td><td>预装进共享沙盒镜像</td><td>几十 MB</td><td><span class="tag ok">固定增量</span> 所有用户都有一份,不随以后接入的软件数量增长</td></tr>
+<tr><td>noVNC<br><small style="color:var(--muted)">浏览器端播放器</small></td><td>随 Web 前端本地打包</td><td>几 MB(网页 JS)</td><td><span class="tag ok">零影响</span> 根本不在沙盒里,是网页代码</td></tr>
+<tr><td>appmirrord 本体<br><small style="color:var(--muted)">Go 二进制</small></td><td>容器创建时动态注入(照抄 <code>browserd</code> 的做法)</td><td>几十 MB</td><td><span class="tag ok">几乎零影响</span> 不用提前烧进镜像,跟镜像版本解耦</td></tr>
+<tr><td>AFSIM 程序文件 + 老版本库<br><small style="color:var(--muted)">软件专属、体积最大的部分</small></td><td><strong>只读目录挂载,不进镜像</strong></td><td>7.8GB + 37MB</td><td><span class="tag ok">零影响</span> 只有真正用 AFSIM 的用户才挂这条,其他所有用户的沙盒跟今天完全一样;以后接 WPS、GIMP 等重复同一套模式,换个挂载目录即可</td></tr>
+</tbody></table>
+
+<h3>为什么不是"每个软件建一个专属镜像"</h3>
+<table><thead><tr><th>做法</th><th>后果</th></tr></thead><tbody>
+<tr><td>❌ 照搬 browserd,把 AFSIM 直接打进沙盒镜像本体</td><td>沙盒镜像全局只有一个版本,所有用户、包括跟 AFSIM 毫无关系的人,都要背上这 7.8GB</td></tr>
+<tr><td>❌ 给 AFSIM、WPS、GIMP……每个软件各建一个专属镜像</td><td>镜像数量随接入软件数量线性增长;一个会话如果想同时用两个软件,还会遇到"该切哪个镜像"的冲突</td></tr>
+<tr><td>✅ <strong>采用方案:只读目录挂载,不进任何镜像层</strong></td><td>共享镜像体积固定不变;接入任意数量软件都只是"多挂一个目录",互不冲突</td></tr>
+</tbody></table>
+
+<h3>多个用户会不会导致磁盘占用翻倍?</h3>
+<p>不会。<strong>挂载是"借"不是"拷贝"</strong>——同一份 7.8GB 的 AFSIM 文件放在宿主机一个固定位置,3 个用户各自的沙盒容器都挂载这同一份数据,磁盘上始终只有 <strong>1 份 7.8GB</strong>,不是 3 份 23.4GB。另外沙盒容器本身是<strong>按用户</strong>持久化的(不是每次聊天会话各开一个新容器),同一用户开多个会话也复用同一个容器,不存在"每个会话各占一份"的情况。</p>
+
+<details><summary>▸ 挂载机制的代码依据(技术团队参考)</summary>
+<p>查了 <code>host/src/blade_agent/host/sandbox/docker_container_create.py</code>——沙盒容器创建时早就不是只挂工作区一个目录,<code>_create_container()</code> 已经按一套固定但可参数化的模式,逐条往 <code>volumes</code> 字典里加挂载项:supervisor CLI 二进制、全局内置 skills 目录、自定义 skills 根目录(<code>skills_root</code>,构造参数传入)、用户 home(可以是宿主机真实路径,也可以是按 <code>user_id</code> 生成的具名 docker volume)。照着 <code>skills_root</code> 的先例,加一个新的可选挂载槽(比如 <code>extra_app_mount_host_path</code>)即可:哪个用户需要跑 AFSIM,创建容器时就多传一条只读挂载,挂到容器里固定路径,比如 <code>/opt/apps/afsim</code>;<code>computer launch</code> 的 <code>--exec</code> 参数直接指向这个路径下的可执行文件。</p>
+<p>容器命名逻辑(<code>_docker_provider_utils.py:36</code>)是 <code>del is_persistent, session_id</code>——故意丢弃 <code>session_id</code>,只按 <code>(user_id, sandbox_type)</code> 计算,<code>docker.py</code> 注释也写明"所有容器现在都走同一套持久化 per-user 生命周期"。也就是说同一用户开多个聊天会话复用同一个容器,不会一个会话起一份;就算真的出现多个容器,bind mount 本身也不是拷贝——同一个宿主机目录挂进 N 个容器,磁盘上还是那一份数据。</p>
+<p><code>appmirrord</code> Go 执行体本身可以照抄 <code>_docker_browserd.py</code> 的做法——容器创建时用 <code>put_archive</code> 注入二进制、<code>exec_run</code> 后台启动。Xvnc、websockify 和窗口管理器不是这个 Go 二进制的一部分,离线交付需要固化进沙盒镜像,不能运行时联网安装;真正的正式镜像体积增量需要在 WP1 构建时重新测量(测试阶段为了快速验证多装了诊断工具,不能直接当作正式增量)。</p>
+</details>
+</section>
+
+<section><h2>工作计划</h2>
+<table><thead><tr><th>工作包</th><th>内容</th><th>依赖</th><th>状态</th></tr></thead><tbody>
+<tr><td class="mono"><code>WP0</code></td><td>技术验证 spike(渲染 + 交互 + Xvnc 对照)</td><td>无,最优先</td><td><span class="tag ok">已通过</span></td></tr>
+<tr><td class="mono"><code>WP0.5</code></td><td>沙盒容器创建流程新增"额外应用挂载目录"可选参数</td><td>WP0 通过</td><td><span class="tag ok">方向已明确</span></td></tr>
+<tr><td class="mono"><code>WP1</code></td><td><code>appmirrord</code> 服务本体(Go,虚拟显示器 + websockify 集成 + 通用窗口管理 + 供 CLI 使用的启动/状态查询能力)+ <code>computer</code> CLI 二进制(screenshot/click/type/key/scroll/drag/wait)</td><td>WP0 通过,可与 WP0.5 并行</td><td><span class="tag ok">代码完成</span> 真实 TigerVNC/GUI 应用/xdotool/ImageMagick 已验证；见同目录 <code>requirements.md</code>/<code>design.md</code>/<code>tasks.md</code></td></tr>
+<tr><td class="mono"><code>WP2</code></td><td>沙盒容器创建流程接入 <code>appmirrord</code> 注入(无条件,不设配置开关)+ 通用应用挂载参数(<code>extra_app_mounts</code>,不含任何具体软件的默认配置)</td><td>WP0.5、WP1</td><td><span class="tag ok">已实测通过</span> 真实沙盒容器 + 真实 GUI 目标进程端到端跑通(2026-08-16)；见同目录 <code>requirements-wp2-wp3.md</code>/<code>design-wp2-wp3.md</code>/<code>tasks-wp2-wp3.md</code></td></tr>
+<tr><td class="mono"><code>WP3</code></td><td>前端通用查看器组件(基于 noVNC 官方 JS 客户端封装,UI 上跟"浏览器"标签平级,动态出现)+ 内置 Skill(<code>app-mirror</code>,无条件可用)</td><td>WP1</td><td><span class="tag ok">已实测通过</span> 真实会话里标签页按预期出现、画面正常渲染(2026-08-16)；人工/agent 双路输入并发待专门验证</td></tr>
+<tr><td class="mono"><code>WP4</code></td><td>会话隔离、资源回收、生命周期管理</td><td>WP1–WP3</td><td>—</td></tr>
+<tr><td class="mono"><code>WP5</code></td><td>AFSIM 引擎的无头控制通道 + agent 接管推演——<strong>AFSIM 专属,不是通用框架的一部分</strong>,并行、互不依赖</td><td>见同目录 <code>afsim-solution-takeover.html</code>(2026-07-31 设计草稿,含 Solution 架构方案和路径可行性分层拆解)</td><td><span class="tag todo">草稿阶段</span></td></tr>
+</tbody></table></section>
+
+<section><h2>需要拍板的问题</h2>
+<ol>
+<li><span class="tag ok">已拍板</span> <del>要不要支持"人工接管" Warlock</del>——<strong>需要支持人工接管</strong>(用户通过 VNC 客户端手动操作,不是纯只读围观)。技术可行性已确认(VNC 协议本身支持双向输入);后续需要解决"人手动操作"和"agent 通过 API 下发指令"两者会不会冲突的一致性设计问题(见「要做什么:新增 appmirrord」的边界说明),纳入 WP1 设计范围。</li>
+<li><strong>AFSIM 出口管制/重分发授权</strong>——已经拿到含源码的完整安装包,解决了"能不能做技术验证"的问题,但<strong>能不能把 Warlock 打进 blade-agent 对外分发的沙盒镜像,是单独的授权/合规问题</strong>,不因为"手上有文件"而自动成立。AFSIM 由美国空军研究实验室(AFRL)主导开发,这类软件常见出口管制(ITAR/EAR)或分发范围限制条款,需要找到并确认随包 LICENSE/README 里对"打包重分发"的具体许可,这条不在技术范围内,需要业务/法务侧核实。</li>
+</ol>
+<h3>已知风险(非阻断项)</h3>
+<table><thead><tr><th>风险</th><th>等级</th><th>说明</th></tr></thead><tbody>
+<tr><td><code>appmirrord</code> + 图形软件的内存/CPU 占用,确认远重于 Chrome</td><td><span class="tag danger">中高 · 已初测</span></td><td>并发多用户、更复杂场景仍需要专门的资源调优 spike</td></tr>
+<tr><td>VNC 像素级传输相比 CDP JPEG 差分帧,持续动画场景带宽/流畅度可能更差</td><td><span class="tag todo">中 · 部分验证</span></td><td>清晰度和交互已通过,弱网下的真实帧率和延迟尚未量化</td></tr>
+<tr><td>无窗口管理器时应用不能自动填满画布</td><td><span class="tag ok">低 · 机制已验证</span></td><td>虚拟屏幕动态 resize + 窗口管理重新撑满这条机制已实测通过(见「验证结果」补充验证);残留风险收窄到"Warlock 这个具体 Qt 应用 resize 时内部面板布局好不好看",需要真实二进制单独验证,不是通用框架层面的问题</td></tr>
+</tbody></table>
+<details><summary>▸ 已经解决、不再是问题的顾虑</summary>
+<ul>
+<li>Warlock 依赖的老版本系统库与现有沙盒基线不匹配——已验证有解(37MB 库文件隔离挂载),不需要重编译。</li>
+<li>软件光栅化(无独立显卡)渲染性能/兼容性——已验证正常,Warlock heatmap 场景渲染流畅。</li>
+<li><code>appmirrord</code> 的服务边界要不要做成"任意软件"——已拍板做成通用底座,不为 AFSIM 单独定制。</li>
+<li>Blade OS 相关联的一个想法:新建一个"沙盒进程管理"应用,能看到沙盒容器里正在跑的进程——这是独立的 Blade OS 功能想法,不是 appmirrord 的组成部分,需要单独立项,不在本方案范围内。</li>
+</ul>
+</details>
+</section>
+
+<footer>docs/specs/260721-generic-gui-app-mirror/analysis.html · v1.5 · 技术验证已完成;实测虚拟屏幕动态 resize 可行,前端显示不需要二选一模式;人工接管已拍板需支持,待拍板 1 项授权决策。</footer>
+
+</main></body></html>

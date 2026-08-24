@@ -38,6 +38,7 @@ const ChatRouteBridge = lazyNamed(
   () => import("./components/layout/ChatRouteBridge"),
   "ChatRouteBridge",
 )
+const AppMirrorPage = lazyNamed(() => import("./pages/AppMirrorPage"), "AppMirrorPage")
 const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage")
 const EliteDesignStudioPage = lazy(() => import("./pages/EliteDesignStudioPage"))
 const DebugLogPage = lazyNamed(() => import("./pages/DebugLogPage"), "DebugLogPage")
@@ -278,6 +279,10 @@ function MainApp() {
       <Route path="/solutions" component={SolutionsPage} />
       <Route path="/scheduled" component={ScheduledTasksPage} />
       <Route path="/debug/:sessionId" component={DebugLogPage} />
+      {/* 「电脑镜像」独立窗口：从 RightPanel 标签页里"拿出来"单独开一个浏览器
+          窗口/标签页，可以拖到另一块显示器全屏看，不受聊天侧边栏宽度限制——
+          见 AppMirrorPage.tsx 头注释。 */}
+      <Route path="/app-mirror/:sessionId" component={AppMirrorPage} />
       <Route path="/gis/:sessionId" component={GisSessionRoute} />
       <Route path="/gis" component={GisLandingRouteComponent} />
       <Route
@@ -309,7 +314,12 @@ function MainApp() {
 }
 
 export function isProfileOnboardingBypassPath(path: string): boolean {
-  return path === "/debug" || path.startsWith("/debug/")
+  return (
+    path === "/debug" ||
+    path.startsWith("/debug/") ||
+    path === "/app-mirror" ||
+    path.startsWith("/app-mirror/")
+  )
 }
 
 function ProdWorkspaceIssueRoute() {

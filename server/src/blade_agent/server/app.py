@@ -99,6 +99,7 @@ from .routes import (
     app_dev_templates,
     scenarios,
     sdk_auth,
+    session_app_mirror,
     session_assets,
     session_browser,
     session_extra_info,
@@ -870,6 +871,7 @@ def create_app(
     app.include_router(authoring_validation.router)
     app.include_router(session_assets.router)
     app.include_router(session_browser.router)
+    app.include_router(session_app_mirror.router)
     app.include_router(session_extra_info.router)
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)

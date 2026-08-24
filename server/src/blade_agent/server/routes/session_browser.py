@@ -26,15 +26,13 @@ provider 落盘到宿主侧文件（沙盒不可达），此处读取并连 <pro
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 from urllib.parse import parse_qsl, quote, urlencode
 
 import httpx
 import websockets
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
 
 from blade_agent.host.sandbox._docker_browserd import (
     is_browserd_dormant,
@@ -42,7 +40,16 @@ from blade_agent.host.sandbox._docker_browserd import (
     read_browserd_token,
 )
 from blade_agent.server.auth_setup import authenticate_request
-from blade_agent.server.deps import get_current_user_id, get_engine, get_session_runtime_index
+from blade_agent.server.deps import (
+    get_current_user_id,
+    get_engine,
+    get_session_runtime_index,
+)
+from blade_agent.server.routes._session_ws_proxy import (
+    ProbeError,
+    pump_bidirectional,
+    safe_close_websocket,
+)
 from blade_agent.server.routes.sessions_helpers import _get_owned_session
 
 logger = logging.getLogger(__name__)
@@ -54,22 +61,6 @@ _ALLOWED_TAB_OPS = frozenset({"activate", "reload", "back", "forward", "navigate
 _ALLOWED_MANUAL_CONTROL_OPS = frozenset({"start", "stop"})
 
 
-class BrowserProbeError(Exception):
-    """探测类失败：前端靠状态码判断标签/面板，不是未处理崩溃。
-
-    必须用 JSONResponse 直接返回，不能 raise HTTPException(5xx)——
-    Sentry 的 Starlette integration 会把后者收成 error。
-    """
-
-    def __init__(self, status_code: int, detail: str) -> None:
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
-
-    def to_response(self) -> JSONResponse:
-        return JSONResponse(status_code=self.status_code, content={"detail": self.detail})
-
-
 def _session_q(session_id: str) -> str:
     """tab 会话隔离维度：browserd 按 ?session= 过滤列表、登记归属、守卫操作
     （持久沙盒一用户一台 Chrome，多会话共用，标签页按会话分组互不相见）。"""
@@ -77,14 +68,20 @@ def _session_q(session_id: str) -> str:
 
 
 def _strip_session_param(raw_query: str) -> str:
-    """丢弃客户端自带 query 里的 session=，只保留其余参数（画质/设备档等）。
+    """丢弃客户端自带 query 里的 session= 与 token=，只保留其余参数（画质/设备档等）。
 
-    browserd 只认它收到的第一个 session= 值——如果原样转发客户端 query 再拼接
-    服务端算出的可信 session_q，客户端塞的 session= 会排在前面被优先采信，
-    等价于绕过 WS 路由自己拼 query 强制的会话隔离（同用户下拿旧会话号点开
-    别的会话的镜像流）。
+    session=：browserd 只认它收到的第一个 session= 值——如果原样转发客户端
+    query 再拼接服务端算出的可信 session_q，客户端塞的 session= 会排在前面被
+    优先采信，等价于绕过 WS 路由自己拼 query 强制的会话隔离（同用户下拿旧
+    会话号点开别的会话的镜像流）。
+
+    token=：前端 getAuthedUrl 给这条 WS 地址拼的 ?token=<用户 bearer token>，
+    只是给鉴权中间件做服务端鉴权用的，那一步早于这个函数已经消费完。转发时
+    如果原样带着它连去 browserd（在项目代码可执行、root 属主的不可信沙盒
+    里），沙盒里的代码就能在每次有人打开浏览器镜像面板时截获一份可重放的
+    用户凭据，直接绕过了沙盒边界要挡住的东西。
     """
-    kept = [(k, v) for k, v in parse_qsl(raw_query) if k != "session"]
+    kept = [(k, v) for k, v in parse_qsl(raw_query) if k not in ("session", "token")]
     return urlencode(kept)
 
 
@@ -107,7 +104,7 @@ def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str
     """校验会话归属，返回该会话 browserd 的 (基址, 鉴权头)。
 
     会话权限失败仍走 HTTPException（真正的 4xx）。
-    探测类状态（未就绪 / 已休眠）走 BrowserProbeError，避免进 Sentry。
+    探测类状态（未就绪 / 已休眠）走 ProbeError，避免进 Sentry。
     """
     # daemon 运行时的会话没有 Docker 沙盒/browserd，端口永远不会被创建。
     # 前端只把 200/503 当可用，404 会藏标签；daemon 会话直接 404，避免挂一个永远断的标签。
@@ -116,12 +113,12 @@ def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str
         raise HTTPException(404, "浏览器镜像不适用于 daemon 运行时会话")
     _get_owned_session(engine, session_id, user_id)
     if user_id and is_browserd_dormant(user_id):
-        raise BrowserProbeError(410, "浏览器已休眠")
+        raise ProbeError(410, "浏览器已休眠")
     # 端口/token 从宿主侧文件读取（provider 落盘，沙盒不可达，防篡改）。传 user_id 以便
     # 持久沙盒被新会话复用时 fallback 到用户键——新会话 sid 没有自己的端口文件。
     host_port = read_browserd_host_port(session_id, user_id)
     if host_port is None:
-        raise BrowserProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
+        raise ProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
     token = read_browserd_token(session_id, user_id)
     headers = {"X-Browserd-Token": token} if token else {}
     return f"http://{_PROXY_HOST}:{host_port}", headers
@@ -135,9 +132,11 @@ async def _passthrough(
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.request(method, url, content=body, headers=headers)
     except httpx.HTTPError as exc:
-        return BrowserProbeError(502, f"browserd 不可达: {exc}").to_response()
+        return ProbeError(502, f"browserd 不可达: {exc}").to_response()
     media = resp.headers.get("content-type", "application/json")
-    return Response(content=resp.content, status_code=resp.status_code, media_type=media)
+    return Response(
+        content=resp.content, status_code=resp.status_code, media_type=media
+    )
 
 
 async def _proxy_browser(
@@ -149,13 +148,15 @@ async def _proxy_browser(
 ) -> Response:
     try:
         base, headers = _browserd_base(get_engine(), session_id, user_id)
-    except BrowserProbeError as exc:
+    except ProbeError as exc:
         return exc.to_response()
     return await _passthrough(method, f"{base}{path}", request, headers)
 
 
 @router.get("/api/sessions/{session_id}/browser/health")
-async def browser_health(session_id: str, user_id: str = Depends(get_current_user_id)) -> Response:
+async def browser_health(
+    session_id: str, user_id: str = Depends(get_current_user_id)
+) -> Response:
     # 不带 ensure=1：前端用这个探测「要不要显示浏览器标签」，只看 HTTP 状态码
     # （200/404/其它），不看 alive 字段——每次打开会话都会打这一枪，若带
     # ensure=1 会连带把 Chrome 唤醒，等于把"点了浏览器才启动"变成"打开会话就启动"。
@@ -189,7 +190,10 @@ async def close_tab(
 
 @router.post("/api/sessions/{session_id}/browser/tabs/{tab_id}/{op}")
 async def tab_op(
-    session_id: str, tab_id: str, op: str, request: Request,
+    session_id: str,
+    tab_id: str,
+    op: str,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
 ) -> Response:
     if op not in _ALLOWED_TAB_OPS:
@@ -234,7 +238,7 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
         return
-    except BrowserProbeError as exc:
+    except ProbeError as exc:
         await websocket.close(code=1008, reason=exc.detail)
         return
     query = _strip_session_param(websocket.url.query or "")
@@ -250,48 +254,9 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
         async with websockets.connect(
             ws_url, max_size=None, open_timeout=10, additional_headers=headers
         ) as upstream:
-            await _pump(websocket, upstream)
+            await pump_bidirectional(websocket, upstream)
     except (OSError, websockets.WebSocketException) as exc:
-        logger.warning("browser stream 连接 browserd 失败 session=%s: %s", session_id, exc)
-        await _safe_close(websocket, 1011, "browserd 连接失败")
-
-
-async def _pump(client: WebSocket, upstream) -> None:
-    """双向纯字节转发：任一端关闭即结束。"""
-
-    async def client_to_upstream() -> None:
-        try:
-            while True:
-                msg = await client.receive()
-                if msg["type"] == "websocket.disconnect":
-                    return
-                if (data := msg.get("bytes")) is not None:
-                    await upstream.send(data)
-                elif (text := msg.get("text")) is not None:
-                    await upstream.send(text)
-        except (WebSocketDisconnect, RuntimeError):
-            return
-
-    async def upstream_to_client() -> None:
-        try:
-            async for message in upstream:
-                if isinstance(message, bytes):
-                    await client.send_bytes(message)
-                else:
-                    await client.send_text(message)
-        except websockets.WebSocketException:
-            return
-
-    done, pending = await asyncio.wait(
-        {asyncio.create_task(client_to_upstream()), asyncio.create_task(upstream_to_client())},
-        return_when=asyncio.FIRST_COMPLETED,
-    )
-    for task in pending:
-        task.cancel()
-
-
-async def _safe_close(websocket: WebSocket, code: int, reason: str) -> None:
-    try:
-        await websocket.close(code=code, reason=reason)
-    except RuntimeError:
-        pass
+        logger.warning(
+            "browser stream 连接 browserd 失败 session=%s: %s", session_id, exc
+        )
+        await safe_close_websocket(websocket, 1011, "browserd 连接失败")

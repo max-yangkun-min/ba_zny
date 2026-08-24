@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 188 个公开声明。
+共 192 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -50,6 +50,12 @@ renderers: ChatViewRenderers | undefined
 sessionId: string | undefined
 slots: ChatViewSlots | undefined
 theme: "light" | "dark" | undefined
+```
+
+## `AgentComputerLaunchOutcome` (type)
+
+```ts
+export type AgentComputerLaunchOutcome = "pending" | "succeeded" | "failed" | "unknown"
 ```
 
 ## `AgentLoopInfo` (interface)
@@ -367,6 +373,12 @@ toolCall: ToolCallRenderer | undefined
 emptyState: ReactNode
 footer: ReactNode
 header: ReactNode
+```
+
+## `classifyAgentComputerLaunchOutcome` (function)
+
+```ts
+classifyAgentComputerLaunchOutcome: (toolCall: { status?: string; result?: unknown; }) => AgentComputerLaunchOutcome
 ```
 
 ## `ClientProjectionBuilder` (class)
@@ -777,6 +789,18 @@ export type InboundAction = "addContext" | "appendInput" | "sendMessage"
 action: InboundAction
 direction: "host-to-agent"
 payload: unknown
+```
+
+## `isAgentComputerCommand` (function)
+
+```ts
+isAgentComputerCommand: (command: string) => boolean
+```
+
+## `isAgentComputerToolCall` (function)
+
+```ts
+isAgentComputerToolCall: (argumentsJson: string | null | undefined) => boolean
 ```
 
 ## `isCommandEnvelope` (function)

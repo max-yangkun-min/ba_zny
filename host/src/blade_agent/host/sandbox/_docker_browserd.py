@@ -6,17 +6,21 @@ browserd 监听容器内 :9223（不映射宿主、不占端口池），由后�
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
-import re
 import tarfile
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ._docker_provider_utils import resolve_browserd_binary, resolve_chrome_cli_script
+from ._docker_provider_utils import (
+    resolve_browserd_binary,
+    resolve_chrome_cli_script,
+    safe_endpoint_file_key,
+)
 from ._docker_stats import docker_operation_source
 
 if TYPE_CHECKING:
@@ -27,6 +31,9 @@ logger = logging.getLogger(__name__)
 BROWSERD_CONTAINER_PATH = "/usr/local/bin/blade-browserd"
 BROWSERD_PORT = 9223
 BROWSERD_LOG_PATH = "/tmp/blade-browserd.log"
+#: 沙盒内落盘的二进制内容摘要，供 _start_browserd_process 判断"这次要注入的
+#: 二进制跟容器里已经在跑的是不是同一份"——见该函数头注释。
+BROWSERD_BINARY_DIGEST_CONTAINER_PATH = "/usr/local/bin/.blade-browserd.sha256"
 #: 登录态持久化开启时的 Chrome profile 目录：持久沙盒把 /root 挂到按用户命名的
 #: 持久卷（即用户在 blade-os 的家目录），放这里天然按用户隔离、跨会话保留。
 BROWSERD_PROFILE_CONTAINER_PATH = "/root/.blade/browser-profile"
@@ -48,7 +55,7 @@ def browserd_port_file(session_id: str) -> Path:
     安全：不能存到会话 workspace（那目录 RW 挂进沙盒，沙盒内代码可改，把后端代理
     骗到别的端口/会话）。provider 写、后端代理读，两者同进程共享宿主文件系统。
     """
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "anon")[:128]
+    safe = safe_endpoint_file_key(session_id)
     base = Path(tempfile.gettempdir()) / "blade-browserd-ports"
     base.mkdir(parents=True, exist_ok=True)
     return base / f"{safe}.port"
@@ -159,10 +166,17 @@ class DockerBrowserdMixin:
                 logger.warning("未找到 browserd 二进制，跳过注入（浏览器镜像不可用）")
                 return
             await self._publish_browserd_host_port(container, to_thread)
-            await self._inject_browserd_binary(container, source, to_thread)
+            # 必须在覆盖二进制之前读旧摘要——注入会把摘要标记文件也一起覆盖成
+            # 新值，晚读就永远读到"新==新"，判断不出二进制到底有没有变。
+            previous_digest = await self._read_browserd_binary_digest(
+                container, to_thread
+            )
+            digest = await self._inject_browserd_binary(container, source, to_thread)
             await self._inject_chrome_cli(container, to_thread)
             await self._refresh_browser_auth_best_effort(container, to_thread)
-            await self._start_browserd_process(container, to_thread)
+            await self._start_browserd_process(
+                container, to_thread, digest, previous_digest
+            )
             await self._publish_browserd_token(container, to_thread)
         except Exception:
             # browserd 是增值功能，注入/启动失败不应阻断会话创建
@@ -185,7 +199,8 @@ class DockerBrowserdMixin:
         import asyncio
         import time
 
-        await self._refresh_browser_auth_best_effort(container, asyncio.to_thread)
+        to_thread = asyncio.to_thread
+        await self._refresh_browser_auth_best_effort(container, to_thread)
         cache: dict[str, float] | None = getattr(self, "_browserd_alive_until", None)
         if cache is None:
             cache = {}
@@ -201,7 +216,7 @@ class DockerBrowserdMixin:
                 ">/dev/null 2>&1"
             )
             with docker_operation_source("containers.exec_run", "probe_browserd"):
-                result = await asyncio.to_thread(
+                result = await to_thread(
                     container.exec_run,
                     cmd=["sh", "-lc", command],
                     detach=False,
@@ -214,6 +229,17 @@ class DockerBrowserdMixin:
         if not alive:
             logger.info("browserd 存活探测未通过，触发 self-heal 重新注入/启动")
             await self._ensure_browserd(container, sandbox_type)
+        else:
+            # 探活通过不代表宿主侧的端口/token 文件还在——tmpfiles 清理或运维
+            # 手动删除会让它们消失，之前只有 _ensure_browserd（真正重新拉起/
+            # 注入二进制时）才会重新发布，这条健康探针快路径完全不碰它们：
+            # 容器里的 browserd 其实一直正常运行，后端代理却因为读不到这两个
+            # 文件永远返回 503 或者带着空 token 鉴权失败（appmirrord 那边
+            # Codex review 指出的同款问题，见 _docker_appmirrord.py 同名函数）。
+            # 这条路径本来就要做一次容器内 exec_run，顺手把发布也做一遍，成本
+            # 可忽略（跟 ALIVE_TTL_SEC 一样低频）。
+            await self._publish_browserd_host_port(container, to_thread)
+            await self._publish_browserd_token(container, to_thread)
         cache[key] = now + BROWSERD_ALIVE_TTL_SEC
 
     async def _refresh_browser_auth_best_effort(
@@ -352,23 +378,61 @@ class DockerBrowserdMixin:
             else None
         )
 
+    async def _read_browserd_binary_digest(
+        self,
+        container: docker.models.containers.Container,
+        to_thread: Any,
+    ) -> str | None:
+        """读容器里当前的摘要标记文件——代表"正在跑的这份 browserd 进程是用
+        哪份二进制内容启动的"。必须在这次注入覆盖它之前调用，否则读到的就是
+        本次要写入的新值，判断不出二进制到底有没有变化。容器是全新的（第一次
+        创建）或者标记文件不存在时返回 None。
+        """
+        try:
+            with docker_operation_source(
+                "containers.exec_run", "read_browserd_binary_digest"
+            ):
+                result = await to_thread(
+                    container.exec_run,
+                    cmd=["cat", BROWSERD_BINARY_DIGEST_CONTAINER_PATH],
+                    detach=False,
+                    workdir=self.CONTAINER_SESSION_DIR,
+                )
+        except Exception:
+            return None
+        if getattr(result, "exit_code", None) != 0:
+            return None
+        output = (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
+        return output or None
+
     async def _inject_browserd_binary(
         self,
         container: docker.models.containers.Container,
         source: Path,
         to_thread: Any,
-    ) -> None:
+    ) -> str:
+        """注入二进制，返回它的内容摘要——连同一份摘要标记文件一起放进沙盒，
+        供 _start_browserd_process 判断这次注入的二进制是不是跟容器里已经在
+        跑的那份不一样（后端镜像升级、旧持久沙盒还活着这个场景）。
+        """
         data = source.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
         archive = io.BytesIO()
         info = tarfile.TarInfo("blade-browserd")
         info.size = len(data)
         info.mode = 0o755
+        digest_bytes = digest.encode()
+        digest_info = tarfile.TarInfo(".blade-browserd.sha256")
+        digest_info.size = len(digest_bytes)
+        digest_info.mode = 0o644
         with tarfile.open(fileobj=archive, mode="w") as tar:
             tar.addfile(info, io.BytesIO(data))
+            tar.addfile(digest_info, io.BytesIO(digest_bytes))
         archive.seek(0)
         with docker_operation_source("containers.put_archive", "install_browserd"):
             await to_thread(container.put_archive, "/usr/local/bin", archive.getvalue())
         logger.info("已安装 browserd 到沙盒: source=%s", source)
+        return digest
 
     async def _inject_chrome_cli(
         self,
@@ -413,16 +477,80 @@ class DockerBrowserdMixin:
         self,
         container: docker.models.containers.Container,
         to_thread: Any,
+        digest: str,
+        previous_digest: str | None,
     ) -> None:
         # 幂等启动：已在监听则退出；否则 nohup 后台起。browserd 自身惰性拉 Chrome，
         # 空转时只是个几 MB 的 HTTP server。
-        command = (
-            "if curl -sf -m 1 http://127.0.0.1:{port}/health >/dev/null 2>&1; then exit 0; fi; "
-            "(nohup {bin} >{log} 2>&1 </dev/null &)"
-        ).format(
-            port=BROWSERD_PORT,
+        #
+        # 真实复现过的坑（appmirrord 同款，见 _docker_appmirrord.py）：这条幂等
+        # 判断只看"端口有没有人在监听"，不看监听的是不是这次刚注入的这份二
+        # 进制——后端镜像升级后，用户的持久沙盒容器还活着，新二进制 put_archive
+        # 进去了，但旧进程仍在监听同一个端口，健康检查照样通过，新二进制永远
+        # 没有机会真正跑起来，镜像升级里对 browserd 的修复只能等进程/容器碰巧
+        # 死掉才会生效。digest 跟这次实际落盘的二进制内容摘要一起注入到容器里
+        # （见 _inject_browserd_binary），跟上一次落盘时留下的 previous_digest
+        # 一比对：不一样就说明二进制真的换了，先杀掉可能还在跑的旧进程再起
+        # 新的。这会打断用户当时正开着的浏览器镜像会话（标签页/登录态持久化
+        # 关闭时的临时状态），是刻意的取舍——新镜像带的修复要真的生效，比保留
+        # 一次镜像升级窗口期内的浏览器会话更重要；登录态持久化开启时 profile
+        # 落在挂载卷上不受影响，重启后能接着用。
+        if previous_digest != digest:
+            # 真实复现过的另一个坑（appmirrord 同款）：这整条 command 字符串是
+            # 当 sh -lc 的参数传下去的，调用它的这个 sh 进程自己的完整命令行里
+            # 也字面包含了 BROWSERD_CONTAINER_PATH 这个路径（pkill 的匹配参数
+            # 本身就在这条命令行里）。pkill -f 拿模式去匹配"进程的完整命令行"，
+            # 不加锚定的话这个 sh 自己也会被匹配上、在跑到后面的 nohup 之前就
+            # 被杀掉，browserd 直接停摆。用 ^ 锚定到命令行开头：真正的目标进程
+            # 命令行以 BROWSERD_CONTAINER_PATH 本身开头，调用者 sh 的命令行开头
+            # 是 sh/-lc，锚定后精确只打中前者。
+            # pkill 只负责发一次信号，不等目标进程真正退出、让出它占用的端口——
+            # SIGKILL 投递和内核真正回收该进程（含它的监听 socket）之间有一段
+            # 短暂窗口，紧跟着起的新进程可能在旧进程还没真正让出端口时就抢着
+            # bind，直接 EADDRINUSE 退出（appmirrord 同款，见 _docker_appmirrord.py）。
+            #
+            # 不能一上来就 SIGKILL：browserd 的 recordShutdownHook（main.go）只在
+            # 收到 SIGTERM/SIGINT 时才会先封盘所有正在跑的 chrome record 再退出，
+            # SIGKILL 拦不住这个钩子——录到一半的帧随临时目录一起消失，agent 拿
+            # 不到任何文件（Codex review 指出）。先发不带 -9 的 pkill（SIGTERM），
+            # 给足预算等它自己收尾：封盘要跑 ffmpeg 拼接/编码，record.go
+            # BROWSERD_RECORD_MAX 默认允许单次录制最长 10 分钟、约 10fps 抽帧，
+            # finalize() 同步转码全部帧，没有任何机制保证这个过程能在几秒内
+            # 完成——之前给的 8 秒预算在沙盒负载高、录制时长接近上限时明显不够，
+            # 会在 ffmpeg 还在跑的时候直接 SIGKILL 掉，录了一半的内容随启动清理
+            # 一起被删掉，整段录制全部丢失（Codex review 指出，是上一版"给 8
+            # 秒"这个数值本身不够的问题，不是"要不要等"的问题）。预算改成跟
+            # BROWSERD_RECORD_MAX 的上限对齐（10 分钟，3000×200ms）——没有正在
+            # 录制、或者录制很快就封盘完的场景不受影响：pgrep 探测到进程已经
+            # 退出就立刻 break，不会真的等满整个预算，只有确实卡在长时间 ffmpeg
+            # 编码时才会用到这个更大的上限。旧版本 browserd 不认 SIGTERM 时走
+            # 默认行为（立即终止，同 SIGKILL 效果），同样在第一轮就会 break。
+            # 预算耗尽后仍然活着（比如进程真的卡死，不是在正常编码）才兜底补一次
+            # 真正的 SIGKILL，再给 1 秒确认。
+            restart_prefix = (
+                f'pkill -f "^{BROWSERD_CONTAINER_PATH}" >/dev/null 2>&1; '
+                f'for i in $(seq 1 3000); do pgrep -f "^{BROWSERD_CONTAINER_PATH}" '
+                f">/dev/null 2>&1 || break; sleep 0.2; done; "
+                f'pkill -9 -f "^{BROWSERD_CONTAINER_PATH}" >/dev/null 2>&1; '
+                f'for i in $(seq 1 10); do pgrep -f "^{BROWSERD_CONTAINER_PATH}" '
+                f">/dev/null 2>&1 || break; sleep 0.1; done; "
+            )
+        else:
+            restart_prefix = (
+                f"if curl -sf -m 1 http://127.0.0.1:{BROWSERD_PORT}/health "
+                ">/dev/null 2>&1; then exit 0; fi; "
+            )
+        command = restart_prefix + "(nohup {bin} >{log} 2>&1 </dev/null &)".format(
             bin=BROWSERD_CONTAINER_PATH,
             log=BROWSERD_LOG_PATH,
+        )
+        # 上面等旧进程死透只是缩小竞态窗口，不是消除——新进程起来之后，用一段
+        # 短轮询把这条 shell 命令的退出码变成"新进程到底起没起来"的真实信号
+        # （appmirrord 同款）。
+        command += (
+            "; for i in $(seq 1 20); do "
+            f"curl -sf -m 1 http://127.0.0.1:{BROWSERD_PORT}/health "
+            ">/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1"
         )
         with docker_operation_source("containers.exec_run", "start_browserd"):
             result = await to_thread(

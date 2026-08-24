@@ -44,9 +44,22 @@ def test_read_browserd_host_port_rejects_garbage() -> None:
         pf.unlink(missing_ok=True)
 
 
+def test_browserd_port_file_does_not_collide_across_similar_keys() -> None:
+    """跟 test_session_app_mirror.py 同款回归：旧的"非法字符替换成 `_` 再截断到
+    128 字符"编码不是单射，会让不同用户的端口/token 文件互相覆盖，见 appmirrord
+    那边的同款测试注释。browserd_port_file 用的是同一套编码方案，同样要验证。"""
+    key_a = "alice/example"
+    key_b = "alice_example"
+    assert browserd_port_file(key_a) != browserd_port_file(key_b)
+
+    long_a = "a" * 200 + "-user-a"
+    long_b = "a" * 200 + "-user-b"
+    assert browserd_port_file(long_a) != browserd_port_file(long_b)
+
+
 def test_browserd_base_not_ready_returns_503() -> None:
     """browserd 端口未落盘（沙盒未就绪）时走探测错误，不抛 HTTPException。"""
-    from blade_agent.server.routes.session_browser import BrowserProbeError, _browserd_base
+    from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
 
     class _Engine:
         pass
@@ -61,10 +74,10 @@ def test_browserd_base_not_ready_returns_503() -> None:
     mod._get_owned_session = lambda engine, sid, uid: object()
     try:
         _browserd_base(_Engine(), sid, "user-1")
-    except BrowserProbeError as exc:
+    except ProbeError as exc:
         assert exc.status_code == 503
     else:
-        raise AssertionError("browserd 未就绪时应抛 BrowserProbeError")
+        raise AssertionError("browserd 未就绪时应抛 ProbeError")
     finally:
         mod._get_owned_session = original
 
@@ -75,7 +88,7 @@ def test_browserd_base_reports_reaped_persistent_sandbox_as_dormant(
 ) -> None:
     """空闲回收是明确状态，不能继续代理到旧端口制造 502。"""
     import blade_agent.host.sandbox._docker_browserd as browserd_module
-    from blade_agent.server.routes.session_browser import BrowserProbeError, _browserd_base
+    from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
 
     monkeypatch.setattr(browserd_module.tempfile, "gettempdir", lambda: str(tmp_path))
 
@@ -100,7 +113,7 @@ def test_browserd_base_reports_reaped_persistent_sandbox_as_dormant(
         assert is_browserd_dormant(uid)
         assert not port_file.exists()
         assert not token_file.exists()
-        with pytest.raises(BrowserProbeError) as caught:
+        with pytest.raises(ProbeError) as caught:
             _browserd_base(_Engine(), sid, uid)
         assert caught.value.status_code == 410
         assert caught.value.detail == "浏览器已休眠"
@@ -238,6 +251,20 @@ def test_strip_session_param_keeps_other_params_untouched() -> None:
 
     assert _strip_session_param("q=80&auto=1") == "q=80&auto=1"
     assert _strip_session_param("") == ""
+
+
+def test_strip_session_param_drops_token() -> None:
+    """token= 是前端 getAuthedUrl 拼给服务端鉴权用的，鉴权中间件早于这个函数
+    消费完，绝不能原样转发进沙盒里的 browserd——否则项目代码能截获一份
+    可重放的用户凭据（Codex review 在同一个 PR 里发现的真实安全问题，
+    session_app_mirror.py 的 _strip_extra_params 是同一个模式同一个坑）。"""
+    from blade_agent.server.routes.session_browser import _strip_session_param
+
+    assert _strip_session_param("token=secret-user-token&q=80") == "q=80"
+    assert _strip_session_param("q=80&token=secret-user-token") == "q=80"
+    assert (
+        _strip_session_param("session=x&token=secret-user-token&q=80") == "q=80"
+    )
 
 
 def test_read_browserd_token_prefers_user_key() -> None:

@@ -1,5 +1,7 @@
 import type { BladeClient } from "@blade-hq/agent-client"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
+import { classifyAgentComputerLaunchOutcome, isAgentComputerToolCall } from "../lib/agent-computer-command"
+import { isAppMirrorPopupOpen } from "../../components/app-mirror/popup-registry"
 import { contentPreview, getTextContent } from "../lib/chat"
 import { trackSessionEvent, trackSessionEventOnce } from "../lib/analytics"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
@@ -575,6 +577,7 @@ export class AgentSocket {
   private readonly pendingReplayModes = new Map<string, string | undefined>()
   private readonly oomNotifiedKeys = new Set<string>()
   private readonly browserRevealedToolCalls = new Set<string>()
+  private readonly computerMirrorRevealedToolCalls = new Set<string>()
   private readonly pendingTurnPatches = new Map<string, Map<string, SessionPatchEnvelope>>()
   private readonly joinedSessions = new Map<string, boolean>()
   private readonly requestedJoins = new Set<string>()
@@ -1370,6 +1373,7 @@ export class AgentSocket {
         this._maybeOpenCaptureArtifact(sessionId, toolCall.result)
       }
       this._maybeRevealBrowserPanel(toolCall)
+      this._maybeRevealComputerMirrorPanel(toolCall, sessionId)
     }
   }
 
@@ -1442,6 +1446,48 @@ export class AgentSocket {
       if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
     } else {
       uiStore.markRightPanelTabUnread("browser")
+    }
+  }
+
+  /** 同 _maybeRevealBrowserPanel，只是判据换成 `computer launch`（启动通用应用
+   *  镜像）、目标标签换成「app-mirror」。两者并列、互不影响——一次对话里agent
+   *  可能既操作过浏览器又启动过应用镜像，谁最后发生谁占据面板。
+   *
+   *  用户已经把「电脑镜像」拿到独立窗口里看着时（AppMirrorViewer 的「新窗口
+   *  打开」按钮，见 popup-registry.ts）跳过：独立窗口和面板标签是两块完全
+   *  独立的画面，不该因为 agent 又调用了一次镜像工具就把用户当前正看着的
+   *  面板标签拽走。
+   *
+   *  只认参数命中 `computer launch` 还不够——必须等这条 Bash 调用真的跑完并
+   *  确认成功才展示/跳转（Codex review 指出）：可执行文件缺失、不可执行、
+   *  启动后随即退出这些 appmirrord 侧的失败，命中参数的那一刻还判断不出来，
+   *  过早展示会把用户带到一个连不上任何画面的空面板。还没跑完（pending）时
+   *  不下结论，也不写进 computerMirrorRevealedToolCalls 去重集合——等下一次
+   *  状态更新（同一个 toolCall.id）再重新判断；跑完之后不管成功失败都只判
+   *  一次，失败就不展示、不再重试（同一个 tool_call 不会再变回 pending）。 */
+  private _maybeRevealComputerMirrorPanel(
+    toolCall: { id: string; arguments?: string; status?: string; result?: unknown },
+    sessionId: string,
+  ) {
+    if (this.computerMirrorRevealedToolCalls.has(toolCall.id)) return
+    if (!isAgentComputerToolCall(toolCall.arguments)) return
+    const outcome = classifyAgentComputerLaunchOutcome(toolCall)
+    if (outcome === "pending") return
+    this.computerMirrorRevealedToolCalls.add(toolCall.id)
+    // "unknown"（result 缺失，见 classifyAgentComputerLaunchOutcome 头注释）
+    // 正常不会出现在实时流里——这条 tool_call 是刚跑完、还没被压缩过的，
+    // result 应该是完整的；真出现了大概率是别的异常。跟 RightPanel.tsx 的
+    // 历史标签页展示不同，这里决定的是"要不要自动把用户跳过去"，证据不足时
+    // 保守起见不跳转，不能反过来按"succeeded"处理。
+    if (outcome === "failed" || outcome === "unknown") return
+    if (isAppMirrorPopupOpen(sessionId)) return
+    const uiStore = useUiStore.getState()
+    if (uiStore.rightPanelAutoJump) {
+      uiStore.clearRightPanelTabUnread("app-mirror")
+      uiStore.setActiveRightTab("app-mirror")
+      if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
+    } else {
+      uiStore.markRightPanelTabUnread("app-mirror")
     }
   }
 

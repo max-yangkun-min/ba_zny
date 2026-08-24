@@ -69,6 +69,7 @@ describe("普通聊天文件区页签", () => {
       buildPlainFileAreaTabs({
         hasPlan: false,
         hasBrowserMirror: false,
+        hasComputerMirror: false,
         hasEliteDesignPreview: true,
       }),
     ).toEqual(["preview", "code", "elite-design"])
@@ -77,6 +78,7 @@ describe("普通聊天文件区页签", () => {
       resolveActivePlainFileAreaTab({
         storeTab: "elite-design",
         hasBrowserMirror: false,
+        hasComputerMirror: false,
         hasPlan: false,
         planTabActive: false,
         filePreviewMode: "preview",
@@ -124,6 +126,7 @@ describe("普通聊天文件区页签", () => {
       buildPlainFileAreaTabs({
         hasPlan: false,
         hasBrowserMirror: false,
+        hasComputerMirror: false,
         hasEliteDesignPreview: false,
       }),
     ).toEqual(["preview", "code"])
@@ -132,6 +135,44 @@ describe("普通聊天文件区页签", () => {
       resolveActivePlainFileAreaTab({
         storeTab: "elite-design",
         hasBrowserMirror: false,
+        hasComputerMirror: false,
+        hasPlan: false,
+        planTabActive: false,
+        filePreviewMode: "preview",
+        hasEliteDesignPreview: false,
+      }),
+    ).toBe("preview")
+  })
+
+  it("agent 用过电脑镜像时显示并激活电脑镜像页签", () => {
+    expect(
+      buildPlainFileAreaTabs({
+        hasPlan: false,
+        hasBrowserMirror: false,
+        hasComputerMirror: true,
+        hasEliteDesignPreview: false,
+      }),
+    ).toEqual(["preview", "code", "app-mirror"])
+
+    expect(
+      resolveActivePlainFileAreaTab({
+        storeTab: "app-mirror",
+        hasBrowserMirror: false,
+        hasComputerMirror: true,
+        hasPlan: false,
+        planTabActive: false,
+        filePreviewMode: "preview",
+        hasEliteDesignPreview: false,
+      }),
+    ).toBe("app-mirror")
+  })
+
+  it("没用过电脑镜像时不保留无效的电脑镜像选择", () => {
+    expect(
+      resolveActivePlainFileAreaTab({
+        storeTab: "app-mirror",
+        hasBrowserMirror: false,
+        hasComputerMirror: false,
         hasPlan: false,
         planTabActive: false,
         filePreviewMode: "preview",

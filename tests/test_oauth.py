@@ -313,6 +313,18 @@ def test_build_registry_auth_headers_uses_casdoor_token(monkeypatch) -> None:
     from blade_agent.server import deps
     monkeypatch.setattr(deps, "_api_key_store", None)
     monkeypatch.setattr(deps, "_user_db", None)
+    # get_registry_pat_for_user 还有两个模块级缓存字典（_pat_synced_tokens/
+    # _pat_synced_at），按 user_id 记账、不受上面两个 monkeypatch 影响——同一个
+    # pytest-xdist worker 里，只要有另一个测试用同一个 user_id（"u1" 是这个仓库
+    # 测试里很常见的占位 id）真的跑过一次 get_registry_pat_for_user 并同步到了
+    # 一个 token，这里就会读到那条缓存、提前从 recently_synced 分支返回，完全
+    # 绕过这条测试想验证的"回退到 auth_user.token"路径，断言值也会变成别的测试
+    # 同步进去的 token 而不是这里期望的 casdoor-access-token（真实在 CI 里
+    # 复现过，本地单独跑这个文件因为只有它自己不会触发，跟着完整套件跑、又
+    # 恰好和某个用过 "u1" 的测试分到同一个 worker 才会踩到）。清空这两个缓存
+    # 字典，让测试不依赖"哪些测试恰好在同一个 worker 里跑过"这种执行顺序。
+    monkeypatch.setattr(deps, "_pat_synced_tokens", {})
+    monkeypatch.setattr(deps, "_pat_synced_at", {})
 
     auth_user = AuthenticatedUser(
         user_id="u1",
