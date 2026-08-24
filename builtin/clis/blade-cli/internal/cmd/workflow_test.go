@@ -42,6 +42,19 @@ func TestRunWorkflowShellTimeoutKillsProcessGroup(t *testing.T) {
 	}
 }
 
+func TestRunWorkflowShellReturnsPromptlyWithBackgroundChild(t *testing.T) {
+	// `cmd &` 的后台子孙握着继承的管道写端:shell 退出必须立即判定完成并整组清场,
+	// 不能等管道 EOF 把一步拖满 timeout 再误报 124
+	start := time.Now()
+	res := runWorkflowShell(workflowShRequest{Command: "echo out; sleep 30 &", Timeout: 10})
+	if res.TimedOut || res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != "out" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("step blocked on background descendant's inherited pipe")
+	}
+}
+
 func TestRunWorkflowShellCapsOutput(t *testing.T) {
 	res := runWorkflowShell(workflowShRequest{Command: "head -c 300000 /dev/zero | tr '\\0' x", Timeout: 5})
 	if len(res.Stdout) != workflowShOutputCap || !res.StdoutTruncated {

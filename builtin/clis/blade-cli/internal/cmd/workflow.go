@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -105,14 +106,37 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 	}
 	stdout := &cappedBuffer{cap: workflowShOutputCap}
 	stderr := &cappedBuffer{cap: workflowShOutputCap}
-	proc.Stdout = stdout
-	proc.Stderr = stderr
+	// 必须直传 fd 而不是给 Cmd 挂 io.Writer:后者让 Cmd.Wait 连管道拷贝协程一起等,
+	// 后台子孙(`cmd &`)握着继承的管道写端,shell 早退了 Wait 也醒不来——正常一步
+	// 会被拖满 timeout 再误报 124。自管拷贝协程,shell 退出先杀组,再收 IO。
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return workflowShResult{Stderr: err.Error(), ExitCode: 127}
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		_ = outR.Close()
+		_ = outW.Close()
+		return workflowShResult{Stderr: err.Error(), ExitCode: 127}
+	}
+	proc.Stdout = outW
+	proc.Stderr = errW
 	proc.Stdin = nil
 	setProcessGroup(proc)
 
 	if err := proc.Start(); err != nil {
+		_ = outR.Close()
+		_ = outW.Close()
+		_ = errR.Close()
+		_ = errW.Close()
 		return workflowShResult{Stderr: err.Error(), ExitCode: 127}
 	}
+	_ = outW.Close() // 写端只留给子进程组
+	_ = errW.Close()
+	var drain sync.WaitGroup
+	drain.Add(2)
+	go func() { defer drain.Done(); _, _ = io.Copy(stdout, outR); _ = outR.Close() }()
+	go func() { defer drain.Done(); _, _ = io.Copy(stderr, errR); _ = errR.Close() }()
 	// 看门狗兜底:CLI 自己被杀(含 SIGKILL,Pdeathsig 只打到直接子进程,组里的
 	// 管道/后台子孙够不着)时,靠管道 EOF 触发整组补刀。正常/超时路径会先发
 	// "done" 行,看门狗读到即安静退出,不会误杀复用了同 pgid 的新进程。
@@ -134,6 +158,7 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 		result.TimedOut = true
 		result.ExitCode = 124
 	}
+	drain.Wait() // 组已死,管道必定 EOF——现在才收 IO,不会被后台子孙拖住
 	result.Stdout = stdout.buf.String()
 	result.Stderr = stderr.buf.String()
 	result.StdoutTruncated = stdout.truncated

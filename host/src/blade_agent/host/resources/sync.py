@@ -28,9 +28,9 @@ Materialized = Callable[[str, str, str, str], Awaitable[None]]  # (session_id, k
 class _SessionSync:
     task: asyncio.Task | None = None
     io: asyncio.Future | None = None  # 在飞的线程级 store 读写(to_thread 不可取消)
-    # 通知(如 daemon 投影同步)失败的资源:digest 已落盘,下轮对账会因命中而跳过
-    # 安装——不记脏标记的话通知永远不会补发
-    dirty_notify: set[tuple[str, str]] = field(default_factory=set)
+    # 通知(如 daemon 投影同步)失败的资源 → 待补发动作:digest 已落盘/资源已删,
+    # 下轮对账的主循环碰不到它们——不记「动作」的话安装与卸载的通知都永远不会补发
+    dirty_notify: dict[tuple[str, str], str] = field(default_factory=dict)
     last_run: float = 0.0
     failures: int = 0
     next_allowed: float = 0.0
@@ -184,6 +184,11 @@ class AccountSync:
                     await self._notify(session_id, kind, name, "installed", st)
                 except (HubError, PackageError, OSError) as exc:
                     logger.warning("资源 %s/%s 安装失败,下轮重试: %s", kind, name, exc)
+        # 卸载类脏通知的补发:资源已删,上面的主循环再也碰不到它——单独扫尾。
+        # (安装类由 digest 命中分支补发;此处只处理确已不在本地的 removed。)
+        for (k, n), action in list(st.dirty_notify.items()):
+            if action == "removed" and store.get(k, n) is None:
+                await self._notify(session_id, k, n, "removed", st)
         if changed:
             self.state(session_id).version += 1
         return True
@@ -194,8 +199,8 @@ class AccountSync:
         try:
             await self._on_change(session_id, kind, name, action)
             if st is not None:
-                st.dirty_notify.discard((kind, name))
+                st.dirty_notify.pop((kind, name), None)
         except Exception:  # noqa: BLE001 — 通知失败不影响对账,但要留脏标记下轮补发
             logger.exception("资源变更通知失败(留待下轮重试): %s/%s %s", kind, name, action)
             if st is not None:
-                st.dirty_notify.add((kind, name))
+                st.dirty_notify[(kind, name)] = action

@@ -489,6 +489,26 @@ class SkillKernel:
         session_skill_root = self._session_skill_root(context, session_workspace)
         rt = self._resolve_runtime(context.session_id)
 
+        # SkillStart 必须先于依赖安装:策略 hook 要拦的调用,不能先替它联网装完
+        # requirements 再问 hook——被拒的调用不应留下任何安装副作用
+        hook_runner = (
+            self._hook_runner_resolver(context.session_id, context.cwd)
+            if self._hook_runner_resolver is not None
+            else None
+        )
+        skill_name = meta.skill_id or requested_skill_id
+        hook_ctx = None
+        if hook_runner is not None and hook_runner.has_hooks:
+            from blade_agent.core.hooks import HookContext
+
+            hook_ctx = HookContext(history=[], session_id=context.session_id, cwd=context.cwd,
+                                   _event_handler=context.event_handler)
+            start = await hook_runner.check_skill_start(hook_ctx, skill_name, dict(tool_args))
+            if start.decision == "deny":
+                return _json_error(start.reason or f"技能 {skill_name} 被 hook 拦截")
+            if isinstance(start.tool_input, dict):
+                tool_args = start.tool_input
+
         try:
             await install_skill_deps(meta, skill_dir, rt)
         except Exception as exc:
@@ -517,23 +537,6 @@ class SkillKernel:
             if self._env_resolver is not None
             else {}
         )
-        hook_runner = (
-            self._hook_runner_resolver(context.session_id, context.cwd)
-            if self._hook_runner_resolver is not None
-            else None
-        )
-        skill_name = meta.skill_id or requested_skill_id
-        hook_ctx = None
-        if hook_runner is not None and hook_runner.has_hooks:
-            from blade_agent.core.hooks import HookContext
-
-            hook_ctx = HookContext(history=[], session_id=context.session_id, cwd=context.cwd,
-                                   _event_handler=context.event_handler)
-            start = await hook_runner.check_skill_start(hook_ctx, skill_name, dict(tool_args))
-            if start.decision == "deny":
-                return _json_error(start.reason or f"技能 {skill_name} 被 hook 拦截")
-            if isinstance(start.tool_input, dict):
-                tool_args = start.tool_input
         try:
             result = await adapter.call_tool(
                 tool_local_name,
