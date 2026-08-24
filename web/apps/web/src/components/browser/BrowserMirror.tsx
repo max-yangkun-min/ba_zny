@@ -56,6 +56,9 @@ const QUALITY_OPTS: { label: string; value: Quality }[] = [
 
 const DESKTOP_VIEWPORT = { w: 1280, h: 800 }
 
+export const BROWSER_TAKEOVER_TAB_SWITCH_MESSAGE =
+  '当前浏览器由AI操作，请先点右下角的"接管"按钮，中断AI的操作，再切换标签页'
+
 // 接管心跳间隔：必须明显小于 browserd 那边的租约 TTL（human_control.go 的
 // manualControlLeaseTTL=90s），留够容忍一到两次心跳因网络抖动没送到的余量，
 // TTL 本身还要再兜住浏览器后台标签页节流把这个间隔拖成约 60s 一次的最坏情况
@@ -715,7 +718,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     if (followPausedRef.current) {
       switchTab(id)
     } else {
-      toast.info("当前浏览器由 agent 操作，请先点\"接管\"再切换标签页")
+      toast.info(BROWSER_TAKEOVER_TAB_SWITCH_MESSAGE)
     }
   }
 
