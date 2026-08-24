@@ -108,37 +108,6 @@ function finishLocalLogout(set: (partial: Partial<AuthState>) => void) {
   replaceAuthenticatedQueryClient()
 }
 
-function appParentLogoutUrl(): string | null {
-  if (typeof window === "undefined") return null
-  const { hostname, port, protocol } = window.location
-  const labels = hostname.split(".").filter(Boolean)
-  if (labels.length < 2 || labels[0] === "app") return null
-  const appHost = ["app", ...labels.slice(1)].join(".")
-  return `${protocol}//${appHost}${port ? `:${port}` : ""}/app-auth/logout`
-}
-
-function clearAppParentCookies(): Promise<void> {
-  const url = appParentLogoutUrl()
-  if (!url || typeof document === "undefined") return Promise.resolve()
-
-  return new Promise((resolve) => {
-    const iframe = document.createElement("iframe")
-    let done = false
-    const cleanup = () => {
-      if (done) return
-      done = true
-      iframe.remove()
-      resolve()
-    }
-    iframe.style.display = "none"
-    iframe.onload = cleanup
-    iframe.onerror = cleanup
-    iframe.src = url
-    document.body.appendChild(iframe)
-    window.setTimeout(cleanup, 500)
-  })
-}
-
 export const useAuthStore = create<AuthState>()(
   persist(
     (set, get) => ({
@@ -159,19 +128,15 @@ export const useAuthStore = create<AuthState>()(
           .logout()
           .then(({ logout_url }) => {
             finishLocalLogout(set)
-            const parentLogout = clearAppParentCookies()
             if (logout_url) {
-              void parentLogout.finally(() => {
-                const redirect = encodeURIComponent(window.location.origin)
-                const sep = logout_url.includes("?") ? "&" : "?"
-                window.location.href = `${logout_url}${sep}redirect=${redirect}`
-              })
+              const redirect = encodeURIComponent(window.location.origin)
+              const sep = logout_url.includes("?") ? "&" : "?"
+              window.location.href = `${logout_url}${sep}redirect=${redirect}`
             }
           })
           .catch(() => {
             // 即使后端调用失败也要清本地状态
             finishLocalLogout(set)
-            void clearAppParentCookies()
           })
       },
 

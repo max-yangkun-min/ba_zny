@@ -77,25 +77,6 @@ def test_app_localhost_nginx_routes_published_apps_to_app_proxy() -> None:
     assert sandbox_idx < published_idx
 
 
-def test_app_localhost_nginx_routes_parent_app_domain_to_backend() -> None:
-    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
-
-    parent_idx = config.index("server_name app.ba.test;")
-    sandbox_idx = config.index(
-        r"server_name ~^(?<app_port>[0-9]+)-(?<session_id>.+)-test\.app\.ba\.test$;"
-    )
-    published_idx = config.index(r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;")
-    parent_block = config[parent_idx:sandbox_idx]
-
-    assert parent_idx < published_idx
-    assert "location ^~ /api/auth/ {" in parent_block
-    assert "proxy_pass http://blade_agent_backend;" in parent_block
-    assert "location = /app-auth/logout {" in parent_block
-    assert "proxy_pass http://blade_agent_backend/app-auth/logout;" in parent_block
-    assert "proxy_pass http://blade_agent_backend/app-auth/root;" in parent_block
-    assert "proxy_set_header Host $http_host;" in parent_block
-
-
 def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
 
@@ -107,16 +88,15 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     published_block = config[published_idx:]
 
     for block in (sandbox_block, published_block):
-        assert "location = /api/auth/login {" in block
-        assert "location ^~ /api/auth/oauth/ {" in block
-        assert "location ^~ /api/auth/ {" not in block
+        assert "location ^~ /api/auth/ {" in block
         assert "proxy_pass http://blade_agent_backend;" in block
         assert "proxy_set_header Host $http_host;" in block
 
 
-def test_app_localhost_nginx_does_not_expose_auth_me_on_app_subdomains() -> None:
-    """子域不完整透传 /api/auth/*,避免 app origin 读取 /api/auth/me 的 bearer token。"""
+def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
+    """子域自己的 Casdoor 登录:/api/auth/* 直接转 BA 真路由(两个 server 各一条),
+    不进 /proxy、/app-proxy,好让 BA 按子域 Host 拼 redirect_uri、种该子域 cookie。"""
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
-    assert config.count("location ^~ /api/auth/ {") == 1
-    assert config.count("location = /api/auth/login {") == 2
-    assert config.count("location ^~ /api/auth/oauth/ {") == 2
+    assert config.count("location ^~ /api/auth/ {") == 2
+    # 认证路径整体透传给 BA(proxy_pass 不带 URI,原样带上 /api/auth/...)
+    assert "proxy_pass http://blade_agent_backend;" in config
