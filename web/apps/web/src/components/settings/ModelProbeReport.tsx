@@ -113,6 +113,52 @@ interface ProbeSuggestionView {
   evidence: string
 }
 
+export function buildProbeDraftPatch(
+  report: ProbeReport,
+  selected: Set<string>,
+  suggestions: ProbeSuggestionView[],
+  dialectReasoningMaps: Record<string, Record<string, string | null>>,
+): ProbeDraftPatch {
+  const detectedReasoningMap = resolveDetectedReasoningMap(report, dialectReasoningMaps)
+  const hasReasoningMapSuggestion = suggestions.some(
+    (suggestion) => suggestion.id === "reasoning_effort_map",
+  )
+  const shouldApplyReasoningMap =
+    selected.has("reasoning_effort_map") ||
+    (detectedReasoningMap !== null && !hasReasoningMapSuggestion)
+
+  return {
+    dialect: selected.has("dialect") ? report.suggested_dialect : undefined,
+    maxTokensField: selected.has("max_tokens_field")
+      ? asString(report.suggested_config.max_tokens_field)
+      : undefined,
+    sendToolChoice: selected.has("send_tool_choice")
+      ? (asBoolean(report.suggested_config.supports_tool_choice) ?? undefined)
+      : undefined,
+    supportsText: selected.has("supports_text")
+      ? (asBoolean(report.suggested_config.supports_text) ?? undefined)
+      : undefined,
+    supportsVision: selected.has("supports_vision")
+      ? (asBoolean(report.suggested_config.supports_vision) ?? undefined)
+      : undefined,
+    supportsReasoning: selected.has("supports_reasoning")
+      ? (asBoolean(report.suggested_config.supports_reasoning) ?? undefined)
+      : undefined,
+    supportsStreamUsage: selected.has("supports_stream_usage")
+      ? (asBoolean(report.suggested_config.supports_stream_usage) ?? undefined)
+      : undefined,
+    reasoningEffortMap:
+      shouldApplyReasoningMap && detectedReasoningMap
+        ? Object.fromEntries(
+            Object.entries(detectedReasoningMap).map(([level, effort]) => [
+              level,
+              effort ?? "",
+            ]),
+          )
+        : undefined,
+  }
+}
+
 /**
  * 自动测试：发一组真实的小请求，看服务实际接受什么。
  * 结果不会自动生效——探测也会误判，必须管理员确认后应用。
@@ -187,37 +233,9 @@ export function ModelProbeReport({
     },
     onSuccess: (collection) => {
       if (report && selectedSuggestionIds.size > 0) {
-        const suggested = report.suggested_config
         const selected = selectedSuggestionIds
-      onApplyDraft(
-          {
-            dialect: selected.has("dialect") ? report.suggested_dialect : undefined,
-            maxTokensField: selected.has("max_tokens_field")
-              ? asString(suggested.max_tokens_field)
-              : undefined,
-            sendToolChoice: selected.has("send_tool_choice")
-              ? (asBoolean(suggested.supports_tool_choice) ?? undefined)
-              : undefined,
-            supportsText: selected.has("supports_text")
-              ? (asBoolean(suggested.supports_text) ?? undefined)
-              : undefined,
-            supportsVision: selected.has("supports_vision")
-              ? (asBoolean(suggested.supports_vision) ?? undefined)
-              : undefined,
-            supportsReasoning: selected.has("supports_reasoning")
-              ? (asBoolean(suggested.supports_reasoning) ?? undefined)
-              : undefined,
-            supportsStreamUsage: selected.has("supports_stream_usage")
-              ? (asBoolean(suggested.supports_stream_usage) ?? undefined)
-              : undefined,
-            reasoningEffortMap: selected.has("reasoning_effort_map")
-              ? Object.fromEntries(
-                  Object.entries(
-                    resolveDetectedReasoningMap(report, dialectReasoningMaps) || {},
-                  ).map(([level, effort]) => [level, effort ?? ""]),
-                )
-              : undefined,
-          },
+        onApplyDraft(
+          buildProbeDraftPatch(report, selected, suggestions, dialectReasoningMaps),
           {
             summary: summarize(report),
             chatAvailability: probeChatAvailability(report, selected, suggestions),

@@ -1,6 +1,7 @@
 import type { ProbeReport } from "@/agent"
 import { describe, expect, it } from "vitest"
 import {
+  buildProbeDraftPatch,
   buildImmediateProbeApplyRequest,
   buildProbeSuggestions,
   hasPendingProbeStart,
@@ -93,6 +94,52 @@ describe("buildImmediateProbeApplyRequest", () => {
       model_id: "provider:model-a",
       supports_reasoning: true,
       reasoning_effort_map: { high: "high", xhigh: null },
+    })
+  })
+})
+
+describe("buildProbeDraftPatch", () => {
+  it("keeps a detected reasoning map when other settings still need changes", () => {
+    const detected = {
+      model: "model-a",
+      suggested_dialect: "openrouter",
+      suggested_config: {
+        supports_reasoning: true,
+        max_tokens_field: "max_tokens",
+        reasoning_effort_map: { high: "high", xhigh: null },
+      },
+      results: [],
+      warnings: [],
+    } as unknown as ProbeReport
+    const dialectReasoningMaps = {
+      openrouter: { high: "high", xhigh: null },
+    }
+    const suggestions = buildProbeSuggestions(
+      detected,
+      {
+        dialect: "openrouter",
+        maxTokensField: "max_completion_tokens",
+        sendToolChoice: true,
+        supportsText: true,
+        supportsVision: false,
+        supportsReasoning: true,
+        supportsStreamUsage: true,
+        reasoningEffortMap: dialectReasoningMaps.openrouter,
+      },
+      dialectReasoningMaps,
+    )
+
+    expect(suggestions.map((suggestion) => suggestion.id)).toEqual(["max_tokens_field"])
+    expect(
+      buildProbeDraftPatch(
+        detected,
+        new Set(suggestions.map((suggestion) => suggestion.id)),
+        suggestions,
+        dialectReasoningMaps,
+      ),
+    ).toMatchObject({
+      maxTokensField: "max_tokens",
+      reasoningEffortMap: { high: "high", xhigh: "" },
     })
   })
 })
