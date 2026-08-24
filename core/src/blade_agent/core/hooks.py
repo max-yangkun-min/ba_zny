@@ -422,17 +422,25 @@ class HookRunner:
         )
         for entry in entries:
             result: HookResult | None = None
+            remaining = None
+            if deadline is not None:
+                remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+                if remaining <= 0:
+                    break
             if entry.type == "command":
-                remaining = None
-                if deadline is not None:
-                    remaining = max(0.0, deadline - asyncio.get_running_loop().time())
-                    if remaining <= 0:
-                        break
                 result = await _run_command_hook(
                     entry, event, self._command_executor, timeout=remaining
                 )
             elif entry.type == "python":
-                result = await _run_python_hook(entry, event, ctx)
+                if remaining is not None:
+                    try:
+                        result = await asyncio.wait_for(
+                            _run_python_hook(entry, event, ctx), timeout=remaining
+                        )
+                    except asyncio.TimeoutError:
+                        result = HookResult(decision="allow", reason="Hook budget exceeded")
+                else:
+                    result = await _run_python_hook(entry, event, ctx)
             else:
                 continue
             if result.decision == "deny":

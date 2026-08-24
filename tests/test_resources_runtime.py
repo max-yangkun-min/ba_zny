@@ -10,14 +10,17 @@ import io
 import json
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from blade_agent.core.hooks import HookContext, HookEntry, HookRunner
 from blade_agent.core.protocols.execution import ExecuteResult
+from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.resources.fetch import PackageError, extract_package
 from blade_agent.host.resources.hooks import SandboxHookExecutor, bounded_payload, discover_hook_files
 from blade_agent.host.resources.hub import InstalledItem
+from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.resources.store import OWNER_MARKER, ResourceStore
 from blade_agent.host.resources.sync import AccountSync
 from blade_agent.host.resources.workflow import HARNESS_SOURCE, WorkflowRun, discover_workflows
@@ -77,6 +80,33 @@ def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
     assert store.get("plugins", "demo") is None
 
 
+def test_store_skips_url_only_mcp_servers(store: ResourceStore):
+    # mcp_runtime._native_runtime 只支持 stdio(非空 command);url/SSE server 若被投影出来
+    # 会合成一个每次调用都确定性报错的技能——直接不投影,比造一个用不了的技能更诚实。
+    pkg = store.cache_put(
+        "plugins",
+        "demo",
+        "d1",
+        _zip(
+            {
+                "plugin.json": json.dumps({"name": "demo"}),
+                "mcp.json": json.dumps(
+                    {
+                        "mcpServers": {
+                            "time": {"command": "uvx", "args": ["mcp-server-time"]},
+                            "remote": {"url": "https://example.com/mcp"},
+                        }
+                    }
+                ),
+            }
+        ),
+    )
+    store.install("plugins", "demo", "d1", pkg)
+    ns = store.skill_root() / "demo"
+    assert (ns / "mcp-time").is_dir()
+    assert not (ns / "mcp-remote").exists()
+
+
 def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
     store.cache_put("hooks", "guard", "a", _zip(HOOK))
     store.cache_put("hooks", "guard", "b", _zip(HOOK))
@@ -130,6 +160,32 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
     hub.packages[("plugins", "demo")] = _zip(PLUGIN)
     assert await sync.run_now("s1")
     assert hub.downloads == [("plugins", "demo")] and store.get("plugins", "demo").digest == "d2"
+
+
+@pytest.mark.asyncio
+async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
+    # run_now() 必须像 ensure() 一样把自己登记到 st.task 上,否则 cancel() 摘掉会话条目后
+    # 这轮对账变成孤儿协程继续跑,之后再来一轮同步会用一把新锁并发写同一个 store。
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowHub:
+        async def installed(self):
+            started.set()
+            await release.wait()
+            return []
+
+        async def download(self, kind, name):
+            raise AssertionError("已取消,不该再往下走到下载")
+
+    sync = AccountSync(lambda sid: store, lambda sid: "tok", client_factory=lambda tok: SlowHub())
+    task = asyncio.create_task(sync.run_now("s1"))
+    await started.wait()
+    await sync.cancel("s1")
+    release.set()  # 万一没真取消,放行避免测试挂起
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert task.cancelled()
 
 
 @pytest.mark.asyncio
@@ -226,6 +282,33 @@ async def test_hook_event_budget_stops_serial_entries():
     assert len(calls) < 3  # 预算耗尽后不再执行剩余条目
 
 
+@pytest.mark.asyncio
+async def test_hook_event_budget_bounds_python_hooks_too(tmp_path: Path):
+    # python-type hook 只受自己 entry.timeout 约束是不够的:同一事件里前面几个 command
+    # hook 已经把预算耗得差不多,python hook 不该无视剩余预算继续跑 entry.timeout 那么久。
+    module = tmp_path / "slow_hook.py"
+    module.write_text(
+        "import asyncio\n"
+        "async def handle(event, ctx):\n"
+        "    await asyncio.sleep(1)\n"
+        "    return None\n"
+    )
+    runner = HookRunner([], event_budget_seconds=0.05)
+    runner._rules = {
+        "Stop": [
+            type(
+                "R",
+                (),
+                {"matches": lambda self, t: True, "hooks": [HookEntry("python", module=str(module), timeout=60)]},
+            )()
+        ]
+    }
+    start = asyncio.get_event_loop().time()
+    result = await runner.check_stop(HookContext(history=[], session_id="s", cwd="."), "bye")
+    elapsed = asyncio.get_event_loop().time() - start
+    assert elapsed < 1.0 and result.decision != "deny"
+
+
 def test_bounded_payload_truncates_big_fields():
     text = bounded_payload({"event_name": "PostToolUse", "tool_result": "x" * 200_000})
     assert len(text.encode()) <= 96 * 1024 and "truncated" in text
@@ -262,3 +345,45 @@ async def test_workflow_run_finalize_cancels_forks():
     await started.wait()
     await run.finalize("error")
     assert task.cancelled() and run.status == "error" and not run.forks
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_agent_rejects_cross_session_run_id(tmp_path: Path):
+    spawned: list[str] = []
+
+    async def spawn_fork(request):
+        spawned.append(request.prompt)
+        return ToolResult(output="fork ran")
+
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=None,
+        token_for=lambda sid: None,
+        env_for=lambda sid: {},
+        spawn_fork=spawn_fork,
+    )
+    owner_run = runtime.runs.start("owner-session", "flow", "tc1")
+    owner_run.context = SimpleNamespace(tool_registry=None)  # type: ignore[assignment]
+
+    # 另一个会话(哪怕是同一用户名下)拿到了这个 run_id,也不能借它派 fork。
+    result = await runtime.run_workflow_agent(
+        owner_run.run_id,
+        session_id="attacker-session",
+        prompt="run as someone else",
+        description="",
+        skill=None,
+        max_turns=10,
+    )
+    assert result.is_error and "不存在或已结束" in result.output
+    assert spawned == []
+
+    ok = await runtime.run_workflow_agent(
+        owner_run.run_id,
+        session_id="owner-session",
+        prompt="hi",
+        description="",
+        skill=None,
+        max_turns=10,
+    )
+    assert not ok.is_error and spawned == ["hi"]

@@ -326,7 +326,7 @@ class Engine(
                 registry_allowed_resolver=self._is_registry_allowed,
                 on_first_skill_use=self._maybe_bind_first_skill,
                 hook_runner_resolver=self._resources.hook_runner_for,
-            env_resolver=self._resolve_tool_env,
+                env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
                 builtin_skills=self._builtin_skills,
                 builtin_skills_resolver=self._builtin_skills_for_session,

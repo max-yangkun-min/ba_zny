@@ -118,7 +118,7 @@ class ResourceRuntime:
         (info.path / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
         display_dir = self._display_path(session_id) / "workflows" / name
         run = self.runs.start(session_id, name, context.tool_call_id)
-        run.context = context  # type: ignore[attr-defined]  # fork 回调复用同一工具调用上下文
+        run.context = context  # fork 回调复用同一工具调用上下文
         env = {
             **self._env_for(session_id),
             "BLADE_WORKFLOW_RUN_ID": run.run_id,
@@ -150,20 +150,27 @@ class ResourceRuntime:
         self,
         run_id: str,
         *,
+        session_id: str,
         prompt: str,
         description: str,
         skill: str | None,
         max_turns: int,
     ) -> ToolResult:
-        """``blade agent run`` 回调:以本次工作流的工具调用为锚点派一个子智能体。"""
+        """``blade agent run`` 回调:以本次工作流的工具调用为锚点派一个子智能体。
+
+        run_id 只有 48 位随机性,但不能只靠猜不中当防线:调用方的 session_id(路由已
+        验证过 owner)必须与 run 归属的 session 一致,否则一个用户名下的另一个会话
+        (或任何拿到别处 run_id 的会话)就能借这个回调在别的会话上下文里派子智能体。
+        """
         from blade_agent.host.tool_host.fork import ForkRequest
 
         run = self.runs.get(run_id)
-        if run is None:
+        if run is None or run.session_id != session_id:
             return ToolResult(output="工作流运行不存在或已结束", is_error=True)
         if run.forks_started >= LIMITS.workflow_forks_total:
             return ToolResult(output=f"工作流子智能体累计超过 {LIMITS.workflow_forks_total}", is_error=True)
-        context: ToolCallContext = run.context  # type: ignore[attr-defined]
+        context = run.context
+        assert context is not None  # run_workflow 起跑时已回填,走到这里必有
         request = ForkRequest(
             description=description or "工作流步骤",
             prompt=prompt,

@@ -51,6 +51,7 @@ async def run_workflow_agent(
     _get_owned_session(engine, session_id, auth.user_id)
     result = await engine.resources.run_workflow_agent(
         x_blade_workflow_run_id,
+        session_id=session_id,
         prompt=body.prompt,
         description=body.description,
         skill=body.skill,

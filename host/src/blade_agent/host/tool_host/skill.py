@@ -7,6 +7,7 @@ planning 模式的只读 `ReadSkill` 工具同样经 `SkillUseService` 复用本
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -533,13 +534,21 @@ class SkillKernel:
                 return _json_error(start.reason or f"技能 {skill_name} 被 hook 拦截")
             if isinstance(start.tool_input, dict):
                 tool_args = start.tool_input
-        result = await adapter.call_tool(
-            tool_local_name,
-            tool_args,
-            context=context,
-            injections=skill_injections,
-            env=skill_env or None,
-        )
+        try:
+            result = await adapter.call_tool(
+                tool_local_name,
+                tool_args,
+                context=context,
+                injections=skill_injections,
+                env=skill_env or None,
+            )
+        except Exception:
+            # call_tool 按约定应返回 is_error 的 ToolResult 而不是抛异常,但万一抛了,
+            # SkillStart 已经跑过就不能让 SkillEnd 悄悄漏掉——尽力通知一次再往上抛。
+            if hook_runner is not None and hook_ctx is not None:
+                with contextlib.suppress(Exception):
+                    await hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), "")
+            raise
         if hook_runner is not None and hook_ctx is not None:
             end = await hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), result.output)
             if end.tool_result is not None:

@@ -68,11 +68,18 @@ class AccountSync:
         st.task = asyncio.create_task(self._run_guarded(session_id), name=f"account-sync:{session_id}")
 
     async def run_now(self, session_id: str) -> bool:
-        """同步一次并等待(仅供显式刷新/测试)。返回是否成功。"""
+        """同步一次并等待(仅供显式刷新/测试)。返回是否成功。
+
+        必须像 ``ensure()`` 一样把这轮对账登记到 ``st.task`` 上——否则 ``cancel()``
+        找不到它,已经从 ``_sessions`` 摘掉条目也拦不住这轮还在跑,后面若又发起一轮同
+        步会用一把新锁,与这轮孤儿协程并发写同一个 store。
+        """
         st = self.state(session_id)
-        if st.task is not None and not st.task.done():
-            await asyncio.shield(st.task)
-        return await self._run_guarded(session_id, force=True)
+        if st.task is None or st.task.done():
+            st.task = asyncio.create_task(
+                self._run_guarded(session_id, force=True), name=f"account-sync:{session_id}"
+            )
+        return await asyncio.shield(st.task)
 
     async def cancel(self, session_id: str) -> None:
         st = self._sessions.pop(session_id, None)
@@ -138,6 +145,11 @@ class AccountSync:
                     if package is None:
                         raw = await client.download(kind, name)
                         package = await asyncio.to_thread(store.cache_put, kind, name, item.digest, raw)
+                    # 下载期间可能有手装/卸载落地:安装前用最新状态复核一次,
+                    # 别让循环开头的快照盖掉这期间刚写下的手装标记。
+                    fresh = store.get(kind, name)
+                    if fresh is not None and fresh.source == "manual":
+                        continue
                     await asyncio.to_thread(store.install, kind, name, item.digest, package)
                     changed = True
                     await self._notify(session_id, kind, name, "installed")

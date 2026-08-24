@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from blade_agent.core.runtime.types import ToolCallContext
+
 from .limits import LIMITS
 from .store import ResourceStore
 
@@ -135,6 +137,7 @@ class WorkflowRun:
     forks_started: int = 0
     semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(LIMITS.workflow_forks_concurrent))
     status: str = "running"
+    context: ToolCallContext | None = None  # run_workflow 起跑后立刻回填,agents:run 回调复用
 
     def register_fork(self, task: asyncio.Task[Any]) -> None:
         self.forks.add(task)

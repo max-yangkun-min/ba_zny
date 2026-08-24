@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import uuid
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ from pathlib import Path
 
 from .fetch import PackageError, extract_package
 from .limits import LIMITS
+
+logger = logging.getLogger(__name__)
 
 KINDS = ("plugins", "workflows", "hooks")
 MARKER = ".resource.json"
@@ -191,11 +194,16 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
     for name, spec in list(servers.items())[: LIMITS.mcp_servers_per_plugin]:
         if not isinstance(spec, dict) or not isinstance(name, str) or not name.replace("-", "").replace("_", "").isalnum():
             continue
+        command = str(spec.get("command") or "")
+        if not command:
+            # mcp_runtime._native_runtime 只认 stdio(非空 command),url/SSE 服务器投影出来
+            # 也会在每次调用时确定性报错——不合成一个用不了的技能,直接跳过并留痕。
+            logger.warning("插件 mcp.json 的 server %r 没有 command(仅支持 stdio),跳过投影", name)
+            continue
         out[name] = {
-            "command": str(spec.get("command") or ""),
+            "command": command,
             "args": [str(a) for a in spec.get("args") or []],
             "env": {str(k): str(v) for k, v in (spec.get("env") or {}).items()},
-            **({"url": str(spec["url"])} if spec.get("url") else {}),
         }
     return out
 
