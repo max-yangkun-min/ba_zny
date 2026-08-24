@@ -107,15 +107,16 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     published_block = config[published_idx:]
 
     for block in (sandbox_block, published_block):
-        assert "location ^~ /api/auth/ {" in block
+        assert "location = /api/auth/login {" in block
+        assert "location ^~ /api/auth/oauth/ {" in block
+        assert "location ^~ /api/auth/ {" not in block
         assert "proxy_pass http://blade_agent_backend;" in block
         assert "proxy_set_header Host $http_host;" in block
 
 
-def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
-    """Casdoor 登录:/api/auth/* 直接转 BA 真路由,不进 broker/proxy/app-proxy,
-    好让 BA 按当前 Host 拼 redirect_uri、种当前 Host 的 cookie。"""
+def test_app_localhost_nginx_does_not_expose_auth_me_on_app_subdomains() -> None:
+    """子域不完整透传 /api/auth/*,避免 app origin 读取 /api/auth/me 的 bearer token。"""
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
-    assert config.count("location ^~ /api/auth/ {") == 3
-    # 认证路径整体透传给 BA(proxy_pass 不带 URI,原样带上 /api/auth/...)
-    assert "proxy_pass http://blade_agent_backend;" in config
+    assert config.count("location ^~ /api/auth/ {") == 1
+    assert config.count("location = /api/auth/login {") == 2
+    assert config.count("location ^~ /api/auth/oauth/ {") == 2
