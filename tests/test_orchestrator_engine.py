@@ -1959,6 +1959,40 @@ def test_engine_registers_tool_providers_by_capability(
     assert engine.tool_registry.provider_names() == ["builtin", "fork", "workflow"]
 
 
+@pytest.mark.asyncio
+async def test_resolve_account_sync_token_is_independent_of_chat_turn_scope(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """AccountSync 触发时经常不在任何活跃 chat 轮次里(去抖后台任务/纯 GET 列表路由),
+
+    不能像 SkillUseService 那样借用 _active_registry_tokens(那份缓存只在一轮
+    chat 的作用域内存在)。这里必须走 get_registry_pat_for_user_async——按
+    user_id 找持久 PAT,不依赖任何"当前正在处理的请求"。
+    """
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent", user_id="u1")
+    assert not engine._active_registry_tokens  # 没有任何活跃 chat 轮次
+
+    calls: list[str] = []
+
+    async def fake_pat(user_id: str, **kwargs) -> str:
+        calls.append(user_id)
+        return "durable-pat"
+
+    monkeypatch.setattr("blade_agent.server.deps.get_registry_pat_for_user_async", fake_pat)
+
+    token = await engine._resolve_account_sync_token(session_id)
+
+    assert token == "durable-pat" and calls == ["u1"]
+
+
 def test_instruction_runtime_resolver_uses_run_command_capability() -> None:
     engine = Engine.__new__(Engine)
     local_runtime = object.__new__(LocalExecutionRuntime)

@@ -39,7 +39,7 @@ class AccountSync:
     def __init__(
         self,
         store_for: Callable[[str], ResourceStore],
-        token_for: Callable[[str], str | None],
+        token_for: Callable[[str], Awaitable[str | None]],
         *,
         on_change: Materialized | None = None,
         client_factory: Callable[[str], HubClient] = HubClient,
@@ -108,7 +108,7 @@ class AccountSync:
         return ok
 
     async def _reconcile(self, session_id: str) -> bool:
-        token = self._token_for(session_id)
+        token = await self._token_for(session_id)
         if not token:
             return False
         try:

@@ -116,6 +116,14 @@ def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
 # ------------------------------------------------------------ sync
 
 
+async def _token_tok(session_id: str) -> str | None:
+    return "tok"
+
+
+async def _token_none(session_id: str) -> str | None:
+    return None
+
+
 class FakeHub:
     def __init__(self, items: list[InstalledItem], packages: dict[tuple[str, str], bytes], *, fail: bool = False):
         self.items, self.packages, self.fail = items, packages, fail
@@ -142,7 +150,7 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
     async def on_change(sid, kind, name, action):
         changes.append((kind, name, action))
 
-    sync = AccountSync(lambda sid: store, lambda sid: "tok", on_change=on_change, client_factory=lambda tok: hub)
+    sync = AccountSync(lambda sid: store, _token_tok, on_change=on_change, client_factory=lambda tok: hub)
     assert await sync.run_now("s1")
     assert {(i.kind, i.name) for i in store.list("plugins") + store.list("hooks")} == {("plugins", "demo"), ("hooks", "guard")}
     assert ("plugins", "demo", "installed") in changes
@@ -178,7 +186,7 @@ async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
         async def download(self, kind, name):
             raise AssertionError("已取消,不该再往下走到下载")
 
-    sync = AccountSync(lambda sid: store, lambda sid: "tok", client_factory=lambda tok: SlowHub())
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: SlowHub())
     task = asyncio.create_task(sync.run_now("s1"))
     await started.wait()
     await sync.cancel("s1")
@@ -191,7 +199,7 @@ async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
 @pytest.mark.asyncio
 async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: ResourceStore):
     hub = FakeHub([InstalledItem("hooks", "guard", "h1", {})], {("hooks", "guard"): _zip(HOOK)})
-    sync = AccountSync(lambda sid: store, lambda sid: "tok", client_factory=lambda tok: hub)
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
     assert await sync.run_now("s1") and store.get("hooks", "guard") is not None
     hub.fail = True
     assert not await sync.run_now("s1")
@@ -204,7 +212,7 @@ async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: Resourc
 
 @pytest.mark.asyncio
 async def test_account_sync_no_token_is_noop(store: ResourceStore):
-    sync = AccountSync(lambda sid: store, lambda sid: None, client_factory=lambda tok: FakeHub([], {}))
+    sync = AccountSync(lambda sid: store, _token_none, client_factory=lambda tok: FakeHub([], {}))
     assert not await sync.run_now("s1")
 
 
@@ -332,6 +340,26 @@ def test_harness_source_is_valid_python():
 
 
 @pytest.mark.asyncio
+async def test_run_workflow_rejects_daemon_sessions_cleanly(tmp_path: Path):
+    # daemon 会话跑在用户自己电脑上,没有沙盒容器那套 CONTAINER_AGENT_HOME 挂载;harness 的
+    # cd 目标物化到 daemon 是后续工作(设计 §3.6),现在必须提前拒绝,而不是让用户看到一句
+    # 内部路径泄漏的 "cd: /root/.blade/runtime/...: No such file or directory"。
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=None,
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=lambda req: (_ for _ in ()).throw(AssertionError("不该走到派 fork")),
+        is_daemon_session=lambda sid: sid == "daemon-session",
+    )
+    result = await runtime.run_workflow(
+        "flow", SimpleNamespace(session_id="daemon-session", cwd=".", tool_call_id="tc1")
+    )
+    assert result.is_error and "本地电脑" in result.output
+
+
+@pytest.mark.asyncio
 async def test_workflow_run_finalize_cancels_forks():
     run = WorkflowRun(session_id="s", name="flow", tool_call_id="tc1")
     started = asyncio.Event()
@@ -359,7 +387,7 @@ async def test_run_workflow_agent_rejects_cross_session_run_id(tmp_path: Path):
         runtime_state_dir=lambda sid: tmp_path / sid,
         runtime_state_display_path=lambda sid: tmp_path / sid,
         execution_runtime=None,
-        token_for=lambda sid: None,
+        token_for=_token_none,
         env_for=lambda sid: {},
         spawn_fork=spawn_fork,
     )

@@ -247,10 +247,11 @@ class Engine(
             runtime_state_dir=self._session_manager.runtime_state_dir,
             runtime_state_display_path=self._session_manager.runtime_state_display_path,
             execution_runtime=self._execution_runtime,
-            token_for=self._resolve_session_registry_token,
+            token_for=self._resolve_account_sync_token,
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
             spawn_fork=self._spawn_fork_agent,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
+            is_daemon_session=self._is_daemon_session,
         )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
@@ -556,6 +557,28 @@ class Engine(
         """Refresh a cached runtime after the authoritative workspace changes."""
         rebind = getattr(self._execution_runtime, "rebind_cached_runtime", None)
         return bool(rebind(session_id)) if callable(rebind) else False
+
+    async def _resolve_account_sync_token(self, session_id: str) -> str | None:
+        """AccountSync 用:后台/无请求路径触发,不能借聊天轮次里那份临时 token。
+
+        ``_resolve_session_registry_token`` 读的是 ``_active_registry_tokens``——那份
+        缓存只在一轮 chat 的作用域内存在(见 ``_scoped_registry_token``),AccountSync
+        是去抖后台任务,经常在触发它的那轮已经结束后才真正跑,届时缓存早被清空,
+        同步会静默变成空操作。改走 ``get_registry_pat_for_user_async``:按 user_id
+        (不是 session_id)找持久 PAT,没有当次 bearer 也能复用上次同步过的凭据,
+        本来就是为后台路径设计的(见其 docstring)。
+        """
+        user_id = self._resolve_session_user_id(session_id)
+        if not user_id:
+            return None
+        from blade_agent.server.deps import get_registry_pat_for_user_async
+
+        return await get_registry_pat_for_user_async(user_id)
+
+    def _is_daemon_session(self, session_id: str) -> bool:
+        sri = getattr(self, "_session_runtime_index", None)
+        binding = sri.get(session_id) if sri is not None else None
+        return binding is not None and binding.runtime_type == "daemon"
 
     def _builtin_skills_for_session(self, session_id: str) -> list[Any]:
         """会话实际可用的 builtin skill 集合，不做 daemon 路径改写。

@@ -35,15 +35,17 @@ class ResourceRuntime:
         runtime_state_dir: Callable[[str], Path],
         runtime_state_display_path: Callable[[str], Path],
         execution_runtime: Any,
-        token_for: Callable[[str], str | None],
+        token_for: Callable[[str], Awaitable[str | None]],
         env_for: Callable[[str], dict[str, str]],
         spawn_fork: Callable[[Any], Awaitable[ToolResult]],
         invalidate_skills: Callable[[Path], None] | None = None,
         on_change: Callable[[str, str, str, str], Awaitable[None]] | None = None,
+        is_daemon_session: Callable[[str], bool] | None = None,
     ) -> None:
         self._runtime_state_dir = runtime_state_dir
         self._display_path = runtime_state_display_path
         self._execution_runtime = execution_runtime
+        self._is_daemon_session = is_daemon_session or (lambda session_id: False)
         self._token_for = token_for
         self._env_for = env_for
         self._spawn_fork = spawn_fork
@@ -101,6 +103,11 @@ class ResourceRuntime:
 
     async def run_workflow(self, name: str, context: ToolCallContext) -> ToolResult:
         session_id = context.session_id
+        if self._is_daemon_session(session_id):
+            # harness 的 cd 目标是沙盒容器约定路径(见 _display_path/CONTAINER_AGENT_HOME),
+            # daemon 会话跑在用户自己电脑上没有这个挂载——物化到 daemon 是后续工作(设计 §3.6),
+            # 现在明确拒绝好过留一个 "cd: No such file or directory" 的内部路径泄漏。
+            return ToolResult(output="工作流暂不支持在本地电脑(daemon)会话里运行,请在沙盒会话里使用", is_error=True)
         store = self.store_for(session_id)
         info = next((w for w in discover_workflows(store) if w.name == name), None)
         if info is None:

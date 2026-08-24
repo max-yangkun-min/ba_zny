@@ -16,6 +16,10 @@ from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.routes import resources
 
 
+async def _token_none(session_id: str) -> str | None:
+    return None
+
+
 class _Session:
     def __init__(self, user_id: str) -> None:
         self.user_id = user_id
@@ -51,7 +55,7 @@ def _runtime() -> tuple[ResourceRuntime, list[str]]:
         runtime_state_dir=lambda sid: SimpleNamespace(),
         runtime_state_display_path=lambda sid: SimpleNamespace(),
         execution_runtime=None,
-        token_for=lambda sid: None,
+        token_for=_token_none,
         env_for=lambda sid: {},
         spawn_fork=spawn_fork,
     )
