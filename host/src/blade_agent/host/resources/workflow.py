@@ -114,6 +114,10 @@ def discover_workflows(store: ResourceStore) -> list[WorkflowInfo]:
     for item in store.list("workflows"):
         manifest_path = item.path / "workflow.json"
         try:
+            # 列表端点与每次 workflow:run 发现都在事件循环上同步解析它:先按字节封顶
+            if manifest_path.stat().st_size > LIMITS.workflow_manifest_bytes:
+                logger.warning("workflow %s 的 workflow.json 超过 %d 字节,跳过", item.name, LIMITS.workflow_manifest_bytes)
+                continue
             manifest = json.loads(manifest_path.read_text("utf-8"))
         except (OSError, ValueError) as exc:
             logger.warning("workflow %s 的 workflow.json 不可读,跳过: %s", item.name, exc)

@@ -95,7 +95,7 @@ class ResourceRuntime:
     def hook_runner_for(
         self,
         session_id: str,
-        cwd: str,
+        cwd: "str | Callable[[], str]",
         llm_request_hooks: list[LlmRequestHook] | None = None,
     ) -> HookRunner | None:
         """已安装 hook + 会话运行时执行器;拿不到运行时 → 只保留 llm hooks(不回退本地进程)。"""
@@ -179,24 +179,27 @@ class ResourceRuntime:
             "PYTHONPATH": str(display_dir),
         }
         command = f"cd {shlex.quote(str(display_dir))} && python3 main.py"
+
+        async def _settle(status: str) -> None:
+            """收尾三件套(finalize+注销+删快照)整体防取消:run_command 返回之后
+            任何一步被 CancelledError 打断,run 都会以 running 状态永远留在注册表里,
+            run_id 还能继续接受 agents:run 回调。"""
+            await run.finalize(status)
+            self.runs.finish(run)
+            await asyncio.to_thread(shutil.rmtree, snapshot, True)
+
         try:
             result = await runtime.run_command(
                 command, cwd=context.cwd, timeout=LIMITS.workflow_timeout_seconds, env=env
             )
         except asyncio.CancelledError:
-            await run.finalize("cancelled")
-            self.runs.finish(run)
+            await _drain(asyncio.ensure_future(_settle("cancelled")))
             raise
         except Exception as exc:  # noqa: BLE001 — 运行时异常也要走 finalize
-            await run.finalize("error")
-            self.runs.finish(run)
+            await _drain(asyncio.ensure_future(_settle("error")))
             return ToolResult(output=f"工作流「{name}」执行异常: {exc}", is_error=True)
-        finally:
-            # shield:取消路径里这个 await 不能被同一次取消掐断,否则快照目录泄漏
-            await asyncio.shield(asyncio.to_thread(shutil.rmtree, snapshot, True))
         status = "done" if result.exit_code == 0 else "error"
-        await run.finalize(status)
-        self.runs.finish(run)
+        await _drain(asyncio.ensure_future(_settle(status)))
         output = (result.output or "").strip()
         tail = output[-4000:]
         if result.exit_code != 0:

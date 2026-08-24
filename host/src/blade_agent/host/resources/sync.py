@@ -28,6 +28,9 @@ Materialized = Callable[[str, str, str, str], Awaitable[None]]  # (session_id, k
 class _SessionSync:
     task: asyncio.Task | None = None
     io: asyncio.Future | None = None  # 在飞的线程级 store 读写(to_thread 不可取消)
+    # 通知(如 daemon 投影同步)失败的资源:digest 已落盘,下轮对账会因命中而跳过
+    # 安装——不记脏标记的话通知永远不会补发
+    dirty_notify: set[tuple[str, str]] = field(default_factory=set)
     last_run: float = 0.0
     failures: int = 0
     next_allowed: float = 0.0
@@ -155,12 +158,16 @@ class AccountSync:
                 if cur.source == "account" and name not in want:
                     await self._store_io(st, store.uninstall, kind, name)
                     changed = True
-                    await self._notify(session_id, kind, name, "removed")
+                    await self._notify(session_id, kind, name, "removed", st)
             for name, item in want.items():
                 cur = have.get(name)
                 if cur is not None and cur.source == "manual":
                     continue  # 手装的不动
                 if cur is not None and cur.digest == item.digest and item.digest:
+                    # digest 命中跳过安装,但上轮通知(如 daemon 投影同步)若失败,
+                    # 脏标记还挂着——只补发通知,不重装
+                    if (kind, name) in st.dirty_notify:
+                        await self._notify(session_id, kind, name, "installed", st)
                     continue
                 try:
                     package = store.cached(kind, name, item.digest)
@@ -174,17 +181,21 @@ class AccountSync:
                         continue
                     await self._store_io(st, store.install, kind, name, item.digest, package)
                     changed = True
-                    await self._notify(session_id, kind, name, "installed")
+                    await self._notify(session_id, kind, name, "installed", st)
                 except (HubError, PackageError, OSError) as exc:
                     logger.warning("资源 %s/%s 安装失败,下轮重试: %s", kind, name, exc)
         if changed:
             self.state(session_id).version += 1
         return True
 
-    async def _notify(self, session_id: str, kind: str, name: str, action: str) -> None:
+    async def _notify(self, session_id: str, kind: str, name: str, action: str, st: _SessionSync | None = None) -> None:
         if self._on_change is None:
             return
         try:
             await self._on_change(session_id, kind, name, action)
-        except Exception:  # noqa: BLE001 — 通知失败不影响对账
-            logger.exception("资源变更通知失败: %s/%s %s", kind, name, action)
+            if st is not None:
+                st.dirty_notify.discard((kind, name))
+        except Exception:  # noqa: BLE001 — 通知失败不影响对账,但要留脏标记下轮补发
+            logger.exception("资源变更通知失败(留待下轮重试): %s/%s %s", kind, name, action)
+            if st is not None:
+                st.dirty_notify.add((kind, name))

@@ -1100,7 +1100,8 @@ class ChatOrchestrator:
             hook_runner = (
                 self._hook_runner_factory(
                     request.session_id,
-                    self._workspace_context(request.session_id).tool_cwd,
+                    # callable:同一轮里工作区可能被 cd/切项目改掉,hook 执行时现取
+                    lambda: self._workspace_context(request.session_id).tool_cwd,
                     llm_request_hooks,
                 )
                 if self._hook_runner_factory is not None

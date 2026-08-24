@@ -152,9 +152,13 @@ def bounded_payload(event: dict[str, Any]) -> str:
 
 
 class SandboxHookExecutor:
-    """HookRunner 的 command 执行器:事件走 env→stdin,命令在会话运行时里跑。"""
+    """HookRunner 的 command 执行器:事件走 env→stdin,命令在会话运行时里跑。
 
-    def __init__(self, runtime: CommandRunner, cwd: str, env: dict[str, str] | None = None) -> None:
+    ``cwd`` 可传 callable:同一轮 chat 里工作区可能被 cd/切项目改掉,构造时
+    抓死初始目录会让后续 hook 一直在旧项目里查/改文件——执行时现取才是对的。
+    """
+
+    def __init__(self, runtime: CommandRunner, cwd, env: dict[str, str] | None = None) -> None:
         self._runtime = runtime
         self._cwd = cwd
         self._env = env or {}
@@ -171,7 +175,7 @@ class SandboxHookExecutor:
         command = f"printf '%s' \"$BLADE_HOOK_EVENT\" | /bin/sh -c {shlex.quote(entry.command)}"
         result = await self._runtime.run_command(
             command,
-            cwd=self._cwd,
+            cwd=self._cwd() if callable(self._cwd) else self._cwd,
             timeout=timeout,
             env={**self._env, "BLADE_HOOK_EVENT": event_json},
         )
