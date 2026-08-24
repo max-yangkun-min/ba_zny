@@ -571,12 +571,29 @@ class SkillKernel:
             await _balance_skill_end()
             raise
         if hook_runner is not None and hook_ctx is not None:
+            # 成功路径的 SkillEnd 也要取消安全:慢 hook 执行途中来一发取消,
+            # 直接 await 会把通知掐断,而 end_balanced 已置位让配平助手无从重试。
+            # drain 完再把期间到达的取消重新抛出。
+            fut = asyncio.ensure_future(
+                hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), result.output)
+            )
+            interrupted = False
+            while not fut.done():
+                try:
+                    await asyncio.wait({fut})
+                except asyncio.CancelledError:
+                    interrupted = True
             end_balanced = True
-            end = await hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), result.output)
-            if end.tool_result is not None:
+            try:
+                end = fut.result()
+            except BaseException:  # noqa: BLE001 — hook 内部失败按无改写处理
+                end = None
+            if end is not None and end.tool_result is not None:
                 result = ToolResult(output=str(end.tool_result), is_error=result.is_error,
                                     metadata=result.metadata, pause=result.pause,
                                     extra_content=result.extra_content)
+            if interrupted:
+                raise asyncio.CancelledError
         if rt is not None and rt.sandbox.supports_deps_install():
             result = ToolResult(
                 output=scrub_sandbox_error(result.output, session_workspace, rt),

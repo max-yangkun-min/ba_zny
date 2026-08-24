@@ -30,13 +30,21 @@ logger = logging.getLogger(__name__)
 SpawnFork = Callable[..., Awaitable[ToolResult]]
 
 
-async def _drain(fut: "asyncio.Future") -> None:
-    """等一个 future 真正结束,吞掉结果/异常;取消风暴中反复被打断也收敛。"""
+async def _drain(fut: "asyncio.Future") -> bool:
+    """等一个 future 真正结束,吞掉结果/异常;取消风暴中反复被打断也收敛。
+
+    返回等待期间是否有取消打进来——调用方在收尾完成后必须把取消重新抛出去,
+    不能吞掉它让上层(如正在 stop_and_wait 的会话删除)当成正常完成。
+    """
+    interrupted = False
     while not fut.done():
-        with contextlib.suppress(asyncio.CancelledError):
+        try:
             await asyncio.wait({fut})
+        except asyncio.CancelledError:
+            interrupted = True
     with contextlib.suppress(BaseException):
         fut.result()
+    return interrupted
 
 
 class ResourceRuntime:
@@ -208,10 +216,14 @@ class ResourceRuntime:
             await _drain(asyncio.ensure_future(_settle("cancelled")))
             raise
         except Exception as exc:  # noqa: BLE001 — 运行时异常也要走 finalize
-            await _drain(asyncio.ensure_future(_settle("error")))
+            if await _drain(asyncio.ensure_future(_settle("error"))):
+                raise asyncio.CancelledError  # 收尾期间到达的取消不能被吞成正常返回
             return ToolResult(output=f"工作流「{name}」执行异常: {exc}", is_error=True)
         status = "done" if result.exit_code == 0 else "error"
-        await _drain(asyncio.ensure_future(_settle(status)))
+        if await _drain(asyncio.ensure_future(_settle(status))):
+            # 收尾期间会话删除已发起取消:不能返回"已完成"让 agent loop 继续发工具,
+            # 把 stop_and_wait 里的删除流程晾着
+            raise asyncio.CancelledError
         output = (result.output or "").strip()
         tail = output[-4000:]
         if result.exit_code != 0:
