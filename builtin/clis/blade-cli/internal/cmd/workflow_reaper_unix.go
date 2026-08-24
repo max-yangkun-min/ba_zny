@@ -21,8 +21,9 @@ func armGroupReaper(pgid int) (disarm func()) {
 	if err != nil {
 		return func() {}
 	}
-	// read 读到整行(disarm)→ 退出;EOF(CLI 死亡)→ 补刀整组
-	script := fmt.Sprintf("if ! read -r line; then kill -KILL -%d 2>/dev/null; fi", pgid)
+	// read 读到整行(disarm)→ 退出;EOF(CLI 死亡)→ 补刀整组。
+	// 负数 pgid 前必须有 "--":dash(Ubuntu /bin/sh)把 "-123" 当选项解析,bash 才容忍。
+	script := fmt.Sprintf("if ! read -r line; then kill -9 -- -%d 2>/dev/null; fi", pgid)
 	reaper := exec.Command("/bin/sh", "-c", script)
 	reaper.Stdin = r
 	if err := reaper.Start(); err != nil {

@@ -58,11 +58,19 @@ func TestGroupReaperKillsSurvivorsOnParentDeath(t *testing.T) {
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)
 	}
+	// Start() 返回时子进程可能还没执行完 setpgid;等组可探测再触发 EOF,
+	// 否则看门狗的 kill 撞 ESRCH 空放(生产无此竞态:看门狗只在 CLI 死亡时才触发)。
+	for i := 0; i < 200; i++ {
+		if syscall.Kill(-proc.Process.Pid, 0) == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("if ! read -r line; then kill -KILL -%d 2>/dev/null; fi", proc.Process.Pid)
+	script := fmt.Sprintf("if ! read -r line; then kill -9 -- -%d 2>/dev/null; fi", proc.Process.Pid)
 	reaper := exec.Command("/bin/sh", "-c", script)
 	reaper.Stdin = r
 	if err := reaper.Start(); err != nil {
