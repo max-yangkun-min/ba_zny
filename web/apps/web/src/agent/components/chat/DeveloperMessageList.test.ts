@@ -106,6 +106,8 @@ describe("开发者模式消息块", () => {
           { type: "thinking", content: "先分析输入" },
           { type: "tool_use", content: {}, tool_call_id: "tool-1", tool_name: "Read" },
           { type: "tool_result", content: "正常", tool_call_id: "tool-1", tool_name: "Read" },
+          { type: "tool_ui", content: "工具界面诊断" },
+          { type: "tool_bridge", content: "工具桥接诊断" },
           { type: "text", content: "最终回复" },
         ],
         tool_calls: [{
@@ -125,6 +127,8 @@ describe("开发者模式消息块", () => {
     expect(html).toContain("读取文件")
     expect(html).toContain("检查运行状态")
     expect(html).toContain("最终回复")
+    expect(html).toContain("工具界面诊断")
+    expect(html).toContain("工具桥接诊断")
     expect(html.indexOf("上下文注入: agent_instructions")).toBeLessThan(html.indexOf("思考"))
     expect(html.indexOf("思考")).toBeLessThan(html.indexOf("读取文件"))
     expect(html.indexOf("读取文件")).toBeLessThan(html.indexOf("最终回复"))

@@ -37,7 +37,6 @@ import {
   isErrorMessage,
   isUserMessage,
 } from "./UserMessageBubble"
-import { useRenderModeStore } from "../../../stores/render-mode-store"
 import { formatToolName } from "./display-utils"
 import type { ChatViewCustomization } from "./customization"
 import {
@@ -179,7 +178,7 @@ export function MessageList({
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
 
-  const showContexts = useRenderModeStore((state) => state.renderMode === "developer")
+  const showContexts = true
   const renderBlocks = useMemo(() => {
     const blocks = buildMessageListBlocks({
       messages,

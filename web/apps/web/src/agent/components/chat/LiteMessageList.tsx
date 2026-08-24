@@ -26,7 +26,6 @@ import { ContextCard } from "./ContextCard"
 import { formatToolName, getToolDescription, getToolTone } from "./display-utils"
 import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
 import { MarkdownContent } from "../markdown/MarkdownContent"
-import { useRenderModeStore } from "../../../stores/render-mode-store"
 
 // 只有真实存在交互提问时才加载题卡及其工具渲染依赖。
 const QuestionBlock = lazy(async () => {
@@ -251,7 +250,7 @@ export function LiteMessageList({
   const trailingSpacerRef = useRef<HTMLDivElement>(null)
   const stickToBottomRef = useRef(true)
   const scrollFrameRef = useRef<number | null>(null)
-  const showContexts = useRenderModeStore((state) => state.renderMode === "developer")
+  const showContexts = true
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? {})
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const rows = useMemo(

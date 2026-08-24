@@ -349,11 +349,7 @@ function TurnTimeline({
           />,
         )
       }
-    } else if (
-      block.type !== "tool_result" &&
-      block.type !== "tool_ui" &&
-      block.type !== "tool_bridge"
-    ) {
+    } else if (block.type !== "tool_result") {
       events.push(<GenericEvent key={`${turn.turn_id}-block-${index}`} block={block} />)
     }
   }
