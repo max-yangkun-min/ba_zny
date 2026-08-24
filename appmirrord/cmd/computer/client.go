@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,13 +16,16 @@ import (
 
 var appmirrordBase = envOr("BLADE_APPMIRRORD", "http://127.0.0.1:9224")
 
-// sessionToken 由宿主侧 compose_blade_cli_env（server/deps.py）按当前
-// session_id 现算注入，appmirrord 用同一份派生算法独立算出应该匹配的值
-// （见 appmirrord/auth.go 头注释）——多会话共享同一个持久容器时，loopback
-// 网络命名空间是共享的，appmirrord 光凭"这条请求来自 loopback"分不出这次
-// 请求到底是不是这个 session 自己发起的，必须带上这个值证明身份。没有
-// BLADE_SESSION_ID（手动终端调试）时这个值本来就取不到，appmirrord 那边对
-// 空 session 的请求也不会要求这个头，两边行为对得上。
+// sessionTokenHeader 由宿主侧 compose_blade_cli_env（server/deps.py）生成
+// 一个随机值、调用 appmirrord 的 /internal/register-session-token 注册之后
+// 再注入进这个环境变量（见 appmirrord/auth.go 头注释）——多会话共享同一个
+// 持久容器时，loopback 网络命名空间是共享的，appmirrord 光凭"这条请求来自
+// loopback"分不出这次请求到底是不是这个 session 自己发起的，必须带上这个
+// 值证明身份。appmirrord 还没来得及为这个 session 完成注册时（新沙盒的第
+// 一条命令可能撞上这个窗口），这个环境变量会是空字符串，对应的请求会收到
+// 结构化的 Retryable 错误，见 callLaunchWithRetry。没有 BLADE_SESSION_ID
+// （手动终端调试）时这个值本来就取不到，appmirrord 那边对空 session 的
+// 请求也不会要求这个头，两边行为对得上。
 var sessionTokenHeader = envOr("BLADE_APPMIRRORD_SESSION_TOKEN", "")
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
@@ -144,6 +148,30 @@ func callLaunch(req launchRequest) (*launchResponse, error) {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// callLaunchWithRetry 包一层 callLaunch：appmirrord 明确标成 Retryable 的
+// 失败（目前只有 session_token_required——全新沙盒的第一条命令，宿主侧的
+// per-session token 注册可能还没跑完，见 auth.go 的 requireAuth；以及原有的
+// "正在处理中"）才重试，真实业务冲突（比如已有其他目标在运行）立刻如实
+// 报错，重试只是在浪费预算。ensureAlive 静默唤醒时一直是这个逻辑；cmdLaunch
+// 之前没有重试，第一条命令撞上 session token 还没注册好的窗口会直接失败，
+// 不像交互动词那样能自愈（Codex review 指出）——两处现在共用同一份判断，
+// 不再各写一份。
+func callLaunchWithRetry(req launchRequest, maxWait, pollDelay time.Duration) (*launchResponse, error) {
+	deadline := time.Now().Add(maxWait)
+	for {
+		resp, err := callLaunch(req)
+		if err == nil {
+			return resp, nil
+		}
+		var apiErr *apiErrorInfo
+		retryable := errors.As(err, &apiErr) && apiErr.Retryable
+		if !retryable || time.Now().After(deadline) {
+			return nil, err
+		}
+		time.Sleep(pollDelay)
+	}
 }
 
 func callStatus(sessionID string) (*statusResponse, error) {

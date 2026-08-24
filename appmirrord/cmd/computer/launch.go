@@ -32,7 +32,16 @@ func cmdLaunch(args []string) int {
 	}
 
 	cwd := currentCwd()
-	resp, err := callLaunch(launchRequest{SessionID: sessionID, Exec: *execPath, Args: targetArgs, Width: *width, Height: *height, Cwd: cwd})
+	// 走带重试的版本（跟 ensureAlive 共用同一份判断，见 client.go 的
+	// callLaunchWithRetry）：全新沙盒的第一条命令如果恰好在宿主侧完成
+	// session token 注册之前就发出，appmirrord 会返回 Retryable 的
+	// session_token_required——不重试的话，这条命令直接失败，且不像交互
+	// 动词那样能在下一次调用时通过 ensureAlive 静默唤醒自愈，因为这本来
+	// 就是第一次 launch，没有已缓存的目标可唤醒（Codex review 指出）。
+	resp, err := callLaunchWithRetry(
+		launchRequest{SessionID: sessionID, Exec: *execPath, Args: targetArgs, Width: *width, Height: *height, Cwd: cwd},
+		launchInFlightMaxWait, launchInFlightPollDelay,
+	)
 	if err != nil {
 		die(err.Error())
 		return 1

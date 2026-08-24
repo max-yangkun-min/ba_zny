@@ -70,6 +70,52 @@ func TestEnsureAliveRetriesWhileLaunchInFlight(t *testing.T) {
 	}
 }
 
+// TestCmdLaunchRetriesOnSessionTokenNotYetRegistered 真实存在的坑（Codex
+// review 指出）：全新沙盒的第一条命令，宿主侧的 per-session token 注册
+// （compose_blade_cli_env 调用 appmirrord 的 /internal/register-session-token）
+// 可能还没跑完，这条命令本身如果就是 computer launch，appmirrord 会返回
+// Retryable 的 session_token_required——早期实现里 cmdLaunch 是唯一一处
+// 直接调 callLaunch、完全没有重试的路径（interact.go 的 ensureAlive 一直有
+// 这层重试，但那是给"已经 launch 过、需要静默唤醒"的场景用的，第一次
+// launch 用不上它），命中这个窗口会直接失败，不像交互动词那样能在下一次
+// 调用时自愈。验证 cmdLaunch 现在也会重试，等宿主侧注册跑完（这里用假的
+// appmirrord 模拟：前两次返回 403 session_token_required，第三次成功）之后
+// 才成功退出。
+func TestCmdLaunchRetriesOnSessionTokenNotYetRegistered(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BLADE_COMPUTER_CACHE", filepath.Join(dir, "cache.json"))
+	origPollDelay := launchInFlightPollDelay
+	launchInFlightPollDelay = 10 * time.Millisecond
+	t.Cleanup(func() { launchInFlightPollDelay = origPollDelay })
+
+	var callCount int32
+	pointAtFakeAppmirrord(t, func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&callCount, 1)
+		if n < 3 {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": apiErrorInfo{
+					Message: "session token 缺失或不正确，appmirrord 可能还没来得及为这个会话完成注册",
+					Code:    "session_token_required", Retryable: true,
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": launchResponse{Display: ":99", Width: 1920, Height: 1080},
+		})
+	})
+
+	code := cmdLaunch([]string{"--exec", "/opt/apps/foo/bin/foo"})
+
+	if code != 0 {
+		t.Fatalf("宿主侧完成注册之后，cmdLaunch 应该重试成功，实际 exit code=%d", code)
+	}
+	if got := atomic.LoadInt32(&callCount); got != 3 {
+		t.Fatalf("应该重试到第 3 次才成功，实际调用了 %d 次", got)
+	}
+}
+
 // TestEnsureAliveDoesNotRetryGenuineConflict "并发目标槽位已满"是真实的
 // 业务冲突（池子满了、且没有可自动驱逐的候选，见 appmirrord/actor.go
 // findEvictionCandidate），不会随时间自己收敛，重试只是在浪费预算——跟

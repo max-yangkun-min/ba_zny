@@ -3,7 +3,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -70,25 +69,16 @@ func ensureAlive() (*cachedTarget, error) {
 	// cachedTarget.Cwd 头注释）——appmirrord 把 cwd 算进"是不是同一次
 	// launch"的判据，带错 cwd 会被当成一次新 launch，把正在跑的目标收掉。
 	req := launchRequest{SessionID: sessionID, Exec: cached.Exec, Args: cached.Args, Width: cached.Width, Height: cached.Height, Cwd: cached.Cwd}
-	deadline := time.Now().Add(launchInFlightMaxWait)
-	var resp *launchResponse
-	for {
-		resp, err = callLaunch(req)
-		if err == nil {
-			break
-		}
-		// 只重试服务端标记为 retryable 的错误（比如"正在处理中"——它是唯一
-		// 保证会自己收敛的情况，第一个请求跑完就会释放占位标记）；"已有其他
-		// 目标在运行"这类真实业务冲突不会随时间自愈，重试只是在浪费这份
-		// 预算，应该立刻如实报错。判断依据是服务端返回的结构化 Code/
-		// Retryable 字段，不是对错误文案做字符串匹配——文案随时可能因为
-		// 措辞润色而改变，字符串匹配会随之静默失效。
-		var apiErr *apiErrorInfo
-		retryable := errors.As(err, &apiErr) && apiErr.Retryable
-		if !retryable || time.Now().After(deadline) {
-			return nil, fmt.Errorf("唤醒目标失败: %w", err)
-		}
-		time.Sleep(launchInFlightPollDelay)
+	// 只重试服务端标记为 retryable 的错误（比如"正在处理中"——它是唯一保证
+	// 会自己收敛的情况，第一个请求跑完就会释放占位标记；session_token_
+	// required 同理，宿主侧注册跑完就会好）；"已有其他目标在运行"这类真实
+	// 业务冲突不会随时间自愈，重试只是在浪费这份预算，应该立刻如实报错。
+	// 判断依据是服务端返回的结构化 Code/Retryable 字段，不是对错误文案做
+	// 字符串匹配——文案随时可能因为措辞润色而改变，字符串匹配会随之静默
+	// 失效。见 client.go 的 callLaunchWithRetry。
+	resp, err := callLaunchWithRetry(req, launchInFlightMaxWait, launchInFlightPollDelay)
+	if err != nil {
+		return nil, fmt.Errorf("唤醒目标失败: %w", err)
 	}
 	if resp.Display != cached.Display || resp.Width != cached.Width || resp.Height != cached.Height {
 		cached.Display, cached.Width, cached.Height = resp.Display, resp.Width, resp.Height
