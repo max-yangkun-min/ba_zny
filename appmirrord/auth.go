@@ -13,110 +13,145 @@
 // CLI/curl 都不带，据此把网页发起的请求从 loopback 白名单里剔除。
 //
 // 「loopback = 容器内自己人」这条边界，是从单目标时代（一个容器同一时刻只服务
-// 一个 session 的镜像目标）继承下来的——那时 loopback 网络里除了这个 session
-// 自己的 computer CLI，没有别的进程会去碰 appmirrord。这次重写按 session_id
-// 隔离多目标之后，这个前提不再成立：同一个持久容器可能同时跑着好几个 session
-// 各自的项目代码，而项目代码本身是不可信输入（AGENTS.md）——loopback 网络
-// 命名空间是同一个，session A 里跑的任意代码现在都能直连 :9224，在请求里把
-// session_id 填成 session B，观察、替换甚至杀掉 session B 的目标（Codex
-// review 指出）。
+// 一个 session）继承下来的。这次重写按 session_id 隔离多目标之后前提不再
+// 成立：同一个持久容器可能同时跑着好几个 session 各自的项目代码（不可信输入，
+// 见 AGENTS.md），loopback 网络命名空间是共享的，任意 session 都能在请求里
+// 把 session_id 填成别的 session，冒充它操作目标（Codex review 指出）。
 //
-// 堵住的办法：给每个 session_id 派生一个只有它自己拿得到的 per-session
-// token（sessionToken，见下方），loopback 请求只要带了非空的 session
-// 查询参数就必须额外证明自己知道这个 session 对应的 token；不带 session
-// 参数的请求（比如 /health）语义上跟具体 session 无关，继续沿用原来的
-// loopback 全放行。这个 token 是 appmirrord 自己生成的全局 token 派生出来的
-// HMAC，appmirrord 端不需要额外持有任何状态、不需要新增注册接口——宿主侧
-// 本来就已经在读这个全局 token（转发 /stream 等非 loopback 请求要用，见
-// session_app_mirror.py 的 read_appmirrord_token），用同一份派生算法
-// （HMAC-SHA256(全局 token, session_id)）就能算出跟这里一致的 per-session
-// token，注入进这个 session 自己的 computer CLI 执行环境（BLADE_APPMIRRORD_
-// SESSION_TOKEN，见 server/deps.py 的 compose_blade_cli_env）。session A
-// 的环境里只有 session A 自己的 token，算不出 session B 的（HMAC 单向，且
-// 不知道 session B 这个 key 本身就求不出对应的 MAC 值），从根上堵住跨
-// session 伪造。
+// per-session token 是宿主侧生成的真随机值，只通过 docker exec 的单次
+// environment 参数交付给对应 session 自己的 computer CLI 执行环境——不落盘、
+// 不写进容器文件系统（沙盒容器内所有进程含项目代码都是 root，任何写进容器
+// 文件里的秘密都能被同容器内别的 session 直接读到，见 server/deps.py 头
+// 注释）。appmirrord 自己不持久化 per-session 状态，靠宿主侧调用下面这个
+// 注册接口显式告知；这个接口本身不走 loopback 白名单，无条件要求全局
+// token，不能被同容器内别的 loopback 调用方冒充宿主抢注。
+//
+// 全局 token 现在也不落盘：宿主侧启动 appmirrord 之前就生成好，通过启动
+// 命令的 environment 参数传入（见 _docker_appmirrord.py），appmirrord 只
+// 读取、不再自己生成或读写文件。残留风险：这个全局 token 是 appmirrord
+// 自己的进程环境变量，理论上能被同容器内其它 root 进程通过 /proc/<pid>/
+// environ 读到——这是"同容器所有代码共享一个 root 身份"这个模型本身的
+// 局限，读到它也无法反推出任何具体 session 的 per-session token（不再是
+// 可推导关系），最多只能去抢注一个宿主侧还没来得及注册的 session，这个
+// 窗口由宿主侧在 session 刚创建时抢先注册来压缩到最小。
 package main
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"log"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
+	"sync"
 )
 
-var tokenFile = envOr("APPMIRRORD_TOKEN_FILE", "/tmp/blade-appmirrord.token")
+var globalToken = loadGlobalToken()
 
-func loadOrCreateToken() string {
-	if data, err := os.ReadFile(tokenFile); err == nil {
-		if tok := string(trimSpace(data)); tok != "" {
-			return tok
-		}
+// loadGlobalToken 优先用宿主侧启动 appmirrord 时传入的 APPMIRRORD_TOKEN——
+// 生产环境下宿主侧总会传（见 _docker_appmirrord.py 头注释），这里不落盘、
+// 不做任何缓存。没传（脱离宿主单独手动跑这个二进制调试）时在内存里生成一个
+// 随机值兜底，打印出来供人工从命令行里拿到，同样不落盘。
+func loadGlobalToken() string {
+	if tok := envOr("APPMIRRORD_TOKEN", ""); tok != "" {
+		return tok
 	}
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
 		log.Fatalf("生成鉴权 token 失败: %v", err)
 	}
 	tok := hex.EncodeToString(buf)
-	_ = os.MkdirAll(filepath.Dir(tokenFile), 0o700)
-	if err := os.WriteFile(tokenFile, []byte(tok+"\n"), 0o600); err != nil {
-		log.Printf("token 落盘失败（%v），仅本进程内有效", err)
-	}
+	log.Printf("未从 APPMIRRORD_TOKEN 拿到宿主侧生成的 token，本进程内临时生成一个（仅供脱离宿主手动调试）: %s", tok)
 	return tok
 }
 
-func trimSpace(b []byte) []byte {
-	for len(b) > 0 && (b[len(b)-1] == '\n' || b[len(b)-1] == '\r' || b[len(b)-1] == ' ') {
-		b = b[:len(b)-1]
-	}
-	return b
+// sessionTokens 是 session_id -> 宿主侧生成的随机 per-session token 的内存
+// 映射，只在这个进程存活期间有效，appmirrord 重启后需要宿主侧重新注册
+// （host/_docker_appmirrord.py 的 _ensure_appmirrord_alive 检测到 appmirrord
+// 是新起的实例时会这么做，跟它现在已经在做的"重新发布全局 token"是同一类
+// 幂等操作）。不持久化到任何地方——这正是要堵住的那条"容器内文件可读"
+// 漏洞的根本对策。
+var (
+	sessionTokensMu sync.Mutex
+	sessionTokens   = map[string]string{}
+)
+
+func registerSessionToken(sessionID, token string) {
+	sessionTokensMu.Lock()
+	sessionTokens[sessionID] = token
+	sessionTokensMu.Unlock()
 }
 
-// sessionToken 从 appmirrord 自己的全局 token 派生出某个 session 专属的
-// 校验值。纯函数、appmirrord 端不用为此另外持久化任何状态——宿主侧只要知道
-// 同一个全局 token（本来就需要，用来发非 loopback 请求），就能独立算出跟
-// 这里完全一致的值，不需要一次额外的"注册"往返。
-func sessionToken(globalToken, sessionID string) string {
-	mac := hmac.New(sha256.New, []byte(globalToken))
-	mac.Write([]byte(sessionID))
-	return hex.EncodeToString(mac.Sum(nil))
+func validSessionToken(sessionID, token string) bool {
+	sessionTokensMu.Lock()
+	want, ok := sessionTokens[sessionID]
+	sessionTokensMu.Unlock()
+	if !ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
 }
+
+// registerSessionTokenPath 这个接口本身就是 per-session token 信任链的起点，
+// 不能走下面 requireAuth 的 loopback 白名单——沙盒里任何 loopback 进程如果
+// 也能调用它，就能给自己随便挑一个 session_id 注册 token，绕过按 session
+// 校验的整个机制。只有宿主侧（经容器发布端口访问，天然是非 loopback）才
+// 应该能调用，因此无条件要求全局 token，不区分 loopback。
+const registerSessionTokenPath = "/internal/register-session-token"
 
 func requireAuth(token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == registerSessionTokenPath {
+			if !validGlobalToken(r, token) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if isLoopback(r.RemoteAddr) && !isBrowserOriginated(r) {
-			// 见本文件头注释：非空 session 查询参数意味着这次请求要操作某个
-			// 具体 session 的目标，必须额外证明自己知道这个 session 的
-			// per-session token，不能只凭"我在 loopback 网络里"就放行——
-			// 同一个持久容器现在可能同时跑着别的 session 不可信的项目代码。
-			// 没带 session 参数的请求（/health 这类跟具体 session 无关的）
-			// 维持原有的 loopback 全放行，不受这条新校验影响。
+			// 见本文件头注释：非空 session 查询参数意味着这次请求要操作
+			// 某个具体 session 的目标，必须额外证明自己知道宿主侧给这个
+			// session 注册的 per-session token，不能只凭"我在 loopback
+			// 网络里"就放行——同一个持久容器现在可能同时跑着别的 session
+			// 不可信的项目代码。没带 session 参数的请求（/health 这类跟
+			// 具体 session 无关的）维持原有的 loopback 全放行，不受这条
+			// 校验影响。
+			//
+			// 返回结构化的 apiError（跟其它接口一致），Retryable: true——
+			// 全新沙盒里第一条命令如果恰好在宿主侧完成 session token 注册
+			// 之前就发出，会撞上这条校验失败，标成可重试让 computer CLI
+			// 已有的重试逻辑（cmd/computer/interact.go 的 ensureAlive）
+			// 自动重试，不需要 agent 自己判断要不要再试一次（Codex review
+			// 指出这是真实会碰到的时序窗口，不是纯理论场景）。
 			if sessionID := r.URL.Query().Get("session"); sessionID != "" {
 				got := r.Header.Get("X-Appmirrord-Session-Token")
-				want := sessionToken(token, sessionID)
-				if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-					http.Error(w, "forbidden", http.StatusForbidden)
+				if !validSessionToken(sessionID, got) {
+					writeError(w, http.StatusForbidden, &apiError{
+						Message:   "session token 缺失或不正确，appmirrord 可能还没来得及为这个会话完成注册",
+						Code:      "session_token_required",
+						Retryable: true,
+					})
 					return
 				}
 			}
 			next.ServeHTTP(w, r)
 			return
 		}
-		got := r.Header.Get("X-Appmirrord-Token")
-		if got == "" {
-			got = r.URL.Query().Get("token")
-		}
-		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+		if !validGlobalToken(r, token) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func validGlobalToken(r *http.Request, token string) bool {
+	got := r.Header.Get("X-Appmirrord-Token")
+	if got == "" {
+		got = r.URL.Query().Get("token")
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
 }
 
 func isBrowserOriginated(r *http.Request) bool {

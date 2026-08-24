@@ -21,10 +21,14 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import os
+import secrets
 import tarfile
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import httpx
 
 from ._docker_browserd import user_port_key
 from ._docker_provider_utils import (
@@ -42,8 +46,12 @@ logger = logging.getLogger(__name__)
 APPMIRRORD_CONTAINER_PATH = "/usr/local/bin/blade-appmirrord"
 APPMIRRORD_PORT = 9224
 APPMIRRORD_LOG_PATH = "/tmp/blade-appmirrord.log"
-#: appmirrord 鉴权 token 在沙盒内的落盘路径（与 appmirrord/auth.go 的默认值一致）。
-APPMIRRORD_TOKEN_CONTAINER_PATH = "/tmp/blade-appmirrord.token"
+#: 注册 per-session token 的接口路径，跟 appmirrord/auth.go 的
+#: registerSessionTokenPath 常量保持一致。
+REGISTER_SESSION_TOKEN_PATH = "/internal/register-session-token"
+#: 宿主侧访问 appmirrord 发布端口的地址，约定与 session_app_mirror.py 的
+#: _PROXY_HOST 一致。
+_PROXY_HOST = os.environ.get("BLADE_APPMIRRORD_PROXY_HOST", "127.0.0.1")
 #: 缓存命中快路径上 appmirrord 存活探测的结果缓存时长（秒），同 browserd 的做法。
 APPMIRRORD_ALIVE_TTL_SEC = 60.0
 #: 沙盒内落盘的二进制内容摘要，供 _start_appmirrord_process 判断"这次要注入的
@@ -101,6 +109,49 @@ def read_appmirrord_host_port(
     return port
 
 
+#: session_id -> 已经成功注册进 appmirrord 的 per-session token。进程内缓存，
+#: 只在这个宿主进程存活期间有效——appmirrord 自己也不持久化这份注册表
+#: （见 auth.go 头注释），两边"忘记"的时机是一致的，不需要单独失效逻辑。
+_session_tokens: dict[str, str] = {}
+
+
+def ensure_appmirrord_session_token(
+    session_id: str, user_id: str | None = None
+) -> str | None:
+    """保证 appmirrord 已经给这个 session 注册过 per-session token，返回这个
+    值供 compose_blade_cli_env 注入进 computer CLI 的执行环境
+    （BLADE_APPMIRRORD_SESSION_TOKEN）。
+
+    同一个 session 只在第一次调用时真的发一次注册请求（命中进程内缓存直接
+    返回），不会每次 bash 工具调用都打一次网络请求。appmirrord 还没起来
+    （宿主端口/全局 token 任一读不到）时返回 None——调用方不设这个环境变量，
+    真的发起 computer launch 时会收到结构化的 403（session_token_required，
+    Retryable），computer CLI 已有的重试逻辑负责兜住这个时序窗口，这里不用
+    重试等待去堵它。
+    """
+    if session_id in _session_tokens:
+        return _session_tokens[session_id]
+    host_port = read_appmirrord_host_port(session_id, user_id)
+    global_token = read_appmirrord_token(session_id, user_id)
+    if host_port is None or not global_token:
+        return None
+    token = secrets.token_hex(16)
+    url = f"http://{_PROXY_HOST}:{host_port}{REGISTER_SESSION_TOKEN_PATH}"
+    try:
+        resp = httpx.post(
+            url,
+            json={"session_id": session_id, "token": token},
+            headers={"X-Appmirrord-Token": global_token},
+            timeout=2.0,
+        )
+        resp.raise_for_status()
+    except httpx.HTTPError:
+        logger.warning("向 appmirrord 注册 session token 失败，本次先不注入", exc_info=True)
+        return None
+    _session_tokens[session_id] = token
+    return token
+
+
 class DockerAppmirrordMixin:
     """无条件把 appmirrord + computer CLI 注入沙盒并后台启动。"""
 
@@ -137,10 +188,10 @@ class DockerAppmirrordMixin:
             )
             digest = await self._inject_appmirrord_binary(container, source, to_thread)
             await self._inject_computer_cli(container, to_thread)
+            token = self._ensure_global_token()
             await self._start_appmirrord_process(
-                container, to_thread, digest, previous_digest
+                container, to_thread, digest, previous_digest, token
             )
-            await self._publish_appmirrord_token(container, to_thread)
         except Exception:
             # appmirrord 是增值功能，注入/启动失败不应阻断会话创建
             logger.warning(
@@ -192,15 +243,20 @@ class DockerAppmirrordMixin:
             logger.info("appmirrord 存活探测未通过，触发 self-heal 重新注入/启动")
             await self._ensure_appmirrord(container, sandbox_type)
         else:
-            # 探活通过不代表宿主侧的端口/token 文件（/tmp/blade-appmirrord-ports/
-            # 下那两个）还在——tmpfiles 清理或运维手动删除会让它们消失，之前只有
+            # 探活通过不代表宿主侧的端口文件（/tmp/blade-appmirrord-ports/
+            # 下那个）还在——tmpfiles 清理或运维手动删除会让它消失，之前只有
             # _ensure_appmirrord（真正重新拉起/注入二进制时）才会重新发布，这条
-            # 健康探针快路径完全不碰它们：容器里的 appmirrord 其实一直正常运行，
-            # 后端代理却因为读不到这两个文件永远返回 503 或者带着空 token 鉴权
-            # 失败（Codex review 指出）。这条路径本来就要做一次容器内 exec_run，
-            # 顺手把发布也做一遍，成本可忽略（跟 ALIVE_TTL_SEC 一样低频）。
+            # 健康探针快路径完全不碰它：容器里的 appmirrord 其实一直正常运行，
+            # 后端代理却因为读不到这个文件永远返回 503（Codex review 指出）。
+            # 这条路径本来就要做一次容器内 exec_run，顺手把发布也做一遍，成本
+            # 可忽略（跟 ALIVE_TTL_SEC 一样低频）。
+            #
+            # 全局 token 不在这条快路径里处理——它现在是宿主侧自己生成、缓存
+            # 的值（见 _ensure_global_token 头注释），不是从容器里读出来的，
+            # 这条路径没有"重新发布"的动作可做；缓存文件如果意外丢失，是一个
+            # 已知但很窄的残留缺口（需要连端口文件都还在、token 文件单独丢失
+            # 这种巧合），不在这次改动的范围内处理。
             await self._publish_appmirrord_host_port(container, to_thread)
-            await self._publish_appmirrord_token(container, to_thread)
         cache[key] = now + APPMIRRORD_ALIVE_TTL_SEC
 
     async def _publish_appmirrord_host_port(
@@ -228,43 +284,24 @@ class DockerAppmirrordMixin:
             appmirrord_port_file(user_port_key(user_id)).write_text(str(int(host_port)))
         logger.info("appmirrord 宿主端口: %s -> 沙盒 %s", host_port, APPMIRRORD_PORT)
 
-    async def _publish_appmirrord_token(
-        self,
-        container: docker.models.containers.Container,
-        to_thread: Any,
-    ) -> None:
-        """从沙盒内读出 appmirrord 生成的鉴权 token，落盘宿主侧供后端代理使用。"""
-        import asyncio
-
-        token = ""
-        for _ in range(5):
-            with docker_operation_source(
-                "containers.exec_run", "read_appmirrord_token"
-            ):
-                result = await to_thread(
-                    container.exec_run,
-                    cmd=["cat", APPMIRRORD_TOKEN_CONTAINER_PATH],
-                    detach=False,
-                    workdir=self.CONTAINER_SESSION_DIR,
-                )
-            if getattr(result, "exit_code", None) == 0:
-                token = (
-                    (getattr(result, "output", b"") or b"")
-                    .decode(errors="replace")
-                    .strip()
-                )
-                if token:
-                    break
-            await asyncio.sleep(0.2)
-        if not token:
-            logger.warning(
-                "未能读到 appmirrord 鉴权 token，镜像代理将被 appmirrord 拒绝"
-            )
-            return
+    def _ensure_global_token(self) -> str:
+        """宿主侧是这个全局 token 的源头（不再从沙盒里读）：优先复用之前缓存
+        过的值，没有缓存才现生成一个，生成后立刻落盘缓存。保证同一个
+        session/user 后续所有对 appmirrord 的调用（不管 appmirrord 进程是不是
+        重启过）都用同一个值——appmirrord 自己不再生成、也不再读写任何 token
+        文件，只读取启动时通过 environment 传给它的这个值（见 auth.go 头
+        注释：沙盒容器内所有进程都是 root，写进容器文件系统的秘密等于没有
+        真正保护）。
+        """
+        cached = read_appmirrord_token(self._session_id, getattr(self, "_user_id", None))
+        if cached:
+            return cached
+        token = secrets.token_hex(16)
         for key in filter(None, (self._session_id, self._appmirrord_token_user_key())):
             path = appmirrord_token_file(key)
             path.write_text(token)
             path.chmod(0o600)
+        return token
 
     def _appmirrord_token_user_key(self) -> str | None:
         user_id = getattr(self, "_user_id", "") or ""
@@ -368,6 +405,7 @@ class DockerAppmirrordMixin:
         to_thread: Any,
         digest: str,
         previous_digest: str | None,
+        token: str,
     ) -> None:
         # 幂等启动：已在监听则退出；否则 nohup 后台起。appmirrord 自身惰性拉 Xvnc，
         # 空转时只是个几 MB 的 HTTP server。
@@ -441,12 +479,19 @@ class DockerAppmirrordMixin:
             f"curl -sf -m 1 http://127.0.0.1:{APPMIRRORD_PORT}/health "
             ">/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1"
         )
+        # APPMIRRORD_TOKEN 通过 exec_run 的 environment 参数传（Docker Engine
+        # API 层面单独下发），不拼进 command 字符串——拼进去的话这个值会字面
+        # 出现在这条 sh -lc 的命令行参数里，跟这次调用重点要堵住的"秘密写进
+        # 容器可见位置"是同一类暴露（ps aux 能看到别的进程的完整命令行）。
+        # nohup 拉起的 blade-appmirrord 会继承这个环境变量，只有它自己的
+        # 后续进程生命周期里持有这个值（见 auth.go 头注释）。
         with docker_operation_source("containers.exec_run", "start_appmirrord"):
             result = await to_thread(
                 container.exec_run,
                 cmd=["sh", "-lc", command],
                 detach=False,
                 workdir=self.CONTAINER_SESSION_DIR,
+                environment={"APPMIRRORD_TOKEN": token},
             )
         exit_code = getattr(result, "exit_code", None)
         if exit_code not in (0, None):

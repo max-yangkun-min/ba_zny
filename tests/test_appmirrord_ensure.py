@@ -64,7 +64,7 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
     container = _container()
 
     await m._start_appmirrord_process(
-        container, _to_thread, digest="new-digest", previous_digest="old-digest"
+        container, _to_thread, digest="new-digest", previous_digest="old-digest", token="test-token"
     )
 
     command = _command_of(container)
@@ -96,7 +96,7 @@ async def test_restarts_process_when_no_previous_digest_recorded() -> None:
     container = _container()
 
     await m._start_appmirrord_process(
-        container, _to_thread, digest="new-digest", previous_digest=None
+        container, _to_thread, digest="new-digest", previous_digest=None, token="test-token"
     )
 
     command = _command_of(container)
@@ -111,12 +111,31 @@ async def test_keeps_idempotent_health_check_when_digest_unchanged() -> None:
     container = _container()
 
     await m._start_appmirrord_process(
-        container, _to_thread, digest="same-digest", previous_digest="same-digest"
+        container, _to_thread, digest="same-digest", previous_digest="same-digest", token="test-token"
     )
 
     command = _command_of(container)
     assert "pkill" not in command
     assert "curl" in command and "health" in command
+
+
+@pytest.mark.asyncio
+async def test_start_process_passes_token_via_exec_environment_not_command_string() -> None:
+    """全局 token 必须通过 exec_run 的 environment 参数下发（Docker Engine API
+    层面单独传），不能拼进 command 字符串——拼进去的话这个值会字面出现在
+    这条 sh -lc 调用自己的命令行参数里，跟这次改动要堵住的"秘密写进容器
+    可见位置"是同一类暴露（ps aux 能看到同容器内其它进程的完整命令行，见
+    _docker_appmirrord.py 头注释）。"""
+    m = _mixin()
+    container = _container()
+
+    await m._start_appmirrord_process(
+        container, _to_thread, digest="new-digest", previous_digest="old-digest", token="super-secret-token"
+    )
+
+    assert len(container.calls) == 1
+    assert container.calls[0].get("environment") == {"APPMIRRORD_TOKEN": "super-secret-token"}
+    assert "super-secret-token" not in _command_of(container)
 
 
 def test_restart_command_gives_process_a_chance_to_clean_up_before_force_kill(
@@ -398,3 +417,96 @@ async def test_inject_binary_returns_sha256_of_source_content(tmp_path: Path) ->
     digest = await m._inject_appmirrord_binary(container, source, _to_thread)
     assert digest == expected
     assert len(put_calls) == 1
+
+
+def test_ensure_global_token_generates_once_and_reuses_cache(tmp_path: Path) -> None:
+    """第一次调用没有缓存时现生成一个随机值并落盘；同一个 session 后续调用
+    （不管 appmirrord 进程有没有重启过）必须拿到同一个值——appmirrord 不再
+    自己生成 token，宿主侧才是唯一的源头，两次生成不同的值会导致宿主侧后续
+    请求（/stream 代理、per-session token 注册）全部用错值被拒绝。"""
+    from blade_agent.host.sandbox._docker_appmirrord import appmirrord_token_file
+
+    m = _mixin()
+    m._session_id = "test-global-token-" + tmp_path.name
+    token_file = appmirrord_token_file(m._session_id)
+    token_file.unlink(missing_ok=True)
+    try:
+        first = m._ensure_global_token()
+        assert first
+        assert token_file.read_text() == first
+
+        second = m._ensure_global_token()
+        assert second == first
+    finally:
+        token_file.unlink(missing_ok=True)
+
+
+def test_ensure_appmirrord_session_token_caches_after_first_registration(
+    monkeypatch,
+) -> None:
+    """同一个 session 只应该真的发一次注册请求——每次 bash 工具调用都会走到
+    compose_blade_cli_env，不能每次都打一次网络请求。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+
+    calls: list[dict] = []
+
+    def fake_post(url: str, *, json: dict, headers: dict, timeout: float):
+        calls.append({"url": url, "json": json, "headers": headers})
+        return SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+
+    first = mod.ensure_appmirrord_session_token("sess-x", "user-x")
+    second = mod.ensure_appmirrord_session_token("sess-x", "user-x")
+
+    assert first == second
+    assert len(calls) == 1, "第二次调用应该命中缓存，不应该再发一次注册请求"
+    assert calls[0]["url"] == f"http://127.0.0.1:12345{mod.REGISTER_SESSION_TOKEN_PATH}"
+    assert calls[0]["json"]["session_id"] == "sess-x"
+    assert calls[0]["json"]["token"] == first
+    assert calls[0]["headers"] == {"X-Appmirrord-Token": "global-tok"}
+
+
+def test_ensure_appmirrord_session_token_returns_none_when_appmirrord_not_ready(
+    monkeypatch,
+) -> None:
+    """appmirrord 还没起来（读不到宿主端口或全局 token）时不应该发起注册
+    请求、也不应该抛异常——直接返回 None，调用方（compose_blade_cli_env）
+    据此不设环境变量，交给 computer CLI 的重试逻辑兜住这个时序窗口。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: None)
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+
+    def fail_post(*args, **kwargs):
+        raise AssertionError("appmirrord 还没就绪时不该真的发请求")
+
+    monkeypatch.setattr(mod.httpx, "post", fail_post)
+
+    assert mod.ensure_appmirrord_session_token("sess-y") is None
+
+
+def test_ensure_appmirrord_session_token_returns_none_on_registration_failure(
+    monkeypatch,
+) -> None:
+    """注册请求本身失败（网络错误、appmirrord 返回非 2xx）时优雅降级返回
+    None，不抛异常打断 compose_blade_cli_env 的其它环境变量组装。"""
+    import httpx
+
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+
+    def fake_post(*args, **kwargs):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+
+    assert mod.ensure_appmirrord_session_token("sess-z") is None

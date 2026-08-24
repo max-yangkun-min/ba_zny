@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -41,9 +42,38 @@ func startTestDaemon(t *testing.T, max, displayBase, wsPortBase int) (*httptest.
 	mux.HandleFunc("GET /health", handleHealth)
 	mux.HandleFunc("POST /internal/launch", handleLaunch)
 	mux.HandleFunc("GET /internal/status", handleStatus)
+	mux.HandleFunc("POST "+registerSessionTokenPath, handleRegisterSessionToken)
 	srv := httptest.NewServer(requireAuth("test-token", mux))
 	t.Cleanup(srv.Close)
 	return srv, actor
+}
+
+// registerTestSessionToken 模拟宿主侧 _docker_appmirrord.py 的行为：生成一个
+// per-session 随机 token，调用 /internal/register-session-token（用全局
+// token 鉴权）告诉 appmirrord，再把这个值原样返回给调用方去注入 CLI 的执行
+// 环境——跟真实环境下 compose_blade_cli_env 拿到的是同一个值。
+func registerTestSessionToken(t *testing.T, srv *httptest.Server, sessionID string) string {
+	t.Helper()
+	token := sessionID + "-token"
+	body, err := json.Marshal(registerSessionTokenRequest{SessionID: sessionID, Token: token})
+	if err != nil {
+		t.Fatalf("构造注册请求失败: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, srv.URL+registerSessionTokenPath, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("构造注册请求失败: %v", err)
+	}
+	req.Header.Set("X-Appmirrord-Token", "test-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("注册 session token 失败: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("注册 session token 应该成功，实际 status=%d body=%q", resp.StatusCode, b)
+	}
+	return token
 }
 
 func runCLI(t *testing.T, bin string, env []string, args ...string) (stdout, stderr string, exitCode int) {
@@ -82,11 +112,11 @@ func TestEndToEndSmoke(t *testing.T) {
 	env := append(os.Environ(),
 		"BLADE_APPMIRRORD="+srv.URL,
 		"BLADE_SESSION_ID=e2e-test",
-		// 宿主侧 compose_blade_cli_env（server/deps.py）在真实环境下会算好
-		// 这个值再注入进 CLI 的执行环境（见 auth.go 头注释），测试里没有
-		// 宿主参与，用同一份派生算法（sessionToken，appmirrord 包内可见）
-		// 手动算一份。
-		"BLADE_APPMIRRORD_SESSION_TOKEN="+sessionToken("test-token", "e2e-test"),
+		// 宿主侧 compose_blade_cli_env（server/deps.py）在真实环境下会生成
+		// 一个随机 token、调用 /internal/register-session-token 注册给
+		// appmirrord，再注入进 CLI 的执行环境（见 auth.go 头注释）；测试里
+		// 没有宿主参与，registerTestSessionToken 模拟同样的注册动作。
+		"BLADE_APPMIRRORD_SESSION_TOKEN="+registerTestSessionToken(t, srv, "e2e-test"),
 		"BLADE_COMPUTER_CACHE="+filepath.Join(root, "cache.json"),
 		"APPMIRRORD_XDOTOOL_BIN="+stubXdotool,
 		"APPMIRRORD_IMPORT_BIN="+stubImport,
@@ -212,7 +242,7 @@ func TestEndToEndMultiSession(t *testing.T) {
 		return append(os.Environ(),
 			"BLADE_APPMIRRORD="+srv.URL,
 			"BLADE_SESSION_ID="+sessionID,
-			"BLADE_APPMIRRORD_SESSION_TOKEN="+sessionToken("test-token", sessionID),
+			"BLADE_APPMIRRORD_SESSION_TOKEN="+registerTestSessionToken(t, srv, sessionID),
 			"BLADE_COMPUTER_CACHE="+filepath.Join(root, "cache-"+sessionID+".json"),
 		)
 	}
@@ -267,19 +297,21 @@ func TestEndToEndSessionTokenBlocksCrossSessionForgery(t *testing.T) {
 	srv, _ := startTestDaemon(t, 4, 170, 16400)
 	bin := buildComputerCLI(t)
 
-	envFor := func(sessionID string) []string {
+	tokenA := registerTestSessionToken(t, srv, "session-a")
+	tokenB := registerTestSessionToken(t, srv, "session-b")
+	envFor := func(sessionID, token string) []string {
 		return append(os.Environ(),
 			"BLADE_APPMIRRORD="+srv.URL,
 			"BLADE_SESSION_ID="+sessionID,
-			"BLADE_APPMIRRORD_SESSION_TOKEN="+sessionToken("test-token", sessionID),
+			"BLADE_APPMIRRORD_SESSION_TOKEN="+token,
 			"BLADE_COMPUTER_CACHE="+filepath.Join(root, "cache-forge-"+sessionID+".json"),
 		)
 	}
 
-	if _, errOut, code := runCLI(t, bin, envFor("session-a"), "launch", "--exec", appA); code != 0 {
+	if _, errOut, code := runCLI(t, bin, envFor("session-a", tokenA), "launch", "--exec", appA); code != 0 {
 		t.Fatalf("session-a launch 应该成功: %s", errOut)
 	}
-	if _, errOut, code := runCLI(t, bin, envFor("session-b"), "launch", "--exec", appB); code != 0 {
+	if _, errOut, code := runCLI(t, bin, envFor("session-b", tokenB), "launch", "--exec", appB); code != 0 {
 		t.Fatalf("session-b launch 应该成功: %s", errOut)
 	}
 
@@ -306,12 +338,12 @@ func TestEndToEndSessionTokenBlocksCrossSessionForgery(t *testing.T) {
 		t.Fatalf("不带任何 session token 直连 loopback 查 session-b 状态，应该 403，实际 status=%d body=%q", status, body)
 	}
 
-	forged := map[string]string{"X-Appmirrord-Session-Token": sessionToken("test-token", "session-a")}
+	forged := map[string]string{"X-Appmirrord-Session-Token": tokenA}
 	if status, body := get(statusURL, forged); status != http.StatusForbidden {
 		t.Fatalf("拿 session-a 自己的 token 冒充查 session-b 状态，应该 403，实际 status=%d body=%q", status, body)
 	}
 
-	legit := map[string]string{"X-Appmirrord-Session-Token": sessionToken("test-token", "session-b")}
+	legit := map[string]string{"X-Appmirrord-Session-Token": tokenB}
 	if status, body := get(statusURL, legit); status != http.StatusOK {
 		t.Fatalf("session-b 自己的 token 查自己的状态应该放行，实际 status=%d body=%q", status, body)
 	} else if !strings.Contains(body, filepath.Base(appB)) {

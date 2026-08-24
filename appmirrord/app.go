@@ -326,3 +326,27 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		Display: res.display, Width: res.width, Height: res.height,
 	}})
 }
+
+type registerSessionTokenRequest struct {
+	SessionID string `json:"session_id"`
+	Token     string `json:"token"`
+}
+
+// handleRegisterSessionToken 只服务宿主侧一个调用方（见 auth.go 头注释，
+// 这个路径本身无条件要求全局 token，不区分 loopback）：宿主侧生成一个
+// per-session 随机 token 之后，用这个接口告诉 appmirrord"这个 session 对应
+// 这个 token"，后续该 session 经 loopback 发起的 launch/status/stream 请求
+// 都要带上它才放行。
+func handleRegisterSessionToken(w http.ResponseWriter, r *http.Request) {
+	var req registerSessionTokenRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, errInvalidRequest(fmt.Sprintf("解析请求体失败: %v", err)))
+		return
+	}
+	if req.SessionID == "" || req.Token == "" {
+		writeError(w, http.StatusBadRequest, errInvalidRequest("session_id 和 token 都不能为空"))
+		return
+	}
+	registerSessionToken(req.SessionID, req.Token)
+	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"ok": true}})
+}

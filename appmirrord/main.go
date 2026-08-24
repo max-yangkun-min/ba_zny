@@ -102,6 +102,7 @@ func main() {
 	mux.HandleFunc("POST /internal/launch", handleLaunch)
 	mux.HandleFunc("GET /internal/status", handleStatus)
 	mux.HandleFunc("GET /stream", handleStream)
+	mux.HandleFunc("POST "+registerSessionTokenPath, handleRegisterSessionToken)
 
 	go idleReaper()
 	go handleGracefulShutdown()
@@ -110,7 +111,7 @@ func main() {
 	// 非 loopback 请求一律要求 token，边界与 browserd 一致（见 auth.go）：appmirrord
 	// 与 browserd 的 Chrome 同处一个沙盒容器网络命名空间，镜像页面里的不可信网页
 	// 同样能摸到这个 loopback 端口。
-	if err := http.ListenAndServe(addr, requireAuth(loadOrCreateToken(), mux)); err != nil {
+	if err := http.ListenAndServe(addr, requireAuth(globalToken, mux)); err != nil {
 		log.Fatal(err)
 	}
 }
