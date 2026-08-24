@@ -125,6 +125,9 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 	select {
 	case err := <-done:
 		result.ExitCode = exitCodeOf(err)
+		// 正常结束也整组清场:`cmd &` 留下的后台子孙不许在步骤"已完成"之后
+		// 继续改工作区——disarm 会让看门狗放行,清场必须发生在它之前
+		killProcessGroup(proc)
 	case <-ctx.Done():
 		killProcessGroup(proc)
 		<-done

@@ -27,6 +27,7 @@ Materialized = Callable[[str, str, str, str], Awaitable[None]]  # (session_id, k
 @dataclass
 class _SessionSync:
     task: asyncio.Task | None = None
+    io: asyncio.Future | None = None  # 在飞的线程级 store 读写(to_thread 不可取消)
     last_run: float = 0.0
     failures: int = 0
     next_allowed: float = 0.0
@@ -83,17 +84,35 @@ class AccountSync:
 
     async def cancel(self, session_id: str) -> None:
         st = self._sessions.pop(session_id, None)
-        if st and st.task and not st.task.done():
+        if st is None:
+            return
+        if st.task and not st.task.done():
             st.task.cancel()
             try:
                 await st.task
             except (asyncio.CancelledError, Exception):
                 pass
+        # 取消协程掐不断 to_thread 里的工作线程:必须等它落盘完,否则会话删除
+        # 一边 rmtree 运行时目录,线程一边继续 copytree,给已删会话重建资源状态
+        if st.io is not None and not st.io.done():
+            try:
+                await asyncio.shield(st.io)
+            except Exception:  # noqa: BLE001 — 只等结束,结果不重要
+                pass
+
+    async def _store_io(self, st: _SessionSync, fn, /, *args):
+        """线程级 store 读写统一入口:登记到 st.io,供 cancel() 等待收尾。"""
+        fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+        st.io = fut
+        try:
+            return await fut
+        finally:
+            st.io = None
 
     async def _run_guarded(self, session_id: str, *, force: bool = False) -> bool:
         st = self.state(session_id)
         async with st.lock:
-            ok = await self._reconcile(session_id)
+            ok = await self._reconcile(session_id, st)
             now = time.monotonic()
             st.last_run = now
             if ok:
@@ -107,7 +126,7 @@ class AccountSync:
             st.task = asyncio.create_task(self._run_guarded(session_id), name=f"account-sync:{session_id}")
         return ok
 
-    async def _reconcile(self, session_id: str) -> bool:
+    async def _reconcile(self, session_id: str, st: _SessionSync) -> bool:
         token = await self._token_for(session_id)
         if not token:
             return False
@@ -131,7 +150,7 @@ class AccountSync:
             have = {i.name: i for i in store.list(kind)}
             for name, cur in have.items():
                 if cur.source == "account" and name not in want:
-                    await asyncio.to_thread(store.uninstall, kind, name)
+                    await self._store_io(st, store.uninstall, kind, name)
                     changed = True
                     await self._notify(session_id, kind, name, "removed")
             for name, item in want.items():
@@ -144,13 +163,13 @@ class AccountSync:
                     package = store.cached(kind, name, item.digest)
                     if package is None:
                         raw = await client.download(kind, name)
-                        package = await asyncio.to_thread(store.cache_put, kind, name, item.digest, raw)
+                        package = await self._store_io(st, store.cache_put, kind, name, item.digest, raw)
                     # 下载期间可能有手装/卸载落地:安装前用最新状态复核一次,
                     # 别让循环开头的快照盖掉这期间刚写下的手装标记。
                     fresh = store.get(kind, name)
                     if fresh is not None and fresh.source == "manual":
                         continue
-                    await asyncio.to_thread(store.install, kind, name, item.digest, package)
+                    await self._store_io(st, store.install, kind, name, item.digest, package)
                     changed = True
                     await self._notify(session_id, kind, name, "installed")
                 except (HubError, PackageError, OSError) as exc:

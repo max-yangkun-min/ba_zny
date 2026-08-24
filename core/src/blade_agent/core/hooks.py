@@ -286,7 +286,12 @@ async def _run_command_hook(
         return HookResult(
             decision="allow", reason=f"Hook timed out after {effective_timeout:g}s"
         )
-    except OSError as e:
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        # 注入的执行器在会话运行时里跑,失败类型不止 OSError(daemon 断连、
+        # 沙盒通信失败等)——hook 基础设施故障要 fail-open 成 allow,
+        # 不能把整个 chat/工具调用一起打断;取消例外,照常向上传播。
         return HookResult(decision="allow", reason=f"Hook command failed: {e}")
 
     # exit 2 = deny, 其余 = allow

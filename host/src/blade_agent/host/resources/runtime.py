@@ -142,12 +142,17 @@ class ResourceRuntime:
         # 每次运行从不可变快照执行:后台对账可能在长工作流运行中途对
         # workflows/<name> 做换目录/删除,main.py 跑到一半 import/读文件就断了。
         snapshot = info.path.parent / f".run-{run.run_id}"
-        try:
+
+        def _make_snapshot() -> None:
             shutil.copytree(info.path, snapshot, symlinks=False)
             (snapshot / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
+
+        try:
+            # 大包(上限 200MiB/500 文件)的复制/清理都下线程,不卡共享事件循环
+            await asyncio.to_thread(_make_snapshot)
         except OSError as exc:
             self.runs.finish(run)
-            shutil.rmtree(snapshot, ignore_errors=True)
+            await asyncio.to_thread(shutil.rmtree, snapshot, True)
             return ToolResult(output=f"工作流「{name}」快照失败: {exc}", is_error=True)
         display_dir = self._display_path(session_id) / "workflows" / snapshot.name
         env = {
@@ -169,7 +174,8 @@ class ResourceRuntime:
             self.runs.finish(run)
             return ToolResult(output=f"工作流「{name}」执行异常: {exc}", is_error=True)
         finally:
-            shutil.rmtree(snapshot, ignore_errors=True)
+            # shield:取消路径里这个 await 不能被同一次取消掐断,否则快照目录泄漏
+            await asyncio.shield(asyncio.to_thread(shutil.rmtree, snapshot, True))
         status = "done" if result.exit_code == 0 else "error"
         await run.finalize(status)
         self.runs.finish(run)
