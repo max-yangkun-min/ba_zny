@@ -137,6 +137,14 @@ class AccountSync:
         return ok
 
     async def _reconcile(self, session_id: str, st: _SessionSync) -> bool:
+        store = self._store_for(session_id)
+        # 脏通知补发放在 Hub 请求之前:目标是本地 last-good 状态,与 Hub 可达无关。
+        # 放在成功路径末尾的话,daemon 瞬断叠加 Hub 离线,投影通知永远补不上。
+        for (k, n), action in list(st.dirty_notify.items()):
+            cur = store.get(k, n)
+            if (action == "removed" and cur is None) or (action == "installed" and cur is not None):
+                await self._notify(session_id, k, n, action, st)
+
         token = await self._token_for(session_id)
         if not token:
             return False
@@ -147,7 +155,6 @@ class AccountSync:
             logger.warning("账号资源同步跳过(Hub 不可达): session=%s %s", session_id, exc)
             return False
 
-        store = self._store_for(session_id)
         store.cleanup_stray()
         changed = False
         by_kind: dict[str, dict[str, InstalledItem]] = {k: {} for k in KINDS}
@@ -168,11 +175,7 @@ class AccountSync:
                 if cur is not None and cur.source == "manual":
                     continue  # 手装的不动
                 if cur is not None and cur.digest == item.digest and item.digest:
-                    # digest 命中跳过安装,但上轮通知(如 daemon 投影同步)若失败,
-                    # 脏标记还挂着——只补发通知,不重装
-                    if (kind, name) in st.dirty_notify:
-                        await self._notify(session_id, kind, name, "installed", st)
-                    continue
+                    continue  # 脏通知的补发在 _reconcile 开头统一做(不依赖 Hub 可达)
                 try:
                     package = store.cached(kind, name, item.digest)
                     if package is None:
@@ -188,11 +191,6 @@ class AccountSync:
                     await self._notify(session_id, kind, name, "installed", st)
                 except (HubError, PackageError, OSError) as exc:
                     logger.warning("资源 %s/%s 安装失败,下轮重试: %s", kind, name, exc)
-        # 卸载类脏通知的补发:资源已删,上面的主循环再也碰不到它——单独扫尾。
-        # (安装类由 digest 命中分支补发;此处只处理确已不在本地的 removed。)
-        for (k, n), action in list(st.dirty_notify.items()):
-            if action == "removed" and store.get(k, n) is None:
-                await self._notify(session_id, k, n, "removed", st)
         if changed:
             self.state(session_id).version += 1
         return True

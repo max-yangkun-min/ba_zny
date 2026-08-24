@@ -158,7 +158,18 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 		result.TimedOut = true
 		result.ExitCode = 124
 	}
-	drain.Wait() // 组已死,管道必定 EOF——现在才收 IO,不会被后台子孙拖住
+	// 组已死,管道通常立即 EOF;但 setsid(2) 逃逸出组的子孙杀不到(另一会话)
+	// 且可能仍握着写端——有界等待,超时就关读端强制拷贝协程退出,步骤照常返回。
+	// 逃逸进程无法在 CLI 层可移植地清理,由会话沙盒容器兜底(随会话销毁)。
+	drained := make(chan struct{})
+	go func() { drain.Wait(); close(drained) }()
+	select {
+	case <-drained:
+	case <-time.After(2 * time.Second):
+		_ = outR.Close()
+		_ = errR.Close()
+		<-drained
+	}
 	result.Stdout = stdout.buf.String()
 	result.Stderr = stderr.buf.String()
 	result.StdoutTruncated = stdout.truncated
