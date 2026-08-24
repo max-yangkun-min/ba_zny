@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -107,54 +107,36 @@ class CompressLlmRequestHook:
 
 
 @dataclass(slots=True)
-class ContextProjectionLlmRequestHook:
-    """Project refreshed Context after compaction and closed tool results."""
+class ForcedCompactionContextRehydrator:
+    """Restore the user-turn Context snapshot after forced compaction."""
 
     session_id: str
     history_store: Any
     context_builder: Any
     projector: ContextProjector
     current_branch_tip_ref: list[str | None]
-    assemble: Callable[[], Awaitable[AssembledPrompt]]
-    on_assembly: Callable[[AssembledPrompt], None] | None = None
+    assembly: AssembledPrompt
     on_projection: Callable[[ContextProjection], None] | None = None
-
-    async def prepare_llm_request(
-        self,
-        request: LlmRequestHookInput,
-    ) -> LlmRequestHookOutput | None:
-        return await self.rehydrate_messages(
-            request.messages,
-            event_handler=getattr(request.context, "_event_handler", None),
-        )
 
     async def rehydrate_messages(
         self,
         messages: list[dict[str, Any]],
         *,
         event_handler: Any = None,
-        force_rebuild: bool = False,
-    ) -> LlmRequestHookOutput | None:
-        """Re-run only Context projection after a forced provider retry."""
+    ) -> LlmRequestHookOutput:
+        """Re-project the frozen snapshot onto compacted durable history."""
         branch_tip = latest_branch_tip(
             self.history_store,
             self.current_branch_tip_ref[0],
         )
         self.current_branch_tip_ref[0] = branch_tip
-        assembly = await self.assemble()
-        if self.on_assembly is not None:
-            self.on_assembly(assembly)
         projection = await asyncio.to_thread(
             self.projector.project,
             session_id=self.session_id,
             context_builder=self.context_builder,
-            expected=assembly.contexts,
+            expected=self.assembly.contexts,
             branch_tip=branch_tip,
         )
-        if not projection.history_entries and not force_rebuild:
-            if self.on_projection is not None:
-                self.on_projection(projection)
-            return None
 
         current_tip = branch_tip
         persisted_context_ids: dict[str, str] = {}

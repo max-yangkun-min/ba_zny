@@ -739,7 +739,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert "法务" not in repr(captured["history"])
     assert len(prompt_builder.build_calls) == 2
     assert "builtin/demo" not in prompt_builder.build_calls[0]["skills"]
-    assert builtin_resolver_calls == ["session-1", "session-1"]
+    assert builtin_resolver_calls == ["session-1"]
     assert memory_store.increment_calls == [[9]]
 
 

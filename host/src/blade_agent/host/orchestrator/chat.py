@@ -85,7 +85,7 @@ from .chat_history import (
 )
 from .chat_hooks import (
     CompressLlmRequestHook,
-    ContextProjectionLlmRequestHook,
+    ForcedCompactionContextRehydrator,
     compact_history_before_turn,
 )
 from .chat_llm_config import build_llm_config
@@ -144,16 +144,14 @@ logger = logging.getLogger(__name__)
 
 
 async def _rehydrate_after_forced_compaction(
-    hook: ContextProjectionLlmRequestHook,
+    rehydrator: ForcedCompactionContextRehydrator,
     messages: list[dict[str, Any]],
     event_handler: Any,
 ) -> list[dict[str, Any]]:
-    output = await hook.rehydrate_messages(
+    output = await rehydrator.rehydrate_messages(
         messages,
         event_handler=event_handler,
-        force_rebuild=True,
     )
-    assert output is not None
     return output.messages
 
 
@@ -980,7 +978,6 @@ class ChatOrchestrator:
 
         on_no_tool_call = make_no_tool_call_retry() if request.headless else None
         loop_workspace_tree = initial_workspace_tree
-        latest_step_assembly: AssembledPrompt | None = prompt_assembly
         latest_request_assembly_trace = assembly_trace_as_dict(
             prompt_assembly.trace
         )
@@ -990,10 +987,9 @@ class ChatOrchestrator:
         initial_projection_trace_pending = True
         initial_system_prompt_pending = True
 
-        def _record_request_assembly(assembly: AssembledPrompt) -> None:
-            nonlocal latest_request_assembly_trace
-            latest_request_assembly_trace = assembly_trace_as_dict(
-                assembly.trace
+        def _record_request_system_assembly(assembly: AssembledPrompt) -> None:
+            latest_request_assembly_trace["system_sections"] = (
+                assembly_trace_as_dict(assembly.trace)["system_sections"]
             )
 
         def _record_request_projection(projection: Any) -> None:
@@ -1012,18 +1008,8 @@ class ChatOrchestrator:
                 "projection": latest_request_projection_trace,
             }
 
-        async def _build_current_assembly() -> AssembledPrompt:
+        async def _build_current_system_assembly() -> AssembledPrompt:
             refreshed_workspace = self._workspace_context(request.session_id).host_path
-            refreshed_agents_md = (
-                await self._sandbox_agents_md_resolver(session_info.id)
-                if self._sandbox_agents_md_resolver is not None
-                else None
-            )
-            refreshed_builtin_skills = (
-                self._builtin_skills_resolver(session_info.id)
-                if self._builtin_skills_resolver is not None
-                else self._builtin_skills
-            )
             refreshed_prompt, _ = await asyncio.to_thread(
                 self._build_prompt,
                 # The original message injections were already constructed and
@@ -1044,32 +1030,29 @@ class ChatOrchestrator:
                 memory_enabled=False,
                 registry_token=request.registry_token,
                 registry_allowed=registry_allowed,
-                sandbox_agents_md=refreshed_agents_md,
-                builtin_skills=refreshed_builtin_skills,
+                sandbox_agents_md=sandbox_agents_md,
+                builtin_skills=prompt_builtin_skills,
                 headless=request.headless,
                 output_schema=request.output_schema,
                 compaction_enabled=compaction_enabled,
                 workspace_tree=loop_workspace_tree,
             )
-            return await self._complete_prompt_assembly(refreshed_prompt)
+            if refreshed_prompt.assembly is not None:
+                return refreshed_prompt.assembly
+            return AssembledPrompt(
+                system_prompt=refreshed_prompt.system_prompt,
+                contexts=(),
+                trace=AssemblyTrace(system_sections=(), contexts=()),
+            )
 
         async def _refresh_system_prompt() -> str:
-            nonlocal initial_system_prompt_pending, latest_step_assembly
+            nonlocal initial_system_prompt_pending
             if initial_system_prompt_pending:
                 initial_system_prompt_pending = False
-            else:
-                latest_step_assembly = await _build_current_assembly()
-            if latest_step_assembly is None:
-                latest_step_assembly = await _build_current_assembly()
-            return latest_step_assembly.system_prompt
-
-        async def _consume_context_assembly() -> AssembledPrompt:
-            nonlocal latest_step_assembly
-            if latest_step_assembly is None:
-                latest_step_assembly = await _build_current_assembly()
-            assembly = latest_step_assembly
-            latest_step_assembly = None
-            return assembly
+                return prompt_assembly.system_prompt
+            assembly = await _build_current_system_assembly()
+            _record_request_system_assembly(assembly)
+            return assembly.system_prompt
 
         active_workspace_lease: MovableWorkspaceLease | None = None
 
@@ -1096,17 +1079,15 @@ class ChatOrchestrator:
                         current_turn_start_entry_id=current_turn_start_entry_id,
                     )
                 )
-            context_projection_hook = ContextProjectionLlmRequestHook(
+            context_rehydrator = ForcedCompactionContextRehydrator(
                 session_id=request.session_id,
                 history_store=history_store,
                 context_builder=context_builder,
                 projector=self._context_projector,
                 current_branch_tip_ref=current_branch_tip_ref,
-                assemble=_consume_context_assembly,
-                on_assembly=_record_request_assembly,
+                assembly=prompt_assembly,
                 on_projection=_record_request_projection,
             )
-            llm_request_hooks.append(context_projection_hook)
             hook_runner = (
                 HookRunner([], llm_request_hooks=llm_request_hooks)
                 if llm_request_hooks
@@ -1144,7 +1125,7 @@ class ChatOrchestrator:
                     branch_tip_ref=current_branch_tip_ref,
                     event_handler=handler,
                     rehydrate=lambda messages: _rehydrate_after_forced_compaction(
-                        context_projection_hook,
+                        context_rehydrator,
                         messages,
                         handler,
                     ),

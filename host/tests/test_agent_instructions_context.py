@@ -9,7 +9,6 @@ import pytest
 
 import blade_agent.host.instructions.prompt_contribution as contribution_module
 import blade_agent.host.instructions.renderer as renderer_module
-from blade_agent.core.hooks import HookContext, LlmRequestHookInput
 from blade_agent.host.instructions.reader import LocalInstructionFileSystem
 from blade_agent.host.instructions.prompt_contribution import (
     _display_source,
@@ -21,7 +20,7 @@ from blade_agent.host.instructions.types import (
     InstructionDiscoveryConfig,
     SafeFileRead,
 )
-from blade_agent.host.orchestrator.chat_hooks import ContextProjectionLlmRequestHook
+from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.orchestrator.prompt import PromptBuilder
 from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.prompting.types import (
@@ -1031,7 +1030,7 @@ async def test_dangling_candidate_keeps_other_agent_instructions_present(
 
 
 @pytest.mark.asyncio
-async def test_agent_instructions_tool_change_is_published_after_tool_result(
+async def test_agent_instructions_tool_change_waits_for_next_user_input(
     tmp_path: Path,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -1094,30 +1093,27 @@ async def test_agent_instructions_tool_change_is_published_after_tool_result(
         assert result.assemble_context is not None
         return await builder.assemble(result.assemble_context)
 
-    tip_ref: list[str | None] = [tool_id]
-    hook = ContextProjectionLlmRequestHook(
-        session_id="session-1",
-        history_store=store,
-        context_builder=context_builder,
-        projector=projector,
-        current_branch_tip_ref=tip_ref,
-        assemble=assemble_changed,
-    )
-    output = await hook.prepare_llm_request(
-        LlmRequestHookInput(
-            messages=[
-                {"role": "system", "content": "system"},
-                *context_builder.build_llm_context(branch_tip=tool_id),
-            ],
-            turn_index=2,
-            context=HookContext(
-                history=[], session_id="session-1", cwd=str(workspace)
-            ),
-        )
+    chain_after_tool = store.entries(branch_tip=tool_id)
+    assert not any(
+        entry.get("kind") == "context"
+        and "AFTER TOOL" in entry.get("message", {}).get("content", "")
+        for entry in chain_after_tool
     )
 
-    assert output is not None
-    chain = store.entries(branch_tip=tip_ref[0])
+    next_step = await open_step(
+        session_id="session-1",
+        assemble=assemble_changed,
+        projector=projector,
+        context_builder=context_builder,
+        history_store=store,
+        branch_tip=tool_id,
+        direct_user_entry={
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "user", "content": "next"},
+        },
+    )
+    chain = store.entries(branch_tip=next_step.branch_tip)
     changed_entry = next(
         entry
         for entry in chain
@@ -1126,6 +1122,16 @@ async def test_agent_instructions_tool_change_is_published_after_tool_result(
         and "AFTER TOOL" in entry.get("message", {}).get("content", "")
     )
     assert changed_entry["parent_id"] == tool_id
+    assert next_step.user_entry_id is not None
+    changed_index = next(
+        index for index, entry in enumerate(chain) if entry["id"] == changed_entry["id"]
+    )
+    user_index = next(
+        index
+        for index, entry in enumerate(chain)
+        if entry["id"] == next_step.user_entry_id
+    )
+    assert changed_index < user_index
 
 
 @pytest.mark.asyncio

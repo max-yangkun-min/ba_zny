@@ -322,10 +322,11 @@ async def test_batch_runtime_instructions_reach_root_refresh_and_child(
                 ),
             )
         )
+        assert projected.changed is False
         refreshed = json.dumps(projected.messages, ensure_ascii=False)
-        assert projected.changed is True
         assert "RUNTIME HOME INSTRUCTION" in refreshed
-        assert refreshed.count("WORKSPACE AFTER TOOL") == 1
+        assert refreshed.count("WORKSPACE BEFORE TOOL") == 1
+        assert "WORKSPACE AFTER TOOL" not in refreshed
         kwargs["on_entry"]({"role": "assistant", "content": "root done"})
         return AgentLoopResult(output="root done", turns_used=2)
 
@@ -335,7 +336,7 @@ async def test_batch_runtime_instructions_reach_root_refresh_and_child(
     )
     result = await engine.chat(session_id, "update instructions")
     assert result.output == "root done"
-    assert runtime.calls == 2
+    assert runtime.calls == 1
 
     child_capture: dict[str, Any] = {}
 
@@ -365,7 +366,7 @@ async def test_batch_runtime_instructions_reach_root_refresh_and_child(
     assert "RUNTIME HOME INSTRUCTION" in child_prompt
     assert "WORKSPACE AFTER TOOL" in child_prompt
     assert "WORKSPACE BEFORE TOOL" not in child_prompt
-    assert runtime.calls == 3
+    assert runtime.calls == 2
 
 
 @pytest.mark.asyncio

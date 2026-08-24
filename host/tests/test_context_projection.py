@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from blade_agent.core.events import Event
-from blade_agent.core.hooks import HookContext, LlmRequestHookInput
 from blade_agent.core.runtime.types import AgentLoopResult, ToolSpec
 from blade_agent.host.llm.compat import DEFAULT_COMPAT
 from blade_agent.host.llm.messages import prepare_messages_for_request
@@ -19,7 +18,7 @@ from blade_agent.host.instructions.reader import LocalInstructionFileSystem
 from blade_agent.host.instructions.types import InstructionDiscoveryConfig
 from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuilder
-from blade_agent.host.orchestrator.chat_hooks import ContextProjectionLlmRequestHook
+from blade_agent.host.orchestrator.chat_hooks import ForcedCompactionContextRehydrator
 from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.host.prompting.context_projector import (
@@ -205,7 +204,7 @@ def test_context_lifecycle_matrix_covers_tool_result_and_refresh(
     ["agent-instructions", "skill-catalog", "runtime-context"],
     ids=["instructions-hook", "skills-hook", "runtime-hook"],
 )
-async def test_real_prompt_contributor_assembly_flows_through_tool_hook(
+async def test_real_prompt_contributor_changes_publish_on_next_user_input(
     tmp_path: Path,
     contributor: str,
 ) -> None:
@@ -284,57 +283,6 @@ async def test_real_prompt_contributor_assembly_flows_through_tool_hook(
         assert "alpha" in first_context.result.value.content
     else:
         assert str(workspace) in first_context.result.value.content
-    tip_ref = [first.branch_tip]
-    traces: list[ContextProjection] = []
-    hook = ContextProjectionLlmRequestHook(
-        session_id="real-contributor",
-        history_store=store,
-        context_builder=context_builder,
-        projector=projector,
-        current_branch_tip_ref=tip_ref,
-        assemble=assemble,
-        on_projection=traces.append,
-    )
-
-    async def after_tool(turn_index: int) -> Any:
-        tool_tip = store.append(
-            {
-                "kind": "message",
-                "loop_name": "root",
-                "message": {
-                    "role": "tool",
-                    "tool_call_id": f"call-{turn_index}",
-                    "content": "done",
-                },
-            },
-            branch_tip=tip_ref[0],
-        )
-        tip_ref[0] = tool_tip
-        return await hook.prepare_llm_request(
-            LlmRequestHookInput(
-                messages=context_builder.build_llm_context(branch_tip=tool_tip),
-                turn_index=turn_index,
-                context=HookContext(
-                    history=[], session_id="real-contributor", cwd=str(workspace)
-                ),
-            )
-        )
-
-    unchanged = await after_tool(2)
-    assert unchanged is None
-    assert (
-        traces[-1]
-        .projected[
-            next(
-                i
-                for i, item in enumerate(traces[-1].projected)
-                if item.name == contributor
-            )
-        ]
-        .action
-        == "retained"
-    )
-
     if contributor == "agent-instructions":
         instructions.write_text("instructions-v2", encoding="utf-8")
     elif contributor == "skill-catalog":
@@ -357,10 +305,35 @@ async def test_real_prompt_contributor_assembly_flows_through_tool_hook(
             ),
         )
 
-    changed = await after_tool(3)
-    assert changed is not None
+    tool_tip = store.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "tool",
+                "tool_call_id": "call-1",
+                "content": "done",
+            },
+        },
+        branch_tip=first.branch_tip,
+    )
+    assert store.entries(branch_tip=tool_tip)[-1]["id"] == tool_tip
+
+    changed = await open_step(
+        session_id="real-contributor",
+        assemble=assemble,
+        projector=projector,
+        context_builder=context_builder,
+        history_store=store,
+        branch_tip=tool_tip,
+        direct_user_entry={
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "user", "content": "second"},
+        },
+    )
     changed_item = next(
-        item for item in traces[-1].projected if item.name == contributor
+        item for item in changed.projection.projected if item.name == contributor
     )
     assert (changed_item.action, changed_item.reason) == ("published", "changed")
 
@@ -374,10 +347,21 @@ async def test_real_prompt_contributor_assembly_flows_through_tool_hook(
         # branch above. Instructions and skills exercise the removed transition.
         return
 
-    removed = await after_tool(4)
-    assert removed is not None
+    removed = await open_step(
+        session_id="real-contributor",
+        assemble=assemble,
+        projector=projector,
+        context_builder=context_builder,
+        history_store=store,
+        branch_tip=changed.branch_tip,
+        direct_user_entry={
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "user", "content": "third"},
+        },
+    )
     removed_item = next(
-        item for item in traces[-1].projected if item.name == contributor
+        item for item in removed.projection.projected if item.name == contributor
     )
     assert removed_item.action == "removed"
 
@@ -975,6 +959,8 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
+        await kwargs["system_prompt_resolver"]()
+        await kwargs["system_prompt_resolver"]()
         kwargs["on_entry"]({"role": "assistant", "content": "done"})
         return AgentLoopResult(output="done", turns_used=1)
 
@@ -994,7 +980,7 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
     chain = session_manager.history_store(session_id).entries()
 
     assert result.output == "done"
-    assert system_render_count == 1
+    assert system_render_count == 2
     assert [entry["kind"] for entry in chain] == [
         "context",
         "message",
@@ -1052,7 +1038,7 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
 
 
 @pytest.mark.asyncio
-async def test_context_hook_appends_changed_context_after_closed_tool_result(
+async def test_forced_rehydrator_keeps_user_turn_context_after_tool_result(
     tmp_path: Path,
 ) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
@@ -1098,57 +1084,28 @@ async def test_context_hook_appends_changed_context_after_closed_tool_result(
         branch_tip=assistant_id,
     )
 
-    async def assemble_changed() -> AssembledPrompt:
-        return _assembly(*_expected(Present(_value("runtime-v2"))))
-
     tip_ref: list[str | None] = [tool_id]
-    projected_traces = []
-    hook = ContextProjectionLlmRequestHook(
+    rehydrator = ForcedCompactionContextRehydrator(
         session_id="session-1",
         history_store=store,
         context_builder=builder,
         projector=projector,
         current_branch_tip_ref=tip_ref,
-        assemble=assemble_changed,
-        on_projection=projected_traces.append,
+        assembly=_assembly(*_expected(Present(_value("runtime-v1")))),
     )
-
-    class Recorder:
-        def __init__(self) -> None:
-            self.events: list[Event] = []
-
-        def on_event(self, item: Event) -> None:
-            self.events.append(item)
-
-    recorder = Recorder()
-    output = await hook.prepare_llm_request(
-        LlmRequestHookInput(
-            messages=[
-                {"role": "system", "content": "system"},
-                *builder.build_llm_context(branch_tip=tool_id),
-            ],
-            turn_index=2,
-            context=HookContext(
-                history=[],
-                session_id="session-1",
-                cwd=str(tmp_path),
-                _event_handler=recorder,
-            ),
-        )
+    output = await rehydrator.rehydrate_messages(
+        [
+            {"role": "system", "content": "system"},
+            *builder.build_llm_context(branch_tip=tool_id),
+        ]
     )
-    assert output is not None
     chain = store.entries(branch_tip=tip_ref[0])
-    assert chain[-1]["kind"] == "context"
-    assert chain[-1]["parent_id"] == tool_id
-    assert chain[-2]["id"] == tool_id
-    assert chain[-2]["parent_id"] == assistant_id
-    assert "runtime-v2" in chain[-1]["message"]["content"]
-    assert projected_traces[0].projected[0].entry_id == chain[-1]["id"]
-    assert output.messages[-1]["_context"] is True
-    assert len(recorder.events) == 1
-    assert recorder.events[0].type == "context:entry"
-    assert recorder.events[0].payload["entry"]["id"] == chain[-1]["id"]
-    assert "message" not in recorder.events[0].payload["entry"]
+    assert chain[-1]["id"] == tool_id
+    assert chain[-1]["parent_id"] == assistant_id
+    context_messages = [message for message in output.messages if message.get("_context")]
+    assert len(context_messages) == 1
+    assert "runtime-v1" in context_messages[0]["content"]
+    assert "runtime-v2" not in str(output.messages)
 
 
 @pytest.mark.asyncio
@@ -1213,24 +1170,19 @@ async def test_forced_rehydrate_rebuilds_archive_only_tip_with_context_builder(
         branch_tip=tool_id,
     )
 
-    async def assemble() -> AssembledPrompt:
-        return _assembly(*_expected(Present(_value("stable context"))))
-
     tip_ref: list[str | None] = [archive_id]
-    hook = ContextProjectionLlmRequestHook(
+    rehydrator = ForcedCompactionContextRehydrator(
         session_id="session-1",
         history_store=store,
         context_builder=builder,
         projector=projector,
         current_branch_tip_ref=tip_ref,
-        assemble=assemble,
+        assembly=_assembly(*_expected(Present(_value("stable context")))),
     )
-    output = await hook.rehydrate_messages(
+    output = await rehydrator.rehydrate_messages(
         [{"role": "system", "content": "system"}],
-        force_rebuild=True,
     )
 
-    assert output is not None
     assert tip_ref[0] == archive_id
     assert any(message.get("_context") for message in output.messages)
     tool_messages = [message for message in output.messages if message.get("role") == "tool"]
