@@ -13,6 +13,7 @@ class Limits:
     account_resources_per_kind: int = 12
     mcp_servers_per_plugin: int = 6
     hook_entries_per_package: int = 32
+    hook_manifest_bytes: int = 256 * 1024  # hook.json 上限:每轮 chat 都要同步解析它
     hook_timeout_max: float = 300.0
     hook_event_budget_seconds: float = 300.0
     hook_payload_bytes: int = 96 * 1024

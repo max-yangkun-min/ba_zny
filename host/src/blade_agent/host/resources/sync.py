@@ -101,13 +101,16 @@ class AccountSync:
                 pass
 
     async def _store_io(self, st: _SessionSync, fn, /, *args):
-        """线程级 store 读写统一入口:登记到 st.io,供 cancel() 等待收尾。"""
+        """线程级 store 读写统一入口:登记到 st.io,供 cancel() 等待收尾。
+
+        st.io 只在 future 真正完成时清(done_callback),不能放 finally——协程被
+        cancel 时 finally 会在线程还在跑的时候就把 st.io 清掉,cancel() 无从等待;
+        await 套 shield,协程取消不传染给线程 future。
+        """
         fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
         st.io = fut
-        try:
-            return await fut
-        finally:
-            st.io = None
+        fut.add_done_callback(lambda f: setattr(st, "io", None) if st.io is f else None)
+        return await asyncio.shield(fut)
 
     async def _run_guarded(self, session_id: str, *, force: bool = False) -> bool:
         st = self.state(session_id)

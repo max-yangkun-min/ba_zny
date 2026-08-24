@@ -46,6 +46,11 @@ def discover_hook_files(store: ResourceStore) -> list[Path]:
     for item in store.list("hooks"):
         path = item.path / "hook.json"
         try:
+            # 每轮 chat 都要在事件循环上同步解析它:包级 200MiB 上限对 manifest
+            # 太宽,先按字节封顶再读,别让一个巨型 hook.json 卡住所有用户
+            if path.stat().st_size > LIMITS.hook_manifest_bytes:
+                logger.warning("hook %s 的 hook.json 超过 %d 字节,跳过", item.name, LIMITS.hook_manifest_bytes)
+                continue
             data = json.loads(path.read_text("utf-8"))
         except (OSError, ValueError) as exc:
             logger.warning("hook %s 的 hook.json 不可读,跳过: %s", item.name, exc)

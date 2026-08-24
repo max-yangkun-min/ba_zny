@@ -30,6 +30,15 @@ logger = logging.getLogger(__name__)
 SpawnFork = Callable[..., Awaitable[ToolResult]]
 
 
+async def _drain(fut: "asyncio.Future") -> None:
+    """等一个 future 真正结束,吞掉结果/异常;取消风暴中反复被打断也收敛。"""
+    while not fut.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({fut})
+    with contextlib.suppress(BaseException):
+        fut.result()
+
+
 class ResourceRuntime:
     def __init__(
         self,
@@ -147,9 +156,18 @@ class ResourceRuntime:
             shutil.copytree(info.path, snapshot, symlinks=False)
             (snapshot / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
 
+        # 大包(上限 200MiB/500 文件)的复制/清理都下线程,不卡共享事件循环
+        snap_fut = asyncio.ensure_future(asyncio.to_thread(_make_snapshot))
         try:
-            # 大包(上限 200MiB/500 文件)的复制/清理都下线程,不卡共享事件循环
-            await asyncio.to_thread(_make_snapshot)
+            await asyncio.shield(snap_fut)
+        except asyncio.CancelledError:
+            # 复制中被取消:线程掐不断,必须等它跑完再清目录、结账 run,
+            # 否则 .run-* 会在会话删除之后才"长出来",run 也永远留在运行表里
+            await _drain(snap_fut)
+            await run.finalize("cancelled")
+            self.runs.finish(run)
+            await _drain(asyncio.ensure_future(asyncio.to_thread(shutil.rmtree, snapshot, True)))
+            raise
         except OSError as exc:
             self.runs.finish(run)
             await asyncio.to_thread(shutil.rmtree, snapshot, True)
