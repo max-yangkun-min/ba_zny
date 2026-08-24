@@ -137,10 +137,14 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 	drain.Add(2)
 	go func() { defer drain.Done(); _, _ = io.Copy(stdout, outR); _ = outR.Close() }()
 	go func() { defer drain.Done(); _, _ = io.Copy(stderr, errR); _ = errR.Close() }()
+	// cgroup v2 收容(Linux,机会主义):setsid(2) 逃逸出进程组/会话的子孙,
+	// 组信号够不着,但 cgroup 成员关系跟随 fork——cgroup.kill 能一锅端。
+	// 建不了子组(权限/v1/非容器)就回退纯进程组语义。
+	cgKill, cgDir, cgOK := armStepContainment(proc.Process.Pid)
 	// 看门狗兜底:CLI 自己被杀(含 SIGKILL,Pdeathsig 只打到直接子进程,组里的
 	// 管道/后台子孙够不着)时,靠管道 EOF 触发整组补刀。正常/超时路径会先发
 	// "done" 行,看门狗读到即安静退出,不会误杀复用了同 pgid 的新进程。
-	disarm := armGroupReaper(proc.Process.Pid)
+	disarm := armGroupReaper(proc.Process.Pid, cgDir)
 	defer disarm()
 	done := make(chan error, 1)
 	go func() { done <- proc.Wait() }()
@@ -157,6 +161,9 @@ func runWorkflowShell(req workflowShRequest) workflowShResult {
 		<-done
 		result.TimedOut = true
 		result.ExitCode = 124
+	}
+	if cgOK {
+		cgKill() // cgroup.kill:连 setsid 逃逸的子孙一起清
 	}
 	// 组已死,管道通常立即 EOF;但 setsid(2) 逃逸出组的子孙杀不到(另一会话)
 	// 且可能仍握着写端——有界等待,超时就关读端强制拷贝协程退出,步骤照常返回。

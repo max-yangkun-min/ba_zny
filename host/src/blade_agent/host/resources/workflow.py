@@ -8,6 +8,7 @@ main.py 通过 ``blade agent run`` / ``blade workflow sh`` 回调本服务;每�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import uuid
@@ -28,6 +29,7 @@ HARNESS_FILENAME = "blade_workflow.py"
 HARNESS_SOURCE = r'''
 """Blade workflow harness——由平台随运行写入,请勿修改。"""
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -153,6 +155,7 @@ class WorkflowRun:
     semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(LIMITS.workflow_forks_concurrent))
     status: str = "running"
     context: ToolCallContext | None = None  # run_workflow 起跑后立刻回填,agents:run 回调复用
+    task: "asyncio.Task[Any] | None" = None  # 承载 run_workflow 本体的任务,会话删除要先取消并等它收尾
 
     def register_fork(self, task: asyncio.Task[Any]) -> None:
         self.forks.add(task)
@@ -194,5 +197,13 @@ class WorkflowRuns:
 
     async def cancel_session(self, session_id: str) -> None:
         for run in self.for_session(session_id):
+            # 先取消并等 run_workflow 本体走完自己的取消收尾(含不可取消的复制线程/
+            # run_command)——只结账 run 记录不等协程,会话清理会跟还在跑的工作流赛跑
+            t = run.task
+            if t is not None and not t.done() and t is not asyncio.current_task():
+                t.cancel()
+                while not t.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.wait({t})
             await run.finalize("cancelled")
             self.finish(run)

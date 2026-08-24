@@ -152,6 +152,7 @@ class ResourceRuntime:
 
         run = self.runs.start(session_id, name, context.tool_call_id)
         run.context = context  # fork 回调复用同一工具调用上下文
+        run.task = asyncio.current_task()  # 会话删除先取消并等本任务走完取消收尾
         # 每次运行从不可变快照执行:后台对账可能在长工作流运行中途对
         # workflows/<name> 做换目录/删除,main.py 跑到一半 import/读文件就断了。
         snapshot = info.path.parent / f".run-{run.run_id}"

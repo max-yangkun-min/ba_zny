@@ -155,7 +155,8 @@ class AccountSync:
             logger.warning("账号资源同步跳过(Hub 不可达): session=%s %s", session_id, exc)
             return False
 
-        store.cleanup_stray()
+        # 残留的 .tmp/.old 可能接近 200MiB:rmtree 走加锁线程通道,不卡事件循环
+        await self._store_io(st, store.cleanup_stray)
         changed = False
         by_kind: dict[str, dict[str, InstalledItem]] = {k: {} for k in KINDS}
         for item in expected:

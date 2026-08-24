@@ -17,7 +17,7 @@ import (
 // (包括 SIGKILL),内核都会关闭写端 → 看门狗 read 到 EOF → SIGKILL 整组。
 // 正常/超时路径调用返回的 disarm():先写一行 "done" 再关写端,看门狗读到
 // 整行即安静退出——避免在组已死、pgid 被复用后误杀无辜进程。
-func armGroupReaper(pgid int) (disarm func()) {
+func armGroupReaper(pgid int, cgroupDir string) (disarm func()) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return func() {}
@@ -25,7 +25,12 @@ func armGroupReaper(pgid int) (disarm func()) {
 	// read 读到整行(disarm)→ 退出;EOF(CLI 死亡)→ 补刀整组。
 	// 写法必须是 `kill -9 -PGID`:dash(Ubuntu /bin/sh)不认符号信号名 -KILL,
 	// 也不认 `--` 分隔;数字信号 + 直接负数是 dash/bash/macOS sh 的交集。
-	script := fmt.Sprintf("if ! read -r line; then kill -9 -%d 2>/dev/null; fi", pgid)
+	// 有 cgroup 收容时顺带 cgroup.kill,连 setsid 逃逸的子孙一起清。
+	extra := ""
+	if cgroupDir != "" {
+		extra = fmt.Sprintf("; echo 1 > %s/cgroup.kill 2>/dev/null", cgroupDir)
+	}
+	script := fmt.Sprintf("if ! read -r line; then kill -9 -%d 2>/dev/null%s; fi", pgid, extra)
 	reaper := exec.Command("/bin/sh", "-c", script)
 	reaper.Stdin = r
 	// 看门狗必须脱离外层工作流 PGID:docker 取消路径按 PGID 整组 SIGKILL,
