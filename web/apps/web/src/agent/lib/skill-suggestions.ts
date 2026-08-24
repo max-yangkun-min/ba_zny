@@ -1,6 +1,10 @@
-import { listSessionSkills, listSkills, searchSkills } from "../api/skills"
+import { listSessionSkills, listSessionWorkflows, listSkills, listWorkflows, searchSkills } from "../api/skills"
 import type { SkillSearchResult, SkillSummary } from "../schemas/skill"
-import type { SkillSuggestionSkillItem } from "../components/chat/extensions/skill-mention"
+import type {
+  SkillSuggestionItem,
+  SkillSuggestionSkillItem,
+  SkillWorkflowSuggestionItem,
+} from "../components/chat/extensions/skill-mention"
 
 /**
  * `/` 补全菜单的候选来源。首页和会话内共用这一份判定，两处不要各写一份——
@@ -52,6 +56,33 @@ async function getDefaultSuggestions(
   } catch {
     return []
   }
+}
+
+async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSuggestionItem[]> {
+  try {
+    const res = sessionId ? await listSessionWorkflows(sessionId) : await listWorkflows()
+    return res.workflows.map((w) => ({
+      type: "workflow",
+      name: w.name,
+      displayName: w.display_name || w.name,
+      description: w.description || "",
+    }))
+  } catch {
+    return []
+  }
+}
+
+/** 技能 + 工作流两类候选;工作流排在技能前面(数量少、意图明确)。 */
+export async function getSlashSuggestions(
+  query: string,
+  options: SkillSuggestionOptions,
+): Promise<SkillSuggestionItem[]> {
+  const q = query.trim().toLowerCase()
+  const [workflows, skills] = await Promise.all([loadWorkflows(options.sessionId), getSkillSuggestions(query, options)])
+  const matched = workflows.filter(
+    (w) => !q || w.name.toLowerCase().includes(q) || w.displayName.toLowerCase().includes(q) || w.description.toLowerCase().includes(q),
+  )
+  return [...matched, ...skills]
 }
 
 export async function getSkillSuggestions(

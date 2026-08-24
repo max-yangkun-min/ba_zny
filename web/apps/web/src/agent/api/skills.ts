@@ -10,6 +10,8 @@ const r = (): SkillsResource => {
 export const listSkills = (...args: Parameters<SkillsResource["listSkills"]>) => r().listSkills(...args)
 export const listInstalledRegistrySkills = (...args: Parameters<SkillsResource["listInstalledRegistrySkills"]>) =>
   r().listInstalledRegistrySkills(...args)
+export const listSessionWorkflows = (...args: Parameters<SkillsResource["listSessionWorkflows"]>) => r().listSessionWorkflows(...args)
+export const listWorkflows = (...args: Parameters<SkillsResource["listWorkflows"]>) => r().listWorkflows(...args)
 export const listSessionSkills = (...args: Parameters<SkillsResource["listSessionSkills"]>) => r().listSessionSkills(...args)
 export const resyncSkills = (...args: Parameters<SkillsResource["resyncSkills"]>) => r().resyncSkills(...args)
 export const searchSkills = (...args: Parameters<SkillsResource["searchSkills"]>) => r().searchSkills(...args)

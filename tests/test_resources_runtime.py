@@ -1,0 +1,264 @@
+"""插件 / 工作流 / Hook 运行时:store 投影、账号对账、hook 执行器、WorkflowRun 终态。
+
+设计文档:blade_hub/docs/插件工作流Hook重写设计.md §3。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from blade_agent.core.hooks import HookContext, HookEntry, HookRunner
+from blade_agent.core.protocols.execution import ExecuteResult
+from blade_agent.host.resources.fetch import PackageError, extract_package
+from blade_agent.host.resources.hooks import SandboxHookExecutor, bounded_payload, discover_hook_files
+from blade_agent.host.resources.hub import InstalledItem
+from blade_agent.host.resources.store import OWNER_MARKER, ResourceStore
+from blade_agent.host.resources.sync import AccountSync
+from blade_agent.host.resources.workflow import HARNESS_SOURCE, WorkflowRun, discover_workflows
+
+
+def _zip(files: dict[str, str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for p, c in files.items():
+            zf.writestr(p, c)
+    return buf.getvalue()
+
+
+PLUGIN = {
+    "plugin.json": json.dumps({"name": "demo"}),
+    "skills/greet/SKILL.md": "---\nname: greet\n---\nhi",
+    "mcp.json": json.dumps({"mcpServers": {"time": {"command": "uvx", "args": ["mcp-server-time"]}}}),
+}
+HOOK = {"hook.json": json.dumps({"name": "guard", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "exit 2"}]}]}})}
+WORKFLOW = {"workflow.json": json.dumps({"name": "flow", "display_name": "演示"}), "main.py": "print('x')"}
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> ResourceStore:
+    return ResourceStore(tmp_path / "runtime", tmp_path / "cache")
+
+
+# ------------------------------------------------------------ fetch / store
+
+
+def test_extract_rejects_traversal_and_symlink(tmp_path: Path):
+    with pytest.raises(PackageError, match="非法路径"):
+        extract_package(_zip({"../x.md": ""}), tmp_path / "a")
+    assert not (tmp_path / "a").exists()
+    with pytest.raises(PackageError, match="不是合法 zip"):
+        extract_package(b"nope", tmp_path / "b")
+
+
+def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
+    pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    item = store.install("plugins", "demo", "d1", pkg)
+    assert item.source == "account" and (item.path / "plugin.json").is_file()
+    ns = store.skill_root() / "demo"
+    assert (ns / "greet" / "SKILL.md").is_file()
+    assert (ns / "mcp-time" / "mcp.json").is_file() and (ns / "mcp-time" / "SKILL.md").is_file()
+    assert json.loads((ns / "mcp-time" / "mcp.json").read_text())["command"] == "uvx"
+    assert (ns / OWNER_MARKER).read_text() == "demo"
+    # 重装换内容:整命名空间替换,旧 skill 消失
+    pkg2 = store.cache_put("plugins", "demo", "d2", _zip({"plugin.json": json.dumps({"name": "demo"}), "skills/other/SKILL.md": "x"}))
+    store.install("plugins", "demo", "d2", pkg2)
+    assert not (ns / "greet").exists() and (ns / "other").is_dir()
+    assert store.get("plugins", "demo").digest == "d2"
+    # 卸载只删自己投影的命名空间
+    (store.skill_root() / "manual").mkdir(parents=True)
+    store.uninstall("plugins", "demo")
+    assert not ns.exists() and (store.skill_root() / "manual").is_dir()
+    assert store.get("plugins", "demo") is None
+
+
+def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
+    store.cache_put("hooks", "guard", "a", _zip(HOOK))
+    store.cache_put("hooks", "guard", "b", _zip(HOOK))
+    assert store.cached("hooks", "guard", "a") is None and store.cached("hooks", "guard", "b") is not None
+
+
+# ------------------------------------------------------------ sync
+
+
+class FakeHub:
+    def __init__(self, items: list[InstalledItem], packages: dict[tuple[str, str], bytes], *, fail: bool = False):
+        self.items, self.packages, self.fail = items, packages, fail
+        self.downloads: list[tuple[str, str]] = []
+
+    async def installed(self):
+        if self.fail:
+            raise OSError("hub down")
+        return list(self.items)
+
+    async def download(self, kind: str, name: str) -> bytes:
+        self.downloads.append((kind, name))
+        return self.packages[(kind, name)]
+
+
+@pytest.mark.asyncio
+async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store: ResourceStore):
+    hub = FakeHub(
+        [InstalledItem("plugins", "demo", "d1", {}), InstalledItem("hooks", "guard", "h1", {})],
+        {("plugins", "demo"): _zip(PLUGIN), ("hooks", "guard"): _zip(HOOK)},
+    )
+    changes: list[tuple[str, str, str]] = []
+
+    async def on_change(sid, kind, name, action):
+        changes.append((kind, name, action))
+
+    sync = AccountSync(lambda sid: store, lambda sid: "tok", on_change=on_change, client_factory=lambda tok: hub)
+    assert await sync.run_now("s1")
+    assert {(i.kind, i.name) for i in store.list("plugins") + store.list("hooks")} == {("plugins", "demo"), ("hooks", "guard")}
+    assert ("plugins", "demo", "installed") in changes
+    # 手装的不动;digest 未变不重装;unstar 的删掉
+    manual = store.dir("workflows", "mine")
+    manual.mkdir(parents=True)
+    (manual / "workflow.json").write_text("{}")
+    hub.items = [InstalledItem("plugins", "demo", "d1", {})]
+    hub.downloads.clear()
+    assert await sync.run_now("s1")
+    assert store.get("hooks", "guard") is None and store.get("workflows", "mine") is not None
+    assert hub.downloads == []
+    # digest 变了才重装
+    hub.items = [InstalledItem("plugins", "demo", "d2", {})]
+    hub.packages[("plugins", "demo")] = _zip(PLUGIN)
+    assert await sync.run_now("s1")
+    assert hub.downloads == [("plugins", "demo")] and store.get("plugins", "demo").digest == "d2"
+
+
+@pytest.mark.asyncio
+async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: ResourceStore):
+    hub = FakeHub([InstalledItem("hooks", "guard", "h1", {})], {("hooks", "guard"): _zip(HOOK)})
+    sync = AccountSync(lambda sid: store, lambda sid: "tok", client_factory=lambda tok: hub)
+    assert await sync.run_now("s1") and store.get("hooks", "guard") is not None
+    hub.fail = True
+    assert not await sync.run_now("s1")
+    assert store.get("hooks", "guard") is not None  # last-good 保留
+    assert sync.state("s1").failures == 1
+    # ensure() 在退避期内不起任务
+    sync.ensure("s1")
+    assert sync.state("s1").task is None or sync.state("s1").task.done()
+
+
+@pytest.mark.asyncio
+async def test_account_sync_no_token_is_noop(store: ResourceStore):
+    sync = AccountSync(lambda sid: store, lambda sid: None, client_factory=lambda tok: FakeHub([], {}))
+    assert not await sync.run_now("s1")
+
+
+# ------------------------------------------------------------ hooks
+
+
+class RecordingRunner:
+    def __init__(self, exit_code: int = 0, output: str = "") -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.exit_code, self.output = exit_code, output
+
+    async def run_command(self, command, *, cwd=".", timeout=120, env=None):
+        self.calls.append((command, dict(env or {})))
+        return ExecuteResult(output=self.output, exit_code=self.exit_code)
+
+    def run_command_stream(self, *a, **k):  # pragma: no cover
+        raise NotImplementedError
+
+    async def run_background(self, *a, **k):  # pragma: no cover
+        raise NotImplementedError
+
+    async def get_background_status(self, task_id):  # pragma: no cover
+        return None
+
+    async def stop_background(self, task_id):  # pragma: no cover
+        return task_id
+
+    @property
+    def workspace_root(self) -> Path:
+        return Path.cwd()
+
+
+def test_discover_hook_files_skips_bad_entries(store: ResourceStore):
+    store.install("hooks", "good", "h", store.cache_put("hooks", "good", "h", _zip(HOOK)))
+    bad = store.dir("hooks", "bad")
+    bad.mkdir(parents=True)
+    (bad / "hook.json").write_text("{")
+    nohooks = store.dir("hooks", "nohooks")
+    nohooks.mkdir(parents=True)
+    (nohooks / "hook.json").write_text(json.dumps({"name": "nohooks"}))
+    assert [p.parent.name for p in discover_hook_files(store)] == ["good"]
+
+
+@pytest.mark.asyncio
+async def test_hook_runner_uses_sandbox_executor_and_deny(store: ResourceStore):
+    store.install("hooks", "guard", "h", store.cache_put("hooks", "guard", "h", _zip(HOOK)))
+    runner_rt = RecordingRunner(exit_code=2, output="危险命令")
+    runner = HookRunner(discover_hook_files(store), command_executor=SandboxHookExecutor(runner_rt, "/ws", {"BLADE_API_URL": "x"}),
+                        event_budget_seconds=300)
+    ctx = HookContext(history=[], session_id="s1", cwd="/ws")
+    result = await runner.check_pre_tool_use(ctx, "Bash", {"command": "rm -rf /"})
+    assert result.decision == "deny" and "危险命令" in (result.reason or "")
+    command, env = runner_rt.calls[0]
+    assert command.startswith("printf '%s' \"$BLADE_HOOK_EVENT\" | /bin/sh -c ")
+    payload = json.loads(env["BLADE_HOOK_EVENT"])
+    assert payload["tool_name"] == "Bash" and payload["tool_input"] == {"command": "rm -rf /"}
+    assert env["BLADE_API_URL"] == "x"
+    # 不匹配的工具不执行
+    runner_rt.calls.clear()
+    assert (await runner.check_pre_tool_use(ctx, "Read", {})).decision == "allow" and runner_rt.calls == []
+
+
+@pytest.mark.asyncio
+async def test_hook_event_budget_stops_serial_entries():
+    calls = []
+
+    async def slow_executor(entry: HookEntry, stdin_json: str):
+        calls.append(entry.command)
+        await asyncio.sleep(0.05)
+        return 0, "", ""
+
+    runner = HookRunner([], command_executor=slow_executor, event_budget_seconds=0.06)
+    runner._rules = {"Stop": [type("R", (), {"matches": lambda self, t: True, "hooks": [HookEntry("command", "a"), HookEntry("command", "b"), HookEntry("command", "c")]})()]}
+    await runner.check_stop(HookContext(history=[], session_id="s", cwd="."), "bye")
+    assert len(calls) < 3  # 预算耗尽后不再执行剩余条目
+
+
+def test_bounded_payload_truncates_big_fields():
+    text = bounded_payload({"event_name": "PostToolUse", "tool_result": "x" * 200_000})
+    assert len(text.encode()) <= 96 * 1024 and "truncated" in text
+
+
+# ------------------------------------------------------------ workflow
+
+
+def test_discover_workflows_requires_main_py(store: ResourceStore):
+    store.install("workflows", "flow", "w", store.cache_put("workflows", "flow", "w", _zip(WORKFLOW)))
+    broken = store.dir("workflows", "broken")
+    broken.mkdir(parents=True)
+    (broken / "workflow.json").write_text(json.dumps({"name": "broken"}))
+    found = discover_workflows(store)
+    assert [w.name for w in found] == ["flow"] and found[0].display_name == "演示"
+
+
+def test_harness_source_is_valid_python():
+    compile(HARNESS_SOURCE, "blade_workflow.py", "exec")
+    assert "def agent(" in HARNESS_SOURCE and "def sh(" in HARNESS_SOURCE and "def run(" in HARNESS_SOURCE
+
+
+@pytest.mark.asyncio
+async def test_workflow_run_finalize_cancels_forks():
+    run = WorkflowRun(session_id="s", name="flow", tool_call_id="tc1")
+    started = asyncio.Event()
+
+    async def fork():
+        started.set()
+        await asyncio.sleep(10)
+
+    task = asyncio.create_task(fork())
+    run.register_fork(task)
+    await started.wait()
+    await run.finalize("error")
+    assert task.cancelled() and run.status == "error" and not run.forks

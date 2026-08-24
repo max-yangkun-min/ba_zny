@@ -15,6 +15,7 @@ from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.hooks import (
+    HookContext,
     HookRunner,
     LlmRequestHook,
 )
@@ -207,6 +208,8 @@ class ChatOrchestrator:
         user_profile_subject_resolver: Callable[[str], str | None] | None = None,
         instruction_runtime_resolver: Callable[[str], Any] | None = None,
         display_name_resolver: Callable[[str], str] | None = None,
+        hook_runner_factory: Callable[..., HookRunner | None] | None = None,
+        pre_chat_hook: Callable[[str], None] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
@@ -219,6 +222,10 @@ class ChatOrchestrator:
         self._user_profile_subject_resolver = user_profile_subject_resolver
         self._instruction_runtime_resolver = instruction_runtime_resolver
         self._display_name_resolver = display_name_resolver
+        # hook_runner_factory(session_id, cwd, llm_request_hooks) → 已安装 hook + 沙盒执行器
+        self._hook_runner_factory = hook_runner_factory
+        # 每轮开始触发账号资源后台同步(去抖,立即返回)
+        self._pre_chat_hook = pre_chat_hook
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
         self._session_manager = session_manager
@@ -385,6 +392,8 @@ class ChatOrchestrator:
         existing = self._running_tasks.get(request.session_id)
         if existing is not None and not existing.done():
             raise RuntimeError(f"Session '{request.session_id}' is already running")
+        if self._pre_chat_hook is not None:
+            self._pre_chat_hook(request.session_id)
 
         task = asyncio.create_task(
             self._run_chat(request, event_handler=event_handler),
@@ -1089,10 +1098,27 @@ class ChatOrchestrator:
                 on_projection=_record_request_projection,
             )
             hook_runner = (
-                HookRunner([], llm_request_hooks=llm_request_hooks)
-                if llm_request_hooks
-                else None
+                self._hook_runner_factory(
+                    request.session_id,
+                    self._workspace_context(request.session_id).tool_cwd,
+                    llm_request_hooks,
+                )
+                if self._hook_runner_factory is not None
+                else (HookRunner([], llm_request_hooks=llm_request_hooks) if llm_request_hooks else None)
             )
+            if hook_runner is not None and hook_runner.has_hooks and request.message:
+                # ChatStart:通知型(deny 只记日志,不拦截本轮)
+                start_ctx = HookContext(
+                    history=list(history),
+                    session_id=request.session_id,
+                    cwd=self._workspace_context(request.session_id).tool_cwd,
+                    _event_handler=event_handler,
+                )
+                start_result = await hook_runner.check_chat_start(
+                    start_ctx, message_text_for_memory(request.message)
+                )
+                if start_result.decision == "deny":
+                    logger.info("ChatStart hook deny(忽略): %s", start_result.reason)
 
             def _current_tool_cwd() -> str:
                 return self._workspace_context(request.session_id).tool_cwd

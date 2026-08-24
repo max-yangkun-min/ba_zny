@@ -1,0 +1,130 @@
+"""插件 / 工作流 / Hook:会话内列表、工作流子智能体回调、Hub 只读代理。
+
+Hub 永远不在用户等待路径上:列表读本地资源仓并顺手触发后台同步;代理端点只给
+CLI / 首页菜单用,超时短。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Header
+from pydantic import BaseModel, Field
+
+from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
+from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.deps import get_current_auth, get_engine, get_registry_pat_for_user_async
+
+from .registry import _proxy, _registry_token
+from .sessions_helpers import _get_owned_session
+
+router = APIRouter(tags=["resources"])
+
+
+@router.get("/api/sessions/{session_id}/workflows")
+async def list_session_workflows(session_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    resources = engine.resources
+    resources.sync.ensure(session_id)  # 后台去抖,立即返回本地
+    return {"workflows": resources.list_workflows(session_id), "sync_version": resources.sync.version(session_id)}
+
+
+class AgentRunRequest(BaseModel):
+    prompt: str = Field(..., min_length=1)
+    description: str = ""
+    skill: str | None = None
+    max_turns: int = Field(60, ge=1, le=300)
+
+
+@router.post("/api/sessions/{session_id}/agents:run")
+async def run_workflow_agent(
+    session_id: str,
+    body: AgentRunRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    x_blade_workflow_run_id: str = Header(..., alias="X-Blade-Workflow-Run-Id"),
+):
+    """工作流 harness(``blade agent run``)的回调:派一个子智能体并等它完成。"""
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    result = await engine.resources.run_workflow_agent(
+        x_blade_workflow_run_id,
+        prompt=body.prompt,
+        description=body.description,
+        skill=body.skill,
+        max_turns=body.max_turns,
+    )
+    if result.is_error:
+        raise HTTPException(422, result.output)
+    return {"output": result.output}
+
+
+@router.get("/api/workflows")
+async def list_installed_workflows(auth: AuthenticatedUser = Depends(get_current_auth)):
+    """首页 / 菜单(无会话):直接问 Hub 已安装的工作流。"""
+    data = await _proxy("registry/installed", registry_token=await _registry_token(auth))
+    return {"workflows": data.get("workflows") or []}
+
+
+@router.get("/api/registry/installed")
+async def registry_installed(auth: AuthenticatedUser = Depends(get_current_auth)):
+    return await _proxy("registry/installed", registry_token=await _registry_token(auth))
+
+
+@router.get("/api/registry/installed/skills")
+async def registry_installed_skills(auth: AuthenticatedUser = Depends(get_current_auth)):
+    return await _proxy("registry/installed/skills", registry_token=await _registry_token(auth))
+
+
+class WorkflowPublishRequest(BaseModel):
+    name: str = Field(..., pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    description: str = ""
+    flow: dict[str, Any]
+
+
+@router.post("/api/workflows:publish")
+async def publish_workflow(body: WorkflowPublishRequest, auth: AuthenticatedUser = Depends(get_current_auth)):
+    """develop-workflow 技能的发布代理:flow.json → Hub 个人空间(同名覆盖 = 迭代)。"""
+    registry_url = normalized_registry_url()
+    if not registry_enabled(registry_url):
+        raise HTTPException(503, "skill registry disabled")
+    token = await get_registry_pat_for_user_async(auth.user_id, bearer_token=auth.token) or auth.token
+    import json
+
+    files = {
+        "workflow.json": json.dumps(
+            {"name": body.name, "version": "0.1.0", "description": body.description, "kind": "dsl"},
+            ensure_ascii=False, indent=2,
+        ) + "\n",
+        "flow.json": json.dumps(body.flow, ensure_ascii=False, indent=2) + "\n",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30)) as client:
+            resp = await client.post(
+                f"{registry_url}/api/workflows/create",
+                params={"name": body.name},
+                headers={"Authorization": f"Bearer {token}"},
+                json={"files": files, "overwrite": True},
+            )
+    except httpx.RequestError as exc:
+        raise HTTPException(502, f"Hub 不可达: {exc}") from exc
+    if resp.status_code != 200:
+        detail = resp.text
+        try:
+            detail = resp.json().get("detail", detail)
+        except ValueError:
+            pass
+        raise HTTPException(resp.status_code, f"发布失败: {detail}")
+    item = resp.json()
+    # 对话里造出来的工作流默认就要能跑:发布后顺手打开安装开关,ba 下轮同步即物化
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(10)) as client:
+            await client.post(
+                f"{registry_url}/api/workflows/{quote(body.name)}/install",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+    except httpx.RequestError:
+        pass
+    return {"name": item.get("name"), "installed": True, "url": f"{registry_url}/workflows/{quote(body.name)}"}

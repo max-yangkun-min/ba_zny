@@ -98,6 +98,7 @@ from .routes import (
     agent_board_git,
     app_cli,
     app_dev_templates,
+    resources,
     scenarios,
     sdk_auth,
     session_app_mirror,
@@ -881,6 +882,7 @@ def create_app(
     app.include_router(session_browser.router)
     app.include_router(session_app_mirror.router)
     app.include_router(session_extra_info.router)
+    app.include_router(resources.router)
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
     app.include_router(user_profile.router)

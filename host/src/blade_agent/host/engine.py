@@ -78,6 +78,7 @@ from .orchestrator import (
     load_tasks_from_plan_yaml,
 )
 from .paths import to_display_cwd
+from .resources.runtime import ResourceRuntime
 from .projections import ProjectionBuilder
 
 from .session_asset_store import SessionAssetStore
@@ -241,6 +242,16 @@ class Engine(
         )
         self._workspace_leases = WorkspaceLeaseRegistry()
         mark_stage("execution_runtime")
+        # 插件 / 工作流 / Hook 运行时:唯一入口对象(设计文档 §3.1)
+        self._resources = ResourceRuntime(
+            runtime_state_dir=self._session_manager.runtime_state_dir,
+            runtime_state_display_path=self._session_manager.runtime_state_display_path,
+            execution_runtime=self._execution_runtime,
+            token_for=self._resolve_session_registry_token,
+            env_for=lambda session_id: self._resolve_tool_env(session_id, None),
+            spawn_fork=self._spawn_fork_agent,
+            invalidate_skills=self._skill_registry.invalidate_session_skills,
+        )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
         self._fork_pause_registry: dict[str, ChildPauseState] = {}
@@ -314,7 +325,8 @@ class Engine(
                 registry_token_resolver=self._resolve_session_registry_token,
                 registry_allowed_resolver=self._is_registry_allowed,
                 on_first_skill_use=self._maybe_bind_first_skill,
-                env_resolver=self._resolve_tool_env,
+                hook_runner_resolver=self._resources.hook_runner_for,
+            env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
                 builtin_skills=self._builtin_skills,
                 builtin_skills_resolver=self._builtin_skills_for_session,
@@ -395,6 +407,8 @@ class Engine(
             user_profile_subject_resolver=self._resolve_user_profile_subject,
             instruction_runtime_resolver=self._instruction_runtime_for_session,
             display_name_resolver=self.display_name_for_tool,
+            hook_runner_factory=self._resources.hook_runner_for,
+            pre_chat_hook=self._resources.sync.ensure,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
@@ -426,6 +440,10 @@ class Engine(
             else self._execution_runtime
         )
         return runtime if callable(getattr(runtime, "run_command", None)) else None
+
+    @property
+    def resources(self) -> ResourceRuntime:
+        return self._resources
 
     @property
     def tool_registry(self) -> ToolRegistry:

@@ -215,6 +215,24 @@ func (c *Client) Patch(path string, body any, out any) error {
 	return c.handle(resp, err)
 }
 
+// PostWithTimeoutHeaders 与 PostWithTimeout 相同，另带额外请求头（工作流回调用）。
+func (c *Client) PostWithTimeoutHeaders(path string, body any, out any, timeout time.Duration, headers map[string]string) error {
+	rest := resty.New().
+		SetBaseURL(c.URL).
+		SetHeader("Authorization", "Bearer "+c.Token).
+		SetHeader("Accept", "application/json").
+		SetTimeout(timeout)
+	req := rest.R().SetBody(body).SetHeader("Content-Type", "application/json")
+	for k, v := range headers {
+		req.SetHeader(k, v)
+	}
+	if out != nil {
+		req.SetResult(out)
+	}
+	resp, err := req.Post(path)
+	return c.handle(resp, err)
+}
+
 // PostWithTimeout 与 Post 相同，但使用独立的请求超时。
 // 技能工具执行（首次含依赖安装）可能远超默认 30s，需要按请求放宽。
 // resty 的 SetTimeout 作用在 http.Client 上，无法被更长的 context 覆盖，

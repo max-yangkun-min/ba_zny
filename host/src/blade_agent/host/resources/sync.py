@@ -1,0 +1,156 @@
+"""账号同步:Hub 上"已安装" ⇄ 会话资源仓,一次幂等对账(设计 §3.2/§3.3)。
+
+- 每会话一个后台任务;去抖;失败指数退避;Hub 失败 = 本轮什么都不动(保留 last-good)
+- 期望集合 vs 实际集合整体对账:删多余(仅 source=account)、装缺的、digest 变的重装
+- 总量上限作用于已安装总集合,不是单轮切片
+- 永远不在用户等待路径上:``ensure()`` 立即返回
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+
+from .hub import HubClient, HubError, InstalledItem
+from .limits import LIMITS
+from .store import KINDS, PackageError, ResourceStore
+
+logger = logging.getLogger(__name__)
+
+# 安装/卸载后的通知(供 daemon 物化、技能目录失效等)
+Materialized = Callable[[str, str, str, str], Awaitable[None]]  # (session_id, kind, name, "installed"|"removed")
+
+
+@dataclass
+class _SessionSync:
+    task: asyncio.Task | None = None
+    last_run: float = 0.0
+    failures: int = 0
+    next_allowed: float = 0.0
+    pending: bool = False
+    version: int = 0
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+class AccountSync:
+    def __init__(
+        self,
+        store_for: Callable[[str], ResourceStore],
+        token_for: Callable[[str], str | None],
+        *,
+        on_change: Materialized | None = None,
+        client_factory: Callable[[str], HubClient] = HubClient,
+    ) -> None:
+        self._store_for = store_for
+        self._token_for = token_for
+        self._on_change = on_change
+        self._client_factory = client_factory
+        self._sessions: dict[str, _SessionSync] = {}
+
+    def state(self, session_id: str) -> _SessionSync:
+        return self._sessions.setdefault(session_id, _SessionSync())
+
+    def version(self, session_id: str) -> int:
+        return self.state(session_id).version
+
+    def ensure(self, session_id: str) -> None:
+        """触发一次后台同步(去抖 + 退避);立即返回。"""
+        st = self.state(session_id)
+        now = time.monotonic()
+        if st.task is not None and not st.task.done():
+            st.pending = True
+            return
+        if now < st.next_allowed:
+            return
+        st.task = asyncio.create_task(self._run_guarded(session_id), name=f"account-sync:{session_id}")
+
+    async def run_now(self, session_id: str) -> bool:
+        """同步一次并等待(仅供显式刷新/测试)。返回是否成功。"""
+        st = self.state(session_id)
+        if st.task is not None and not st.task.done():
+            await asyncio.shield(st.task)
+        return await self._run_guarded(session_id, force=True)
+
+    async def cancel(self, session_id: str) -> None:
+        st = self._sessions.pop(session_id, None)
+        if st and st.task and not st.task.done():
+            st.task.cancel()
+            try:
+                await st.task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    async def _run_guarded(self, session_id: str, *, force: bool = False) -> bool:
+        st = self.state(session_id)
+        async with st.lock:
+            ok = await self._reconcile(session_id)
+            now = time.monotonic()
+            st.last_run = now
+            if ok:
+                st.failures = 0
+                st.next_allowed = now + LIMITS.sync_debounce_seconds
+            else:
+                st.failures += 1
+                st.next_allowed = now + min(LIMITS.sync_backoff_max_seconds, 2.0 ** st.failures)
+        if st.pending and not force:
+            st.pending = False
+            st.task = asyncio.create_task(self._run_guarded(session_id), name=f"account-sync:{session_id}")
+        return ok
+
+    async def _reconcile(self, session_id: str) -> bool:
+        token = self._token_for(session_id)
+        if not token:
+            return False
+        try:
+            client = self._client_factory(token)
+            expected = await client.installed()
+        except (HubError, OSError, ValueError) as exc:
+            logger.warning("账号资源同步跳过(Hub 不可达): session=%s %s", session_id, exc)
+            return False
+
+        store = self._store_for(session_id)
+        store.cleanup_stray()
+        changed = False
+        by_kind: dict[str, dict[str, InstalledItem]] = {k: {} for k in KINDS}
+        for item in expected:
+            if item.kind in by_kind and len(by_kind[item.kind]) < LIMITS.account_resources_per_kind:
+                by_kind[item.kind][item.name] = item
+
+        for kind in KINDS:
+            want = by_kind[kind]
+            have = {i.name: i for i in store.list(kind)}
+            for name, cur in have.items():
+                if cur.source == "account" and name not in want:
+                    await asyncio.to_thread(store.uninstall, kind, name)
+                    changed = True
+                    await self._notify(session_id, kind, name, "removed")
+            for name, item in want.items():
+                cur = have.get(name)
+                if cur is not None and cur.source == "manual":
+                    continue  # 手装的不动
+                if cur is not None and cur.digest == item.digest and item.digest:
+                    continue
+                try:
+                    package = store.cached(kind, name, item.digest)
+                    if package is None:
+                        raw = await client.download(kind, name)
+                        package = await asyncio.to_thread(store.cache_put, kind, name, item.digest, raw)
+                    await asyncio.to_thread(store.install, kind, name, item.digest, package)
+                    changed = True
+                    await self._notify(session_id, kind, name, "installed")
+                except (HubError, PackageError, OSError) as exc:
+                    logger.warning("资源 %s/%s 安装失败,下轮重试: %s", kind, name, exc)
+        if changed:
+            self.state(session_id).version += 1
+        return True
+
+    async def _notify(self, session_id: str, kind: str, name: str, action: str) -> None:
+        if self._on_change is None:
+            return
+        try:
+            await self._on_change(session_id, kind, name, action)
+        except Exception:  # noqa: BLE001 — 通知失败不影响对账
+            logger.exception("资源变更通知失败: %s/%s %s", kind, name, action)

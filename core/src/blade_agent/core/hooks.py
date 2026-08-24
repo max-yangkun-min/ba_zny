@@ -31,7 +31,7 @@ import re
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 from .events import EventHandler, emit
 
@@ -232,8 +232,19 @@ def _merge_hook_configs(
 # ---------------------------------------------------------------------------
 
 
-async def _run_command_hook(entry: HookEntry, event: HookEvent) -> HookResult:
-    """通过子进程执行 command hook。"""
+# 外部执行器:(entry, stdin_json) -> (exit_code, stdout, stderr)。宿主注入后 command hook
+# 不再在本进程起子进程,而是在会话运行时(沙盒/daemon)里跑。
+CommandExecutor = Callable[[HookEntry, str], Awaitable[tuple[int, str, str]]]
+
+
+async def _run_command_hook(
+    entry: HookEntry,
+    event: HookEvent,
+    executor: CommandExecutor | None = None,
+    *,
+    timeout: float | None = None,
+) -> HookResult:
+    """通过子进程(或注入的执行器)执行 command hook。"""
     stdin_data = json.dumps(
         {
             "event_name": event.event_name,
@@ -247,29 +258,36 @@ async def _run_command_hook(entry: HookEntry, event: HookEvent) -> HookResult:
         ensure_ascii=False,
     )
 
+    effective_timeout = entry.timeout if timeout is None else min(float(entry.timeout), timeout)
     try:
-        proc = await asyncio.create_subprocess_shell(
-            entry.command,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(stdin_data.encode()),
-            timeout=entry.timeout,
-        )
+        if executor is not None:
+            returncode, stdout_text, stderr_text = await asyncio.wait_for(
+                executor(entry, stdin_data), timeout=effective_timeout
+            )
+            stdout_text, stderr_text = stdout_text.strip(), stderr_text.strip()
+        else:
+            proc = await asyncio.create_subprocess_shell(
+                entry.command,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(stdin_data.encode()),
+                timeout=effective_timeout,
+            )
+            returncode = proc.returncode
+            stdout_text = stdout.decode(errors="replace").strip()
+            stderr_text = stderr.decode(errors="replace").strip()
     except asyncio.TimeoutError:
         return HookResult(
-            decision="allow", reason=f"Hook timed out after {entry.timeout}s"
+            decision="allow", reason=f"Hook timed out after {effective_timeout:g}s"
         )
     except OSError as e:
         return HookResult(decision="allow", reason=f"Hook command failed: {e}")
 
-    stdout_text = stdout.decode(errors="replace").strip()
-    stderr_text = stderr.decode(errors="replace").strip()
-
     # exit 2 = deny, 其余 = allow
-    if proc.returncode == 2:
+    if returncode == 2:
         return HookResult(decision="deny", reason=stderr_text or "Denied by hook")
 
     result = HookResult(decision="allow")
@@ -354,10 +372,15 @@ class HookRunner:
         settings_paths: list[Path],
         *,
         llm_request_hooks: list[LlmRequestHook] | None = None,
+        command_executor: CommandExecutor | None = None,
+        event_budget_seconds: float | None = None,
     ) -> None:
         configs = [_parse_hooks_config(_load_settings(p)) for p in settings_paths]
         self._rules = _merge_hook_configs(*configs)
         self._llm_request_hooks = list(llm_request_hooks or [])
+        self._command_executor = command_executor
+        # 每事件累计预算:多条串行 hook 合起来不能超过它(防一次工具调用等几小时)
+        self._event_budget = event_budget_seconds
 
     @property
     def has_hooks(self) -> bool:
@@ -392,10 +415,22 @@ class HookRunner:
 
         # 串行执行所有匹配的 hook，后一个 hook 可以看到前一个 hook 的改动。
         merged = HookResult()
+        deadline = (
+            asyncio.get_running_loop().time() + self._event_budget
+            if self._event_budget is not None
+            else None
+        )
         for entry in entries:
             result: HookResult | None = None
             if entry.type == "command":
-                result = await _run_command_hook(entry, event)
+                remaining = None
+                if deadline is not None:
+                    remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+                    if remaining <= 0:
+                        break
+                result = await _run_command_hook(
+                    entry, event, self._command_executor, timeout=remaining
+                )
             elif entry.type == "python":
                 result = await _run_python_hook(entry, event, ctx)
             else:
@@ -478,6 +513,38 @@ class HookRunner:
             event_name="Stop",
             session_id=ctx.session_id,
             last_text=last_text,
+        )
+        return await self.run(event, ctx)
+
+    async def check_skill_start(
+        self,
+        ctx: HookContext,
+        skill_name: str,
+        tool_input: dict[str, Any],
+    ) -> HookResult:
+        """执行 SkillStart hooks(matcher 匹配技能名)。deny 可阻止技能执行。"""
+        event = HookEvent(
+            event_name="SkillStart",
+            session_id=ctx.session_id,
+            tool_name=skill_name,
+            tool_input=tool_input,
+        )
+        return await self.run(event, ctx)
+
+    async def check_skill_end(
+        self,
+        ctx: HookContext,
+        skill_name: str,
+        tool_input: dict[str, Any],
+        tool_result: str,
+    ) -> HookResult:
+        """执行 SkillEnd hooks。调用方可用 .tool_result 改写技能输出。"""
+        event = HookEvent(
+            event_name="SkillEnd",
+            session_id=ctx.session_id,
+            tool_name=skill_name,
+            tool_input=tool_input,
+            tool_result=tool_result,
         )
         return await self.run(event, ctx)
 

@@ -260,9 +260,10 @@ export type {
 export {
   SkillMention,
   skillMentionSuggestionKey,
+  workflowRunText,
 } from "./components/chat/extensions/skill-mention"
 export type { SkillSuggestionItem } from "./components/chat/extensions/skill-mention"
-export { getSkillSuggestions } from "./lib/skill-suggestions"
+export { getSkillSuggestions, getSlashSuggestions } from "./lib/skill-suggestions"
 export type { SkillMentionAvailability } from "./lib/chat"
 export {
   findLeadingSkillMention,

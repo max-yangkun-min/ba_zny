@@ -1,0 +1,150 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// blade workflow sh —— 工作流编译产物里 wf.sh() 的传输层。
+// stdin 读 {"command","env","timeout"},在独立进程组里跑 /bin/sh -c,双通道各截尾 128 KiB,
+// 超时/取消杀整个进程组。stdout 输出 JSON {stdout,stderr,exit_code,timed_out,...}。
+// 步骤输出经 env 传值(BLADE_STEP_*),shell 不会再解析其内容。
+
+const workflowShOutputCap = 128 * 1024
+
+type workflowShRequest struct {
+	Command string            `json:"command"`
+	Env     map[string]string `json:"env"`
+	Timeout float64           `json:"timeout"`
+}
+
+type workflowShResult struct {
+	Stdout          string `json:"stdout"`
+	Stderr          string `json:"stderr"`
+	ExitCode        int    `json:"exit_code"`
+	TimedOut        bool   `json:"timed_out"`
+	StdoutTruncated bool   `json:"stdout_truncated"`
+	StderrTruncated bool   `json:"stderr_truncated"`
+}
+
+// cappedBuffer 只保留前 cap 字节,后面继续 drain 丢弃(不撑内存)。
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	cap       int
+	truncated bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if remaining := c.cap - c.buf.Len(); remaining > 0 {
+		if len(p) > remaining {
+			c.buf.Write(p[:remaining])
+			c.truncated = true
+		} else {
+			c.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		c.truncated = true
+	}
+	return len(p), nil
+}
+
+func newWorkflowCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "workflow",
+		Short: "工作流运行时内部命令(由编译产物调用,不供智能体直接使用)",
+	}
+	c.AddCommand(newWorkflowShCmd())
+	return c
+}
+
+func newWorkflowShCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "sh",
+		Short: "执行一步 shell 命令:stdin 读 JSON 请求,stdout 写 JSON 结果",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			raw, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return fmt.Errorf("read request: %w", err)
+			}
+			var req workflowShRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return fmt.Errorf("invalid request json: %w", err)
+			}
+			if strings.TrimSpace(req.Command) == "" {
+				return fmt.Errorf("command required")
+			}
+			if req.Timeout <= 0 {
+				req.Timeout = 300
+			}
+			result := runWorkflowShell(req)
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			return enc.Encode(result)
+		},
+	}
+}
+
+func runWorkflowShell(req workflowShRequest) workflowShResult {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(req.Timeout*float64(time.Second)))
+	defer cancel()
+
+	proc := exec.Command("/bin/sh", "-c", req.Command)
+	proc.Env = os.Environ()
+	for k, v := range req.Env {
+		proc.Env = append(proc.Env, k+"="+v)
+	}
+	stdout := &cappedBuffer{cap: workflowShOutputCap}
+	stderr := &cappedBuffer{cap: workflowShOutputCap}
+	proc.Stdout = stdout
+	proc.Stderr = stderr
+	proc.Stdin = nil
+	setProcessGroup(proc)
+
+	if err := proc.Start(); err != nil {
+		return workflowShResult{Stderr: err.Error(), ExitCode: 127}
+	}
+	done := make(chan error, 1)
+	go func() { done <- proc.Wait() }()
+
+	result := workflowShResult{}
+	select {
+	case err := <-done:
+		result.ExitCode = exitCodeOf(err)
+	case <-ctx.Done():
+		killProcessGroup(proc)
+		<-done
+		result.TimedOut = true
+		result.ExitCode = 124
+	}
+	result.Stdout = stdout.buf.String()
+	result.Stderr = stderr.buf.String()
+	result.StdoutTruncated = stdout.truncated
+	result.StderrTruncated = stderr.truncated
+	return result
+}
+
+func exitCodeOf(err error) int {
+	if err == nil {
+		return 0
+	}
+	if ee, ok := err.(*exec.ExitError); ok {
+		if status, ok := ee.Sys().(syscall.WaitStatus); ok {
+			if status.Signaled() {
+				return 128 + int(status.Signal())
+			}
+			return status.ExitStatus()
+		}
+		return 1
+	}
+	return 1
+}

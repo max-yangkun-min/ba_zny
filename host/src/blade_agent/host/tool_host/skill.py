@@ -83,6 +83,7 @@ class SkillKernel:
         on_first_skill_use: Callable[[str, str], str | None] | None = None,
         env_resolver: EnvResolver | None = None,
         builtin_skills: list[SkillMeta] | None = None,
+        hook_runner_resolver: Callable[[str, str], Any] | None = None,
     ) -> None:
         self._skill_registry = skill_registry
         self._skill_runner = skill_runner
@@ -98,6 +99,8 @@ class SkillKernel:
         self._on_first_skill_use = on_first_skill_use
         self._env_resolver = env_resolver
         self._builtin_skills = list(builtin_skills or [])
+        # (session_id, cwd) → HookRunner|None:SkillStart/SkillEnd 派发点
+        self._hook_runner_resolver = hook_runner_resolver
 
     def _notify_first_skill_use(
         self, context: ToolCallContext, canonical_skill_id: str
@@ -513,6 +516,23 @@ class SkillKernel:
             if self._env_resolver is not None
             else {}
         )
+        hook_runner = (
+            self._hook_runner_resolver(context.session_id, context.cwd)
+            if self._hook_runner_resolver is not None
+            else None
+        )
+        skill_name = meta.skill_id or requested_skill_id
+        hook_ctx = None
+        if hook_runner is not None and hook_runner.has_hooks:
+            from blade_agent.core.hooks import HookContext
+
+            hook_ctx = HookContext(history=[], session_id=context.session_id, cwd=context.cwd,
+                                   _event_handler=context.event_handler)
+            start = await hook_runner.check_skill_start(hook_ctx, skill_name, dict(tool_args))
+            if start.decision == "deny":
+                return _json_error(start.reason or f"技能 {skill_name} 被 hook 拦截")
+            if isinstance(start.tool_input, dict):
+                tool_args = start.tool_input
         result = await adapter.call_tool(
             tool_local_name,
             tool_args,
@@ -520,6 +540,12 @@ class SkillKernel:
             injections=skill_injections,
             env=skill_env or None,
         )
+        if hook_runner is not None and hook_ctx is not None:
+            end = await hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), result.output)
+            if end.tool_result is not None:
+                result = ToolResult(output=str(end.tool_result), is_error=result.is_error,
+                                    metadata=result.metadata, pause=result.pause,
+                                    extra_content=result.extra_content)
         if rt is not None and rt.sandbox.supports_deps_install():
             result = ToolResult(
                 output=scrub_sandbox_error(result.output, session_workspace, rt),

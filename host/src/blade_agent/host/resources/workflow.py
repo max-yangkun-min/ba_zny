@@ -1,0 +1,176 @@
+"""工作流运行时:发现、harness 源码、WorkflowRun 一等对象(设计 §3.4)。
+
+单一执行路径:``run_workflow`` 工具前台阻塞 → 沙盒里 ``python3 main.py``。
+main.py 通过 ``blade agent run`` / ``blade workflow sh`` 回调本服务;每次执行是一个
+``WorkflowRun``,登记自己的 fork 任务,任何退出路径都在 ``finalize`` 里 cancel-and-await。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .limits import LIMITS
+from .store import ResourceStore
+
+logger = logging.getLogger(__name__)
+
+HARNESS_FILENAME = "blade_workflow.py"
+
+# 随每次运行推进工作流目录,与 bh 编译器词表锁步(wf.agent / wf.sh / wf.log / wf.run)。
+HARNESS_SOURCE = r'''
+"""Blade workflow harness——由平台随运行写入,请勿修改。"""
+import asyncio
+import json
+import os
+import subprocess
+import sys
+
+
+class WorkflowAgentError(RuntimeError):
+    def __init__(self, message, output=""):
+        super().__init__(message)
+        self.output = output
+
+
+def log(message):
+    print(f"[workflow] {message}", flush=True)
+
+
+def _cli():
+    return os.environ.get("BLADE_CLI", "blade")
+
+
+async def agent(prompt, *, description="", skill="", max_turns=60):
+    argv = [_cli(), "agent", "run", "--description", description, "--max-turns", str(max_turns)]
+    if skill:
+        argv += ["--skill", skill]
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    out, err = await proc.communicate(prompt.encode("utf-8"))
+    if proc.returncode != 0:
+        raise WorkflowAgentError(f"agent 步骤失败 (exit {proc.returncode}): {err.decode('utf-8', 'replace')[-2000:]}")
+    return out.decode("utf-8", "replace").strip()
+
+
+async def sh(command, *, env=None, timeout=300):
+    payload = {"command": command, "env": {k: str(v)[:65536] for k, v in (env or {}).items()}, "timeout": timeout}
+    proc = await asyncio.create_subprocess_exec(
+        _cli(), "workflow", "sh", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    out, err = await proc.communicate(json.dumps(payload).encode("utf-8"))
+    if proc.returncode != 0:
+        raise WorkflowAgentError(f"sh 步骤传输失败 (exit {proc.returncode}): {err.decode('utf-8', 'replace')[-2000:]}")
+    try:
+        result = json.loads(out.decode("utf-8", "replace"))
+    except ValueError:
+        raise WorkflowAgentError("sh 步骤返回不可解析")
+    stdout = result.get("stdout", "")
+    if result.get("timed_out"):
+        raise WorkflowAgentError(f"sh 步骤超时({timeout}s): {command}", output=stdout)
+    if result.get("exit_code", 1) != 0:
+        raise WorkflowAgentError(
+            f"sh 步骤失败 (exit {result.get('exit_code')}): {result.get('stderr') or stdout}", output=stdout
+        )
+    shown = stdout if len(stdout) <= 300 else stdout[:300] + f"…(共{len(stdout)}字)"
+    log(f"  └ 输出: {shown or '(空)'}")
+    return stdout.strip()
+
+
+def run(main_coro):
+    try:
+        return asyncio.run(main_coro)
+    except WorkflowAgentError as exc:
+        print(f"[workflow] 失败: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)
+'''.lstrip()
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowInfo:
+    name: str
+    display_name: str
+    description: str
+    kind: str
+    path: Path
+
+
+def discover_workflows(store: ResourceStore) -> list[WorkflowInfo]:
+    out: list[WorkflowInfo] = []
+    for item in store.list("workflows"):
+        manifest_path = item.path / "workflow.json"
+        try:
+            manifest = json.loads(manifest_path.read_text("utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("workflow %s 的 workflow.json 不可读,跳过: %s", item.name, exc)
+            continue
+        if not (item.path / "main.py").is_file():
+            logger.warning("workflow %s 缺少 main.py,跳过", item.name)
+            continue
+        out.append(
+            WorkflowInfo(
+                name=item.name,
+                display_name=str(manifest.get("display_name") or manifest.get("displayName") or item.name),
+                description=str(manifest.get("description") or ""),
+                kind=str(manifest.get("kind") or "code"),
+                path=item.path,
+            )
+        )
+    return out
+
+
+@dataclass
+class WorkflowRun:
+    session_id: str
+    name: str
+    tool_call_id: str | None
+    run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    forks: set[asyncio.Task[Any]] = field(default_factory=set)
+    forks_started: int = 0
+    semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(LIMITS.workflow_forks_concurrent))
+    status: str = "running"
+
+    def register_fork(self, task: asyncio.Task[Any]) -> None:
+        self.forks.add(task)
+        task.add_done_callback(self.forks.discard)
+
+    async def finalize(self, status: str) -> None:
+        """任何退出路径都走这里:先 cancel-and-await 在飞的 fork,再写终态。"""
+        pending = [t for t in self.forks if not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self.status = status
+
+
+class WorkflowRuns:
+    """run_id → WorkflowRun;fork 回调路由按 run 登记,与会话解耦。"""
+
+    def __init__(self) -> None:
+        self._runs: dict[str, WorkflowRun] = {}
+
+    def start(self, session_id: str, name: str, tool_call_id: str | None) -> WorkflowRun:
+        run = WorkflowRun(session_id=session_id, name=name, tool_call_id=tool_call_id)
+        self._runs[run.run_id] = run
+        return run
+
+    def get(self, run_id: str) -> WorkflowRun | None:
+        return self._runs.get(run_id)
+
+    def finish(self, run: WorkflowRun) -> None:
+        self._runs.pop(run.run_id, None)
+
+    def for_session(self, session_id: str) -> list[WorkflowRun]:
+        return [r for r in self._runs.values() if r.session_id == session_id]
+
+    async def cancel_session(self, session_id: str) -> None:
+        for run in self.for_session(session_id):
+            await run.finalize("cancelled")
+            self.finish(run)

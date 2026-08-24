@@ -1,0 +1,91 @@
+"""Hook 资源:发现(纯函数)+ 沙盒执行器(设计 §3.5)。
+
+- 发现:会话资源仓 ``hooks/<name>/hook.json``,坏条目跳过并 warning,永不整体丢配置;
+  hook.json 的 ``hooks`` 段与 core.hooks 的 settings 格式相同,直接喂 HookRunner。
+- 执行:一律在会话运行时(沙盒/daemon)里跑 ``/bin/sh -c``,事件 JSON 经环境变量
+  ``BLADE_HOOK_EVENT`` 用 printf 送进 stdin;整包 ≤ 96 KB(超出从大字段截尾)。
+  拿不到运行时 → 不执行任何 hook(整体禁用,不回退本地进程)。
+- 每事件累计 300s 预算由 HookRunner 侧控制(见 core.hooks)。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import shlex
+from pathlib import Path
+from typing import Any
+
+from blade_agent.core.hooks import HookEntry
+from blade_agent.core.protocols.execution import CommandRunner
+
+from .limits import LIMITS
+from .store import ResourceStore
+
+logger = logging.getLogger(__name__)
+
+EVENTS = ("ChatStart", "SkillStart", "PreToolUse", "PostToolUse", "SkillEnd", "Stop")
+
+
+def discover_hook_files(store: ResourceStore) -> list[Path]:
+    """已安装 hook 资源的 hook.json 路径(只做存在性/可解析检查,规则解析交给 HookRunner)。"""
+    out: list[Path] = []
+    for item in store.list("hooks"):
+        path = item.path / "hook.json"
+        try:
+            data = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("hook %s 的 hook.json 不可读,跳过: %s", item.name, exc)
+            continue
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        if not isinstance(hooks, dict):
+            logger.warning("hook %s 缺少 hooks 段,跳过", item.name)
+            continue
+        entries = sum(len(g.get("hooks") or []) for rules in hooks.values() if isinstance(rules, list) for g in rules if isinstance(g, dict))
+        if entries > LIMITS.hook_entries_per_package:
+            logger.warning("hook %s 条目超过 %d,跳过", item.name, LIMITS.hook_entries_per_package)
+            continue
+        out.append(path)
+    return out
+
+
+def bounded_payload(event: dict[str, Any]) -> str:
+    """事件 JSON 封顶:先整体试,超限就把大字段截尾直到放得下。"""
+    text = json.dumps(event, ensure_ascii=False)
+    if len(text.encode("utf-8")) <= LIMITS.hook_payload_bytes:
+        return text
+    trimmed = dict(event)
+    for key in ("tool_result", "last_text", "tool_input", "message"):
+        value = trimmed.get(key)
+        if value is None:
+            continue
+        s = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        budget = max(1024, LIMITS.hook_payload_bytes // 4)
+        trimmed[key] = s[:budget] + "…(truncated)"
+        text = json.dumps(trimmed, ensure_ascii=False)
+        if len(text.encode("utf-8")) <= LIMITS.hook_payload_bytes:
+            return text
+    return text[: LIMITS.hook_payload_bytes]
+
+
+class SandboxHookExecutor:
+    """HookRunner 的 command 执行器:事件走 env→stdin,命令在会话运行时里跑。"""
+
+    def __init__(self, runtime: CommandRunner, cwd: str, env: dict[str, str] | None = None) -> None:
+        self._runtime = runtime
+        self._cwd = cwd
+        self._env = env or {}
+
+    async def __call__(self, entry: HookEntry, event_json: str) -> tuple[int, str, str]:
+        timeout = min(float(entry.timeout or 60), LIMITS.hook_timeout_max)
+        # 事件 JSON 从 stdin 进;用户命令原样交给 sh -c
+        command = f"printf '%s' \"$BLADE_HOOK_EVENT\" | /bin/sh -c {shlex.quote(entry.command)}"
+        result = await self._runtime.run_command(
+            command,
+            cwd=self._cwd,
+            timeout=timeout,
+            env={**self._env, "BLADE_HOOK_EVENT": event_json},
+        )
+        output = (result.output or "")[-LIMITS.hook_output_bytes :]
+        # 运行时只给一路合并输出:exit 2 时整段当 reason,否则整段当 stdout
+        return int(result.exit_code), output, output

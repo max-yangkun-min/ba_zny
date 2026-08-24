@@ -1,0 +1,203 @@
+"""会话资源仓:三类资源是同一个 store 的三种目录(设计 §3.1、§3.3)。
+
+布局(host 侧,``runtime_state_dir(session)`` 下,沙盒挂载为 ``/root/.blade/runtime/<sid>``):
+
+    plugins/<name>/      workflows/<name>/      hooks/<name>/
+      .resource.json   {"kind","name","digest","source":"account"|"manual"}
+    skills/<plugin>/<skill>/        ← 插件 skill 投影(带 .plugin-owner 标记)
+    skills/<plugin>/mcp-<server>/   ← 插件 MCP 合成 skill(SKILL.md + mcp.json)
+
+安装 = 临时目录 → os.replace 交换;失败旧版原地不动。无 backup/tombstone。
+账号级缓存 ``<user .blade>/registry-cache/<kind>/<name>/<digest>/``:同一 digest 只下载一次。
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from .fetch import PackageError, extract_package
+from .limits import LIMITS
+
+KINDS = ("plugins", "workflows", "hooks")
+MARKER = ".resource.json"
+OWNER_MARKER = ".plugin-owner"
+
+
+@dataclass(frozen=True, slots=True)
+class Installed:
+    kind: str
+    name: str
+    digest: str
+    source: str  # account | manual
+    path: Path
+
+
+class ResourceStore:
+    def __init__(self, root: Path, cache_root: Path) -> None:
+        self.root = root
+        self.cache_root = cache_root
+
+    # ------------------------------------------------------------ 查询
+
+    def dir(self, kind: str, name: str) -> Path:
+        return self.root / kind / name
+
+    def list(self, kind: str) -> list[Installed]:
+        base = self.root / kind
+        if not base.is_dir():
+            return []
+        out: list[Installed] = []
+        for p in sorted(base.iterdir()):
+            if not p.is_dir() or p.name.startswith("."):
+                continue
+            marker = p / MARKER
+            digest, source = "", "manual"
+            if marker.is_file():
+                try:
+                    meta = json.loads(marker.read_text("utf-8"))
+                    digest = str(meta.get("digest") or "")
+                    source = str(meta.get("source") or "manual")
+                except (OSError, ValueError):
+                    pass
+            out.append(Installed(kind, p.name, digest, source, p))
+        return out
+
+    def get(self, kind: str, name: str) -> Installed | None:
+        return next((i for i in self.list(kind) if i.name == name), None)
+
+    # ------------------------------------------------------------ 缓存
+
+    def cached(self, kind: str, name: str, digest: str) -> Path | None:
+        p = self.cache_root / kind / name / (digest or "nodigest")
+        return p if p.is_dir() else None
+
+    def cache_put(self, kind: str, name: str, digest: str, raw_zip: bytes) -> Path:
+        final = self.cache_root / kind / name / (digest or "nodigest")
+        if final.is_dir():
+            return final
+        tmp = final.parent / f".{final.name}.{uuid.uuid4().hex}.tmp"
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        extract_package(raw_zip, tmp)
+        try:
+            tmp.replace(final)
+        except OSError:
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not final.is_dir():
+                raise
+        # 旧 digest 的缓存不再需要
+        for old in final.parent.iterdir():
+            if old.is_dir() and old != final and not old.name.startswith("."):
+                shutil.rmtree(old, ignore_errors=True)
+        return final
+
+    # ------------------------------------------------------------ 安装/卸载
+
+    def install(self, kind: str, name: str, digest: str, package: Path, *, source: str = "account") -> Installed:
+        """从缓存/任意目录复制成正式目录(stage → swap)。"""
+        target = self.dir(kind, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / f".{name}.{uuid.uuid4().hex}.tmp"
+        try:
+            shutil.copytree(package, tmp, symlinks=False)
+            (tmp / MARKER).write_text(
+                json.dumps({"kind": kind, "name": name, "digest": digest, "source": source}), "utf-8"
+            )
+            self._swap_in(tmp, target)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        if kind == "plugins":
+            self._project_plugin(name, target)
+        return Installed(kind, name, digest, source, target)
+
+    def uninstall(self, kind: str, name: str) -> None:
+        if kind == "plugins":
+            self._unproject_plugin(name)
+        shutil.rmtree(self.dir(kind, name), ignore_errors=True)
+
+    @staticmethod
+    def _swap_in(tmp: Path, target: Path) -> None:
+        old = target.parent / f".{target.name}.{uuid.uuid4().hex}.old"
+        if target.exists():
+            target.replace(old)
+        tmp.replace(target)
+        shutil.rmtree(old, ignore_errors=True)
+
+    def cleanup_stray(self) -> int:
+        n = 0
+        for kind in KINDS:
+            base = self.root / kind
+            if not base.is_dir():
+                continue
+            for p in base.iterdir():
+                if p.is_dir() and p.name.startswith(".") and (p.name.endswith(".tmp") or p.name.endswith(".old")):
+                    shutil.rmtree(p, ignore_errors=True)
+                    n += 1
+        return n
+
+    # ------------------------------------------------------------ 插件 → 技能池投影
+
+    def skill_root(self) -> Path:
+        return self.root / "skills"
+
+    def _project_plugin(self, plugin: str, package: Path) -> None:
+        """插件的 skills/ 与 mcp.json 投影为 ``skills/<plugin>/…``,整命名空间替换。"""
+        ns = self.skill_root() / plugin
+        tmp = ns.parent / f".{plugin}.{uuid.uuid4().hex}.tmp"
+        tmp.mkdir(parents=True, exist_ok=True)
+        try:
+            skills_dir = package / "skills"
+            if skills_dir.is_dir():
+                for sd in sorted(skills_dir.iterdir()):
+                    if sd.is_dir() and (sd / "SKILL.md").is_file():
+                        shutil.copytree(sd, tmp / sd.name, symlinks=False)
+            for server, spec in _mcp_servers(package).items():
+                d = tmp / f"mcp-{server}"
+                d.mkdir()
+                (d / "mcp.json").write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
+                (d / "SKILL.md").write_text(
+                    f"---\nname: {plugin}-mcp-{server}\ndescription: 插件 {plugin} 提供的 MCP 工具组 {server}。"
+                    f"需要用其工具时调用。\n---\n\n# {plugin} / {server}\n\n通过 tool_command 调用该 MCP 工具组。\n",
+                    "utf-8",
+                )
+            (tmp / OWNER_MARKER).write_text(plugin, "utf-8")
+            self._swap_in(tmp, ns)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+
+    def _unproject_plugin(self, plugin: str) -> None:
+        ns = self.skill_root() / plugin
+        if (ns / OWNER_MARKER).is_file():  # 只删自己投影的命名空间
+            shutil.rmtree(ns, ignore_errors=True)
+
+
+def _mcp_servers(package: Path) -> dict[str, dict]:
+    raw = package / "mcp.json"
+    if not raw.is_file():
+        return {}
+    try:
+        data = json.loads(raw.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for name, spec in list(servers.items())[: LIMITS.mcp_servers_per_plugin]:
+        if not isinstance(spec, dict) or not isinstance(name, str) or not name.replace("-", "").replace("_", "").isalnum():
+            continue
+        out[name] = {
+            "command": str(spec.get("command") or ""),
+            "args": [str(a) for a in spec.get("args") or []],
+            "env": {str(k): str(v) for k, v in (spec.get("env") or {}).items()},
+            **({"url": str(spec["url"])} if spec.get("url") else {}),
+        }
+    return out
+
+
+__all__ = ["Installed", "KINDS", "MARKER", "OWNER_MARKER", "PackageError", "ResourceStore"]
