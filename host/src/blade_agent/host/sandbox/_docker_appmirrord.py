@@ -42,8 +42,6 @@ logger = logging.getLogger(__name__)
 APPMIRRORD_CONTAINER_PATH = "/usr/local/bin/blade-appmirrord"
 APPMIRRORD_PORT = 9224
 APPMIRRORD_LOG_PATH = "/tmp/blade-appmirrord.log"
-#: computer CLI（agent 操作被镜像应用的手）的注入路径。
-COMPUTER_CLI_CONTAINER_PATH = "/usr/local/bin/computer"
 #: appmirrord 鉴权 token 在沙盒内的落盘路径（与 appmirrord/auth.go 的默认值一致）。
 APPMIRRORD_TOKEN_CONTAINER_PATH = "/tmp/blade-appmirrord.token"
 #: 缓存命中快路径上 appmirrord 存活探测的结果缓存时长（秒），同 browserd 的做法。
