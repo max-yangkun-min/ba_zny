@@ -224,8 +224,10 @@ export function ChatView({
             isViewer={isViewer}
             isLoadingHistory={isLoadingHistory}
             isStreaming={isStreaming}
-            acceptedRunVersion={acceptedRunVersion}
             sessionStatus={sessionStatus}
+            postChatFollowup={postChatFollowup}
+            resultFeedbackByEntry={resultFeedbackByEntry}
+            onResultFeedbackSaved={handleResultFeedbackSaved}
             onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
               send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
           />

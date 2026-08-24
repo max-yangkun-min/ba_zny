@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { ArrowRight, Download, ExternalLink, FileText, Loader2 } from "lucide-react"
+import { ArrowRight, BookOpen, Bot, Download, ExternalLink, FilePenLine, FileText, Globe2, Loader2, Search, Terminal, Wrench } from "lucide-react"
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   extractTextAttachments,
@@ -23,9 +23,10 @@ import {
 } from "./assistant-turn-questions"
 import { buildMessageListBlocks } from "./message-list-blocks"
 import { ContextCard } from "./ContextCard"
-import { getToolDescription, getToolTone } from "./display-utils"
+import { formatToolName, getToolDescription, getToolTone } from "./display-utils"
 import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
 import { MarkdownContent } from "../markdown/MarkdownContent"
+import { useRenderModeStore } from "../../../stores/render-mode-store"
 
 // 只有真实存在交互提问时才加载题卡及其工具渲染依赖。
 const QuestionBlock = lazy(async () => {
@@ -60,7 +61,6 @@ type QuestionRow = {
   toolCall: ToolCallInfo
   turnBlocks: ChatMessage["blocks"]
 }
-
 type ToolDescriptionRow = {
   type: "tool-description"
   key: string
@@ -103,17 +103,20 @@ export function buildLiteRows({
   sessionMessages = messages,
   agentLoops = {},
   resultFeedbackByEntry = new Map(),
+  showContexts = true,
 }: {
   messages: ChatMessage[]
   followup: PostChatFollowup | null
   sessionMessages?: ChatMessage[]
   agentLoops?: Record<string, { toolCallId: string }>
   resultFeedbackByEntry?: ReadonlyMap<string, SavedResultFeedback>
-}): LiteRow[] {
+  showContexts?: boolean
+}) {
   const blocks = buildMessageListBlocks({
     messages,
     agentLoopNames: new Set(),
     sessionIsStreaming: false,
+    showContexts,
   })
   const rows: LiteRow[] = []
 
@@ -170,8 +173,7 @@ export function buildLiteRows({
         for (const toolCall of message.tool_calls ?? []) {
           const description = getToolDescription(toolCall)
           const running = getToolTone(toolCall.status) === "running"
-          // 轻量模式只用步骤说明当前正在做什么；结束后自动收起，避免完成态
-          // 重新变成长步骤列表（完整模式仍可展开查看全部详情）。
+          // 轻量模式只显示行为图标；完成态不保留过程文字。
           if (!description || !running) continue
           rows.push({
             type: "tool-description",
@@ -249,6 +251,7 @@ export function LiteMessageList({
   const trailingSpacerRef = useRef<HTMLDivElement>(null)
   const stickToBottomRef = useRef(true)
   const scrollFrameRef = useRef<number | null>(null)
+  const showContexts = useRenderModeStore((state) => state.renderMode === "developer")
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? {})
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const rows = useMemo(
@@ -259,8 +262,9 @@ export function LiteMessageList({
         sessionMessages: messages,
         agentLoops,
         resultFeedbackByEntry,
+        showContexts,
       }),
-    [agentLoops, followup, messages, resultFeedbackByEntry],
+    [agentLoops, followup, messages, resultFeedbackByEntry, showContexts],
   )
   const latestUserRow = useMemo(() => {
     for (let index = rows.length - 1; index >= 0; index -= 1) {
@@ -467,12 +471,19 @@ export function LiteMessageList({
 }
 
 function ToolDescription({ row }: { row: ToolDescriptionRow }) {
+  const description = row.description
+  const Icon = description.includes("搜索")
+    ? Search
+    : description.includes("执行")
+      ? Terminal
+      : description.includes("读取")
+        ? BookOpen
+        : description.includes("文件")
+          ? FilePenLine
+          : Wrench
   return (
-    <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-      <span
-        className={`size-1.5 shrink-0 rounded-full bg-current ${row.running ? "animate-pulse" : "opacity-55"}`}
-      />
-      <span className="truncate">{row.description}</span>
+    <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]" title={description}>
+      <Icon size={14} className={row.running ? "animate-pulse" : "opacity-55"} aria-hidden="true" />
     </div>
   )
 }

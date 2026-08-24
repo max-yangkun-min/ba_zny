@@ -17,37 +17,24 @@ export function buildContextTurn(
   const context = contextProjectionData({
     context_kind: typeof entry.source.kind === "string" ? entry.source.kind : null,
     context_key: typeof entry.source.key === "string" ? entry.source.key : null,
-    context_name:
-      typeof entry.data.contribution_name === "string"
-        ? entry.data.contribution_name
-        : null,
+    context_name: typeof entry.data.contribution_name === "string" ? entry.data.contribution_name : null,
     context_order: typeof entry.data.order === "number" ? entry.data.order : null,
     context_action:
-      entry.data.action === "published" ||
-      entry.data.action === "retained" ||
-      entry.data.action === "removed"
+      entry.data.action === "published" || entry.data.action === "retained" || entry.data.action === "removed"
         ? entry.data.action
         : null,
-    context_revision:
-      typeof entry.data.revision === "string" ? entry.data.revision : null,
+    context_revision: typeof entry.data.revision === "string" ? entry.data.revision : null,
     display_title: typeof display.title === "string" ? display.title : null,
     display_summary: typeof display.summary === "string" ? display.summary : null,
-    sources: Array.isArray(display.sources)
-      ? display.sources.filter(isRecord)
-      : [],
+    sources: Array.isArray(display.sources) ? display.sources.filter(isRecord) : [],
   })
   if (!context) return null
-
-  const turnId =
-    typeof entry.id === "string" && entry.id ? entry.id : `context-${sequence}`
+  const turnId = typeof entry.id === "string" && entry.id ? entry.id : `context-${sequence}`
   return {
     id: turnId,
     sequence,
     turn_id: turnId,
-    loop_id:
-      typeof entry.loop_name === "string" && entry.loop_name
-        ? entry.loop_name
-        : "root",
+    loop_id: typeof entry.loop_name === "string" && entry.loop_name ? entry.loop_name : "root",
     kind: "context",
     role: "system",
     status: "completed",

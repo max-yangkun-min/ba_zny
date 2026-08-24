@@ -1,20 +1,36 @@
-import { ChevronDown, Code2, Loader2 } from "lucide-react"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from "react"
-import type { AskUserAnswerData } from "./AskUserQuestionBlock"
-import { CompactionCard } from "./CompactionCard"
-import { ContextCard } from "./ContextCard"
-import { ToolCallBlock } from "./ToolCallBlock"
-import type { CompactionInfo, ToolCallInfo } from "../../schemas/message"
-import type { ContentBlock, TurnProjection } from "../../schemas/projection"
-import { useChatStore } from "../../stores/chat-store"
-import { contextProjectionData } from "@blade-hq/agent-client"
 import {
-  getPayload,
-  listPayloads,
-  type PayloadDetail,
-  type PayloadMessage,
-  type PayloadSummary,
-} from "../../api/payload-logs"
+  Bot,
+  Brain,
+  CircleHelp,
+  ClipboardList,
+  FileText,
+  FolderOpen,
+  Globe2,
+  Loader2,
+  MessageSquare,
+  Pencil,
+  Search,
+  Terminal,
+  Wrench,
+  HelpCircle,
+} from "lucide-react"
+import { useLayoutEffect, useRef, useState } from "react"
+import { contextProjectionData, getContextDisplayState, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
+import type { AskUserAnswerData } from "./AskUserQuestionBlock"
+import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
+import { MarkdownContent } from "../markdown/MarkdownContent"
+import { UserMessageBubble } from "./UserMessageBubble"
+import type { ToolCallInfo } from "../../schemas/message"
+import type { ContentBlock, PostChatFollowup, TurnProjection } from "../../schemas/projection"
+import { useChatStore } from "../../stores/chat-store"
+import {
+  extractToolFilePath,
+  formatToolName,
+  getToolDescription,
+} from "./display-utils"
+import { ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
+import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
+import { CompactionCard } from "./CompactionCard"
 
 const BLOCK_LABELS: Record<ContentBlock["type"], string> = {
   text: "文本",
@@ -50,41 +66,34 @@ function hasDeveloperContent(content: unknown): boolean {
 }
 
 function developerContentPreview(content: unknown): { text: string; truncated: boolean } {
-  if (typeof content === "string") {
-    return content.length > MAX_DEVELOPER_PREVIEW_CHARS
-      ? {
-          text: `${content.slice(0, MAX_DEVELOPER_PREVIEW_CHARS)}\n…（内容较长，点击“查看完整”加载全文）`,
-          truncated: true,
-        }
-      : { text: content, truncated: false }
+  const full = formatDeveloperContent(content)
+  if (full.length <= MAX_DEVELOPER_PREVIEW_CHARS) return { text: full, truncated: false }
+  return {
+    text: `${full.slice(0, MAX_DEVELOPER_PREVIEW_CHARS)}\n…（内容较长，点击“查看完整”加载全文）`,
+    truncated: true,
   }
-  if (content == null) return { text: "", truncated: false }
-  if (Array.isArray(content)) return { text: `结构化数组（${content.length} 项）`, truncated: true }
-  if (typeof content === "object") {
-    return { text: `结构化内容（${Object.keys(content).length} 个字段）`, truncated: true }
-  }
-  return { text: String(content), truncated: false }
 }
 
-function DeveloperContent({ content, className }: { content: unknown; className: string }) {
+function eventContentPreview(content: unknown, fallback: string): string {
+  const preview = formatDeveloperContent(content).replace(/\s+/g, " ").trim()
+  return preview || fallback
+}
+
+function DeveloperContent({ content, className }: { content: unknown; className?: string }) {
   const preview = developerContentPreview(content)
   const [expanded, setExpanded] = useState(false)
-  const showFull = !preview.truncated || expanded
-  const visibleContent = showFull ? formatDeveloperContent(content) : preview.text
-
+  const visibleContent = expanded || !preview.truncated ? formatDeveloperContent(content) : preview.text
   return (
     <>
       <pre className={className}>{visibleContent}</pre>
-      {preview.truncated && !showFull ? (
-        <div className="border-t border-[hsl(var(--border)/0.7)] px-2.5 py-2">
-          <button
-            type="button"
-            onClick={() => setExpanded(true)}
-            className="rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
-          >
-            查看完整
-          </button>
-        </div>
+      {preview.truncated && !expanded ? (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="mt-2 text-xs text-[hsl(var(--muted-foreground))] underline underline-offset-2 hover:text-[hsl(var(--foreground))]"
+        >
+          查看完整
+        </button>
       ) : null}
     </>
   )
@@ -110,61 +119,188 @@ function toolCallFromProjection(toolCall: TurnProjection["tool_calls"][number]):
   }
 }
 
-function turnRoleLabel(turn: TurnProjection) {
-  if (turn.role === "user") return "用户"
-  if (turn.role === "system") return "系统"
-  return turn.loop_id === "root" ? "助手" : `助手 · ${turn.loop_id}`
+function toolCallFromBlock(block: ContentBlock): ToolCallInfo {
+  return {
+    id: block.tool_call_id ?? "tool",
+    name: block.tool_name ?? "tool",
+    arguments: typeof block.content === "string" ? block.content : JSON.stringify(block.content ?? {}),
+    result: null,
+    status: "pending",
+  }
+}
+function iconForTool(name: string) {
+  const normalized = formatToolName(name)
+  if (normalized === "Bash" || normalized === "BgBash") return Terminal
+  if (normalized === "Read" || normalized === "ReadSkill") return FileText
+  if (normalized === "Write" || normalized === "Edit" || normalized === "MultiEdit") return Pencil
+  if (normalized === "Ls" || normalized === "Glob") return FolderOpen
+  if (normalized === "Grep" || normalized === "search_skills") return Search
+  if (normalized === "WebSearch" || normalized === "WebFetch") return Globe2
+  if (normalized === "Agent") return Bot
+  if (normalized === "AskUserQuestion") return CircleHelp
+  if (normalized === "UpdatePlan" || normalized === "FinishTask") return ClipboardList
+  return Wrench
 }
 
-function turnStatusLabel(status: TurnProjection["status"]) {
-  if (status === "streaming") return "生成中"
-  if (status === "completed") return "已完成"
-  if (status === "failed") return "失败"
-  if (status === "interrupted") return "已中断"
-  return "已暂停"
+function formatArgs(args: string): string {
+  try {
+    return JSON.stringify(JSON.parse(args), null, 2)
+  } catch {
+    return args
+  }
 }
 
-function DeveloperBlock({ block }: { block: ContentBlock }) {
+function ToolEvent({
+  toolCall,
+  sessionId,
+  turnBlocks,
+}: {
+  toolCall: ToolCallInfo
+  sessionId: string
+  turnBlocks: ContentBlock[]
+}) {
+  const filePath = extractToolFilePath(toolCall)
+  const failed = toolCall.status === "error" || toolCall.status === "cancelled"
   return (
-    <details
-      open={block.type === "text" || block.type === "thinking"}
-      className="overflow-hidden rounded-md border border-[hsl(var(--border)/0.7)] bg-[hsl(var(--background)/0.6)]"
-    >
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-1.5 text-[11px] text-[hsl(var(--muted-foreground))] [&::-webkit-details-marker]:hidden">
-        <ChevronDown size={12} className="transition-transform group-open:rotate-180" aria-hidden="true" />
-        <span className="font-medium text-[hsl(var(--foreground))]">
-          {getDeveloperBlockLabel(block.type)}
-        </span>
-        {block.tool_name ? <span className="font-mono">{block.tool_name}</span> : null}
-        {block.tool_call_id ? <span className="font-mono opacity-70">#{block.tool_call_id.slice(0, 8)}</span> : null}
-      </summary>
-      {hasDeveloperContent(block.content) ? (
-        <DeveloperContent
-          content={block.content}
-          className="max-h-80 overflow-auto whitespace-pre-wrap break-words border-t border-[hsl(var(--border)/0.7)] px-2.5 py-2 font-mono text-[11px] leading-5 text-[hsl(var(--muted-foreground))]"
-        />
+    <div className="max-w-4xl text-xs text-[hsl(var(--muted-foreground))]">
+      <div className="mb-1 font-medium text-[hsl(var(--foreground))]">参数</div>
+      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono">{formatArgs(toolCall.arguments)}</pre>
+      {toolCall.result != null ? (
+        <>
+          <div className="mb-1 mt-3 font-medium text-[hsl(var(--foreground))]">结果</div>
+          <pre className={failed ? "max-h-96 overflow-auto whitespace-pre-wrap break-words font-mono text-[hsl(var(--destructive))]" : "max-h-96 overflow-auto whitespace-pre-wrap break-words font-mono"}>
+            {typeof toolCall.result === "string" ? toolCall.result : JSON.stringify(toolCall.result, null, 2)}
+          </pre>
+        </>
       ) : null}
+      <div className="mt-2 flex items-center gap-3">
+        {filePath ? <ToolFilePreviewAction toolCall={toolCall} sessionId={sessionId} /> : null}
+        <ToolPreviewAction toolCall={toolCall} sessionId={sessionId} turnBlocks={turnBlocks} />
+      </div>
+    </div>
+  )
+}
+
+function contextKindLabel(kind: string): string {
+  if (kind === "skill-catalog") return "available_skills"
+  return kind.replace(/-/g, "_")
+}
+
+function ContextEvent({ turn }: { turn: TurnProjection }) {
+  const context = contextProjectionData(turn)
+  if (!context) return null
+  const display = getContextDisplayState(context)
+  const content = display.detail
+  const Icon = context.context_kind === "skill-catalog" ? ClipboardList : FileText
+  return (
+    <details className="group py-1.5">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
+        <Icon size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+        <span className="min-w-0 truncate text-[hsl(var(--foreground))]">上下文注入: {contextKindLabel(context.context_kind)}</span>
+      </summary>
+      <div className="ml-6 mt-1.5 max-h-[32rem] overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+        <DeveloperContent content={content} />
+      </div>
     </details>
   )
 }
 
-function DeveloperTurn({
+function ThinkingEvent({ content, streaming }: { content: unknown; streaming: boolean }) {
+  return (
+    <details className="group py-1.5">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
+        <Brain size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+        <span className="shrink-0 font-medium text-[hsl(var(--foreground))]">思考</span>
+        <span className="min-w-0 truncate text-[hsl(var(--muted-foreground))]">· {streaming ? "正在思考" : eventContentPreview(content, "查看思考过程")}</span>
+      </summary>
+      <div className="ml-6 mt-1.5 max-h-96 overflow-auto whitespace-pre-wrap break-words text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+        <DeveloperContent content={content} />
+      </div>
+    </details>
+  )
+}
+
+function developerToolLabel(name: string): string {
+  const labels: Record<string, string> = {
+    Bash: "执行命令", BgBash: "后台执行命令", Read: "读取文件", ReadSkill: "读取技能",
+    Write: "写入文件", Edit: "编辑文件", MultiEdit: "编辑文件", Ls: "列出目录",
+    Glob: "匹配文件", Grep: "搜索文本", WebSearch: "搜索网页", WebFetch: "整理网页内容",
+    Agent: "派生子智能体", AskUserQuestion: "向用户提问", UpdatePlan: "更新任务进度",
+    FinishTask: "任务完成", ExitPlanMode: "提交计划", ListSessions: "列出历史会话",
+    GetSessionHistory: "读取会话历史",
+  }
+  return labels[formatToolName(name)] ?? formatToolName(name)
+}
+
+
+function TextEvent({ content, sessionId }: { content: unknown; sessionId: string }) {
+  const text = formatDeveloperContent(content)
+  if (!text.trim()) return null
+  return (
+    <div className="py-2 pl-7 text-[15px] leading-7 text-[hsl(var(--foreground))]">
+      <MarkdownContent sessionId={sessionId}>{text}</MarkdownContent>
+    </div>
+  )
+}
+
+function UserEvent({ turn }: { turn: TurnProjection }) {
+  const content = turn.blocks
+    .filter((block) => block.type === "text")
+    .map((block) => formatDeveloperContent(block.content))
+    .join("\n\n")
+  if (!content.trim()) return null
+  return (
+    <div className="py-3">
+      <UserMessageBubble
+        message={{
+          role: "user",
+          content,
+          entry_id: turn.turn_id,
+          status: turn.status,
+          loop_name: turn.loop_id,
+        }}
+      />
+    </div>
+  )
+}
+
+function useDeveloperScroll(turns: TurnProjection[]) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const followBottom = useRef(true)
+  useLayoutEffect(() => {
+    if (!turns.length || !scrollRef.current || !followBottom.current) return
+    scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+  }, [turns])
+  const onScroll = () => {
+    const element = scrollRef.current
+    if (!element) return
+    followBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120
+  }
+  return { scrollRef, onScroll }
+}
+
+function TurnTimeline({
   turn,
-  isViewer,
   sessionId,
+  isViewer,
   sessionStatus,
+  askAnswers,
   onAnswer,
 }: {
   turn: TurnProjection
-  isViewer: boolean
   sessionId: string
+  isViewer: boolean
   sessionStatus?: string
+  askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }) {
-  const context = turn.kind === "context" ? contextProjectionData(turn) : null
-  const compaction: CompactionInfo | null =
-    turn.kind === "compaction" && turn.compaction_id
-      ? {
+  if (turn.kind === "context") return <ContextEvent turn={turn} />
+  if (turn.kind === "compaction" && turn.compaction_id) {
+    return (
+      <CompactionCard
+        sessionId={sessionId}
+        status={turn.status}
+        compaction={{
           compaction_id: turn.compaction_id,
           summary_preview: turn.summary_preview,
           summary_full: turn.summary_full,
@@ -177,230 +313,131 @@ function DeveloperTurn({
           trigger: turn.trigger,
           failure_reason: turn.failure_reason,
           fallback_applied: turn.fallback_applied,
-        }
-      : null
-  return (
-    <article className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.55)]">
-      <header className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[hsl(var(--border))] px-3 py-2 text-[11px]">
-        <Code2 size={13} className="text-[hsl(var(--primary))]" aria-hidden="true" />
-        <span className="font-semibold text-[hsl(var(--foreground))]">{turnRoleLabel(turn)}</span>
-        <span className="font-mono text-[hsl(var(--muted-foreground))]">投影序号 {turn.sequence}</span>
-        <span className="text-[hsl(var(--muted-foreground))]">{turnStatusLabel(turn.status)}</span>
-        {turn.model ? <span className="font-mono text-[hsl(var(--muted-foreground))]">{turn.model}</span> : null}
-        {turn.usage ? (
-          <span className="font-mono text-[hsl(var(--muted-foreground))]">
-            {formatUsage(turn.usage)}
-          </span>
-        ) : null}
-        <span className="ml-auto font-mono text-[hsl(var(--muted-foreground))]">{turn.turn_id.slice(0, 10)}</span>
-      </header>
-      <div className="space-y-2 p-3">
-        {context ? <ContextCard context={context} /> : null}
-        {compaction ? <CompactionCard sessionId={sessionId} compaction={compaction} status={turn.status} /> : null}
-        {turn.blocks.map((block, index) => (
-          <DeveloperBlock key={`${turn.turn_id}-block-${index}`} block={block} />
-        ))}
-        {turn.tool_calls.map((toolCall) => (
-          <div key={`${turn.turn_id}-tool-${toolCall.id}`} className="rounded-md border border-[hsl(var(--border)/0.7)] px-2.5 py-1">
-            <ToolCallBlock
-              toolCall={toolCallFromProjection(toolCall)}
-              sessionId={sessionId}
-              sessionStatus={sessionStatus}
-              onAnswer={isViewer ? undefined : onAnswer}
-              turnBlocks={turn.blocks}
-            />
-          </div>
-        ))}
-        {!context && !compaction && turn.blocks.length === 0 && turn.tool_calls.length === 0 ? (
-          <div className="text-xs text-[hsl(var(--muted-foreground))]">这一轮没有可展示的块。</div>
-        ) : null}
-      </div>
-    </article>
-  )
-}
-
-function formatUsage(usage: Record<string, unknown>) {
-  const prompt = usage.prompt_tokens ?? usage.input_tokens
-  const completion = usage.completion_tokens ?? usage.output_tokens
-  if (typeof prompt === "number" || typeof completion === "number") {
-    return `tokens ${typeof prompt === "number" ? prompt : "?"}/${typeof completion === "number" ? completion : "?"}`
+        }}
+      />
+    )
   }
-  return "有用量"
-}
+  if (turn.role === "user") return <UserEvent turn={turn} />
 
-function PromptMessage({ message }: { message: PayloadMessage }) {
-  const toolCalls = message.tool_calls ?? []
-  return (
-    <details open={message.role === "system"} className="overflow-hidden rounded-md border border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--background)/0.65)]">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-1.5 text-[11px] [&::-webkit-details-marker]:hidden">
-        <ChevronDown size={12} aria-hidden="true" />
-        <span className="font-semibold text-[hsl(var(--primary))]">{message.role ?? "unknown"}</span>
-        {message.name ? <span className="font-mono text-[hsl(var(--muted-foreground))]">{message.name}</span> : null}
-        {message.tool_call_id ? <span className="font-mono text-[hsl(var(--muted-foreground))]">#{message.tool_call_id.slice(0, 8)}</span> : null}
-        {toolCalls.length > 0 ? <span className="text-[hsl(var(--muted-foreground))]">{toolCalls.length} 个工具调用</span> : null}
-      </summary>
-      {hasDeveloperContent(message.content) ? (
-        <DeveloperContent
-          content={message.content}
-          className="max-h-96 overflow-auto whitespace-pre-wrap break-words border-t border-[hsl(var(--primary)/0.2)] px-2.5 py-2 font-mono text-[11px] leading-5 text-[hsl(var(--muted-foreground))]"
-        />
-      ) : null}
-      {toolCalls.map((toolCall, index) => (
-        <DeveloperContent
-          key={`${toolCall.id ?? "tool"}-${index}`}
-          content={toolCall}
-          className="max-h-72 overflow-auto whitespace-pre-wrap break-words border-t border-[hsl(var(--primary)/0.2)] px-2.5 py-2 font-mono text-[11px] leading-5 text-[hsl(var(--muted-foreground))]"
-        />
-      ))}
-    </details>
-  )
-}
-
-function PromptPayload({ sessionId, payload }: { sessionId: string; payload: PayloadSummary }) {
-  const [detail, setDetail] = useState<PayloadDetail | null>(null)
-  const [isLoading, setIsLoading] = useState(false)
-  const [readError, setReadError] = useState(false)
-  const loadDetail = useCallback(async () => {
-    if (detail || isLoading) return
-    setIsLoading(true)
-    setReadError(false)
-    try {
-      setDetail(await getPayload(sessionId, payload.id))
-    } catch {
-      setReadError(true)
-    } finally {
-      setIsLoading(false)
+  const toolCalls = new Map(turn.tool_calls.map((toolCall) => [toolCall.id, toolCallFromProjection(toolCall)]))
+  for (const block of turn.blocks) {
+    if (block.type === "tool_use" && block.tool_call_id && !toolCalls.has(block.tool_call_id)) {
+      toolCalls.set(block.tool_call_id, toolCallFromBlock(block))
     }
-  }, [detail, isLoading, payload.id, sessionId])
-  const handleToggle = (event: SyntheticEvent<HTMLDetailsElement>) => {
-    if (event.currentTarget.open) void loadDetail()
   }
-  const messages = detail?.request_body.messages ?? []
+  const renderedTools = new Set<string>()
+  const events: React.ReactNode[] = []
+  for (const [index, block] of turn.blocks.entries()) {
+    if (block.type === "thinking") {
+      events.push(<ThinkingEvent key={`${turn.turn_id}-thinking-${index}`} content={block.content} streaming={turn.status === "streaming"} />)
+    } else if (block.type === "text") {
+      events.push(<TextEvent key={`${turn.turn_id}-text-${index}`} content={block.content} sessionId={sessionId} />)
+    } else if (block.type === "tool_use" && block.tool_call_id) {
+      const toolCall = toolCalls.get(block.tool_call_id)
+      if (toolCall) {
+        renderedTools.add(toolCall.id)
+        events.push(
+          <ToolEventWithAnswer
+            key={`${turn.turn_id}-tool-${toolCall.id}`}
+            toolCall={toolCall}
+            sessionId={sessionId}
+            turnBlocks={turn.blocks}
+            isViewer={isViewer}
+            sessionStatus={sessionStatus}
+            answerData={askAnswers?.[toolCall.id]}
+            onAnswer={onAnswer}
+          />,
+        )
+      }
+    } else if (
+      block.type !== "tool_result" &&
+      block.type !== "tool_ui" &&
+      block.type !== "tool_bridge"
+    ) {
+      events.push(<GenericEvent key={`${turn.turn_id}-block-${index}`} block={block} />)
+    }
+  }
+  for (const toolCall of toolCalls.values()) {
+    if (renderedTools.has(toolCall.id) || formatToolName(toolCall.name) === "AskUserQuestion") continue
+    events.push(
+      <ToolEventWithAnswer
+        key={`${turn.turn_id}-tool-${toolCall.id}`}
+        toolCall={toolCall}
+        sessionId={sessionId}
+        turnBlocks={turn.blocks}
+        isViewer={isViewer}
+        sessionStatus={sessionStatus}
+        answerData={askAnswers?.[toolCall.id]}
+        onAnswer={onAnswer}
+      />,
+    )
+  }
+  return <>{events}</>
+}
+
+function ToolEventWithAnswer({
+  toolCall,
+  sessionId,
+  turnBlocks,
+  isViewer,
+  sessionStatus,
+  answerData,
+  onAnswer,
+}: {
+  toolCall: ToolCallInfo
+  sessionId: string
+  turnBlocks: ContentBlock[]
+  isViewer: boolean
+  sessionStatus?: string
+  answerData?: AskUserAnswerData
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+}) {
+  const Icon = iconForTool(toolCall.name)
+  const questionData = formatToolName(toolCall.name) === "AskUserQuestion"
+    ? parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ?? parseAskUserQuestion(toolCall.arguments)
+    : null
+  const summary = questionData
+    ? `提问 · ${answerData ? "已回答" : toolCall.status === "awaiting_answer" ? "等待回答" : "已完成"}`
+    : developerToolLabel(toolCall.name)
+  const description = getToolDescription(toolCall)
+  const [open, setOpen] = useState(false)
   return (
-    <details
-      onToggle={handleToggle}
-      className="rounded-xl border border-[hsl(var(--primary)/0.4)] bg-[hsl(var(--primary)/0.04)]"
-    >
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-[hsl(var(--primary)/0.25)] px-3 py-2 text-[11px] [&::-webkit-details-marker]:hidden">
-        <ChevronDown size={12} aria-hidden="true" />
-        <span className="font-semibold text-[hsl(var(--primary))]">模型请求快照</span>
-        <span className="text-[hsl(var(--muted-foreground))]">循环：{payload.loop_name}</span>
-        <span className="font-mono text-[hsl(var(--muted-foreground))]">存储序号 #{payload.seq}</span>
-        <span className="font-mono text-[hsl(var(--muted-foreground))]">{payload.model}</span>
-        <span className="text-[hsl(var(--muted-foreground))]">
-          {detail ? messages.length : payload.message_count != null ? payload.message_count : "展开查看提示词块"}
-        </span>
-        <span className="ml-auto font-mono text-[hsl(var(--muted-foreground))]">{payload.id.slice(0, 10)}</span>
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
+        <Icon size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+        <span className="shrink-0 font-medium text-[hsl(var(--foreground))]">{summary}</span>
+        {!questionData && description ? <span className="min-w-0 truncate text-[hsl(var(--muted-foreground))]">· {description}</span> : null}
       </summary>
-      <div className="space-y-2 p-3">
-        {isLoading ? <div className="text-xs text-[hsl(var(--muted-foreground))]">正在读取完整 payload…</div> : null}
-        {readError ? <div className="text-xs text-[hsl(var(--swf-danger))]">读取完整 payload 失败，请重新展开重试。</div> : null}
-        {detail && (messages.length > 0 ? messages.map((message, index) => <PromptMessage key={`${payload.id}-${index}`} message={message} />) : <div className="text-xs text-[hsl(var(--muted-foreground))]">请求没有消息块。</div>)}
+      <div className="ml-6 mt-1.5">
+        {questionData ? (
+          <AskUserQuestionBlock
+            data={questionData}
+            answered={Boolean(answerData) || toolCall.status !== "awaiting_answer"}
+            toolCallId={toolCall.id}
+            sessionStatus={sessionStatus ?? ""}
+            answerData={answerData}
+            onAnswer={isViewer ? undefined : onAnswer}
+          />
+        ) : (
+          <ToolEvent toolCall={toolCall} sessionId={sessionId} turnBlocks={turnBlocks} />
+        )}
       </div>
     </details>
   )
 }
 
-const PAYLOAD_RETRY_DELAYS = [0, 180, 500, 1000] as const
-
-function usePayloadSnapshots(
-  sessionId: string,
-  isViewer: boolean,
-  isStreaming: boolean,
-  acceptedRunVersion: number,
-) {
-  const [payloads, setPayloads] = useState<PayloadSummary[]>([])
-  const [isLoading, setIsLoading] = useState(false)
-  const [readError, setReadError] = useState(false)
-  const previousSessionRef = useRef(sessionId)
-  const previousStreamingRef = useRef<boolean | null>(null)
-  const previousAcceptedRunVersionRef = useRef(acceptedRunVersion)
-  const acceptedRunVersionBeforeRender = previousAcceptedRunVersionRef.current
-  previousAcceptedRunVersionRef.current = acceptedRunVersion
-  const streamStartAcceptedRunRef = useRef(acceptedRunVersion)
-  const lastPayloadRevisionRef = useRef<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    const wasStreaming = previousStreamingRef.current === true
-    const retryAfterCompletion =
-      previousSessionRef.current === sessionId &&
-      wasStreaming &&
-      !isStreaming &&
-      acceptedRunVersion > streamStartAcceptedRunRef.current
-    const baselineRevision = lastPayloadRevisionRef.current ?? ""
-    if (isStreaming && !wasStreaming) {
-      streamStartAcceptedRunRef.current = acceptedRunVersionBeforeRender
-    }
-    previousSessionRef.current = sessionId
-    previousStreamingRef.current = isStreaming
-    if (isViewer) {
-      setPayloads([])
-      setIsLoading(false)
-      setReadError(false)
-      return () => {
-        cancelled = true
-      }
-    }
-
-    setIsLoading(true)
-    const retryDelays = retryAfterCompletion ? PAYLOAD_RETRY_DELAYS : [0]
-    const load = async () => {
-      let succeeded = false
-      let observedRevisionChange = !retryAfterCompletion
-      for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
-        const delay = retryDelays[attempt] ?? 0
-        if (delay > 0) {
-          await new Promise<void>((resolve) => window.setTimeout(resolve, delay))
-        }
-        if (cancelled) return
-        try {
-          const summaries = await listPayloads(sessionId, { includeCounts: false })
-          if (cancelled) return
-          const revision = summaries.map((summary) => `${summary.id}:${summary.seq}`).join("|")
-          if (retryAfterCompletion && revision !== baselineRevision) {
-            observedRevisionChange = true
-          }
-          lastPayloadRevisionRef.current = revision
-          setPayloads(summaries)
-          setReadError(false)
-          succeeded = true
-        } catch {
-          // Preserve the last successful snapshot across transient failures.
-        }
-      }
-      if (!cancelled) {
-        setIsLoading(false)
-        setReadError(!succeeded || !observedRevisionChange)
-      }
-    }
-    void load()
-    return () => {
-      cancelled = true
-    }
-  }, [acceptedRunVersion, acceptedRunVersionBeforeRender, isStreaming, isViewer, sessionId])
-
-  return { payloads, isLoading, readError }
-}
-
-function useDeveloperScroll(turns: TurnProjection[], payloads: PayloadSummary[]) {
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const followBottomRef = useRef(true)
-
-  useLayoutEffect(() => {
-    // The turns and payloads arrays are immutable store/state revisions. Using
-    // their identity avoids serializing potentially multi-megabyte content.
-    if ((!turns.length && !payloads.length) || !scrollRef.current || !followBottomRef.current) return
-    scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-  }, [payloads, turns])
-
-  const handleScroll = useCallback(() => {
-    const element = scrollRef.current
-    if (!element) return
-    followBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120
-  }, [])
-
-  return { scrollRef, handleScroll }
+function GenericEvent({ block }: { block: ContentBlock }) {
+  const Icon = block.type === "plan_status" ? ClipboardList : block.type === "system_notification" ? MessageSquare : HelpCircle
+  return (
+    <details className="group py-1.5">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
+        <Icon size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+        <span className="font-medium text-[hsl(var(--foreground))]">{getDeveloperBlockLabel(block.type)}</span>
+        <span className="min-w-0 truncate text-[hsl(var(--muted-foreground))]">· 点击查看详情</span>
+      </summary>
+      <div className="ml-6 mt-1.5 max-h-96 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-5 text-[hsl(var(--muted-foreground))]">{formatDeveloperContent(block.content)}</div>
+    </details>
+  )
 }
 
 export function DeveloperMessageList({
@@ -409,8 +446,10 @@ export function DeveloperMessageList({
   isViewer,
   isLoadingHistory,
   isStreaming,
-  acceptedRunVersion,
   sessionStatus,
+  postChatFollowup = null,
+  resultFeedbackByEntry = new Map(),
+  onResultFeedbackSaved,
   onAnswer,
 }: {
   sessionId: string
@@ -418,60 +457,51 @@ export function DeveloperMessageList({
   isViewer: boolean
   isLoadingHistory: boolean
   isStreaming?: boolean
-  acceptedRunVersion: number
   sessionStatus?: string
+  postChatFollowup?: PostChatFollowup | null
+  resultFeedbackByEntry?: ReadonlyMap<string, SavedResultFeedback>
+  onResultFeedbackSaved?: (feedback: SavedResultFeedback) => void
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }) {
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
-  const { payloads, isLoading: payloadsLoading, readError: payloadsReadError } = usePayloadSnapshots(
-    sessionId,
-    isViewer,
-    Boolean(isStreaming),
-    acceptedRunVersion,
-  )
-  const { scrollRef, handleScroll } = useDeveloperScroll(turns, payloads)
-
+  const { scrollRef, onScroll } = useDeveloperScroll(turns)
   return (
-    <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-8">
-      <div className="mx-auto w-full max-w-4xl space-y-3">
-        <div className="rounded-lg border border-[hsl(var(--primary)/0.3)] bg-[hsl(var(--primary)/0.05)] px-3 py-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-          开发者模式显示 payload 日志中的真实模型请求快照，并补充会话投影时间线。日志按每个循环保留最新快照；折叠项不会改变发送给模型的内容。
-        </div>
-        {payloadsLoading ? <div className="text-xs text-[hsl(var(--muted-foreground))]">正在读取模型请求…</div> : null}
-        {payloads.map((payload) => <PromptPayload key={payload.id} sessionId={sessionId} payload={payload} />)}
-        {(payloadsReadError || payloads.length === 0) && !payloadsLoading && !isViewer ? (
-          <div className="rounded-lg border border-dashed border-[hsl(var(--border))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-            {payloadsReadError && payloads.length > 0
-              ? "最近一次 payload 刷新失败，当前仍显示上次成功的快照。"
-              : payloadsReadError
-                ? "读取 payload 日志失败，下面仍展示实时投影块。"
-              : "当前没有可读取的 payload 日志，下面仍展示实时投影块。"}
-          </div>
-        ) : null}
+    <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6">
+      <div className="mx-auto w-full max-w-3xl">
         {turns.length === 0 ? (
-          <div className="grid min-h-[240px] place-items-center text-sm text-[hsl(var(--muted-foreground))]">
-            {isLoadingHistory ? "正在加载消息…" : "开始新的对话吧"}
-          </div>
+          <div className="grid min-h-[240px] place-items-center text-sm text-[hsl(var(--muted-foreground))]">{isLoadingHistory ? "正在加载消息…" : "开始新的对话吧"}</div>
         ) : (
-          turns.map((turn) => (
-            <DeveloperTurn
-              key={turn.turn_id}
-              turn={turn}
-              sessionId={sessionId}
-              isViewer={isViewer}
-              sessionStatus={sessionStatus}
-              onAnswer={(answer, toolCallId, answerData) => {
-                if (askAnswers?.[toolCallId]) return
-                onAnswer?.(answer, toolCallId, answerData)
-              }}
-            />
-          ))
+          <div className="space-y-0">
+            {turns.map((turn) => (
+              <TurnTimeline
+                key={turn.turn_id}
+                turn={turn}
+                sessionId={sessionId}
+                isViewer={isViewer}
+                sessionStatus={sessionStatus}
+                askAnswers={askAnswers}
+                onAnswer={(answer, toolCallId, answerData) => {
+                  if (!askAnswers?.[toolCallId]) onAnswer?.(answer, toolCallId, answerData)
+                }}
+              />
+            ))}
+          </div>
         )}
         {isStreaming ? (
-          <output className="flex items-center gap-2 px-1 text-xs text-[hsl(var(--muted-foreground))]">
-            <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-            正在生成中…
+          <output className="mt-3 flex items-center gap-2 pl-1 text-sm text-[hsl(var(--muted-foreground))]">
+            <Loader2 size={16} className="animate-spin" aria-hidden="true" />正在生成中…
           </output>
+        ) : null}
+        {!isStreaming && postChatFollowup ? (
+          <div className="mt-5 flex justify-start pl-7">
+            <PostChatFollowupBlock
+              sessionId={sessionId}
+              followup={postChatFollowup}
+              isViewer={isViewer}
+              savedFeedback={resultFeedbackByEntry.get(postChatFollowup.assistant_entry_id)}
+              onFeedbackSaved={onResultFeedbackSaved}
+            />
+          </div>
         ) : null}
       </div>
     </div>

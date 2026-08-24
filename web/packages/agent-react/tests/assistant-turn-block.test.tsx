@@ -34,7 +34,7 @@ describe("AssistantTurnBlock 流式思考", () => {
     expect(screen.getByText("最后的思考")).toBeTruthy()
   })
 
-  it("流式结束后仍展示全部思考", () => {
+  it("流式结束后不再显示思考详情", () => {
     const completedMessages = messages.map((message) => ({
       ...message,
       status: "completed" as const,
@@ -42,7 +42,7 @@ describe("AssistantTurnBlock 流式思考", () => {
     render(<AssistantTurnBlock messages={completedMessages} sessionId="completed-reasoning" />)
 
     fireEvent.click(screen.getByTestId("assistant-execution-summary"))
-    expect(screen.getAllByRole("button", { name: "已思考" })).toHaveLength(2)
+    expect(screen.queryByRole("button", { name: "已思考" })).toBeNull()
   })
 })
 
@@ -93,12 +93,12 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
 
     fireEvent.click(summary)
     expect(summary.getAttribute("aria-expanded")).toBe("true")
-    expect(screen.getByRole("button", { name: "已思考" })).toBeTruthy()
-    expect(screen.getByText("命令执行：分析订单数据")).toBeTruthy()
-    const fileResult = screen.getByRole("button", { name: "文件处理：批量更新销售报告" })
+    expect(screen.queryByRole("button", { name: "已思考" })).toBeNull()
+    expect(screen.queryByText("命令执行：分析订单数据")).toBeNull()
+    const fileResult = screen.getAllByTestId("execution-tool-intent")[2]
     expect(screen.queryByText("文件：/workspace/销售报告.md")).toBeNull()
     fireEvent.click(fileResult)
-    expect(screen.getByText("文件：/workspace/销售报告.md")).toBeTruthy()
+    expect(screen.getByText("/workspace/销售报告.md")).toBeTruthy()
     const agentResult = screen.getByRole("button", { name: "子任务：收集竞品信息" })
     expect(screen.queryByText("已完成竞品收集")).toBeNull()
     fireEvent.click(agentResult)
@@ -204,7 +204,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.queryByRole("button", { name: "正在思考" })).toBeNull()
     fireEvent.click(summary)
     expect(summary.getAttribute("aria-expanded")).toBe("true")
-    expect(screen.getByRole("button", { name: "已思考" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "已思考" })).toBeNull()
     expect(screen.getByText("最终回复")).toBeTruthy()
   })
 

@@ -9,6 +9,7 @@ import type { StepMessageRange } from "../hooks/use-message-step-map"
 import { FigurePairCarousel, FileCard, pairFigureExplanation, sortFiles } from "../right/FileCard"
 import { type StepInfo, useShipAttackStore } from "../store"
 import { FullscreenStageCard } from "./FullscreenStageCard"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 
 interface Props {
   sessionId?: string
@@ -107,15 +108,17 @@ export function FullscreenSteppedView({
 
     return result
   }, [messages, stepRanges, steps])
-
+  const showContexts = useRenderModeStore((state) => state.renderMode === "developer")
   const renderedSections = useMemo(() => {
     return sections.map((section) => {
-      const visible = section.messages.filter((msg) => msg.role !== "tool")
+      const visible = section.messages.filter(
+        (msg) => msg.role !== "tool" && (showContexts || msg.kind !== "context"),
+      )
       const groups = groupMessagesByLoop(visible)
       const step = section.stepIndex != null ? steps[section.stepIndex] : null
       return { ...section, groups, step }
     })
-  }, [sections, steps])
+  }, [sections, showContexts, steps])
 
   useEffect(() => {
     if (scrollToStep == null) return

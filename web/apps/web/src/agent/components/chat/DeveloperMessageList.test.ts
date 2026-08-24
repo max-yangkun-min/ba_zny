@@ -1,5 +1,67 @@
-import { describe, expect, it } from "vitest"
-import { formatDeveloperContent, getDeveloperBlockLabel } from "./DeveloperMessageList"
+// @vitest-environment jsdom
+
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { describe, expect, it, vi } from "vitest"
+import { contextProjectionData } from "@blade-hq/agent-client"
+import type { TurnProjection } from "../../schemas/projection"
+import { DeveloperMessageList, formatDeveloperContent, getDeveloperBlockLabel } from "./DeveloperMessageList"
+
+vi.hoisted(() => {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: (media: string) => ({
+      matches: false,
+      media,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  })
+})
+
+vi.mock("../markdown/MarkdownContent", () => ({
+  MarkdownContent: ({ children }: { children: unknown }) => children,
+}))
+
+vi.mock("./UserMessageBubble", () => ({
+  UserMessageBubble: ({ message }: { message: { content: string } }) => createElement("div", { "data-testid": "user-bubble" }, message.content),
+}))
+
+vi.mock("../../api/payload-logs", () => ({
+  listPayloads: vi.fn().mockResolvedValue([]),
+  getPayload: vi.fn(),
+}))
+
+
+function turn(overrides: Partial<TurnProjection>): TurnProjection {
+  return {
+    id: "turn-1",
+    sequence: 1,
+    turn_id: "turn-1",
+    loop_id: "root",
+    role: "assistant",
+    status: "completed",
+    blocks: [],
+    tool_calls: [],
+    ...overrides,
+  }
+}
+
+function renderDeveloperTurns(turns: TurnProjection[]) {
+  return renderToStaticMarkup(
+    createElement(DeveloperMessageList, {
+      sessionId: "session-1",
+      turns,
+      isViewer: true,
+      isLoadingHistory: false,
+      sessionStatus: "idle",
+    }),
+  )
+}
 
 describe("开发者模式消息块", () => {
   it("使用投影块的真实内容，不伪造展示文本", () => {
@@ -7,5 +69,83 @@ describe("开发者模式消息块", () => {
     expect(formatDeveloperContent(payload)).toContain("实际提示词")
     expect(getDeveloperBlockLabel("tool_result")).toBe("工具结果")
     expect(getDeveloperBlockLabel("system_notification")).toBe("系统通知")
+  })
+
+  it("上下文投影只保留安全展示字段", () => {
+    expect(contextProjectionData({
+      context_kind: "agent-instructions",
+      context_key: "baseline",
+      context_name: "agent-instructions",
+      context_order: 100,
+      context_action: "published",
+      context_revision: "sha256:1",
+      sources: [],
+    })).toMatchObject({ context_kind: "agent-instructions", sources: [] })
+  })
+
+  it("直接显示事件内容并隐藏内部类型标签和重复工具结果", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        id: "context-1",
+        turn_id: "context-1",
+        kind: "context",
+        role: "system",
+        context_kind: "agent-instructions",
+        context_key: "baseline",
+        context_name: "agent-instructions",
+        context_order: 100,
+        context_action: "published",
+        context_revision: "sha256:1",
+        display_title: "项目说明",
+        blocks: [],
+      }),
+      turn({
+        id: "assistant-1",
+        turn_id: "assistant-1",
+        blocks: [
+          { type: "thinking", content: "先分析输入" },
+          { type: "tool_use", content: {}, tool_call_id: "tool-1", tool_name: "Read" },
+          { type: "tool_result", content: "正常", tool_call_id: "tool-1", tool_name: "Read" },
+          { type: "text", content: "最终回复" },
+        ],
+        tool_calls: [{
+          id: "tool-1",
+          tool_name: "Read",
+          display_name: "Read",
+          arguments: JSON.stringify({ description: "检查运行状态" }),
+          status: "done",
+          result: "正常",
+        }],
+      }),
+    ])
+
+    expect(html).toContain("这些说明会帮助智能体理解当前项目和工作要求。")
+    expect(html).toContain("上下文注入: agent_instructions")
+    expect(html).toContain("思考")
+    expect(html).toContain("读取文件")
+    expect(html).toContain("检查运行状态")
+    expect(html).toContain("最终回复")
+    expect(html.indexOf("上下文注入: agent_instructions")).toBeLessThan(html.indexOf("思考"))
+    expect(html.indexOf("思考")).toBeLessThan(html.indexOf("读取文件"))
+    expect(html.indexOf("读取文件")).toBeLessThan(html.indexOf("最终回复"))
+    expect(html).not.toContain(">Think<")
+    expect(html).not.toContain(">Read<")
+    expect(html).not.toContain("工具结果")
+    expect(html.match(/>结果</g)).toHaveLength(1)
+    expect(html).toContain("max-w-3xl")
+  })
+
+  it("用户消息沿用右侧气泡组件", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        id: "user-1",
+        turn_id: "user-1",
+        role: "user",
+        blocks: [{ type: "text", content: "请分析这份报告" }],
+      }),
+    ])
+
+    expect(html).toContain('data-testid="user-bubble"')
+    expect(html).toContain("请分析这份报告")
   })
 })

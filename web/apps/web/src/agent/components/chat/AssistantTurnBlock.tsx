@@ -47,6 +47,7 @@ import {
   getPersistentAskUserQuestions,
   toolCallAnswered,
 } from "./assistant-turn-questions"
+import { useRenderModeStore } from "../../../stores/render-mode-store"
 
 export { collectTurnMessages, getPersistentAskUserQuestions } from "./assistant-turn-questions"
 
@@ -336,6 +337,7 @@ function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
   return items
 }
 
+
 // 与 packages/agent-react 的同名同签名函数保持一致。
 function executionToolTypeLabel(toolCall: ToolCallInfo) {
   switch (formatToolName(toolCall.name)) {
@@ -367,8 +369,6 @@ function executionToolTypeLabel(toolCall: ToolCallInfo) {
       return toolCall.display_name?.trim() || "执行步骤"
   }
 }
-
-// 与 packages/agent-react 的同名同签名函数保持一致：只显示业务意图，不暴露工具名和 JSON。
 function executionToolIntent(toolCall: ToolCallInfo) {
   const normalizedName = formatToolName(toolCall.name)
   let args: Record<string, unknown> | null = null
@@ -407,7 +407,6 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
     "size-3.5 shrink-0",
     failed ? "text-[hsl(var(--destructive))]" : "text-[hsl(var(--muted-foreground))]",
   )
-
   const icon = toolCall.status === "pending"
     ? <Loader2 className={cn(iconClass, "animate-spin")} aria-hidden="true" />
     : toolCall.status === "error"
@@ -422,31 +421,36 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
               ? <FilePenLine className={iconClass} aria-hidden="true" />
               : normalizedName === "Read" || normalizedName === "ReadSkill"
                 ? <BookOpen className={iconClass} aria-hidden="true" />
-                : normalizedName === "Grep" ||
-                    normalizedName === "Glob" ||
-                    normalizedName === "search_skills"
+                : normalizedName === "Grep" || normalizedName === "Glob" || normalizedName === "search_skills"
                   ? <Search className={iconClass} aria-hidden="true" />
                   : normalizedName === "get_skill_content"
                     ? <BookOpen className={iconClass} aria-hidden="true" />
-                  : normalizedName === "Agent"
-                    ? <Bot className={iconClass} aria-hidden="true" />
-                    : <Wrench className={iconClass} aria-hidden="true" />
-
+                    : normalizedName === "Agent"
+                      ? <Bot className={iconClass} aria-hidden="true" />
+                      : <Wrench className={iconClass} aria-hidden="true" />
   return (
-    <div
-      data-testid="execution-tool-intent"
-      className={cn(
-        "flex min-w-0 items-center gap-1 py-1.5 text-xs leading-[22px]",
-        failed
-          ? "text-[hsl(var(--destructive))]"
-          : "text-[hsl(var(--muted-foreground))]",
-      )}
-      title={label}
-    >
-      {icon}
-      <span className="min-w-0 truncate">{label}</span>
-    </div>
+    <details className="group border-b border-[hsl(var(--border)/0.35)] py-1.5 last:border-b-0">
+      <summary className="flex cursor-pointer list-none items-center gap-1 text-xs leading-[22px] text-[hsl(var(--muted-foreground))] [&::-webkit-details-marker]:hidden">
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
+      </summary>
+      <div className="mt-1 pl-5 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+        <div className="font-medium text-[hsl(var(--foreground))]">参数</div>
+        <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono">{formatArgs(toolCall.arguments)}</pre>
+        {toolCall.result != null ? <>
+          <div className="mt-2 font-medium text-[hsl(var(--foreground))]">结果</div>
+          <pre className="mt-1 max-h-96 overflow-auto whitespace-pre-wrap break-words font-mono">{typeof toolCall.result === "string" ? toolCall.result : JSON.stringify(toolCall.result, null, 2)}</pre>
+        </> : null}
+      </div>
+    </details>
   )
+}
+function formatArgs(args: string): string {
+  try {
+    return JSON.stringify(JSON.parse(args), null, 2)
+  } catch {
+    return args
+  }
 }
 
 function AssistantTurnBlockBase({
@@ -828,6 +832,7 @@ function AssistantMessages({
   hideMessageContentFor?: ChatMessage | null
   customization?: ChatViewCustomization
 }) {
+  const isDeveloperMode = useRenderModeStore((state) => state.renderMode === "developer")
   const latestReasoningIndex = isStreaming
     ? findLatestReasoningMessageIndex(messages)
     : -1
@@ -837,7 +842,8 @@ function AssistantMessages({
       ? (() => {
           const isStreamingLastMessage = isStreaming && index === messages.length - 1
           const reasoning = message.reasoning
-          const showReasoning = !!reasoning && (!isStreaming || index === latestReasoningIndex)
+          const showReasoning =
+            !!reasoning && (isDeveloperMode || (isStreaming && index === latestReasoningIndex))
           const toolCalls = (message.tool_calls ?? []).filter(
             (toolCall) =>
               !isPlanUpdateTool(toolCall) &&
@@ -917,7 +923,22 @@ function AssistantMessages({
                         customization={customization}
                       />
                     ) : (
-                      <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
+                      <ToolCallBlock
+                        key={toolCall.id}
+                        toolCall={toolCall}
+                        answerData={askAnswers?.[toolCall.id]}
+                        onAnswer={onAnswer}
+                        answered={toolCallAnswered(
+                          toolCall,
+                          sessionStatus,
+                          askAnswers?.[toolCall.id],
+                        )}
+                        sessionId={sessionId}
+                        sessionStatus={sessionStatus}
+                        level={level}
+                        turnBlocks={message.blocks}
+                        customization={customization}
+                      />
                     )
                   })}
                 </div>
@@ -992,7 +1013,19 @@ function CompactToolGroupBlock({
             customization={customization}
           />
         ) : (
-          <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
+          <ToolCallBlock
+            key={toolCall.id}
+            toolCall={toolCall}
+            answerData={askAnswers?.[toolCall.id]}
+            onAnswer={onAnswer}
+            answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
+            sessionId={sessionId}
+            sessionStatus={sessionStatus}
+            level={level}
+            turnBlocks={turnBlocks}
+            reasoning={undefined}
+            customization={customization}
+          />
         )
       })}
       {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}

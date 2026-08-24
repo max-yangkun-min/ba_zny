@@ -5,6 +5,7 @@ import {
 import { ChevronDown, Layers3 } from "lucide-react"
 
 export function ContextCard({ context }: { context: ContextProjectionData }) {
+
   const display = getContextDisplayState(context)
   return (
     <details className="group overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-sm">

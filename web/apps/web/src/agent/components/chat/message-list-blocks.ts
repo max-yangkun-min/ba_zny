@@ -81,20 +81,23 @@ export function buildMessageListBlocks({
   messages,
   agentLoopNames,
   sessionIsStreaming,
+  showContexts = true,
 }: {
   messages: ChatMessage[]
   agentLoopNames: ReadonlySet<string>
   sessionIsStreaming: boolean
+  showContexts?: boolean
 }): RenderBlock[] {
   const visible = messages.filter((message) => {
     const loopName = message.loop_name ?? "root"
     if (loopName !== "root") return false
     if (agentLoopNames.has(loopName)) return false
     if (isHiddenInternalMessage(message)) return false
-    if (message.kind === "context") return Boolean(message.context)
+    if (message.kind === "context") return showContexts && Boolean(message.context)
     if (message.kind === "compaction") return true
     return message.role !== "tool" || getPlanningDividerKind(message) !== null
   })
+
 
   const blocks: RenderBlock[] = []
   let assistantBuffer: ChatMessage[] = []

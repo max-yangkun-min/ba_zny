@@ -7,6 +7,7 @@ import { ShipAttackRootMessage } from "../ShipAttackRootMessage"
 import type { StepMessageRange } from "../hooks/use-message-step-map"
 import type { StepInfo } from "../store"
 import { useShipAttackStore } from "../store"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 
 interface Props {
   sessionId?: string
@@ -82,15 +83,17 @@ export function SteppedMessageView({
     return result
   }, [messages, stepRanges, steps])
 
-  // Compute grouped render data for each section
+  const showContexts = useRenderModeStore((state) => state.renderMode === "developer")
   const renderedSections = useMemo(() => {
     return sections.map((section) => {
-      const visible = section.messages.filter((msg) => msg.role !== "tool")
+      const visible = section.messages.filter(
+        (msg) => msg.role !== "tool" && (showContexts || msg.kind !== "context"),
+      )
       const groups = groupMessagesByLoop(visible)
       const step = section.stepIndex != null ? steps[section.stepIndex] : null
       return { ...section, groups, step }
     })
-  }, [sections, steps])
+  }, [sections, showContexts, steps])
 
   // Click step → scroll to section
   useEffect(() => {

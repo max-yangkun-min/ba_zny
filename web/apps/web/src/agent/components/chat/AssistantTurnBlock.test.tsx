@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
+import { useRenderModeStore } from "../../../stores/render-mode-store"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import {
   AssistantTurnBlock,
@@ -87,7 +88,7 @@ describe("AssistantTurnBlock 流式思考", () => {
     expect(html).toContain("正在思考")
   })
 
-  it("流式结束后详细模式仍展示全部思考", () => {
+  it("执行结束后常规模式不显示已思考", () => {
     const completedMessages = messages.map((message) => ({
       ...message,
       status: "completed" as const,
@@ -101,7 +102,7 @@ describe("AssistantTurnBlock 流式思考", () => {
       />,
     )
 
-    expect(html.match(/>已思考</g)).toHaveLength(2)
+    expect(html).not.toContain("已思考")
   })
 
   it("展开的流式子智能体也只展示最新思考", () => {
@@ -250,7 +251,8 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('title="结果报告.pdf"')
   })
 
-  it("forceExpanded 展开执行过程详情", () => {
+  it("常规模式只显示行为图标", () => {
+    act(() => useRenderModeStore.getState().setRenderMode("normal"))
     const html = renderToStaticMarkup(
       <AssistantTurnBlock
         turnKey="execution-expanded"
@@ -260,33 +262,47 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("已思考")
-    expect(html).toContain("命令执行：分析订单数据")
-    expect(html).not.toContain(">参数<")
+    expect(html).not.toContain("已思考")
+    expect(html).not.toContain("命令执行：分析订单数据")
     expect(html).toContain('aria-expanded="true"')
   })
+  it("常规组件始终使用行为图标，不承担开发者时间线", () => {
+    act(() => useRenderModeStore.getState().setRenderMode("developer"))
+    try {
+      const html = renderToStaticMarkup(
+        <AssistantTurnBlock
+          turnKey="execution-expanded-developer"
+          sessionId="execution-session-expanded-developer"
+          messages={completedMessages}
+          forceExpanded
+        />,
+      )
+      expect(html).not.toContain("已思考")
+      expect(html).not.toContain("命令执行：分析订单数据")
+    } finally {
+      act(() => useRenderModeStore.getState().setRenderMode("normal"))
+    }
+  })
 
-  it("消息级失败默认展开执行详情", () => {
+  it("失败详情不显示已思考标签", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock
         turnKey="execution-message-failed"
         sessionId="execution-message-failed-session"
-        messages={[
-          {
-            role: "assistant",
-            content: "保留的部分回复",
-            reasoning: "失败前的执行过程",
-            entry_id: "execution-message-failed-1",
-            status: "failed",
-          },
-        ]}
+        messages={[{
+          role: "assistant",
+          content: "保留的部分回复",
+          reasoning: "失败前的执行过程",
+          entry_id: "execution-message-failed-1",
+          status: "failed",
+        }]}
       />,
     )
 
     expect(html).toContain("执行失败")
     expect(html).toContain("生成失败")
     expect(html).toContain('aria-expanded="true"')
-    expect(html).toContain("已思考")
+    expect(html).not.toContain("已思考")
   })
 
   it("forceExpanded 优先于普通视图记住的折叠状态", () => {
@@ -864,7 +880,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     }
   })
 
-  it("点击摘要展开后显示原有执行详情", () => {
+  it("点击摘要展开后显示图标而非固定工具文字", () => {
     const container = document.createElement("div")
     const root = createRoot(container)
     try {
@@ -883,8 +899,8 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       expect(summary?.getAttribute("aria-expanded")).toBe("false")
       act(() => summary?.click())
       expect(summary?.getAttribute("aria-expanded")).toBe("true")
-      expect(container.textContent).toContain("已思考")
-      expect(container.textContent).toContain("命令执行：分析订单数据")
+      expect(container.textContent).not.toContain("已思考")
+      expect(container.textContent).not.toContain("命令执行：分析订单数据")
     } finally {
       act(() => root.unmount())
     }
@@ -895,14 +911,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       <AssistantTurnBlock
         turnKey="execution-running"
         sessionId="execution-session-running"
-        messages={[
-          {
-            ...completedMessages[0],
-            entry_id: "execution-running-1",
-            status: "streaming",
-            timestamp: "2026-08-21T07:00:00.000Z",
-          },
-        ]}
+        messages={[{ ...completedMessages[0], entry_id: "execution-running-1", status: "streaming" }]}
         isStreaming
       />,
     )
@@ -912,7 +921,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('aria-expanded="true"')
   })
 
-  it("运行中也能真实展开和收起执行过程", () => {
+  it("运行中展开后显示行为图标，不显示固定工具文字", () => {
     const container = document.createElement("div")
     const root = createRoot(container)
     try {
@@ -921,13 +930,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
           <AssistantTurnBlock
             turnKey="execution-running-toggle"
             sessionId="execution-session-running-toggle"
-            messages={[
-              {
-                ...completedMessages[0],
-                entry_id: "execution-running-toggle-1",
-                status: "streaming",
-              },
-            ]}
+            messages={[{ ...completedMessages[0], entry_id: "execution-running-toggle-1", status: "streaming" }]}
             isStreaming
           />,
         )
@@ -936,12 +939,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
         '[data-testid="assistant-execution-summary"]',
       )
       expect(summary?.getAttribute("aria-expanded")).toBe("true")
-      act(() => summary?.click())
-      expect(summary?.getAttribute("aria-expanded")).toBe("false")
-      expect(container.textContent).not.toContain("分析订单数据")
-      act(() => summary?.click())
-      expect(summary?.getAttribute("aria-expanded")).toBe("true")
-      expect(container.textContent).toContain("命令执行：分析订单数据")
+      expect(container.textContent).not.toContain("命令执行：分析订单数据")
       expect(container.textContent).toContain("最终回复仍然可见")
     } finally {
       act(() => root.unmount())

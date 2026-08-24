@@ -40,9 +40,10 @@ interface Props {
 
 export type TurnDisplayMode = "compact" | "detail"
 
-/** 思考折叠块：折叠状态归组件自身，不依赖全局 store。 */
+/** 流式期间显示思考过程；执行完成后不显示“已思考”。 */
 function ThinkingBlock({ reasoning, isStreaming }: { reasoning: string; isStreaming: boolean }) {
   const [open, setOpen] = useState(false)
+  if (!isStreaming) return null
 
   return (
     <div className="blade-chat-thinking text-xs">
@@ -52,7 +53,7 @@ function ThinkingBlock({ reasoning, isStreaming }: { reasoning: string; isStream
         aria-expanded={open}
         className="group/thinking inline-flex items-center gap-1 text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
       >
-        {isStreaming ? <Shimmer className="text-xs">正在思考</Shimmer> : <span>已思考</span>}
+        <Shimmer className="text-xs">正在思考</Shimmer>
         <ChevronRight
           size={14}
           className={cn(
@@ -61,11 +62,11 @@ function ThinkingBlock({ reasoning, isStreaming }: { reasoning: string; isStream
           )}
         />
       </button>
-      {open && (
+      {open ? (
         <div className="mt-1.5 whitespace-pre-wrap text-xs leading-[22px] text-[hsl(var(--muted-foreground))]">
           {reasoning}
         </div>
-      )}
+      ) : null}
     </div>
   )
 }
@@ -217,8 +218,7 @@ function executionSummaryLabel({
   }
   return completedLabel
 }
-
-// 与 apps/web 的同名同签名函数保持一致。
+// 开发者模式之外不需要暴露固定工具类别；常规界面只由行为图标表达差异。
 function executionToolTypeLabel(toolCall: ToolCallInfo) {
   switch (formatToolName(toolCall.name)) {
     case "WebSearch":
@@ -239,12 +239,6 @@ function executionToolTypeLabel(toolCall: ToolCallInfo) {
       return "内容搜索"
     case "Agent":
       return "子任务"
-    case "search_skills":
-      return "技能检索"
-    case "get_skill_content":
-      return "读取技能"
-    case "run_skill_tool":
-      return "执行技能"
     default:
       return toolCall.display_name?.trim() || "执行步骤"
   }
@@ -278,12 +272,8 @@ function executionToolIntent(toolCall: ToolCallInfo) {
   if (normalizedName === "FinishTask") return getString("title")
   return ""
 }
-
 function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
   const normalizedName = formatToolName(toolCall.name)
-  const typeLabel = executionToolTypeLabel(toolCall)
-  const intent = executionToolIntent(toolCall)
-  const label = intent ? `${typeLabel}：${intent}` : typeLabel
   const failed = toolCall.status === "error" || toolCall.status === "cancelled"
   const filePath =
     toolCall.status === "done" &&
@@ -295,7 +285,6 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
     "size-3.5 shrink-0",
     failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
   )
-
   const icon = toolCall.status === "pending"
     ? <Loader2 className={cn(iconClass, "animate-spin")} aria-hidden="true" />
     : toolCall.status === "error"
@@ -308,58 +297,33 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
             ? <Terminal className={iconClass} aria-hidden="true" />
             : normalizedName === "Write" || normalizedName === "Edit" || normalizedName === "MultiEdit"
               ? <FilePenLine className={iconClass} aria-hidden="true" />
-              : normalizedName === "Read" || normalizedName === "ReadSkill"
+              : normalizedName === "Read" || normalizedName === "ReadSkill" || normalizedName === "get_skill_content"
                 ? <BookOpen className={iconClass} aria-hidden="true" />
-                : normalizedName === "Grep" ||
-                    normalizedName === "Glob" ||
-                    normalizedName === "search_skills"
+                : normalizedName === "Grep" || normalizedName === "Glob" || normalizedName === "search_skills"
                   ? <Search className={iconClass} aria-hidden="true" />
-                  : normalizedName === "get_skill_content"
-                    ? <BookOpen className={iconClass} aria-hidden="true" />
                   : normalizedName === "Agent"
                     ? <Bot className={iconClass} aria-hidden="true" />
                     : <Wrench className={iconClass} aria-hidden="true" />
-
   const rowClassName = cn(
     "flex min-w-0 items-center gap-1 py-1.5 text-xs leading-[22px]",
     failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
   )
-
   if (!filePath) {
-    return (
-      <div data-testid="execution-tool-intent" className={rowClassName} title={label}>
-        {icon}
-        <span className="min-w-0 truncate">{label}</span>
-      </div>
-    )
+    return <div data-testid="execution-tool-intent" className={rowClassName}>{icon}</div>
   }
-
   return (
     <div className="min-w-0">
       <button
         type="button"
         data-testid="execution-tool-intent"
         className={cn(rowClassName, "w-full text-left")}
-        title={label}
         aria-expanded={fileOpen}
         onClick={() => setFileOpen((open) => !open)}
       >
         {icon}
-        <span className="min-w-0 truncate">{label}</span>
-        <ChevronRight
-          size={14}
-          className={cn("shrink-0 transition-transform", fileOpen && "rotate-90")}
-          aria-hidden="true"
-        />
+        <ChevronRight size={14} className={cn("shrink-0 transition-transform", fileOpen && "rotate-90")} aria-hidden="true" />
       </button>
-      {fileOpen ? (
-        <div
-          className="ml-[18px] truncate text-xs leading-[22px] text-[hsl(var(--muted-foreground))]"
-          title={filePath}
-        >
-          文件：{filePath}
-        </div>
-      ) : null}
+      {fileOpen ? <div className="ml-[18px] truncate text-xs leading-[22px] text-[hsl(var(--muted-foreground))]" title={filePath}>{filePath}</div> : null}
     </div>
   )
 }
@@ -525,7 +489,7 @@ export function AssistantTurnBlock({
               (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
             )
             const showReasoning =
-              !!message.reasoning && (!isStreaming || index === latestReasoningIndex)
+              !!message.reasoning && isStreaming && index === latestReasoningIndex
 
             return (
               <div
