@@ -372,6 +372,16 @@ def test_bounded_payload_truncates_big_fields():
     assert len(text.encode()) <= 96 * 1024 and "truncated" in text
 
 
+def test_bounded_payload_counts_encoded_bytes_not_chars():
+    # 中文一个字符 3 字节:按字符数截会超限 ~3 倍;且结果必须是合法 JSON
+    text = bounded_payload(
+        {"event_name": "PostToolUse", "tool_input": "汉" * 100_000, "tool_result": "字" * 100_000}
+    )
+    assert len(text.encode("utf-8")) <= 96 * 1024
+    parsed = json.loads(text)  # 不许硬切出非法 JSON
+    assert parsed["event_name"] == "PostToolUse"
+
+
 @pytest.mark.asyncio
 async def test_sandbox_executor_bounds_oversized_event_before_env():
     # env 值有进程/容器上限:executor 必须在放进 BLADE_HOOK_EVENT 前把超大事件截尾
@@ -509,3 +519,74 @@ async def test_run_workflow_agent_rejects_cross_session_run_id(tmp_path: Path):
         max_turns=10,
     )
     assert not ok.is_error and spawned == ["hi"]
+
+
+def _runtime_with_spawn(tmp_path: Path, spawn_fork):
+    return ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=None,
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=spawn_fork,
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_agent_bails_after_finalize(tmp_path: Path):
+    # 还在等信号量的回调不在 forks 里,finalize 的 cancel 够不着——取到号后必须复查终态
+    async def spawn_fork(request):
+        raise AssertionError("run 已结束,不该再派 fork")
+
+    runtime = _runtime_with_spawn(tmp_path, spawn_fork)
+    run = runtime.runs.start("s1", "flow", "tc1")
+    run.context = SimpleNamespace(tool_registry=None)  # type: ignore[assignment]
+    await run.finalize("cancelled")
+
+    result = await runtime.run_workflow_agent(
+        run.run_id, session_id="s1", prompt="late", description="", skill=None, max_turns=10
+    )
+    assert result.is_error and "已结束" in result.output
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_agent_treats_pause_as_error(tmp_path: Path):
+    # 工作流步骤无人值守:paused 不能被当成功回给 harness(工具已排除,这是兜底)
+    async def spawn_fork(request):
+        assert "builtin:AskUserQuestion" in request.exclude_tools
+        return ToolResult(output="waiting", pause={"tool_call_id": "x"})
+
+    runtime = _runtime_with_spawn(tmp_path, spawn_fork)
+    run = runtime.runs.start("s1", "flow", "tc1")
+    run.context = SimpleNamespace(tool_registry=None)  # type: ignore[assignment]
+
+    result = await runtime.run_workflow_agent(
+        run.run_id, session_id="s1", prompt="ask", description="", skill=None, max_turns=10
+    )
+    assert result.is_error and "暂停" in result.output
+
+
+def test_store_keeps_old_plugin_when_projection_fails(store: ResourceStore):
+    # 升级包投影失败(skills/mcp-x 目录与同名 MCP server 冲突)时,旧包和旧投影必须原样保留
+    ok_pkg = store.cache_put("plugins", "demo", "v1", _zip(PLUGIN))
+    store.install("plugins", "demo", "v1", ok_pkg)
+    ns = store.skill_root() / "demo"
+    assert (ns / "greet").is_dir()
+
+    bad_pkg = store.cache_put(
+        "plugins",
+        "demo",
+        "v2",
+        _zip(
+            {
+                "plugin.json": json.dumps({"name": "demo"}),
+                "skills/mcp-time/SKILL.md": "---\nname: mcp-time\n---\nx",
+                "mcp.json": json.dumps({"mcpServers": {"time": {"command": "uvx"}}}),
+            }
+        ),
+    )
+    with pytest.raises(OSError):
+        store.install("plugins", "demo", "v2", bad_pkg)
+    # 旧版本完整存活:digest 还是 v1(下轮对账会重试),投影没被打烂
+    assert store.get("plugins", "demo").digest == "v1"
+    assert (ns / "greet").is_dir()

@@ -144,13 +144,17 @@ class WorkflowRun:
         task.add_done_callback(self.forks.discard)
 
     async def finalize(self, status: str) -> None:
-        """任何退出路径都走这里:先 cancel-and-await 在飞的 fork,再写终态。"""
+        """任何退出路径都走这里:先写终态再 cancel-and-await 在飞的 fork。
+
+        终态必须先落——还卡在信号量上等许可的回调没进 forks,cancel 够不着它们;
+        它们取到号后靠复查 status 自行退出(见 run_workflow_agent)。
+        """
+        self.status = status
         pending = [t for t in self.forks if not t.done()]
         for t in pending:
             t.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-        self.status = status
 
 
 class WorkflowRuns:

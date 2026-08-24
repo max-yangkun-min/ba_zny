@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -558,22 +558,28 @@ class Engine(
         rebind = getattr(self._execution_runtime, "rebind_cached_runtime", None)
         return bool(rebind(session_id)) if callable(rebind) else False
 
+    def set_account_pat_resolver(
+        self, resolver: Callable[[str], Awaitable[str | None]] | None
+    ) -> None:
+        """Server 组合层注入:按 user_id 解析持久 PAT(Host 不得反向依赖 Server)。"""
+        self._account_pat_resolver = resolver
+
     async def _resolve_account_sync_token(self, session_id: str) -> str | None:
         """AccountSync 用:后台/无请求路径触发,不能借聊天轮次里那份临时 token。
 
         ``_resolve_session_registry_token`` 读的是 ``_active_registry_tokens``——那份
         缓存只在一轮 chat 的作用域内存在(见 ``_scoped_registry_token``),AccountSync
         是去抖后台任务,经常在触发它的那轮已经结束后才真正跑,届时缓存早被清空,
-        同步会静默变成空操作。改走 ``get_registry_pat_for_user_async``:按 user_id
-        (不是 session_id)找持久 PAT,没有当次 bearer 也能复用上次同步过的凭据,
-        本来就是为后台路径设计的(见其 docstring)。
+        同步会静默变成空操作。持久 PAT 属于 Server 层的凭据体系,这里只用注入的
+        resolver(见 ``set_account_pat_resolver``);没注入(Host 单独使用)时同步安静跳过。
         """
+        resolver = getattr(self, "_account_pat_resolver", None)
+        if resolver is None:
+            return None
         user_id = self._resolve_session_user_id(session_id)
         if not user_id:
             return None
-        from blade_agent.server.deps import get_registry_pat_for_user_async
-
-        return await get_registry_pat_for_user_async(user_id)
+        return await resolver(user_id)
 
     def _is_daemon_session(self, session_id: str) -> bool:
         sri = getattr(self, "_session_runtime_index", None)

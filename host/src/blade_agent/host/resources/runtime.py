@@ -188,14 +188,24 @@ class ResourceRuntime:
             tool_registry=context.tool_registry,
             max_turns=max(1, min(max_turns, 300)),
             parent_tool_call_id=run.tool_call_id,
-            exclude_tools=frozenset({"fork:Agent", "workflow:run"}),
+            # 工作流步骤是无人值守的:AskUserQuestion 会把子智能体挂成 paused,
+            # 而 harness 只认"完成/失败",暂停会被当成功继续跑——直接不给这个工具。
+            exclude_tools=frozenset({"fork:Agent", "workflow:run", "builtin:AskUserQuestion"}),
             skill_id=skill or None,
         )
         run.forks_started += 1
         async with run.semaphore:
+            # 取号期间 run 可能已被 finalize(取消/超时):cancel 够不着还在等号的
+            # 回调,靠这里复查终态退出,不然它们会在 run 结束后继续派子智能体。
+            if run.status != "running":
+                return ToolResult(output="工作流已结束,步骤取消", is_error=True)
             task = asyncio.create_task(self._spawn_fork(request), name=f"workflow-fork:{run_id}")
             run.register_fork(task)
-            return await task
+            result = await task
+        if result.pause:
+            # 兜底:即便有别的暂停途径,也不能把 paused 当成功回给 harness
+            return ToolResult(output="工作流步骤不支持交互暂停,已按失败处理", is_error=True)
+        return result
 
     async def cancel_session(self, session_id: str) -> None:
         await self.runs.cancel_session(session_id)

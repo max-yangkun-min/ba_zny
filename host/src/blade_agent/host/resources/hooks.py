@@ -67,23 +67,40 @@ def discover_hook_files(store: ResourceStore) -> list[Path]:
     return out
 
 
+_BIG_FIELDS = ("tool_result", "last_text", "tool_input", "message")
+
+
+def _truncate_bytes(s: str, budget: int) -> str:
+    """按 UTF-8 编码字节截断(多字节字符按字符边界丢弃),不是按字符数。"""
+    return s.encode("utf-8")[:budget].decode("utf-8", "ignore") + "…(truncated)"
+
+
 def bounded_payload(event: dict[str, Any]) -> str:
-    """事件 JSON 封顶:先整体试,超限就把大字段截尾直到放得下。"""
+    """事件 JSON 封顶:返回值编码后必定 ≤ 上限,且必定是合法 JSON。
+
+    大字段按编码字节(不是字符数——中文一个字符 3 字节)截尾,预算逐轮减半;
+    仍不够就整个丢掉大字段。绝不做"最后硬切字符串"——那会产出非法 JSON。
+    """
+    limit = LIMITS.hook_payload_bytes
     text = json.dumps(event, ensure_ascii=False)
-    if len(text.encode("utf-8")) <= LIMITS.hook_payload_bytes:
+    if len(text.encode("utf-8")) <= limit:
         return text
     trimmed = dict(event)
-    for key in ("tool_result", "last_text", "tool_input", "message"):
-        value = trimmed.get(key)
-        if value is None:
-            continue
-        s = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        budget = max(1024, LIMITS.hook_payload_bytes // 4)
-        trimmed[key] = s[:budget] + "…(truncated)"
+    budget = limit // 4
+    while budget >= 1024:
+        for key in _BIG_FIELDS:
+            value = trimmed.get(key)
+            if value is None:
+                continue
+            s = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            trimmed[key] = _truncate_bytes(s, budget)
         text = json.dumps(trimmed, ensure_ascii=False)
-        if len(text.encode("utf-8")) <= LIMITS.hook_payload_bytes:
+        if len(text.encode("utf-8")) <= limit:
             return text
-    return text[: LIMITS.hook_payload_bytes]
+        budget //= 2
+    minimal = {k: v for k, v in trimmed.items() if k not in _BIG_FIELDS}
+    minimal["truncated"] = True
+    return json.dumps(minimal, ensure_ascii=False)
 
 
 class SandboxHookExecutor:

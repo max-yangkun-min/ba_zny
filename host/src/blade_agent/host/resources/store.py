@@ -129,18 +129,16 @@ class ResourceStore:
             (tmp / MARKER).write_text(
                 json.dumps({"kind": kind, "name": name, "digest": digest, "source": source}), "utf-8"
             )
+            # 插件投影必须在包目录交换之前完成:投影若失败(如包里同时带
+            # skills/mcp-x 目录和名为 x 的 MCP server 导致 mkdir 冲突),
+            # 旧版本的包目录和技能投影都还原封不动,下轮对账 digest 不命中会重试;
+            # 反过来先换包再投影,失败时旧版已被 _swap_in 丢弃,会话就没插件可用了。
+            if kind == "plugins":
+                self._project_plugin(name, tmp)
             self._swap_in(tmp, target)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
-        if kind == "plugins":
-            try:
-                self._project_plugin(name, target)
-            except BaseException:
-                # 投影失败不能留下"marker 已写 + 投影残缺"的状态:digest 命中会让
-                # 下轮对账永久跳过重装。删掉本次安装,让下轮重试。
-                shutil.rmtree(target, ignore_errors=True)
-                raise
         return Installed(kind, name, digest, source, target)
 
     def uninstall(self, kind: str, name: str) -> None:

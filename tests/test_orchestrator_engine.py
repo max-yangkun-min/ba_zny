@@ -2014,14 +2014,16 @@ async def test_resolve_account_sync_token_is_independent_of_chat_turn_scope(
     session_id = engine.create_session("intent", user_id="u1")
     assert not engine._active_registry_tokens  # 没有任何活跃 chat 轮次
 
+    # 未注入 resolver(Host 单独使用,没有 Server 组合层)时安静跳过,不 import Server
+    assert await engine._resolve_account_sync_token(session_id) is None
+
     calls: list[str] = []
 
-    async def fake_pat(user_id: str, **kwargs) -> str:
+    async def fake_pat(user_id: str) -> str:
         calls.append(user_id)
         return "durable-pat"
 
-    monkeypatch.setattr("blade_agent.server.deps.get_registry_pat_for_user_async", fake_pat)
-
+    engine.set_account_pat_resolver(fake_pat)
     token = await engine._resolve_account_sync_token(session_id)
 
     assert token == "durable-pat" and calls == ["u1"]

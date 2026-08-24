@@ -49,7 +49,7 @@ def _runtime() -> tuple[ResourceRuntime, list[str]]:
 
     async def spawn_fork(request):
         spawned.append(request.prompt)
-        return SimpleNamespace(is_error=False, output="fork ran", metadata={})
+        return SimpleNamespace(is_error=False, output="fork ran", metadata={}, pause=None)
 
     runtime = ResourceRuntime(
         runtime_state_dir=lambda sid: SimpleNamespace(),
