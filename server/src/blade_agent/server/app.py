@@ -523,6 +523,14 @@ def create_app(
         _engine_for_daemon.skill_use_service.set_session_skill_sync(
             lambda sid: sync_session_skills_to_daemon(_engine_for_daemon, sid)
         )
+
+        # 账号对账装/卸插件会改会话技能树投影——daemon 会话的技能树在用户机器上,
+        # 不接这条同步,提示词已宣传的投影技能在远端并不存在,读 SKILL.md 即失败
+        async def _resource_changed_daemon_sync(sid: str, kind: str, name: str, action: str) -> None:
+            del kind, name, action
+            await sync_session_skills_to_daemon(_engine_for_daemon, sid)
+
+        _engine_for_daemon.resources.set_on_change(_resource_changed_daemon_sync)
     mark_startup_stage("socketio_setup")
 
     static_dir = Path(__file__).resolve().parent / "static"

@@ -164,6 +164,8 @@ def test_discover_hook_files_skips_non_list_nested_hooks(store: ResourceStore):
         {"command": 1},
         {"command": "x", "timeout": "60"},
         {"command": "x", "timeout": True},
+        {"command": "x", "timeout": 0},  # wait_for 立刻超时 → 守卫 hook 拿默认 allow,deny 被静默解除
+        {"command": "x", "timeout": -5},
         "not-a-dict",
     ],
 )
@@ -174,6 +176,38 @@ def test_discover_hook_files_rejects_bad_leaf_fields(store: ResourceStore, entry
         json.dumps({"name": "badleaf", "hooks": {"Stop": [{"matcher": "", "hooks": [entry]}]}})
     )
     assert discover_hook_files(store) == []
+
+
+@pytest.mark.parametrize("matcher", ["^(a+)+$", "(bash|read)", "a{1,99}", "a\\d+", "[abc]+"])
+def test_discover_hook_files_rejects_dangerous_matchers(store: ResourceStore, matcher):
+    # 外部 matcher 直接进 re.search 在事件循环上跑:分组/量词嵌套一律拒之门外
+    bad = store.dir("hooks", "redos")
+    bad.mkdir(parents=True)
+    (bad / "hook.json").write_text(
+        json.dumps({"name": "redos", "hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [{"command": "x"}]}]}})
+    )
+    assert discover_hook_files(store) == []
+
+
+def test_discover_hook_files_accepts_conservative_matchers(store: ResourceStore):
+    ok = store.dir("hooks", "safem")
+    ok.mkdir(parents=True)
+    (ok / "hook.json").write_text(
+        json.dumps({"name": "safem", "hooks": {"PreToolUse": [{"matcher": "Bash|mcp2cli:.*", "hooks": [{"command": "x"}]}]}})
+    )
+    assert len(discover_hook_files(store)) == 1
+
+
+def test_store_refuses_to_project_over_manual_namespace(store: ResourceStore):
+    # skills/<plugin>/ 已被用户手工内容占用(无属主标记)时,首次安装同名插件
+    # 不能整命名空间替换把它连根抹掉——账号同步无权静默清除用户内容
+    manual = store.skill_root() / "demo" / "my-skill"
+    manual.mkdir(parents=True)
+    (manual / "SKILL.md").write_text("手工上传的技能")
+    pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    with pytest.raises(PackageError, match="占用"):
+        store.install("plugins", "demo", "d1", pkg)
+    assert (manual / "SKILL.md").read_text() == "手工上传的技能"  # 原样保留
 
 
 def test_store_cache_keeps_only_latest_digest(store: ResourceStore):

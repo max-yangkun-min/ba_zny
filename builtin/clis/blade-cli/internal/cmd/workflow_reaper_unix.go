@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 // armGroupReaper 启动一个独立看门狗进程,兜住"CLI 本身被 SIGKILL"的窗口:
@@ -27,6 +28,9 @@ func armGroupReaper(pgid int) (disarm func()) {
 	script := fmt.Sprintf("if ! read -r line; then kill -9 -%d 2>/dev/null; fi", pgid)
 	reaper := exec.Command("/bin/sh", "-c", script)
 	reaper.Stdin = r
+	// 看门狗必须脱离外层工作流 PGID:docker 取消路径按 PGID 整组 SIGKILL,
+	// 看门狗若同组会跟 CLI 一起死,管道 EOF 就永远没人处理了。
+	reaper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := reaper.Start(); err != nil {
 		_ = r.Close()
 		_ = w.Close()

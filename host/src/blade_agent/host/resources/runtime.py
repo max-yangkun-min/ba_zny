@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import shlex
+import shutil
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -50,15 +52,20 @@ class ResourceRuntime:
         self._env_for = env_for
         self._spawn_fork = spawn_fork
         self._invalidate_skills = invalidate_skills
+        self._on_change = on_change
         self.runs = WorkflowRuns()
 
         async def _changed(session_id: str, kind: str, name: str, action: str) -> None:
             if self._invalidate_skills is not None:
                 self._invalidate_skills(self.store_for(session_id).skill_root())
-            if on_change is not None:
-                await on_change(session_id, kind, name, action)
+            if self._on_change is not None:
+                await self._on_change(session_id, kind, name, action)
 
         self.sync = AccountSync(self.store_for, token_for, on_change=_changed)
+
+    def set_on_change(self, cb: Callable[[str, str, str, str], Awaitable[None]] | None) -> None:
+        """组合层追加变更回调(如 Server 把插件投影同步到 daemon 会话的技能树)。"""
+        self._on_change = cb
 
     # ------------------------------------------------------------ 存储
 
@@ -114,21 +121,35 @@ class ResourceRuntime:
         store = self.store_for(session_id)
         info = next((w for w in discover_workflows(store) if w.name == name), None)
         if info is None:
-            # 可能刚在 Hub 装上还没同步:强制同步一次再找
-            await self.sync.run_now(session_id)
+            # 可能刚在 Hub 装上还没同步:给后台同步一个有界的机会(≤5s),
+            # 不把 Hub 的完整超时(20s+逐包下载)搬进用户等待路径——超时/失败
+            # 都返回可重试提示,同步继续在后台走。
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(self._ensure_synced(session_id)), timeout=5)
             info = next((w for w in discover_workflows(store) if w.name == name), None)
         if info is None:
             names = ", ".join(w.name for w in discover_workflows(store)) or "(无)"
-            return ToolResult(output=f"工作流「{name}」未安装。已安装: {names}", is_error=True)
+            return ToolResult(
+                output=f"工作流「{name}」尚未同步到本地。已安装: {names}。若刚在 Hub 安装,请稍候几秒重试。",
+                is_error=True,
+            )
         runtime = self._execution_runtime
         if not isinstance(runtime, CommandRunner):
             return ToolResult(output="当前运行时不支持执行工作流", is_error=True)
 
-        # harness 随运行写入工作流目录(与 bh 编译器词表锁步)
-        (info.path / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
-        display_dir = self._display_path(session_id) / "workflows" / name
         run = self.runs.start(session_id, name, context.tool_call_id)
         run.context = context  # fork 回调复用同一工具调用上下文
+        # 每次运行从不可变快照执行:后台对账可能在长工作流运行中途对
+        # workflows/<name> 做换目录/删除,main.py 跑到一半 import/读文件就断了。
+        snapshot = info.path.parent / f".run-{run.run_id}"
+        try:
+            shutil.copytree(info.path, snapshot, symlinks=False)
+            (snapshot / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
+        except OSError as exc:
+            self.runs.finish(run)
+            shutil.rmtree(snapshot, ignore_errors=True)
+            return ToolResult(output=f"工作流「{name}」快照失败: {exc}", is_error=True)
+        display_dir = self._display_path(session_id) / "workflows" / snapshot.name
         env = {
             **self._env_for(session_id),
             "BLADE_WORKFLOW_RUN_ID": run.run_id,
@@ -147,6 +168,8 @@ class ResourceRuntime:
             await run.finalize("error")
             self.runs.finish(run)
             return ToolResult(output=f"工作流「{name}」执行异常: {exc}", is_error=True)
+        finally:
+            shutil.rmtree(snapshot, ignore_errors=True)
         status = "done" if result.exit_code == 0 else "error"
         await run.finalize(status)
         self.runs.finish(run)
@@ -155,6 +178,9 @@ class ResourceRuntime:
         if result.exit_code != 0:
             return ToolResult(output=f"工作流「{name}」失败 (exit {result.exit_code})。\n{tail}", is_error=True)
         return ToolResult(output=f"工作流「{name}」已完成。\n{tail}", metadata={"workflow_run_id": run.run_id})
+
+    async def _ensure_synced(self, session_id: str) -> None:
+        await self.sync.run_now(session_id)
 
     async def run_workflow_agent(
         self,
@@ -181,16 +207,24 @@ class ResourceRuntime:
             return ToolResult(output=f"工作流子智能体累计超过 {LIMITS.workflow_forks_total}", is_error=True)
         context = run.context
         assert context is not None  # run_workflow 起跑时已回填,走到这里必有
+        # 排除必须落在真正交给子智能体的注册表上——ForkRequest.exclude_tools 只是
+        # 暂停恢复用的元数据,spawn_fork_agent 直接用 tool_registry 列/调工具。
+        excluded = frozenset({"fork:Agent", "workflow:run", "builtin:AskUserQuestion"})
+        registry = context.tool_registry
+        child_registry = registry
+        if registry is not None and hasattr(registry, "subset"):
+            include = set(registry.provider_names()) - {"fork", "workflow"}
+            child_registry = registry.subset(include_providers=include, exclude_tools=set(excluded))
         request = ForkRequest(
             description=description or "工作流步骤",
             prompt=prompt,
             context=context,
-            tool_registry=context.tool_registry,
+            tool_registry=child_registry,
             max_turns=max(1, min(max_turns, 300)),
             parent_tool_call_id=run.tool_call_id,
             # 工作流步骤是无人值守的:AskUserQuestion 会把子智能体挂成 paused,
             # 而 harness 只认"完成/失败",暂停会被当成功继续跑——直接不给这个工具。
-            exclude_tools=frozenset({"fork:Agent", "workflow:run", "builtin:AskUserQuestion"}),
+            exclude_tools=excluded,
             skill_id=skill or None,
         )
         run.forks_started += 1

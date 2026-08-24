@@ -78,7 +78,13 @@ export async function getSlashSuggestions(
   options: SkillSuggestionOptions,
 ): Promise<SkillSuggestionItem[]> {
   const q = query.trim().toLowerCase()
-  const [workflows, skills] = await Promise.all([loadWorkflows(options.sessionId), getSkillSuggestions(query, options)])
+  // 首页路径的工作流列表要打 Hub 代理:Hub 不可达时不能让本地技能陪着白等
+  // 代理的 10s 超时——给工作流 1.5s 预算,超时按空处理,菜单先出技能。
+  const workflowsWithBudget = Promise.race([
+    loadWorkflows(options.sessionId),
+    new Promise<SkillWorkflowSuggestionItem[]>((resolve) => setTimeout(() => resolve([]), 1500)),
+  ])
+  const [workflows, skills] = await Promise.all([workflowsWithBudget, getSkillSuggestions(query, options)])
   const matched = workflows.filter(
     (w) => !q || w.name.toLowerCase().includes(q) || w.displayName.toLowerCase().includes(q) || w.description.toLowerCase().includes(q),
   )

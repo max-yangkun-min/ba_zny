@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shlex
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,18 @@ from .store import ResourceStore
 logger = logging.getLogger(__name__)
 
 EVENTS = ("ChatStart", "SkillStart", "PreToolUse", "PostToolUse", "SkillEnd", "Stop")
+
+# 外部 matcher 只放行保守子集:字面量字符 + | 选择 + * 通配 + 锚点。
+# 没有分组/花括号/反斜杠/加号问号,构不成嵌套量词,回溯必然线性。
+_SAFE_MATCHER_RE = re.compile(r"^[A-Za-z0-9_.:\-|*^$ ]*$")
+
+
+def _compilable(pattern: str) -> bool:
+    try:
+        re.compile(pattern)
+        return True
+    except re.error:
+        return False
 
 
 def discover_hook_files(store: ResourceStore) -> list[Path]:
@@ -52,17 +65,30 @@ def discover_hook_files(store: ResourceStore) -> list[Path]:
                 break
             for g in rules:
                 nested = g.get("hooks") if isinstance(g, dict) else None
-                if not isinstance(nested, list) or not isinstance(g.get("matcher", ""), str):
+                matcher = g.get("matcher", "") if isinstance(g, dict) else None
+                # matcher 会被 HookRunner 直接喂给 re.search 在事件循环上执行:外部包
+                # 只放行"字面量/竖线选择/星号"级别的保守子集,禁掉分组/量词嵌套,
+                # 否则 ^(a+)+$ 这类灾难性回溯能把所有用户的 chat 一起卡死。
+                if (
+                    not isinstance(nested, list)
+                    or not isinstance(matcher, str)
+                    or not _SAFE_MATCHER_RE.fullmatch(matcher)
+                    or not _compilable(matcher)
+                ):
                     malformed = True
                     break
                 for e in nested:
+                    timeout = e.get("timeout", 60) if isinstance(e, dict) else None
                     if (
                         not isinstance(e, dict)
                         or not isinstance(e.get("type", "command"), str)
                         or not isinstance(e.get("command", ""), str)
                         or not isinstance(e.get("module", ""), str)
-                        or not isinstance(e.get("timeout", 60), (int, float))
-                        or isinstance(e.get("timeout", 60), bool)
+                        or not isinstance(timeout, (int, float))
+                        or isinstance(timeout, bool)
+                        # timeout ≤ 0 会让 wait_for 在命令执行前就超时,守卫 hook
+                        # 拿默认 allow —— 等于一个"合法 JSON"就能静默解除 deny 规则
+                        or not timeout > 0
                     ):
                         malformed = True
                         break

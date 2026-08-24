@@ -174,6 +174,13 @@ class ResourceStore:
     def _project_plugin(self, plugin: str, package: Path) -> None:
         """插件的 skills/ 与 mcp.json 投影为 ``skills/<plugin>/…``,整命名空间替换。"""
         ns = self.skill_root() / plugin
+        if ns.is_dir():
+            marker = ns / OWNER_MARKER
+            owned = marker.is_file() and marker.read_text("utf-8") == plugin
+            if not owned:
+                # 命名空间已存在且不带本插件的属主标记 = 用户手工放置的技能目录。
+                # 整命名空间替换会把它连根抹掉——账号同步不允许静默清除用户内容,拒绝安装。
+                raise PackageError(f"技能目录 {plugin}/ 已被非插件内容占用,拒绝投影覆盖")
         tmp = ns.parent / f".{plugin}.{uuid.uuid4().hex}.tmp"
         tmp.mkdir(parents=True, exist_ok=True)
         try:

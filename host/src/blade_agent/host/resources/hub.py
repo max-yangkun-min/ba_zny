@@ -48,13 +48,26 @@ class HubClient:
         if resp.status_code != 200:
             raise HubError(f"GET /api/registry/installed → {resp.status_code}")
         data = resp.json()
+        # 响应形状也是外部输入:顶层非对象/条目非对象/extras 非对象都要归成 HubError,
+        # 否则 AttributeError/TypeError 不在对账的捕获集里,后台任务直接死掉,
+        # 强制同步还会把异常抛进用户正在等的工具调用。
+        if not isinstance(data, dict):
+            raise HubError("installed 响应顶层不是对象")
         items: list[InstalledItem] = []
         for kind in KINDS:
-            for raw in data.get(kind) or []:
+            rows = data.get(kind) or []
+            if not isinstance(rows, list):
+                raise HubError(f"installed 响应 {kind} 不是列表")
+            for raw in rows:
+                if not isinstance(raw, dict):
+                    raise HubError(f"installed 响应 {kind} 含非对象条目")
                 name = str(raw.get("name") or "")
                 if not name:
                     continue
-                items.append(InstalledItem(kind, name, str(raw.get("digest") or ""), dict(raw.get("extras") or {})))
+                extras = raw.get("extras") or {}
+                if not isinstance(extras, dict):
+                    raise HubError(f"installed 响应 {kind}/{name} 的 extras 不是对象")
+                items.append(InstalledItem(kind, name, str(raw.get("digest") or ""), dict(extras)))
         return items
 
     async def installed(self) -> list[InstalledItem]:
