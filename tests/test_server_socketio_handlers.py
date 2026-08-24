@@ -2895,7 +2895,7 @@ async def test_subscribe_batch_replays_only_running_owner_event_streams(
             "sessions": [
                 {"session_id": "session01"},
                 {"session_id": "session02"},
-                {"session_id": "session03", "stream_tokens": False},
+                {"session_id": "session03", "internal_stream_tokens": False},
                 {"session_id": "session04", "mode": "status"},
                 {"session_id": "session01"},
             ]

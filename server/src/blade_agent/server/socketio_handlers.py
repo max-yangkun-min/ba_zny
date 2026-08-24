@@ -78,8 +78,8 @@ from blade_agent.server.socket_schemas import (
     ChatAppend,
     ChatCompact,
     ChatStop,
-    SessionSubscribe,
-    SessionSubscribeBatch,
+    InternalSessionSubscribe,
+    InternalSessionSubscribeBatch,
     SessionUnsubscribe,
 )
 from blade_agent.server.workspace_watchers import (
@@ -782,7 +782,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.on("session:subscribe")  # type: ignore[misc]
     async def subscribe(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
         started = time.monotonic()
-        payload = await validate_socket_payload(sio, sid, SessionSubscribe, data)
+        payload = await validate_socket_payload(sio, sid, InternalSessionSubscribe, data)
         if payload is None:
             return
         session_id = payload.session_id
@@ -875,11 +875,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         already_subscribed = room in set(sio.rooms(sid))
         if active_bridge is not None and not already_subscribed:
             await active_bridge.replay_and_subscribe(
-                sid, room, stream_tokens=payload.stream_tokens
+                sid, room, stream_tokens=payload.internal_stream_tokens
             )
         else:
             await sio.enter_room(sid, room)
-            if payload.stream_tokens:
+            if payload.internal_stream_tokens:
                 await sio.enter_room(sid, overlay_room)
             else:
                 await sio.leave_room(sid, overlay_room)
@@ -917,7 +917,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("session:subscribe_batch")  # type: ignore[misc]
     async def subscribe_batch(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
-        payload = await validate_socket_payload(sio, sid, SessionSubscribeBatch, data)
+        payload = await validate_socket_payload(sio, sid, InternalSessionSubscribeBatch, data)
         if payload is None:
             return
         bg = get_background_sessions()
@@ -928,7 +928,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         local_task_tails: dict[str, asyncio.Task[None]] = {}
 
         async def subscribe_local(
-            index: int, item: SessionSubscribe, owner_service_url: str | None
+            index: int, item: InternalSessionSubscribe, owner_service_url: str | None
         ) -> None:
             session_id = item.session_id
             log_socket_session_route(
@@ -962,10 +962,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 is_running = session_id in current_bg and not current_bg[session_id].done()
                 active_bridge = _active_socket_bridges.get(session_id) if is_running and access_level == "owner" else None
                 if active_bridge is not None and not already_done:
-                    await active_bridge.replay_and_subscribe(sid, room, stream_tokens=item.stream_tokens)
+                    await active_bridge.replay_and_subscribe(
+                        sid,
+                        room,
+                        stream_tokens=item.internal_stream_tokens,
+                    )
                 else:
                     await sio.enter_room(sid, room)
-                    if item.stream_tokens:
+                    if item.internal_stream_tokens:
                         await sio.enter_room(sid, overlay_room)
                     else:
                         await sio.leave_room(sid, overlay_room)
@@ -1006,7 +1010,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
             async def run_in_session_order(
                 item_index: int = index,
-                session_item: SessionSubscribe = item,
+                session_item: InternalSessionSubscribe = item,
                 predecessor: asyncio.Task[None] | None = previous_task,
                 local_owner_service_url: str | None = owner_service_url,
             ) -> None:

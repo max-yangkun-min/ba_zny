@@ -189,7 +189,6 @@ export class HeadlessResource {
       socket.emit("session:subscribe", {
         session_id,
         event_format: "raw",
-        stream_tokens: this.client.options.streamTokens !== false,
       })
       socket.emit(
         "chat:send",

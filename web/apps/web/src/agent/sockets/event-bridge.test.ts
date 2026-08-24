@@ -644,9 +644,10 @@ describe("AgentSocket session room switching", () => {
     })
   })
 
-  it("切到轻量模式后为当前会话重新订阅无 token 事件", async () => {
+  it("切到轻量模式后重订阅无 token 事件并在 socket 重建后保留", async () => {
     const timedEmits = vi.fn()
-    const agentSocket = new AgentSocket(fakeClient(async () => [], false, timedEmits))
+    const client = fakeClient(async () => [], false, timedEmits)
+    const agentSocket = new AgentSocket(client)
 
     agentSocket.subscribe("session-lite")
     await vi.waitFor(() =>
@@ -654,23 +655,33 @@ describe("AgentSocket session room switching", () => {
         timedEmits.mock.calls.some(
           ([event, payload]) =>
             event === "session:subscribe" &&
-            (payload as { stream_tokens?: boolean }).stream_tokens === true,
+            (payload as { internal_stream_tokens?: boolean }).internal_stream_tokens === true,
         ),
       ).toBe(true),
     )
 
     agentSocket.setStreamTokens(false)
 
-    expect((agentSocket as unknown as { client: BladeClient }).client.options.streamTokens).toBe(
-      false,
+    await vi.waitFor(() =>
+      expect(
+        timedEmits.mock.calls.some(
+          ([event, payload]) =>
+            event === "session:subscribe" &&
+            (payload as { internal_stream_tokens?: boolean }).internal_stream_tokens === false,
+        ),
+      ).toBe(true),
     )
+
+    timedEmits.mockClear()
+    const rebuiltSocket = new AgentSocket(client)
+    rebuiltSocket.subscribe("session-after-rebuild")
 
     await vi.waitFor(() =>
       expect(
         timedEmits.mock.calls.some(
           ([event, payload]) =>
             event === "session:subscribe" &&
-            (payload as { stream_tokens?: boolean }).stream_tokens === false,
+            (payload as { internal_stream_tokens?: boolean }).internal_stream_tokens === false,
         ),
       ).toBe(true),
     )
@@ -689,7 +700,7 @@ describe("AgentSocket session room switching", () => {
         timedEmits.mock.calls.some(
           ([event, payload]) =>
             event === "session:subscribe" &&
-            (payload as { stream_tokens?: boolean }).stream_tokens === true,
+            (payload as { internal_stream_tokens?: boolean }).internal_stream_tokens === true,
         ),
       ).toBe(true),
     )
@@ -701,7 +712,7 @@ describe("AgentSocket session room switching", () => {
       timedEmits.mock.calls.some(
         ([event, payload]) =>
           event === "session:subscribe" &&
-          (payload as { stream_tokens?: boolean }).stream_tokens === false,
+          (payload as { internal_stream_tokens?: boolean }).internal_stream_tokens === false,
       ),
     ).toBe(false)
 
@@ -715,7 +726,7 @@ describe("AgentSocket session room switching", () => {
         timedEmits.mock.calls.some(
           ([event, payload]) =>
             event === "session:subscribe" &&
-            (payload as { stream_tokens?: boolean }).stream_tokens === false,
+            (payload as { internal_stream_tokens?: boolean }).internal_stream_tokens === false,
         ),
       ).toBe(true),
     )
@@ -725,8 +736,8 @@ describe("AgentSocket session room switching", () => {
     const timedEmits = vi.fn()
     const handlers = new Map<string, (...args: unknown[]) => void>()
     const client = fakeClient(async () => [], false, timedEmits, handlers)
-    client.options.streamTokens = false
     const agentSocket = new AgentSocket(client)
+    agentSocket.setStreamTokens(false)
 
     agentSocket.subscribe("session-lite")
     await vi.waitFor(() =>
@@ -735,7 +746,7 @@ describe("AgentSocket session room switching", () => {
           ([event, payload]) =>
             event === "session:subscribe" &&
             (payload as { session_id?: string }).session_id === "session-lite" &&
-            (payload as { stream_tokens?: boolean }).stream_tokens === false,
+            (payload as { internal_stream_tokens?: boolean }).internal_stream_tokens === false,
         ),
       ).toBe(true),
     )
@@ -750,7 +761,7 @@ describe("AgentSocket session room switching", () => {
           ([event, payload]) =>
             event === "session:subscribe" &&
             (payload as { session_id?: string }).session_id === "session-full" &&
-            (payload as { stream_tokens?: boolean }).stream_tokens === true,
+            (payload as { internal_stream_tokens?: boolean }).internal_stream_tokens === true,
         ),
       ).toBe(true),
     )

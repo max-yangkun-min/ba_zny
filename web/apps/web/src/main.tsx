@@ -63,10 +63,8 @@ const queryClient = new QueryClient({
 
 ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
 
-const client = bootstrapBladeClient({
-  baseUrl: currentBackendUrl,
-  streamTokens: useRenderModeStore.getState().renderMode !== "lite",
-})
+const client = bootstrapBladeClient({ baseUrl: currentBackendUrl })
+getSocket().setStreamTokens(useRenderModeStore.getState().renderMode !== "lite")
 
 useRenderModeStore.subscribe((state, previous) => {
   if (state.renderMode === previous.renderMode) return

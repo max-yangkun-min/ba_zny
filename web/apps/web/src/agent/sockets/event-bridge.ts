@@ -564,6 +564,8 @@ function buildToolBridgeDeliveryKey(sessionId: string, turn: TurnProjection, blo
   return [sessionId, block.tool_call_id ?? turn.id, action, payloadKey].join("\u0000")
 }
 
+const internalStreamTokenPreferences = new WeakMap<BladeClient, boolean>()
+
 export class AgentSocket {
   // The protocol socket is strongly typed in client/socket.ts; this bridge accepts
   // legacy event payloads while stores finish moving to generated payload shapes.
@@ -593,7 +595,7 @@ export class AgentSocket {
   private desiredStreamTokens: boolean
 
   constructor(private client: BladeClient) {
-    this.streamTokens = client.options.streamTokens !== false
+    this.streamTokens = internalStreamTokenPreferences.get(client) ?? true
     this.desiredStreamTokens = this.streamTokens
     this.socket = client.socket()
     this._bindStoreHandlers()
@@ -1708,7 +1710,7 @@ export class AgentSocket {
         {
           session_id: sessionId,
           event_format: "raw",
-          stream_tokens: requestedStreamTokens,
+          internal_stream_tokens: requestedStreamTokens,
         },
         (err: Error | null, response?: { ok?: boolean; message?: string; is_running?: boolean }) => {
           if (err) {
@@ -1783,8 +1785,8 @@ export class AgentSocket {
   setStreamTokens(streamTokens: boolean) {
     if (this.desiredStreamTokens === streamTokens) return
     this.desiredStreamTokens = streamTokens
-    // setBaseUrl 会重建 AgentSocket；同步回 client 让新实例沿用当前模式。
-    this.client.options.streamTokens = streamTokens
+    // setBaseUrl 会为同一个 client 重建 AgentSocket；内部偏好不进入公共 SDK options。
+    internalStreamTokenPreferences.set(this.client, streamTokens)
     const sessionId = this.subscribedSession
     if (!sessionId) {
       this.streamTokens = streamTokens

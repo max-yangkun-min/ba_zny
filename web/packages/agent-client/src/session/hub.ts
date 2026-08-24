@@ -150,7 +150,6 @@ export class SessionHub {
 
   private runtimeFor(): SessionRuntime {
     return {
-      streamTokens: this.client.options?.streamTokens !== false,
       emitEvent: (event, data) => {
         // biome-ignore lint/suspicious/noExplicitAny: 泛化 emit，事件名由调用方保证
         ;(this.client.socket() as any).emit(event, data)

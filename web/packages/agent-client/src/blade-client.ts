@@ -37,8 +37,6 @@ export interface BladeClientOptions {
   tokenStorage?: TokenStorageMode
   fetchImpl?: typeof fetch
   onRefreshSuccess?: () => void | Promise<void>
-  /** 是否订阅逐 token 增量，默认 true。关闭后仍接收完整消息和语义事件。 */
-  streamTokens?: boolean
 }
 
 const REFRESH_PATH = "/api/auth/refresh"

@@ -46,8 +46,30 @@ async def test_owner_subscribe_defaults_to_raw_room(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
-async def test_owner_can_subscribe_without_token_overlay(
+@pytest.mark.parametrize(
+    ("option", "expected_entered", "expected_left"),
+    [
+        (
+            {"internal_stream_tokens": False},
+            [("sid-owner", "session01")],
+            [("sid-owner", token_room("session01"))],
+        ),
+        (
+            {"stream_tokens": False},
+            [
+                ("sid-owner", "session01"),
+                ("sid-owner", token_room("session01")),
+            ],
+            [],
+        ),
+    ],
+    ids=["internal-lite", "legacy-public-falls-back-to-normal"],
+)
+async def test_only_internal_web_can_disable_token_overlay(
     monkeypatch: pytest.MonkeyPatch,
+    option: dict[str, bool],
+    expected_entered: list[tuple[str, str]],
+    expected_left: list[tuple[str, str]],
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
@@ -76,12 +98,13 @@ async def test_owner_can_subscribe_without_token_overlay(
     sio.leave_room = fake_leave_room  # type: ignore[method-assign]
 
     result = await sio.handlers["/"]["session:subscribe"](
-        "sid-owner", {"session_id": "session01", "stream_tokens": False}
+        "sid-owner",
+        {"session_id": "session01", **option},
     )
 
     assert result is not None and result["ok"] is True
-    assert entered_rooms == [("sid-owner", "session01")]
-    assert left_rooms == [("sid-owner", token_room("session01"))]
+    assert entered_rooms == expected_entered
+    assert left_rooms == expected_left
 
 
 @pytest.mark.asyncio

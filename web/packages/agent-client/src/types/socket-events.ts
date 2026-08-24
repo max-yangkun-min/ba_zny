@@ -107,7 +107,6 @@ export namespace SessionSubscribePayloadSchema {
   export type EventFormat = "raw"
   export type AfterSequence = number
   export type Resume = boolean
-  export type StreamTokens = boolean
 
   export interface SessionSubscribePayload {
   session_id: SessionId
@@ -115,7 +114,6 @@ export namespace SessionSubscribePayloadSchema {
   event_format?: EventFormat
   after_sequence?: AfterSequence
   resume?: Resume
-  stream_tokens?: StreamTokens
   [k: string]: unknown
   }
 }
@@ -132,7 +130,6 @@ export namespace SessionSubscribeBatchPayloadSchema {
   export type EventFormat = "raw"
   export type AfterSequence = number
   export type Resume = boolean
-  export type StreamTokens = boolean
 
   export interface SessionSubscribeBatchPayload {
   sessions: Sessions
@@ -144,7 +141,6 @@ export namespace SessionSubscribeBatchPayloadSchema {
   event_format?: EventFormat
   after_sequence?: AfterSequence
   resume?: Resume
-  stream_tokens?: StreamTokens
   [k: string]: unknown
   }
 }

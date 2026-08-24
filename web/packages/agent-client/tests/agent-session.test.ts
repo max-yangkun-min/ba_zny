@@ -225,18 +225,19 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
-  it("streamTokens=false 时订阅不请求 token 增量", async () => {
+  it("旧 streamTokens 配置不再改变普通模式订阅契约", async () => {
     const socket = new FakeSocket()
     const client = Object.assign(makeClient(socket), {
+      // 模拟旧接入方跨版本运行；新公共类型已经不再声明这个字段。
       options: { streamTokens: false },
     })
 
     await new SessionHub(client).connect("s-lite")
 
-    expect(socket.emittedEvents("session:subscribe").at(-1)?.data).toMatchObject({
+    expect(socket.emittedEvents("session:subscribe").at(-1)?.data).toEqual({
       session_id: "s-lite",
       event_format: "raw",
-      stream_tokens: false,
+      resume: true,
     })
   })
 
