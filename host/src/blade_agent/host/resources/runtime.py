@@ -157,10 +157,11 @@ class ResourceRuntime:
             (snapshot / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
 
         # 大包(上限 200MiB/500 文件)的复制/清理都下线程,不卡共享事件循环。
-        # 复制期间持有账号同步的会话锁:对账不能在 copytree 走到一半时换目录/删除,
-        # 否则快照混拼两个版本或平白失败。
+        # 复制期间持磁盘变更窄锁(store_lock):对账不能在 copytree 走到一半时换目录/
+        # 删除;但不能用横跨整轮对账(含 Hub 网络 IO)的会话锁,否则本地工作流要陪
+        # Hub 慢请求白等 20s+。
         async def _copy_under_sync_lock() -> None:
-            async with self.sync.state(session_id).lock:
+            async with self.sync.state(session_id).store_lock:
                 await asyncio.to_thread(_make_snapshot)
 
         snap_fut = asyncio.ensure_future(_copy_under_sync_lock())

@@ -469,6 +469,9 @@ async def spawn_fork_agent(
                 session_id=session_id,
                 loop_name=loop_name,
                 cwd=child_cwd,
+                # 工具与 hook 用同一个动态 cwd:子智能体切了项目后,不能出现
+                # hook 查新目录、Bash/文件工具却仍在旧目录执行的分裂
+                cwd_resolver=_child_hook_cwd,
                 runtime_home=request.context.runtime_home,
                 path_namespace=request.context.path_namespace,
                 max_turns=request.max_turns,

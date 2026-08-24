@@ -37,6 +37,9 @@ class _SessionSync:
     pending: bool = False
     version: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # 只罩磁盘变更(install/uninstall/cache_put)与快照复制的窄锁:
+    # st.lock 横跨整轮对账含 Hub 网络 IO,拿它当快照锁会让本地工作流陪 Hub 等 20s+
+    store_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class AccountSync:
@@ -110,10 +113,11 @@ class AccountSync:
         cancel 时 finally 会在线程还在跑的时候就把 st.io 清掉,cancel() 无从等待;
         await 套 shield,协程取消不传染给线程 future。
         """
-        fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
-        st.io = fut
-        fut.add_done_callback(lambda f: setattr(st, "io", None) if st.io is f else None)
-        return await asyncio.shield(fut)
+        async with st.store_lock:  # 与快照复制互斥,不罩任何网络 IO
+            fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+            st.io = fut
+            fut.add_done_callback(lambda f: setattr(st, "io", None) if st.io is f else None)
+            return await asyncio.shield(fut)
 
     async def _run_guarded(self, session_id: str, *, force: bool = False) -> bool:
         st = self.state(session_id)

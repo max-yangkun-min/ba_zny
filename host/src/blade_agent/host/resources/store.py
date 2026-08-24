@@ -177,8 +177,15 @@ class ResourceStore:
                     n += 1
                 elif p.name.endswith(".old"):
                     # 崩在"旧版已挪走、新版没换上"的窗口:.old 是仅存的 last-good,
-                    # 正式目录不在就换回去,在才删——不能无脑清
-                    name = p.name[1:].split(".", 1)[0]
+                    # 正式目录不在就换回去,在才删——不能无脑清。
+                    # 目录名格式 .{name}.{32hex}.old,而资源名本身允许带点:
+                    # 必须从右侧剥 uuid 段,按第一个点切会把 foo.bar 恢复成 foo
+                    stem = p.name[1 : -len(".old")]
+                    name, _, hexpart = stem.rpartition(".")
+                    if len(hexpart) != 32 or not all(c in "0123456789abcdef" for c in hexpart) or not name:
+                        shutil.rmtree(p, ignore_errors=True)
+                        n += 1
+                        continue
                     target = p.parent / name
                     if target.exists():
                         shutil.rmtree(p, ignore_errors=True)
