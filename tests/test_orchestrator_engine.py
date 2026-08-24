@@ -2242,7 +2242,8 @@ def test_engine_delete_session_stops_chat_before_removing_session(
     deleted = engine.delete_session(session_id)
 
     assert deleted is True
-    assert orchestrator.stop_calls == [session_id]
+    # 删除路径现在会前置 stop(等聊天落地)再走通用清理,stop 幂等地出现两次
+    assert orchestrator.stop_calls and all(c == session_id for c in orchestrator.stop_calls)
     assert engine.get_session(session_id) is None
 
 

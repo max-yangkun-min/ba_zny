@@ -7,6 +7,7 @@ planning 模式的只读 `ReadSkill` 工具同样经 `SkillUseService` 复用本
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -509,40 +510,56 @@ class SkillKernel:
             if isinstance(start.tool_input, dict):
                 tool_args = start.tool_input
 
-        try:
-            await install_skill_deps(meta, skill_dir, rt)
-        except Exception as exc:
-            logger.warning(
-                "skill 依赖安装失败: skill=%s, error=%s", requested_skill_id, exc
-            )
-            # SkillStart 已通过,任何失败出口都要配平 SkillEnd,
-            # 依赖成对事件做审计/清理的 hook 不能被留在半开状态
-            if hook_runner is not None and hook_ctx is not None:
-                with contextlib.suppress(Exception):
-                    await hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), "")
-            return _json_error(
-                f"技能依赖安装失败: "
-                f"{scrub_sandbox_error(str(exc), session_workspace, rt)}"
-            )
+        # SkillStart 已通过:此后任何出口(普通异常、CancelledError、adapter/状态目录/
+        # env 解析等准备步骤的失败)都必须配平 SkillEnd,依赖成对事件做审计/清理/
+        # 在役记账的 hook 不能被留在半开状态。
+        end_balanced = False
 
-        adapter = self._adapter_for(skill_dir)
-        skill_state_dir = self._skill_state_dir(
-            meta,
-            requested_skill_id=requested_skill_id,
-            session_skill_root=session_skill_root,
-        )
-        skill_state_dir.mkdir(parents=True, exist_ok=True)
-        skill_injections: dict[str, Any] = {
-            "_sandbox_type": meta.sandbox_type,
-            "session_dir": str(session_workspace),
-            "skill_state_dir": str(skill_state_dir),
-        }
-        skill_env = (
-            self._env_resolver(context.session_id, meta.skill_id)
-            if self._env_resolver is not None
-            else {}
-        )
+        async def _balance_skill_end() -> None:
+            nonlocal end_balanced
+            if end_balanced or hook_runner is None or hook_ctx is None:
+                end_balanced = True
+                return
+            end_balanced = True
+            fut = asyncio.ensure_future(
+                hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), "")
+            )
+            while not fut.done():  # 取消风暴中也把这次通知发完
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait({fut})
+            with contextlib.suppress(BaseException):
+                fut.result()
+
         try:
+            try:
+                await install_skill_deps(meta, skill_dir, rt)
+            except Exception as exc:
+                logger.warning(
+                    "skill 依赖安装失败: skill=%s, error=%s", requested_skill_id, exc
+                )
+                await _balance_skill_end()
+                return _json_error(
+                    f"技能依赖安装失败: "
+                    f"{scrub_sandbox_error(str(exc), session_workspace, rt)}"
+                )
+
+            adapter = self._adapter_for(skill_dir)
+            skill_state_dir = self._skill_state_dir(
+                meta,
+                requested_skill_id=requested_skill_id,
+                session_skill_root=session_skill_root,
+            )
+            skill_state_dir.mkdir(parents=True, exist_ok=True)
+            skill_injections: dict[str, Any] = {
+                "_sandbox_type": meta.sandbox_type,
+                "session_dir": str(session_workspace),
+                "skill_state_dir": str(skill_state_dir),
+            }
+            skill_env = (
+                self._env_resolver(context.session_id, meta.skill_id)
+                if self._env_resolver is not None
+                else {}
+            )
             result = await adapter.call_tool(
                 tool_local_name,
                 tool_args,
@@ -550,14 +567,11 @@ class SkillKernel:
                 injections=skill_injections,
                 env=skill_env or None,
             )
-        except Exception:
-            # call_tool 按约定应返回 is_error 的 ToolResult 而不是抛异常,但万一抛了,
-            # SkillStart 已经跑过就不能让 SkillEnd 悄悄漏掉——尽力通知一次再往上抛。
-            if hook_runner is not None and hook_ctx is not None:
-                with contextlib.suppress(Exception):
-                    await hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), "")
+        except BaseException:
+            await _balance_skill_end()
             raise
         if hook_runner is not None and hook_ctx is not None:
+            end_balanced = True
             end = await hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), result.output)
             if end.tool_result is not None:
                 result = ToolResult(output=str(end.tool_result), is_error=result.is_error,

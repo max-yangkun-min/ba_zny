@@ -414,6 +414,16 @@ class ChatOrchestrator:
             stopped = True
         return cancel_compaction_task(session_id, self._compaction_tasks) or stopped
 
+    async def stop_and_wait(self, session_id: str) -> None:
+        """取消并等聊天任务真正结束——会话删除必须等到它落地,否则一个正要
+        起工作流的 chat 会在资源清理之后才把工作流跑起来。"""
+        task = self._running_tasks.get(session_id)
+        self.stop(session_id)
+        if task is not None:
+            while not task.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait({task})
+
     def cleanup_session(self, session_id: str) -> None:
         """清理 session 关联的内存状态，由 Engine._cleanup_session_state 调用。"""
         self._workspace_tree_injected_sessions.discard(session_id)
