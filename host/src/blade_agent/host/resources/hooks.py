@@ -41,8 +41,9 @@ def discover_hook_files(store: ResourceStore) -> list[Path]:
         if not isinstance(hooks, dict):
             logger.warning("hook %s 缺少 hooks 段,跳过", item.name)
             continue
-        # 嵌套结构也是外部数据:任何一层形状不对(如 {"hooks": 1})都整包拒掉,
-        # 不能留给 HookRunner 在每轮 chat 构造时抛异常把会话搞瘫。
+        # 嵌套结构也是外部数据:任何一层形状不对(结构或叶子字段,如 {"hooks": 1}
+        # 或 "type": [])都整包拒掉,不能留给 HookRunner 在每轮 chat 构造时抛异常
+        # 把会话搞瘫。
         entries = 0
         malformed = False
         for rules in hooks.values():
@@ -51,8 +52,21 @@ def discover_hook_files(store: ResourceStore) -> list[Path]:
                 break
             for g in rules:
                 nested = g.get("hooks") if isinstance(g, dict) else None
-                if not isinstance(nested, list):
+                if not isinstance(nested, list) or not isinstance(g.get("matcher", ""), str):
                     malformed = True
+                    break
+                for e in nested:
+                    if (
+                        not isinstance(e, dict)
+                        or not isinstance(e.get("type", "command"), str)
+                        or not isinstance(e.get("command", ""), str)
+                        or not isinstance(e.get("module", ""), str)
+                        or not isinstance(e.get("timeout", 60), (int, float))
+                        or isinstance(e.get("timeout", 60), bool)
+                    ):
+                        malformed = True
+                        break
+                if malformed:
                     break
                 entries += len(nested)
             if malformed:

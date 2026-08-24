@@ -157,6 +157,25 @@ def test_discover_hook_files_skips_non_list_nested_hooks(store: ResourceStore):
     assert discover_hook_files(store) == []
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"type": [], "command": "x"},  # type 非字符串 → HookRunner 构造时 frozenset 成员判断 TypeError
+        {"command": 1},
+        {"command": "x", "timeout": "60"},
+        {"command": "x", "timeout": True},
+        "not-a-dict",
+    ],
+)
+def test_discover_hook_files_rejects_bad_leaf_fields(store: ResourceStore, entry):
+    bad = store.dir("hooks", "badleaf")
+    bad.mkdir(parents=True)
+    (bad / "hook.json").write_text(
+        json.dumps({"name": "badleaf", "hooks": {"Stop": [{"matcher": "", "hooks": [entry]}]}})
+    )
+    assert discover_hook_files(store) == []
+
+
 def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
     store.cache_put("hooks", "guard", "a", _zip(HOOK))
     store.cache_put("hooks", "guard", "b", _zip(HOOK))
@@ -434,8 +453,21 @@ def test_discover_workflows_requires_main_py(store: ResourceStore):
     broken = store.dir("workflows", "broken")
     broken.mkdir(parents=True)
     (broken / "workflow.json").write_text(json.dumps({"name": "broken"}))
+    # 合法 JSON 但顶层不是对象:必须像不可读一样跳过,不能 AttributeError 炸掉整个发现
+    toplist = store.dir("workflows", "toplist")
+    toplist.mkdir(parents=True)
+    (toplist / "workflow.json").write_text("[]")
+    (toplist / "main.py").write_text("print(1)")
     found = discover_workflows(store)
     assert [w.name for w in found] == ["flow"] and found[0].display_name == "演示"
+
+
+def test_harness_caps_env_values_by_encoded_bytes():
+    # harness 的 env 封顶必须按 UTF-8 字节算:中文按字符切会超限 ~3 倍,/bin/sh E2BIG
+    ns: dict = {}
+    exec(compile(HARNESS_SOURCE, "blade_workflow.py", "exec"), ns)
+    capped = ns["_cap_env"]("汉" * 65536)
+    assert len(capped.encode("utf-8")) <= 65536
 
 
 def test_harness_source_is_valid_python():

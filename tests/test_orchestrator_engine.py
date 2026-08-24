@@ -1960,6 +1960,44 @@ def test_engine_registers_tool_providers_by_capability(
 
 
 @pytest.mark.asyncio
+async def test_chat_start_hook_deny_blocks_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """ChatStart deny 按 core/hooks.py 的事件语义拦截本轮:reason 直接作为回复,
+    不进 agent loop。之前只记日志继续调 LLM,消息策略 hook 形同虚设。"""
+
+    async def agent_loop_must_not_run(**kwargs: Any):
+        raise AssertionError("deny 后不该进入 agent loop")
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", agent_loop_must_not_run
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        memory_client=FakeMem0Client(),
+    )
+
+    class DenyRunner:
+        has_hooks = True
+
+        async def check_chat_start(self, ctx, message):
+            from blade_agent.core.hooks import HookResult
+
+            return HookResult(decision="deny", reason="工作时间禁止闲聊")
+
+    engine._chat_orchestrator._hook_runner_factory = lambda sid, cwd, llm_hooks: DenyRunner()
+    session_id = engine.create_session("intent")
+
+    result = await engine.chat(session_id, "hello")
+
+    assert "禁止闲聊" in result.output and result.turns_used == 0
+
+
+@pytest.mark.asyncio
 async def test_spawn_fork_threads_session_hook_runner(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

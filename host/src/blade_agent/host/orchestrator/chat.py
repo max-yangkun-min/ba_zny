@@ -1107,7 +1107,8 @@ class ChatOrchestrator:
                 else (HookRunner([], llm_request_hooks=llm_request_hooks) if llm_request_hooks else None)
             )
             if hook_runner is not None and hook_runner.has_hooks and request.message:
-                # ChatStart:通知型(deny 只记日志,不拦截本轮)
+                # ChatStart:deny 按契约(core/hooks.py 事件语义表)拦截本轮,
+                # reason 直接作为回复返回给用户,不进 agent loop。
                 start_ctx = HookContext(
                     history=list(history),
                     session_id=request.session_id,
@@ -1118,7 +1119,13 @@ class ChatOrchestrator:
                     start_ctx, message_text_for_memory(request.message)
                 )
                 if start_result.decision == "deny":
-                    logger.info("ChatStart hook deny(忽略): %s", start_result.reason)
+                    logger.info("ChatStart hook deny: %s", start_result.reason)
+                    from blade_agent.core.runtime.types import AgentLoopResult
+
+                    return AgentLoopResult(
+                        output=start_result.reason or "本条消息被 ChatStart hook 拒绝",
+                        turns_used=0,
+                    )
 
             def _current_tool_cwd() -> str:
                 return self._workspace_context(request.session_id).tool_cwd

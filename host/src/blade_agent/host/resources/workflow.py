@@ -61,8 +61,14 @@ async def agent(prompt, *, description="", skill="", max_turns=60):
     return out.decode("utf-8", "replace").strip()
 
 
+def _cap_env(value):
+    # 按 UTF-8 编码字节封顶(不是字符数——中文 1 字符 3 字节),否则单个 env 条目
+    # 可超过 Linux exec 的单串上限,/bin/sh 直接 E2BIG 起不来
+    return str(value).encode("utf-8")[:65536].decode("utf-8", "ignore")
+
+
 async def sh(command, *, env=None, timeout=300):
-    payload = {"command": command, "env": {k: str(v)[:65536] for k, v in (env or {}).items()}, "timeout": timeout}
+    payload = {"command": command, "env": {k: _cap_env(v) for k, v in (env or {}).items()}, "timeout": timeout}
     proc = await asyncio.create_subprocess_exec(
         _cli(), "workflow", "sh", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
@@ -111,6 +117,11 @@ def discover_workflows(store: ResourceStore) -> list[WorkflowInfo]:
             manifest = json.loads(manifest_path.read_text("utf-8"))
         except (OSError, ValueError) as exc:
             logger.warning("workflow %s 的 workflow.json 不可读,跳过: %s", item.name, exc)
+            continue
+        if not isinstance(manifest, dict):
+            # 合法 JSON 但顶层不是对象(如 []):跟不可读一样跳过,不能让一个坏包
+            # 把列表端点和所有 workflow:run 的发现一起炸掉
+            logger.warning("workflow %s 的 workflow.json 顶层不是对象,跳过", item.name)
             continue
         if not (item.path / "main.py").is_file():
             logger.warning("workflow %s 缺少 main.py,跳过", item.name)
