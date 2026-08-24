@@ -35,6 +35,10 @@ describe("formatToolFileName", () => {
   it("普通文件仍显示文件名", () => {
     expect(formatToolFileName("reports/2026/年度总结.docx")).toBe("年度总结.docx")
   })
+
+  it("Windows 路径也只显示文件名", () => {
+    expect(formatToolFileName("C:\\Users\\reports\\年度总结.docx")).toBe("年度总结.docx")
+  })
 })
 
 describe("getToolDisplayLabel", () => {

@@ -29,12 +29,16 @@ import {
 import { getRenderer } from "./tool-renderers/registry"
 import type { ChatViewCustomization } from "./customization"
 
+export function getFilePreviewName(filePath: string): string {
+  return filePath.split(/[\\/]/).pop() ?? filePath
+}
+
 function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: string }) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
   const resolvedSessionId = sessionId ?? activeSessionId
 
-  const fileName = filePath.split("/").pop() ?? filePath
+  const fileName = getFilePreviewName(filePath)
   const displayLabel = formatToolFileName(filePath)
 
   const handleClick = async () => {
@@ -56,7 +60,7 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
       type="button"
       onClick={handleClick}
       className="flex min-w-0 cursor-pointer items-center gap-1 font-mono text-[hsl(var(--swf-link-text))] hover:underline"
-      title={`预览 ${filePath}`}
+      title={`预览 ${displayLabel}`}
     >
       <span className="truncate">{displayLabel}</span>
     </button>
@@ -350,11 +354,6 @@ export function ToolCallBlock({
             {toolCall.status === "error" ? "（待重试）" : ""}
           </span>
         </button>
-        <ToolFilePreviewAction
-          toolCall={toolCall}
-          sessionId={resolvedSessionId}
-          className="max-w-[50%] text-[hsl(var(--muted-foreground))]"
-        />
         {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
         {typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 && (
           <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">

@@ -239,6 +239,7 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
   const filePath = extractToolFilePath(toolCall) ?? partialFilePath
   const fileName = getFileName(filePath)
   const errorMessage = extractErrorMessage(toolCall.result)
+  const displayErrorMessage = errorMessage ? "文件操作失败" : null
   const checksum = extractChecksum(toolCall.result)
   const description =
     getStringValue(args, "description") ??
@@ -253,6 +254,9 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
       : buildEditPreview(args, rawArguments)
   const resultStr = typeof toolCall.result === "string" ? toolCall.result : null
   const summaryText = resultStr?.trim() && !errorMessage ? resultStr.trim() : null
+  const displaySummaryText = summaryText && toolCall.status !== "error" && toolCall.status !== "cancelled"
+    ? normalizedName === "Write" ? "文件已写入" : "文件已更新"
+    : null
   const followLatest = shouldFollowWritePreview(normalizedName, toolCall.status)
 
   useLayoutEffect(() => {
@@ -269,7 +273,7 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
             {normalizedName === "Write" ? "写入文件" : "编辑文件"}
           </div>
           <div className="truncate font-mono text-[11px] text-[hsl(var(--foreground))]">
-            {filePath ?? fileName}
+            {fileName}
           </div>
         </div>
         {checksum ? (
@@ -285,9 +289,9 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
         </div>
       ) : null}
 
-      {errorMessage ? (
+      {displayErrorMessage ? (
         <div className="rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-3 py-2 text-[11px] text-[hsl(var(--swf-danger))]">
-          {errorMessage}
+          {displayErrorMessage}
         </div>
       ) : null}
 
@@ -332,9 +336,9 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
         </pre>
       </div>
 
-      {summaryText ? (
+      {displaySummaryText ? (
         <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 px-3 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
-          {summaryText}
+          {displaySummaryText}
         </div>
       ) : null}
     </div>

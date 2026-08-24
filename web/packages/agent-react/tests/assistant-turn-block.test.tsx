@@ -109,7 +109,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     },
   ]
 
-  it("默认折叠并始终显示最终回复，点击后展示原有过程", () => {
+  it("默认折叠并始终显示最终回复，普通模式不展示工具文件路径", () => {
     render(<AssistantTurnBlock messages={messages} sessionId="sdk-session" />)
 
     const summary = screen.getByTestId("assistant-execution-summary")
@@ -122,10 +122,8 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.getAttribute("aria-expanded")).toBe("true")
     expect(screen.queryByRole("button", { name: "已思考" })).toBeNull()
     expect(screen.getByText("命令执行：分析订单数据")).toBeTruthy()
-    const fileResult = screen.getByRole("button", { name: "文件处理：批量更新销售报告" })
+    expect(screen.getByText("文件处理：批量更新销售报告")).toBeTruthy()
     expect(screen.queryByText("文件：/workspace/销售报告.md")).toBeNull()
-    fireEvent.click(fileResult)
-    expect(screen.getByText("文件：/workspace/销售报告.md")).toBeTruthy()
     const agentResult = screen.getByRole("button", { name: "子任务：收集竞品信息" })
     expect(screen.queryByText("已完成竞品收集")).toBeNull()
     fireEvent.click(agentResult)

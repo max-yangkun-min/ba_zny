@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest"
-import { resolveAskQuestionState } from "./ToolCallBlock"
+import { getFilePreviewName, resolveAskQuestionState } from "./ToolCallBlock"
+import { getRenderer } from "./tool-renderers/registry"
+import { FileEditRenderer } from "./tool-renderers/FileEditRenderer"
+
+describe("getFilePreviewName", () => {
+  it("Windows 路径传给预览页签时只保留文件名", () => {
+    expect(getFilePreviewName("C:\\Users\\reports\\报告.pdf")).toBe("报告.pdf")
+  })
+})
+
+describe("普通工具详情 renderer", () => {
+  it("MultiEdit 复用隐藏路径的文件编辑详情", () => {
+    expect(getRenderer("MultiEdit")).toBe(FileEditRenderer)
+  })
+})
 
 describe("resolveAskQuestionState", () => {
   it("待作答只看工具状态，不看会话状态", () => {

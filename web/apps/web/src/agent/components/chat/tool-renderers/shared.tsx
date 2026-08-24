@@ -84,7 +84,7 @@ export function extractErrorMessage(value?: unknown): string | null {
 
 export function getFileName(filePath?: string | null): string {
   if (!filePath) return "未命名文件"
-  return filePath.split("/").pop() ?? filePath
+  return filePath.split(/[\\/]/).pop() ?? filePath
 }
 
 export function getCodeLanguage(filePath?: string | null): string | null {

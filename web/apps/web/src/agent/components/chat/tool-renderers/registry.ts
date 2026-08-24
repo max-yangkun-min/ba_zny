@@ -18,6 +18,7 @@ const RENDERERS = new Map<string, ToolRenderer>([
   ["Bash", BashRenderer],
   ["BgBash", BashRenderer],
   ["Edit", FileEditRenderer],
+  ["MultiEdit", FileEditRenderer],
   ["Grep", SearchRenderer],
   ["Glob", SearchRenderer],
   ["Ls", SearchRenderer],

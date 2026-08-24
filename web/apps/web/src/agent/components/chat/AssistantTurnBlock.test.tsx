@@ -8,6 +8,7 @@ import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
 import { useRenderModeStore } from "../../../stores/render-mode-store"
 import { AgentLoopBlock } from "./AgentLoopBlock"
+import { FileEditRenderer } from "./tool-renderers/FileEditRenderer"
 import {
   AssistantTurnBlock,
   defaultTurnDisplayMode,
@@ -653,7 +654,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
 
     expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('title="打开 销售报告"')
-    expect(html).toContain('title="预览 /workspace/销售报告.html"')
+    expect(html).toContain('title="预览 销售报告.html"')
     expect(html).not.toContain("输入资料.md")
     expect(html).not.toContain("未完成报告.html")
   })
@@ -687,7 +688,325 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     )
 
     expect(html).toContain('aria-expanded="false"')
-    expect(html).toContain('title="预览 /workspace/销售报告.md"')
+    expect(html).toContain('title="预览 销售报告.md"')
+  })
+
+  it("普通工具详情只展示文件名，不展示工作区文件路径", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-path-hidden-tool-1",
+          name: "Write",
+          arguments: JSON.stringify({ file_path: "reports/内部报告.md" }),
+          result: "已写入 12 字符到 /workspace/reports/内部报告.md\n并前往 /workspace/reports/内部报告.md 查看",
+          status: "done",
+        }}
+      />,
+    )
+
+    expect(html).toContain("内部报告.md")
+    expect(html).toContain("文件已写入")
+    expect(html).not.toContain("/workspace/内部报告.md")
+  })
+
+  it("取消的文件编辑不显示成功摘要", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-cancelled-1",
+          name: "MultiEdit",
+          arguments: JSON.stringify({ file_path: "/workspace/内部报告.md", edits: [] }),
+          result: "Cancelled by user",
+          status: "cancelled",
+        }}
+      />,
+    )
+
+    expect(html).not.toContain("文件已更新")
+  })
+
+  it("失败的文件编辑只显示文件名，不展示错误中的工作区路径", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-1",
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: "/workspace/内部报告.md" }),
+          result: JSON.stringify({ error: "文件不存在: /workspace/内部报告.md" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("/workspace/内部报告.md")
+  })
+
+  it("失败路径含空格时也完整隐藏目录", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-spaces-1",
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: "Quarterly Reports/内部报告.md" }),
+          result: JSON.stringify({ error: "文件不存在: /workspace/Quarterly Reports/内部报告.md" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("Quarterly Reports")
+    expect(html).not.toContain("/workspace/")
+  })
+
+  it("错误中的建议路径与目标文件不同时也不泄露路径", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-suggested-path-1",
+          name: "Write",
+          arguments: JSON.stringify({ file_path: "/workspace/report.md" }),
+          result: JSON.stringify({ error: "请使用路径: /workspace/PLAN.yaml" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("/workspace/PLAN.yaml")
+  })
+
+  it("同一行的多个错误路径逐个清理并保留修复指引", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-multiple-paths-1",
+          name: "Write",
+          arguments: JSON.stringify({ file_path: "/workspace/report.md" }),
+          result: JSON.stringify({
+            error: "不允许写入: /workspace/report.md。请使用路径: /workspace/PLAN.yaml",
+          }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("/workspace/")
+  })
+
+  it("Windows UNC 错误路径也不泄露网络共享目录", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-unc-1",
+          name: "MultiEdit",
+          arguments: JSON.stringify({ file_path: "\\\\server\\share\\报告.md", edits: [] }),
+          result: JSON.stringify({ error: "文件不存在: \\\\server\\share\\报告.md" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("server\\share")
+  })
+
+  it("规划拒绝中的相对路径也只显示文件名", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-relative-1",
+          name: "Write",
+          arguments: JSON.stringify({ file_path: "reports/report.md" }),
+          result: JSON.stringify({ error: "规划模式不允许写入: reports/report.md" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("reports/")
+  })
+
+  it("含空格的相对路径整体隐藏目录", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-relative-spaces-1",
+          name: "Write",
+          arguments: JSON.stringify({ file_path: "Quarterly Reports/report.md" }),
+          result: JSON.stringify({ error: "规划模式不允许写入: Quarterly Reports/report.md" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("Quarterly Reports")
+  })
+
+  it("路径后的底层失败原因仍保留", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-reason-1",
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: "/workspace/report.md" }),
+          result: JSON.stringify({ error: "open /workspace/report.md: permission denied" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("/workspace/report.md")
+  })
+
+  it.each([
+    ["/workspace/Makefile", "Makefile"],
+    ["C:\\Users\\me\\README", "README"],
+    ["/workspace/report.报告", "report.报告"],
+  ])("无扩展名或非 ASCII 扩展名路径也会隐藏（%s）", (path, fileName) => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: `execution-file-edit-error-name-${fileName}`,
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: path }),
+          result: JSON.stringify({ error: `文件不存在: ${path}: permission denied` }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain(path)
+  })
+
+  it("引号包裹的系统错误路径也会隐藏目录", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-quoted-1",
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: "/workspace/secret/report.md" }),
+          result: JSON.stringify({ error: "[Errno 13] Permission denied: '/workspace/secret/report.md'" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("/workspace/secret/report.md")
+  })
+
+  it("文件名含引号时仍清理外层引号路径", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-quoted-name-1",
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: "/workspace/Client's/report.md" }),
+          result: JSON.stringify({ error: 'Permission denied: "/workspace/Client\'s/report.md"' }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("/workspace/Client")
+  })
+
+  it("无外层引号且文件名含引号时也整体清理路径", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-unquoted-name-1",
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: "/workspace/Client's/report.md" }),
+          result: JSON.stringify({ error: "文件不存在: /workspace/Client's/report.md" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("/workspace/Client")
+  })
+
+  it("相对含引号文件名解析成绝对路径时也隐藏目录", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-relative-quoted-name-1",
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: "Client's report.md" }),
+          result: JSON.stringify({ error: "文件不存在: /workspace/Client's report.md" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("/workspace/")
+  })
+
+  it("父目录含空格且文件名含引号时整体清理解析路径", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-parent-space-1",
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: "Client's report.md" }),
+          result: JSON.stringify({ error: "文件不存在: /home/user/My Workspace/Client's report.md" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain("/home/user/")
+    expect(html).not.toContain("My Workspace")
+  })
+
+  it("带点目录下的无扩展名文件整体隐藏路径", () => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: "execution-file-edit-error-dotted-dir-1",
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: "/workspace/.config/README" }),
+          result: JSON.stringify({ error: "文件不存在: /workspace/.config/README" }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain(".config")
+    expect(html).not.toContain("目标文件README")
+  })
+
+  it.each([
+    ["reports/Makefile", "Makefile"],
+    ["Quarterly Reports/README", "README"],
+  ])("相对目录下的无扩展名文件整体隐藏路径（%s）", (path, fileName) => {
+    const html = renderToStaticMarkup(
+      <FileEditRenderer
+        toolCall={{
+          id: `execution-file-edit-error-relative-no-ext-${fileName}`,
+          name: "Edit",
+          arguments: JSON.stringify({ file_path: path }),
+          result: JSON.stringify({ error: `规划模式不允许写入: ${path}` }),
+          status: "error",
+        }}
+      />,
+    )
+
+    expect(html).toContain("文件操作失败")
+    expect(html).not.toContain(path)
   })
 
   it("展开子智能体时内联结果仍只渲染一次", () => {

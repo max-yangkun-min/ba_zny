@@ -154,7 +154,7 @@ function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false):
 
 
 function formatFileName(filePath: string): string {
-  return filePath.split("/").pop() ?? filePath
+  return filePath.split(/[\\/]/).pop() ?? filePath
 }
 
 /** 技能的入口文件名（registry 认这两个）。 */
