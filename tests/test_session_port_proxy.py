@@ -377,12 +377,12 @@ def test_login_challenge_shows_page_with_login_button_for_browser() -> None:
     assert resp.status_code == 401
     assert resp.media_type == "text/html"
     body = resp.body.decode()
-    assert "访问此页面需要登录" in body
+    assert "访问此页面需要授权" in body
     # 按钮指向 SDK 登录端点,next 被 URL 编码
     assert 'id="login-link" href="/api/auth/login?next=' in body
     assert "window.location.replace" not in body
     assert "%3A" in body and "%2F" in body
-    assert ">登录</a>" in body
+    assert ">点击授权</a>" in body
 
 
 def test_login_challenge_auto_triggers_parent_domain_broker_for_app_subdomain(
@@ -402,7 +402,8 @@ def test_login_challenge_auto_triggers_parent_domain_broker_for_app_subdomain(
     assert resp.status_code == 401
     body = resp.body.decode()
     assert 'id="login-link" href="http://app.ba.test/?redirect=' in body
-    assert "sessionStorage.setItem(key,'1')" in body
+    assert "document.addEventListener('DOMContentLoaded'" in body
+    assert "if(!link){if(tries++<5)window.setTimeout(go,50);return;}" in body
     assert "window.self!==window.top" in body
     assert "link.target='_blank'" in body
     assert "window.location.replace(link.href)" in body
@@ -555,7 +556,7 @@ async def test_proxy_gate_browser_unauth_shows_login_page(
     assert auth is None
     assert challenge is not None and challenge.status_code == 401
     body = challenge.body.decode()
-    assert "访问此页面需要登录" in body
+    assert "访问此页面需要授权" in body
     assert 'href="/api/auth/login?next=' in body
 
 
@@ -581,7 +582,7 @@ async def test_proxy_gate_browser_unauth_keeps_app_subdomain_login_relative(
 
 
 @pytest.mark.asyncio
-async def test_app_auth_root_redirects_to_oauth_when_parent_not_authed(
+async def test_app_auth_root_redirects_to_sdk_login_when_parent_not_authed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.ba.test")
@@ -590,27 +591,6 @@ async def test_app_auth_root_redirects_to_oauth_when_parent_not_authed(
         raise HTTPException(401, "Unauthorized")
 
     monkeypatch.setattr(session_port_proxy, "authenticate_request", _auth)
-    monkeypatch.setattr(
-        session_port_proxy,
-        "get_auth",
-        lambda: SimpleNamespace(
-            config=SimpleNamespace(
-                oauth=SimpleNamespace(
-                    client_id="blade-os",
-                    authorize_path="/oauth/authorize",
-                    deploy_mode="server",
-                    public_endpoint="https://oauth.bladeai.com.cn",
-                ),
-                cookie=SimpleNamespace(
-                    name="blade_session",
-                    refresh_name="blade_refresh",
-                    same_site="lax",
-                    secure=False,
-                    refresh_max_age_seconds=3600,
-                ),
-            )
-        ),
-    )
     request = _make_request(
         path="/",
         query="redirect=http%3A%2F%2F21000-session-test.app.ba.test%2Fdash",
@@ -624,55 +604,32 @@ async def test_app_auth_root_redirects_to_oauth_when_parent_not_authed(
 
     assert response.status_code == 302
     parsed = urlsplit(response.headers["location"])
-    assert f"{parsed.scheme}://{parsed.netloc}{parsed.path}" == (
-        "https://oauth.bladeai.com.cn/oauth/authorize"
-    )
+    assert parsed.path == "/api/auth/login"
     query = parse_qs(parsed.query)
-    assert query["client_id"] == ["blade-os"]
-    assert query["response_type"] == ["code"]
-    assert query["scope"] == ["openid profile email"]
-    assert query["redirect_uri"] == [
+    assert query["next"] == [
         "http://app.ba.test/?redirect=http%3A%2F%2F21000-session-test.app.ba.test%2Fdash"
     ]
-    assert query["state"][0] in request.session["blade_app_auth_state"]
 
 
 @pytest.mark.asyncio
-async def test_app_auth_root_callback_sets_parent_domain_cookie_and_returns_to_app(
+async def test_app_auth_root_existing_session_sets_parent_domain_cookie_and_returns_to_app(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.ba.test")
-    captured: dict[str, object] = {}
 
-    class FakeOidc:
-        async def exchange_code(self, code: str, redirect_uri: str):
-            captured["code"] = code
-            captured["redirect_uri"] = redirect_uri
-            return SimpleNamespace(
-                access_token="jwt.user",
-                refresh_token="refresh.user",
-                expires_in=3600,
-            )
+    async def _auth(_request, *, allow_query_token=False):
+        return AuthenticatedUser(
+            user_id="u1",
+            username="u1",
+            avatar_url=None,
+            token="jwt.user",
+        )
 
-    class FakeVerifier:
-        async def verify(self, token: str):
-            captured["verified_token"] = token
-            return {"sub": "u1"}
-
-    async def _provision(_provisioner, claims):
-        captured["claims"] = claims
-
-    monkeypatch.setattr(session_port_proxy, "call_provision_user", _provision)
-    monkeypatch.setattr(
-        session_port_proxy, "_build_casdoor_claims", lambda claims: claims
-    )
+    monkeypatch.setattr(session_port_proxy, "authenticate_request", _auth)
     monkeypatch.setattr(
         session_port_proxy,
         "get_auth",
         lambda: SimpleNamespace(
-            _oidc=FakeOidc(),
-            _verifier=FakeVerifier(),
-            provisioner=object(),
             config=SimpleNamespace(
                 cookie=SimpleNamespace(
                     name="blade_session",
@@ -686,30 +643,18 @@ async def test_app_auth_root_callback_sets_parent_domain_cookie_and_returns_to_a
     )
     request = _make_request(
         path="/",
-        query="redirect=http%3A%2F%2F21000-session-test.app.ba.test%2Fdash&code=oauth-code&state=s1",
+        query="redirect=http%3A%2F%2F21000-session-test.app.ba.test%2Fdash",
+        headers={"cookie": "blade_refresh=refresh.user"},
         host="app.ba.test",
     )
-    request.session["blade_app_auth_state"] = {
-        "s1": {
-            "redirect": "http://21000-session-test.app.ba.test/dash",
-            "expires_at": 9_999_999_999,
-        }
-    }
 
     response = await session_port_proxy.app_auth_root(
         request,
         "http://21000-session-test.app.ba.test/dash",
-        code="oauth-code",
-        state="s1",
     )
 
     assert response.status_code == 302
     assert response.headers["location"] == "http://21000-session-test.app.ba.test/dash"
-    assert captured["code"] == "oauth-code"
-    assert (
-        captured["redirect_uri"]
-        == "http://app.ba.test/?redirect=http%3A%2F%2F21000-session-test.app.ba.test%2Fdash"
-    )
     set_cookies = [
         value.decode("latin-1")
         for key, value in response.raw_headers
@@ -761,6 +706,85 @@ async def test_app_auth_root_uses_existing_parent_session(
     assert "blade_session=jwt.user" in set_cookie
     assert "Domain=app.ba.test" in set_cookie
     assert "HttpOnly" in set_cookie
+
+
+@pytest.mark.asyncio
+async def test_app_auth_logout_clears_parent_domain_cookies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.ba.test")
+    monkeypatch.setattr(
+        session_port_proxy,
+        "get_auth",
+        lambda: SimpleNamespace(
+            config=SimpleNamespace(
+                cookie=SimpleNamespace(
+                    name="blade_session",
+                    refresh_name="blade_refresh",
+                    same_site="lax",
+                    secure=False,
+                )
+            )
+        ),
+    )
+    request = _make_request(path="/app-auth/logout", host="app.ba.test")
+
+    response = await session_port_proxy.app_auth_logout(request)
+
+    assert response.status_code == 204
+    set_cookies = [
+        value.decode("latin-1")
+        for key, value in response.raw_headers
+        if key.lower() == b"set-cookie"
+    ]
+    assert any(value.startswith("blade_session=") for value in set_cookies)
+    assert any(value.startswith("blade_refresh=") for value in set_cookies)
+    assert all("Domain=app.ba.test" in value for value in set_cookies)
+    assert all("Max-Age=0" in value for value in set_cookies)
+
+
+@pytest.mark.asyncio
+async def test_app_auth_logout_redirects_after_clearing_parent_domain_cookies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.ba.test")
+    monkeypatch.setattr(
+        session_port_proxy,
+        "get_auth",
+        lambda: SimpleNamespace(
+            config=SimpleNamespace(
+                cookie=SimpleNamespace(
+                    name="blade_session",
+                    refresh_name="blade_refresh",
+                    same_site="lax",
+                    secure=False,
+                )
+            )
+        ),
+    )
+    request = _make_request(path="/app-auth/logout", host="app.ba.test")
+
+    response = await session_port_proxy.app_auth_logout(
+        request,
+        "http://21000-session-test.app.ba.test/",
+    )
+
+    assert response.status_code == 302
+    assert response.headers["location"] == "http://21000-session-test.app.ba.test/"
+    assert "Max-Age=0" in response.headers["set-cookie"]
+
+
+@pytest.mark.asyncio
+async def test_app_auth_logout_rejects_open_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.ba.test")
+    request = _make_request(path="/app-auth/logout", host="app.ba.test")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await session_port_proxy.app_auth_logout(request, "http://evil.test/")
+
+    assert exc_info.value.status_code == 400
 
 
 @pytest.mark.asyncio

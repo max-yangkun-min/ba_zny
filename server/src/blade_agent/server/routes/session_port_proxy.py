@@ -7,26 +7,15 @@ import html as html_lib
 import logging
 import os
 import time
-from secrets import token_urlsafe
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import httpx
 import jwt
 import websockets
-from blade_auth_client.errors import (
-    CasdoorError,
-    InvalidTokenError,
-    JwksUnavailableError,
-    UserProvisionError,
-)
-from blade_auth_client.fastapi.deps import _build_casdoor_claims
-from blade_auth_client.fastapi.urls import build_public_casdoor_base
-from blade_auth_client.users.provisioner import call_provision_user
 from fastapi import (
     APIRouter,
     HTTPException,
     Request,
-    status,
     WebSocket,
     WebSocketDisconnect,
 )
@@ -157,8 +146,6 @@ async def _resolve_published_port(label: str) -> int:
 # SDK 认证路由前缀(app.py: include_router(auth.router, prefix="/api/auth"))。
 _SDK_LOGIN_PATH = "/api/auth/login"
 _APP_DOMAIN_MARKER = ".app."
-_APP_AUTH_STATE_SESSION_KEY = "blade_app_auth_state"
-_APP_AUTH_STATE_TTL_SECONDS = 300
 
 
 def _auth_cookie_name() -> str:
@@ -340,61 +327,32 @@ def _set_parent_session_cookies(response: Response, token_set) -> None:
         )
 
 
-def _app_auth_redirect_uri(request: Request, redirect: str) -> str:
+def _clear_parent_session_cookies(response: Response) -> None:
+    configured = _configured_app_domain_parts()
+    if configured is None:
+        return
+    domain_host, _ = configured
+    cookie = get_auth().config.cookie
+    for key in (cookie.name, cookie.refresh_name):
+        if not key:
+            continue
+        response.delete_cookie(
+            key=key,
+            path="/",
+            domain=domain_host,
+            secure=cookie.secure,
+            httponly=True,
+            samesite=cookie.same_site,
+        )
+
+
+def _app_auth_broker_callback_url(request: Request, redirect: str) -> str:
     return f"{_external_origin(request)}/?{urlencode({'redirect': redirect})}"
 
 
-def _app_auth_state_store(request: Request) -> dict[str, dict[str, object]]:
-    raw = request.session.get(_APP_AUTH_STATE_SESSION_KEY, {})
-    return raw if isinstance(raw, dict) else {}
-
-
-def _store_app_auth_state(request: Request, redirect: str) -> str:
-    now = time.time()
-    states = {
-        state: payload
-        for state, payload in _app_auth_state_store(request).items()
-        if isinstance(payload, dict)
-        and isinstance(payload.get("expires_at"), (int, float))
-        and float(payload["expires_at"]) > now
-    }
-    state = token_urlsafe(32)
-    states[state] = {
-        "redirect": redirect,
-        "expires_at": now + _APP_AUTH_STATE_TTL_SECONDS,
-    }
-    request.session[_APP_AUTH_STATE_SESSION_KEY] = states
-    return state
-
-
-def _consume_app_auth_state(request: Request, state: str) -> str | None:
-    states = _app_auth_state_store(request)
-    payload = states.pop(state, None)
-    request.session[_APP_AUTH_STATE_SESSION_KEY] = states
-    if not isinstance(payload, dict):
-        return None
-    expires_at = payload.get("expires_at")
-    redirect = payload.get("redirect")
-    if not isinstance(expires_at, (int, float)) or float(expires_at) <= time.time():
-        return None
-    return redirect if isinstance(redirect, str) else None
-
-
-def _app_auth_authorize_url(request: Request, redirect: str) -> str:
-    auth = get_auth()
-    state = _store_app_auth_state(request, redirect)
-    redirect_uri = _app_auth_redirect_uri(request, redirect)
-    public_base = build_public_casdoor_base(request, config=auth.config)
-    query = urlencode(
-        {
-            "client_id": auth.config.oauth.client_id,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "scope": "openid profile email",
-            "state": state,
-        }
-    )
-    return f"{public_base}{auth.config.oauth.authorize_path}?{query}"
+def _app_auth_sdk_login_url(request: Request, redirect: str) -> str:
+    next_url = _app_auth_broker_callback_url(request, redirect)
+    return f"{_SDK_LOGIN_PATH}?next={quote(next_url, safe='')}"
 
 
 def _login_challenge(request: Request, next_url: str) -> Response:
@@ -415,38 +373,38 @@ def _login_challenge(request: Request, next_url: str) -> Response:
         login_url = broker_url
     auto_login_script = ""
     if broker_url is not None and _is_app_subdomain_request(request):
-        auto_key = quote(f"blade-app-login-auto:{next_url}", safe="")
         auto_login_script = (
             "<script>"
             "(function(){"
-            f"var key='{auto_key}';"
-            "try{"
-            "if(window.sessionStorage&&sessionStorage.getItem(key)==='1')return;"
-            "if(window.sessionStorage)sessionStorage.setItem(key,'1');"
-            "}catch(e){}"
-            "window.setTimeout(function(){"
+            "var tries=0;"
+            "function go(){"
             "var link=document.getElementById('login-link');"
-            "if(!link)return;"
-            "if(window.self!==window.top){link.target='_blank';return;}"
+            "if(!link){if(tries++<5)window.setTimeout(go,50);return;}"
+            "try{"
+            "if(window.self!==window.top){window.top.location.href=link.href;return;}"
             "window.location.replace(link.href);"
-            "},200);"
+            "}catch(e){link.target='_blank';}"
+            "}"
+            "if(document.readyState==='loading'){"
+            "document.addEventListener('DOMContentLoaded',function(){window.setTimeout(go,0);},{once:true});"
+            "}else{window.setTimeout(go,0);}"
             "})();"
             "</script>"
         )
     html = (
         '<!doctype html><html lang="zh"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        "<title>需要登录</title></head>"
+        "<title>需要授权</title></head>"
         '<body style="font-family:system-ui,-apple-system,sans-serif;color:#1f2937;'
         "display:flex;min-height:100vh;align-items:center;justify-content:center;"
         'margin:0;background:#f9fafb">'
         '<div style="text-align:center;max-width:26rem;padding:2rem">'
-        '<h1 style="font-size:1.25rem;margin:0 0 .5rem">访问此页面需要登录</h1>'
+        '<h1 style="font-size:1.25rem;margin:0 0 .5rem">访问此页面需要授权</h1>'
         '<p style="color:#6b7280;line-height:1.7;margin:0 0 1.5rem">'
-        "登录后即可访问该应用。</p>"
+        "登录一次授权后即可访问该应用</p>"
         f'<a id="login-link" href="{html_lib.escape(login_url, quote=True)}" style="display:inline-block;padding:.6rem 1.6rem;'
         "background:#2563eb;color:#fff;text-decoration:none;border-radius:.5rem;"
-        'font-size:.95rem">登录</a>'
+        'font-size:.95rem">点击授权</a>'
         f"</div>{auto_login_script}</body></html>"
     )
     return HTMLResponse(html, status_code=401)
@@ -488,12 +446,10 @@ async def _proxy_gate(
     return auth, None
 
 
-@router.get("/")
+@router.get("/app-auth/root")
 async def app_auth_root(
     request: Request,
     redirect: str | None = None,
-    code: str | None = None,
-    state: str | None = None,
 ) -> Response:
     if not _is_app_parent_domain_request(request):
         raise HTTPException(404, "Not Found")
@@ -501,54 +457,46 @@ async def app_auth_root(
         raise HTTPException(400, "redirect is required")
     if not _is_allowed_app_redirect(redirect):
         raise HTTPException(400, "redirect origin is not allowed")
-    if code is not None:
-        if not state:
-            raise HTTPException(400, "Invalid state")
-        stored_redirect = _consume_app_auth_state(request, state)
-        if stored_redirect != redirect:
-            raise HTTPException(400, "Invalid state")
-        auth = get_auth()
-        try:
-            token_set = await auth._oidc.exchange_code(  # type: ignore[attr-defined]
-                code,
-                _app_auth_redirect_uri(request, redirect),
-            )
-            claims = await auth._verifier.verify(token_set.access_token)  # type: ignore[attr-defined]
-            await call_provision_user(auth.provisioner, _build_casdoor_claims(claims))
-        except InvalidTokenError as exc:
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Unauthorized") from exc
-        except JwksUnavailableError as exc:
-            raise HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE, "JWKS unavailable"
-            ) from exc
-        except (CasdoorError, UserProvisionError) as exc:
-            raise HTTPException(
-                status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)
-            ) from exc
-        response = RedirectResponse(redirect, status_code=302)
-        _set_parent_session_cookies(response, token_set)
-        return response
     try:
         auth = await authenticate_request(request)
     except HTTPException as exc:
         if exc.status_code != 401:
             raise
         return RedirectResponse(
-            _app_auth_authorize_url(request, redirect), status_code=302
+            _app_auth_sdk_login_url(request, redirect), status_code=302
         )
     if not auth.token:
         raise HTTPException(401, "Unauthorized")
+    cookie = get_auth().config.cookie
     token_set = type(
         "AppAuthTokenSet",
         (),
         {
             "access_token": auth.token,
-            "refresh_token": None,
+            "refresh_token": request.cookies.get(cookie.refresh_name),
             "expires_in": _token_max_age_seconds(auth.token),
         },
     )()
     response = RedirectResponse(redirect, status_code=302)
     _set_parent_session_cookies(response, token_set)
+    return response
+
+
+@router.api_route("/app-auth/logout", methods=["GET", "POST"])
+async def app_auth_logout(
+    request: Request,
+    redirect: str | None = None,
+) -> Response:
+    if not _is_app_parent_domain_request(request):
+        raise HTTPException(404, "Not Found")
+    if redirect is not None and not _is_allowed_app_redirect(redirect):
+        raise HTTPException(400, "redirect origin is not allowed")
+    response: Response
+    if redirect:
+        response = RedirectResponse(redirect, status_code=302)
+    else:
+        response = Response(status_code=204)
+    _clear_parent_session_cookies(response)
     return response
 
 

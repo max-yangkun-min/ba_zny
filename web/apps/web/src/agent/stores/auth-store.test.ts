@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"url":"http://agent.ba.test/chat"}
 
 import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -29,6 +30,7 @@ describe("logout", () => {
   let resolveLogout: (value: { logout_url: string }) => void
 
   beforeEach(() => {
+    document.body.innerHTML = ""
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -83,5 +85,18 @@ describe("logout", () => {
     expect(fetchUserBPreference).toHaveBeenCalledOnce()
     expect(seenValues).not.toContain("user-a-model")
     unsubscribe()
+  })
+
+  it("退出时同步触发 app 父域 cookie 清理", async () => {
+    useAuthStore.getState().logout()
+
+    resolveLogout({ logout_url: "" })
+
+    await vi.waitFor(() => {
+      const iframe = document.querySelector("iframe")
+      expect(iframe).not.toBeNull()
+      expect(iframe?.getAttribute("src")).toBe("http://app.ba.test/app-auth/logout")
+      expect(iframe?.getAttribute("style")).toContain("display: none")
+    })
   })
 })

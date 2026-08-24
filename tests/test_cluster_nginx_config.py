@@ -88,7 +88,11 @@ def test_app_localhost_nginx_routes_parent_app_domain_to_backend() -> None:
     parent_block = config[parent_idx:sandbox_idx]
 
     assert parent_idx < published_idx
+    assert "location ^~ /api/auth/ {" in parent_block
     assert "proxy_pass http://blade_agent_backend;" in parent_block
+    assert "location = /app-auth/logout {" in parent_block
+    assert "proxy_pass http://blade_agent_backend/app-auth/logout;" in parent_block
+    assert "proxy_pass http://blade_agent_backend/app-auth/root;" in parent_block
     assert "proxy_set_header Host $http_host;" in parent_block
 
 
@@ -109,9 +113,9 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
 
 
 def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
-    """子域自己的 Casdoor 登录:/api/auth/* 直接转 BA 真路由(两个 server 各一条),
-    不进 /proxy、/app-proxy,好让 BA 按子域 Host 拼 redirect_uri、种该子域 cookie。"""
+    """Casdoor 登录:/api/auth/* 直接转 BA 真路由,不进 broker/proxy/app-proxy,
+    好让 BA 按当前 Host 拼 redirect_uri、种当前 Host 的 cookie。"""
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
-    assert config.count("location ^~ /api/auth/ {") == 2
+    assert config.count("location ^~ /api/auth/ {") == 3
     # 认证路径整体透传给 BA(proxy_pass 不带 URI,原样带上 /api/auth/...)
     assert "proxy_pass http://blade_agent_backend;" in config
