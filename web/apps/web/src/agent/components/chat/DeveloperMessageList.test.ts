@@ -63,6 +63,15 @@ function renderDeveloperTurns(turns: TurnProjection[], isViewer = false) {
   )
 }
 
+function detailsWithSummary(html: string, summaryText: string): HTMLDetailsElement | null {
+  const container = document.createElement("div")
+  container.innerHTML = html
+  const summary = [...container.querySelectorAll("summary")].find((node) =>
+    node.textContent?.includes(summaryText),
+  )
+  return summary?.closest("details") ?? null
+}
+
 describe("开发者模式消息块", () => {
   it("使用投影块的真实内容，不伪造展示文本", () => {
     const payload = { source: "role", content: "实际提示词" }
@@ -209,5 +218,61 @@ describe("开发者模式消息块", () => {
     expect(html).toContain("分析完成")
     expect(html).not.toContain("投影序号 180")
     expect(html).not.toContain("第 180 轮")
+  })
+
+  it("等待回答的提问默认展开，其他工具阶段仍默认折叠", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        id: "assistant-waiting",
+        turn_id: "assistant-waiting",
+        status: "paused",
+        blocks: [
+          { type: "tool_use", content: {}, tool_call_id: "ask-waiting", tool_name: "AskUserQuestion" },
+          { type: "tool_use", content: {}, tool_call_id: "read-done", tool_name: "Read" },
+        ],
+        tool_calls: [
+          {
+            id: "ask-waiting",
+            tool_name: "AskUserQuestion",
+            display_name: "AskUserQuestion",
+            arguments: JSON.stringify({
+              questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+            }),
+            status: "awaiting_answer",
+          },
+          {
+            id: "read-done",
+            tool_name: "Read",
+            display_name: "Read",
+            arguments: JSON.stringify({ file_path: "report.md" }),
+            status: "done",
+            result: "报告内容",
+          },
+        ],
+      }),
+      turn({
+        id: "assistant-answered",
+        turn_id: "assistant-answered",
+        blocks: [
+          { type: "tool_use", content: {}, tool_call_id: "ask-answered", tool_name: "AskUserQuestion" },
+        ],
+        tool_calls: [{
+          id: "ask-answered",
+          tool_name: "AskUserQuestion",
+          display_name: "AskUserQuestion",
+          arguments: JSON.stringify({
+            questions: [{ question: "请选择语言", options: [{ label: "中文" }] }],
+          }),
+          status: "done",
+          result: JSON.stringify({
+            questions: [{ question: "请选择语言", options: [{ label: "中文" }] }],
+          }),
+        }],
+      }),
+    ])
+
+    expect(detailsWithSummary(html, "提问 · 等待回答")?.open).toBe(true)
+    expect(detailsWithSummary(html, "提问 · 已完成")?.open).toBe(false)
+    expect(detailsWithSummary(html, "读取文件")?.open).toBe(false)
   })
 })

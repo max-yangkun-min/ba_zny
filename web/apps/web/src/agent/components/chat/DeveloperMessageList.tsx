@@ -14,7 +14,7 @@ import {
   Wrench,
   HelpCircle,
 } from "lucide-react"
-import { useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { contextProjectionData, getContextDisplayState, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
@@ -396,7 +396,11 @@ function ToolEventWithAnswer({
     ? `提问 · ${answerData ? "已回答" : toolCall.status === "awaiting_answer" ? "等待回答" : "已完成"}`
     : developerToolLabel(toolCall.name)
   const description = getToolDescription(toolCall)
-  const [open, setOpen] = useState(false)
+  const isAwaitingAnswer = Boolean(questionData) && !answerData && toolCall.status === "awaiting_answer"
+  const [open, setOpen] = useState(isAwaitingAnswer)
+  useEffect(() => {
+    setOpen(isAwaitingAnswer)
+  }, [isAwaitingAnswer])
   return (
     <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
