@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import threading
 import time
@@ -393,7 +394,10 @@ class ChatOrchestrator:
         if existing is not None and not existing.done():
             raise RuntimeError(f"Session '{request.session_id}' is already running")
         if self._pre_chat_hook is not None:
-            self._pre_chat_hook(request.session_id)
+            maybe = self._pre_chat_hook(request.session_id)
+            if inspect.isawaitable(maybe):
+                # 允许异步预回调:首轮资源物化要在本轮 HookRunner 构造之前有界地等一下
+                await maybe
 
         task = asyncio.create_task(
             self._run_chat(request, event_handler=event_handler),

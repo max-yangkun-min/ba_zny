@@ -43,8 +43,13 @@ class HubClient:
         return {"Authorization": f"Bearer {self._token}"}
 
     def _installed_sync(self) -> list[InstalledItem]:
-        with httpx.Client(timeout=self._timeout, verify=get_ssl_verify()) as client:
-            resp = client.get(f"{self._base}/api/registry/installed", headers=self._headers())
+        try:
+            with httpx.Client(timeout=self._timeout, verify=get_ssl_verify()) as client:
+                resp = client.get(f"{self._base}/api/registry/installed", headers=self._headers())
+        except httpx.HTTPError as exc:
+            # 断连/超时/传输中断都归一成 HubError,落进对账的"记失败退避"路径,
+            # 不能让裸传输异常杀死同步任务或漏进用户等待的工具调用
+            raise HubError(f"GET /api/registry/installed 传输失败: {exc}") from exc
         if resp.status_code != 200:
             raise HubError(f"GET /api/registry/installed → {resp.status_code}")
         data = resp.json()
@@ -76,14 +81,17 @@ class HubClient:
     def _download_sync(self, kind: str, name: str) -> bytes:
         url = f"{self._base}/api/{kind}/{name}/download"
         buf = bytearray()
-        with httpx.Client(timeout=self._timeout, verify=get_ssl_verify()) as client:
-            with client.stream("GET", url, headers=self._headers()) as resp:
-                if resp.status_code != 200:
-                    raise HubError(f"GET {url} → {resp.status_code}")
-                for chunk in resp.iter_bytes():
-                    buf.extend(chunk)
-                    if len(buf) > LIMITS.download_zip_bytes:
-                        raise HubError(f"{kind}/{name} 包超过 {LIMITS.download_zip_bytes // 1024 // 1024} MB")
+        try:
+            with httpx.Client(timeout=self._timeout, verify=get_ssl_verify()) as client:
+                with client.stream("GET", url, headers=self._headers()) as resp:
+                    if resp.status_code != 200:
+                        raise HubError(f"GET {url} → {resp.status_code}")
+                    for chunk in resp.iter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > LIMITS.download_zip_bytes:
+                            raise HubError(f"{kind}/{name} 包超过 {LIMITS.download_zip_bytes // 1024 // 1024} MB")
+        except httpx.HTTPError as exc:
+            raise HubError(f"GET {url} 传输失败: {exc}") from exc
         return bytes(buf)
 
     async def download(self, kind: str, name: str) -> bytes:

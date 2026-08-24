@@ -148,10 +148,12 @@ class AccountSync:
             if (action == "removed" and cur is None) or (action == "installed" and cur is not None):
                 await self._notify(session_id, k, n, action, st)
 
-        # 恢复期清扫(如崩溃遗留的运行快照):放在 Hub 请求之前,离线也能回收
+        # 恢复期清扫全部放在 Hub 请求之前:崩在换目录半途的 .old 恢复(cleanup_stray)
+        # 与孤儿运行快照回收都不依赖 Hub 可达——无 token/Hub 离线时资源也要先复活
         if self._pre_reconcile is not None:
             with contextlib.suppress(Exception):
                 await self._pre_reconcile(session_id)
+        await self._store_io(st, store.cleanup_stray)
 
         token = await self._token_for(session_id)
         if not token:
@@ -163,8 +165,6 @@ class AccountSync:
             logger.warning("账号资源同步跳过(Hub 不可达): session=%s %s", session_id, exc)
             return False
 
-        # 残留的 .tmp/.old 可能接近 200MiB:rmtree 走加锁线程通道,不卡事件循环
-        await self._store_io(st, store.cleanup_stray)
         changed = False
         by_kind: dict[str, dict[str, InstalledItem]] = {k: {} for k in KINDS}
         for item in expected:

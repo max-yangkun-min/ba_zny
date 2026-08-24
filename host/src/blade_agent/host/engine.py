@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import threading
@@ -409,7 +410,7 @@ class Engine(
             instruction_runtime_resolver=self._instruction_runtime_for_session,
             display_name_resolver=self.display_name_for_tool,
             hook_runner_factory=self._resources.hook_runner_for,
-            pre_chat_hook=self._resources.sync.ensure,
+            pre_chat_hook=self._pre_chat_resource_sync,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
@@ -580,6 +581,20 @@ class Engine(
         if not user_id:
             return None
         return await resolver(user_id)
+
+    async def _pre_chat_resource_sync(self, session_id: str) -> None:
+        """每轮开始触发账号资源同步。
+
+        会话**首次**同步给一个有界的前台机会(≤3s):否则新会话的第一轮永远在
+        空 hook 仓上构造 HookRunner,账号安装的 deny/审计 hook 对整个首轮失效。
+        之后的轮次照旧后台去抖,Hub 不进用户等待路径。
+        """
+        sync = self._resources.sync
+        if sync.state(session_id).last_run == 0.0:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(sync.run_now(session_id)), timeout=3)
+            return
+        sync.ensure(session_id)
 
     def _is_daemon_session(self, session_id: str) -> bool:
         sri = getattr(self, "_session_runtime_index", None)
