@@ -4,6 +4,7 @@ import type { ResultFeedback } from "@blade-hq/agent-client"
 import { useChat } from "../../hooks/use-chat"
 import { useIsSessionHistoryLoading } from "../../hooks/use-session-history"
 import type { MessageContent } from "../../schemas/message"
+import type { TurnProjection } from "../../schemas/projection"
 import { useSessionStore } from "../../stores/session-store"
 import { cn } from "../../lib/utils"
 import {
@@ -22,6 +23,9 @@ import {
   useRenderModeStore,
 } from "../../../stores/render-mode-store"
 import { useBladeClient } from "../../provider"
+
+// zustand v5 用 Object.is 比较快照，selector 每次返回新数组会导致无限重渲染。
+const EMPTY_TURNS: TurnProjection[] = []
 
 // 轻量模式不加载完整消息树，避免初始化 Markdown、工具步骤、计划和复杂滚动逻辑。
 const FullMessageList = lazy(async () => {
