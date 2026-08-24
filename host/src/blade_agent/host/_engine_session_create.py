@@ -218,6 +218,11 @@ class EngineSessionCreateMixin:
                 raise ValueError(
                     f"Primary skill '{primary_skill_id}' not found in registry"
                 )
+            if materialize_workspace and user_id:
+                # Select the authoritative home before SessionManager can
+                # materialize any workspace. Keep this inside the staged
+                # solution cleanup scope so a failed lookup cannot leak it.
+                self._ensure_user_home(user_id)
         except Exception:
             if solution is not None:
                 self.release_staged_solution(solution)
@@ -271,12 +276,6 @@ class EngineSessionCreateMixin:
         # 直接读取镜像内资源，不做无意义复制。
         if persist_session_solution and solution is not None:
             self._session_local_solutions[session_id] = solution
-        session = self._session_manager.index.get(session_id)
-        resolve_user_home = getattr(self, "_resolve_user_home_host_path", None)
-        if session is not None and callable(resolve_user_home):
-            user_home = resolve_user_home(session)
-            if user_home is not None and user_id:
-                self._session_manager.register_user_home(user_id, user_home)
         try:
             if pre_workspace_hook is not None:
                 pre_workspace_hook(

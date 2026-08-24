@@ -213,7 +213,7 @@ async def _upload_session_skill(
         # 这次上传必须一并送过去，否则注册表宣称技能可用、智能体却读不到。
         try:
             await sync_daemon_session_skill(
-                session_runtime(session_id, user_id),
+                await session_runtime(session_id, user_id),
                 session_id,
                 skill_root,
                 Path(result.skill_dir),

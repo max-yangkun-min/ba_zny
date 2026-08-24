@@ -138,9 +138,9 @@ async def _daemon_git(
     return code, output
 
 
-def _daemon_project(project_id: int, user_id: str):
+async def _daemon_project(project_id: int, user_id: str):
     project = _get_project_or_404(project_id, user_id)
-    runtime = project_runtime(project_id, user_id)
+    runtime = await project_runtime(project_id, user_id)
     return project, runtime
 
 
@@ -309,9 +309,9 @@ async def _run_git_bounded(
     return code, output
 
 
-def _project_git_runner(project_id: int, user_id: str) -> GitRunner:
+async def _project_git_runner(project_id: int, user_id: str) -> GitRunner:
     """Resolve the project once and return a bounded git runner for its runtime."""
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     if runtime.runtime_type == "daemon":
 
         async def run_daemon(*args: str, timeout: float = 10, check: bool = True):
@@ -532,7 +532,7 @@ async def get_project_git_log(
     首页解析当前 HEAD 并随响应返回；后续页把它作为 `head` 传回来，
     保证浏览期间智能体继续提交不会让 skip 游标漏掉或重排提交。
     """
-    run = _project_git_runner(project_id, user_id)
+    run = await _project_git_runner(project_id, user_id)
     if head is not None:
         head = _validate_commit_sha(head)
     else:
@@ -578,7 +578,7 @@ async def get_project_git_commit(
 ):
     """Commit metadata plus its numstat file list (no diff content)."""
     sha = _validate_commit_sha(sha)
-    run = _project_git_runner(project_id, user_id)
+    run = await _project_git_runner(project_id, user_id)
     # 先看提交对象尺寸（含完整提交说明）再决定展开哪些字段：
     # 恶意仓库可以塞进超大提交说明，%s/%b 都会让完整内容先被收集进内存
     include_text = 0 < await _blob_size(run, sha) <= _COMMIT_OBJECT_MAX_BYTES
@@ -655,7 +655,7 @@ async def get_project_git_commit_diff(
     """Diff of a single file within one commit, with truncation guards."""
     sha = _validate_commit_sha(sha)
     path = _validate_repo_relative_path(path)
-    run = _project_git_runner(project_id, user_id)
+    run = await _project_git_runner(project_id, user_id)
     code, parents_output = await run(
         "show", "-s", "--format=%P", sha, "--", check=False
     )
@@ -773,7 +773,7 @@ async def list_project_dir(
     user_id: str = Depends(get_current_user_id),
 ):
     """List a project directory through the runtime bound to that project."""
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     if runtime.runtime_type == "daemon":
         path, _ = _remote_path(runtime, project.workspace_path, dir_path)
         result = await daemon_request(
@@ -823,7 +823,7 @@ async def read_project_file_raw(
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     if runtime.runtime_type == "daemon":
         path, name = _remote_path(runtime, project.workspace_path, file_path)
         content = await read_daemon_file(
@@ -852,7 +852,7 @@ async def read_project_file(
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     if runtime.runtime_type == "daemon":
         path, name = _remote_path(runtime, project.workspace_path, file_path)
         raw_content = await read_daemon_file(
@@ -888,7 +888,7 @@ async def write_project_file(
     req: UpdateProjectFileRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     if runtime.runtime_type == "daemon":
         path, name = _remote_path(runtime, project.workspace_path, file_path)
         encoded = base64.b64encode(req.content.encode("utf-8")).decode("ascii")
@@ -924,7 +924,7 @@ async def get_project_git_status(
     project_id: int,
     user_id: str = Depends(get_current_user_id),
 ):
-    remote_project, runtime = _daemon_project(project_id, user_id)
+    remote_project, runtime = await _daemon_project(project_id, user_id)
     if runtime.runtime_type == "daemon":
         code, _ = await _daemon_git(
             runtime,
@@ -1066,7 +1066,7 @@ async def init_project_git(
     project_id: int,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     if runtime.runtime_type == "daemon":
         code, _output = await _daemon_git(
             runtime,
@@ -1094,7 +1094,7 @@ async def stage_project_changes(
     project_id: int,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     async with _project_git_lock(project_id):
         if runtime.runtime_type == "daemon":
             await _daemon_git(runtime, project.workspace_path, "add", "-A", "--", ".")
@@ -1112,7 +1112,7 @@ async def stage_project_file(
     req: StageGitFileRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     async with _project_git_lock(project_id):
         if runtime.runtime_type == "daemon":
             _remote_path(runtime, project.workspace_path, req.path)
@@ -1140,7 +1140,7 @@ async def list_project_git_branches(
     ——origin/release 与 upstream/release 是两条不同的分支，藏掉任何一条都会让
     用户切不过去。
     """
-    run = _project_git_runner(project_id, user_id)
+    run = await _project_git_runner(project_id, user_id)
     code, local_output = await run(*_BRANCH_LIST_ARGS, check=False, timeout=10)
     if code != 0:
         raise HTTPException(400, "当前项目没有被 Git 管理")
@@ -1268,7 +1268,7 @@ async def checkout_project_branch(
     # 必须先鉴权再查忙碌状态：反过来的话，非成员拿别人的 project_id 调进来会收到
     # 409 而不是 404，等于泄露「这个项目存在且正在工作」；而且 list_tasks 带
     # _archive_stale_done_tasks 这个隐式写副作用，会落到他访问不到的项目上。
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     async with _project_git_lock(project_id):
         _reject_busy_workspace(project_id)
         if runtime.runtime_type == "daemon":
@@ -1340,7 +1340,7 @@ async def get_project_git_diff(
 ):
     """Return diff for a single file. For untracked files, return the full content."""
     path = _validate_repo_relative_path(path)
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     if runtime.runtime_type == "daemon":
         remote_file, _ = _remote_path(runtime, project.workspace_path, path)
         _, status_output = await _daemon_git(
@@ -1566,7 +1566,7 @@ async def commit_and_push_project(
     req: CommitProjectRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, runtime = _daemon_project(project_id, user_id)
+    project, runtime = await _daemon_project(project_id, user_id)
     message = req.message.strip()
     if not message:
         raise HTTPException(422, "提交说明不能为空")

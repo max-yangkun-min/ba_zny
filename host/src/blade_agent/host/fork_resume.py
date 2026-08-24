@@ -67,7 +67,13 @@ class ForkResumeMixin:
         compaction_ratio: float | None = None,
     ) -> ChatResult:
         self.ensure_daemon_session_path(session_id)
-        self._get_existing_modern_session(session_id)
+        session = self._get_existing_modern_session(session_id)
+        runtime_index = getattr(self, "_session_runtime_index", None)
+        runtime_binding = (
+            runtime_index.get(session_id) if runtime_index is not None else None
+        )
+        if runtime_binding is None or runtime_binding.runtime_type != "daemon":
+            await self.ensure_user_home_async(session.user_id)
         self._remember_session_event_handler(session_id, event_handler)
         pending_history_pause = self._history_pending_fork_pause(
             session_id,

@@ -109,6 +109,9 @@ class _LegacyChatEngine:
             return None
         return self._session
 
+    async def ensure_user_home_async(self, _user_id: str) -> None:
+        return None
+
     def get_mode(self, session_id: str) -> str:
         assert session_id == "session01"
         return "planning"

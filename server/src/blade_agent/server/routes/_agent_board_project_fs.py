@@ -40,7 +40,6 @@ async def delete_linked_sessions(
     store,
     engine,
     user_id: str,
-    user_home: Path,
 ) -> None:
     sessions = store.list_sessions(project_id)
     if not sessions:

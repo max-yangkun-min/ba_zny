@@ -824,12 +824,15 @@ class SocketBridge(EventHandler):
     def _maybe_emit_agent_board_file_op(self, event: Event) -> None:
         if event.type not in _AGENT_BOARD_FILE_OP_EVENTS:
             return
+        session_id = event.session_id or self.session_id
+        if not self._workspace_watchable_resolver(session_id):
+            return
         try:
             from blade_agent.server.routes._agent_board_projection import (
                 agent_board_project_room,
             )
 
-            project = self._get_agent_board_project(event.session_id or self.session_id)
+            project = self._get_agent_board_project(session_id)
             if project is None:
                 return
             if event.type in (

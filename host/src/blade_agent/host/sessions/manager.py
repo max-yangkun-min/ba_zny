@@ -357,6 +357,10 @@ class SessionManager:
             return None
         return self._user_home_paths.get(session.user_id)
 
+    def user_home_for_user(self, user_id: str) -> Path | None:
+        """Return an authoritative or local home already selected for this process."""
+        return self._user_home_paths.get(user_id)
+
     def session_root(self, session_id: str) -> Path:
         return self._workspace / session_id
 
@@ -383,7 +387,7 @@ class SessionManager:
         返回 True 表示目录存在并被删；False 表示目录本来就不存在。
         删除失败抛 OSError，由调用方决定如何上报。
         """
-        root = self.local_user_home(user_id)
+        root = self.user_home_for_user(user_id) or self.local_user_home(user_id)
         if not root.exists():
             return False
         import shutil

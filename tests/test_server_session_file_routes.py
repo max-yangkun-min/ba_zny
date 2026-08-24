@@ -896,7 +896,7 @@ def test_daemon_session_files_uses_authoritative_workspace_resolver(
     )
     monkeypatch.setattr(
         _session_daemon_files,
-        "session_runtime",
+        "_daemon_runtime",
         lambda *_args: runtime,
     )
 
@@ -1134,11 +1134,18 @@ def test_file_routes_resolve_blade_os_user_home_before_sandbox_path(
     assert (user_home / ".blade" / "runtime" / session_id / "skills").is_dir()
 
 
-def test_ls_allows_shared_viewer_access(tmp_path: Path) -> None:
+def test_ls_allows_shared_viewer_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session(user_id="owner-a")
     (sandbox / "shared.txt").write_text("shared", encoding="utf-8")
     get_engine().update_session_shared(session_id, True)
+
+    async def fail_owner_home(_user_id: str) -> Path:
+        raise RuntimeError("owner home unavailable")
+
+    monkeypatch.setattr(get_engine(), "ensure_user_home_async", fail_owner_home)
 
     response = client.get(
         f"/api/sessions/{session_id}/ls/.",

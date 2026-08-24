@@ -31,6 +31,7 @@ from ._docker_persistent import (
     UpgradeResult,
     _persistent_container_locks,
     _persistent_deps_installed,
+    locate_persistent_containers,
     persistent_container_lock,
     read_persistent_container_version,
     read_persistent_container_image,
@@ -59,6 +60,7 @@ from ._docker_mount_validation import (
     is_mount_start_error,
     persistent_container_mount_mismatch,
     persistent_container_mount_mismatch_detail,
+    raise_on_persistent_home_mount_mismatch,
 )
 from ._docker_reaper import cleanup_legacy_containers, reap_orphans as _reap_orphans
 from ._docker_stats import (
@@ -509,6 +511,33 @@ class DockerSandboxProvider(
         """获取或创建指定类型的容器。per-type asyncio.Lock 保护。"""
         return await self._ensure_persistent_container(sandbox_type)
 
+    async def validate_persistent_home_mount(
+        self,
+    ) -> None:
+        """Fail before lifecycle operations if an existing container owns another HOME."""
+        client = self._get_client()
+        containers, error_msg = await locate_persistent_containers(
+            self._user_id or "", client
+        )
+        if error_msg is not None:
+            raise SandboxCreateError(error_msg)
+        for container in containers or []:
+            labels = getattr(container, "labels", None) or {}
+            sandbox_type = str(labels.get(LABEL_TYPE) or "default")
+            mismatch = await _to_thread(
+                persistent_container_mount_mismatch_detail,
+                self,
+                container,
+                sandbox_type,
+                SandboxCreateError,
+            )
+            raise_on_persistent_home_mount_mismatch(
+                mismatch,
+                container,
+                self._build_container_name(sandbox_type),
+                SandboxCreateError,
+            )
+
     async def _find_existing_session_container(
         self,
         sandbox_type: str,
@@ -596,6 +625,12 @@ class DockerSandboxProvider(
                     # reaches a safe (stopped) window.  The directory is still a
                     # valid, writable skill root, and killing it here would also
                     # kill unrelated foreground/background work.
+                    raise_on_persistent_home_mount_mismatch(
+                        mount_mismatch,
+                        container,
+                        name,
+                        SandboxCreateError,
+                    )
                     if (
                         container.status == "running"
                         and mount_mismatch.is_legacy_copy_only_skills

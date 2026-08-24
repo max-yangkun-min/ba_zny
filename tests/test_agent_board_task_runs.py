@@ -19,6 +19,10 @@ from blade_agent.server.routes import _agent_board_task_runs as task_run_routes
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
+async def _runtime_value(runtime: ProjectRuntime) -> ProjectRuntime:
+    return runtime
+
+
 def _task_store(tmp_path: Path) -> tuple[AgentBoardStore, int, int]:
     store = AgentBoardStore(tmp_path / "task-runs.db")
     project = store.create(
@@ -254,10 +258,12 @@ async def test_recovery_uses_open_runs_instead_of_task_events(
     monkeypatch.setattr(
         task_run_routes,
         "project_runtime",
-        lambda *_args: ProjectRuntime(
-            runtime_type="sandbox",
-            home_path="/root",
-            host_home=tmp_path,
+        lambda *_args: _runtime_value(
+            ProjectRuntime(
+                runtime_type="sandbox",
+                home_path="/root",
+                host_home=tmp_path,
+            )
         ),
     )
 
@@ -301,10 +307,12 @@ async def test_queued_recovery_runs_only_on_origin_session_owner(
     monkeypatch.setattr(
         task_run_routes,
         "project_runtime",
-        lambda *_args: ProjectRuntime(
-            runtime_type="sandbox",
-            home_path="/root",
-            host_home=tmp_path,
+        lambda *_args: _runtime_value(
+            ProjectRuntime(
+                runtime_type="sandbox",
+                home_path="/root",
+                host_home=tmp_path,
+            )
         ),
     )
     monkeypatch.setattr(
@@ -540,10 +548,12 @@ async def test_recovery_settles_terminal_session_without_repeating_chat(
     monkeypatch.setattr(
         task_run_routes,
         "project_runtime",
-        lambda *_args: ProjectRuntime(
-            runtime_type="daemon",
-            home_path="/root",
-            host_home=None,
+        lambda *_args: _runtime_value(
+            ProjectRuntime(
+                runtime_type="daemon",
+                home_path="/root",
+                host_home=None,
+            )
         ),
     )
     monkeypatch.setattr(
@@ -624,7 +634,7 @@ async def test_recovery_isolates_unavailable_project_runtime(
             )
         )
 
-    def runtime_for_project(project_id: int, _user_id: str) -> ProjectRuntime:
+    async def runtime_for_project(project_id: int, _user_id: str) -> ProjectRuntime:
         if project_id == first_project_id:
             raise RuntimeError("daemon offline")
         return ProjectRuntime(
@@ -716,7 +726,7 @@ async def test_queued_recovery_checks_daemon_before_scheduling(
         cleanup_calls += 1
         return 0
 
-    def runtime_for_project(project_id: int, _user_id: str) -> ProjectRuntime:
+    async def runtime_for_project(project_id: int, _user_id: str) -> ProjectRuntime:
         if project_id == first_project.id and not daemon_a_online:
             raise RuntimeError("daemon A offline")
         return ProjectRuntime(
@@ -815,6 +825,10 @@ async def test_each_execution_generation_gets_a_fresh_session(
         session_manager = FakeSessionManager()
 
         @staticmethod
+        async def ensure_user_home_async(_user_id: str) -> Path:
+            return tmp_path
+
+        @staticmethod
         def create_session(**_kwargs: object) -> str:
             session_id = f"task-session-{len(created_sessions) + 1}"
             created_sessions.append(session_id)
@@ -843,10 +857,12 @@ async def test_each_execution_generation_gets_a_fresh_session(
     monkeypatch.setattr(
         task_run_routes,
         "project_runtime",
-        lambda *_args: ProjectRuntime(
-            runtime_type="sandbox",
-            home_path="/root",
-            host_home=tmp_path,
+        lambda *_args: _runtime_value(
+            ProjectRuntime(
+                runtime_type="sandbox",
+                home_path="/root",
+                host_home=tmp_path,
+            )
         ),
     )
     monkeypatch.setattr(

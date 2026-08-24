@@ -404,8 +404,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     exc_info=True,
                 )
 
-        asyncio.create_task(_warmup())
-
         session = engine.get_session(session_id)
         if not session:
             await sio.emit(
@@ -415,6 +413,29 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             )
             _untrack_pending_chat_send(session_id, request_task)
             return
+        runtime_index = getattr(engine, "_session_runtime_index", None)
+        runtime_binding = (
+            runtime_index.get(session_id) if runtime_index is not None else None
+        )
+        if runtime_binding is None or runtime_binding.runtime_type != "daemon":
+            try:
+                await engine.ensure_user_home_async(session.user_id)
+            except Exception as exc:
+                log.warning(
+                    "user home prepare failed: session=%s user=%s",
+                    session_id,
+                    session.user_id,
+                    exc_info=True,
+                )
+                await sio.emit(
+                    "system:error",
+                    {"message": str(exc), "session_id": session_id},
+                    to=sid,
+                )
+                _untrack_pending_chat_send(session_id, request_task)
+                return
+        asyncio.create_task(_warmup())
+
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
         should_update_model = model_override is not None and model_override != getattr(
             session, "model", None
@@ -546,6 +567,9 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             solution_id=getattr(session, "solution_id", None),
             template_id=getattr(session, "template_id", None),
             display_name_resolver=engine.display_name_for_tool,
+            workspace_watchable_resolver=lambda _session_id: (
+                runtime_binding is None or runtime_binding.runtime_type != "daemon"
+            ),
             on_background_started=(
                 lambda task_id: (
                     register_app_background(

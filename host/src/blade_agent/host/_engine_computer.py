@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from ._engine_helpers import build_sandbox_config
@@ -54,6 +55,21 @@ def _image_repository_from_reference(image: str | None) -> str | None:
 
 
 class EngineComputerMixin:
+    async def _validate_persistent_user_home_mount(
+        self,
+        user_id: str,
+        user_home: Path,
+    ) -> None:
+        provider = self._build_user_sandbox_provider(
+            user_id,
+            root=user_home,
+            user_home=user_home,
+        )
+        try:
+            await provider.validate_persistent_home_mount()
+        finally:
+            await provider.disconnect()
+
     async def cleanup_legacy_sandbox_containers(self) -> int:
         return await DockerSandboxProvider.cleanup_legacy_containers()
 
@@ -73,6 +89,7 @@ class EngineComputerMixin:
             logger.warning("orphan reap 失败 (non-fatal)", exc_info=True)
 
     async def reset_user_computer(self, user_id: str) -> ResetResult:
+        user_home = await self.ensure_user_home_async(user_id)
         for session in self._session_manager.index.list_active_persistent(user_id):
             self.stop(session.id)
             await self._execution_runtime.drop_session_async(session.id)
@@ -87,6 +104,7 @@ class EngineComputerMixin:
         if result.success:
             try:
                 self._session_manager.purge_persistent_user_workspace(user_id)
+                user_home.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 return ResetResult(
                     success=False,
@@ -99,6 +117,7 @@ class EngineComputerMixin:
 
     async def restart_user_sandbox(self, user_id: str) -> RestartResult:
         """Restart only the user's persistent sandbox and preserve its home volume."""
+        user_home = await self.ensure_user_home_async(user_id)
         import docker
 
         cfg = build_sandbox_config(self._config, limits=self._sandbox_limits)
@@ -142,6 +161,7 @@ class EngineComputerMixin:
                     ):
                         target_image = newest[0]
                 recreate = current_image is None or target_image != current_image
+                await self._validate_persistent_user_home_mount(user_id, user_home)
 
                 runtime_index = getattr(self, "_session_runtime_index", None)
                 for session in self._session_manager.index.list_active_persistent(user_id):
@@ -164,7 +184,6 @@ class EngineComputerMixin:
             # _ensure_container acquires the same lifecycle lock. Run it after
             # releasing the outer lock so it can perform the serialized create
             # or reuse operation without a non-reentrant-lock deadlock.
-            user_home = self._ensure_user_home(user_id)
             provider = self._build_user_sandbox_provider(
                 user_id,
                 root=user_home,
@@ -196,11 +215,19 @@ class EngineComputerMixin:
                 current_semver = None
             if current_semver is not None and current_semver >= target[1]:
                 return UpgradeResult(success=False, error_msg="已是最新版本")
-            for session in self._session_manager.index.list_active_persistent(user_id):
-                self.stop(session.id)
-                await self._execution_runtime.drop_session_async(session.id)
-                self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
-            return await upgrade_docker_user_computer(user_id, client, target_version)
+            user_home = await self.ensure_user_home_async(user_id)
+            lifecycle_lock = persistent_container_lock(user_id)
+            async with lifecycle_lock:
+                await self._validate_persistent_user_home_mount(user_id, user_home)
+                for session in self._session_manager.index.list_active_persistent(user_id):
+                    self.stop(session.id)
+                    await self._execution_runtime.drop_session_async(session.id)
+                    self._session_manager.index.update_status(
+                        session.id, SessionStatus.INTERRUPTED
+                    )
+                return await upgrade_docker_user_computer(
+                    user_id, client, target_version
+                )
         finally:
             await asyncio.to_thread(client.close)
 

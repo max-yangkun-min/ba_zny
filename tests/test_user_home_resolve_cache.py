@@ -9,6 +9,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import blade_agent.host._engine_runtime as rt
+import pytest
 
 
 def test_failure_is_negatively_cached(monkeypatch):
@@ -23,8 +24,10 @@ def test_failure_is_negatively_cached(monkeypatch):
     monkeypatch.setattr(rt, "_resolve_user_home_uncached", fake)
     session = SimpleNamespace(user_id="u1")
 
-    assert rt._resolve_user_home_host_path(session) is None
-    assert rt._resolve_user_home_host_path(session) is None
+    with pytest.raises(rt.UserHomeUnavailableError):
+        rt._resolve_user_home_host_path(session)
+    with pytest.raises(rt.UserHomeUnavailableError):
+        rt._resolve_user_home_host_path(session)
     assert calls == ["u1"]  # 第二次走负缓存，不再打 blade-os
 
 
@@ -55,3 +58,25 @@ def test_no_base_url_returns_none_without_resolving(monkeypatch):
     monkeypatch.setattr(rt, "_resolve_user_home_uncached", fake)
     assert rt._resolve_user_home_host_path(SimpleNamespace(user_id="u3")) is None
     assert called is False  # 未配 blade-os 时直接返回，不触发解析或缓存
+
+
+def test_transient_not_found_is_retried(monkeypatch, tmp_path):
+    responses = [
+        SimpleNamespace(status_code=404),
+        SimpleNamespace(status_code=404),
+        SimpleNamespace(status_code=200, json=lambda: {"user_id": 7}),
+    ]
+    sleeps: list[float] = []
+
+    class FakeClient:
+        def get(self, _path):
+            return responses.pop(0)
+
+    user_home = tmp_path / "7"
+    user_home.mkdir()
+    monkeypatch.setattr(rt, "_DEFAULT_USER_FILES_ROOT", str(tmp_path))
+    monkeypatch.setattr(rt, "_blade_os_http_client", lambda *_args: FakeClient())
+    monkeypatch.setattr(rt.time, "sleep", sleeps.append)
+
+    assert rt._resolve_user_home_uncached("u4", "http://blade-os", "") == user_home
+    assert sleeps == list(rt._USER_HOME_RETRY_DELAYS)

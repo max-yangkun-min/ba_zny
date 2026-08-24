@@ -167,6 +167,9 @@ async def test_create_session_uses_owned_session_runtime_snapshot(
         def __init__(self) -> None:
             self.create_kwargs: dict[str, object] | None = None
 
+        async def ensure_user_home_async(self, user_id: str) -> None:
+            del user_id
+
         def get_session(self, session_id: str):
             assert session_id == "source-session"
             return SimpleNamespace(user_id="user-1", biz_role_id="default")

@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+
 from blade_agent.host.agent_board.git_runner import (
     GitRunner,
     LocalGitRunner,
@@ -226,9 +227,12 @@ async def _dispatch_task_run(run_id: int) -> None:
     project = store.get(run.project_id)
     if task is None or project is None:
         raise RuntimeError("看板任务或项目不存在")
-    runtime = project_runtime(project.id, project.user_id)
-    _validate_sandbox_project_workspace(project.workspace_path, runtime)
     engine = get_engine()
+    binding = store.get_runtime(project.id)
+    if binding is None or binding.runtime_type != "daemon":
+        await engine.ensure_user_home_async(project.user_id)
+    runtime = await project_runtime(project.id, project.user_id)
+    _validate_sandbox_project_workspace(project.workspace_path, runtime)
 
     def _bind_runtime(session_id: str, _workspace: Path) -> None:
         bind_session_runtime_record(session_id, runtime)
@@ -860,7 +864,7 @@ async def recover_task_runs(
             and not has_local_background
         ):
             try:
-                runtime = project_runtime(project.id, project.user_id)
+                runtime = await project_runtime(project.id, project.user_id)
                 runtime_available = True
             except Exception:
                 logger.warning(
@@ -985,7 +989,7 @@ async def _cleanup_orphan_workspaces() -> int:
     cleaned = 0
     for project in store.list_all_projects():
         try:
-            runtime = project_runtime(project.id, project.user_id)
+            runtime = await project_runtime(project.id, project.user_id)
         except Exception:
             logger.exception(
                 "[agent-board] skip orphan cleanup for project=%d",

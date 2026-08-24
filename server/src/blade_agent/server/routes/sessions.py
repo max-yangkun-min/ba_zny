@@ -1053,6 +1053,7 @@ async def create_session(
                     raise
                 raise HTTPException(502, f"daemon 初始化会话失败: {exc}") from exc
         else:
+            await engine.ensure_user_home_async(user_id)
             session_id = engine.create_session(body.intent, **create_kwargs)
             try:
                 get_session_runtime_index().bind(
@@ -1193,7 +1194,7 @@ async def resume_session_rest(
         from ._agent_board_runtime_binding import project_runtime
         from ._agent_board_task_runs import _start_run_background
 
-        runtime = project_runtime(project.id, project.user_id)
+        runtime = await project_runtime(project.id, project.user_id)
         await _start_run_background(
             task=task,
             run=run,
@@ -1734,6 +1735,7 @@ async def delete_session(
             assert runtime_binding.daemon_id is not None
             daemon_workspace_to_delete = (runtime_binding.daemon_id, expected)
         else:
+            await engine.ensure_user_home_async(user_id)
             workspace_to_delete = engine.session_manager.default_workspace_for_session(
                 session_id
             )

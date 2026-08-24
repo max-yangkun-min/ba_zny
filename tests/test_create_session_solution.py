@@ -60,6 +60,9 @@ class _FakeEngine:
         self.solution_events: list[tuple[str, str]] = []
         self.solution_registry = _FakeSolutionRegistry(self.solution_events)
 
+    async def ensure_user_home_async(self, _user_id: str) -> Path:
+        return Path("workspace/users/user-1")
+
     def solution_for_new_session(self, solution_ref):
         solution_id = solution_ref.name
         self.solution_events.append(("refresh", solution_ref_manifest_id(solution_ref)))

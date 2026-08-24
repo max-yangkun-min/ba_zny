@@ -19,7 +19,6 @@ from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from blade_agent.host._engine_runtime import _resolve_user_home_host_path
 from blade_agent.host.db import get_host_id
 from blade_agent.host.agent_board.models import (
     AgentBoardProject,
@@ -178,25 +177,9 @@ def _ensure_user_sandbox_ports(session_id: str, workspace: Path) -> None:
 # ── helpers ─────────────────────────────────────────────────────────────────
 
 
-class _UserIdHolder:
-    """Lightweight object to pass user_id to _resolve_user_home_host_path."""
-
-    __slots__ = ("user_id",)
-
-    def __init__(self, user_id: str) -> None:
-        self.user_id = user_id
-
-
 def _resolve_user_home(user_id: str) -> Path:
-    """Resolve user home host path — try Blade OS first, fallback to local workspace."""
-    home = _resolve_user_home_host_path(_UserIdHolder(user_id))
-    if home is not None:
-        return home
-    # 本地开发环境没有 Blade OS，和 _engine_runtime.py 一样 fallback 到 local_user_home
-    engine = get_engine()
-    local_home = engine.session_manager.local_user_home(user_id)
-    local_home.mkdir(parents=True, exist_ok=True)
-    return local_home
+    """Resolve and register the deployment's selected user home."""
+    return get_engine()._ensure_user_home(user_id)
 
 
 def _get_user_home_or_raise(user_id: str) -> Path:
@@ -328,7 +311,7 @@ async def _start_project_bootstrap(
     template_name: str = "",
     original_requirement: str = "",
 ) -> str:
-    selected_runtime = runtime or default_project_runtime(user_id)
+    selected_runtime = runtime or await default_project_runtime(user_id)
 
     def _bind(session_id: str) -> None:
         bind_session_runtime_record(session_id, selected_runtime)
@@ -537,7 +520,7 @@ def _normalize_runtime_roots(
 async def get_workspace_runtime(
     user_id: str = Depends(get_current_user_id),
 ):
-    runtime = default_project_runtime(user_id)
+    runtime = await default_project_runtime(user_id)
     browse_roots: list[object] = list(runtime.browse_roots)
     if runtime.runtime_type == "daemon":
         try:
@@ -566,7 +549,7 @@ async def list_dir(
     user_id: str = Depends(get_current_user_id),
 ):
     """List directories (and files) under a path on the user's cloud PC."""
-    runtime = default_project_runtime(user_id)
+    runtime = await default_project_runtime(user_id)
     if runtime.runtime_type == "daemon":
         result = await daemon_request(
             runtime,
@@ -616,7 +599,7 @@ async def check_path(
     user_id: str = Depends(get_current_user_id),
 ):
     """Check if a path already exists."""
-    runtime = default_project_runtime(user_id)
+    runtime = await default_project_runtime(user_id)
     if runtime.runtime_type == "daemon":
         result = await daemon_request(runtime, "path_info", {"path": path})
         return (
@@ -921,7 +904,7 @@ async def create_project(
             raise HTTPException(422, str(exc)) from exc
     else:
         selected_model = await asyncio.to_thread(resolve_bootstrap_model, user_id)
-    runtime = default_project_runtime(user_id)
+    runtime = await default_project_runtime(user_id)
     store = get_agent_board_store()
     created_project_dir = False
     resolved: Path | None = None
@@ -1243,7 +1226,7 @@ async def create_project_from_session(
     if store.get_by_session(req.session_id) is not None:
         raise HTTPException(409, "当前会话已经属于项目")
 
-    runtime = session_runtime(req.session_id, user_id)
+    runtime = await session_runtime(req.session_id, user_id)
     from_path = manager.workspace_display_path(req.session_id)
     old_workspace_path = session.workspace_path
     target_path = req.path.strip()
@@ -1447,7 +1430,7 @@ async def import_local_project(
     req: ImportLocalProjectRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    runtime = default_project_runtime(user_id)
+    runtime = await default_project_runtime(user_id)
     path = req.workspace_path.strip()
     _reject_platform_state_workspace(runtime, path)
     if runtime.runtime_type == "daemon":
@@ -1478,7 +1461,7 @@ async def import_git_project(
     folder_name = git_repo_folder_name(repo_url)
     if not folder_name or folder_name in {".", ".."}:
         raise HTTPException(422, "无法从 Git 地址识别项目文件夹名称")
-    runtime = default_project_runtime(user_id)
+    runtime = await default_project_runtime(user_id)
     parent_path = req.parent_path.strip()
     _reject_platform_state_workspace(runtime, parent_path)
     if runtime.runtime_type == "daemon":
@@ -1601,22 +1584,28 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
     project = store.get_for_user(project_id, user_id)
     if not project:
         raise HTTPException(404, "项目不存在")
-    user_home = _get_user_home_or_raise(user_id)
+    runtime_binding = store.get_runtime(project.id)
+    user_home = (
+        None
+        if runtime_binding is not None and runtime_binding.runtime_type == "daemon"
+        else await get_engine().ensure_user_home_async(user_id)
+    )
     validate_linked_sessions(project.id, store, get_engine(), user_id)
     _reject_busy_sessions(
         [linked.session_id for linked in store.list_sessions(project.id)]
     )
-    await delete_linked_sessions(project.id, store, get_engine(), user_id, user_home)
-    for task in store.list_tasks(project.id):
-        try:
-            workspace = TaskWorkspace.from_json(task.execution_json)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            logger.warning(
-                "ignore invalid task workspace while deleting project: task=%s",
-                task.id,
-            )
-            continue
-        cleanup_task_workspace(workspace, user_home=user_home)
+    await delete_linked_sessions(project.id, store, get_engine(), user_id)
+    if user_home is not None:
+        for task in store.list_tasks(project.id):
+            try:
+                workspace = TaskWorkspace.from_json(task.execution_json)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                logger.warning(
+                    "ignore invalid task workspace while deleting project: task=%s",
+                    task.id,
+                )
+                continue
+            cleanup_task_workspace(workspace, user_home=user_home)
     store.delete_for_user(project_id, user_id)
     return {"ok": True}
 
@@ -1720,8 +1709,8 @@ async def register_project_session(
         raise HTTPException(403, "会话不属于当前用户")
     if linked_session.status.value in {"running", "streaming"}:
         raise HTTPException(409, "会话正在运行，暂时不能加入软件工厂项目")
-    project_execution = project_runtime(project.id, user_id)
-    session_execution = session_runtime(session_id, user_id)
+    project_execution = await project_runtime(project.id, user_id)
+    session_execution = await session_runtime(session_id, user_id)
     _reject_platform_state_workspace(project_execution, project.workspace_path)
     if (
         project_execution.runtime_type != session_execution.runtime_type
@@ -2201,7 +2190,10 @@ async def start_board_task(
     solution_id, biz_role_id = _task_execution_solution(task)
     solution_id = solution_id or APP_DEV_SOLUTION_ID
     biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
-    runtime = project_runtime(project_id, user_id)
+    binding = store.get_runtime(project_id)
+    if binding is None or binding.runtime_type != "daemon":
+        await engine.ensure_user_home_async(user_id)
+    runtime = await project_runtime(project_id, user_id)
     _reject_platform_state_workspace(runtime, project.workspace_path)
 
     def _bind_runtime(session_id: str, _workspace: Path) -> None:
@@ -2713,7 +2705,7 @@ async def list_workspace_dirs(
 ):
     """列出指定容器路径下的子目录，供导出文件选择器逐级浏览。"""
     project = _get_project_or_404(project_id, user_id)
-    user_home = _resolve_user_home(user_id)
+    user_home = await get_engine().ensure_user_home_async(user_id)
     proj_resolved = _resolve_project_dir(project.workspace_path, user_home).resolve()
     host_dir = _resolve_project_dir(parent, user_home)
     dirs: list[dict] = []
@@ -2742,7 +2734,7 @@ async def export_project(
     from starlette.responses import StreamingResponse as SSEResponse
 
     _get_project_or_404(project_id, user_id)
-    runtime = project_runtime(project_id, user_id)
+    runtime = await project_runtime(project_id, user_id)
     if runtime.runtime_type == "daemon":
         raise HTTPException(
             409,
@@ -2778,8 +2770,9 @@ async def check_path_exists(
     path: str = "/root", user_id: str = Depends(get_current_user_id)
 ):
     """检查容器路径是否已存在。"""
+    user_home = await get_engine().ensure_user_home_async(user_id)
     try:
-        host_dir = _resolve_project_dir(path, _resolve_user_home(user_id))
+        host_dir = _resolve_project_dir(path, user_home)
         return {"exists": host_dir.exists(), "is_dir": host_dir.is_dir()}
     except HTTPException:
         return {"exists": False, "is_dir": False}
@@ -2802,6 +2795,7 @@ async def do_import_project(
     raw = str(form.get("workspace_dir_mapping", ""))
     ws_mapping = json.loads(raw) if raw else None
     created_session_ids: list[str] = []
+    await get_engine().ensure_user_home_async(user_id)
     result = import_project(
         engine=get_engine(),
         store=get_agent_board_store(),

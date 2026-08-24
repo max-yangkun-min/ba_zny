@@ -52,6 +52,29 @@ class PersistentMountMismatch:
         return self.destination == GLOBAL_SKILLS_DIR and self.actual is None
 
 
+def raise_on_persistent_home_mount_mismatch(
+    mismatch: PersistentMountMismatch | None,
+    container: Any,
+    name: str,
+    create_error_cls: type[CreateError],
+) -> None:
+    if mismatch is None or mismatch.destination != CONTAINER_HOME:
+        return
+    old_id = container.id or container.short_id or name
+    actual_source = (
+        str(mismatch.actual.get("Source") or "")
+        if mismatch.actual is not None
+        else "未挂载"
+    )
+    raise create_error_cls(
+        "持久沙盒用户目录挂载与 Blade OS 权威目录不一致；"
+        "为避免用户文件丢失，旧容器和目录均已保留，不会自动重建或迁移。"
+        "请先 drain 所有旧 blade-agent 实例，再由运维人员一次性搬迁目录后"
+        f"重建容器: container={old_id}, actual={actual_source}, "
+        f"expected={mismatch.expected_source}"
+    )
+
+
 def is_mount_start_error(exc: BaseException) -> bool:
     message = str(exc).lower()
     return (
@@ -157,6 +180,14 @@ def persistent_container_mount_mismatch_detail(
         )
     if not mismatches:
         return None
+    # User HOME owns persistent data. Never let a simultaneous replaceable
+    # control/skills mismatch hide it and send the container down rebuild path.
+    home_mismatch = next(
+        (mismatch for mismatch in mismatches if mismatch.destination == CONTAINER_HOME),
+        None,
+    )
+    if home_mismatch is not None:
+        return home_mismatch
     # A legacy skills directory is deferrable only when it is the sole drift.
     # Never let it hide a simultaneous unsafe workspace/control mount change.
     return next(

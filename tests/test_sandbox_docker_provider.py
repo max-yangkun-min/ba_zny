@@ -19,6 +19,7 @@ import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
 import blade_agent.host.sandbox.docker_container_create as docker_create_module
 from blade_agent.host.sandbox._docker_agent_home import GLOBAL_SKILLS_DIR
 from blade_agent.host.sandbox._docker_mount_validation import (
+    CONTAINER_HOME,
     expected_persistent_mount_sources,
     persistent_container_mount_mismatch,
 )
@@ -2340,6 +2341,95 @@ async def test_ensure_persistent_container_does_not_remove_running_unsafe_mount_
 
     assert running_container.removed is False
     assert fake_client.containers.created == []
+
+
+@pytest.mark.asyncio
+async def test_ensure_persistent_container_preserves_stopped_user_home_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_home = tmp_path / "users" / "7"
+    user_workspace = user_home / "智能助手工作空间" / "session-new"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-new",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        is_persistent=True,
+        user_id="oauth-sub-uuid",
+        user_home_host_path=user_home,
+    )
+    fake_client = _FakeClient()
+    stale_container = _FakeContainer()
+    stale_container.status = "exited"
+    stale_container.labels = {
+        docker_module.LABEL_PERSISTENT: "true",
+        docker_module.LABEL_USER_ID: "oauth-sub-uuid",
+        docker_module.LABEL_TYPE: "default",
+    }
+    stale_container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
+    next(
+        mount
+        for mount in stale_container.attrs["Mounts"]
+        if mount["Destination"] == CONTAINER_HOME
+    )["Source"] = str(tmp_path / "users" / "oauth-sub-uuid")
+    # A replaceable control mount mismatch must not hide the HOME drift.
+    next(
+        mount
+        for mount in stale_container.attrs["Mounts"]
+        if mount["Destination"] == SUPERVISOR_CONTAINER_PATH
+    )["Source"] = str(tmp_path / "old-supervisor")
+    fake_client.containers.by_name[provider._build_container_name("default")] = (
+        stale_container
+    )
+    provider._docker_client = fake_client
+
+    with pytest.raises(SandboxCreateError, match="旧容器和目录均已保留"):
+        await provider.validate_persistent_home_mount()
+
+    with pytest.raises(SandboxCreateError, match="旧容器和目录均已保留"):
+        await provider._ensure_persistent_container("default")
+
+    assert stale_container.removed is False
+    assert fake_client.containers.created == []
+
+
+@pytest.mark.asyncio
+async def test_persistent_home_preflight_checks_non_default_container(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "users" / "7"
+    user_home.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_home,
+        image="blade-sandbox:default",
+        session_id="session-new",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        is_persistent=True,
+        user_id="oauth-sub-uuid",
+        user_home_host_path=user_home,
+    )
+    container = _FakeContainer()
+    container.labels = {
+        docker_module.LABEL_PERSISTENT: "true",
+        docker_module.LABEL_USER_ID: "oauth-sub-uuid",
+        docker_module.LABEL_TYPE: "skill",
+    }
+    container.attrs["Mounts"] = [
+        {
+            "Source": str(tmp_path / "users" / "oauth-sub-uuid"),
+            "Destination": CONTAINER_HOME,
+            "RW": True,
+        }
+    ]
+    fake_client = _FakeClient()
+    fake_client.containers.by_name["legacy-skill-container"] = container
+    provider._docker_client = fake_client
+
+    with pytest.raises(SandboxCreateError, match="旧容器和目录均已保留"):
+        await provider.validate_persistent_home_mount()
+
+    assert container.removed is False
 
 
 def test_resolve_container_user_is_root() -> None:

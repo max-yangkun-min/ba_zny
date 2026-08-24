@@ -11,8 +11,6 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from blade_agent.host._engine_runtime import _resolve_user_home_host_path
-
 from ..deps import (
     get_agent_board_store,
     get_daemon_registry,
@@ -36,16 +34,8 @@ class ProjectRuntime:
     browse_roots: tuple[str, ...] = ()
 
 
-class _User:
-    def __init__(self, user_id: str) -> None:
-        self.user_id = user_id
-
-
-def _sandbox_runtime(user_id: str) -> ProjectRuntime:
-    host_home = _resolve_user_home_host_path(_User(user_id))
-    if host_home is None:
-        host_home = get_engine().session_manager.local_user_home(user_id)
-        host_home.mkdir(parents=True, exist_ok=True)
+async def _sandbox_runtime(user_id: str) -> ProjectRuntime:
+    host_home = await get_engine().ensure_user_home_async(user_id)
     return ProjectRuntime(
         runtime_type="sandbox",
         home_path="/root",
@@ -87,14 +77,14 @@ def _daemon_runtime(user_id: str, daemon_id: str) -> ProjectRuntime:
     )
 
 
-def default_project_runtime(user_id: str) -> ProjectRuntime:
+async def default_project_runtime(user_id: str) -> ProjectRuntime:
     preference = get_user_db().get_preference(user_id, "runtime.default")
     if preference and preference.startswith("dmi_"):
         return _daemon_runtime(user_id, preference)
-    return _sandbox_runtime(user_id)
+    return await _sandbox_runtime(user_id)
 
 
-def project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
+async def project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
     store = get_agent_board_store()
     project = store.get_for_member(project_id, user_id)
     if project is None:
@@ -104,14 +94,14 @@ def project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
         raise HTTPException(500, "项目运行环境绑定不存在")
     if binding.runtime_type == "daemon" and binding.daemon_id:
         return _daemon_runtime(user_id, binding.daemon_id)
-    return _sandbox_runtime(user_id)
+    return await _sandbox_runtime(user_id)
 
 
-def session_runtime(session_id: str, user_id: str) -> ProjectRuntime:
+async def session_runtime(session_id: str, user_id: str) -> ProjectRuntime:
     binding = get_session_runtime_index().get(session_id)
     if binding is not None and binding.runtime_type == "daemon" and binding.daemon_id:
         return _daemon_runtime(user_id, binding.daemon_id)
-    return _sandbox_runtime(user_id)
+    return await _sandbox_runtime(user_id)
 
 
 async def bind_session_runtime(

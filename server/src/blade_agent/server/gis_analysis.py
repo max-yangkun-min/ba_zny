@@ -12,7 +12,11 @@ import socketio
 
 from blade_agent.host.sessions import LegacySessionLayoutError, SessionStatus
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
-from blade_agent.server.deps import get_background_sessions, get_engine
+from blade_agent.server.deps import (
+    get_background_sessions,
+    get_engine,
+    get_session_runtime_index,
+)
 from blade_agent.server.search_index_runtime import schedule_search_index_rebuild
 
 log = logging.getLogger(__name__)
@@ -106,12 +110,16 @@ async def run_gis_analysis_chat_background(
     if session is None:
         bg.pop(session_id, None)
         return
+    runtime_binding = get_session_runtime_index().get(session_id)
 
     bridge = SocketBridge(
         sio,
         session_id,
         is_session_shared=lambda sid: bool(
             (shared_session := engine.get_session(sid)) and shared_session.shared
+        ),
+        workspace_watchable_resolver=lambda _session_id: (
+            runtime_binding is None or runtime_binding.runtime_type != "daemon"
         ),
     )
 

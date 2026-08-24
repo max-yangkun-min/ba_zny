@@ -54,6 +54,34 @@ from blade_agent.server.routes import _agent_board_notify as board_notify
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
+async def _async_runtime(runtime: ProjectRuntime) -> ProjectRuntime:
+    return runtime
+
+
+async def _async_project_runtime(project, runtime: ProjectRuntime):  # noqa: ANN001, ANN201
+    return project, runtime
+
+
+@pytest.mark.asyncio
+async def test_sandbox_runtime_resolves_home_asynchronously(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeEngine:
+        async def ensure_user_home_async(self, user_id: str) -> Path:
+            assert user_id == "u1"
+            return tmp_path
+
+        def _ensure_user_home(self, _user_id: str) -> Path:
+            raise AssertionError("不应在事件循环中同步解析用户目录")
+
+    monkeypatch.setattr(runtime_binding_routes, "get_engine", FakeEngine)
+
+    runtime = await runtime_binding_routes._sandbox_runtime("u1")
+
+    assert runtime.host_home == tmp_path.resolve()
+
+
 @pytest.mark.asyncio
 async def test_daemon_workspace_uses_web_directory_browser(
     monkeypatch: pytest.MonkeyPatch,
@@ -84,7 +112,7 @@ async def test_daemon_workspace_uses_web_directory_browser(
     monkeypatch.setattr(
         agent_board_routes,
         "default_project_runtime",
-        lambda _user_id: runtime,
+        lambda _user_id: _async_runtime(runtime),
     )
     monkeypatch.setattr(
         agent_board_routes,
@@ -148,7 +176,7 @@ async def test_daemon_workspace_falls_back_for_legacy_daemon(
     monkeypatch.setattr(
         agent_board_routes,
         "default_project_runtime",
-        lambda _user_id: runtime,
+        lambda _user_id: _async_runtime(runtime),
     )
     monkeypatch.setattr(
         agent_board_routes,
@@ -736,7 +764,7 @@ async def test_project_subdirectory_uses_enclosing_git_repository(
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (project, runtime),
+        lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
         agent_board_git_routes,
@@ -779,7 +807,7 @@ async def test_project_subdirectory_git_actions_do_not_touch_siblings(
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (project, runtime),
+        lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
         agent_board_git_routes,
@@ -825,7 +853,7 @@ async def test_project_status_expands_untracked_files_in_enclosing_repository(
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (project, runtime),
+        lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
         agent_board_git_routes,
@@ -1543,7 +1571,11 @@ def test_agent_created_project_uses_daemon_native_path(
             return {"removed": True}
         raise AssertionError(method)
 
-    monkeypatch.setattr(agent_board_routes, "session_runtime", lambda *_args: runtime)
+    monkeypatch.setattr(
+        agent_board_routes,
+        "session_runtime",
+        lambda *_args: _async_runtime(runtime),
+    )
     monkeypatch.setattr(agent_board_routes, "daemon_request", fake_daemon_request)
 
     response = client.post(
@@ -1581,7 +1613,7 @@ def test_agent_created_project_uses_daemon_native_path(
         "_daemon_runtime",
         lambda _user_id, _daemon_id: runtime,
     )
-    assert runtime_binding_routes.project_runtime(project_id, "u1") is runtime
+    assert asyncio.run(runtime_binding_routes.project_runtime(project_id, "u1")) is runtime
 
 
 def test_agent_created_project_rejects_same_daemon_path(
@@ -1615,7 +1647,11 @@ def test_agent_created_project_rejects_same_daemon_path(
     ) -> object:
         raise AssertionError(f"不应调用 daemon：{method}")
 
-    monkeypatch.setattr(agent_board_routes, "session_runtime", lambda *_args: runtime)
+    monkeypatch.setattr(
+        agent_board_routes,
+        "session_runtime",
+        lambda *_args: _async_runtime(runtime),
+    )
     monkeypatch.setattr(
         agent_board_routes,
         "daemon_request",
@@ -1678,7 +1714,11 @@ def test_agent_created_project_prunes_runtime_data_with_legacy_daemon_response(
             return {"removed": True}
         raise AssertionError(method)
 
-    monkeypatch.setattr(agent_board_routes, "session_runtime", lambda *_args: runtime)
+    monkeypatch.setattr(
+        agent_board_routes,
+        "session_runtime",
+        lambda *_args: _async_runtime(runtime),
+    )
     monkeypatch.setattr(agent_board_routes, "daemon_request", fake_daemon_request)
 
     response = client.post(
@@ -1732,7 +1772,11 @@ def test_daemon_project_creation_rejects_platform_state_symlink_parent(
             "canonical_path": r"C:\Users\ly\.blade",
         }
 
-    monkeypatch.setattr(agent_board_routes, "session_runtime", lambda *_args: runtime)
+    monkeypatch.setattr(
+        agent_board_routes,
+        "session_runtime",
+        lambda *_args: _async_runtime(runtime),
+    )
     monkeypatch.setattr(agent_board_routes, "daemon_request", fake_daemon_request)
 
     response = client.post(
@@ -1886,7 +1930,7 @@ def test_same_native_path_on_two_daemons_creates_two_projects(
     headers = _auth()
     daemon_ids = iter(["desktop-a", "desktop-b"])
 
-    def next_runtime(_user_id: str) -> ProjectRuntime:
+    async def next_runtime(_user_id: str) -> ProjectRuntime:
         return ProjectRuntime(
             runtime_type="daemon",
             home_path=r"C:\Users\alice",
@@ -2239,7 +2283,9 @@ async def test_local_git_diff_rejects_parent_traversal_before_git(
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (SimpleNamespace(workspace_path=str(project_root)), runtime),
+        lambda *_args: _async_project_runtime(
+            SimpleNamespace(workspace_path=str(project_root)), runtime
+        ),
     )
     monkeypatch.setattr(
         agent_board_git_routes,
@@ -2299,7 +2345,7 @@ async def test_daemon_git_status_ignores_missing_origin_error(
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (project, runtime),
+        lambda *_args: _async_project_runtime(project, runtime),
     )
 
     calls: list[tuple[object, ...]] = []
@@ -2346,7 +2392,7 @@ async def test_daemon_git_status_redacts_remote_credentials(
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (project, runtime),
+        lambda *_args: _async_project_runtime(project, runtime),
     )
 
     async def fake_daemon_git(*_args, **_kwargs):  # noqa: ANN002
@@ -2387,7 +2433,7 @@ async def test_local_git_status_redacts_remote_credentials(
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (project, runtime),
+        lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
         agent_board_git_routes,
@@ -2420,7 +2466,7 @@ async def test_daemon_raw_file_uses_utf8_content_disposition(
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (project, runtime),
+        lambda *_args: _async_project_runtime(project, runtime),
     )
 
     async def fake_daemon_request(
@@ -2468,7 +2514,7 @@ async def test_daemon_project_file_rejects_oversized_rpc_read(
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (project, runtime),
+        lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(_session_daemon_files, "MAX_DAEMON_RPC_FILE_SIZE", 4)
 
@@ -2667,7 +2713,9 @@ async def test_project_subdirectory_refuses_branch_checkout(
         runtime_type="sandbox", home_path="/root", host_home=tmp_path
     )
     monkeypatch.setattr(
-        agent_board_git_routes, "_daemon_project", lambda *_args: (project, runtime)
+        agent_board_git_routes,
+        "_daemon_project",
+        lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
         agent_board_git_routes,

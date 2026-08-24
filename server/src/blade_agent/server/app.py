@@ -28,6 +28,7 @@ from starlette.types import Receive, Scope, Send
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
 from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
+from blade_agent.host._engine_runtime import UserHomeUnavailableError
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
@@ -764,6 +765,13 @@ def create_app(
                 "session_id": exc.session_id,
             },
         )
+
+    @app.exception_handler(UserHomeUnavailableError)
+    async def handle_user_home_unavailable(
+        request: Request, exc: UserHomeUnavailableError
+    ) -> JSONResponse:
+        del request
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
 
     # GZip 压缩：JSON API 与前端 JS/CSS 收益明显；SSE(text/event-stream) 由中间件默认排除
     app.add_middleware(_RangeAwareGZipMiddleware, minimum_size=1024, compresslevel=6)

@@ -177,6 +177,15 @@ async def _locate_persistent_containers(
     return list(targets.values()), None
 
 
+async def locate_persistent_containers(
+    user_id: str,
+    client: Any,
+    sandbox_type: str | None = None,
+) -> tuple[list[Any] | None, str | None]:
+    """Expose the exact container target set used by lifecycle operations."""
+    return await _locate_persistent_containers(user_id, client, sandbox_type)
+
+
 def _locate_persistent_containers_sync(user_id: str, client: Any) -> list[Any]:
     volume_name = _build_user_home_volume_name(user_id)
     label_filters = {

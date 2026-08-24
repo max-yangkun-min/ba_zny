@@ -12,8 +12,8 @@ from fastapi import HTTPException
 from ..deps import get_engine, get_session_runtime_index
 from ._agent_board_runtime_binding import (
     ProjectRuntime,
+    _daemon_runtime,
     daemon_request,
-    session_runtime,
 )
 from .sessions_helpers import _get_readable_session
 
@@ -183,5 +183,5 @@ def daemon_session_files(
         raise HTTPException(500, "daemon 会话缺少工作目录")
     # The authenticated user may be a shared-session viewer. Runtime ownership
     # still belongs to the session owner and was already authorized above.
-    runtime = session_runtime(session_id, session.user_id)
+    runtime = _daemon_runtime(session.user_id, binding.daemon_id)
     return DaemonSessionFiles(runtime=runtime, root=root)

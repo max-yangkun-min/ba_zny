@@ -67,6 +67,9 @@ class _FakeEngine:
             return None
         return self._session
 
+    async def ensure_user_home_async(self, _user_id: str) -> None:
+        return None
+
     def get_mode(self, session_id: str) -> str:
         assert session_id == "session01"
         return self._mode
@@ -809,6 +812,55 @@ async def test_chat_send_rechecks_the_existing_session_model(
         {"message": "模型当前暂不可用，请重新选择", "session_id": "session01"},
     )
     assert background_sessions == {}
+
+
+@pytest.mark.asyncio
+async def test_chat_send_rejects_unresolved_user_home_before_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    class Engine(_FakeEngine):
+        async def ensure_user_home_async(self, _user_id: str) -> None:
+            raise RuntimeError("无法解析 Blade OS 用户目录")
+
+    engine = Engine()
+    background_sessions: dict[str, object] = {}
+    emitted: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "hello"},
+    )
+
+    assert engine.chat_calls == []
+    assert background_sessions == {}
+    assert emitted[-1] == (
+        "system:error",
+        {"message": "无法解析 Blade OS 用户目录", "session_id": "session01"},
+    )
 
 
 @pytest.mark.asyncio

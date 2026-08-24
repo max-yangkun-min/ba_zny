@@ -25,7 +25,7 @@ from blade_agent.core.runtime.types import ToolResult
 from ._engine_helpers import build_sandbox_config, spawn_fork_agent
 from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
-from .sandbox import DockerSandboxProvider, SandboxProvider
+from .sandbox import DockerSandboxProvider, SandboxCreateError, SandboxProvider
 from .sandbox.daemon_provider import DaemonSandboxProvider
 from .tool_host import (
     BashToolProvider,
@@ -84,6 +84,7 @@ _PLATFORM_SESSION_ID = ".warmup"
 # 但失败此前没有任何缓存 —— 会导致文件面板的每次 list/read 都重打 blade-os。
 # 这里只缓存“失败”一小段时间，成功仍交给 SessionManager 这个唯一来源。
 _USER_HOME_FAIL_TTL = 30.0
+_USER_HOME_RETRY_DELAYS = (0.2, 0.5)
 _user_home_fail_cache: dict[str, float] = {}
 _user_home_cache_lock = threading.Lock()
 # 复用同一个进程级 httpx.Client，使 TLS/SSL 上下文只构建一次，而不是每次请求都
@@ -92,6 +93,10 @@ _user_home_cache_lock = threading.Lock()
 # 避免“一个线程正在请求、另一个线程把 client 关掉替换”的并发生命周期竞态。
 _blade_os_client: Any = None
 _blade_os_client_lock = threading.Lock()
+
+
+class UserHomeUnavailableError(SandboxCreateError):
+    """Blade OS is configured but its authoritative user home is unavailable."""
 
 
 def _blade_os_http_client(base_url: str, service_token: str) -> Any:
@@ -114,7 +119,19 @@ def _resolve_user_home_uncached(
 ) -> Path | None:
     try:
         client = _blade_os_http_client(base_url, service_token)
-        resp = client.get(f"/api/v1/internal/resolve-user?sub={user_id}")
+        for retry_delay in (*_USER_HOME_RETRY_DELAYS, None):
+            try:
+                resp = client.get(f"/api/v1/internal/resolve-user?sub={user_id}")
+            except Exception:
+                if retry_delay is None:
+                    raise
+                time.sleep(retry_delay)
+                continue
+            if not (resp.status_code == 404 or resp.status_code >= 500):
+                break
+            if retry_delay is None:
+                break
+            time.sleep(retry_delay)
         if resp.status_code >= 400:
             return None
         os_user_id = resp.json().get("user_id")
@@ -149,7 +166,10 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
     with _user_home_cache_lock:
         fail_until = _user_home_fail_cache.get(user_id)
         if fail_until is not None and now < fail_until:
-            return None
+            raise UserHomeUnavailableError(
+                "用户文件目录尚未就绪，请稍后重试；已配置 Blade OS，"
+                "不会降级到本地 UUID 目录"
+            )
 
     service_token = os.environ.get("BLADE_OS_SERVICE_TOKEN", "").strip()
     result = _resolve_user_home_uncached(user_id, base_url, service_token)
@@ -160,6 +180,11 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
         else:
             # 成功后清掉可能残留的失败标记；正结果由 SessionManager 缓存。
             _user_home_fail_cache.pop(user_id, None)
+    if result is None:
+        raise UserHomeUnavailableError(
+            "用户文件目录尚未就绪，请稍后重试；已配置 Blade OS，"
+            "不会降级到本地 UUID 目录"
+        )
     return result
 
 
@@ -213,12 +238,23 @@ class EngineRuntimeMixin:
         return names.get(user_id) if isinstance(names, dict) else None
 
     def _ensure_user_home(self, user_id: str) -> Path:
+        cached = self._session_manager.user_home_for_user(user_id)
+        if cached is not None:
+            return cached
         session = SimpleNamespace(user_id=user_id)
         user_home = self._resolve_user_home_host_path(session)
         if user_home is None:
-            user_home = self._session_manager.local_user_home(user_id)
+            # Local development keeps the historical unregistered HOME semantics;
+            # SessionManager maps workspaces locally and file routes retain .root.
+            local_home = self._session_manager.local_user_home(user_id)
+            local_home.mkdir(parents=True, exist_ok=True)
+            return local_home
         self._session_manager.register_user_home(user_id, user_home)
         return user_home
+
+    async def ensure_user_home_async(self, user_id: str) -> Path:
+        """Resolve and cache a user's home without blocking the event loop."""
+        return await asyncio.to_thread(self._ensure_user_home, user_id)
 
     def _build_user_sandbox_provider(
         self,
@@ -261,7 +297,7 @@ class EngineRuntimeMixin:
         的内容，而且沙盒里才和智能体看到同一套 `/root` 路径。一次准备或交接会连着发
         好几条命令，所以按批次共用一个 provider，用完断开。
         """
-        user_home = self._ensure_user_home(user_id)
+        user_home = await self.ensure_user_home_async(user_id)
         provider = self._build_user_sandbox_provider(
             user_id, root=user_home, user_home=user_home
         )
@@ -317,7 +353,7 @@ class EngineRuntimeMixin:
             async with semaphore:
                 started = time.monotonic()
                 queue_ms = (started - queued_at) * 1000
-                user_home = self._ensure_user_home(user_id)
+                user_home = await self.ensure_user_home_async(user_id)
                 workspace = user_home / "智能助手工作空间" / ".warmup"
                 workspace.mkdir(parents=True, exist_ok=True)
                 provider = self._build_user_sandbox_provider(
@@ -508,13 +544,9 @@ class EngineRuntimeMixin:
             if session_id
             else []
         )
-        user_home_host_path = self._resolve_user_home_host_path(session)
-        if user_home_host_path is None and session is not None and session.user_id:
-            user_home_host_path = self._session_manager.local_user_home(session.user_id)
-        if user_home_host_path is not None and session is not None and session.user_id:
-            self._session_manager.register_user_home(
-                session.user_id, user_home_host_path
-            )
+        user_home_host_path = None
+        if session is not None and session.user_id:
+            user_home_host_path = self._ensure_user_home(session.user_id)
         # 注册 user_home 后重新计算 workspace，确保使用「智能助手工作空间/{session_id}」
         effective_root = (
             self._session_manager.sandbox_workspace_for_session(session_id)

@@ -142,15 +142,18 @@ def test_daemon_project_export_is_rejected_before_streaming(
         "_get_project_or_404",
         lambda *_args: _project(r"C:\Users\alice\project"),
     )
-    monkeypatch.setattr(
-        agent_board_routes,
-        "project_runtime",
-        lambda *_args: ProjectRuntime(
+    async def project_runtime(*_args: object) -> ProjectRuntime:
+        return ProjectRuntime(
             runtime_type="daemon",
             home_path=r"C:\Users\alice",
             daemon_id="desktop-a",
             daemon_os="windows",
-        ),
+        )
+
+    monkeypatch.setattr(
+        agent_board_routes,
+        "project_runtime",
+        project_runtime,
     )
 
     response = client.get("/api/agent-board/projects/42/export", headers=_auth())
@@ -171,10 +174,13 @@ async def test_project_directory_uses_project_bound_daemon(
     )
     calls: list[tuple[str, str, str]] = []
 
+    async def daemon_project(*_args: object):  # noqa: ANN202
+        return _project(r"C:\Users\alice\project"), runtime
+
     monkeypatch.setattr(
         agent_board_git_routes,
         "_daemon_project",
-        lambda *_args: (_project(r"C:\Users\alice\project"), runtime),
+        daemon_project,
     )
 
     async def fake_daemon_request(
@@ -634,10 +640,13 @@ def test_daemon_project_upload_enforces_shared_rpc_limit(
             write_calls.append(params)
         return {}
 
+    async def default_project_runtime(_user_id: str) -> ProjectRuntime:
+        return runtime
+
     monkeypatch.setattr(
         agent_board_routes,
         "default_project_runtime",
-        lambda _user_id: runtime,
+        default_project_runtime,
     )
     monkeypatch.setattr(
         agent_board_routes,

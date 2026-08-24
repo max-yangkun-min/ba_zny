@@ -453,12 +453,34 @@ def ensure_session_user_home(engine: Any, session: Any) -> Path | None:
     return user_home
 
 
-def _require_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
-    engine = get_engine()
-    session = _get_readable_session(engine, session_id, user_id)
-    engine.session_manager.assert_modern_layout(session_id)
-    user_home = ensure_session_user_home(engine, session)
-    sandbox = engine.session_manager.sandbox_workspace_for_session(session_id).resolve()
+async def ensure_session_user_home_async(engine: Any, session: Any) -> Path | None:
+    """Resolve a session HOME without blocking an async request handler."""
+    if session is None or not getattr(session, "user_id", None):
+        return None
+    session_manager = getattr(engine, "session_manager", None)
+    session_id = getattr(session, "id", None)
+    if session_manager is None or not session_id:
+        return None
+    user_home = session_manager.user_home_for_session(session_id)
+    if user_home is not None:
+        return user_home
+    ensure_user_home = getattr(engine, "ensure_user_home_async", None)
+    if not callable(ensure_user_home):
+        return None
+    await engine.ensure_user_home_async(session.user_id)
+    # Local development intentionally stays unregistered and keeps the
+    # historical per-session .root mapping. Blade OS resolution registers the
+    # authoritative shared HOME as a side effect.
+    return session_manager.user_home_for_session(session_id)
+
+
+def _sandbox_context(
+    engine: Any,
+    session: Any,
+    user_id: str,
+    user_home: Path | None,
+) -> SandboxContext:
+    sandbox = engine.session_manager.sandbox_workspace_for_session(session.id).resolve()
     if session.user_id != user_id:
         # Shared viewers may access the shared session workspace, never the
         # owner's persistent HOME or sibling session workspaces.
@@ -468,15 +490,36 @@ def _require_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
     return SandboxContext(sandbox, user_home)
 
 
-def _require_owned_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
+def _require_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
+    engine = get_engine()
+    session = _get_readable_session(engine, session_id, user_id)
+    engine.session_manager.assert_modern_layout(session_id)
+    user_home = ensure_session_user_home(engine, session)
+    return _sandbox_context(engine, session, user_id, user_home)
+
+
+async def _require_session_sandbox_async(
+    session_id: str, user_id: str
+) -> SandboxContext:
+    engine = get_engine()
+    session = _get_readable_session(engine, session_id, user_id)
+    engine.session_manager.assert_modern_layout(session_id)
+    user_home = (
+        None
+        if session.user_id != user_id
+        else await ensure_session_user_home_async(engine, session)
+    )
+    return _sandbox_context(engine, session, user_id, user_home)
+
+
+async def _require_owned_session_sandbox_async(
+    session_id: str, user_id: str
+) -> SandboxContext:
     engine = get_engine()
     session = _get_owned_session(engine, session_id, user_id)
     engine.session_manager.assert_modern_layout(session_id)
-    user_home = ensure_session_user_home(engine, session)
-    sandbox = engine.session_manager.sandbox_workspace_for_session(session_id).resolve()
-    if user_home is None:
-        user_home = sandbox / ".root"
-    return SandboxContext(sandbox, user_home)
+    user_home = await ensure_session_user_home_async(engine, session)
+    return _sandbox_context(engine, session, user_id, user_home)
 
 
 def _delete_tree_entry(parent_fd: int, name: str) -> None:

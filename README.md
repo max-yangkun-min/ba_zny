@@ -247,3 +247,10 @@ git config core.hooksPath .githooks
 生产环境还必须把浏览器公开服务地址表挂载到固定路径
 `/etc/blade/endpoints.json`。代码不读取旧服务地址变量，也不提供路径覆盖变量；缺少必需
 配置时应先修正部署，而不是由 BA 猜测拓扑。
+
+配置 Blade OS 后，用户文件目录只以 `resolve-user` 返回的数字用户 ID 为准；短暂
+失败会有限重试，仍不可用时请求明确失败，不会按 OAuth sub/UUID 创建本地兜底目录。
+未配置 Blade OS 的本地开发环境仍使用 `workspace/users/`。如果升级后报持久容器
+`/root` 挂载漂移，blade-agent 会保留旧容器和目录且拒绝自动重建；请先 drain 所有
+旧实例，再由运维人员一次性搬迁遗留 UUID home 并重建容器。该搬迁不属于正常
+container ensure 热路径。

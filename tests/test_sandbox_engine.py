@@ -265,6 +265,74 @@ async def test_upgrade_user_computer_closes_docker_client(
 
 
 @pytest.mark.asyncio
+async def test_upgrade_user_computer_resolves_home_before_reset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    client = SimpleNamespace(close=Mock())
+    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
+        Mock(return_value=("registry.example/sandbox:v2.0.0", (2, 0, 0))),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.read_persistent_container_version",
+        Mock(return_value="v1.0.0"),
+    )
+    monkeypatch.setattr(
+        engine,
+        "ensure_user_home_async",
+        AsyncMock(side_effect=RuntimeError("home unavailable")),
+    )
+    upgrade = AsyncMock()
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.upgrade_docker_user_computer",
+        upgrade,
+    )
+
+    with pytest.raises(RuntimeError, match="home unavailable"):
+        await engine.upgrade_user_computer("user-1")
+
+    upgrade.assert_not_awaited()
+    client.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_user_computer_rejects_home_drift_before_reset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    client = SimpleNamespace(close=Mock())
+    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
+        Mock(return_value=("registry.example/sandbox:v2.0.0", (2, 0, 0))),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.read_persistent_container_version",
+        Mock(return_value="v1.0.0"),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_validate_persistent_user_home_mount",
+        AsyncMock(side_effect=RuntimeError("mount drift")),
+    )
+    upgrade = AsyncMock()
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.upgrade_docker_user_computer",
+        upgrade,
+    )
+
+    with pytest.raises(RuntimeError, match="mount drift"):
+        await engine.upgrade_user_computer("user-1")
+
+    upgrade.assert_not_awaited()
+    client.close.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_reset_user_computer_closes_docker_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -280,6 +348,31 @@ async def test_reset_user_computer_closes_docker_client(
     assert result == ResetResult(success=False, error_msg="boom")
     reset.assert_awaited_once_with("user-1", client)
     client.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_reset_user_computer_recreates_registered_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    user_home = tmp_path / "blade-os-users" / "42"
+    user_home.mkdir(parents=True)
+    (user_home / "old.txt").write_text("remove", encoding="utf-8")
+    engine.session_manager.register_user_home("user-1", user_home)
+    client = SimpleNamespace(close=Mock())
+    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.reset_docker_user_computer",
+        AsyncMock(return_value=ResetResult(success=True)),
+    )
+
+    result = await engine.reset_user_computer("user-1")
+
+    assert result.success
+    assert user_home.is_dir()
+    assert list(user_home.iterdir()) == []
+    assert engine.session_manager.user_home_for_user("user-1") == user_home
 
 
 @pytest.mark.asyncio
@@ -312,6 +405,11 @@ async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace
     monkeypatch.setattr("blade_agent.host._engine_computer.restart_docker_user_computer", restart)
     build_provider = Mock(return_value=provider)
     monkeypatch.setattr(engine, "_build_user_sandbox_provider", build_provider)
+    monkeypatch.setattr(
+        engine,
+        "_validate_persistent_user_home_mount",
+        AsyncMock(),
+    )
 
     result = await engine.restart_user_sandbox("user-1")
 
@@ -328,6 +426,60 @@ async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace
     provider.disconnect.assert_awaited_once()
     client.close.assert_called_once()
     assert preserved.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.asyncio
+async def test_restart_user_sandbox_resolves_home_before_docker_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    monkeypatch.setattr(
+        engine,
+        "ensure_user_home_async",
+        AsyncMock(side_effect=RuntimeError("home unavailable")),
+    )
+    docker_from_env = Mock()
+    monkeypatch.setattr("docker.from_env", docker_from_env)
+
+    with pytest.raises(RuntimeError, match="home unavailable"):
+        await engine.restart_user_sandbox("user-1")
+
+    docker_from_env.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_restart_user_sandbox_rejects_home_drift_before_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    client = SimpleNamespace(close=Mock())
+    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.read_persistent_container_image",
+        Mock(return_value="registry.example/sandbox:v1.0.0"),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
+        Mock(return_value=None),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_validate_persistent_user_home_mount",
+        AsyncMock(side_effect=RuntimeError("mount drift")),
+    )
+    restart = AsyncMock()
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.restart_docker_user_computer",
+        restart,
+    )
+
+    with pytest.raises(RuntimeError, match="mount drift"):
+        await engine.restart_user_sandbox("user-1")
+
+    restart.assert_not_awaited()
+    client.close.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -352,6 +504,11 @@ async def test_restart_user_sandbox_honors_pinned_configured_image(
     monkeypatch.setattr("blade_agent.host._engine_computer.restart_docker_user_computer", restart)
     build_provider = Mock(return_value=provider)
     monkeypatch.setattr(engine, "_build_user_sandbox_provider", build_provider)
+    monkeypatch.setattr(
+        engine,
+        "_validate_persistent_user_home_mount",
+        AsyncMock(),
+    )
 
     await engine.restart_user_sandbox("user-1")
 
@@ -386,6 +543,11 @@ async def test_restart_user_sandbox_switches_to_configured_image_repository(
     monkeypatch.setattr("blade_agent.host._engine_computer.restart_docker_user_computer", restart)
     build_provider = Mock(return_value=provider)
     monkeypatch.setattr(engine, "_build_user_sandbox_provider", build_provider)
+    monkeypatch.setattr(
+        engine,
+        "_validate_persistent_user_home_mount",
+        AsyncMock(),
+    )
 
     await engine.restart_user_sandbox("user-1")
 

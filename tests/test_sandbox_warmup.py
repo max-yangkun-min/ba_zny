@@ -18,6 +18,10 @@ class _SessionManager:
     def local_user_home(self, user_id: str) -> Path:
         return self.root / user_id
 
+    def user_home_for_user(self, user_id: str) -> None:
+        del user_id
+        return None
+
     def register_user_home(self, user_id: str, path: Path) -> None:
         del user_id
         path.mkdir(parents=True, exist_ok=True)

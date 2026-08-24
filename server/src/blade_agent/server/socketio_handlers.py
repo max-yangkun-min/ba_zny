@@ -1284,12 +1284,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         engine = get_engine()
 
         session = engine.get_session(session_id)
+        runtime_binding = get_session_runtime_index().get(session_id)
         bridge = SocketBridge(
             sio,
             session_id,
             is_session_shared=lambda sid: bool((shared_session := engine.get_session(sid)) and shared_session.shared),
             solution_id=getattr(session, "solution_id", None),
             template_id=getattr(session, "template_id", None),
+            workspace_watchable_resolver=lambda _session_id: (
+                runtime_binding is None or runtime_binding.runtime_type != "daemon"
+            ),
         )
         try:
             result = await engine.run_manual_compaction(session_id, event_handler=bridge)

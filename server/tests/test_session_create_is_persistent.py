@@ -17,6 +17,9 @@ class DummyEngine:
         self.calls.append({"intent": intent, **kwargs})
         return "session-1"
 
+    async def ensure_user_home_async(self, user_id: str) -> None:
+        del user_id
+
 
 class DummyUserDB:
     def __init__(self, preferences: dict[str, str] | None = None) -> None:

@@ -24,6 +24,10 @@ from auth_test_utils import get_current_auth_harness
 from tests._helpers import make_skill_disk_path
 
 
+async def _fake_session_runtime(*_args: object) -> object:
+    return object()
+
+
 def _auth(
     auth_harness_or_user_id="u1",
     user_id: str | None = None,
@@ -490,7 +494,7 @@ def test_upload_skill_syncs_to_daemon_session(
     monkeypatch.setattr(
         skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
     )
-    monkeypatch.setattr(skills_routes, "session_runtime", lambda sid, uid: object())
+    monkeypatch.setattr(skills_routes, "session_runtime", _fake_session_runtime)
     monkeypatch.setattr(skills_routes, "sync_daemon_session_skill", _fake_sync)
 
     headers = _auth(user_id, username)
@@ -521,7 +525,7 @@ def test_upload_skill_reports_daemon_sync_failure(
     monkeypatch.setattr(
         skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
     )
-    monkeypatch.setattr(skills_routes, "session_runtime", lambda sid, uid: object())
+    monkeypatch.setattr(skills_routes, "session_runtime", _fake_session_runtime)
     monkeypatch.setattr(skills_routes, "sync_daemon_session_skill", _failing_sync)
 
     response = _upload_ping_skill(client, session_id, _auth(user_id, username))
@@ -549,7 +553,7 @@ def test_upload_skill_reports_daemon_disconnect(
     monkeypatch.setattr(
         skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
     )
-    monkeypatch.setattr(skills_routes, "session_runtime", lambda sid, uid: object())
+    monkeypatch.setattr(skills_routes, "session_runtime", _fake_session_runtime)
     monkeypatch.setattr(
         skills_routes, "sync_daemon_session_skill", _disconnecting_sync
     )

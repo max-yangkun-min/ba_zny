@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -78,6 +80,38 @@ def test_delete_project_keeps_workspace_files(tmp_path: Path) -> None:
         )
         == []
     )
+
+
+def test_delete_daemon_project_does_not_resolve_local_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="u1",
+        name="Daemon Project",
+        description="",
+        workspace_path="/home/u/project",
+        create_mode="local",
+    )
+    monkeypatch.setattr(
+        store,
+        "get_runtime",
+        lambda _project_id: SimpleNamespace(runtime_type="daemon"),
+    )
+    monkeypatch.setattr(
+        get_engine(),
+        "ensure_user_home_async",
+        AsyncMock(side_effect=AssertionError("daemon must not resolve local home")),
+    )
+
+    response = client.delete(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert store.get_for_user(project.id, "u1") is None
 
 
 def test_delete_project_cleans_registered_task_worktrees(

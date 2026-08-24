@@ -74,7 +74,8 @@ from blade_agent.server.routes.sessions_helpers import (
     _reject_sandbox_root_operation,
     _reject_symlink_path,
     _require_session_sandbox,
-    _require_owned_session_sandbox,
+    _require_session_sandbox_async,
+    _require_owned_session_sandbox_async,
     _safe_copy_tree,
     _safe_delete_tree,
     _safe_unlink_file,
@@ -130,7 +131,7 @@ async def list_dir(
             )
         entries.sort(key=lambda entry: entry["created_at"])
         return entries
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = await _require_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, workspace_path, user_home=ctx.user_home)
     if not resolved.exists() or not resolved.is_dir():
         return []
@@ -363,7 +364,7 @@ async def upload_files(
             upload_paths,
         )
 
-    ctx = _require_owned_session_sandbox(session_id, user_id)
+    ctx = await _require_owned_session_sandbox_async(session_id, user_id)
     target_dir = _resolve_sandbox_path(ctx.sandbox, workspace_path, follow_leaf=False, user_home=ctx.user_home)
     if target_dir.is_symlink():
         raise HTTPException(400, "Symbolic links are not supported")
@@ -499,7 +500,7 @@ async def delete_file_or_dir(
             raise HTTPException(404, "File not found")
         await daemon_files.request("remove_path", {"path": path})
         return {"deleted": True}
-    ctx = _require_owned_session_sandbox(session_id, user_id)
+    ctx = await _require_owned_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
     _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
     if not _path_exists(resolved):
@@ -534,7 +535,7 @@ async def rename_file(
             {"source": source, "target": target},
         )
         return {"path": daemon_files.display(target)}
-    ctx = _require_owned_session_sandbox(session_id, user_id)
+    ctx = await _require_owned_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
     _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
     if not _path_exists(resolved):
@@ -587,7 +588,7 @@ async def copy_file(
             {"source": source, "target": remote_target},
         )
         return {"path": daemon_files.display(remote_target)}
-    ctx = _require_owned_session_sandbox(session_id, user_id)
+    ctx = await _require_owned_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
     _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
     if not _path_exists(resolved):
@@ -648,7 +649,7 @@ async def share_file(
             "target": daemon_files.display(source),
         }
 
-    ctx = _require_owned_session_sandbox(session_id, user_id)
+    ctx = await _require_owned_session_sandbox_async(session_id, user_id)
     source = _resolve_sandbox_path(ctx.sandbox, source_path, user_home=ctx.user_home)
     if not source.exists():
         raise HTTPException(404, "Source not found")
@@ -845,7 +846,7 @@ async def read_file(
     if daemon_files is not None:
         name, content = await daemon_files.read(file_path)
         return _daemon_file_response(name, content, preserve_text_mime=False)
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = await _require_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     if not resolved.exists() or resolved.is_dir():
         raise HTTPException(404, "File not found")
@@ -908,7 +909,7 @@ async def serve_workspace_file(
     if daemon_files is not None:
         name, content = await daemon_files.read(file_path)
         return _daemon_file_response(name, content, preserve_text_mime=True)
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = await _require_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     if not resolved.exists() or resolved.is_dir():
         raise HTTPException(404, "File not found")
@@ -932,7 +933,7 @@ async def preview_as_pdf(
     """
     if daemon_session_files(session_id, user_id) is not None:
         raise HTTPException(409, "桌面工作区暂不支持在线转换 Office 预览")
-    ctx = _require_session_sandbox(session_id, user_id)
+    ctx = await _require_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     if not resolved.exists() or resolved.is_dir():
         raise HTTPException(404, "File not found")
@@ -1003,7 +1004,7 @@ async def write_file(
         content = body.get("content", "")
         await daemon_files.write(file_path, str(content).encode("utf-8"))
         return {"success": True}
-    ctx = _require_owned_session_sandbox(session_id, user_id)
+    ctx = await _require_owned_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
 
     # Create parent directories if needed

@@ -678,12 +678,12 @@ def test_human_task_uses_project_runtime_binding(
     )
     bound: list[ProjectRuntime] = []
 
-    def fake_project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
+    async def fake_project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
         assert project_id == project.id
         assert user_id == "u1"
         return project_runtime
 
-    def fake_default_project_runtime(_user_id: str) -> ProjectRuntime:
+    async def fake_default_project_runtime(_user_id: str) -> ProjectRuntime:
         raise AssertionError("human task must use the project runtime")
 
     def fake_bind_session_runtime_record(
@@ -693,6 +693,9 @@ def test_human_task_uses_project_runtime_binding(
         bound.append(runtime)
 
     class FakeEngine:
+        async def ensure_user_home_async(self, _user_id: str) -> Path:
+            return tmp_path
+
         def create_session(self, **kwargs: object) -> str:
             assert kwargs["workspace_path"] == project.workspace_path
             assert kwargs["materialize_workspace"] is True
@@ -949,6 +952,9 @@ def test_taken_over_human_task_keeps_both_sessions_linked(
         session_manager = type(
             "FakeSessionManager", (), {"index": {}}
         )()
+
+        async def ensure_user_home_async(self, _user_id: str) -> Path:
+            return tmp_path
 
         def create_session(self, **kwargs: object) -> str:
             session_id = f"human-session-{len(created_sessions) + 1}"

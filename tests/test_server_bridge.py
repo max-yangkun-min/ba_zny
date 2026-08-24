@@ -1128,6 +1128,24 @@ def test_agent_board_file_op_skips_store_for_unrelated_events(monkeypatch) -> No
     assert store.calls == 0
 
 
+def test_daemon_agent_board_file_op_skips_local_preview(monkeypatch) -> None:
+    import blade_agent.server.deps as deps
+
+    store = _CountingAgentBoardStore(project=object())
+    monkeypatch.setattr(deps, "get_agent_board_store", lambda: store)
+    bridge = SocketBridge(
+        _FakeSocketServer(),
+        "session-1",
+        workspace_watchable_resolver=lambda _session_id: False,
+    )
+
+    bridge._maybe_emit_agent_board_file_op(
+        Event(type="llm:tool_call:created", session_id="session-1", payload={})
+    )
+
+    assert store.calls == 0
+
+
 def test_agent_board_project_lookup_is_cached_per_session(monkeypatch) -> None:
     """file-op 事件的归属查询按 session 缓存（含 None 结果），不随 delta 次数放大。"""
     import blade_agent.server.deps as deps

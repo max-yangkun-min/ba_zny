@@ -6,10 +6,12 @@ import sqlite3
 import sys
 import threading
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 import blade_agent.host._engine_session_create as session_create_module
+import blade_agent.host._engine_runtime as engine_runtime_module
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.orchestrator.chat import _resolve_session_solution
 from blade_agent.host.sessions import (
@@ -23,6 +25,7 @@ from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     CorruptedSessionError,
     CreateFromSessionSnapshot,
+    CreateWithLatestSolution,
     HubSolutionRef,
     SessionSolutionIdentity,
     SolutionManifestIdFilter,
@@ -389,6 +392,80 @@ def test_persistent_sandbox_provider_mounts_local_user_home(tmp_path: Path) -> N
     assert engine.session_manager.sandbox_workspace_for_session(session_id) == (
         tmp_path / "workspace" / "users" / "-1" / "智能助手工作空间" / session_id
     )
+
+
+def test_local_user_home_is_created_without_authoritative_registration(
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+
+    user_home = engine._ensure_user_home("local-user")
+
+    assert user_home.is_dir()
+    assert engine.session_manager.user_home_for_user("local-user") is None
+
+
+def test_configured_blade_os_does_not_create_local_user_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://blade-os")
+    monkeypatch.setattr(
+        engine_runtime_module,
+        "_resolve_user_home_uncached",
+        lambda *_args: None,
+    )
+    engine_runtime_module._user_home_fail_cache.clear()
+    engine = _make_engine(tmp_path)
+
+    with pytest.raises(engine_runtime_module.UserHomeUnavailableError):
+        engine.create_session("intent", user_id="oauth-sub-uuid")
+
+    assert not (tmp_path / "workspace" / "users" / "oauth-sub-uuid").exists()
+
+
+def test_home_resolution_failure_releases_staged_solution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _make_engine(tmp_path)
+    solution = engine.solution_registry.get("general_chat")
+    released = []
+    monkeypatch.setattr(
+        engine,
+        "solution_for_new_session",
+        lambda _ref: (solution, False),
+    )
+    monkeypatch.setattr(engine, "release_staged_solution", released.append)
+
+    def fail_home(_user_id: str) -> Path:
+        raise engine_runtime_module.UserHomeUnavailableError("home unavailable")
+
+    monkeypatch.setattr(engine, "_ensure_user_home", fail_home)
+
+    with pytest.raises(engine_runtime_module.UserHomeUnavailableError):
+        engine.create_session(
+            "intent",
+            user_id="user-1",
+            solution_input=CreateWithLatestSolution(
+                HubSolutionRef(org="blade", name="remote-demo")
+            ),
+        )
+
+    assert released == [solution]
+
+
+@pytest.mark.asyncio
+async def test_chat_prepares_user_home_before_runtime_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent", user_id="user-1")
+    prepare_home = AsyncMock(side_effect=RuntimeError("home unavailable"))
+    monkeypatch.setattr(engine, "ensure_user_home_async", prepare_home)
+
+    with pytest.raises(RuntimeError, match="home unavailable"):
+        await engine.chat(session_id, "hello")
+
+    prepare_home.assert_awaited_once_with("user-1")
 
 
 def test_session_index_list_supports_pagination_and_count(tmp_path: Path):

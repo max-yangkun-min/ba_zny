@@ -14,6 +14,10 @@ from blade_agent.server.routes import agent_board_git as git_routes
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
+async def _async_project_runtime(project, runtime: ProjectRuntime):  # noqa: ANN001, ANN201
+    return project, runtime
+
+
 def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
@@ -48,7 +52,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         runtime_type="sandbox", home_path="/root", host_home=tmp_path
     )
     monkeypatch.setattr(
-        git_routes, "_daemon_project", lambda *_args: (project, runtime)
+        git_routes,
+        "_daemon_project",
+        lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
         git_routes,
@@ -236,7 +242,9 @@ async def test_subdirectory_project_sees_scoped_history(
         runtime_type="sandbox", home_path="/root", host_home=tmp_path
     )
     monkeypatch.setattr(
-        git_routes, "_daemon_project", lambda *_args: (project, runtime)
+        git_routes,
+        "_daemon_project",
+        lambda *_args: _async_project_runtime(project, runtime),
     )
     monkeypatch.setattr(
         git_routes,
@@ -1017,7 +1025,9 @@ async def test_daemon_commit_injects_identity_when_missing(
     )
     project = SimpleNamespace(workspace_path="/home/u/proj")
     monkeypatch.setattr(
-        git_routes, "_daemon_project", lambda *_args: (project, runtime)
+        git_routes,
+        "_daemon_project",
+        lambda *_args: _async_project_runtime(project, runtime),
     )
     _stub_user_db(monkeypatch)
 
