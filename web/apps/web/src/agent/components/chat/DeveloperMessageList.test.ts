@@ -152,4 +152,17 @@ describe("开发者模式消息块", () => {
     expect(html).toContain('data-testid="user-bubble"')
     expect(html).toContain("请分析这份报告")
   })
+
+  it("不在界面标题或常驻信息中展示投影序号", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        sequence: 180,
+        blocks: [{ type: "text", content: "分析完成" }],
+      }),
+    ])
+
+    expect(html).toContain("分析完成")
+    expect(html).not.toContain("投影序号 180")
+    expect(html).not.toContain("第 180 轮")
+  })
 })
