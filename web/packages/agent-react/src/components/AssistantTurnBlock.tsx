@@ -397,7 +397,10 @@ export function AssistantTurnBlock({
 
   if (!hasExecutionProcess) {
     return (
-      <div className="blade-chat-assistant-turn flex flex-col gap-3">
+      <div
+        aria-busy={isStreaming || undefined}
+        className="blade-chat-assistant-turn flex flex-col gap-3"
+      >
         {hasInterrupted && (
           <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
             已中断
@@ -422,13 +425,15 @@ export function AssistantTurnBlock({
             </div>
           ) : null
         })}
-        {isStreaming && !finalMessage ? <Shimmer className="ml-4">正在生成...</Shimmer> : null}
       </div>
     )
   }
 
   return (
-    <div className="blade-chat-assistant-turn flex flex-col gap-3">
+    <div
+      aria-busy={isStreaming || undefined}
+      className="blade-chat-assistant-turn flex flex-col gap-3"
+    >
       {hasInterrupted && (
         <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
           已中断

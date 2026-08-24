@@ -335,12 +335,35 @@ afterEach(() => {
     item.container.remove()
   }
   mountedRoots = []
+  useChatStore.setState({ isStreaming: {} })
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
 describe("MessageList hybrid rendering", () => {
+  it("生成状态跟随会话流式权威且不保留空节点", () => {
+    const messages = [message("user", "streaming-user")]
+    act(() => {
+      useChatStore.setState((state) => ({
+        isStreaming: { ...state.isStreaming, "message-list-test": true },
+      }))
+    })
+    const view = renderMessageList(messages)
+    mountedRoots.push(view)
+
+    const status = view.container.querySelector("output")
+    expect(status?.textContent).toBe("正在生成回复")
+    expect(status?.parentElement).toBe(view.container.firstElementChild)
+
+    act(() => {
+      useChatStore.setState((state) => ({
+        isStreaming: { ...state.isStreaming, "message-list-test": false },
+      }))
+    })
+    expect(view.container.querySelector("output")).toBeNull()
+  })
+
   it("常规模式不展示上下文注入卡片", () => {
     const view = renderMessageList([
       message("assistant", "context-1", {

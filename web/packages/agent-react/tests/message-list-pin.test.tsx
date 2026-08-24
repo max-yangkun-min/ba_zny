@@ -28,6 +28,24 @@ describe("SDK MessageList 新发言顶置", () => {
     vi.restoreAllMocks()
   })
 
+  it("生成状态区域位于 busy 助手轮之外且不改变普通态 DOM", () => {
+    const messages = [message("user", "streaming-user", "开始生成")]
+    const view = render(
+      <MessageList sessionId="streaming-status" messages={messages} isStreaming />,
+    )
+
+    const status = view.getByRole("status")
+    const busyTurn = view.container.querySelector('[aria-busy="true"]')
+    expect(status.textContent).toBe("正在生成回复")
+    expect(busyTurn).not.toBeNull()
+    expect(busyTurn?.contains(status)).toBe(false)
+
+    view.rerender(
+      <MessageList sessionId="streaming-status" messages={messages} isStreaming={false} />,
+    )
+    expect(view.queryByRole("status")).toBeNull()
+  })
+
   it("题卡回答的乐观用户消息到达时补足空白并放到视口顶部", () => {
     const initialMessages = Array.from({ length: 4 }, (_, index) => [
       message("user", `user-${index + 1}`, `第 ${index + 1} 问`),

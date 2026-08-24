@@ -151,10 +151,51 @@ describe("AssistantTurnBlock 流式思考", () => {
 
       expect(container.textContent).not.toContain("3 字")
       expect(container.textContent).toContain("5 字")
+      expect(container.textContent).not.toContain("正在生成...")
     } finally {
       act(() => root.unmount())
       useChatStore.setState({ messages: {}, agentLoops: {} })
     }
+  })
+})
+
+describe("AssistantTurnBlock 生成占位", () => {
+  it("空流式轮隐藏生成文案并保留可访问状态", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="pending-turn"
+        sessionId="pending-session"
+        messages={[{
+          role: "assistant",
+          content: "",
+          entry_id: "pending-assistant",
+          status: "streaming",
+        }]}
+        isStreaming
+      />,
+    )
+
+    expect(html).toContain('aria-busy="true"')
+    expect(html).not.toContain("正在生成...")
+  })
+
+  it("首段流式正文到达后照常渲染", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="streaming-text-turn"
+        sessionId="streaming-text-session"
+        messages={[{
+          role: "assistant",
+          content: "首段流式正文",
+          entry_id: "streaming-text-assistant",
+          status: "streaming",
+        }]}
+        isStreaming
+      />,
+    )
+
+    expect(html).toContain("首段流式正文")
+    expect(html).not.toContain("正在生成...")
   })
 })
 

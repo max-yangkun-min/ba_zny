@@ -596,6 +596,7 @@ function AssistantTurnBlockBase({
 
   return (
     <div
+      aria-busy={isStreaming || undefined}
       className={cn(
         "flex flex-col gap-3",
         level === 2 && "gap-2.5",
@@ -717,8 +718,6 @@ function AssistantTurnBlockBase({
             className={customization?.classNames?.assistantText}
           />
         </div>
-      ) : isStreaming && !hasExecutionProcess ? (
-        <span className="text-sm text-[hsl(var(--muted-foreground))]">正在生成...</span>
       ) : null}
       <PersistentAskUserQuestions
         questions={persistentAskUserQuestions}
@@ -1098,9 +1097,6 @@ function AssistantMessageContent({
           className={className}
         />
       ) : null}
-      {!text && isStreaming && (
-        <span className="text-sm text-[hsl(var(--muted-foreground))]">正在生成...</span>
-      )}
       {!text && reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
     </div>
   )

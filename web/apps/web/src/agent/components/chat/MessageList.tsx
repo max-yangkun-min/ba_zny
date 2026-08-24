@@ -1241,6 +1241,9 @@ export function MessageList({
       ref={containerRef}
       className={`relative min-h-0 flex-1 ${customization?.classNames?.messageListRoot ?? ""}`}
     >
+      {sessionIsStreaming ? (
+        <output className="sr-only">正在生成回复</output>
+      ) : null}
       {turnNavItems.length > 1 ? (
         <TurnNavRail
           items={turnNavItems}

@@ -188,7 +188,7 @@ export function MessageList({
 
     flushAssistant()
 
-    // 流式中但最后一块还是用户消息：补一个空的助手轮占位，立即出现"正在生成"
+    // 流式中但最后一块还是用户消息：补一个空的助手轮，承载生成状态和后续输出。
     const last = blocks[blocks.length - 1]
     if (isStreaming) {
       if (last?.type === "assistant_turn") {
@@ -216,6 +216,7 @@ export function MessageList({
 
   return (
     <div className={cn("blade-chat-messages relative min-h-0 flex-1", className)}>
+      {isStreaming ? <output className="sr-only">正在生成回复</output> : null}
       <StickToBottom
         key={sessionId ?? "no-session"}
         className="h-full overflow-y-hidden"

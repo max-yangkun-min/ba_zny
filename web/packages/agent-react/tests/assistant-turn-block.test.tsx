@@ -46,6 +46,33 @@ describe("AssistantTurnBlock 流式思考", () => {
   })
 })
 
+describe("AssistantTurnBlock 生成占位", () => {
+  it("空流式轮隐藏生成文案并保留可访问状态", () => {
+    const messages: ChatMessage[] = [{
+      role: "assistant",
+      content: "",
+      entry_id: "pending-assistant",
+      status: "streaming",
+    }]
+    const { container, rerender } = render(
+      <AssistantTurnBlock messages={messages} sessionId="pending-session" isStreaming />,
+    )
+
+    const turn = container.querySelector(".blade-chat-assistant-turn")
+    expect(turn?.getAttribute("aria-busy")).toBe("true")
+    expect(screen.queryByText("正在生成...")).toBeNull()
+
+    rerender(
+      <AssistantTurnBlock
+        messages={[{ ...messages[0], content: "首段流式正文" }]}
+        sessionId="pending-session"
+        isStreaming
+      />,
+    )
+    expect(screen.getByText("首段流式正文")).toBeTruthy()
+  })
+})
+
 describe("AssistantTurnBlock 执行过程折叠", () => {
   const messages: ChatMessage[] = [
     {

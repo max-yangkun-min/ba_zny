@@ -448,9 +448,6 @@ function ExpandedChildAssistantMessage({
           reasoning={undefined}
         />
       ) : null}
-      {!text && isStreaming && (
-        <span className="pl-8 text-[12px] text-[hsl(var(--muted-foreground))]">正在生成...</span>
-      )}
       {hasToolCalls && (
         <div className="flex flex-col gap-2">
           {toolCalls.map((toolCall) =>
