@@ -351,18 +351,19 @@ def test_external_url_rebuilds_subdomain_address_from_host_and_path() -> None:
 
 
 def test_login_challenge_shows_page_with_login_button_for_browser() -> None:
-    """非 app 域名未登录时,给带「登录」按钮的提示页。"""
+    """非 app 域名未授权时,给带「授权」按钮的提示页。"""
     request = _make_request(host="agent.ba.test", headers={"accept": "text/html"})
     resp = session_port_proxy._login_challenge(request, "http://agent.ba.test/dash")
     assert resp.status_code == 401
     assert resp.media_type == "text/html"
     body = resp.body.decode()
-    assert "访问此页面需要登录" in body
+    assert "在当前浏览器访问此页面需要授权" in body
+    assert "授权一次后即可访问该应用。" in body
     # 按钮指向 SDK 登录端点,next 被 URL 编码
     assert 'id="login-link" href="/api/auth/login?next=' in body
     assert "window.location.replace" not in body
     assert "%3A" in body and "%2F" in body
-    assert ">登录</a>" in body
+    assert ">授权</a>" in body
 
 
 def test_login_challenge_auto_triggers_login_once_for_app_subdomain() -> None:
@@ -514,7 +515,7 @@ async def test_proxy_gate_browser_unauth_shows_login_page(
     assert auth is None
     assert challenge is not None and challenge.status_code == 401
     body = challenge.body.decode()
-    assert "访问此页面需要登录" in body
+    assert "在当前浏览器访问此页面需要授权" in body
     assert 'href="/api/auth/login?next=' in body
 
 

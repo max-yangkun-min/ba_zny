@@ -185,8 +185,8 @@ def _is_app_subdomain_request(request: Request) -> bool:
 
 
 def _login_challenge(request: Request, next_url: str) -> Response:
-    """浏览器未登录:给一个「需要登录」提示页 + 一个「登录」按钮。
-    用户点按钮后去当前 host 自己的 /api/auth/login 完成登录。
+    """浏览器未授权:给一个「需要授权」提示页 + 一个「授权」按钮。
+    用户点按钮后去当前 host 自己的 /api/auth/login 完成登录或 SSO 授权。
     非浏览器(XHR/API)不给页面,仍回 401,让调用方自己处理。"""
     if not _wants_html(request):
         raise HTTPException(401, "Unauthorized")
@@ -215,17 +215,17 @@ def _login_challenge(request: Request, next_url: str) -> Response:
     html = (
         '<!doctype html><html lang="zh"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        "<title>需要登录</title></head>"
+        "<title>需要授权</title></head>"
         '<body style="font-family:system-ui,-apple-system,sans-serif;color:#1f2937;'
         "display:flex;min-height:100vh;align-items:center;justify-content:center;"
         'margin:0;background:#f9fafb">'
         '<div style="text-align:center;max-width:26rem;padding:2rem">'
-        '<h1 style="font-size:1.25rem;margin:0 0 .5rem">访问此页面需要登录</h1>'
+        '<h1 style="font-size:1.25rem;margin:0 0 .5rem">在当前浏览器访问此页面需要授权</h1>'
         '<p style="color:#6b7280;line-height:1.7;margin:0 0 1.5rem">'
-        "登录后即可访问该应用。</p>"
+        "授权一次后即可访问该应用。</p>"
         f'<a id="login-link" href="{login_url}" style="display:inline-block;padding:.6rem 1.6rem;'
         "background:#2563eb;color:#fff;text-decoration:none;border-radius:.5rem;"
-        'font-size:.95rem">登录</a>'
+        'font-size:.95rem">授权</a>'
         f"</div>{auto_login_script}</body></html>"
     )
     return HTMLResponse(html, status_code=401)
