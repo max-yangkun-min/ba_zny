@@ -11,6 +11,7 @@ import { WeChatBrowserGuide } from "./components/browser-guard/WeChatBrowserGuid
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 import { solutionIdFromRoute } from "./lib/solution-route"
+import { HomePageRoute } from "./pages/HomePageRoute"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -45,7 +46,6 @@ const DebugLogPage = lazyNamed(() => import("./pages/DebugLogPage"), "DebugLogPa
 const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
 const GisSessionRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisSessionRoute")
 const GisLandingRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisLandingRoute")
-const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
 const SolutionShell = lazyNamed(() => import("./layouts/SolutionShell"), "SolutionShell")
 const SolutionAppListRoute = lazyNamed(
@@ -298,7 +298,7 @@ function MainApp() {
       <Route path="/sol/:solutionId/sess/:sessionId" component={SolutionShell} />
       <Route path="/sol/:solutionId" component={SolutionAppListRoute} />
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
-      <Route path="/chat" component={HomePage} />
+      <Route path="/chat" component={HomePageRoute} />
       <Route path="/">
         <Redirect to="/chat" />
       </Route>
