@@ -341,6 +341,30 @@ afterEach(() => {
 })
 
 describe("MessageList hybrid rendering", () => {
+  it("常规模式不展示上下文注入卡片", () => {
+    const view = renderMessageList([
+      message("assistant", "context-1", {
+        kind: "context",
+        context: {
+          context_kind: "agent-instructions",
+          context_key: "baseline",
+          context_name: "agent-instructions",
+          context_order: 100,
+          context_action: "published",
+          context_revision: "sha256:1",
+          sources: [],
+        },
+      }),
+      message("assistant", "assistant-1", { content: "正常回复" }),
+    ])
+    mountedRoots.push(view)
+
+    expect(view.container.textContent).toContain("正常回复")
+    expect(view.container.textContent).not.toContain(
+      "这些说明会帮助智能体理解当前项目和工作要求。",
+    )
+  })
+
   it("旧轮次只读回显已保存评分", () => {
     const feedback: ResultFeedback = {
       session_id: "message-list-test",

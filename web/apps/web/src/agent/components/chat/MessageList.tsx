@@ -178,13 +178,12 @@ export function MessageList({
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
 
-  const showContexts = true
   const renderBlocks = useMemo(() => {
     const blocks = buildMessageListBlocks({
       messages,
       agentLoopNames: agentLoopNameSet,
       sessionIsStreaming,
-      showContexts,
+      showContexts: false,
     })
     for (const block of blocks) {
       if (block.type !== "assistant_turn") continue
@@ -212,7 +211,7 @@ export function MessageList({
     }
 
     return blocks
-  }, [agentLoopNameSet, messages, sessionIsStreaming, showContexts])
+  }, [agentLoopNameSet, messages, sessionIsStreaming])
 
   const hasInterruptedTurn = useMemo(
     () =>
