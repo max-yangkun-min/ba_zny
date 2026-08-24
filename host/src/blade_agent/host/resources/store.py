@@ -77,7 +77,7 @@ class ResourceStore:
                     meta = json.loads(marker.read_text("utf-8"))
                     digest = str(meta.get("digest") or "")
                     source = str(meta.get("source") or "manual")
-                except (OSError, ValueError):
+                except (OSError, ValueError, RecursionError):
                     pass
             out.append(Installed(kind, p.name, digest, source, p))
         return out
@@ -275,7 +275,7 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
         return {}
     try:
         data = json.loads(raw.read_text("utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     if not isinstance(servers, dict):

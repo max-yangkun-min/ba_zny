@@ -58,9 +58,18 @@ async function getDefaultSuggestions(
   }
 }
 
+// 每次新的 / 查询作废上一发在飞请求:Hub 不可达时逐键敲字不能堆一摞
+// 各自等满代理超时的孤儿请求(浏览器/服务端/Hub 三层都在白烧)
+let workflowsAbort: AbortController | null = null
+
 async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSuggestionItem[]> {
+  workflowsAbort?.abort()
+  const ac = new AbortController()
+  workflowsAbort = ac
   try {
-    const res = sessionId ? await listSessionWorkflows(sessionId) : await listWorkflows()
+    const res = sessionId
+      ? await listSessionWorkflows(sessionId, { signal: ac.signal })
+      : await listWorkflows({ signal: ac.signal })
     return res.workflows.map((w) => ({
       type: "workflow",
       name: w.name,
@@ -82,7 +91,12 @@ export async function getSlashSuggestions(
   // 代理的 10s 超时——给工作流 1.5s 预算,超时按空处理,菜单先出技能。
   const workflowsWithBudget = Promise.race([
     loadWorkflows(options.sessionId),
-    new Promise<SkillWorkflowSuggestionItem[]>((resolve) => setTimeout(() => resolve([]), 1500)),
+    new Promise<SkillWorkflowSuggestionItem[]>((resolve) =>
+      setTimeout(() => {
+        workflowsAbort?.abort() // 超时不只是不等:把在飞请求也真正中止掉
+        resolve([])
+      }, 1500),
+    ),
   ])
   const [workflows, skills] = await Promise.all([workflowsWithBudget, getSkillSuggestions(query, options)])
   const matched = workflows.filter(

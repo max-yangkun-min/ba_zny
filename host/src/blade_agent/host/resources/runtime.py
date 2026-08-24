@@ -78,7 +78,10 @@ class ResourceRuntime:
             if self._on_change is not None:
                 await self._on_change(session_id, kind, name, action)
 
-        self.sync = AccountSync(self.store_for, token_for, on_change=_changed)
+        self.sync = AccountSync(
+            self.store_for, token_for, on_change=_changed,
+            pre_reconcile=self.reap_orphan_snapshots,
+        )
 
     def set_on_change(self, cb: Callable[[str, str, str, str], Awaitable[None]] | None) -> None:
         """组合层追加变更回调(如 Server 把插件投影同步到 daemon 会话的技能树)。"""
@@ -91,6 +94,26 @@ class ResourceRuntime:
         # 用户会话:<home>/.blade/runtime/<sid> → 缓存放 <home>/.blade/registry-cache
         blade_dir = root.parent.parent if root.parent.name == "runtime" else root.parent
         return ResourceStore(root, blade_dir / "registry-cache")
+
+    async def reap_orphan_snapshots(self, session_id: str) -> None:
+        """回收崩溃遗留的 .run-* 运行快照(可达 200MiB/个),放过仍在册的 run。
+
+        由每轮对账在 Hub 请求前调用——仅"被查看/保留"从不再跑工作流的会话,
+        崩一次的残留也会在下一次同步时清掉,不必等下一次运行。
+        """
+        store = self.store_for(session_id)
+        base = store.root / "workflows"
+        if not base.is_dir():
+            return
+        active = {f".run-{r.run_id}" for r in self.runs.for_session(session_id)}
+
+        def _reap() -> None:
+            for p in base.iterdir():
+                if p.is_dir() and p.name.startswith(".run-") and p.name not in active:
+                    shutil.rmtree(p, ignore_errors=True)
+
+        async with self.sync.state(session_id).store_lock:
+            await asyncio.to_thread(_reap)
 
     def list_workflows(self, session_id: str) -> list[dict[str, Any]]:
         if self._is_daemon_session(session_id):

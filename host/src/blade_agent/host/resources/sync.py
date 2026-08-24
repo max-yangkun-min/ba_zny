@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -50,11 +51,13 @@ class AccountSync:
         *,
         on_change: Materialized | None = None,
         client_factory: Callable[[str], HubClient] = HubClient,
+        pre_reconcile: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._store_for = store_for
         self._token_for = token_for
         self._on_change = on_change
         self._client_factory = client_factory
+        self._pre_reconcile = pre_reconcile
         self._sessions: dict[str, _SessionSync] = {}
 
     def state(self, session_id: str) -> _SessionSync:
@@ -144,6 +147,11 @@ class AccountSync:
             cur = store.get(k, n)
             if (action == "removed" and cur is None) or (action == "installed" and cur is not None):
                 await self._notify(session_id, k, n, action, st)
+
+        # 恢复期清扫(如崩溃遗留的运行快照):放在 Hub 请求之前,离线也能回收
+        if self._pre_reconcile is not None:
+            with contextlib.suppress(Exception):
+                await self._pre_reconcile(session_id)
 
         token = await self._token_for(session_id)
         if not token:
