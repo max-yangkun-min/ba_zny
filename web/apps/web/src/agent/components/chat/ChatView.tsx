@@ -38,8 +38,6 @@ const DeveloperMessageList = lazy(async () => {
   return { default: module.DeveloperMessageList }
 })
 
-const EMPTY_TURNS: never[] = []
-
 export interface ChatViewProps extends ChatViewCustomization {
   sessionId: string
   renderAttachments?: () => ReactNode
