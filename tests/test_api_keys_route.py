@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import hashlib
+import hmac
 import threading
 import time
 from pathlib import Path
@@ -438,6 +440,51 @@ def test_blade_cli_env_bypasses_proxy_for_host_docker_internal(
 
     assert env["NO_PROXY"] == "localhost,127.0.0.1,host.docker.internal"
     assert env["no_proxy"] == env["NO_PROXY"]
+
+
+def test_blade_cli_env_injects_per_session_appmirrord_token(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """appmirrord 按 session 校验 loopback 控制请求的调用方身份（见
+    appmirrord/auth.go）——同一个持久容器现在可能同时跑着这个用户好几个
+    session 各自的项目代码，不带这个 token，session A 的代码就能在请求里把
+    session_id 填成 session B，冒充 session B 操作/观察它的目标（Codex
+    review 指出）。这里验证 host 侧按同一份 HMAC-SHA256(全局 token,
+    session_id) 派生算法算出的值，跟 appmirrord/auth.go 的 sessionToken
+    完全一致——两边算法一旦不同步，appmirrord 会把所有合法请求也一并拒绝。"""
+    _make_client(tmp_path)
+    monkeypatch.setattr(
+        deps, "read_appmirrord_token", lambda session_id, user_id=None: "global-secret"
+    )
+
+    env = deps.compose_blade_cli_env("u1", session_id="sess-a")
+
+    expected = hmac.new(
+        b"global-secret", b"sess-a", hashlib.sha256
+    ).hexdigest()
+    assert env["BLADE_APPMIRRORD_SESSION_TOKEN"] == expected
+    # 不同 session_id 必须派生出不同的值——否则 session A 的环境变量能直接
+    # 拿去冒充 session B，这条校验就形同虚设。
+    other = hmac.new(b"global-secret", b"sess-b", hashlib.sha256).hexdigest()
+    assert other != expected
+
+
+def test_blade_cli_env_skips_session_token_when_appmirrord_token_unavailable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """appmirrord 还没起来（这个容器/session 第一次接触 app-mirror 之前）
+    读不到全局 token 时，不应该注入一个瞎编的/空的 session token——那样
+    computer CLI 会带着一个铁定校验不过的值去请求，appmirrord 一律拒绝，
+    不如干脆不设这个变量，让失败原因（缺 token）跟"appmirrord 还没就绪"
+    的真实情况对得上，不掩盖成别的错误。"""
+    _make_client(tmp_path)
+    monkeypatch.setattr(
+        deps, "read_appmirrord_token", lambda session_id, user_id=None: None
+    )
+
+    env = deps.compose_blade_cli_env("u1", session_id="sess-a")
+
+    assert "BLADE_APPMIRRORD_SESSION_TOKEN" not in env
 
 
 def test_auto_registry_pat_uses_bound_casdoor_subject(tmp_path: Path) -> None:

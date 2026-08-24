@@ -278,6 +278,16 @@ func handleLaunch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errInvalidRequest(fmt.Sprintf("解析请求体失败: %v", err)))
 		return
 	}
+	// requireAuth（auth.go）校验的是 URL 查询参数里的 session（跟 status/
+	// stream 用同一套按 session 校验的方式）；请求体另外带了一份 session_id
+	// 是因为 launch 本来就要用它做业务参数。两处必须一致——不一致说明调用方
+	// 故意让"鉴权校验的那个 session"和"实际要操作的那个 session"对不上，
+	// 试图绕过刚才已经做过的那次 per-session token 校验（Codex review 指出
+	// 的跨 session 伪造问题，堵的就是这条路）。
+	if querySession := r.URL.Query().Get("session"); querySession != req.SessionID {
+		writeError(w, http.StatusForbidden, errInvalidRequest("session 参数与请求体 session_id 不一致"))
+		return
+	}
 	reply := make(chan launchReply, 1)
 	globalActor.inbox <- launchReq{
 		sessionID: req.SessionID, exec: req.Exec, args: req.Args,

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -23,6 +25,7 @@ from blade_agent.host.agent_biz_role import AgentBizRoleStore
 from blade_agent.host.deploy import DeployManager
 from blade_agent.host.sessions import PayloadLogStore
 from blade_agent.host.memory import Mem0Client
+from blade_agent.host.sandbox._docker_appmirrord import read_appmirrord_token
 from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
 from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.quick_scenarios import QuickScenarioStore
@@ -813,6 +816,25 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None, bearer
         session_dir = container_workspace_path(session_id)
         env["MCP2CLI_CONFIG_DIR"] = f"{session_dir}/.agent/mcp2cli/config"
         env["MCP2CLI_CACHE_DIR"] = f"{session_dir}/.agent/mcp2cli/cache"
+        # appmirrord 的 loopback 控制接口（/internal/launch、/internal/status）
+        # 按 session 校验调用方身份（见 appmirrord/auth.go 头注释）：持久容器
+        # 现在可能同时跑着这个用户好几个 session 各自的项目代码，同一个
+        # loopback 网络命名空间下，不带这个 token 就没法证明"这次请求确实是
+        # 这个 session 自己的 computer CLI 发起的"，appmirrord 会直接拒绝
+        # （Codex review 指出：不这样做的话，任意 session 的代码都能冒充别的
+        # session 操作/观察/杀掉其目标）。appmirrord 端不需要额外的注册接口，
+        # 用 HMAC-SHA256(appmirrord 全局 token, session_id) 独立派生出跟这里
+        # 一致的值即可，两边算法必须保持同步。
+        #
+        # appmirrord 还没起来（这个容器/session 第一次接触 app-mirror 之前）
+        # 读不到全局 token 时，直接不设这个变量——computer CLI 没有它就没法
+        # 通过按 session 的校验，launch/status 会收到 403，不是安全隐患，是
+        # 明确的失败信号，不静默放行。
+        global_token = read_appmirrord_token(session_id, user_id)
+        if global_token:
+            env["BLADE_APPMIRRORD_SESSION_TOKEN"] = hmac.new(
+                global_token.encode("utf-8"), session_id.encode("utf-8"), hashlib.sha256
+            ).hexdigest()
     return env
 
 

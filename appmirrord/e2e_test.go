@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,11 @@ func TestEndToEndSmoke(t *testing.T) {
 	env := append(os.Environ(),
 		"BLADE_APPMIRRORD="+srv.URL,
 		"BLADE_SESSION_ID=e2e-test",
+		// 宿主侧 compose_blade_cli_env（server/deps.py）在真实环境下会算好
+		// 这个值再注入进 CLI 的执行环境（见 auth.go 头注释），测试里没有
+		// 宿主参与，用同一份派生算法（sessionToken，appmirrord 包内可见）
+		// 手动算一份。
+		"BLADE_APPMIRRORD_SESSION_TOKEN="+sessionToken("test-token", "e2e-test"),
 		"BLADE_COMPUTER_CACHE="+filepath.Join(root, "cache.json"),
 		"APPMIRRORD_XDOTOOL_BIN="+stubXdotool,
 		"APPMIRRORD_IMPORT_BIN="+stubImport,
@@ -206,6 +212,7 @@ func TestEndToEndMultiSession(t *testing.T) {
 		return append(os.Environ(),
 			"BLADE_APPMIRRORD="+srv.URL,
 			"BLADE_SESSION_ID="+sessionID,
+			"BLADE_APPMIRRORD_SESSION_TOKEN="+sessionToken("test-token", sessionID),
 			"BLADE_COMPUTER_CACHE="+filepath.Join(root, "cache-"+sessionID+".json"),
 		)
 	}
@@ -239,5 +246,75 @@ func TestEndToEndMultiSession(t *testing.T) {
 	outB, _, code := runCLI(t, bin, envFor("session-b"), "status")
 	if code != 0 || !strings.Contains(outB, filepath.Base(appB)) || strings.Contains(outB, filepath.Base(appA)) {
 		t.Fatalf("session-b 的 status 应该只看到自己的目标: %q", outB)
+	}
+}
+
+// TestEndToEndSessionTokenBlocksCrossSessionForgery 直接复现 Codex review
+// 指出的那个漏洞场景：同一个持久容器里，session A 的（不可信）代码不通过
+// computer CLI，直接连 appmirrord 的 loopback 端口，在请求里把 session 参数
+// 填成 session B，试图观察/操作 session B 的目标。走真实 HTTP + requireAuth
+// 中间件（不是绕过鉴权直接调 handler 函数），确认这条路径现在会被拒绝——
+// 不带 session B 的 token 直接被 403，带着 session A 自己的 token 冒充
+// session B 同样被 403（不能靠"反正带了个 token"就蒙混过关，必须是那个
+// session 对应的正确 token）。
+func TestEndToEndSessionTokenBlocksCrossSessionForgery(t *testing.T) {
+	root := setupStubEnv(t)
+	appA := filepath.Join(root, "app-a.sh")
+	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	appB := filepath.Join(root, "app-b.sh")
+	writeExecutable(t, appB, "#!/bin/sh\nsleep 300\n")
+
+	srv, _ := startTestDaemon(t, 4, 170, 16400)
+	bin := buildComputerCLI(t)
+
+	envFor := func(sessionID string) []string {
+		return append(os.Environ(),
+			"BLADE_APPMIRRORD="+srv.URL,
+			"BLADE_SESSION_ID="+sessionID,
+			"BLADE_APPMIRRORD_SESSION_TOKEN="+sessionToken("test-token", sessionID),
+			"BLADE_COMPUTER_CACHE="+filepath.Join(root, "cache-forge-"+sessionID+".json"),
+		)
+	}
+
+	if _, errOut, code := runCLI(t, bin, envFor("session-a"), "launch", "--exec", appA); code != 0 {
+		t.Fatalf("session-a launch 应该成功: %s", errOut)
+	}
+	if _, errOut, code := runCLI(t, bin, envFor("session-b"), "launch", "--exec", appB); code != 0 {
+		t.Fatalf("session-b launch 应该成功: %s", errOut)
+	}
+
+	get := func(url string, headers map[string]string) (status int, body string) {
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatalf("构造请求失败: %v", err)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("请求失败: %v", err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	statusURL := srv.URL + "/internal/status?session=session-b"
+
+	if status, body := get(statusURL, nil); status != http.StatusForbidden {
+		t.Fatalf("不带任何 session token 直连 loopback 查 session-b 状态，应该 403，实际 status=%d body=%q", status, body)
+	}
+
+	forged := map[string]string{"X-Appmirrord-Session-Token": sessionToken("test-token", "session-a")}
+	if status, body := get(statusURL, forged); status != http.StatusForbidden {
+		t.Fatalf("拿 session-a 自己的 token 冒充查 session-b 状态，应该 403，实际 status=%d body=%q", status, body)
+	}
+
+	legit := map[string]string{"X-Appmirrord-Session-Token": sessionToken("test-token", "session-b")}
+	if status, body := get(statusURL, legit); status != http.StatusOK {
+		t.Fatalf("session-b 自己的 token 查自己的状态应该放行，实际 status=%d body=%q", status, body)
+	} else if !strings.Contains(body, filepath.Base(appB)) {
+		t.Fatalf("放行之后应该看到 session-b 自己的目标: %q", body)
 	}
 }

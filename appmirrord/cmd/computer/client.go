@@ -15,6 +15,15 @@ import (
 
 var appmirrordBase = envOr("BLADE_APPMIRRORD", "http://127.0.0.1:9224")
 
+// sessionToken 由宿主侧 compose_blade_cli_env（server/deps.py）按当前
+// session_id 现算注入，appmirrord 用同一份派生算法独立算出应该匹配的值
+// （见 appmirrord/auth.go 头注释）——多会话共享同一个持久容器时，loopback
+// 网络命名空间是共享的，appmirrord 光凭"这条请求来自 loopback"分不出这次
+// 请求到底是不是这个 session 自己发起的，必须带上这个值证明身份。没有
+// BLADE_SESSION_ID（手动终端调试）时这个值本来就取不到，appmirrord 那边对
+// 空 session 的请求也不会要求这个头，两边行为对得上。
+var sessionTokenHeader = envOr("BLADE_APPMIRRORD_SESSION_TOKEN", "")
+
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
 func envOr(k, d string) string {
@@ -109,7 +118,23 @@ func callLaunch(req launchRequest) (*launchResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := httpClient.Post(appmirrordBase+"/internal/launch", "application/json", bytes.NewReader(body))
+	u := appmirrordBase + "/internal/launch"
+	if req.SessionID != "" {
+		// requireAuth（appmirrord/auth.go）按 URL 查询参数里的 session 做
+		// per-session token 校验，跟请求体里业务用的 session_id 是两件事——
+		// 必须两处都带、且值一致（服务端会交叉校验），见 auth.go/app.go
+		// 头注释。
+		u += "?session=" + url.QueryEscape(req.SessionID)
+	}
+	httpReq, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if sessionTokenHeader != "" {
+		httpReq.Header.Set("X-Appmirrord-Session-Token", sessionTokenHeader)
+	}
+	resp, err := httpClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("连接 appmirrord 失败: %w（appmirrord 是否已随沙盒启动？）", err)
 	}
@@ -126,7 +151,14 @@ func callStatus(sessionID string) (*statusResponse, error) {
 	if sessionID != "" {
 		u += "?session=" + url.QueryEscape(sessionID)
 	}
-	resp, err := httpClient.Get(u)
+	httpReq, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	if sessionTokenHeader != "" {
+		httpReq.Header.Set("X-Appmirrord-Session-Token", sessionTokenHeader)
+	}
+	resp, err := httpClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("连接 appmirrord 失败: %w（appmirrord 是否已随沙盒启动？）", err)
 	}
