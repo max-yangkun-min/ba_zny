@@ -274,6 +274,11 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
     if not raw.is_file():
         return {}
     try:
+        # 包级 200MiB 上限对 manifest 太宽:读之前先按字节封顶,别让一个超大
+        # mcp.json 在对账进程里造出几百 MiB 的瞬时分配
+        if raw.stat().st_size > LIMITS.mcp_manifest_bytes:
+            logger.warning("mcp.json 超过 %d 字节,跳过投影", LIMITS.mcp_manifest_bytes)
+            return {}
         data = json.loads(raw.read_text("utf-8"))
     except (OSError, ValueError, RecursionError):
         return {}

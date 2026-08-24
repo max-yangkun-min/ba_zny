@@ -66,6 +66,9 @@ async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSug
   workflowsAbort?.abort()
   const ac = new AbortController()
   workflowsAbort = ac
+  // 1.5s 预算由本次请求自己的 controller 承担:定时器只 abort 自己这发,
+  // 不碰模块全局引用——过期定时器不能反过来掐掉后来者的请求
+  const timer = setTimeout(() => ac.abort(), 1500)
   try {
     const res = sessionId
       ? await listSessionWorkflows(sessionId, { signal: ac.signal })
@@ -78,6 +81,9 @@ async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSug
     }))
   } catch {
     return []
+  } finally {
+    clearTimeout(timer)
+    if (workflowsAbort === ac) workflowsAbort = null
   }
 }
 
@@ -87,18 +93,9 @@ export async function getSlashSuggestions(
   options: SkillSuggestionOptions,
 ): Promise<SkillSuggestionItem[]> {
   const q = query.trim().toLowerCase()
-  // 首页路径的工作流列表要打 Hub 代理:Hub 不可达时不能让本地技能陪着白等
-  // 代理的 10s 超时——给工作流 1.5s 预算,超时按空处理,菜单先出技能。
-  const workflowsWithBudget = Promise.race([
-    loadWorkflows(options.sessionId),
-    new Promise<SkillWorkflowSuggestionItem[]>((resolve) =>
-      setTimeout(() => {
-        workflowsAbort?.abort() // 超时不只是不等:把在飞请求也真正中止掉
-        resolve([])
-      }, 1500),
-    ),
-  ])
-  const [workflows, skills] = await Promise.all([workflowsWithBudget, getSkillSuggestions(query, options)])
+  // 工作流的 1.5s 预算与请求中止都在 loadWorkflows 内部自持:Hub 不可达时
+  // 超时即中止本发请求返回空,本地技能不陪等,过期定时器也掐不到后来者。
+  const [workflows, skills] = await Promise.all([loadWorkflows(options.sessionId), getSkillSuggestions(query, options)])
   const matched = workflows.filter(
     (w) => !q || w.name.toLowerCase().includes(q) || w.displayName.toLowerCase().includes(q) || w.description.toLowerCase().includes(q),
   )
