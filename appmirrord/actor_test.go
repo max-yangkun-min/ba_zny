@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1494,6 +1495,32 @@ func TestShutdownGuardRaceBetweenStopAndShutdownAlwaysRunsCleanup(t *testing.T) 
 		case <-time.After(2 * time.Second):
 			t.Fatalf("第 %d 轮：shutdownCh 和 stop() 竞态时，清理函数应该总是被执行，不能被漏掉", i)
 		}
+	}
+}
+
+// TestShutdownGuardStopBlocksUntilCleanupActuallyFinishes 只堵住"选错分支"
+// 不够（上面那条测的是这个）——还必须堵住"选对了分支、但清理还没跑完，
+// stop() 就已经返回"这个更细的窗口（Codex review 指出）：调用方
+// （launchWorker）紧接着 stop() 之后一般会做 asyncWorkers.Done()，如果
+// stop() 提前返回，handleShutdown 的 asyncWorkers.Wait() 可能在清理真正
+// 执行之前就判定"所有 worker 都收尾完了"，让 main.go 提前 os.Exit，把还没
+// 清理完的目标/Xvnc 进程留成孤儿。用一个会明显耗时的清理函数验证：stop()
+// 返回时，清理函数必须已经真正跑完，不是"决定要跑"就完事。
+func TestShutdownGuardStopBlocksUntilCleanupActuallyFinishes(t *testing.T) {
+	shutdownCh := make(chan struct{})
+	g := newShutdownGuard(shutdownCh)
+
+	var cleanupFinished atomic.Bool
+	g.register(func() {
+		time.Sleep(50 * time.Millisecond)
+		cleanupFinished.Store(true)
+	})
+
+	close(shutdownCh)
+	g.stop()
+
+	if !cleanupFinished.Load() {
+		t.Fatal("stop() 返回时，登记过的清理函数应该已经真正跑完，不能只是决定要跑就提前返回")
 	}
 }
 

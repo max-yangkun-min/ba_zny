@@ -793,12 +793,13 @@ func (a *daemonActor) resumeNextWaitingLaunch() {
 type shutdownGuard struct {
 	mu       sync.Mutex
 	done     chan struct{}
+	finished chan struct{}
 	shutdown bool
 	cleanup  []func()
 }
 
 func newShutdownGuard(shutdownCh <-chan struct{}) *shutdownGuard {
-	g := &shutdownGuard{done: make(chan struct{})}
+	g := &shutdownGuard{done: make(chan struct{}), finished: make(chan struct{})}
 	runCleanup := func() {
 		g.mu.Lock()
 		g.shutdown = true
@@ -810,6 +811,10 @@ func newShutdownGuard(shutdownCh <-chan struct{}) *shutdownGuard {
 		}
 	}
 	go func() {
+		// defer close(finished) 保证不管走哪条分支，stop() 里等这个 channel
+		// 的调用方总能等到；两个分支自身都不阻塞太久（runCleanup 里的清理
+		// 函数是各 worker 自己的 kill/等待逻辑，本来就有各自的超时预算）。
+		defer close(g.finished)
 		select {
 		case <-shutdownCh:
 			runCleanup()
@@ -854,9 +859,17 @@ func (g *shutdownGuard) register(f func()) {
 }
 
 // stop 停掉内部监听 goroutine，worker 确定不会再 register 新资源（即将
-// 正常返回）时调用。
+// 正常返回）时调用。阻塞到内部监听 goroutine 真正跑完（不管是走了清理
+// 分支还是纯粹的正常收尾）才返回——不能只是发个信号就撒手不管：调用方
+// （launchWorker/websockify 重启 worker）紧接着 stop() 之后一般会做
+// asyncWorkers.Done()，如果 stop() 提前返回、清理还在另一个 goroutine 里
+// 异步跑，handleShutdown 的 asyncWorkers.Wait() 可能在清理真正执行之前就
+// 已经判定"所有 worker 都收尾完了"，让 main.go 提前 os.Exit，把还没来得及
+// 清理的目标/Xvnc 进程留成孤儿（Codex review 指出：只堵住"选错分支"不够，
+// 必须堵住"选对了分支但还没跑完"这个更细的窗口）。
 func (g *shutdownGuard) stop() {
 	close(g.done)
+	<-g.finished
 }
 
 // launchWorker 在独立 goroutine 里做全部耗时 I/O（拉起 Xvnc/目标进程/
