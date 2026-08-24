@@ -818,6 +818,58 @@ def test_probe_session_url_accepts_domain_access_url(
     }
 
 
+def test_probe_session_url_probes_https_domain_over_plain_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """公网 https 预览域名探测本机回环时必须降为明文 http——沙盒端口不终结 TLS。"""
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    session = SimpleNamespace(
+        id="session-1", user_id="user-1", shared=False, solution_id="app-dev"
+    )
+    engine = _FakeEngine(session)
+    opened: dict[str, object] = {}
+
+    class Response:
+        status = 200
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    def fake_urlopen(req, timeout=None):
+        opened["url"] = req.full_url
+        return Response()
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [(b"origin", b"https://agent.ba.test")],
+        }
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        sessions_routes,
+        "_allowed_preview_ports",
+        lambda _session_id, _session: {21040},
+    )
+    monkeypatch.setattr(sessions_routes.urllib.request, "urlopen", fake_urlopen)
+
+    result = sessions_routes.probe_session_url(
+        "session-1",
+        "https://21040-session-1-test.apps.ba.test/",
+        request,
+        "user-1",
+    )
+
+    assert result == {"reachable": True, "requires_proxy": False}
+    assert opened["url"] == "http://127.0.0.1:21040/"
+
+
 def test_probe_session_url_rejects_unassigned_loopback_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2253,7 +2253,9 @@ def probe_session_url(
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
-    target = f"{parsed.scheme}://127.0.0.1:{port}{path}"
+    # 探测走本机回环:沙盒端口在宿主上只有明文 HTTP,TLS 由外层网关终结。
+    # 带上公网 URL 的 https 去打 127.0.0.1 只会得到 TLS 握手错误,永远 unreachable。
+    target = f"http://127.0.0.1:{port}{path}"
     requires_proxy = False
     try:
         req = urllib.request.Request(target, method="HEAD")
