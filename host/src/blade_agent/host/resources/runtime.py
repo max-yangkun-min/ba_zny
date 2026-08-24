@@ -156,8 +156,14 @@ class ResourceRuntime:
             shutil.copytree(info.path, snapshot, symlinks=False)
             (snapshot / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
 
-        # 大包(上限 200MiB/500 文件)的复制/清理都下线程,不卡共享事件循环
-        snap_fut = asyncio.ensure_future(asyncio.to_thread(_make_snapshot))
+        # 大包(上限 200MiB/500 文件)的复制/清理都下线程,不卡共享事件循环。
+        # 复制期间持有账号同步的会话锁:对账不能在 copytree 走到一半时换目录/删除,
+        # 否则快照混拼两个版本或平白失败。
+        async def _copy_under_sync_lock() -> None:
+            async with self.sync.state(session_id).lock:
+                await asyncio.to_thread(_make_snapshot)
+
+        snap_fut = asyncio.ensure_future(_copy_under_sync_lock())
         try:
             await asyncio.shield(snap_fut)
         except asyncio.CancelledError:

@@ -443,10 +443,17 @@ async def spawn_fork_agent(
     )
     # 会话级 hook 对子智能体同样生效——否则任何被 hook 拦截的操作,换成
     # fork/工作流步骤来做就能绕过。解析失败不阻断 fork,记日志继续。
+    # cwd 传 callable:子智能体保留了工作区切换工具,同一次 fork 里切了项目,
+    # 后续 hook 必须在新目录里执行,构造时抓死初始值会查/改错项目。
+    def _child_hook_cwd() -> str:
+        if request.context.path_namespace == "native":
+            return request.context.cwd
+        return str(session_manager.sandbox_workspace_for_session(session_id))
+
     child_hook_runner = None
     if hook_runner_resolver is not None:
         try:
-            child_hook_runner = hook_runner_resolver(session_id, child_cwd)
+            child_hook_runner = hook_runner_resolver(session_id, _child_hook_cwd)
         except Exception:
             logger.warning("fork hook runner 解析失败,子智能体本次无 hook", exc_info=True)
     try:

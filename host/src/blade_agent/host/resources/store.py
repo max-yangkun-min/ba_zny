@@ -149,10 +149,19 @@ class ResourceStore:
     @staticmethod
     def _swap_in(tmp: Path, target: Path) -> None:
         old = target.parent / f".{target.name}.{uuid.uuid4().hex}.old"
+        moved = False
         if target.exists():
             target.replace(old)
-        tmp.replace(target)
-        shutil.rmtree(old, ignore_errors=True)
+            moved = True
+        try:
+            tmp.replace(target)
+        except BaseException:
+            # 第二步失败不能留下"没有任何在役版本"的状态:把旧版换回去(last-good)
+            if moved and old.exists() and not target.exists():
+                old.replace(target)
+            raise
+        if moved:
+            shutil.rmtree(old, ignore_errors=True)
 
     def cleanup_stray(self) -> int:
         n = 0
@@ -161,8 +170,20 @@ class ResourceStore:
             if not base.is_dir():
                 continue
             for p in base.iterdir():
-                if p.is_dir() and p.name.startswith(".") and (p.name.endswith(".tmp") or p.name.endswith(".old")):
+                if not (p.is_dir() and p.name.startswith(".")):
+                    continue
+                if p.name.endswith(".tmp"):
                     shutil.rmtree(p, ignore_errors=True)
+                    n += 1
+                elif p.name.endswith(".old"):
+                    # 崩在"旧版已挪走、新版没换上"的窗口:.old 是仅存的 last-good,
+                    # 正式目录不在就换回去,在才删——不能无脑清
+                    name = p.name[1:].split(".", 1)[0]
+                    target = p.parent / name
+                    if target.exists():
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        p.replace(target)
                     n += 1
         return n
 
