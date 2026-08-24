@@ -84,6 +84,41 @@ def appmirrord_token_file(session_id: str) -> Path:
     return appmirrord_port_file(session_id).with_suffix(".token")
 
 
+def appmirrord_session_token_file(session_id: str) -> Path:
+    """per-session token 的宿主侧落盘路径（与端口/全局 token 文件同目录、同键名
+    规则）。持久化是为了扛住宿主**服务端进程**重启：_session_tokens 只是进程内
+    缓存，服务端重启后这份缓存清空，但服务端重启不代表 appmirrord 进程本身
+    也跟着重启（常见场景——appmirrord 在沙盒容器里独立常驻）。appmirrord
+    内存里的登记表这时还留着重启前的旧 token，registerSessionToken 会因为
+    "已登记过不同的值"拒绝任何新生成的 token（409），会话就此永久不可用，
+    直到 appmirrord 自己也重启（Codex review 指出）。落盘内容带上当时的
+    host_port（格式 "{host_port}:{token}"），读回来时要求端口一致才复用——
+    端口变了说明 appmirrord 实例也换了（容器重建），旧文件天然作废。
+    """
+    return appmirrord_port_file(session_id).with_suffix(".session-token")
+
+
+def _read_session_token_file(session_id: str) -> tuple[int, str] | None:
+    try:
+        raw = appmirrord_session_token_file(session_id).read_text().strip()
+    except OSError:
+        return None
+    host_port_str, sep, token = raw.partition(":")
+    if not sep or not host_port_str.isdigit() or not token:
+        return None
+    return int(host_port_str), token
+
+
+def _write_session_token_file(session_id: str, host_port: int, token: str) -> None:
+    path = appmirrord_session_token_file(session_id)
+    path.write_text(f"{host_port}:{token}")
+    path.chmod(0o600)
+
+
+def _delete_session_token_file(session_id: str) -> None:
+    appmirrord_session_token_file(session_id).unlink(missing_ok=True)
+
+
 def _read_port_file(key: str) -> int | None:
     try:
         port = int(appmirrord_port_file(key).read_text().strip())
@@ -145,6 +180,19 @@ _session_token_register_cooldown_until: dict[tuple[int, str], float] = {}
 _appmirrord_boot_ids: dict[int, str] = {}
 
 
+def _invalidate_session_tokens_for_host_port(host_port: int) -> None:
+    """appmirrord 实例确定已经换了一个（探活失败触发的 self-heal 重启、或者
+    探活通过但 boot_id 变了）时调用：清空这个 host_port 下所有 session 缓存
+    的 token（进程内 _session_tokens + 落盘的 .session-token 文件），逼下
+    一次 ensure_appmirrord_session_token 重新走一遍注册。只清这个 host_port
+    下的条目，不清其它 host_port——同一台宿主机上跑着好几个用户各自的持久
+    容器，一个用户的 appmirrord 重启不该影响别人（Codex review 指出）。
+    """
+    for cache_key in [k for k in _session_tokens if k[0] == host_port]:
+        _delete_session_token_file(cache_key[1])
+        del _session_tokens[cache_key]
+
+
 def ensure_appmirrord_session_token(
     session_id: str, user_id: str | None = None
 ) -> str | None:
@@ -168,6 +216,17 @@ def ensure_appmirrord_session_token(
     循环。失败结果按 APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC 冷却缓存，
     避免 appmirrord 还没就绪那段窗口内，每一次工具调用都重新触发一次同样
     的阻塞请求（Codex review 指出）。
+
+    _session_tokens 只是进程内缓存，宿主服务端进程重启会清空它——但
+    appmirrord 进程本身通常没有跟着重启，它内存里的登记表还留着重启前的
+    旧 token。这时如果直接生成一个新的随机值去注册，会撞上
+    registerSessionToken 的"不允许覆盖成不同的值"保护，永久收到 409，会话
+    就此不可用直到 appmirrord 自己也重启（Codex review 指出）。命中缓存
+    未中之后，先尝试从落盘的 .session-token 文件读回上次注册成功的值——
+    host_port 对得上就直接复用（不用重新注册，appmirrord 那边本来就还
+    认得它），对不上说明 appmirrord 实例已经换了（容器重建/self-heal，
+    _ensure_appmirrord_alive 会在这些场景下主动清掉这份持久化文件，见
+    _invalidate_session_tokens_for_host_port），落盘的是过期数据，不能用。
     """
     host_port = read_appmirrord_host_port(session_id, user_id)
     if host_port is None:
@@ -178,6 +237,10 @@ def ensure_appmirrord_session_token(
     now = time.monotonic()
     if now < _session_token_register_cooldown_until.get(cache_key, 0.0):
         return None
+    persisted = _read_session_token_file(session_id)
+    if persisted is not None and persisted[0] == host_port:
+        _session_tokens[cache_key] = persisted[1]
+        return persisted[1]
     global_token = read_appmirrord_token(session_id, user_id)
     if not global_token:
         return None
@@ -199,6 +262,7 @@ def ensure_appmirrord_session_token(
         return None
     _session_tokens[cache_key] = token
     _session_token_register_cooldown_until.pop(cache_key, None)
+    _write_session_token_file(session_id, host_port, token)
     return token
 
 
@@ -297,6 +361,19 @@ class DockerAppmirrordMixin:
         if not alive:
             logger.info("appmirrord 存活探测未通过，触发 self-heal 重新注入/启动")
             await self._ensure_appmirrord(container, sandbox_type)
+            # 刚被重新拉起的 appmirrord 内存里的 per-session token 登记表
+            # 必然是空的（新进程，不是原来那个）——这条分支之前完全没有
+            # 清缓存，宿主侧会在接下来最长 60s（下一次探活周期）内一直
+            # 拿着注定被新实例拒绝的旧 token，对应 session 的 computer
+            # 调用全部收到 403（Codex review 指出）。不需要跟"alive 分支"
+            # 那样比对 boot_id 才能判断是不是新实例——这条分支本来就是
+            # "探测到死了、自己重启了它"，直接确定性地清掉这个 host_port
+            # 下的缓存（进程内 + 落盘）。
+            host_port = read_appmirrord_host_port(
+                self._session_id, getattr(self, "_user_id", None)
+            )
+            if host_port is not None:
+                _invalidate_session_tokens_for_host_port(host_port)
         else:
             # 探活通过不代表宿主侧的端口文件（/tmp/blade-appmirrord-ports/
             # 下那个）还在——tmpfiles 清理或运维手动删除会让它消失，之前只有
@@ -332,8 +409,7 @@ class DockerAppmirrordMixin:
                         "appmirrord 实例已重启（boot_id 变化），清空 host_port=%s 下缓存的 session token",
                         host_port,
                     )
-                    for cache_key in [k for k in _session_tokens if k[0] == host_port]:
-                        del _session_tokens[cache_key]
+                    _invalidate_session_tokens_for_host_port(host_port)
                 _appmirrord_boot_ids[host_port] = boot_id
         cache[key] = now + APPMIRRORD_ALIVE_TTL_SEC
 

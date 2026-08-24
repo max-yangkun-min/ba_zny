@@ -25,6 +25,7 @@ from blade_agent.host.sandbox._docker_appmirrord import (
     APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH,
     APPMIRRORD_CONTAINER_PATH,
     DockerAppmirrordMixin,
+    appmirrord_session_token_file,
 )
 
 
@@ -461,15 +462,20 @@ def test_ensure_appmirrord_session_token_caches_after_first_registration(
 
     monkeypatch.setattr(mod.httpx, "post", fake_post)
 
-    first = mod.ensure_appmirrord_session_token("sess-x", "user-x")
-    second = mod.ensure_appmirrord_session_token("sess-x", "user-x")
+    token_file = mod.appmirrord_session_token_file("sess-x")
+    token_file.unlink(missing_ok=True)
+    try:
+        first = mod.ensure_appmirrord_session_token("sess-x", "user-x")
+        second = mod.ensure_appmirrord_session_token("sess-x", "user-x")
 
-    assert first == second
-    assert len(calls) == 1, "第二次调用应该命中缓存，不应该再发一次注册请求"
-    assert calls[0]["url"] == f"http://127.0.0.1:12345{mod.REGISTER_SESSION_TOKEN_PATH}"
-    assert calls[0]["json"]["session_id"] == "sess-x"
-    assert calls[0]["json"]["token"] == first
-    assert calls[0]["headers"] == {"X-Appmirrord-Token": "global-tok"}
+        assert first == second
+        assert len(calls) == 1, "第二次调用应该命中缓存，不应该再发一次注册请求"
+        assert calls[0]["url"] == f"http://127.0.0.1:12345{mod.REGISTER_SESSION_TOKEN_PATH}"
+        assert calls[0]["json"]["session_id"] == "sess-x"
+        assert calls[0]["json"]["token"] == first
+        assert calls[0]["headers"] == {"X-Appmirrord-Token": "global-tok"}
+    finally:
+        token_file.unlink(missing_ok=True)
 
 
 def test_ensure_appmirrord_session_token_reregisters_after_container_recreated(
@@ -498,17 +504,22 @@ def test_ensure_appmirrord_session_token_reregisters_after_container_recreated(
 
     monkeypatch.setattr(mod.httpx, "post", fake_post)
 
-    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 11111)
-    first = mod.ensure_appmirrord_session_token("sess-x", "user-x")
-    assert len(calls) == 1
+    token_file = mod.appmirrord_session_token_file("sess-x")
+    token_file.unlink(missing_ok=True)
+    try:
+        monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 11111)
+        first = mod.ensure_appmirrord_session_token("sess-x", "user-x")
+        assert len(calls) == 1
 
-    # 容器被重建，Docker 给 APPMIRRORD_PORT 分配了一个新的宿主端口。
-    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 22222)
-    second = mod.ensure_appmirrord_session_token("sess-x", "user-x")
+        # 容器被重建，Docker 给 APPMIRRORD_PORT 分配了一个新的宿主端口。
+        monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 22222)
+        second = mod.ensure_appmirrord_session_token("sess-x", "user-x")
 
-    assert len(calls) == 2, "host_port 变了应该视为新实例，重新走一遍注册，不能命中旧缓存"
-    assert first != second, "两次注册应该拿到不同的随机 token"
-    assert calls[1]["url"] == f"http://127.0.0.1:22222{mod.REGISTER_SESSION_TOKEN_PATH}"
+        assert len(calls) == 2, "host_port 变了应该视为新实例，重新走一遍注册，不能命中旧缓存"
+        assert first != second, "两次注册应该拿到不同的随机 token"
+        assert calls[1]["url"] == f"http://127.0.0.1:22222{mod.REGISTER_SESSION_TOKEN_PATH}"
+    finally:
+        token_file.unlink(missing_ok=True)
 
 
 def test_ensure_appmirrord_session_token_returns_none_when_appmirrord_not_ready(
@@ -624,12 +635,83 @@ def test_ensure_appmirrord_session_token_clears_cooldown_after_success(
     clock = {"now": 2000.0}
     monkeypatch.setattr(mod.time, "monotonic", lambda: clock["now"])
 
-    assert mod.ensure_appmirrord_session_token("sess-recover") is None
-    cache_key = (12345, "sess-recover")
-    assert cache_key in mod._session_token_register_cooldown_until
+    token_file = mod.appmirrord_session_token_file("sess-recover")
+    token_file.unlink(missing_ok=True)
+    try:
+        assert mod.ensure_appmirrord_session_token("sess-recover") is None
+        cache_key = (12345, "sess-recover")
+        assert cache_key in mod._session_token_register_cooldown_until
 
-    clock["now"] += mod.APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC + 0.1
-    state["fail"] = False
-    token = mod.ensure_appmirrord_session_token("sess-recover")
-    assert token
-    assert cache_key not in mod._session_token_register_cooldown_until
+        clock["now"] += mod.APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC + 0.1
+        state["fail"] = False
+        token = mod.ensure_appmirrord_session_token("sess-recover")
+        assert token
+        assert cache_key not in mod._session_token_register_cooldown_until
+    finally:
+        token_file.unlink(missing_ok=True)
+
+
+def test_ensure_appmirrord_session_token_recovers_from_disk_after_process_cache_lost(
+    monkeypatch,
+) -> None:
+    """真实存在的坑（Codex review 指出）：宿主服务端进程重启后，_session_tokens
+    这份进程内缓存会清空，但 appmirrord 进程本身通常没有跟着重启，它内存里的
+    登记表还留着重启前的旧 token。如果这时候直接生成一个新的随机值去注册，
+    会撞上 registerSessionToken 的"不允许覆盖成不同的值"保护，永久收到 409，
+    会话就此不可用直到 appmirrord 自己也重启。验证：进程内缓存为空、但落盘
+    的 .session-token 文件里有上次注册成功的值且 host_port 一致时，应该直接
+    复用它，不应该再发一次注册请求（不然会被 409 拒绝）。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    session_id = "sess-restart-recover"
+    token_file = appmirrord_session_token_file(session_id)
+    token_file.write_text("12345:token-registered-before-server-restart")
+    try:
+        monkeypatch.setattr(mod, "_session_tokens", {})
+        monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+        monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+        monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+
+        def fail_post(*args, **kwargs):
+            raise AssertionError("落盘的 token 跟当前 host_port 匹配时不该再发注册请求")
+
+        monkeypatch.setattr(mod.httpx, "post", fail_post)
+
+        token = mod.ensure_appmirrord_session_token(session_id)
+        assert token == "token-registered-before-server-restart"
+        assert mod._session_tokens[(12345, session_id)] == token
+    finally:
+        token_file.unlink(missing_ok=True)
+
+
+def test_ensure_appmirrord_session_token_ignores_stale_disk_token_after_host_port_changed(
+    monkeypatch,
+) -> None:
+    """落盘的 session token 文件带着 host_port，读回来时如果跟当前 host_port
+    对不上（appmirrord 实例已经换了——容器重建，或者 _ensure_appmirrord_alive
+    探测到重启后清过缓存），说明这份持久化数据已经过期，不能直接复用，必须
+    走一遍新的注册请求。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    session_id = "sess-restart-stale-port"
+    token_file = appmirrord_session_token_file(session_id)
+    token_file.write_text("11111:token-for-old-host-port")
+    try:
+        monkeypatch.setattr(mod, "_session_tokens", {})
+        monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+        monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 22222)
+        monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+
+        calls: list[dict] = []
+
+        def fake_post(url: str, *, json: dict, headers: dict, timeout: float):
+            calls.append({"url": url, "json": json})
+            return SimpleNamespace(raise_for_status=lambda: None)
+
+        monkeypatch.setattr(mod.httpx, "post", fake_post)
+
+        token = mod.ensure_appmirrord_session_token(session_id)
+        assert token != "token-for-old-host-port"
+        assert len(calls) == 1, "host_port 对不上，落盘数据过期，应该重新走一遍注册"
+    finally:
+        token_file.unlink(missing_ok=True)

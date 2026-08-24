@@ -183,6 +183,40 @@ async def test_alive_check_clears_cached_session_tokens_when_boot_id_changes() -
 
 
 @pytest.mark.asyncio
+async def test_alive_check_invalidates_session_tokens_when_self_healing() -> None:
+    """真实存在的坑（Codex review 指出）：之前只有"探活通过但 boot_id 变了"
+    那条分支会清缓存的 session token，"探活直接失败、触发 self-heal 重新
+    拉起"这条分支完全没做同样的事——刚被重新拉起的 appmirrord 内存里的
+    per-session token 登记表必然是空的，宿主侧接下来最长 60s（下一次探活
+    周期）内会一直拿着注定被新实例拒绝的旧 token，对应 session 的 computer
+    调用全部收到 403。验证：探活失败触发 self-heal 之后，这个 host_port
+    下缓存的 session token 应该被清空；另一个 host_port 的缓存不受影响。"""
+    from blade_agent.host.sandbox import _docker_appmirrord as mod
+
+    mod._session_tokens.clear()
+    mod._appmirrord_boot_ids.clear()
+    mod._session_tokens[(34567, "test-appmirrord-alive")] = "stale-token-this-container"
+    mod._session_tokens[(99999, "other-user-other-container")] = "unrelated-token"
+
+    m = _mixin()
+    _spy_ensure_appmirrord(m)
+    port_file = appmirrord_port_file(m._session_id)
+    port_file.write_text("34567")
+    try:
+        container = _container(exec_exit_code=1, host_port=34567)
+        await m._ensure_appmirrord_alive(container)
+
+        assert (34567, "test-appmirrord-alive") not in mod._session_tokens, (
+            "self-heal 重新拉起 appmirrord 之后，这个 host_port 下的缓存应该被清空"
+        )
+        assert mod._session_tokens.get((99999, "other-user-other-container")) == "unrelated-token", (
+            "另一个 host_port 下的缓存不应该被这次 self-heal 波及"
+        )
+    finally:
+        port_file.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
 async def test_ensure_appmirrord_alive_noop_for_non_default_sandbox_type() -> None:
     m = _mixin()
     heals = _spy_ensure_appmirrord(m)
