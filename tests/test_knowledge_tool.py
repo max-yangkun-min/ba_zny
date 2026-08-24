@@ -204,7 +204,7 @@ def test_coercers() -> None:
     with pytest.raises(ValueError):
         coerce_kb_ids({"a": 1})
     assert coerce_top_k(None) == 8
-    assert coerce_top_k(100) == 20
+    assert coerce_top_k(100) == 40
     assert coerce_top_k(0) == 1
 
 

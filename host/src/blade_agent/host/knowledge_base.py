@@ -22,7 +22,7 @@ from .skills.registry_url import normalized_registry_url, registry_enabled
 logger = logging.getLogger(__name__)
 
 DEFAULT_TOP_K = 8
-MAX_TOP_K = 20
+MAX_TOP_K = 40
 # bh `SearchIn.q` 的上限；预检索直接拿用户原话当查询，超长要先截断。
 MAX_QUERY_CHARS = 2000
 _TIMEOUT_SECONDS = 20
