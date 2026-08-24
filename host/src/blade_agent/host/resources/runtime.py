@@ -97,6 +97,9 @@ class ResourceRuntime:
             llm_request_hooks=llm_request_hooks,
             command_executor=executor,
             event_budget_seconds=LIMITS.hook_event_budget_seconds,
+            # 安装包是外部内容:只放行 command(在会话运行时里执行);python 类型
+            # 会在本进程 import 执行,对外部内容开放等于任意代码执行。
+            allowed_entry_types=frozenset({"command"}),
         )
 
     # ------------------------------------------------------------ workflow

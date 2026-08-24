@@ -119,13 +119,23 @@ async def publish_workflow(body: WorkflowPublishRequest, auth: AuthenticatedUser
             pass
         raise HTTPException(resp.status_code, f"发布失败: {detail}")
     item = resp.json()
-    # 对话里造出来的工作流默认就要能跑:发布后顺手打开安装开关,ba 下轮同步即物化
+    # 对话里造出来的工作流默认就要能跑:发布后顺手打开安装开关,ba 下轮同步即物化。
+    # 安装失败不算发布失败,但必须如实上报——否则技能告诉用户"已就绪"而 / 菜单永远不出现。
+    installed = False
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(10)) as client:
-            await client.post(
+            install_resp = await client.post(
                 f"{registry_url}/api/workflows/{quote(body.name)}/install",
                 headers={"Authorization": f"Bearer {token}"},
             )
+        installed = install_resp.status_code == 200
     except httpx.RequestError:
         pass
-    return {"name": item.get("name"), "installed": True, "url": f"{registry_url}/workflows/{quote(body.name)}"}
+    out: dict[str, Any] = {
+        "name": item.get("name"),
+        "installed": installed,
+        "url": f"{registry_url}/workflows/{quote(body.name)}",
+    }
+    if not installed:
+        out["message"] = "发布成功但自动安装失败,请到 Hub 手动安装后再运行"
+    return out

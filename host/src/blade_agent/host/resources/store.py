@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import uuid
 from dataclasses import dataclass
@@ -28,6 +29,16 @@ logger = logging.getLogger(__name__)
 KINDS = ("plugins", "workflows", "hooks")
 MARKER = ".resource.json"
 OWNER_MARKER = ".plugin-owner"
+
+# name/digest 直接来自 Hub 响应,要当不可信输入:只允许单段安全字符,
+# 否则 cache_root/kind/name/digest 拼路径可被绝对路径或 .. 带出根目录。
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _safe_segment(value: str, *, what: str) -> str:
+    if not _SAFE_SEGMENT_RE.fullmatch(value) or ".." in value:
+        raise PackageError(f"非法{what}: {value!r}")
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +58,9 @@ class ResourceStore:
     # ------------------------------------------------------------ 查询
 
     def dir(self, kind: str, name: str) -> Path:
-        return self.root / kind / name
+        if kind not in KINDS:
+            raise PackageError(f"非法资源类型: {kind!r}")
+        return self.root / kind / _safe_segment(name, what="资源名")
 
     def list(self, kind: str) -> list[Installed]:
         base = self.root / kind
@@ -74,12 +87,19 @@ class ResourceStore:
 
     # ------------------------------------------------------------ 缓存
 
+    def _cache_dir(self, kind: str, name: str, digest: str) -> Path:
+        if kind not in KINDS:
+            raise PackageError(f"非法资源类型: {kind!r}")
+        name = _safe_segment(name, what="资源名")
+        digest = _safe_segment(digest, what="digest") if digest else "nodigest"
+        return self.cache_root / kind / name / digest
+
     def cached(self, kind: str, name: str, digest: str) -> Path | None:
-        p = self.cache_root / kind / name / (digest or "nodigest")
+        p = self._cache_dir(kind, name, digest)
         return p if p.is_dir() else None
 
     def cache_put(self, kind: str, name: str, digest: str, raw_zip: bytes) -> Path:
-        final = self.cache_root / kind / name / (digest or "nodigest")
+        final = self._cache_dir(kind, name, digest)
         if final.is_dir():
             return final
         tmp = final.parent / f".{final.name}.{uuid.uuid4().hex}.tmp"

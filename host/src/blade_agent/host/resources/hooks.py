@@ -78,6 +78,12 @@ class SandboxHookExecutor:
 
     async def __call__(self, entry: HookEntry, event_json: str) -> tuple[int, str, str]:
         timeout = min(float(entry.timeout or 60), LIMITS.hook_timeout_max)
+        # env 值有进程/容器上限:超限先按大字段截尾,不然 hook 根本起不来
+        if len(event_json.encode("utf-8")) > LIMITS.hook_payload_bytes:
+            try:
+                event_json = bounded_payload(json.loads(event_json))
+            except ValueError:
+                event_json = event_json[: LIMITS.hook_payload_bytes]
         # 事件 JSON 从 stdin 进;用户命令原样交给 sh -c
         command = f"printf '%s' \"$BLADE_HOOK_EVENT\" | /bin/sh -c {shlex.quote(entry.command)}"
         result = await self._runtime.run_command(

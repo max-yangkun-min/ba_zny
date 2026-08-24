@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import logging
 import re
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -34,6 +35,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
 from .events import EventHandler, emit
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -374,9 +377,19 @@ class HookRunner:
         llm_request_hooks: list[LlmRequestHook] | None = None,
         command_executor: CommandExecutor | None = None,
         event_budget_seconds: float | None = None,
+        allowed_entry_types: frozenset[str] | None = None,
     ) -> None:
         configs = [_parse_hooks_config(_load_settings(p)) for p in settings_paths]
         self._rules = _merge_hook_configs(*configs)
+        # 外部安装的 hook 包只允许 command 类型(经注入的执行器在会话运行时里跑);
+        # python 类型是在本进程 import 执行的,决不能对外部内容开放——调用方按来源收紧。
+        if allowed_entry_types is not None:
+            for rules in self._rules.values():
+                for rule in rules:
+                    dropped = sorted({e.type for e in rule.hooks if e.type not in allowed_entry_types})
+                    if dropped:
+                        logger.warning("忽略不允许的 hook 类型条目: %s", dropped)
+                        rule.hooks = [e for e in rule.hooks if e.type in allowed_entry_types]
         self._llm_request_hooks = list(llm_request_hooks or [])
         self._command_executor = command_executor
         # 每事件累计预算:多条串行 hook 合起来不能超过它(防一次工具调用等几小时)

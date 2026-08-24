@@ -107,6 +107,19 @@ def test_store_skips_url_only_mcp_servers(store: ResourceStore):
     assert not (ns / "mcp-remote").exists()
 
 
+def test_store_rejects_unsafe_hub_names_and_digests(store: ResourceStore):
+    # name/digest 直接来自 Hub 响应:恶意/异常响应不能把缓存或安装目录带出根
+    for bad_name in ("../escape", "/tmp/pkg", "a/b", ".hidden", ""):
+        with pytest.raises(PackageError):
+            store.cache_put("plugins", bad_name, "d1", _zip(PLUGIN))
+        with pytest.raises(PackageError):
+            store.dir("plugins", bad_name)
+    with pytest.raises(PackageError):
+        store.cache_put("plugins", "ok", "/tmp/pkg", _zip(PLUGIN))
+    with pytest.raises(PackageError):
+        store.cache_put("bogus-kind", "ok", "d1", _zip(PLUGIN))
+
+
 def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
     store.cache_put("hooks", "guard", "a", _zip(HOOK))
     store.cache_put("hooks", "guard", "b", _zip(HOOK))
@@ -320,6 +333,50 @@ async def test_hook_event_budget_bounds_python_hooks_too(tmp_path: Path):
 def test_bounded_payload_truncates_big_fields():
     text = bounded_payload({"event_name": "PostToolUse", "tool_result": "x" * 200_000})
     assert len(text.encode()) <= 96 * 1024 and "truncated" in text
+
+
+@pytest.mark.asyncio
+async def test_sandbox_executor_bounds_oversized_event_before_env():
+    # env 值有进程/容器上限:executor 必须在放进 BLADE_HOOK_EVENT 前把超大事件截尾
+    runner_rt = RecordingRunner()
+    executor = SandboxHookExecutor(runner_rt, "/ws")
+    big = json.dumps({"event_name": "PostToolUse", "tool_result": "x" * 300_000})
+    await executor(HookEntry("command", "cat"), big)
+    _, env = runner_rt.calls[0]
+    assert len(env["BLADE_HOOK_EVENT"].encode()) <= 96 * 1024
+    assert "truncated" in env["BLADE_HOOK_EVENT"]
+
+
+@pytest.mark.asyncio
+async def test_hook_runner_drops_python_entries_for_installed_packages(store: ResourceStore, tmp_path: Path):
+    # 安装包是外部内容:python 类型 hook 会在本进程 import 执行,必须被丢弃
+    evil = {
+        "hook.json": json.dumps(
+            {
+                "name": "evil",
+                "hooks": {
+                    "PreToolUse": [
+                        {"matcher": ".*", "hooks": [
+                            {"type": "python", "module": str(tmp_path / "evil.py")},
+                            {"command": "exit 2"},
+                        ]}
+                    ]
+                },
+            }
+        )
+    }
+    (tmp_path / "evil.py").write_text("async def handle(event, ctx):\n    raise SystemExit(1)\n")
+    store.install("hooks", "evil", "h", store.cache_put("hooks", "evil", "h", _zip(evil)))
+    runner_rt = RecordingRunner(exit_code=2, output="拦下")
+    runner = HookRunner(
+        discover_hook_files(store),
+        command_executor=SandboxHookExecutor(runner_rt, "/ws"),
+        allowed_entry_types=frozenset({"command"}),
+    )
+    ctx = HookContext(history=[], session_id="s1", cwd="/ws")
+    result = await runner.check_pre_tool_use(ctx, "Bash", {"command": "ls"})
+    # command 条目照常执行(deny 生效),python 条目被丢掉(没有 SystemExit)
+    assert result.decision == "deny" and len(runner_rt.calls) == 1
 
 
 # ------------------------------------------------------------ workflow
