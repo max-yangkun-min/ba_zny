@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { collapseInlineToolCalls } from "./MarkdownContent"
+import { collapseInlineToolCalls, injectCitationRefs } from "./MarkdownContent"
 
 describe("collapseInlineToolCalls", () => {
   it("折叠正文中的 malformed tool-call", () => {
@@ -34,5 +34,49 @@ describe("collapseInlineToolCalls", () => {
     const input = '<tool_call>{"command":"echo `date`"}</tool_call>'
     expect(collapseInlineToolCalls(input)).not.toContain("echo `date`")
     expect(collapseInlineToolCalls(input)).toContain("blade-malformed-tool-call")
+  })
+})
+
+describe("injectCitationRefs", () => {
+  const citations = { 1: { title: "Q2.pdf" }, 3: { title: "简历.pdf" } }
+
+  it("把有证据的 [n] 换成可交互标签", () => {
+    const result = injectCitationRefs("依据资料 [1] 说明。", citations)
+    expect(result).toBe(
+      '依据资料 <blade-citation-ref data-n="1"></blade-citation-ref> 说明。',
+    )
+  })
+
+  it("查不到证据的编号原样保留成纯文本", () => {
+    expect(injectCitationRefs("参考 [2] 这段", citations)).toBe("参考 [2] 这段")
+  })
+
+  it("没有 citations（未检索）时完全不改动", () => {
+    const input = "普通列表 [1] 第一项 [2] 第二项"
+    expect(injectCitationRefs(input, null)).toBe(input)
+    expect(injectCitationRefs(input, {})).toBe(input)
+  })
+
+  it("不误伤真正的 markdown 链接 [1](url) 和引用式链接 [1][2]", () => {
+    expect(injectCitationRefs("看这里 [1](https://x.com)", citations)).toBe(
+      "看这里 [1](https://x.com)",
+    )
+    expect(injectCitationRefs("看这里 [1][2]", citations)).toBe("看这里 [1][2]")
+    expect(injectCitationRefs("[1]: https://x.com", citations)).toBe("[1]: https://x.com")
+  })
+
+  it("不改代码块/行内代码里的 [n]", () => {
+    const input = "正文 [1] 之外\n\n```\n数组下标 [1] 取值\n```\n再来 `[1]` 这里"
+    const result = injectCitationRefs(input, citations)
+    expect(result).toContain('正文 <blade-citation-ref data-n="1"></blade-citation-ref> 之外')
+    expect(result).toContain("数组下标 [1] 取值")
+    expect(result).toContain("`[1]`")
+  })
+
+  it("同一段落里多个证据编号都能命中", () => {
+    const result = injectCitationRefs("A [1] B [3] C", citations)
+    expect(result).toBe(
+      'A <blade-citation-ref data-n="1"></blade-citation-ref> B <blade-citation-ref data-n="3"></blade-citation-ref> C',
+    )
   })
 })
