@@ -73,6 +73,9 @@ def discover_hook_files(store: ResourceStore) -> list[Path]:
                     not isinstance(nested, list)
                     or not isinstance(matcher, str)
                     or not _SAFE_MATCHER_RE.fullmatch(matcher)
+                    # 多个通配段仍可组合爆炸(`.*.*.*…Z` 对短目标也是 O(n^k)):
+                    # 目标是工具/技能名,两个 `*` 足够表达 `*foo*`,再多整包拒收
+                    or matcher.count("*") > 2
                     or not _compilable(matcher)
                 ):
                     malformed = True

@@ -37,15 +37,21 @@ def extract_package(raw: bytes, dest: Path) -> None:
                 raise PackageError(f"非法路径: {info.filename}")
             target = dest / norm
             target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as src, target.open("wb") as out:
-                while True:
-                    chunk = src.read(64 * 1024)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > LIMITS.unpacked_bytes:
-                        raise PackageError("解压后总大小超限")
-                    out.write(chunk)
+            try:
+                with zf.open(info) as src, target.open("wb") as out:
+                    while True:
+                        chunk = src.read(64 * 1024)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > LIMITS.unpacked_bytes:
+                            raise PackageError("解压后总大小超限")
+                        out.write(chunk)
+            except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
+                # 中央目录合法但成员损坏(CRC 错/加密/不支持的压缩法):统一归成
+                # PackageError——不在对账捕获集里的裸异常会杀死后台同步任务,
+                # 强制同步还会把它抛进用户正在等的工具调用
+                raise PackageError(f"包成员损坏或不受支持: {info.filename}: {exc}") from exc
     except BaseException:
         import shutil
 

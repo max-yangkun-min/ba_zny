@@ -59,6 +59,16 @@ def test_extract_rejects_traversal_and_symlink(tmp_path: Path):
         extract_package(b"nope", tmp_path / "b")
 
 
+def test_extract_normalizes_corrupt_member_to_package_error(tmp_path: Path):
+    # 中央目录合法但成员 CRC 被改:裸 BadZipFile 会杀死对账任务,必须归成 PackageError
+    raw = bytearray(_zip({"plugin.json": "0123456789abcdef"}))
+    idx = raw.find(b"0123456789abcdef")
+    raw[idx : idx + 4] = b"XXXX"
+    with pytest.raises(PackageError, match="损坏"):
+        extract_package(bytes(raw), tmp_path / "c")
+    assert not (tmp_path / "c").exists()
+
+
 def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
     pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
     item = store.install("plugins", "demo", "d1", pkg)
@@ -178,7 +188,7 @@ def test_discover_hook_files_rejects_bad_leaf_fields(store: ResourceStore, entry
     assert discover_hook_files(store) == []
 
 
-@pytest.mark.parametrize("matcher", ["^(a+)+$", "(bash|read)", "a{1,99}", "a\\d+", "[abc]+"])
+@pytest.mark.parametrize("matcher", ["^(a+)+$", "(bash|read)", "a{1,99}", "a\\d+", "[abc]+", ".*.*.*.*.*.*Z"])
 def test_discover_hook_files_rejects_dangerous_matchers(store: ResourceStore, matcher):
     # 外部 matcher 直接进 re.search 在事件循环上跑:分组/量词嵌套一律拒之门外
     bad = store.dir("hooks", "redos")
