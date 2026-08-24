@@ -33,9 +33,11 @@ async def list_session_workflows(session_id: str, auth: AuthenticatedUser = Depe
 
 
 class AgentRunRequest(BaseModel):
-    prompt: str = Field(..., min_length=1)
-    description: str = ""
-    skill: str | None = None
+    # prompt 来自已安装工作流的编译产物(外部内容):必须封顶,否则一个坏包能让
+    # 服务端缓冲接近代理体限的请求再灌进子智能体上下文
+    prompt: str = Field(..., min_length=1, max_length=256 * 1024)
+    description: str = Field("", max_length=2000)
+    skill: str | None = Field(None, max_length=128)
     max_turns: int = Field(60, ge=1, le=300)
 
 

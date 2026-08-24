@@ -5,32 +5,41 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
-// armStepContainment 尝试把步骤进程放进独立的 cgroup v2 子组:setsid(2) 逃逸出
-// 进程组/会话的子孙,进程组信号够不着,但 cgroup 成员关系跟随 fork 传播,
-// `cgroup.kill` 能一锅端。容器里通常对自身 cgroup 子树有写权限(无 controller
-// 下放的 leaf 允许建子组);建不了(权限/cgroup v1/非容器)就返回 ok=false,
-// 调用方回退到进程组语义。
-func armStepContainment(pid int) (killAll func(), dir string, ok bool) {
+// armStepContainmentPre 在启动前建好 cgroup v2 子组并返回 attach:通过 clone3 的
+// CgroupFD 让 shell **原子地**诞生在新组里——先 Start 再迁移会留一个窗口,shell
+// 抢先 fork 出 setsid 子孙的话,迁移追不上它们,cgroup.kill 就漏杀。
+// 建不了子组(权限/v1/非容器)返回 ok=false,调用方回退纯进程组语义。
+func armStepContainmentPre() (attach func(*exec.Cmd), killAll func(), dir string, ok bool) {
 	base := ownCgroupDir()
 	if base == "" {
-		return nil, "", false
+		return nil, nil, "", false
 	}
-	dir = filepath.Join(base, fmt.Sprintf("blade-step-%d-%d", pid, time.Now().UnixNano()))
+	dir = filepath.Join(base, fmt.Sprintf("blade-step-%d", time.Now().UnixNano()))
 	if err := os.Mkdir(dir, 0o755); err != nil {
-		return nil, "", false
+		return nil, nil, "", false
 	}
-	if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(strconv.Itoa(pid)), 0o644); err != nil {
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
 		_ = os.Remove(dir)
-		return nil, "", false
+		return nil, nil, "", false
 	}
 	cg := dir
-	return func() {
+	attach = func(c *exec.Cmd) {
+		if c.SysProcAttr == nil {
+			c.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		c.SysProcAttr.UseCgroupFD = true
+		c.SysProcAttr.CgroupFD = fd
+	}
+	killAll = func() {
+		_ = syscall.Close(fd)
 		_ = os.WriteFile(filepath.Join(cg, "cgroup.kill"), []byte("1"), 0o644)
 		for i := 0; i < 100; i++ { // 组内进程死透后目录才可删
 			if os.Remove(cg) == nil {
@@ -38,7 +47,8 @@ func armStepContainment(pid int) (killAll func(), dir string, ok bool) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-	}, dir, true
+	}
+	return attach, killAll, dir, true
 }
 
 func ownCgroupDir() string {

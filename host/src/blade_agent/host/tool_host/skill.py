@@ -515,6 +515,11 @@ class SkillKernel:
             logger.warning(
                 "skill 依赖安装失败: skill=%s, error=%s", requested_skill_id, exc
             )
+            # SkillStart 已通过,任何失败出口都要配平 SkillEnd,
+            # 依赖成对事件做审计/清理的 hook 不能被留在半开状态
+            if hook_runner is not None and hook_ctx is not None:
+                with contextlib.suppress(Exception):
+                    await hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), "")
             return _json_error(
                 f"技能依赖安装失败: "
                 f"{scrub_sandbox_error(str(exc), session_workspace, rt)}"
