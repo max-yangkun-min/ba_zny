@@ -17,8 +17,11 @@ build-all:
 	GOOS=linux GOARCH=$$goarch CGO_ENABLED=0 \
 		go build -trimpath -ldflags "$(LDFLAGS)" -o dist/computer ./cmd/computer
 
+# appmirrord 核心是单 actor + channel 串行化的并发状态机，这个模块历史上
+# 好几处竞态（shutdownGuard 等）只有 -race 能稳定抓到，跟 browserd/blade-cli
+# 的 test 目标（无 -race）刻意不同，不要为了和别的模块保持一致而去掉。
 test:
-	go test ./...
+	go test -race ./...
 
 fmt:
 	go fmt ./...

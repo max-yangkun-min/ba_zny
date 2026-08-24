@@ -24,6 +24,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       cli: ${{ steps.filter.outputs.cli }}
       browserd: ${{ steps.filter.outputs.browserd }}
+      appmirrord: ${{ steps.filter.outputs.appmirrord }}
     steps:
       - uses: dorny/paths-filter@v3
         id: filter
@@ -92,6 +93,11 @@ jobs:
               - 'cicd/Dockerfile'
               - 'cicd/Dockerfile.release'
               - '.github/workflows/ci.yml'
+            appmirrord:
+              - 'appmirrord/**'
+              - 'cicd/Dockerfile'
+              - 'cicd/Dockerfile.release'
+              - '.github/workflows/ci.yml'
 
   validate-cli:
     needs: changes
@@ -146,6 +152,36 @@ jobs:
           for goarch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
               go build -trimpath -o "/tmp/blade-browserd-${goarch}" .
+          done
+
+  validate-appmirrord:
+    needs: changes
+    if: needs.changes.outputs.appmirrord == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: appmirrord/go.mod
+          cache-dependency-path: appmirrord/go.sum
+
+      # appmirrord 的 test 目标带 -race（见 appmirrord/Makefile 注释）：这是单
+      # actor + channel 串行化的并发状态机，历史上好几处竞态只有 -race 能稳定抓到。
+      - name: Test and lint
+        working-directory: appmirrord
+        run: make test lint
+
+      # 产物进后端镜像、随沙盒创建注入，两个架构都要能静态编译出来
+      - name: Cross-compile sandbox targets
+        working-directory: appmirrord
+        run: |
+          for goarch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
+              go build -trimpath -o "/tmp/blade-appmirrord-${goarch}" .
+            CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
+              go build -trimpath -o "/tmp/computer-${goarch}" ./cmd/computer
           done
 
   validate-python:
@@ -376,6 +412,7 @@ jobs:
       - changes
       - validate-cli
       - validate-browserd
+      - validate-appmirrord
       - validate-python
       - test-python
       - test-python-pg
@@ -390,6 +427,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CLI_RESULT: ${{ needs.validate-cli.result }}
           BROWSERD_RESULT: ${{ needs.validate-browserd.result }}
+          APPMIRRORD_RESULT: ${{ needs.validate-appmirrord.result }}
           PYTHON_RESULT: ${{ needs.validate-python.result }}
           PYTHON_TEST_RESULT: ${{ needs.test-python.result }}
           PYTHON_TEST_PG_RESULT: ${{ needs.test-python-pg.result }}
@@ -398,7 +436,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BROWSERD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}"; do
+          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BROWSERD_RESULT}" "${APPMIRRORD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}"; do
             if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
               echo "CI gate failed because one dependency ended with ${result}."
               exit 1
