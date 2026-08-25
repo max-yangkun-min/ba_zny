@@ -63,6 +63,7 @@ export const SkillCompletionMenu = forwardRef<SkillCompletionMenuRef, SkillCompl
     )
 
     const commandItems = items.filter((item) => item.type === "command")
+    const workflowItems = items.filter((item) => item.type === "workflow")
     const skillItems = items.filter((item) => item.type === "skill")
 
     return (
@@ -108,13 +109,49 @@ export const SkillCompletionMenu = forwardRef<SkillCompletionMenuRef, SkillCompl
                 ))}
               </div>
             ) : null}
+            {workflowItems.length > 0 ? (
+              <div className="px-2 pb-1 pt-1">
+                <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[hsl(var(--muted-foreground))]">
+                  工作流
+                </div>
+                {workflowItems.map((item, wfIndex) => {
+                  const index = commandItems.length + wfIndex
+                  return (
+                    <button
+                      key={`wf:${item.name}`}
+                      ref={(element) => {
+                        if (element && index === selectedIndex) {
+                          element.scrollIntoView({ block: "nearest" })
+                        }
+                      }}
+                      type="button"
+                      onMouseDown={(event) => {
+                        event.preventDefault()
+                        handleSelect(item)
+                      }}
+                      className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                        index === selectedIndex
+                          ? "bg-[hsl(var(--accent))] text-[hsl(var(--accent-foreground))]"
+                          : "text-[hsl(var(--popover-foreground))] hover:bg-[hsl(var(--accent))]"
+                      }`}
+                    >
+                      <span className="pt-0.5 text-sm">⚙</span>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="text-sm font-medium">{item.displayName}</span>
+                        <span className="text-xs text-[hsl(var(--muted-foreground))]">{item.description || "运行这个工作流"}</span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
             {skillItems.length > 0 ? (
               <div className="px-2 pb-1 pt-1">
                 <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[hsl(var(--muted-foreground))]">
                   技能
                 </div>
                 {skillItems.map((item, skillIndex) => {
-                  const index = commandItems.length + skillIndex
+                  const index = commandItems.length + workflowItems.length + skillIndex
                   return (
                     <button
                       key={item.skillId}

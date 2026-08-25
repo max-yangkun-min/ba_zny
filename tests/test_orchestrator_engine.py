@@ -402,6 +402,7 @@ async def test_engine_assembles_services_and_delegates_chat(
         "file_ops",
             "fork",
             "skill",
+            "workflow",
             "workspace",
         }
 
@@ -1955,7 +1956,115 @@ def test_engine_registers_tool_providers_by_capability(
         execution_runtime=_FileOnlyRuntime(),
     )
 
-    assert engine.tool_registry.provider_names() == ["builtin", "fork"]
+    assert engine.tool_registry.provider_names() == ["builtin", "fork", "workflow"]
+
+
+@pytest.mark.asyncio
+async def test_chat_start_hook_deny_blocks_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """ChatStart deny 按 core/hooks.py 的事件语义拦截本轮:reason 直接作为回复,
+    不进 agent loop。之前只记日志继续调 LLM,消息策略 hook 形同虚设。"""
+
+    async def agent_loop_must_not_run(**kwargs: Any):
+        raise AssertionError("deny 后不该进入 agent loop")
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", agent_loop_must_not_run
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        memory_client=FakeMem0Client(),
+    )
+
+    class DenyRunner:
+        has_hooks = True
+
+        async def check_chat_start(self, ctx, message):
+            from blade_agent.core.hooks import HookResult
+
+            return HookResult(decision="deny", reason="工作时间禁止闲聊")
+
+    engine._chat_orchestrator._hook_runner_factory = lambda sid, cwd, llm_hooks: DenyRunner()
+    session_id = engine.create_session("intent")
+
+    result = await engine.chat(session_id, "hello")
+
+    assert "禁止闲聊" in result.output and result.turns_used == 0
+
+
+@pytest.mark.asyncio
+async def test_spawn_fork_threads_session_hook_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """会话级 hook 必须同样约束子智能体——否则被 hook 拦截的操作换成
+    fork/工作流步骤来做就能绕过。"""
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    captured: dict[str, Any] = {}
+
+    async def fake_spawn(**kwargs: Any):
+        captured.update(kwargs)
+        return ToolResult(output="ok")
+
+    monkeypatch.setattr("blade_agent.host._engine_runtime.spawn_fork_agent", fake_spawn)
+    from blade_agent.host.tool_host.fork import ForkRequest
+
+    session_id = engine.create_session("intent")
+    request = ForkRequest(
+        description="d",
+        prompt="p",
+        context=ToolCallContext(session_id=session_id, loop_name="root", cwd="."),
+        tool_registry=engine.tool_registry,
+    )
+    await engine._spawn_fork_agent(request)
+    assert captured["hook_runner_resolver"] == engine.resources.hook_runner_for
+
+
+@pytest.mark.asyncio
+async def test_resolve_account_sync_token_is_independent_of_chat_turn_scope(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """AccountSync 触发时经常不在任何活跃 chat 轮次里(去抖后台任务/纯 GET 列表路由),
+
+    不能像 SkillUseService 那样借用 _active_registry_tokens(那份缓存只在一轮
+    chat 的作用域内存在)。这里必须走 get_registry_pat_for_user_async——按
+    user_id 找持久 PAT,不依赖任何"当前正在处理的请求"。
+    """
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent", user_id="u1")
+    assert not engine._active_registry_tokens  # 没有任何活跃 chat 轮次
+
+    # 未注入 resolver(Host 单独使用,没有 Server 组合层)时安静跳过,不 import Server
+    assert await engine._resolve_account_sync_token(session_id) is None
+
+    calls: list[str] = []
+
+    async def fake_pat(user_id: str) -> str:
+        calls.append(user_id)
+        return "durable-pat"
+
+    engine.set_account_pat_resolver(fake_pat)
+    token = await engine._resolve_account_sync_token(session_id)
+
+    assert token == "durable-pat" and calls == ["u1"]
 
 
 def test_instruction_runtime_resolver_uses_run_command_capability() -> None:
@@ -2133,7 +2242,8 @@ def test_engine_delete_session_stops_chat_before_removing_session(
     deleted = engine.delete_session(session_id)
 
     assert deleted is True
-    assert orchestrator.stop_calls == [session_id]
+    # 删除路径现在会前置 stop(等聊天落地)再走通用清理,stop 幂等地出现两次
+    assert orchestrator.stop_calls and all(c == session_id for c in orchestrator.stop_calls)
     assert engine.get_session(session_id) is None
 
 

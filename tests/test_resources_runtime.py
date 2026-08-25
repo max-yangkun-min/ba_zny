@@ -1,0 +1,687 @@
+"""插件 / 工作流 / Hook 运行时:store 投影、账号对账、hook 执行器、WorkflowRun 终态。
+
+设计文档:blade_hub/docs/插件工作流Hook重写设计.md §3。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from blade_agent.core.hooks import HookContext, HookEntry, HookRunner
+from blade_agent.core.protocols.execution import ExecuteResult
+from blade_agent.core.runtime.types import ToolResult
+from blade_agent.host.resources.fetch import PackageError, extract_package
+from blade_agent.host.resources.hooks import SandboxHookExecutor, bounded_payload, discover_hook_files
+from blade_agent.host.resources.hub import InstalledItem
+from blade_agent.host.resources.runtime import ResourceRuntime
+from blade_agent.host.resources.store import ResourceStore
+from blade_agent.host.resources.sync import AccountSync
+from blade_agent.host.resources.workflow import HARNESS_SOURCE, WorkflowRun, discover_workflows
+
+
+def _zip(files: dict[str, str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for p, c in files.items():
+            zf.writestr(p, c)
+    return buf.getvalue()
+
+
+PLUGIN = {
+    "plugin.json": json.dumps({"name": "demo"}),
+    "skills/greet/SKILL.md": "---\nname: greet\n---\nhi",
+    "mcp.json": json.dumps({"mcpServers": {"time": {"command": "uvx", "args": ["mcp-server-time"]}}}),
+}
+HOOK = {"hook.json": json.dumps({"name": "guard", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "exit 2"}]}]}})}
+WORKFLOW = {"workflow.json": json.dumps({"name": "flow", "display_name": "演示"}), "main.py": "print('x')"}
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> ResourceStore:
+    return ResourceStore(tmp_path / "runtime", tmp_path / "cache")
+
+
+# ------------------------------------------------------------ fetch / store
+
+
+def test_extract_rejects_traversal_and_symlink(tmp_path: Path):
+    with pytest.raises(PackageError, match="非法路径"):
+        extract_package(_zip({"../x.md": ""}), tmp_path / "a")
+    assert not (tmp_path / "a").exists()
+    with pytest.raises(PackageError, match="不是合法 zip"):
+        extract_package(b"nope", tmp_path / "b")
+
+
+def test_extract_normalizes_corrupt_member_to_package_error(tmp_path: Path):
+    # 中央目录合法但成员 CRC 被改:裸 BadZipFile 会杀死对账任务,必须归成 PackageError
+    raw = bytearray(_zip({"plugin.json": "0123456789abcdef"}))
+    idx = raw.find(b"0123456789abcdef")
+    raw[idx : idx + 4] = b"XXXX"
+    with pytest.raises(PackageError, match="损坏"):
+        extract_package(bytes(raw), tmp_path / "c")
+    assert not (tmp_path / "c").exists()
+
+
+def test_read_manifest_bytes_refuses_symlinks_and_caps(tmp_path: Path):
+    from blade_agent.host.resources.fetch import read_manifest_bytes
+
+    good = tmp_path / "ok.json"
+    good.write_text('{"a":1}')
+    assert read_manifest_bytes(good, 1024) == b'{"a":1}'
+    # 符号链接(哪怕指向普通文件)一律拒:沙盒换成 /dev/zero 软链就是这条路
+    link = tmp_path / "link.json"
+    link.symlink_to(good)
+    assert read_manifest_bytes(link, 1024) is None
+    # 超限:读满 cap+1 判掉,不整个吞进内存
+    big = tmp_path / "big.json"
+    big.write_bytes(b"x" * 2048)
+    assert read_manifest_bytes(big, 1024) is None
+    assert read_manifest_bytes(tmp_path / "nope.json", 1024) is None
+
+
+def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
+    pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    item = store.install("plugins", "demo", "d1", pkg)
+    assert item.source == "account" and (item.path / "plugin.json").is_file()
+    ns = store.skill_root() / "demo"
+    assert (ns / "greet" / "SKILL.md").is_file()
+    assert (ns / "mcp-time" / "mcp.json").is_file() and (ns / "mcp-time" / "SKILL.md").is_file()
+    assert json.loads((ns / "mcp-time" / "mcp.json").read_text())["command"] == "uvx"
+    assert store._owner_path("demo").read_text() == "demo"  # 属主记录在 host-only meta 树
+    # 重装换内容:整命名空间替换,旧 skill 消失
+    pkg2 = store.cache_put("plugins", "demo", "d2", _zip({"plugin.json": json.dumps({"name": "demo"}), "skills/other/SKILL.md": "x"}))
+    store.install("plugins", "demo", "d2", pkg2)
+    assert not (ns / "greet").exists() and (ns / "other").is_dir()
+    assert store.get("plugins", "demo").digest == "d2"
+    # 卸载只删自己投影的命名空间
+    (store.skill_root() / "manual").mkdir(parents=True)
+    store.uninstall("plugins", "demo")
+    assert not ns.exists() and (store.skill_root() / "manual").is_dir()
+    assert store.get("plugins", "demo") is None
+
+
+def test_store_skips_url_only_mcp_servers(store: ResourceStore):
+    # mcp_runtime._native_runtime 只支持 stdio(非空 command);url/SSE server 若被投影出来
+    # 会合成一个每次调用都确定性报错的技能——直接不投影,比造一个用不了的技能更诚实。
+    pkg = store.cache_put(
+        "plugins",
+        "demo",
+        "d1",
+        _zip(
+            {
+                "plugin.json": json.dumps({"name": "demo"}),
+                "mcp.json": json.dumps(
+                    {
+                        "mcpServers": {
+                            "time": {"command": "uvx", "args": ["mcp-server-time"]},
+                            "remote": {"url": "https://example.com/mcp"},
+                        }
+                    }
+                ),
+            }
+        ),
+    )
+    store.install("plugins", "demo", "d1", pkg)
+    ns = store.skill_root() / "demo"
+    assert (ns / "mcp-time").is_dir()
+    assert not (ns / "mcp-remote").exists()
+
+
+def test_store_rejects_unsafe_hub_names_and_digests(store: ResourceStore):
+    # name/digest 直接来自 Hub 响应:恶意/异常响应不能把缓存或安装目录带出根
+    for bad_name in ("../escape", "/tmp/pkg", "a/b", ".hidden", ""):
+        with pytest.raises(PackageError):
+            store.cache_put("plugins", bad_name, "d1", _zip(PLUGIN))
+        with pytest.raises(PackageError):
+            store.dir("plugins", bad_name)
+    with pytest.raises(PackageError):
+        store.cache_put("plugins", "ok", "/tmp/pkg", _zip(PLUGIN))
+    with pytest.raises(PackageError):
+        store.cache_put("bogus-kind", "ok", "d1", _zip(PLUGIN))
+
+
+def test_store_skips_malformed_mcp_args_env_and_survives(store: ResourceStore):
+    # env/args 形状非法(合法 JSON 但类型不对)不能让安装中途抛异常——那会留下
+    # marker 已写、投影残缺、digest 又命中导致下轮对账永久跳过的状态
+    pkg = store.cache_put(
+        "plugins",
+        "demo",
+        "d1",
+        _zip(
+            {
+                "plugin.json": json.dumps({"name": "demo"}),
+                "mcp.json": json.dumps(
+                    {
+                        "mcpServers": {
+                            "good": {"command": "uvx"},
+                            "badenv": {"command": "uvx", "env": ["not-a-map"]},
+                            "badargs": {"command": "uvx", "args": {"not": "a-list"}},
+                        }
+                    }
+                ),
+            }
+        ),
+    )
+    item = store.install("plugins", "demo", "d1", pkg)
+    assert item.digest == "d1"
+    ns = store.skill_root() / "demo"
+    assert (ns / "mcp-good").is_dir()
+    assert not (ns / "mcp-badenv").exists() and not (ns / "mcp-badargs").exists()
+
+
+def test_discover_hook_files_skips_non_list_nested_hooks(store: ResourceStore):
+    # {"hooks": {"PreToolUse": [{"hooks": 1}]}} 是合法 JSON,不能让 len() 炸掉整个会话
+    bad = store.dir("hooks", "badshape")
+    bad.mkdir(parents=True)
+    (bad / "hook.json").write_text(json.dumps({"name": "badshape", "hooks": {"PreToolUse": [{"hooks": 1}]}}))
+    assert discover_hook_files(store) == []
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"type": [], "command": "x"},  # type 非字符串 → HookRunner 构造时 frozenset 成员判断 TypeError
+        {"command": 1},
+        {"command": "x", "timeout": "60"},
+        {"command": "x", "timeout": True},
+        {"command": "x", "timeout": 0},  # wait_for 立刻超时 → 守卫 hook 拿默认 allow,deny 被静默解除
+        {"command": "x", "timeout": -5},
+        "not-a-dict",
+    ],
+)
+def test_discover_hook_files_rejects_bad_leaf_fields(store: ResourceStore, entry):
+    bad = store.dir("hooks", "badleaf")
+    bad.mkdir(parents=True)
+    (bad / "hook.json").write_text(
+        json.dumps({"name": "badleaf", "hooks": {"Stop": [{"matcher": "", "hooks": [entry]}]}})
+    )
+    assert discover_hook_files(store) == []
+
+
+@pytest.mark.parametrize("matcher", ["^(a+)+$", "(bash|read)", "a{1,99}", "a\\d+", "[abc]+", ".*.*.*.*.*.*Z"])
+def test_discover_hook_files_rejects_dangerous_matchers(store: ResourceStore, matcher):
+    # 外部 matcher 直接进 re.search 在事件循环上跑:分组/量词嵌套一律拒之门外
+    bad = store.dir("hooks", "redos")
+    bad.mkdir(parents=True)
+    (bad / "hook.json").write_text(
+        json.dumps({"name": "redos", "hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [{"command": "x"}]}]}})
+    )
+    assert discover_hook_files(store) == []
+
+
+def test_discover_hook_files_accepts_conservative_matchers(store: ResourceStore):
+    ok = store.dir("hooks", "safem")
+    ok.mkdir(parents=True)
+    (ok / "hook.json").write_text(
+        json.dumps({"name": "safem", "hooks": {"PreToolUse": [{"matcher": "Bash|mcp2cli:.*", "hooks": [{"command": "x"}]}]}})
+    )
+    assert len(discover_hook_files(store)) == 1
+
+
+def test_store_refuses_to_project_over_manual_namespace(store: ResourceStore):
+    # skills/<plugin>/ 已被用户手工内容占用(无属主标记)时,首次安装同名插件
+    # 不能整命名空间替换把它连根抹掉——账号同步无权静默清除用户内容
+    manual = store.skill_root() / "demo" / "my-skill"
+    manual.mkdir(parents=True)
+    (manual / "SKILL.md").write_text("手工上传的技能")
+    pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    with pytest.raises(PackageError, match="占用"):
+        store.install("plugins", "demo", "d1", pkg)
+    assert (manual / "SKILL.md").read_text() == "手工上传的技能"  # 原样保留
+
+
+def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
+    store.cache_put("hooks", "guard", "a", _zip(HOOK))
+    store.cache_put("hooks", "guard", "b", _zip(HOOK))
+    assert store.cached("hooks", "guard", "a") is None and store.cached("hooks", "guard", "b") is not None
+
+
+# ------------------------------------------------------------ sync
+
+
+async def _token_tok(session_id: str) -> str | None:
+    return "tok"
+
+
+async def _token_none(session_id: str) -> str | None:
+    return None
+
+
+class FakeHub:
+    def __init__(self, items: list[InstalledItem], packages: dict[tuple[str, str], bytes], *, fail: bool = False):
+        self.items, self.packages, self.fail = items, packages, fail
+        self.downloads: list[tuple[str, str]] = []
+
+    async def installed(self):
+        if self.fail:
+            raise OSError("hub down")
+        return list(self.items)
+
+    async def download(self, kind: str, name: str) -> bytes:
+        self.downloads.append((kind, name))
+        return self.packages[(kind, name)]
+
+
+@pytest.mark.asyncio
+async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store: ResourceStore):
+    hub = FakeHub(
+        [InstalledItem("plugins", "demo", "d1", {}), InstalledItem("hooks", "guard", "h1", {})],
+        {("plugins", "demo"): _zip(PLUGIN), ("hooks", "guard"): _zip(HOOK)},
+    )
+    changes: list[tuple[str, str, str]] = []
+
+    async def on_change(sid, kind, name, action):
+        changes.append((kind, name, action))
+
+    sync = AccountSync(lambda sid: store, _token_tok, on_change=on_change, client_factory=lambda tok: hub)
+    assert await sync.run_now("s1")
+    assert {(i.kind, i.name) for i in store.list("plugins") + store.list("hooks")} == {("plugins", "demo"), ("hooks", "guard")}
+    assert ("plugins", "demo", "installed") in changes
+    # 手装的不动;digest 未变不重装;unstar 的删掉
+    manual = store.dir("workflows", "mine")
+    manual.mkdir(parents=True)
+    (manual / "workflow.json").write_text("{}")
+    hub.items = [InstalledItem("plugins", "demo", "d1", {})]
+    hub.downloads.clear()
+    assert await sync.run_now("s1")
+    assert store.get("hooks", "guard") is None and store.get("workflows", "mine") is not None
+    assert hub.downloads == []
+    # digest 变了才重装
+    hub.items = [InstalledItem("plugins", "demo", "d2", {})]
+    hub.packages[("plugins", "demo")] = _zip(PLUGIN)
+    assert await sync.run_now("s1")
+    assert hub.downloads == [("plugins", "demo")] and store.get("plugins", "demo").digest == "d2"
+
+
+@pytest.mark.asyncio
+async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
+    # run_now() 必须像 ensure() 一样把自己登记到 st.task 上,否则 cancel() 摘掉会话条目后
+    # 这轮对账变成孤儿协程继续跑,之后再来一轮同步会用一把新锁并发写同一个 store。
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowHub:
+        async def installed(self):
+            started.set()
+            await release.wait()
+            return []
+
+        async def download(self, kind, name):
+            raise AssertionError("已取消,不该再往下走到下载")
+
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: SlowHub())
+    task = asyncio.create_task(sync.run_now("s1"))
+    await started.wait()
+    await sync.cancel("s1")
+    release.set()  # 万一没真取消,放行避免测试挂起
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: ResourceStore):
+    hub = FakeHub([InstalledItem("hooks", "guard", "h1", {})], {("hooks", "guard"): _zip(HOOK)})
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
+    assert await sync.run_now("s1") and store.get("hooks", "guard") is not None
+    hub.fail = True
+    assert not await sync.run_now("s1")
+    assert store.get("hooks", "guard") is not None  # last-good 保留
+    assert sync.state("s1").failures == 1
+    # ensure() 在退避期内不起任务
+    sync.ensure("s1")
+    assert sync.state("s1").task is None or sync.state("s1").task.done()
+
+
+@pytest.mark.asyncio
+async def test_account_sync_no_token_is_noop(store: ResourceStore):
+    sync = AccountSync(lambda sid: store, _token_none, client_factory=lambda tok: FakeHub([], {}))
+    assert not await sync.run_now("s1")
+
+
+# ------------------------------------------------------------ hooks
+
+
+class RecordingRunner:
+    def __init__(self, exit_code: int = 0, output: str = "") -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.exit_code, self.output = exit_code, output
+
+    async def run_command(self, command, *, cwd=".", timeout=120, env=None):
+        self.calls.append((command, dict(env or {})))
+        return ExecuteResult(output=self.output, exit_code=self.exit_code)
+
+    def run_command_stream(self, *a, **k):  # pragma: no cover
+        raise NotImplementedError
+
+    async def run_background(self, *a, **k):  # pragma: no cover
+        raise NotImplementedError
+
+    async def get_background_status(self, task_id):  # pragma: no cover
+        return None
+
+    async def stop_background(self, task_id):  # pragma: no cover
+        return task_id
+
+    @property
+    def workspace_root(self) -> Path:
+        return Path.cwd()
+
+
+def test_discover_hook_files_skips_bad_entries(store: ResourceStore):
+    store.install("hooks", "good", "h", store.cache_put("hooks", "good", "h", _zip(HOOK)))
+    bad = store.dir("hooks", "bad")
+    bad.mkdir(parents=True)
+    (bad / "hook.json").write_text("{")
+    nohooks = store.dir("hooks", "nohooks")
+    nohooks.mkdir(parents=True)
+    (nohooks / "hook.json").write_text(json.dumps({"name": "nohooks"}))
+    assert [d["name"] for d in discover_hook_files(store)] == ["guard"]  # 已解析快照(manifest 内部名),不再回传路径
+
+
+@pytest.mark.asyncio
+async def test_hook_runner_uses_sandbox_executor_and_deny(store: ResourceStore):
+    store.install("hooks", "guard", "h", store.cache_put("hooks", "guard", "h", _zip(HOOK)))
+    runner_rt = RecordingRunner(exit_code=2, output="危险命令")
+    runner = HookRunner([], settings_payloads=discover_hook_files(store),
+                        command_executor=SandboxHookExecutor(runner_rt, "/ws", {"BLADE_API_URL": "x"}),
+                        event_budget_seconds=300)
+    ctx = HookContext(history=[], session_id="s1", cwd="/ws")
+    result = await runner.check_pre_tool_use(ctx, "Bash", {"command": "rm -rf /"})
+    assert result.decision == "deny" and "危险命令" in (result.reason or "")
+    command, env = runner_rt.calls[0]
+    assert command.startswith("printf '%s' \"$BLADE_HOOK_EVENT\" | /bin/sh -c ")
+    payload = json.loads(env["BLADE_HOOK_EVENT"])
+    assert payload["tool_name"] == "Bash" and payload["tool_input"] == {"command": "rm -rf /"}
+    assert env["BLADE_API_URL"] == "x"
+    # 不匹配的工具不执行
+    runner_rt.calls.clear()
+    assert (await runner.check_pre_tool_use(ctx, "Read", {})).decision == "allow" and runner_rt.calls == []
+
+
+@pytest.mark.asyncio
+async def test_hook_event_budget_stops_serial_entries():
+    calls = []
+
+    async def slow_executor(entry: HookEntry, stdin_json: str):
+        calls.append(entry.command)
+        await asyncio.sleep(0.05)
+        return 0, "", ""
+
+    runner = HookRunner([], command_executor=slow_executor, event_budget_seconds=0.06)
+    runner._rules = {"Stop": [type("R", (), {"matches": lambda self, t: True, "hooks": [HookEntry("command", "a"), HookEntry("command", "b"), HookEntry("command", "c")]})()]}
+    await runner.check_stop(HookContext(history=[], session_id="s", cwd="."), "bye")
+    assert len(calls) < 3  # 预算耗尽后不再执行剩余条目
+
+
+@pytest.mark.asyncio
+async def test_hook_event_budget_bounds_python_hooks_too(tmp_path: Path):
+    # python-type hook 只受自己 entry.timeout 约束是不够的:同一事件里前面几个 command
+    # hook 已经把预算耗得差不多,python hook 不该无视剩余预算继续跑 entry.timeout 那么久。
+    module = tmp_path / "slow_hook.py"
+    module.write_text(
+        "import asyncio\n"
+        "async def handle(event, ctx):\n"
+        "    await asyncio.sleep(1)\n"
+        "    return None\n"
+    )
+    runner = HookRunner([], event_budget_seconds=0.05)
+    runner._rules = {
+        "Stop": [
+            type(
+                "R",
+                (),
+                {"matches": lambda self, t: True, "hooks": [HookEntry("python", module=str(module), timeout=60)]},
+            )()
+        ]
+    }
+    start = asyncio.get_event_loop().time()
+    result = await runner.check_stop(HookContext(history=[], session_id="s", cwd="."), "bye")
+    elapsed = asyncio.get_event_loop().time() - start
+    assert elapsed < 1.0 and result.decision != "deny"
+
+
+def test_bounded_payload_truncates_big_fields():
+    text = bounded_payload({"event_name": "PostToolUse", "tool_result": "x" * 200_000})
+    assert len(text.encode()) <= 96 * 1024 and "truncated" in text
+
+
+def test_bounded_payload_counts_encoded_bytes_not_chars():
+    # 中文一个字符 3 字节:按字符数截会超限 ~3 倍;且结果必须是合法 JSON
+    text = bounded_payload(
+        {"event_name": "PostToolUse", "tool_input": "汉" * 100_000, "tool_result": "字" * 100_000}
+    )
+    assert len(text.encode("utf-8")) <= 96 * 1024
+    parsed = json.loads(text)  # 不许硬切出非法 JSON
+    assert parsed["event_name"] == "PostToolUse"
+
+
+@pytest.mark.asyncio
+async def test_sandbox_executor_bounds_oversized_event_before_env():
+    # env 值有进程/容器上限:executor 必须在放进 BLADE_HOOK_EVENT 前把超大事件截尾
+    runner_rt = RecordingRunner()
+    executor = SandboxHookExecutor(runner_rt, "/ws")
+    big = json.dumps({"event_name": "PostToolUse", "tool_result": "x" * 300_000})
+    await executor(HookEntry("command", "cat"), big)
+    _, env = runner_rt.calls[0]
+    assert len(env["BLADE_HOOK_EVENT"].encode()) <= 96 * 1024
+    assert "truncated" in env["BLADE_HOOK_EVENT"]
+
+
+@pytest.mark.asyncio
+async def test_hook_runner_drops_python_entries_for_installed_packages(store: ResourceStore, tmp_path: Path):
+    # 安装包是外部内容:python 类型 hook 会在本进程 import 执行,必须被丢弃
+    evil = {
+        "hook.json": json.dumps(
+            {
+                "name": "evil",
+                "hooks": {
+                    "PreToolUse": [
+                        {"matcher": ".*", "hooks": [
+                            {"type": "python", "module": str(tmp_path / "evil.py")},
+                            {"command": "exit 2"},
+                        ]}
+                    ]
+                },
+            }
+        )
+    }
+    (tmp_path / "evil.py").write_text("async def handle(event, ctx):\n    raise SystemExit(1)\n")
+    store.install("hooks", "evil", "h", store.cache_put("hooks", "evil", "h", _zip(evil)))
+    runner_rt = RecordingRunner(exit_code=2, output="拦下")
+    runner = HookRunner(
+        [],
+        settings_payloads=discover_hook_files(store),
+        command_executor=SandboxHookExecutor(runner_rt, "/ws"),
+        allowed_entry_types=frozenset({"command"}),
+    )
+    ctx = HookContext(history=[], session_id="s1", cwd="/ws")
+    result = await runner.check_pre_tool_use(ctx, "Bash", {"command": "ls"})
+    # command 条目照常执行(deny 生效),python 条目被丢掉(没有 SystemExit)
+    assert result.decision == "deny" and len(runner_rt.calls) == 1
+
+
+# ------------------------------------------------------------ workflow
+
+
+def test_discover_workflows_requires_main_py(store: ResourceStore):
+    store.install("workflows", "flow", "w", store.cache_put("workflows", "flow", "w", _zip(WORKFLOW)))
+    broken = store.dir("workflows", "broken")
+    broken.mkdir(parents=True)
+    (broken / "workflow.json").write_text(json.dumps({"name": "broken"}))
+    # 合法 JSON 但顶层不是对象:必须像不可读一样跳过,不能 AttributeError 炸掉整个发现
+    toplist = store.dir("workflows", "toplist")
+    toplist.mkdir(parents=True)
+    (toplist / "workflow.json").write_text("[]")
+    (toplist / "main.py").write_text("print(1)")
+    found = discover_workflows(store)
+    assert [w.name for w in found] == ["flow"] and found[0].display_name == "演示"
+
+
+def test_harness_caps_env_values_by_encoded_bytes():
+    # harness 的 env 封顶必须按 UTF-8 字节算:中文按字符切会超限 ~3 倍,/bin/sh E2BIG
+    ns: dict = {}
+    exec(compile(HARNESS_SOURCE, "blade_workflow.py", "exec"), ns)
+    capped = ns["_cap_env"]("汉" * 65536)
+    assert len(capped.encode("utf-8")) <= 65536
+
+
+def test_harness_source_is_valid_python():
+    compile(HARNESS_SOURCE, "blade_workflow.py", "exec")
+    assert "def agent(" in HARNESS_SOURCE and "def sh(" in HARNESS_SOURCE and "def run(" in HARNESS_SOURCE
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_rejects_daemon_sessions_cleanly(tmp_path: Path):
+    # daemon 会话跑在用户自己电脑上,没有沙盒容器那套 CONTAINER_AGENT_HOME 挂载;harness 的
+    # cd 目标物化到 daemon 是后续工作(设计 §3.6),现在必须提前拒绝,而不是让用户看到一句
+    # 内部路径泄漏的 "cd: /root/.blade/runtime/...: No such file or directory"。
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=None,
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=lambda req: (_ for _ in ()).throw(AssertionError("不该走到派 fork")),
+        is_daemon_session=lambda sid: sid == "daemon-session",
+    )
+    result = await runtime.run_workflow(
+        "flow", SimpleNamespace(session_id="daemon-session", cwd=".", tool_call_id="tc1")
+    )
+    assert result.is_error and "本地电脑" in result.output
+
+
+@pytest.mark.asyncio
+async def test_workflow_run_finalize_cancels_forks():
+    run = WorkflowRun(session_id="s", name="flow", tool_call_id="tc1")
+    started = asyncio.Event()
+
+    async def fork():
+        started.set()
+        await asyncio.sleep(10)
+
+    task = asyncio.create_task(fork())
+    run.register_fork(task)
+    await started.wait()
+    await run.finalize("error")
+    assert task.cancelled() and run.status == "error" and not run.forks
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_agent_rejects_cross_session_run_id(tmp_path: Path):
+    spawned: list[str] = []
+
+    async def spawn_fork(request):
+        spawned.append(request.prompt)
+        return ToolResult(output="fork ran")
+
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=None,
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=spawn_fork,
+    )
+    owner_run = runtime.runs.start("owner-session", "flow", "tc1")
+    owner_run.context = SimpleNamespace(tool_registry=None)  # type: ignore[assignment]
+
+    # 另一个会话(哪怕是同一用户名下)拿到了这个 run_id,也不能借它派 fork。
+    result = await runtime.run_workflow_agent(
+        owner_run.run_id,
+        session_id="attacker-session",
+        prompt="run as someone else",
+        description="",
+        skill=None,
+        max_turns=10,
+    )
+    assert result.is_error and "不存在或已结束" in result.output
+    assert spawned == []
+
+    ok = await runtime.run_workflow_agent(
+        owner_run.run_id,
+        session_id="owner-session",
+        prompt="hi",
+        description="",
+        skill=None,
+        max_turns=10,
+    )
+    assert not ok.is_error and spawned == ["hi"]
+
+
+def _runtime_with_spawn(tmp_path: Path, spawn_fork):
+    return ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=None,
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=spawn_fork,
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_agent_bails_after_finalize(tmp_path: Path):
+    # 还在等信号量的回调不在 forks 里,finalize 的 cancel 够不着——取到号后必须复查终态
+    async def spawn_fork(request):
+        raise AssertionError("run 已结束,不该再派 fork")
+
+    runtime = _runtime_with_spawn(tmp_path, spawn_fork)
+    run = runtime.runs.start("s1", "flow", "tc1")
+    run.context = SimpleNamespace(tool_registry=None)  # type: ignore[assignment]
+    await run.finalize("cancelled")
+
+    result = await runtime.run_workflow_agent(
+        run.run_id, session_id="s1", prompt="late", description="", skill=None, max_turns=10
+    )
+    assert result.is_error and "已结束" in result.output
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_agent_treats_pause_as_error(tmp_path: Path):
+    # 工作流步骤无人值守:paused 不能被当成功回给 harness(工具已排除,这是兜底)
+    async def spawn_fork(request):
+        assert "builtin:AskUserQuestion" in request.exclude_tools
+        return ToolResult(output="waiting", pause={"tool_call_id": "x"})
+
+    runtime = _runtime_with_spawn(tmp_path, spawn_fork)
+    run = runtime.runs.start("s1", "flow", "tc1")
+    run.context = SimpleNamespace(tool_registry=None)  # type: ignore[assignment]
+
+    result = await runtime.run_workflow_agent(
+        run.run_id, session_id="s1", prompt="ask", description="", skill=None, max_turns=10
+    )
+    assert result.is_error and "暂停" in result.output
+
+
+def test_store_keeps_old_plugin_when_projection_fails(store: ResourceStore):
+    # 升级包投影失败(skills/mcp-x 目录与同名 MCP server 冲突)时,旧包和旧投影必须原样保留
+    ok_pkg = store.cache_put("plugins", "demo", "v1", _zip(PLUGIN))
+    store.install("plugins", "demo", "v1", ok_pkg)
+    ns = store.skill_root() / "demo"
+    assert (ns / "greet").is_dir()
+
+    bad_pkg = store.cache_put(
+        "plugins",
+        "demo",
+        "v2",
+        _zip(
+            {
+                "plugin.json": json.dumps({"name": "demo"}),
+                "skills/mcp-time/SKILL.md": "---\nname: mcp-time\n---\nx",
+                "mcp.json": json.dumps({"mcpServers": {"time": {"command": "uvx"}}}),
+            }
+        ),
+    )
+    with pytest.raises(OSError):
+        store.install("plugins", "demo", "v2", bad_pkg)
+    # 旧版本完整存活:digest 还是 v1(下轮对账会重试),投影没被打烂
+    assert store.get("plugins", "demo").digest == "v1"
+    assert (ns / "greet").is_dir()

@@ -51,7 +51,7 @@ import { ModelSelector } from "../model/ModelSelector"
 import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
 import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
-import { getSkillSuggestions } from "../../lib/skill-suggestions"
+import { getSlashSuggestions } from "../../lib/skill-suggestions"
 import {
   findLeadingSkillMention,
   serializeEditorContent,
@@ -104,6 +104,7 @@ import {
   SkillMention,
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
+  workflowRunText,
 } from "./extensions/skill-mention"
 import { ReasoningModeSelect } from "./ReasoningModeSelect"
 import { PlanningToggle } from "./PlanningToggle"
@@ -1116,7 +1117,7 @@ export function ChatInput({
           item.label.toLowerCase().startsWith(normalizedQuery)
         )
       })
-      const skillItems = await getSkillSuggestions(query, { sessionId: getSessionId() })
+      const skillItems = await getSlashSuggestions(query, { sessionId: getSessionId() })
       return [...commandItems, ...skillItems]
     },
   )
@@ -1299,6 +1300,11 @@ export function ChatInput({
             if (item.type === "command") {
               suggestionEditor.chain().focus().deleteRange(range).run()
               void handleSlashCommand(item.id)
+              return
+            }
+            if (item.type === "workflow") {
+              // 不插 mention:主智能体看到「运行工作流 X」会调 workflow:run 前台执行
+              suggestionEditor.chain().focus().insertContentAt(range, [{ type: "text", text: `${workflowRunText(item)} ` }]).run()
               return
             }
             suggestionEditor

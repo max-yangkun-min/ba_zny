@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import threading
 import time
@@ -15,6 +16,7 @@ from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.hooks import (
+    HookContext,
     HookRunner,
     LlmRequestHook,
 )
@@ -207,6 +209,8 @@ class ChatOrchestrator:
         user_profile_subject_resolver: Callable[[str], str | None] | None = None,
         instruction_runtime_resolver: Callable[[str], Any] | None = None,
         display_name_resolver: Callable[[str], str] | None = None,
+        hook_runner_factory: Callable[..., HookRunner | None] | None = None,
+        pre_chat_hook: Callable[[str], None] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
@@ -219,6 +223,10 @@ class ChatOrchestrator:
         self._user_profile_subject_resolver = user_profile_subject_resolver
         self._instruction_runtime_resolver = instruction_runtime_resolver
         self._display_name_resolver = display_name_resolver
+        # hook_runner_factory(session_id, cwd, llm_request_hooks) → 已安装 hook + 沙盒执行器
+        self._hook_runner_factory = hook_runner_factory
+        # 每轮开始触发账号资源后台同步(去抖,立即返回)
+        self._pre_chat_hook = pre_chat_hook
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
         self._session_manager = session_manager
@@ -385,6 +393,11 @@ class ChatOrchestrator:
         existing = self._running_tasks.get(request.session_id)
         if existing is not None and not existing.done():
             raise RuntimeError(f"Session '{request.session_id}' is already running")
+        if self._pre_chat_hook is not None:
+            maybe = self._pre_chat_hook(request.session_id)
+            if inspect.isawaitable(maybe):
+                # 允许异步预回调:首轮资源物化要在本轮 HookRunner 构造之前有界地等一下
+                await maybe
 
         task = asyncio.create_task(
             self._run_chat(request, event_handler=event_handler),
@@ -404,6 +417,16 @@ class ChatOrchestrator:
             task.cancel()
             stopped = True
         return cancel_compaction_task(session_id, self._compaction_tasks) or stopped
+
+    async def stop_and_wait(self, session_id: str) -> None:
+        """取消并等聊天任务真正结束——会话删除必须等到它落地,否则一个正要
+        起工作流的 chat 会在资源清理之后才把工作流跑起来。"""
+        task = self._running_tasks.get(session_id)
+        self.stop(session_id)
+        if task is not None:
+            while not task.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait({task})
 
     def cleanup_session(self, session_id: str) -> None:
         """清理 session 关联的内存状态，由 Engine._cleanup_session_state 调用。"""
@@ -1089,10 +1112,36 @@ class ChatOrchestrator:
                 on_projection=_record_request_projection,
             )
             hook_runner = (
-                HookRunner([], llm_request_hooks=llm_request_hooks)
-                if llm_request_hooks
-                else None
+                self._hook_runner_factory(
+                    request.session_id,
+                    # callable:同一轮里工作区可能被 cd/切项目改掉,hook 执行时现取
+                    lambda: self._workspace_context(request.session_id).tool_cwd,
+                    llm_request_hooks,
+                )
+                if self._hook_runner_factory is not None
+                else (HookRunner([], llm_request_hooks=llm_request_hooks) if llm_request_hooks else None)
             )
+            if hook_runner is not None and hook_runner.has_hooks and request.message:
+                # ChatStart:deny 按契约(core/hooks.py 事件语义表)拦截本轮,
+                # reason 直接作为回复返回给用户,不进 agent loop。
+                start_ctx = HookContext(
+                    history=list(history),
+                    session_id=request.session_id,
+                    cwd=self._workspace_context(request.session_id).tool_cwd,
+                    _event_handler=event_handler,
+                )
+                start_result = await hook_runner.check_chat_start(
+                    start_ctx, message_text_for_memory(request.message)
+                )
+                if start_result.decision == "deny":
+                    logger.info("ChatStart hook deny: %s", start_result.reason)
+                    from blade_agent.core.runtime.types import AgentLoopResult
+
+                    reason = start_result.reason or "本条消息被 ChatStart hook 拒绝"
+                    # 拒绝语必须像正常回复一样持久化并广播——绕过 agent_loop 就没有
+                    # on_entry,Web 端 chat:end 刷新只会看到一个空回合。
+                    _record_interaction_message({"role": "assistant", "content": reason})
+                    return AgentLoopResult(output=reason, turns_used=0)
 
             def _current_tool_cwd() -> str:
                 return self._workspace_context(request.session_id).tool_cwd

@@ -167,6 +167,7 @@ async def spawn_fork_agent(
     user_profile_subject_resolver: Callable[[str], str | None] | None = None,
     instruction_runtime_resolver: Callable[[str], Any] | None = None,
     sandbox_agents_md_resolver: Callable[[str], Any] | None = None,
+    hook_runner_resolver: Callable[[str, str], Any] | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -440,6 +441,25 @@ async def spawn_fork_agent(
         prompt=request.prompt,
         parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
     )
+    # 会话级 hook 对子智能体同样生效——否则任何被 hook 拦截的操作,换成
+    # fork/工作流步骤来做就能绕过。解析失败不阻断 fork,记日志继续。
+    # cwd 传 callable:子智能体保留了工作区切换工具,同一次 fork 里切了项目,
+    # 后续 hook 必须在新目录里执行,构造时抓死初始值会查/改错项目。
+    def _child_hook_cwd() -> str:
+        if request.context.path_namespace == "native":
+            # native/daemon 也要动态:父上下文若带 cwd_resolver 就现取,
+            # 冻结快照会让子体 workspace:CD 之后的工具/hook 留在旧项目
+            if request.context.cwd_resolver is not None:
+                return request.context.cwd_resolver()
+            return request.context.cwd
+        return str(session_manager.sandbox_workspace_for_session(session_id))
+
+    child_hook_runner = None
+    if hook_runner_resolver is not None:
+        try:
+            child_hook_runner = hook_runner_resolver(session_id, _child_hook_cwd)
+        except Exception:
+            logger.warning("fork hook runner 解析失败,子智能体本次无 hook", exc_info=True)
     try:
         result = await agent_loop(
             llm=llm,
@@ -453,6 +473,9 @@ async def spawn_fork_agent(
                 session_id=session_id,
                 loop_name=loop_name,
                 cwd=child_cwd,
+                # 工具与 hook 用同一个动态 cwd:子智能体切了项目后,不能出现
+                # hook 查新目录、Bash/文件工具却仍在旧目录执行的分裂
+                cwd_resolver=_child_hook_cwd,
                 runtime_home=request.context.runtime_home,
                 path_namespace=request.context.path_namespace,
                 max_turns=request.max_turns,
@@ -469,6 +492,7 @@ async def spawn_fork_agent(
             ),
             pause_on_tools={"builtin:AskUserQuestion"},
             max_turns=request.max_turns,
+            hook_runner=child_hook_runner,
             event_handler=handler,
             on_entry=(
                 lambda entry: on_entry(

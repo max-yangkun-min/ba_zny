@@ -27,6 +27,7 @@ from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
 from .sandbox import DockerSandboxProvider, SandboxCreateError, SandboxProvider
 from .sandbox.daemon_provider import DaemonSandboxProvider
+from .tool_host.workflow import WorkflowToolProvider
 from .tool_host import (
     BashToolProvider,
     BuiltinToolProvider,
@@ -486,6 +487,10 @@ class EngineRuntimeMixin:
                 get_plan_tracker=self._get_plan_tracker,
             )
         )
+        # 工作流:主智能体前台跑已安装工作流(子智能体看不到,见 fork._child_registry_scope)
+        self._tool_registry.register(
+            WorkflowToolProvider(self._resources.run_workflow, self._resources.list_workflows)
+        )
         # 联网检索的两个工具由运行时配置决定有没有，见 apply_web_access_config()。
 
     def apply_web_access_config(self, config: WebAccessConfig) -> None:
@@ -669,6 +674,8 @@ class EngineRuntimeMixin:
                 "sandbox_agents_md_for_session",
                 None,
             ),
+            # 会话级 hook 同样约束子智能体(fork:Agent 与工作流步骤都走这里)
+            hook_runner_resolver=self._resources.hook_runner_for,
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:

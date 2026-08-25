@@ -98,6 +98,7 @@ from .routes import (
     agent_board_git,
     app_cli,
     app_dev_templates,
+    resources,
     scenarios,
     sdk_auth,
     session_app_mirror,
@@ -286,6 +287,24 @@ async def _run_startup_archive_tmp_cleanup() -> None:
         logger.info("startup background archive tmp cleanup finished")
     except Exception:
         logger.debug("archive tmp cleanup in background failed (non-fatal)", exc_info=True)
+
+
+async def _run_startup_workflow_snapshot_reap() -> None:
+    """启动清扫所有会话的孤儿 .run-* 运行快照(可达 200MiB/个)。
+
+    对账触发的回收只覆盖之后还有活动的会话;运行中崩掉、此后只被保留/查看的
+    会话得靠这里,不然一会话一残留累积到显式删除才释放。
+    """
+    try:
+        engine = get_engine()
+        for info in engine.session_manager.index.list_all():
+            try:
+                await engine.resources.reap_orphan_snapshots(info.session_id)
+            except Exception:  # noqa: BLE001 — 单会话失败不拦其余
+                logger.debug("workflow snapshot reap failed: %s", info.session_id, exc_info=True)
+        logger.info("startup background workflow snapshot reap finished")
+    except Exception:
+        logger.debug("workflow snapshot reap in background failed (non-fatal)", exc_info=True)
 
 
 async def _run_startup_agent_board_recovery() -> None:
@@ -522,6 +541,14 @@ def create_app(
         _engine_for_daemon.skill_use_service.set_session_skill_sync(
             lambda sid: sync_session_skills_to_daemon(_engine_for_daemon, sid)
         )
+
+        # 账号对账装/卸插件会改会话技能树投影——daemon 会话的技能树在用户机器上,
+        # 不接这条同步,提示词已宣传的投影技能在远端并不存在,读 SKILL.md 即失败
+        async def _resource_changed_daemon_sync(sid: str, kind: str, name: str, action: str) -> None:
+            del kind, name, action
+            await sync_session_skills_to_daemon(_engine_for_daemon, sid)
+
+        _engine_for_daemon.resources.set_on_change(_resource_changed_daemon_sync)
     mark_startup_stage("socketio_setup")
 
     static_dir = Path(__file__).resolve().parent / "static"
@@ -612,6 +639,9 @@ def create_app(
         startup_archive_tmp_cleanup_task = asyncio.create_task(
             _run_startup_archive_tmp_cleanup()
         )
+        startup_workflow_snapshot_reap_task = asyncio.create_task(
+            _run_startup_workflow_snapshot_reap()
+        )
         startup_agent_board_recovery_task = asyncio.create_task(
             _run_startup_agent_board_recovery()
         )
@@ -687,6 +717,11 @@ def create_app(
             startup_archive_tmp_cleanup_task.cancel()
             try:
                 await startup_archive_tmp_cleanup_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            startup_workflow_snapshot_reap_task.cancel()
+            try:
+                await startup_workflow_snapshot_reap_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             startup_agent_board_recovery_task.cancel()
@@ -881,6 +916,7 @@ def create_app(
     app.include_router(session_browser.router)
     app.include_router(session_app_mirror.router)
     app.include_router(session_extra_info.router)
+    app.include_router(resources.router)
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
     app.include_router(user_profile.router)

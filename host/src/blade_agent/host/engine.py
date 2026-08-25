@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,7 @@ from .orchestrator import (
     load_tasks_from_plan_yaml,
 )
 from .paths import to_display_cwd
+from .resources.runtime import ResourceRuntime
 from .projections import ProjectionBuilder
 
 from .session_asset_store import SessionAssetStore
@@ -241,6 +243,17 @@ class Engine(
         )
         self._workspace_leases = WorkspaceLeaseRegistry()
         mark_stage("execution_runtime")
+        # 插件 / 工作流 / Hook 运行时:唯一入口对象(设计文档 §3.1)
+        self._resources = ResourceRuntime(
+            runtime_state_dir=self._session_manager.runtime_state_dir,
+            runtime_state_display_path=self._session_manager.runtime_state_display_path,
+            execution_runtime=self._execution_runtime,
+            token_for=self._resolve_account_sync_token,
+            env_for=lambda session_id: self._resolve_tool_env(session_id, None),
+            spawn_fork=self._spawn_fork_agent,
+            invalidate_skills=self._skill_registry.invalidate_session_skills,
+            is_daemon_session=self._is_daemon_session,
+        )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
         self._fork_pause_registry: dict[str, ChildPauseState] = {}
@@ -314,6 +327,7 @@ class Engine(
                 registry_token_resolver=self._resolve_session_registry_token,
                 registry_allowed_resolver=self._is_registry_allowed,
                 on_first_skill_use=self._maybe_bind_first_skill,
+                hook_runner_resolver=self._resources.hook_runner_for,
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
                 builtin_skills=self._builtin_skills,
@@ -395,6 +409,8 @@ class Engine(
             user_profile_subject_resolver=self._resolve_user_profile_subject,
             instruction_runtime_resolver=self._instruction_runtime_for_session,
             display_name_resolver=self.display_name_for_tool,
+            hook_runner_factory=self._resources.hook_runner_for,
+            pre_chat_hook=self._pre_chat_resource_sync,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
@@ -426,6 +442,10 @@ class Engine(
             else self._execution_runtime
         )
         return runtime if callable(getattr(runtime, "run_command", None)) else None
+
+    @property
+    def resources(self) -> ResourceRuntime:
+        return self._resources
 
     @property
     def tool_registry(self) -> ToolRegistry:
@@ -538,6 +558,48 @@ class Engine(
         """Refresh a cached runtime after the authoritative workspace changes."""
         rebind = getattr(self._execution_runtime, "rebind_cached_runtime", None)
         return bool(rebind(session_id)) if callable(rebind) else False
+
+    def set_account_pat_resolver(
+        self, resolver: Callable[[str], Awaitable[str | None]] | None
+    ) -> None:
+        """Server 组合层注入:按 user_id 解析持久 PAT(Host 不得反向依赖 Server)。"""
+        self._account_pat_resolver = resolver
+
+    async def _resolve_account_sync_token(self, session_id: str) -> str | None:
+        """AccountSync 用:后台/无请求路径触发,不能借聊天轮次里那份临时 token。
+
+        ``_resolve_session_registry_token`` 读的是 ``_active_registry_tokens``——那份
+        缓存只在一轮 chat 的作用域内存在(见 ``_scoped_registry_token``),AccountSync
+        是去抖后台任务,经常在触发它的那轮已经结束后才真正跑,届时缓存早被清空,
+        同步会静默变成空操作。持久 PAT 属于 Server 层的凭据体系,这里只用注入的
+        resolver(见 ``set_account_pat_resolver``);没注入(Host 单独使用)时同步安静跳过。
+        """
+        resolver = getattr(self, "_account_pat_resolver", None)
+        if resolver is None:
+            return None
+        user_id = self._resolve_session_user_id(session_id)
+        if not user_id:
+            return None
+        return await resolver(user_id)
+
+    async def _pre_chat_resource_sync(self, session_id: str) -> None:
+        """每轮开始触发账号资源同步。
+
+        会话**首次**同步给一个有界的前台机会(≤3s):否则新会话的第一轮永远在
+        空 hook 仓上构造 HookRunner,账号安装的 deny/审计 hook 对整个首轮失效。
+        之后的轮次照旧后台去抖,Hub 不进用户等待路径。
+        """
+        sync = self._resources.sync
+        if sync.state(session_id).last_run == 0.0:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(sync.run_now(session_id)), timeout=3)
+            return
+        sync.ensure(session_id)
+
+    def _is_daemon_session(self, session_id: str) -> bool:
+        sri = getattr(self, "_session_runtime_index", None)
+        binding = sri.get(session_id) if sri is not None else None
+        return binding is not None and binding.runtime_type == "daemon"
 
     def _builtin_skills_for_session(self, session_id: str) -> list[Any]:
         """会话实际可用的 builtin skill 集合，不做 daemon 路径改写。

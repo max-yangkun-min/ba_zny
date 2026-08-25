@@ -7,6 +7,8 @@ planning 模式的只读 `ReadSkill` 工具同样经 `SkillUseService` 复用本
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -83,6 +85,7 @@ class SkillKernel:
         on_first_skill_use: Callable[[str, str], str | None] | None = None,
         env_resolver: EnvResolver | None = None,
         builtin_skills: list[SkillMeta] | None = None,
+        hook_runner_resolver: Callable[[str, str], Any] | None = None,
     ) -> None:
         self._skill_registry = skill_registry
         self._skill_runner = skill_runner
@@ -98,6 +101,8 @@ class SkillKernel:
         self._on_first_skill_use = on_first_skill_use
         self._env_resolver = env_resolver
         self._builtin_skills = list(builtin_skills or [])
+        # (session_id, cwd) → HookRunner|None:SkillStart/SkillEnd 派发点
+        self._hook_runner_resolver = hook_runner_resolver
 
     def _notify_first_skill_use(
         self, context: ToolCallContext, canonical_skill_id: str
@@ -485,41 +490,118 @@ class SkillKernel:
         session_skill_root = self._session_skill_root(context, session_workspace)
         rt = self._resolve_runtime(context.session_id)
 
-        try:
-            await install_skill_deps(meta, skill_dir, rt)
-        except Exception as exc:
-            logger.warning(
-                "skill 依赖安装失败: skill=%s, error=%s", requested_skill_id, exc
-            )
-            return _json_error(
-                f"技能依赖安装失败: "
-                f"{scrub_sandbox_error(str(exc), session_workspace, rt)}"
-            )
+        # SkillStart 必须先于依赖安装:策略 hook 要拦的调用,不能先替它联网装完
+        # requirements 再问 hook——被拒的调用不应留下任何安装副作用
+        hook_runner = (
+            self._hook_runner_resolver(context.session_id, context.cwd)
+            if self._hook_runner_resolver is not None
+            else None
+        )
+        skill_name = meta.skill_id or requested_skill_id
+        hook_ctx = None
+        if hook_runner is not None and hook_runner.has_hooks:
+            from blade_agent.core.hooks import HookContext
 
-        adapter = self._adapter_for(skill_dir)
-        skill_state_dir = self._skill_state_dir(
-            meta,
-            requested_skill_id=requested_skill_id,
-            session_skill_root=session_skill_root,
-        )
-        skill_state_dir.mkdir(parents=True, exist_ok=True)
-        skill_injections: dict[str, Any] = {
-            "_sandbox_type": meta.sandbox_type,
-            "session_dir": str(session_workspace),
-            "skill_state_dir": str(skill_state_dir),
-        }
-        skill_env = (
-            self._env_resolver(context.session_id, meta.skill_id)
-            if self._env_resolver is not None
-            else {}
-        )
-        result = await adapter.call_tool(
-            tool_local_name,
-            tool_args,
-            context=context,
-            injections=skill_injections,
-            env=skill_env or None,
-        )
+            hook_ctx = HookContext(history=[], session_id=context.session_id, cwd=context.cwd,
+                                   _event_handler=context.event_handler)
+            start = await hook_runner.check_skill_start(hook_ctx, skill_name, dict(tool_args))
+            if start.decision == "deny":
+                return _json_error(start.reason or f"技能 {skill_name} 被 hook 拦截")
+            if isinstance(start.tool_input, dict):
+                tool_args = start.tool_input
+
+        # SkillStart 已通过:此后任何出口(普通异常、CancelledError、adapter/状态目录/
+        # env 解析等准备步骤的失败)都必须配平 SkillEnd,依赖成对事件做审计/清理/
+        # 在役记账的 hook 不能被留在半开状态。
+        end_balanced = False
+
+        async def _balance_skill_end() -> bool:
+            """返回配平期间是否有取消打进来——调用方必须把它重新抛出去,
+            不能吞掉唯一一次 CancelledError 让 stop_and_wait 里的会话删除挂死。"""
+            nonlocal end_balanced
+            if end_balanced or hook_runner is None or hook_ctx is None:
+                end_balanced = True
+                return False
+            end_balanced = True
+            fut = asyncio.ensure_future(
+                hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), "")
+            )
+            interrupted = False
+            while not fut.done():  # 取消风暴中也把这次通知发完
+                try:
+                    await asyncio.wait({fut})
+                except asyncio.CancelledError:
+                    interrupted = True
+            with contextlib.suppress(BaseException):
+                fut.result()
+            return interrupted
+
+        try:
+            try:
+                await install_skill_deps(meta, skill_dir, rt)
+            except Exception as exc:
+                logger.warning(
+                    "skill 依赖安装失败: skill=%s, error=%s", requested_skill_id, exc
+                )
+                if await _balance_skill_end():
+                    raise asyncio.CancelledError
+                return _json_error(
+                    f"技能依赖安装失败: "
+                    f"{scrub_sandbox_error(str(exc), session_workspace, rt)}"
+                )
+
+            adapter = self._adapter_for(skill_dir)
+            skill_state_dir = self._skill_state_dir(
+                meta,
+                requested_skill_id=requested_skill_id,
+                session_skill_root=session_skill_root,
+            )
+            skill_state_dir.mkdir(parents=True, exist_ok=True)
+            skill_injections: dict[str, Any] = {
+                "_sandbox_type": meta.sandbox_type,
+                "session_dir": str(session_workspace),
+                "skill_state_dir": str(skill_state_dir),
+            }
+            skill_env = (
+                self._env_resolver(context.session_id, meta.skill_id)
+                if self._env_resolver is not None
+                else {}
+            )
+            result = await adapter.call_tool(
+                tool_local_name,
+                tool_args,
+                context=context,
+                injections=skill_injections,
+                env=skill_env or None,
+            )
+        except BaseException as exc:
+            if await _balance_skill_end() and not isinstance(exc, asyncio.CancelledError):
+                raise asyncio.CancelledError from exc
+            raise
+        if hook_runner is not None and hook_ctx is not None:
+            # 成功路径的 SkillEnd 也要取消安全:慢 hook 执行途中来一发取消,
+            # 直接 await 会把通知掐断,而 end_balanced 已置位让配平助手无从重试。
+            # drain 完再把期间到达的取消重新抛出。
+            fut = asyncio.ensure_future(
+                hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), result.output)
+            )
+            interrupted = False
+            while not fut.done():
+                try:
+                    await asyncio.wait({fut})
+                except asyncio.CancelledError:
+                    interrupted = True
+            end_balanced = True
+            try:
+                end = fut.result()
+            except BaseException:  # noqa: BLE001 — hook 内部失败按无改写处理
+                end = None
+            if end is not None and end.tool_result is not None:
+                result = ToolResult(output=str(end.tool_result), is_error=result.is_error,
+                                    metadata=result.metadata, pause=result.pause,
+                                    extra_content=result.extra_content)
+            if interrupted:
+                raise asyncio.CancelledError
         if rt is not None and rt.sandbox.supports_deps_install():
             result = ToolResult(
                 output=scrub_sandbox_error(result.output, session_workspace, rt),
