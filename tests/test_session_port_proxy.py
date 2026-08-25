@@ -37,11 +37,9 @@ def _make_request(
     return Request(scope)
 
 
-@pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.asyncio
 async def test_forward_http_does_not_add_body_to_bodyless_request(
     monkeypatch: pytest.MonkeyPatch,
-    method: str,
 ) -> None:
     captured: dict[str, object] = {}
 
@@ -59,16 +57,26 @@ async def test_forward_http_does_not_add_body_to_bodyless_request(
     monkeypatch.setattr(session_port_proxy, "_client", FakeClient())
 
     response = await session_port_proxy._forward_http(
-        _make_request(method=method), 3000, "api/health"
+        _make_request(method="GET"), 3000, "api/health"
     )
 
     assert response.status_code == 200
-    assert captured == {"method": method, "content": None}
+    assert captured == {"method": "GET", "content": None}
 
 
+@pytest.mark.parametrize(
+    "method,headers",
+    [
+        ("GET", {"content-length": "5"}),
+        ("HEAD", {"transfer-encoding": "chunked"}),
+        ("POST", {"content-length": "5"}),
+    ],
+)
 @pytest.mark.asyncio
-async def test_forward_http_streams_request_body_for_post(
+async def test_forward_http_streams_request_when_body_is_present(
     monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    headers: dict[str, str],
 ) -> None:
     captured: dict[str, object] = {}
 
@@ -85,7 +93,7 @@ async def test_forward_http_streams_request_body_for_post(
     monkeypatch.setattr(session_port_proxy, "_client", FakeClient())
 
     response = await session_port_proxy._forward_http(
-        _make_request(method="POST"), 3000, "api/items"
+        _make_request(method=method, headers=headers), 3000, "api/items"
     )
 
     assert response.status_code == 200

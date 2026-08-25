@@ -288,6 +288,18 @@ def _request_headers(
     return headers
 
 
+def _request_has_body(request: Request) -> bool:
+    if request.headers.get("transfer-encoding"):
+        return True
+    content_length = request.headers.get("content-length")
+    if content_length is None:
+        return False
+    try:
+        return int(content_length) > 0
+    except ValueError:
+        return True
+
+
 def _set_cookie_values(headers: httpx.Headers) -> list[str]:
     return list(headers.get_list("set-cookie"))
 
@@ -342,7 +354,7 @@ async def _forward_http(
 ) -> Response:
     """把请求流式反代到本机 ``port``。上游端口的归属/存在性由调用方先校验。"""
     target = _target_url(port, path, request.url.query)
-    content = None if request.method in {"GET", "HEAD"} else request.stream()
+    content = request.stream() if _request_has_body(request) else None
     try:
         req = _client.build_request(
             request.method,
