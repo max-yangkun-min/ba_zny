@@ -5,8 +5,10 @@ import {
   FileSizeLimitDialog,
   KbMention,
   isKbSuggestionItem,
+  type KbSuggestionItem,
   toKbSuggestionItems,
   withKbSuggestionTimeout,
+  notifyWhenKbSuggestionsArriveLate,
   fetchKnowledgeBases,
   useKnowledgeBases,
   collectKbMentions,
@@ -228,6 +230,13 @@ export function HomeInput({
       return []
     }
   })
+  // 知识库结果超过短超时（withKbSuggestionTimeout）还没回来时，items() 先返回
+  // 空知识库分组；真结果到了如果还是同一个 query、菜单还开着，靠这个 ref 补一次
+  // 渲染，不然用户 @ 之后不再打字就永远看不到知识库分组。
+  const pendingKbRefreshRef = useRef<{
+    query: string
+    applyLateKbs: (kbs: KbSuggestionItem[]) => void
+  } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const placeholderRef = useRef(BASE_PLACEHOLDER)
@@ -310,12 +319,20 @@ export function HomeInput({
           // 首页还没有会话，引用的是云电脑 HOME（`/root/...`）里的文件；
           // 知识库候选和会话内同一份（blade_hub /api/kb），菜单里单独一组，
           // 同样加了短超时（withKbSuggestionTimeout）：Hub 慢或不可达不该拖着
-          // 本来秒回的云电脑文件候选一起等它。
+          // 本来秒回的云电脑文件候选一起等它。超时只是"这次先不等了"，真结果
+          // 迟到后如果菜单还开在同一个 query 上，靠 pendingKbRefreshRef（render()
+          // 那边挂的）补进去，不然用户 @ 之后不再打字就永远看不到知识库分组。
           items: async ({ query }) => {
+            const kbPromise = getKbSuggestionItems()
             const [kbs, files] = await Promise.all([
-              withKbSuggestionTimeout(getKbSuggestionItems()),
+              withKbSuggestionTimeout(kbPromise),
               getUserHomeSuggestionItems(query).catch(() => []),
             ])
+            notifyWhenKbSuggestionsArriveLate(kbPromise, kbs, (lateKbs) => {
+              if (pendingKbRefreshRef.current?.query === query) {
+                pendingKbRefreshRef.current.applyLateKbs(lateKbs)
+              }
+            })
             return [...kbs, ...files]
           },
           command: ({ editor: suggestionEditor, props, range }) => {
@@ -359,6 +376,15 @@ export function HomeInput({
                   onExit={handleExit}
                 />,
               )
+              // 记住这次渲染用的 query 和 items，供 items() 里迟到的知识库结果
+              // 补渲染用；query 变了（用户接着打字）就自然被下一次覆盖。
+              pendingKbRefreshRef.current = {
+                query: props.query,
+                applyLateKbs: (kbs) => {
+                  if (kbs.length === 0) return
+                  renderMenu({ ...props, items: [...kbs, ...props.items] })
+                },
+              }
             }
 
             return {
@@ -372,6 +398,7 @@ export function HomeInput({
                 renderMenu(props as unknown as FileCompletionMenuProps)
               },
               onExit: () => {
+                pendingKbRefreshRef.current = null
                 menuRef.current = null
                 root?.unmount()
                 container?.remove()

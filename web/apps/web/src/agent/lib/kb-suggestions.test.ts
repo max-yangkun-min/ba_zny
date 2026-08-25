@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest"
-import { filterKbSuggestions, toKbSuggestionItems, withKbSuggestionTimeout } from "./kb-suggestions"
+import {
+  filterKbSuggestions,
+  notifyWhenKbSuggestionsArriveLate,
+  toKbSuggestionItems,
+  withKbSuggestionTimeout,
+} from "./kb-suggestions"
 
 const items = toKbSuggestionItems([
   { id: 3, name: "季度报告库", description: "各季度经营分析" },
@@ -49,5 +54,41 @@ describe("withKbSuggestionTimeout", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe("notifyWhenKbSuggestionsArriveLate", () => {
+  it("race 已经拿到真实结果（非空）时不重复触发回调", async () => {
+    const onLate = vi.fn()
+    notifyWhenKbSuggestionsArriveLate(Promise.resolve(items), items, onLate)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onLate).not.toHaveBeenCalled()
+  })
+
+  it("race 因超时空手而归，真实结果比超时晚到达时触发回调（哪怕晚很久）", async () => {
+    let resolveKb: (value: typeof items) => void = () => {}
+    const kbPromise = new Promise<typeof items>((resolve) => {
+      resolveKb = resolve
+    })
+    const onLate = vi.fn()
+    // 模拟 items() 里 withKbSuggestionTimeout 超时后拿到的空结果。
+    notifyWhenKbSuggestionsArriveLate(kbPromise, [], onLate)
+    expect(onLate).not.toHaveBeenCalled()
+
+    // 真实请求这时候才慢悠悠地回来（哪怕远超 300ms 的超时窗口）。
+    resolveKb(items)
+    await kbPromise
+    await Promise.resolve()
+    expect(onLate).toHaveBeenCalledOnce()
+    expect(onLate).toHaveBeenCalledWith(items)
+  })
+
+  it("race 空手而归，但真实结果本来就是空列表（不是超时，是真没有）：不触发回调", async () => {
+    const onLate = vi.fn()
+    notifyWhenKbSuggestionsArriveLate(Promise.resolve([]), [], onLate)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onLate).not.toHaveBeenCalled()
   })
 })

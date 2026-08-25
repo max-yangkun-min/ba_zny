@@ -58,7 +58,11 @@ import {
   serializeEditorContent,
   type EditorJSON,
 } from "../../lib/composer-content"
-import { toKbSuggestionItems, withKbSuggestionTimeout } from "../../lib/kb-suggestions"
+import {
+  toKbSuggestionItems,
+  withKbSuggestionTimeout,
+  notifyWhenKbSuggestionsArriveLate,
+} from "../../lib/kb-suggestions"
 import { fetchKnowledgeBases } from "../../hooks/use-registry"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
@@ -102,7 +106,7 @@ import {
   FileMention,
   fileMentionSuggestionKey,
 } from "./extensions/file-mention"
-import { KbMention, isKbSuggestionItem } from "./extensions/kb-mention"
+import { KbMention, isKbSuggestionItem, type KbSuggestionItem } from "./extensions/kb-mention"
 import {
   COMMANDS,
   SkillMention,
@@ -1096,6 +1100,13 @@ export function ChatInput({
       return []
     }
   })
+  // 知识库结果超过短超时（withKbSuggestionTimeout）还没回来时，items() 先返回
+  // 空知识库分组；真结果到了如果还是同一个 query、菜单还开着，靠这个 ref 补一次
+  // 渲染，不然用户 @ 之后不再打字就永远看不到知识库分组。
+  const pendingKbRefreshRef = useRef<{
+    query: string
+    applyLateKbs: (kbs: KbSuggestionItem[]) => void
+  } | null>(null)
   const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({})
 
   useEffect(() => {
@@ -1229,12 +1240,21 @@ export function ChatInput({
           pluginKey: fileMentionSuggestionKey,
           // 知识库和文件两路各自降级：任一路失败不拖垮整个 @ 菜单；知识库还额外
           // 限了个短超时（withKbSuggestionTimeout），Hub 慢或不可达时不拖着本来
-          // 秒回的文件候选一起等它。
+          // 秒回的文件候选一起等它。超时只是"这次先不等了"，不是"没有知识库"——
+          // 真结果迟到后如果菜单还开在同一个 query 上，靠 pendingKbRefreshRef
+          // （render() 那边挂的）把知识库分组补进去，不然用户输入 @ 之后不再
+          // 打字，菜单就永远空着知识库那组，得关掉重开或改查询词才能看见。
           items: async ({ query }) => {
+            const kbPromise = getKbSuggestionItems()
             const [kbs, files] = await Promise.all([
-              withKbSuggestionTimeout(getKbSuggestionItems()),
+              withKbSuggestionTimeout(kbPromise),
               getFileSuggestionItems(getSessionId(), query).catch(() => []),
             ])
+            notifyWhenKbSuggestionsArriveLate(kbPromise, kbs, (lateKbs) => {
+              if (pendingKbRefreshRef.current?.query === query) {
+                pendingKbRefreshRef.current.applyLateKbs(lateKbs)
+              }
+            })
             return [...kbs, ...files]
           },
           command: ({ editor: suggestionEditor, props, range }) => {
@@ -1278,6 +1298,16 @@ export function ChatInput({
                   onExit={handleExit}
                 />,
               )
+              // 记住这次渲染用的 query 和 items，供 items() 里迟到的知识库结果
+              // 补渲染用；query 变了（用户接着打字）就自然被下一次覆盖，旧的
+              // apply 不会再对得上 items() 里存的 query，不会插错地方。
+              pendingKbRefreshRef.current = {
+                query: props.query,
+                applyLateKbs: (kbs) => {
+                  if (kbs.length === 0) return
+                  renderMenu({ ...props, items: [...kbs, ...props.items] })
+                },
+              }
             }
 
             return {
@@ -1296,6 +1326,7 @@ export function ChatInput({
                 container?.remove()
                 root = null
                 container = null
+                pendingKbRefreshRef.current = null
               },
               onKeyDown: ({ event, view }: SuggestionKeyDownProps) => {
                 if (event.key === "Escape") {

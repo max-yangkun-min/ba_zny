@@ -266,7 +266,7 @@ export type {
 } from "./components/chat/FileCompletionMenu"
 export { KbMention, isKbSuggestionItem } from "./components/chat/extensions/kb-mention"
 export type { KbMentionAttrs, KbSuggestionItem } from "./components/chat/extensions/kb-mention"
-export { filterKbSuggestions, toKbSuggestionItems, withKbSuggestionTimeout } from "./lib/kb-suggestions"
+export { filterKbSuggestions, toKbSuggestionItems, withKbSuggestionTimeout, notifyWhenKbSuggestionsArriveLate } from "./lib/kb-suggestions"
 export {
   SkillMention,
   skillMentionSuggestionKey,

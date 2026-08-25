@@ -19,9 +19,10 @@ export function toKbSuggestionItems(knowledgeBases: readonly KnowledgeBase[]): K
  * 知识库候选和本地文件候选在 `@` 菜单里是 `Promise.all` 并发拉的：Hub 配置了但
  * 慢或不可达时，本来秒回的文件候选会被知识库这条请求的超时（走注册中心代理，
  * 可能到 10s）一起拖住——一个可选外部服务的延迟不该拖累本来正常工作的文件补全。
- * 这里给知识库候选加个短超时：超时就先交回空数组，不阻塞文件候选返回；React
- * Query 那边的请求不会被取消，还在后台跑，通常用户下一次按键（菜单查询会
- * 重新调一次 `items()`）知识库分组就已经从缓存/已完成的请求里补上了。
+ * 这里给知识库候选加个短超时：超时就先交回空数组，不阻塞文件候选返回；不取消
+ * 底层请求，它还在后台跑，配合 `notifyWhenKbSuggestionsArriveLate` 在真结果到了
+ * 之后把知识库分组补进已经打开的菜单——TipTap 的 suggestion 不会自己重新调用
+ * `items()`，光靠"下一次按键"接不住"用户 @ 完不再打字"这种情况。
  */
 export const KB_SUGGESTION_TIMEOUT_MS = 300
 
@@ -35,6 +36,24 @@ export function withKbSuggestionTimeout<T>(
       setTimeout(() => resolve([]), timeoutMs)
     }),
   ])
+}
+
+/**
+ * 配合 `withKbSuggestionTimeout`：这次 `items()` 因为超时空手而归（`raced` 为空）
+ * 时，挂一个回调，真结果（哪怕比超时晚）到了就通知调用方——回调里怎么把结果塞回
+ * 界面由调用方决定（组件里握着 TipTap 的 render 生命周期，这里只管"迟到了要不要
+ * 通知"这条纯逻辑，不碰 DOM/React）。`raced` 非空（超时内已经拿到真实结果，或者
+ * 知识库本来就是空列表）时什么都不做——不重复触发一次回调。
+ */
+export function notifyWhenKbSuggestionsArriveLate<T>(
+  kbPromise: Promise<T[]>,
+  raced: T[],
+  onLate: (items: T[]) => void,
+): void {
+  if (raced.length > 0) return
+  void kbPromise.then((lateItems) => {
+    if (lateItems.length > 0) onLate(lateItems)
+  })
 }
 
 /**
