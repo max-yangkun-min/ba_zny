@@ -7,6 +7,7 @@ import {
   normalizeMessageContent,
 } from "../../lib/chat"
 import { trackSessionEvent, trackSessionEventOnce } from "../../lib/analytics"
+import { buildCitationsFromToolCalls, type CitationEntry } from "../../lib/citations"
 import { useBladeClient } from "../../provider"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
@@ -43,6 +44,10 @@ type TextRow = {
   text: string
   entryIds: string[]
   failed?: boolean
+  /** 本轮（含子智能体循环）真实检索到的引用证据，只有 assistant 文本行才有——
+   * 跟 AssistantTurnBlock.tsx 的 turnToolCalls/citations 同一套算法，不然轻量
+   * 模式下 kb_search 的 [n] 角标只能停在纯文本，点不开、也 hover 不出来源。 */
+  citations?: Record<number, CitationEntry>
 }
 
 type FollowupRow = {
@@ -124,6 +129,7 @@ export function buildLiteRows({
 
   for (const block of blocks) {
     let row: TextRow | null = null
+    let turnMessages: ChatMessage[] = []
     const followupMatchesBlock =
       block.type === "assistant_turn" &&
       followup != null &&
@@ -153,6 +159,19 @@ export function buildLiteRows({
         context: block.message.context,
       })
     } else if (block.type === "assistant_turn") {
+      // 含子智能体循环的全部工具调用——跟 AssistantTurnBlock.tsx 的 turnToolCalls
+      // 同一套算法，kb_search 命中要在本轮范围内找，不能只看单条消息自己的调用。
+      // 下面「问题」那段也要用同一份 turnMessages，提到外层的 let 里共用一次计算。
+      turnMessages = collectTurnMessages({
+        rootMessages: block.messages,
+        sessionMessages,
+        agentLoops,
+      })
+      const turnToolCalls = turnMessages
+        .filter((m) => m.role === "assistant")
+        .flatMap((m) => m.tool_calls ?? [])
+      const citations = buildCitationsFromToolCalls(turnToolCalls)
+      const hasCitations = Object.keys(citations).length > 0
       block.messages.forEach((message, index) => {
         if (
           message.status === "completed" ||
@@ -169,6 +188,7 @@ export function buildLiteRows({
               text,
               entryIds: message.entry_id ? [message.entry_id] : [],
               ...(message.status === "failed" ? { failed: true } : {}),
+              ...(hasCitations ? { citations } : {}),
             })
           }
         }
@@ -189,11 +209,6 @@ export function buildLiteRows({
 
     if (row) rows.push(row)
     if (block.type === "assistant_turn") {
-      const turnMessages = collectTurnMessages({
-        rootMessages: block.messages,
-        sessionMessages,
-        agentLoops,
-      })
       for (const question of getPersistentAskUserQuestions(turnMessages)) {
         rows.push({
           type: "question",
@@ -510,6 +525,7 @@ function PlainTextMessage({
       sessionId={sessionId}
       className="lite-chat-markdown [&_p]:whitespace-pre-wrap"
       controls={{ code: true }}
+      citations={row.citations}
     >
       {row.text}
     </MarkdownContent>
