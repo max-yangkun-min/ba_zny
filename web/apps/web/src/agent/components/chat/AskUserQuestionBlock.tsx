@@ -508,6 +508,45 @@ export function parseAskUserQuestion(
   return null
 }
 
+export interface AskUserQuestionError {
+  message: string
+  detail: string | null
+}
+
+/**
+ * Keep this parser synchronized with agent-react/AskUserQuestionBlock.tsx.
+ * The built-in Web cannot import agent-react, and this is not a public SDK protocol API.
+ */
+export function parseAskUserQuestionError(
+  toolResult: string | null | undefined,
+): AskUserQuestionError | null {
+  if (!toolResult) return null
+  try {
+    const parsed = JSON.parse(toolResult) as {
+      error?: unknown
+      error_code?: unknown
+      message?: unknown
+    }
+    let detail: string | null = null
+    if (typeof parsed.error === "string") detail = parsed.error
+    if (parsed.error && typeof parsed.error === "object") {
+      const message = (parsed.error as { message?: unknown }).message
+      if (typeof message === "string") detail = message
+    }
+    if (!detail && typeof parsed.message === "string") detail = parsed.message
+    if (!detail) return null
+    return {
+      message:
+        parsed.error_code === "invalid_questions"
+          ? "提问内容不完整，当前没有等待你回答。请让智能体重新提问。"
+          : "这次提问没有成功，当前没有等待你回答。请让智能体重新提问。",
+      detail,
+    }
+  } catch {
+    return null
+  }
+}
+
 function normalizeQuestionItem(value: unknown): QuestionItem | null {
   if (!value || typeof value !== "object") return null
   const item = value as {

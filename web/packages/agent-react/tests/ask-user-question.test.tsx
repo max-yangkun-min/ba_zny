@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { AskUserQuestionBlock } from "../src/components/AskUserQuestionBlock"
+import { AskUserQuestionBlock, parseAskUserQuestion, parseAskUserQuestionError } from "../src/components/AskUserQuestionBlock"
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -8,6 +8,31 @@ afterEach(() => {
 })
 
 describe("AskUserQuestionBlock", () => {
+  it.each([
+    ["合法旧历史", { questions: [{ question: "是否继续？", options: ["继续", "停止"] }] }, null],
+    ["缺 question", { questions: [{ options: [{ label: "继续" }] }] }, "第 1 个问题缺少问题文本"],
+    ["缺 options", { questions: [{ question: "是否继续？" }] }, "收到的交互数据不完整"],
+    [
+      "questions 中误放 option 对象",
+      { questions: [{ label: "继续", description: "继续执行" }] },
+      "收到的交互数据不完整",
+    ],
+    [
+      "后端 error result",
+      { error: "第 1 个问题缺少问题文本", error_code: "invalid_questions" },
+      "第 1 个问题缺少问题文本",
+    ],
+  ])("兼容%s的解析结果", (_label, payload, expectedError) => {
+    const raw = JSON.stringify(payload)
+    if (expectedError === null) {
+      expect(parseAskUserQuestion(raw)?.questions).toHaveLength(1)
+    } else if (payload && "error" in payload) {
+      expect(parseAskUserQuestionError(raw)?.detail).toBe(expectedError)
+    } else {
+      expect(parseAskUserQuestion(raw)).toBeNull()
+    }
+  })
+
   it("宽度变化后重新计算多行回答的高度", async () => {
     let resizeCallback: ResizeObserverCallback | undefined
     class ResizeObserverMock {

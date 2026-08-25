@@ -2,7 +2,11 @@ import type { AskUserAnswerData, ToolCallInfo } from "@blade-hq/agent-client"
 import { Check, ChevronRight, Loader2, MessageSquareMore, X } from "lucide-react"
 import { useState, type ReactNode } from "react"
 import { cn } from "../lib/utils"
-import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
+import {
+  AskUserQuestionBlock,
+  parseAskUserQuestion,
+  parseAskUserQuestionError,
+} from "./AskUserQuestionBlock"
 import {
   formatToolArgs,
   formatToolDuration,
@@ -109,12 +113,21 @@ export function ToolCallBlock({
         </div>
       )
     }
+    const errorDetail = parseAskUserQuestionError(
+      typeof toolCall.result === "string" ? toolCall.result : null,
+    )
     return (
       <div className="ml-4 max-w-lg rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-sm text-[hsl(var(--foreground))]">
         <div className="font-semibold">选择题内容暂时无法显示</div>
         <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-          收到的交互数据不完整。请让智能体重新提问。
+          {errorDetail?.message ?? "收到的交互数据不完整。请让智能体重新提问。"}
         </div>
+        {errorDetail?.detail ? (
+          <details className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
+            <summary className="cursor-pointer">查看具体原因</summary>
+            <div className="mt-1 break-words font-mono">{errorDetail.detail}</div>
+          </details>
+        ) : null}
       </div>
     )
   }
