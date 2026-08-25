@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from blade_agent.core.events import emit
 from blade_agent.core.hooks import HookRunner, LlmRequestHook
 from blade_agent.core.protocols.execution import CommandRunner, FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
@@ -23,7 +24,14 @@ from .hooks import SandboxHookExecutor, discover_hook_files
 from .limits import LIMITS
 from .store import ResourceStore
 from .sync import AccountSync
-from .workflow import HARNESS_FILENAME, HARNESS_SOURCE, WorkflowRun, WorkflowRuns, discover_workflows
+from .workflow import (
+    HARNESS_FILENAME,
+    HARNESS_SOURCE,
+    WorkflowRun,
+    WorkflowRuns,
+    discover_workflows,
+    parse_workflow_log_line,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -242,18 +250,90 @@ class ResourceRuntime:
         env["PYTHONPATH"] = str(display_dir) + (f":{configured}" if configured else "")
         command = f"cd {shlex.quote(str(display_dir))} && python3 main.py"
 
+        # 前端「工作流运行块」的活体来源:run.context.event_handler 就是本会话的
+        # SocketBridge,run 全程活着。起跑先发 run:start(前端立刻建块占位),流式读
+        # stdout 逐步发 step/log,收尾发 run:end。事件只作展示,沙盒 stdout 不可信——
+        # 条数(events_per_run)与文本(event_text_bytes)都封顶,防刷屏。
+        handler = context.event_handler
+
+        def _emit_safe(event_type: str, **payload: Any) -> None:
+            # 事件只作展示:handler 侧抛错不能把 run/快照晾成孤儿(收尾必须走到 finalize)
+            with contextlib.suppress(Exception):
+                emit(handler, event_type, session_id, workflow_run_id=run.run_id, **payload)
+
+        _emit_safe("workflow:run:start", tool_call_id=run.tool_call_id, name=name)
+
         async def _settle(status: str) -> None:
-            """收尾三件套(finalize+注销+删快照)整体防取消:run_command 返回之后
+            """收尾四件套(run:end+finalize+注销+删快照)整体防取消:run_command 返回之后
             任何一步被 CancelledError 打断,run 都会以 running 状态永远留在注册表里,
             run_id 还能继续接受 agents:run 回调。"""
+            _emit_safe("workflow:run:end", status=status)
             await run.finalize(status)
             self.runs.finish(run)
             await asyncio.to_thread(shutil.rmtree, snapshot, True)
 
-        try:
-            result = await runtime.run_command(
+        async def _execute_streamed() -> tuple[str, int | None]:
+            # 尾巴(给 ToolResult)有界保存,整段 stdout 不驻留内存;stdout/stderr 各自
+            # 按行缓冲后解析(chunk 可能切在半行上)。
+            tail_parts: list[str] = []
+            tail_len = 0
+            line_bufs = {"stdout": "", "stderr": ""}
+            exit_code: int | None = None
+            emitted = 0
+            text_cap = LIMITS.workflow_event_text_bytes
+
+            def _keep_tail(text: str) -> None:
+                nonlocal tail_len
+                tail_parts.append(text)
+                tail_len += len(text)
+                while tail_len > 8192 and len(tail_parts) > 1:
+                    tail_len -= len(tail_parts.pop(0))
+
+            def _emit_line(line: str) -> None:
+                nonlocal emitted
+                if emitted >= LIMITS.workflow_events_per_run:
+                    return
+                parsed = parse_workflow_log_line(line)
+                if parsed is None:
+                    return
+                emitted += 1
+                if parsed["event"] == "step":
+                    _emit_safe(
+                        "workflow:step",
+                        step_id=parsed["step_id"][:200],
+                        desc=parsed["desc"][:text_cap],
+                        kind=parsed["kind"],
+                    )
+                else:
+                    _emit_safe("workflow:log", text=parsed["text"][:text_cap])
+
+            async for chunk in runtime.run_command_stream(
                 command, cwd=context.cwd, timeout=LIMITS.workflow_timeout_seconds, env=env
-            )
+            ):
+                if chunk.kind == "end":
+                    exit_code = chunk.exit_code
+                    continue
+                data = chunk.data or ""
+                if not data:
+                    continue
+                _keep_tail(data)
+                buf = line_bufs.get(chunk.kind)
+                if buf is None:
+                    continue
+                buf += data
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    _emit_line(line)
+                # 行缓冲封顶:合法 [workflow] 行远小于此,无换行的超长行(不可信 stdout)
+                # 直接丢弃——否则 buf 无界增长,绕过上面所有封顶把 host 打到 OOM
+                line_bufs[chunk.kind] = buf if len(buf) <= 16 * 1024 else ""
+            for leftover in line_bufs.values():
+                if leftover.strip():
+                    _emit_line(leftover)
+            return "".join(tail_parts), exit_code
+
+        try:
+            output_raw, exit_code = await _execute_streamed()
         except asyncio.CancelledError:
             await _drain(asyncio.ensure_future(_settle("cancelled")))
             raise
@@ -261,15 +341,15 @@ class ResourceRuntime:
             if await _drain(asyncio.ensure_future(_settle("error"))):
                 raise asyncio.CancelledError  # 收尾期间到达的取消不能被吞成正常返回
             return ToolResult(output=f"工作流「{name}」执行异常: {exc}", is_error=True)
-        status = "done" if result.exit_code == 0 else "error"
+        status = "done" if exit_code == 0 else "error"
         if await _drain(asyncio.ensure_future(_settle(status))):
             # 收尾期间会话删除已发起取消:不能返回"已完成"让 agent loop 继续发工具,
             # 把 stop_and_wait 里的删除流程晾着
             raise asyncio.CancelledError
-        output = (result.output or "").strip()
+        output = output_raw.strip()
         tail = output[-4000:]
-        if result.exit_code != 0:
-            return ToolResult(output=f"工作流「{name}」失败 (exit {result.exit_code})。\n{tail}", is_error=True)
+        if exit_code != 0:
+            return ToolResult(output=f"工作流「{name}」失败 (exit {exit_code})。\n{tail}", is_error=True)
         return ToolResult(output=f"工作流「{name}」已完成。\n{tail}", metadata={"workflow_run_id": run.run_id})
 
     async def _ensure_synced(self, session_id: str) -> None:

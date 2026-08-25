@@ -23,7 +23,44 @@ from blade_agent.host.resources.hub import InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.resources.store import ResourceStore
 from blade_agent.host.resources.sync import AccountSync
-from blade_agent.host.resources.workflow import HARNESS_SOURCE, WorkflowRun, discover_workflows
+from blade_agent.host.resources.workflow import (
+    HARNESS_SOURCE,
+    WorkflowRun,
+    discover_workflows,
+    parse_workflow_log_line,
+)
+
+
+def test_parse_workflow_log_line_classifies_step_kinds():
+    """与 bh flow.py::_emit 的 wf.log 词表锁步:步骤行按后缀分 kind,其余归 log,
+    非 [workflow] 前缀不上报。词表若漂移最坏退化成 log(不抛)。"""
+    # agent / command:无后缀
+    assert parse_workflow_log_line("[workflow] 步骤 s1:随便生成一个数") == {
+        "event": "step",
+        "step_id": "s1",
+        "desc": "随便生成一个数",
+        "kind": "step",
+    }
+    # choice
+    assert parse_workflow_log_line("[workflow] 步骤 s2:判断大小(条件判断)") == {
+        "event": "step",
+        "step_id": "s2",
+        "desc": "判断大小",
+        "kind": "choice",
+    }
+    # parallel
+    assert parse_workflow_log_line("[workflow] 步骤 p1:两路出诗(并行 2 分支)") == {
+        "event": "step",
+        "step_id": "p1",
+        "desc": "两路出诗",
+        "kind": "parallel",
+    }
+    # sh 输出 / 失败提示 → log
+    assert parse_workflow_log_line("[workflow]   └ 输出: 42") == {"event": "log", "text": "  └ 输出: 42"}
+    assert parse_workflow_log_line("[workflow] 失败: sh 步骤失败") == {"event": "log", "text": "失败: sh 步骤失败"}
+    # 用户程序自己的输出:不上报
+    assert parse_workflow_log_line("hello from my agent") is None
+    assert parse_workflow_log_line("") is None
 
 
 def _zip(files: dict[str, str]) -> bytes:

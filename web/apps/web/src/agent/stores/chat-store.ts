@@ -26,6 +26,24 @@ export interface AgentLoopInfo {
   toolCallId: string
   description: string
   status: "running" | "done" | "error" | "cancelled" | "awaiting_answer"
+  /** 若该 loop 是某个工作流步骤 fork 出来的,这里是那次 workflow:run 的 tool_call_id
+   * (WorkflowRunBlock 按它聚合子智能体卡)。普通子智能体没有此字段。 */
+  workflowRunId?: string
+}
+
+/** 「工作流运行块」的一条时间线条目:一个步骤,或一行日志/输出。
+ * 来源是后端流式解析 stdout 后推的 workflow:step / workflow:log 事件。 */
+export type WorkflowRunEntry =
+  | { kind: "step"; stepId: string; desc: string; stepKind: string }
+  | { kind: "log"; text: string }
+
+export interface WorkflowRunState {
+  runId: string
+  /** 触发它的 workflow:run 工具调用 id——WorkflowRunBlock 用它把块和这次运行对上。 */
+  toolCallId: string | null
+  name: string
+  status: "running" | "done" | "error" | "cancelled"
+  entries: WorkflowRunEntry[]
 }
 
 export interface ActiveCompactionState extends CompactionInfo {
@@ -40,6 +58,7 @@ interface ChatState extends ClientAwareState {
   isStreaming: Record<string, boolean>
   acceptedRunVersion: Record<string, number>
   agentLoops: Record<string, Record<string, AgentLoopInfo>>
+  workflowRuns: Record<string, Record<string, WorkflowRunState>>
   activeCompactions: Record<string, ActiveCompactionState | null>
   pendingCompactions: Record<string, boolean>
 
@@ -59,6 +78,7 @@ interface ChatState extends ClientAwareState {
   markBackendRunStarted: (sessionId: string) => void
   setCompactionPending: (sessionId: string, pending: boolean) => void
   setAskAnswers: (sessionId: string, answers: Record<string, AskUserAnswerData>) => void
+  applyWorkflowEvent: (sessionId: string, type: string, payload: Record<string, unknown>) => void
   clearMessages: (sessionId: string) => void
 }
 
@@ -321,6 +341,23 @@ function cachedProjectionToMessage(turn: TurnProjection): ChatMessage | null {
   return message
 }
 
+/** 工作流步骤 fork 没有可解析参数的父 Agent 工具调用,描述取自该 loop 的 agent:start
+ * 系统通知 metadata.description(与老 #1841 的 loopDescriptionFromTurn 同源)。 */
+function workflowLoopDescription(loopTurns: TurnProjection[]): string {
+  for (const turn of loopTurns) {
+    for (const block of turn.blocks) {
+      if (block.type !== "system_notification" || !isRecord(block.content)) continue
+      if (block.content.notification_type !== "agent:start") continue
+      const meta = block.content.metadata
+      const fromMeta = isRecord(meta) && typeof meta.description === "string" ? meta.description : ""
+      const direct = typeof block.content.description === "string" ? block.content.description : ""
+      const desc = (fromMeta || direct).trim()
+      if (desc) return desc
+    }
+  }
+  return "工作流步骤"
+}
+
 function rebuildAgentLoops(
   turns: TurnProjection[],
   messages: ChatMessage[],
@@ -328,10 +365,16 @@ function rebuildAgentLoops(
   const childLoopNames = [...new Set(turns.map((turn) => turn.loop_id).filter((name) => name !== "root"))]
   if (childLoopNames.length === 0) return {}
 
-  const agentToolCalls = messages
+  const rootToolCalls = messages
     .filter((message) => message.role === "assistant" && (message.loop_name ?? "root") === "root")
     .flatMap((message) => message.tool_calls ?? [])
-    .filter((toolCall) => formatToolName(toolCall.name) === "Agent")
+  const agentToolCalls = rootToolCalls.filter((toolCall) => formatToolName(toolCall.name) === "Agent")
+  // 工作流步骤 fork 的 parent_fork_tool_call_id 指向这次 workflow:run 工具调用(不是 Agent
+  // 工具),现役配对逻辑认不出会把它整条丢弃——这里单独认出、合成条目喂 AgentLoopBlock。
+  // 用原始 name:formatToolName 会把 "workflow:run" 归一成 "run"。
+  const workflowRunToolCallIds = new Set(
+    rootToolCalls.filter((toolCall) => toolCall.name === "workflow:run").map((toolCall) => toolCall.id),
+  )
 
   const loops: Record<string, AgentLoopInfo> = {}
   const agentToolCallsById = new Map(agentToolCalls.map((toolCall) => [toolCall.id, toolCall]))
@@ -343,6 +386,17 @@ function rebuildAgentLoops(
     const loopMessages = messages.filter((message) => (message.loop_name ?? "root") === loopName)
     const loopTurns = turns.filter((turn) => turn.loop_id === loopName)
     const parentToolCallId = loopTurns.map(parentForkToolCallIdFromTurn).find(Boolean)
+    if (parentToolCallId && workflowRunToolCallIds.has(parentToolCallId)) {
+      // 合成 toolCallId = loopName,与 WorkflowRunBlock 里 synthToolCall(loopName).id 对上;
+      // 不消耗真 Agent 工具调用池。
+      loops[loopName] = {
+        toolCallId: loopName,
+        description: workflowLoopDescription(loopTurns),
+        status: inferLoopStatusFromTurns(loopTurns, loopMessages),
+        workflowRunId: parentToolCallId,
+      }
+      continue
+    }
     const explicitToolCall =
       parentToolCallId && !usedToolCallIds.has(parentToolCallId)
         ? (agentToolCallsById.get(parentToolCallId) ?? null)
@@ -444,7 +498,8 @@ function areAgentLoopsEqual(
       next !== undefined &&
       value.toolCallId === next.toolCallId &&
       value.description === next.description &&
-      value.status === next.status
+      value.status === next.status &&
+      value.workflowRunId === next.workflowRunId
     )
   })
 }
@@ -512,6 +567,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   isStreaming: {},
   acceptedRunVersion: {},
   agentLoops: {},
+  workflowRuns: {},
   activeCompactions: {},
   pendingCompactions: {},
 
@@ -701,12 +757,73 @@ export const useChatStore = create<ChatState>()((set) => ({
     }))
   },
 
+  applyWorkflowEvent: (sessionId, type, payload) => {
+    const runId = String(payload.workflow_run_id ?? "").trim()
+    if (!runId) return
+    set((state) => {
+      const sessionRuns = state.workflowRuns[sessionId] ?? {}
+      const existing = sessionRuns[runId]
+      const asText = (value: unknown) => (typeof value === "string" ? value : "")
+      let next: WorkflowRunState
+      if (type === "workflow:run:start") {
+        next = {
+          runId,
+          toolCallId: typeof payload.tool_call_id === "string" ? payload.tool_call_id : null,
+          name: asText(payload.name) || runId,
+          status: "running",
+          entries: existing?.entries ?? [],
+        }
+      } else {
+        // step / log / end 都可能先于 start 到(理论上不会,但防御),缺就补一个占位 run
+        const base: WorkflowRunState = existing ?? {
+          runId,
+          toolCallId: null,
+          name: runId,
+          status: "running",
+          entries: [],
+        }
+        if (type === "workflow:step") {
+          next = {
+            ...base,
+            entries: [
+              ...base.entries,
+              {
+                kind: "step",
+                stepId: asText(payload.step_id),
+                desc: asText(payload.desc),
+                stepKind: asText(payload.kind) || "step",
+              },
+            ],
+          }
+        } else if (type === "workflow:log") {
+          next = { ...base, entries: [...base.entries, { kind: "log", text: asText(payload.text) }] }
+        } else if (type === "workflow:run:end") {
+          const status = asText(payload.status)
+          next = {
+            ...base,
+            status:
+              status === "done" || status === "error" || status === "cancelled" ? status : "done",
+          }
+        } else {
+          return state
+        }
+      }
+      return {
+        workflowRuns: {
+          ...state.workflowRuns,
+          [sessionId]: { ...sessionRuns, [runId]: next },
+        },
+      }
+    })
+  },
+
   clearMessages: (sessionId) => {
     set((state) => {
       const { [sessionId]: _turns, ...restTurns } = state.turns
       const { [sessionId]: _messages, ...restMessages } = state.messages
       const { [sessionId]: _answers, ...restAnswers } = state.askAnswers
       const { [sessionId]: _loops, ...restLoops } = state.agentLoops
+      const { [sessionId]: _workflowRuns, ...restWorkflowRuns } = state.workflowRuns
       const { [sessionId]: _compaction, ...restCompactions } = state.activeCompactions
       const { [sessionId]: _pendingCompaction, ...restPendingCompactions } =
         state.pendingCompactions
@@ -717,6 +834,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         messages: restMessages,
         askAnswers: restAnswers,
         agentLoops: restLoops,
+        workflowRuns: restWorkflowRuns,
         activeCompactions: restCompactions,
         pendingCompactions: restPendingCompactions,
         acceptedRunVersion: restAcceptedRunVersions,

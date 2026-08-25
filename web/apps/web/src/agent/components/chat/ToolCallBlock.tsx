@@ -28,6 +28,7 @@ import {
   getToolTone,
 } from "./display-utils"
 import { getRenderer } from "./tool-renderers/registry"
+import { WorkflowRunBlock } from "./WorkflowRunBlock"
 import type { ChatViewCustomization } from "./customization"
 
 export function getFilePreviewName(filePath: string): string {
@@ -242,6 +243,11 @@ export function ToolCallBlock({
       ? false
       : (answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input"))
   const resolvedOnAnswer = onAnswer ?? answerCallback
+  // 工作流运行:整块换成「工作流运行块」(步骤时间线 + 子智能体卡),不套通用工具外壳。
+  // 用原始 name——formatToolName 会把 "workflow:run" 归一成 "run",normalizedName 认不出。
+  if (toolCall.name === "workflow:run" && resolvedSessionId) {
+    return <WorkflowRunBlock toolCall={toolCall} sessionId={resolvedSessionId} />
+  }
   // Special rendering for AskUserQuestion
   if (normalizedName === "AskUserQuestion") {
     const askData =

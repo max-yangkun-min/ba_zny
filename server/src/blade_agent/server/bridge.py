@@ -94,6 +94,10 @@ _RAW_FORWARDED_EVENTS = frozenset(
         "session:post_chat_followup",
         "loop:tool_ui",
         "loop:tool_bridge",
+        "workflow:run:start",
+        "workflow:step",
+        "workflow:log",
+        "workflow:run:end",
     }
 )
 _STREAM_DELTA_EVENTS = frozenset(

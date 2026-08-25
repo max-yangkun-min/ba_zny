@@ -506,6 +506,25 @@ function trackPersistedMessages(sessionId: string, events: RawEvent[]) {
   }
 }
 
+const WORKFLOW_EVENT_TYPES = new Set([
+  "workflow:run:start",
+  "workflow:step",
+  "workflow:log",
+  "workflow:run:end",
+])
+
+/** 后端把工作流运行的步骤/日志作为 raw 事件塞进 turn:events 批次(见 bridge.py 白名单);
+ * projectionBuilder 只管 turn 投影,这些按 run_id 聚合的事件单独喂进 chat-store 的
+ * workflowRuns slice,供「工作流运行块」渲染。 */
+function applyWorkflowEvents(sessionId: string, events: RawEvent[]) {
+  for (const event of events) {
+    if (!WORKFLOW_EVENT_TYPES.has(event.type)) continue
+    useChatStore
+      .getState()
+      .applyWorkflowEvent(sessionId, event.type, (event.payload ?? {}) as Record<string, unknown>)
+  }
+}
+
 function trackStartedRuns(sessionId: string, events: RawEvent[]) {
   for (const event of events) {
     if (event.type !== "chat:start") continue
@@ -771,6 +790,7 @@ export class AgentSocket {
       trackStartedRuns(sessionId, data.events)
       trackPersistedMessages(sessionId, data.events)
       trackTerminalRuns(sessionId, data.events)
+      applyWorkflowEvents(sessionId, data.events)
       const terminalChatEndStatus = extractTerminalChatEndStatus(data.events)
       if (
         !terminalChatEndStatus &&
