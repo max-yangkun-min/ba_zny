@@ -39,10 +39,14 @@ func discoverAgentRuntimes(home string) []AgentRuntime {
 		id, provider, protocol, display, executable string
 		capabilities                                map[string]bool
 	}{
+		// resume 只给真正实现了续接的 provider。Codex 走 resumeNativeCodex 把
+		// thread 交回 app-server；Claude Code、Pi、OpenCode 目前只把 thread id
+		// 存在 Go 结构体里，启动和 Chat 都没把它交回供应商，daemon 重启后新进程
+		// 是空上下文。这里如实标注，不承诺没有的能力。
 		{"rt_codex", "codex", "codex-app-server", "Codex", "codex", map[string]bool{"streaming": true, "approval": true, "resume": true}},
-		{"rt_claude", "claude", "claude-stream-json", "Claude Code", "claude", map[string]bool{"streaming": true, "resume": true}},
+		{"rt_claude", "claude", "claude-stream-json", "Claude Code", "claude", map[string]bool{"streaming": true}},
 		{"rt_opencode", "opencode", "opencode-json", "OpenCode", "opencode", map[string]bool{"streaming": true}},
-		{"rt_pi", "pi", "pi-rpc", "Pi", "pi", map[string]bool{"streaming": true, "resume": true}},
+		{"rt_pi", "pi", "pi-rpc", "Pi", "pi", map[string]bool{"streaming": true}},
 	}
 	runtimes := make([]AgentRuntime, 0, len(specs))
 	for _, spec := range specs {

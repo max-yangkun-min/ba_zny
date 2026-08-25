@@ -288,11 +288,37 @@ async def _run_native_chat(
     answer = native_text(session_id)
     content_items = native_content_items(session_id)
     thinking = native_thinking(session_id)
+
+    def _persist_native_answer(marker: str | None = None) -> None:
+        """把这一轮已经流式发出的内容写进历史。
+
+        缓冲区在上面就被取走了，下一轮 prepare_native_turn 还会清空它。任何
+        提前 return 的分支不写历史，用户刷新后这段输出就永久消失——流式和历史
+        必须产生相同结果，暂停和失败的轮次同样算数。marker 沿用内置 agent loop
+        的约定：中断投影成"已中断"，失败投影成"失败"。
+        """
+        if not answer and not thinking:
+            return
+        assistant_message: dict[str, Any] = {"role": "assistant", "content": answer}
+        if content_items:
+            assistant_message["provider_items"] = content_items
+        if thinking:
+            assistant_message["_reasoning"] = thinking
+        if marker:
+            assistant_message[marker] = True
+        history.append({
+            "kind": "message",
+            "loop_name": "root",
+            "message": assistant_message,
+        })
+
     if status == "paused":
+        _persist_native_answer()
         engine.session_manager.index.update_status(session_id, SessionStatus.WAITING_FOR_INPUT)
         return
     if status != "completed":
         final_status = "interrupted" if status == "interrupted" else "failed"
+        _persist_native_answer("_interrupted" if final_status == "interrupted" else "_error")
         engine.session_manager.index.update_status(
             session_id,
             SessionStatus.INTERRUPTED if final_status == "interrupted" else SessionStatus.FAILED,
@@ -303,17 +329,7 @@ async def _run_native_chat(
             payload={"status": final_status, "chat_run_id": run_id},
         ))
         return
-    if answer:
-        assistant_message: dict[str, Any] = {"role": "assistant", "content": answer}
-        if content_items:
-            assistant_message["provider_items"] = content_items
-        if thinking:
-            assistant_message["reasoning_content"] = thinking
-        history.append({
-            "kind": "message",
-            "loop_name": "root",
-            "message": assistant_message,
-        })
+    _persist_native_answer()
     engine.session_manager.index.update_status(session_id, SessionStatus.COMPLETED)
     bridge.on_event(Event(
         type="chat:end",

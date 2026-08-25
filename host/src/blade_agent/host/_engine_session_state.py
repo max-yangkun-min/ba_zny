@@ -757,6 +757,35 @@ class EngineSessionStateMixin:
         )
         return index.search(user_id=user_id, q=q, limit=limit)
 
+    async def _stop_native_provider_session(self, session_id: str) -> None:
+        """删 Session 时结束 daemon 上的原生智能体进程（尽力而为，失败不阻塞删除）。
+
+        native 会话在 daemon 上有一个常驻的 Codex / Claude Code / Pi 子进程和它的
+        管道。删除会话只清服务端记录的话，这些进程会一直活到 daemon 重启，反复
+        新建删除会把用户本机的资源耗光。
+        """
+        runtime_index = getattr(self, "_session_runtime_index", None)
+        binding = runtime_index.get(session_id) if runtime_index is not None else None
+        if binding is None or binding.runtime_type != "native" or not binding.daemon_id:
+            return
+        registry = getattr(self, "_daemon_registry", None)
+        if registry is None:
+            return
+        try:
+            await registry.send_request(
+                binding.daemon_id,
+                "native_cancel",
+                {"session_id": session_id},
+                timeout=5,
+            )
+        except Exception:
+            logger.warning(
+                "结束 daemon 上的原生智能体进程失败: session=%s daemon=%s",
+                session_id,
+                binding.daemon_id,
+                exc_info=True,
+            )
+
     def delete_session(self, session_id: str) -> bool:
         try:
             asyncio.get_running_loop()
@@ -766,6 +795,7 @@ class EngineSessionStateMixin:
 
     async def delete_session_async(self, session_id: str) -> bool:
         self._cleanup_session_state(session_id)
+        await self._stop_native_provider_session(session_id)
         cleanup_runtime_state = getattr(
             self._execution_runtime,
             "cleanup_runtime_state_async",
