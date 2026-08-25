@@ -161,7 +161,7 @@ func newAppDeployUpCmd() *cobra.Command {
 			}
 			body := appDeployUpRequest{
 				SessionID:      sessionID,
-				AppDir:         appDir,
+				AppDir:         resolvedAppDir,
 				Title:          title,
 				URLName:        urlName,
 				IconName:       iconName,
