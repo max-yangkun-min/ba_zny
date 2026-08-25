@@ -41,6 +41,11 @@ describe("buildCitationsFromToolCalls", () => {
     })
   })
 
+  it("识别带 provider 前缀的工具名（如 knowledge:kb_search）", () => {
+    const map = buildCitationsFromToolCalls([kbSearchCall({ name: "knowledge:kb_search" })])
+    expect(map[1]).toMatchObject({ n: 1, title: "Q2.pdf" })
+  })
+
   it("没有工具调用时返回空 map", () => {
     expect(buildCitationsFromToolCalls(undefined)).toEqual({})
     expect(buildCitationsFromToolCalls([])).toEqual({})

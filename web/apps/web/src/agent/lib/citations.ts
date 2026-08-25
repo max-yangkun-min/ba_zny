@@ -1,4 +1,5 @@
 import type { ToolCallInfo } from "../schemas/message"
+import { formatToolName } from "../components/chat/display-utils"
 import { parseKbSearchResult } from "../components/chat/tool-renderers/kb-search-result"
 
 /** 一条可点击引用的完整证据：从 kb_search 工具结果的 hit 原样带过来。 */
@@ -26,8 +27,10 @@ export interface CitationEntry {
 export function buildCitationsFromToolCalls(
   toolCalls: ToolCallInfo[] | null | undefined,
 ): Record<number, CitationEntry> {
+  // 真实工具调用名可能带 provider 前缀（如 "knowledge:kb_search"），跟其余
+  // 工具名比较一样统一走 formatToolName 归一化，不直接比较原始字符串。
   const kbSearchCalls = (toolCalls ?? []).filter(
-    (call) => call.name === "kb_search" && call.status === "done",
+    (call) => formatToolName(call.name) === "KbSearch" && call.status === "done",
   )
   const last = kbSearchCalls[kbSearchCalls.length - 1]
   if (!last) return {}
