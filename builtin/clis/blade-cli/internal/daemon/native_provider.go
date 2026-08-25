@@ -60,6 +60,7 @@ func (s *codexNativeSession) Initialize(threadID, cwd string) error {
 }
 
 func (s *codexNativeSession) Chat(message, approvalPolicy string, writableRoots []string) error {
+	s.session.markTurnActive()
 	params := map[string]any{
 		"threadId":       s.session.threadID,
 		"input":          []map[string]any{{"type": "text", "text": message}},

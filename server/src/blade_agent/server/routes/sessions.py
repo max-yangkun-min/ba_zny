@@ -29,7 +29,7 @@ from blade_agent.host.agent_board import (
     observe_port_owners,
 )
 from blade_agent.host._engine_helpers import short_session_id
-from blade_agent.host.sessions import SessionStatus, TemplateId
+from blade_agent.host.sessions import SessionStatus, TemplateId, is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
@@ -361,7 +361,7 @@ def _require_app_dev_owner(session_id: str, user_id: str):
     if session.solution_id != "app-dev":
         raise HTTPException(409, "端口申请仅适用于应用开发会话")
     runtime_binding = get_session_runtime_index().get(session_id)
-    if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+    if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type):
         raise HTTPException(409, "桌面运行环境不支持平台端口申请")
     return session
 
@@ -969,7 +969,7 @@ async def create_session(
                 runtime_daemon_id, runtime_agent_id = parse_native_runtime_selection(pref)  # type: ignore[misc]
             else:
                 runtime_type = "sandbox"
-        if runtime_type in {"daemon", "native"}:
+        if is_daemon_backed(runtime_type):
             if not runtime_daemon_id:
                 raise HTTPException(
                     422, "daemon_id is required when runtime_type is daemon or native"
@@ -991,7 +991,7 @@ async def create_session(
                 if runtime_row is None or runtime_row.get("status") not in {"ready", "available"}:
                     raise HTTPException(409, "所选智能体当前不可用，请刷新运行时列表")
 
-        if runtime_type in {"daemon", "native"} and runtime_daemon_id:
+        if is_daemon_backed(runtime_type) and runtime_daemon_id:
             session_id = short_session_id()
             registry = get_daemon_registry()
             workspace_path: str | None = None
@@ -1767,7 +1767,7 @@ async def delete_session(
         runtime_binding = get_session_runtime_index().get(session_id)
         if (
             runtime_binding is not None
-            and runtime_binding.runtime_type == "daemon"
+            and is_daemon_backed(runtime_binding.runtime_type)
             and runtime_binding.daemon_id
             and runtime_binding.blade_home
         ):
@@ -1780,7 +1780,7 @@ async def delete_session(
                 409,
                 "只能同时删除这个会话自己的默认工作文件夹",
             )
-        if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+        if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type):
             assert runtime_binding.daemon_id is not None
             daemon_workspace_to_delete = (runtime_binding.daemon_id, expected)
         else:

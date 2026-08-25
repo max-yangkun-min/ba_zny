@@ -43,7 +43,22 @@ type nativeCodexSession struct {
 	mu            sync.Mutex
 	nextID        int
 	threadID      string
+	turnActive    bool
 	pending       map[int]chan nativeCodexResponse
+}
+
+func (s *nativeCodexSession) markTurnActive() {
+	s.mu.Lock()
+	s.turnActive = true
+	s.mu.Unlock()
+}
+
+func (s *nativeCodexSession) takeTurnActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	active := s.turnActive
+	s.turnActive = false
+	return active
 }
 
 type nativeCancelParams struct {
@@ -383,12 +398,36 @@ func (s *nativeCodexSession) readLoop(stdout io.Reader, sink func(any)) {
 		}
 		s.emitEvent(sink, msg)
 	}
+	// The provider is gone.  Failing the pending JSON-RPC calls is not enough:
+	// once native_chat has been accepted the server no longer waits on an RPC,
+	// it waits on the turn's terminal event.  Without one it keeps the session
+	// "running" until the native turn timeout, and the user cannot send the
+	// next message.  Announce the failure on the event channel too.
 	s.mu.Lock()
 	for id, ch := range s.pending {
 		delete(s.pending, id)
 		ch <- nativeCodexResponse{err: "codex app-server exited"}
 	}
 	s.mu.Unlock()
+	// Only a turn that never reached its own terminal event needs this; a
+	// provider shut down between turns must not mark the last answer failed.
+	if s.takeTurnActive() {
+		s.emitProviderExit(sink)
+	}
+}
+
+func (s *nativeCodexSession) emitProviderExit(sink func(any)) {
+	if sink == nil {
+		return
+	}
+	emit := func(eventType string, payload map[string]any) {
+		sink(map[string]any{
+			"type": "native_event", "session_id": s.sessionID, "runtime_id": s.runtimeID,
+			"event_type": eventType, "payload": payload,
+		})
+	}
+	emit("system:error", map[string]any{"message": "codex app-server exited"})
+	emit("llm:response:done", map[string]any{"loop_name": "root", "status": "failed"})
 }
 
 func (s *nativeCodexSession) emitServerRequest(sink func(any), msg map[string]json.RawMessage) {
@@ -418,6 +457,9 @@ func (s *nativeCodexSession) emitEvent(sink func(any), msg map[string]json.RawMe
 	eventType, payload := nativeCodexEvent(method, params)
 	if eventType == "" {
 		return
+	}
+	if eventType == "llm:response:done" {
+		s.takeTurnActive()
 	}
 	sink(map[string]any{
 		"type":       "native_event",

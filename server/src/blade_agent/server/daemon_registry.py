@@ -185,14 +185,16 @@ class DaemonRegistry:
         conn = self.get(daemon_id)
         if conn is None:
             raise DaemonDisconnected(f"daemon {daemon_id} not connected")
-        versioned_methods = {
+        # 只有较新的 daemon 才实现这些方法。是否支持由 daemon 自己的应答决定
+        # （下面的 unknown_method 分支），不看它自报的版本号：按版本号预判会把
+        # 能正常应答的自建或回移 daemon 直接挡在外面。这个集合只用来在失败时
+        # 换一句"请升级 daemon"的提示。
+        newer_daemon_methods = {
             "native_session_init", "native_chat", "native_respond", "native_cancel",
             "runtime_inventory_refresh",
             "terminal_session_start", "terminal_session_list", "terminal_session_input", "terminal_session_poll",
             "terminal_session_resize", "terminal_session_stop",
         }
-        if method in versioned_methods and not conn.daemon_version:
-            raise DaemonVersionError("当前 daemon 版本过低，请升级 daemon 后再使用该智能体")
         req_id, msg = conn.create_request(method, params)
         fut = conn.register_pending(req_id)
         await conn.send_json(msg)
@@ -206,7 +208,7 @@ class DaemonRegistry:
                 raise DaemonVersionError("当前 daemon 版本过低，请升级 daemon 后再使用该功能")
             return result
         except DaemonDisconnected as exc:
-            if method in versioned_methods:
+            if method in newer_daemon_methods:
                 raise DaemonVersionError("当前 daemon 版本过低或已崩溃，请升级 daemon 后重试") from exc
             raise
         except asyncio.TimeoutError:

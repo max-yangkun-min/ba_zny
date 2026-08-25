@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from blade_agent.host import Engine
+from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.skills import (
     PartnerSkillInstallRequest,
     PartnerSkillInstallResult,
@@ -208,7 +209,7 @@ async def _upload_session_skill(
     engine.skill_registry.invalidate_session_skills(skill_root)
 
     binding = get_session_runtime_index().get(session_id)
-    if binding is not None and binding.runtime_type == "daemon":
+    if binding is not None and is_daemon_backed(binding.runtime_type):
         # 「我的电脑」会话的技能副本在 daemon 上，建会话时一次性铺好。
         # 这次上传必须一并送过去，否则注册表宣称技能可用、智能体却读不到。
         try:

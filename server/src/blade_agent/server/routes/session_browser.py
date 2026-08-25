@@ -39,6 +39,7 @@ from blade_agent.host.sandbox._docker_browserd import (
     read_browserd_host_port,
     read_browserd_token,
 )
+from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.deps import (
     get_current_user_id,
@@ -92,7 +93,7 @@ def _is_daemon_session(session_id: str) -> bool:
         binding = get_session_runtime_index().get(session_id)
     except Exception:
         return False
-    return binding is not None and getattr(binding, "runtime_type", "") == "daemon"
+    return binding is not None and is_daemon_backed(getattr(binding, "runtime_type", ""))
 
 
 #: browserd 宿主端口的可达地址。默认 loopback，依赖 backend 跑在 host 网络

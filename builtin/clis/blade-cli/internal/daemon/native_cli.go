@@ -40,6 +40,7 @@ type cliNativeSession struct {
 	cmd                                 *exec.Cmd
 	stdin                               io.WriteCloser
 	threadID                            string
+	turnActive                          bool
 	mu                                  sync.Mutex
 }
 
@@ -70,6 +71,9 @@ func (s *cliNativeSession) Initialize(threadID, cwd string) error {
 }
 
 func (s *cliNativeSession) Chat(message, approvalPolicy string, writableRoots []string) error {
+	s.mu.Lock()
+	s.turnActive = true
+	s.mu.Unlock()
 	if s.provider.mode == "opencode" {
 		return s.chatOpenCode(message)
 	}
@@ -206,6 +210,20 @@ func (s *cliNativeSession) readLoop(reader io.Reader) {
 		}
 		s.consume(value)
 	}
+	// Same reason as the Codex read loop: after the provider exits the server
+	// is waiting on this turn's terminal event, not on an RPC. Without one the
+	// session stays "running" until the native turn timeout. Only a turn that
+	// never reached its own terminal event needs this; a provider shut down
+	// between turns must not mark the last answer failed.
+	s.mu.Lock()
+	pending := s.turnActive
+	s.turnActive = false
+	s.mu.Unlock()
+	if !pending {
+		return
+	}
+	s.emit("system:error", map[string]any{"message": s.provider.display + " 已退出"})
+	s.emit("llm:response:done", map[string]any{"status": "failed"})
 }
 
 func (s *cliNativeSession) emit(eventType string, payload map[string]any) {
@@ -216,6 +234,11 @@ func (s *cliNativeSession) emit(eventType string, payload map[string]any) {
 		payload = map[string]any{}
 	}
 	payload["loop_name"] = "root"
+	if eventType == "llm:response:done" {
+		s.mu.Lock()
+		s.turnActive = false
+		s.mu.Unlock()
+	}
 	s.sink(map[string]any{"type": "native_event", "session_id": s.sessionID, "runtime_id": s.runtimeID, "provider": s.provider.id, "display_name": s.provider.display, "event_type": eventType, "payload": payload})
 }
 

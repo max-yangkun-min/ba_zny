@@ -82,7 +82,7 @@ from .projections import ProjectionBuilder
 
 from .session_asset_store import SessionAssetStore
 from .session_skill_mutation import SessionSkillMutationCoordinator
-from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
+from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager, is_daemon_backed
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
 from .skills.builtin_source import builtin_skill_metas
@@ -528,7 +528,7 @@ class Engine(
         """Return a stable server-side identity for a daemon-native workspace."""
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
-        if binding is None or binding.runtime_type != "daemon":
+        if binding is None or not is_daemon_backed(binding.runtime_type):
             return None
         identity = f"{binding.daemon_id or ''}\0{runtime_path}".encode()
         digest = hashlib.sha256(identity).hexdigest()[:24]
@@ -551,14 +551,14 @@ class Engine(
         """
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
-        if binding is not None and binding.runtime_type == "daemon":
+        if binding is not None and is_daemon_backed(binding.runtime_type):
             return [meta for meta in self._builtin_skills if meta.dir_name != "sandbox-browser"]
         return list(self._builtin_skills)
 
     def _prompt_builtin_skills_for_session(self, session_id: str) -> list[Any]:
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
-        if binding is not None and binding.runtime_type == "daemon":
+        if binding is not None and is_daemon_backed(binding.runtime_type):
             # builtin 已由 provisioning 铺到 daemon 的 <blade_home>/.agents/skills；
             # 提示词需给出 daemon 原生路径。拿不到 blade_home（离线）时安全降级为空。
             blade_home = self._daemon_blade_home(binding.daemon_id)
@@ -589,7 +589,7 @@ class Engine(
     def _session_skill_display_root(self, session_id: str) -> str:
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
-        if binding is not None and binding.runtime_type == "daemon":
+        if binding is not None and is_daemon_backed(binding.runtime_type):
             registry = getattr(self, "_daemon_registry", None)
             connection = (
                 registry.get(binding.daemon_id)
@@ -618,7 +618,7 @@ class Engine(
         if sri is None:
             return
         binding = sri.get(session_id)
-        if binding is None or binding.runtime_type != "daemon":
+        if binding is None or not is_daemon_backed(binding.runtime_type):
             return
         from .paths import register_daemon_session_path
 
@@ -633,7 +633,7 @@ class Engine(
         host_path = self._session_manager.sandbox_workspace_for_session(session_id)
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
-        if binding is not None and binding.runtime_type == "daemon":
+        if binding is not None and is_daemon_backed(binding.runtime_type):
             registry = getattr(self, "_daemon_registry", None)
             connection = (
                 registry.get(binding.daemon_id)

@@ -12,7 +12,7 @@ from typing import Any
 import socketio
 
 from blade_agent.core.events import Event
-from blade_agent.host.sessions import LegacySessionLayoutError, ModeId, SessionStatus
+from blade_agent.host.sessions import LegacySessionLayoutError, ModeId, SessionStatus, is_daemon_backed
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server._socketio_chat_timing import (
     log_chat_send_run_timing,
@@ -542,7 +542,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         runtime_binding = (
             runtime_index.get(session_id) if runtime_index is not None else None
         )
-        if runtime_binding is None or runtime_binding.runtime_type != "daemon":
+        if runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type):
             try:
                 await engine.ensure_user_home_async(session.user_id)
             except Exception as exc:
@@ -693,7 +693,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             template_id=getattr(session, "template_id", None),
             display_name_resolver=engine.display_name_for_tool,
             workspace_watchable_resolver=lambda _session_id: (
-                runtime_binding is None or runtime_binding.runtime_type != "daemon"
+                runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
             ),
             on_background_started=(
                 lambda task_id: (

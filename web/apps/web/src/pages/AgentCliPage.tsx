@@ -419,23 +419,43 @@ function TerminalTabView({
       pendingInputRef.current = []
       onStatusRef.current("终端已连接")
     }
+    // 后端先订阅再拉快照，这中间产生的输出会既走实时推送、又落在快照里。
+    // 每条实时分片带的 offset 是它的结束位置，快照的 offset 是快照的结束位置，
+    // 据此把已经被快照覆盖的分片丢掉；快照到达前先攒着，不能直接写进终端。
+    let snapshotOffset: number | null = null
+    let pendingChunks: { offset?: number; data: string | Uint8Array }[] = []
+    const writeLiveChunk = (chunk: { offset?: number; data: string | Uint8Array }) => {
+      if (snapshotOffset === null) {
+        pendingChunks.push(chunk)
+        return
+      }
+      if (typeof chunk.offset === "number" && chunk.offset <= snapshotOffset) return
+      terminal.write(chunk.data)
+    }
     stream.onmessage = (event) => {
       try {
         const message = JSON.parse(String(event.data)) as {
           type?: string
           output?: string
+          offset?: number
           data_base64?: string
           code?: number
           error?: string
         }
         if (message.type === "terminal_snapshot") {
           if (message.output) terminal.write(message.output)
+          snapshotOffset = typeof message.offset === "number" ? message.offset : -1
+          const buffered = pendingChunks
+          pendingChunks = []
+          for (const chunk of buffered) writeLiveChunk(chunk)
           if ((message as { done?: boolean }).done) {
             doneRef.current = true
             onStatusRef.current("终端已退出")
           }
         }
-        if (message.type === "terminal_output" && message.data_base64) terminal.write(decodeBase64(message.data_base64))
+        if (message.type === "terminal_output" && message.data_base64) {
+          writeLiveChunk({ offset: message.offset, data: decodeBase64(message.data_base64) })
+        }
         if (message.type === "terminal_exit") {
           doneRef.current = true
           onStatusRef.current(`已退出${typeof message.code === "number" ? ` (${message.code})` : ""}`)

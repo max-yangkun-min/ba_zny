@@ -22,7 +22,7 @@ from ._engine_helpers import (
     read_session_solution_managed_skills,
     write_session_skill_sources_manifest,
 )
-from .sessions import SessionInfo
+from .sessions import SessionInfo, is_daemon_backed
 from .solutions import (
     BuiltinSolutionRef,
     builtin_solution_skill_generation,
@@ -780,7 +780,7 @@ class EngineSessionStateMixin:
                 await cleanup_runtime_state(
                     session_id,
                     ensure_runtime=bool(
-                        binding is not None and binding.runtime_type == "daemon"
+                        binding is not None and is_daemon_backed(binding.runtime_type)
                     ),
                 )
             except Exception:

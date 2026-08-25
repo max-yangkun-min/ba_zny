@@ -36,7 +36,7 @@ from .app_analytics_store import AnalyticsStore
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
-from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
+from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex, is_daemon_backed
 from blade_agent.host.user_profile import UserProfileProvider
 
 from .daemon_store import DaemonStore
@@ -214,7 +214,7 @@ def _ensure_session_user_ports(
         if _session_runtime_index is not None
         else None
     )
-    if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+    if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type):
         return
     session = engine.session_manager.index.get(session_id)
     if session is None:
@@ -376,7 +376,7 @@ def init_deps(
             if _session_runtime_index is not None
             else None
         )
-        if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+        if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type):
             return None
         session = engine.session_manager.index.get(session_id)
         if session is None or session.solution_id != "app-dev":
@@ -422,7 +422,7 @@ def init_deps(
 
     def _search_session_allowed(session_id: str) -> bool:
         runtime = session_runtime_index.get(session_id)
-        if runtime is not None and runtime.runtime_type == "daemon":
+        if runtime is not None and is_daemon_backed(runtime.runtime_type):
             return False
         if (
             _agent_board_store is not None

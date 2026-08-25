@@ -22,7 +22,7 @@ from blade_agent.core.events import Event
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sandbox import SandboxError
 from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
-from blade_agent.host.sessions import SessionStatus
+from blade_agent.host.sessions import SessionStatus, is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
@@ -910,7 +910,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             isinstance(workspace_path, Path)
             and (
                 runtime_binding is None
-                or runtime_binding.runtime_type != "daemon"
+                or not is_daemon_backed(runtime_binding.runtime_type)
             )
         ):
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
@@ -997,7 +997,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 await asyncio.to_thread(ensure_session_user_home, engine, session)
             runtime_binding = get_session_runtime_index().get(session_id)
             workspace_path = engine.get_session_sandbox(session_id)
-            if isinstance(workspace_path, Path) and (runtime_binding is None or runtime_binding.runtime_type != "daemon"):
+            if isinstance(workspace_path, Path) and (runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)):
                 await workspace_watchers.subscribe(sid, session_id, workspace_path)
             if not is_running and item.resume:
                 terminal = _recent_raw_terminal_events.get(session_id)
@@ -1308,7 +1308,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             solution_id=getattr(session, "solution_id", None),
             template_id=getattr(session, "template_id", None),
             workspace_watchable_resolver=lambda _session_id: (
-                runtime_binding is None or runtime_binding.runtime_type != "daemon"
+                runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
             ),
         )
         try:

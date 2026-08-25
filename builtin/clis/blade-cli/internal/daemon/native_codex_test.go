@@ -204,3 +204,70 @@ func TestNativeProviderRegistryRejectsUnknownProvider(t *testing.T) {
 		t.Fatal("expected unsupported provider error")
 	}
 }
+
+// 供应商中途退出时，后端已经不在等 RPC 了，而是在等这一轮的终止事件。
+// 不补一条 llm:response:done，会话会一直挂在"运行中"，用户发不出下一条消息。
+func TestNativeProviderExitEndsTheRunningTurn(t *testing.T) {
+	t.Run("codex", func(t *testing.T) {
+		var got []map[string]any
+		sess := &nativeCodexSession{sessionID: "s", runtimeID: "rt_codex"}
+		sess.markTurnActive()
+		sess.readLoop(strings.NewReader(
+			`{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"delta":"ok"}}`+"\n",
+		), func(value any) { got = append(got, value.(map[string]any)) })
+
+		last := got[len(got)-1]
+		if last["event_type"] != "llm:response:done" {
+			t.Fatalf("last event = %#v, want llm:response:done", last)
+		}
+		if payload, _ := last["payload"].(map[string]any); payload["status"] != "failed" {
+			t.Fatalf("terminal status = %#v, want failed", last)
+		}
+	})
+
+	t.Run("cli", func(t *testing.T) {
+		var got []map[string]any
+		s := &cliNativeSession{
+			provider:  cliNativeProvider{mode: "claude", id: "claude", display: "Claude Code"},
+			sessionID: "s", runtimeID: "rt_claude",
+			sink: func(value any) { got = append(got, value.(map[string]any)) },
+		}
+		s.turnActive = true
+		s.readLoop(strings.NewReader(
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}` + "\n",
+		))
+
+		last := got[len(got)-1]
+		if last["event_type"] != "llm:response:done" {
+			t.Fatalf("last event = %#v, want llm:response:done", last)
+		}
+		if payload, _ := last["payload"].(map[string]any); payload["status"] != "failed" {
+			t.Fatalf("terminal status = %#v, want failed", last)
+		}
+	})
+}
+
+// 供应商已经报过这一轮的结果之后再退出（会话正常收尾），不能把上一条回答改成失败。
+func TestNativeProviderExitAfterTurnKeepsTheAnswer(t *testing.T) {
+	var got []map[string]any
+	s := &cliNativeSession{
+		provider:  cliNativeProvider{mode: "claude", id: "claude", display: "Claude Code"},
+		sessionID: "s", runtimeID: "rt_claude",
+		sink: func(value any) { got = append(got, value.(map[string]any)) },
+	}
+	s.turnActive = true
+	s.readLoop(strings.NewReader(
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}` + "\n" +
+			`{"type":"result"}` + "\n",
+	))
+
+	for _, event := range got {
+		payload, _ := event["payload"].(map[string]any)
+		if event["event_type"] == "llm:response:done" && payload["status"] != "completed" {
+			t.Fatalf("terminal status = %#v, want completed", event)
+		}
+		if event["event_type"] == "system:error" {
+			t.Fatalf("clean shutdown must not report an error: %#v", event)
+		}
+	}
+}

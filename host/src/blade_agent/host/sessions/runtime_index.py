@@ -17,6 +17,20 @@ from blade_agent.host import db
 from blade_agent.host.db_models import SessionRuntimeRow
 
 
+# 两种运行时的会话都住在一台 daemon 机器上：工作目录、文件、Git、命令执行
+# 全部通过同一条 daemon 连接走。区别只在谁驱动这一轮对话——"daemon" 是
+# BladeAgent 自己的 agent loop，"native" 是 daemon 上的原生智能体 CLI。
+# 凡是判断"这个会话的文件/命令在不在本机"的地方都用 is_daemon_backed()，
+# 不要再逐处比较 runtime_type 字面量：漏一处就会把 native 会话当成本地沙盒，
+# 静默读到空目录或把上传写到错的机器上。
+DAEMON_BACKED_RUNTIME_TYPES = frozenset({"daemon", "native"})
+
+
+def is_daemon_backed(runtime_type: str | None) -> bool:
+    """Whether this runtime's workspace lives on a remote daemon."""
+    return runtime_type in DAEMON_BACKED_RUNTIME_TYPES
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
