@@ -1448,6 +1448,43 @@ async def test_deploy_to_blade_os_returns_external_url_when_domain_configured(
 
 
 @pytest.mark.asyncio
+async def test_deploy_to_blade_os_preserves_developer_supplied_public_url_in_domain_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """项目自己的源 deploy/meta.yaml 已经写了 public_url（比如自定义路由）时，
+    即便配了 BLADE_APP_DOMAIN、算出了平台自己的域名地址，也不能覆盖掉开发者
+    自己写的这个值——归档里最终带给 blade-os 的必须是开发者的原值，不是平台
+    算出来的那份（Codex review 指出的真问题：blade-agent 只是提供通道，不该
+    替开发者改写他们自己的内容）。result.external_url（blade-agent 自己算出来
+    给用户看的建议地址）不受影响，两者是分开的东西。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    custom_url = "https://custom.example.com/my-route"
+    (workspace / "deploy" / "meta.yaml").write_text(
+        f"install_required: true\npublic_url: {custom_url}\n", encoding="utf-8",
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+
+    assert result.external_url is not None
+    assert result.external_url != custom_url
+    with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
+        uploaded_meta = yaml.safe_load(archive.read("app/deploy/meta.yaml"))
+    assert uploaded_meta["public_url"] == custom_url
+
+
+@pytest.mark.asyncio
 async def test_published_app_proxy_refreshes_stale_pending_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

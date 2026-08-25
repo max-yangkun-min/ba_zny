@@ -557,13 +557,19 @@ def _build_blade_os_archive(
 
 def _patch_archive_public_url(archive: bytes, public_url: str) -> bytes:
     """归档已经打好、通过完整校验之后，把算出来的 public_url 补进已有的
-    ``app/deploy/meta.yaml``。
+    ``app/deploy/meta.yaml``——但只在这个字段当前还是空的时候才补。
 
     不重新调 `_build_blade_os_archive` 整个目录树重扫一遍——public_url 只有算出
     short_id 之后（`ensure_app()`，会先落一条分析记录）才知道，但落这条记录必须晚于
     归档校验通过（见 `deploy_to_blade_os`：校验失败时不能已经提前落库，那样会留下
     一条指向从未真正上传成功的部署的孤儿记录）。这里只重写归档里已有的一个条目，
     不重新走排除名单/符号链接判定那一整套逻辑。
+
+    不覆盖已有值：项目自己的源 `deploy/meta.yaml` 可能已经写了 public_url（比如
+    自定义路由），`_build_blade_os_archive` 打包这一步已经原样带过来了——这里如果
+    不管三七二十一覆盖上算出来的这份，等于平台替开发者删了他们自己写的内容
+    （见 `_meta_yaml_with_identity` 同样的原则）。只有域名模式确实算出了地址、
+    且开发者没自己指定过时，才用算出来的这份补上。
     """
     src = zipfile.ZipFile(io.BytesIO(archive), "r")
     meta_entry = "app/deploy/meta.yaml"
@@ -575,8 +581,9 @@ def _patch_archive_public_url(archive: bytes, public_url: str) -> bytes:
                 loaded = yaml.safe_load(data.decode("utf-8")) or {}
                 if not isinstance(loaded, dict):
                     loaded = {}
-                loaded["public_url"] = public_url
-                data = yaml.safe_dump(loaded, allow_unicode=True, sort_keys=False).encode("utf-8")
+                if not loaded.get("public_url"):
+                    loaded["public_url"] = public_url
+                    data = yaml.safe_dump(loaded, allow_unicode=True, sort_keys=False).encode("utf-8")
             dst.writestr(info, data)
     return out.getvalue()
 
