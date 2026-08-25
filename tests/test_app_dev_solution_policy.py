@@ -13,6 +13,9 @@ WORKSPACE_IMPORT_DIALOG = Path(
 )
 CLI_COMMANDS = Path("builtin/clis/blade-cli/internal/cmd")
 SANDBOX_DOCKERFILE = Path("docker/sandbox-images/default/Dockerfile")
+SOFTWARE_FACTORY_CONTROL_REQUIREMENTS = Path(
+    "docs/specs/260727-software-factory-agent-control-phase2/requirements.md"
+)
 
 
 def test_app_dev_role_registers_skill_driven_application_flow() -> None:
@@ -26,7 +29,7 @@ def test_app_dev_role_registers_skill_driven_application_flow() -> None:
     assert solution["version"] == "0.2.0"
     # 改下面这份 local_skills 时必须同时 bump role 的 version:内置方案靠
     # solution/role 版本号判断会话快照要不要重新同步,版本没变的旧会话拿不到新技能。
-    assert role["version"] == "0.4.0"
+    assert role["version"] == "0.5.0"
     assert role["local_skills"] == [
         "start-app",
         "project-management",
@@ -152,23 +155,63 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
         encoding="utf-8"
     )
 
-    assert "快速看效果" in start_app
-    assert "先梳理需求" in start_app
-    # 实现前必须停一次让用户过目需求，需求完备时也只是换成弱语气，不能直接开工。
+    assert "先做轻量 Demo" in start_app
+    assert "简单需求讨论" in start_app
+    assert "深度需求讨论" in start_app
+    assert "轻量原型" in start_app
+    assert "高质量高保真原型" in start_app
+    assert "高保真标准覆盖" in start_app
+    assert "不要先做 PocketBase Demo" in start_app
+    assert "blade elite-design export <session_id>" in start_app
+    assert "`docs/专业设计交接.md` 恢复 session_id" in start_app
+    assert "状态明确为 `completed`" in start_app
+    assert "最终 `product-spec` 产物存在" in start_app
+    assert "仍必须执行 `functional-test`" in start_app
     assert "AskUserQuestion" in start_app
-    assert "需求感觉已经完备" in start_app
-    assert "这一次问完就够了" in start_app
-    assert "提问只描述业务体验" in start_app
-    assert "快速路径一律使用" in start_app
+    assert "只问两项" in start_app
+    assert "写入需求材料或项目摘要" in start_app
+    assert "不创建或委派开发任务" in start_app
+    assert "进入原型或正式实现前必须满足完整业务范围准入" in start_app
+    assert "核心流程、首版范围和明确不做已经清楚" in start_app
+    assert "每项首版必做能力都有用户故事与可观察验收标准" in start_app
+    assert "用户授权只能覆盖不影响这些条件的非方向性空白" in start_app
+    assert "未满足时只整理当前已确认事实" in start_app
+    assert "不能进入原型或实现" in start_app
+    assert "确认业务范围，或明确授权按当前假设开始" not in start_app
+    elite_design = (APP_DEV / "skills/elite-design/SKILL.md").read_text(encoding="utf-8")
+    assert "高保真原型" in elite_design
+    assert "30～60 分钟" in elite_design
+    assert "立即创建或更新 `docs/专业设计交接.md`" in elite_design
+    assert "`设计会话 ID` 和 `需求依据`" in elite_design
+    assert "后续会话恢复设计关联的唯一来源" in elite_design
+    assert "先读取 `docs/专业设计交接.md` 恢复 session_id" in elite_design
+    assert "播放和导出共享同一就绪条件" in elite_design
+    assert "原始状态必须明确为 `completed`" in elite_design
+    assert "且最终 `product-spec` 产物存在" in elite_design
+    assert "生成中、失败、中断或等待输入时" in elite_design
+    assert "不播放空或不完整原型" in elite_design
+    assert "当用户选择轻量原型时，无论需求讨论形式如何" in start_app
     assert "读取 `pocketbase` 的完整说明" in start_app
     assert "不得退回纯 HTML、内存数组或 `localStorage`" in start_app
+    assert "其他状态（包括失败、中断或等待输入）" in elite_design
     assert "刷新或重新读取后仍然存在" in start_app
     assert "product-design" in start_app
     assert "functional-test" in start_app
     assert "project-management" in start_app
     assert "不再询问用户是否保存" in start_app
+    product_design = (APP_DEV / "skills/product-design/SKILL.md").read_text(encoding="utf-8")
+    assert "简单模式" in product_design
+    assert "深度模式" in product_design
+    assert "不设固定问题总数" in product_design
+    assert "主动要求结束深度讨论" in product_design
+    assert "状态标为“已暂停”" in product_design
+    assert "并停止在产品设计阶段" in product_design
+    assert "先恢复讨论并满足完整准入条件" in product_design
+    assert "提前结束本身不是范围确认" in product_design
+    role_prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
+    assert "统一由 `start-app` 开场一次询问两项" in role_prompt
+    assert "分别确认下面两件事" not in role_prompt
     assert "blade task" not in start_app
-
     pocketbase = (APP_DEV / "skills/pocketbase/SKILL.md").read_text(
         encoding="utf-8"
     )
@@ -203,6 +246,21 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "不要调用 `blade kanban start`" in agent_board
     assert "保存项目" in agent_board
     assert "不负责" in agent_board
+
+
+def test_s1_flow_models_both_preference_dimensions() -> None:
+    requirements = SOFTWARE_FACTORY_CONTROL_REQUIREMENTS.read_text(encoding="utf-8")
+
+    assert 'choosePreferences{"用户一次确认：需求讨论形式与原型标准"}' in requirements
+    assert 'discussionMode{"系统依据：需求讨论形式"}' in requirements
+    assert 'prototypeMode{"系统依据：原型制作标准"}' in requirements
+    assert 'discussionMode -->|"先做轻量 Demo"| prototypeMode' in requirements
+    assert 'discussionMode -->|"简单或深度需求讨论"| loadDesign' in requirements
+    assert 'confirmDirection -->|"继续"| prototypeMode' in requirements
+    assert 'prototypeMode -->|"轻量原型"| buildPreview' in requirements
+    assert 'prototypeMode -->|"高质量高保真原型"| confirmElite' in requirements
+    assert "loadElite --> designPanel --> confirmPrototype" in requirements
+    assert 'confirmPrototype -->|"按原型开发"| resumeDesign --> implementApp' in requirements
 
 
 def test_agent_board_reuses_existing_kanban_cli() -> None:
@@ -507,9 +565,10 @@ def test_product_design_and_functional_test_keep_their_stage_boundaries() -> Non
         encoding="utf-8"
     )
 
-    assert "产品决策预算" in product_design
     assert "合理假设" in product_design
-    assert "整个阶段只提出" in product_design
+    assert "简单模式" in product_design
+    assert "深度模式" in product_design
+    assert "不设固定问题总数" in product_design
     assert "首版范围" in product_design
     assert "明确不做" in product_design
     assert "start-app" in product_design
