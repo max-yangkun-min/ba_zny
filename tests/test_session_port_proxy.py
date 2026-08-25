@@ -14,6 +14,7 @@ from blade_agent.server.routes import session_port_proxy
 
 def _make_request(
     *,
+    method: str = "GET",
     path: str = "/",
     query: str = "",
     headers: dict[str, str] | None = None,
@@ -24,7 +25,7 @@ def _make_request(
     raw = [(k.lower().encode(), v.encode()) for k, v in hdrs.items()]
     scope = {
         "type": "http",
-        "method": "GET",
+        "method": method,
         "scheme": scheme,
         "path": path,
         "raw_path": path.encode(),
@@ -34,6 +35,61 @@ def _make_request(
         "client": ("1.2.3.4", 0),
     }
     return Request(scope)
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.asyncio
+async def test_forward_http_does_not_add_body_to_bodyless_request(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeClient:
+        def build_request(
+            self, request_method: str, url: str, **kwargs
+        ) -> httpx.Request:
+            captured["method"] = request_method
+            captured["content"] = kwargs.get("content")
+            return httpx.Request(request_method, url)
+
+        async def send(self, request: httpx.Request, *, stream: bool) -> httpx.Response:
+            return httpx.Response(200, content=b"ok", request=request)
+
+    monkeypatch.setattr(session_port_proxy, "_client", FakeClient())
+
+    response = await session_port_proxy._forward_http(
+        _make_request(method=method), 3000, "api/health"
+    )
+
+    assert response.status_code == 200
+    assert captured == {"method": method, "content": None}
+
+
+@pytest.mark.asyncio
+async def test_forward_http_streams_request_body_for_post(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeClient:
+        def build_request(
+            self, request_method: str, url: str, **kwargs
+        ) -> httpx.Request:
+            captured["content"] = kwargs.get("content")
+            return httpx.Request(request_method, url)
+
+        async def send(self, request: httpx.Request, *, stream: bool) -> httpx.Response:
+            return httpx.Response(200, content=b"ok", request=request)
+
+    monkeypatch.setattr(session_port_proxy, "_client", FakeClient())
+
+    response = await session_port_proxy._forward_http(
+        _make_request(method="POST"), 3000, "api/items"
+    )
+
+    assert response.status_code == 200
+    assert captured["content"] is not None
 
 
 def _auth(user_id: str = "user-1") -> AuthenticatedUser:
@@ -380,7 +436,9 @@ def test_login_challenge_auto_triggers_login_once_for_app_subdomain() -> None:
     assert resp.status_code == 401
     body = resp.body.decode()
     assert 'id="login-link" href="/api/auth/login?next=' in body
-    frame_branch = "if(window.self!==window.top){link.target='_blank';link.rel='noopener';return;}"
+    frame_branch = (
+        "if(window.self!==window.top){link.target='_blank';link.rel='noopener';return;}"
+    )
     assert frame_branch in body
     assert body.index(frame_branch) < body.index("sessionStorage.setItem(key,'1')")
     assert "sessionStorage.setItem(key,'1')" in body
