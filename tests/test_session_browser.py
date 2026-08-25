@@ -226,6 +226,112 @@ async def test_reaper_marks_default_persistent_browser_as_dormant(
         marker.unlink(missing_ok=True)
 
 
+@pytest.mark.asyncio
+async def test_wake_browser_triggers_warmup_with_reconnect_source() -> None:
+    """休眠状态下唯一能拉起容器的路径：直接调用跟 socket connect / chat 发送
+    同一套 warmup_user_sandbox（见 _engine_runtime.py），而不是像本模块其余
+    端点那样只读端口文件转发——那些端点从不触碰容器生命周期，休眠标记不会
+    因为用户点"重新连接"而被清掉。"""
+    from types import SimpleNamespace
+
+    import blade_agent.server.deps as deps
+    import blade_agent.server.routes.session_browser as mod
+
+    captured: dict[str, object] = {}
+
+    class _Pool:
+        def ensure_user_block(self, user_id):
+            captured["ensure_user_block"] = user_id
+            return ["binding-a"]
+
+    class _Engine:
+        def get_session(self, session_id):
+            del session_id
+            return SimpleNamespace(user_id="user-1")
+
+        async def warmup_user_sandbox(self, user_id, *, source, port_bindings=None):
+            captured["user_id"] = user_id
+            captured["source"] = source
+            captured["port_bindings"] = port_bindings
+
+    original_get_engine = mod.get_engine
+    original_get_pool = deps.get_sandbox_port_pool
+    mod.get_engine = lambda: _Engine()
+    deps.get_sandbox_port_pool = lambda: _Pool()
+    try:
+        response = await mod.wake_browser("sess-a", user_id="user-1")
+    finally:
+        mod.get_engine = original_get_engine
+        deps.get_sandbox_port_pool = original_get_pool
+
+    assert response.status_code == 204
+    assert captured["source"] == "browser:reconnect"
+    assert captured["user_id"] == "user-1"
+    assert captured["port_bindings"] == ["binding-a"]
+    assert captured["ensure_user_block"] == "user-1"
+
+
+@pytest.mark.asyncio
+async def test_wake_browser_is_best_effort_on_warmup_failure() -> None:
+    """warmup 本身抛异常（比如 docker 层出错）不该让这个端点跟着报错——前端
+    靠后续的 health/WS 探测结果收尾,不依赖这里的返回码。"""
+    from types import SimpleNamespace
+
+    import blade_agent.server.deps as deps
+    import blade_agent.server.routes.session_browser as mod
+
+    class _Pool:
+        def ensure_user_block(self, user_id):
+            del user_id
+            return []
+
+    class _Engine:
+        def get_session(self, session_id):
+            del session_id
+            return SimpleNamespace(user_id="user-1")
+
+        async def warmup_user_sandbox(self, user_id, *, source, port_bindings=None):
+            del user_id, source, port_bindings
+            raise RuntimeError("docker boom")
+
+    original_get_engine = mod.get_engine
+    original_get_pool = deps.get_sandbox_port_pool
+    mod.get_engine = lambda: _Engine()
+    deps.get_sandbox_port_pool = lambda: _Pool()
+    try:
+        response = await mod.wake_browser("sess-a", user_id="user-1")
+    finally:
+        mod.get_engine = original_get_engine
+        deps.get_sandbox_port_pool = original_get_pool
+
+    assert response.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_wake_browser_rejects_non_owner() -> None:
+    """唤醒接口同样要过会话归属校验，不能被别的用户拿会话号触发。"""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    import blade_agent.server.routes.session_browser as mod
+
+    class _Engine:
+        def get_session(self, session_id):
+            del session_id
+            return SimpleNamespace(user_id="owner")
+
+    original_get_engine = mod.get_engine
+    mod.get_engine = lambda: _Engine()
+    try:
+        with pytest.raises(HTTPException) as caught:
+            await mod.wake_browser("sess-a", user_id="someone-else")
+    finally:
+        mod.get_engine = original_get_engine
+
+    assert caught.value.status_code == 403
+
+
 def test_session_q_escapes_special_chars() -> None:
     """会话号进 browserd query 前必须整体转义（含 / 与 &）。"""
     from blade_agent.server.routes.session_browser import _session_q
