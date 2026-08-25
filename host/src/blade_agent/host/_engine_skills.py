@@ -103,7 +103,10 @@ class EngineSkillMixin:
 
         `resume=True`（回答 AskUserQuestion 之类的续跑）不算新的一轮：前端不会
         重发 kb_ids，沿用这个会话上一条用户消息 @ 的库；一条不带 kb_ids 的新消息
-        才把范围清掉。
+        才把范围清掉。但如果续跑这次答案里显式又 @ 了别的库（`kb_ids` 非空），
+        说明用户主动换了范围，"记住的"范围也要跟着更新成这次的，不能只在这一轮
+        生效、下次续跑又悄悄退回更早那次记住的范围——不然下一轮再暂停、且这次
+        答案没提任何 @ 时，会静默查错库。
 
         引用编号计数器（`_kb_citation_counters`）不一样：无论 resume 与否，这里
         每次被调用都对应服务端一次新的 `engine._chat()`、前端一条新的消息/新
@@ -114,6 +117,8 @@ class EngineSkillMixin:
         self._kb_citation_counters.pop(session_id, None)
         if resume:
             kb_ids = list(kb_ids or self._last_kb_scopes.get(session_id) or [])
+            if kb_ids:
+                self._last_kb_scopes[session_id] = list(kb_ids)
         elif kb_ids:
             self._last_kb_scopes[session_id] = list(kb_ids)
         else:

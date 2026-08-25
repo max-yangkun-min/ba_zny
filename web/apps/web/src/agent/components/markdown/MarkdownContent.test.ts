@@ -61,8 +61,35 @@ describe("injectCitationRefs", () => {
     expect(injectCitationRefs("看这里 [1](https://x.com)", citations)).toBe(
       "看这里 [1](https://x.com)",
     )
+    // citations 里没有 2，[1][2] 当成引用式链接处理，两个都不转换。
     expect(injectCitationRefs("看这里 [1][2]", citations)).toBe("看这里 [1][2]")
     expect(injectCitationRefs("[1]: https://x.com", citations)).toBe("[1]: https://x.com")
+  })
+
+  it("相邻引用 [1][2] 两个编号都是真实证据时，两个都要转换成可点角标", () => {
+    const adjacent = { 1: { title: "Q2.pdf" }, 2: { title: "Q3.pdf" } }
+    const result = injectCitationRefs("综合两份资料 [1][2] 可以看出", adjacent)
+    expect(result).toBe(
+      '综合两份资料 <blade-citation-ref data-n="1"></blade-citation-ref>' +
+        '<blade-citation-ref data-n="2"></blade-citation-ref> 可以看出',
+    )
+  })
+
+  it("相邻引用三连 [1][2][3] 全部真实证据时全部转换", () => {
+    const three = { 1: { a: 1 }, 2: { a: 2 }, 3: { a: 3 } }
+    const result = injectCitationRefs("[1][2][3]", three)
+    expect(result).toBe(
+      '<blade-citation-ref data-n="1"></blade-citation-ref>' +
+        '<blade-citation-ref data-n="2"></blade-citation-ref>' +
+        '<blade-citation-ref data-n="3"></blade-citation-ref>',
+    )
+  })
+
+  it("相邻引用 [1][2] 里前者真实、后者不是有效证据：前者仍按引用式链接保护，不转换", () => {
+    // 2 不在 citations 里，跟原本"不误伤引用式链接"的用例是同一种情形，
+    // 只是这里显式覆盖"前面那个编号本身有证据"的分支，确认不会被误转换。
+    const result = injectCitationRefs("看 [1][2]", { 1: { title: "Q2.pdf" } })
+    expect(result).toBe("看 [1][2]")
   })
 
   it("不改代码块/行内代码里的 [n]", () => {

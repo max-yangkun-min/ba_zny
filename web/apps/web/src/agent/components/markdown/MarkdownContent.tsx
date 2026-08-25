@@ -511,7 +511,13 @@ export function collapseInlineToolCalls(children: string): string {
 /** `[n]` 形式的引用角标，只有在 `citations` 里能查到 n 对应的证据时才替换成可交互标签
  * `<blade-citation-ref data-n="n">`；查不到就原样留作纯文本——不给用户一个点了却没有
  * 来源的假角标。不改代码块/行内代码里的内容（跟 collapseInlineToolCalls 共用同一套
- * 代码区间检测）。故意不吃 `[1](url)`（真链接）、`[1][2]`（引用式链接）、`[1]:`（引用定义）。 */
+ * 代码区间检测）。故意不吃 `[1](url)`（真链接）、`[1]:`（引用定义）。
+ *
+ * `[1][2]` 这种紧邻的引用式链接语法（`[text][ref]`）本该保护，但模型引用多条证据时
+ * 常见的写法恰好也是 `[1][2]`（两个编号紧挨着，各自代表一条证据）——不能用"后面
+ * 跟 [ 就一律跳过"这种一刀切规则，否则相邻引用里靠前那个永远变不成可点角标。这里
+ * 改成：只有当紧跟着的下一对方括号*不是*另一个真实存在的引用编号时，才当作引用式
+ * 链接的链接文本部分处理、不转换当前这个——两边都是真实证据时，两个都转换。 */
 export function injectCitationRefs(
   text: string,
   citations: Record<number, unknown> | null | undefined,
@@ -519,7 +525,7 @@ export function injectCitationRefs(
   if (!citations || Object.keys(citations).length === 0) return text
   const protectedRanges = findCodeRanges(text)
   let rangeIndex = 0
-  return text.replace(/\[(\d{1,3})\](?![(:[])/g, (match, digits: string, offset: number) => {
+  return text.replace(/\[(\d{1,3})\](?![(:])/g, (match, digits: string, offset: number) => {
     while (rangeIndex < protectedRanges.length && protectedRanges[rangeIndex][1] <= offset) {
       rangeIndex += 1
     }
@@ -527,6 +533,11 @@ export function injectCitationRefs(
     if (range && offset >= range[0] && offset < range[1]) return match
     const n = Number(digits)
     if (!(n in citations)) return match
+    const after = text.slice(offset + match.length)
+    const adjacent = /^\[(\d{1,3})\]/.exec(after)
+    // 紧跟着的方括号如果不是另一个真实证据，就把当前这个当成引用式链接的链接文本，
+    // 原样保留——比如 [1][2] 里 2 根本不是有效引用编号时，两个都不转换。
+    if (adjacent && !(Number(adjacent[1]) in citations)) return match
     return `<${CITATION_TAG} data-n="${n}"></${CITATION_TAG}>`
   })
 }

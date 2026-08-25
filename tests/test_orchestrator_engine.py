@@ -2278,6 +2278,43 @@ def test_engine_allocate_kb_citation_range_is_continuous_within_a_turn(
         assert engine.allocate_kb_citation_range(session_id, 1) == 1
 
 
+def test_engine_scoped_knowledge_bases_resume_with_explicit_ids_updates_memory(
+    tmp_path: Path,
+) -> None:
+    """回答 AskUserQuestion 续跑时如果显式又 @ 了别的库，"记住的"范围要跟着更新，
+    不能只在这一轮生效——否则下一轮续跑又没提 @ 时会静默退回更早记住的范围。
+    """
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("intent")
+
+    # 第一轮：新消息 @A。
+    with engine.scoped_knowledge_bases(session_id, [1], resume=False):
+        pass
+    assert engine._last_kb_scopes[session_id] == [1]
+
+    # 暂停后续跑：这次答案显式又 @ 了 B。
+    with engine.scoped_knowledge_bases(session_id, [2], resume=True) as _:
+        pass
+    # 记住的范围要同步更新成 B，不能还停在 A。
+    assert engine._last_kb_scopes[session_id] == [2]
+
+    # 再次暂停续跑：这次答案没提任何 @，应该回退到刚更新的 B，而不是更早的 A。
+    captured: list[int] | None = None
+
+    def _capture() -> None:
+        nonlocal captured
+        captured = engine._resolve_session_kb_scope(session_id)
+
+    with engine.scoped_knowledge_bases(session_id, None, resume=True):
+        _capture()
+    assert captured == [2]
+
+
 def test_engine_delete_session_clears_retained_kb_scopes(tmp_path: Path) -> None:
     """删掉会话要把 _active_kb_scopes/_last_kb_scopes 里这个 session 的残留一起清掉，
     否则「用过 @知识库 -> 删会话」反复发生会让这两个进程级字典无限堆 dead session id。
