@@ -1739,6 +1739,24 @@ class PublishService:
                         item.update(managed_item)
                     continue
                 if item is None:
+                    # 从没被 blade-os 确认过部署成功——只有真正上传成功后的记账调用
+                    # 才会写 deployment_id，deploy_to_blade_os() 打包前的"预留"调用
+                    # 从不写。首次发布上传失败（或归档校验失败）会留下这么一条记录
+                    # （short_id 已经分配、但从未真正上传成功），不该被下面这段逻辑
+                    # 当成"曾经部署过、现在下线了"渲染成一个幽灵应用给用户看——用户
+                    # 视角里这根本不是一个存在过的应用。不清理这条记录本身无害：
+                    # 同一个 service_key 下次重新发布会直接复用它（ensure_app() 的
+                    # create-or-update 语义），不会越攒越多。
+                    #
+                    # 但必须同时满足"确认查过 blade-os 最新状态、它也确实不认识这个
+                    # 服务"（managed_refresh_succeeded）才能这样判断：上传其实成功了、
+                    # 只是本地记账那一步（写 deployment_id）异常或进程重启没跑完，这种
+                    # 情况下服务在 blade-os 那边是真实存在的，如果这次 list_apps() 恰好
+                    # 又连不上 blade-os 确认实时状态（managed_refresh_succeeded 为
+                    # False），不能猜它是孤儿——那样会把一个真实应用当幽灵藏起来，
+                    # 比原来"退回本地缓存数据展示"的兜底行为更差。
+                    if not analytics.get("deployment_id") and managed_refresh_succeeded:
+                        continue
                     if managed_refresh_succeeded and analytics.get("status") != "deleted":
                         try:
                             marked = get_analytics_store().mark_deleted_if_unchanged(

@@ -1776,7 +1776,7 @@ async def test_list_apps_preserves_confirmed_deletion_during_later_outage(
     service_key = f"app/{generate_os_app_id('s1', 'x')}"
     analytics.ensure_app(
         service_key=service_key, owner_id="u1", session_id="s1", app_name="x",
-        service_url="http://old.example/", status="running", enabled=True,
+        deployment_id="svc-old", service_url="http://old.example/", status="running", enabled=True,
     )
     blade_os = _FakeBladeOsClient(configured=True)
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
@@ -1805,7 +1805,7 @@ async def test_list_apps_falls_back_to_stored_blade_os_state_when_refresh_fails(
     service_key = f"app/{generate_os_app_id('s1', 'x')}"
     analytics.ensure_app(
         service_key=service_key, owner_id="u1", session_id="s1", app_name="x",
-        service_url="http://stored.example/", status="running", enabled=True,
+        deployment_id="svc-stored", service_url="http://stored.example/", status="running", enabled=True,
     )
     blade_os = _FakeBladeOsClient(configured=True)
     blade_os.list_deployments_ok = False
@@ -1832,7 +1832,7 @@ async def test_list_apps_keeps_deleted_blade_os_analytics_history(
     analytics = AnalyticsStore(tmp_path / "analytics.db")
     analytics.ensure_app(
         service_key=f"app/{generate_os_app_id('s1', 'x')}", owner_id="u1",
-        session_id="s1", app_name="x", enabled=True,
+        session_id="s1", app_name="x", deployment_id="svc-hist", enabled=True,
     )
     monkeypatch.setattr(deps_module, "_analytics_store", analytics)
     service = PublishService(
@@ -1916,6 +1916,102 @@ async def test_deploy_to_blade_os_preserves_analytics_when_redeploy_upload_fails
     row = analytics.get_by_service_key(service_key, "u1")
     assert row is not None
     assert row.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_leaves_orphan_reservation_on_first_upload_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """跟上一个测试相反的场景：这次调用之前没有已存在的行（第一次发布），
+    上传给 blade-os 失败时，ensure_app() 刚创建的这条记录不做任何清理——留着
+    完全无害：它从没被写过 deployment_id（只有上传成功后的记账调用才会写），
+    list_apps() 靠这个字段过滤掉这类"预留了 short_id、但从没真正部署成功"的
+    记录，不会渲染成一个幽灵应用给用户看（见 list_apps_hides_never_deployed_
+    reservation 那个测试）；同一个 service_key 下次重新发布还会直接复用这行。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = "app/app-1"
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.upload_ok = False
+    _configure_public_agent_endpoint(tmp_path, monkeypatch)
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    assert analytics.get_by_service_key(service_key, "u1") is None
+    with pytest.raises(PublishError, match="上传失败"):
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+
+    row = analytics.get_by_service_key(service_key, "u1")
+    assert row is not None
+    assert row.deployment_id is None
+
+
+@pytest.mark.asyncio
+async def test_list_apps_hides_never_deployed_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """list_apps() 不能把"预留了 short_id、但从没被 blade-os 确认部署成功"的
+    记录渲染成一个幽灵应用——判断依据是 deployment_id 是否为空，只有真正上传
+    成功后的记账调用才会写它，预留调用从不写，这个信号本身没有竞态窗口。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    analytics.ensure_app(
+        service_key="app/app-1", owner_id="u1", session_id="s1", app_name="x",
+    )
+    blade_os = _FakeBladeOsClient(configured=True)  # 空的 deployments，blade-os 也不认识它
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    items = await service.list_apps(user_id="u1")
+
+    assert items == []
+
+
+@pytest.mark.asyncio
+async def test_list_apps_shows_stored_state_when_refresh_unavailable_even_without_deployment_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """跟上一个测试的关键区别：这次查不到 blade-os 的实时状态
+    （list_deployments_ok=False）。这种情况下即便本地也没有 deployment_id，
+    也不能当成孤儿隐藏掉——有可能上传其实成功了，只是本地记账那一步（写
+    deployment_id）异常或进程重启没跑完，服务在 blade-os 那边是真实存在的；
+    没查到"blade-os 确实不认识它"这个确认信号之前，只能退回本地缓存数据
+    展示，不能猜（Codex review 指出的真问题）。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    analytics.ensure_app(
+        service_key="app/app-1", owner_id="u1", session_id="s1", app_name="x",
+        service_url="http://127.0.0.1:25100/", status="running",
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.list_deployments_ok = False  # 查不到 blade-os 实时状态
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    items = await service.list_apps(user_id="u1")
+
+    assert len(items) == 1
+    assert items[0]["url"] == "http://127.0.0.1:25100/"
+    assert items[0]["status"] == "running"
 
 
 @pytest.mark.asyncio
