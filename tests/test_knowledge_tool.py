@@ -9,6 +9,7 @@ import respx
 
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.knowledge_base import (
+    MAX_QUERY_CHARS,
     KnowledgeBaseError,
     KnowledgeHit,
     build_search_tool_output,
@@ -297,6 +298,41 @@ def test_turn_note_lists_selected_kbs_and_escaped_hits() -> None:
     assert "失败" in failed and "超时" in failed
     empty = build_turn_note(kb_ids=[3], query="毛利率", hits=[])
     assert "没有命中" in empty
+
+
+def test_turn_note_bounds_echoed_query_to_avoid_duplicating_huge_pastes() -> None:
+    """粘贴一段很长的文字 + @知识库时，说明里引用的"用户原话"要跟实际发给 Hub
+    的检索词一样截断，不能把整段原文再抄一遍进上下文——消息本身随后还会完整
+    附一次，不截断就是平白把一段很长的文字在上下文里重复一份。"""
+    long_query = "毛" * (MAX_QUERY_CHARS + 500)
+
+    empty = build_turn_note(kb_ids=[3], query=long_query, hits=[])
+    assert "毛" * MAX_QUERY_CHARS in empty
+    assert "毛" * (MAX_QUERY_CHARS + 1) not in empty
+    assert "…" in empty
+
+    hits = [
+        KnowledgeHit(
+            chunk_id=1,
+            kb_id=3,
+            kb_name="季度报告库",
+            doc_id=1,
+            title="a.pdf",
+            path="a.pdf",
+            score=1.0,
+            text="正文",
+        )
+    ]
+    with_hits = build_turn_note(kb_ids=[3], query=long_query, hits=hits)
+    assert "毛" * MAX_QUERY_CHARS in with_hits
+    assert "毛" * (MAX_QUERY_CHARS + 1) not in with_hits
+    assert "…" in with_hits
+
+    # 没超过上限就原样引用，不加省略号。
+    short_query = "毛利率"
+    short_note = build_turn_note(kb_ids=[3], query=short_query, hits=[])
+    assert "「毛利率」" in short_note
+    assert "…" not in short_note
 
 
 def test_malformed_hub_response_is_an_error_not_empty_results() -> None:

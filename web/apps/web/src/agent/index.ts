@@ -276,6 +276,7 @@ export type { SkillSuggestionItem } from "./components/chat/extensions/skill-men
 export { getSkillSuggestions, getSlashSuggestions } from "./lib/skill-suggestions"
 export type { SkillMentionAvailability } from "./lib/chat"
 export {
+  buildEditorDocumentWithKbMentions,
   collectKbMentions,
   findLeadingSkillMention,
   serializeEditorContent,

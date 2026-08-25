@@ -53,10 +53,11 @@ import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
 import { getSlashSuggestions } from "../../lib/skill-suggestions"
 import {
+  buildEditorDocumentWithKbMentions,
   collectKbMentions,
   findLeadingSkillMention,
   serializeEditorContent,
-  type EditorJSON,
+  type KbMentionRef,
 } from "../../lib/composer-content"
 import {
   toKbSuggestionItems,
@@ -250,17 +251,11 @@ function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
 }
 
-function buildPlainTextDocument(text: string): EditorJSON {
-  return {
-    type: "doc",
-    content: text.split("\n").map((line) => ({
-      type: "paragraph",
-      content: line ? [{ type: "text", text: line }] : [],
-    })),
-  }
-}
-
-function replaceEditorText(editor: TiptapEditor | null, text: string) {
+function replaceEditorText(
+  editor: TiptapEditor | null,
+  text: string,
+  kbMentions: KbMentionRef[] = [],
+) {
   if (!editor) {
     return
   }
@@ -271,7 +266,7 @@ function replaceEditorText(editor: TiptapEditor | null, text: string) {
     return
   }
 
-  editor.commands.setContent(buildPlainTextDocument(text))
+  editor.commands.setContent(buildEditorDocumentWithKbMentions(text, kbMentions))
   editor.commands.focus("end")
 }
 
@@ -1246,15 +1241,20 @@ export function ChatInput({
           // 打字，菜单就永远空着知识库那组，得关掉重开或改查询词才能看见。
           items: async ({ query }) => {
             const kbPromise = getKbSuggestionItems()
-            const [kbs, files] = await Promise.all([
-              withKbSuggestionTimeout(kbPromise),
-              getFileSuggestionItems(getSessionId(), query).catch(() => []),
-            ])
+            // 文件那路单独起、不等知识库——避免下面「先等知识库超时结论」的
+            // await 把文件候选也拖着一起等（Promise 已经在跑，await 只是稍后
+            // 才去取结果，不影响它何时真正完成）。
+            const filesPromise = getFileSuggestionItems(getSessionId(), query).catch(() => [])
+            const kbs = await withKbSuggestionTimeout(kbPromise)
+            // 超时结论一出来就挂迟到监听，不等 filesPromise 也解决——如果文件
+            // 比知识库慢，迟到监听会被文件那个更慢的 await 一并拖住才挂上，
+            // 知识库真结果可能在监听挂上之前就已经到达并被错过。
             notifyWhenKbSuggestionsArriveLate(kbPromise, kbs, (lateKbs) => {
               if (pendingKbRefreshRef.current?.query === query) {
                 pendingKbRefreshRef.current.applyLateKbs(lateKbs)
               }
             })
+            const files = await filesPromise
             return [...kbs, ...files]
           },
           command: ({ editor: suggestionEditor, props, range }) => {
@@ -1430,7 +1430,7 @@ export function ChatInput({
         },
       }),
     ],
-    content: buildPlainTextDocument(initialInput),
+    content: buildEditorDocumentWithKbMentions(initialInput, []),
     onCreate: ({ editor: editorInstance }) => {
       editorRef.current = editorInstance
       syncEditorState(editorInstance)
@@ -1485,7 +1485,7 @@ export function ChatInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, previousEntry)
+            replaceEditorText(editorRef.current, previousEntry.text, previousEntry.kbMentions)
             return true
           }
 
@@ -1496,7 +1496,7 @@ export function ChatInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, nextEntry)
+            replaceEditorText(editorRef.current, nextEntry.text, nextEntry.kbMentions)
             return true
           }
 
@@ -1748,7 +1748,8 @@ export function ChatInput({
       const json = editor?.getJSON()
       const rawText = serializeEditorContent(json)
       const skill = findLeadingSkillMention(json)
-      const kbIds = collectKbMentions(json).map((item) => item.kbId)
+      const kbMentions = collectKbMentions(json)
+      const kbIds = kbMentions.map((item) => item.kbId)
       const text = skill
         ? transformSlashCommand(skill.skillId, rawText, {
             local: skill.local,
@@ -1914,7 +1915,7 @@ export function ChatInput({
         consumePendingContexts(activeSessionId)
       }
       if (text.trim()) {
-        inputHistory.addEntry(text)
+        inputHistory.addEntry(text, kbMentions)
       }
     } finally {
       submittingRef.current = false

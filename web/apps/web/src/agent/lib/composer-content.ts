@@ -145,3 +145,63 @@ export function collectKbMentions(node: EditorJSON | null | undefined): KbMentio
   visit(node)
   return result
 }
+
+/**
+ * 输入历史（ArrowUp/ArrowDown 召回）只存了序列化后的纯文本——知识库药丸序列化
+ * 成 `@库名` 就是普通文字，`kbId` 早就丢了。召回时如果只是把文字塞回编辑器，
+ * 画面上看着还是 `@库名`，但已经是纯文本、不是真的 kbMention 节点，
+ * `collectKbMentions` 找不到，`kb_search` 就退化成搜全部可见库。
+ *
+ * 这里按文字里 `@库名` 出现的位置，把召回时一并存下来的 `kbMentions` 换回真的
+ * kbMention 节点，其余部分照旧当纯文本——只在能找到对应文字的地方才替换，
+ * 找不到就原样留成文字，不强行拼接、不假装恢复成功。
+ */
+export function buildEditorDocumentWithKbMentions(
+  text: string,
+  kbMentions: readonly KbMentionRef[],
+): EditorJSON {
+  return {
+    type: "doc",
+    content: text.split("\n").map((line) => ({
+      type: "paragraph",
+      content: line ? buildLineContentWithKbMentions(line, kbMentions) : [],
+    })),
+  }
+}
+
+function buildLineContentWithKbMentions(
+  line: string,
+  kbMentions: readonly KbMentionRef[],
+): EditorJSON[] {
+  if (kbMentions.length === 0) {
+    return [{ type: "text", text: line }]
+  }
+  type Match = { start: number; end: number; kbId: number; name: string }
+  const matches: Match[] = []
+  for (const mention of kbMentions) {
+    if (!mention.name) continue
+    const marker = `@${mention.name}`
+    const index = line.indexOf(marker)
+    if (index === -1) continue
+    // 已经被更早的 mention 占用的区间不再重复匹配（比如库名互为子串的极端情况）。
+    if (matches.some((m) => index < m.end && index + marker.length > m.start)) continue
+    matches.push({ start: index, end: index + marker.length, kbId: mention.kbId, name: mention.name })
+  }
+  if (matches.length === 0) {
+    return [{ type: "text", text: line }]
+  }
+  matches.sort((a, b) => a.start - b.start)
+  const content: EditorJSON[] = []
+  let cursor = 0
+  for (const match of matches) {
+    if (match.start > cursor) {
+      content.push({ type: "text", text: line.slice(cursor, match.start) })
+    }
+    content.push({ type: "kbMention", attrs: { kbId: match.kbId, name: match.name } })
+    cursor = match.end
+  }
+  if (cursor < line.length) {
+    content.push({ type: "text", text: line.slice(cursor) })
+  }
+  return content
+}
