@@ -515,20 +515,26 @@ class SkillKernel:
         # 在役记账的 hook 不能被留在半开状态。
         end_balanced = False
 
-        async def _balance_skill_end() -> None:
+        async def _balance_skill_end() -> bool:
+            """返回配平期间是否有取消打进来——调用方必须把它重新抛出去,
+            不能吞掉唯一一次 CancelledError 让 stop_and_wait 里的会话删除挂死。"""
             nonlocal end_balanced
             if end_balanced or hook_runner is None or hook_ctx is None:
                 end_balanced = True
-                return
+                return False
             end_balanced = True
             fut = asyncio.ensure_future(
                 hook_runner.check_skill_end(hook_ctx, skill_name, dict(tool_args), "")
             )
+            interrupted = False
             while not fut.done():  # 取消风暴中也把这次通知发完
-                with contextlib.suppress(asyncio.CancelledError):
+                try:
                     await asyncio.wait({fut})
+                except asyncio.CancelledError:
+                    interrupted = True
             with contextlib.suppress(BaseException):
                 fut.result()
+            return interrupted
 
         try:
             try:
@@ -537,7 +543,8 @@ class SkillKernel:
                 logger.warning(
                     "skill 依赖安装失败: skill=%s, error=%s", requested_skill_id, exc
                 )
-                await _balance_skill_end()
+                if await _balance_skill_end():
+                    raise asyncio.CancelledError
                 return _json_error(
                     f"技能依赖安装失败: "
                     f"{scrub_sandbox_error(str(exc), session_workspace, rt)}"
@@ -567,8 +574,9 @@ class SkillKernel:
                 injections=skill_injections,
                 env=skill_env or None,
             )
-        except BaseException:
-            await _balance_skill_end()
+        except BaseException as exc:
+            if await _balance_skill_end() and not isinstance(exc, asyncio.CancelledError):
+                raise asyncio.CancelledError from exc
             raise
         if hook_runner is not None and hook_ctx is not None:
             # 成功路径的 SkillEnd 也要取消安全:慢 hook 执行途中来一发取消,

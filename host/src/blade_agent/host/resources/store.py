@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -74,9 +75,12 @@ class ResourceStore:
             digest, source = "", "manual"
             if marker.is_file():
                 try:
-                    meta = json.loads(marker.read_text("utf-8"))
-                    digest = str(meta.get("digest") or "")
-                    source = str(meta.get("source") or "manual")
+                    # marker 位于沙盒可写树:项目代码能改写它,读前必须按字节封顶,
+                    # 否则每次 list() 都在事件循环上解析攻击者可控大小的文件
+                    if marker.stat().st_size <= LIMITS.marker_bytes:
+                        meta = json.loads(marker.read_text("utf-8"))
+                        digest = str(meta.get("digest") or "")
+                        source = str(meta.get("source") or "manual")
                 except (OSError, ValueError, RecursionError):
                     pass
             out.append(Installed(kind, p.name, digest, source, p))
@@ -146,6 +150,8 @@ class ResourceStore:
                 if projected:
                     self._restore_projection(name, proj_old)
                 raise
+            if projected:
+                self._txn_path(name).unlink(missing_ok=True)  # 两半都换完,事务闭合
             if proj_old is not None:
                 shutil.rmtree(proj_old, ignore_errors=True)
         except BaseException:
@@ -157,6 +163,13 @@ class ResourceStore:
         if kind == "plugins":
             self._unproject_plugin(name)
         shutil.rmtree(self.dir(kind, name), ignore_errors=True)
+        # 账号级缓存一并驱逐:每类只装 12 个,但装了又卸的名字各留 200MiB 缓存
+        # 会无界累积;重装同 digest 的代价只是再下载一次
+        self.cache_evict(kind, name)
+
+    def cache_evict(self, kind: str, name: str) -> None:
+        if kind in KINDS and _SAFE_SEGMENT_RE.fullmatch(name):
+            shutil.rmtree(self.cache_root / kind / name, ignore_errors=True)
 
     @staticmethod
     def _swap_in(tmp: Path, target: Path) -> None:
@@ -177,6 +190,23 @@ class ResourceStore:
 
     def cleanup_stray(self) -> int:
         n = 0
+        # 未闭合的插件安装事务先处理:崩在"投影已换新、包还没换"的窗口时,
+        # 把投影退回哨兵记下的旧版(与未动的包配对);必须先于通用 .old 清扫,
+        # 否则那条"target 存在 → 删 .old"的规则会把唯一的旧投影删掉。
+        skills = self.skill_root()
+        if skills.is_dir():
+            for txn in list(skills.glob(".*.txn")):
+                plugin = txn.name[1:-len(".txn")]
+                old_name = ""
+                with contextlib.suppress(OSError):
+                    old_name = txn.read_text("utf-8").strip()
+                ns = skills / plugin
+                old = skills / old_name if old_name else None
+                shutil.rmtree(ns, ignore_errors=True)
+                if old is not None and old.is_dir():
+                    old.replace(ns)
+                txn.unlink(missing_ok=True)
+                n += 1
         # skills 投影目录与三类资源目录同一套 stage/swap 约定,一并清扫/恢复
         for base in [self.root / kind for kind in KINDS] + [self.skill_root()]:
             if not base.is_dir():
@@ -239,22 +269,29 @@ class ResourceStore:
                     "utf-8",
                 )
             (tmp / OWNER_MARKER).write_text(plugin, "utf-8")
-            # 保留旧投影(返回给调用方):包交换成功前不能丢——见 install() 的回滚
+            # 保留旧投影(返回给调用方):包交换成功前不能丢——见 install() 的回滚。
+            # 换入前先写事务哨兵:进程若崩在"投影已换新、包还没换"的窗口,
+            # cleanup_stray 靠它把投影退回旧版,与未动的包配对(否则新技能配旧包)。
             old = ns.parent / f".{plugin}.{uuid.uuid4().hex}.old"
             moved = False
             if ns.exists():
                 ns.replace(old)
                 moved = True
+            self._txn_path(plugin).write_text(old.name if moved else "", "utf-8")
             try:
                 tmp.replace(ns)
             except BaseException:
                 if moved and old.exists() and not ns.exists():
                     old.replace(ns)
+                self._txn_path(plugin).unlink(missing_ok=True)
                 raise
             return old if moved else None
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
+
+    def _txn_path(self, plugin: str) -> Path:
+        return self.skill_root() / f".{plugin}.txn"
 
     def _restore_projection(self, plugin: str, old: Path | None) -> None:
         """包交换失败:丢掉刚换入的新投影,把旧投影(如有)换回去。"""
@@ -262,6 +299,7 @@ class ResourceStore:
         shutil.rmtree(ns, ignore_errors=True)
         if old is not None and old.exists():
             old.replace(ns)
+        self._txn_path(plugin).unlink(missing_ok=True)
 
     def _unproject_plugin(self, plugin: str) -> None:
         ns = self.skill_root() / plugin

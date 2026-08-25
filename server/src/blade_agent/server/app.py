@@ -289,6 +289,24 @@ async def _run_startup_archive_tmp_cleanup() -> None:
         logger.debug("archive tmp cleanup in background failed (non-fatal)", exc_info=True)
 
 
+async def _run_startup_workflow_snapshot_reap() -> None:
+    """启动清扫所有会话的孤儿 .run-* 运行快照(可达 200MiB/个)。
+
+    对账触发的回收只覆盖之后还有活动的会话;运行中崩掉、此后只被保留/查看的
+    会话得靠这里,不然一会话一残留累积到显式删除才释放。
+    """
+    try:
+        engine = get_engine()
+        for info in engine.session_manager.index.list_all():
+            try:
+                await engine.resources.reap_orphan_snapshots(info.session_id)
+            except Exception:  # noqa: BLE001 — 单会话失败不拦其余
+                logger.debug("workflow snapshot reap failed: %s", info.session_id, exc_info=True)
+        logger.info("startup background workflow snapshot reap finished")
+    except Exception:
+        logger.debug("workflow snapshot reap in background failed (non-fatal)", exc_info=True)
+
+
 async def _run_startup_agent_board_recovery() -> None:
     try:
         from .routes._agent_board_task_runs import recover_task_runs
@@ -621,6 +639,9 @@ def create_app(
         startup_archive_tmp_cleanup_task = asyncio.create_task(
             _run_startup_archive_tmp_cleanup()
         )
+        startup_workflow_snapshot_reap_task = asyncio.create_task(
+            _run_startup_workflow_snapshot_reap()
+        )
         startup_agent_board_recovery_task = asyncio.create_task(
             _run_startup_agent_board_recovery()
         )
@@ -696,6 +717,11 @@ def create_app(
             startup_archive_tmp_cleanup_task.cancel()
             try:
                 await startup_archive_tmp_cleanup_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            startup_workflow_snapshot_reap_task.cancel()
+            try:
+                await startup_workflow_snapshot_reap_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             startup_agent_board_recovery_task.cancel()
