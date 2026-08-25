@@ -16,7 +16,7 @@ import {
   SkillMention,
   fileMentionSuggestionKey,
   formatFileSize,
-  getSkillSuggestions,
+  getSlashSuggestions,
   getUserHomeSuggestionItems,
   skillDisplayName,
   skillMentionSuggestionKey,
@@ -34,6 +34,7 @@ import {
   type SkillSuggestionItem,
   useGlobalSkillStats,
   useInputHistory,
+  workflowRunText,
   useModelConfig,
   usePreferredModel,
   useReasoningLevelPreference,
@@ -393,9 +394,13 @@ export function HomeInput({
           char: "/",
           pluginKey: skillMentionSuggestionKey,
           // 首页没有会话：空查询列本机可用技能，有查询词才搜 Blade Hub。
-          items: ({ query }) => getSkillSuggestions(query, { sessionId: null }),
+          items: ({ query }) => getSlashSuggestions(query, { sessionId: null }),
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as SkillSuggestionItem
+            if (item.type === "workflow") {
+              suggestionEditor.chain().focus().insertContentAt(range, [{ type: "text", text: `${workflowRunText(item)} ` }]).run()
+              return
+            }
             if (item.type !== "skill") {
               return
             }

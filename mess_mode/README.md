@@ -96,6 +96,8 @@ mess_mode/examples/docker-compose.mess.yaml
 services:
   ba-nginx:
     image: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:mess-dev
+    environment:
+      BLADE_AGENT_HEALTHCHECK_URL: http://127.0.0.1:80/api/health
     command:
       - sh
       - -c

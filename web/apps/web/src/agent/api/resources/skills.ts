@@ -28,6 +28,13 @@ export interface InstalledRegistrySkill {
   has_tools?: boolean
 }
 
+export interface WorkflowSummary {
+  name: string
+  display_name?: string | null
+  description?: string | null
+  kind?: string
+}
+
 export class SkillsResource {
   constructor(private client: BladeClient) {}
 
@@ -37,6 +44,16 @@ export class SkillsResource {
 
   listInstalledRegistrySkills(init?: RequestInit): Promise<InstalledRegistrySkill[]> {
     return this.client.jsonFromInit("/api/skills/installed", init)
+  }
+
+  /** 会话已安装的工作流(本地资源仓,不等 Hub);供 / 菜单。 */
+  listSessionWorkflows(sessionId: string, init?: RequestInit): Promise<{ workflows: WorkflowSummary[] }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/workflows`, init)
+  }
+
+  /** 首页(无会话):Hub 上已安装的工作流。 */
+  listWorkflows(init?: RequestInit): Promise<{ workflows: WorkflowSummary[] }> {
+    return this.client.jsonFromInit("/api/workflows", init)
   }
 
   listSessionSkills(sessionId: string, init?: RequestInit): Promise<SkillSummary[]> {

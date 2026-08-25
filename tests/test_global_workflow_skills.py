@@ -16,6 +16,7 @@ EXPECTED_BUILTIN_SKILLS = {
     "user-browser",
     "connect-blade-agent-frontend",
     "develop-skill",
+    "develop-workflow",
     "develop-solution",
     "frontend-design",
     "gis-map-dev",

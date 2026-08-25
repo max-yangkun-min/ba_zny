@@ -1,0 +1,352 @@
+"""ResourceRuntime:引擎持有的唯一入口,把 store / sync / hooks / workflow 装配在一起。
+
+引擎只暴露这个对象;路由、orchestrator、工具提供者都通过它,不再有散落在 mixin 上的方法。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import shlex
+import shutil
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+from blade_agent.core.hooks import HookRunner, LlmRequestHook
+from blade_agent.core.protocols.execution import CommandRunner, FileSystem
+from blade_agent.core.runtime.types import ToolCallContext, ToolResult
+
+from .hooks import SandboxHookExecutor, discover_hook_files
+from .limits import LIMITS
+from .store import ResourceStore
+from .sync import AccountSync
+from .workflow import HARNESS_FILENAME, HARNESS_SOURCE, WorkflowRun, WorkflowRuns, discover_workflows
+
+logger = logging.getLogger(__name__)
+
+SpawnFork = Callable[..., Awaitable[ToolResult]]
+
+
+async def _drain(fut: "asyncio.Future") -> bool:
+    """等一个 future 真正结束,吞掉结果/异常;取消风暴中反复被打断也收敛。
+
+    返回等待期间是否有取消打进来——调用方在收尾完成后必须把取消重新抛出去,
+    不能吞掉它让上层(如正在 stop_and_wait 的会话删除)当成正常完成。
+    """
+    interrupted = False
+    while not fut.done():
+        try:
+            await asyncio.wait({fut})
+        except asyncio.CancelledError:
+            interrupted = True
+    with contextlib.suppress(BaseException):
+        fut.result()
+    return interrupted
+
+
+class ResourceRuntime:
+    def __init__(
+        self,
+        *,
+        runtime_state_dir: Callable[[str], Path],
+        runtime_state_display_path: Callable[[str], Path],
+        execution_runtime: Any,
+        token_for: Callable[[str], Awaitable[str | None]],
+        env_for: Callable[[str], dict[str, str]],
+        spawn_fork: Callable[[Any], Awaitable[ToolResult]],
+        invalidate_skills: Callable[[Path], None] | None = None,
+        on_change: Callable[[str, str, str, str], Awaitable[None]] | None = None,
+        is_daemon_session: Callable[[str], bool] | None = None,
+    ) -> None:
+        self._runtime_state_dir = runtime_state_dir
+        self._display_path = runtime_state_display_path
+        self._execution_runtime = execution_runtime
+        self._is_daemon_session = is_daemon_session or (lambda session_id: False)
+        self._token_for = token_for
+        self._env_for = env_for
+        self._spawn_fork = spawn_fork
+        self._invalidate_skills = invalidate_skills
+        self._on_change = on_change
+        self.runs = WorkflowRuns()
+
+        async def _changed(session_id: str, kind: str, name: str, action: str) -> None:
+            if self._invalidate_skills is not None:
+                self._invalidate_skills(self.store_for(session_id).skill_root())
+            if self._on_change is not None:
+                await self._on_change(session_id, kind, name, action)
+
+        self.sync = AccountSync(
+            self.store_for, token_for, on_change=_changed,
+            pre_reconcile=self.reap_orphan_snapshots,
+        )
+
+    def set_on_change(self, cb: Callable[[str, str, str, str], Awaitable[None]] | None) -> None:
+        """组合层追加变更回调(如 Server 把插件投影同步到 daemon 会话的技能树)。"""
+        self._on_change = cb
+
+    # ------------------------------------------------------------ 存储
+
+    def store_for(self, session_id: str) -> ResourceStore:
+        root = self._runtime_state_dir(session_id)
+        # 用户会话:<home>/.blade/runtime/<sid> → 缓存放 <home>/.blade/registry-cache
+        blade_dir = root.parent.parent if root.parent.name == "runtime" else root.parent
+        return ResourceStore(root, blade_dir / "registry-cache")
+
+    async def reap_orphan_snapshots(self, session_id: str) -> None:
+        """回收崩溃遗留的 .run-* 运行快照(可达 200MiB/个),放过仍在册的 run。
+
+        由每轮对账在 Hub 请求前调用——仅"被查看/保留"从不再跑工作流的会话,
+        崩一次的残留也会在下一次同步时清掉,不必等下一次运行。
+        """
+        store = self.store_for(session_id)
+        base = store.root / "workflows"
+        if not base.is_dir():
+            return
+        async with self.sync.state(session_id).store_lock:
+            # 活跃集必须在锁内取:锁外快照的话,一个刚拿锁建完快照又放锁的新 run
+            # 不在集合里,会被本次清扫误删,工作流跑到一半 cd/import 全断
+            active = {f".run-{r.run_id}" for r in self.runs.for_session(session_id)}
+
+            def _reap() -> None:
+                for p in base.iterdir():
+                    if p.is_dir() and p.name.startswith(".run-") and p.name not in active:
+                        shutil.rmtree(p, ignore_errors=True)
+
+            await asyncio.to_thread(_reap)
+
+    def list_workflows(self, session_id: str) -> list[dict[str, Any]]:
+        if self._is_daemon_session(session_id):
+            # run_workflow 对 daemon 会话一律拒绝(§3.6):/ 菜单不能把一个
+            # 发出去必失败的能力摆给用户选
+            return []
+        return [
+            {"name": w.name, "display_name": w.display_name, "description": w.description, "kind": w.kind}
+            for w in discover_workflows(self.store_for(session_id))
+        ]
+
+    # ------------------------------------------------------------ hooks
+
+    def hook_runner_for(
+        self,
+        session_id: str,
+        cwd: "str | Callable[[], str]",
+        llm_request_hooks: list[LlmRequestHook] | None = None,
+    ) -> HookRunner | None:
+        """已安装 hook + 会话运行时执行器;拿不到运行时 → 只保留 llm hooks(不回退本地进程)。"""
+        configs = discover_hook_files(self.store_for(session_id))
+        executor = None
+        if configs and isinstance(self._execution_runtime, CommandRunner):
+            executor = SandboxHookExecutor(self._execution_runtime, cwd, self._env_for(session_id))
+        elif configs:
+            logger.warning("会话 %s 无可用运行时,%d 个 hook 本轮不执行", session_id, len(configs))
+            configs = []
+        if not configs and not llm_request_hooks:
+            return None
+        return HookRunner(
+            [],
+            settings_payloads=configs,  # 已验证快照直传,不给 TOCTOU 二次读窗口
+            llm_request_hooks=llm_request_hooks,
+            command_executor=executor,
+            event_budget_seconds=LIMITS.hook_event_budget_seconds,
+            # 安装包是外部内容:只放行 command(在会话运行时里执行);python 类型
+            # 会在本进程 import 执行,对外部内容开放等于任意代码执行。
+            allowed_entry_types=frozenset({"command"}),
+        )
+
+    # ------------------------------------------------------------ workflow
+
+    async def run_workflow(self, name: str, context: ToolCallContext) -> ToolResult:
+        session_id = context.session_id
+        if self._is_daemon_session(session_id):
+            # harness 的 cd 目标是沙盒容器约定路径(见 _display_path/CONTAINER_AGENT_HOME),
+            # daemon 会话跑在用户自己电脑上没有这个挂载——物化到 daemon 是后续工作(设计 §3.6),
+            # 现在明确拒绝好过留一个 "cd: No such file or directory" 的内部路径泄漏。
+            return ToolResult(output="工作流暂不支持在本地电脑(daemon)会话里运行,请在沙盒会话里使用", is_error=True)
+        store = self.store_for(session_id)
+        info = next((w for w in discover_workflows(store) if w.name == name), None)
+        if info is None:
+            # 可能刚在 Hub 装上还没同步:给后台同步一个有界的机会(≤5s),
+            # 不把 Hub 的完整超时(20s+逐包下载)搬进用户等待路径——超时/失败
+            # 都返回可重试提示,同步继续在后台走。
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(self._ensure_synced(session_id)), timeout=5)
+            info = next((w for w in discover_workflows(store) if w.name == name), None)
+        if info is None:
+            names = ", ".join(w.name for w in discover_workflows(store)) or "(无)"
+            return ToolResult(
+                output=f"工作流「{name}」尚未同步到本地。已安装: {names}。若刚在 Hub 安装,请稍候几秒重试。",
+                is_error=True,
+            )
+        runtime = self._execution_runtime
+        if not isinstance(runtime, CommandRunner):
+            return ToolResult(output="当前运行时不支持执行工作流", is_error=True)
+
+        run = self.runs.start(session_id, name, context.tool_call_id)
+        run.context = context  # fork 回调复用同一工具调用上下文
+        run.task = asyncio.current_task()  # 会话删除先取消并等本任务走完取消收尾
+        # 每次运行从不可变快照执行:后台对账可能在长工作流运行中途对
+        # workflows/<name> 做换目录/删除,main.py 跑到一半 import/读文件就断了。
+        snapshot = info.path.parent / f".run-{run.run_id}"
+
+        def _make_snapshot() -> None:
+            # symlinks=False 会在 host 进程里跟随链接——沙盒代码在可写包里放一条
+            # 指向 /etc/shadow 的绝对链,host 就把宿主文件拷进快照再挂回沙盒。
+            # 忽略所有符号链接:快照只收普通文件/目录。
+            def _no_symlinks(src: str, names: list[str]) -> list[str]:
+                return [n for n in names if (Path(src) / n).is_symlink()]
+
+            shutil.copytree(info.path, snapshot, symlinks=False, ignore=_no_symlinks)
+            (snapshot / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
+
+        # 大包(上限 200MiB/500 文件)的复制/清理都下线程,不卡共享事件循环。
+        # 复制期间持磁盘变更窄锁(store_lock):对账不能在 copytree 走到一半时换目录/
+        # 删除;但不能用横跨整轮对账(含 Hub 网络 IO)的会话锁,否则本地工作流要陪
+        # Hub 慢请求白等 20s+。
+        def _reap_orphan_snapshots() -> None:
+            # 进程崩溃/重启会留下没人认领的 .run-*(可达 200MiB):起跑前顺手回收,
+            # 只放过仍在注册表里的活跃 run
+            active = {f".run-{r.run_id}" for r in self.runs.for_session(session_id)}
+            base = info.path.parent
+            for p in base.iterdir():
+                if p.is_dir() and p.name.startswith(".run-") and p.name not in active:
+                    shutil.rmtree(p, ignore_errors=True)
+
+        async def _copy_under_sync_lock() -> None:
+            async with self.sync.state(session_id).store_lock:
+                await asyncio.to_thread(_reap_orphan_snapshots)
+                await asyncio.to_thread(_make_snapshot)
+
+        snap_fut = asyncio.ensure_future(_copy_under_sync_lock())
+        try:
+            await asyncio.shield(snap_fut)
+        except asyncio.CancelledError:
+            # 复制中被取消:线程掐不断,必须等它跑完再清目录、结账 run,
+            # 否则 .run-* 会在会话删除之后才"长出来",run 也永远留在运行表里
+            await _drain(snap_fut)
+            await run.finalize("cancelled")
+            self.runs.finish(run)
+            await _drain(asyncio.ensure_future(asyncio.to_thread(shutil.rmtree, snapshot, True)))
+            raise
+        except OSError as exc:
+            self.runs.finish(run)
+            await asyncio.to_thread(shutil.rmtree, snapshot, True)
+            return ToolResult(output=f"工作流「{name}」快照失败: {exc}", is_error=True)
+        display_dir = self._display_path(session_id) / "workflows" / snapshot.name
+        env = {**self._env_for(session_id), "BLADE_WORKFLOW_RUN_ID": run.run_id}
+        # 快照目录进 PYTHONPATH 是为了 import harness;管理员/用户配置的 PYTHONPATH
+        # 不能被顶掉——前置拼接(沙盒是 POSIX,分隔符固定 ":")
+        configured = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = str(display_dir) + (f":{configured}" if configured else "")
+        command = f"cd {shlex.quote(str(display_dir))} && python3 main.py"
+
+        async def _settle(status: str) -> None:
+            """收尾三件套(finalize+注销+删快照)整体防取消:run_command 返回之后
+            任何一步被 CancelledError 打断,run 都会以 running 状态永远留在注册表里,
+            run_id 还能继续接受 agents:run 回调。"""
+            await run.finalize(status)
+            self.runs.finish(run)
+            await asyncio.to_thread(shutil.rmtree, snapshot, True)
+
+        try:
+            result = await runtime.run_command(
+                command, cwd=context.cwd, timeout=LIMITS.workflow_timeout_seconds, env=env
+            )
+        except asyncio.CancelledError:
+            await _drain(asyncio.ensure_future(_settle("cancelled")))
+            raise
+        except Exception as exc:  # noqa: BLE001 — 运行时异常也要走 finalize
+            if await _drain(asyncio.ensure_future(_settle("error"))):
+                raise asyncio.CancelledError  # 收尾期间到达的取消不能被吞成正常返回
+            return ToolResult(output=f"工作流「{name}」执行异常: {exc}", is_error=True)
+        status = "done" if result.exit_code == 0 else "error"
+        if await _drain(asyncio.ensure_future(_settle(status))):
+            # 收尾期间会话删除已发起取消:不能返回"已完成"让 agent loop 继续发工具,
+            # 把 stop_and_wait 里的删除流程晾着
+            raise asyncio.CancelledError
+        output = (result.output or "").strip()
+        tail = output[-4000:]
+        if result.exit_code != 0:
+            return ToolResult(output=f"工作流「{name}」失败 (exit {result.exit_code})。\n{tail}", is_error=True)
+        return ToolResult(output=f"工作流「{name}」已完成。\n{tail}", metadata={"workflow_run_id": run.run_id})
+
+    async def _ensure_synced(self, session_id: str) -> None:
+        await self.sync.run_now(session_id)
+
+    async def run_workflow_agent(
+        self,
+        run_id: str,
+        *,
+        session_id: str,
+        prompt: str,
+        description: str,
+        skill: str | None,
+        max_turns: int,
+    ) -> ToolResult:
+        """``blade agent run`` 回调:以本次工作流的工具调用为锚点派一个子智能体。
+
+        run_id 只有 48 位随机性,但不能只靠猜不中当防线:调用方的 session_id(路由已
+        验证过 owner)必须与 run 归属的 session 一致,否则一个用户名下的另一个会话
+        (或任何拿到别处 run_id 的会话)就能借这个回调在别的会话上下文里派子智能体。
+        """
+        from blade_agent.host.tool_host.fork import ForkRequest
+
+        run = self.runs.get(run_id)
+        if run is None or run.session_id != session_id:
+            return ToolResult(output="工作流运行不存在或已结束", is_error=True)
+        if run.forks_started >= LIMITS.workflow_forks_total:
+            return ToolResult(output=f"工作流子智能体累计超过 {LIMITS.workflow_forks_total}", is_error=True)
+        context = run.context
+        assert context is not None  # run_workflow 起跑时已回填,走到这里必有
+        # 排除必须落在真正交给子智能体的注册表上——ForkRequest.exclude_tools 只是
+        # 暂停恢复用的元数据,spawn_fork_agent 直接用 tool_registry 列/调工具。
+        excluded = frozenset({"fork:Agent", "workflow:run", "builtin:AskUserQuestion"})
+        registry = context.tool_registry
+        child_registry = registry
+        if registry is not None and hasattr(registry, "subset"):
+            include = set(registry.provider_names()) - {"fork", "workflow"}
+            child_registry = registry.subset(include_providers=include, exclude_tools=set(excluded))
+        request = ForkRequest(
+            description=description or "工作流步骤",
+            prompt=prompt,
+            context=context,
+            tool_registry=child_registry,
+            max_turns=max(1, min(max_turns, 300)),
+            parent_tool_call_id=run.tool_call_id,
+            # 工作流步骤是无人值守的:AskUserQuestion 会把子智能体挂成 paused,
+            # 而 harness 只认"完成/失败",暂停会被当成功继续跑——直接不给这个工具。
+            exclude_tools=excluded,
+            skill_id=skill or None,
+        )
+        run.forks_started += 1
+        async with run.semaphore:
+            # 取号期间 run 可能已被 finalize(取消/超时):cancel 够不着还在等号的
+            # 回调,靠这里复查终态退出,不然它们会在 run 结束后继续派子智能体。
+            if run.status != "running":
+                return ToolResult(output="工作流已结束,步骤取消", is_error=True)
+            task = asyncio.create_task(self._spawn_fork(request), name=f"workflow-fork:{run_id}")
+            run.register_fork(task)
+            result = await task
+        if result.pause:
+            # 兜底:即便有别的暂停途径,也不能把 paused 当成功回给 harness
+            return ToolResult(output="工作流步骤不支持交互暂停,已按失败处理", is_error=True)
+        return result
+
+    async def cancel_session(self, session_id: str) -> None:
+        await self.runs.cancel_session(session_id)
+        await self.sync.cancel(session_id)
+
+    async def purge_session_meta(self, session_id: str) -> None:
+        """会话删除时清掉 host-only 账本目录——它在挂载 root 的兄弟位置,
+        SessionManager 只删 root,不清的话账本随会话生灭无界累积。"""
+        meta_root = self.store_for(session_id).meta_root
+        await asyncio.to_thread(shutil.rmtree, meta_root, True)
+
+
+def workflow_dir_display(display_root: Path, name: str) -> str:
+    return str(display_root / "workflows" / name)
+
+
+__all__ = ["ResourceRuntime", "WorkflowRun", "json", "FileSystem"]

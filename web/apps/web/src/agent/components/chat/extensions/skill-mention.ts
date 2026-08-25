@@ -29,7 +29,22 @@ export interface SkillSuggestionSkillItem extends SkillOnlySuggestionItem {
   type: "skill"
 }
 
-export type SkillSuggestionItem = SkillSuggestionSkillItem | SkillCommandSuggestionItem
+/** 已安装的工作流:选中后往输入框填「运行工作流 X」,由主智能体调 workflow:run 前台执行。 */
+export interface SkillWorkflowSuggestionItem {
+  type: "workflow"
+  name: string
+  displayName: string
+  description: string
+}
+
+export type SkillSuggestionItem =
+  | SkillSuggestionSkillItem
+  | SkillCommandSuggestionItem
+  | SkillWorkflowSuggestionItem
+
+export function workflowRunText(item: SkillWorkflowSuggestionItem): string {
+  return `运行工作流 ${item.name}`
+}
 
 export const COMMANDS: SkillCommandSuggestionItem[] = [
   {

@@ -154,6 +154,7 @@ class SkillUseService:
         session_skill_mutation: (
             Callable[[str, Callable[[], Any]], Awaitable[Any]] | None
         ) = None,
+        hook_runner_resolver: Callable[[str, str], Any] | None = None,
     ) -> None:
         self._kernel = SkillKernel(
             skill_registry,
@@ -169,6 +170,7 @@ class SkillUseService:
             on_first_skill_use=on_first_skill_use,
             env_resolver=env_resolver,
             builtin_skills=builtin_skills,
+            hook_runner_resolver=hook_runner_resolver,
         )
         self._skill_registry = skill_registry
         self._builtin_skills = list(builtin_skills or [])

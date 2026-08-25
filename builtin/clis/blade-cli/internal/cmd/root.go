@@ -59,6 +59,8 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newCaptureCmd())
 	root.AddCommand(newVersionCmd())
 	root.AddCommand(newDaemonCmd())
+	root.AddCommand(newWorkflowCmd())
+	root.AddCommand(newAgentCmd())
 	return root
 }
 

@@ -1,6 +1,10 @@
-import { listSessionSkills, listSkills, searchSkills } from "../api/skills"
+import { listSessionSkills, listSessionWorkflows, listSkills, listWorkflows, searchSkills } from "../api/skills"
 import type { SkillSearchResult, SkillSummary } from "../schemas/skill"
-import type { SkillSuggestionSkillItem } from "../components/chat/extensions/skill-mention"
+import type {
+  SkillSuggestionItem,
+  SkillSuggestionSkillItem,
+  SkillWorkflowSuggestionItem,
+} from "../components/chat/extensions/skill-mention"
 
 /**
  * `/` 补全菜单的候选来源。首页和会话内共用这一份判定，两处不要各写一份——
@@ -52,6 +56,66 @@ async function getDefaultSuggestions(
   } catch {
     return []
   }
+}
+
+// 每次新的 / 查询作废上一发在飞请求:Hub 不可达时逐键敲字不能堆一摞
+// 各自等满代理超时的孤儿请求(浏览器/服务端/Hub 三层都在白烧)
+let workflowsAbort: AbortController | null = null
+// 上次成功结果的缓存(按 会话/首页 分键):有缓存时本地技能零等待,
+// 刷新在后台走——离线部署里 / 菜单的本地部分不该对网络可见地依赖
+const workflowsCache = new Map<string, SkillWorkflowSuggestionItem[]>()
+
+async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSuggestionItem[]> {
+  workflowsAbort?.abort()
+  const ac = new AbortController()
+  workflowsAbort = ac
+  // 1.5s 预算由本次请求自己的 controller 承担:定时器只 abort 自己这发,
+  // 不碰模块全局引用——过期定时器不能反过来掐掉后来者的请求
+  const timer = setTimeout(() => ac.abort(), 1500)
+  try {
+    const res = sessionId
+      ? await listSessionWorkflows(sessionId, { signal: ac.signal })
+      : await listWorkflows({ signal: ac.signal })
+    const items: SkillWorkflowSuggestionItem[] = res.workflows.map((w) => ({
+      type: "workflow",
+      name: w.name,
+      displayName: w.display_name || w.name,
+      description: w.description || "",
+    }))
+    workflowsCache.set(sessionId ?? "__home__", items)
+    return items
+  } catch {
+    // 失败也进缓存(负缓存):离线部署里只有第一次查询等 1.5s,
+    // 之后本地技能零等待,后台刷新成功会覆盖这个空值
+    workflowsCache.set(sessionId ?? "__home__", [])
+    return []
+  } finally {
+    clearTimeout(timer)
+    if (workflowsAbort === ac) workflowsAbort = null
+  }
+}
+
+/** 技能 + 工作流两类候选;工作流排在技能前面(数量少、意图明确)。 */
+export async function getSlashSuggestions(
+  query: string,
+  options: SkillSuggestionOptions,
+): Promise<SkillSuggestionItem[]> {
+  const q = query.trim().toLowerCase()
+  // 有缓存 → 立即用缓存出菜单,刷新在后台走(本地建议不等网络);
+  // 无缓存 → 首次才等 loadWorkflows 自持的 1.5s 预算。
+  const cached = workflowsCache.get(options.sessionId ?? "__home__")
+  let workflowsP: Promise<SkillWorkflowSuggestionItem[]>
+  if (cached) {
+    void loadWorkflows(options.sessionId)
+    workflowsP = Promise.resolve(cached)
+  } else {
+    workflowsP = loadWorkflows(options.sessionId)
+  }
+  const [workflows, skills] = await Promise.all([workflowsP, getSkillSuggestions(query, options)])
+  const matched = workflows.filter(
+    (w) => !q || w.name.toLowerCase().includes(q) || w.displayName.toLowerCase().includes(q) || w.description.toLowerCase().includes(q),
+  )
+  return [...matched, ...skills]
 }
 
 export async function getSkillSuggestions(
