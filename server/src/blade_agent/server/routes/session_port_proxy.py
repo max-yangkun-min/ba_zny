@@ -342,6 +342,7 @@ async def _forward_http(
 ) -> Response:
     """把请求流式反代到本机 ``port``。上游端口的归属/存在性由调用方先校验。"""
     target = _target_url(port, path, request.url.query)
+    content = None if request.method in {"GET", "HEAD"} else request.stream()
     try:
         req = _client.build_request(
             request.method,
@@ -349,7 +350,7 @@ async def _forward_http(
             headers=_request_headers(
                 request, preserve_public_host=preserve_public_host
             ),
-            content=request.stream(),
+            content=content,
         )
         resp = await _client.send(req, stream=True)
     except httpx.HTTPError as exc:
