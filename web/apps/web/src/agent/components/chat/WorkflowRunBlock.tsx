@@ -35,6 +35,16 @@ function resultText(result: unknown): string {
   return typeof result === "string" ? result.trim() : ""
 }
 
+/** 历史会话没有实时事件(run state 缺失),工作流名从工具参数兜底。 */
+function nameFromArguments(argumentsJson: string): string {
+  try {
+    const name = JSON.parse(argumentsJson)?.name
+    return typeof name === "string" ? name : ""
+  } catch {
+    return ""
+  }
+}
+
 /**
  * 「工作流运行」块:把一次 workflow:run 的执行呈现成一张可折叠卡——
  * 上半时间线(步骤/条件/并行 + wf.log 输出,来自后端流式解析 stdout 推的事件),
@@ -71,7 +81,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   const entries = run?.entries ?? []
   const stepCount = entries.filter((entry) => entry.kind === "step").length || stepLoops.length
   const output = resultText(toolCall.result)
-  const title = run?.name || "工作流"
+  const title = run?.name || nameFromArguments(toolCall.arguments) || "工作流"
 
   const statusSummary = running
     ? `进行中 · ${stepCount} 步`

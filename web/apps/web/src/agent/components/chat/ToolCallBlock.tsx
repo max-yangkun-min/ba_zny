@@ -7,7 +7,7 @@ import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock } from "../../schemas/projection"
 import { useAnswerCallbackStore } from "../../stores/answer-callback-store"
-import { useChatStore } from "../../stores/chat-store"
+import { isWorkflowRunToolName, useChatStore } from "../../stores/chat-store"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import {
@@ -244,8 +244,8 @@ export function ToolCallBlock({
       : (answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input"))
   const resolvedOnAnswer = onAnswer ?? answerCallback
   // 工作流运行:整块换成「工作流运行块」(步骤时间线 + 子智能体卡),不套通用工具外壳。
-  // 用原始 name——formatToolName 会把 "workflow:run" 归一成 "run",normalizedName 认不出。
-  if (toolCall.name === "workflow:run" && resolvedSessionId) {
+  // 用原始 name——线上名是 workflow__run(LLM 层双下划线拼接),formatToolName 认不出。
+  if (isWorkflowRunToolName(toolCall.name) && resolvedSessionId) {
     return <WorkflowRunBlock toolCall={toolCall} sessionId={resolvedSessionId} />
   }
   // Special rendering for AskUserQuestion

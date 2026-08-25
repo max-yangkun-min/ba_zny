@@ -341,6 +341,13 @@ function cachedProjectionToMessage(turn: TurnProjection): ChatMessage | null {
   return message
 }
 
+/** workflow:run 工具在 LLM 线上的实际名字是 `workflow__run`(provider 名与工具名
+ * 过 LLM 层时用双下划线拼接——冒号不合 LLM 工具名规范),内部锚点仍是 `workflow:run`。
+ * 两种都认,别用 formatToolName(它会把两种都归一成认不出的形状)。 */
+export function isWorkflowRunToolName(name: string): boolean {
+  return name === "workflow:run" || name === "workflow__run"
+}
+
 /** 工作流步骤 fork 没有可解析参数的父 Agent 工具调用,描述取自该 loop 的 agent:start
  * 系统通知 metadata.description(与老 #1841 的 loopDescriptionFromTurn 同源)。 */
 function workflowLoopDescription(loopTurns: TurnProjection[]): string {
@@ -373,7 +380,7 @@ function rebuildAgentLoops(
   // 工具),现役配对逻辑认不出会把它整条丢弃——这里单独认出、合成条目喂 AgentLoopBlock。
   // 用原始 name:formatToolName 会把 "workflow:run" 归一成 "run"。
   const workflowRunToolCallIds = new Set(
-    rootToolCalls.filter((toolCall) => toolCall.name === "workflow:run").map((toolCall) => toolCall.id),
+    rootToolCalls.filter((toolCall) => isWorkflowRunToolName(toolCall.name)).map((toolCall) => toolCall.id),
   )
 
   const loops: Record<string, AgentLoopInfo> = {}
