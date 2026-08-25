@@ -8,7 +8,7 @@ import logging
 import time
 import weakref
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import socketio
 
@@ -880,8 +880,11 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 # 本轮 kb_search 的默认范围：新消息按 kb_ids 设置（空则清掉），
                 # 续跑（AskUser 作答）沿用上一条消息的范围。
                 scoped_kb = getattr(engine, "scoped_knowledge_bases", None)
-                kb_scope = (
-                    scoped_kb(session_id, kb_ids, resume=has_resume_payload)
+                kb_scope: contextlib.AbstractContextManager[None] = (
+                    cast(
+                        "contextlib.AbstractContextManager[None]",
+                        scoped_kb(session_id, kb_ids, resume=has_resume_payload),
+                    )
                     if callable(scoped_kb)
                     else contextlib.nullcontext()
                 )
