@@ -60,7 +60,25 @@ describe("buildCitationsFromToolCalls", () => {
     expect(buildCitationsFromToolCalls(calls)).toEqual({})
   })
 
-  it("同一轮多次 kb_search：只用最后一次的结果，编号从这次重新开始", () => {
+  it("同一轮多次 kb_search，编号不冲突时汇总成一份 map（不只看最后一次）", () => {
+    const first = kbSearchCall({
+      id: "t1",
+      hits: [{ n: 1, kb_id: 1, kb_name: "A", title: "旧文档.pdf", path: "旧文档.pdf", text: "旧的" }],
+    })
+    const second = kbSearchCall({
+      id: "t2",
+      hits: [
+        { n: 1, kb_id: 2, kb_name: "B", title: "新文档.pdf", path: "新文档.pdf", text: "新的" },
+        { n: 2, kb_id: 2, kb_name: "B", title: "新文档2.pdf", path: "新文档2.pdf", text: "新的2" },
+      ],
+    })
+    // 两次调用的 n=1 指向不同证据——真冲突，剔除；n=2 只在第二次出现，不冲突，保留。
+    const map = buildCitationsFromToolCalls([first, second])
+    expect(Object.keys(map)).toEqual(["2"])
+    expect(map[2].title).toBe("新文档2.pdf")
+  })
+
+  it("同一编号在不同调用间指向不同证据（真冲突）：宁可不可点，也不给错链接", () => {
     const first = kbSearchCall({
       id: "t1",
       hits: [{ n: 1, kb_id: 1, kb_name: "A", title: "旧文档.pdf", path: "旧文档.pdf", text: "旧的" }],
@@ -70,8 +88,14 @@ describe("buildCitationsFromToolCalls", () => {
       hits: [{ n: 1, kb_id: 2, kb_name: "B", title: "新文档.pdf", path: "新文档.pdf", text: "新的" }],
     })
     const map = buildCitationsFromToolCalls([first, second])
-    expect(Object.keys(map)).toEqual(["1"])
-    expect(map[1].title).toBe("新文档.pdf")
+    expect(map[1]).toBeUndefined()
+  })
+
+  it("同一编号在不同调用间指向完全相同的证据：不算冲突，正常保留", () => {
+    const call = kbSearchCall({})
+    // 模拟同一条命中在这轮里被搜到两次（比如换词重搜命中同一篇文档）。
+    const map = buildCitationsFromToolCalls([call, { ...call, id: "t2" }])
+    expect(map[1]).toMatchObject({ n: 1, title: "Q2.pdf" })
   })
 
   it("结果解析不出 hits（形状不对）时返回空 map，不抛异常", () => {

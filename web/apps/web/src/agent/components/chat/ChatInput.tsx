@@ -1676,6 +1676,14 @@ export function ChatInput({
       const json = editor?.getJSON()
       const text = serializeEditorContent(json)
       if (!text.trim()) return
+      // 追加消息目前不走 kb_ids 这条管线（chat:append 只带纯文本），
+      // 本轮 kb_search 的默认范围早在这轮开始时就锁定了，这里插入的
+      // @知识库只会在文本里留下一句模型当真、后端却不生效的提示，
+      // 比不让插还糟——所以直接挡在发送前，而不是悄悄丢掉 kb_ids。
+      if (collectKbMentions(json).length > 0) {
+        toast.info("回答生成过程中暂不支持 @ 知识库，请等待本轮结束后再提问")
+        return
+      }
       onAppend(text)
       editor?.commands.clearContent()
       return

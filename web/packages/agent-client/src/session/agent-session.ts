@@ -203,6 +203,7 @@ export class AgentSession {
   private replayQueue: Promise<unknown> = Promise.resolve()
   private pendingReplayMessage: MessageContent | null = null
   private pendingReplayMode: string | undefined
+  private pendingReplayKbIds: number[] | undefined
   private recentChatEndAt = 0
   private disposed = false
   private getAppContext: AttachAppOptions["getContext"] | null = null
@@ -403,6 +404,7 @@ export class AgentSession {
     if (!options.replayDecision) {
       this.pendingReplayMessage = content
       this.pendingReplayMode = options.mode
+      this.pendingReplayKbIds = options.kbIds
     }
     const payload = {
       session_id: this.sessionId,
@@ -459,6 +461,7 @@ export class AgentSession {
   ): void {
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
+    this.pendingReplayKbIds = undefined
     this.update((current) => {
       let next = optimisticTurnId
         ? withTurns(
@@ -772,8 +775,10 @@ export class AgentSession {
   _handleReplayMismatch(data: { actual_message?: string; expected_message?: string }): void {
     const message = this.pendingReplayMessage ?? data.actual_message ?? ""
     const mode = this.pendingReplayMode
+    const kbIds = this.pendingReplayKbIds
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
+    this.pendingReplayKbIds = undefined
     const respond = (decision: "keep_replay" | "continue_replay") => {
       void this.runtime
         .emitWithAck(
@@ -783,6 +788,7 @@ export class AgentSession {
             message,
             mode,
             replay_decision: decision,
+            kb_ids: kbIds && kbIds.length > 0 ? kbIds : undefined,
           },
           30_000,
         )
