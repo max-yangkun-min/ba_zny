@@ -1944,6 +1944,40 @@ async def test_list_apps_hides_never_deployed_reservation(
 
 
 @pytest.mark.asyncio
+async def test_list_apps_shows_stored_state_when_refresh_unavailable_even_without_deployment_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """跟上一个测试的关键区别：这次查不到 blade-os 的实时状态
+    （list_deployments_ok=False）。这种情况下即便本地也没有 deployment_id，
+    也不能当成孤儿隐藏掉——有可能上传其实成功了，只是本地记账那一步（写
+    deployment_id）异常或进程重启没跑完，服务在 blade-os 那边是真实存在的；
+    没查到"blade-os 确实不认识它"这个确认信号之前，只能退回本地缓存数据
+    展示，不能猜（Codex review 指出的真问题）。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    analytics.ensure_app(
+        service_key="app/app-1", owner_id="u1", session_id="s1", app_name="x",
+        service_url="http://127.0.0.1:25100/", status="running",
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.list_deployments_ok = False  # 查不到 blade-os 实时状态
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    items = await service.list_apps(user_id="u1")
+
+    assert len(items) == 1
+    assert items[0]["url"] == "http://127.0.0.1:25100/"
+    assert items[0]["status"] == "running"
+
+
+@pytest.mark.asyncio
 async def test_deploy_to_blade_os_skips_analytics_when_archive_has_no_utf8_html(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
