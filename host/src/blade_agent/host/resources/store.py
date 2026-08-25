@@ -71,6 +71,11 @@ class ResourceStore:
         for p in sorted(base.iterdir()):
             if not p.is_dir() or p.name.startswith("."):
                 continue
+            if not _SAFE_SEGMENT_RE.fullmatch(p.name):
+                # 沙盒代码能在可写树里造任意目录名:不合法的名字在列表层就滤掉,
+                # 否则下游 uninstall/dir() 的 _safe_segment 会在对账主循环里抛
+                # PackageError,把每一轮同步(和首轮聊天的有界等待)一起打死
+                continue
             marker = p / MARKER
             digest, source = "", "manual"
             if marker.is_file():
@@ -196,14 +201,25 @@ class ResourceStore:
         skills = self.skill_root()
         if skills.is_dir():
             for txn in list(skills.glob(".*.txn")):
-                plugin = txn.name[1:-len(".txn")]
+                plugin = txn.name[1 : -len(".txn")]
+                # 哨兵在沙盒可写树里,文件名与内容都是对抗性输入:插件名必须是
+                # 合法单段;内容必须精确匹配我们生成的 `.{plugin}.{32hex}.old`
+                # 基名——否则伪造 `../workflows/x` 之类的内容能借恢复流程把
+                # 任意目录搬进 skills 命名空间
+                if not _SAFE_SEGMENT_RE.fullmatch(plugin):
+                    txn.unlink(missing_ok=True)
+                    continue
                 old_name = ""
                 with contextlib.suppress(OSError):
                     old_name = txn.read_text("utf-8").strip()
                 ns = skills / plugin
-                old = skills / old_name if old_name else None
+                old: Path | None = None
+                if old_name and re.fullmatch(rf"\.{re.escape(plugin)}\.[0-9a-f]{{32}}\.old", old_name):
+                    cand = skills / old_name
+                    if cand.parent == skills and cand.is_dir():
+                        old = cand
                 shutil.rmtree(ns, ignore_errors=True)
-                if old is not None and old.is_dir():
+                if old is not None:
                     old.replace(ns)
                 txn.unlink(missing_ok=True)
                 n += 1
