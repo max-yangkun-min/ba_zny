@@ -4,11 +4,17 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
 )
+
+// projectCreateTimeout：目标路径不存在时，服务端要把当前工作目录整棵拷过去
+// （`shutil.copytree`，不排除 node_modules）才返回响应，装了依赖的项目实测
+// 可能远超默认 30s。同 deployUpTimeout 一个量级。
+const projectCreateTimeout = 10 * time.Minute
 
 type createdProject struct {
 	ID            int    `json:"id"`
@@ -54,10 +60,11 @@ func newProjectCreateCmd() *cobra.Command {
 				payload["name"] = projectName
 			}
 			var result createdProject
-			if err := cli.Post(
+			if err := cli.PostWithTimeout(
 				"/api/agent-board/projects/from-session",
 				payload,
 				&result,
+				projectCreateTimeout,
 			); err != nil {
 				return err
 			}
