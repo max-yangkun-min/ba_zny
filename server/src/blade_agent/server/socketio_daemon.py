@@ -70,6 +70,11 @@ def native_pending_request(session_id: str) -> dict[str, Any] | None:
     return _native_pending_requests.get(session_id)
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    """Return ``value`` when it is a dict, otherwise an empty dict."""
+    return value if isinstance(value, dict) else {}
+
+
 def _native_request_detail(value: Any, *, limit: int = 240) -> str:
     """Extract a user-readable detail from a provider approval request."""
     preferred_keys = (
@@ -97,7 +102,7 @@ def _native_request_detail(value: Any, *, limit: int = 240) -> str:
 
 def _native_request_question(method: str, params: dict[str, Any], provider_name: str = "Codex") -> tuple[str, str]:
     """Map a provider request to a concrete question and supporting detail."""
-    item = params.get("item") if isinstance(params.get("item"), dict) else {}
+    item = _as_dict(params.get("item"))
     method_lower = method.lower()
     if "commandexecution" in method_lower:
         question = f"{provider_name} 请求批准执行命令"
@@ -464,7 +469,7 @@ async def _forward_native_event(msg: dict, *, daemon_id: str) -> None:
     bridge = _active_socket_bridges.get(session_id)
     if bridge is not None and payload is not None:
         bridge.on_event(Event(type=event_type, session_id=session_id, payload=payload))
-    if event_type == "llm:response:done":
+    if event_type == "llm:response:done" and payload is not None:
         status = str(payload.get("status") or "completed")
         if status in {"interrupted", "cancelled", "canceled"}:
             _native_turn_status[session_id] = "interrupted"
@@ -486,12 +491,13 @@ def _persist_native_tool_call(session_id: str, payload: dict[str, Any]) -> None:
     call_id = str(payload.get("id") or "")
     if not call_id:
         return
-    function = payload.get("function") if isinstance(payload.get("function"), dict) else {}
+    function = _as_dict(payload.get("function"))
     history = get_engine().session_manager.history_store(session_id)
     if any(
-        isinstance(entry, dict)
-        and isinstance(entry.get("message"), dict)
-        and any(str(call.get("id") or "") == call_id for call in entry["message"].get("tool_calls") or [])
+        any(
+            str(_as_dict(call).get("id") or "") == call_id
+            for call in _as_dict(_as_dict(entry).get("message")).get("tool_calls") or []
+        )
         for entry in history.all_entries()
     ):
         return
@@ -524,10 +530,8 @@ def _persist_native_tool_result(session_id: str, payload: dict[str, Any]) -> Non
     content = str(payload.get("content") or buffered)
     history = get_engine().session_manager.history_store(session_id)
     if any(
-        isinstance(entry, dict)
-        and entry.get("kind") == "tool_result"
-        and isinstance(entry.get("data"), dict)
-        and str(entry["data"].get("tool_call_id") or "") == call_id
+        _as_dict(entry).get("kind") == "tool_result"
+        and str(_as_dict(_as_dict(entry).get("data")).get("tool_call_id") or "") == call_id
         for entry in history.all_entries()
     ):
         return
@@ -555,16 +559,16 @@ async def _forward_native_request(msg: dict, *, daemon_id: str) -> None:
         return
     request_id = msg.get("request_id")
     method = str(msg.get("method") or "")
-    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    params = _as_dict(msg.get("params"))
     if not isinstance(request_id, int) or not method:
         return
     item_id = str(params.get("itemId") or params.get("item_id") or request_id)
-    item = params.get("item") if isinstance(params.get("item"), dict) else {}
+    item = _as_dict(params.get("item"))
     item_id = str(item.get("id") or item_id)
     if not item:
         created = _native_tool_call_payloads.get((session_id, item_id))
         if isinstance(created, dict):
-            function = created.get("function") if isinstance(created.get("function"), dict) else {}
+            function = _as_dict(created.get("function"))
             arguments = function.get("arguments")
             if isinstance(arguments, str):
                 try:

@@ -346,6 +346,17 @@ def _no_agent_board_task_session(
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_native_runtime_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """chat:send/chat:stop 先查会话运行环境绑定；这些用例只跑内置沙盒路径，给个空索引。"""
+    for module in (socketio_chat_handlers, socketio_handlers):
+        monkeypatch.setattr(
+            module,
+            "get_session_runtime_index",
+            lambda: SimpleNamespace(get=lambda _session_id: None),
+        )
+
+
 def test_extract_whatif_user_text_from_canonical_prompt() -> None:
     text = "\n".join(
         [

@@ -654,6 +654,7 @@ function DaemonCard({
   })
 
   return (
+    // biome-ignore lint/a11y/useSemanticElements: 整行可点，行内还嵌了重命名输入框和操作按钮，外层用原生 button 会造成非法嵌套
     <div
       role="button"
       tabIndex={0}

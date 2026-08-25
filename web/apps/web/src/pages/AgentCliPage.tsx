@@ -36,16 +36,6 @@ interface DaemonInstanceListResponse {
   instances: DaemonInstanceSummary[]
 }
 
-interface CliPollResponse {
-  output: string
-  offset: number
-  base: number
-  done: boolean
-  runtime_id?: string | null
-  command?: string | null
-  exit_code?: number | null
-}
-
 interface CliTab {
   runtimeId: string
   sessionId: string
@@ -286,6 +276,7 @@ export function AgentCliPage() {
                   }`}
                 >
                   <span className="max-w-40 truncate">{tab.title}</span>
+                  {/* biome-ignore lint/a11y/useSemanticElements: 关闭键嵌在标签页 <button> 内，再套一层原生 button 是非法嵌套 */}
                   <span
                     role="button"
                     tabIndex={0}
