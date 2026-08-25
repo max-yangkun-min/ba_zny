@@ -332,6 +332,12 @@ class ResourceRuntime:
         await self.runs.cancel_session(session_id)
         await self.sync.cancel(session_id)
 
+    async def purge_session_meta(self, session_id: str) -> None:
+        """会话删除时清掉 host-only 账本目录——它在挂载 root 的兄弟位置,
+        SessionManager 只删 root,不清的话账本随会话生灭无界累积。"""
+        meta_root = self.store_for(session_id).meta_root
+        await asyncio.to_thread(shutil.rmtree, meta_root, True)
+
 
 def workflow_dir_display(display_root: Path, name: str) -> str:
     return str(display_root / "workflows" / name)

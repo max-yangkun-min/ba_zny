@@ -85,6 +85,9 @@ async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSug
     workflowsCache.set(sessionId ?? "__home__", items)
     return items
   } catch {
+    // 失败也进缓存(负缓存):离线部署里只有第一次查询等 1.5s,
+    // 之后本地技能零等待,后台刷新成功会覆盖这个空值
+    workflowsCache.set(sessionId ?? "__home__", [])
     return []
   } finally {
     clearTimeout(timer)

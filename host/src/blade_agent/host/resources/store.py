@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import re
@@ -105,6 +106,22 @@ class ResourceStore:
     def get(self, kind: str, name: str) -> Installed | None:
         return next((i for i in self.list(kind) if i.name == name), None)
 
+    def meta(self, kind: str, name: str) -> dict:
+        """host 侧账本原文(空 dict = 无记录/损坏)。"""
+        p = self._meta_path(kind, name)
+        try:
+            if p.is_file() and p.stat().st_size <= LIMITS.marker_bytes:
+                data = json.loads(p.read_text("utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except (OSError, ValueError, RecursionError):
+            pass
+        return {}
+
+    def quarantine(self, kind: str, name: str) -> None:
+        """内容被篡改:清账本 digest,下轮对账重装干净副本。"""
+        self._meta_path(kind, name).unlink(missing_ok=True)
+
     # ------------------------------------------------------------ 缓存
 
     def _cache_dir(self, kind: str, name: str, digest: str) -> Path:
@@ -144,6 +161,18 @@ class ResourceStore:
         target = self.dir(kind, name)
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.parent / f".{name}.{uuid.uuid4().hex}.tmp"
+        # 首装先写占位账本(source 已定、digest 留空):崩在包交换之后、终写之前
+        # 时 list() 仍认得这是 account 资源(digest 空 → 对账重装自愈)——否则
+        # 缺 meta 的目录会被当成 manual,两个手装保护分支把它永远跳过。
+        # 覆盖安装不动旧账本:失败/崩溃时旧 digest 原样保留(last-good),
+        # 磁盘若已换新则靠 digest 不匹配自愈。
+        placeholder = self._meta_path(kind, name)
+        fresh_meta = not placeholder.exists()
+        if fresh_meta:
+            placeholder.parent.mkdir(parents=True, exist_ok=True)
+            placeholder.write_text(
+                json.dumps({"kind": kind, "name": name, "digest": "", "source": source}), "utf-8"
+            )
         try:
             shutil.copytree(package, tmp, symlinks=False)
             # 插件投影必须在包目录交换之前完成:投影若失败(如包里同时带
@@ -173,14 +202,19 @@ class ResourceStore:
                 shutil.rmtree(proj_old, ignore_errors=True)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
+            if fresh_meta and not target.exists():  # 首装失败:占位账本一并撤销,不留孤儿
+                self._meta_path(kind, name).unlink(missing_ok=True)
             raise
-        # 生命周期账本(digest/source)写在 host-only meta 树,最后落:崩在此前
-        # → digest 空 → 下轮对账重装自愈;沙盒代码摸不到它,伪造/躲卸载无从谈起
+        # 终写账本(host-only,沙盒摸不到):hooks 额外记 hook.json 的内容哈希——
+        # 包内容本身挂载可写,沙盒代码可以改完 hook.json 坐等 digest 命中不重装;
+        # 发现层校验哈希,篡改即隔离并清 digest 触发下轮重装干净副本
+        record: dict = {"kind": kind, "name": name, "digest": digest, "source": source}
+        if kind == "hooks":
+            hook_file = target / "hook.json"
+            if hook_file.is_file():
+                record["sha256"] = hashlib.sha256(hook_file.read_bytes()).hexdigest()
         meta = self._meta_path(kind, name)
-        meta.parent.mkdir(parents=True, exist_ok=True)
-        meta.write_text(
-            json.dumps({"kind": kind, "name": name, "digest": digest, "source": source}), "utf-8"
-        )
+        meta.write_text(json.dumps(record), "utf-8")
         return Installed(kind, name, digest, source, target)
 
     def uninstall(self, kind: str, name: str) -> None:

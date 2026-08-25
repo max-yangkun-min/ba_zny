@@ -776,6 +776,7 @@ class EngineSessionStateMixin:
         resources = getattr(self, "_resources", None)
         if resources is not None:
             await resources.cancel_session(session_id)  # 停在飞的工作流 fork 与后台同步
+            await resources.purge_session_meta(session_id)  # host-only 账本随会话一并清
         self._cleanup_session_state(session_id)
         cleanup_runtime_state = getattr(
             self._execution_runtime,

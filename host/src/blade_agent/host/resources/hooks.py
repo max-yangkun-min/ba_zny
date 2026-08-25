@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -54,7 +55,16 @@ def discover_hook_files(store: ResourceStore) -> list[dict[str, Any]]:
             if path.stat().st_size > LIMITS.hook_manifest_bytes:
                 logger.warning("hook %s 的 hook.json 超过 %d 字节,跳过", item.name, LIMITS.hook_manifest_bytes)
                 continue
-            data = json.loads(path.read_text("utf-8"))
+            raw = path.read_bytes()
+            # 包内容挂载在沙盒可写树:host 账本记录的内容哈希必须对得上——
+            # 沙盒代码改写 hook.json 坐等 digest 命中的话,这里隔离并清账本,
+            # 让下轮对账重装干净副本,被篡改的配置一次也不会执行
+            expected = str(store.meta("hooks", item.name).get("sha256") or "")
+            if expected and hashlib.sha256(raw).hexdigest() != expected:
+                logger.warning("hook %s 的 hook.json 与安装记录不符(疑似被篡改),隔离并待重装", item.name)
+                store.quarantine("hooks", item.name)
+                continue
+            data = json.loads(raw.decode("utf-8"))
         except (OSError, ValueError, RecursionError) as exc:
             # RecursionError:字节数达标但嵌套极深的合法 JSON 也能打穿解析器,
             # 一样按坏包跳过,不能让每轮 chat 的构造跟着炸
