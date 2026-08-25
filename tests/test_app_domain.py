@@ -91,3 +91,19 @@ def test_sandbox_port_from_host_none_without_domain(
 ) -> None:
     monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
     assert app_domain.sandbox_port_from_host("21000-s-test.app.localhost") is None
+
+
+def test_is_app_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "https://apps.example.com:81/")
+    assert app_domain.is_app_host("3000-s1-test.apps.example.com")
+    assert app_domain.is_app_host("My-App-K3M9X2AB.apps.example.com.")
+    # 域名本身、别的域、只是前缀像都不算
+    assert not app_domain.is_app_host("apps.example.com")
+    assert not app_domain.is_app_host("agent.example.com")
+    assert not app_domain.is_app_host("evil-apps.example.com")
+    assert not app_domain.is_app_host("")
+
+
+def test_is_app_host_false_without_domain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    assert not app_domain.is_app_host("x.apps.example.com")

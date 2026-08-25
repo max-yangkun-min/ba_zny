@@ -38,6 +38,7 @@ from blade_agent.host.tool_host._document_reader_config import describe_document
 from blade_agent.services.license_client import close_license_client
 
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
+from .app_domain_guard import AppDomainOriginGuard
 from .auth_setup import close_auth, get_auth, load_auth_config, resolve_session_secret
 from .deps import (
     ensure_all_users_have_pat,
@@ -1019,4 +1020,8 @@ def create_app(
     # Store sio on the FastAPI app for access if needed
     app.state.sio = sio
 
-    return asgi_app  # type: ignore[return-value]
+    # 套在 Socket.IO 外面而不是 FastAPI 的 add_middleware:/socket.io/ 由 socketio.ASGIApp
+    # 直接分发、不经过 FastAPI 中间件,而它的 connect 同样接受 cookie 登录态。
+    # 应用子域页面发往平台主站的跨源请求(HTTP / WebSocket / Socket.IO)在这里剥掉 cookie,
+    # 只剩 bearer 一条路(见 app_domain_guard 模块说明)。
+    return AppDomainOriginGuard(asgi_app)  # type: ignore[return-value]

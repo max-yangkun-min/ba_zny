@@ -306,9 +306,18 @@ def _response_headers_for_app_proxy(headers: httpx.Headers) -> dict[str, str]:
     }
 
 
+def _sets_cookie_domain(value: str) -> bool:
+    """上游 Set-Cookie 带了 ``Domain=`` 属性。应用只能种自己 host 的 cookie——带 Domain 的
+    会落到父域(比如 ``Domain=bladeai.com.cn``),随请求发给 agent/hub/oauth,把平台登录态搅乱。"""
+    return any(
+        part.strip().lower().startswith("domain=")
+        for part in value.split(";")[1:]
+    )
+
+
 def _append_app_set_cookie_headers(response: Response, headers: httpx.Headers) -> None:
     for value in _set_cookie_values(headers):
-        if _is_platform_set_cookie(value):
+        if _is_platform_set_cookie(value) or _sets_cookie_domain(value):
             continue
         response.raw_headers.append((b"set-cookie", value.encode("latin-1")))
 

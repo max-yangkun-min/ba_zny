@@ -48,6 +48,31 @@ def app_scheme() -> str | None:
     return config[0] if config is not None else None
 
 
+def host_from_header(value: str) -> str:
+    """从 ``Host`` 头或 ``Origin`` 里取主机名(去端口、小写);解析不了返回空串。"""
+    raw = (value or "").strip()
+    if "://" not in raw:
+        raw = f"//{raw}"
+    try:
+        return (urlsplit(raw).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def is_app_host(hostname: str) -> bool:
+    """``hostname`` 是不是应用域(沙盒预览或已发布应用)下的子域。
+
+    未配置域名时恒为 False。只认真正的子域(``x.<域名>``),域名本身和别的域都不算。
+    这是"这个请求来自用户产出的应用页面"的唯一判据,鉴权闸门和 Origin 守卫都用它。
+    """
+    domain = app_domain()
+    if domain is None:
+        return False
+    domain_host = domain.split(":", 1)[0]
+    host = (hostname or "").strip().lower().rstrip(".")
+    return host.endswith(f".{domain_host}")
+
+
 def _slug(name: str) -> str:
     slug = _SLUG_UNSAFE_RE.sub("-", str(name or "").strip().lower()).strip("-")
     slug = slug[:_MAX_SLUG_LENGTH].strip("-")

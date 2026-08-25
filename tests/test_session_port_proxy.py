@@ -371,6 +371,8 @@ def test_response_headers_strip_platform_set_cookie(
             ("set-cookie", "theme=dark; Path=/"),
             ("set-cookie", "blade_session=bad; Path=/"),
             ("set-cookie", "cart=42; Path=/"),
+            ("set-cookie", "sid=x; Domain=example.com; Path=/"),
+            ("set-cookie", "sid2=y; Path=/; domain=.example.com"),
         ]
     )
 
