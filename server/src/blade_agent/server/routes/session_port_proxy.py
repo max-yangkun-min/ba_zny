@@ -19,6 +19,7 @@ from fastapi import (
 from starlette.background import BackgroundTask
 from starlette.responses import HTMLResponse, Response, StreamingResponse
 
+from blade_agent.host.app_domain import host_from_header, is_app_host
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request, get_auth
 from blade_agent.server.deps import (
@@ -138,7 +139,6 @@ async def _resolve_published_port(label: str) -> int:
 # SDK 认证路由前缀(app.py: include_router(auth.router, prefix="/api/auth"))。登录端点
 # 是 /api/auth/login,接受 ?next= 决定登录后回跳到哪。
 _SDK_LOGIN_PATH = "/api/auth/login"
-_APP_DOMAIN_MARKER = ".app."
 
 
 def _auth_cookie_name() -> str:
@@ -175,13 +175,7 @@ def _external_url(request: Request, path: str) -> str:
 
 
 def _is_app_subdomain_request(request: Request) -> bool:
-    host_header = request.headers.get("host", "")
-    try:
-        parsed = urlsplit(f"//{host_header}")
-    except ValueError:
-        return False
-    hostname = (parsed.hostname or "").lower()
-    return _APP_DOMAIN_MARKER in hostname
+    return is_app_host(host_from_header(request.headers.get("host", "")))
 
 
 def _login_challenge(request: Request, next_url: str) -> Response:

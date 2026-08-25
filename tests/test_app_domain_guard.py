@@ -57,6 +57,17 @@ def test_app_origin_keeps_bearer_token(client: TestClient) -> None:
     assert body == {"cookie": None, "authorization": "Bearer t"}
 
 
+def test_published_domain_origin_also_loses_cookie(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "https://example.site")
+    c = _make_client(monkeypatch, "https://apps.example.com")
+    body = _get(
+        c, host="agent.example.com", origin="https://my-app-k3m9x2ab.example.site"
+    )
+    assert body["cookie"] is None
+
+
 def test_app_origin_to_its_own_app_host_keeps_cookie(client: TestClient) -> None:
     body = _get(client, host="3000-s1-test.apps.example.com", origin=APP_ORIGIN)
     assert body["cookie"] == "blade_session=secret"

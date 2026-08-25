@@ -877,7 +877,7 @@ class PublishService:
     ) -> str | None:
         """配了对外域名时,按发布信息里的 short_id 拼出已发布应用的对外访问地址;
         没配域名 / 拿不到 short_id 时返回 None(调用方回退 service_url)。"""
-        if analytics_store is None or app_domain.app_domain() is None:
+        if analytics_store is None or app_domain.published_app_domain() is None:
             return None
         try:
             row = analytics_store.get_by_service_key(service_key, user_id)
@@ -1174,7 +1174,7 @@ class PublishService:
         row = await self._find_blade_os_deploy_or_error(session_id)
         self._maybe_trigger_review_summary_regen(session_id, row)
         external_url: str | None = None
-        if app_domain.app_domain() is not None:
+        if app_domain.published_app_domain() is not None:
             try:
                 from blade_agent.server.deps import get_analytics_store
 

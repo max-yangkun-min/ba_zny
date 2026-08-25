@@ -424,7 +424,10 @@ def test_login_challenge_shows_page_with_login_button_for_browser() -> None:
     assert ">授权</a>" in body
 
 
-def test_login_challenge_auto_triggers_login_once_for_app_subdomain() -> None:
+def test_login_challenge_auto_triggers_login_once_for_app_subdomain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.ba.test")
     request = _make_request(
         host="21000-2026-0820-0853-ghto0vmq-test.app.ba.test",
         headers={"accept": "text/html"},
@@ -449,7 +452,10 @@ def test_login_challenge_auto_triggers_login_once_for_app_subdomain() -> None:
     assert "http%3A%2F%2F21000-2026-0820-0853-ghto0vmq-test.app.ba.test%2F" in body
 
 
-def test_login_challenge_preserves_external_port_in_relative_login_next() -> None:
+def test_login_challenge_preserves_external_port_in_relative_login_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost:81")
     request = _make_request(
         host="my-app-k3m9x2ab.app.localhost:81",
         headers={"accept": "text/html"},
@@ -585,6 +591,7 @@ async def test_proxy_gate_browser_unauth_keeps_app_subdomain_login_relative(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch_gate_auth(monkeypatch, ok=False)
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.ba.test")
     request = _make_request(
         host="21000-session-test.app.ba.test", headers={"accept": "text/html"}
     )
@@ -609,3 +616,16 @@ async def test_proxy_gate_api_unauth_raises_401(
     with pytest.raises(HTTPException) as exc_info:
         await session_port_proxy._proxy_gate(request, "http://x/")
     assert exc_info.value.status_code == 401
+
+
+def test_login_challenge_treats_published_domain_as_app_subdomain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 发布域和预览域分开配置时,发布域下的子域同样按"应用页面"处理(自动触发登录)
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "apps.example.com")
+    monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "https://example.site")
+    request = _make_request(
+        host="my-app-k3m9x2ab.example.site", headers={"accept": "text/html"}
+    )
+    resp = session_port_proxy._login_challenge(request, "https://my-app-k3m9x2ab.example.site/")
+    assert "window.location.replace(link.href)" in resp.body.decode()
