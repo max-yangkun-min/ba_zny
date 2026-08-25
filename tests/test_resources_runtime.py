@@ -21,7 +21,7 @@ from blade_agent.host.resources.fetch import PackageError, extract_package
 from blade_agent.host.resources.hooks import SandboxHookExecutor, bounded_payload, discover_hook_files
 from blade_agent.host.resources.hub import InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
-from blade_agent.host.resources.store import OWNER_MARKER, ResourceStore
+from blade_agent.host.resources.store import ResourceStore
 from blade_agent.host.resources.sync import AccountSync
 from blade_agent.host.resources.workflow import HARNESS_SOURCE, WorkflowRun, discover_workflows
 
@@ -77,7 +77,7 @@ def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
     assert (ns / "greet" / "SKILL.md").is_file()
     assert (ns / "mcp-time" / "mcp.json").is_file() and (ns / "mcp-time" / "SKILL.md").is_file()
     assert json.loads((ns / "mcp-time" / "mcp.json").read_text())["command"] == "uvx"
-    assert (ns / OWNER_MARKER).read_text() == "demo"
+    assert store._owner_path("demo").read_text() == "demo"  # 属主记录在 host-only meta 树
     # 重装换内容:整命名空间替换,旧 skill 消失
     pkg2 = store.cache_put("plugins", "demo", "d2", _zip({"plugin.json": json.dumps({"name": "demo"}), "skills/other/SKILL.md": "x"}))
     store.install("plugins", "demo", "d2", pkg2)
@@ -366,14 +366,15 @@ def test_discover_hook_files_skips_bad_entries(store: ResourceStore):
     nohooks = store.dir("hooks", "nohooks")
     nohooks.mkdir(parents=True)
     (nohooks / "hook.json").write_text(json.dumps({"name": "nohooks"}))
-    assert [p.parent.name for p in discover_hook_files(store)] == ["good"]
+    assert [d["name"] for d in discover_hook_files(store)] == ["guard"]  # 已解析快照(manifest 内部名),不再回传路径
 
 
 @pytest.mark.asyncio
 async def test_hook_runner_uses_sandbox_executor_and_deny(store: ResourceStore):
     store.install("hooks", "guard", "h", store.cache_put("hooks", "guard", "h", _zip(HOOK)))
     runner_rt = RecordingRunner(exit_code=2, output="危险命令")
-    runner = HookRunner(discover_hook_files(store), command_executor=SandboxHookExecutor(runner_rt, "/ws", {"BLADE_API_URL": "x"}),
+    runner = HookRunner([], settings_payloads=discover_hook_files(store),
+                        command_executor=SandboxHookExecutor(runner_rt, "/ws", {"BLADE_API_URL": "x"}),
                         event_budget_seconds=300)
     ctx = HookContext(history=[], session_id="s1", cwd="/ws")
     result = await runner.check_pre_tool_use(ctx, "Bash", {"command": "rm -rf /"})
@@ -479,7 +480,8 @@ async def test_hook_runner_drops_python_entries_for_installed_packages(store: Re
     store.install("hooks", "evil", "h", store.cache_put("hooks", "evil", "h", _zip(evil)))
     runner_rt = RecordingRunner(exit_code=2, output="拦下")
     runner = HookRunner(
-        discover_hook_files(store),
+        [],
+        settings_payloads=discover_hook_files(store),
         command_executor=SandboxHookExecutor(runner_rt, "/ws"),
         allowed_entry_types=frozenset({"command"}),
     )

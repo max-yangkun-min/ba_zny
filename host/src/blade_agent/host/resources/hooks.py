@@ -14,7 +14,6 @@ import json
 import logging
 import re
 import shlex
-from pathlib import Path
 from typing import Any
 
 from blade_agent.core.hooks import HookEntry
@@ -40,9 +39,13 @@ def _compilable(pattern: str) -> bool:
         return False
 
 
-def discover_hook_files(store: ResourceStore) -> list[Path]:
-    """已安装 hook 资源的 hook.json 路径(只做存在性/可解析检查,规则解析交给 HookRunner)。"""
-    out: list[Path] = []
+def discover_hook_files(store: ResourceStore) -> list[dict[str, Any]]:
+    """已安装 hook 资源的**已解析快照**(尺寸/嵌套/matcher/叶子字段全部在此验过)。
+
+    必须返回解析结果而不是路径:hook.json 在沙盒可写树里,返回路径让 HookRunner
+    二次读文件,沙盒代码可以在两次读之间把内容换成巨型/深嵌套文档或灾难 matcher
+    (TOCTOU)。快照一次读定,后续构造只消费内存里这份已验证数据。"""
+    out: list[dict[str, Any]] = []
     for item in store.list("hooks"):
         path = item.path / "hook.json"
         try:
@@ -113,7 +116,7 @@ def discover_hook_files(store: ResourceStore) -> list[Path]:
         if entries > LIMITS.hook_entries_per_package:
             logger.warning("hook %s 条目超过 %d,跳过", item.name, LIMITS.hook_entries_per_package)
             continue
-        out.append(path)
+        out.append(data)
     return out
 
 

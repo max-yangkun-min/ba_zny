@@ -28,8 +28,6 @@ from .limits import LIMITS
 logger = logging.getLogger(__name__)
 
 KINDS = ("plugins", "workflows", "hooks")
-MARKER = ".resource.json"
-OWNER_MARKER = ".plugin-owner"
 
 # name/digest 直接来自 Hub 响应,要当不可信输入:只允许单段安全字符,
 # 否则 cache_root/kind/name/digest 拼路径可被绝对路径或 .. 带出根目录。
@@ -52,9 +50,24 @@ class Installed:
 
 
 class ResourceStore:
-    def __init__(self, root: Path, cache_root: Path) -> None:
+    """``root`` 挂载进沙盒(包内容必须对沙盒可见);``meta_root`` 是 host 侧独立目录,
+    **绝不挂载**——digest/source/属主/事务哨兵这些生命周期账本若放进可写树,
+    沙盒里的项目代码就能伪造它们躲过卸载、或借恢复流程搬移目录(28 轮评审的最大教训)。"""
+
+    def __init__(self, root: Path, cache_root: Path, meta_root: Path | None = None) -> None:
         self.root = root
         self.cache_root = cache_root
+        # 默认放在 root 的兄弟位置:沙盒只挂 root 本身,兄弟目录天然 host-only
+        self.meta_root = meta_root if meta_root is not None else root.parent / f".{root.name}-meta"
+
+    def _meta_path(self, kind: str, name: str) -> Path:
+        return self.meta_root / kind / f"{name}.json"
+
+    def _owner_path(self, plugin: str) -> Path:
+        return self.meta_root / "skills" / f"{plugin}.owner"
+
+    def _txn_path(self, plugin: str) -> Path:
+        return self.meta_root / "skills" / f"{plugin}.txn"
 
     # ------------------------------------------------------------ 查询
 
@@ -76,13 +89,11 @@ class ResourceStore:
                 # 否则下游 uninstall/dir() 的 _safe_segment 会在对账主循环里抛
                 # PackageError,把每一轮同步(和首轮聊天的有界等待)一起打死
                 continue
-            marker = p / MARKER
+            marker = self._meta_path(kind, p.name)
             digest, source = "", "manual"
             if marker.is_file():
                 try:
-                    # marker 位于沙盒可写树:项目代码能改写它,读前必须按字节封顶,
-                    # 否则每次 list() 都在事件循环上解析攻击者可控大小的文件
-                    if marker.stat().st_size <= LIMITS.marker_bytes:
+                    if marker.stat().st_size <= LIMITS.marker_bytes:  # 纵深:host 侧也封顶
                         meta = json.loads(marker.read_text("utf-8"))
                         digest = str(meta.get("digest") or "")
                         source = str(meta.get("source") or "manual")
@@ -135,9 +146,6 @@ class ResourceStore:
         tmp = target.parent / f".{name}.{uuid.uuid4().hex}.tmp"
         try:
             shutil.copytree(package, tmp, symlinks=False)
-            (tmp / MARKER).write_text(
-                json.dumps({"kind": kind, "name": name, "digest": digest, "source": source}), "utf-8"
-            )
             # 插件投影必须在包目录交换之前完成:投影若失败(如包里同时带
             # skills/mcp-x 目录和名为 x 的 MCP server 导致 mkdir 冲突),
             # 旧版本的包目录和技能投影都还原封不动,下轮对账 digest 不命中会重试;
@@ -156,18 +164,30 @@ class ResourceStore:
                     self._restore_projection(name, proj_old)
                 raise
             if projected:
-                self._txn_path(name).unlink(missing_ok=True)  # 两半都换完,事务闭合
+                # 两半都换完 → 阶段推进为 committed 再删:崩在这两步之间时,
+                # 恢复流程看到 committed 只需清哨兵,不会把新投影误退回旧版
+                with contextlib.suppress(OSError):
+                    self._txn_path(name).write_text("committed", "utf-8")
+                self._txn_path(name).unlink(missing_ok=True)
             if proj_old is not None:
                 shutil.rmtree(proj_old, ignore_errors=True)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
+        # 生命周期账本(digest/source)写在 host-only meta 树,最后落:崩在此前
+        # → digest 空 → 下轮对账重装自愈;沙盒代码摸不到它,伪造/躲卸载无从谈起
+        meta = self._meta_path(kind, name)
+        meta.parent.mkdir(parents=True, exist_ok=True)
+        meta.write_text(
+            json.dumps({"kind": kind, "name": name, "digest": digest, "source": source}), "utf-8"
+        )
         return Installed(kind, name, digest, source, target)
 
     def uninstall(self, kind: str, name: str) -> None:
         if kind == "plugins":
             self._unproject_plugin(name)
         shutil.rmtree(self.dir(kind, name), ignore_errors=True)
+        self._meta_path(kind, name).unlink(missing_ok=True)
         # 账号级缓存一并驱逐:每类只装 12 个,但装了又卸的名字各留 200MiB 缓存
         # 会无界累积;重装同 digest 的代价只是再下载一次
         self.cache_evict(kind, name)
@@ -198,20 +218,24 @@ class ResourceStore:
         # 未闭合的插件安装事务先处理:崩在"投影已换新、包还没换"的窗口时,
         # 把投影退回哨兵记下的旧版(与未动的包配对);必须先于通用 .old 清扫,
         # 否则那条"target 存在 → 删 .old"的规则会把唯一的旧投影删掉。
+        # 哨兵在 host-only meta 树,内容可信;仍保留模式校验作纵深。
         skills = self.skill_root()
-        if skills.is_dir():
-            for txn in list(skills.glob(".*.txn")):
-                plugin = txn.name[1 : -len(".txn")]
-                # 哨兵在沙盒可写树里,文件名与内容都是对抗性输入:插件名必须是
-                # 合法单段;内容必须精确匹配我们生成的 `.{plugin}.{32hex}.old`
-                # 基名——否则伪造 `../workflows/x` 之类的内容能借恢复流程把
-                # 任意目录搬进 skills 命名空间
+        meta_skills = self.meta_root / "skills"
+        if meta_skills.is_dir():
+            for txn in list(meta_skills.glob("*.txn")):
+                plugin = txn.name[: -len(".txn")]
                 if not _SAFE_SEGMENT_RE.fullmatch(plugin):
                     txn.unlink(missing_ok=True)
                     continue
-                old_name = ""
+                content = ""
                 with contextlib.suppress(OSError):
-                    old_name = txn.read_text("utf-8").strip()
+                    content = txn.read_text("utf-8").strip()
+                if content == "committed":
+                    # 两半都已换完,只是没来得及删哨兵:什么都不用还原
+                    txn.unlink(missing_ok=True)
+                    n += 1
+                    continue
+                old_name = content.removeprefix("swap:")
                 ns = skills / plugin
                 old: Path | None = None
                 if old_name and re.fullmatch(rf"\.{re.escape(plugin)}\.[0-9a-f]{{32}}\.old", old_name):
@@ -221,6 +245,8 @@ class ResourceStore:
                 shutil.rmtree(ns, ignore_errors=True)
                 if old is not None:
                     old.replace(ns)
+                else:
+                    self._owner_path(plugin).unlink(missing_ok=True)  # 首装回滚:属主一并撤销
                 txn.unlink(missing_ok=True)
                 n += 1
         # skills 投影目录与三类资源目录同一套 stage/swap 约定,一并清扫/恢复
@@ -260,13 +286,11 @@ class ResourceStore:
     def _project_plugin(self, plugin: str, package: Path) -> Path | None:
         """插件的 skills/ 与 mcp.json 投影为 ``skills/<plugin>/…``,整命名空间替换。"""
         ns = self.skill_root() / plugin
-        if ns.is_dir():
-            marker = ns / OWNER_MARKER
-            owned = marker.is_file() and marker.read_text("utf-8") == plugin
-            if not owned:
-                # 命名空间已存在且不带本插件的属主标记 = 用户手工放置的技能目录。
-                # 整命名空间替换会把它连根抹掉——账号同步不允许静默清除用户内容,拒绝安装。
-                raise PackageError(f"技能目录 {plugin}/ 已被非插件内容占用,拒绝投影覆盖")
+        if ns.is_dir() and not self._owner_path(plugin).is_file():
+            # 命名空间已存在且 host 侧无属主记录 = 用户手工放置的技能目录。
+            # 整命名空间替换会把它连根抹掉——账号同步不允许静默清除用户内容,拒绝安装。
+            # (属主记录在 meta 树:沙盒代码伪造不了"这是插件投影"来骗删。)
+            raise PackageError(f"技能目录 {plugin}/ 已被非插件内容占用,拒绝投影覆盖")
         tmp = ns.parent / f".{plugin}.{uuid.uuid4().hex}.tmp"
         tmp.mkdir(parents=True, exist_ok=True)
         try:
@@ -284,30 +308,29 @@ class ResourceStore:
                     f"需要用其工具时调用。\n---\n\n# {plugin} / {server}\n\n通过 tool_command 调用该 MCP 工具组。\n",
                     "utf-8",
                 )
-            (tmp / OWNER_MARKER).write_text(plugin, "utf-8")
             # 保留旧投影(返回给调用方):包交换成功前不能丢——见 install() 的回滚。
-            # 换入前先写事务哨兵:进程若崩在"投影已换新、包还没换"的窗口,
-            # cleanup_stray 靠它把投影退回旧版,与未动的包配对(否则新技能配旧包)。
+            # 换入前先在 host-only meta 树写事务哨兵:进程若崩在"投影已换新、
+            # 包还没换"的窗口,cleanup_stray 靠它把投影退回旧版与未动的包配对。
             old = ns.parent / f".{plugin}.{uuid.uuid4().hex}.old"
             moved = False
             if ns.exists():
                 ns.replace(old)
                 moved = True
-            self._txn_path(plugin).write_text(old.name if moved else "", "utf-8")
+            txn = self._txn_path(plugin)
+            txn.parent.mkdir(parents=True, exist_ok=True)
+            txn.write_text(f"swap:{old.name if moved else ''}", "utf-8")
             try:
                 tmp.replace(ns)
             except BaseException:
                 if moved and old.exists() and not ns.exists():
                     old.replace(ns)
-                self._txn_path(plugin).unlink(missing_ok=True)
+                txn.unlink(missing_ok=True)
                 raise
+            self._owner_path(plugin).write_text(plugin, "utf-8")
             return old if moved else None
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
-
-    def _txn_path(self, plugin: str) -> Path:
-        return self.skill_root() / f".{plugin}.txn"
 
     def _restore_projection(self, plugin: str, old: Path | None) -> None:
         """包交换失败:丢掉刚换入的新投影,把旧投影(如有)换回去。"""
@@ -315,12 +338,14 @@ class ResourceStore:
         shutil.rmtree(ns, ignore_errors=True)
         if old is not None and old.exists():
             old.replace(ns)
+        else:
+            self._owner_path(plugin).unlink(missing_ok=True)  # 首装回滚:属主记录一并撤销
         self._txn_path(plugin).unlink(missing_ok=True)
 
     def _unproject_plugin(self, plugin: str) -> None:
-        ns = self.skill_root() / plugin
-        if (ns / OWNER_MARKER).is_file():  # 只删自己投影的命名空间
-            shutil.rmtree(ns, ignore_errors=True)
+        if self._owner_path(plugin).is_file():  # 只删自己投影的命名空间
+            shutil.rmtree(self.skill_root() / plugin, ignore_errors=True)
+            self._owner_path(plugin).unlink(missing_ok=True)
 
 
 def _mcp_servers(package: Path) -> dict[str, dict]:
@@ -364,4 +389,4 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
     return out
 
 
-__all__ = ["Installed", "KINDS", "MARKER", "OWNER_MARKER", "PackageError", "ResourceStore"]
+__all__ = ["Installed", "KINDS", "PackageError", "ResourceStore"]

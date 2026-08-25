@@ -61,6 +61,9 @@ async function getDefaultSuggestions(
 // 每次新的 / 查询作废上一发在飞请求:Hub 不可达时逐键敲字不能堆一摞
 // 各自等满代理超时的孤儿请求(浏览器/服务端/Hub 三层都在白烧)
 let workflowsAbort: AbortController | null = null
+// 上次成功结果的缓存(按 会话/首页 分键):有缓存时本地技能零等待,
+// 刷新在后台走——离线部署里 / 菜单的本地部分不该对网络可见地依赖
+const workflowsCache = new Map<string, SkillWorkflowSuggestionItem[]>()
 
 async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSuggestionItem[]> {
   workflowsAbort?.abort()
@@ -73,12 +76,14 @@ async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSug
     const res = sessionId
       ? await listSessionWorkflows(sessionId, { signal: ac.signal })
       : await listWorkflows({ signal: ac.signal })
-    return res.workflows.map((w) => ({
+    const items: SkillWorkflowSuggestionItem[] = res.workflows.map((w) => ({
       type: "workflow",
       name: w.name,
       displayName: w.display_name || w.name,
       description: w.description || "",
     }))
+    workflowsCache.set(sessionId ?? "__home__", items)
+    return items
   } catch {
     return []
   } finally {
@@ -93,9 +98,17 @@ export async function getSlashSuggestions(
   options: SkillSuggestionOptions,
 ): Promise<SkillSuggestionItem[]> {
   const q = query.trim().toLowerCase()
-  // 工作流的 1.5s 预算与请求中止都在 loadWorkflows 内部自持:Hub 不可达时
-  // 超时即中止本发请求返回空,本地技能不陪等,过期定时器也掐不到后来者。
-  const [workflows, skills] = await Promise.all([loadWorkflows(options.sessionId), getSkillSuggestions(query, options)])
+  // 有缓存 → 立即用缓存出菜单,刷新在后台走(本地建议不等网络);
+  // 无缓存 → 首次才等 loadWorkflows 自持的 1.5s 预算。
+  const cached = workflowsCache.get(options.sessionId ?? "__home__")
+  let workflowsP: Promise<SkillWorkflowSuggestionItem[]>
+  if (cached) {
+    void loadWorkflows(options.sessionId)
+    workflowsP = Promise.resolve(cached)
+  } else {
+    workflowsP = loadWorkflows(options.sessionId)
+  }
+  const [workflows, skills] = await Promise.all([workflowsP, getSkillSuggestions(query, options)])
   const matched = workflows.filter(
     (w) => !q || w.name.toLowerCase().includes(q) || w.displayName.toLowerCase().includes(q) || w.description.toLowerCase().includes(q),
   )

@@ -105,14 +105,16 @@ class ResourceRuntime:
         base = store.root / "workflows"
         if not base.is_dir():
             return
-        active = {f".run-{r.run_id}" for r in self.runs.for_session(session_id)}
-
-        def _reap() -> None:
-            for p in base.iterdir():
-                if p.is_dir() and p.name.startswith(".run-") and p.name not in active:
-                    shutil.rmtree(p, ignore_errors=True)
-
         async with self.sync.state(session_id).store_lock:
+            # 活跃集必须在锁内取:锁外快照的话,一个刚拿锁建完快照又放锁的新 run
+            # 不在集合里,会被本次清扫误删,工作流跑到一半 cd/import 全断
+            active = {f".run-{r.run_id}" for r in self.runs.for_session(session_id)}
+
+            def _reap() -> None:
+                for p in base.iterdir():
+                    if p.is_dir() and p.name.startswith(".run-") and p.name not in active:
+                        shutil.rmtree(p, ignore_errors=True)
+
             await asyncio.to_thread(_reap)
 
     def list_workflows(self, session_id: str) -> list[dict[str, Any]]:
@@ -134,17 +136,18 @@ class ResourceRuntime:
         llm_request_hooks: list[LlmRequestHook] | None = None,
     ) -> HookRunner | None:
         """已安装 hook + 会话运行时执行器;拿不到运行时 → 只保留 llm hooks(不回退本地进程)。"""
-        paths = discover_hook_files(self.store_for(session_id))
+        configs = discover_hook_files(self.store_for(session_id))
         executor = None
-        if paths and isinstance(self._execution_runtime, CommandRunner):
+        if configs and isinstance(self._execution_runtime, CommandRunner):
             executor = SandboxHookExecutor(self._execution_runtime, cwd, self._env_for(session_id))
-        elif paths:
-            logger.warning("会话 %s 无可用运行时,%d 个 hook 本轮不执行", session_id, len(paths))
-            paths = []
-        if not paths and not llm_request_hooks:
+        elif configs:
+            logger.warning("会话 %s 无可用运行时,%d 个 hook 本轮不执行", session_id, len(configs))
+            configs = []
+        if not configs and not llm_request_hooks:
             return None
         return HookRunner(
-            paths,
+            [],
+            settings_payloads=configs,  # 已验证快照直传,不给 TOCTOU 二次读窗口
             llm_request_hooks=llm_request_hooks,
             command_executor=executor,
             event_budget_seconds=LIMITS.hook_event_budget_seconds,

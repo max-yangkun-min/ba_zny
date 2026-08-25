@@ -379,12 +379,16 @@ class HookRunner:
         self,
         settings_paths: list[Path],
         *,
+        settings_payloads: list[dict[str, Any]] | None = None,
         llm_request_hooks: list[LlmRequestHook] | None = None,
         command_executor: CommandExecutor | None = None,
         event_budget_seconds: float | None = None,
         allowed_entry_types: frozenset[str] | None = None,
     ) -> None:
+        # settings_payloads:调用方已读入并验证过的配置快照(外部安装包必须走
+        # 这条——传路径会让本构造器二次读沙盒可写文件,产生 TOCTOU 窗口)
         configs = [_parse_hooks_config(_load_settings(p)) for p in settings_paths]
+        configs += [_parse_hooks_config(d) for d in (settings_payloads or [])]
         self._rules = _merge_hook_configs(*configs)
         # 外部安装的 hook 包只允许 command 类型(经注入的执行器在会话运行时里跑);
         # python 类型是在本进程 import 执行的,决不能对外部内容开放——调用方按来源收紧。
