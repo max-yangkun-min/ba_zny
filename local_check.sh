@@ -51,7 +51,10 @@ uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
   tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_real_rest_history_projection
 
 cd web
-pnpm -F @blade-hq/agent-kit gen:types
+# 包名写错会静默跳过（pnpm 只提示 "No projects matched"），SDK 类型漂移就要等 CI 才暴露。
+pnpm -F @blade-hq/agent-client gen:types
+git diff --exit-code packages/agent-client/src/types/
+pnpm api:check
 pnpm typecheck
 pnpm lint
 pnpm lint:compat
