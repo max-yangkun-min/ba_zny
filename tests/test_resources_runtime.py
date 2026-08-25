@@ -69,6 +69,23 @@ def test_extract_normalizes_corrupt_member_to_package_error(tmp_path: Path):
     assert not (tmp_path / "c").exists()
 
 
+def test_read_manifest_bytes_refuses_symlinks_and_caps(tmp_path: Path):
+    from blade_agent.host.resources.fetch import read_manifest_bytes
+
+    good = tmp_path / "ok.json"
+    good.write_text('{"a":1}')
+    assert read_manifest_bytes(good, 1024) == b'{"a":1}'
+    # 符号链接(哪怕指向普通文件)一律拒:沙盒换成 /dev/zero 软链就是这条路
+    link = tmp_path / "link.json"
+    link.symlink_to(good)
+    assert read_manifest_bytes(link, 1024) is None
+    # 超限:读满 cap+1 判掉,不整个吞进内存
+    big = tmp_path / "big.json"
+    big.write_bytes(b"x" * 2048)
+    assert read_manifest_bytes(big, 1024) is None
+    assert read_manifest_bytes(tmp_path / "nope.json", 1024) is None
+
+
 def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
     pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
     item = store.install("plugins", "demo", "d1", pkg)

@@ -776,7 +776,6 @@ class EngineSessionStateMixin:
         resources = getattr(self, "_resources", None)
         if resources is not None:
             await resources.cancel_session(session_id)  # 停在飞的工作流 fork 与后台同步
-            await resources.purge_session_meta(session_id)  # host-only 账本随会话一并清
         self._cleanup_session_state(session_id)
         cleanup_runtime_state = getattr(
             self._execution_runtime,
@@ -808,6 +807,10 @@ class EngineSessionStateMixin:
             deleted = self._session_manager.delete_session(session_id)
             if deleted:
                 self._delete_session_runtime_binding(session_id)
+                # host-only 账本只在会话确实删掉后再清:提前清而删除又被取消/失败,
+                # 会话留下来再用时那些 account 资源会被 list() 误判成 manual 永不更新
+                if resources is not None:
+                    await resources.purge_session_meta(session_id)
             retain_payload_block = True
             return deleted
         finally:

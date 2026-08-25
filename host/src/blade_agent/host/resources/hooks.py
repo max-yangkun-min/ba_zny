@@ -21,6 +21,7 @@ from blade_agent.core.hooks import HookEntry
 from blade_agent.core.protocols.execution import CommandRunner
 
 from .limits import LIMITS
+from .fetch import read_manifest_bytes
 from .store import ResourceStore
 
 logger = logging.getLogger(__name__)
@@ -50,12 +51,12 @@ def discover_hook_files(store: ResourceStore) -> list[dict[str, Any]]:
     for item in store.list("hooks"):
         path = item.path / "hook.json"
         try:
-            # 每轮 chat 都要在事件循环上同步解析它:包级 200MiB 上限对 manifest
-            # 太宽,先按字节封顶再读,别让一个巨型 hook.json 卡住所有用户
-            if path.stat().st_size > LIMITS.hook_manifest_bytes:
-                logger.warning("hook %s 的 hook.json 超过 %d 字节,跳过", item.name, LIMITS.hook_manifest_bytes)
+            # 沙盒可写树上的读取一律走 no-follow 有界读:普通 stat+read 会被
+            # "换成 /dev/zero 软链"骗过(stat 报小、读无 EOF),在事件循环上读爆内存
+            raw = read_manifest_bytes(path, LIMITS.hook_manifest_bytes)
+            if raw is None:
+                logger.warning("hook %s 的 hook.json 缺失/超限/非普通文件,跳过", item.name)
                 continue
-            raw = path.read_bytes()
             # 包内容挂载在沙盒可写树:host 账本记录的内容哈希必须对得上——
             # 沙盒代码改写 hook.json 坐等 digest 命中的话,这里隔离并清账本,
             # 让下轮对账重装干净副本,被篡改的配置一次也不会执行

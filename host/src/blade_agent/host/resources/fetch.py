@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import os
 import posixpath
+import stat as stat_mod
 import zipfile
 from pathlib import Path
 
@@ -12,6 +14,25 @@ from .limits import LIMITS
 
 class PackageError(ValueError):
     pass
+
+
+def read_manifest_bytes(path: Path, cap: int) -> bytes | None:
+    """安全读沙盒可写树里的 manifest:O_NOFOLLOW(拒符号链接)+ 必须是普通文件
+    + 读满 cap+1 判超限。沙盒代码若把 hook.json 换成 /dev/zero 的软链,普通
+    open 会从 host 命名空间跟进去无 EOF 读爆内存——这里从源头堵死。
+    None = 不存在/非普通文件/超限/是链接,调用方按缺失处理。"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat_mod.S_ISREG(st.st_mode) or st.st_size > cap:
+            return None
+        data = os.read(fd, cap + 1)
+        return data if len(data) <= cap else None
+    finally:
+        os.close(fd)
 
 
 def extract_package(raw: bytes, dest: Path) -> None:

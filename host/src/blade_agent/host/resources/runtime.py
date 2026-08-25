@@ -192,7 +192,13 @@ class ResourceRuntime:
         snapshot = info.path.parent / f".run-{run.run_id}"
 
         def _make_snapshot() -> None:
-            shutil.copytree(info.path, snapshot, symlinks=False)
+            # symlinks=False 会在 host 进程里跟随链接——沙盒代码在可写包里放一条
+            # 指向 /etc/shadow 的绝对链,host 就把宿主文件拷进快照再挂回沙盒。
+            # 忽略所有符号链接:快照只收普通文件/目录。
+            def _no_symlinks(src: str, names: list[str]) -> list[str]:
+                return [n for n in names if (Path(src) / n).is_symlink()]
+
+            shutil.copytree(info.path, snapshot, symlinks=False, ignore=_no_symlinks)
             (snapshot / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
 
         # 大包(上限 200MiB/500 文件)的复制/清理都下线程,不卡共享事件循环。

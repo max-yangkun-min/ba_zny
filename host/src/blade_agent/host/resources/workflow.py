@@ -19,6 +19,7 @@ from typing import Any
 from blade_agent.core.runtime.types import ToolCallContext
 
 from .limits import LIMITS
+from .fetch import read_manifest_bytes
 from .store import ResourceStore
 
 logger = logging.getLogger(__name__)
@@ -116,11 +117,12 @@ def discover_workflows(store: ResourceStore) -> list[WorkflowInfo]:
     for item in store.list("workflows"):
         manifest_path = item.path / "workflow.json"
         try:
-            # 列表端点与每次 workflow:run 发现都在事件循环上同步解析它:先按字节封顶
-            if manifest_path.stat().st_size > LIMITS.workflow_manifest_bytes:
-                logger.warning("workflow %s 的 workflow.json 超过 %d 字节,跳过", item.name, LIMITS.workflow_manifest_bytes)
+            # no-follow 有界读:软链到 /dev/zero 这类宿主伪文件时普通读法无 EOF
+            raw = read_manifest_bytes(manifest_path, LIMITS.workflow_manifest_bytes)
+            if raw is None:
+                logger.warning("workflow %s 的 workflow.json 缺失/超限/非普通文件,跳过", item.name)
                 continue
-            manifest = json.loads(manifest_path.read_text("utf-8"))
+            manifest = json.loads(raw.decode("utf-8"))
         except (OSError, ValueError, RecursionError) as exc:
             # 深嵌套合法 JSON 打穿解析器也按坏包跳过,与 hooks 侧一致
             logger.warning("workflow %s 的 workflow.json 不可读,跳过: %s", item.name, exc)
