@@ -6,6 +6,7 @@ import {
   KbMention,
   isKbSuggestionItem,
   toKbSuggestionItems,
+  withKbSuggestionTimeout,
   fetchKnowledgeBases,
   useKnowledgeBases,
   collectKbMentions,
@@ -307,10 +308,12 @@ export function HomeInput({
           char: "@",
           pluginKey: fileMentionSuggestionKey,
           // 首页还没有会话，引用的是云电脑 HOME（`/root/...`）里的文件；
-          // 知识库候选和会话内同一份（blade_hub /api/kb），菜单里单独一组。
+          // 知识库候选和会话内同一份（blade_hub /api/kb），菜单里单独一组，
+          // 同样加了短超时（withKbSuggestionTimeout）：Hub 慢或不可达不该拖着
+          // 本来秒回的云电脑文件候选一起等它。
           items: async ({ query }) => {
             const [kbs, files] = await Promise.all([
-              getKbSuggestionItems(),
+              withKbSuggestionTimeout(getKbSuggestionItems()),
               getUserHomeSuggestionItems(query).catch(() => []),
             ])
             return [...kbs, ...files]

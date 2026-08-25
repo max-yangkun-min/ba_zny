@@ -58,7 +58,7 @@ import {
   serializeEditorContent,
   type EditorJSON,
 } from "../../lib/composer-content"
-import { toKbSuggestionItems } from "../../lib/kb-suggestions"
+import { toKbSuggestionItems, withKbSuggestionTimeout } from "../../lib/kb-suggestions"
 import { fetchKnowledgeBases } from "../../hooks/use-registry"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
@@ -1227,10 +1227,12 @@ export function ChatInput({
         suggestion: {
           char: "@",
           pluginKey: fileMentionSuggestionKey,
-          // 知识库和文件两路各自降级：任一路失败不拖垮整个 @ 菜单。
+          // 知识库和文件两路各自降级：任一路失败不拖垮整个 @ 菜单；知识库还额外
+          // 限了个短超时（withKbSuggestionTimeout），Hub 慢或不可达时不拖着本来
+          // 秒回的文件候选一起等它。
           items: async ({ query }) => {
             const [kbs, files] = await Promise.all([
-              getKbSuggestionItems(),
+              withKbSuggestionTimeout(getKbSuggestionItems()),
               getFileSuggestionItems(getSessionId(), query).catch(() => []),
             ])
             return [...kbs, ...files]
