@@ -148,6 +148,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
                   key={step.loopName}
                   toolCall={synthToolCall(step.loopName, step.info)}
                   sessionId={sessionId}
+                  defaultExpanded
                 />
               ))}
             </div>

@@ -23,6 +23,8 @@ interface Props {
   sessionId: string
   reasoning?: string
   hideAskUserQuestions?: boolean
+  /** 初始展开(工作流步骤卡默认摊开,老 #1841 体验);等待回答仍强制展开。 */
+  defaultExpanded?: boolean
 }
 
 type LoopStatus = "running" | "done" | "error" | "cancelled" | "awaiting_answer"
@@ -76,6 +78,7 @@ export function AgentLoopBlock({
   sessionId,
   reasoning,
   hideAskUserQuestions = false,
+  defaultExpanded = false,
 }: Props) {
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
@@ -106,7 +109,7 @@ export function AgentLoopBlock({
     () => visibleLoopToolCalls.some((childToolCall) => childToolCall.status === "awaiting_answer"),
     [visibleLoopToolCalls],
   )
-  const [expanded, setExpanded] = useState(hasAwaitingAnswer)
+  const [expanded, setExpanded] = useState(defaultExpanded || hasAwaitingAnswer)
   const completedToolLabels = useMemo<CompletedToolLabel[]>(
     () =>
       visibleLoopToolCalls

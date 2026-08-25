@@ -251,7 +251,12 @@ describe("message list block planning", () => {
         type: block.type,
         persistentId: block.persistentId,
         globalIndex,
-        messages: block.type === "assistant_turn" ? block.messages : [block.message],
+        messages:
+          block.type === "assistant_turn"
+            ? block.messages
+            : block.type === "workflow_run"
+              ? []
+              : [block.message],
         isStreaming: false,
       })),
     )
