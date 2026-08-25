@@ -433,14 +433,27 @@ def snapshot_workspace(source: Path, release_root: Path, session_id: str, manife
     return target
 
 
-def _meta_yaml_with_identity(meta_path: Path, managed_service_name: str) -> str:
-    """在 ``deploy/meta.yaml`` 的内容里补一个 ``managed_service_name`` 字段。
+def _meta_yaml_with_identity(
+    meta_path: Path, managed_service_name: str, *, public_url: str | None = None
+) -> str:
+    """在 ``deploy/meta.yaml`` 的内容里补 ``managed_service_name``（和可选的 ``public_url``）字段。
 
-    这样打包出来的这份归档——不管是脚本自动上传的，还是用户后来把这份 zip 下载下来
-    又手动传去 blade-os 一次——都带着同一个身份标识，blade-os 能把两次上传识别成
-    同一条服务记录（幂等：运行中就不重复部署，error 就重新上线），不会变成两份独立
-    部署，也不需要用户记住任何内部 ID。只在打包这一刻内存里注入，不会改动项目里
-    `deploy/meta.yaml` 这份源文件本身。
+    ``managed_service_name``：这样打包出来的这份归档——不管是脚本自动上传的，还是
+    用户后来把这份 zip 下载下来又手动传去 blade-os 一次——都带着同一个身份标识，
+    blade-os 能把两次上传识别成同一条服务记录（幂等：运行中就不重复部署，error
+    就重新上线），不会变成两份独立部署，也不需要用户记住任何内部 ID。
+
+    ``public_url``：域名模式下 blade-agent 这边已经算好的对外访问地址
+    （``app_publish.py`` 的 ``_published_external_url()``，形如
+    ``https://<短名>-<short_id>.apps.bladeai.com.cn``）。这里在打包这一刻把它
+    一起写进 meta.yaml，blade-os 的 ``compose_driver.bring_up()`` 跟读
+    ``service_url`` 一样读这个字段落库——blade-os 自己没有 short_id 这个概念，
+    算不出这个地址，只能靠 blade-agent（唯一知道 short_id 的一方）算好了带过去，
+    不然 blade-os 自己的服务管理页面只能拿 service_url 硬替换主机名，拼出裸端口
+    地址（见 blade-os issue #181）。没配域名（场内模式）时这里是 None，不写这个
+    字段，blade-os 沿用原来展示 service_url 的老路径，这本来就是对的。
+
+    只在打包这一刻内存里注入，不会改动项目里 `deploy/meta.yaml` 这份源文件本身。
     """
     try:
         data = yaml.safe_load(meta_path.read_text(encoding="utf-8")) or {}
@@ -449,6 +462,10 @@ def _meta_yaml_with_identity(meta_path: Path, managed_service_name: str) -> str:
     if not isinstance(data, dict):
         data = {}
     data["managed_service_name"] = managed_service_name
+    # 只在算出了值时覆盖；算不出来（没配域名）不代表开发者没在源 meta.yaml 里自己
+    # 写过 public_url（比如自定义路由），平台不该替开发者删掉他们自己写的字段。
+    if public_url:
+        data["public_url"] = public_url
     return yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
 
 
@@ -463,7 +480,9 @@ _MAX_ARCHIVE_DEPTH = 200
 _REVIEW_SUMMARY_CLAIM_STALE_SECONDS = 300.0
 
 
-def _build_blade_os_archive(source_dir: Path, *, managed_service_name: str) -> bytes:
+def _build_blade_os_archive(
+    source_dir: Path, *, managed_service_name: str, public_url: str | None = None
+) -> bytes:
     """把 ``deploy/`` + 项目源码打成 zip 交给 blade-os。
 
     顶层包一层 wrapper 目录——blade-os 的 ``_unzip()`` 靠"唯一顶层目录"识别并剥掉
@@ -527,10 +546,39 @@ def _build_blade_os_archive(source_dir: Path, *, managed_service_name: str) -> b
             ):
                 continue
             if relative == meta_relative:
-                zf.writestr(f"app/{relative}", _meta_yaml_with_identity(path, managed_service_name))
+                zf.writestr(
+                    f"app/{relative}",
+                    _meta_yaml_with_identity(path, managed_service_name, public_url=public_url),
+                )
                 continue
             zf.write(path, f"app/{relative}")
     return buf.getvalue()
+
+
+def _patch_archive_public_url(archive: bytes, public_url: str) -> bytes:
+    """归档已经打好、通过完整校验之后，把算出来的 public_url 补进已有的
+    ``app/deploy/meta.yaml``。
+
+    不重新调 `_build_blade_os_archive` 整个目录树重扫一遍——public_url 只有算出
+    short_id 之后（`ensure_app()`，会先落一条分析记录）才知道，但落这条记录必须晚于
+    归档校验通过（见 `deploy_to_blade_os`：校验失败时不能已经提前落库，那样会留下
+    一条指向从未真正上传成功的部署的孤儿记录）。这里只重写归档里已有的一个条目，
+    不重新走排除名单/符号链接判定那一整套逻辑。
+    """
+    src = zipfile.ZipFile(io.BytesIO(archive), "r")
+    meta_entry = "app/deploy/meta.yaml"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        for info in src.infolist():
+            data = src.read(info.filename)
+            if info.filename == meta_entry:
+                loaded = yaml.safe_load(data.decode("utf-8")) or {}
+                if not isinstance(loaded, dict):
+                    loaded = {}
+                loaded["public_url"] = public_url
+                data = yaml.safe_dump(loaded, allow_unicode=True, sort_keys=False).encode("utf-8")
+            dst.writestr(info, data)
+    return out.getvalue()
 
 
 def _bin_shim(link_target: str) -> bytes:
@@ -878,19 +926,40 @@ class PublishService:
         lookup = await self._lookup_blade_os_by_project(project_id)
         if not lookup.ok and lookup.state != "not_found":
             self._raise_for_lookup_failure(lookup)
-        public_label = self._published_url_label(url_name)
         existing_name = (
             lookup.data.get("name") if lookup.ok and isinstance(lookup.data, dict) else None
         )
-        name = existing_name if isinstance(existing_name, str) and existing_name else self._blade_os_deploy_name(project_id, url_name)
+        # 复用已有部署时，name（身份键）本来就已经忽略这次调用的 url_name、固定沿用
+        # existing_name 了（identity 定了就不能靠 url_name 改名）——public_label 也必须
+        # 跟着从 existing_name 反推，不能只看这次调用传没传 url_name。否则首次部署传了
+        # --url-name、后面重新部署没再传（比如 agent 没记得带），name 正确沿用旧的，
+        # 但这次算出的 public_label 会是空的，拼出一个没有短名前缀的地址写进归档，跟
+        # get_blade_os_deploy() 从 existing_name 反推出来的地址对不上，两边显示不一致。
+        if isinstance(existing_name, str) and existing_name:
+            name = existing_name
+            public_label = self._published_url_label_from_deploy_name(project_id, name)
+        else:
+            name = self._blade_os_deploy_name(project_id, url_name)
+            public_label = self._published_url_label(url_name)
 
-        archive = await asyncio.to_thread(_build_blade_os_archive, source_dir, managed_service_name=name)
+        # 域名模式下的对外访问地址（external_url，靠 short_id 才能算）要写进归档里
+        # 的 public_url 字段，一起交给 blade-os——blade-os 自己不知道 short_id 是
+        # 什么，算不出这个地址，只能靠这里算好、随包带过去（否则 blade-os 的服务
+        # 管理页面只能拿 service_url 硬替换主机名，拼出裸端口地址，见 blade-os
+        # issue #181）。但 short_id 要靠 ensure_app() 分配，这一步会先落一条分析
+        # 记录——不能在归档校验（_build_blade_os_archive 的符号链接越界/嵌套过深
+        # 检查）通过之前就落库，那样校验失败时会留下一条指向从未真正部署成功的
+        # 孤儿记录（list_apps() 会把它当正常应用列出来）。所以顺序是：先不带
+        # public_url 打包一次（这一步顺带完成了全部校验），校验通过后再分配
+        # short_id、算出 external_url，最后把它补丁进已经打好的归档里，不用
+        # 重新扫一遍整个目录树。
         analytics_app_id: str | None = None
         analytics_ready = False
         analytics_was_enabled = False
         existing_analytics: Any | None = None
         analytics_store: Any | None = None
         public_api_url = public_service_url("agent") or ""
+        external_url: str | None = None
         try:
             from blade_agent.server.app_runtime import (
                 archive_has_analytics,
@@ -903,7 +972,18 @@ class PublishService:
             analytics_was_enabled = bool(
                 existing_analytics is not None and existing_analytics.enabled is True
             )
-            if public_api_url:
+            archive = await asyncio.to_thread(
+                _build_blade_os_archive,
+                source_dir,
+                managed_service_name=name,
+            )
+            domain_mode = app_domain.app_domain() is not None
+            # short_id 的分配不能只挂在"有没有配访问统计上报端点"（public_api_url）
+            # 这一个条件上：域名模式（public_url）和访问统计是两件独立的事，只配了
+            # 域名、没配统计端点时也需要 short_id 才能算出 public_url——之前只挂在
+            # public_api_url 下，这种组合会静默打包出一份没有 public_url 的归档，
+            # 表现是"这次部署看起来正常，但 blade-os 没收到域名地址"，没有任何报错。
+            if public_api_url or domain_mode:
                 prepared_app_id = analytics_store.ensure_app(
                     service_key=name,
                     owner_id=user_id,
@@ -912,14 +992,28 @@ class PublishService:
                     session_id=session_id,
                     enabled=analytics_was_enabled,
                 )
+                analytics_app_id = prepared_app_id
+                external_url = self._published_external_url(
+                    analytics_store, name, public_label, user_id
+                )
+                if external_url:
+                    archive = await asyncio.to_thread(
+                        _patch_archive_public_url, archive, external_url
+                    )
+            if public_api_url and analytics_app_id:
                 archive = await asyncio.to_thread(
                     inject_analytics_into_archive,
                     archive,
                     endpoint=public_api_url,
-                    app_id=prepared_app_id,
+                    app_id=analytics_app_id,
                 )
-                analytics_app_id = prepared_app_id
                 analytics_ready = await asyncio.to_thread(archive_has_analytics, archive)
+        except PublishError:
+            # 打包校验（_build_blade_os_archive）抛出的都是具体、可操作的错误
+            # （缺 deploy/docker-compose.yaml、符号链接越界、嵌套过深……），原样
+            # 透传，不要被下面这个笼统的 except 重新包成"访问统计准备失败"——
+            # 那会把用户导向错误的排查方向。
+            raise
         except Exception as exc:
             analytics_app_id = None
             analytics_ready = False
