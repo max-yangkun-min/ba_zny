@@ -11,9 +11,23 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
 )
+
+// envSessionID 是沙盒里当前会话 ID 的环境变量名，后端自动注入。
+const envSessionID = "BLADE_SESSION_ID"
+
+// currentSessionID 读取并校验当前会话 ID——被多个命令组共用（kanban/project/skill/
+// browser/validate/port/bg），放在 session.go 而不是某个具体命令的文件里。
+func currentSessionID() (string, error) {
+	sessionID := strings.TrimSpace(os.Getenv(envSessionID))
+	if sessionID == "" {
+		return "", client.NewInputError("%s 未设置；请在 Blade Agent 会话沙盒内运行 blade", envSessionID)
+	}
+	return sessionID, nil
+}
 
 type sessionItem struct {
 	ID        string `json:"id"`
