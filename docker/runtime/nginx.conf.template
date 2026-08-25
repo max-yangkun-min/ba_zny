@@ -1,0 +1,116 @@
+worker_processes auto;
+pid /tmp/blade-agent-nginx.pid;
+error_log /dev/stderr info;
+
+events {
+    worker_connections 2048;
+}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+
+    log_format blade_agent '$remote_addr - $remote_user [$time_local] "$request" '
+                           '$status $body_bytes_sent "$http_referer" '
+                           '"$http_user_agent" rt=$request_time urt=$upstream_response_time';
+    access_log /dev/stdout blade_agent;
+
+    sendfile on;
+    tcp_nopush on;
+    keepalive_timeout 65;
+    server_tokens off;
+
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types
+        application/javascript
+        application/json
+        application/manifest+json
+        application/xml
+        image/svg+xml
+        text/css
+        text/plain;
+
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        # Clear Connection on normal HTTP so upstream keepalive can work.
+        '' '';
+    }
+
+    # The README's local Caddy terminates HTTPS and connects from loopback.
+    # Preserve its scheme, but do not trust a forwarded header from public clients.
+    geo $blade_agent_trusted_outer_proxy {
+        default 0;
+        127.0.0.1/32 1;
+        ::1/128 1;
+    }
+
+    map "$blade_agent_trusted_outer_proxy:$http_x_forwarded_proto" $blade_agent_forwarded_proto {
+        default $scheme;
+        ~^1:(https|http)$ $1;
+    }
+
+    upstream blade_agent_uvicorn {
+        server 127.0.0.1:${BLADE_AGENT_INTERNAL_PORT};
+        keepalive 32;
+    }
+
+    server {
+        listen ${BLADE_AGENT_PORT};
+        server_name _;
+
+        root "${FRONTEND_DIST_DIR}";
+        index index.html;
+
+        # Preserve the direct-uvicorn upload contract. Individual API handlers
+        # remain responsible for their own size limits.
+        client_max_body_size 0;
+
+        location = / {
+            try_files /index.html =404;
+            add_header Cache-Control "no-store" always;
+        }
+
+        location = /index.html {
+            try_files /index.html =404;
+            add_header Cache-Control "no-store" always;
+        }
+
+        location /assets/ {
+            try_files $uri =404;
+            add_header Cache-Control "public, max-age=31536000, immutable";
+        }
+
+        # These prefixes are always dynamic, even if a future frontend build
+        # accidentally creates a file with the same path.
+        location ^~ /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /socket.io/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /app-proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /ws/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /static/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location = /config.json { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location = /openapi.json { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location = /docs { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /docs/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location = /redoc { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+
+        location ~ (^|/)\. {
+            return 404;
+        }
+
+        # Serve any other real frontend file with a short revalidation window.
+        # Unknown paths go to FastAPI, which owns the SPA/API fallback semantics.
+        location / {
+            try_files $uri @blade_agent_backend;
+            add_header Cache-Control "public, max-age=3600" always;
+        }
+
+        location @blade_agent_backend {
+            proxy_pass http://blade_agent_uvicorn;
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+    }
+}

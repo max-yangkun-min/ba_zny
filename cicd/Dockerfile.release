@@ -278,6 +278,10 @@ COPY web/apps/web/dist /app/web/apps/web/dist
 COPY browser-extension /app/browser-extension
 COPY cluster_mode /app/cluster_mode
 COPY mess_mode /app/mess_mode
+COPY --chmod=755 docker/runtime/entrypoint.sh /app/docker/runtime/entrypoint.sh
+COPY --chmod=755 docker/runtime/healthcheck.sh /app/docker/runtime/healthcheck.sh
+COPY docker/runtime/nginx.conf.template /app/docker/runtime/nginx.conf.template
+COPY docker/runtime/blade-agent-proxy.conf /etc/nginx/blade-agent-proxy.conf
 
 RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 
@@ -308,6 +312,9 @@ COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 
 VOLUME ["/app/data/frontend_config"]
 
-EXPOSE 8020
+EXPOSE 80 8020
 
-CMD ["blade-agent"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/app/docker/runtime/healthcheck.sh"]
+
+ENTRYPOINT ["/app/docker/runtime/entrypoint.sh"]

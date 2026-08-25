@@ -20,6 +20,7 @@ services:
       - --ws
       - websockets
     environment:
+      BLADE_AGENT_HEALTHCHECK_URL: http://127.0.0.1:8021/health
       BLADE_AGENT_GATEWAY_DB: /app/data/gateway.db
       BLADE_AGENT_UPSTREAMS_CONFIG: /app/configs/upstreams.json
       BLADE_SERVICE_OAUTH_URL: ${BLADE_SERVICE_OAUTH_URL:?required}
@@ -36,6 +37,8 @@ services:
       - blade-agent-gateway
     extra_hosts:
       - host.docker.internal:host-gateway
+    environment:
+      BLADE_AGENT_HEALTHCHECK_URL: http://127.0.0.1:80/api/health
     command:
       - sh
       - -c

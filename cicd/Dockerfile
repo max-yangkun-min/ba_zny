@@ -234,6 +234,10 @@ COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY cluster_mode /app/cluster_mode
 COPY mess_mode /app/mess_mode
+COPY --chmod=755 docker/runtime/entrypoint.sh /app/docker/runtime/entrypoint.sh
+COPY --chmod=755 docker/runtime/healthcheck.sh /app/docker/runtime/healthcheck.sh
+COPY docker/runtime/nginx.conf.template /app/docker/runtime/nginx.conf.template
+COPY docker/runtime/blade-agent-proxy.conf /etc/nginx/blade-agent-proxy.conf
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends nginx gettext-base && \
@@ -270,4 +274,7 @@ VOLUME ["/app/data/frontend_config"]
 
 EXPOSE 80 8020
 
-CMD ["blade-agent"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/app/docker/runtime/healthcheck.sh"]
+
+ENTRYPOINT ["/app/docker/runtime/entrypoint.sh"]

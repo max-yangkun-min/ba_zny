@@ -93,12 +93,14 @@ yourdomain.com {
 
 ## Docker 镜像
 
-生产环境使用单镜像方案，前端构建产物会被后端直接托管：
+生产环境使用单镜像方案。镜像默认由 PID 1 入口同时管理 nginx 和单个 uvicorn
+进程：
 
-- 页面静态资源由后端提供
-- API 仍走 `/api`
-- Socket.IO 仍走 `/socket.io`
+- nginx 直接提供页面静态资源，并给哈希资源设置长期缓存
+- API、Socket.IO、WebSocket 和应用代理请求转发到仅监听容器回环地址的 uvicorn
 - 前端配置文件通过 `/frontend_config/settings.json` 读写
+- 任一进程退出时入口会终止另一个进程并退出；容器健康检查经 nginx 请求
+  `/api/health`，同时覆盖两个进程
 
 本地构建：
 
@@ -115,7 +117,12 @@ docker run --rm \
   blade-agent:latest
 ```
 
-如需覆盖数据目录位置，可设置 `FRONTEND_CONFIG_DIR`；如需覆盖前端产物目录，可设置 `FRONTEND_DIST_DIR`。
+`BLADE_AGENT_PORT` 控制 nginx 的容器内监听端口，默认仍为 `8020`。如需覆盖数据目录
+位置，可设置 `FRONTEND_CONFIG_DIR`；如需覆盖前端产物目录，可设置
+`FRONTEND_DIST_DIR`。显式传入 Docker `command` 时，入口会原样执行该命令而不启动
+默认双进程，供集群 nginx、gateway 或独立 uvicorn 容器复用同一镜像。镜像默认探测
+`BLADE_AGENT_PORT`；显式命令监听其他端口时必须用
+`BLADE_AGENT_HEALTHCHECK_URL` 指定该容器自身的完整探活地址，不能探测同机其他角色。
 
 ## 沙盒镜像
 

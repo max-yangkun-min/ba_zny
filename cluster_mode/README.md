@@ -2,7 +2,8 @@
 
 `cluster_mode` 把 192.168.120.73 上 box-stack 已验证的部署形态收进 `blade-agent` 仓库。
 正式 `cicd/Dockerfile` 会把 nginx、gateway 代码和本目录一起打进同一个 `blade-agent` 镜像。
-镜像默认仍然启动普通 `blade-agent`；具体容器跑 nginx、gateway 还是 ba 实例，由 docker compose 的 `command` 决定。
+镜像默认启动 nginx + 单 uvicorn；cluster compose 通过显式 `command` 覆盖默认入口，
+分别运行 nginx、gateway 或 ba 实例。入口会原样 `exec` 显式命令，不额外启动默认双进程。
 
 ## 目录内容
 
@@ -72,6 +73,7 @@ Gateway 容器至少需要：
 
 ```yaml
 environment:
+  BLADE_AGENT_HEALTHCHECK_URL: http://127.0.0.1:8021/health
   BLADE_SERVICE_OAUTH_URL: http://bo:8080
   OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
   BLADE_AGENT_UPSTREAMS_CONFIG: /app/configs/upstreams.json
@@ -81,6 +83,10 @@ volumes:
   - ./configs/upstreams.json:/app/configs/upstreams.json:ro
   - ./gateway-data:/app/data
 ```
+
+nginx 容器显式监听 80，因此还需设置
+`BLADE_AGENT_HEALTHCHECK_URL=http://127.0.0.1:80/api/health`。不要让健康检查按
+8020/8021 依次尝试：host network 下会命中同机其他角色，把当前容器故障误报为健康。
 
 Gateway 和每个 BA 实例都必须配置同一个 `BLADE_SERVICE_OAUTH_URL`；OAuth YAML
 不再保存内部地址。`endpoints.json` 也必须以只读方式同时挂载到 nginx 和每个 BA

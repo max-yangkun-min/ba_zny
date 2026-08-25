@@ -54,6 +54,10 @@ appmirrord/dist/**
 !configs/
 !configs/oauth_config.mock.yaml
 
+!docker/
+!docker/runtime/
+!docker/runtime/**
+
 **/.venv
 **/__pycache__
 **/*.py[cod]
