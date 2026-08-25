@@ -42,10 +42,15 @@ class KnowledgeToolProvider:
         registry_token_resolver: Callable[[str], str | None],
         kb_scope_resolver: Callable[[str], list[int] | None] | None = None,
         registry_url_provider: Callable[[], str | None] | None = None,
+        citation_range_allocator: Callable[[str, int], int] | None = None,
     ) -> None:
         self._registry_token_resolver = registry_token_resolver
         self._kb_scope_resolver = kb_scope_resolver
         self._registry_url_provider = registry_url_provider
+        # 给这次调用的命中分配本轮内连续、不重叠的起始编号（见
+        # `EngineSkillMixin.allocate_kb_citation_range`）；不传就退回每次都从 1
+        # 开始的老行为，兼容没接这条 resolver 的调用方（比如单测直接构造 provider）。
+        self._citation_range_allocator = citation_range_allocator
 
     def list_tools(self) -> list[ToolSpec]:
         return [
@@ -118,8 +123,17 @@ class KnowledgeToolProvider:
         except KnowledgeBaseError as exc:
             return _json_error(f"知识库检索失败: {exc}")
 
+        start_index = (
+            self._citation_range_allocator(context.session_id, len(result.hits))
+            if self._citation_range_allocator is not None
+            else 1
+        )
         return ToolResult(
             output=build_search_tool_output(
-                result.hits, query=query, kb_ids=kb_ids, took_ms=result.took_ms
+                result.hits,
+                query=query,
+                kb_ids=kb_ids,
+                took_ms=result.took_ms,
+                start_index=start_index,
             )
         )

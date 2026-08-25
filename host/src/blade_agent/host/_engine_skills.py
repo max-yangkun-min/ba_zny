@@ -31,6 +31,7 @@ class EngineSkillMixin:
     _active_registry_tokens: dict[str, str]
     _active_kb_scopes: dict[str, list[int]]
     _last_kb_scopes: dict[str, list[int]]
+    _kb_citation_counters: dict[str, int]
 
     def run_session_skill_mutation(
         self,
@@ -103,7 +104,14 @@ class EngineSkillMixin:
         `resume=True`（回答 AskUserQuestion 之类的续跑）不算新的一轮：前端不会
         重发 kb_ids，沿用这个会话上一条用户消息 @ 的库；一条不带 kb_ids 的新消息
         才把范围清掉。
+
+        引用编号计数器（`_kb_citation_counters`）不一样：无论 resume 与否，这里
+        每次被调用都对应服务端一次新的 `engine._chat()`、前端一条新的消息/新
+        turn_id（resume 续跑也会生成新 turn_id，只是复用同一份 kb 范围），所以
+        计数器在这里无条件清零——「同一轮」对编号连续性来说就是"这一次 _chat()
+        调用期间"，不跟着 kb 范围的续跑语义走。
         """
+        self._kb_citation_counters.pop(session_id, None)
         if resume:
             kb_ids = list(kb_ids or self._last_kb_scopes.get(session_id) or [])
         elif kb_ids:
@@ -124,6 +132,20 @@ class EngineSkillMixin:
                     self._active_kb_scopes.pop(session_id, None)
                 else:
                     self._active_kb_scopes[session_id] = previous
+
+    def allocate_kb_citation_range(self, session_id: str, count: int) -> int:
+        """这次 kb_search 调用要用的起始引用编号；分配后立即前移计数器。
+
+        本轮（见 `scoped_knowledge_bases` 的重置时机）内多次 kb_search 调用的
+        命中编号连续累加、不重叠、不归零，模型在回答里写的每个 [n] 因此在这
+        一轮里全局唯一，前端才能放心把 [n] 渲染成指向确定证据的可交互角标，
+        不用再去猜 [n] 到底是哪次调用产出的。
+        """
+        if count <= 0:
+            return self._kb_citation_counters.get(session_id, 0) + 1
+        start = self._kb_citation_counters.get(session_id, 0) + 1
+        self._kb_citation_counters[session_id] = start + count - 1
+        return start
 
     def search_skills(
         self,

@@ -60,6 +60,33 @@ describe("buildCitationsFromToolCalls", () => {
     expect(buildCitationsFromToolCalls(calls)).toEqual({})
   })
 
+  it("一轮两次 kb_search（后端保证编号连续不重叠），引用较早那次的 [n] 也能指向正确文档", () => {
+    // 模拟后端 allocate_kb_citation_range 的真实行为：第二次调用的编号接着第一次
+    // 继续分配，不会归零——第一次命中 2 条编号 1、2，第二次命中 2 条编号 3、4。
+    const first = kbSearchCall({
+      id: "t1",
+      hits: [
+        { n: 1, kb_id: 1, kb_name: "季度报告库", title: "Q1.pdf", path: "Q1.pdf", text: "Q1 数据" },
+        { n: 2, kb_id: 1, kb_name: "季度报告库", title: "Q2.pdf", path: "Q2.pdf", text: "Q2 数据" },
+      ],
+    })
+    const second = kbSearchCall({
+      id: "t2",
+      hits: [
+        { n: 3, kb_id: 1, kb_name: "季度报告库", title: "Q3.pdf", path: "Q3.pdf", text: "Q3 数据" },
+        { n: 4, kb_id: 1, kb_name: "季度报告库", title: "Q4.pdf", path: "Q4.pdf", text: "Q4 数据" },
+      ],
+    })
+    const map = buildCitationsFromToolCalls([first, second])
+    // 回答引用较早那次搜索的 [1]、[2]：必须指向第一次调用的证据，不能被第二次
+    // 调用（同一轮里更晚发生，但编号不重叠）覆盖或错配。
+    expect(map[1]).toMatchObject({ n: 1, title: "Q1.pdf" })
+    expect(map[2]).toMatchObject({ n: 2, title: "Q2.pdf" })
+    // 较晚那次搜索的 [3]、[4] 同样各自指向正确文档。
+    expect(map[3]).toMatchObject({ n: 3, title: "Q3.pdf" })
+    expect(map[4]).toMatchObject({ n: 4, title: "Q4.pdf" })
+  })
+
   it("同一轮多次 kb_search，编号不冲突时汇总成一份 map（不只看最后一次）", () => {
     const first = kbSearchCall({
       id: "t1",

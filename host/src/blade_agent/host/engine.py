@@ -258,6 +258,7 @@ class Engine(
         self._active_registry_tokens: dict[str, str] = {}
         self._active_kb_scopes: dict[str, list[int]] = {}
         self._last_kb_scopes: dict[str, list[int]] = {}
+        self._kb_citation_counters: dict[str, int] = {}
         self._fork_pause_registry: dict[str, ChildPauseState] = {}
         self._tool_registry = tool_registry or ToolRegistry()
         mark_stage("tool_registry")

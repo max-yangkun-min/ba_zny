@@ -2247,6 +2247,60 @@ def test_engine_delete_session_stops_chat_before_removing_session(
     assert engine.get_session(session_id) is None
 
 
+def test_engine_allocate_kb_citation_range_is_continuous_within_a_turn(
+    tmp_path: Path,
+) -> None:
+    """一轮内多次 kb_search 调用的引用编号要连续递增、不重叠、不归零；
+    `scoped_knowledge_bases` 每次进入（对应一次新的 engine._chat()/新 turn）
+    要把计数器清零，重新从 1 开始。"""
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("intent")
+
+    # 同一轮内：第一次 kb_search 命中 2 条，第二次命中 3 条，编号接着继续。
+    with engine.scoped_knowledge_bases(session_id, [1]):
+        assert engine.allocate_kb_citation_range(session_id, 2) == 1
+        assert engine.allocate_kb_citation_range(session_id, 3) == 3
+        # 命中 0 条不消耗编号，不影响下一次调用的起始编号。
+        assert engine.allocate_kb_citation_range(session_id, 0) == 6
+        assert engine.allocate_kb_citation_range(session_id, 1) == 6
+
+    # 新一轮（重新进入 scoped_knowledge_bases，无论是否带 kb_ids）要重新从 1 开始。
+    with engine.scoped_knowledge_bases(session_id, None):
+        assert engine.allocate_kb_citation_range(session_id, 2) == 1
+
+    # resume=True 续跑同样对应新 turn_id/新前端消息，计数器照样清零，不延续上一轮。
+    with engine.scoped_knowledge_bases(session_id, None, resume=True):
+        assert engine.allocate_kb_citation_range(session_id, 1) == 1
+
+
+def test_engine_delete_session_clears_retained_kb_scopes(tmp_path: Path) -> None:
+    """删掉会话要把 _active_kb_scopes/_last_kb_scopes 里这个 session 的残留一起清掉，
+    否则「用过 @知识库 -> 删会话」反复发生会让这两个进程级字典无限堆 dead session id。
+    """
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("intent")
+    engine._active_kb_scopes[session_id] = [1, 2]
+    engine._last_kb_scopes[session_id] = [1, 2]
+    engine._kb_citation_counters[session_id] = 5
+
+    deleted = engine.delete_session(session_id)
+
+    assert deleted is True
+    assert session_id not in engine._active_kb_scopes
+    assert session_id not in engine._last_kb_scopes
+    assert session_id not in engine._kb_citation_counters
+
+
 @pytest.mark.asyncio
 async def test_engine_background_completion_triggers_chat_when_idle(
     monkeypatch: pytest.MonkeyPatch,

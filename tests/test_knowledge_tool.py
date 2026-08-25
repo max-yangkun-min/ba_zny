@@ -121,6 +121,51 @@ async def test_kb_search_posts_hub_contract_and_formats_hits(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_kb_search_citation_numbers_continue_across_calls_in_one_turn(
+    tmp_path: Path,
+) -> None:
+    """一轮里两次 kb_search，第二次的编号要接着第一次继续，不重叠不归零——
+    模拟 EngineSkillMixin.allocate_kb_citation_range 按 session 维护的计数器。
+    """
+    counters: dict[str, int] = {}
+
+    def allocate(session_id: str, count: int) -> int:
+        if count <= 0:
+            return counters.get(session_id, 0) + 1
+        start = counters.get(session_id, 0) + 1
+        counters[session_id] = start + count - 1
+        return start
+
+    provider = KnowledgeToolProvider(
+        registry_token_resolver=lambda _sid: "pat-1",
+        registry_url_provider=lambda: _HUB,
+        citation_range_allocator=allocate,
+    )
+    context = _context(tmp_path)
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.post(f"{_HUB}/api/kb/search").mock(
+            return_value=httpx.Response(200, json=_HIT_PAYLOAD)  # 2 hits
+        )
+        first = await provider.call_tool(
+            "kb_search", {"query": "第一次检索"}, context=context
+        )
+    first_hits = json.loads(first.output)["hits"]
+    assert [hit["n"] for hit in first_hits] == [1, 2]
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.post(f"{_HUB}/api/kb/search").mock(
+            return_value=httpx.Response(200, json=_HIT_PAYLOAD)  # 2 more hits
+        )
+        second = await provider.call_tool(
+            "kb_search", {"query": "换个说法再搜一次"}, context=context
+        )
+    second_hits = json.loads(second.output)["hits"]
+    # 接着第一次的 1、2 继续，不是重新从 1 开始。
+    assert [hit["n"] for hit in second_hits] == [3, 4]
+
+
+@pytest.mark.asyncio
 async def test_kb_search_falls_back_to_turn_scope_when_model_omits_kb_ids(
     tmp_path: Path,
 ) -> None:

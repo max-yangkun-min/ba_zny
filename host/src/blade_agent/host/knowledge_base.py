@@ -243,8 +243,10 @@ def format_hits_for_model(hits: list[KnowledgeHit]) -> str:
     )
 
 
-def hits_to_payload(hits: list[KnowledgeHit]) -> list[dict[str, Any]]:
-    return [hit.to_payload(index) for index, hit in enumerate(hits, start=1)]
+def hits_to_payload(
+    hits: list[KnowledgeHit], *, start_index: int = 1
+) -> list[dict[str, Any]]:
+    return [hit.to_payload(index) for index, hit in enumerate(hits, start=start_index)]
 
 
 def kb_names_from_hits(hits: list[KnowledgeHit]) -> list[str]:
@@ -261,12 +263,19 @@ def build_search_tool_output(
     query: str,
     kb_ids: list[int],
     took_ms: int | None = None,
+    start_index: int = 1,
 ) -> str:
     """kb_search 工具的输出：一份 JSON 同时给模型和前端。
 
     模型看 `hits[].n/kb_name/title/page/text`，引用时写 [n]；前端用同一份 hits
     渲染检索卡片。ba 的工具结果只有一条 output 字符串，没有单独给前端的结构化
     通道（WebSearch 也是这么做的），所以不再重复放一份编号文本。
+
+    `start_index` 由调用方（`KnowledgeToolProvider`）按 session 传入、在本轮
+    （一次 `engine._chat()`）内单调递增：同一轮多次调用 kb_search，编号接着上
+    一次继续、不重叠也不归零，模型写的每个 [n] 因此在这一轮里全局唯一，前端
+    才能把 [n] 稳定映射到确定的证据，不会把编号错配到另一次调用里同编号的
+    别的命中上。
     """
     names = kb_names_from_hits(hits)
     scope = "、".join(f"《{name}》" for name in names) if names else "知识库"
@@ -283,7 +292,7 @@ def build_search_tool_output(
         "summary": summary,
         "query": query,
         "kb_ids": kb_ids,
-        "hits": hits_to_payload(hits),
+        "hits": hits_to_payload(hits, start_index=start_index),
     }
     del took_ms  # 保留形参给调用方对齐，前端和模型都不消费耗时
     return json.dumps(payload, ensure_ascii=False)
@@ -338,7 +347,8 @@ def build_turn_note(
         "不要在这里用 [n] 这种编号引用——这份预检索结果前端没有对应的可点数据，编号引用会让用户"
         "点开却找不到来源。检索结果不够回答问题、或者想让引用能点开核对原文时，"
         "改写检索词调用 kb_search 重新检索（不传 kb_ids 就默认在上面这些库里搜；"
-        "工具结果会以卡片展示给用户，其编号从 1 重新开始）——只有那次结果的引用才该写 [n]。"
+        "工具结果会以卡片展示给用户，编号在本轮内连续累加，不会从 1 重新开始，"
+        "也不会和更早调用的编号重复）——只有那次结果的引用才该写 [n]。"
     )
     lines.append("</knowledge_base_context>")
     return "\n".join(lines)

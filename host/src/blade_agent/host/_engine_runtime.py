@@ -497,6 +497,7 @@ class EngineRuntimeMixin:
                     registry_token_resolver=self._resolve_session_registry_token,
                     kb_scope_resolver=self._resolve_session_kb_scope,
                     registry_url_provider=normalized_registry_url,
+                    citation_range_allocator=self.allocate_kb_citation_range,
                 )
             )
         # 工作流:主智能体前台跑已安装工作流(子智能体看不到,见 fork._child_registry_scope)
