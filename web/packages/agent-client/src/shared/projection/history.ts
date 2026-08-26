@@ -372,6 +372,7 @@ function buildBlocks(
   const displayContent = message.role === "user" ? message._display_content : undefined
   const stored = message._blocks
   const blocks: ContentBlock[] = []
+  const storedToolCallIds = new Set<string>()
   if (displayContent !== undefined) {
     blocks.push({ type: "text", content: displayContent })
   } else if (Array.isArray(stored)) {
@@ -380,15 +381,31 @@ function buildBlocks(
       const type = String(raw.type ?? "")
       if (type === "thinking") blocks.push({ type, content: raw.thinking ?? raw.content ?? "" })
       if (type === "text") blocks.push({ type, content: raw.text ?? raw.content ?? "" })
+      if (type === "tool_call") {
+        const toolCallId = String(raw.id ?? "")
+        const toolCall = toolCalls.find((candidate) => candidate.id === toolCallId)
+        if (!toolCall) continue
+        storedToolCallIds.add(toolCallId)
+        blocks.push({
+          type: "tool_use",
+          content: toolCall.arguments,
+          tool_call_id: toolCall.id,
+          tool_name: toolCall.tool_name,
+          display_name: toolCall.display_name,
+        })
+      }
     }
   } else if (message.content !== undefined && message.content !== "") {
     blocks.push({ type: "text", content: message.content })
   }
   for (const toolCall of toolCalls) {
+    if (storedToolCallIds.has(toolCall.id)) continue
     blocks.push({
       type: "tool_use",
-      content: { name: toolCall.tool_name, arguments: toolCall.arguments },
+      content: toolCall.arguments,
       tool_call_id: toolCall.id,
+      tool_name: toolCall.tool_name,
+      display_name: toolCall.display_name,
     })
   }
   return blocks

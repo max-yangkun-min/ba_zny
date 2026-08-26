@@ -610,25 +610,68 @@ class ProjectionBuilder:
         )
 
     def _apply_response_payload(self, state: _TurnState, payload: dict[str, Any]) -> None:
-        if "content" in payload:
-            self._replace_text_content(state, _extract_text(payload.get("content")))
         tool_calls = payload.get("tool_calls")
-        if not isinstance(tool_calls, list):
-            return
-        for raw_tool_call in tool_calls:
-            if not isinstance(raw_tool_call, dict):
+        if isinstance(tool_calls, list):
+            for raw_tool_call in tool_calls:
+                if not isinstance(raw_tool_call, dict):
+                    continue
+                function = raw_tool_call.get("function") or {}
+                self._upsert_tool_call(
+                    state,
+                    tool_call_id=str(raw_tool_call.get("id") or ""),
+                    tool_name=str(function.get("name") or ""),
+                    arguments=str(function.get("arguments") or ""),
+                )
+        if not self._apply_response_block_order(state, payload.get("response_blocks")):
+            if "content" in payload:
+                self._replace_text_content(state, _extract_text(payload.get("content")))
+
+    @staticmethod
+    def _apply_response_block_order(state: _TurnState, value: Any) -> bool:
+        # Keep this decision path aligned with agent-client applyResponseBlockOrder.
+        if not isinstance(value, list):
+            return False
+        ordered: list[ContentBlock] = []
+        for raw_block in value:
+            if not isinstance(raw_block, dict):
                 continue
-            function = raw_tool_call.get("function") or {}
-            self._upsert_tool_call(
-                state,
-                tool_call_id=str(raw_tool_call.get("id") or ""),
-                tool_name=str(function.get("name") or ""),
-                arguments=str(function.get("arguments") or ""),
+            block_type = raw_block.get("type")
+            if block_type in {"text", "thinking"}:
+                content = str(raw_block.get(str(block_type)) or "")
+                if content:
+                    ordered.append(ContentBlock(type=block_type, content=content))
+                continue
+            if block_type != "tool_call":
+                continue
+            tool_call_id = str(raw_block.get("id") or "")
+            tool_block = next(
+                (
+                    block
+                    for block in state.blocks
+                    if block.type == "tool_use" and block.tool_call_id == tool_call_id
+                ),
+                None,
             )
+            if tool_block is not None:
+                ordered.append(tool_block)
+        if not ordered and value:
+            return False
+        unrelated_blocks = [
+            block
+            for block in state.blocks
+            if block.type not in {"text", "thinking", "tool_use"}
+        ]
+        state.blocks = [*ordered, *unrelated_blocks]
+        return True
 
     @staticmethod
     def _replace_text_content(state: _TurnState, content: str) -> None:
-        if any(block.type == "text" for block in state.blocks):
+        current_content = "".join(
+            str(block.content or "")
+            for block in state.blocks
+            if block.type == "text"
+        )
+        if current_content == content:
             return
         replacement = ContentBlock(type="text", content=content)
         blocks: list[ContentBlock] = []

@@ -215,13 +215,31 @@ def test_build_max_turns_summary_cleans_markdown_content() -> None:
 
 @pytest.mark.asyncio
 async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
+    class _StreamingInlineXmlLLM(_FakeLLM):
+        async def complete(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            tools: list[dict[str, Any]] | None = None,
+            config: Any = None,
+            on_delta: Any = None,
+            on_reasoning_delta: Any = None,
+            on_tool_call_created: Any = None,
+        ) -> dict[str, Any]:
+            del messages, tools, config, on_reasoning_delta, on_tool_call_created
+            response = self._responses.pop(0)
+            if on_delta is not None and "<tool_call>" in response.get("content", ""):
+                on_delta({"content": response["content"]})
+            return response
+
     recorder = _EventRecorder()
+    entries: list[dict[str, Any]] = []
     tool_caller = _ToolCaller(lambda _name, _arguments: ToolResult(output="written"))
-    llm = _FakeLLM(
+    llm = _StreamingInlineXmlLLM(
         [
             {
                 "role": "assistant",
-                "content": """
+                "content": """开始
 <tool_call>
 <function=Write>
 <parameter=description>创建文件</parameter>
@@ -229,6 +247,7 @@ async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
 <parameter=content>{"name":"demo"}</parameter>
 </function>
 </tool_call>
+完成后
 """,
             },
             {"role": "assistant", "content": "完成"},
@@ -245,6 +264,7 @@ async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
         context=_context(recorder),
         max_turns=2,
         event_handler=recorder,
+        on_entry=entries.append,
     )
 
     assert result.output == "完成"
@@ -259,8 +279,23 @@ async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
     response_events = [
         event for event in recorder.events if event.type == "llm:response:done"
     ]
-    assert response_events[0].payload["content"] == ""
+    assert response_events[0].payload["content"] == "开始\n\n完成后"
     assert response_events[0].payload["tool_calls"][0]["function"]["name"] == "Write"
+    first_assistant = next(entry for entry in entries if entry["role"] == "assistant")
+    expected_blocks = [
+        {"type": "text", "text": "开始\n"},
+        {
+            "type": "tool_call",
+            "id": response_events[0].payload["tool_calls"][0]["id"],
+            "name": "Write",
+            "arguments": response_events[0].payload["tool_calls"][0]["function"][
+                "arguments"
+            ],
+        },
+        {"type": "text", "text": "\n完成后"},
+    ]
+    assert first_assistant["_blocks"] == expected_blocks
+    assert response_events[0].payload["response_blocks"] == expected_blocks
 
 
 @pytest.mark.asyncio
@@ -1637,6 +1672,80 @@ async def test_agent_loop_persists_streamed_text_when_llm_fails() -> None:
             "_error": True,
             "_turn_id": "failed-turn",
         }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_persists_tool_first_stream_block_order() -> None:
+    class _ToolFirstStreamingLLM(_FakeLLM):
+        async def complete(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            tools: list[dict[str, Any]] | None = None,
+            config: Any = None,
+            on_delta: Any = None,
+            on_reasoning_delta: Any = None,
+            on_tool_call_created: Any = None,
+        ) -> dict[str, Any]:
+            del messages, tools, config, on_reasoning_delta
+            response = self._responses.pop(0)
+            if response.get("tool_calls"):
+                assert on_tool_call_created is not None
+                assert on_delta is not None
+                on_tool_call_created(
+                    {
+                        "id": "ordered-call",
+                        "function": {
+                            "name": "Echo",
+                            "arguments": '{"text":"hello"}',
+                        },
+                    }
+                )
+                on_delta({"content": "工具后的说明"})
+            return response
+
+    entries: list[dict[str, Any]] = []
+    llm = _ToolFirstStreamingLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "工具后的说明",
+                "tool_calls": [
+                    {
+                        "id": "ordered-call",
+                        "function": {
+                            "name": "Echo",
+                            "arguments": '{"text":"hello"}',
+                        },
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "完成"},
+        ]
+    )
+
+    await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "继续处理"}],
+        tool_specs=[],
+        call_tool=_ToolCaller(lambda *_args: ToolResult(output="ok")),
+        resolve_tool_name=lambda name: name,
+        context=_context(_EventRecorder()),
+        on_entry=entries.append,
+    )
+
+    first_assistant = next(entry for entry in entries if entry["role"] == "assistant")
+    assert first_assistant["_blocks"] == [
+        {
+            "type": "tool_call",
+            "id": "ordered-call",
+            "name": "Echo",
+            "arguments": '{"text":"hello"}',
+        },
+        {"type": "text", "text": "工具后的说明"},
     ]
 
 

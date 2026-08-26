@@ -602,6 +602,7 @@ async def agent_loop(
             streamed_content_parts: list[str] = []
             streamed_reasoning_parts: list[str] = []
             streamed_blocks: list[dict[str, Any]] = []
+            streamed_response_blocks: list[dict[str, Any]] = []
 
             def _append_streamed_block(
                 block_type: str,
@@ -613,6 +614,24 @@ async def agent_loop(
                     streamed_blocks[-1][content_key] = previous + text
                     return
                 streamed_blocks.append({"type": block_type, content_key: text})
+
+            def _append_response_block(
+                block_type: str,
+                content_key: str,
+                text: str,
+            ) -> None:
+                if (
+                    streamed_response_blocks
+                    and streamed_response_blocks[-1].get("type") == block_type
+                ):
+                    previous = str(
+                        streamed_response_blocks[-1].get(content_key) or ""
+                    )
+                    streamed_response_blocks[-1][content_key] = previous + text
+                    return
+                streamed_response_blocks.append(
+                    {"type": block_type, content_key: text}
+                )
 
             if context.take_background_notifications is not None:
                 _append_background_completion_reminder(
@@ -638,6 +657,7 @@ async def agent_loop(
                     streamed_content_parts.clear()
                     streamed_reasoning_parts.clear()
                     streamed_blocks.clear()
+                    streamed_response_blocks.clear()
                     emit(
                         handler,
                         "llm:stream:reset",
@@ -649,6 +669,7 @@ async def agent_loop(
                 if isinstance(content, str):
                     streamed_content_parts.append(content)
                     _append_streamed_block("text", "text", content)
+                    _append_response_block("text", "text", content)
                 emit(
                     handler,
                     "llm:content:delta",
@@ -660,6 +681,7 @@ async def agent_loop(
             def _on_reasoning_delta(text: str) -> None:
                 streamed_reasoning_parts.append(text)
                 _append_streamed_block("thinking", "thinking", text)
+                _append_response_block("thinking", "thinking", text)
                 emit(
                     handler,
                     "llm:thinking:delta",
@@ -670,6 +692,38 @@ async def agent_loop(
 
             def _on_tool_call_created(tool_call: Any) -> None:
                 payload = _to_payload(tool_call)
+                tool_call_id = str(payload.get("id") or "")
+                function = payload.get("function")
+                function_dict = function if isinstance(function, dict) else {}
+                tool_name = str(function_dict.get("name") or "")
+                arguments_delta = payload.get("arguments_delta")
+                existing_tool_block = next(
+                    (
+                        block
+                        for block in streamed_response_blocks
+                        if block.get("type") == "tool_call"
+                        and block.get("id") == tool_call_id
+                    ),
+                    None,
+                )
+                if existing_tool_block is None and tool_call_id:
+                    existing_tool_block = {
+                        "type": "tool_call",
+                        "id": tool_call_id,
+                        "name": tool_name,
+                        "arguments": "",
+                    }
+                    streamed_response_blocks.append(existing_tool_block)
+                if existing_tool_block is not None:
+                    if tool_name:
+                        existing_tool_block["name"] = tool_name
+                    if isinstance(arguments_delta, str):
+                        existing_tool_block["arguments"] = (
+                            str(existing_tool_block.get("arguments") or "")
+                            + arguments_delta
+                        )
+                    elif isinstance(function_dict.get("arguments"), str):
+                        existing_tool_block["arguments"] = function_dict["arguments"]
                 emit(
                     handler,
                     (
@@ -766,6 +820,127 @@ async def agent_loop(
                 _normalize_message(raw_response),
                 model=llm_config.model if llm_config is not None else None,
             )
+            if streamed_response_blocks:
+                patched_content = _extract_message_text(assistant_message.get("content"))
+                streamed_content = "".join(
+                    str(block.get("text") or "")
+                    for block in streamed_response_blocks
+                    if block.get("type") == "text"
+                )
+                response_blocks = assistant_message.get("_blocks")
+                ordered_response_blocks = (
+                    [
+                        dict(block)
+                        for block in response_blocks
+                        if isinstance(block, dict)
+                        and block.get("type") in {"text", "tool_call"}
+                    ]
+                    if isinstance(response_blocks, list)
+                    else []
+                )
+                if patched_content != streamed_content and ordered_response_blocks:
+                    first_response_index = next(
+                        (
+                            index
+                            for index, block in enumerate(streamed_response_blocks)
+                            if block.get("type") in {"text", "tool_call"}
+                        ),
+                        len(streamed_response_blocks),
+                    )
+                    streamed_response_blocks[:] = [
+                        block
+                        for block in streamed_response_blocks
+                        if block.get("type") not in {"text", "tool_call"}
+                    ]
+                    streamed_response_blocks[first_response_index:first_response_index] = (
+                        ordered_response_blocks
+                    )
+                elif patched_content != streamed_content:
+                    first_text_index = next(
+                        (
+                            index
+                            for index, block in enumerate(streamed_response_blocks)
+                            if block.get("type") == "text"
+                        ),
+                        len(streamed_response_blocks),
+                    )
+                    streamed_response_blocks[:] = [
+                        block
+                        for block in streamed_response_blocks
+                        if block.get("type") != "text"
+                    ]
+                    if patched_content:
+                        streamed_response_blocks.insert(
+                            min(first_text_index, len(streamed_response_blocks)),
+                            {"type": "text", "text": patched_content},
+                        )
+                if isinstance(response_blocks, list):
+                    for response_block in response_blocks:
+                        if not isinstance(response_block, dict):
+                            continue
+                        block_type = response_block.get("type")
+                        if block_type not in {"text", "thinking"}:
+                            continue
+                        if any(
+                            block.get("type") == block_type
+                            for block in streamed_response_blocks
+                        ):
+                            continue
+                        streamed_response_blocks.append(dict(response_block))
+                final_tool_calls = assistant_message.get("tool_calls") or []
+                for tool_call in final_tool_calls:
+                    if not isinstance(tool_call, dict):
+                        continue
+                    tool_call_id = str(tool_call.get("id") or "")
+                    function = tool_call.get("function") or {}
+                    if not isinstance(function, dict):
+                        continue
+                    block = next(
+                        (
+                            item
+                            for item in streamed_response_blocks
+                            if item.get("type") == "tool_call"
+                            and item.get("id") == tool_call_id
+                        ),
+                        None,
+                    )
+                    if block is None:
+                        block = {"type": "tool_call", "id": tool_call_id}
+                        streamed_response_blocks.append(block)
+                    block["name"] = str(function.get("name") or "")
+                    block["arguments"] = str(function.get("arguments") or "")
+                # Keep structured assistant content (images, files, and other
+                # provider-specific parts) alongside streamed text/tool blocks.
+                # Otherwise rebuilding ``_blocks`` from string deltas silently
+                # drops attachments from both live response metadata and history.
+                content_parts = assistant_message.get("content")
+                if isinstance(content_parts, list):
+                    for part in content_parts:
+                        if not isinstance(part, dict) or part.get("type") == "text":
+                            continue
+                        if any(
+                            block.get("type") == part.get("type")
+                            and block.get("content") == part
+                            for block in streamed_response_blocks
+                        ):
+                            continue
+                        streamed_response_blocks.append(
+                            {"type": part.get("type", "content"), "content": dict(part)}
+                        )
+                assistant_message["_blocks"] = [
+                    dict(block) for block in streamed_response_blocks
+                ]
+                # Projection consumers treat ``_blocks`` as authoritative and
+                # currently only understand text/thinking/tool-call entries.
+                # If the final response contains structured content (images,
+                # files, etc.), leave the canonical ``content`` field intact so
+                # history and live projections can render those parts instead
+                # of silently discarding them as unknown blocks.
+                if isinstance(content_parts, list) and any(
+                    isinstance(part, dict) and part.get("type") != "text"
+                    for part in content_parts
+                ):
+                    assistant_message.pop("_blocks", None)
             if current_turn_id is not None:
                 assistant_message["_turn_id"] = current_turn_id
             tool_calls = assistant_message.get("tool_calls") or []
@@ -773,6 +948,24 @@ async def agent_loop(
                 tool_calls if isinstance(tool_calls, list) else [],
                 resolve_tool_name=resolve_tool_name,
             )
+            if isinstance(assistant_message.get("_blocks"), list):
+                for call in tool_calls if isinstance(tool_calls, list) else []:
+                    if not isinstance(call, dict):
+                        continue
+                    call_id = str(call.get("id") or "")
+                    function = call.get("function")
+                    if not isinstance(function, dict):
+                        continue
+                    for block in assistant_message["_blocks"]:
+                        if isinstance(block, dict) and block.get("type") == "tool_call" and str(block.get("id") or "") == call_id:
+                            original = str(block.get("arguments") or "")
+                            sanitized = str(function.get("arguments") or "")
+                            try:
+                                changed = json.loads(original) != json.loads(sanitized)
+                            except (TypeError, ValueError, json.JSONDecodeError):
+                                changed = original != sanitized
+                            if changed:
+                                block["arguments"] = sanitized
             emit(
                 handler,
                 "llm:content:done",
@@ -790,6 +983,11 @@ async def agent_loop(
                 for key, value in assistant_message.items()
                 if not key.startswith("_") and value is not None
             }
+            response_blocks = assistant_message.get("_blocks")
+            if isinstance(response_blocks, list):
+                response_payload["response_blocks"] = [
+                    dict(block) for block in response_blocks if isinstance(block, dict)
+                ]
             if assistant_message.get("_finish_reason"):
                 response_payload["finish_reason"] = assistant_message["_finish_reason"]
             if assistant_message.get("_usage") is not None:

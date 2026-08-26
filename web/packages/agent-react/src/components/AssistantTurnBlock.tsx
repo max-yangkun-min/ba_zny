@@ -90,6 +90,45 @@ function getLastContentMessage(messages: readonly ChatMessage[]) {
   return null
 }
 
+type OrderedMessagePart =
+  | { type: "text"; key: string; content: ChatMessage["content"] }
+  | { type: "tools"; key: string; toolCalls: ToolCallInfo[] }
+
+// 与 apps/web 的同名同签名函数保持一致：projection blocks 是单条消息内
+// part 顺序的唯一来源，不能把整条消息二分类成 text-first/tool-first。
+function getOrderedMessageParts(
+  message: ChatMessage,
+  toolCalls: ToolCallInfo[],
+): OrderedMessagePart[] {
+  const blocks = message.blocks ?? []
+  if (!blocks.some((block) => block.type === "text") ||
+      !blocks.some((block) => block.type === "tool_use")) return []
+  const toolsById = new Map(toolCalls.map((toolCall) => [toolCall.id, toolCall]))
+  const seenToolIds = new Set<string>()
+  const parts: OrderedMessagePart[] = []
+  for (const [index, block] of blocks.entries()) {
+    if (block.type === "text" && block.content != null && block.content !== "") {
+      const content = Array.isArray(block.content)
+        ? block.content as ChatMessage["content"]
+        : String(block.content)
+      parts.push({ type: "text", key: `text-${index}`, content })
+    }
+    if (block.type !== "tool_use" || !block.tool_call_id) continue
+    const toolCall = toolsById.get(block.tool_call_id)
+    if (!toolCall) continue
+    seenToolIds.add(toolCall.id)
+    const previous = parts[parts.length - 1]
+    if (previous?.type === "tools") previous.toolCalls.push(toolCall)
+    else parts.push({ type: "tools", key: `tools-${index}`, toolCalls: [toolCall] })
+  }
+  const missingTools = toolCalls.filter((toolCall) => !seenToolIds.has(toolCall.id))
+  if (seenToolIds.size === 0) return []
+  if (missingTools.length > 0) {
+    parts.push({ type: "tools", key: "tools-missing", toolCalls: missingTools })
+  }
+  return parts
+}
+
 function findLatestReasoningMessageIndex(messages: readonly ChatMessage[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (messages[index].reasoning) return index
@@ -343,6 +382,15 @@ export function AssistantTurnBlock({
     (message) => message.status === "failed" && !hasRenderableMessageContent(message),
   )
   const finalMessage = getLastContentMessage(messages)
+  const turnToolCalls = messages.flatMap((message) => message.tool_calls ?? [])
+  const finalOrderedParts = finalMessage
+    ? getOrderedMessageParts(
+        finalMessage,
+        (finalMessage.tool_calls ?? []).filter(
+          (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+        ),
+      )
+    : []
   const hasExecutionProcess = messages.some(
     (message) => message.reasoning || (message.tool_calls?.length ?? 0) > 0,
   )
@@ -497,6 +545,7 @@ export function AssistantTurnBlock({
             const toolCalls = (message.tool_calls ?? []).filter(
               (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
             )
+            const orderedParts = getOrderedMessageParts(message, toolCalls)
             const showReasoning =
               !!message.reasoning && isStreaming && index === latestReasoningIndex
 
@@ -508,7 +557,30 @@ export function AssistantTurnBlock({
                 {showReasoning && message.reasoning ? (
                   <ThinkingBlock reasoning={message.reasoning} isStreaming={streamingThis && !text} />
                 ) : null}
-                {hasRenderableMessageContent(message) && message !== finalMessage ? (
+                {orderedParts.length > 0 ? orderedParts.map((part) =>
+                  part.type === "text" ? (
+                    <AssistantMessageContent
+                      key={part.key}
+                      message={{ ...message, content: part.content, tool_calls: turnToolCalls }}
+                      sessionId={sessionId}
+                      streaming={streamingThis}
+                      compact
+                    />
+                  ) : (
+                    <div key={part.key} className="flex flex-col gap-0.5">
+                      {part.toolCalls.map((toolCall) => {
+                        const custom = toolCallRenderer?.(toolCall)
+                        return custom !== null && custom !== undefined ? (
+                          <div key={toolCall.id}>{custom}</div>
+                        ) : formatToolName(toolCall.name) === "Agent" ? (
+                          <AgentLoopBlock key={toolCall.id} toolCall={toolCall} />
+                        ) : (
+                          <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
+                        )
+                      })}
+                    </div>
+                  ),
+                ) : hasRenderableMessageContent(message) && message !== finalMessage ? (
                   <AssistantMessageContent
                     message={message}
                     sessionId={sessionId}
@@ -516,7 +588,7 @@ export function AssistantTurnBlock({
                     compact
                   />
                 ) : null}
-                {toolCalls.length > 0 ? (
+                {orderedParts.length === 0 && toolCalls.length > 0 ? (
                   <div className="flex flex-col gap-0.5">
                     {toolCalls.map((toolCall) => {
                       const custom = toolCallRenderer?.(toolCall)
@@ -535,7 +607,8 @@ export function AssistantTurnBlock({
           })}
         </div>
       ) : null}
-      {finalMessage ? (
+      {finalMessage &&
+      (effectiveMode === "compact" || finalOrderedParts.length === 0) ? (
         <div className="ml-10">
           <AssistantMessageContent
             message={finalMessage}

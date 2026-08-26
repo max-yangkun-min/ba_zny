@@ -54,7 +54,7 @@ def patch_inline_xml_tool_calls(
     if "<tool_call>" not in source_text.lower():
         return message
 
-    parsed = _parse_inline_xml_tool_calls(source_text)
+    parsed, ordered_blocks = _parse_inline_xml_tool_calls(source_text)
     if not parsed:
         return message
 
@@ -71,6 +71,9 @@ def patch_inline_xml_tool_calls(
         # content 中的异常 XML 已经转成 tool_calls，保留会污染历史和用户界面。
         remaining_content = _TOOL_CALL_BLOCK_RE.sub("", content_text).strip()
         patched["content"] = remaining_content
+        # content 的字符串形态无法表达工具调用两侧的正文位置。保留 patch
+        # 解析时得到的显式顺序，供流式完成事件与历史投影共同消费。
+        patched["_blocks"] = ordered_blocks
     return patched
 
 
@@ -88,9 +91,16 @@ def _message_text(value: Any) -> str:
     return ""
 
 
-def _parse_inline_xml_tool_calls(text: str) -> list[dict[str, Any]]:
+def _parse_inline_xml_tool_calls(
+    text: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     tool_calls: list[dict[str, Any]] = []
+    ordered_blocks: list[dict[str, Any]] = []
+    cursor = 0
     for block_match in _TOOL_CALL_BLOCK_RE.finditer(text):
+        leading_text = text[cursor : block_match.start()]
+        if leading_text:
+            ordered_blocks.append({"type": "text", "text": leading_text})
         block = block_match.group(1)
         for function_match in _FUNCTION_BLOCK_RE.finditer(block):
             name = function_match.group(1).strip()
@@ -98,17 +108,44 @@ def _parse_inline_xml_tool_calls(text: str) -> list[dict[str, Any]]:
             arguments = _parse_parameters(body)
             if not name or arguments is None:
                 continue
-            tool_calls.append(
+            tool_call = {
+                "id": _tool_call_id(name, arguments, len(tool_calls)),
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(arguments, ensure_ascii=False),
+                },
+            }
+            tool_calls.append(tool_call)
+            ordered_blocks.append(
                 {
-                    "id": _tool_call_id(name, arguments, len(tool_calls)),
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "arguments": json.dumps(arguments, ensure_ascii=False),
-                    },
+                    "type": "tool_call",
+                    "id": tool_call["id"],
+                    "name": name,
+                    "arguments": tool_call["function"]["arguments"],
                 }
             )
-    return tool_calls
+        cursor = block_match.end()
+    trailing_text = text[cursor:]
+    if trailing_text:
+        ordered_blocks.append({"type": "text", "text": trailing_text})
+
+    # ``patched["content"]`` 对移除 XML 后的完整字符串做 strip；这里只裁掉
+    # 整体首尾空白，工具之间的文本空白必须保留，才能与 content 严格对账。
+    text_indices = [
+        index for index, block in enumerate(ordered_blocks) if block["type"] == "text"
+    ]
+    if text_indices:
+        first_index = text_indices[0]
+        last_index = text_indices[-1]
+        ordered_blocks[first_index]["text"] = ordered_blocks[first_index]["text"].lstrip()
+        ordered_blocks[last_index]["text"] = ordered_blocks[last_index]["text"].rstrip()
+        ordered_blocks = [
+            block
+            for block in ordered_blocks
+            if block["type"] != "text" or block["text"]
+        ]
+    return tool_calls, ordered_blocks
 
 
 def _parse_parameters(text: str) -> dict[str, Any] | None:

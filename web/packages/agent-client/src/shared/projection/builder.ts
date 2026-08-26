@@ -98,7 +98,11 @@ function completedResponseText(content: unknown): string {
 }
 
 function replaceTextContent(state: TurnState, content: string): void {
-  if (state.blocks.some((block) => block.type === "text")) return
+  const currentContent = state.blocks
+    .filter((block) => block.type === "text")
+    .map((block) => String(block.content ?? ""))
+    .join("")
+  if (currentContent === content) return
   const replacement = { type: "text" as const, content }
   const blocks: TurnState["blocks"] = []
   let inserted = false
@@ -117,6 +121,35 @@ function replaceTextContent(state: TurnState, content: string): void {
     blocks.splice(toolIndex < 0 ? blocks.length : toolIndex, 0, replacement)
   }
   state.blocks = blocks
+}
+
+function applyResponseBlockOrder(state: TurnState, value: unknown): boolean {
+  // Keep this decision path aligned with ProjectionBuilder._apply_response_block_order.
+  if (!Array.isArray(value)) return false
+  const ordered: TurnState["blocks"] = []
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue
+    const block = item as Record<string, unknown>
+    if (block.type === "text" || block.type === "thinking") {
+      const content = String(block[block.type] ?? "")
+      if (content) ordered.push({ type: block.type, content })
+      continue
+    }
+    if (block.type !== "tool_call") continue
+    const toolCallId = String(block.id ?? "")
+    const toolBlock = state.blocks.find(
+      (candidate) =>
+        candidate.type === "tool_use" && candidate.tool_call_id === toolCallId,
+    )
+    if (toolBlock) ordered.push(toolBlock)
+  }
+  if (ordered.length === 0 && value.length > 0) return false
+  const unrelatedBlocks = state.blocks.filter(
+    (block) =>
+      block.type !== "text" && block.type !== "thinking" && block.type !== "tool_use",
+  )
+  state.blocks = [...ordered, ...unrelatedBlocks]
+  return true
 }
 
 export class ClientProjectionBuilder {
@@ -608,10 +641,6 @@ export class ClientProjectionBuilder {
     if (typeof payload.usage === "object" && payload.usage !== null) {
       state.usage = { ...(payload.usage as Record<string, unknown>) }
     }
-    if ("content" in payload) {
-      replaceTextContent(state, completedResponseText(payload.content))
-    }
-
     // apply tool calls from full response
     const toolCalls = payload.tool_calls
     if (Array.isArray(toolCalls)) {
@@ -630,6 +659,10 @@ export class ClientProjectionBuilder {
           String(fn.arguments ?? ""),
         )
       }
+    }
+
+    if (!applyResponseBlockOrder(state, payload.response_blocks) && "content" in payload) {
+      replaceTextContent(state, completedResponseText(payload.content))
     }
 
     const isNativeProviderResponse = typeof payload.provider === "string" && payload.provider !== ""

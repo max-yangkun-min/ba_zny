@@ -149,6 +149,79 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.getByText("最终回复")).toBeTruthy()
   })
 
+  it("text-before-tool 在折叠和展开模式都只显示一次", () => {
+    const orderedMessage: ChatMessage = {
+      role: "assistant",
+      content: "工具前的说明",
+      entry_id: "sdk-text-before-tool",
+      status: "completed",
+      blocks: [
+        { type: "text", content: "工具前的说明" },
+        { type: "tool_use", content: "{}", tool_call_id: "sdk-ordered-tool" },
+      ],
+      tool_calls: [{
+        id: "sdk-ordered-tool",
+        name: "Bash",
+        arguments: "{}",
+        status: "done",
+      }],
+    }
+    render(<AssistantTurnBlock messages={[orderedMessage]} sessionId="sdk-ordered-session" />)
+
+    const summary = screen.getByTestId("assistant-execution-summary")
+    expect(summary.getAttribute("aria-expanded")).toBe("false")
+    expect(screen.getAllByText("工具前的说明")).toHaveLength(1)
+
+    fireEvent.click(summary)
+    expect(summary.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getAllByText("工具前的说明")).toHaveLength(1)
+  })
+
+  it("展开时按 text-tool-text 的块顺序渲染", () => {
+    const message: ChatMessage = {
+      role: "assistant",
+      content: "前置说明后置结论",
+      entry_id: "sdk-interleaved-parts",
+      status: "completed",
+      blocks: [
+        { type: "text", content: "前置说明" },
+        { type: "tool_use", content: "{}", tool_call_id: "sdk-middle-tool" },
+        { type: "text", content: "后置结论" },
+      ],
+      tool_calls: [{ id: "sdk-middle-tool", name: "Bash", arguments: "{}", status: "done" }],
+    }
+    render(<AssistantTurnBlock messages={[message]} sessionId="sdk-interleaved-session" />)
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+
+    const before = screen.getByText("前置说明")
+    const tool = screen.getByText("命令执行")
+    const after = screen.getByText("后置结论")
+    expect(before.compareDocumentPosition(tool) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(tool.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it("有序 text part 保留结构化附件", () => {
+    const structuredContent: ChatMessage["content"] = [
+      { type: "text", text: "附件说明" },
+      { type: "image_url", image_url: { url: "https://example.com/ordered.png" } },
+    ]
+    render(<AssistantTurnBlock messages={[{
+      role: "assistant",
+      content: structuredContent,
+      entry_id: "sdk-structured-part",
+      status: "completed",
+      blocks: [
+        { type: "text", content: structuredContent },
+        { type: "tool_use", content: "{}", tool_call_id: "sdk-structured-tool" },
+      ],
+      tool_calls: [{ id: "sdk-structured-tool", name: "Bash", arguments: "{}", status: "done" }],
+    }]} sessionId="sdk-structured-session" />)
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+
+    expect(screen.getByRole("img").getAttribute("src")).toBe("https://example.com/ordered.png")
+    expect(screen.queryByText("[object Object]")).toBeNull()
+  })
+
   it("失败回合保留已生成正文并明确标记失败", () => {
     render(
       <AssistantTurnBlock
