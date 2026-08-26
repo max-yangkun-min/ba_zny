@@ -215,6 +215,16 @@ func (c *Client) Patch(path string, body any, out any) error {
 	return c.handle(resp, err)
 }
 
+// Put 发起 PUT 请求并把 JSON 反序列化到 out。
+func (c *Client) Put(path string, body any, out any) error {
+	req := c.rest.R().SetBody(body).SetHeader("Content-Type", "application/json")
+	if out != nil {
+		req.SetResult(out)
+	}
+	resp, err := req.Put(path)
+	return c.handle(resp, err)
+}
+
 // PostWithTimeoutHeaders 与 PostWithTimeout 相同，另带额外请求头（工作流回调用）。
 func (c *Client) PostWithTimeoutHeaders(path string, body any, out any, timeout time.Duration, headers map[string]string) error {
 	rest := resty.New().

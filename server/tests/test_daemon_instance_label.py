@@ -1,0 +1,140 @@
+"""电脑改名的守卫。
+
+label 会被 CLI 当作 URL 路径的一段用（``/computers/{名字}``），而 ASGI 在路由前就把
+``%2F`` 解回 ``/``，所以带斜杠的名字会让那台电脑在 list 里看得见、info/start/stop
+却全报找不到。改名是唯一能写出这种名字的入口，在这里挡掉。
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timezone
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from blade_agent.server import deps
+from blade_agent.server.daemon_store import DaemonInstance
+from blade_agent.server.routes import daemon
+
+
+def _instance(label: str = "mac-studio") -> DaemonInstance:
+    now = datetime.now(timezone.utc).isoformat()
+    return DaemonInstance(
+        id="dmi_1",
+        user_id="u1",
+        machine_id="machine-1",
+        label=label,
+        hostname="mac-studio",
+        os="darwin",
+        arch="arm64",
+        blade_home="/Users/kim/.blade",
+        workspace="/Users/kim/work",
+        allowed_paths=["~/"],
+        agent_runtimes=[],
+        daemon_version="1.2.3",
+        created_at=now,
+        last_seen_at=now,
+    )
+
+
+class FakeDaemonStore:
+    def __init__(self) -> None:
+        self.instance = _instance()
+        self.labels: list[str] = []
+
+    def get_instance(self, instance_id: str) -> DaemonInstance | None:
+        return self.instance if instance_id == self.instance.id else None
+
+    def update_label(self, instance_id: str, user_id: str, label: str) -> bool:
+        self.labels.append(label)
+        self.instance = replace(self.instance, label=label)
+        return True
+
+    def update_allowed_paths(self, instance_id: str, user_id: str, paths: list[str]):
+        return paths
+
+    def delete_instance(self, instance_id: str, user_id: str) -> bool:
+        return instance_id == self.instance.id and user_id == self.instance.user_id
+
+
+class FakeRegistry:
+    def get(self, daemon_id: str):  # noqa: ANN201
+        return None
+
+    def is_online(self, daemon_id: str) -> bool:
+        return False
+
+
+class FakeComputerStore:
+    def __init__(self) -> None:
+        self.deleted: list[str] = []
+
+    def delete_by_daemon(self, daemon_id: str) -> int:
+        self.deleted.append(daemon_id)
+        return 0
+
+
+def _client(store: FakeDaemonStore, computer_store: FakeComputerStore) -> TestClient:
+    app = FastAPI()
+    app.include_router(daemon.router)
+    app.dependency_overrides[deps.get_current_user_id] = lambda: "u1"
+    app.dependency_overrides[deps.get_daemon_store] = lambda: store
+    app.dependency_overrides[deps.get_daemon_registry] = lambda: FakeRegistry()
+    app.dependency_overrides[deps.get_session_computer_store] = lambda: computer_store
+    return TestClient(app)
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["office/mac", "office\\mac", "a/b/c", "/leading"],
+    ids=["slash", "backslash", "multiple", "leading"],
+)
+def test_rename_rejects_separators(label: str) -> None:
+    store = FakeDaemonStore()
+    response = _client(store, FakeComputerStore()).patch(
+        "/api/daemon/instances/dmi_1", json={"label": label}
+    )
+    assert response.status_code == 400
+    assert "斜杠" in response.json()["detail"]
+    assert store.labels == []
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["mac\x1b[31m-studio", "mac\nlab", "mac\tlab", "mac\x00lab"],
+    ids=["ansi-escape", "newline", "tab", "nul"],
+)
+def test_rename_rejects_control_characters(label: str) -> None:
+    """label 会被打进终端；ESC 能改写整行输出。"""
+    store = FakeDaemonStore()
+    response = _client(store, FakeComputerStore()).patch(
+        "/api/daemon/instances/dmi_1", json={"label": label}
+    )
+    assert response.status_code == 400
+    assert "控制字符" in response.json()["detail"]
+    assert store.labels == []
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["office-mac", "老王的 Mac", "dmi_lab", "mac.local"],
+    ids=["ascii", "chinese", "id-looking", "dotted"],
+)
+def test_rename_accepts_ordinary_names(label: str) -> None:
+    store = FakeDaemonStore()
+    response = _client(store, FakeComputerStore()).patch(
+        "/api/daemon/instances/dmi_1", json={"label": label}
+    )
+    assert response.status_code == 200
+    assert store.labels == [label]
+    assert response.json()["label"] == label
+
+
+def test_delete_instance_clears_session_links() -> None:
+    store = FakeDaemonStore()
+    computer_store = FakeComputerStore()
+    response = _client(store, computer_store).delete("/api/daemon/instances/dmi_1")
+    assert response.status_code == 204
+    assert computer_store.deleted == ["dmi_1"]

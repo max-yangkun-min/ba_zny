@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from blade_agent.server import deps
 from blade_agent.server.daemon_store import DaemonStore
 from blade_agent.server.daemon_registry import DaemonDisconnected, DaemonRegistry, DaemonVersionError
+from blade_agent.server.session_computer_store import SessionComputerStore
 from blade_agent.server.auth_setup import authenticate_request
 
 router = APIRouter(prefix="/api/daemon", tags=["daemon"])
@@ -211,6 +212,14 @@ async def update_instance(
         raise HTTPException(404, "daemon instance not found")
 
     if body.label is not None:
+        # 斜杠不能进 label：CLI 用 /computers/{名字} 定位电脑，而 ASGI 在路由前就把
+        # %2F 解回 /，单段路径参数直接匹配不上——那台电脑会在 list 里看得见，
+        # info/start/stop 却全报找不到。控制字符同理不能进：它会被打进终端。
+        # 这里是唯一能写出这种名字的入口，在源头挡掉。
+        if "/" in body.label or "\\" in body.label:
+            raise HTTPException(400, "电脑名字不能包含斜杠")
+        if any(not (ch.isprintable() or ch == " ") for ch in body.label):
+            raise HTTPException(400, "电脑名字不能包含控制字符")
         store.update_label(instance_id, user_id, body.label)
 
     if body.allowed_paths is not None:
@@ -229,11 +238,14 @@ def delete_instance(
     user_id: str = Depends(deps.get_current_user_id),
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+    computer_store: SessionComputerStore = Depends(deps.get_session_computer_store),
 ) -> None:
     if registry.is_online(instance_id):
         raise HTTPException(409, "daemon 在线时不能删除，请先停止 daemon 进程")
     if not store.delete_instance(instance_id, user_id):
         raise HTTPException(404, "daemon instance not found")
+    # 会话对这台电脑的启用记录跟着一起走，别留下指向已删除电脑的行。
+    computer_store.delete_by_daemon(instance_id)
 
 
 @router.post("/instances/{instance_id}/runtime-inventory")

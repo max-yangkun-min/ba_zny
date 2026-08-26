@@ -41,6 +41,7 @@ from blade_agent.host.user_profile import UserProfileProvider
 
 from .daemon_store import DaemonStore
 from .daemon_registry import DaemonRegistry
+from .session_computer_store import SessionComputerStore
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
@@ -83,6 +84,7 @@ _api_key_store: ApiKeyStore | None = None
 _sdk_authorization_store: SdkAuthorizationStore | None = None
 _daemon_store: DaemonStore | None = None
 _daemon_registry: DaemonRegistry | None = None
+_session_computer_store: SessionComputerStore | None = None
 _session_runtime_index: SessionRuntimeIndex | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
@@ -256,6 +258,7 @@ def init_deps(
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
     global _daemon_store, _daemon_registry, _session_runtime_index
+    global _session_computer_store
     global _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service, _analytics_store
     global _agent_biz_role_store
@@ -420,6 +423,7 @@ def init_deps(
     _sdk_authorization_store = SdkAuthorizationStore(workspace / ".sessions.db")
     _daemon_store = DaemonStore(workspace / ".sessions.db")
     _daemon_registry = DaemonRegistry()
+    _session_computer_store = SessionComputerStore(workspace / ".sessions.db")
     _session_runtime_index = SessionRuntimeIndex(workspace)
     session_runtime_index = _session_runtime_index
     from .search_index_runtime import SearchIndexRuntime, build_search_index
@@ -696,6 +700,11 @@ def get_search_index_runtime() -> "SearchIndexRuntime":
 def get_daemon_registry() -> DaemonRegistry:
     assert _daemon_registry is not None, "DaemonRegistry not initialized"
     return _daemon_registry
+
+
+def get_session_computer_store() -> SessionComputerStore:
+    assert _session_computer_store is not None, "SessionComputerStore not initialized"
+    return _session_computer_store
 
 
 def get_api_key_last_used_buffer() -> LastUsedBuffer:
