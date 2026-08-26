@@ -38,6 +38,8 @@ type Client struct {
 	conn         *websocket.Conn
 	mu           sync.Mutex
 	allowedPaths []string
+	// 上次把心跳写进 pid 文件的时间，用来节流写盘。
+	lastLinkWrite time.Time
 }
 
 type daemonPIDInfo struct {
@@ -46,7 +48,23 @@ type daemonPIDInfo struct {
 	Key       string `json:"key,omitempty"`
 	MachineID string `json:"machine_id,omitempty"`
 	Version   string `json:"version,omitempty"`
+	// 进程自己记的连接状态，以及最后一次确认还连着的时间。
+	Linked   string `json:"linked,omitempty"`
+	LinkedAt int64  `json:"linked_at,omitempty"`
 }
+
+// daemon 进程的三种状态。
+const (
+	// StateConnecting 进程活着，但还没连上后端——刚启动，或者掉线正在重连。
+	StateConnecting = "connecting"
+	// StateRunning 进程活着且连着后端，正常干活。
+	StateRunning = "running"
+	// StateDead 进程没了。pid 文件还在，说明它不是被正常停掉的。
+	StateDead = "dead"
+)
+
+// 心跳多久没刷新就不再认为它在正常运行。服务端每 30 秒 ping 一次，漏 3 拍。
+const linkStaleAfter = 90 * time.Second
 
 type ClientStatus struct {
 	PID       int
@@ -54,6 +72,8 @@ type ClientStatus struct {
 	Key       string
 	MachineID string
 	Version   string
+	// State 是 StateConnecting / StateRunning / StateDead 之一。
+	State string
 }
 
 func RunClient(ctx context.Context, cfg ClientConfig) error {
@@ -180,6 +200,9 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 	c.mu.Unlock()
 
 	fmt.Fprintln(os.Stderr, "connected")
+	markLinkState(cfg, StateRunning)
+	// 这条连接结束就意味着又在重连了，别把状态留在"运行中"骗人。
+	defer markLinkState(cfg, StateConnecting)
 	inventoryCtx, stopInventory := context.WithCancel(ctx)
 	defer stopInventory()
 	go c.runtimeInventoryLoop(inventoryCtx)
@@ -206,6 +229,8 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 			c.handleConnected(msg)
 		case "ping":
 			c.sendJSON(map[string]string{"type": "pong"})
+			// 借服务端的 ping 刷新时间戳：没有它就分不出"连着"和"卡死了"。
+			c.refreshLinkState(cfg)
 		case "config_update":
 			c.handleConfigUpdate(msg)
 		case "terminal_input", "terminal_resize":
@@ -513,12 +538,46 @@ func stopExistingClient(cfg ClientConfig) error {
 	return nil
 }
 
+// refreshLinkState 节流刷新心跳时间戳。每 30 秒来一次 ping，没必要每次都写盘。
+func (c *Client) refreshLinkState(cfg ClientConfig) {
+	now := time.Now()
+	c.mu.Lock()
+	due := now.Sub(c.lastLinkWrite) >= 20*time.Second
+	if due {
+		c.lastLinkWrite = now
+	}
+	c.mu.Unlock()
+	if due {
+		markLinkState(cfg, StateRunning)
+	}
+}
+
+// markLinkState 把连接状态落到 pid 文件，供 `blade daemon list` 读取。
+// 进程自己是唯一知道"连上没有"的人，光看进程活着分不出"正在重连"和"正常干活"。
+func markLinkState(cfg ClientConfig, state string) {
+	path := daemonPIDPath(cfg)
+	info, ok := readPIDInfo(path)
+	if !ok {
+		return
+	}
+	info.Linked = state
+	info.LinkedAt = time.Now().Unix()
+	if data, err := json.Marshal(info); err == nil {
+		_ = os.WriteFile(path, data, 0o600)
+	}
+}
+
 func writePIDFile(cfg ClientConfig, pid int) error {
 	path := daemonPIDPath(cfg)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create pid dir: %w", err)
 	}
-	info := daemonPIDInfo{PID: pid, Backend: cfg.Backend, Key: cfg.Key, MachineID: cfg.MachineID, Version: Version}
+	info := daemonPIDInfo{
+		PID: pid, Backend: cfg.Backend, Key: cfg.Key, MachineID: cfg.MachineID,
+		Version: Version,
+		// 刚落地时还没连上，先记连接中；连上之后再翻成运行中。
+		Linked: StateConnecting, LinkedAt: time.Now().Unix(),
+	}
 	data, err := json.Marshal(info)
 	if err != nil {
 		return err
@@ -584,19 +643,52 @@ func ListClients(bladeHome string) []ClientStatus {
 		if !ok || info.PID <= 0 {
 			continue
 		}
-		if !processAlive(info.PID) {
-			_ = os.Remove(path)
-			continue
-		}
 		result = append(result, ClientStatus{
 			PID:       info.PID,
 			Backend:   info.Backend,
 			Key:       info.Key,
 			MachineID: info.MachineID,
 			Version:   info.Version,
+			State:     deriveClientState(info, processAlive(info.PID), time.Now()),
 		})
 	}
 	return result
+}
+
+// deriveClientState 由"进程还在不在"和"最后一次确认连着是什么时候"推出状态。
+//
+// 连不上后端就是连接中——它一直在重试。心跳过期也算连接中而不是运行中：
+// 进程可能卡死或者悄悄掉线了，这时候说"运行中"是在骗人。
+func deriveClientState(info daemonPIDInfo, alive bool, now time.Time) string {
+	if !alive {
+		return StateDead
+	}
+	if info.Linked != StateRunning {
+		return StateConnecting
+	}
+	if info.LinkedAt > 0 && now.Sub(time.Unix(info.LinkedAt, 0)) > linkStaleAfter {
+		return StateConnecting
+	}
+	return StateRunning
+}
+
+// PruneDeadClients 清掉进程已经不在的记录。
+//
+// ListClients 会把死掉的留着显示——不然用户永远看不到"它死了"这个事实，
+// 只会觉得 daemon 凭空消失。但记录不能无限堆着，所以给一个显式的清理入口。
+func PruneDeadClients(bladeHome string) int {
+	pattern := filepath.Join(bladeHome, "daemon-*.pid")
+	matches, _ := filepath.Glob(pattern)
+	removed := 0
+	for _, path := range matches {
+		info, ok := readPIDInfo(path)
+		if !ok || info.PID <= 0 || !processAlive(info.PID) {
+			if os.Remove(path) == nil {
+				removed++
+			}
+		}
+	}
+	return removed
 }
 
 func KillClient(bladeHome string, pid int) error {

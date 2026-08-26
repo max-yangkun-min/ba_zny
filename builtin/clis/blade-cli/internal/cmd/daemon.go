@@ -43,6 +43,7 @@ func newDaemonCmd() *cobra.Command {
 	cmd.AddCommand(newDaemonConnectCmd())
 	cmd.AddCommand(newDaemonListCmd())
 	cmd.AddCommand(newDaemonKillCmd())
+	cmd.AddCommand(newDaemonPruneCmd())
 	return cmd
 }
 
@@ -89,14 +90,17 @@ func bladeHome() string {
 func newDaemonListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "列出正在运行的 daemon client",
+		Short: "列出 daemon client 及其状态",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			clients := daemon.ListClients(bladeHome())
 			if len(clients) == 0 {
-				fmt.Println("没有运行中的 daemon client")
+				fmt.Println("没有 daemon client 记录")
 				return nil
 			}
-			fmt.Printf("%-8s  %-40s  %-16s  %-18s  %s\n", "PID", "BACKEND", "KEY", "VERSION", "MACHINE_ID")
+			// 中文按两格显示宽度算，%-8s 数的是字节，直接用会把列排歪。
+			fmt.Printf("%-8s  %s  %-40s  %-16s  %-18s  %s\n",
+				"PID", padRight("状态", 6), "BACKEND", "KEY", "VERSION", "MACHINE_ID")
+			dead := 0
 			for _, c := range clients {
 				keyDisplay := c.Key
 				if len(keyDisplay) > 12 {
@@ -106,8 +110,46 @@ func newDaemonListCmd() *cobra.Command {
 				if version == "" {
 					version = "legacy"
 				}
-				fmt.Printf("%-8d  %-40s  %-16s  %-18s  %s\n", c.PID, c.Backend, keyDisplay, version, c.MachineID)
+				if c.State == daemon.StateDead {
+					dead++
+				}
+				fmt.Printf("%-8d  %s  %-40s  %-16s  %-18s  %s\n",
+					c.PID, padRight(daemonStateLabel(c.State), 6),
+					c.Backend, keyDisplay, version, c.MachineID)
 			}
+			if dead > 0 {
+				fmt.Printf("\n有 %d 个已经死掉了。用 blade daemon prune 清掉记录。\n", dead)
+			}
+			return nil
+		},
+	}
+}
+
+// daemonStateLabel 把内部状态翻成给人看的话。
+func daemonStateLabel(state string) string {
+	switch state {
+	case daemon.StateRunning:
+		return "运行中"
+	case daemon.StateDead:
+		return "死掉了"
+	default:
+		// 连不上后端就是连接中——它一直在重试。
+		return "连接中"
+	}
+}
+
+func newDaemonPruneCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "prune",
+		Short: "清掉已经死掉的 daemon client 记录",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			removed := daemon.PruneDeadClients(bladeHome())
+			if removed == 0 {
+				fmt.Println("没有需要清理的记录")
+				return nil
+			}
+			fmt.Printf("已清掉 %d 条记录\n", removed)
 			return nil
 		},
 	}
