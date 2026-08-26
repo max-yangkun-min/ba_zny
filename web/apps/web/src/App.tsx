@@ -96,6 +96,7 @@ const ModelServicePage = lazyNamed(
   () => import("./pages/ModelServicePage"),
   "ModelServicePage",
 )
+const AdminPage = lazyNamed(() => import("./pages/AdminPage"), "AdminPage")
 const MemoriesPage = lazyNamed(() => import("./pages/MemoriesPage"), "MemoriesPage")
 const SessionsConsolePage = lazyNamed(() => import("./pages/SessionsConsolePage"), "SessionsConsolePage")
 const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
@@ -222,6 +223,7 @@ function MainApp() {
       <Route path="/studio/app-dev" component={AppDevPage} />
       <Route path="/settings/llm-obs" component={LLMObservationPage} />
       <Route path="/settings/model-service" component={ModelServicePage} />
+      <Route path="/admin" component={AdminPage} />
       <Route path="/agent-cli/:daemonId/:runtimeId" component={AgentCliPage} />
       <Route path="/agent-cli/:daemonId" component={AgentCliPage} />
       <Route path="/studio">

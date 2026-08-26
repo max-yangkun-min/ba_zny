@@ -307,14 +307,31 @@ class UserDB:
             s.execute(sa.delete(UserAdmin).where(UserAdmin.user_id == user_id))
             s.commit()
 
-    def list_admins(self) -> list[dict[str, str]]:
+    def list_admins(self) -> list[dict[str, str | None]]:
         with self._session() as s:
             rows = s.execute(
-                sa.select(UserAdmin.user_id, UserAdmin.source, UserAdmin.created_at).order_by(
+                sa.select(
+                    UserAdmin.user_id,
+                    AuthUser.username,
+                    AuthUser.display_name,
+                    UserAdmin.source,
+                    UserAdmin.created_at,
+                )
+                .outerjoin(AuthUser, AuthUser.id == UserAdmin.user_id)
+                .order_by(
                     UserAdmin.created_at.asc()
                 )
             ).all()
-        return [{"user_id": str(r[0]), "source": str(r[1]), "created_at": str(r[2])} for r in rows]
+        return [
+            {
+                "user_id": str(r[0]),
+                "username": str(r[1]) if r[1] is not None else None,
+                "display_name": str(r[2]) if r[2] is not None else None,
+                "source": str(r[3]),
+                "created_at": str(r[4]),
+            }
+            for r in rows
+        ]
 
     def _grant_admin(self, s: Session, user_id: str, source: str) -> None:
         stmt = db.dialect_insert(s)(UserAdmin).values(
