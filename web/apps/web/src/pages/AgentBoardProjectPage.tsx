@@ -1991,9 +1991,23 @@ function SessionPreview({
 function ProjectSessionEmptyState({ sessionId }: { sessionId: string }) {
   const connectionStatus = useConnectionStore((state) => state.status)
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const sessionStatus = useSessionStore((state) =>
+    state.sessions.find((session) => session.id === sessionId)?.status,
+  )
   const errorMessage = useSessionStore((state) => state.errorMessages[sessionId])
   const [elapsedMs, setElapsedMs] = useState(0)
   const startedAt = Number(localStorage.getItem(`factory-session-initializing:${sessionId}`) || 0)
+
+  useEffect(() => {
+    if (
+      sessionStatus === "completed" ||
+      sessionStatus === "failed" ||
+      sessionStatus === "interrupted" ||
+      sessionStatus === "waiting_for_input"
+    ) {
+      localStorage.removeItem(`factory-session-initializing:${sessionId}`)
+    }
+  }, [sessionId, sessionStatus])
 
   useEffect(() => {
     if (!startedAt) return

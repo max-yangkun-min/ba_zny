@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from blade_agent.core.events import Event
 from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.server.routes import _agent_board_bootstrap as bootstrap
 
@@ -80,3 +82,98 @@ async def test_bootstrap_binds_runtime_before_async_failure_cleanup(monkeypatch)
 
     assert bound == ["bootstrap-session"]
     assert deleted == ["bootstrap-session"]
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_emits_interrupted_when_cancelled_before_chat_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stop during engine.chat prestart must not leave the UI streaming forever."""
+
+    background_sessions: dict[str, asyncio.Task[None]] = {}
+    events: list[Event] = []
+    status_updates: list[tuple[str, object]] = []
+
+    class FakeBridge:
+        chat_ended = False
+
+        def on_event(self, event: Event) -> None:
+            events.append(event)
+            self.chat_ended = event.type == "chat:end"
+
+    class FakeEngine:
+        session_manager = SimpleNamespace(
+            clear_standalone_workspace_path=lambda _session_id: None,
+            index=SimpleNamespace(
+                update_status=lambda session_id, status: status_updates.append(
+                    (session_id, status)
+                )
+            ),
+        )
+
+        @staticmethod
+        def create_session(**_kwargs: object) -> str:
+            return "bootstrap-session"
+
+        @staticmethod
+        async def chat(*_args: object, **_kwargs: object) -> None:
+            # Model/history/prompt preparation in the real engine can be
+            # cancelled before it reaches its inner cancellation handler.
+            await asyncio.Event().wait()
+
+        @staticmethod
+        async def delete_session_async(_session_id: str) -> bool:
+            return True
+
+    class FakeStore:
+        @staticmethod
+        def add_session(**_kwargs: object) -> None:
+            return None
+
+    bridge = FakeBridge()
+    monkeypatch.setattr(bootstrap, "get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(bootstrap, "get_agent_board_store", lambda: FakeStore())
+    monkeypatch.setattr(bootstrap, "get_background_sessions", lambda: background_sessions)
+    monkeypatch.setattr(bootstrap, "get_socketio_server", lambda: SimpleNamespace())
+    monkeypatch.setattr(bootstrap, "broadcast_session_created", _async_noop)
+    monkeypatch.setattr(bootstrap, "create_socket_bridge", lambda *_args: bridge)
+    monkeypatch.setattr(bootstrap, "build_project_initial_message", lambda *_args, **_kwargs: "start")
+
+    project = AgentBoardProject(
+        id=7,
+        user_id="u1",
+        name="Portal",
+        description="",
+        workspace_path="/root/projects/portal",
+        create_mode="local",
+        status="pending",
+        created_at="2026-07-23T00:00:00+00:00",
+        updated_at="2026-07-23T00:00:00+00:00",
+    )
+
+    await bootstrap.start_project_bootstrap(
+        project,
+        "u1",
+        solution_id="app-dev",
+        biz_role_id="default",
+        pre_init_hook=lambda _sid, _path: None,
+        resolve_dir_path=lambda _path, root: root,
+        get_user_home=lambda _user_id: Path("/root"),
+    )
+    task = background_sessions["bootstrap-session"]
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert [(event.type, event.payload) for event in events] == [
+        ("chat:end", {"status": "interrupted"})
+    ]
+    assert status_updates == [
+        ("bootstrap-session", bootstrap.SessionStatus.INTERRUPTED)
+    ]
+    assert background_sessions == {}
+
+
+async def _async_noop(*_args: object, **_kwargs: object) -> None:
+    return None
