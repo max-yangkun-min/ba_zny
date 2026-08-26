@@ -249,11 +249,65 @@ func TestRemoteComputerSurfacesServerErrors(t *testing.T) {
 	}
 }
 
-// label 来自远程机器的 hostname，是用户可控字符串，不能带着控制字符直接进终端。
-func TestSanitizeComputerLabelStripsControlCharacters(t *testing.T) {
-	got := sanitizeComputerLabel("mac\x1b[31m-studio\n")
+// 电脑的名字、路径、系统、版本全部由远程 daemon 上报，是外部输入，
+// 不能带着控制字符直接进终端。
+func TestTerminalSafeStripsControlCharacters(t *testing.T) {
+	got := terminalSafe("mac\x1b[31m-studio\n")
 	if got != "mac[31m-studio" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// 这条盯的是"清洗是否收口"：新加字段时不该还要记得单独清洗一次。
+func TestRenderingSanitizesEveryDaemonReportedField(t *testing.T) {
+	evil := "\x1b[31m\n伪造的一行"
+	c := computer{
+		ID:            "dmi_1",
+		Label:         "mac" + evil,
+		OS:            "darwin" + evil,
+		Arch:          "arm64" + evil,
+		Home:          "/Users/kim" + evil,
+		Workspace:     "/Users/kim/work" + evil,
+		AllowedPaths:  []string{"~/" + evil},
+		DaemonVersion: "1.2.3" + evil,
+		LastSeenAt:    "not-a-time" + evil,
+		Online:        true,
+		Enabled:       true,
+	}
+
+	for name, out := range map[string]string{
+		"info":   renderComputerInfo(c),
+		"list":   renderComputerList(computerList{Computers: []computer{c}}),
+		"toggle": renderComputerToggle(c),
+	} {
+		if strings.ContainsAny(out, "\x1b") {
+			t.Fatalf("%s 输出里残留 ESC: %q", name, out)
+		}
+		if strings.Contains(out, "\n伪造的一行") {
+			t.Fatalf("%s 允许换行伪造整行输出: %q", name, out)
+		}
+	}
+}
+
+// --json 走的是另一条路径，要的是数据保真，不该被清洗。
+func TestJSONOutputKeepsRawDaemonValues(t *testing.T) {
+	t.Setenv("BLADE_SESSION_ID", "s1")
+	server := computerServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		row := computerFixture("mac-studio", true, true, false)
+		row["workspace"] = "/Users/kim\x1b[31m/work"
+		writeJSON(t, w, map[string]any{"computers": []map[string]any{row}})
+	})
+
+	out, err := runRootForTest(t, server.URL, "remote-computer", "list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload computerList
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Computers[0].Workspace != "/Users/kim\x1b[31m/work" {
+		t.Fatalf("json 输出被清洗了: %q", payload.Computers[0].Workspace)
 	}
 }
 

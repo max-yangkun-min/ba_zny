@@ -187,9 +187,13 @@ func newRemoteComputerToggleCmd(use, short, long string, enabled bool) *cobra.Co
 
 // ---------------- 文本渲染 ----------------
 
-// sanitizeComputerLabel 剥掉控制字符：label 来自远程机器的 hostname，
-// 是用户可控字符串，直接打进终端可能被 ANSI 转义序列改写整行输出。
-func sanitizeComputerLabel(text string) string {
+// terminalSafe 剥掉控制字符。
+//
+// 电脑的名字、路径、系统、版本全部由远程 daemon 上报，是外部输入，直接打进终端
+// 可以用 ANSI 转义序列改写整行、也能用换行伪造出一整行不存在的输出。
+//
+// 只在文本渲染时清洗，--json 输出保持原值：那条路径给程序消费，要的是数据保真。
+func terminalSafe(text string) string {
 	return strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
 			return -1
@@ -288,7 +292,7 @@ func renderComputerList(data any) string {
 	now := time.Now()
 	for _, row := range rows {
 		cells = append(cells, []string{
-			sanitizeComputerLabel(row.Label),
+			row.Label,
 			yesNo(row.Online),
 			computerAvailability(row),
 			computerPlatform(row),
@@ -309,9 +313,11 @@ func renderComputerList(data any) string {
 	}
 
 	var b strings.Builder
+	// 在这一个出口清洗，而不是指望每个字段都记得自己调一次——逐字段清洗必然漏。
 	writeRow := func(values []string) {
 		parts := make([]string, len(values))
 		for i, value := range values {
+			value = terminalSafe(value)
 			if i == len(values)-1 {
 				parts[i] = value
 			} else {
@@ -334,7 +340,9 @@ func renderComputerInfo(data any) string {
 		return ""
 	}
 	var b strings.Builder
+	// 同上：在这里收口，调用方不必逐个记得清洗。
 	write := func(label, value string) {
+		value = terminalSafe(value)
 		if strings.TrimSpace(value) == "" {
 			return
 		}
@@ -342,7 +350,7 @@ func renderComputerInfo(data any) string {
 		b.WriteString(value)
 		b.WriteString("\n")
 	}
-	write("名字", sanitizeComputerLabel(c.Label))
+	write("名字", c.Label)
 	write("id", c.ID)
 	write("在线", yesNo(c.Online))
 	write("本会话可用", computerAvailability(c))
@@ -365,7 +373,7 @@ func renderComputerToggle(data any) string {
 	if !ok {
 		return ""
 	}
-	label := sanitizeComputerLabel(c.Label)
+	label := terminalSafe(c.Label)
 	if !c.Enabled {
 		return fmt.Sprintf("已停用「%s」，本次会话不再能操作它。\n", label)
 	}
