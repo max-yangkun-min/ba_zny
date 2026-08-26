@@ -783,6 +783,9 @@ function PersistentAskUserQuestions({
   level: 1 | 2
   customization?: ChatViewCustomization
 }) {
+  const activeQuestionId = questions
+    .filter(({ toolCall }) => toolCall.status === "pending")
+    .at(-1)?.toolCall.id
   return questions.map(({ toolCall, turnBlocks }) =>
     customization?.components?.ToolCall ? (
       <customization.components.ToolCall
@@ -806,6 +809,7 @@ function PersistentAskUserQuestions({
         answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
         sessionId={sessionId}
         sessionStatus={sessionStatus}
+        isActiveQuestion={toolCall.id === activeQuestionId}
         level={level}
         turnBlocks={turnBlocks}
         customization={customization}

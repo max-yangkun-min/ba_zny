@@ -26,6 +26,7 @@ interface Props {
   answered?: boolean
   answerData?: AskUserAnswerData
   sessionStatus?: string
+  isActiveQuestion?: boolean
   renderer?: ToolCallRenderer
 }
 
@@ -42,12 +43,17 @@ export function resolveAskQuestionState({
   toolStatus,
   hasAnswerData,
   fallbackAnswered,
+  fallbackAwaiting,
 }: {
   toolStatus: ToolCallInfo["status"]
   hasAnswerData: boolean
   fallbackAnswered?: boolean
+  fallbackAwaiting?: boolean
 }) {
-  const awaitingAnswer = !hasAnswerData && toolStatus === "awaiting_answer"
+  const awaitingAnswer = !hasAnswerData && (
+    toolStatus === "awaiting_answer" ||
+    (toolStatus === "pending" && fallbackAwaiting === true)
+  )
   return {
     awaitingAnswer,
     answered:
@@ -70,6 +76,7 @@ export function ToolCallBlock({
   answered,
   answerData,
   sessionStatus,
+  isActiveQuestion,
   renderer,
 }: Props) {
   const [expanded, setExpanded] = useState(false)
@@ -91,6 +98,9 @@ export function ToolCallBlock({
       toolStatus: toolCall.status,
       hasAnswerData: Boolean(answerData),
       fallbackAnswered: answered,
+      fallbackAwaiting:
+        isActiveQuestion === true &&
+        (sessionStatus === "paused" || sessionStatus === "waiting_for_input"),
     })
     const canAnswer = questionState.awaitingAnswer && Boolean(onAnswer)
     if (askData) {

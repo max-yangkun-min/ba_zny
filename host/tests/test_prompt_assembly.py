@@ -308,15 +308,12 @@ async def test_stage5_moves_original_dynamic_text_into_contexts() -> None:
     assert '<skill id="golden-skill"' in skill_content
     assert isinstance(contexts["runtime-context"], Present)
     runtime_content = contexts["runtime-context"].value.content
+    workspace_content = contexts["workspace-context"].value.content
     assert isinstance(runtime_content, str)
-    for marker in (
-        "<workspace-info>",
-        "# 工作区目录结构",
-        "<runtime-context>",
-        "<environment-variables>",
-        "# currentDate",
-    ):
-        assert marker in runtime_content
+    assert isinstance(workspace_content, str)
+    assert "<runtime-context>" in runtime_content
+    for marker in ("<workspace-info>", "# 工作区目录结构", "<environment-variables>", "# currentDate"):
+        assert marker in workspace_content
 
 
 def test_stage5_system_prompt_is_stable_across_dynamic_runtime_changes() -> None:
@@ -532,6 +529,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         "skill-catalog",
         "platform-services",
         "runtime-context",
+        "workspace-context",
     ]
 
 

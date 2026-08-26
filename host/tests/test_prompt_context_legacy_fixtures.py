@@ -26,6 +26,7 @@ _EXPECTED_CONTEXTS = (
     ("agent-instructions", 100),
     ("skill-catalog", 200),
     ("runtime-context", 300),
+    ("workspace-context", 310),
 )
 
 
@@ -224,6 +225,7 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
     assert contexts[0]["parent_id"] == (expected_parent or None)
     assert contexts[1]["parent_id"] == contexts[0]["id"]
     assert contexts[2]["parent_id"] == contexts[1]["id"]
+    assert contexts[3]["parent_id"] == contexts[2]["id"]
 
     direct_users = [
         entry
@@ -236,7 +238,7 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
         assert captured["history"][-1].get("_context") is True
     else:
         assert len(direct_users) == 1
-        assert direct_users[0]["parent_id"] == contexts[2]["id"]
+        assert direct_users[0]["parent_id"] == contexts[3]["id"]
         assert captured["history"][-1].get("_context") is not True
 
     store = manager.history_store(session_id)
@@ -245,6 +247,6 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
         branch_tip=store.active_branch,
     )
     context_turns = [turn for turn in projected if turn.kind == TurnKind.CONTEXT]
-    assert len(context_turns) == 3
+    assert len(context_turns) == 4
     assert all(turn.role == "system" for turn in context_turns)
     assert all(turn.blocks == [] for turn in context_turns)

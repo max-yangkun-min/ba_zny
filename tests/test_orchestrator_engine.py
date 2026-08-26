@@ -781,12 +781,14 @@ async def test_engine_persists_askuser_answer_before_chat(
         "ask_user_answer",
         "context",
         "context",
+        "context",
         "message",
         "message",
     ]
-    assert [entry["data"]["contribution_name"] for entry in entries[1:3]] == [
+    assert [entry["data"]["contribution_name"] for entry in entries[1:4]] == [
         "skill-catalog",
         "runtime-context",
+        "workspace-context",
     ]
     assert entries[0]["data"] == {"tool_call_id": "ask-1", "answer": "yes"}
 

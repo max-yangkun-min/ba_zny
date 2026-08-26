@@ -187,13 +187,14 @@ function contextKindLabel(kind: string): string {
 }
 
 function ContextEvent({ turn, showRawContext }: { turn: TurnProjection; showRawContext: boolean }) {
+  const [open, setOpen] = useState(showRawContext)
   const context = contextProjectionData(turn)
   if (!context) return null
   const display = getContextDisplayState(context)
   const content = showRawContext ? (turn.context_content ?? display.detail) : display.detail
   const Icon = context.context_kind === "skill-catalog" ? ClipboardList : FileText
   return (
-    <details className="group py-1.5">
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
         <Icon size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
         <span className="min-w-0 truncate text-[hsl(var(--foreground))]">上下文注入: {contextKindLabel(context.context_kind)}</span>
@@ -344,6 +345,7 @@ function TurnTimeline({
             turnBlocks={turn.blocks}
             isViewer={isViewer}
             sessionStatus={sessionStatus}
+            turnStatus={turn.status}
             answerData={askAnswers?.[toolCall.id]}
             onAnswer={onAnswer}
           />,
@@ -363,6 +365,7 @@ function TurnTimeline({
         turnBlocks={turn.blocks}
         isViewer={isViewer}
         sessionStatus={sessionStatus}
+        turnStatus={turn.status}
         answerData={askAnswers?.[toolCall.id]}
         onAnswer={onAnswer}
       />,
@@ -377,6 +380,7 @@ function ToolEventWithAnswer({
   turnBlocks,
   isViewer,
   sessionStatus,
+  turnStatus,
   answerData,
   onAnswer,
 }: {
@@ -385,6 +389,7 @@ function ToolEventWithAnswer({
   turnBlocks: ContentBlock[]
   isViewer: boolean
   sessionStatus?: string
+  turnStatus: TurnProjection["status"]
   answerData?: AskUserAnswerData
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }) {
@@ -392,11 +397,14 @@ function ToolEventWithAnswer({
   const questionData = formatToolName(toolCall.name) === "AskUserQuestion"
     ? parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ?? parseAskUserQuestion(toolCall.arguments)
     : null
-  const summary = questionData
-    ? `提问 · ${answerData ? "已回答" : toolCall.status === "awaiting_answer" ? "等待回答" : "已完成"}`
-    : developerToolLabel(toolCall.name)
   const description = getToolDescription(toolCall)
-  const isAwaitingAnswer = Boolean(questionData) && !answerData && toolCall.status === "awaiting_answer"
+  const isAwaitingAnswer = Boolean(questionData) && !answerData && (
+    toolCall.status === "awaiting_answer" ||
+    (toolCall.status === "pending" && turnStatus === "paused")
+  )
+  const summary = questionData
+    ? `提问 · ${answerData ? "已回答" : isAwaitingAnswer ? "等待回答" : "已完成"}`
+    : developerToolLabel(toolCall.name)
   const [open, setOpen] = useState(isAwaitingAnswer)
   useEffect(() => {
     setOpen(isAwaitingAnswer)
@@ -412,7 +420,7 @@ function ToolEventWithAnswer({
         {questionData ? (
           <AskUserQuestionBlock
             data={questionData}
-            answered={Boolean(answerData) || toolCall.status !== "awaiting_answer"}
+            answered={Boolean(answerData) || !isAwaitingAnswer}
             toolCallId={toolCall.id}
             sessionStatus={sessionStatus ?? ""}
             answerData={answerData}

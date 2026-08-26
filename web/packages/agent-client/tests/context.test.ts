@@ -23,6 +23,7 @@ describe("Context display mapping", () => {
     ["agent-instructions", "项目说明"],
     ["skill-catalog", "可用能力"],
     ["runtime-context", "当前工作环境"],
+    ["workspace-context", "当前工作区环境"],
   ])("maps %s to business title", (kind, title) => {
     const display = getContextDisplayState(context(kind))
 

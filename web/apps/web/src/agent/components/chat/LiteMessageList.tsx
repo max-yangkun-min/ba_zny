@@ -276,6 +276,12 @@ export function LiteMessageList({
     return null
   }, [rows])
   const latestUserEntryId = latestUserRow?.row.entryIds.at(-1)
+  const activeQuestionId = useMemo(
+    () => rows
+      .filter((row): row is QuestionRow => row.type === "question" && row.toolCall.status === "pending")
+      .at(-1)?.toolCall.id,
+    [rows],
+  )
   const scrollToLatest = useCallback(() => {
     if (scrollFrameRef.current != null) cancelAnimationFrame(scrollFrameRef.current)
     scrollFrameRef.current = requestAnimationFrame(() => {
@@ -435,6 +441,7 @@ export function LiteMessageList({
                       )}
                       sessionId={sessionId}
                       sessionStatus={sessionStatus}
+                      isActiveQuestion={row.toolCall.id === activeQuestionId}
                       turnBlocks={row.turnBlocks}
                     />
                   </Suspense>
