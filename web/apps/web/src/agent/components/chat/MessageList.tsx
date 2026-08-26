@@ -110,6 +110,7 @@ function getMessagesResetSignature(messages: ChatMessage[]) {
 function estimateRenderBlockSize(block: RenderBlock) {
   if (block.type === "assistant_turn") return 320
   if (block.type === "context") return 72
+  if (block.type === "context_divider") return 20
   if (block.type === "compaction") return 96
   if (block.type === "planning_divider") return 64
   return 120
@@ -1514,6 +1515,10 @@ function MessageListContent({
       ) : null
     }
 
+    if (block.type === "context_divider") {
+      return <ContextDivider />
+    }
+
     return <PlanningDivider kind={block.kind} />
   }
 
@@ -1675,4 +1680,8 @@ function PlanningDivider({ kind }: { kind: "enter" | "exit" }) {
       <div className="h-px flex-1 bg-gradient-to-r from-transparent via-amber-400/40 to-transparent" />
     </div>
   )
+}
+
+function ContextDivider() {
+  return <div aria-hidden="true" className="h-px w-full bg-[hsl(var(--border)/0.55)]" />
 }

@@ -80,6 +80,7 @@ type ContextRow = {
   key: string
   context: NonNullable<ChatMessage["context"]>
 }
+type ContextDividerRow = { type: "context-divider"; key: string }
 
 type LiteRow =
   | TextRow
@@ -88,6 +89,7 @@ type LiteRow =
   | QuestionRow
   | ToolDescriptionRow
   | ContextRow
+  | ContextDividerRow
 
 const LITE_LOADING_INDICATOR_HEIGHT = 38
 
@@ -158,6 +160,8 @@ export function buildLiteRows({
         key: block.key,
         context: block.message.context,
       })
+    } else if (block.type === "context_divider") {
+      rows.push({ type: "context-divider", key: block.key })
     } else if (block.type === "assistant_turn") {
       // 含子智能体循环的全部工具调用——跟 AssistantTurnBlock.tsx 的 turnToolCalls
       // 同一套算法，kb_search 命中要在本轮范围内找，不能只看单条消息自己的调用。
@@ -337,6 +341,8 @@ export function LiteMessageList({
             ? `${row.key}:${row.running ? 1 : 0}`
             : row.type === "context"
               ? `${row.key}:${row.context.context_revision}`
+              : row.type === "context-divider"
+                ? row.key
               : row.type === "historical-feedback"
               ? `${row.key}:${row.feedback.updated_at}`
               : `${row.key}:${row.followup.suggestions.length}:${row.followup.final_artifacts?.length ?? 0}`,
@@ -464,6 +470,8 @@ export function LiteMessageList({
                   <ToolDescription row={row} />
                 ) : row.type === "context" ? (
                   <ContextCard context={row.context} />
+                ) : row.type === "context-divider" ? (
+                  <div aria-hidden="true" className="h-px w-full bg-[hsl(var(--border)/0.55)]" />
                 ) : row.type === "historical-feedback" ? (
                   <HistoricalResultFeedback feedback={row.feedback} />
                 ) : (

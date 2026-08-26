@@ -22,7 +22,7 @@ import { MarkdownContent } from "../markdown/MarkdownContent"
 import { UserMessageBubble } from "./UserMessageBubble"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock, PostChatFollowup, TurnProjection } from "../../schemas/projection"
-import { useChatStore } from "../../stores/chat-store"
+import { parentForkToolCallIdFromTurn, useChatStore } from "../../stores/chat-store"
 import {
   extractToolFilePath,
   formatToolName,
@@ -46,6 +46,7 @@ const BLOCK_LABELS: Record<ContentBlock["type"], string> = {
 }
 
 const MAX_DEVELOPER_PREVIEW_CHARS = 32 * 1024
+const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
 export function formatDeveloperContent(content: unknown): string {
   if (typeof content === "string") return content
@@ -209,6 +210,10 @@ function ContextEvent({ turn, showRawContext }: { turn: TurnProjection; showRawC
   )
 }
 
+function ContextDivider() {
+  return <div aria-hidden="true" className="my-2 h-px w-full bg-[hsl(var(--border)/0.55)]" />
+}
+
 function ThinkingEvent({ content, streaming }: { content: unknown; streaming: boolean }) {
   return (
     <details className="group py-1.5">
@@ -290,6 +295,7 @@ function TurnTimeline({
   sessionStatus,
   askAnswers,
   onAnswer,
+  childTurnsByToolCallId,
 }: {
   turn: TurnProjection
   sessionId: string
@@ -297,6 +303,7 @@ function TurnTimeline({
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  childTurnsByToolCallId: ReadonlyMap<string, TurnProjection[]>
 }) {
   if (turn.kind === "context") return <ContextEvent turn={turn} showRawContext={!isViewer} />
   if (turn.kind === "compaction" && turn.compaction_id) {
@@ -340,8 +347,21 @@ function TurnTimeline({
       const toolCall = toolCalls.get(block.tool_call_id)
       if (toolCall) {
         renderedTools.add(toolCall.id)
+        const childTurns = childTurnsByToolCallId.get(toolCall.id) ?? []
         events.push(
-          <ToolEventWithAnswer
+          childTurns.length > 0 && formatToolName(toolCall.name) === "Agent" ? (
+            <DeveloperAgentEvent
+              key={`${turn.turn_id}-agent-${toolCall.id}`}
+              toolCall={toolCall}
+              childTurns={childTurns}
+              sessionId={sessionId}
+              isViewer={isViewer}
+              sessionStatus={sessionStatus}
+              askAnswers={askAnswers}
+              onAnswer={onAnswer}
+              childTurnsByToolCallId={childTurnsByToolCallId}
+            />
+          ) : <ToolEventWithAnswer
             key={`${turn.turn_id}-tool-${toolCall.id}`}
             toolCall={toolCall}
             sessionId={sessionId}
@@ -360,8 +380,21 @@ function TurnTimeline({
   }
   for (const toolCall of toolCalls.values()) {
     if (renderedTools.has(toolCall.id) || formatToolName(toolCall.name) === "AskUserQuestion") continue
+    const childTurns = childTurnsByToolCallId.get(toolCall.id) ?? []
     events.push(
-      <ToolEventWithAnswer
+      childTurns.length > 0 && formatToolName(toolCall.name) === "Agent" ? (
+        <DeveloperAgentEvent
+          key={`${turn.turn_id}-agent-${toolCall.id}`}
+          toolCall={toolCall}
+          childTurns={childTurns}
+          sessionId={sessionId}
+          isViewer={isViewer}
+          sessionStatus={sessionStatus}
+          askAnswers={askAnswers}
+          onAnswer={onAnswer}
+          childTurnsByToolCallId={childTurnsByToolCallId}
+        />
+      ) : <ToolEventWithAnswer
         key={`${turn.turn_id}-tool-${toolCall.id}`}
         toolCall={toolCall}
         sessionId={sessionId}
@@ -375,6 +408,62 @@ function TurnTimeline({
     )
   }
   return <>{events}</>
+}
+
+function DeveloperAgentEvent({
+  toolCall,
+  childTurns,
+  sessionId,
+  isViewer,
+  sessionStatus,
+  askAnswers,
+  onAnswer,
+  childTurnsByToolCallId,
+}: {
+  toolCall: ToolCallInfo
+  childTurns: TurnProjection[]
+  sessionId: string
+  isViewer: boolean
+  sessionStatus?: string
+  askAnswers?: Record<string, AskUserAnswerData>
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  childTurnsByToolCallId: ReadonlyMap<string, TurnProjection[]>
+}) {
+  const description = getToolDescription(toolCall) || "子智能体"
+  const hasAwaitingAnswer = childTurns.some((turn) =>
+    turn.tool_calls.some((childToolCall) => childToolCall.status === "awaiting_answer") ||
+    (turn.status === "paused" && (
+      turn.tool_calls.some((childToolCall) => childToolCall.status === "pending") ||
+      turn.blocks.some((block) => block.type === "tool_use" && formatToolName(block.tool_name ?? "") === "AskUserQuestion")
+    )),
+  )
+  const [open, setOpen] = useState(hasAwaitingAnswer)
+  useEffect(() => {
+    if (hasAwaitingAnswer) setOpen(true)
+  }, [hasAwaitingAnswer])
+  return (
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
+        <Bot size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+        <span className="min-w-0 truncate font-medium text-[hsl(var(--foreground))]">派生子智能体{hasAwaitingAnswer ? " — 等待回答" : ""}</span>
+        <span className="min-w-0 truncate text-[hsl(var(--muted-foreground))]">· {description}</span>
+      </summary>
+      <div className="ml-6 mt-1.5 border-l border-[hsl(var(--border)/0.55)] pl-3">
+        {childTurns.map((childTurn) => (
+          <TurnTimeline
+            key={childTurn.turn_id}
+            turn={childTurn}
+            sessionId={sessionId}
+            isViewer={isViewer}
+            sessionStatus={sessionStatus}
+            askAnswers={askAnswers}
+            onAnswer={onAnswer}
+            childTurnsByToolCallId={childTurnsByToolCallId}
+          />
+        ))}
+      </div>
+    </details>
+  )
 }
 
 function ToolEventWithAnswer({
@@ -475,18 +564,83 @@ export function DeveloperMessageList({
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }) {
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
-  const { scrollRef, onScroll } = useDeveloperScroll(turns)
+  const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
+  const rootTurns = turns.filter((turn) => (turn.loop_id || "root") === "root")
+  const childTurnsByToolCallId = new Map<string, TurnProjection[]>()
+  const turnsByLoopName = new Map<string, TurnProjection[]>()
+  for (const turn of turns) {
+    const loopName = turn.loop_id || "root"
+    const loopTurns = turnsByLoopName.get(loopName) ?? []
+    loopTurns.push(turn)
+    turnsByLoopName.set(loopName, loopTurns)
+  }
+  const childLoopNames = [...turnsByLoopName.keys()].filter((loopName) => loopName !== "root")
+  const parentLoopByName = new Map<string, string>()
+  const agentToolCallIdsByLoop = new Map<string, string[]>()
+  for (const [loopName, loopTurns] of turnsByLoopName) {
+    agentToolCallIdsByLoop.set(
+      loopName,
+      loopTurns
+        .flatMap((turn) => turn.tool_calls)
+        .filter((toolCall) => formatToolName(toolCall.tool_name) === "Agent")
+        .map((toolCall) => toolCall.id),
+    )
+    if (loopName === "root") continue
+    const explicitParent = loopTurns.map(parentForkToolCallIdFromTurn).find(Boolean)
+    const mappedParent = agentLoops[loopName]?.toolCallId
+    if (explicitParent || mappedParent) {
+      parentLoopByName.set(loopName, explicitParent ?? mappedParent ?? "")
+    }
+  }
+  const usedParentToolCallIds = new Set<string>()
+  for (const parentToolCallId of parentLoopByName.values()) {
+    usedParentToolCallIds.add(parentToolCallId)
+  }
+  let madeProgress = true
+  while (madeProgress) {
+    madeProgress = false
+    for (const loopName of childLoopNames) {
+      if (parentLoopByName.has(loopName)) continue
+      const candidateParent = [...parentLoopByName.entries()]
+        .find(([parentLoopName]) =>
+          (agentToolCallIdsByLoop.get(parentLoopName) ?? []).some(
+            (toolCallId) => !usedParentToolCallIds.has(toolCallId),
+          ),
+        )
+      const parentToolCallId = candidateParent
+        ? (agentToolCallIdsByLoop.get(candidateParent[0]) ?? []).find(
+            (toolCallId) => !usedParentToolCallIds.has(toolCallId),
+          )
+        : (agentToolCallIdsByLoop.get("root") ?? []).find(
+            (toolCallId) => !usedParentToolCallIds.has(toolCallId),
+          )
+      if (!parentToolCallId) continue
+      parentLoopByName.set(loopName, parentToolCallId)
+      usedParentToolCallIds.add(parentToolCallId)
+      madeProgress = true
+    }
+  }
+  for (const loopName of childLoopNames) {
+    const parentToolCallId = parentLoopByName.get(loopName)
+    if (!parentToolCallId) continue
+    usedParentToolCallIds.add(parentToolCallId)
+    const existing = childTurnsByToolCallId.get(parentToolCallId) ?? []
+    existing.push(...(turnsByLoopName.get(loopName) ?? []))
+    childTurnsByToolCallId.set(parentToolCallId, existing)
+  }
+  const { scrollRef, onScroll } = useDeveloperScroll(rootTurns)
   return (
     <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6">
       <div className="mx-auto w-full max-w-3xl">
-        {turns.length === 0 ? (
+        {rootTurns.length === 0 ? (
           <div className="grid min-h-[240px] place-items-center text-sm text-[hsl(var(--muted-foreground))]">{isLoadingHistory ? "正在加载消息…" : "开始新的对话吧"}</div>
         ) : (
           <div className="space-y-0">
-            {turns.map((turn) => (
-              <TurnTimeline
-                key={turn.turn_id}
-                turn={turn}
+            {rootTurns.map((turn, index) => (
+              <div key={turn.turn_id}>
+                {turn.kind === "context" && index > 0 && rootTurns[index - 1]?.role === "assistant" && rootTurns[index - 1].blocks.some((block) => block.type === "text" && formatDeveloperContent(block.content).trim()) ? <ContextDivider /> : null}
+                <TurnTimeline
+                  turn={turn}
                 sessionId={sessionId}
                 isViewer={isViewer}
                 sessionStatus={sessionStatus}
@@ -494,7 +648,9 @@ export function DeveloperMessageList({
                 onAnswer={(answer, toolCallId, answerData) => {
                   if (!askAnswers?.[toolCallId]) onAnswer?.(answer, toolCallId, answerData)
                 }}
-              />
+                  childTurnsByToolCallId={childTurnsByToolCallId}
+                />
+              </div>
             ))}
           </div>
         )}

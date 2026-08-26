@@ -30,6 +30,7 @@ export type RenderBlock =
     })
   | AssistantTurnRenderBlock
   | (RenderBlockBase & { type: "context"; message: ChatMessage })
+  | (RenderBlockBase & { type: "context_divider" })
   | (RenderBlockBase & { type: "compaction"; message: ChatMessage })
   | (RenderBlockBase & {
       type: "planning_divider"
@@ -74,6 +75,13 @@ export function shouldAppendPendingAssistantTurn(
   lastMessage: ChatMessage | undefined,
 ) {
   return sessionIsStreaming && lastMessage?.role === "user"
+}
+
+function hasAssistantReply(block: RenderBlock | undefined) {
+  return block?.type === "assistant_turn" && block.messages.some((message) => {
+    if (typeof message.content === "string") return message.content.trim().length > 0
+    return message.content != null
+  })
 }
 
 /** 从同一份消息序列生成唯一的渲染计划，流式和历史加载都复用它。 */
@@ -158,6 +166,14 @@ export function buildMessageListBlocks({
 
     if (message.kind === "context" && message.context) {
       flushAssistant()
+      if (hasAssistantReply(blocks.at(-1))) {
+        blocks.push({
+          type: "context_divider",
+          key: `context-divider-${message.entry_id ?? blocks.length}`,
+          persistentId: null,
+          isStreaming: false,
+        })
+      }
       const persistentId = message.entry_id ?? null
       blocks.push({
         type: "context",
@@ -359,8 +375,8 @@ export function snapshotMessageListRenderPlan(blocks: RenderBlock[]) {
     messages:
       block.type === "assistant_turn"
         ? block.messages
-        : block.type === "planning_divider"
-          ? [block.message]
+        : block.type === "context_divider"
+          ? []
           : [block.message],
     isStreaming: block.isStreaming,
   }))
