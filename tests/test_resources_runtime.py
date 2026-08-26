@@ -34,7 +34,14 @@ from blade_agent.host.resources.workflow import (
 def test_parse_workflow_log_line_classifies_step_kinds():
     """与 bh flow.py::_emit 的 wf.log 词表锁步:步骤行按后缀分 kind,其余归 log,
     非 [workflow] 前缀不上报。词表若漂移最坏退化成 log(不抛)。"""
-    # agent / command:无后缀
+    # agent:带 (子智能体) 后缀
+    assert parse_workflow_log_line("[workflow] 步骤 s1:随便生成一个数(子智能体)") == {
+        "event": "step",
+        "step_id": "s1",
+        "desc": "随便生成一个数",
+        "kind": "agent",
+    }
+    # command / 旧词表 agent:无后缀,退化为 step
     assert parse_workflow_log_line("[workflow] 步骤 s1:随便生成一个数") == {
         "event": "step",
         "step_id": "s1",

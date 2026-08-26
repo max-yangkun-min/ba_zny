@@ -108,6 +108,7 @@ _LOG_PREFIX = "[workflow] "
 _STEP_RE = re.compile(r"^步骤 (?P<id>\S+?):(?P<desc>.*)$", re.DOTALL)
 _PARALLEL_SUFFIX_RE = re.compile(r"\(并行 \d+ 分支\)$")
 _CHOICE_SUFFIX = "(条件判断)"
+_AGENT_SUFFIX = "(子智能体)"
 
 
 def parse_workflow_log_line(line: str) -> dict | None:
@@ -129,7 +130,9 @@ def parse_workflow_log_line(line: str) -> dict | None:
         return {"event": "log", "text": body}
     step_id, desc = m.group("id"), m.group("desc")
     kind = "step"
-    if desc.endswith(_CHOICE_SUFFIX):
+    if desc.endswith(_AGENT_SUFFIX):
+        kind, desc = "agent", desc[: -len(_AGENT_SUFFIX)]
+    elif desc.endswith(_CHOICE_SUFFIX):
         kind, desc = "choice", desc[: -len(_CHOICE_SUFFIX)]
     elif _PARALLEL_SUFFIX_RE.search(desc):
         kind, desc = "parallel", _PARALLEL_SUFFIX_RE.sub("", desc)

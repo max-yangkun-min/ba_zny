@@ -56,6 +56,7 @@ const LOG_PREFIX = "[workflow] "
 const STEP_LINE_RE = /^步骤 (\S+?):([\s\S]*)$/
 const PARALLEL_SUFFIX_RE = /\(并行 \d+ 分支\)$/
 const CHOICE_SUFFIX = "(条件判断)"
+const AGENT_SUFFIX = "(子智能体)"
 
 /** 实时事件不落库,刷新/历史会话从工具结果里留存的 ``[workflow] …`` 行重建
  * 步骤时间线——与后端 parse_workflow_log_line 同词表。非前缀行(最终输出/
@@ -72,7 +73,10 @@ function entriesFromOutput(output: string): WorkflowRunEntry[] {
     }
     let desc = match[2]
     let stepKind = "step"
-    if (desc.endsWith(CHOICE_SUFFIX)) {
+    if (desc.endsWith(AGENT_SUFFIX)) {
+      stepKind = "agent"
+      desc = desc.slice(0, -AGENT_SUFFIX.length)
+    } else if (desc.endsWith(CHOICE_SUFFIX)) {
       stepKind = "choice"
       desc = desc.slice(0, -CHOICE_SUFFIX.length)
     } else if (PARALLEL_SUFFIX_RE.test(desc)) {
@@ -120,14 +124,24 @@ function LogLines({ logs }: { logs: string[] }) {
   if (logs.length === 0) return null
   return (
     <div className="flex flex-col gap-0.5">
-      {logs.map((log, index) => (
-        <div
-          key={index}
-          className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]"
-        >
-          {log}
-        </div>
-      ))}
+      {logs.map((log, index) =>
+        /结束流程/.test(log) ? (
+          // end 节点/else_stop 的终止提示:独立终止行,别混进上一步的输出日志里
+          <div
+            key={index}
+            className="py-1 text-center text-[11px] text-[hsl(var(--muted-foreground))]"
+          >
+            ⏹ 流程到此结束
+          </div>
+        ) : (
+          <div
+            key={index}
+            className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]"
+          >
+            {log}
+          </div>
+        ),
+      )}
     </div>
   )
 }
@@ -160,11 +174,10 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
     return groupEntries(live.length > 0 ? live : entriesFromOutput(output))
   }, [run?.entries, output])
 
-  // 每个 step 组配它的子智能体卡:只按描述匹配(编译器把同一 desc 同时打进
-  // wf.log 行与 fork description),同描述并行步骤靠 findIndex 天然按序消费。
-  // 不做顺序兜底——command 步骤的 wf.log 行与 agent 步骤词表上无法区分,贪心
-  // 兜底会把后面 agent 步骤的卡错抢给 command 组;失配的 loop 统一在块尾渲染
-  // (事件打满上限/结果尾巴被截/描述超长截断时,卡不丢只是不嵌进对应组位)。
+  // 每个 step 组配它的子智能体卡:描述匹配优先(编译器把同一 desc 同时打进
+  // wf.log 行与 fork description);描述失配时(刷新后 fork 描述不落史,统一回落
+  // "工作流步骤")按序兜底——但只在 kind==="agent" 的组之间(新词表带 (子智能体)
+  // 后缀),command 步骤永远不会被错抢。仍配不上的 loop 统一在块尾渲染兜底。
   const { groupLoops, leftoverLoops } = useMemo(() => {
     const remaining = [...stepLoops]
     const assigned = groups.map((group) => {
@@ -172,6 +185,10 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
         (candidate) => candidate.info.description === (group.desc || group.stepId),
       )
       return index >= 0 ? remaining.splice(index, 1)[0] : null
+    })
+    groups.forEach((group, i) => {
+      if (assigned[i] || group.stepKind !== "agent" || remaining.length === 0) return
+      assigned[i] = remaining.shift() ?? null
     })
     return { groupLoops: assigned, leftoverLoops: remaining }
   }, [groups, stepLoops])
