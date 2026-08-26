@@ -11,7 +11,10 @@ import { buildCitationsFromToolCalls, type CitationEntry } from "../../lib/citat
 import { useBladeClient } from "../../provider"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
-import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
+import {
+  chatErrorForDisplay,
+  type ResultFeedback as SavedResultFeedback,
+} from "@blade-hq/agent-client"
 import { useMessagePin } from "@blade-hq/agent-react"
 import { useChatStore, type AgentLoopInfo } from "../../stores/chat-store"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
@@ -143,7 +146,10 @@ export function buildLiteRows({
           ? "error"
           : null
       if (role) {
-        const text = role === "user" ? userMessageText(block.message) : messageText(block.message)
+        const text =
+          role === "user"
+            ? userMessageText(block.message)
+            : chatErrorForDisplay(messageText(block.message))
         if (text) {
           row = {
             type: "text",

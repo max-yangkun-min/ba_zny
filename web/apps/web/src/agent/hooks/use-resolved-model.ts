@@ -7,6 +7,27 @@ interface ResolvedModelState {
   isLoading: boolean
 }
 
+export interface ExplicitModelSelection {
+  sessionId: string | null
+  model: string
+}
+
+/**
+ * A selector choice is a composer draft until chat:send accepts it and the
+ * server broadcasts session:updated. Keep it separate from the persisted
+ * session model so a session-list refresh cannot discard the next-send choice.
+ */
+export function resolveComposerModel(
+  activeSessionId: string | null,
+  persistedModel: string | null | undefined,
+  explicitSelection: ExplicitModelSelection | null,
+): string | null {
+  if (explicitSelection?.sessionId === activeSessionId) {
+    return explicitSelection.model
+  }
+  return persistedModel || null
+}
+
 export function resolveModelChoice({
   activeSessionModel,
   preferredModel,

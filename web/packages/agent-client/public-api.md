@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 157 个公开声明。
+共 158 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -262,6 +262,12 @@ buildMessageContent: (text: string, attachments: Array<{ kind: "file"; name: str
 
 ```ts
 canToggleComputer: (computer: SessionComputer) => boolean
+```
+
+## `chatErrorForDisplay` (function)
+
+```ts
+chatErrorForDisplay: (message: string, developer?: boolean) => string
 ```
 
 ## `ChatMessage` (interface)

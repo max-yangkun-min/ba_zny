@@ -518,6 +518,9 @@ groupMessagesByLoop(messages)          // 按主/子智能体分组（智能体�
 contentPreview(message.content, 80)    // 截断预览
 ```
 
+错误消息在普通聊天界面展示前用 `chatErrorForDisplay(message)` 转成稳定的业务文案，
+避免把内部路径或传输诊断暴露给用户；仅开发者界面显式传入第二个参数 `true` 保留原文。
+
 一个完整的渲染示例：
 
 ```tsx

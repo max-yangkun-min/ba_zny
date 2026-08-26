@@ -1,4 +1,5 @@
 import { Panel, PanelGroup } from "react-resizable-panels"
+import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { SessionActionDialogs } from "@/components/layout/SessionActionDialogs"
@@ -2029,7 +2030,7 @@ function ProjectSessionEmptyState({ sessionId }: { sessionId: string }) {
 
   const waitingLong = elapsedMs >= 15_000
   const stage = errorMessage
-    ? { title: "初始化未完成", detail: errorMessage }
+    ? { title: "初始化未完成", detail: chatErrorForDisplay(errorMessage) }
     : connectionStatus !== "connected"
       ? { title: "正在连接智能体", detail: "正在建立实时连接，请稍候…" }
       : isStreaming

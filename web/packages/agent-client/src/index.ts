@@ -115,6 +115,7 @@ export type {
 } from "./schemas/message"
 export {
   buildMessageContent,
+  chatErrorForDisplay,
   contentPreview,
   extractTextAttachments,
   getFileParts,

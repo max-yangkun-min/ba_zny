@@ -1,9 +1,51 @@
 import { describe, expect, it } from "vitest"
 
 import { getInputModalities } from "../components/model/ModelSelector"
-import { resolveModelChoice } from "../hooks/use-resolved-model"
+import { resolveComposerModel, resolveModelChoice } from "../hooks/use-resolved-model"
+import { useUiBridgeStore } from "../stores/ui-bridge-store"
 
 describe("model text availability", () => {
+  it("uses an explicit selector choice for an immediate send snapshot", () => {
+    expect(
+      resolveComposerModel("session-1", "removed-model", {
+        sessionId: "session-1",
+        model: "available-model",
+      }),
+    ).toBe("available-model")
+  })
+
+  it("keeps the persisted model when the selector was only expanded", () => {
+    expect(resolveComposerModel("session-1", "removed-model", null)).toBe("removed-model")
+  })
+
+  it("does not leak a previous session's selector draft", () => {
+    expect(
+      resolveComposerModel("session-2", "session-2-model", {
+        sessionId: "session-1",
+        model: "session-1-draft",
+      }),
+    ).toBe("session-2-model")
+  })
+
+  it("shares a pending model choice between composers for the same session", () => {
+    const sessionId = "shared-session"
+    const store = useUiBridgeStore.getState()
+    store.setModelDraft(sessionId, "available-model")
+
+    const pendingModel = useUiBridgeStore.getState().modelDrafts[sessionId]
+    expect(
+      resolveComposerModel(sessionId, "removed-model", {
+        sessionId,
+        model: pendingModel,
+      }),
+    ).toBe("available-model")
+
+    store.clearSession(sessionId)
+    expect(useUiBridgeStore.getState().modelDrafts[sessionId]).toBe("available-model")
+    store.clearModelDraft(sessionId)
+    expect(useUiBridgeStore.getState().modelDrafts[sessionId]).toBeUndefined()
+  })
+
   it("does not invent text support for an explicit empty modality list", () => {
     expect(
       getInputModalities({

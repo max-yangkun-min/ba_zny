@@ -4,6 +4,7 @@ import type {
   ConnectionStatus,
   PostChatFollowup,
 } from "@blade-hq/agent-client"
+import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { CircleAlert } from "lucide-react"
 import type { ReactNode } from "react"
 import { cn } from "../lib/utils"
@@ -126,7 +127,9 @@ export function ChatSurface({
       {errorMessage && (
         <div className="blade-chat-error-bar flex items-start gap-2 border-b px-4 py-3 text-sm">
           <CircleAlert size={16} className="mt-0.5 shrink-0" />
-          <span>{errorMessage}</span>
+          <span className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+            {chatErrorForDisplay(errorMessage)}
+          </span>
         </div>
       )}
       {slots?.header}

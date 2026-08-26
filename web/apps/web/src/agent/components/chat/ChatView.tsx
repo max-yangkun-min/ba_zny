@@ -1,6 +1,6 @@
 import { CircleAlert, Eye } from "lucide-react"
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
-import type { ResultFeedback } from "@blade-hq/agent-client"
+import { chatErrorForDisplay, type ResultFeedback } from "@blade-hq/agent-client"
 import { useChat } from "../../hooks/use-chat"
 import { useIsSessionHistoryLoading } from "../../hooks/use-session-history"
 import type { MessageContent } from "../../schemas/message"
@@ -215,7 +215,9 @@ export function ChatView({
       {errorMessage && (
         <div className="flex items-start gap-2 border-b border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-4 py-3 text-sm text-[hsl(var(--swf-danger))]">
           <CircleAlert size={16} className="mt-0.5 shrink-0" />
-          <span>{errorMessage}</span>
+          <span className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+            {chatErrorForDisplay(errorMessage, developer)}
+          </span>
         </div>
       )}
       {developer ? (

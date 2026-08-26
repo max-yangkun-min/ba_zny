@@ -1,4 +1,4 @@
-import { Loader2, Sparkles } from "lucide-react"
+import { Check, Loader2, Sparkles } from "lucide-react"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { ModelOption } from "../../api/resources/models"
 import { useModelConfig } from "../../hooks/use-model-preferences"
@@ -213,6 +213,11 @@ export function ModelSelector({
               placeholder="筛选模型..."
               className="h-8 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-xs text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))] focus:border-[hsl(var(--ring))]"
             />
+            {selectedUnavailable ? (
+              <p className="px-1 pt-2 text-[11px] leading-4 text-[hsl(var(--destructive))]">
+                当前会话模型不可用。请在下方选择一个模型，选中后会在下次发送时切换。
+              </p>
+            ) : null}
           </div>
           <div className="overflow-y-auto p-1" style={{ maxHeight: dropdownLayout.listMaxHeight }}>
             {isFetching ? (
@@ -251,8 +256,11 @@ export function ModelSelector({
                     title={title}
                   >
                     <span className="min-w-0 truncate">{model.label}</span>
-                    <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">
+                    <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
                       {inputLabel}
+                      {model.id === value ? (
+                        <Check size={13} aria-label="已选择" />
+                      ) : null}
                     </span>
                   </button>
                 )

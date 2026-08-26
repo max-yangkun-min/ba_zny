@@ -70,7 +70,11 @@ import {
   usePreferredModel,
   useReasoningLevelPreference,
 } from "../../hooks/use-model-preferences"
-import { useResolvedModel } from "../../hooks/use-resolved-model"
+import {
+  resolveComposerModel,
+  useResolvedModel,
+  type ExplicitModelSelection,
+} from "../../hooks/use-resolved-model"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   splitFilesBySize,
@@ -1033,10 +1037,10 @@ export function ChatInput({
   const [dragging, setDragging] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
-  const [selectedModel, setSelectedModel] = useState("")
+  const [newSessionModelSelection, setNewSessionModelSelection] =
+    useState<ExplicitModelSelection | null>(null)
+  const newSessionModelSelectionRef = useRef<ExplicitModelSelection | null>(null)
   const { setPreferredModel } = usePreferredModel()
-  const { reasoningLevelPreference, setReasoningLevelPreference } =
-    useReasoningLevelPreference(selectedModel)
   const queryClient = useQueryClient()
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
@@ -1047,6 +1051,16 @@ export function ChatInput({
   const localImageUrlsRef = useRef(new Map<string, string>())
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const sessions = useSessionStore((state) => state.sessions)
+  const sharedModelDraft = useUiBridgeStore((state) =>
+    activeSessionId ? state.modelDrafts[activeSessionId] : undefined,
+  )
+  const setModelDraft = useUiBridgeStore((state) => state.setModelDraft)
+  const clearModelDraft = useUiBridgeStore((state) => state.clearModelDraft)
+  const explicitModelSelection = activeSessionId
+    ? sharedModelDraft
+      ? { sessionId: activeSessionId, model: sharedModelDraft }
+      : null
+    : newSessionModelSelection
   const activeSessionModel = useMemo(
     () => sessions.find((session) => session.id === activeSessionId)?.model ?? null,
     [activeSessionId, sessions],
@@ -1054,7 +1068,6 @@ export function ChatInput({
   const rewindDraft = useSessionStore((state) =>
     activeSessionId ? state.rewindDrafts[activeSessionId] : undefined,
   )
-  const patchSession = useSessionStore((state) => state.patchSession)
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
   const pendingContexts = useUiBridgeStore((state) =>
     activeSessionId ? state.pendingContexts[activeSessionId] : undefined,
@@ -1071,10 +1084,27 @@ export function ChatInput({
     modelAvailabilityMessage,
     supportsImage,
     isLoading: isModelLoading,
-  } = useResolvedModel(activeSessionModel)
+  } = useResolvedModel(
+    resolveComposerModel(activeSessionId, activeSessionModel, explicitModelSelection),
+  )
+  const selectedModel = resolvedModel
+  const { reasoningLevelPreference, setReasoningLevelPreference } =
+    useReasoningLevelPreference(selectedModel)
   useEffect(() => {
-    setSelectedModel(resolvedModel)
-  }, [resolvedModel])
+    if (!activeSessionId || !newSessionModelSelectionRef.current) return
+    newSessionModelSelectionRef.current = null
+    setNewSessionModelSelection(null)
+  }, [activeSessionId])
+  useEffect(() => {
+    if (
+      !activeSessionId ||
+      sharedModelDraft !== activeSessionModel
+    ) {
+      return
+    }
+    // session:updated confirmed the choice; the persisted model now owns it.
+    clearModelDraft(activeSessionId)
+  }, [activeSessionId, activeSessionModel, clearModelDraft, sharedModelDraft])
   const sendRequests = useUiBridgeStore((state) =>
     activeSessionId ? state.sendRequests[activeSessionId] : undefined,
   )
@@ -1744,6 +1774,20 @@ export function ChatInput({
     }
     submittingRef.current = true
     setIsSubmitting(true)
+    // Freeze the model at submit start. Uploads and onBeforeSend may await, but
+    // this message must keep the selector choice visible when the user sent it.
+    const latestSharedModelDraft = activeSessionId
+      ? useUiBridgeStore.getState().modelDrafts[activeSessionId]
+      : undefined
+    const submitModel = resolveComposerModel(
+      activeSessionId,
+      selectedModel,
+      activeSessionId
+        ? latestSharedModelDraft
+          ? { sessionId: activeSessionId, model: latestSharedModelDraft }
+          : null
+        : newSessionModelSelectionRef.current,
+    )
     try {
       const json = editor?.getJSON()
       const rawText = serializeEditorContent(json)
@@ -1768,7 +1812,7 @@ export function ChatInput({
         if (!uploadSessionId && ensureSession) {
           try {
             const ensured = await ensureSession(text || "新会话", {
-              model: selectedModel || null,
+              model: submitModel,
               thinkingOverride:
                 thinkingAvailable && selectedReasoningLevel ? true : undefined,
               reasoningLevel:
@@ -1886,7 +1930,7 @@ export function ChatInput({
       try {
         accepted = await onSend(nextPayload, {
           targetSessionId: uploadTargetSessionId,
-          model: selectedModel || null,
+          model: submitModel,
           thinkingOverride:
             thinkingAvailable && selectedReasoningLevel ? true : undefined,
           reasoningLevel:
@@ -2321,9 +2365,12 @@ export function ChatInput({
                         <ModelSelector
                           value={selectedModel}
                           onValueChange={(model) => {
-                            setSelectedModel(model)
+                            const selection = { sessionId: activeSessionId, model }
                             if (activeSessionId) {
-                              patchSession(activeSessionId, { model })
+                              setModelDraft(activeSessionId, model)
+                            } else {
+                              newSessionModelSelectionRef.current = selection
+                              setNewSessionModelSelection(selection)
                             }
                             setPreferredModel(model)
                           }}

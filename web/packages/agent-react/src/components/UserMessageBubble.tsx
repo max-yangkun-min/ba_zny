@@ -1,5 +1,10 @@
 import type { ChatMessage } from "@blade-hq/agent-client"
-import { getFileParts, getImageParts, getTextContent } from "@blade-hq/agent-client"
+import {
+  chatErrorForDisplay,
+  getFileParts,
+  getImageParts,
+  getTextContent,
+} from "@blade-hq/agent-client"
 import { FileText, Loader2 } from "lucide-react"
 import { cn } from "../lib/utils"
 import { MarkdownContent } from "./MarkdownContent"
@@ -82,11 +87,11 @@ export function ErrorMessageBlock({
   message: ErrorChatMessage
   className?: string
 }) {
-  const text = getTextContent(message.content)
+  const text = chatErrorForDisplay(getTextContent(message.content))
   return (
-    <div className={cn("blade-chat-error-row flex justify-center", className)}>
+    <div className={cn("blade-chat-error-row flex min-w-0 justify-start", className)}>
       {/* 与内置 Web 的 ErrorMessageBlock 保持一致：消息流里的错误不用红色。 */}
-      <div className="blade-chat-error-block max-w-[85%] border-l-[3px] border-[hsl(var(--border))] px-4 py-1 text-sm leading-7 text-[hsl(var(--muted-foreground))]">
+      <div className="blade-chat-error-block min-w-0 max-w-full whitespace-pre-wrap break-words border-l-[3px] border-[hsl(var(--border))] px-3 py-1 text-left text-sm leading-7 text-[hsl(var(--muted-foreground))] [overflow-wrap:anywhere]">
         {text}
       </div>
     </div>
