@@ -323,3 +323,35 @@ def test_cannot_enable_a_computer_on_someone_elses_session(tmp_path: Path) -> No
     )
     assert response.status_code == 403
     assert harness.store.links("s1") == {}
+
+
+def test_error_messages_strip_control_characters(tmp_path: Path) -> None:
+    """CLI 原样打印服务端 detail，不会再过一遍它自己的渲染清洗。
+
+    label 来自远程机器的 hostname，是用户可控输入；ESC 从这里能注入 ANSI 序列。
+    """
+    harness = _harness(
+        tmp_path,
+        instances=[_instance("dmi_1", "mac\x1b[31m-studio")],
+        runtimes={"s1": _daemon_runtime("s1", "dmi_1")},
+    )
+    detail = harness.client.put(
+        "/api/sessions/s1/computers/dmi_1/enabled", json={"enabled": False}
+    ).json()["detail"]
+    assert "\x1b" not in detail
+    assert "mac[31m-studio" in detail
+
+
+def test_not_found_message_strips_control_characters(tmp_path: Path) -> None:
+    """控制字符只能以百分号编码进 URL（httpx 自己就拦原始 ESC），ASGI 会解回来。"""
+    harness = _harness(tmp_path, instances=[_instance("dmi_1", "mac")])
+    response = harness.client.get("/api/sessions/s1/computers/no%1B%5B31mpe")
+    assert response.status_code == 404
+    assert "\x1b" not in response.json()["detail"]
+
+
+def test_response_label_keeps_the_stored_value(tmp_path: Path) -> None:
+    """只清洗文案不清洗数据：列表里看到的名字必须就是能匹配上的名字。"""
+    harness = _harness(tmp_path, instances=[_instance("dmi_1", "mac\x1b[31m-studio")])
+    label = harness.client.get("/api/sessions/s1/computers").json()["computers"][0]["label"]
+    assert label == "mac\x1b[31m-studio"

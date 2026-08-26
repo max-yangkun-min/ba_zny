@@ -51,6 +51,19 @@ def is_online(last_seen_at: str | None, now: datetime | None = None) -> bool:
     return ((now or _now()) - seen).total_seconds() < ONLINE_TTL_SECONDS
 
 
+def safe_label(text: str) -> str:
+    """剥掉控制字符，供插进**面向人的文案**时使用。
+
+    label 来自远程机器的 hostname，改名接口也接受任意字符串，都是用户可控输入。
+    CLI 打印服务端返回的 detail 时是原样输出的，不会再过一遍它自己的渲染清洗，
+    所以 ESC 之类的字符能从这里注入 ANSI 序列改写整行终端。
+
+    只清洗文案，不清洗数据：``ComputerResponse.label`` 仍返回库里的原值，
+    否则会出现"列表里看到的名字"和"能匹配上的名字"不是同一个的错位。
+    """
+    return "".join(ch for ch in text if ch.isprintable() or ch == " ")
+
+
 def computer_home(instance: DaemonInstance) -> str | None:
     """从 ``blade_home``（形如 ``<home>/.blade``）反推那台机器的用户主目录。
 

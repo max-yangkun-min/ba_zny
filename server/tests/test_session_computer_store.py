@@ -18,6 +18,7 @@ from blade_agent.server.session_computer_store import (
     is_online,
     primary_daemon_id,
     resolve_computer,
+    safe_label,
 )
 
 NOW = datetime(2026, 8, 26, 12, 0, 0, tzinfo=timezone.utc)
@@ -316,3 +317,19 @@ def test_toggling_preserves_created_at(store: SessionComputerStore) -> None:
 
     assert created_again == created
     assert updated_again >= created
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("mac\x1b[31m-studio", "mac[31m-studio"),
+        ("mac\nlab", "maclab"),
+        ("mac\tlab", "maclab"),
+        ("老王的 Mac", "老王的 Mac"),
+        ("mac-studio", "mac-studio"),
+    ],
+    ids=["ansi-escape", "newline", "tab", "chinese-with-space", "plain"],
+)
+def test_safe_label_strips_control_characters(raw: str, expected: str) -> None:
+    """错误文案会被 CLI 原样打进终端，ESC 能改写整行输出。空格要留住。"""
+    assert safe_label(raw) == expected

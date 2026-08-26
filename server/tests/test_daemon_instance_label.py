@@ -103,6 +103,22 @@ def test_rename_rejects_separators(label: str) -> None:
 
 @pytest.mark.parametrize(
     "label",
+    ["mac\x1b[31m-studio", "mac\nlab", "mac\tlab", "mac\x00lab"],
+    ids=["ansi-escape", "newline", "tab", "nul"],
+)
+def test_rename_rejects_control_characters(label: str) -> None:
+    """label 会被打进终端；ESC 能改写整行输出。"""
+    store = FakeDaemonStore()
+    response = _client(store, FakeComputerStore()).patch(
+        "/api/daemon/instances/dmi_1", json={"label": label}
+    )
+    assert response.status_code == 400
+    assert "控制字符" in response.json()["detail"]
+    assert store.labels == []
+
+
+@pytest.mark.parametrize(
+    "label",
     ["office-mac", "老王的 Mac", "dmi_lab", "mac.local"],
     ids=["ascii", "chinese", "id-looking", "dotted"],
 )

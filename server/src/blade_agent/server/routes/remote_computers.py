@@ -20,6 +20,7 @@ from blade_agent.server.session_computer_store import (
     build_views,
     primary_daemon_id,
     resolve_computer,
+    safe_label,
 )
 
 from .sessions_helpers import _get_owned_session
@@ -81,12 +82,12 @@ def _resolve_or_404(
         ids = "、".join(candidate.id for candidate in exc.candidates)
         raise HTTPException(
             409,
-            f"有 {len(exc.candidates)} 台电脑都叫「{exc.ref}」，请改用 id 指定：{ids}",
+            f"有 {len(exc.candidates)} 台电脑都叫「{safe_label(exc.ref)}」，请改用 id 指定：{ids}",
         ) from exc
     if instance is None:
         raise HTTPException(
             404,
-            f"找不到电脑「{computer_ref}」，用 blade remote-computer list 看可用的名字，"
+            f"找不到电脑「{safe_label(computer_ref)}」，用 blade remote-computer list 看可用的名字，"
             "或用 --json 看 id",
         )
     return instance
@@ -147,7 +148,8 @@ def set_computer_enabled(
     if not body.enabled and primary_id is not None and instance.id == primary_id:
         raise HTTPException(
             409,
-            f"「{instance.label}」是本次会话所在的电脑，停用它等于拆掉会话自己的工作目录",
+            f"「{safe_label(instance.label)}」是本次会话所在的电脑，"
+            "停用它等于拆掉会话自己的工作目录",
         )
 
     computer_store.set_enabled(session_id, instance.id, user_id, body.enabled)
