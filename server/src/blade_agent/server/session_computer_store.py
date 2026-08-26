@@ -28,8 +28,6 @@ from .db_models import SessionComputerRow
 # 调小了会让正常网络抖动被显示成离线，调大了离线电脑会一直挂着"在线"。
 ONLINE_TTL_SECONDS = 90
 
-COMPUTER_ID_PREFIX = "dmi_"
-
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -148,20 +146,23 @@ def build_views(
 
 
 def resolve_computer(instances: list[DaemonInstance], ref: str) -> DaemonInstance | None:
-    """按 label（大小写不敏感）或 ``dmi_`` id 找电脑。重名报错，不自动选一台。"""
+    """按 label（大小写不敏感）或 id 找电脑。重名报错，不自动选一台。
+
+    id 优先，但**只在真的存在这个 id 时**才算命中：``dmi_`` 只是习惯前缀，不是保留字，
+    用户完全可以把电脑改名叫 ``dmi_lab``。按前缀判断会让这台电脑在 list 里看得见、
+    却 info/start/stop 全说找不到。
+    """
     text = ref.strip()
     if not text:
         return None
-    if text.startswith(COMPUTER_ID_PREFIX):
-        return next((i for i in instances if i.id == text), None)
+    by_id = next((i for i in instances if i.id == text), None)
+    if by_id is not None:
+        return by_id
     folded = text.casefold()
     hits = [i for i in instances if i.label.casefold() == folded]
     if len(hits) > 1:
         raise AmbiguousComputerRef(text, hits)
-    if hits:
-        return hits[0]
-    # label 没命中时兜底按 id 精确匹配：id 前缀将来若变化，寻址不至于整个失效。
-    return next((i for i in instances if i.id == text), None)
+    return hits[0] if hits else None
 
 
 class SessionComputerStore:

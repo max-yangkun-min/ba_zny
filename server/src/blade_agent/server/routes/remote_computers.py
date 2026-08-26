@@ -86,7 +86,8 @@ def _resolve_or_404(
     if instance is None:
         raise HTTPException(
             404,
-            f"找不到电脑「{computer_ref}」，用 blade remote-computer list 看可用的名字",
+            f"找不到电脑「{computer_ref}」，用 blade remote-computer list 看可用的名字，"
+            "或用 --json 看 id",
         )
     return instance
 

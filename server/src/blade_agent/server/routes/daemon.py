@@ -212,6 +212,11 @@ async def update_instance(
         raise HTTPException(404, "daemon instance not found")
 
     if body.label is not None:
+        # 斜杠不能进 label：CLI 用 /computers/{名字} 定位电脑，而 ASGI 在路由前就把
+        # %2F 解回 /，单段路径参数直接匹配不上——那台电脑会在 list 里看得见，
+        # info/start/stop 却全报找不到。在唯一能写出这种名字的入口挡掉。
+        if "/" in body.label or "\\" in body.label:
+            raise HTTPException(400, "电脑名字不能包含斜杠")
         store.update_label(instance_id, user_id, body.label)
 
     if body.allowed_paths is not None:

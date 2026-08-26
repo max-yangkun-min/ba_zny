@@ -186,6 +186,24 @@ def test_resolve_computer_by_id() -> None:
     assert resolve_computer(instances, "dmi_2").id == "dmi_2"
 
 
+def test_resolve_computer_finds_label_that_looks_like_an_id() -> None:
+    """dmi_ 只是习惯前缀不是保留字：用户可以把电脑改名叫 dmi_lab。
+
+    按前缀走 id 快路径会让这台电脑在 list 里看得见、info/start/stop 全说找不到。
+    """
+    instances = [_instance("dmi_abc123", "dmi_lab")]
+    assert resolve_computer(instances, "dmi_lab").id == "dmi_abc123"
+
+
+def test_resolve_computer_prefers_a_real_id_over_a_colliding_label() -> None:
+    """一台电脑的 id 恰好是另一台的名字时，id 优先——它才是唯一标识。"""
+    instances = [
+        _instance("dmi_abc123", "mac"),
+        _instance("dmi_zzz999", "dmi_abc123"),
+    ]
+    assert resolve_computer(instances, "dmi_abc123").id == "dmi_abc123"
+
+
 def test_resolve_computer_rejects_duplicate_labels() -> None:
     """重名不自动选一台：静默选错机器不会报错，只会安静地在错的地方干活。"""
     instances = [_instance("dmi_1", "mac"), _instance("dmi_2", "mac")]

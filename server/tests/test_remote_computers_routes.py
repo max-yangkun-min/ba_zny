@@ -16,7 +16,17 @@ from blade_agent.server.daemon_store import DaemonInstance
 from blade_agent.server.routes import remote_computers
 from blade_agent.server.session_computer_store import SessionComputerStore
 
-NOW = datetime.now(timezone.utc)
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _ago(**delta) -> datetime:
+    """相对"现在"的时间点，调用时求值。
+
+    模块级算一次 now 会让这些夹具随时间腐坏：路由内部用的是真实时钟，import 到用例
+    执行之间只要超过 ONLINE_TTL_SECONDS（CI worker 卡一下就够），本该"在线"的夹具
+    就会被判成离线，用例随机挂。"""
+    return _now() - timedelta(**delta)
 
 
 def _reset_db_cache() -> None:
@@ -63,7 +73,7 @@ def _instance(
     user_id: str = "u1",
     last_seen: datetime | None = None,
 ) -> DaemonInstance:
-    seen = NOW if last_seen is None else last_seen
+    seen = _now() if last_seen is None else last_seen
     return DaemonInstance(
         id=instance_id,
         user_id=user_id,
@@ -77,7 +87,7 @@ def _instance(
         allowed_paths=["~/"],
         agent_runtimes=[],
         daemon_version="1.2.3",
-        created_at=NOW.isoformat(),
+        created_at=_now().isoformat(),
         last_seen_at=seen.isoformat(),
     )
 
@@ -121,7 +131,7 @@ def _daemon_runtime(session_id: str, daemon_id: str) -> SessionRuntime:
         agent_runtime_id=None,
         provider_thread_id=None,
         blade_home=None,
-        bound_at=NOW.isoformat(),
+        bound_at=_now().isoformat(),
     )
 
 
@@ -133,7 +143,7 @@ def test_list_returns_every_computer_with_two_independent_columns(tmp_path: Path
         tmp_path,
         instances=[
             _instance("dmi_1", "mac-studio"),
-            _instance("dmi_2", "win-lab", last_seen=NOW - timedelta(hours=3)),
+            _instance("dmi_2", "win-lab", last_seen=_ago(hours=3)),
         ],
     )
     harness.store.set_enabled("s1", "dmi_2", "u1", True)
@@ -201,7 +211,7 @@ def test_info_exposes_the_anchors_the_agent_needs(tmp_path: Path) -> None:
 def test_info_works_for_offline_computers(tmp_path: Path) -> None:
     harness = _harness(
         tmp_path,
-        instances=[_instance("dmi_1", "mac-studio", last_seen=NOW - timedelta(days=3))],
+        instances=[_instance("dmi_1", "mac-studio", last_seen=_ago(days=3))],
     )
     body = harness.client.get("/api/sessions/s1/computers/dmi_1").json()
     assert body["online"] is False
@@ -259,7 +269,7 @@ def test_start_works_while_the_computer_is_offline(tmp_path: Path) -> None:
     """离线也能登记：等它上线就直接可用，不必回头再点一次。"""
     harness = _harness(
         tmp_path,
-        instances=[_instance("dmi_1", "mac", last_seen=NOW - timedelta(days=1))],
+        instances=[_instance("dmi_1", "mac", last_seen=_ago(days=1))],
     )
     body = harness.client.put(
         "/api/sessions/s1/computers/mac/enabled", json={"enabled": True}
