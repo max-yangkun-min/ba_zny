@@ -115,33 +115,27 @@ function groupEntries(entries: readonly WorkflowRunEntry[]): {
 
 const EMPTY_OUTPUT_LOG_RE = /输出[:：]\s*[（(]空[)）]\s*$/
 
-/** 只留有信息量的日志行:空行和「└ 输出: (空)」这类占位行都是噪音。 */
+/** 只留有信息量的日志行:空行、「└ 输出: (空)」占位、「结束流程」提示都是噪音——
+ * 终止统一由块底部的「⏹ 流程到此结束」行表达,不管流程是走到 end 节点结束
+ * 还是自然跑完,观感一致。 */
 function meaningfulLogs(logs: string[]): string[] {
-  return logs.filter((log) => log.trim() && !EMPTY_OUTPUT_LOG_RE.test(log.trim()))
+  return logs.filter(
+    (log) => log.trim() && !EMPTY_OUTPUT_LOG_RE.test(log.trim()) && !/结束流程/.test(log),
+  )
 }
 
 function LogLines({ logs }: { logs: string[] }) {
   if (logs.length === 0) return null
   return (
     <div className="flex flex-col gap-0.5">
-      {logs.map((log, index) =>
-        /结束流程/.test(log) ? (
-          // end 节点/else_stop 的终止提示:独立终止行,别混进上一步的输出日志里
-          <div
-            key={index}
-            className="py-1 text-center text-[11px] text-[hsl(var(--muted-foreground))]"
-          >
-            ⏹ 流程到此结束
-          </div>
-        ) : (
-          <div
-            key={index}
-            className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]"
-          >
-            {log}
-          </div>
-        ),
-      )}
+      {logs.map((log, index) => (
+        <div
+          key={index}
+          className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]"
+        >
+          {log}
+        </div>
+      ))}
     </div>
   )
 }
@@ -285,6 +279,12 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
             <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[hsl(var(--border))] px-3 py-2 font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]">
               {output}
             </pre>
+          )}
+          {status === "done" && hasStepContent && (
+            // 统一的终止行:正常跑完(不管是 end 节点还是自然走完)都有,观感一致
+            <div className="py-0.5 text-center text-[11px] text-[hsl(var(--muted-foreground))]">
+              ⏹ 流程到此结束
+            </div>
           )}
         </div>
       )}
