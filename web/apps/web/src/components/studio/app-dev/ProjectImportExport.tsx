@@ -47,6 +47,8 @@ function DirTreeNode({
   const [children, setChildren] = useState<WorkspaceDir[] | null>(null)
   const [loading, setLoading] = useState(false)
   const isSelected = selectedPaths.has(dir.path)
+  const isProjectRoot = dir.is_project_root
+  const selectionDisabled = disabled || isProjectRoot
 
   const loadChildren = useCallback(() => {
     if (children !== null) return
@@ -89,7 +91,7 @@ function DirTreeNode({
             type="checkbox"
             checked={isSelected}
             onChange={() => onToggleSelect(dir.path)}
-            disabled={disabled}
+            disabled={selectionDisabled}
             className="h-3.5 w-3.5 shrink-0 rounded border-input"
           />
           {expanded ? (
@@ -115,7 +117,7 @@ function DirTreeNode({
               projectId={projectId}
               selectedPaths={selectedPaths}
               onToggleSelect={onToggleSelect}
-              disabled={disabled}
+              disabled={selectionDisabled}
             />
           ))}
         </div>
@@ -215,11 +217,7 @@ export function ExportProjectDialog({
       .then((data: { dirs: WorkspaceDir[] }) => {
         if (cancelled) return
         setRootDirs(data.dirs)
-        const defaults = new Set<string>()
-        for (const d of data.dirs) {
-          if (d.is_project_root) defaults.add(d.path)
-        }
-        setSelectedPaths(defaults)
+        setSelectedPaths(new Set())
       })
       .catch(() => {})
       .finally(() => {
@@ -262,48 +260,49 @@ export function ExportProjectDialog({
       const decoder = new TextDecoder()
       let buffer = ""
 
+      const handleEvent = (block: string): boolean => {
+        let eventType = ""
+        let dataLine = ""
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event: ")) eventType = line.slice(7).trim()
+          else if (line.startsWith("data: ")) dataLine = line.slice(6)
+        }
+        if (!eventType || !dataLine) return false
+        try {
+          const data = JSON.parse(dataLine)
+          if (eventType === "progress") {
+            setProgress((prev) => [...prev, data])
+          } else if (eventType === "done") {
+            const link = document.createElement("a")
+            link.href = resolveExportDownloadUrl(data.download_token)
+            link.download = data.filename
+            document.body.appendChild(link)
+            link.click()
+            document.body.removeChild(link)
+            setExporting(false)
+            if (data.skipped_count && data.skipped_count > 0) setSkippedCount(data.skipped_count)
+            else onClose()
+            return true
+          } else if (eventType === "error") {
+            setError(data.message || "导出失败")
+            setExporting(false)
+            return true
+          }
+        } catch {
+          // ignore parse errors
+        }
+        return false
+      }
+
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-
-        const lines = buffer.split("\n")
-        buffer = lines.pop() ?? ""
-
-        let eventType = ""
-        for (const line of lines) {
-          if (line.startsWith("event: ")) {
-            eventType = line.slice(7).trim()
-          } else if (line.startsWith("data: ") && eventType) {
-            try {
-              const data = JSON.parse(line.slice(6))
-              if (eventType === "progress") {
-                setProgress((prev) => [...prev, data])
-              } else if (eventType === "done") {
-                const link = document.createElement("a")
-                link.href = resolveExportDownloadUrl(data.download_token)
-                link.download = data.filename
-                document.body.appendChild(link)
-                link.click()
-                document.body.removeChild(link)
-                setExporting(false)
-                // 有文件被跳过时保留弹窗，让用户看到提示再手动关闭；否则照常自动关闭
-                if (data.skipped_count && data.skipped_count > 0) {
-                  setSkippedCount(data.skipped_count)
-                } else {
-                  onClose()
-                }
-                return
-              } else if (eventType === "error") {
-                setError(data.message || "导出失败")
-                setExporting(false)
-                return
-              }
-            } catch {
-              // ignore parse errors
-            }
-            eventType = ""
-          }
+        buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done })
+        const blocks = buffer.split("\n\n")
+        buffer = blocks.pop() ?? ""
+        for (const block of blocks) if (handleEvent(block)) return
+        if (done) {
+          if (buffer && handleEvent(buffer)) return
+          break
         }
       }
     } catch (e) {
