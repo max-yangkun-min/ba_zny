@@ -198,7 +198,11 @@ class ResourceRuntime:
         # 声明的输入参数:必填缺失在起跑前就报清楚(带说明),模型按提示补参重试;
         # 值统一转字符串经 env(JSON 一坨)进沙盒,编译后的 main.py 起跑时灌进 ctx。
         declared = read_flow_inputs(info.path)
-        provided = {k: str(v) for k, v in (inputs or {}).items() if isinstance(k, str)}
+        provided: dict[str, str] = {}
+        for key, value in (inputs or {}).items():
+            if not isinstance(key, str) or value is None:
+                continue  # null 语义就是"没提供",不能灌进去变成字面 "None"
+            provided[key] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         missing = [
             item
             for item in declared

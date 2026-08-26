@@ -603,6 +603,39 @@ async def test_run_workflow_rejects_daemon_sessions_cleanly(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_run_workflow_missing_required_input_lists_names(tmp_path: Path, monkeypatch):
+    # 契约:必填输入缺失时起跑前报错并列出「参数名(说明)」——模型靠这段文案补参重试
+    wf_dir = tmp_path / "workflows" / "f"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "flow.json").write_text(json.dumps({
+        "version": 1,
+        "inputs": [{"name": "topic", "description": "诗的主题", "required": True}],
+        "steps": [{"id": "a", "type": "agent", "prompt": "x"}],
+    }), "utf-8")
+    from blade_agent.host.resources import runtime as rt_module
+
+    monkeypatch.setattr(
+        rt_module, "discover_workflows",
+        lambda store: [SimpleNamespace(name="f", path=wf_dir)],
+    )
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=RecordingRunner(),
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=lambda req: (_ for _ in ()).throw(AssertionError("不该派 fork")),
+        is_daemon_session=lambda sid: False,
+    )
+    ctx = SimpleNamespace(session_id="s", cwd=".", tool_call_id="tc1", event_handler=None)
+    result = await runtime.run_workflow("f", ctx)
+    assert result.is_error and "topic" in result.output and "诗的主题" in result.output
+    # 补上必填后不再被输入校验拦(走到执行;RecordingRunner.run_command_stream 未实现即证明)
+    with pytest.raises(NotImplementedError):
+        await runtime.run_workflow("f", ctx, inputs={"topic": "猫"})
+
+
+@pytest.mark.asyncio
 async def test_workflow_run_finalize_cancels_forks():
     run = WorkflowRun(session_id="s", name="flow", tool_call_id="tc1")
     started = asyncio.Event()
