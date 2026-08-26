@@ -54,6 +54,22 @@ class EngineSessionCreateMixin:
         resolver = getattr(self, "_default_model_resolver", None)
         return resolver(user_id) if callable(resolver) else None
 
+    def set_session_model_resolver(
+        self,
+        resolver: Callable[[str, str | None], str],
+    ) -> None:
+        self._session_model_resolver = resolver
+
+    async def resolve_session_model(
+        self,
+        model: str,
+        user_id: str | None,
+    ) -> str:
+        resolver = getattr(self, "_session_model_resolver", None)
+        if not callable(resolver):
+            return model
+        return await asyncio.to_thread(resolver, model, user_id)
+
     def create_session(
         self,
         intent: str = "",

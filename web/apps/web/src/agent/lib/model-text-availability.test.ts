@@ -67,17 +67,52 @@ describe("model text availability", () => {
     ).toEqual(["text"])
   })
 
-  it("pins an unavailable historical model but disables sending", () => {
+  it("keeps an available session model selected", () => {
     expect(
       resolveModelChoice({
-        activeSessionModel: "image-only",
+        activeSessionModel: "session-model",
         preferredModel: null,
         defaultModel: "text-model",
-        models: [{ id: "text-model" }],
+        models: [{ id: "session-model" }, { id: "text-model" }],
         isLoading: false,
       }),
     ).toEqual({
-      resolvedModel: "image-only",
+      resolvedModel: "session-model",
+      hasAvailableModel: true,
+      isLoading: false,
+    })
+  })
+
+  it("falls back to the default model when the session model is unavailable", () => {
+    expect(
+      resolveModelChoice({
+        activeSessionModel: "localds/deepseek-v4-flash-0731",
+        preferredModel: "preferred-model",
+        defaultModel: "default-model",
+        models: [
+          { id: "preferred-model" },
+          { id: "default-model" },
+        ],
+        isLoading: false,
+      }),
+    ).toEqual({
+      resolvedModel: "default-model",
+      hasAvailableModel: true,
+      isLoading: false,
+    })
+  })
+
+  it("reports no available model when both session and default models are unavailable", () => {
+    expect(
+      resolveModelChoice({
+        activeSessionModel: "unavailable-model",
+        preferredModel: "other-model",
+        defaultModel: "missing-default",
+        models: [{ id: "other-model" }],
+        isLoading: false,
+      }),
+    ).toEqual({
+      resolvedModel: "",
       hasAvailableModel: false,
       isLoading: false,
     })

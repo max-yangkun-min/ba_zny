@@ -10,7 +10,7 @@ from typing import cast
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 from blade_agent.server.asr.factory import is_asr_enabled, resolve_asr_provider
 from blade_agent.server.asr.settings import AsrSettingsStore
@@ -70,6 +70,17 @@ class ModelsConfig(BaseModel):
     # provider 时带 `provider-xxx::` 前缀，发给 baseUrl 会被拒，所以直连场景
     # 必须用这个字段而不是 `default`。没有可直调的模型时为空串。
     defaultServiceModel: str = ""
+    unavailableProviderIds: list[str] | None = None
+    unavailableModelIds: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_without_empty_availability(self, serializer):
+        data = serializer(self)
+        if data.get("unavailableProviderIds") is None:
+            data.pop("unavailableProviderIds", None)
+        if data.get("unavailableModelIds") is None:
+            data.pop("unavailableModelIds", None)
+        return data
 
 
 def _clear_model_capability_overrides_for_tests() -> None:
@@ -418,6 +429,10 @@ def _build_runtime_models_config(
         default=visible_default,
         thinkingAvailable=any(item.thinkingAvailable for item in options),
         models=options,
+        unavailableProviderIds=sorted(catalog.unavailable_provider_ids) or None,
+        unavailableModelIds=sorted(
+            item.id for item in catalog.models if not item.chat_available
+        ) or None,
     )
 
 

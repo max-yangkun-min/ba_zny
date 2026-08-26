@@ -583,16 +583,14 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 return
         asyncio.create_task(_warmup())
 
+        session_model = getattr(session, "model", None)
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
-        should_update_model = model_override is not None and model_override != getattr(
-            session, "model", None
-        )
-        selected_model = model_override or getattr(session, "model", None)
-        if isinstance(selected_model, str) and selected_model.strip():
+        should_update_model = False
+        if model_override is not None:
             try:
                 validated_model = await asyncio.to_thread(
                     validate_model_selection,
-                    selected_model,
+                    model_override,
                     getattr(session, "user_id", None),
                 )
             except ValueError as exc:
@@ -603,6 +601,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 _untrack_pending_chat_send(session_id, request_task)
                 return
+            should_update_model = validated_model != session_model
             if should_update_model:
                 model_override = validated_model
 

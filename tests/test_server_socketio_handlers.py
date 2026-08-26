@@ -773,7 +773,7 @@ async def test_chat_send_rejects_new_model_outside_effective_catalog(
 
 
 @pytest.mark.asyncio
-async def test_chat_send_rechecks_the_existing_session_model(
+async def test_chat_send_delegates_existing_session_model_resolution_to_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
@@ -782,19 +782,10 @@ async def test_chat_send_rechecks_the_existing_session_model(
     engine._session.model = "anthropic/claude-fable-5"
     background_sessions: dict[str, object] = {}
     emitted: list[tuple[str, dict[str, object]]] = []
-    validated: list[str] = []
 
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(
         socketio_handlers, "get_background_sessions", lambda: background_sessions
-    )
-
-    def reject_model(model: str, _user_id=None) -> str:
-        validated.append(model)
-        raise ValueError("模型当前暂不可用，请重新选择")
-
-    monkeypatch.setattr(
-        socketio_chat_handlers, "validate_model_selection", reject_model
     )
 
     async def fake_get_session(_sid: str) -> dict[str, str]:
@@ -816,13 +807,14 @@ async def test_chat_send_rechecks_the_existing_session_model(
         "sid-1",
         {"session_id": "session01", "message": "hello"},
     )
+    await background_sessions["session01"]
 
-    assert validated == ["anthropic/claude-fable-5"]
-    assert emitted[-1] == (
-        "system:error",
-        {"message": "模型当前暂不可用，请重新选择", "session_id": "session01"},
+    assert engine._session.model == "anthropic/claude-fable-5"
+    assert not any(event == "session:updated" for event, _payload in emitted)
+    assert not any(
+        event == "system:error" and "重新选择" in str(payload.get("message", ""))
+        for event, payload in emitted
     )
-    assert background_sessions == {}
 
 
 @pytest.mark.asyncio

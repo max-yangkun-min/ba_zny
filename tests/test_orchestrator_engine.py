@@ -408,6 +408,51 @@ async def test_engine_assembles_services_and_delegates_chat(
 
 
 @pytest.mark.asyncio
+async def test_engine_chat_falls_back_from_unavailable_session_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured["model"] = kwargs["llm_config"].model
+        kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
+        return AgentLoopResult(output="engine-output", turns_used=1)
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="default-model"),
+        llm_client=_StubLLM(),
+        memory_client=FakeMem0Client(),
+    )
+    resolved: list[tuple[str, str | None]] = []
+
+    def resolve_session_model(model: str, user_id: str | None) -> str:
+        resolved.append((model, user_id))
+        return "default-model"
+
+    engine.set_session_model_resolver(resolve_session_model)
+    session_id = engine.create_session(
+        "intent",
+        user_id="user-1",
+        model="localds/deepseek-v4-flash-0731",
+    )
+    handler = _RecordingEventHandler()
+
+    await engine.chat(session_id, "hello", event_handler=handler)
+
+    assert resolved == [("localds/deepseek-v4-flash-0731", "user-1")]
+    assert captured["model"] == "default-model"
+    assert engine.get_session(session_id).model == "default-model"
+    updated = next(event for event in handler.events if event.type == "session:updated")
+    assert updated.payload["model"] == "default-model"
+
+
+@pytest.mark.asyncio
 async def test_general_chat_fork_inherits_solution_and_background_tools(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

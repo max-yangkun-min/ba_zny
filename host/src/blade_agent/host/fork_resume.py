@@ -75,6 +75,25 @@ class ForkResumeMixin:
         if runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type):
             await self.ensure_user_home_async(session.user_id)
         self._remember_session_event_handler(session_id, event_handler)
+        session_model = getattr(session, "model", None)
+        if (
+            model_override is None
+            and isinstance(session_model, str)
+            and session_model.strip()
+        ):
+            resolved_model = await self.resolve_session_model(
+                session_model,
+                getattr(session, "user_id", None),
+            )
+            if resolved_model != session_model:
+                self.update_session_model(session_id, resolved_model)
+                model_override = resolved_model
+                emit(
+                    event_handler or self._event_handler_for_session(session_id),
+                    "session:updated",
+                    session_id,
+                    model=resolved_model,
+                )
         pending_history_pause = self._history_pending_fork_pause(
             session_id,
             branch_tip=branch_tip,

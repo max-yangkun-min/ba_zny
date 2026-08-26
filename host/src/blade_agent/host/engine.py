@@ -170,6 +170,7 @@ class Engine(
         self._sandbox_limits = SandboxResourceLimits()
         self._event_handler = event_handler
         self._default_model_resolver: Callable[[str], str | None] | None = None
+        self._session_model_resolver: Callable[[str, str | None], str] | None = None
         self._workspace.mkdir(parents=True, exist_ok=True)
         self._session_asset_store = SessionAssetStore(
             self._workspace / "session-assets" / "solutions"

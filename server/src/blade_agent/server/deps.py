@@ -54,11 +54,14 @@ from .session_service_routes import (
 )
 from .workspace_assistant_store import WorkspaceAssistantSessionStore
 from .model_catalog import (
+    EffectiveModelCatalog,
     ModelCatalogService,
     resolve_new_session_model,
     resolve_platform_default,
 )
 from .runtime_model_config import (
+    DEFAULT_PROVIDER_ID,
+    RuntimeModelSettings,
     RuntimeModelSettingsStore,
     merge_model_config,
 )
@@ -496,6 +499,7 @@ def init_deps(
         )
 
     engine.set_default_model_resolver(_resolve_new_session_model)
+    engine.set_session_model_resolver(resolve_session_model)
     if config.gateway_mode:
         logger.info("LLM 鉴权模式: gateway（使用用户 PAT）")
     else:
@@ -562,13 +566,9 @@ def get_startup_model_config() -> EngineConfig:
     return _startup_model_config
 
 
-def validate_model_selection(model_id: str, user_id: str | None = None) -> str:
-    """Validate a newly selected model against the effective catalog.
-
-    按用户令牌鉴权的 Provider 目录因人而异：带上调用者身份读取自己的
-    目录快照，否则选择器里能看到的模型会在这里被匿名目录误判为不可用。
-    """
-    selected = model_id.strip()
+def _get_effective_model_catalog(
+    user_id: str | None,
+) -> tuple[RuntimeModelSettings, EffectiveModelCatalog]:
     settings = get_runtime_model_config_store().load_settings(
         get_startup_model_config()
     )
@@ -577,7 +577,17 @@ def validate_model_selection(model_id: str, user_id: str | None = None) -> str:
         pat = get_user_model_pat(user_id) or ""
         if pat:
             user_auth = (pat, {"X-User-ID": user_id})
-    catalog = get_model_catalog_service().get(settings, user_auth=user_auth)
+    return settings, get_model_catalog_service().get(settings, user_auth=user_auth)
+
+
+def validate_model_selection(model_id: str, user_id: str | None = None) -> str:
+    """Validate a newly selected model against the effective catalog.
+
+    按用户令牌鉴权的 Provider 目录因人而异：带上调用者身份读取自己的
+    目录快照，否则选择器里能看到的模型会在这里被匿名目录误判为不可用。
+    """
+    selected = model_id.strip()
+    _, catalog = _get_effective_model_catalog(user_id)
     selected_item = catalog.get(selected)
     if not selected or selected_item is None or not selected_item.chat_available:
         raise ValueError(f"模型“{selected or model_id}”当前不可用，请重新选择")
@@ -585,6 +595,34 @@ def validate_model_selection(model_id: str, user_id: str | None = None) -> str:
     # 目录结论应用到运行时，避免后续按匿名 Provider 基线重建 profile 而丢失图片能力。
     get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
     return selected
+
+
+def resolve_session_model(model_id: str, user_id: str | None = None) -> str:
+    """Keep an available session model or fall back to the platform default."""
+    selected = model_id.strip()
+    settings, catalog = _get_effective_model_catalog(user_id)
+    selected_item = catalog.get(selected)
+    selected_provider_id = (
+        selected.split("::", 1)[0]
+        if "::" in selected
+        else DEFAULT_PROVIDER_ID
+    )
+    if (
+        selected
+        and selected_item is None
+        and selected_provider_id in catalog.unavailable_provider_ids
+    ):
+        # A failed first refresh cannot prove a historical model is gone.
+        get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
+        return selected
+    if selected and selected_item is not None and selected_item.chat_available:
+        resolved = selected
+    else:
+        resolved, _ = resolve_platform_default(settings, catalog)
+        if not resolved:
+            raise ValueError("没有可用于文本对话的模型，请检查模型服务配置")
+    get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
+    return resolved
 
 
 def get_quick_scenario_store() -> QuickScenarioStore:

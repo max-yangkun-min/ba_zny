@@ -67,6 +67,7 @@ import {
 import { fetchKnowledgeBases } from "../../hooks/use-registry"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
+  useModelConfig,
   usePreferredModel,
   useReasoningLevelPreference,
 } from "../../hooks/use-model-preferences"
@@ -1041,6 +1042,7 @@ export function ChatInput({
     useState<ExplicitModelSelection | null>(null)
   const newSessionModelSelectionRef = useRef<ExplicitModelSelection | null>(null)
   const { setPreferredModel } = usePreferredModel()
+  const { models: modelCatalog } = useModelConfig()
   const queryClient = useQueryClient()
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
@@ -1087,6 +1089,11 @@ export function ChatInput({
   } = useResolvedModel(
     resolveComposerModel(activeSessionId, activeSessionModel, explicitModelSelection),
   )
+  useEffect(() => {
+    if (!activeSessionId || !sharedModelDraft || isModelLoading) return
+    const draftIsAvailable = modelCatalog.some((model) => model.id === sharedModelDraft)
+    if (!draftIsAvailable && resolvedModel !== sharedModelDraft) clearModelDraft(activeSessionId)
+  }, [activeSessionId, sharedModelDraft, isModelLoading, modelCatalog, resolvedModel, clearModelDraft])
   const selectedModel = resolvedModel
   const { reasoningLevelPreference, setReasoningLevelPreference } =
     useReasoningLevelPreference(selectedModel)
@@ -1930,7 +1937,7 @@ export function ChatInput({
       try {
         accepted = await onSend(nextPayload, {
           targetSessionId: uploadTargetSessionId,
-          model: submitModel,
+          model: activeSessionId && !latestSharedModelDraft ? null : submitModel,
           thinkingOverride:
             thinkingAvailable && selectedReasoningLevel ? true : undefined,
           reasoningLevel:

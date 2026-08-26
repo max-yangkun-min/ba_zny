@@ -34,12 +34,16 @@ export function resolveModelChoice({
   defaultModel,
   models,
   isLoading,
+  unavailableProviderIds = [],
+  unavailableModelIds = [],
 }: {
   activeSessionModel?: string | null
   preferredModel?: string | null
   defaultModel: string
   models: readonly { id: string }[]
   isLoading: boolean
+  unavailableProviderIds?: readonly string[]
+  unavailableModelIds?: readonly string[]
 }): ResolvedModelState {
   if (isLoading) {
     const optimistic = activeSessionModel || preferredModel || defaultModel || ""
@@ -51,17 +55,28 @@ export function resolveModelChoice({
   }
 
   const ids = models.map((model) => model.id)
+  const sessionModel = activeSessionModel
   const inList = (id: string | null | undefined): id is string =>
     !!id && ids.includes(id)
 
-  // 历史会话保留原模型，避免静默换模型；模型失去文本能力或被停用后，
-  // 明确禁用发送，由用户主动选择新的可用模型。
-  if (activeSessionModel) {
+  if (inList(activeSessionModel)) {
     return {
       resolvedModel: activeSessionModel,
-      hasAvailableModel: inList(activeSessionModel),
+      hasAvailableModel: true,
       isLoading,
     }
+  }
+  const provider = sessionModel?.includes("::") ? sessionModel.split("::", 1)[0] : "default"
+  if (sessionModel && unavailableProviderIds.includes(provider) && !unavailableModelIds.includes(sessionModel)) {
+    return { resolvedModel: sessionModel, hasAvailableModel: true, isLoading }
+  }
+  // 会话原模型失效后使用系统默认模型，不让用户处理服务配置变化。
+  // 此时不采用个人偏好：系统默认才是管理员为不可用模型设置的回退目标。
+  if (activeSessionModel) {
+    if (inList(defaultModel)) {
+      return { resolvedModel: defaultModel, hasAvailableModel: true, isLoading }
+    }
+    return { resolvedModel: "", hasAvailableModel: false, isLoading }
   }
   if (inList(preferredModel)) {
     return { resolvedModel: preferredModel, hasAvailableModel: true, isLoading }
@@ -86,7 +101,7 @@ export function useResolvedModel(activeSessionModel?: string | null): {
   supportsImage: boolean | undefined
   isLoading: boolean
 } {
-  const { models, defaultModel, thinkingAvailable, isLoading } = useModelConfig()
+  const { models, defaultModel, thinkingAvailable, isLoading, unavailableProviderIds, unavailableModelIds } = useModelConfig()
   const { preferredModel } = usePreferredModel()
 
   const resolved = useMemo(() => {
@@ -96,8 +111,10 @@ export function useResolvedModel(activeSessionModel?: string | null): {
       defaultModel,
       models,
       isLoading,
+      unavailableProviderIds,
+      unavailableModelIds,
     })
-  }, [activeSessionModel, preferredModel, defaultModel, models, isLoading])
+  }, [activeSessionModel, preferredModel, defaultModel, models, isLoading, unavailableProviderIds, unavailableModelIds])
 
   const selectedThinkingAvailable =
     models.find((model) => model.id === resolved.resolvedModel)?.thinkingAvailable ??
@@ -105,9 +122,7 @@ export function useResolvedModel(activeSessionModel?: string | null): {
   const selectedModel = models.find((model) => model.id === resolved.resolvedModel)
   const modelAvailabilityMessage = resolved.hasAvailableModel
     ? ""
-    : activeSessionModel && models.length > 0
-      ? "当前会话模型不可用，请重新选择模型"
-      : "没有可用于文本对话的模型，请检查模型服务配置"
+    : "没有可用于文本对话的模型，请检查模型服务配置"
   return {
     ...resolved,
     thinkingAvailable: selectedThinkingAvailable,
