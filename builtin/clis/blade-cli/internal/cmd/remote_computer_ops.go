@@ -69,6 +69,8 @@ func remoteComputerOpsCommands() []*cobra.Command {
 		newRemoteRmCmd(),
 		newRemoteMvCmd(),
 		newRemoteCpCmd(),
+		newRemotePushCmd(),
+		newRemotePullCmd(),
 	}
 }
 

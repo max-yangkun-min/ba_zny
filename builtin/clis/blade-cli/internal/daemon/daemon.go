@@ -412,6 +412,24 @@ func (s *Server) dispatch(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: map[string]bool{"removed": true}}
+	case "transfer_push":
+		var params transferParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		if err := s.startTransferPush(params); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"accepted": true}}
+	case "transfer_pull":
+		var params transferParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		if err := s.startTransferPull(params); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"accepted": true}}
 	case "execute_command":
 		var params executeCommandParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {

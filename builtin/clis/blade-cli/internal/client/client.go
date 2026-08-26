@@ -243,6 +243,24 @@ func (c *Client) PostWithTimeoutHeaders(path string, body any, out any, timeout 
 	return c.handle(resp, err)
 }
 
+// PutRaw 以原始字节体发起 PUT。分块传输传的是二进制片段，不是 JSON——
+// 走 SetBody(JSON) 会被再编码一次。用独立 resty 实例放宽超时：单块可能有几 MB。
+func (c *Client) PutRaw(path string, body []byte, out any) error {
+	rest := resty.New().
+		SetBaseURL(c.URL).
+		SetHeader("Authorization", "Bearer "+c.Token).
+		SetHeader("Accept", "application/json").
+		SetTimeout(10 * time.Minute)
+	req := rest.R().
+		SetBody(body).
+		SetHeader("Content-Type", "application/octet-stream")
+	if out != nil {
+		req.SetResult(out)
+	}
+	resp, err := req.Put(path)
+	return c.handle(resp, err)
+}
+
 // PostWithTimeout 与 Post 相同，但使用独立的请求超时。
 // 技能工具执行（首次含依赖安装）可能远超默认 30s，需要按请求放宽。
 // resty 的 SetTimeout 作用在 http.Client 上，无法被更长的 context 覆盖，

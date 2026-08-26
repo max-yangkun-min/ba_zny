@@ -90,6 +90,7 @@ from .routes import (
     prod_workspaces,
     prod_solution,
     registry,
+    computer_transfers,
     remote_computers,
     search,
     scheduled_tasks,
@@ -935,6 +936,8 @@ def create_app(
     app.include_router(api_keys.router)
     app.include_router(daemon.router)
     app.include_router(remote_computers.router)
+    app.include_router(computer_transfers.session_router)
+    app.include_router(computer_transfers.daemon_router)
     app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
     app.include_router(solution_layouts.router)
