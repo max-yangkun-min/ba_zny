@@ -57,6 +57,7 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
             thinkingEnabled,
             reasoningLevel,
             onUploadProgress,
+            extras,
           ) =>
             createSession({
               text,
@@ -68,6 +69,7 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
               thinkingEnabled,
               reasoningLevel,
               onUploadProgress,
+              kbIds: extras?.kbIds,
             })
           }
         />

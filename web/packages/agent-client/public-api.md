@@ -997,6 +997,7 @@ SDK_VERSION: string
 
 ```ts
 askUserAnswer: Record<string, unknown> | undefined
+kbIds: number[] | undefined
 mode: string | undefined
 model: string | undefined
 replayDecision: "keep_replay" | "continue_replay" | undefined

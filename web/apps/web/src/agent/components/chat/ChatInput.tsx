@@ -53,10 +53,18 @@ import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
 import { getSlashSuggestions } from "../../lib/skill-suggestions"
 import {
+  buildEditorDocumentWithKbMentions,
+  collectKbMentions,
   findLeadingSkillMention,
   serializeEditorContent,
-  type EditorJSON,
+  type KbMentionRef,
 } from "../../lib/composer-content"
+import {
+  toKbSuggestionItems,
+  withKbSuggestionTimeout,
+  notifyWhenKbSuggestionsArriveLate,
+} from "../../lib/kb-suggestions"
+import { fetchKnowledgeBases } from "../../hooks/use-registry"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
   usePreferredModel,
@@ -84,6 +92,7 @@ import {
   FileCompletionMenu,
   type FileCompletionMenuProps,
   type FileCompletionMenuRef,
+  type MentionSuggestionItem,
   getFileSuggestionItems,
 } from "./FileCompletionMenu"
 import {
@@ -96,9 +105,9 @@ import { SkillStatusBar } from "./SkillStatusBar"
 import type { SkillStatusBarComponentProps } from "./customization"
 import {
   FileMention,
-  type FileSuggestionItem,
   fileMentionSuggestionKey,
 } from "./extensions/file-mention"
+import { KbMention, isKbSuggestionItem, type KbSuggestionItem } from "./extensions/kb-mention"
 import {
   COMMANDS,
   SkillMention,
@@ -125,6 +134,8 @@ export interface ChatSendOptions {
   model?: string | null
   thinkingOverride?: boolean
   reasoningLevel?: string
+  /** 正文里 @ 的知识库 id（按出现顺序去重）。 */
+  kbIds?: number[]
 }
 
 export interface EnsureSessionResult {
@@ -240,17 +251,11 @@ function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
 }
 
-function buildPlainTextDocument(text: string): EditorJSON {
-  return {
-    type: "doc",
-    content: text.split("\n").map((line) => ({
-      type: "paragraph",
-      content: line ? [{ type: "text", text: line }] : [],
-    })),
-  }
-}
-
-function replaceEditorText(editor: TiptapEditor | null, text: string) {
+function replaceEditorText(
+  editor: TiptapEditor | null,
+  text: string,
+  kbMentions: KbMentionRef[] = [],
+) {
   if (!editor) {
     return
   }
@@ -261,7 +266,7 @@ function replaceEditorText(editor: TiptapEditor | null, text: string) {
     return
   }
 
-  editor.commands.setContent(buildPlainTextDocument(text))
+  editor.commands.setContent(buildEditorDocumentWithKbMentions(text, kbMentions))
   editor.commands.focus("end")
 }
 
@@ -1081,6 +1086,22 @@ export function ChatInput({
   const inputHistory = useInputHistory(activeSessionId)
   const getSessionId = useEffectEvent(() => activeSessionId)
   const handleSlashCommand = useEffectEvent((commandId: string) => onCommand?.(commandId))
+  // 知识库候选（blade_hub /api/kb）：和首页输入框同一份数据、同一套过滤，进 `@` 菜单单独一组。
+  // 菜单打开时才拉（React Query 缓存一分钟），Hub 没接或请求失败就只剩文件分组。
+  const getKbSuggestionItems = useEffectEvent(async () => {
+    try {
+      return toKbSuggestionItems(await fetchKnowledgeBases(queryClient))
+    } catch {
+      return []
+    }
+  })
+  // 知识库结果超过短超时（withKbSuggestionTimeout）还没回来时，items() 先返回
+  // 空知识库分组；真结果到了如果还是同一个 query、菜单还开着，靠这个 ref 补一次
+  // 渲染，不然用户 @ 之后不再打字就永远看不到知识库分组。
+  const pendingKbRefreshRef = useRef<{
+    query: string
+    applyLateKbs: (kbs: KbSuggestionItem[]) => void
+  } | null>(null)
   const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({})
 
   useEffect(() => {
@@ -1212,20 +1233,39 @@ export function ChatInput({
         suggestion: {
           char: "@",
           pluginKey: fileMentionSuggestionKey,
-          items: async ({ query }) => getFileSuggestionItems(getSessionId(), query),
+          // 知识库和文件两路各自降级：任一路失败不拖垮整个 @ 菜单；知识库还额外
+          // 限了个短超时（withKbSuggestionTimeout），Hub 慢或不可达时不拖着本来
+          // 秒回的文件候选一起等它。超时只是"这次先不等了"，不是"没有知识库"——
+          // 真结果迟到后如果菜单还开在同一个 query 上，靠 pendingKbRefreshRef
+          // （render() 那边挂的）把知识库分组补进去，不然用户输入 @ 之后不再
+          // 打字，菜单就永远空着知识库那组，得关掉重开或改查询词才能看见。
+          items: async ({ query }) => {
+            const kbPromise = getKbSuggestionItems()
+            // 文件那路单独起、不等知识库——避免下面「先等知识库超时结论」的
+            // await 把文件候选也拖着一起等（Promise 已经在跑，await 只是稍后
+            // 才去取结果，不影响它何时真正完成）。
+            const filesPromise = getFileSuggestionItems(getSessionId(), query).catch(() => [])
+            const kbs = await withKbSuggestionTimeout(kbPromise)
+            // 超时结论一出来就挂迟到监听，不等 filesPromise 也解决——如果文件
+            // 比知识库慢，迟到监听会被文件那个更慢的 await 一并拖住才挂上，
+            // 知识库真结果可能在监听挂上之前就已经到达并被错过。
+            notifyWhenKbSuggestionsArriveLate(kbPromise, kbs, (lateKbs) => {
+              if (pendingKbRefreshRef.current?.query === query) {
+                pendingKbRefreshRef.current.applyLateKbs(lateKbs)
+              }
+            })
+            const files = await filesPromise
+            return [...kbs, ...files]
+          },
           command: ({ editor: suggestionEditor, props, range }) => {
-            const item = props as unknown as FileSuggestionItem
+            const item = props as unknown as MentionSuggestionItem
             suggestionEditor
               .chain()
               .focus()
               .insertContentAt(range, [
-                {
-                  type: "fileMention",
-                  attrs: {
-                    name: item.name,
-                    path: item.path,
-                  },
-                },
+                isKbSuggestionItem(item)
+                  ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
+                  : { type: "fileMention", attrs: { name: item.name, path: item.path } },
                 {
                   type: "text",
                   text: " ",
@@ -1258,6 +1298,16 @@ export function ChatInput({
                   onExit={handleExit}
                 />,
               )
+              // 记住这次渲染用的 query 和 items，供 items() 里迟到的知识库结果
+              // 补渲染用；query 变了（用户接着打字）就自然被下一次覆盖，旧的
+              // apply 不会再对得上 items() 里存的 query，不会插错地方。
+              pendingKbRefreshRef.current = {
+                query: props.query,
+                applyLateKbs: (kbs) => {
+                  if (kbs.length === 0) return
+                  renderMenu({ ...props, items: [...kbs, ...props.items] })
+                },
+              }
             }
 
             return {
@@ -1276,6 +1326,7 @@ export function ChatInput({
                 container?.remove()
                 root = null
                 container = null
+                pendingKbRefreshRef.current = null
               },
               onKeyDown: ({ event, view }: SuggestionKeyDownProps) => {
                 if (event.key === "Escape") {
@@ -1290,6 +1341,7 @@ export function ChatInput({
           },
         },
       }),
+      KbMention,
       SkillMention.configure({
         suggestion: {
           char: "/",
@@ -1378,7 +1430,7 @@ export function ChatInput({
         },
       }),
     ],
-    content: buildPlainTextDocument(initialInput),
+    content: buildEditorDocumentWithKbMentions(initialInput, []),
     onCreate: ({ editor: editorInstance }) => {
       editorRef.current = editorInstance
       syncEditorState(editorInstance)
@@ -1392,7 +1444,7 @@ export function ChatInput({
         "data-testid": "chat-message-input",
         "data-blade-input-label": resolvedInputLabel,
         class:
-          "min-h-[34px] max-h-[240px] overflow-y-auto px-5 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+          "min-h-[34px] max-h-[240px] overflow-y-auto px-5 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_.kb-mention-pill]:inline-flex [&_.kb-mention-pill]:items-center [&_.kb-mention-pill]:rounded-full [&_.kb-mention-pill]:bg-[hsl(var(--accent))] [&_.kb-mention-pill]:px-2 [&_.kb-mention-pill]:py-0.5 [&_.kb-mention-pill]:font-medium [&_.kb-mention-pill]:text-[hsl(var(--primary))] [&_.kb-mention-pill]:select-none [&_.kb-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
       },
       handleDOMEvents: {
         focus: () => {
@@ -1433,7 +1485,7 @@ export function ChatInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, previousEntry)
+            replaceEditorText(editorRef.current, previousEntry.text, previousEntry.kbMentions)
             return true
           }
 
@@ -1444,7 +1496,7 @@ export function ChatInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, nextEntry)
+            replaceEditorText(editorRef.current, nextEntry.text, nextEntry.kbMentions)
             return true
           }
 
@@ -1657,6 +1709,14 @@ export function ChatInput({
       const json = editor?.getJSON()
       const text = serializeEditorContent(json)
       if (!text.trim()) return
+      // 追加消息目前不走 kb_ids 这条管线（chat:append 只带纯文本），
+      // 本轮 kb_search 的默认范围早在这轮开始时就锁定了，这里插入的
+      // @知识库只会在文本里留下一句模型当真、后端却不生效的提示，
+      // 比不让插还糟——所以直接挡在发送前，而不是悄悄丢掉 kb_ids。
+      if (collectKbMentions(json).length > 0) {
+        toast.info("回答生成过程中暂不支持 @ 知识库，请等待本轮结束后再提问")
+        return
+      }
       onAppend(text)
       editor?.commands.clearContent()
       return
@@ -1688,6 +1748,8 @@ export function ChatInput({
       const json = editor?.getJSON()
       const rawText = serializeEditorContent(json)
       const skill = findLeadingSkillMention(json)
+      const kbMentions = collectKbMentions(json)
+      const kbIds = kbMentions.map((item) => item.kbId)
       const text = skill
         ? transformSlashCommand(skill.skillId, rawText, {
             local: skill.local,
@@ -1829,6 +1891,7 @@ export function ChatInput({
             thinkingAvailable && selectedReasoningLevel ? true : undefined,
           reasoningLevel:
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
+          kbIds: kbIds.length > 0 ? kbIds : undefined,
         })
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "发送失败，请重试")
@@ -1852,7 +1915,7 @@ export function ChatInput({
         consumePendingContexts(activeSessionId)
       }
       if (text.trim()) {
-        inputHistory.addEntry(text)
+        inputHistory.addEntry(text, kbMentions)
       }
     } finally {
       submittingRef.current = false

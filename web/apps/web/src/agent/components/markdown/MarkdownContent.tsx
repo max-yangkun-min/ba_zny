@@ -11,7 +11,9 @@ import {
 } from "react"
 import { createPortal } from "react-dom"
 import { type ExtraProps, Streamdown, defaultRehypePlugins } from "streamdown"
+import { Tooltip as TooltipPrimitive } from "radix-ui"
 import { apiFetch, getAuthedUrl } from "../../api/client"
+import type { CitationEntry } from "../../lib/citations"
 import { openInSandboxBrowser } from "../../lib/sandbox-browser-link"
 import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
@@ -49,9 +51,11 @@ const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["pl
 
 const SYSTEM_REMINDER_TAG = "system-reminder"
 const TOOL_CALL_TAG = "blade-malformed-tool-call"
+const CITATION_TAG = "blade-citation-ref"
 const CUSTOM_ALLOWED_TAGS: NonNullable<StreamdownProps["allowedTags"]> = {
   [SYSTEM_REMINDER_TAG]: [],
   [TOOL_CALL_TAG]: ["data-key", "data-raw"],
+  [CITATION_TAG]: ["data-n"],
 }
 const HIDDEN_SYSTEM_REMINDER_COMPONENTS = {
   [SYSTEM_REMINDER_TAG]: () => null,
@@ -207,6 +211,78 @@ function InlineToolCallBlock({
           )
         : null}
     </span>
+  )
+}
+
+type CitationRefProps = ComponentPropsWithRef<"span"> &
+  ExtraProps & {
+    "data-n"?: string
+    dataN?: string
+    citations?: Record<number, CitationEntry> | null
+  }
+
+/** `[n]` 角标的可交互渲染：hover 出来源预览（标题/来源库/原文摘录），有 preview_url
+ * 就点击跳转原文。查不到证据（不该发生——注入时已经校验过，防的是极端情况下数据
+ * 在渲染这一刻被清空）就静默退化回纯文本 `[n]`，不展示假的可点样式。 */
+function CitationRefBlock({
+  "data-n": dataNAttribute,
+  dataN,
+  citations,
+}: CitationRefProps) {
+  const n = Number(dataNAttribute ?? dataN)
+  const entry = Number.isFinite(n) ? citations?.[n] : undefined
+
+  if (!entry) return <>[{dataNAttribute ?? dataN}]</>
+
+  const handleClick = () => {
+    if (entry.previewUrl) {
+      window.open(entry.previewUrl, "_blank", "noopener,noreferrer")
+    }
+  }
+
+  return (
+    <TooltipPrimitive.Provider delayDuration={150}>
+      <TooltipPrimitive.Root>
+        <TooltipPrimitive.Trigger asChild>
+          <button
+            type="button"
+            onClick={handleClick}
+            className={cn(
+              "not-prose mx-0.5 inline-flex h-4 min-w-4 shrink-0 translate-y-[-2px] items-center justify-center rounded px-1 align-super text-[10px] leading-none font-medium",
+              "bg-[hsl(var(--muted))]/60 text-[hsl(var(--muted-foreground))] transition-colors",
+              entry.previewUrl
+                ? "cursor-pointer hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                : "cursor-default",
+            )}
+            aria-label={`引用来源：${entry.title}${entry.page ? ` 第 ${entry.page} 页` : ""}`}
+          >
+            {entry.n}
+          </button>
+        </TooltipPrimitive.Trigger>
+        <TooltipPrimitive.Portal>
+          <TooltipPrimitive.Content
+            side="top"
+            sideOffset={6}
+            className="z-[70] flex max-w-sm flex-col gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-left text-[12px] leading-5 whitespace-normal text-[hsl(var(--popover-foreground))] shadow-lg"
+          >
+            <div className="font-medium">
+              {entry.title}
+              {entry.page ? ` · 第 ${entry.page} 页` : ""}
+            </div>
+            {entry.kbName ? (
+              <div className="text-[11px] text-[hsl(var(--muted-foreground))]">《{entry.kbName}》</div>
+            ) : null}
+            {entry.text ? (
+              <div className="line-clamp-4 text-[hsl(var(--muted-foreground))]">{entry.text}</div>
+            ) : null}
+            {entry.previewUrl ? (
+              <div className="text-[10px] text-[hsl(var(--muted-foreground))]/70">点击查看原文</div>
+            ) : null}
+            <TooltipPrimitive.Arrow className="fill-[hsl(var(--popover))]" />
+          </TooltipPrimitive.Content>
+        </TooltipPrimitive.Portal>
+      </TooltipPrimitive.Root>
+    </TooltipPrimitive.Provider>
   )
 }
 
@@ -432,6 +508,40 @@ export function collapseInlineToolCalls(children: string): string {
   return result
 }
 
+/** `[n]` 形式的引用角标，只有在 `citations` 里能查到 n 对应的证据时才替换成可交互标签
+ * `<blade-citation-ref data-n="n">`；查不到就原样留作纯文本——不给用户一个点了却没有
+ * 来源的假角标。不改代码块/行内代码里的内容（跟 collapseInlineToolCalls 共用同一套
+ * 代码区间检测）。故意不吃 `[1](url)`（真链接）、`[1]:`（引用定义）。
+ *
+ * `[1][2]` 这种紧邻的引用式链接语法（`[text][ref]`）本该保护，但模型引用多条证据时
+ * 常见的写法恰好也是 `[1][2]`（两个编号紧挨着，各自代表一条证据）——不能用"后面
+ * 跟 [ 就一律跳过"这种一刀切规则，否则相邻引用里靠前那个永远变不成可点角标。这里
+ * 改成：只有当紧跟着的下一对方括号*不是*另一个真实存在的引用编号时，才当作引用式
+ * 链接的链接文本部分处理、不转换当前这个——两边都是真实证据时，两个都转换。 */
+export function injectCitationRefs(
+  text: string,
+  citations: Record<number, unknown> | null | undefined,
+): string {
+  if (!citations || Object.keys(citations).length === 0) return text
+  const protectedRanges = findCodeRanges(text)
+  let rangeIndex = 0
+  return text.replace(/\[(\d{1,3})\](?![(:])/g, (match, digits: string, offset: number) => {
+    while (rangeIndex < protectedRanges.length && protectedRanges[rangeIndex][1] <= offset) {
+      rangeIndex += 1
+    }
+    const range = protectedRanges[rangeIndex]
+    if (range && offset >= range[0] && offset < range[1]) return match
+    const n = Number(digits)
+    if (!(n in citations)) return match
+    const after = text.slice(offset + match.length)
+    const adjacent = /^\[(\d{1,3})\]/.exec(after)
+    // 紧跟着的方括号如果不是另一个真实证据，就把当前这个当成引用式链接的链接文本，
+    // 原样保留——比如 [1][2] 里 2 根本不是有效引用编号时，两个都不转换。
+    if (adjacent && !(Number(adjacent[1]) in citations)) return match
+    return `<${CITATION_TAG} data-n="${n}"></${CITATION_TAG}>`
+  })
+}
+
 function findCodeRanges(text: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = []
   let index = 0
@@ -510,11 +620,15 @@ function decodeCollapsedContent(value: string | undefined): string {
 type MarkdownContentProps = StreamdownProps & {
   /** 当提供时，markdown 中相对路径的 <img> src 会解析为 session 工作区文件 URL */
   sessionId?: string
+  /** 本轮里真实检索到的引用证据（见 `lib/citations.ts`）。提供时，文本里能对上号的
+   * `[n]` 会渲染成可 hover 预览/点击跳转原文的角标；查不到证据的 `[n]` 原样是纯文本。 */
+  citations?: Record<number, CitationEntry> | null
 }
 
 export function MarkdownContent({
   allowedTags,
   children,
+  citations,
   components,
   mode,
   plugins,
@@ -525,9 +639,9 @@ export function MarkdownContent({
     () => {
       if (typeof children !== "string") return children
       const withResolvedImages = sessionId ? resolveSessionImageMarkdown(children, sessionId) : children
-      return collapseInlineToolCalls(withResolvedImages)
+      return collapseInlineToolCalls(injectCitationRefs(withResolvedImages, citations))
     },
-    [children, sessionId],
+    [children, citations, sessionId],
   )
   const resolvedAllowedTags = useMemo(
     () => ({
@@ -543,8 +657,11 @@ export function MarkdownContent({
       ...(components ?? {}),
       ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       [TOOL_CALL_TAG]: InlineToolCallBlock,
+      [CITATION_TAG]: (props: CitationRefProps) => (
+        <CitationRefBlock {...props} citations={citations} />
+      ),
     }),
-    [components],
+    [citations, components],
   )
   const resolvedRehypePlugins = useMemo(
     () => buildRehypePlugins(resolvedAllowedTags),

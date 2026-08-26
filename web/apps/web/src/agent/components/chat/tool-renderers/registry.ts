@@ -4,6 +4,7 @@ import { formatToolName } from "../display-utils"
 import { BashRenderer } from "./BashRenderer"
 import { FileEditRenderer } from "./FileEditRenderer"
 import { FileReadRenderer } from "./FileReadRenderer"
+import { KbSearchRenderer } from "./KbSearchRenderer"
 import { SearchRenderer } from "./SearchRenderer"
 import { SubmitResultRenderer } from "./SubmitResultRenderer"
 
@@ -20,6 +21,7 @@ const RENDERERS = new Map<string, ToolRenderer>([
   ["Edit", FileEditRenderer],
   ["MultiEdit", FileEditRenderer],
   ["Grep", SearchRenderer],
+  ["KbSearch", KbSearchRenderer],
   ["Glob", SearchRenderer],
   ["Ls", SearchRenderer],
   ["Read", FileReadRenderer],
