@@ -630,9 +630,10 @@ async def test_run_workflow_missing_required_input_lists_names(tmp_path: Path, m
     ctx = SimpleNamespace(session_id="s", cwd=".", tool_call_id="tc1", event_handler=None)
     result = await runtime.run_workflow("f", ctx)
     assert result.is_error and "topic" in result.output and "诗的主题" in result.output
-    # 补上必填后不再被输入校验拦(走到执行;RecordingRunner.run_command_stream 未实现即证明)
-    with pytest.raises(NotImplementedError):
-        await runtime.run_workflow("f", ctx, inputs={"topic": "猫"})
+    # 补上必填后不再被输入校验拦:走进执行路径(RecordingRunner 的 stream 未实现,
+    # 被 run_workflow 的收尾兜底转成"执行异常"结果——正好证明已越过校验)
+    result2 = await runtime.run_workflow("f", ctx, inputs={"topic": "猫"})
+    assert result2.is_error and "执行异常" in result2.output
 
 
 @pytest.mark.asyncio
