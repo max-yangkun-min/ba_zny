@@ -333,3 +333,20 @@ def test_toggling_preserves_created_at(store: SessionComputerStore) -> None:
 def test_safe_label_strips_control_characters(raw: str, expected: str) -> None:
     """错误文案会被 CLI 原样打进终端，ESC 能改写整行输出。空格要留住。"""
     assert safe_label(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "typed"),
+    [
+        ("  mac-studio  ", "mac-studio"),
+        ("mac-studio ", "mac-studio"),
+        (" mac-studio", "  mac-studio  "),
+    ],
+    ids=["both-sides", "trailing", "typed-with-space"],
+)
+def test_resolve_computer_ignores_surrounding_whitespace(stored: str, typed: str) -> None:
+    """改名接口会 strip，但 hostname 推出来的 label 不会。
+
+    两边不一起 strip 的话，列表里显示的名字照着敲会 404——看得见却用不了。
+    """
+    assert resolve_computer([_instance("dmi_1", stored)], typed).id == "dmi_1"

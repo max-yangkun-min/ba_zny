@@ -171,8 +171,10 @@ def resolve_computer(instances: list[DaemonInstance], ref: str) -> DaemonInstanc
     by_id = next((i for i in instances if i.id == text), None)
     if by_id is not None:
         return by_id
+    # 两边都 strip 再比：改名接口会 strip，但 hostname 推出来的 label 不会，
+    # 于是"列表里显示的名字"照着敲会 404——看得见却用不了。
     folded = text.casefold()
-    hits = [i for i in instances if i.label.casefold() == folded]
+    hits = [i for i in instances if i.label.strip().casefold() == folded]
     if len(hits) > 1:
         raise AmbiguousComputerRef(text, hits)
     return hits[0] if hits else None

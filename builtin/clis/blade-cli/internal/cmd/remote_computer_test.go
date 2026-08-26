@@ -252,9 +252,20 @@ func TestRemoteComputerSurfacesServerErrors(t *testing.T) {
 // 电脑的名字、路径、系统、版本全部由远程 daemon 上报，是外部输入，
 // 不能带着控制字符直接进终端。
 func TestTerminalSafeStripsControlCharacters(t *testing.T) {
-	got := terminalSafe("mac\x1b[31m-studio\n")
-	if got != "mac[31m-studio" {
-		t.Fatalf("got %q", got)
+	cases := map[string]struct{ in, want string }{
+		"c0-escape": {"mac\x1b[31m-studio\n", "mac[31m-studio"},
+		"del":       {"mac\x7flab", "maclab"},
+		// U+009B 是单字符 CSI：认它的终端上一个字符就能起一段转义序列。
+		"c1-csi":   {"mac\u009b31mlab", "mac31mlab"},
+		"c1-range": {"mac\u0085lab", "maclab"},
+		"kept":     {"老王的 Mac-1.0", "老王的 Mac-1.0"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := terminalSafe(tc.in); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

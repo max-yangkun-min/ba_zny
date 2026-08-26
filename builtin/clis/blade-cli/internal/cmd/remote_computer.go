@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/format"
@@ -194,8 +195,11 @@ func newRemoteComputerToggleCmd(use, short, long string, enabled bool) *cobra.Co
 //
 // 只在文本渲染时清洗，--json 输出保持原值：那条路径给程序消费，要的是数据保真。
 func terminalSafe(text string) string {
+	// 用 unicode.IsControl 而不是自己划范围：它同时覆盖 C0（U+0000–U+001F）、
+	// DEL 和 C1（U+0080–U+009F）。C1 里的 U+009B 是单字符 CSI，认它的终端上
+	// 一个字符就能起一段转义序列，只挡 0x20 以下会漏掉。
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) {
 			return -1
 		}
 		return r
