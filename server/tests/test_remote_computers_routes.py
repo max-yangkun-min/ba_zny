@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -355,3 +356,282 @@ def test_response_label_keeps_the_stored_value(tmp_path: Path) -> None:
     harness = _harness(tmp_path, instances=[_instance("dmi_1", "mac\x1b[31m-studio")])
     label = harness.client.get("/api/sessions/s1/computers").json()["computers"][0]["label"]
     assert label == "mac\x1b[31m-studio"
+
+
+# ---- 执行与文件操作 ----
+
+
+class FakeRegistry:
+    """记录下发给 daemon 的 RPC，并按 method 回放预设结果。"""
+
+    def __init__(self, results: dict[str, dict] | None = None) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.results = results or {}
+
+    async def send_request(self, daemon_id, method, params=None, timeout=120):  # noqa: ANN001
+        self.calls.append((method, params or {}))
+        return {"ok": True, "result": self.results.get(method, {})}
+
+    def methods(self) -> list[str]:
+        return [method for method, _ in self.calls]
+
+    def params_for(self, method: str) -> dict:
+        return next(params for name, params in self.calls if name == method)
+
+
+def _ops_harness(
+    tmp_path: Path,
+    *,
+    registry: FakeRegistry,
+    enabled: bool = True,
+    online: bool = True,
+    label: str = "mac-studio",
+) -> Harness:
+    instance = _instance(
+        "dmi_1", label, last_seen=None if online else _ago(days=2)
+    )
+    harness = _harness(tmp_path, instances=[instance])
+    harness.client.app.dependency_overrides[deps.get_daemon_registry] = lambda: registry
+    if enabled:
+        harness.store.set_enabled("s1", "dmi_1", "u1", True)
+    return harness
+
+
+def test_exec_anchors_at_home_and_uses_agent_access(tmp_path: Path) -> None:
+    registry = FakeRegistry({"execute_command": {"output": "hi", "exit_code": 0}})
+    harness = _ops_harness(tmp_path, registry=registry)
+
+    body = harness.client.post(
+        "/api/sessions/s1/computers/mac-studio/exec", json={"command": "echo hi"}
+    ).json()
+
+    assert body["output"] == "hi"
+    assert body["cwd"] == "/Users/kim"  # 不传 cwd 落在主目录
+    # prepare 先于 execute：取消请求赶在执行开始前到达也要能生效
+    assert registry.methods() == ["prepare_execution", "execute_command"]
+    params = registry.params_for("execute_command")
+    assert params["agent_access"] is True
+    assert params["timeout_sec"] == 120
+
+
+def test_exec_resolves_relative_cwd_against_home(tmp_path: Path) -> None:
+    registry = FakeRegistry({"execute_command": {"output": "", "exit_code": 0}})
+    harness = _ops_harness(tmp_path, registry=registry)
+    harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/exec",
+        json={"command": "pwd", "cwd": "proj/api"},
+    )
+    assert registry.params_for("execute_command")["cwd"] == "/Users/kim/proj/api"
+
+
+def test_exec_keeps_absolute_cwd(tmp_path: Path) -> None:
+    registry = FakeRegistry({"execute_command": {"output": "", "exit_code": 0}})
+    harness = _ops_harness(tmp_path, registry=registry)
+    harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/exec",
+        json={"command": "pwd", "cwd": "/opt/data"},
+    )
+    assert registry.params_for("execute_command")["cwd"] == "/opt/data"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [("~", "/Users/kim"), ("~/proj", "/Users/kim/proj"), ("", "/Users/kim")],
+    ids=["tilde", "tilde-path", "empty"],
+)
+def test_paths_understand_home_shorthands(tmp_path: Path, path: str, expected: str) -> None:
+    registry = FakeRegistry({"path_info": {"exists": True, "is_dir": True}})
+    harness = _ops_harness(tmp_path, registry=registry)
+    body = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/fs/stat", json={"path": path}
+    ).json()
+    assert body["path"] == expected
+
+
+def test_exec_rejects_an_unstarted_computer(tmp_path: Path) -> None:
+    """没 start 就能操作的话，用户在界面上取消勾选等于没收回任何权限。"""
+    registry = FakeRegistry()
+    harness = _ops_harness(tmp_path, registry=registry, enabled=False)
+    response = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/exec", json={"command": "echo hi"}
+    )
+    assert response.status_code == 403
+    assert "start" in response.json()["detail"]
+    assert registry.calls == []
+
+
+def test_exec_rejects_an_offline_computer(tmp_path: Path) -> None:
+    registry = FakeRegistry()
+    harness = _ops_harness(tmp_path, registry=registry, online=False)
+    response = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/exec", json={"command": "echo hi"}
+    )
+    assert response.status_code == 409
+    assert "离线" in response.json()["detail"]
+    assert registry.calls == []
+
+
+def test_exec_rejects_an_empty_command(tmp_path: Path) -> None:
+    harness = _ops_harness(tmp_path, registry=FakeRegistry())
+    assert (
+        harness.client.post(
+            "/api/sessions/s1/computers/dmi_1/exec", json={"command": "   "}
+        ).status_code
+        == 400
+    )
+
+
+@pytest.mark.parametrize("timeout", [-1, 100000], ids=["negative", "too-large"])
+def test_exec_rejects_bad_timeouts(tmp_path: Path, timeout: int) -> None:
+    harness = _ops_harness(tmp_path, registry=FakeRegistry())
+    response = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/exec",
+        json={"command": "sleep 1", "timeout_sec": timeout},
+    )
+    assert response.status_code == 400
+
+
+def test_exec_treats_zero_timeout_as_unset(tmp_path: Path) -> None:
+    """0 当作"没传"落回默认值，而不是报错——调用方省略和填 0 是同一个意思。"""
+    registry = FakeRegistry({"execute_command": {"output": "", "exit_code": 0}})
+    harness = _ops_harness(tmp_path, registry=registry)
+    harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/exec",
+        json={"command": "sleep 1", "timeout_sec": 0},
+    )
+    assert registry.params_for("execute_command")["timeout_sec"] == 120
+
+
+def test_read_checks_size_before_fetching_content(tmp_path: Path) -> None:
+    """超限的文件一旦真读回来，撑爆的是整条 daemon 连接，不是这一个请求。"""
+    registry = FakeRegistry(
+        {"path_info": {"exists": True, "is_dir": False, "size": 40 * 1024 * 1024}}
+    )
+    harness = _ops_harness(tmp_path, registry=registry)
+    response = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/fs/read", json={"path": "big.bin"}
+    )
+    assert response.status_code == 413
+    assert "read_file" not in registry.methods()
+
+
+def test_read_returns_content_within_the_limit(tmp_path: Path) -> None:
+    encoded = base64.b64encode(b"hello").decode()
+    registry = FakeRegistry({
+        "path_info": {"exists": True, "is_dir": False, "size": 5},
+        "read_file": {"content_base64": encoded},
+    })
+    harness = _ops_harness(tmp_path, registry=registry)
+    body = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/fs/read", json={"path": "a.txt"}
+    ).json()
+    assert base64.b64decode(body["content_base64"]) == b"hello"
+    assert registry.params_for("read_file")["agent_access"] is True
+
+
+def test_read_rejects_a_directory(tmp_path: Path) -> None:
+    registry = FakeRegistry({"path_info": {"exists": True, "is_dir": True}})
+    harness = _ops_harness(tmp_path, registry=registry)
+    assert (
+        harness.client.post(
+            "/api/sessions/s1/computers/dmi_1/fs/read", json={"path": "proj"}
+        ).status_code
+        == 400
+    )
+
+
+def test_write_rejects_content_over_the_limit(tmp_path: Path) -> None:
+    registry = FakeRegistry()
+    harness = _ops_harness(tmp_path, registry=registry)
+    payload = base64.b64encode(b"x" * (33 * 1024 * 1024)).decode()
+    response = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/fs/write",
+        json={"path": "big.bin", "content_base64": payload},
+    )
+    assert response.status_code == 413
+    assert registry.calls == []
+
+
+def test_write_rejects_invalid_base64(tmp_path: Path) -> None:
+    harness = _ops_harness(tmp_path, registry=FakeRegistry())
+    response = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/fs/write",
+        json={"path": "a.txt", "content_base64": "not base64!!"},
+    )
+    assert response.status_code == 400
+
+
+def test_remove_requires_recursive_for_a_directory(tmp_path: Path) -> None:
+    registry = FakeRegistry({"path_info": {"exists": True, "is_dir": True}})
+    harness = _ops_harness(tmp_path, registry=registry)
+    response = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/fs/remove", json={"path": "proj"}
+    )
+    assert response.status_code == 400
+    assert "recursive" in response.json()["detail"]
+    assert "remove_directory" not in registry.methods()
+
+
+def test_remove_picks_the_rpc_by_path_kind(tmp_path: Path) -> None:
+    registry = FakeRegistry({"path_info": {"exists": True, "is_dir": True}})
+    harness = _ops_harness(tmp_path, registry=registry)
+    harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/fs/remove",
+        json={"path": "proj", "recursive": True},
+    )
+    assert "remove_directory" in registry.methods()
+
+    file_registry = FakeRegistry({"path_info": {"exists": True, "is_dir": False}})
+    file_harness = _ops_harness(tmp_path, registry=file_registry)
+    file_harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/fs/remove", json={"path": "a.txt"}
+    )
+    assert "remove_path" in file_registry.methods()
+
+
+def test_remove_reports_a_missing_path(tmp_path: Path) -> None:
+    registry = FakeRegistry({"path_info": {"exists": False}})
+    harness = _ops_harness(tmp_path, registry=registry)
+    assert (
+        harness.client.post(
+            "/api/sessions/s1/computers/dmi_1/fs/remove", json={"path": "gone"}
+        ).status_code
+        == 404
+    )
+
+
+def test_copy_picks_the_rpc_by_recursive_flag(tmp_path: Path) -> None:
+    registry = FakeRegistry()
+    harness = _ops_harness(tmp_path, registry=registry)
+    harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/fs/copy",
+        json={"source": "a", "target": "b", "recursive": True},
+    )
+    assert registry.methods() == ["copy_directory"]
+    assert registry.params_for("copy_directory")["source"] == "/Users/kim/a"
+
+
+def test_daemon_disconnect_becomes_a_readable_409(tmp_path: Path) -> None:
+    class DisconnectingRegistry(FakeRegistry):
+        async def send_request(self, daemon_id, method, params=None, timeout=120):  # noqa: ANN001
+            from blade_agent.server.daemon_registry import DaemonDisconnected
+
+            raise DaemonDisconnected("daemon dmi_1 not connected")
+
+    harness = _ops_harness(tmp_path, registry=DisconnectingRegistry())
+    response = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/exec", json={"command": "echo hi"}
+    )
+    assert response.status_code == 409
+    assert "已断开" in response.json()["detail"]
+
+
+def test_error_detail_strips_control_characters_from_labels(tmp_path: Path) -> None:
+    registry = FakeRegistry()
+    harness = _ops_harness(
+        tmp_path, registry=registry, enabled=False, label="mac\x1b[31m-studio"
+    )
+    detail = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/exec", json={"command": "echo hi"}
+    ).json()["detail"]
+    assert "\x1b" not in detail
