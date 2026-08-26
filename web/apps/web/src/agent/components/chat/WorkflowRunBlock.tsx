@@ -109,6 +109,13 @@ function groupEntries(entries: readonly WorkflowRunEntry[]): {
   return { prelude, groups }
 }
 
+const EMPTY_OUTPUT_LOG_RE = /输出[:：]\s*[（(]空[)）]\s*$/
+
+/** 只留有信息量的日志行:空行和「└ 输出: (空)」这类占位行都是噪音。 */
+function meaningfulLogs(logs: string[]): string[] {
+  return logs.filter((log) => log.trim() && !EMPTY_OUTPUT_LOG_RE.test(log.trim()))
+}
+
 function LogLines({ logs }: { logs: string[] }) {
   if (logs.length === 0) return null
   return (
@@ -218,9 +225,10 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
       </button>
       {!collapsed && (
         <div className="flex flex-col gap-2 p-3">
-          <LogLines logs={prelude} />
+          <LogLines logs={meaningfulLogs(prelude)} />
           {groups.map((group, index) => {
             const loop = groupLoops[index]
+            const logs = meaningfulLogs(group.logs)
             if (loop) {
               return (
                 <div key={group.key} className="flex flex-col gap-1">
@@ -229,10 +237,13 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
                     sessionId={sessionId}
                     defaultExpanded
                   />
-                  <LogLines logs={group.logs} />
+                  <LogLines logs={logs} />
                 </div>
               )
             }
+            // 没配到子智能体卡的步骤组:只有带真实输出时才值得占一张小卡,
+            // 「条件/命令 + 输出:(空)」这类纯描述占位是噪音,整个不渲染
+            if (logs.length === 0) return null
             return (
               <div
                 key={group.key}
@@ -241,7 +252,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
                 <div className="text-sm text-[hsl(var(--foreground))]">
                   {group.desc || group.stepId}
                 </div>
-                <LogLines logs={group.logs} />
+                <LogLines logs={logs} />
               </div>
             )
           })}
