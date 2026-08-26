@@ -30,7 +30,7 @@ metadata:
 - **访问规则（权限）**：每表 list/view/create/update/delete 五条规则 + auth 表的 manageRule，后端强制执行。详见下面「权限」节。
 - **批量操作（事务）**：`/api/batch` 一个请求里做多条增删改，要么全成功要么全回滚（需在 `/_/` 设置里开启 Batch API）。
 - **SQL 视图表**：type=view 的只读表，用一段 SQL 定义（做聚合/报表/联表统计），之后像普通表一样查。
-- **后端扩展（pb_hooks，不用改 Go 不用重编译）**：在 `pb_hooks/*.js` 里写自定义接口（`routerAdd`）、事件钩子（`onRecordCreate` 等做服务端校验/联动）、定时任务（`cronAdd`）。
+- **后端扩展（pb_hooks，不用改 Go 不用重编译）**：在 `pb_hooks/` 下写自定义接口（`routerAdd`）、事件钩子（`onRecordCreate` 等做服务端校验/联动）、定时任务（`cronAdd`）。**文件名必须以 `.pb.js` 结尾**（如 `pb_hooks/leads.pb.js`）——PocketBase 只加载这个后缀，普通 `.js` 会被静默忽略（进程正常启动、日志不报错、路由永远 404）。默认开着热重载，改动 `.pb.js` 文件后几秒内自动生效（`.pb/pocketbase.log` 会打印 `changed, restarting...`），一般不需要重启；路由不生效时先查文件名后缀，再看 `.pb/pocketbase.log` 有没有语法错误。
 - **静态托管前端**：前端构建产物放 `pb_public/`，PocketBase 直接托管这些文件；生产环境默认单容器，PocketBase 自己同时对外提供前端和 API，不需要额外反向代理（见下面「发布」第 5 步）。
 - **admin 后台**：`/_/`，超管登录后可视化管表、看数据、配规则、配 SMTP/OAuth、看日志。
 - **备份 / 恢复**：`POST /api/backups`（运行中在线一致备份，含数据 + 上传文件）、`.../{key}/restore`（需超管）。
