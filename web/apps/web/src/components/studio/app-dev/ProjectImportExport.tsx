@@ -1,7 +1,12 @@
 import { Check, ChevronRight, Download, Folder, FolderOpen, Loader2, Upload, X } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
+import { apiFetchResponse, getBaseUrl } from "@/agent"
 
 const API = "/api/agent-board"
+
+export function resolveExportDownloadUrl(token: string): string {
+  return `${getBaseUrl()}${API}/projects/export/download/${encodeURIComponent(token)}`
+}
 
 interface WorkspaceDir {
   name: string
@@ -46,7 +51,7 @@ function DirTreeNode({
   const loadChildren = useCallback(() => {
     if (children !== null) return
     setLoading(true)
-    fetch(`${API}/projects/${projectId}/workspace-dirs?parent=${encodeURIComponent(dir.path)}`)
+    apiFetchResponse(`${API}/projects/${projectId}/workspace-dirs?parent=${encodeURIComponent(dir.path)}`)
       .then((r) => r.json())
       .then((data: { dirs: WorkspaceDir[] }) => setChildren(data.dirs))
       .catch(() => setChildren([]))
@@ -122,7 +127,7 @@ function DirTreeNode({
 async function previewImport(file: File): Promise<ImportPreview> {
   const formData = new FormData()
   formData.append("file", file)
-  const resp = await fetch(`${API}/projects/import/preview`, { method: "POST", body: formData })
+  const resp = await apiFetchResponse(`${API}/projects/import/preview`, { method: "POST", body: formData })
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: "预览失败" }))
     throw new Error(err.detail ?? "预览失败")
@@ -141,7 +146,7 @@ async function executeImport(
   if (wsDirMapping && Object.keys(wsDirMapping).length > 0) {
     formData.append("workspace_dir_mapping", JSON.stringify(wsDirMapping))
   }
-  const resp = await fetch(`${API}/projects/import`, { method: "POST", body: formData })
+  const resp = await apiFetchResponse(`${API}/projects/import`, { method: "POST", body: formData })
   if (!resp.ok) {
     const text = await resp.text()
     let detail = "导入失败"
@@ -163,6 +168,15 @@ function nameToFolderName(name: string): string {
     .replace(/\s+/g, "-")
     .replace(/[^\w一-鿿-]/g, "")
     .slice(0, 60)
+}
+
+/** Prefer the archive's recorded project directory when it is a user path. */
+export function resolveImportProjectFolder(originalPath: string, projectName: string): string {
+  const normalized = normalizeContainerPath(originalPath.trim())
+  if (normalized.startsWith("/root/") && normalized.slice("/root/".length)) {
+    return normalized.slice("/root/".length)
+  }
+  return nameToFolderName(projectName) || "imported-project"
 }
 
 // ── Export Dialog ──────────────────────────────────────────────────────────
@@ -196,7 +210,7 @@ export function ExportProjectDialog({
   useEffect(() => {
     let cancelled = false
     setLoadingDirs(true)
-    fetch(`${API}/projects/${project.id}/workspace-dirs?parent=/root`)
+    apiFetchResponse(`${API}/projects/${project.id}/workspace-dirs?parent=/root`)
       .then((r) => r.json())
       .then((data: { dirs: WorkspaceDir[] }) => {
         if (cancelled) return
@@ -237,7 +251,7 @@ export function ExportProjectDialog({
         params.set("workspace_paths", [...selectedPaths].join(","))
       }
       const url = `${API}/projects/${project.id}/export?${params}`
-      const resp = await fetch(url, { headers: { Accept: "text/event-stream" } })
+      const resp = await apiFetchResponse(url, { headers: { Accept: "text/event-stream" } })
       if (!resp.ok || !resp.body) {
         setError("导出请求失败")
         setExporting(false)
@@ -267,7 +281,7 @@ export function ExportProjectDialog({
                 setProgress((prev) => [...prev, data])
               } else if (eventType === "done") {
                 const link = document.createElement("a")
-                link.href = `${API}/projects/export/download/${data.download_token}`
+                link.href = resolveExportDownloadUrl(data.download_token)
                 link.download = data.filename
                 document.body.appendChild(link)
                 link.click()
@@ -319,7 +333,7 @@ export function ExportProjectDialog({
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-foreground">导出完整 Session</h2>
+        <h2 className="text-2xl font-semibold tracking-normal text-foreground">导出完整项目</h2>
         <p className="mt-2 text-base text-muted-foreground">{project.name}</p>
 
         <div className="mt-6 grid gap-4">
@@ -477,7 +491,7 @@ export function ImportProjectDialog({
     if (targets.length === 0) return
     const timer = setTimeout(() => {
       for (const [key, val] of targets) {
-        fetch(`${API}/projects/check-path?path=${encodeURIComponent(`/root/${val}`)}`)
+        apiFetchResponse(`${API}/projects/check-path?path=${encodeURIComponent(`/root/${val}`)}`)
           .then((r) => r.json())
           .then((data: { exists: boolean }) =>
             setExistsMap((prev) => (prev[key] === data.exists ? prev : { ...prev, [key]: data.exists })),
@@ -495,7 +509,7 @@ export function ImportProjectDialog({
     try {
       const prev = await previewImport(selectedFile)
       setPreview(prev)
-      const initFolder = nameToFolderName(prev.project_name) || "imported-project"
+      const initFolder = resolveImportProjectFolder(prev.original_dir_path, prev.project_name)
       const defaults: Record<string, string> = { [PROJECT_FILES_KEY]: initFolder }
       for (let i = 0; i < prev.workspace_dirs.length; i++) {
         const dirName = prev.workspace_dirs[i]
@@ -554,7 +568,7 @@ export function ImportProjectDialog({
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-foreground">通过完整 Session 创建</h2>
+        <h2 className="text-2xl font-semibold tracking-normal text-foreground">通过完整项目归档创建</h2>
 
         {!preview ? (
           <>
