@@ -2351,7 +2351,7 @@ export function ChatInput({
                     ) : null}
                   </div>
                 </details>
-                <ConnectButton />
+                <ConnectButton sessionId={activeSessionId} />
                 {!lite && activeSessionId ? (
                   <BackgroundTasksPill sessionId={activeSessionId} />
                 ) : null}
