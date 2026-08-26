@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -40,6 +42,8 @@ type templateMeta struct {
 }
 
 type hubTemplateMeta struct {
+	// BH 的模板 id 是 `<owner>/<slug>` 两段，详情/下载都按它取；slug 只是末段。
+	ID           string           `json:"id"`
 	Slug         string           `json:"slug"`
 	Title        string           `json:"title"`
 	Summary      string           `json:"summary"`
@@ -115,7 +119,7 @@ func newTemplateInspectCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "inspect <template-id>",
 		Short:   "查看模板适用场景、技术栈和包含内容",
-		Example: "blade hub template inspect react-fastapi",
+		Example: "blade hub template inspect software-factory/react-fastapi",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(args[0])
@@ -124,7 +128,7 @@ func newTemplateInspectCmd() *cobra.Command {
 				return err
 			}
 			var hub hubTemplateMeta
-			if err := cli.Get("/api/app-dev/templates/"+pathEscape(id), nil, &hub); err != nil {
+			if err := cli.Get("/api/app-dev/templates/"+templatePathEscape(id), nil, &hub); err != nil {
 				return err
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), fromHubTemplate(hub), renderTemplateDetail)
@@ -138,8 +142,8 @@ func newTemplateMaterializeCmd() *cobra.Command {
 		Short: "把模板安全地复制到目标目录，不覆盖已有文件或执行依赖脚本",
 		Long: "把模板落地为可以继续修改的项目文件。target 缺省为当前目录；允许目录中已有平台的 .agent 元数据，" +
 			"但只要模板文件与现有文件冲突就会停止，不会静默覆盖。命令会返回两层项目目录树，并检测 package.json 后提示 pnpm 安装命令；不会自动安装依赖。",
-		Example: `blade hub template materialize react-fastapi .
-blade hub template materialize agent-native-app ./my-app`,
+		Example: `blade hub template materialize software-factory/react-fastapi .
+blade hub template materialize software-factory/agent-native-app ./my-app`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(args[0])
@@ -155,7 +159,7 @@ blade hub template materialize agent-native-app ./my-app`,
 			if err != nil {
 				return err
 			}
-			archive, err := cli.GetBinary("/api/app-dev/templates/"+pathEscape(id)+"/download", nil)
+			archive, err := cli.GetBinary("/api/app-dev/templates/"+templatePathEscape(id)+"/download", nil)
 			if err != nil {
 				return err
 			}
@@ -301,9 +305,27 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
+// hubTemplateID 取两段式 id；老版本 Server 只回 slug 时退回单段。
+func hubTemplateID(item hubTemplateMeta) string {
+	if id := strings.TrimSpace(item.ID); id != "" {
+		return id
+	}
+	return item.Slug
+}
+
+// templatePathEscape 逐段 escape——url.PathEscape 会把 `owner/slug` 的斜杠变成
+// %2F，服务端路由认不出来，详情和下载都会 404。
+func templatePathEscape(id string) string {
+	parts := strings.Split(strings.Trim(path.Clean("/"+id), "/"), "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
+}
+
 func fromHubTemplate(item hubTemplateMeta) templateMeta {
 	return templateMeta{
-		ID:           item.Slug,
+		ID:           hubTemplateID(item),
 		Title:        item.Title,
 		Summary:      item.Summary,
 		Description:  item.Description,

@@ -236,8 +236,8 @@ function MainApp() {
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />
       <Route path="/projects/new" component={AppDevPage} />
-      {/* BH 模板是单段 slug，见 server/.../routes/app_dev_templates.py 模块文档字符串 */}
-      <Route path="/projects/templates/:slug" component={AppDevPage} />
+      {/* BH 模板 id 是 `<owner>/<slug>` 两段，见 server/.../routes/app_dev_templates.py 模块文档字符串 */}
+      <Route path="/projects/templates/:owner/:slug" component={AppDevPage} />
       <Route path="/projects/templates" component={AppDevPage} />
       <Route path="/projects/list" component={AppDevPage} />
       <Route path="/projects" component={AppDevPage} />
