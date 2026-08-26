@@ -3,7 +3,7 @@ import {
   sessionsApi,
   useSessionStore,
 } from "@/agent"
-import { Lightbulb, Pencil } from "lucide-react"
+import { Bot, Lightbulb, Monitor, Pencil } from "lucide-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
@@ -13,37 +13,63 @@ type RuntimeInstance = {
   id: string
   label?: string | null
   online?: boolean
+  agent_runtimes?: Array<{
+    id: string
+    display_name?: string | null
+    provider?: string | null
+  }>
 }
 
 type RuntimeListResponse = {
   instances?: RuntimeInstance[]
 }
 
-function useSessionRuntimeLabel(runtimeType?: string | null, daemonId?: string | null) {
+type SessionRuntimeLabel = {
+  computerName: string
+  agentName: string
+  status?: string
+}
+
+function useSessionRuntimeLabel(
+  runtimeType?: string | null,
+  daemonId?: string | null,
+  agentRuntimeId?: string | null,
+) : SessionRuntimeLabel | null {
   const daemonListQuery = useQuery({
     queryKey: ["daemon-list"],
     queryFn: () => apiFetch<RuntimeListResponse>("/api/daemon/instances"),
-    enabled: runtimeType === "daemon" && Boolean(daemonId),
+    enabled: (runtimeType === "daemon" || runtimeType === "native") && Boolean(daemonId),
     refetchInterval: 5000,
     retry: false,
   })
 
-  return useMemo(() => {
-    if (runtimeType !== "daemon" || !daemonId) return "Blade 沙盒"
+  return useMemo<SessionRuntimeLabel | null>(() => {
+    if (runtimeType === "sandbox") {
+      return { computerName: "云电脑沙盒", agentName: "BladeAgent" }
+    }
+    // Newly created sessions are registered optimistically before the server
+    // returns the runtime binding. Do not guess here: a missing runtime type
+    // must not briefly look like the cloud sandbox.
+    if ((runtimeType !== "daemon" && runtimeType !== "native") || !daemonId) return null
 
     const daemon = daemonListQuery.data?.instances?.find((instance) => instance.id === daemonId)
     if (daemon) {
       const name = daemon.label?.trim() || daemon.id
-      return daemon.online === false ? `${name}（离线）` : name
+      const agent =
+        runtimeType === "native"
+          ? daemon.agent_runtimes?.find((runtime) => runtime.id === agentRuntimeId)
+          : null
+      if (runtimeType === "native" && !agent) return null
+      const agentName = agent?.display_name?.trim() || agent?.provider?.trim() || "BladeAgent"
+      return {
+        computerName: name,
+        agentName,
+        ...(daemon.online === false ? { status: "离线" } : {}),
+      }
     }
 
-    if (daemonListQuery.data) {
-      const shortId = daemonId.length > 8 ? daemonId.slice(-8) : daemonId
-      return `${shortId}（已删除）`
-    }
-
-    return "Daemon"
-  }, [daemonId, daemonListQuery.data, runtimeType])
+    return null
+  }, [agentRuntimeId, daemonId, daemonListQuery.data, runtimeType])
 }
 
 export function SessionTitleBar() {
@@ -56,7 +82,40 @@ export function SessionTitleBar() {
     activeSessionId ? (state.modes[activeSessionId] ?? "executing") : "executing",
   )
   const queryClient = useQueryClient()
-  const runtimeLabel = useSessionRuntimeLabel(session?.runtime_type, session?.daemon_id)
+  const runtimeLabel = useSessionRuntimeLabel(
+    session?.runtime_type,
+    session?.daemon_id,
+    session?.agent_runtime_id,
+  )
+  const needsRuntimeBinding = Boolean(
+    session &&
+      session.runtime_type !== "sandbox" &&
+      (!session.runtime_type ||
+        !session.daemon_id ||
+        (session.runtime_type === "native" && !session.agent_runtime_id)),
+  )
+  const sessionDetailQuery = useQuery({
+    queryKey: ["session-runtime-binding", activeSessionId],
+    queryFn: () => sessionsApi.getSession(activeSessionId!),
+    enabled: Boolean(activeSessionId && needsRuntimeBinding),
+    retry: false,
+    staleTime: 30_000,
+  })
+
+  useEffect(() => {
+    const detail = sessionDetailQuery.data
+    if (!detail || !activeSessionId || detail.id !== activeSessionId) return
+    patchSession(activeSessionId, {
+      runtime_type: detail.runtime_type,
+      daemon_id: detail.daemon_id,
+      agent_runtime_id: detail.agent_runtime_id,
+      workspace_path: detail.workspace_path,
+    })
+  }, [activeSessionId, patchSession, sessionDetailQuery.data])
+
+  const runtimeLabelText = runtimeLabel
+    ? `${runtimeLabel.computerName}.${runtimeLabel.agentName}${runtimeLabel.status ? `（${runtimeLabel.status}）` : ""}`
+    : ""
 
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState("")
@@ -167,12 +226,21 @@ export function SessionTitleBar() {
           <div className="truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
             {title}
           </div>
-          <span
-            className="hidden h-6 shrink-0 items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/60 px-2 font-mono text-[10px] text-[hsl(var(--muted-foreground))] sm:inline-flex"
-            title={`当前运行时：${runtimeLabel}`}
-          >
-            {runtimeLabel}
-          </span>
+          {runtimeLabel ? (
+            <span
+              className="hidden h-6 shrink-0 items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/60 px-2 font-mono text-[10px] text-[hsl(var(--muted-foreground))] sm:inline-flex"
+              title={`当前运行时：${runtimeLabelText}`}
+            >
+              <Monitor size={11} className="mr-1 shrink-0" aria-hidden="true" />
+              <span className="max-w-[120px] truncate">{runtimeLabel.computerName}</span>
+              <span className="mx-0.5 opacity-50">.</span>
+              <Bot size={11} className="mr-1 shrink-0" aria-hidden="true" />
+              <span className="max-w-[120px] truncate">
+                {runtimeLabel.agentName}
+                {runtimeLabel.status ? `（${runtimeLabel.status}）` : ""}
+              </span>
+            </span>
+          ) : null}
           {activeSessionId && isOwner ? (
             <button
               type="button"

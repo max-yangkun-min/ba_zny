@@ -34,6 +34,7 @@ class ChatSend(BaseModel):
     runtime_env: dict[str, str] | None = None
     app_context: dict[str, Any] | None = None
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
+    native_approval_policy: Literal["unlessTrusted", "never"] | None = None
     # 用户在输入框里 @ 的知识库；后端据此预检索并把 kb_search 默认范围限定在这些库。
     kb_ids: list[int] | None = None
 

@@ -632,7 +632,14 @@ export class ClientProjectionBuilder {
       }
     }
 
-    if (state.toolCalls.length === 0) {
+    const isNativeProviderResponse = typeof payload.provider === "string" && payload.provider !== ""
+    if (
+      state.toolCalls.length === 0 ||
+      (isNativeProviderResponse &&
+        state.toolCalls.every(
+          (toolCall) => toolCall.status !== "pending" && toolCall.status !== "awaiting_answer",
+        ))
+    ) {
       return this.finalize(loopId, "completed")
     }
     return this.syncPatch(state)
@@ -657,7 +664,11 @@ export class ClientProjectionBuilder {
     const sl = sourceLoopFor(state.loopId, this.loopDescriptions)
     applyToolResult(state, toolCallId, content, status, durationMs, sl)
 
-    if (this.shouldFinalizeAfterToolResults(state)) {
+    // Native providers may emit a completed tool item before the final text
+    // item of the same turn. Their explicit llm:response:done is the terminal
+    // event; finalizing here would drop the following content delta.
+    const isNativeProviderResult = typeof payload.provider === "string" && payload.provider !== ""
+    if (!isNativeProviderResult && this.shouldFinalizeAfterToolResults(state)) {
       return this.finalize(loopId, "completed")
     }
     return this.syncPatch(state)
@@ -714,6 +725,11 @@ export class ClientProjectionBuilder {
     const toolName = String(payload.tool_name ?? "")
     const displayName = this.displayNameResolver(toolName)
     upsertToolCall(state, toolCallId, toolName, displayName, "")
+    const relatedToolCallId = String(payload.related_tool_call_id ?? "")
+    if (relatedToolCallId && relatedToolCallId !== toolCallId) {
+      const related = state.toolCalls.find((toolCall) => toolCall.id === relatedToolCallId)
+      if (related) related.status = "awaiting_answer"
+    }
     return this.syncPatch(state)
   }
 

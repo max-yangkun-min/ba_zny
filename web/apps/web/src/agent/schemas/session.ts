@@ -76,6 +76,7 @@ export const SessionInfo = type({
   "disable_tools?": "string[]",
   "runtime_type?": "string | null",
   "daemon_id?": "string | null",
+  "agent_runtime_id?": "string | null",
   "workspace_path?": "string | null",
   "match?": "unknown",
 })
@@ -103,8 +104,9 @@ export type SessionInfo = Omit<
   is_example?: boolean
   ports?: SessionPortMapping[]
   disable_tools?: string[]
-  runtime_type?: "sandbox" | "daemon" | string | null
+  runtime_type?: "sandbox" | "daemon" | "native" | string | null
   daemon_id?: string | null
+  agent_runtime_id?: string | null
   workspace_path?: string | null
   /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
   match?: SessionSearchMatch | null

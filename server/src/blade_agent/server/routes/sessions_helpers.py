@@ -276,6 +276,7 @@ def _session_to_dict(
         runtime_binding = None
     d["runtime_type"] = runtime_binding.runtime_type if runtime_binding else "sandbox"
     d["daemon_id"] = runtime_binding.daemon_id if runtime_binding else None
+    d["agent_runtime_id"] = runtime_binding.agent_runtime_id if runtime_binding else None
     # session_env 可能含 API token 等凭证，仅在明确需要的 detail/update 响应中返回，
     # 不进入 list/search 等汇总响应，避免凭证被批量序列化和缓存。
     if include_env and is_owner:

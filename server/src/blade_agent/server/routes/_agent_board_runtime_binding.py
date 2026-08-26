@@ -11,6 +11,8 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from blade_agent.host.sessions import is_daemon_backed
+
 from ..deps import (
     get_agent_board_store,
     get_daemon_registry,
@@ -19,6 +21,7 @@ from ..deps import (
     get_session_runtime_index,
     get_user_db,
 )
+from ..runtime_selection import parse_native_runtime_selection
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +32,8 @@ class ProjectRuntime:
     home_path: str
     user_id: str = ""
     daemon_id: str | None = None
+    agent_runtime_id: str | None = None
+    provider_thread_id: str | None = None
     daemon_os: str | None = None
     host_home: Path | None = None
     browse_roots: tuple[str, ...] = ()
@@ -81,6 +86,17 @@ async def default_project_runtime(user_id: str) -> ProjectRuntime:
     preference = get_user_db().get_preference(user_id, "runtime.default")
     if preference and preference.startswith("dmi_"):
         return _daemon_runtime(user_id, preference)
+    native_selection = parse_native_runtime_selection(preference)
+    if native_selection is not None:
+        daemon_id, agent_runtime_id = native_selection
+        runtime = _daemon_runtime(user_id, daemon_id)
+        return ProjectRuntime(
+            **{
+                **runtime.__dict__,
+                "runtime_type": "native",
+                "agent_runtime_id": agent_runtime_id,
+            }
+        )
     return await _sandbox_runtime(user_id)
 
 
@@ -92,15 +108,27 @@ async def project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
     binding = store.get_runtime(project_id)
     if binding is None:
         raise HTTPException(500, "项目运行环境绑定不存在")
-    if binding.runtime_type == "daemon" and binding.daemon_id:
+    if is_daemon_backed(binding.runtime_type) and binding.daemon_id:
         return _daemon_runtime(user_id, binding.daemon_id)
     return await _sandbox_runtime(user_id)
 
 
 async def session_runtime(session_id: str, user_id: str) -> ProjectRuntime:
     binding = get_session_runtime_index().get(session_id)
-    if binding is not None and binding.runtime_type == "daemon" and binding.daemon_id:
-        return _daemon_runtime(user_id, binding.daemon_id)
+    if (
+        binding is not None
+        and is_daemon_backed(binding.runtime_type)
+        and binding.daemon_id
+    ):
+        runtime = _daemon_runtime(user_id, binding.daemon_id)
+        return ProjectRuntime(
+            **{
+                **runtime.__dict__,
+                "runtime_type": binding.runtime_type,
+                "agent_runtime_id": binding.agent_runtime_id,
+                "provider_thread_id": binding.provider_thread_id,
+            }
+        )
     return await _sandbox_runtime(user_id)
 
 
@@ -109,7 +137,7 @@ async def bind_session_runtime(
     runtime: ProjectRuntime,
 ) -> None:
     workspace_path: str | None = None
-    if runtime.runtime_type == "daemon" and runtime.daemon_id:
+    if is_daemon_backed(runtime.runtime_type) and runtime.daemon_id:
         response = await get_daemon_registry().send_request(
             runtime.daemon_id,
             "init_session",
@@ -145,6 +173,8 @@ def bind_session_runtime_record(
         session_id=session_id,
         runtime_type=runtime.runtime_type,
         daemon_id=runtime.daemon_id,
+        agent_runtime_id=runtime.agent_runtime_id,
+        provider_thread_id=runtime.provider_thread_id,
         blade_home=blade_home,
     )
 
@@ -156,7 +186,7 @@ async def daemon_request(
     *,
     timeout: float = 120,
 ) -> Any:
-    if runtime.runtime_type != "daemon" or not runtime.daemon_id:
+    if not is_daemon_backed(runtime.runtime_type) or not runtime.daemon_id:
         raise RuntimeError("daemon request requires daemon runtime")
     response = await get_daemon_registry().send_request(
         runtime.daemon_id,

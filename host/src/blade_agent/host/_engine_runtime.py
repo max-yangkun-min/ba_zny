@@ -21,6 +21,7 @@ from blade_agent.core.protocols.execution import (
     SkillRunner,
 )
 from blade_agent.core.runtime.types import ToolResult
+from .sessions import is_daemon_backed
 
 from ._engine_helpers import build_sandbox_config, spawn_fork_agent
 from .orchestrator.port_context import build_access_origin
@@ -611,7 +612,7 @@ class EngineRuntimeMixin:
             return None
 
         binding = session_runtime_index.get(session_id)
-        if binding is None or binding.runtime_type != "daemon":
+        if binding is None or not is_daemon_backed(binding.runtime_type):
             return None
 
         daemon_id = binding.daemon_id

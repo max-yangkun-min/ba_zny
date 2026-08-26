@@ -118,6 +118,7 @@ const AgentBoardProjectPage = lazyNamed(
   () => import("./pages/AgentBoardProjectPage"),
   "AgentBoardProjectPage",
 )
+const AgentCliPage = lazyNamed(() => import("./pages/AgentCliPage"), "AgentCliPage")
 const AgentMonitorPage = lazyNamed(() => import("./pages/AgentMonitorPage"), "AgentMonitorPage")
 const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
 
@@ -221,6 +222,8 @@ function MainApp() {
       <Route path="/studio/app-dev" component={AppDevPage} />
       <Route path="/settings/llm-obs" component={LLMObservationPage} />
       <Route path="/settings/model-service" component={ModelServicePage} />
+      <Route path="/agent-cli/:daemonId/:runtimeId" component={AgentCliPage} />
+      <Route path="/agent-cli/:daemonId" component={AgentCliPage} />
       <Route path="/studio">
         <Redirect to="/studio/prod_workspaces" />
       </Route>

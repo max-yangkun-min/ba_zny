@@ -1,0 +1,296 @@
+<title>多运行时会话 · home + attached · 设计草案</title>
+<style>
+  :root{
+    --ground:#f6f7f9; --panel:#ffffff; --ink:#171c22; --ink-soft:#4a5560;
+    --line:#dde2e8; --line-soft:#eaedf1;
+    --home:#0d8f80; --home-soft:#e2f4f1;
+    --device:#b06a12; --device-soft:#f6ecdb;
+    --handle:#6d47c4; --handle-soft:#ece5f9;
+    --danger:#b23a3a;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --ground:#0e1216; --panel:#161c22; --ink:#e6eaee; --ink-soft:#9aa6b1;
+      --line:#28313a; --line-soft:#1d242b;
+      --home:#3ec7b4; --home-soft:#12312d;
+      --device:#e0a552; --device-soft:#332413;
+      --handle:#a488ea; --handle-soft:#241a3a;
+      --danger:#e07070;
+    }
+  }
+  :root[data-theme="light"]{
+    --ground:#f6f7f9; --panel:#ffffff; --ink:#171c22; --ink-soft:#4a5560;
+    --line:#dde2e8; --line-soft:#eaedf1;
+    --home:#0d8f80; --home-soft:#e2f4f1;
+    --device:#b06a12; --device-soft:#f6ecdb;
+    --handle:#6d47c4; --handle-soft:#ece5f9; --danger:#b23a3a;
+  }
+  :root[data-theme="dark"]{
+    --ground:#0e1216; --panel:#161c22; --ink:#e6eaee; --ink-soft:#9aa6b1;
+    --line:#28313a; --line-soft:#1d242b;
+    --home:#3ec7b4; --home-soft:#12312d;
+    --device:#e0a552; --device-soft:#332413;
+    --handle:#a488ea; --handle-soft:#241a3a; --danger:#e07070;
+  }
+
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--sans);
+    line-height:1.65;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:940px;margin:0 auto;padding:clamp(28px,5vw,64px) clamp(20px,4vw,40px) 96px}
+
+  .eyebrow{font-family:var(--mono);font-size:.72rem;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--ink-soft)}
+  h1{font-size:clamp(1.9rem,4.2vw,2.7rem);line-height:1.1;margin:.5rem 0 0;
+    letter-spacing:-.02em;text-wrap:balance;font-weight:680}
+  h2{font-size:1.3rem;margin:0;letter-spacing:-.01em;font-weight:640}
+  p{margin:.6rem 0;color:var(--ink-soft);max-width:66ch}
+  strong{color:var(--ink);font-weight:620}
+  code{font-family:var(--mono);font-size:.86em;background:var(--line-soft);
+    padding:.08em .38em;border-radius:5px;color:var(--ink)}
+
+  .invariant{margin-top:1.6rem;padding:1.05rem 1.25rem;border-radius:12px;
+    background:var(--panel);border:1px solid var(--line);
+    border-left:4px solid var(--home);font-size:1.06rem;color:var(--ink)}
+  .invariant b{color:var(--home)}
+
+  section{margin-top:clamp(38px,6vw,60px)}
+  .sec-head{display:flex;align-items:baseline;gap:.7rem;margin-bottom:1.1rem}
+  .sec-head .n{font-family:var(--mono);font-size:.8rem;color:var(--ink-soft);
+    padding-top:.15rem}
+
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:640px){.grid2{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:1.1rem 1.2rem}
+  .card h3{margin:.1rem 0 .5rem;font-size:1.02rem;display:flex;align-items:center;gap:.5rem}
+  .dot{width:.62rem;height:.62rem;border-radius:50%;flex:none}
+  .dot.home{background:var(--home)} .dot.dev{background:var(--device)}
+  .card.home{border-top:3px solid var(--home)}
+  .card.dev{border-top:3px solid var(--device)}
+  .card ul{margin:.4rem 0 0;padding-left:1.1rem}
+  .card li{margin:.3rem 0;color:var(--ink-soft);font-size:.94rem}
+  .card li b{color:var(--ink)}
+
+  /* diagram */
+  .diagram-scroll{overflow-x:auto;margin:0 -4px;padding:4px}
+  svg .box{fill:var(--panel);stroke:var(--line)}
+  svg .label{font-family:var(--sans);fill:var(--ink);font-weight:600}
+  svg .sub{font-family:var(--mono);fill:var(--ink-soft);font-size:11px}
+  svg .home-b{fill:var(--home-soft);stroke:var(--home)}
+  svg .dev-b{fill:var(--device-soft);stroke:var(--device);stroke-dasharray:5 4}
+  svg .flow{fill:var(--ink-soft);font-family:var(--mono);font-size:11.5px}
+  svg .pull{stroke:var(--handle)} svg .run{stroke:var(--device)}
+
+  pre{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:1.1rem 1.25rem;overflow-x:auto;font-family:var(--mono);font-size:.82rem;
+    line-height:1.75;color:var(--ink)}
+  pre .c{color:var(--ink-soft)}
+  pre .k{color:var(--home);font-weight:600}
+  pre .h{color:var(--handle);font-weight:600}
+  pre .d{color:var(--device);font-weight:600}
+
+  .rules{display:grid;gap:10px}
+  .rule{display:grid;grid-template-columns:auto 1fr;gap:.8rem;align-items:start;
+    background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.85rem 1rem}
+  .rule .tag{font-family:var(--mono);font-size:.7rem;letter-spacing:.06em;
+    padding:.2rem .5rem;border-radius:6px;white-space:nowrap;margin-top:.1rem}
+  .rule .tag.fix{background:var(--home-soft);color:var(--home)}
+  .rule .tag.no{background:var(--device-soft);color:var(--device)}
+  .rule p{margin:0;color:var(--ink-soft);font-size:.94rem}
+  .rule p b{color:var(--ink)}
+
+  .promptbox{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:1.3rem 1.4rem;font-size:1.02rem;line-height:1.7}
+  .promptbox .say{color:var(--ink);margin:.55rem 0;padding-left:1rem;
+    border-left:2px solid var(--home)}
+  .promptbox .say b{color:var(--home)}
+
+  .fail{display:grid;grid-template-columns:1fr 1fr;gap:0;border:1px solid var(--line);
+    border-radius:12px;overflow:hidden}
+  @media(max-width:640px){.fail{grid-template-columns:1fr}}
+  .fail>div{padding:1rem 1.15rem;background:var(--panel)}
+  .fail .bad{border-right:1px solid var(--line)}
+  @media(max-width:640px){.fail .bad{border-right:0;border-bottom:1px solid var(--line)}}
+  .fail h4{margin:0 0 .5rem;font-size:.82rem;font-family:var(--mono);letter-spacing:.04em}
+  .fail .bad h4{color:var(--danger)} .fail .good h4{color:var(--home)}
+  .fail pre{border:0;background:transparent;padding:0;font-size:.8rem}
+
+  footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--line);
+    font-family:var(--mono);font-size:.74rem;color:var(--ink-soft)}
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">会话执行模型 · 设计草案</div>
+    <h1>一个 home,若干 attached</h1>
+    <div class="invariant">
+      每个会话绑定<b>一个 home 运行时</b>作为本地文件系统与状态真相源;其它环境按能力
+      <b>attach</b> 进来,只做取文件与跨机执行。<b>会话文件只在 home 维护</b>——
+      跨环境操作显式成 <code>pull</code> / <code>push</code> / <code>run-on</code>,边界可见且稀少。
+    </div>
+  </header>
+
+  <!-- 1 · 两种角色 -->
+  <section>
+    <div class="sec-head"><span class="n">01</span><h2>两种角色,一条分界</h2></div>
+    <div class="grid2">
+      <div class="card home">
+        <h3><span class="dot home"></span>home 运行时</h3>
+        <ul>
+          <li><b>默认 = 会话的 sandbox</b>,唯一能保证整个会话生命周期在线的环境</li>
+          <li>智能体的默认 FS:<code>ls</code>/<code>cat</code>/读写就是它</li>
+          <li>会话持久化工作区,replay / rewind / 历史投影只对它推理</li>
+          <li><b>会话期内固定</b>,不迁移</li>
+        </ul>
+      </div>
+      <div class="card dev">
+        <h3><span class="dot dev"></span>attached 运行时(secondary)</h3>
+        <ul>
+          <li>手机、我的电脑等,按能力标签广告:<code>camera</code> / <code>scanner</code> / <code>gpu</code></li>
+          <li>只是能力提供者,产出 <b>artifact handle</b>,不落 home</li>
+          <li>会话<b>不在它身上维护任何文件</b>;它自有的文件属于设备,不是会话状态</li>
+          <li>可随时 attach / detach,离线只是"能力暂不可用"</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2 · 状态图 -->
+  <section>
+    <div class="sec-head"><span class="n">02</span><h2>数据怎么流</h2></div>
+    <p>server 是中心 broker:secondary 产出 handle,想留住就 <code>pull</code> 回 home;
+       跨机执行时 home 把 handle 作为 <code>inputs</code> 交给目标环境。</p>
+    <div class="diagram-scroll">
+      <svg viewBox="0 0 820 360" width="820" role="img" aria-label="home 与 attached 运行时之间的 artifact 流转图">
+        <!-- home center -->
+        <rect class="box home-b" x="300" y="120" width="220" height="120" rx="14"/>
+        <text class="label" x="410" y="150" text-anchor="middle" font-size="16">home · sandbox</text>
+        <text class="sub" x="410" y="172" text-anchor="middle">会话 FS · 真相源</text>
+        <rect x="330" y="190" width="70" height="30" rx="6" fill="var(--home)" opacity="0.14"/>
+        <text class="sub" x="365" y="210" text-anchor="middle">/work</text>
+        <rect x="420" y="190" width="70" height="30" rx="6" fill="var(--home)" opacity="0.14"/>
+        <text class="sub" x="455" y="210" text-anchor="middle">history</text>
+
+        <!-- phone -->
+        <rect class="box dev-b" x="40" y="40" width="180" height="88" rx="12"/>
+        <text class="label" x="130" y="72" text-anchor="middle" font-size="15">手机</text>
+        <text class="sub" x="130" y="94" text-anchor="middle">camera · photos</text>
+
+        <!-- laptop -->
+        <rect class="box dev-b" x="40" y="232" width="180" height="88" rx="12"/>
+        <text class="label" x="130" y="264" text-anchor="middle" font-size="15">我的电脑</text>
+        <text class="sub" x="130" y="286" text-anchor="middle">scanner · office</text>
+
+        <!-- consumer -->
+        <rect class="box home-b" x="600" y="140" width="180" height="80" rx="12" opacity="0.55"/>
+        <text class="label" x="690" y="172" text-anchor="middle" font-size="14">识别程序</text>
+        <text class="sub" x="690" y="192" text-anchor="middle">装在 home</text>
+
+        <defs>
+          <marker id="ah" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto">
+            <path d="M0,0 L8,3.2 L0,6.4 z" fill="var(--handle)"/>
+          </marker>
+          <marker id="ad" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto">
+            <path d="M0,0 L8,3.2 L0,6.4 z" fill="var(--device)"/>
+          </marker>
+        </defs>
+
+        <!-- pull flows: device -> home -->
+        <path class="pull" d="M220,84 C270,96 268,150 298,162" fill="none" stroke-width="2" marker-end="url(#ah)"/>
+        <text class="flow" x="238" y="120">pull(h)</text>
+        <path class="pull" d="M220,276 C270,264 268,210 298,198" fill="none" stroke-width="2" marker-end="url(#ah)"/>
+        <text class="flow" x="238" y="252">pull(h)</text>
+
+        <!-- run on home program -->
+        <path class="run" d="M520,180 L596,180" fill="none" stroke-width="2" marker-end="url(#ad)"/>
+        <text class="flow" x="528" y="170">run(inputs=[h])</text>
+
+        <!-- legend -->
+        <line x1="300" y1="330" x2="330" y2="330" class="pull" stroke-width="2" marker-end="url(#ah)"/>
+        <text class="sub" x="338" y="334">handle 取进 home</text>
+        <line x1="470" y1="330" x2="500" y2="330" class="run" stroke-width="2" marker-end="url(#ad)"/>
+        <text class="sub" x="508" y="334">跨机执行 / 消费</text>
+      </svg>
+    </div>
+  </section>
+
+  <!-- 3 · 工具签名 -->
+  <section>
+    <div class="sec-head"><span class="n">03</span><h2>工具签名</h2></div>
+    <pre><span class="c"># home 会话期固定,只读</span>
+session.home                       <span class="c">→ "sandbox-xxx"</span>
+
+<span class="c"># 环境注册表 —— 平台提供的上下文,只读</span>
+<span class="k">environments.list</span>()
+  <span class="c">→ [{ id, name:"手机", role:"secondary",</span>
+  <span class="c">     online:true, labels:["camera","photos"] }, …]</span>
+
+<span class="c"># 能力调用:产出 handle,不落 home</span>
+<span class="d">phone.capture</span>()               <span class="c">→</span> <span class="h">handle</span>   <span class="c"># "artifact://&lt;sess&gt;/ab12"</span>
+<span class="d">scanner.scan</span>()                <span class="c">→</span> <span class="h">handle</span>
+
+<span class="c"># 把远程对象取进 home,之后就是普通本地文件</span>
+<span class="k">pull</span>(<span class="h">handle</span>)                  <span class="c">→ "/work/photo.png"</span>
+<span class="c"># 把 home 本地文件推成 handle,供跨机执行使用</span>
+<span class="k">push</span>("/work/model.pt")        <span class="c">→</span> <span class="h">handle</span>
+
+<span class="c"># 跨环境执行:target 按能力选或点名;跨机输入只收 handle</span>
+<span class="k">run</span>(cmd, target={label|needs|id}, inputs=[<span class="h">handle</span>…])
+  <span class="c">→ { stdout, artifacts:[<span class="h">handle</span>…] }</span>
+
+<span class="c"># 无 target = 就地在 home 跑,和单环境完全一样</span>
+<span class="k">run</span>(cmd)                        <span class="c">→ { stdout }</span></pre>
+    <p style="margin-top:.9rem"><strong>关键契约:</strong> 跨环境 <code>run</code> 的 <code>inputs</code>
+       只接受 handle,不接受裸本地路径——「把 A 的路径直接喂给 B」在类型上就写不出来,
+       那个经典幻觉从源头消失。</p>
+  </section>
+
+  <!-- 4 · 生命周期规则 -->
+  <section>
+    <div class="sec-head"><span class="n">04</span><h2>生命周期规则</h2></div>
+    <div class="rules">
+      <div class="rule"><span class="tag fix">FIX</span><p><b>home 在会话创建时确定,默认 sandbox,会话期不变。</b>换 home = 迁移整个工作区,不做。</p></div>
+      <div class="rule"><span class="tag fix">FIX</span><p><b>会话持久状态只在 home。</b>replay / rewind / 历史投影永远只对一个 FS 推理,保住「流式与历史一致」。</p></div>
+      <div class="rule"><span class="tag no">FREE</span><p><b>secondary 可随时 attach / detach。</b>无状态,来去自由;离线即「该能力暂不可用」,返回可恢复反馈,不静默挂起。</p></div>
+      <div class="rule"><span class="tag no">FREE</span><p><b>产出想留住就 pull 回 home;没 pull 的,下一步当它不存在。</b>secondary 上不为会话攒状态。</p></div>
+      <div class="rule"><span class="tag fix">EDGE</span><p><b>secondary 上要多步且保留工作目录的任务</b>,打包成一个逻辑单元一次跑完,或只 pull 结果;需要长期有状态就搬回 home。</p></div>
+    </div>
+  </section>
+
+  <!-- 5 · 给模型的世界观 -->
+  <section>
+    <div class="sec-head"><span class="n">05</span><h2>给模型的世界观(提示词草案)</h2></div>
+    <div class="promptbox">
+      <p style="margin-top:0;color:var(--ink)">在系统提示里,把整个多环境世界压成三句话——模型对「download 到本地再干活」有海量训练,复用它最熟的模型,而不是发明透明多 FS。</p>
+      <div class="say"><b>你住在工作台。</b>这里的文件系统是你的,<code>ls</code>/<code>cat</code>/读写全部照常,和单环境没区别。</div>
+      <div class="say"><b>其它设备(手机、我的电脑)你没法直接浏览。</b>你可以让它们产出东西(拍照、扫描、跑某个装在那儿的程序),拿回来的是一个 handle。</div>
+      <div class="say"><b>要用某个 handle,先 <code>pull</code> 到工作台,</b>它就变成一个普通本地文件,之后一切照常。</div>
+    </div>
+  </section>
+
+  <!-- 6 · 对错对照 -->
+  <section>
+    <div class="sec-head"><span class="n">06</span><h2>会懵 vs 不懵</h2></div>
+    <div class="fail">
+      <div class="bad">
+        <h4>✕ 伪装成一个 FS · 静默失败</h4>
+        <pre><span class="c"># 模型以为只有一个文件系统</span>
+save("/data/photo.png")        <span class="c"># 存哪了?</span>
+run("recognize /data/photo.png",
+    on="sandbox")              <span class="c"># 那台上没这文件 → 静默失败</span></pre>
+      </div>
+      <div class="good">
+        <h4>✓ 边界可见 · 无路径歧义</h4>
+        <pre>h     = phone.capture()        <span class="c"># artifact://…  显然是远程对象</span>
+local = pull(h)                <span class="c"># /work/photo.png 现在是本地文件</span>
+run("recognize /work/photo.png") <span class="c"># 本地路径,照常</span></pre>
+      </div>
+    </div>
+    <p style="margin-top:1rem"><strong>判断标准:</strong>每让一次跨环境操作伪装成普通文件操作,认知负担与静默失败涨一分;
+       每让一次显式成 <code>pull</code> / <code>push</code> / <code>run-on</code>,负担趋近于零。目标不是消灭边界,是让边界可见且稀少。</p>
+  </section>
+
+  <footer>Blade Agent · 多运行时会话执行模型 · 设计草案(待评审)</footer>
+</div>

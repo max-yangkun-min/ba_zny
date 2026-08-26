@@ -75,8 +75,11 @@ const OUTPUT_TOOL_ICONS: Record<string, string> = {
 
 const PRIORITY_FILE_KEYS = [
   "file_path",
+  "filePath",
   "output_file",
+  "outputFile",
   "output_path",
+  "outputPath",
   "path",
   "filepath",
   "target_file",

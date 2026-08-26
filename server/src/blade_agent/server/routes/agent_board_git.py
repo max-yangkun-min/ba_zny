@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
+from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.sandbox._docker_agent_home import (
     build_anonymous_git_email,
     normalize_git_user_name,
@@ -312,7 +313,7 @@ async def _run_git_bounded(
 async def _project_git_runner(project_id: int, user_id: str) -> GitRunner:
     """Resolve the project once and return a bounded git runner for its runtime."""
     project, runtime = await _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
+    if is_daemon_backed(runtime.runtime_type):
 
         async def run_daemon(*args: str, timeout: float = 10, check: bool = True):
             code, output = await _daemon_git(
@@ -774,7 +775,7 @@ async def list_project_dir(
 ):
     """List a project directory through the runtime bound to that project."""
     project, runtime = await _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
+    if is_daemon_backed(runtime.runtime_type):
         path, _ = _remote_path(runtime, project.workspace_path, dir_path)
         result = await daemon_request(
             runtime,
@@ -824,7 +825,7 @@ async def read_project_file_raw(
     user_id: str = Depends(get_current_user_id),
 ):
     project, runtime = await _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
+    if is_daemon_backed(runtime.runtime_type):
         path, name = _remote_path(runtime, project.workspace_path, file_path)
         content = await read_daemon_file(
             runtime,
@@ -853,7 +854,7 @@ async def read_project_file(
     user_id: str = Depends(get_current_user_id),
 ):
     project, runtime = await _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
+    if is_daemon_backed(runtime.runtime_type):
         path, name = _remote_path(runtime, project.workspace_path, file_path)
         raw_content = await read_daemon_file(
             runtime,
@@ -889,7 +890,7 @@ async def write_project_file(
     user_id: str = Depends(get_current_user_id),
 ):
     project, runtime = await _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
+    if is_daemon_backed(runtime.runtime_type):
         path, name = _remote_path(runtime, project.workspace_path, file_path)
         encoded = base64.b64encode(req.content.encode("utf-8")).decode("ascii")
         await daemon_request(
@@ -925,7 +926,7 @@ async def get_project_git_status(
     user_id: str = Depends(get_current_user_id),
 ):
     remote_project, runtime = await _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
+    if is_daemon_backed(runtime.runtime_type):
         code, _ = await _daemon_git(
             runtime,
             remote_project.workspace_path,
@@ -1067,7 +1068,7 @@ async def init_project_git(
     user_id: str = Depends(get_current_user_id),
 ):
     project, runtime = await _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
+    if is_daemon_backed(runtime.runtime_type):
         code, _output = await _daemon_git(
             runtime,
             project.workspace_path,
@@ -1096,7 +1097,7 @@ async def stage_project_changes(
 ):
     project, runtime = await _daemon_project(project_id, user_id)
     async with _project_git_lock(project_id):
-        if runtime.runtime_type == "daemon":
+        if is_daemon_backed(runtime.runtime_type):
             await _daemon_git(runtime, project.workspace_path, "add", "-A", "--", ".")
             return {"ok": True}
         _, _, project_root = _resolve_project_root(project_id, user_id)
@@ -1114,7 +1115,7 @@ async def stage_project_file(
 ):
     project, runtime = await _daemon_project(project_id, user_id)
     async with _project_git_lock(project_id):
-        if runtime.runtime_type == "daemon":
+        if is_daemon_backed(runtime.runtime_type):
             _remote_path(runtime, project.workspace_path, req.path)
             await _daemon_git(runtime, project.workspace_path, "add", "--", req.path)
             return {"ok": True}
@@ -1271,7 +1272,7 @@ async def checkout_project_branch(
     project, runtime = await _daemon_project(project_id, user_id)
     async with _project_git_lock(project_id):
         _reject_busy_workspace(project_id)
-        if runtime.runtime_type == "daemon":
+        if is_daemon_backed(runtime.runtime_type):
             _, prefix = await _daemon_git(
                 runtime, project.workspace_path, "rev-parse", "--show-prefix", timeout=5
             )
@@ -1341,7 +1342,7 @@ async def get_project_git_diff(
     """Return diff for a single file. For untracked files, return the full content."""
     path = _validate_repo_relative_path(path)
     project, runtime = await _daemon_project(project_id, user_id)
-    if runtime.runtime_type == "daemon":
+    if is_daemon_backed(runtime.runtime_type):
         remote_file, _ = _remote_path(runtime, project.workspace_path, path)
         _, status_output = await _daemon_git(
             runtime,
@@ -1571,7 +1572,7 @@ async def commit_and_push_project(
     if not message:
         raise HTTPException(422, "提交说明不能为空")
     async with _project_git_lock(project_id):
-        if runtime.runtime_type == "daemon":
+        if is_daemon_backed(runtime.runtime_type):
             _, staged_output = await _daemon_git(
                 runtime,
                 project.workspace_path,

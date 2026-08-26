@@ -29,7 +29,7 @@ from blade_agent.host.agent_board import (
     observe_port_owners,
 )
 from blade_agent.host._engine_helpers import short_session_id
-from blade_agent.host.sessions import SessionStatus, TemplateId
+from blade_agent.host.sessions import SessionStatus, TemplateId, is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
@@ -86,6 +86,7 @@ from blade_agent.server.deps import (
     validate_model_selection,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
+from blade_agent.server.runtime_selection import parse_native_runtime_selection
 from blade_agent.server.routes._session_import_export import (
     import_session_zip,
     _resolve_import_target as _session_import_target,
@@ -162,6 +163,7 @@ class CreateSessionRequest(BaseModel):
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
     runtime_type: str | None = None  # "sandbox" | "daemon"，默认取用户偏好
     daemon_id: str | None = None  # runtime_type=daemon 时的实例 ID
+    agent_runtime_id: str | None = None  # runtime_type=native 时的 daemon runtime ID
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -359,7 +361,7 @@ def _require_app_dev_owner(session_id: str, user_id: str):
     if session.solution_id != "app-dev":
         raise HTTPException(409, "端口申请仅适用于应用开发会话")
     runtime_binding = get_session_runtime_index().get(session_id)
-    if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+    if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type):
         raise HTTPException(409, "桌面运行环境不支持平台端口申请")
     return session
 
@@ -956,17 +958,21 @@ async def create_session(
         # Runtime 绑定
         runtime_type = body.runtime_type
         runtime_daemon_id = body.daemon_id
+        runtime_agent_id = body.agent_runtime_id
         if runtime_type is None:
             pref = get_user_db().get_preference(user_id, "runtime.default")
             if pref and pref.startswith("dmi_"):
                 runtime_type = "daemon"
                 runtime_daemon_id = pref
+            elif parse_native_runtime_selection(pref) is not None:
+                runtime_type = "native"
+                runtime_daemon_id, runtime_agent_id = parse_native_runtime_selection(pref)  # type: ignore[misc]
             else:
                 runtime_type = "sandbox"
-        if runtime_type == "daemon":
+        if is_daemon_backed(runtime_type):
             if not runtime_daemon_id:
                 raise HTTPException(
-                    422, "daemon_id is required when runtime_type=daemon"
+                    422, "daemon_id is required when runtime_type is daemon or native"
                 )
             daemon_store = get_daemon_store()
             inst = daemon_store.get_instance(runtime_daemon_id)
@@ -975,8 +981,17 @@ async def create_session(
             daemon_registry = get_daemon_registry()
             if not daemon_registry.is_online(runtime_daemon_id):
                 raise HTTPException(409, f"daemon「{inst.label}」当前离线，请先启动")
+            if runtime_type == "native":
+                if not runtime_agent_id:
+                    raise HTTPException(422, "agent_runtime_id is required when runtime_type=native")
+                runtime_row = next(
+                    (item for item in inst.agent_runtimes if item.get("id") == runtime_agent_id),
+                    None,
+                )
+                if runtime_row is None or runtime_row.get("status") not in {"ready", "available"}:
+                    raise HTTPException(409, "所选智能体当前不可用，请刷新运行时列表")
 
-        if runtime_type == "daemon" and runtime_daemon_id:
+        if is_daemon_backed(runtime_type) and runtime_daemon_id:
             session_id = short_session_id()
             registry = get_daemon_registry()
             workspace_path: str | None = None
@@ -995,6 +1010,24 @@ async def create_session(
                 if not isinstance(result, dict) or not result.get("workspace_path"):
                     raise HTTPException(502, "daemon 未返回会话工作目录")
                 workspace_path = str(result["workspace_path"])
+                provider_thread_id: str | None = None
+                if runtime_type == "native":
+                    native_result = await registry.send_request(
+                        runtime_daemon_id,
+                        "native_session_init",
+                        {
+                            "session_id": session_id,
+                            "runtime_id": runtime_agent_id,
+                            "cwd": workspace_path,
+                        },
+                        timeout=45,
+                    )
+                    if not native_result.get("ok"):
+                        raise HTTPException(502, str(native_result.get("error") or "Codex 会话初始化失败"))
+                    native_payload = native_result.get("result")
+                    if not isinstance(native_payload, dict) or not native_payload.get("thread_id"):
+                        raise HTTPException(502, "Codex 未返回 thread_id")
+                    provider_thread_id = str(native_payload["thread_id"])
 
                 def _bind_daemon_runtime(
                     created_session_id: str,
@@ -1002,8 +1035,10 @@ async def create_session(
                 ) -> None:
                     get_session_runtime_index().bind(
                         session_id=created_session_id,
-                        runtime_type="daemon",
+                        runtime_type=runtime_type,
                         daemon_id=runtime_daemon_id,
+                        agent_runtime_id=runtime_agent_id,
+                        provider_thread_id=provider_thread_id,
                         blade_home=workspace_path,
                     )
 
@@ -1021,9 +1056,10 @@ async def create_session(
                     engine,
                     session_id,
                     ProjectRuntime(
-                        runtime_type="daemon",
+                        runtime_type=runtime_type,
                         home_path=daemon_session_home(workspace_path),
                         daemon_id=runtime_daemon_id,
+                        agent_runtime_id=runtime_agent_id,
                         daemon_os=inst.os,
                     ),
                 )
@@ -1036,6 +1072,19 @@ async def create_session(
                             "failed to roll back daemon session record",
                             exc_info=True,
                         )
+                try:
+                    if runtime_type == "native":
+                        await registry.send_request(
+                            runtime_daemon_id,
+                            "native_cancel",
+                            {"session_id": session_id},
+                            timeout=5,
+                        )
+                except Exception:
+                    log.warning(
+                        "failed to clean native Codex session after creation error",
+                        exc_info=True,
+                    )
                 try:
                     if workspace_path is not None:
                         await registry.send_request(
@@ -1718,7 +1767,7 @@ async def delete_session(
         runtime_binding = get_session_runtime_index().get(session_id)
         if (
             runtime_binding is not None
-            and runtime_binding.runtime_type == "daemon"
+            and is_daemon_backed(runtime_binding.runtime_type)
             and runtime_binding.daemon_id
             and runtime_binding.blade_home
         ):
@@ -1731,7 +1780,7 @@ async def delete_session(
                 409,
                 "只能同时删除这个会话自己的默认工作文件夹",
             )
-        if runtime_binding is not None and runtime_binding.runtime_type == "daemon":
+        if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type):
             assert runtime_binding.daemon_id is not None
             daemon_workspace_to_delete = (runtime_binding.daemon_id, expected)
         else:

@@ -773,10 +773,14 @@ export class AgentSocket {
       trackPersistedMessages(sessionId, data.events)
       trackTerminalRuns(sessionId, data.events)
       const terminalChatEndStatus = extractTerminalChatEndStatus(data.events)
+      const currentSessionStatus = useSessionStore
+        .getState()
+        .sessions.find((session) => session.id === sessionId)?.status
       if (
         !terminalChatEndStatus &&
         hasChatRunEvent(data.events) &&
-        !useChatStore.getState().isStreaming[sessionId]
+        !useChatStore.getState().isStreaming[sessionId] &&
+        currentSessionStatus !== "waiting_for_input"
       ) {
         useSessionStore.getState().updateSessionStatus(sessionId, "running")
         useChatStore.getState().setStreaming(sessionId, true)
@@ -785,6 +789,10 @@ export class AgentSocket {
       if (existingTurns?.length) {
         this.projectionBuilder._seedTurns(existingTurns)
       }
+      const session = useSessionStore
+        .getState()
+        .sessions.find((candidate) => candidate.id === sessionId)
+      const isNativeSession = session?.runtime_type === "native"
       const applyStartedAt = performance.now()
       const updates = this.projectionBuilder.processBatch(data.events)
       const followupCompletesRun = acceptedPostChatFollowupCompletesLatestRun(
@@ -793,6 +801,24 @@ export class AgentSocket {
       )
       for (const update of updates) {
         if (update.kind === "upsert") {
+          // Native providers commonly announce loop:turn before the user
+          // message and before any provider output. That empty assistant turn
+          // is only a projection bootstrap; the message-list fallback already
+          // renders one pending assistant turn while the provider is starting.
+          // Keeping both creates two "正在生成..." placeholders on the first
+          // native request. The real turn is emitted again with its first
+          // content/tool/reasoning event, so only suppress this native-only
+          // empty bootstrap.
+          const turn = update.turn
+          if (
+            isNativeSession &&
+            turn.role === "assistant" &&
+            turn.status === "streaming" &&
+            turn.blocks.length === 0 &&
+            turn.tool_calls.length === 0
+          ) {
+            continue
+          }
           useChatStore.getState().upsertTurn(sessionId, update.turn)
           const mode = extractModeFromBlocks(update.turn.blocks)
           if (mode === "planning" || mode === "executing") {
@@ -845,6 +871,7 @@ export class AgentSocket {
       status?: string
       session_id?: string
       queued?: boolean
+      pause_tool_data?: Record<string, unknown>
       cancelled_client_request_ids?: string[]
       chat_run_id?: string
       duration_ms?: number
@@ -902,7 +929,34 @@ export class AgentSocket {
         this.recentChatEndAt.set(sessionId, Date.now())
         invalidateContextStats(sessionId)
         if (!data?.queued) {
-          void this._syncSessionTurnsFromHistory(sessionId)
+          const session = useSessionStore
+            .getState()
+            .sessions.find((candidate) => candidate.id === sessionId)
+          if (session?.runtime_type === "native") {
+            // Native providers stream provider items directly. Their terminal
+            // chat:end is separate from turn:events, so close only this live
+            // projection and do not immediately replace it with a history
+            // snapshot that may not contain the provider item details.
+            const terminalUpdates = this.projectionBuilder.processBatch([
+              {
+                type: "chat:end",
+                payload: {
+                  loop_name: "root",
+                  status,
+                  ...(data?.pause_tool_data
+                    ? { pause_tool_data: data.pause_tool_data }
+                    : {}),
+                },
+              },
+            ])
+            for (const update of terminalUpdates) {
+              if (update.kind !== "upsert") continue
+              useChatStore.getState().upsertTurn(sessionId, update.turn)
+              this._applyProjectionSideEffects(sessionId, update.turn)
+            }
+          } else {
+            void this._syncSessionTurnsFromHistory(sessionId)
+          }
         }
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "chat:end",

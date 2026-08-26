@@ -127,6 +127,18 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
     if url in _SQLITE_SCHEMA_READY:
         return
     db_models.Base.metadata.create_all(engine, checkfirst=True)
+    # session_runtime predates native daemon agents. SQLite's create_all does
+    # not alter an existing table, so add the nullable column in place.
+    with engine.begin() as conn:
+        columns = {
+            str(row[1])
+            for row in conn.exec_driver_sql("PRAGMA table_info(session_runtime)").fetchall()
+        }
+        for column in ("agent_runtime_id", "provider_thread_id"):
+            if column not in columns:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE session_runtime ADD COLUMN {column} TEXT"
+                )
     _cleanup_sqlite_fk_orphans(engine)
     _SQLITE_SCHEMA_READY.add(url)
 

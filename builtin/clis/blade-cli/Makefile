@@ -2,6 +2,7 @@ VERSION ?= dev
 COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w \
 	-X github.com/so2liu/blade-agent/cli/internal/cmd.Version=$(VERSION) \
+	-X github.com/so2liu/blade-agent/cli/internal/daemon.Version=$(VERSION) \
 	-X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=$(COMMIT)
 
 .PHONY: build build-all build-daemon print-ldflags test fmt lint clean

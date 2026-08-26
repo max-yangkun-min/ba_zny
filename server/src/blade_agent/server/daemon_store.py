@@ -44,6 +44,8 @@ class DaemonInstance:
     blade_home: str | None
     workspace: str | None
     allowed_paths: list[str]
+    agent_runtimes: list[dict]
+    daemon_version: str | None
     created_at: str
     last_seen_at: str | None
 
@@ -59,8 +61,10 @@ _COLUMNS = (
     DaemonInstanceRow.blade_home,
     DaemonInstanceRow.workspace,
     DaemonInstanceRow.allowed_paths,
+    DaemonInstanceRow.agent_runtimes,
     DaemonInstanceRow.created_at,
     DaemonInstanceRow.last_seen_at,
+    DaemonInstanceRow.daemon_version,
 )
 
 
@@ -70,6 +74,13 @@ def _row_to_instance(row) -> DaemonInstance:  # noqa: ANN001
         allowed = json.loads(allowed_raw) if allowed_raw else ["~/"]
     except (json.JSONDecodeError, TypeError):
         allowed = ["~/"]
+    runtimes_raw = row[10]
+    try:
+        runtimes = json.loads(runtimes_raw) if runtimes_raw else []
+    except (json.JSONDecodeError, TypeError):
+        runtimes = []
+    if not isinstance(runtimes, list):
+        runtimes = []
     return DaemonInstance(
         id=str(row[0]),
         user_id=str(row[1]),
@@ -81,8 +92,10 @@ def _row_to_instance(row) -> DaemonInstance:  # noqa: ANN001
         blade_home=row[7],
         workspace=row[8],
         allowed_paths=allowed,
-        created_at=str(row[10]),
-        last_seen_at=row[11],
+        agent_runtimes=runtimes,
+        created_at=str(row[11]),
+        last_seen_at=row[12],
+        daemon_version=row[13],
     )
 
 
@@ -120,7 +133,9 @@ class DaemonStore:
                 ("blade_home", "TEXT"),
                 ("workspace", "TEXT"),
                 ("allowed_paths", "TEXT NOT NULL DEFAULT '[\"~/\"]'"),
+                ("agent_runtimes", "TEXT NOT NULL DEFAULT '[]'"),
                 ("last_seen_at", "TEXT"),
+                ("daemon_version", "TEXT"),
             ):
                 if column not in cols:
                     conn.exec_driver_sql(f"ALTER TABLE daemon_instances ADD COLUMN {column} {decl}")
@@ -183,6 +198,7 @@ class DaemonStore:
         arch: str | None = None,
         blade_home: str | None = None,
         workspace: str | None = None,
+        daemon_version: str | None = None,
     ) -> DaemonInstance:
         """daemon 连接时自动创建或更新实例。"""
         now = _now_iso()
@@ -207,6 +223,8 @@ class DaemonStore:
                     values["blade_home"] = blade_home
                 if workspace is not None:
                     values["workspace"] = workspace
+                if daemon_version is not None:
+                    values["daemon_version"] = daemon_version
                 s.execute(
                     sa.update(DaemonInstanceRow)
                     .where(DaemonInstanceRow.id == instance_id)
@@ -226,6 +244,7 @@ class DaemonStore:
                     "workspace": workspace,
                     "created_at": now,
                     "last_seen_at": now,
+                    "daemon_version": daemon_version,
                 }
                 if self._legacy_instance_key_column:
                     # 早期本地库把 daemon key 存在 daemon_instances.key，列为 NOT NULL 且常带 UNIQUE。
@@ -323,5 +342,59 @@ class DaemonStore:
                 sa.update(DaemonInstanceRow)
                 .where(DaemonInstanceRow.id == instance_id)
                 .values(last_seen_at=_now_iso())
+            )
+            s.commit()
+
+    def sync_agent_runtimes(self, instance_id: str, runtimes: list[dict]) -> None:
+        """同步 daemon 当前发现的运行时；缺席的旧运行时标记为 unavailable。"""
+        normalized: dict[str, dict] = {}
+        for runtime in runtimes:
+            if not isinstance(runtime, dict):
+                continue
+            runtime_id = str(runtime.get("id") or "").strip()
+            provider = str(runtime.get("provider") or "").strip()
+            if not runtime_id or not provider:
+                continue
+            capabilities = runtime.get("capabilities")
+            if not isinstance(capabilities, dict):
+                capabilities = {}
+            normalized[runtime_id] = {
+                "id": runtime_id,
+                "provider": provider,
+                "protocol": str(runtime.get("protocol") or "").strip(),
+                "display_name": str(runtime.get("display_name") or provider).strip(),
+                "version": str(runtime.get("version") or "").strip(),
+                "status": str(runtime.get("status") or "ready").strip(),
+                "capabilities": {
+                    str(key): bool(value) for key, value in capabilities.items()
+                },
+                "diagnostic": str(runtime.get("diagnostic") or "").strip() or None,
+            }
+
+        with self._lock, self._session() as s:
+            row = s.execute(
+                sa.select(DaemonInstanceRow.agent_runtimes).where(
+                    DaemonInstanceRow.id == instance_id
+                )
+            ).first()
+            if row is None:
+                return
+            try:
+                previous = json.loads(row[0]) if row[0] else []
+            except (json.JSONDecodeError, TypeError):
+                previous = []
+            if not isinstance(previous, list):
+                previous = []
+            merged: dict[str, dict] = {}
+            for runtime in previous:
+                if isinstance(runtime, dict) and runtime.get("id"):
+                    old = dict(runtime)
+                    old["status"] = "unavailable"
+                    merged[str(old["id"])] = old
+            merged.update(normalized)
+            s.execute(
+                sa.update(DaemonInstanceRow)
+                .where(DaemonInstanceRow.id == instance_id)
+                .values(agent_runtimes=json.dumps(list(merged.values()), ensure_ascii=False))
             )
             s.commit()

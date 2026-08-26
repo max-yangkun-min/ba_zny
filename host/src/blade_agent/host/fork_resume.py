@@ -20,7 +20,7 @@ from ._engine_helpers import (
 )
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .orchestrator import ChatRequest, ChatResult
-from .sessions import SessionStatus
+from .sessions import SessionStatus, is_daemon_backed
 from .tool_host import MutableLoopToolRegistry
 from .user_profile import replace_user_profile_prompt, resolve_user_profile_prompt
 
@@ -72,7 +72,7 @@ class ForkResumeMixin:
         runtime_binding = (
             runtime_index.get(session_id) if runtime_index is not None else None
         )
-        if runtime_binding is None or runtime_binding.runtime_type != "daemon":
+        if runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type):
             await self.ensure_user_home_async(session.user_id)
         self._remember_session_event_handler(session_id, event_handler)
         pending_history_pause = self._history_pending_fork_pause(

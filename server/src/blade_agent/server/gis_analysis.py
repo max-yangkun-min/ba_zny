@@ -10,7 +10,7 @@ from typing import Any
 
 import socketio
 
-from blade_agent.host.sessions import LegacySessionLayoutError, SessionStatus
+from blade_agent.host.sessions import LegacySessionLayoutError, SessionStatus, is_daemon_backed
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import (
     get_background_sessions,
@@ -119,7 +119,7 @@ async def run_gis_analysis_chat_background(
             (shared_session := engine.get_session(sid)) and shared_session.shared
         ),
         workspace_watchable_resolver=lambda _session_id: (
-            runtime_binding is None or runtime_binding.runtime_type != "daemon"
+            runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
         ),
     )
 

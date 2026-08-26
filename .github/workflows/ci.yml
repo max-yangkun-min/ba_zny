@@ -119,13 +119,15 @@ jobs:
       - name: Cross-compile release targets
         working-directory: builtin/clis/blade-cli
         run: |
+          cli_version="ci-${GITHUB_SHA}"
+          cli_ldflags="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${cli_version} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${cli_version}"
           for target in \
             linux/amd64 linux/arm64 \
             darwin/amd64 darwin/arm64 \
             windows/amd64 windows/arm64; do
             goos="${target%/*}"
             goarch="${target#*/}"
-            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build -trimpath -o /tmp/blade .
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build -trimpath -ldflags "${cli_ldflags}" -o /tmp/blade .
           done
 
   validate-browserd:

@@ -9,6 +9,8 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from blade_agent.host.sessions import is_daemon_backed
+
 from ..deps import get_engine, get_session_runtime_index
 from ._agent_board_runtime_binding import (
     ProjectRuntime,
@@ -172,7 +174,7 @@ def daemon_session_files(
     binding = get_session_runtime_index().get(session_id)
     if (
         binding is None
-        or binding.runtime_type != "daemon"
+        or not is_daemon_backed(binding.runtime_type)
         or not binding.daemon_id
     ):
         return None

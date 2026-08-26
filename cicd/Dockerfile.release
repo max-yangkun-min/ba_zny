@@ -81,22 +81,24 @@ RUN find /app/host/src/blade_agent/host/tokenize/data -exec touch -h -d "@${SOUR
 FROM ${GOLANG_IMAGE} AS blade-cli-build
 
 ARG TARGETARCH
+ARG BLADE_AGENT_VERSION=dev
 ENV CGO_ENABLED=0
 WORKDIR /app/builtin/clis/blade-cli
 COPY builtin/clis/blade-cli/go.mod builtin/clis/blade-cli/go.sum ./
 RUN go mod download
 COPY builtin/clis/blade-cli ./
-RUN GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" -o "/out/blade" . && \
+RUN CLI_LDFLAGS="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${BLADE_AGENT_VERSION} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${BLADE_AGENT_VERSION}" && \
+    GOOS=linux GOARCH="${TARGETARCH}" \
+    go build -trimpath -ldflags "${CLI_LDFLAGS}" -o "/out/blade" . && \
     mkdir -p /out/linux-amd64 /out/linux-arm64 \
              /out/darwin-amd64 /out/darwin-arm64 \
              /out/windows-amd64 /out/windows-arm64 && \
-    GOOS=linux  GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/linux-amd64/blade . && \
-    GOOS=linux  GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/linux-arm64/blade . && \
-    GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/darwin-amd64/blade . && \
-    GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/darwin-arm64/blade . && \
-    GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/windows-amd64/blade.exe . && \
-    GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/windows-arm64/blade.exe .
+    GOOS=linux  GOARCH=amd64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/linux-amd64/blade . && \
+    GOOS=linux  GOARCH=arm64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/linux-arm64/blade . && \
+    GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/darwin-amd64/blade . && \
+    GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/darwin-arm64/blade . && \
+    GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/windows-amd64/blade.exe . && \
+    GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/windows-arm64/blade.exe .
 
 
 # browserd：沙盒浏览器镜像服务（后端创建沙盒时注入，见 host/sandbox/_docker_browserd.py）。

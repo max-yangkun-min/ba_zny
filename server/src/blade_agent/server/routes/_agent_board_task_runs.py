@@ -35,7 +35,7 @@ from blade_agent.host.agent_board.task_workspace import (
     task_workspace_is_registered,
     validate_task_handoff,
 )
-from blade_agent.host.sessions import SessionStatus
+from blade_agent.host.sessions import SessionStatus, is_daemon_backed
 from blade_agent.server.bridge import create_socket_bridge, status_room
 
 from ..deps import (
@@ -229,7 +229,7 @@ async def _dispatch_task_run(run_id: int) -> None:
         raise RuntimeError("看板任务或项目不存在")
     engine = get_engine()
     binding = store.get_runtime(project.id)
-    if binding is None or binding.runtime_type != "daemon":
+    if binding is None or not is_daemon_backed(binding.runtime_type):
         await engine.ensure_user_home_async(project.user_id)
     runtime = await project_runtime(project.id, project.user_id)
     _validate_sandbox_project_workspace(project.workspace_path, runtime)
@@ -252,7 +252,7 @@ async def _dispatch_task_run(run_id: int) -> None:
         pre_init_hook=_ensure_user_ports,
         pre_workspace_hook=_bind_runtime,
         workspace_path=project.workspace_path,
-        materialize_workspace=runtime.runtime_type != "daemon",
+        materialize_workspace=not is_daemon_backed(runtime.runtime_type),
         defer_solution_init=True,
     )
     bound = store.bind_task_run_session(run.id, session_id=session_id)
@@ -350,7 +350,7 @@ async def _start_run_background(
                 raise RuntimeError("看板项目不存在")
             task_workspace = await _load_run_workspace(run, runtime=runtime)
             if task_workspace is None:
-                if runtime.runtime_type == "daemon":
+                if is_daemon_backed(runtime.runtime_type):
                     task_workspace = TaskWorkspace(
                         mode="shared_workspace",
                         workspace_path=project.workspace_path,
@@ -396,7 +396,7 @@ async def _start_run_background(
 
             engine.rebind_session_workspace(session_id)
             if initialize_solution:
-                if runtime.runtime_type == "daemon":
+                if is_daemon_backed(runtime.runtime_type):
                     await materialize_daemon_session_assets(
                         engine,
                         session_id,
@@ -996,7 +996,7 @@ async def _cleanup_orphan_workspaces() -> int:
                 project.id,
             )
             continue
-        if runtime.runtime_type == "daemon" or runtime.host_home is None:
+        if is_daemon_backed(runtime.runtime_type) or runtime.host_home is None:
             continue
         known_roots: set[str] = set()
         for task in store.list_tasks(project.id):

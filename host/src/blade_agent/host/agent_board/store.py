@@ -22,6 +22,7 @@ from ..db_models import AgentBoardTask as AgentBoardTaskRow
 from ..db_models import AppDevPortLeaseRow
 from ..db_models import Base
 from ..db_models import SessionRuntimeRow
+from ..sessions import is_daemon_backed
 from ._agent_config_store import AgentConfigStoreMixin
 from ._member_store import MemberStoreMixin
 from ._port_lease_store import PortLeaseStoreMixin
@@ -50,7 +51,7 @@ def _project_workspace_key(
     daemon_id: str | None,
     workspace_path: str,
 ) -> str:
-    scope = f"daemon:{daemon_id or ''}" if runtime_type == "daemon" else "sandbox"
+    scope = f"daemon:{daemon_id or ''}" if is_daemon_backed(runtime_type) else "sandbox"
     return json.dumps([scope, workspace_path], ensure_ascii=False, separators=(",", ":"))
 
 

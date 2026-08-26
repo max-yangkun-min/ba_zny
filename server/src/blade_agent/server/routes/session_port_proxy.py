@@ -19,6 +19,7 @@ from fastapi import (
 from starlette.background import BackgroundTask
 from starlette.responses import HTMLResponse, Response, StreamingResponse
 
+from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.app_domain import host_from_header, is_app_host
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request, get_auth
@@ -57,7 +58,7 @@ def _is_daemon_session(session_id: str) -> bool:
         binding = get_session_runtime_index().get(session_id)
     except Exception:
         return False
-    return binding is not None and getattr(binding, "runtime_type", "") == "daemon"
+    return binding is not None and is_daemon_backed(getattr(binding, "runtime_type", ""))
 
 
 def _strip_auth_query(raw_query: str) -> str:

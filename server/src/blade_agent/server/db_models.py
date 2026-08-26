@@ -52,6 +52,8 @@ class DaemonInstanceRow(Base):
     blade_home = sa.Column(sa.Text, nullable=True)
     workspace = sa.Column(sa.Text, nullable=True)
     allowed_paths = sa.Column(sa.Text, nullable=False, server_default='["~/"]')
+    agent_runtimes = sa.Column(sa.Text, nullable=False, server_default="[]")
+    daemon_version = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
     last_seen_at = sa.Column(sa.Text, nullable=True)
 
