@@ -47,6 +47,23 @@ describe("AssistantTurnBlock 流式思考", () => {
 })
 
 describe("AssistantTurnBlock 生成占位", () => {
+  it("展示自动注入的记忆引用", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[{
+          role: "assistant",
+          content: "已按偏好处理",
+          entry_id: "memory-assistant",
+          status: "completed",
+          memory_refs: [{ id: 1, content_preview: "用户偏好中文", skill_name: null }],
+        }]}
+      />,
+    )
+    expect(screen.getByText("参考了历史经验（1）")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /参考了历史经验/ }))
+    expect(screen.getByText("用户偏好中文")).toBeTruthy()
+  })
+
   it("空流式轮隐藏生成文案并保留可访问状态", () => {
     const messages: ChatMessage[] = [{
       role: "assistant",

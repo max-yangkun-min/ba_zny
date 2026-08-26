@@ -37,7 +37,7 @@ import { isPlanUpdateTool } from "./PlanUpdateBlock"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock, ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
 import type { ChatViewCustomization } from "./customization"
-import { collectMemoryRefs } from "./memory-refs"
+import { collectMemoryRefs } from "@blade-hq/agent-react"
 import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
 import {
   extractToolFilePath,

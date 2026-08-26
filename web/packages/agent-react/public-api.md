@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 200 个公开声明。
+共 202 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -400,6 +400,12 @@ processBatch: (events: RawEvent[]) => ProjectionUpdate[]
 processEvent: (event: RawEvent) => ProjectionUpdate[] | null
 reset: () => void
 seedSequence: (maxSeq: number) => void
+```
+
+## `collectMemoryRefs` (function)
+
+```ts
+collectMemoryRefs: (messages: ChatMessage[]) => MemoryRefInfo[]
 ```
 
 ## `CommandEnvelope` (interface)
@@ -1015,6 +1021,12 @@ skill_name: string | null | undefined
 content_preview: string
 id: number
 skill_name: string | null | undefined
+```
+
+## `MemoryRefsHint` (function)
+
+```ts
+MemoryRefsHint: ({ refs }: { refs: MemoryRefInfo[]; }) => JSX.Element
 ```
 
 ## `MessageContent` (type)

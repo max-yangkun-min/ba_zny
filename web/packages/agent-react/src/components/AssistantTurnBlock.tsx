@@ -1,4 +1,4 @@
-import type { AskUserAnswerData, ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
+import type { AskUserAnswerData, ChatMessage, MemoryRefInfo, ToolCallInfo } from "@blade-hq/agent-client"
 import {
   getFileParts,
   getImageParts,
@@ -395,6 +395,7 @@ export function AssistantTurnBlock({
   const liveExecutionDurationMs = isStreaming
     ? getExecutionDurationMs({ messages, isStreaming, now: clock })
     : executionDurationMs
+  const memoryRefs = collectMemoryRefs(messages)
 
   if (!hasExecutionProcess) {
     return (
@@ -402,6 +403,7 @@ export function AssistantTurnBlock({
         aria-busy={isStreaming || undefined}
         className="blade-chat-assistant-turn flex flex-col gap-3"
       >
+        {memoryRefs.length > 0 ? <MemoryRefsHint refs={memoryRefs} /> : null}
         {hasInterrupted && (
           <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
             已中断
@@ -435,6 +437,7 @@ export function AssistantTurnBlock({
       aria-busy={isStreaming || undefined}
       className="blade-chat-assistant-turn flex flex-col gap-3"
     >
+      {memoryRefs.length > 0 ? <MemoryRefsHint refs={memoryRefs} /> : null}
       {hasInterrupted && (
         <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
           已中断
@@ -553,6 +556,29 @@ export function AssistantTurnBlock({
           renderer={toolCallRenderer}
         />
       ))}
+    </div>
+  )
+}
+
+export function collectMemoryRefs(messages: ChatMessage[]): MemoryRefInfo[] {
+  const refs = new Map<number, MemoryRefInfo>()
+  for (const message of messages) {
+    for (const ref of message.memory_refs ?? []) if (!refs.has(ref.id)) refs.set(ref.id, ref)
+  }
+  return [...refs.values()]
+}
+
+export function MemoryRefsHint({ refs }: { refs: MemoryRefInfo[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const label = refs.some((ref) => ref.skill_name) ? "参考了该技能的历史经验" : "参考了历史经验"
+  return (
+    <div className="blade-chat-memory-refs ml-1 w-full max-w-[680px]">
+      <button type="button" onClick={() => setExpanded((value) => !value)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[hsl(var(--primary)/0.22)] bg-[hsl(var(--primary)/0.07)] px-3 text-xs font-medium text-[hsl(var(--primary))]">
+        <BookOpen size={12} /><span>{label}（{refs.length}）</span><ChevronRight size={10} className={cn("transition-transform", expanded && "rotate-90")} />
+      </button>
+      {expanded ? <div className="mt-2 flex flex-col gap-2 rounded-xl border border-[hsl(var(--border)/0.8)] bg-[hsl(var(--muted)/0.28)] p-2.5">
+        {refs.map((ref) => <div key={ref.id} className="rounded-lg border border-[hsl(var(--border)/0.55)] bg-[hsl(var(--background)/0.72)] px-3 py-2.5 text-xs"><p className="line-clamp-2 break-words leading-5">{ref.content_preview}</p>{ref.skill_name ? <span className="mt-1 inline-flex text-[10px] text-[hsl(var(--primary))]">{ref.skill_name}</span> : null}</div>)}
+      </div> : null}
     </div>
   )
 }

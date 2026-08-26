@@ -22,6 +22,23 @@ function message(
 }
 
 describe("轻量消息筛选", () => {
+  it("展示本轮自动注入的记忆引用", () => {
+    const rows = buildLiteRows({
+      messages: [
+        message("user", "user-1", "继续做报告"),
+        message("assistant", "assistant-final", "已按上次偏好处理", {
+          memory_refs: [{ id: 7, content_preview: "用户偏好使用中文", skill_name: null }],
+        }),
+      ],
+      followup: null,
+    })
+    expect(rows).toContainEqual({
+      type: "memory-refs",
+      key: expect.stringMatching(/^memory-refs-/),
+      refs: [{ id: 7, content_preview: "用户偏好使用中文", skill_name: null }],
+    })
+  })
+
   it("旧轮次只插入已保存评分，不恢复 follow-up 内容", () => {
     const oldFeedback: ResultFeedback = {
       session_id: "s1",

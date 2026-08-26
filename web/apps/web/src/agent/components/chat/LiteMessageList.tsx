@@ -11,11 +11,9 @@ import { buildCitationsFromToolCalls, type CitationEntry } from "../../lib/citat
 import { useBladeClient } from "../../provider"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
-import {
-  chatErrorForDisplay,
-  type ResultFeedback as SavedResultFeedback,
-} from "@blade-hq/agent-client"
-import { useMessagePin } from "@blade-hq/agent-react"
+import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
+import { chatErrorForDisplay } from "@blade-hq/agent-client"
+import { collectMemoryRefs, MemoryRefsHint, useMessagePin } from "@blade-hq/agent-react"
 import { useChatStore, type AgentLoopInfo } from "../../stores/chat-store"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
@@ -52,6 +50,7 @@ type TextRow = {
    * 模式下 kb_search 的 [n] 角标只能停在纯文本，点不开、也 hover 不出来源。 */
   citations?: Record<number, CitationEntry>
 }
+type MemoryRefsRow = { type: "memory-refs"; key: string; refs: NonNullable<ChatMessage["memory_refs"]> }
 
 type FollowupRow = {
   type: "followup"
@@ -87,6 +86,7 @@ type ContextDividerRow = { type: "context-divider"; key: string }
 
 type LiteRow =
   | TextRow
+  | MemoryRefsRow
   | FollowupRow
   | HistoricalFeedbackRow
   | QuestionRow
@@ -146,10 +146,11 @@ export function buildLiteRows({
           ? "error"
           : null
       if (role) {
-        const text =
-          role === "user"
-            ? userMessageText(block.message)
-            : chatErrorForDisplay(messageText(block.message))
+        const text = role === "user"
+          ? userMessageText(block.message)
+          : role === "error"
+            ? chatErrorForDisplay(messageText(block.message))
+            : messageText(block.message)
         if (text) {
           row = {
             type: "text",
@@ -215,6 +216,11 @@ export function buildLiteRows({
           })
         }
       })
+      // 与完整 Chat/SDK 一致：记忆引用只展示根回合自身，子 Agent 的内部上下文不重复归因。
+      const memoryRefs = collectMemoryRefs(block.messages)
+      if (memoryRefs.length > 0) {
+        rows.push({ type: "memory-refs", key: `memory-refs-${block.key}`, refs: memoryRefs })
+      }
     }
 
     if (row) rows.push(row)
@@ -345,12 +351,14 @@ export function LiteMessageList({
           ? `${row.key}:${row.toolCall.status ?? ""}`
           : row.type === "tool-description"
             ? `${row.key}:${row.running ? 1 : 0}`
-            : row.type === "context"
-              ? `${row.key}:${row.context.context_revision}`
-              : row.type === "context-divider"
-                ? row.key
-              : row.type === "historical-feedback"
+              : row.type === "context"
+                ? `${row.key}:${row.context.context_revision}`
+                : row.type === "context-divider"
+                  ? row.key
+                  : row.type === "historical-feedback"
               ? `${row.key}:${row.feedback.updated_at}`
+              : row.type === "memory-refs"
+                ? `${row.key}:${row.refs.length}`
               : `${row.key}:${row.followup.suggestions.length}:${row.followup.final_artifacts?.length ?? 0}`,
     )
     .join("|")
@@ -455,6 +463,8 @@ export function LiteMessageList({
               >
                 {row.type === "text" ? (
                   <PlainTextMessage row={row} sessionId={sessionId} />
+                ) : row.type === "memory-refs" ? (
+                  <MemoryRefsHint refs={row.refs} />
                 ) : row.type === "question" ? (
                   <Suspense fallback={<QuestionLoading />}>
                     <QuestionBlock
