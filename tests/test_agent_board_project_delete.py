@@ -664,6 +664,9 @@ def test_list_project_sessions_uses_current_session_intent(tmp_path: Path) -> No
         biz_role_id="default",
     )
     engine.session_manager.update_intent("renamed-session", "新的对话名称")
+    expected_workspace_path = engine.session_manager.workspace_display_path(
+        "renamed-session"
+    )
 
     response = client.get(
         f"/api/agent-board/projects/{project.id}/sessions",
@@ -672,6 +675,7 @@ def test_list_project_sessions_uses_current_session_intent(tmp_path: Path) -> No
 
     assert response.status_code == 200
     assert response.json()[0]["label"] == "新的对话名称"
+    assert response.json()[0]["workspace_path"] == expected_workspace_path
 
 
 def test_remove_project_session_deletes_conversation_and_keeps_files(

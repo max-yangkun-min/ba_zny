@@ -1653,7 +1653,7 @@ class RegisterSessionRequest(BaseModel):
 async def list_project_sessions(
     project_id: int, user_id: str = Depends(get_current_user_id)
 ):
-    _get_project_or_404(project_id, user_id)
+    project = _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     engine = get_engine()
     user_db = get_user_db()
@@ -1672,7 +1672,21 @@ async def list_project_sessions(
         intent = (linked_session.intent or "").strip() if linked_session else ""
         if intent:
             data["label"] = intent
-        workspace_path = linked_session.workspace_path if linked_session else None
+        if linked_session:
+            try:
+                workspace_path = engine.session_manager.workspace_display_path(
+                    session.session_id
+                )
+            except Exception:
+                # A malformed task/workspace binding must not hide every
+                # conversation in the project list.
+                workspace_path = project.workspace_path
+        else:
+            workspace_path = None
+        # Project conversations run in the project's shared workspace.  Keep
+        # the effective session path in the list response so clients that build
+        # file references do not fall back to the standalone session directory.
+        data["workspace_path"] = workspace_path
         data["workspace_mode"] = (
             "git_worktree"
             if workspace_path

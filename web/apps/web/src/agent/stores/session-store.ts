@@ -178,7 +178,15 @@ function refreshSessionDetail(set: SessionSet, sessionId: string): void {
         sessions: state.sessions.some((s) => s.id === sessionId)
           ? state.sessions.map((s) =>
               s.id === sessionId
-                ? { ...s, status: detail.status, updated_at: detail.updated_at }
+                ? {
+                    ...s,
+                    status: detail.status,
+                    updated_at: detail.updated_at,
+                    // A detail request may have started before a project
+                    // binding and return the old standalone path. Keep an
+                    // already-authoritative project path from the store.
+                    workspace_path: s.workspace_path ?? detail.workspace_path,
+                  }
                 : s,
             )
           : [detail, ...state.sessions],
@@ -381,7 +389,14 @@ async function revalidateViewerSessions(existingSessions: SessionInfo[]): Promis
   const refreshed = await Promise.all(
     viewerSessions.map(async (session) => {
       try {
-        return await sessionsApi.getSession(session.id)
+        const refreshed = await sessionsApi.getSession(session.id)
+        return {
+          ...refreshed,
+          // Viewer details intentionally omit owner-only workspace paths. Keep
+          // project metadata hydrated by the project page across global refreshes.
+          workspace_path: session.workspace_path ?? refreshed.workspace_path,
+          viewer_role: refreshed.viewer_role ?? session.viewer_role,
+        }
       } catch (error) {
         if (isSessionAccessRevoked(error)) {
           return null
@@ -422,9 +437,32 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       }
       committedSessionListGeneration = generation
       const knownSessionIds = new Set(sessions.map((session) => session.id))
+      const currentViewerById = new Map(
+        currentState.sessions
+          .filter((session) => session.viewer_role === "viewer")
+          .map((session) => [session.id, session]),
+      )
+      // A project page can hydrate viewer metadata while this refresh is in
+      // flight. Keep the newer current-state path/role over the old snapshot.
+      const viewerSessionsWithCurrentMetadata = viewerSessions.map((session) => {
+        const current = currentViewerById.get(session.id)
+        return current
+          ? {
+              ...session,
+              workspace_path: current.workspace_path ?? session.workspace_path,
+              viewer_role: current.viewer_role ?? session.viewer_role,
+            }
+          : session
+      })
       const mergedSessions = [
         ...sessions,
-        ...viewerSessions.filter((session) => !knownSessionIds.has(session.id)),
+        ...viewerSessionsWithCurrentMetadata.filter((session) => !knownSessionIds.has(session.id)),
+        ...[...currentViewerById.values()].filter(
+          (session) =>
+            !knownSessionIds.has(session.id) &&
+            !sessionsBeforeRefresh.some((before) => before.id === session.id) &&
+            !viewerSessionsWithCurrentMetadata.some((candidate) => candidate.id === session.id),
+        ),
       ]
       const removedSessionIds = currentState.sessions
         .filter(

@@ -76,7 +76,7 @@ import {
   Users,
   X,
 } from "lucide-react"
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute, useSearch } from "wouter"
 import {
   FileTree,
@@ -94,6 +94,7 @@ import {
 import { factoryChatClassNames } from "@/components/layout/factory-chat-layout"
 import { projectRefetchInterval, shouldRefetchProjectOnCodeTab } from "./project-refresh"
 import { useRightPanelReveal } from "@/components/layout/use-right-panel-reveal"
+import { applyProjectSessionWorkspace } from "./project-session-workspace"
 import {
   buildProjectHomeStats,
   getRepositoryState,
@@ -135,6 +136,7 @@ interface AgentBoardSession {
   owner_user_id?: string | null
   owner_username?: string | null
   owner_display_name?: string | null
+  workspace_path?: string | null
 }
 
 interface AgentBoardBoardTask {
@@ -639,6 +641,7 @@ function ChatPanel({
 
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
   const patchSession = useSessionStore((s) => s.patchSession)
+  const upsertSession = useSessionStore((s) => s.upsertSession)
 
   const sessionsQuery = useQuery({
     queryKey: ["agent-board", "sessions", projectId],
@@ -823,6 +826,26 @@ function ChatPanel({
     if (!activeSession) return
     setActiveSession(activeSession.session_id)
   }, [activeSession, setActiveSession])
+  // The project list is authoritative immediately, while session detail is
+  // fetched asynchronously. Sync its workspace before the composer can
+  // handle a file drop, including when the detail request is transiently
+  // unavailable.
+  useLayoutEffect(() => {
+    applyProjectSessionWorkspace(
+      activeSession
+        ? {
+            ...activeSession,
+            viewer_role:
+              !activeSession.owner_user_id || activeSession.owner_user_id === currentUserId
+                ? "owner"
+                : "viewer",
+          }
+        : null,
+      patchSession,
+      (sessionId) => useSessionStore.getState().sessions.some((s) => s.id === sessionId),
+      upsertSession,
+    )
+  }, [activeSession, currentUserId, patchSession, upsertSession])
   useEffect(() => {
     if (!activeSession || activeSession.session_id !== activeSessionId || !effectiveShowLeftPanel) return
     const frame = window.requestAnimationFrame(() => {
@@ -891,6 +914,12 @@ function ChatPanel({
             .catch(() => undefined)
           throw error
         }
+        const targetProject = targetProjectId === projectId
+          ? project
+          : await queryClient.fetchQuery({
+              queryKey: ["agent-board", "project", targetProjectId],
+              queryFn: () => fetchProject(String(targetProjectId)),
+            }).catch(() => null)
         queryClient.setQueryData<AgentBoardSession[]>(["agent-board", "sessions", targetProjectId], (prev) => {
           const current = prev ?? []
           const newItem: AgentBoardSession = {
@@ -902,6 +931,7 @@ function ChatPanel({
             solution_id: solutionId,
             biz_role_id: bizRoleId,
             created_at: now,
+            workspace_path: targetProject?.workspace_path ?? null,
           }
           return [newItem, ...current.filter((s) => s.session_id !== sessionId)]
         })
