@@ -11,7 +11,7 @@ from typing import Any
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
-RunWorkflowFn = Callable[[str, ToolCallContext], Awaitable[ToolResult]]
+RunWorkflowFn = Callable[..., Awaitable[ToolResult]]
 ListWorkflowsFn = Callable[[str], list[dict[str, Any]]]
 
 
@@ -33,7 +33,14 @@ class WorkflowToolProvider:
                 ),
                 parameters={
                     "type": "object",
-                    "properties": {"name": {"type": "string", "description": "工作流名(与 / 菜单里一致)"}},
+                    "properties": {
+                        "name": {"type": "string", "description": "工作流名(与 / 菜单里一致)"},
+                        "inputs": {
+                            "type": "object",
+                            "additionalProperties": True,
+                            "description": "工作流声明的输入参数(键值对)。缺必填参数时工具会报错并列出参数名与说明,按提示补齐后重试。",
+                        },
+                    },
                     "required": ["name"],
                 },
             )
@@ -47,4 +54,5 @@ class WorkflowToolProvider:
         if not name:
             names = [w["name"] for w in self._list(context.session_id)]
             return ToolResult(output=f"name 必填。可用工作流: {', '.join(names) or '(无)'}", is_error=True)
-        return await self._run(name, context)
+        inputs = arguments.get("inputs")
+        return await self._run(name, context, inputs if isinstance(inputs, dict) else None)

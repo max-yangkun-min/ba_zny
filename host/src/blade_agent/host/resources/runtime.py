@@ -31,6 +31,7 @@ from .workflow import (
     WorkflowRuns,
     discover_workflows,
     parse_workflow_log_line,
+    read_flow_inputs,
 )
 
 logger = logging.getLogger(__name__)
@@ -166,7 +167,9 @@ class ResourceRuntime:
 
     # ------------------------------------------------------------ workflow
 
-    async def run_workflow(self, name: str, context: ToolCallContext) -> ToolResult:
+    async def run_workflow(
+        self, name: str, context: ToolCallContext, inputs: dict | None = None
+    ) -> ToolResult:
         session_id = context.session_id
         if self._is_daemon_session(session_id):
             # harness 的 cd 目标是沙盒容器约定路径(见 _display_path/CONTAINER_AGENT_HOME),
@@ -191,6 +194,32 @@ class ResourceRuntime:
         runtime = self._execution_runtime
         if not isinstance(runtime, CommandRunner):
             return ToolResult(output="当前运行时不支持执行工作流", is_error=True)
+
+        # 声明的输入参数:必填缺失在起跑前就报清楚(带说明),模型按提示补参重试;
+        # 值统一转字符串经 env(JSON 一坨)进沙盒,编译后的 main.py 起跑时灌进 ctx。
+        declared = read_flow_inputs(info.path)
+        provided = {k: str(v) for k, v in (inputs or {}).items() if isinstance(k, str)}
+        missing = [
+            item
+            for item in declared
+            if item.get("required")
+            and not str(item.get("default") or "")
+            and item["name"] not in provided
+        ]
+        if missing:
+            listing = "、".join(
+                f"{item['name']}({item.get('description') or '无说明'})" for item in missing
+            )
+            return ToolResult(
+                output=f"工作流「{name}」缺少必填输入: {listing}。请通过 inputs 参数提供后重试。",
+                is_error=True,
+            )
+        inputs_blob = json.dumps(provided, ensure_ascii=False) if (declared or provided) else ""
+        if len(inputs_blob.encode("utf-8")) > LIMITS.workflow_env_value_bytes:
+            return ToolResult(
+                output=f"工作流「{name}」输入过大(上限 {LIMITS.workflow_env_value_bytes} 字节)",
+                is_error=True,
+            )
 
         run = self.runs.start(session_id, name, context.tool_call_id)
         run.context = context  # fork 回调复用同一工具调用上下文
@@ -244,6 +273,8 @@ class ResourceRuntime:
             return ToolResult(output=f"工作流「{name}」快照失败: {exc}", is_error=True)
         display_dir = self._display_path(session_id) / "workflows" / snapshot.name
         env = {**self._env_for(session_id), "BLADE_WORKFLOW_RUN_ID": run.run_id}
+        if inputs_blob:
+            env["BLADE_WORKFLOW_INPUTS"] = inputs_blob
         # 快照目录进 PYTHONPATH 是为了 import harness;管理员/用户配置的 PYTHONPATH
         # 不能被顶掉——前置拼接(沙盒是 POSIX,分隔符固定 ":")
         configured = env.get("PYTHONPATH")

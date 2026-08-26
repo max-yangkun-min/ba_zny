@@ -139,6 +139,21 @@ def parse_workflow_log_line(line: str) -> dict | None:
     return {"event": "step", "step_id": step_id, "desc": desc.rstrip(), "kind": kind}
 
 
+def read_flow_inputs(workflow_dir: Path) -> list[dict]:
+    """读 flow.json 顶层 inputs 声明(有界、no-follow);缺失/坏文件按无声明处理。"""
+    raw = read_manifest_bytes(workflow_dir / "flow.json", LIMITS.workflow_manifest_bytes)
+    if raw is None:
+        return []
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return []
+    inputs = data.get("inputs") if isinstance(data, dict) else None
+    if not isinstance(inputs, list):
+        return []
+    return [item for item in inputs if isinstance(item, dict) and isinstance(item.get("name"), str)]
+
+
 @dataclass(frozen=True, slots=True)
 class WorkflowInfo:
     name: str
