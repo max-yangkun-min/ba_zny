@@ -153,18 +153,20 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
     return groupEntries(live.length > 0 ? live : entriesFromOutput(output))
   }, [run?.entries, output])
 
-  // 每个 step 组配它的子智能体卡:描述相同优先(编译器把同一 desc 同时打进
-  // wf.log 行与 fork description),失配按顺序兜底——分组与 fork 天然同序。
-  const groupLoops = useMemo(() => {
+  // 每个 step 组配它的子智能体卡:只按描述匹配(编译器把同一 desc 同时打进
+  // wf.log 行与 fork description),同描述并行步骤靠 findIndex 天然按序消费。
+  // 不做顺序兜底——command 步骤的 wf.log 行与 agent 步骤词表上无法区分,贪心
+  // 兜底会把后面 agent 步骤的卡错抢给 command 组;失配的 loop 统一在块尾渲染
+  // (事件打满上限/结果尾巴被截/描述超长截断时,卡不丢只是不嵌进对应组位)。
+  const { groupLoops, leftoverLoops } = useMemo(() => {
     const remaining = [...stepLoops]
-    return groups.map((group) => {
-      const byDesc = remaining.findIndex(
+    const assigned = groups.map((group) => {
+      const index = remaining.findIndex(
         (candidate) => candidate.info.description === (group.desc || group.stepId),
       )
-      const index = byDesc >= 0 ? byDesc : remaining.length > 0 && group.stepKind === "step" ? 0 : -1
-      if (index < 0) return null
-      return remaining.splice(index, 1)[0]
+      return index >= 0 ? remaining.splice(index, 1)[0] : null
     })
+    return { groupLoops: assigned, leftoverLoops: remaining }
   }, [groups, stepLoops])
 
   const status =
@@ -243,15 +245,14 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
               </div>
             )
           })}
-          {groups.length === 0 &&
-            stepLoops.map((step) => (
-              <AgentLoopBlock
-                key={step.loopName}
-                toolCall={synthToolCall(step.loopName, step.info)}
-                sessionId={sessionId}
-                defaultExpanded
-              />
-            ))}
+          {leftoverLoops.map((step) => (
+            <AgentLoopBlock
+              key={step.loopName}
+              toolCall={synthToolCall(step.loopName, step.info)}
+              sessionId={sessionId}
+              defaultExpanded
+            />
+          ))}
           {((!hasStepContent && output) || (status === "error" && output)) && (
             <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[hsl(var(--border))] px-3 py-2 font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]">
               {output}

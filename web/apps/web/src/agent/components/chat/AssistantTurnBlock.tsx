@@ -480,7 +480,10 @@ function AssistantTurnBlockBase({
     () =>
       allToolCalls.filter(
         (toolCall) =>
-          formatToolName(toolCall.name) !== "AskUserQuestion" && !isPlanUpdateTool(toolCall),
+          formatToolName(toolCall.name) !== "AskUserQuestion" &&
+          !isPlanUpdateTool(toolCall) &&
+          // 工作流运行由折叠区外的 WorkflowRunBlock 承载,折叠区内不再计入/展示
+          !isWorkflowRunToolName(toolCall.name),
       ),
     [allToolCalls],
   )
