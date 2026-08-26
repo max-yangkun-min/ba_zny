@@ -58,6 +58,32 @@ class DaemonInstanceRow(Base):
     last_seen_at = sa.Column(sa.Text, nullable=True)
 
 
+class SessionComputerRow(Base):
+    """会话可以操作哪些远程电脑。
+
+    与 ``session_runtime`` 的区别：那张表记的是会话住在哪台机器上（1:1，工作目录归属），
+    这张表记的是会话额外能伸手去操作哪些机器（1:N，不改变工作目录归属）。
+    停用写 ``enabled = False`` 而不是删行——前端勾选会来回切，软状态省掉删了再插，
+    也留下"这个会话用过哪些电脑"的痕迹。
+    """
+
+    __tablename__ = "session_computers"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("session_id", "daemon_id", name="pk_session_computers"),
+        sa.Index("idx_session_computers_session", "session_id"),
+        sa.Index("idx_session_computers_user", "user_id"),
+        sa.Index("idx_session_computers_daemon", "daemon_id"),
+    )
+
+    session_id = sa.Column(sa.Text, nullable=False)
+    daemon_id = sa.Column(sa.Text, nullable=False)
+    # 冗余存一份：校验隔离时不必先 join daemon_instances，用户注销时能一把删干净。
+    user_id = sa.Column(sa.Text, nullable=False)
+    enabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.true())
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
 class OAuthAccount(Base):
     __tablename__ = "oauth_accounts"
     __table_args__ = (

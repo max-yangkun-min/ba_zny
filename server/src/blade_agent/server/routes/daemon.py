@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from blade_agent.server import deps
 from blade_agent.server.daemon_store import DaemonStore
 from blade_agent.server.daemon_registry import DaemonDisconnected, DaemonRegistry, DaemonVersionError
+from blade_agent.server.session_computer_store import SessionComputerStore
 from blade_agent.server.auth_setup import authenticate_request
 
 router = APIRouter(prefix="/api/daemon", tags=["daemon"])
@@ -229,11 +230,14 @@ def delete_instance(
     user_id: str = Depends(deps.get_current_user_id),
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+    computer_store: SessionComputerStore = Depends(deps.get_session_computer_store),
 ) -> None:
     if registry.is_online(instance_id):
         raise HTTPException(409, "daemon 在线时不能删除，请先停止 daemon 进程")
     if not store.delete_instance(instance_id, user_id):
         raise HTTPException(404, "daemon instance not found")
+    # 会话对这台电脑的启用记录跟着一起走，别留下指向已删除电脑的行。
+    computer_store.delete_by_daemon(instance_id)
 
 
 @router.post("/instances/{instance_id}/runtime-inventory")
