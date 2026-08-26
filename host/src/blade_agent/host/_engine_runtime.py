@@ -27,13 +27,16 @@ from ._engine_helpers import build_sandbox_config, spawn_fork_agent
 from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
 from .sandbox import DockerSandboxProvider, SandboxCreateError, SandboxProvider
+from .skills.registry_url import normalized_registry_url, registry_enabled
 from .sandbox.daemon_provider import DaemonSandboxProvider
+from .tool_host.workflow import WorkflowToolProvider
 from .tool_host import (
     BashToolProvider,
     BuiltinToolProvider,
     FileToolProvider,
     ForkRequest,
     ForkToolProvider,
+    KnowledgeToolProvider,
     SearchToolProvider,
     SkillReadToolProvider,
     WebAccessConfig,
@@ -487,6 +490,21 @@ class EngineRuntimeMixin:
                 get_plan_tracker=self._get_plan_tracker,
             )
         )
+        # 知识库在 blade_hub 里，没接 Hub 的环境不注册：与其给一个必失败的工具，
+        # 不如让智能体从工具列表就知道这里没有知识库。
+        if registry_enabled():
+            self._tool_registry.register(
+                KnowledgeToolProvider(
+                    registry_token_resolver=self._resolve_session_registry_token,
+                    kb_scope_resolver=self._resolve_session_kb_scope,
+                    registry_url_provider=normalized_registry_url,
+                    citation_range_allocator=self.allocate_kb_citation_range,
+                )
+            )
+        # 工作流:主智能体前台跑已安装工作流(子智能体看不到,见 fork._child_registry_scope)
+        self._tool_registry.register(
+            WorkflowToolProvider(self._resources.run_workflow, self._resources.list_workflows)
+        )
         # 联网检索的两个工具由运行时配置决定有没有，见 apply_web_access_config()。
 
     def apply_web_access_config(self, config: WebAccessConfig) -> None:
@@ -670,6 +688,8 @@ class EngineRuntimeMixin:
                 "sandbox_agents_md_for_session",
                 None,
             ),
+            # 会话级 hook 同样约束子智能体(fork:Agent 与工作流步骤都走这里)
+            hook_runner_resolver=self._resources.hook_runner_for,
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:

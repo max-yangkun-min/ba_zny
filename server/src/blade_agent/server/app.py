@@ -38,6 +38,7 @@ from blade_agent.host.tool_host._document_reader_config import describe_document
 from blade_agent.services.license_client import close_license_client
 
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
+from .app_domain_guard import AppDomainOriginGuard
 from .auth_setup import close_auth, get_auth, load_auth_config, resolve_session_secret
 from .deps import (
     ensure_all_users_have_pat,
@@ -98,6 +99,7 @@ from .routes import (
     agent_board_git,
     app_cli,
     app_dev_templates,
+    resources,
     scenarios,
     sdk_auth,
     session_app_mirror,
@@ -286,6 +288,24 @@ async def _run_startup_archive_tmp_cleanup() -> None:
         logger.info("startup background archive tmp cleanup finished")
     except Exception:
         logger.debug("archive tmp cleanup in background failed (non-fatal)", exc_info=True)
+
+
+async def _run_startup_workflow_snapshot_reap() -> None:
+    """启动清扫所有会话的孤儿 .run-* 运行快照(可达 200MiB/个)。
+
+    对账触发的回收只覆盖之后还有活动的会话;运行中崩掉、此后只被保留/查看的
+    会话得靠这里,不然一会话一残留累积到显式删除才释放。
+    """
+    try:
+        engine = get_engine()
+        for info in engine.session_manager.index.list_all():
+            try:
+                await engine.resources.reap_orphan_snapshots(info.session_id)
+            except Exception:  # noqa: BLE001 — 单会话失败不拦其余
+                logger.debug("workflow snapshot reap failed: %s", info.session_id, exc_info=True)
+        logger.info("startup background workflow snapshot reap finished")
+    except Exception:
+        logger.debug("workflow snapshot reap in background failed (non-fatal)", exc_info=True)
 
 
 async def _run_startup_agent_board_recovery() -> None:
@@ -522,6 +542,14 @@ def create_app(
         _engine_for_daemon.skill_use_service.set_session_skill_sync(
             lambda sid: sync_session_skills_to_daemon(_engine_for_daemon, sid)
         )
+
+        # 账号对账装/卸插件会改会话技能树投影——daemon 会话的技能树在用户机器上,
+        # 不接这条同步,提示词已宣传的投影技能在远端并不存在,读 SKILL.md 即失败
+        async def _resource_changed_daemon_sync(sid: str, kind: str, name: str, action: str) -> None:
+            del kind, name, action
+            await sync_session_skills_to_daemon(_engine_for_daemon, sid)
+
+        _engine_for_daemon.resources.set_on_change(_resource_changed_daemon_sync)
     mark_startup_stage("socketio_setup")
 
     static_dir = Path(__file__).resolve().parent / "static"
@@ -612,6 +640,9 @@ def create_app(
         startup_archive_tmp_cleanup_task = asyncio.create_task(
             _run_startup_archive_tmp_cleanup()
         )
+        startup_workflow_snapshot_reap_task = asyncio.create_task(
+            _run_startup_workflow_snapshot_reap()
+        )
         startup_agent_board_recovery_task = asyncio.create_task(
             _run_startup_agent_board_recovery()
         )
@@ -687,6 +718,11 @@ def create_app(
             startup_archive_tmp_cleanup_task.cancel()
             try:
                 await startup_archive_tmp_cleanup_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            startup_workflow_snapshot_reap_task.cancel()
+            try:
+                await startup_workflow_snapshot_reap_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             startup_agent_board_recovery_task.cancel()
@@ -881,6 +917,7 @@ def create_app(
     app.include_router(session_browser.router)
     app.include_router(session_app_mirror.router)
     app.include_router(session_extra_info.router)
+    app.include_router(resources.router)
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
     app.include_router(user_profile.router)
@@ -983,4 +1020,8 @@ def create_app(
     # Store sio on the FastAPI app for access if needed
     app.state.sio = sio
 
-    return asgi_app  # type: ignore[return-value]
+    # 套在 Socket.IO 外面而不是 FastAPI 的 add_middleware:/socket.io/ 由 socketio.ASGIApp
+    # 直接分发、不经过 FastAPI 中间件,而它的 connect 同样接受 cookie 登录态。
+    # 应用子域页面发往平台主站的跨源请求(HTTP / WebSocket / Socket.IO)在这里剥掉 cookie,
+    # 只剩 bearer 一条路(见 app_domain_guard 模块说明)。
+    return AppDomainOriginGuard(asgi_app)  # type: ignore[return-value]

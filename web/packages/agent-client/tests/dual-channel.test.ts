@@ -1235,6 +1235,122 @@ describe("提问卡片的流式与历史一致性", () => {
     expect(historicalToolCall?.status).toBe(streamedToolCall?.status)
     expect(historicalToolCall?.result).toBe(streamedToolCall?.result)
   })
+
+  it.each([
+    ["缺少 question", { questions: [{ options: [{ label: "继续", description: "继续执行" }] }] }],
+    ["缺少 options", { questions: [{ question: "是否继续？" }] }],
+    [
+      "questions 中误放 option 对象",
+      { questions: [{ label: "继续", description: "继续执行" }] },
+    ],
+  ])("历史回放保留%s的原始参数和错误结果", async (_label, argumentsValue) => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const invalidResult = JSON.stringify({
+      error: "第 1 个问题缺少问题文本",
+      error_code: "invalid_questions",
+    })
+    const turns = projectHistory([
+      {
+        id: "invalid-assistant",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "invalid-call",
+              function: { name: toolName, arguments: JSON.stringify(argumentsValue) },
+            },
+          ],
+        },
+      },
+      {
+        id: "invalid-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "invalid-call",
+          content: invalidResult,
+          _error: true,
+        },
+      },
+    ] as never)
+    const toolCall = turns[0]?.tool_calls[0]
+    expect(turns).toHaveLength(1)
+    expect(toolCall?.status).toBe("error")
+    expect(toolCall?.arguments).toBe(JSON.stringify(argumentsValue))
+    expect(toolCall?.result).toBe(invalidResult)
+    expect(turns[0]?.blocks.some((block) => block.type === "tool_result")).toBe(true)
+  })
+
+  it("流式错误结果与非法历史提问都保留在同一个 assistant turn", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const invalidArguments = { questions: [{ label: "继续", description: "继续执行" }] }
+    const invalidResult = JSON.stringify({
+      error: "第 1 个问题缺少问题文本",
+      error_code: "invalid_questions",
+    })
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "invalid-stream" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "invalid-call",
+          function: { name: toolName, arguments: JSON.stringify(invalidArguments) },
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: {
+          loop_name: "root",
+          tool_call_id: "invalid-call",
+          content: invalidResult,
+        },
+      },
+    ])
+    const streamed = updates.find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "invalid-stream",
+    )
+    if (!streamed || streamed.kind !== "upsert") throw new Error("missing invalid streamed turn")
+
+    const historical = projectHistory([
+      {
+        id: "invalid-assistant",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "invalid-call",
+              function: { name: toolName, arguments: JSON.stringify(invalidArguments) },
+            },
+          ],
+        },
+      },
+      {
+        id: "invalid-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "invalid-call",
+          content: invalidResult,
+          _error: true,
+        },
+      },
+    ] as never)
+    const streamedToolCall = streamed.turn.tool_calls[0]
+    const historicalToolCall = historical[0]?.tool_calls[0]
+    expect(streamedToolCall?.status).toBe("error")
+    expect(streamedToolCall?.result).toBe(invalidResult)
+    expect(historicalToolCall?.status).toBe("error")
+    expect(historicalToolCall?.result).toBe(invalidResult)
+  })
 })
 
 describe("原生智能体运行时的双通道一致性", () => {

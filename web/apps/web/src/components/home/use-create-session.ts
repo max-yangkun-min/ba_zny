@@ -33,6 +33,8 @@ export interface CreateSessionParams {
   thinkingEnabled: boolean | undefined
   reasoningLevel: string | undefined
   onUploadProgress?: (progress: number) => void
+  /** 输入框里 @ 的知识库 id，随首条消息发给后端做预检索。 */
+  kbIds?: number[]
 }
 
 function createBladeFrontendSession(request: InternalCreateSessionRequest) {
@@ -89,6 +91,7 @@ export function useCreateSession() {
       thinkingEnabled,
       reasoningLevel,
       onUploadProgress,
+      kbIds,
     }: CreateSessionParams) => {
       // Prepare the destination route while the session and attachments are being
       // created. Otherwise the first navigation loads a lazy route under the
@@ -207,6 +210,7 @@ export function useCreateSession() {
           model: model || undefined,
           thinkingOverride: thinkingEnabled,
           reasoningLevel,
+          kbIds,
         })
       } catch (error) {
         console.error("[home] failed to create session", error)

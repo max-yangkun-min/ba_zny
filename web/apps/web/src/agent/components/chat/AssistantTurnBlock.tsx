@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
+import { buildCitationsFromToolCalls } from "../../lib/citations"
 import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "../../lib/chat"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
@@ -677,6 +678,7 @@ function AssistantTurnBlockBase({
             onAnswer={onAnswer}
             sessionStatus={sessionStatus}
             level={level}
+            turnToolCalls={turnToolCalls}
             showToolDetails
             hideAskUserQuestions
             hideMessageContentFor={finalMessage}
@@ -724,6 +726,7 @@ function AssistantTurnBlockBase({
             sessionId={sessionId}
             reasoning={undefined}
             className={customization?.classNames?.assistantText}
+            toolCalls={turnToolCalls}
           />
         </div>
       ) : null}
@@ -783,6 +786,9 @@ function PersistentAskUserQuestions({
   level: 1 | 2
   customization?: ChatViewCustomization
 }) {
+  const activeQuestionId = questions
+    .filter(({ toolCall }) => toolCall.status === "pending")
+    .at(-1)?.toolCall.id
   return questions.map(({ toolCall, turnBlocks }) =>
     customization?.components?.ToolCall ? (
       <customization.components.ToolCall
@@ -806,6 +812,7 @@ function PersistentAskUserQuestions({
         answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
         sessionId={sessionId}
         sessionStatus={sessionStatus}
+        isActiveQuestion={toolCall.id === activeQuestionId}
         level={level}
         turnBlocks={turnBlocks}
         customization={customization}
@@ -826,6 +833,7 @@ function AssistantMessages({
   hideAskUserQuestions,
   hideMessageContentFor,
   customization,
+  turnToolCalls,
 }: {
   messages: ChatMessage[]
   isStreaming: boolean
@@ -838,6 +846,8 @@ function AssistantMessages({
   hideAskUserQuestions?: boolean
   hideMessageContentFor?: ChatMessage | null
   customization?: ChatViewCustomization
+  /** 整轮（含子 Agent 循环）工具调用，透传给每一步的 AssistantMessageContent 接引用角标。 */
+  turnToolCalls?: ToolCallInfo[]
 }) {
   const isDeveloperMode = useRenderModeStore((state) => state.renderMode === "developer")
   const latestReasoningIndex = isStreaming
@@ -887,6 +897,7 @@ function AssistantMessages({
                     "text-xs leading-[22px]",
                     customization?.classNames?.assistantText,
                   )}
+                  toolCalls={turnToolCalls}
                 />
               ) : null}
 
@@ -1046,13 +1057,26 @@ function AssistantMessageContent({
   sessionId,
   reasoning,
   className,
+  toolCalls,
 }: {
   message: ChatMessage
   isStreaming: boolean
   sessionId: string
   reasoning?: string
   className?: string
+  /** 本轮（含子 Agent 循环）全部工具调用，用于把 kb_search 命中接到答案里的 [n] 角标上。
+   * 不传则退化成只用这条消息自己的 tool_calls（第二处调用点：折叠详情逐步展示，
+   * 那里天然就是"当前消息自己的调用"）。*/
+  toolCalls?: ToolCallInfo[]
 }) {
+  const effectiveToolCalls = toolCalls ?? message.tool_calls
+  // useMemo 而非每次渲染直接算：MarkdownContent 的 resolvedChildren/resolvedComponents
+  // 依赖 citations 的引用相等来跳过重算，流式渲染期间每帧算一个新对象会让那层
+  // memoization 形同虚设。
+  const citations = useMemo(
+    () => buildCitationsFromToolCalls(effectiveToolCalls),
+    [effectiveToolCalls],
+  )
   const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
   const text =
@@ -1103,6 +1127,7 @@ function AssistantMessageContent({
           messageId={message.entry_id}
           reasoning={reasoning}
           className={className}
+          citations={citations}
         />
       ) : null}
       {!text && reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
@@ -1116,12 +1141,14 @@ function AssistantText({
   messageId,
   reasoning,
   className,
+  citations,
 }: {
   text: string
   sessionId: string
   messageId?: string
   reasoning?: string
   className?: string
+  citations?: ReturnType<typeof buildCitationsFromToolCalls>
 }) {
   const sendMessage = useCallback(
     async (content: string) => {
@@ -1143,6 +1170,7 @@ function AssistantText({
           sessionId={sessionId}
           className="prose prose-invert chat-prose inline max-w-none [&_li>p]:inline [&_p:last-child]:inline"
           controls={{ code: true }}
+          citations={citations}
         >
           {text}
         </MarkdownContent>

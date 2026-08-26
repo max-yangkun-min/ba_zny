@@ -348,7 +348,7 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         entry.get("data", {}).get("contribution_name")
         for entry in engine.session_manager.history_store(source_id).entries()
         if entry.get("kind") == "context"
-    ] == ["agent-instructions", "skill-catalog", "runtime-context"]
+    ] == ["agent-instructions", "skill-catalog", "runtime-context", "workspace-context"]
 
     replay_id = engine.create_replay_session(source_id)
     next_state = await engine.run_replay_turn(replay_id, "历史提问")
@@ -370,6 +370,7 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         "agent-instructions",
         "skill-catalog",
         "runtime-context",
+        "workspace-context",
     ]
     assert "AUTONOMOUS REPLAY INSTRUCTIONS" in next(
         str(message.get("content"))
@@ -393,8 +394,10 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         "agent-instructions",
         "skill-catalog",
         "runtime-context",
+        "workspace-context",
     ]
     assert [turn.context_action for turn in history_contexts] == [
+        "published",
         "published",
         "published",
         "published",

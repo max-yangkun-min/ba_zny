@@ -17,8 +17,11 @@ from .html_render import (
 )
 
 
-def _json_error(message: str) -> ToolResult:
-    return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
+def _json_error(message: str, *, code: str = "tool_error") -> ToolResult:
+    return ToolResult(
+        output=json.dumps({"error": message, "error_code": code}, ensure_ascii=False),
+        is_error=True,
+    )
 
 
 def _repair_unescaped_string_quotes(value: str) -> str | None:
@@ -105,6 +108,8 @@ def _normalize_questions(questions: list[Any]) -> tuple[list[dict[str, Any]] | N
         raw_options = raw_question.get("options", [])
         if not isinstance(raw_options, list):
             return None, f"第 {question_index} 个问题的选项必须是数组"
+        if len(raw_options) < 2:
+            return None, f"第 {question_index} 个问题至少需要 2 个选项"
         if len(raw_options) > 4:
             return None, f"第 {question_index} 个问题最多支持 4 个选项"
 
@@ -196,9 +201,9 @@ class BuiltinToolProvider:
                             "description": "必须直接传数组，不要把数组序列化为 JSON 字符串。",
                             "minItems": 1,
                             "maxItems": 4,
-                            "items": {
-                                "type": "object",
-                                "properties": {
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
                                     "question": {
                                         "type": "string",
                                         "description": "问题文本",
@@ -217,9 +222,10 @@ class BuiltinToolProvider:
                                                 "description": {
                                                     "type": "string",
                                                     "description": "选项说明",
+                                                    },
                                                 },
-                                            },
-                                            "required": ["label", "description"],
+                                            "required": ["label"],
+                                            "additionalProperties": False,
                                         },
                                     },
                                     "multiSelect": {
@@ -228,10 +234,12 @@ class BuiltinToolProvider:
                                     },
                                 },
                                 "required": ["question", "options"],
+                                "additionalProperties": False,
                             },
-                        }
+                        },
                     },
-                    "required": ["description", "questions"],
+                    "required": ["questions"],
+                    "additionalProperties": False,
                 },
             ),
             ToolSpec(
@@ -302,15 +310,18 @@ class BuiltinToolProvider:
         if local_name == "AskUserQuestion":
             questions = _decode_questions(arguments.get("questions"))
             if questions is None:
-                return _json_error("questions 必须直接传 JSON 数组，不能传无法解析的字符串")
+                return _json_error(
+                    "questions 必须直接传 JSON 数组，不能传无法解析的字符串",
+                    code="invalid_questions",
+                )
             normalized_questions, error = _normalize_questions(questions)
             if normalized_questions is None:
-                return _json_error(error or "questions 格式不正确")
+                return _json_error(error or "questions 格式不正确", code="invalid_questions")
 
-            normalized_arguments = {
-                "description": str(arguments.get("description") or ""),
-                "questions": normalized_questions,
-            }
+            normalized_arguments: dict[str, Any] = {"questions": normalized_questions}
+            description = arguments.get("description")
+            if isinstance(description, str):
+                normalized_arguments["description"] = description
             pause = None
             if context.tool_call_id:
                 pause = {

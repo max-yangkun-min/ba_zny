@@ -16,6 +16,7 @@ provider 落盘到宿主侧文件（沙盒不可达），此处读取并连 <pro
 路由：
 
     GET  /api/sessions/{sid}/browser/health
+    POST /api/sessions/{sid}/browser/wake
     GET  /api/sessions/{sid}/browser/tabs
     POST /api/sessions/{sid}/browser/tabs
     POST /api/sessions/{sid}/browser/tabs/{tab_id}/{op}   (op: activate|reload|back|forward|navigate)
@@ -26,6 +27,7 @@ provider 落盘到宿主侧文件（沙盒不可达），此处读取并连 <pro
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from urllib.parse import parse_qsl, quote, urlencode
@@ -164,6 +166,37 @@ async def browser_health(
     # 真正该唤醒 Chrome 的时机是面板实际打开后：/tabs 轮询、/stream 镜像流
     # 两个 browserd 端点本身就无条件 ensureChrome，天然只在用户点开面板时触发。
     return await _proxy_browser(session_id, user_id, "GET", "/health")
+
+
+@router.post("/api/sessions/{session_id}/browser/wake")
+async def wake_browser(
+    session_id: str, user_id: str = Depends(get_current_user_id)
+) -> Response:
+    """用户点"重新连接"时的显式唤醒。
+
+    休眠之后 browserd 所在的持久容器已被 reaper 停掉，本模块其余端点（health/
+    tabs/stream）都只是读宿主侧端口文件转发请求，从不触碰容器生命周期——正常
+    情况下容器靠智能体下一次沙盒工具调用触发的 self-heal 唤醒（见
+    _engine_runtime.py 的 warmup_user_sandbox，socket connect / chat 发送各接了
+    一条）。但用户停在浏览器面板上、既没刷新页面也没跟智能体说话时，没有任何
+    路径会重新拉起它，"重新连接"点了也没用，只会一直拿到 410。这里复用同一套
+    warmup，给用户的显式点击接上真正会拉起容器的动作。
+    """
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    if user_id:
+        from blade_agent.server.deps import get_sandbox_port_pool
+
+        try:
+            bindings = await asyncio.to_thread(
+                get_sandbox_port_pool().ensure_user_block, user_id
+            )
+            await engine.warmup_user_sandbox(
+                user_id, source="browser:reconnect", port_bindings=bindings
+            )
+        except Exception:
+            logger.warning("浏览器唤醒失败 session=%s user=%s", session_id, user_id, exc_info=True)
+    return Response(status_code=204)
 
 
 @router.get("/api/sessions/{session_id}/browser/tabs")

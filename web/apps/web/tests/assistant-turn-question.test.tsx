@@ -88,6 +88,43 @@ function renderFileWrite(isStreaming: boolean) {
 }
 
 describe("AssistantTurnBlock AskUserQuestion", () => {
+  it("历史中的非法提问保留错误详情而不丢失整条 assistant 消息", () => {
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <AssistantTurnBlock
+          turnKey="invalid-turn"
+          sessionId="session-1"
+          messages={[
+            {
+              role: "assistant",
+              content: "我准备确认上线方式。",
+              status: "completed",
+              tool_calls: [
+                {
+                  id: "invalid-ask",
+                  name: "AskUserQuestion",
+                  arguments: JSON.stringify({
+                    questions: [{ label: "继续", description: "继续执行" }],
+                  }),
+                  result: JSON.stringify({
+                    error: "第 1 个问题缺少问题文本",
+                    error_code: "invalid_questions",
+                  }),
+                  status: "error",
+                },
+              ],
+            },
+          ]}
+          isStreaming={false}
+          sessionStatus="completed"
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(html).toContain("我准备确认上线方式。")
+    expect(html).toContain("第 1 个问题缺少问题文本")
+  })
+
   it("流式生成和生成停止后都保持展示题卡", () => {
     const streaming = renderQuestion({
       isStreaming: true,

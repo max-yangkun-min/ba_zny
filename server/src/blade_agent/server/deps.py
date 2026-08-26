@@ -335,6 +335,10 @@ def init_deps(
     from .model_runtime import apply_runtime_model_settings
 
     apply_runtime_model_settings(engine, model_settings, catalog)
+    # AccountSync 的持久 PAT 解析属于 Server 凭据体系,组合层注入,Host 不反向依赖 Server
+    engine.set_account_pat_resolver(
+        lambda user_id: get_registry_pat_for_user_async(user_id)
+    )
     mark_stage("engine_construct")
     engine._pending_user_message_drainer = lambda sid: lambda: drain_pending_user_messages(sid)
     runtime_env_store = RuntimeEnvStore()

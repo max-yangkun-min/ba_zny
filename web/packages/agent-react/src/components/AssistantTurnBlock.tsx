@@ -362,6 +362,7 @@ export function AssistantTurnBlock({
       (toolCall) => formatToolName(toolCall.name) === "AskUserQuestion",
     ),
   )
+  const activeQuestionId = questionToolCalls.filter((toolCall) => toolCall.status === "pending").at(-1)?.id
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
     () => (isStreaming || hasActionableToolCall ? "detail" : "compact"),
   )
@@ -548,6 +549,7 @@ export function AssistantTurnBlock({
           onAnswer={onAnswer}
           answered={sessionStatus !== "waiting_for_input"}
           sessionStatus={sessionStatus}
+          isActiveQuestion={toolCall.id === activeQuestionId}
           renderer={toolCallRenderer}
         />
       ))}

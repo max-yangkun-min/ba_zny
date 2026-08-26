@@ -577,6 +577,7 @@ export class AgentSocket {
   private readonly deliveredBridgeKeys = new Set<string>()
   private readonly pendingReplayMessages = new Map<string, MessageContent>()
   private readonly pendingReplayModes = new Map<string, string | undefined>()
+  private readonly pendingReplayKbIds = new Map<string, number[] | undefined>()
   private readonly oomNotifiedKeys = new Set<string>()
   private readonly browserRevealedToolCalls = new Set<string>()
   private readonly computerMirrorRevealedToolCalls = new Set<string>()
@@ -1029,8 +1030,10 @@ export class AgentSocket {
         const keepReplay = !window.confirm("即将转入自主模式，是否继续？")
         const message = this.pendingReplayMessages.get(sessionId) ?? data.actual_message ?? ""
         const mode = this.pendingReplayModes.get(sessionId)
+        const kbIds = this.pendingReplayKbIds.get(sessionId)
         this.pendingReplayMessages.delete(sessionId)
         this.pendingReplayModes.delete(sessionId)
+        this.pendingReplayKbIds.delete(sessionId)
         this.socket.emit(
           "chat:send",
           {
@@ -1039,6 +1042,7 @@ export class AgentSocket {
             mode,
             client_request_id: this.pendingChatRequestIds.get(sessionId),
             replay_decision: keepReplay ? "keep_replay" : "continue_replay",
+            kb_ids: kbIds,
           },
           (response: { status: string; message?: string | null }) => {
             if (response.status === "accepted") return
@@ -1884,6 +1888,8 @@ export class AgentSocket {
         deprecate_entry_ids: string[]
       }
       replay_decision?: "keep_replay" | "continue_replay"
+      /** 用户 @ 的知识库；后端据此预检索并限定本轮 kb_search 的默认范围。 */
+      kbIds?: number[]
     },
   ): Promise<boolean> {
     this._ensureConnected()
@@ -1927,6 +1933,7 @@ export class AgentSocket {
     if (!extras?.replay_decision) {
       this.pendingReplayMessages.set(sessionId, message)
       this.pendingReplayModes.set(sessionId, mode)
+      this.pendingReplayKbIds.set(sessionId, extras?.kbIds)
     }
     const payload = {
       session_id: sessionId,
@@ -1939,6 +1946,7 @@ export class AgentSocket {
       reasoning_level: extras?.reasoningLevel,
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
+      kb_ids: extras?.kbIds && extras.kbIds.length > 0 ? extras.kbIds : undefined,
     }
     try {
       if (this._shouldWaitForJoinBeforeSend(sessionId)) {

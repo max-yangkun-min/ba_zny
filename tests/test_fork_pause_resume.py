@@ -155,7 +155,15 @@ def _ask_call(tool_call_id: str) -> dict[str, Any]:
                     "name": "AskUserQuestion",
                     "arguments": json.dumps(
                         {
-                            "questions": [{"question": "订单编号是什么？"}],
+                            "questions": [
+                                {
+                                    "question": "订单编号是什么？",
+                                    "options": [
+                                        {"label": "A-001", "description": "使用订单 A-001"},
+                                        {"label": "其他", "description": "提供其他订单编号"},
+                                    ],
+                                }
+                            ],
                         },
                         ensure_ascii=False,
                     ),
@@ -426,7 +434,8 @@ async def test_fork_pause_resume_completes_child_then_parent(
         "agent-instructions",
         "skill-catalog",
         "runtime-context",
-        "runtime-context",
+        "workspace-context",
+        "workspace-context",
     ]
     assert {entry.get("loop_name") for entry in durable_contexts} == {"root"}
     context_events = [event for event in handler.events if event.type == "context:entry"]
@@ -436,7 +445,8 @@ async def test_fork_pause_resume_completes_child_then_parent(
         "agent-instructions",
         "skill-catalog",
         "runtime-context",
-        "runtime-context",
+        "workspace-context",
+        "workspace-context",
     ]
     assert {event.payload.get("loop_name") for event in context_events} == {"root"}
     assert any(
@@ -896,7 +906,7 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
         "skill-catalog",
         "runtime-context",
     ]
-    assert context_names[3:] == ["agent-instructions", "runtime-context"]
+    assert context_names[3:] == ["workspace-context", "agent-instructions", "workspace-context"]
     instruction_context_messages = [
         message
         for message in llm.complete_calls[2]
@@ -910,7 +920,7 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
     assert [
         event.payload["entry"]["data"]["contribution_name"]
         for event in changed_events
-    ] == ["agent-instructions", "runtime-context"]
+    ] == ["agent-instructions", "workspace-context"]
     assert {
         event.payload["entry"]["data"]["action"] for event in changed_events
     } == {"published"}

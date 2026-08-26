@@ -144,6 +144,7 @@ class ForkToolProvider:
             else set(self._include_providers)
         )
         include.discard(self.name)
+        include.discard("workflow")  # 工作流只能由主智能体前台触发
         exclude = set(self._exclude_tools)
         exclude.update(
             runtime_name

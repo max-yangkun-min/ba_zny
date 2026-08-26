@@ -14,6 +14,7 @@ from blade_agent.server.routes import session_port_proxy
 
 def _make_request(
     *,
+    method: str = "GET",
     path: str = "/",
     query: str = "",
     headers: dict[str, str] | None = None,
@@ -24,7 +25,7 @@ def _make_request(
     raw = [(k.lower().encode(), v.encode()) for k, v in hdrs.items()]
     scope = {
         "type": "http",
-        "method": "GET",
+        "method": method,
         "scheme": scheme,
         "path": path,
         "raw_path": path.encode(),
@@ -34,6 +35,69 @@ def _make_request(
         "client": ("1.2.3.4", 0),
     }
     return Request(scope)
+
+
+@pytest.mark.asyncio
+async def test_forward_http_does_not_add_body_to_bodyless_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeClient:
+        def build_request(
+            self, request_method: str, url: str, **kwargs
+        ) -> httpx.Request:
+            captured["method"] = request_method
+            captured["content"] = kwargs.get("content")
+            return httpx.Request(request_method, url)
+
+        async def send(self, request: httpx.Request, *, stream: bool) -> httpx.Response:
+            return httpx.Response(200, content=b"ok", request=request)
+
+    monkeypatch.setattr(session_port_proxy, "_client", FakeClient())
+
+    response = await session_port_proxy._forward_http(
+        _make_request(method="GET"), 3000, "api/health"
+    )
+
+    assert response.status_code == 200
+    assert captured == {"method": "GET", "content": None}
+
+
+@pytest.mark.parametrize(
+    "method,headers",
+    [
+        ("GET", {"content-length": "5"}),
+        ("HEAD", {"transfer-encoding": "chunked"}),
+        ("POST", {"content-length": "5"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_forward_http_streams_request_when_body_is_present(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    headers: dict[str, str],
+) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeClient:
+        def build_request(
+            self, request_method: str, url: str, **kwargs
+        ) -> httpx.Request:
+            captured["content"] = kwargs.get("content")
+            return httpx.Request(request_method, url)
+
+        async def send(self, request: httpx.Request, *, stream: bool) -> httpx.Response:
+            return httpx.Response(200, content=b"ok", request=request)
+
+    monkeypatch.setattr(session_port_proxy, "_client", FakeClient())
+
+    response = await session_port_proxy._forward_http(
+        _make_request(method=method, headers=headers), 3000, "api/items"
+    )
+
+    assert response.status_code == 200
+    assert captured["content"] is not None
 
 
 def _auth(user_id: str = "user-1") -> AuthenticatedUser:
@@ -315,6 +379,8 @@ def test_response_headers_strip_platform_set_cookie(
             ("set-cookie", "theme=dark; Path=/"),
             ("set-cookie", "blade_session=bad; Path=/"),
             ("set-cookie", "cart=42; Path=/"),
+            ("set-cookie", "sid=x; Domain=example.com; Path=/"),
+            ("set-cookie", "sid2=y; Path=/; domain=.example.com"),
         ]
     )
 
@@ -366,7 +432,10 @@ def test_login_challenge_shows_page_with_login_button_for_browser() -> None:
     assert ">授权</a>" in body
 
 
-def test_login_challenge_auto_triggers_login_once_for_app_subdomain() -> None:
+def test_login_challenge_auto_triggers_login_once_for_app_subdomain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.ba.test")
     request = _make_request(
         host="21000-2026-0820-0853-ghto0vmq-test.app.ba.test",
         headers={"accept": "text/html"},
@@ -380,7 +449,9 @@ def test_login_challenge_auto_triggers_login_once_for_app_subdomain() -> None:
     assert resp.status_code == 401
     body = resp.body.decode()
     assert 'id="login-link" href="/api/auth/login?next=' in body
-    frame_branch = "if(window.self!==window.top){link.target='_blank';link.rel='noopener';return;}"
+    frame_branch = (
+        "if(window.self!==window.top){link.target='_blank';link.rel='noopener';return;}"
+    )
     assert frame_branch in body
     assert body.index(frame_branch) < body.index("sessionStorage.setItem(key,'1')")
     assert "sessionStorage.setItem(key,'1')" in body
@@ -389,7 +460,10 @@ def test_login_challenge_auto_triggers_login_once_for_app_subdomain() -> None:
     assert "http%3A%2F%2F21000-2026-0820-0853-ghto0vmq-test.app.ba.test%2F" in body
 
 
-def test_login_challenge_preserves_external_port_in_relative_login_next() -> None:
+def test_login_challenge_preserves_external_port_in_relative_login_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost:81")
     request = _make_request(
         host="my-app-k3m9x2ab.app.localhost:81",
         headers={"accept": "text/html"},
@@ -525,6 +599,7 @@ async def test_proxy_gate_browser_unauth_keeps_app_subdomain_login_relative(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch_gate_auth(monkeypatch, ok=False)
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.ba.test")
     request = _make_request(
         host="21000-session-test.app.ba.test", headers={"accept": "text/html"}
     )
@@ -549,3 +624,16 @@ async def test_proxy_gate_api_unauth_raises_401(
     with pytest.raises(HTTPException) as exc_info:
         await session_port_proxy._proxy_gate(request, "http://x/")
     assert exc_info.value.status_code == 401
+
+
+def test_login_challenge_treats_published_domain_as_app_subdomain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 发布域和预览域分开配置时,发布域下的子域同样按"应用页面"处理(自动触发登录)
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "apps.example.com")
+    monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "https://example.site")
+    request = _make_request(
+        host="my-app-k3m9x2ab.example.site", headers={"accept": "text/html"}
+    )
+    resp = session_port_proxy._login_challenge(request, "https://my-app-k3m9x2ab.example.site/")
+    assert "window.location.replace(link.href)" in resp.body.decode()

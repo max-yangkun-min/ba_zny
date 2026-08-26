@@ -275,4 +275,21 @@ describe("开发者模式消息块", () => {
     expect(detailsWithSummary(html, "提问 · 已完成")?.open).toBe(false)
     expect(detailsWithSummary(html, "读取文件")?.open).toBe(false)
   })
+
+  it("暂停投影中尚未补齐工具状态的提问也默认展开", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        status: "paused",
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "ask-pending", tool_name: "AskUserQuestion" }],
+        tool_calls: [{
+          id: "ask-pending",
+          tool_name: "AskUserQuestion",
+          display_name: "AskUserQuestion",
+          arguments: JSON.stringify({ questions: [{ question: "请选择", options: [{ label: "确定" }] }] }),
+          status: "pending",
+        }],
+      }),
+    ])
+    expect(detailsWithSummary(html, "提问 · 等待回答")?.open).toBe(true)
+  })
 })

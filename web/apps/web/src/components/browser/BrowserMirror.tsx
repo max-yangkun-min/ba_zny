@@ -536,6 +536,25 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     setReconnectGen((generation) => generation + 1)
   }
 
+  // 休眠画面"重新连接"按钮专用：休眠是容器被 reaper 停掉+打了休眠标记，本组件
+  // 其余请求全是"读端口文件转发"的代理层，从不触碰容器生命周期——不管本地状态
+  // 怎么重置、WS 怎么重连，只要后端那个休眠标记还在就一律还是 410。真正会把
+  // 容器拉起来的只有智能体下一次沙盒工具调用触发的 warmup（chat 发送/socket
+  // connect 两条路径，见 _engine_runtime.py 的 warmup_user_sandbox），用户停在
+  // 这个面板上、既没刷新页面也没跟智能体说话时两条都不会触发，"重新连接"点了
+  // 也没用。这里先等一次显式唤醒（POST /browser/wake，复用同一套 warmup）完成
+  // 再重连——不等的话 WS 第一次重连大概率还是撞上没来得及起来的容器，命中 410
+  // 后 onclose 里的健康检查会立刻把状态标回休眠、顺带取消掉退避重试定时器，
+  // 跟没点一样。
+  const wakeBrowser = async () => {
+    try {
+      await browserApi(sessionId, "POST", "/wake")
+    } catch {
+      // 唤醒尽力而为，失败也继续走下面的重连——原有的休眠/不可用探测会收尾
+    }
+    reconnectBrowser()
+  }
+
   // 休眠期间 /tabs 轮询和 WS 重连两个 effect 都按住不跑（避免对着真死掉的浏览器
   // 空转），但这样一来前端就没有任何机制感知"后端其实已经自愈了"——智能体只要
   // 再发起一次工具调用，后端就会重新拉起 browserd 并清掉休眠标记，用户这边却
@@ -1575,7 +1594,9 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             <span>长时间未使用的浏览器已自动关闭。智能体再次使用后，可以重新连接。</span>
             <button
               type="button"
-              onClick={reconnectBrowser}
+              onClick={() => {
+                void wakeBrowser()
+              }}
               style={{ ...toolBtn, borderColor: "#6e7681", color: "#f0f3f6" }}
             >
               重新连接

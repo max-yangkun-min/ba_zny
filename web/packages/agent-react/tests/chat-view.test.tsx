@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { AgentSession, type ResultFeedbackReason } from "@blade-hq/agent-client"
 import { ChatView } from "../src/components/ChatView"
-import { ToolCallBlock } from "../src/components/ToolCallBlock"
+import { resolveAskQuestionState, ToolCallBlock } from "../src/components/ToolCallBlock"
 import { makeFakeClient, makeTurn, renderWithClient } from "./helpers"
 
 describe("ChatView", () => {
@@ -283,6 +283,26 @@ describe("ChatView", () => {
 })
 
 describe("AskUserQuestion", () => {
+  it("暂停会话中的 pending 提问可作答", () => {
+    expect(
+      resolveAskQuestionState({
+        toolStatus: "pending",
+        hasAnswerData: false,
+        fallbackAwaiting: true,
+      }),
+    ).toEqual({ awaitingAnswer: true, answered: false })
+  })
+
+  it("非当前 pending 提问不会因会话等待输入而可作答", () => {
+    expect(
+      resolveAskQuestionState({
+        toolStatus: "pending",
+        hasAnswerData: false,
+        fallbackAwaiting: false,
+      }),
+    ).toEqual({ awaitingAnswer: false, answered: false })
+  })
+
   it("工具仍在等待回答时不受陈旧会话状态影响", () => {
     const onAnswer = vi.fn()
     render(

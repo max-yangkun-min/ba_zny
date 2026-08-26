@@ -17,6 +17,7 @@ import {
   AskUserQuestionBlock,
   type AskUserAnswerData,
   parseAskUserQuestion,
+  parseAskUserQuestionError,
 } from "./AskUserQuestionBlock"
 import {
   extractToolFilePath,
@@ -96,6 +97,7 @@ interface Props {
   answerData?: AskUserAnswerData
   sessionId?: string
   sessionStatus?: string
+  isActiveQuestion?: boolean
   level?: 1 | 2
   turnBlocks?: ContentBlock[]
   reasoning?: string
@@ -183,12 +185,17 @@ export function resolveAskQuestionState({
   toolStatus,
   hasAnswerData,
   fallbackAnswered,
+  fallbackAwaiting,
 }: {
   toolStatus: ToolCallInfo["status"]
   hasAnswerData: boolean
   fallbackAnswered?: boolean
+  fallbackAwaiting?: boolean
 }) {
-  const awaitingAnswer = !hasAnswerData && toolStatus === "awaiting_answer"
+  const awaitingAnswer = !hasAnswerData && (
+    toolStatus === "awaiting_answer" ||
+    (toolStatus === "pending" && fallbackAwaiting === true)
+  )
   return {
     awaitingAnswer,
     answered:
@@ -208,6 +215,7 @@ export function ToolCallBlock({
   answerData,
   sessionId: providedSessionId,
   sessionStatus,
+  isActiveQuestion,
   level = 1,
   turnBlocks,
   reasoning,
@@ -250,6 +258,9 @@ export function ToolCallBlock({
       toolStatus: toolCall.status,
       hasAnswerData: Boolean(resolvedAnswerData),
       fallbackAnswered: resolvedAnswered,
+      fallbackAwaiting:
+        isActiveQuestion === true &&
+        (resolvedSessionStatus === "paused" || resolvedSessionStatus === "waiting_for_input"),
     })
     const canAnswer = questionState.awaitingAnswer && Boolean(resolvedOnAnswer)
     if (askData) {
@@ -276,12 +287,22 @@ export function ToolCallBlock({
       )
     }
     if (toolCall.status === "error") {
+      const errorDetail = parseAskUserQuestionError(
+        typeof toolCall.result === "string" ? toolCall.result : null,
+      )
       return (
         <div className="ml-4 max-w-lg rounded-xl border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] p-4 text-sm text-[hsl(var(--foreground))]">
           <div className="font-semibold">这次提问未能生成</div>
           <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-            提问选项的格式不正确，当前没有等待你回答。请让智能体重新提问。
+            {errorDetail?.message ??
+              "提问选项的格式不正确，当前没有等待你回答。请让智能体重新提问。"}
           </div>
+          {errorDetail?.detail ? (
+            <details className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
+              <summary className="cursor-pointer">查看具体原因</summary>
+              <div className="mt-1 break-words font-mono">{errorDetail.detail}</div>
+            </details>
+          ) : null}
         </div>
       )
     }

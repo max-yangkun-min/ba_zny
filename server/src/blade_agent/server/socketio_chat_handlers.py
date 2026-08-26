@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 import weakref
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import socketio
 
@@ -47,6 +48,7 @@ from blade_agent.server.routes.app_cli import (
     write_app_context,
 )
 from blade_agent.server.routes._agent_board_bootstrap import rename_unnamed_project
+from blade_agent.server.knowledge_context import build_knowledge_turn_note
 from blade_agent.server.socket_schemas import ChatSend
 from blade_agent.server import socketio_handlers
 from blade_agent.server.socketio_handlers import (
@@ -391,6 +393,10 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         replay_decision = data.get("replay_decision")
         runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
         app_context = data.get("app_context")
+        raw_kb_ids = data.get("kb_ids")
+        kb_ids: list[int] = (
+            list(dict.fromkeys(raw_kb_ids)) if isinstance(raw_kb_ids, list) else []
+        )
         # chat:send 校验失败的 system:error 一律带上 session_id（即使是空串/非串原值），
         # 让 SDK 端能按 session_id 精确路由到发起者，避免多流并发时归属不明被丢弃或广播。
         err_sid = session_id if isinstance(session_id, str) else ""
@@ -991,6 +997,24 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     else:
                         message = f"{runtime_prefix}{message}"
                     chat_kwargs["display_message"] = display_message
+                if kb_ids and not has_resume_payload:
+                    # 用户 @ 了知识库：先用原话预检索，结果连同使用说明前置在消息前；
+                    # 用户看到的仍是原话（display_message）。
+                    kb_started = time.monotonic()
+                    kb_note = await build_knowledge_turn_note(
+                        kb_ids=kb_ids,
+                        message=display_message,
+                        registry_token=chat_kwargs["registry_token"],
+                    )
+                    kb_prefix = f"{kb_note}\n\n"
+                    if isinstance(message, list):
+                        message = [{"type": "text", "text": kb_prefix}, *message]
+                    else:
+                        message = f"{kb_prefix}{message}"
+                    chat_kwargs["display_message"] = display_message
+                    run_prestep_timing["kb_presearch_ms"] = (
+                        time.monotonic() - kb_started
+                    ) * 1000.0
                 if isinstance(thinking_override, bool):
                     chat_kwargs["thinking_override"] = thinking_override
                 if isinstance(reasoning_level, str):
@@ -1014,13 +1038,25 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         store.set(session_id, cleaned_runtime_env)
                     else:
                         store.clear(session_id)
-                try:
-                    await engine._chat(
-                        session_id,
-                        message,
-                        _operation_reserved=True,
-                        **chat_kwargs,
+                # 本轮 kb_search 的默认范围：新消息按 kb_ids 设置（空则清掉），
+                # 续跑（AskUser 作答）沿用上一条消息的范围。
+                scoped_kb = getattr(engine, "scoped_knowledge_bases", None)
+                kb_scope: contextlib.AbstractContextManager[None] = (
+                    cast(
+                        "contextlib.AbstractContextManager[None]",
+                        scoped_kb(session_id, kb_ids, resume=has_resume_payload),
                     )
+                    if callable(scoped_kb)
+                    else contextlib.nullcontext()
+                )
+                try:
+                    with kb_scope:
+                        await engine._chat(
+                            session_id,
+                            message,
+                            _operation_reserved=True,
+                            **chat_kwargs,
+                        )
                 finally:
                     if store is not None:
                         store.clear(session_id)

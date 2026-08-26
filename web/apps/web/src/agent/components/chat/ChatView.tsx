@@ -156,6 +156,7 @@ export function ChatView({
         model: options?.model || undefined,
         thinkingOverride: options?.thinkingOverride,
         reasoningLevel: options?.reasoningLevel,
+        kbIds: options?.kbIds,
       })
     },
     [send],

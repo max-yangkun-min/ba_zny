@@ -23,6 +23,7 @@ BUILTIN_PROVIDERS = frozenset(
         "fork",
         "search",
         "webfetch",
+        "knowledge",
         "workspace",
     }
 )

@@ -118,7 +118,21 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
                             "name": "AskUserQuestion",
                             "arguments": json.dumps(
                                 {
-                                    "questions": [{"question": "订单编号是什么？"}],
+                                    "questions": [
+                                        {
+                                            "question": "订单编号是什么？",
+                                            "options": [
+                                                {
+                                                    "label": "A-001",
+                                                    "description": "使用订单 A-001",
+                                                },
+                                                {
+                                                    "label": "其他",
+                                                    "description": "提供其他订单编号",
+                                                },
+                                            ],
+                                        }
+                                    ],
                                 },
                                 ensure_ascii=False,
                             ),

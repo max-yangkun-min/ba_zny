@@ -137,7 +137,7 @@ def build_date_reminder(today: date) -> str:
     return _DATE_REMINDER_TEMPLATE.format(date=today.strftime("%Y-%m-%d"))
 
 
-def _render_runtime_snapshot(context: AssembleContext) -> str:
+def _render_workspace_snapshot(context: AssembleContext) -> str:
     from blade_agent.host.prompting.builtin.workspace import (
         build_cwd_info,
         build_workspace_tree_reminder,
@@ -150,18 +150,37 @@ def _render_runtime_snapshot(context: AssembleContext) -> str:
             path_namespace=context.workspace.path_namespace,
         ),
         build_workspace_tree_reminder(context.workspace_tree),
-        _render_runtime_environment(context),
         build_env_keys_hint(context.env_keys),
         build_date_reminder(context.current_date),
     )
     return "\n\n".join(part.strip() for part in parts if part and part.strip())
 
 
+def _render_workspace_context(context: AssembleContext) -> Present | Absent | Unavailable:
+    try:
+        content = _render_workspace_snapshot(context)
+    except Exception:
+        return Unavailable(error_code="workspace-context-render-failed")
+    if not content:
+        return Absent()
+    return Present(
+        ContextValue(
+            content=content,
+            source=ContextSource(
+                kind="workspace-context",
+                form="snapshot",
+                key="session-workspace",
+            ),
+            display={"title": "当前工作环境"},
+        )
+    )
+
+
 def render_runtime_snapshot(
     context: AssembleContext,
 ) -> Present | Absent | Unavailable:
     try:
-        content = _render_runtime_snapshot(context)
+        content = _render_runtime_environment(context)
     except Exception:
         return Unavailable(error_code="runtime-context-render-failed")
     if not content:
@@ -184,4 +203,9 @@ def register_prompt_sections(registry: PromptRegistry) -> None:
         name="runtime-context",
         order=300,
         render=render_runtime_snapshot,
+    )
+    registry.context(
+        name="workspace-context",
+        order=310,
+        render=_render_workspace_context,
     )
