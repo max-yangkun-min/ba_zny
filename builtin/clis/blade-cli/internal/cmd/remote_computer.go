@@ -56,6 +56,9 @@ func newRemoteComputerCmd() *cobra.Command {
 	c.AddCommand(newRemoteComputerInfoCmd())
 	c.AddCommand(newRemoteComputerStartCmd())
 	c.AddCommand(newRemoteComputerStopCmd())
+	for _, sub := range remoteComputerOpsCommands() {
+		c.AddCommand(sub)
+	}
 	return c
 }
 

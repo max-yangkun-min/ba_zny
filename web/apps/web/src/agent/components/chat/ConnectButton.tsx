@@ -1,11 +1,11 @@
-import { FolderGit2, MessageSquare, Monitor, Plug } from "lucide-react"
+import { FolderGit2, MessageSquare, Plug } from "lucide-react"
+import { ComputerPickerPanel } from "./ComputerPickerPanel"
 
 const COMING_SOON: Array<{
-  icon: typeof Monitor
+  icon: typeof FolderGit2
   label: string
   hint?: string
 }> = [
-  { icon: Monitor, label: "连接到我的电脑" },
   { icon: FolderGit2, label: "连接代码仓库", hint: "GitHub / GitLab / Gitea" },
   { icon: MessageSquare, label: "连接飞书" },
 ]
@@ -17,10 +17,9 @@ const COMING_SOON: Array<{
  * `apps/web` 和 `browser-extension` 消费，后者的 `#blade-agent-ui` 别名只映射到
  * `src/agent/`，反向依赖 `@/components/` 会让扩展编译不过。
  *
- * 手机端整个入口隐藏（`hidden md:flex`，断点与 `useIsMobile` 的 767px 对齐）：
- * 当前条目都还未开放，在空间紧张的移动端工具条里没有展示价值。
+ * 手机端整个入口隐藏（`hidden md:flex`，断点与 `useIsMobile` 的 767px 对齐）。
  */
-export function ConnectButton() {
+export function ConnectButton({ sessionId }: { sessionId: string | null }) {
   return (
     <details className="relative hidden md:block">
       <summary
@@ -33,6 +32,11 @@ export function ConnectButton() {
 
       <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(340px,calc(100vw-2rem))] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
         <div className="px-3 pt-1 pb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
+          我的电脑
+        </div>
+        <ComputerPickerPanel sessionId={sessionId} />
+
+        <div className="mt-1 border-[hsl(var(--border))] border-t px-3 pt-2 pb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
           即将支持
         </div>
 

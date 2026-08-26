@@ -344,3 +344,23 @@ func TestHumanizeSince(t *testing.T) {
 		})
 	}
 }
+
+// runRootWithStdin 与 runRootForTest 相同，另外把 input 作为标准输入喂给命令。
+func runRootWithStdin(t *testing.T, apiURL, input string, args ...string) (string, error) {
+	t.Helper()
+	t.Setenv("BLADE_API_URL", apiURL)
+	t.Setenv("BLADE_API_TOKEN", "test-token")
+	flagJSON = false
+	flagJQ = ""
+	flagAPIURL = ""
+	flagAPITok = ""
+
+	root := NewRoot()
+	root.SetArgs(args)
+	root.SetIn(strings.NewReader(input))
+	var out strings.Builder
+	root.SetOut(&out)
+	root.SetErr(&out)
+	err := root.Execute()
+	return out.String(), err
+}
