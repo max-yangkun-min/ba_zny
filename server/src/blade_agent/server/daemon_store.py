@@ -32,6 +32,19 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def label_from_hostname(hostname: str) -> str:
+    """由 hostname 推出可用作名字的 label。
+
+    hostname 来自 daemon 连接时的查询参数，是外部输入。它和改名接口写的是同一列，
+    所以要过同一套约束：斜杠会让 ``/computers/{名字}`` 这类单段路径参数匹配不上，
+    控制字符会被打进终端。只在这里清洗，``hostname`` 列仍存原值。
+    """
+    cleaned = "".join(
+        ch for ch in hostname if ch.isprintable() or ch == " "
+    ).replace("/", "-").replace("\\", "-")
+    return cleaned.strip()
+
+
 @dataclass(frozen=True)
 class DaemonInstance:
     id: str
@@ -204,17 +217,34 @@ class DaemonStore:
         now = _now_iso()
         with self._lock, self._session() as s:
             existing = s.execute(
-                sa.select(DaemonInstanceRow.id).where(
+                sa.select(
+                    DaemonInstanceRow.id,
+                    DaemonInstanceRow.label,
+                    DaemonInstanceRow.hostname,
+                ).where(
                     DaemonInstanceRow.user_id == user_id,
                     DaemonInstanceRow.machine_id == machine_id,
                 )
             ).first()
             if existing is not None:
                 instance_id = str(existing[0])
+                current_label = str(existing[1] or "")
+                current_hostname = str(existing[2] or "")
                 values: dict = {"last_seen_at": now}
                 if hostname is not None:
                     values["hostname"] = hostname
-                    values["label"] = hostname
+                    # 只有名字还是自动跟着 hostname 走的时候才更新它。用户改过名之后
+                    # 再冲掉，改名就等于没生效——重连一次就回去了，而按显示的名字
+                    # 寻址会开始 404。
+                    #
+                    # 库里还没记过 hostname 的行（老 schema 留下的）也算自动：它的
+                    # label 本来就是当年自动登记的，让第一次上报的 hostname 认领它。
+                    # 代价是"老行改名后还没重连过"这一种情况会被冲掉一次，之后收敛。
+                    automatic = not current_hostname or current_label == label_from_hostname(
+                        current_hostname
+                    )
+                    if automatic:
+                        values["label"] = label_from_hostname(hostname) or hostname
                 if os is not None:
                     values["os"] = os
                 if arch is not None:
@@ -236,7 +266,7 @@ class DaemonStore:
                     "id": instance_id,
                     "user_id": user_id,
                     "machine_id": machine_id,
-                    "label": hostname or machine_id,
+                    "label": label_from_hostname(hostname or "") or machine_id,
                     "hostname": hostname,
                     "os": os,
                     "arch": arch,
