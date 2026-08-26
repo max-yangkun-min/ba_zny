@@ -187,7 +187,10 @@ function contextKindLabel(kind: string): string {
 }
 
 function ContextEvent({ turn, showRawContext }: { turn: TurnProjection; showRawContext: boolean }) {
-  const [open, setOpen] = useState(showRawContext)
+  // Raw context is useful for diagnosis, but it is still secondary to the
+  // conversation. Keep every newly mounted context block collapsed so the
+  // initial state is identical for streaming, history replay, and refresh.
+  const [open, setOpen] = useState(false)
   const context = contextProjectionData(turn)
   if (!context) return null
   const display = getContextDisplayState(context)

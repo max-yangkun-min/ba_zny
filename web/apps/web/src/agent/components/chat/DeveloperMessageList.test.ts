@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { createElement } from "react"
+import { act, createElement } from "react"
+import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import { contextProjectionData } from "@blade-hq/agent-client"
@@ -8,6 +9,8 @@ import type { TurnProjection } from "../../schemas/projection"
 import { DeveloperMessageList, formatDeveloperContent, getDeveloperBlockLabel } from "./DeveloperMessageList"
 
 vi.hoisted(() => {
+  const testGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  testGlobal.IS_REACT_ACT_ENVIRONMENT = true
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: (media: string) => ({
@@ -114,6 +117,49 @@ describe("开发者模式消息块", () => {
     expect(html).toContain("&lt;available_skills&gt;")
     expect(html).toContain("spreadsheet")
     expect(html).not.toContain("这些能力会帮助智能体选择合适的方式完成任务。")
+  })
+
+  it("上下文注入默认折叠且可手动展开", () => {
+    const rawContext = "<available_skills>spreadsheet</available_skills>"
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    act(() => {
+      root.render(
+        createElement(DeveloperMessageList, {
+          sessionId: "session-1",
+          turns: [
+            turn({
+              id: "context-collapsed",
+              turn_id: "context-collapsed",
+              kind: "context",
+              role: "system",
+              context_kind: "skill-catalog",
+              context_key: "available-skills",
+              context_name: "skill-catalog",
+              context_order: 200,
+              context_action: "published",
+              context_revision: "sha256:skills",
+              context_content: rawContext,
+            }),
+          ],
+          isViewer: false,
+          isLoadingHistory: false,
+          sessionStatus: "idle",
+        }),
+      )
+    })
+
+    const details = container.querySelector("details")
+    expect(details?.hasAttribute("open")).toBe(false)
+    expect(container.textContent).toContain("spreadsheet")
+
+    act(() => {
+      container.querySelector("summary")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+    expect(details?.hasAttribute("open")).toBe(true)
+    act(() => root.unmount())
+    container.remove()
   })
 
   it("只读查看者的开发者模式不显示原始上下文", () => {
