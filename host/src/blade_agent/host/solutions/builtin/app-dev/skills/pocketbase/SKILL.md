@@ -119,9 +119,9 @@ metadata:
 5. **发布**：**先把前端构建进 `pb_public`**（`vite build --outDir pb_public`）。项目如果是从软件工厂
    起步骨架起步的，`deploy/` 下的 `Dockerfile`/`docker-compose.yaml`/`meta.yaml`/`entrypoint.sh`
    已经按下面这套 PocketBase 单容器规范预置好了（含超管账号随机密码认领，见下面「默认单容器」），
-   不用重新生成——只需要把 `Dockerfile` 里的 `__SANDBOX_IMAGE__` 换成 `deploy.sh sandbox-image`
-   的返回值，`docker-compose.yaml`/`meta.yaml` 里的 `__HOST_PORT__` 换成 `deploy.sh pick-port`
-   的返回值，`meta.yaml` 里的 `__SERVICE_HOST__` 换成真实可访问地址，再 `deploy.sh up`。目录里
+   不用重新生成——只需要把 `Dockerfile` 里的 `__SANDBOX_IMAGE__` 换成 `blade app deploy sandbox-image`
+   的返回值，`docker-compose.yaml`/`meta.yaml` 里的 `__HOST_PORT__` 换成 `blade app deploy pick-port`
+   的返回值，`meta.yaml` 里的 `__SERVICE_HOST__` 换成真实可访问地址，再 `blade app deploy up`。目录里
    没有这几个文件（从零起步、或用户指定了其他技术栈）时，才按 `deploy` skill 的标准流程从头
    生成——具体步骤见 deploy skill，这里只写 PocketBase 特有的部分。
 
@@ -145,7 +145,7 @@ metadata:
    唯一验证可行、也是默认可接受的权衡；如果应用的业务数据本身高度敏感（比如真实医疗、财务数据），
    管理端跟着业务 API 一起暴露是否可接受，要跟用户明确后再定，不要自己默默拍板。
 
-   `deploy/docker-compose.yaml` 用 `volumes` 声明 `pb_data` 为持久卷；**不用你手动处理排除**——`pb_data`（含 backups）和 `.pb`（本地实例元信息、超管凭据）不读 `.dockerignore`（那只影响本地手动 `docker build`），`deploy.sh up` 打包上传给 blade-os 走的是另一条归档路径，平台侧已经把这两个目录列进强制排除名单，不会带进部署归档。
+   `deploy/docker-compose.yaml` 用 `volumes` 声明 `pb_data` 为持久卷；**不用你手动处理排除**——`pb_data`（含 backups）和 `.pb`（本地实例元信息、超管凭据）不读 `.dockerignore`（那只影响本地手动 `docker build`），`blade app deploy up` 打包上传给 blade-os 走的是另一条归档路径，平台侧已经把这两个目录列进强制排除名单，不会带进部署归档。
    > **发布前必查:前端别把 `pb_public` 留空。** 开发期前端跑在 Vite dev server,发布必须 `vite build` 到 `pb_public`,否则线上没有前端。
 
    **除了 PocketBase 还需要一个自建后端时**（比如独立的 API 网关/Python 服务）：**只要这个服务需要被浏览器或外部直接访问，就必须和 PocketBase 一样监听 `0.0.0.0:<它自己的容器内端口>`，并在 `deploy/docker-compose.yaml` 的 `ports` 里单独声明一条映射对外**——绑在 `127.0.0.1`/loopback 的进程收不到 Docker 映射端口转进来的流量，这是两回事，别混。优先让它和 PocketBase 在同一个容器里跑成两个进程（入口脚本 + `tini`/`dumb-init` 当 PID1，转发 SIGTERM，任一关键进程死则容器退出），只有真正意义上的内部协作进程（外部/浏览器永远不会直接访问，比如只被 PocketBase `pb_hooks` 内部调用的辅助服务）才用 loopback。确实需要独立扩缩容、替换或技术栈隔离、绕不开要拆容器时，才按 deploy skill 的多 Dockerfile/多 service 写法来，但同样不要引入 nginx 当路由层。

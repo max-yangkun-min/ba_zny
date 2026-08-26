@@ -139,11 +139,11 @@ cp <本技能目录>/assets/gitignore .gitignore
 显得步骤突然变多：
 
 ```bash
-bash .agents/skills/deploy/scripts/deploy.sh search-icons --category "<按 deploy skill「图标」一节挑的分类>"
+blade app deploy search-icons --category "<按 deploy skill「图标」一节挑的分类>"
 ```
 
 从候选里挑一个语义最贴切的 `name`，记下 `--icon-name`/`--icon-background`，真正执行
-`deploy.sh up` 时直接传进去。
+`blade app deploy up` 时直接传进去。
 
 如果仓库尚无提交，完成上述检查后立即留下初始基线，不要等到第一个功能完成才提交：
 

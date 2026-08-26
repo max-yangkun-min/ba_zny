@@ -42,6 +42,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newMemoryCmd())
 	root.AddCommand(newResourceCmd())
 	root.AddCommand(newBgCmd())
+	root.AddCommand(newAppCmd())
 	root.AddCommand(newChatCmd())
 	root.AddCommand(newEliteDesignCmd())
 	root.AddCommand(newPbCmd())

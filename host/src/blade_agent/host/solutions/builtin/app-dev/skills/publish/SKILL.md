@@ -24,12 +24,12 @@ description: >-
 
 同理，"下架"如果不带市场上下文，通常是指停用/删除已上线的服务（deploy skill 的
 `stop`/`down`），不是这里的 `unpublish`——两者效果完全不同：`unpublish` 只是把
-市场条目下架，应用本身继续运行，已经装了的用户不受影响；`deploy.sh down` 是彻底
+市场条目下架，应用本身继续运行，已经装了的用户不受影响；`blade app deploy down` 是彻底
 删除应用容器本身。不确定用户想要哪一种时，直接问。
 
 ## 前置条件
 
-- 应用已经用 deploy skill 成功上线（`deploy.sh status` 返回 `running`，有一个
+- 应用已经用 deploy skill 成功上线（`blade app deploy status` 返回 `running`，有一个
   `service_url`）——应用市场的条目挂在这次上线的服务记录上，没有上线成功就没有
   东西可发布。
 
@@ -38,7 +38,7 @@ description: >-
 ### 1. 拿到当前市场分类
 
 ```bash
-bash .agents/skills/publish/scripts/publish.sh categories
+blade app publish categories
 ```
 
 返回 `{"categories": [...]}`——从这里面选一个最贴切的分类，**不要自己编一个分类
@@ -59,7 +59,7 @@ bash .agents/skills/publish/scripts/publish.sh categories
 ### 3. 发布
 
 ```bash
-bash .agents/skills/publish/scripts/publish.sh publish \
+blade app publish publish \
   --summary "<卡片介绍>" --description "<详细介绍>" --category "<第 1 步选的分类>" \
   --tags "<标签1>,<标签2>"
 ```
@@ -82,10 +82,10 @@ bash .agents/skills/publish/scripts/publish.sh publish \
 # （不是 service_url——原因跟 deploy skill 的 verify 子命令一样：service_url
 # 是给宿主机浏览器用的地址，沙盒自己连不到，见下面的说明）
 chrome screenshot /tmp/shot-1.png --fresh --goto "<verify_url>" --viewport 1280x800
-bash .agents/skills/publish/scripts/publish.sh screenshot --file /tmp/shot-1.png
+blade app publish screenshot --file /tmp/shot-1.png
 
 chrome screenshot /tmp/shot-2.png --fresh --goto "<verify_url 的另一个页面/路由>" --viewport 1280x800
-bash .agents/skills/publish/scripts/publish.sh screenshot --file /tmp/shot-2.png
+blade app publish screenshot --file /tmp/shot-2.png
 
 # 依此类推，拍够 3-5 张为止
 ```
@@ -94,7 +94,7 @@ bash .agents/skills/publish/scripts/publish.sh screenshot --file /tmp/shot-2.png
   看板页），而不是同一个页面反复截；单页应用没有多个路由时，选不同的滚动
   位置/不同数据状态也可以；实在没有区分度、应用本身功能单一，少拍几张也行，
   不要为了凑数截一模一样的画面。
-- `verify_url` 从 `deploy.sh status` 或部署时的响应里取，
+- `verify_url` 从 `blade app deploy status` 或部署时的响应里取，
   **不是** `service_url`（那是给宿主机浏览器用的地址，沙盒自己连不到）；确认
   应用状态是 `running` 再拍，截一张还在构建/报错的空白页面没有意义。
 - `--fresh` 每次都用一次性私有 Chrome 实例截图，不碰共享的那台——不会打断
@@ -109,7 +109,7 @@ bash .agents/skills/publish/scripts/publish.sh screenshot --file /tmp/shot-2.png
 ### 5. 查询发布状态（可选）
 
 ```bash
-bash .agents/skills/publish/scripts/publish.sh status
+blade app publish status
 ```
 
 返回 `{"listing_id", "market_status", "market_installs", "market_removed_reason"}`
@@ -125,20 +125,18 @@ bash .agents/skills/publish/scripts/publish.sh status
 - 下架成功：说清楚市场条目已下架，同时提醒"应用本身还在运行，没有受影响，已经
   装了的用户也不受影响"——避免用户误以为下架等于停用应用。
 
-**失败时**，`publish.sh` 会把 HTTP 状态码和服务端返回的报错原文一起打出来（格式
-跟 deploy skill 的 `deploy.sh` 一致：`请求失败：HTTP <状态码>` + 响应体 + 请求
-地址）——这段详细信息是打给你自己看、用来判断下一步该怎么做的，**不是要你原样
-甩给用户**：先根据报错自己诊断，能自己修的就直接修，不能修的再用一两句大白话
-告诉用户结论就好，不要把 HTTP 状态码、JSON、请求地址这些技术细节堆给用户看。
+**失败时**，`blade app publish` 会把 HTTP 状态码和服务端返回的报错原文一起打到 stderr
+（格式跟 `blade app deploy` 一致：`error: request rejected (status <状态码>): <服务端报错
+原文>`，非 2xx 时进程以非零码退出）——这段详细信息是打给你自己看、用来判断下一步该怎么
+做的，**不是要你原样甩给用户**：先根据报错自己诊断，能自己修的就直接修，不能修的再用
+一两句大白话告诉用户结论就好，不要把 HTTP 状态码、JSON、请求地址这些技术细节堆给用户看。
 
 - 报错里如果是业务性质的原因（比如"应用尚未部署""分类不合法""应用尚未发布到
   应用市场"），说明是你自己上一步传参/操作顺序有问题——按对应的「常见问题」条目
   自己修正后重试，不需要跟用户汇报这些中间过程。
-- 不要因为报错就去 `curl` 直连 blade-os 或者手动拼请求——脚本开头的用法说明已经
-  写明这个沙盒从始至终都拿不到 blade-os 的 service token，绕开 `publish.sh` 自己
-  拼请求必然还是同样失败，只是在白费力气。
-- 不要去翻 `blade --help`/`blade hub --help` 找有没有替代命令——发布/下架市场
-  这件事只有 `publish.sh` 这一条路径，没有平行的 CLI 命令可以绕过去。
+- 不要因为报错就去 `curl` 直连 blade-os 或者手动拼请求——这个沙盒从始至终都拿不到
+  blade-os 的 service token，绕开 `blade app publish` 自己拼请求必然还是同样失败，
+  只是在白费力气。
 - 报错信息里认不出的失败原因（比如"鉴权/权限失败"）大概率是 blade-agent 服务端
   自己的配置问题（service token 没配置/配错了，或者 blade-os 版本还没跟上这个
   接口），是运维侧要处理的问题，不是沙盒这边能修的、也不是重试能解决的——用大白话
@@ -151,7 +149,7 @@ bash .agents/skills/publish/scripts/publish.sh status
   市场条目不影响应用本身继续运行，已经装了的用户不受影响）：
 
   ```bash
-  bash .agents/skills/publish/scripts/publish.sh unpublish
+  blade app publish unpublish
   ```
 
   成功/失败之后怎么回执用户，同样见上面「回执用户」一节。
@@ -161,22 +159,21 @@ bash .agents/skills/publish/scripts/publish.sh status
 
 ## 常见问题
 
-- **报错"应用尚未部署"**：当前项目还没用 `deploy.sh up` 成功部署过——先用
-  `deploy.sh status` 确认状态是 `running`。
-- **报错分类不合法（422）**：先用 `publish.sh categories` 拿到最新分类列表再选，
+- **报错"应用尚未部署"**：当前项目还没用 `blade app deploy up` 成功部署过——先用
+  `blade app deploy status` 确认状态是 `running`。
+- **报错分类不合法（422）**：先用 `blade app publish categories` 拿到最新分类列表再选，
   不要用记忆里的旧分类名。
 - **报错"应用尚未发布到应用市场"（unpublish 时或 screenshot 时）**：这个应用
   还没 `publish` 过，没有市场条目可以下架/挂截图。
 - **`chrome screenshot` 失败（工具不存在、超时、`verify_url` 连不上）**：跳过
   截图这一步继续，不影响发布本身；不要因为这个去重新 `publish`。
-- **`publish.sh screenshot` 报错文件太大/格式不对/超过数量上限**：换一张
+- **`blade app publish screenshot` 报错文件太大/格式不对/超过数量上限**：换一张
   png/jpeg/webp、5MB 以内的图重试；超过 6 张时不需要先删旧的，只是这一张传不
   上去，不影响已经发布成功的事实。
-- **报错"鉴权/权限失败"（HTTP 401/403）**：不是沙盒这边的问题——这个脚本、这个
-  沙盒从来不持有 blade-os 的 service token，这类失败说明 blade-agent 服务端自己
-  的 service token 配置有问题，或者 blade-os 版本还没支持这个接口。不要尝试用
-  curl 直连 blade-os、也不要找 blade CLI 里的替代命令，两者都绕不过去，重试也没用；
-  用大白话告诉用户"发布/下架服务暂时不可用，需要联系管理员"就够了，不需要把这条
-  报错的技术细节念给用户听。
+- **报错"鉴权/权限失败"（HTTP 401/403）**：不是沙盒这边的问题——`blade app publish`
+  和这个沙盒从来不持有 blade-os 的 service token，这类失败说明 blade-agent 服务端
+  自己的 service token 配置有问题，或者 blade-os 版本还没支持这个接口。不要尝试用
+  curl 直连 blade-os，重试也没用；用大白话告诉用户"发布/下架服务暂时不可用，需要
+  联系管理员"就够了，不需要把这条报错的技术细节念给用户听。
 - **`BLADE_API_URL`/`BLADE_API_TOKEN`/`BLADE_SESSION_ID` 未设置**：说明当前不在
   正常的 Blade Agent 会话沙盒里执行，不要尝试手动设置这些变量绕过检查。

@@ -11,7 +11,7 @@ description: >-
 
 把当前应用交给 Blade OS 管理成一个独立、长期运行的服务。产出的部署清单必须自包含——不
 依赖当前开发沙盒里已经装好的依赖或运行时，Blade OS 会在一个全新的、干净的容器里重新构建
-它。你只负责生成部署清单这几个文件；打包、上传、后续管理全部由本 skill 自带的脚本完成。
+它。你只负责生成部署清单这几个文件；打包、上传、后续管理全部由 `blade app deploy` 命令完成。
 
 ## 何时使用
 
@@ -69,7 +69,7 @@ description: >-
 这类要另外拉取的官方镜像**：
 
 ```bash
-bash .agents/skills/deploy/scripts/deploy.sh sandbox-image
+blade app deploy sandbox-image
 ```
 
 返回 `{"image": "<镜像地址:标签>"}`——这就是当前会话沙盒本身用的镜像，里面已经装好
@@ -85,7 +85,7 @@ Node/Python 等常见运行时。Blade OS 和沙盒本来就共享同一台宿�
 `node_modules`。
 
 **原生模块(`better-sqlite3`/`sharp`/`bcrypt` 这类,`pnpm install`/`npm install` 输出里
-会有一行 `Ignored build scripts: xxx`)是否编译好了,`deploy.sh up` 打包前会自动检查、
+会有一行 `Ignored build scripts: xxx`)是否编译好了,`blade app deploy up` 打包前会自动检查、
 缺了就补编译，不用你自己操心部署这一步**——但**当前沙盒里想先本地跑起来看效果，遇到
 `require()` 报 `invalid ELF header`/直接找不到模块这类原生模块相关的错，不要用 `pnpm
 approve-builds`/`pnpm rebuild` 去修**：`pnpm approve-builds` 是交互式命令（要方向键选、
@@ -153,7 +153,7 @@ CMD ["python", "app.py"]
 ### 2. 端口规划
 
 ```bash
-bash .agents/skills/deploy/scripts/deploy.sh pick-port
+blade app deploy pick-port
 ```
 
 返回 `{"port": <数字>}`——这是这台宿主机当前真正空闲的端口（真实探测，不是瞎猜），
@@ -175,7 +175,7 @@ bash .agents/skills/deploy/scripts/deploy.sh pick-port
 `context`/`dockerfile` 都是相对它自己所在目录（`deploy/`）解析的——写 `.` 意味着构建
 上下文是 `deploy/` 目录本身，只有 `docker-compose.yaml`/`meta.yaml`/`Dockerfile` 这三个
 文件，第 1 步 Dockerfile 里的 `COPY . .` 会只拷到这三个文件，`server/`/`node_modules/`
-等整个项目源码全部拷不进去，容器起来后直接找不到入口文件（实测踩过：探活失败、`deploy.sh
+等整个项目源码全部拷不进去，容器起来后直接找不到入口文件（实测踩过：探活失败、`blade app deploy
 logs` 报"容器不存在"，排查半天才发现是这里写错了）。写 `..` 才是"项目根目录"（`deploy/`
 的上一级），配合 `dockerfile: deploy/Dockerfile`，才跟第 1 步 `COPY . .` 拷整个项目的
 预期对得上：
@@ -220,17 +220,17 @@ health_check:
 `--icon-name`/`--icon-background`；没有就先跳到「图标」一节选完再回来。
 
 ```bash
-bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
+blade app deploy up --title "<展示名>" \
   --url-name "<英文短名>" \
   --icon-name "<图标名>" --icon-background "<背景色>" --wait
 ```
 
-- `--wait`：容器创建是异步的，`up` 受理成功不代表已经跑起来。加这个参数让脚本
+- `--wait`：容器创建是异步的，`up` 受理成功不代表已经跑起来。加这个参数让 CLI
   自己轮询到 `status` 变成 `running` 再返回，不用你自己再手动调好几次 `status`
-  去确认；默认最多等 180 秒，超时也不代表失败，脚本会把最后查到的状态原样
+  去确认；默认最多等 180 秒，超时也不代表失败，CLI 会把最后查到的状态原样
   打出来，正常继续按下一节回执用户就行。`status` 变成 `error` 是明确的终态
-  （不是还在异步收尾），脚本会立刻停止轮询、不等满 180 秒退出码也会是非零，
-  这种情况才是真的失败，按 `deploy.sh logs` 定位报错。
+  （不是还在异步收尾），CLI 会立刻停止轮询、不等满 180 秒退出码也会是非零，
+  这种情况才是真的失败，按 `blade app deploy logs` 定位报错。
 - 应用身份跟着当前软件工厂项目走，没有 `--app-name` 这个参数（不是可选，是压根
   不存在）：同一个项目重新执行 `up` 永远是「重新部署」（保留访问地址和数据）——
   一个项目只对应一个应用，想部署新的独立应用要开新的项目/会话，不是在同一个
@@ -245,9 +245,9 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
   会直接使用 `<short_id>.<域名>`。
 - 默认在当前工作目录（`deploy/` 所在的项目根）下操作；如果 `deploy/` 不在当前目录，加
   `--app-dir <绝对路径>` 指定。
-- 这个脚本内部回调的是 blade-agent server 自己的接口（用沙盒里现成的
+- `blade app deploy` 内部回调的是 blade-agent server 自己的接口（用沙盒里现成的
   `$BLADE_API_URL`/`$BLADE_API_TOKEN`，跟 `blade` 命令行同一套凭证），不会、也不能直接
-  连 Blade OS——转发和鉴权都在 server 端完成，脚本和沙盒都碰不到 Blade OS 的密钥。
+  连 Blade OS——转发和鉴权都在 server 端完成，命令行和沙盒都碰不到 Blade OS 的密钥。
 
 ### 6. 回执用户
 
@@ -263,7 +263,7 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 用户并按对应步骤修正后重试。
 
 **`status` 字段是判断部署是否成功的唯一权威依据，`running` 就是成功，不要再自己找别的
-方式二次确认**——`deploy.sh up`/`deploy.sh status` 返回 `running`，说明 Blade OS 自己的
+方式二次确认**——`blade app deploy up`/`blade app deploy status` 返回 `running`，说明 Blade OS 自己的
 探活已经通过了，直接把响应里的用户访问地址回执给用户就完事：有 `external_url`（非空）就报
 `external_url`，否则报 `service_url`。不需要、也不应该再自己
 `curl`/`retry`/`stop`+`up`/`down`+`up` 折腾一遍去"确认"。
@@ -279,9 +279,9 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 被服务端拒绝（422）——这两种情况下 Blade OS 都会按应用名自动生成一个兜底图标（不
 报错，只是不一定精确贴题），是兜底手段，不是默认路径。
 
-事后想换一个更贴切的图标，**不需要重新走 `deploy.sh up`**（那样等于为了换个图标
+事后想换一个更贴切的图标，**不需要重新走 `blade app deploy up`**（那样等于为了换个图标
 白白重新构建一次容器，跟本文档「不要因为不确定的问题就 down+up 重新构建」的原则
-矛盾）——用 `deploy.sh change-icon --icon-name "<图标名>" --icon-background "<背景色>"`
+矛盾）——用 `blade app deploy change-icon --icon-name "<图标名>" --icon-background "<背景色>"`
 单独换，不影响服务运行状态，立即生效，桌面和应用市场同步更新。
 
 从 Blade OS 的受控图标库里浏览一个语义贴切的图标，分两步：
@@ -308,7 +308,7 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 2. 用这个分类去查该分类下的全部图标（带 `name`/`category`/`tags`）：
 
    ```bash
-   bash .agents/skills/deploy/scripts/deploy.sh search-icons --category "<上面选的分类>"
+   blade app deploy search-icons --category "<上面选的分类>"
    ```
 
 拿到候选列表后，凭自己对每个图标 `tags` 的理解，从中挑一个语义上最贴切的 `<图标名>`，
@@ -324,17 +324,17 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 没有满意的就直接放弃这一步、不传 `--icon-name`/`--icon-background` 继续部署——不要
 反复切换分类重新查、更不要因为图标选不出来卡住整个部署流程。
 
-如果发现某次调用因为图标名/背景色不合法被拒绝（`deploy.sh up` 报 422），跳过这一步
+如果发现某次调用因为图标名/背景色不合法被拒绝（`blade app deploy up` 报 422），跳过这一步
 （不传 `--icon-name`/`--icon-background`）继续部署即可，不影响上线本身——图标只是
 装饰，不是部署是否成功的信号。
 
 如果确实想在当前沙盒里确认一下能不能连通（不是必须步骤），**用
-`deploy.sh verify`，不要自己拿响应里的 `service_url` 手动
+`blade app deploy verify`，不要自己拿响应里的 `service_url` 手动
 `curl`**：`service_url`（比如 `http://127.0.0.1:<port>/`）是给宿主机浏览器用的，
 当前沙盒是另一个独立容器，`127.0.0.1` 在它自己的网络命名空间里指的是它自己，不是
 宿主机，自己拿这个地址 curl 必然 connection refused，跟部署是否成功毫无关系
 （`verify_url` 才是同一个地址换算成 `host.docker.internal` 之后、沙盒自己能连到
-的版本——`deploy.sh verify` 内部已经自动用了这个字段，不需要你自己从响应里挑
+的版本——`blade app deploy verify` 内部已经自动用了这个字段，不需要你自己从响应里挑
 该用哪个字段去连）。
 
 **不要用 `blade ui --url <地址> --preview` 展示已部署应用的效果，会直接 403**：
@@ -349,8 +349,8 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 出错，不需要因此重新部署。
 
 **`status` 不是 `running`（比如还在 `pending`/`creating`/`probing`）时该做的是等，不是
-重来**：这些是正常的异步转场中间态，隔几秒再 `deploy.sh status` 查一下就行；只有状态
-落到 `error` 才需要 `deploy.sh retry`。`deploy.sh verify` 返回 `reachable: false`
+重来**：这些是正常的异步转场中间态，隔几秒再 `blade app deploy status` 查一下就行；只有状态
+落到 `error` 才需要 `blade app deploy retry`。`blade app deploy verify` 返回 `reachable: false`
 但 `status` 已经是 `running`，同样不是失败信号（很可能只是刚起来、健康检查还没
 轮到，或者验证的时机比探活窗口早/晚），不要因为这一个信号就断定部署失败去
 `down`+`up` 重新构建——这是破坏性操作，会整个重新拉镜像、重新构建、丢正在跑的
@@ -360,7 +360,7 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 好几次镜像，用户看到的是"一直在重新上线、重新启动"）。
 
 **查询/操作请求本身失败（网络超时、Blade OS 返回 5xx）跟"应用没有部署"是两回事**：
-前者是 `deploy.sh` 报错退出（能看到具体的 HTTP 状态码和错误信息），后者才是"应用
+前者是 `blade app deploy` 报错退出（能看到具体的 HTTP 状态码和错误信息），后者才是"应用
 尚未部署到 Blade OS"这句明确的文案。只有看到后者才可能需要重新 `up`；看到前者
 （连不上/服务端错误）只应该重试这次查询本身，不要因此判断部署失败去
 `retry`/`down`+`up`。
@@ -370,40 +370,40 @@ bash .agents/skills/deploy/scripts/deploy.sh up --title "<展示名>" \
 
 ## 后续管理
 
-用户在对话里提出下列诉求时，直接调用脚本对应子命令，不需要重新走一遍生成流程：
+用户在对话里提出下列诉求时，直接调用对应子命令，不需要重新走一遍生成流程：
 
-- "现在什么状态" → `bash .agents/skills/deploy/scripts/deploy.sh status`
-- "看下日志" → `bash .agents/skills/deploy/scripts/deploy.sh logs --tail 200`
-- "停用" → `deploy.sh stop`（保留容器和数据，停止运行）
-- "重新上线/重启" → `deploy.sh start`；如果之前状态是异常/失败，用 `deploy.sh retry`
-- "下线/删掉" → `deploy.sh down`（彻底删除容器、卷、访问地址）
-- "换个图标"/"图标不太贴切，换一个" → 先 `deploy.sh search-icons --category "<分类>"`
-  挑一个新的 `<图标名>`，再 `deploy.sh change-icon --icon-name "<图标名>"
+- "现在什么状态" → `blade app deploy status`
+- "看下日志" → `blade app deploy logs --tail 200`
+- "停用" → `blade app deploy stop`（保留容器和数据，停止运行）
+- "重新上线/重启" → `blade app deploy start`；如果之前状态是异常/失败，用 `blade app deploy retry`
+- "下线/删掉" → `blade app deploy down`（彻底删除容器、卷、访问地址）
+- "换个图标"/"图标不太贴切，换一个" → 先 `blade app deploy search-icons --category "<分类>"`
+  挑一个新的 `<图标名>`，再 `blade app deploy change-icon --icon-name "<图标名>"
   --icon-background "<背景色>"`（见上面「图标」一节；不需要重新 `up`，不影响服务运行状态）
 
 ## 常见问题
 
 - **报错"未找到 deploy/docker-compose.yaml 或 deploy/meta.yaml"**：先完成第 1-4 步生成
-  这两个文件，再执行 `deploy.sh up`。
+  这两个文件，再执行 `blade app deploy up`。
 - **报错提到不支持的字段**：检查 compose 是否用了白名单外的字段（常见:
   写了`healthcheck`/`env_file`，或者在 `depends_on` 里写了 `condition`），改用 meta.yaml
   的 `health_check` 表达探活需求。
-- **报错端口冲突**：重新 `deploy.sh pick-port` 要一个新端口，改 compose 后 `deploy.sh up`
+- **报错端口冲突**：重新 `blade app deploy pick-port` 要一个新端口，改 compose 后 `blade app deploy up`
   （极少见——`pick-port` 已经做过真实探测,几乎不会撞;真撞上大概率是两次 `pick-port`
   之间被别的进程抢先占用了,重试一次就好）。
 - **`BLADE_API_URL`/`BLADE_API_TOKEN`/`BLADE_SESSION_ID` 未设置**：说明当前不在正常的
   Blade Agent 会话沙盒里执行，不要尝试手动设置这些变量绕过检查。
-- **`deploy.sh status` 已经是 `running`，但自己在沙盒里拿 `service_url` 手动 `curl`
+- **`blade app deploy status` 已经是 `running`，但自己在沙盒里拿 `service_url` 手动 `curl`
   一直 connection refused**：不是部署失败，是自己挑错了字段去连——不要自己从响应
-  里挑 `service_url` 还是 `verify_url`，直接用 `deploy.sh verify`，它内部已经用
+  里挑 `service_url` 还是 `verify_url`，直接用 `blade app deploy verify`，它内部已经用
   对的那个字段连了，见上面「回执用户」那节。`status` 已经是
-  `running` 就是成功，`deploy.sh verify` 返回 `reachable: false` 也不是失败信号，
+  `running` 就是成功，`blade app deploy verify` 返回 `reachable: false` 也不是失败信号，
   不要因为这个去 `retry`/`stop`+`up`/`down`+`up`。
-- **`deploy.sh change-icon`（或 `up` 里带的 `--icon-name`/`--icon-background`）报
-  422**：图标名/背景色不在当前受控图标库里——重新跑一次 `deploy.sh search-icons`
+- **`blade app deploy change-icon`（或 `up` 里带的 `--icon-name`/`--icon-background`）报
+  422**：图标名/背景色不在当前受控图标库里——重新跑一次 `blade app deploy search-icons`
   拿最新候选，或者跳过图标这一步（`up` 不传这两个参数，或者放弃这次
   `change-icon`）即可，不影响服务本身；不要因为这个失败去
   `retry`/`stop`+`up`/`down`+`up`，图标只是装饰，不是部署是否成功的信号。
-- **遇到上面这份清单里没有的报错**：先 `deploy.sh logs --tail 200` 拿完整日志，
+- **遇到上面这份清单里没有的报错**：先 `blade app deploy logs --tail 200` 拿完整日志，
   照着日志里的真实报错去定位，不要凭猜测直接改代码或反复 `retry`/`down`+`up`——
   这份清单只覆盖已知的几种情况，日志才是唯一权威的排查依据。
