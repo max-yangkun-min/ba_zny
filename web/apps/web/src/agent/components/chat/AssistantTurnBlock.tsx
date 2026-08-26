@@ -19,7 +19,7 @@ import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
 import type { ChatMessage, MemoryRefInfo, ToolCallInfo } from "../../schemas/message"
-import { useChatStore } from "../../stores/chat-store"
+import { isWorkflowRunToolName, useChatStore } from "../../stores/chat-store"
 import {
   Reasoning,
   ReasoningContent,
@@ -35,6 +35,7 @@ import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { isPlanUpdateTool } from "./PlanUpdateBlock"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock, ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
+import { WorkflowRunBlock } from "./WorkflowRunBlock"
 import type { ChatViewCustomization } from "./customization"
 import { collectMemoryRefs } from "./memory-refs"
 import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
@@ -559,6 +560,16 @@ function AssistantTurnBlockBase({
     () => getPreviewToolCalls(assistantTurnMessages),
     [assistantTurnMessages],
   )
+  // 本轮触发的工作流运行:块渲染在执行过程折叠区之后、总结文本之前——
+  // 「思考(折叠)→工作流卡→总结在卡下方」,且随回合持久。
+  const workflowRunToolCalls = useMemo(
+    () =>
+      messages
+        .filter((message) => message.role === "assistant")
+        .flatMap((message) => message.tool_calls ?? [])
+        .filter((turnToolCall) => isWorkflowRunToolName(turnToolCall.name)),
+    [messages],
+  )
   const finalMessage = useMemo(
     () => getLastContentMessage(messages),
     [messages],
@@ -682,6 +693,17 @@ function AssistantTurnBlockBase({
             hideMessageContentFor={finalMessage}
             customization={customization}
           />
+        </div>
+      ) : null}
+      {workflowRunToolCalls.length > 0 ? (
+        <div className="ml-10 flex flex-col gap-3">
+          {workflowRunToolCalls.map((workflowToolCall) => (
+            <WorkflowRunBlock
+              key={workflowToolCall.id}
+              toolCall={workflowToolCall}
+              sessionId={sessionId}
+            />
+          ))}
         </div>
       ) : null}
       {resourceBlocks.length > 0 ? (

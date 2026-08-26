@@ -19,7 +19,7 @@ import {
 import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback } from "@blade-hq/agent-client"
-import { isWorkflowRunToolName, useChatStore } from "../../stores/chat-store"
+import { useChatStore } from "../../stores/chat-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
@@ -31,7 +31,6 @@ import { HistoricalResultFeedback } from "./ResultFeedback"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
 import { StickyStatusBar } from "./StickyStatusBar"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
-import { WorkflowRunBlock } from "./WorkflowRunBlock"
 import {
   ErrorMessageBlock,
   UserMessageBubble,
@@ -58,7 +57,6 @@ import {
   type AssistantTurnRenderBlock,
   NAV_AT_BOTTOM_EPSILON_PX,
   type RenderBlock,
-  type WorkflowRunBlockInput,
   buildMessageListBlockIndexes,
   buildMessageListBlocks,
   findStablePrefixEnd,
@@ -114,7 +112,6 @@ function estimateRenderBlockSize(block: RenderBlock) {
   if (block.type === "context") return 72
   if (block.type === "compaction") return 96
   if (block.type === "planning_divider") return 64
-  if (block.type === "workflow_run") return 240
   return 120
 }
 
@@ -178,25 +175,6 @@ export function MessageList({
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const sessionIsStreaming = useChatStore((state) => !!state.isStreaming[sessionId])
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
-  const workflowRunsState = useChatStore((state) => state.workflowRuns[sessionId])
-  const workflowRunEntries = useMemo<WorkflowRunBlockInput[]>(() => {
-    const entries: WorkflowRunBlockInput[] = []
-    for (const message of messages) {
-      if (message.role !== "assistant" || (message.loop_name ?? "root") !== "root") continue
-      for (const toolCall of message.tool_calls ?? []) {
-        if (!isWorkflowRunToolName(toolCall.name)) continue
-        const run = Object.values(workflowRunsState ?? {}).find(
-          (candidate) => candidate.toolCallId === toolCall.id,
-        )
-        entries.push({
-          toolCall,
-          startedAt: message.timestamp ?? undefined,
-          isStreaming: run?.status === "running" || toolCall.status === "pending",
-        })
-      }
-    }
-    return entries
-  }, [messages, workflowRunsState])
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
 
@@ -206,7 +184,6 @@ export function MessageList({
       agentLoopNames: agentLoopNameSet,
       sessionIsStreaming,
       showContexts: false,
-      workflowRuns: workflowRunEntries,
     })
     for (const block of blocks) {
       if (block.type !== "assistant_turn") continue
@@ -234,7 +211,7 @@ export function MessageList({
     }
 
     return blocks
-  }, [agentLoopNameSet, messages, sessionIsStreaming, workflowRunEntries])
+  }, [agentLoopNameSet, messages, sessionIsStreaming])
 
   const hasInterruptedTurn = useMemo(
     () =>
@@ -1535,14 +1512,6 @@ function MessageListContent({
           <ContextCard context={block.message.context} />
         </div>
       ) : null
-    }
-
-    if (block.type === "workflow_run") {
-      return (
-        <div className="msg-animate">
-          <WorkflowRunBlock toolCall={block.toolCall} sessionId={sessionId} />
-        </div>
-      )
     }
 
     return <PlanningDivider kind={block.kind} />

@@ -1,5 +1,5 @@
 import { contentPreview, isHiddenInternalMessage } from "../../lib/chat"
-import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
+import type { ChatMessage } from "../../schemas/message"
 
 export const RECENT_RESIDENT_TURNS = 8
 
@@ -36,18 +36,6 @@ export type RenderBlock =
       kind: "enter" | "exit"
       message: ChatMessage
     })
-  | (RenderBlockBase & {
-      type: "workflow_run"
-      /** 触发这次运行的 workflow:run 工具调用。 */
-      toolCall: ToolCallInfo
-    })
-
-export type WorkflowRunBlockInput = {
-  toolCall: ToolCallInfo
-  /** 触发消息的 timestamp,决定块插到对话时间线的哪个位置。 */
-  startedAt?: string
-  isStreaming: boolean
-}
 
 function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
   if (message.kind !== "mode_change" || typeof message.content !== "string") {
@@ -94,13 +82,11 @@ export function buildMessageListBlocks({
   agentLoopNames,
   sessionIsStreaming,
   showContexts = true,
-  workflowRuns = [],
 }: {
   messages: ChatMessage[]
   agentLoopNames: ReadonlySet<string>
   sessionIsStreaming: boolean
   showContexts?: boolean
-  workflowRuns?: readonly WorkflowRunBlockInput[]
 }): RenderBlock[] {
   const visible = messages.filter((message) => {
     const loopName = message.loop_name ?? "root"
@@ -240,46 +226,7 @@ export function buildMessageListBlocks({
     }
   }
 
-  // 「工作流运行」块顶层常驻(老 #1841 样式):按触发时间插进对话时间线,不藏在
-  // 执行过程折叠里。倒序遍历——多个块落在同一插入点时保持时间正序。
-  for (const run of [...workflowRuns].reverse()) {
-    const block: RenderBlock = {
-      type: "workflow_run",
-      toolCall: run.toolCall,
-      key: `workflow-run-${run.toolCall.id}`,
-      persistentId: `workflow-run-${run.toolCall.id}`,
-      isStreaming: run.isStreaming,
-    }
-    blocks.splice(workflowInsertIndex(blocks, run.startedAt), 0, block)
-  }
-
   return blocks
-}
-
-/** 一个渲染块的排序时间:assistant_turn 取最早消息的 timestamp(让工作流块落在
- * 触发它的那一轮之后,而不是被该轮后续流式消息顶到前面),其余取自身消息。 */
-function blockSortTime(block: RenderBlock): string {
-  if (block.type === "assistant_turn") {
-    let earliest = ""
-    for (const message of block.messages) {
-      const ts = message.timestamp ?? ""
-      if (ts && (!earliest || ts < earliest)) earliest = ts
-    }
-    return earliest
-  }
-  if (block.type === "workflow_run") return ""
-  return block.message.timestamp ?? ""
-}
-
-/** workflow 块的插入位置:最后一个「时间 ≤ startedAt」的块之后;startedAt 缺失则末尾。 */
-function workflowInsertIndex(blocks: RenderBlock[], startedAt?: string): number {
-  if (!startedAt) return blocks.length
-  let index = 0
-  for (let i = 0; i < blocks.length; i += 1) {
-    const time = blockSortTime(blocks[i])
-    if (time && time <= startedAt) index = i + 1
-  }
-  return index
 }
 
 export function getRenderBlockPersistentId(block: RenderBlock) {
@@ -412,8 +359,8 @@ export function snapshotMessageListRenderPlan(blocks: RenderBlock[]) {
     messages:
       block.type === "assistant_turn"
         ? block.messages
-        : block.type === "workflow_run"
-          ? []
+        : block.type === "planning_divider"
+          ? [block.message]
           : [block.message],
     isStreaming: block.isStreaming,
   }))

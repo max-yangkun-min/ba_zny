@@ -2,7 +2,12 @@ import { ChevronRight, Loader2, Workflow } from "lucide-react"
 import { useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
-import { type AgentLoopInfo, type WorkflowRunState, useChatStore } from "../../stores/chat-store"
+import {
+  type AgentLoopInfo,
+  type WorkflowRunEntry,
+  type WorkflowRunState,
+  useChatStore,
+} from "../../stores/chat-store"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 
 interface Props {
@@ -12,12 +17,6 @@ interface Props {
 }
 
 const EMPTY_AGENT_LOOPS: Record<string, AgentLoopInfo> = {}
-
-const STEP_KIND_LABEL: Record<string, string> = {
-  step: "步骤",
-  choice: "条件",
-  parallel: "并行",
-}
 
 /** 工作流步骤 fork 没有真父工具调用,合成一个最小 ToolCallInfo 喂 AgentLoopBlock。
  * id 用 loopName——AgentLoopBlock 靠 info.toolCallId === toolCall.id 找回子消息,
@@ -45,11 +44,91 @@ function nameFromArguments(argumentsJson: string): string {
   }
 }
 
+type StepGroup = {
+  key: string
+  desc: string
+  stepId: string
+  stepKind: string
+  logs: string[]
+}
+
+const LOG_PREFIX = "[workflow] "
+const STEP_LINE_RE = /^步骤 (\S+?):([\s\S]*)$/
+const PARALLEL_SUFFIX_RE = /\(并行 \d+ 分支\)$/
+const CHOICE_SUFFIX = "(条件判断)"
+
+/** 实时事件不落库,刷新/历史会话从工具结果里留存的 ``[workflow] …`` 行重建
+ * 步骤时间线——与后端 parse_workflow_log_line 同词表。非前缀行(最终输出/
+ * traceback)不参与,由外层的输出兜底展示。 */
+function entriesFromOutput(output: string): WorkflowRunEntry[] {
+  const entries: WorkflowRunEntry[] = []
+  for (const line of output.split("\n")) {
+    if (!line.startsWith(LOG_PREFIX)) continue
+    const body = line.slice(LOG_PREFIX.length)
+    const match = STEP_LINE_RE.exec(body)
+    if (!match) {
+      entries.push({ kind: "log", text: body })
+      continue
+    }
+    let desc = match[2]
+    let stepKind = "step"
+    if (desc.endsWith(CHOICE_SUFFIX)) {
+      stepKind = "choice"
+      desc = desc.slice(0, -CHOICE_SUFFIX.length)
+    } else if (PARALLEL_SUFFIX_RE.test(desc)) {
+      stepKind = "parallel"
+      desc = desc.replace(PARALLEL_SUFFIX_RE, "")
+    }
+    entries.push({ kind: "step", stepId: match[1], desc: desc.trimEnd(), stepKind })
+  }
+  return entries
+}
+
+/** 事件流 → 步骤分组:每个 step 事件开一张卡,其后的 log 行归并进该步。 */
+function groupEntries(entries: readonly WorkflowRunEntry[]): {
+  prelude: string[]
+  groups: StepGroup[]
+} {
+  const prelude: string[] = []
+  const groups: StepGroup[] = []
+  entries.forEach((entry, index) => {
+    if (entry.kind === "log") {
+      const target = groups[groups.length - 1]
+      if (target) target.logs.push(entry.text)
+      else prelude.push(entry.text)
+      return
+    }
+    groups.push({
+      key: `step-${index}`,
+      desc: entry.desc,
+      stepId: entry.stepId,
+      stepKind: entry.stepKind,
+      logs: [],
+    })
+  })
+  return { prelude, groups }
+}
+
+function LogLines({ logs }: { logs: string[] }) {
+  if (logs.length === 0) return null
+  return (
+    <div className="flex flex-col gap-0.5">
+      {logs.map((log, index) => (
+        <div
+          key={index}
+          className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]"
+        >
+          {log}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /**
- * 「工作流运行」块:把一次 workflow:run 的执行呈现成一张可折叠卡——
- * 上半时间线(步骤/条件/并行 + wf.log 输出,来自后端流式解析 stdout 推的事件),
- * 下半子智能体卡(每个 agent 步骤 fork 复用 AgentLoopBlock 显示完整子对话)。
- * 重载历史会话时实时事件已不在,时间线可能为空,但子智能体卡和最终输出仍从持久化 turns 还原。
+ * 「工作流运行」块:一次 workflow:run 的执行呈现——每个步骤一张卡顺序铺开
+ * (agent 步骤=完整子智能体卡,命令/条件步骤=描述+输出的小卡),头部可整体折叠。
+ * 渲染在触发它的回合内部(思考折叠区之后、总结之前),随回合持久。
  */
 export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   const run = useChatStore((state): WorkflowRunState | undefined => {
@@ -68,6 +147,26 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
     [agentLoops, toolCall.id],
   )
 
+  const output = resultText(toolCall.result)
+  const { prelude, groups } = useMemo(() => {
+    const live = run?.entries ?? []
+    return groupEntries(live.length > 0 ? live : entriesFromOutput(output))
+  }, [run?.entries, output])
+
+  // 每个 step 组配它的子智能体卡:描述相同优先(编译器把同一 desc 同时打进
+  // wf.log 行与 fork description),失配按顺序兜底——分组与 fork 天然同序。
+  const groupLoops = useMemo(() => {
+    const remaining = [...stepLoops]
+    return groups.map((group) => {
+      const byDesc = remaining.findIndex(
+        (candidate) => candidate.info.description === (group.desc || group.stepId),
+      )
+      const index = byDesc >= 0 ? byDesc : remaining.length > 0 && group.stepKind === "step" ? 0 : -1
+      if (index < 0) return null
+      return remaining.splice(index, 1)[0]
+    })
+  }, [groups, stepLoops])
+
   const status =
     run?.status ??
     (toolCall.status === "error"
@@ -78,9 +177,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
           ? "running"
           : "done")
   const running = status === "running"
-  const entries = run?.entries ?? []
-  const stepCount = entries.filter((entry) => entry.kind === "step").length || stepLoops.length
-  const output = resultText(toolCall.result)
+  const stepCount = groups.length || stepLoops.length
   const title = run?.name || nameFromArguments(toolCall.arguments) || "工作流"
 
   const statusSummary = running
@@ -90,6 +187,8 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
       : status === "cancelled"
         ? `已取消 · ${stepCount} 步`
         : `已完成 · ${stepCount} 步`
+
+  const hasStepContent = groups.length > 0 || stepLoops.length > 0
 
   return (
     <div className="msg-animate overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]/50">
@@ -116,48 +215,48 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
         />
       </button>
       {!collapsed && (
-        <div className="flex flex-col gap-3 p-3">
-          {entries.length > 0 && (
-            <ol className="flex flex-col gap-1">
-              {entries.map((entry, index) =>
-                entry.kind === "step" ? (
-                  <li
-                    key={`step-${index}`}
-                    className="flex items-center gap-2 text-sm text-[hsl(var(--foreground))]"
-                  >
-                    <span className="shrink-0 rounded bg-[hsl(var(--primary)/0.12)] px-1.5 py-0.5 text-[11px] text-[hsl(var(--primary))]">
-                      {STEP_KIND_LABEL[entry.stepKind] ?? "步骤"}
-                    </span>
-                    <span className="min-w-0 truncate">{entry.desc || entry.stepId}</span>
-                  </li>
-                ) : (
-                  <li
-                    key={`log-${index}`}
-                    className="whitespace-pre-wrap break-words pl-1 font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]"
-                  >
-                    {entry.text}
-                  </li>
-                ),
-              )}
-            </ol>
-          )}
-          {stepLoops.length > 0 && (
-            <div className="flex flex-col gap-2">
-              {stepLoops.map((step) => (
-                <AgentLoopBlock
-                  key={step.loopName}
-                  toolCall={synthToolCall(step.loopName, step.info)}
-                  sessionId={sessionId}
-                  defaultExpanded
-                />
-              ))}
-            </div>
-          )}
-          {entries.length === 0 && stepLoops.length === 0 && output ? (
+        <div className="flex flex-col gap-2 p-3">
+          <LogLines logs={prelude} />
+          {groups.map((group, index) => {
+            const loop = groupLoops[index]
+            if (loop) {
+              return (
+                <div key={group.key} className="flex flex-col gap-1">
+                  <AgentLoopBlock
+                    toolCall={synthToolCall(loop.loopName, loop.info)}
+                    sessionId={sessionId}
+                    defaultExpanded
+                  />
+                  <LogLines logs={group.logs} />
+                </div>
+              )
+            }
+            return (
+              <div
+                key={group.key}
+                className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2"
+              >
+                <div className="text-sm text-[hsl(var(--foreground))]">
+                  {group.desc || group.stepId}
+                </div>
+                <LogLines logs={group.logs} />
+              </div>
+            )
+          })}
+          {groups.length === 0 &&
+            stepLoops.map((step) => (
+              <AgentLoopBlock
+                key={step.loopName}
+                toolCall={synthToolCall(step.loopName, step.info)}
+                sessionId={sessionId}
+                defaultExpanded
+              />
+            ))}
+          {((!hasStepContent && output) || (status === "error" && output)) && (
             <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[hsl(var(--border))] px-3 py-2 font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]">
               {output}
             </pre>
-          ) : null}
+          )}
         </div>
       )}
     </div>
