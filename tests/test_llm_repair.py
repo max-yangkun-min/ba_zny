@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
 from typing import Any
 
@@ -238,12 +239,34 @@ def test_assistant_content_null_with_tool_calls_becomes_empty_string() -> None:
     assert repaired[1]["content"] == ""
 
 
-def test_empty_history_still_produces_a_sendable_request() -> None:
-    repaired, repairs = repair_messages([])
+def test_empty_history_still_produces_a_sendable_request_without_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.ERROR, logger="blade_agent.host.llm.repair"):
+        repaired, repairs = repair_messages([])
 
     assert repaired
     assert repaired[-1]["role"] == "user"
     assert [item.kind for item in repairs] == ["last_resort"]
+    assert not caplog.records
+
+
+def test_unrepairable_history_still_logs_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(
+        "blade_agent.host.llm.repair._last_resort",
+        lambda _messages: [],
+    )
+
+    with caplog.at_level(logging.ERROR, logger="blade_agent.host.llm.repair"):
+        repaired, repairs = repair_messages([])
+
+    assert repaired == []
+    assert [item.kind for item in repairs] == ["last_resort"]
+    assert "could not satisfy invariants after last resort" in caplog.text
+    assert "'kind': 'last_resort'" in caplog.text
 
 
 def test_invalid_entries_are_dropped() -> None:
