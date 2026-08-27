@@ -314,11 +314,13 @@ class ResourceRuntime:
             self.runs.finish(run)
             await asyncio.to_thread(shutil.rmtree, snapshot, True)
 
-        async def _execute_streamed() -> tuple[str, int | None]:
+        async def _execute_streamed() -> tuple[str, list[str], int | None]:
             # 尾巴(给 ToolResult)有界保存,整段 stdout 不驻留内存;stdout/stderr 各自
             # 按行缓冲后解析(chunk 可能切在半行上)。
             tail_parts: list[str] = []
             tail_len = 0
+            wf_lines: list[str] = []
+            wf_bytes = 0
             line_bufs = {"stdout": "", "stderr": ""}
             exit_code: int | None = None
             emitted = 0
@@ -332,12 +334,18 @@ class ResourceRuntime:
                     tail_len -= len(tail_parts.pop(0))
 
             def _emit_line(line: str) -> None:
-                nonlocal emitted
+                nonlocal emitted, wf_bytes
                 if emitted >= LIMITS.workflow_events_per_run:
                     return
                 parsed = parse_workflow_log_line(line)
                 if parsed is None:
                     return
+                # [workflow] 行独立有界留档:8KiB 输出尾窗留不住早期步骤行,而刷新
+                # 后前端全靠这些行重建时间线与卡标题,不能被普通 stdout 挤出去。
+                # 超界弃尾保头——时间线缺尾可见(卡数少了),缺头是静默错排。
+                if wf_bytes <= 16 * 1024:
+                    wf_lines.append(line)
+                    wf_bytes += len(line) + 1
                 emitted += 1
                 if parsed["event"] == "step":
                     _emit_safe(
@@ -372,10 +380,10 @@ class ResourceRuntime:
             for leftover in line_bufs.values():
                 if leftover.strip():
                     _emit_line(leftover)
-            return "".join(tail_parts), exit_code
+            return "".join(tail_parts), wf_lines, exit_code
 
         try:
-            output_raw, exit_code = await _execute_streamed()
+            output_raw, wf_lines, exit_code = await _execute_streamed()
         except asyncio.CancelledError:
             await _drain(asyncio.ensure_future(_settle("cancelled")))
             raise
@@ -390,18 +398,14 @@ class ResourceRuntime:
             raise asyncio.CancelledError
         output = output_raw.strip()
         tail = output[-4000:]
-        if len(output) > 4000:
-            # 截掉的前段里的 [workflow] 行单独保底:前端刷新后靠它们重建步骤
-            # 时间线与卡标题,截没了标题就退化「工作流步骤」。只取完整行
-            # (被切断的半行与 tail 开头相连,拼了反而出破碎步骤),行集合再给
-            # 4000 封顶,防不可信 stdout 刷 [workflow] 前缀把结果撑爆。
-            head = output[: -4000]
-            head = head[: head.rfind("\n") + 1]
-            head_wf = "\n".join(
-                line for line in head.splitlines() if line.startswith("[workflow] ")
-            )[:4000]
-            if head_wf:
-                tail = f"{head_wf}\n{tail}"
+        if wf_lines:
+            # [workflow] 行用流式全程收集的有界副本(见 _emit_line),不依赖输出
+            # 尾窗——早期步骤行被 8KiB tail 挤掉后,刷新重建的时间线才不缺头。
+            # tail 里再滤掉 wf 行避免重复(半行截断的首行不带前缀,天然无碍)。
+            body = "\n".join(
+                line for line in tail.splitlines() if not line.startswith("[workflow] ")
+            ).strip()
+            tail = "\n".join(wf_lines) + (f"\n{body}" if body else "")
         if exit_code != 0:
             return ToolResult(output=f"工作流「{name}」失败 (exit {exit_code})。\n{tail}", is_error=True)
         # 有声明但没传的(非必填)参数:在结果里点名——用户口头提了要求而模型没映射
@@ -410,7 +414,8 @@ class ResourceRuntime:
         note = (
             "提示: 本次未提供参数 "
             + "、".join(f"{item['name']}({item.get('description') or '无说明'})" for item in unprovided)
-            + ",已按默认/空值执行;如需生效请在 inputs 里带上后重跑。\n"
+            + ",已按默认/空值执行,结果有效。仅当用户确实提出过对应要求而没传入时,"
+            "才带上 inputs 重新调用;否则不要重跑。\n"
             if unprovided
             else ""
         )

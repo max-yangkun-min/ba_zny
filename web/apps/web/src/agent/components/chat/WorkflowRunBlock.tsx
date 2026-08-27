@@ -267,6 +267,18 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   }, [toolCall.arguments, groups, groupLoops, sessionMessages])
   const renderRefText = (text: string) => <RefTokenText text={text} refs={refInfos} />
 
+  // 成功跑完的最终输出(结果模板/命令产物):工具结果里非 [workflow] 的行。
+  // 步骤卡只有 300 字预览,原文必须留一个可展开的口子,不能整个吞掉。
+  const finalOutput = useMemo(
+    () =>
+      output
+        .split("\n")
+        .filter((line) => !line.startsWith(LOG_PREFIX))
+        .join("\n")
+        .trim(),
+    [output],
+  )
+
   const status =
     run?.status ??
     (toolCall.status === "error"
@@ -361,6 +373,16 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
             <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[hsl(var(--border))] px-3 py-2 font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]">
               {output}
             </pre>
+          )}
+          {status === "done" && hasStepContent && finalOutput && (
+            <details className="rounded-lg border border-[hsl(var(--border))] px-3 py-2">
+              <summary className="cursor-pointer select-none text-xs text-[hsl(var(--muted-foreground))]">
+                最终输出
+              </summary>
+              <pre className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] text-[hsl(var(--muted-foreground))]">
+                {finalOutput}
+              </pre>
+            </details>
           )}
           {status === "done" && hasStepContent && (
             // 统一的终止行:正常跑完(不管是 end 节点还是自然走完)都有,观感一致
