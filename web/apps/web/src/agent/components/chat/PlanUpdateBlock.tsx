@@ -131,7 +131,9 @@ export function PlanUpdateBlock({
   toolCall: ToolCallInfo
   running?: boolean
 }) {
-  const [collapsed, setCollapsed] = useState(false)
+  // Keep the composer compact by default; users can expand the panel when
+  // they need to inspect every task step.
+  const [collapsed, setCollapsed] = useState(true)
   const data = parsePlanUpdate(toolCall.arguments)
 
   if (!data) return null

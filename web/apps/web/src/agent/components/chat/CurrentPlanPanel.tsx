@@ -18,10 +18,13 @@ function PlanUpdatingNotice() {
 export function CurrentPlanPanelContent({
   messages,
   running = false,
+  sessionId,
 }: {
   messages: ChatMessage[]
   /** 会话是否还在执行；停止或加载历史时进度里的步骤不再转圈。 */
   running?: boolean
+  /** Key the plan block by session so switching sessions resets its local UI state. */
+  sessionId?: string
 }) {
   const { current, updating } = getPlanUpdateDisplayState(messages)
 
@@ -30,7 +33,7 @@ export function CurrentPlanPanelContent({
   return (
     <>
       {updating ? <PlanUpdatingNotice /> : null}
-      {current ? <PlanUpdateBlock toolCall={current} running={running} /> : null}
+      {current ? <PlanUpdateBlock key={sessionId ?? "current-session"} toolCall={current} running={running} /> : null}
     </>
   )
 }
@@ -58,7 +61,7 @@ export function CurrentPlanPanel({
 
   return (
     <div className={className}>
-      <CurrentPlanPanelContent messages={messages} running={isStreaming} />
+      <CurrentPlanPanelContent messages={messages} running={isStreaming} sessionId={sessionId} />
     </div>
   )
 }

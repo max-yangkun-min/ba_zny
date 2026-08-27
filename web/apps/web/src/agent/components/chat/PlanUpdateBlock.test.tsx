@@ -179,11 +179,12 @@ describe("PlanUpdateBlock", () => {
       />,
     )
 
-    expect(html).toContain("任务进度")
+    expect(html).not.toContain("任务进度")
     expect(html).toContain("1/2")
-    expect(html).toContain('aria-expanded="true"')
-    expect(html).toContain("完成后端")
+    expect(html).toContain('aria-expanded="false"')
     expect(html).toContain("联调界面")
+    expect(html).not.toContain("完成后端")
+    expect(html).not.toContain("border-b")
   })
 
   it("执行中的进行步骤转圈，停止后改为静态并标注已暂停", async () => {
