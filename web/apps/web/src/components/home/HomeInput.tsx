@@ -28,7 +28,8 @@ import {
   type SkillSuggestionItem,
   useGlobalSkillStats,
   useInputHistory,
-  workflowRunText,
+  workflowParamsTail,
+  WorkflowMention,
   useModelConfig,
   usePreferredModel,
   useReasoningLevelPreference,
@@ -362,6 +363,7 @@ export function HomeInput({
           },
         },
       }),
+      WorkflowMention,
       SkillMention.configure({
         suggestion: {
           char: "/",
@@ -371,7 +373,10 @@ export function HomeInput({
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as SkillSuggestionItem
             if (item.type === "workflow") {
-              suggestionEditor.chain().focus().insertContentAt(range, [{ type: "text", text: `${workflowRunText(item)} ` }]).run()
+              suggestionEditor.chain().focus().insertContentAt(range, [
+                { type: "workflowMention", attrs: { name: item.name } },
+                { type: "text", text: workflowParamsTail(item) },
+              ]).run()
               return
             }
             if (item.type !== "skill") {

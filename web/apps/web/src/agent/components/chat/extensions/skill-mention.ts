@@ -51,14 +51,18 @@ export type SkillSuggestionItem =
   | SkillCommandSuggestionItem
   | SkillWorkflowSuggestionItem
 
-export function workflowRunText(item: SkillWorkflowSuggestionItem): string {
+/** 工作流胶囊后跟的参数模板文本:用户把「=」后补上值,模型按 key=value 填 inputs。 */
+export function workflowParamsTail(item: SkillWorkflowSuggestionItem): string {
   const params = (item.inputs ?? []).filter((p) => p.name)
-  if (params.length === 0) return `运行工作流 ${item.name}`
-  // 带参数模板插入:用户把「=」后补上值(占位是参数说明),模型按 key=value 填 inputs
+  if (params.length === 0) return " "
   const filled = params
     .map((p) => `${p.name}=${p.default ? p.default : `<${p.description || "填值"}>`}`)
     .join(" ")
-  return `运行工作流 ${item.name} ${filled}`
+  return ` ${filled} `
+}
+
+export function workflowRunText(item: SkillWorkflowSuggestionItem): string {
+  return `运行工作流 ${item.name}${workflowParamsTail(item)}`.trimEnd()
 }
 
 export const COMMANDS: SkillCommandSuggestionItem[] = [

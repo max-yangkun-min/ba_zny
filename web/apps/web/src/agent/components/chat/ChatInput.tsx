@@ -104,8 +104,9 @@ import {
   SkillMention,
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
-  workflowRunText,
+  workflowParamsTail,
 } from "./extensions/skill-mention"
+import { WorkflowMention } from "./extensions/workflow-mention"
 import { ReasoningModeSelect } from "./ReasoningModeSelect"
 import { PlanningToggle } from "./PlanningToggle"
 // 有意不进 agent-react：引导下载的是 Blade 官方 App，第三方接入方嵌入时不该出现。
@@ -1290,6 +1291,7 @@ export function ChatInput({
           },
         },
       }),
+      WorkflowMention,
       SkillMention.configure({
         suggestion: {
           char: "/",
@@ -1303,8 +1305,11 @@ export function ChatInput({
               return
             }
             if (item.type === "workflow") {
-              // 不插 mention:主智能体看到「运行工作流 X」会调 workflow:run 前台执行
-              suggestionEditor.chain().focus().insertContentAt(range, [{ type: "text", text: `${workflowRunText(item)} ` }]).run()
+              // 工作流胶囊(高亮)+参数模板文本:序列化回「运行工作流 X k=v」纯文本
+              suggestionEditor.chain().focus().insertContentAt(range, [
+                { type: "workflowMention", attrs: { name: item.name } },
+                { type: "text", text: workflowParamsTail(item) },
+              ]).run()
               return
             }
             suggestionEditor
