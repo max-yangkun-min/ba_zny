@@ -584,6 +584,35 @@ async def agent_loop(
                 last_output=last_output,
             )
 
+        def _inject_pending_user_messages() -> bool:
+            """Append queued user supplements and make them visible live.
+
+            A supplement can arrive while the final assistant response is
+            streaming, not only while tools are running.  Keep the append and
+            projection event in one place so every path feeds the next LLM
+            turn and the streaming/history projections stay in sync.
+            """
+            if context.drain_pending_user_messages is None:
+                return False
+            pending_msgs = context.drain_pending_user_messages()
+            if not pending_msgs:
+                return False
+            combined = "\n".join(pending_msgs)
+            supplement: Entry = {
+                "role": "user",
+                "content": f"<user-supplement>{combined}</user-supplement>",
+                "_display_content": combined,
+            }
+            supplement_id = _append_entry(conversation, supplement, on_entry)
+            emit(
+                handler,
+                "user:message",
+                context.session_id,
+                entry_id=str(supplement_id or ""),
+                display_content=combined,
+            )
+            return True
+
         while turn_index < turn_limit:
             # Request-scoped context (for example the current user's profile)
             # must be refreshed before every actual LLM turn. This only replaces
@@ -1004,6 +1033,16 @@ async def agent_loop(
 
             cancellation_requested = False
             if not tool_calls:
+                # A user supplement may arrive while this final response is
+                # streaming.  Do not let the loop return with only the user
+                # message persisted; feed it into another model turn first.
+                if _inject_pending_user_messages():
+                    schedule_text_output_review()
+                    # A supplement must get at least one turn even when the
+                    # previous response consumed the configured turn budget.
+                    turn_limit = max(turn_limit, turns_used + 1)
+                    turn_index += 1
+                    continue
                 if hook_runner is not None and hook_ctx is not None:
                     stop_result = await hook_runner.check_stop(hook_ctx, last_output)
                     if stop_result.decision == "deny":
@@ -1027,6 +1066,15 @@ async def agent_loop(
                 ):
                     schedule_text_output_review()
                     turn_limit = max(turn_limit, turns_used + 5)
+                    turn_index += 1
+                    continue
+                # Hooks/background delivery may yield to the event loop after
+                # the first check.  Check once more immediately before
+                # returning so a supplement cannot fall through to finally as
+                # an unanswered user-only turn.
+                if _inject_pending_user_messages():
+                    schedule_text_output_review()
+                    turn_limit = max(turn_limit, turns_used + 1)
                     turn_index += 1
                     continue
                 final_output = last_output
@@ -1451,22 +1499,9 @@ async def agent_loop(
                 return maybe_result
 
             # Inject any user messages that arrived while tools were executing.
-            if context.drain_pending_user_messages is not None:
-                pending_msgs = context.drain_pending_user_messages()
-                if pending_msgs:
-                    combined = "\n".join(pending_msgs)
-                    supplement: Entry = {
-                        "role": "user",
-                        "content": f"<user-supplement>{combined}</user-supplement>",
-                        "_display_content": combined,
-                    }
-                    supplement_id = _append_entry(conversation, supplement, on_entry)
-                    # 流式通道同步展示注入的用户消息，保持与历史加载一致
-                    emit(
-                        handler, "user:message", context.session_id,
-                        entry_id=str(supplement_id or ""),
-                        display_content=combined,
-                    )
+            if _inject_pending_user_messages():
+                # The next loop iteration is the response to the supplement.
+                turn_limit = max(turn_limit, turns_used + 1)
 
             turn_index += 1
 
@@ -1500,21 +1535,9 @@ async def agent_loop(
             finish_reason="max_turns",
         )
     finally:
-        if context.drain_pending_user_messages is not None:
-            leftover = context.drain_pending_user_messages()
-            if leftover:
-                combined = "\n".join(leftover)
-                leftover_entry: Entry = {
-                    "role": "user",
-                    "content": f"<user-supplement>{combined}</user-supplement>",
-                    "_display_content": combined,
-                }
-                leftover_id = _append_entry(conversation, leftover_entry, on_entry)
-                emit(
-                    handler, "user:message", context.session_id,
-                    entry_id=str(leftover_id or ""),
-                    display_content=combined,
-                )
+        # Preserve supplements that arrive during cancellation, failure, or
+        # the tiny window after the final response check.
+        _inject_pending_user_messages()
 
         if plan_progress_tracker is not None and context.loop_name == "root":
             await plan_progress_tracker.finalize(

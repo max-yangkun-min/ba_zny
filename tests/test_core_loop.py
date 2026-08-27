@@ -785,9 +785,14 @@ async def test_agent_loop_emits_user_message_for_injected_pending_messages() -> 
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_emits_user_message_for_leftover_pending_messages() -> None:
+async def test_agent_loop_answers_pending_message_after_final_response() -> None:
     recorder = _EventRecorder()
-    llm = _FakeLLM([{"role": "assistant", "content": "已完成"}])
+    llm = _FakeLLM(
+        [
+            {"role": "assistant", "content": "第一轮已完成"},
+            {"role": "assistant", "content": "收到补充，继续处理"},
+        ]
+    )
     drained: list[str] = []
 
     context = replace(
@@ -809,11 +814,18 @@ async def test_agent_loop_emits_user_message_for_leftover_pending_messages() -> 
         event_handler=recorder,
     )
 
-    assert result.output == "已完成"
+    assert result.output == "收到补充，继续处理"
+    assert len(llm.complete_calls) == 2
     user_events = [event for event in recorder.events if event.type == "user:message"]
     assert len(user_events) == 1
     assert user_events[0].payload["display_content"] == "收尾时到达的消息"
     assert user_events[0].payload["entry_id"] == "entry-leftover"
+    supplement = next(
+        message
+        for message in llm.complete_calls[1]
+        if "user-supplement" in str(message.get("content", ""))
+    )
+    assert "收尾时到达的消息" in supplement["content"]
 
 
 @pytest.mark.asyncio
