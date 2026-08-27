@@ -1713,15 +1713,10 @@ export function ChatInput({
   const handleMicDisabledClick = () =>
     toast.info("语音输入功能未开启，请联系管理员配置")
 
-  // 流式中 / session 切换 时强制停录音，避免回调打到错会话
+  // session 切换时强制停录音，避免回调打到错会话。
+  // 流式生成期间允许继续录音，语音结果会照常写入当前输入框。
   const voiceStopRef = useRef(voice.stop)
   voiceStopRef.current = voice.stop
-
-  useEffect(() => {
-    if (isBusy && isRecording) {
-      void voiceStopRef.current()
-    }
-  }, [isBusy, isRecording])
 
   const prevSessionIdRef = useRef(activeSessionId)
   useEffect(() => {
@@ -2429,7 +2424,6 @@ export function ChatInput({
                 <button
                   type="button"
                   onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
-                  disabled={isBusy}
                   aria-label={
                     !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
                   }
