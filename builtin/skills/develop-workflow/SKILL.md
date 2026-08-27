@@ -22,6 +22,10 @@ Blade Hub「工作流」市场(用户个人空间)与会话 `/` 菜单,点击即
 ```json
 {
   "version": 1,
+  "inputs": [
+    { "name": "topic", "description": "调研主题", "required": true },
+    { "name": "lang", "description": "输出语言", "default": "中文" }
+  ],
   "steps": [
     { "id": "s1", "type": "command", "description": "探测", "command": "ls -la" },
     { "id": "s2", "type": "agent", "description": "分析",
@@ -54,6 +58,12 @@ Blade Hub「工作流」市场(用户个人空间)与会话 `/` 菜单,点击即
   `else`;配 `"else_output": "模板"` 可定制终止输出(支持 `{{id}}`)。
 - **parallel/choice 的分支里只能放 agent/command,不可再嵌套 parallel/choice。**
 - `result` 可选:最终输出模板;缺省 = 最后一步的输出。
+- 顶层 `inputs` 可选:声明**运行时输入参数**(≤16 个)。`name` 规则同步骤 id(小写字母
+  开头,字母/数字/下划线),且与步骤 id 同一命名空间——**不得重名**。每项可带
+  `description`(给调用方看)、`required: true`(未提供且无 `default` 时运行直接报错
+  让调用方补齐)、`default`(默认值)。任何 prompt/command/result 里用 `{{name}}`
+  引用参数值。用户流程里有"每次运行会变的输入"(语言/主题/目标路径等)就声明成
+  inputs,不要写死在提示词里——运行时智能体会把用户要求映射进参数。
 
 ## 发布(整理好 flow.json 之后)
 

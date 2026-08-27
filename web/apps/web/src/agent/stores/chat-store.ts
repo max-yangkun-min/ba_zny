@@ -778,7 +778,10 @@ export const useChatStore = create<ChatState>()((set) => ({
           toolCallId: typeof payload.tool_call_id === "string" ? payload.tool_call_id : null,
           name: asText(payload.name) || runId,
           status: "running",
-          entries: existing?.entries ?? [],
+          // start 到达 = 事件流从头开始:重连 replay 会把整个 buffer(含 start 与
+          // 全部 step/log)原样重放,保留旧 entries 再逐条 append 会让时间线每次
+          // 重连翻一倍。清空重建天然幂等;host 保证 start 先于 step 发出。
+          entries: [],
         }
       } else {
         // step / log / end 都可能先于 start 到(理论上不会,但防御),缺就补一个占位 run
