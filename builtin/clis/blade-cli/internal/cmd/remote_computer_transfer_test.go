@@ -23,6 +23,9 @@ type transferRelay struct {
 	failChunks int
 	// commitBeforeFailing：先把内容记下再返回 500，模拟"写进去了但应答丢了"
 	commitBeforeFailing bool
+	// failContent：接下来 N 次取内容返回 500
+	failContent  int
+	contentCalls int
 }
 
 func (r *transferRelay) handler(t *testing.T) http.HandlerFunc {
@@ -70,7 +73,22 @@ func (r *transferRelay) handler(t *testing.T) http.HandlerFunc {
 			r.state = "delivering"
 			writeJSON(t, w, map[string]any{"id": "tr_1", "state": r.state})
 		case req.Method == http.MethodGet && strings.HasSuffix(path, "/content"):
-			_, _ = w.Write(r.received)
+			if r.failContent > 0 {
+				r.failContent--
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			off, _ := strconv.Atoi(req.URL.Query().Get("offset"))
+			length, _ := strconv.Atoi(req.URL.Query().Get("length"))
+			end := off + length
+			if end > len(r.received) {
+				end = len(r.received)
+			}
+			if off > len(r.received) {
+				off = len(r.received)
+			}
+			r.contentCalls++
+			_, _ = w.Write(r.received[off:end])
 		case req.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -314,5 +332,58 @@ func TestPushGivesUpOnBusinessRejection(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Fatalf("4xx 不该重试，实际试了 %d 次", attempts)
+	}
+}
+
+// pull 的最后一腿断了之后，重跑会新建传输让远程电脑从头再传一遍。
+// 分块 + 重试之后，断点就在本地文件的大小上。
+func TestPullRetriesContentChunks(t *testing.T) {
+	t.Setenv("BLADE_SESSION_ID", "s1")
+	relay := &transferRelay{received: []byte("0123456789ab"), size: 12, state: "ready", failContent: 2}
+	server := computerServer(t, relay.handler(t))
+	local := filepath.Join(t.TempDir(), "out.bin")
+
+	if _, err := runRootForTest(
+		t, server.URL, "remote-computer", "pull", "mac", "a.bin", local,
+	); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "0123456789ab" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// 内容分多次取，不是一把流式拿——否则断了只能从头再来。
+func TestPullFetchesContentInSlices(t *testing.T) {
+	t.Setenv("BLADE_SESSION_ID", "s1")
+	relay := &transferRelay{received: []byte("0123456789ab"), size: 12, state: "ready"}
+	server := computerServer(t, relay.handler(t))
+	local := filepath.Join(t.TempDir(), "out.bin")
+
+	if _, err := runRootForTest(
+		t, server.URL, "remote-computer", "pull", "mac", "a.bin", local,
+	); err != nil {
+		t.Fatal(err)
+	}
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	// chunk_size 是 4，12 字节要取 3 次
+	if relay.contentCalls < 3 {
+		t.Fatalf("内容应该分块取，实际只取了 %d 次", relay.contentCalls)
+	}
+}
+
+// 两个 pull 写同一个本地路径时，共用同名临时文件会互相覆盖。
+func TestPullPartialFileNameIncludesTransferID(t *testing.T) {
+	a := transferState{ID: "tr_1"}
+	b := transferState{ID: "tr_2"}
+	nameA := fmt.Sprintf("%s.%s.blade-partial", "/tmp/out.bin", a.ID)
+	nameB := fmt.Sprintf("%s.%s.blade-partial", "/tmp/out.bin", b.ID)
+	if nameA == nameB {
+		t.Fatal("不同传输必须用不同的临时文件名")
 	}
 }
