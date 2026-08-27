@@ -1,5 +1,5 @@
 import { Bot, Check, ChevronRight, FileText, Loader2, MessageSquareMore } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
@@ -25,6 +25,8 @@ interface Props {
   hideAskUserQuestions?: boolean
   /** 初始展开(工作流步骤卡默认摊开,老 #1841 体验);等待回答仍强制展开。 */
   defaultExpanded?: boolean
+  /** 自定义卡头描述渲染(工作流用它把 {{ref}} 画成引用胶囊)。 */
+  renderDescription?: (description: string) => ReactNode
 }
 
 type LoopStatus = "running" | "done" | "error" | "cancelled" | "awaiting_answer"
@@ -79,6 +81,7 @@ export function AgentLoopBlock({
   reasoning,
   hideAskUserQuestions = false,
   defaultExpanded = false,
+  renderDescription,
 }: Props) {
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
@@ -205,7 +208,7 @@ export function AgentLoopBlock({
                   <Bot size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                 )}
                 <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                  {description}
+                  {renderDescription ? renderDescription(description) : description}
                   {status === "awaiting_answer" ? " — 等待回答" : ""}
                 </span>
               </span>
@@ -274,7 +277,7 @@ export function AgentLoopBlock({
               <span className="min-w-0 flex items-center gap-2">
                 <Check size={14} className="shrink-0 text-[hsl(var(--swf-success))]" />
                 <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                  {description}
+                  {renderDescription ? renderDescription(description) : description}
                 </span>
               </span>
             </button>

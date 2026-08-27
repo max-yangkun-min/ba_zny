@@ -1,7 +1,7 @@
 import { ChevronRight, Loader2, Workflow } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import { cn } from "../../lib/utils"
-import type { ToolCallInfo } from "../../schemas/message"
+import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import {
   type AgentLoopInfo,
   type WorkflowRunEntry,
@@ -17,6 +17,7 @@ interface Props {
 }
 
 const EMPTY_AGENT_LOOPS: Record<string, AgentLoopInfo> = {}
+const EMPTY_MESSAGES: ChatMessage[] = []
 
 /** 工作流步骤 fork 没有真父工具调用,合成一个最小 ToolCallInfo 喂 AgentLoopBlock。
  * id 用 loopName——AgentLoopBlock 靠 info.toolCallId === toolCall.id 找回子消息,
@@ -140,6 +141,54 @@ function LogLines({ logs }: { logs: string[] }) {
   )
 }
 
+const REF_TOKEN_RE = /\{\{([a-z][a-z0-9_]{0,31})\}\}/g
+
+type RefInfo = { label: string; value: string }
+
+/** 某个 fork loop 的最终输出文本(引用胶囊的 tooltip 用)。 */
+function lastAssistantText(messages: ChatMessage[], loopName: string): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if ((message.loop_name ?? "root") !== loopName || message.role !== "assistant") continue
+    const content = message.content
+    const text =
+      typeof content === "string"
+        ? content
+        : content
+            .map((part) => ("text" in part && typeof part.text === "string" ? part.text : ""))
+            .join("")
+    if (text.trim()) return text.trim()
+  }
+  return ""
+}
+
+/** 把文本里的 {{ref}} 渲染成引用胶囊:label 用被引步骤的描述摘要,
+ * hover 的 title 显示它的实际输出/参数值——与 bh 编辑器的胶囊视觉呼应。 */
+function RefTokenText({ text, refs }: { text: string; refs: Map<string, RefInfo> }) {
+  const parts: ReactNode[] = []
+  let cursor = 0
+  const re = new RegExp(REF_TOKEN_RE.source, "g")
+  for (;;) {
+    const match = re.exec(text)
+    if (!match) break
+    if (match.index > cursor) parts.push(text.slice(cursor, match.index))
+    const id = match[1]
+    const info = refs.get(id)
+    parts.push(
+      <span
+        key={`${id}-${match.index}`}
+        title={info?.value ? info.value.slice(0, 300) : "尚无输出"}
+        className="mx-0.5 inline-flex max-w-[160px] items-center gap-0.5 truncate rounded-full border border-teal-500/40 bg-teal-500/10 px-1.5 py-px align-middle text-[11px] font-medium text-teal-500"
+      >
+        ▶ {info?.label || id}
+      </span>,
+    )
+    cursor = match.index + match[0].length
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor))
+  return <>{parts}</>
+}
+
 /**
  * 「工作流运行」块:一次 workflow:run 的执行呈现——每个步骤一张卡顺序铺开
  * (agent 步骤=完整子智能体卡,命令/条件步骤=描述+输出的小卡),头部可整体折叠。
@@ -152,6 +201,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
     return Object.values(runs).find((candidate) => candidate.toolCallId === toolCall.id)
   })
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
+  const sessionMessages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
   const [collapsed, setCollapsed] = useState(false)
 
   const stepLoops = useMemo(
@@ -186,6 +236,33 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
     })
     return { groupLoops: assigned, leftoverLoops: remaining }
   }, [groups, stepLoops])
+
+  // {{ref}} 胶囊的解析表:步骤 id → 描述摘要(label)+实际输出(tooltip);
+  // 调用参数(inputs)→ 参数名 + 传入值。
+  const refInfos = useMemo(() => {
+    const map = new Map<string, RefInfo>()
+    try {
+      const parsed = JSON.parse(toolCall.arguments)?.inputs
+      if (parsed && typeof parsed === "object") {
+        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+          map.set(key, { label: key, value: value == null ? "" : String(value) })
+        }
+      }
+    } catch {
+      // arguments 流式中途可能不是完整 JSON,忽略即可
+    }
+    groups.forEach((group, index) => {
+      if (!group.stepId) return
+      const label = group.desc.replace(new RegExp(REF_TOKEN_RE.source, "g"), "…").trim().slice(0, 12)
+      const loop = groupLoops[index]
+      const value = loop
+        ? lastAssistantText(sessionMessages, loop.loopName)
+        : meaningfulLogs(group.logs).join("\n")
+      map.set(group.stepId, { label: label || group.stepId, value })
+    })
+    return map
+  }, [toolCall.arguments, groups, groupLoops, sessionMessages])
+  const renderRefText = (text: string) => <RefTokenText text={text} refs={refInfos} />
 
   const status =
     run?.status ??
@@ -247,6 +324,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
                     toolCall={synthToolCall(loop.loopName, loop.info)}
                     sessionId={sessionId}
                     defaultExpanded
+                    renderDescription={renderRefText}
                   />
                   <LogLines logs={logs} />
                 </div>
@@ -261,7 +339,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
                 className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2"
               >
                 <div className="text-sm text-[hsl(var(--foreground))]">
-                  {group.desc || group.stepId}
+                  {renderRefText(group.desc || group.stepId)}
                 </div>
                 <LogLines logs={logs} />
               </div>
@@ -273,6 +351,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
               toolCall={synthToolCall(step.loopName, step.info)}
               sessionId={sessionId}
               defaultExpanded
+              renderDescription={renderRefText}
             />
           ))}
           {((!hasStepContent && output) || (status === "error" && output)) && (
