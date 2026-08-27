@@ -132,7 +132,14 @@ class ResourceRuntime:
             # 发出去必失败的能力摆给用户选
             return []
         return [
-            {"name": w.name, "display_name": w.display_name, "description": w.description, "kind": w.kind}
+            {
+                "name": w.name,
+                "display_name": w.display_name,
+                "description": w.description,
+                "kind": w.kind,
+                # 声明的输入参数:/ 菜单靠它生成带参插入文本,用户才有机会填参
+                "inputs": read_flow_inputs(w.path),
+            }
             for w in discover_workflows(self.store_for(session_id))
         ]
 
@@ -385,7 +392,19 @@ class ResourceRuntime:
         tail = output[-4000:]
         if exit_code != 0:
             return ToolResult(output=f"工作流「{name}」失败 (exit {exit_code})。\n{tail}", is_error=True)
-        return ToolResult(output=f"工作流「{name}」已完成。\n{tail}", metadata={"workflow_run_id": run.run_id})
+        # 有声明但没传的(非必填)参数:在结果里点名——用户口头提了要求而模型没映射
+        # 进 inputs 时,这行让模型意识到该带参重跑,也让用户明白为什么没生效
+        unprovided = [item for item in declared if item["name"] not in provided]
+        note = (
+            "提示: 本次未提供参数 "
+            + "、".join(f"{item['name']}({item.get('description') or '无说明'})" for item in unprovided)
+            + ",已按默认/空值执行;如需生效请在 inputs 里带上后重跑。\n"
+            if unprovided
+            else ""
+        )
+        return ToolResult(
+            output=f"工作流「{name}」已完成。\n{note}{tail}", metadata={"workflow_run_id": run.run_id}
+        )
 
     async def _ensure_synced(self, session_id: str) -> None:
         await self.sync.run_now(session_id)

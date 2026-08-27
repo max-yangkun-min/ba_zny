@@ -29,12 +29,21 @@ export interface SkillSuggestionSkillItem extends SkillOnlySuggestionItem {
   type: "skill"
 }
 
+export interface WorkflowInputSummary {
+  name: string
+  description?: string | null
+  required?: boolean
+  default?: string | null
+}
+
 /** 已安装的工作流:选中后往输入框填「运行工作流 X」,由主智能体调 workflow:run 前台执行。 */
 export interface SkillWorkflowSuggestionItem {
   type: "workflow"
   name: string
   displayName: string
   description: string
+  /** 声明的输入参数:插入文本带上「参数名=」模板,用户补值、模型照传 inputs。 */
+  inputs?: WorkflowInputSummary[]
 }
 
 export type SkillSuggestionItem =
@@ -43,7 +52,13 @@ export type SkillSuggestionItem =
   | SkillWorkflowSuggestionItem
 
 export function workflowRunText(item: SkillWorkflowSuggestionItem): string {
-  return `运行工作流 ${item.name}`
+  const params = (item.inputs ?? []).filter((p) => p.name)
+  if (params.length === 0) return `运行工作流 ${item.name}`
+  // 带参数模板插入:用户把「=」后补上值(占位是参数说明),模型按 key=value 填 inputs
+  const filled = params
+    .map((p) => `${p.name}=${p.default ? p.default : `<${p.description || "填值"}>`}`)
+    .join(" ")
+  return `运行工作流 ${item.name} ${filled}`
 }
 
 export const COMMANDS: SkillCommandSuggestionItem[] = [

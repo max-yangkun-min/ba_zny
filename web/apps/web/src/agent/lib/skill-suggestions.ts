@@ -81,6 +81,7 @@ async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSug
       name: w.name,
       displayName: w.display_name || w.name,
       description: w.description || "",
+      inputs: w.inputs ?? [],
     }))
     workflowsCache.set(sessionId ?? "__home__", items)
     return items

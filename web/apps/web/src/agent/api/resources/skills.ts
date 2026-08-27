@@ -33,6 +33,12 @@ export interface WorkflowSummary {
   display_name?: string | null
   description?: string | null
   kind?: string
+  inputs?: {
+    name: string
+    description?: string | null
+    required?: boolean
+    default?: string | null
+  }[]
 }
 
 export class SkillsResource {
