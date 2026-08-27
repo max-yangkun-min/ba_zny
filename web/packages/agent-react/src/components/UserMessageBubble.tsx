@@ -7,7 +7,9 @@ import {
 } from "@blade-hq/agent-client"
 import { FileText, Loader2 } from "lucide-react"
 import { cn } from "../lib/utils"
+import { parseWhatIfPrompt } from "../lib/whatif-prompt"
 import { MarkdownContent } from "./MarkdownContent"
+import { WhatIfUserBubble } from "./WhatIfUserBubble"
 
 export type UserChatMessage = ChatMessage & { role: "user" }
 export type ErrorChatMessage = ChatMessage & { role: "error" }
@@ -27,11 +29,23 @@ interface UserMessageProps {
 
 const isSending = (message: ChatMessage) => message.status === "streaming"
 
-/** 用户消息气泡：文本 + 图片/文件附件展示（不含第一方的预览弹窗与 what-if 徽章）。 */
+/** 用户消息气泡：文本、canonical 引用消息与图片/文件附件。 */
 export function UserMessageBubble({ message, className }: UserMessageProps) {
   const text = getTextContent(message.content).trim()
   const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
+  const whatifParsed =
+    text && imageParts.length === 0 && fileParts.length === 0 ? parseWhatIfPrompt(text) : null
+
+  if (whatifParsed) {
+    return (
+      <div className={cn("blade-chat-user-row flex justify-end", className)}>
+        <div className="blade-chat-user-col flex max-w-[72%] flex-col items-end gap-3">
+          <WhatIfUserBubble parsed={whatifParsed} />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className={cn("blade-chat-user-row flex justify-end", className)}>

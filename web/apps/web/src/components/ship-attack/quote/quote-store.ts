@@ -39,6 +39,7 @@ interface QuoteDraftState {
   drafts: Record<string, QuoteRef[]>
   add: (sessionId: string, quote: QuoteRef) => void
   remove: (sessionId: string, id: string) => void
+  reorder: (sessionId: string, sourceId: string, targetId: string) => void
   clear: (sessionId: string) => void
 }
 
@@ -74,6 +75,18 @@ export const useQuoteDraftStore = create<QuoteDraftState>()((set) => ({
       if (!current) return state
       const next = current.filter((q) => q.id !== id)
       if (next.length === current.length) return state
+      return { drafts: { ...state.drafts, [sessionId]: next } }
+    }),
+  reorder: (sessionId, sourceId, targetId) =>
+    set((state) => {
+      const current = state.drafts[sessionId]
+      if (!current || sourceId === targetId) return state
+      const sourceIndex = current.findIndex((q) => q.id === sourceId)
+      const targetIndex = current.findIndex((q) => q.id === targetId)
+      if (sourceIndex < 0 || targetIndex < 0) return state
+      const next = [...current]
+      const [moved] = next.splice(sourceIndex, 1)
+      next.splice(targetIndex, 0, moved)
       return { drafts: { ...state.drafts, [sessionId]: next } }
     }),
   clear: (sessionId) =>

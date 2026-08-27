@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 202 个公开声明。
+共 207 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -1102,6 +1102,20 @@ content: string
 label: string
 ```
 
+## `ParsedWhatIfPrompt` (interface)
+
+```ts
+fromStep: number | null
+quotes: WhatIfQuote[]
+userText: string
+```
+
+## `parseWhatIfPrompt` (function)
+
+```ts
+parseWhatIfPrompt: (text: string) => ParsedWhatIfPrompt | null
+```
+
 ## `PatchEnvelope` (interface)
 
 ```ts
@@ -1994,5 +2008,26 @@ id: string
 is_admin: boolean | undefined
 token: string
 username: string
+```
+
+## `WhatIfQuote` (interface)
+
+```ts
+label: string
+snapshot: string
+stepNumber: number | null
+```
+
+## `WhatIfUserBubble` (function)
+
+```ts
+WhatIfUserBubble: ({ parsed, onQuoteClick }: WhatIfUserBubbleProps) => JSX.Element
+```
+
+## `WhatIfUserBubbleProps` (interface)
+
+```ts
+onQuoteClick: ((stepNumber: number) => void) | undefined
+parsed: ParsedWhatIfPrompt
 ```
 
