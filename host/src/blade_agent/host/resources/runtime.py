@@ -343,13 +343,16 @@ class ResourceRuntime:
                 # [workflow] 行独立有界留档:8KiB 输出尾窗留不住早期步骤行,而刷新
                 # 后前端全靠这些行重建时间线与卡标题,不能被普通 stdout 挤出去。
                 # 超界弃尾保头——时间线缺尾可见(卡数少了),缺头是静默错排。
-                if wf_bytes <= 16 * 1024:
-                    # 与 live 事件同一 text_cap:历史存未截断原文会让刷新后的
-                    # 文本比直播时的长,同一步骤两种渲染。留 256 字节给行前缀
-                    # 与步骤 id,极端长行两侧就一致了。
-                    snippet = line if len(line) <= text_cap + 256 else line[: text_cap + 256]
-                    wf_lines.append(snippet)
-                    wf_bytes += len(snippet) + 1
+                # live 事件与历史留档共享同一 16KiB 预算:界不对等会让直播时
+                # 可见的后段步骤在刷新后消失(ToolResult 止于历史界)。超界后
+                # 两边一起停,直播与刷新看到的时间线始终一致。
+                if wf_bytes > 16 * 1024:
+                    return
+                # 与 live 事件同一 text_cap:历史存未截断原文会让刷新后的文本
+                # 比直播时的长。留 256 字节给行前缀与步骤 id。
+                snippet = line if len(line) <= text_cap + 256 else line[: text_cap + 256]
+                wf_lines.append(snippet)
+                wf_bytes += len(snippet) + 1
                 emitted += 1
                 if parsed["event"] == "step":
                     _emit_safe(

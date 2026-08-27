@@ -1,4 +1,4 @@
-import { Bot, Check, ChevronRight, FileText, Loader2, MessageSquareMore } from "lucide-react"
+import { Ban, Bot, Check, ChevronRight, FileText, Loader2, MessageSquareMore, X } from "lucide-react"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
@@ -279,7 +279,14 @@ export function AgentLoopBlock({
               className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
               <span className="min-w-0 flex items-center gap-2">
-                <Check size={14} className="shrink-0 text-[hsl(var(--swf-success))]" />
+                {/* 终态图标随状态走:失败/取消不能顶着绿勾报成功 */}
+                {status === "error" ? (
+                  <X size={14} className={cn("shrink-0", cardStyles.iconClass)} />
+                ) : status === "cancelled" ? (
+                  <Ban size={14} className={cn("shrink-0", cardStyles.iconClass)} />
+                ) : (
+                  <Check size={14} className="shrink-0 text-[hsl(var(--swf-success))]" />
+                )}
                 <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
                   {renderDescription ? renderDescription(description) : description}
                 </span>
