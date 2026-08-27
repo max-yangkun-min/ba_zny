@@ -6,14 +6,12 @@ import {
   Link2,
   Loader2,
   Pencil,
+  Tag,
   Trash2,
 } from "lucide-react"
-import * as Tooltip from "@radix-ui/react-tooltip"
 import {
   cloneElement,
   isValidElement,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type ReactNode,
 } from "react"
@@ -214,52 +212,50 @@ export function FileTree({
   }
 
   return (
-    <Tooltip.Provider delayDuration={200}>
-      <AIFileTree
-        expanded={expandedDirs}
-        onExpandedChange={handleExpandedChange}
-        selectedPath={selectedPath}
-        onSelect={handleSelect}
-        className="border-none bg-transparent text-[12px]"
-      >
-        {rootEntries.map((entry) =>
-          entry.is_dir ? (
-            <FolderNode
-              key={entry.path}
-              entry={entry}
-              expandedDirs={expandedDirs}
-              isStreaming={isStreaming}
-              onOpenFile={handleOpenFile}
-              onSelectPath={handleSelect}
-              onToggleDir={toggleExpandedDir}
-              onTreePathChange={handleTreePathChange}
-              openingFilePath={openingFilePath}
-              selectedPath={selectedPath}
-              sessionId={sessionId}
-              readOnly={readOnly}
-              onShareFile={onShareFile}
-              allowDelete={allowDelete}
-              listDir={listDir}
-              queryKeyScope={queryKeyScope}
-            />
-          ) : (
-            <FileNode
-              key={entry.path}
-              entry={entry}
-              onOpenFile={handleOpenFile}
-              onSelectPath={handleSelect}
-              onTreePathChange={handleTreePathChange}
-              openingFilePath={openingFilePath}
-              selectedPath={selectedPath}
-              sessionId={sessionId}
-              readOnly={readOnly}
-              onShareFile={onShareFile}
-              allowDelete={allowDelete}
-            />
-          ),
-        )}
-      </AIFileTree>
-    </Tooltip.Provider>
+    <AIFileTree
+      expanded={expandedDirs}
+      onExpandedChange={handleExpandedChange}
+      selectedPath={selectedPath}
+      onSelect={handleSelect}
+      className="border-none bg-transparent text-[12px]"
+    >
+      {rootEntries.map((entry) =>
+        entry.is_dir ? (
+          <FolderNode
+            key={entry.path}
+            entry={entry}
+            expandedDirs={expandedDirs}
+            isStreaming={isStreaming}
+            onOpenFile={handleOpenFile}
+            onSelectPath={handleSelect}
+            onToggleDir={toggleExpandedDir}
+            onTreePathChange={handleTreePathChange}
+            openingFilePath={openingFilePath}
+            selectedPath={selectedPath}
+            sessionId={sessionId}
+            readOnly={readOnly}
+            onShareFile={onShareFile}
+            allowDelete={allowDelete}
+            listDir={listDir}
+            queryKeyScope={queryKeyScope}
+          />
+        ) : (
+          <FileNode
+            key={entry.path}
+            entry={entry}
+            onOpenFile={handleOpenFile}
+            onSelectPath={handleSelect}
+            onTreePathChange={handleTreePathChange}
+            openingFilePath={openingFilePath}
+            selectedPath={selectedPath}
+            sessionId={sessionId}
+            readOnly={readOnly}
+            onShareFile={onShareFile}
+            allowDelete={allowDelete}
+          />
+        ),
+      )}
+    </AIFileTree>
   )
 }
 
@@ -432,6 +428,7 @@ function FolderNode({
               <FileTreeIcon>{getFolderIcon()}</FileTreeIcon>
               <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
               <FolderPathHoverLabel path={getFolderPath(entry.path)} />
+              <FileTagList tags={entry.tags} />
               {isCurrentSessionDir ? (
                 <span className="shrink-0 rounded-full bg-[hsl(var(--swf-success-soft))] px-2 py-[2px] text-[11px] font-medium leading-[14px] text-[hsl(var(--swf-success))]">
                   当前对话
@@ -560,9 +557,6 @@ function FileNode({
   const isOpening = openingFilePath === entry.path
   const isSelected = selectedPath === entry.path
   const isUnread = useUiStore((state) => state.previewUnreadArtifactKeys.includes(entry.path))
-  const fileTagsLabel = normalizeDisplayTags(entry.tags)
-    .filter((tag) => tag !== "AI 生成")
-    .join(", ")
   const queryClient = useQueryClient()
   const renameInputRef = useRef<HTMLInputElement>(null)
   const [isRenaming, setIsRenaming] = useState(false)
@@ -646,8 +640,7 @@ function FileNode({
   }
 
   return (
-    <FileTagTooltip tags={entry.tags}>
-      <div
+    <div
         className={cn(
           TREE_ROW_CLASS,
           "items-center gap-1.5 py-1.5",
@@ -693,7 +686,6 @@ function FileNode({
         <div className="flex min-w-0 flex-1 items-center text-left">
           <button
             type="button"
-            aria-label={fileTagsLabel ? `${entry.name}；文件标签：${fileTagsLabel}` : undefined}
             className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
             onClick={(event) => {
               event.stopPropagation()
@@ -717,6 +709,7 @@ function FileNode({
               aria-label="新文件"
             />
           ) : null}
+          <FileTagList tags={entry.tags} />
         </div>
       )}
       {isOpening ? (
@@ -800,7 +793,6 @@ function FileNode({
         </FileTreeActions>
       ) : null}
       </div>
-    </FileTagTooltip>
   )
 }
 
@@ -909,51 +901,29 @@ function LazyDirChildren({
 }
 
 export function FileTagTooltip({ tags, children }: { tags?: string[]; children: ReactNode }) {
-  const [open, setOpen] = useState(false)
-  const touchPointerRef = useRef(false)
   const normalizedTags = normalizeDisplayTags(tags).filter((tag) => tag !== "AI 生成")
   if (normalizedTags.length === 0) return <>{children}</>
   const label = normalizedTags.join(", ")
-  const trigger = isValidElement(children)
-    ? (() => {
-        const element = children as ReactElement<{
-          onPointerDown?: (event: ReactPointerEvent) => void
-          onClick?: (event: ReactMouseEvent) => void
-        }>
-        return cloneElement(element, {
-          onPointerDown: (event) => {
-            element.props.onPointerDown?.(event)
-            touchPointerRef.current = event.pointerType === "touch"
-            if (touchPointerRef.current) setOpen(true)
-          },
-          onClick: (event) => {
-            element.props.onClick?.(event)
-            if (touchPointerRef.current) {
-              // Radix closes a controlled tooltip from its click handler; reopen
-              // after that handler so a tap leaves the full label readable.
-              setTimeout(() => setOpen(true), 0)
-              touchPointerRef.current = false
-            }
-          },
-        })
-      })()
-    : children
+  if (!isValidElement(children)) return children
+  const element = children as ReactElement<{ title?: string }>
+  return cloneElement(element, { title: label })
+}
+
+export function FileTagList({ tags }: { tags?: string[] }) {
+  const normalizedTags = normalizeDisplayTags(tags).filter((tag) => tag !== "AI 生成")
+  if (normalizedTags.length === 0) return null
+  const label = normalizedTags.join(", ")
   return (
-    <Tooltip.Root open={open} onOpenChange={setOpen}>
-      <Tooltip.Trigger asChild>
-        {trigger}
-      </Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Content
-          side="top"
-          sideOffset={4}
-          className="z-50 max-w-64 rounded-md bg-[hsl(var(--popover))] px-2 py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-md"
-        >
-          {label}
-          <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
-        </Tooltip.Content>
-      </Tooltip.Portal>
-    </Tooltip.Root>
+    <button
+      type="button"
+      className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm border-0 bg-transparent p-0 text-[hsl(var(--muted-foreground))] outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+      title={label}
+      aria-label={`文件标签：${label}`}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      <Tag aria-hidden="true" size={13} strokeWidth={1.8} />
+    </button>
   )
 }
 
