@@ -139,18 +139,19 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
     if session_id in bg and not bg[session_id].done():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session already has an active chat")
 
+    session_model = getattr(session, "model", None)
     model_override = body.model.strip() if isinstance(body.model, str) and body.model.strip() else None
-    should_update_model = (
-        model_override is not None and model_override != getattr(session, "model", None)
-    )
-    selected_model = model_override or getattr(session, "model", None)
-    if isinstance(selected_model, str) and selected_model.strip():
+    should_update_model = False
+    if model_override is not None:
         try:
             validated_model = await asyncio.to_thread(
-                validate_model_selection, selected_model, auth.user_id
+                validate_model_selection,
+                model_override,
+                auth.user_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        should_update_model = validated_model != session_model
         if should_update_model:
             model_override = validated_model
     if should_update_model:

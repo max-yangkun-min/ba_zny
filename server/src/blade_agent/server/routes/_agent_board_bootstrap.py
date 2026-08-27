@@ -7,7 +7,9 @@ import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from blade_agent.core.events import Event
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
+from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.bridge import (
     broadcast_session_created,
     create_socket_bridge,
@@ -183,6 +185,24 @@ async def start_project_bootstrap(
                     {"session_id": session_id, "status": "failed"},
                     room=session_id,
                 )
+        except asyncio.CancelledError:
+            # Bootstrap calls engine.chat directly instead of going through the
+            # regular socket chat task.  If cancellation lands while
+            # ChatOrchestrator is still preparing history/prompt, its inner
+            # cancellation handler has not been installed yet, so no
+            # chat:end event would otherwise reach the UI.
+            if not bridge.chat_ended:
+                engine.session_manager.index.update_status(
+                    session_id, SessionStatus.INTERRUPTED
+                )
+                bridge.on_event(
+                    Event(
+                        type="chat:end",
+                        session_id=session_id,
+                        payload={"status": "interrupted"},
+                    )
+                )
+            raise
         finally:
             get_background_sessions().pop(session_id, None)
 

@@ -6,12 +6,14 @@ from blade_agent.host.asyncio_windows import configure_windows_subprocess_asynci
 
 configure_windows_subprocess_asyncio()
 
+import asyncio
 import logging
 import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import socketio
 from fastapi import FastAPI, HTTPException, Request
@@ -38,10 +40,12 @@ from blade_agent.host.tool_host._document_reader_config import describe_document
 from blade_agent.services.license_client import close_license_client
 
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
+from .app_domain_guard import AppDomainOriginGuard
 from .auth_setup import close_auth, get_auth, load_auth_config, resolve_session_secret
 from .deps import (
     ensure_all_users_have_pat,
     ensure_user_pat_async,
+    get_background_sessions,
     get_api_key_last_used_buffer,
     get_api_key_store,
     get_daemon_store,
@@ -89,6 +93,7 @@ from .routes import (
     prod_workspaces,
     prod_solution,
     registry,
+    remote_computers,
     search,
     scheduled_tasks,
     self_test,
@@ -128,6 +133,7 @@ from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
 from .socketio_daemon import daemon_websocket_handler
 from .socketio_handlers import register_handlers
 from .session_route_proxy import SessionRouteProxy
+from .session_service_routes import current_service_url_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +152,32 @@ PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
     os.environ.get("PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS", "300")
 )
 PAT_ENSURE_INTERVAL_SECONDS = 3600.0
+
+
+def _active_chat_session_ids(engine: Any) -> set[str]:
+    active = {
+        session_id
+        for session_id, task in get_background_sessions().items()
+        if not task.done()
+    }
+    active.update(
+        session_id
+        for session_id, task in engine.chat_orchestrator.running_tasks.items()
+        if not task.done()
+    )
+    return active
+
+
+async def _shutdown_active_chats(engine: Any) -> None:
+    """Settle chats before the app closes the stores they need for cleanup."""
+    background_tasks = {
+        task for task in get_background_sessions().values() if not task.done()
+    }
+    for task in background_tasks:
+        task.cancel()
+    await engine.chat_orchestrator.stop_all_and_wait()
+    if background_tasks:
+        await asyncio.gather(*background_tasks, return_exceptions=True)
 
 
 def _resolve_repo_root() -> Path:
@@ -555,8 +587,6 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-        import asyncio
-
         lifespan_start = time.perf_counter()
         lifespan_last_stage = lifespan_start
 
@@ -618,6 +648,17 @@ def create_app(
         except Exception:
             logger.warning("startup PAT ensure failed (non-fatal)", exc_info=True)
         mark_lifespan_stage("pat_ensure")
+        route_store = get_session_service_route_store()
+        if route_store is not None:
+            interrupted = route_store.interrupt_stale_local_chats(
+                service_url=current_service_url_from_env(),
+                active_session_ids=_active_chat_session_ids(engine),
+            )
+            logger.info(
+                "startup stale chat recovery finished: interrupted=%d",
+                interrupted,
+            )
+        mark_lifespan_stage("stale_chat_recovery")
         # Recovery jobs may execute sandbox commands immediately. Establish the
         # process-wide registry snapshot before any background task can run.
         await engine._network_monitor.start()
@@ -674,6 +715,14 @@ def create_app(
         try:
             yield
         finally:
+            # Prevent startup recovery from registering a new chat while the
+            # ordinary chat registry is being drained.
+            startup_agent_board_recovery_task.cancel()
+            try:
+                await startup_agent_board_recovery_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            await _shutdown_active_chats(engine)
             startup_search_reconciliation_task.cancel()
             try:
                 await startup_search_reconciliation_task
@@ -722,11 +771,6 @@ def create_app(
             startup_workflow_snapshot_reap_task.cancel()
             try:
                 await startup_workflow_snapshot_reap_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            startup_agent_board_recovery_task.cancel()
-            try:
-                await startup_agent_board_recovery_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             analytics_cleanup_task.cancel()
@@ -932,6 +976,7 @@ def create_app(
     app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)
     app.include_router(daemon.router)
+    app.include_router(remote_computers.router)
     app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
     app.include_router(solution_layouts.router)
@@ -1019,4 +1064,8 @@ def create_app(
     # Store sio on the FastAPI app for access if needed
     app.state.sio = sio
 
-    return asgi_app  # type: ignore[return-value]
+    # 套在 Socket.IO 外面而不是 FastAPI 的 add_middleware:/socket.io/ 由 socketio.ASGIApp
+    # 直接分发、不经过 FastAPI 中间件,而它的 connect 同样接受 cookie 登录态。
+    # 应用子域页面发往平台主站的跨源请求(HTTP / WebSocket / Socket.IO)在这里剥掉 cookie,
+    # 只剩 bearer 一条路(见 app_domain_guard 模块说明)。
+    return AppDomainOriginGuard(asgi_app)  # type: ignore[return-value]

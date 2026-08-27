@@ -408,6 +408,51 @@ async def test_engine_assembles_services_and_delegates_chat(
 
 
 @pytest.mark.asyncio
+async def test_engine_chat_falls_back_from_unavailable_session_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured["model"] = kwargs["llm_config"].model
+        kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
+        return AgentLoopResult(output="engine-output", turns_used=1)
+
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="default-model"),
+        llm_client=_StubLLM(),
+        memory_client=FakeMem0Client(),
+    )
+    resolved: list[tuple[str, str | None]] = []
+
+    def resolve_session_model(model: str, user_id: str | None) -> str:
+        resolved.append((model, user_id))
+        return "default-model"
+
+    engine.set_session_model_resolver(resolve_session_model)
+    session_id = engine.create_session(
+        "intent",
+        user_id="user-1",
+        model="localds/deepseek-v4-flash-0731",
+    )
+    handler = _RecordingEventHandler()
+
+    await engine.chat(session_id, "hello", event_handler=handler)
+
+    assert resolved == [("localds/deepseek-v4-flash-0731", "user-1")]
+    assert captured["model"] == "default-model"
+    assert engine.get_session(session_id).model == "default-model"
+    updated = next(event for event in handler.events if event.type == "session:updated")
+    assert updated.payload["model"] == "default-model"
+
+
+@pytest.mark.asyncio
 async def test_general_chat_fork_inherits_solution_and_background_tools(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -781,12 +826,14 @@ async def test_engine_persists_askuser_answer_before_chat(
         "ask_user_answer",
         "context",
         "context",
+        "context",
         "message",
         "message",
     ]
-    assert [entry["data"]["contribution_name"] for entry in entries[1:3]] == [
+    assert [entry["data"]["contribution_name"] for entry in entries[1:4]] == [
         "skill-catalog",
         "runtime-context",
+        "workspace-context",
     ]
     assert entries[0]["data"] == {"tool_call_id": "ask-1", "answer": "yes"}
 
@@ -2245,6 +2292,97 @@ def test_engine_delete_session_stops_chat_before_removing_session(
     # 删除路径现在会前置 stop(等聊天落地)再走通用清理,stop 幂等地出现两次
     assert orchestrator.stop_calls and all(c == session_id for c in orchestrator.stop_calls)
     assert engine.get_session(session_id) is None
+
+
+def test_engine_allocate_kb_citation_range_is_continuous_within_a_turn(
+    tmp_path: Path,
+) -> None:
+    """一轮内多次 kb_search 调用的引用编号要连续递增、不重叠、不归零；
+    `scoped_knowledge_bases` 每次进入（对应一次新的 engine._chat()/新 turn）
+    要把计数器清零，重新从 1 开始。"""
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("intent")
+
+    # 同一轮内：第一次 kb_search 命中 2 条，第二次命中 3 条，编号接着继续。
+    with engine.scoped_knowledge_bases(session_id, [1]):
+        assert engine.allocate_kb_citation_range(session_id, 2) == 1
+        assert engine.allocate_kb_citation_range(session_id, 3) == 3
+        # 命中 0 条不消耗编号，不影响下一次调用的起始编号。
+        assert engine.allocate_kb_citation_range(session_id, 0) == 6
+        assert engine.allocate_kb_citation_range(session_id, 1) == 6
+
+    # 新一轮（重新进入 scoped_knowledge_bases，无论是否带 kb_ids）要重新从 1 开始。
+    with engine.scoped_knowledge_bases(session_id, None):
+        assert engine.allocate_kb_citation_range(session_id, 2) == 1
+
+    # resume=True 续跑同样对应新 turn_id/新前端消息，计数器照样清零，不延续上一轮。
+    with engine.scoped_knowledge_bases(session_id, None, resume=True):
+        assert engine.allocate_kb_citation_range(session_id, 1) == 1
+
+
+def test_engine_scoped_knowledge_bases_resume_with_explicit_ids_updates_memory(
+    tmp_path: Path,
+) -> None:
+    """回答 AskUserQuestion 续跑时如果显式又 @ 了别的库，"记住的"范围要跟着更新，
+    不能只在这一轮生效——否则下一轮续跑又没提 @ 时会静默退回更早记住的范围。
+    """
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("intent")
+
+    # 第一轮：新消息 @A。
+    with engine.scoped_knowledge_bases(session_id, [1], resume=False):
+        pass
+    assert engine._last_kb_scopes[session_id] == [1]
+
+    # 暂停后续跑：这次答案显式又 @ 了 B。
+    with engine.scoped_knowledge_bases(session_id, [2], resume=True) as _:
+        pass
+    # 记住的范围要同步更新成 B，不能还停在 A。
+    assert engine._last_kb_scopes[session_id] == [2]
+
+    # 再次暂停续跑：这次答案没提任何 @，应该回退到刚更新的 B，而不是更早的 A。
+    captured: list[int] | None = None
+
+    def _capture() -> None:
+        nonlocal captured
+        captured = engine._resolve_session_kb_scope(session_id)
+
+    with engine.scoped_knowledge_bases(session_id, None, resume=True):
+        _capture()
+    assert captured == [2]
+
+
+def test_engine_delete_session_clears_retained_kb_scopes(tmp_path: Path) -> None:
+    """删掉会话要把 _active_kb_scopes/_last_kb_scopes 里这个 session 的残留一起清掉，
+    否则「用过 @知识库 -> 删会话」反复发生会让这两个进程级字典无限堆 dead session id。
+    """
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("intent")
+    engine._active_kb_scopes[session_id] = [1, 2]
+    engine._last_kb_scopes[session_id] = [1, 2]
+    engine._kb_citation_counters[session_id] = 5
+
+    deleted = engine.delete_session(session_id)
+
+    assert deleted is True
+    assert session_id not in engine._active_kb_scopes
+    assert session_id not in engine._last_kb_scopes
+    assert session_id not in engine._kb_citation_counters
 
 
 @pytest.mark.asyncio

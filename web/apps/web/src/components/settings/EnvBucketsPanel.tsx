@@ -14,6 +14,7 @@ import { SkillCombobox } from "./SkillCombobox"
 
 interface EnvBucketsPanelProps {
   active: boolean
+  adminOnly?: boolean
 }
 
 type Section = "platform" | "user"
@@ -22,9 +23,9 @@ const USER_BUCKETS_QUERY_KEY = ["env-buckets"] as const
 const PLATFORM_ENV_QUERY_KEY = ["platform-env"] as const
 const SKILLS_LIST_QUERY_KEY = ["skills-list"] as const
 
-export function EnvBucketsPanel({ active }: EnvBucketsPanelProps) {
+export function EnvBucketsPanel({ active, adminOnly = false }: EnvBucketsPanelProps) {
   const isAdmin = useAuthStore((s) => s.user?.is_admin ?? false)
-  const [section, setSection] = useState<Section>("user")
+  const [section, setSection] = useState<Section>(adminOnly ? "platform" : "user")
 
   return (
     <div className="flex h-full flex-col">
@@ -34,11 +35,7 @@ export function EnvBucketsPanel({ active }: EnvBucketsPanelProps) {
           active={section === "platform"}
           onClick={() => setSection("platform")}
         />
-        <SegmentButton
-          label="我的"
-          active={section === "user"}
-          onClick={() => setSection("user")}
-        />
+        {!adminOnly ? <SegmentButton label="我的" active={section === "user"} onClick={() => setSection("user")} /> : null}
       </div>
 
       <div className="flex flex-1 flex-col overflow-hidden">

@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
+import { buildCitationsFromToolCalls } from "../../lib/citations"
 import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "../../lib/chat"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
@@ -37,7 +38,7 @@ import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock, ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
 import { WorkflowRunBlock } from "./WorkflowRunBlock"
 import type { ChatViewCustomization } from "./customization"
-import { collectMemoryRefs } from "./memory-refs"
+import { collectMemoryRefs } from "@blade-hq/agent-react"
 import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
 import {
   extractToolFilePath,
@@ -224,6 +225,45 @@ function getMessageText(message: ChatMessage) {
         .trim()
 }
 
+type OrderedMessagePart =
+  | { type: "text"; key: string; content: ChatMessage["content"] }
+  | { type: "tools"; key: string; toolCalls: ToolCallInfo[] }
+
+// 与 packages/agent-react 的同名同签名函数保持一致：projection blocks 是
+// 单条消息内 part 顺序的唯一来源，不能把整条消息二分类成 text-first/tool-first。
+function getOrderedMessageParts(
+  message: ChatMessage,
+  toolCalls: ToolCallInfo[],
+): OrderedMessagePart[] {
+  const blocks = message.blocks ?? []
+  if (!blocks.some((block) => block.type === "text") ||
+      !blocks.some((block) => block.type === "tool_use")) return []
+  const toolsById = new Map(toolCalls.map((toolCall) => [toolCall.id, toolCall]))
+  const seenToolIds = new Set<string>()
+  const parts: OrderedMessagePart[] = []
+  for (const [index, block] of blocks.entries()) {
+    if (block.type === "text" && block.content != null && block.content !== "") {
+      const content = Array.isArray(block.content)
+        ? block.content as ChatMessage["content"]
+        : String(block.content)
+      parts.push({ type: "text", key: `text-${index}`, content })
+    }
+    if (block.type !== "tool_use" || !block.tool_call_id) continue
+    const toolCall = toolsById.get(block.tool_call_id)
+    if (!toolCall) continue
+    seenToolIds.add(toolCall.id)
+    const previous = parts[parts.length - 1]
+    if (previous?.type === "tools") previous.toolCalls.push(toolCall)
+    else parts.push({ type: "tools", key: `tools-${index}`, toolCalls: [toolCall] })
+  }
+  const missingTools = toolCalls.filter((toolCall) => !seenToolIds.has(toolCall.id))
+  if (seenToolIds.size === 0) return []
+  if (missingTools.length > 0) {
+    parts.push({ type: "tools", key: "tools-missing", toolCalls: missingTools })
+  }
+  return parts
+}
+
 function hasRenderableMessageContent(message: ChatMessage) {
   return (
     Boolean(getMessageText(message)) ||
@@ -251,6 +291,7 @@ function getInlineResourceBlocks(messages: ChatMessage[]) {
         ? [
             {
               key: `${message.entry_id ?? message.timestamp ?? "message"}-${block.tool_call_id}-${index}`,
+              toolCallId: block.tool_call_id,
               ui: block.content,
             },
           ]
@@ -577,6 +618,30 @@ function AssistantTurnBlockBase({
     () => getLastContentMessage(messages),
     [messages],
   )
+  const finalOrderedParts = useMemo(
+    () => finalMessage
+      ? getOrderedMessageParts(
+          finalMessage,
+          (finalMessage.tool_calls ?? []).filter(
+            (toolCall) =>
+              !isPlanUpdateTool(toolCall) &&
+              formatToolName(toolCall.name) !== "AskUserQuestion" &&
+              // 工作流运行由 WorkflowRunBlock 独占渲染,compact 内联再画一遍会重复
+              !isWorkflowRunToolName(toolCall.name),
+          ),
+        )
+      : [],
+    [finalMessage],
+  )
+  const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
+  const compactOrderedToolIds = useMemo(
+    () => new Set(
+      effectiveMode === "compact" && finalOrderedParts.length > 0
+        ? finalOrderedParts.flatMap((part) => part.type === "tools" ? part.toolCalls.map((tool) => tool.id) : [])
+        : [],
+    ),
+    [effectiveMode, finalOrderedParts],
+  )
   const finalMessageText = useMemo(
     () =>
       finalMessage ? getTextContent(normalizeMessageContent(finalMessage.content)).trim() : "",
@@ -586,7 +651,6 @@ function AssistantTurnBlockBase({
   const hasFailedWithoutContent = messages.some(
     (message) => message.status === "failed" && !hasRenderableMessageContent(message),
   )
-  const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
   const hasExecutionProcess =
     detailToolCalls.length > 0 ||
     persistentAskUserQuestions.length > 0 ||
@@ -691,6 +755,7 @@ function AssistantTurnBlockBase({
             onAnswer={onAnswer}
             sessionStatus={sessionStatus}
             level={level}
+            turnToolCalls={turnToolCalls}
             showToolDetails
             hideAskUserQuestions
             hideMessageContentFor={finalMessage}
@@ -709,16 +774,16 @@ function AssistantTurnBlockBase({
           ))}
         </div>
       ) : null}
-      {resourceBlocks.length > 0 ? (
+      {resourceBlocks.some((block) => !compactOrderedToolIds.has(block.toolCallId)) ? (
         <div className="ml-10 flex flex-col gap-3">
-          {resourceBlocks.map((block) => (
+          {resourceBlocks.filter((block) => !compactOrderedToolIds.has(block.toolCallId)).map((block) => (
             <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
           ))}
         </div>
       ) : null}
-      {previewToolCalls.length > 0 ? (
+      {previewToolCalls.some(({ toolCall }) => !compactOrderedToolIds.has(toolCall.id)) ? (
         <div className="ml-10 flex flex-wrap gap-x-3 gap-y-1">
-          {previewToolCalls.map(({ key, toolCall, turnBlocks }) => (
+          {previewToolCalls.filter(({ toolCall }) => !compactOrderedToolIds.has(toolCall.id)).map(({ key, toolCall, turnBlocks }) => (
             <ToolPreviewAction
               key={key}
               toolCall={toolCall}
@@ -729,9 +794,9 @@ function AssistantTurnBlockBase({
           ))}
         </div>
       ) : null}
-      {fileToolCalls.length > 0 ? (
+      {fileToolCalls.some((toolCall) => !compactOrderedToolIds.has(toolCall.id)) ? (
         <div className="ml-10 flex flex-wrap gap-x-3 gap-y-1">
-          {fileToolCalls.map((toolCall) => (
+          {fileToolCalls.filter((toolCall) => !compactOrderedToolIds.has(toolCall.id)).map((toolCall) => (
             <ToolFilePreviewAction
               key={toolCall.id}
               toolCall={toolCall}
@@ -741,7 +806,36 @@ function AssistantTurnBlockBase({
           ))}
         </div>
       ) : null}
-      {finalMessage ? (
+      {effectiveMode === "compact" && finalMessage && finalOrderedParts.length > 0 ? (
+        <div className="ml-10 flex flex-col gap-3">
+          {finalOrderedParts.map((part) => part.type === "text" ? (
+              <AssistantMessageContent
+                key={part.key}
+                message={{ ...finalMessage, content: part.content }}
+                isStreaming={isStreaming && finalMessage === messages[messages.length - 1]}
+                sessionId={sessionId}
+                reasoning={undefined}
+                className={customization?.classNames?.assistantText}
+                toolCalls={turnToolCalls}
+            />
+          ) : (
+            <div key={part.key} className="flex flex-col gap-3">
+              {part.toolCalls.flatMap((toolCall) => [
+                ...resourceBlocks.filter((block) => block.toolCallId === toolCall.id).map((block) => (
+                  <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
+                )),
+                ...previewToolCalls.filter((item) => item.toolCall.id === toolCall.id).map(({ key, toolCall: previewToolCall, turnBlocks }) => (
+                  <ToolPreviewAction key={key} toolCall={previewToolCall} sessionId={sessionId} turnBlocks={turnBlocks} className="text-xs leading-[22px]" />
+                )),
+                ...fileToolCalls.filter((fileToolCall) => fileToolCall.id === toolCall.id).map((fileToolCall) => (
+                  <ToolFilePreviewAction key={fileToolCall.id} toolCall={fileToolCall} sessionId={sessionId} className="max-w-full text-xs leading-[22px] text-[hsl(var(--swf-link-text))]" />
+                )),
+              ])}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {finalMessage && finalOrderedParts.length === 0 ? (
         <div className="ml-10">
           <AssistantMessageContent
             message={finalMessage}
@@ -749,6 +843,7 @@ function AssistantTurnBlockBase({
             sessionId={sessionId}
             reasoning={undefined}
             className={customization?.classNames?.assistantText}
+            toolCalls={turnToolCalls}
           />
         </div>
       ) : null}
@@ -808,6 +903,9 @@ function PersistentAskUserQuestions({
   level: 1 | 2
   customization?: ChatViewCustomization
 }) {
+  const activeQuestionId = questions
+    .filter(({ toolCall }) => toolCall.status === "pending")
+    .at(-1)?.toolCall.id
   return questions.map(({ toolCall, turnBlocks }) =>
     customization?.components?.ToolCall ? (
       <customization.components.ToolCall
@@ -831,11 +929,84 @@ function PersistentAskUserQuestions({
         answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
         sessionId={sessionId}
         sessionStatus={sessionStatus}
+        isActiveQuestion={toolCall.id === activeQuestionId}
         level={level}
         turnBlocks={turnBlocks}
         customization={customization}
       />
     ),
+  )
+}
+
+function DetailedToolCallList({
+  toolCalls,
+  message,
+  sessionId,
+  sessionStatus,
+  askAnswers,
+  onAnswer,
+  level,
+  customization,
+}: {
+  toolCalls: ToolCallInfo[]
+  message: ChatMessage
+  sessionId: string
+  sessionStatus?: string
+  askAnswers?: Record<string, AskUserAnswerData>
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  level: 1 | 2
+  customization?: ChatViewCustomization
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      {groupDetailedToolCalls(toolCalls).map((item) => {
+        if (item.kind === "read_group") {
+          return (
+            <CompactToolGroupBlock
+              key={item.key}
+              toolCalls={item.toolCalls}
+              reasoning={undefined}
+              sessionId={sessionId}
+              sessionStatus={sessionStatus}
+              askAnswers={askAnswers}
+              onAnswer={onAnswer}
+              turnBlocks={message.blocks}
+              level={level}
+              customization={customization}
+            />
+          )
+        }
+        const { toolCall } = item
+        return customization?.components?.ToolCall ? (
+          <customization.components.ToolCall
+            key={toolCall.id}
+            toolCall={toolCall}
+            answerData={askAnswers?.[toolCall.id]}
+            onAnswer={onAnswer}
+            answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
+            sessionId={sessionId}
+            sessionStatus={sessionStatus}
+            level={level}
+            turnBlocks={message.blocks}
+            reasoning={undefined}
+            customization={customization}
+          />
+        ) : (
+          <ToolCallBlock
+            key={toolCall.id}
+            toolCall={toolCall}
+            answerData={askAnswers?.[toolCall.id]}
+            onAnswer={onAnswer}
+            answered={toolCallAnswered(toolCall, sessionStatus, askAnswers?.[toolCall.id])}
+            sessionId={sessionId}
+            sessionStatus={sessionStatus}
+            level={level}
+            turnBlocks={message.blocks}
+            customization={customization}
+          />
+        )
+      })}
+    </div>
   )
 }
 
@@ -851,6 +1022,7 @@ function AssistantMessages({
   hideAskUserQuestions,
   hideMessageContentFor,
   customization,
+  turnToolCalls,
 }: {
   messages: ChatMessage[]
   isStreaming: boolean
@@ -863,6 +1035,8 @@ function AssistantMessages({
   hideAskUserQuestions?: boolean
   hideMessageContentFor?: ChatMessage | null
   customization?: ChatViewCustomization
+  /** 整轮（含子 Agent 循环）工具调用，透传给每一步的 AssistantMessageContent 接引用角标。 */
+  turnToolCalls?: ToolCallInfo[]
 }) {
   const isDeveloperMode = useRenderModeStore((state) => state.renderMode === "developer")
   const latestReasoningIndex = isStreaming
@@ -882,7 +1056,7 @@ function AssistantMessages({
               (!hideAskUserQuestions || formatToolName(toolCall.name) !== "AskUserQuestion"),
           )
           const hasToolCalls = toolCalls.length > 0
-          const toolRenderItems = groupDetailedToolCalls(toolCalls)
+          const orderedParts = getOrderedMessageParts(message, toolCalls)
 
           return (
             <div
@@ -902,7 +1076,34 @@ function AssistantMessages({
                   </ReasoningContent>
                 </Reasoning>
               )}
-              {message !== hideMessageContentFor ? (
+              {orderedParts.length > 0 ? orderedParts.map((part) =>
+                part.type === "text" ? (
+                  <AssistantMessageContent
+                    key={part.key}
+                    message={{ ...message, content: part.content }}
+                    isStreaming={isStreamingLastMessage}
+                    sessionId={sessionId}
+                    reasoning={undefined}
+                    toolCalls={turnToolCalls}
+                    className={cn(
+                      "text-xs leading-[22px]",
+                      customization?.classNames?.assistantText,
+                    )}
+                  />
+                ) : showToolDetails ? (
+                  <DetailedToolCallList
+                    key={part.key}
+                    toolCalls={part.toolCalls}
+                    message={message}
+                    sessionId={sessionId}
+                    sessionStatus={sessionStatus}
+                    askAnswers={askAnswers}
+                    onAnswer={onAnswer}
+                    level={level}
+                    customization={customization}
+                  />
+                ) : null,
+              ) : message !== hideMessageContentFor ? (
                 <AssistantMessageContent
                   message={message}
                   isStreaming={isStreamingLastMessage}
@@ -912,69 +1113,22 @@ function AssistantMessages({
                     "text-xs leading-[22px]",
                     customization?.classNames?.assistantText,
                   )}
+                  toolCalls={turnToolCalls}
                 />
               ) : null}
 
-              {hasToolCalls && showToolDetails && (
-                <div className="flex flex-col gap-2">
-                  {toolRenderItems.map((item) => {
-                    if (item.kind === "read_group") {
-                      return (
-                        <CompactToolGroupBlock
-                          key={item.key}
-                          toolCalls={item.toolCalls}
-                          reasoning={undefined}
-                          sessionId={sessionId}
-                          sessionStatus={sessionStatus}
-                          askAnswers={askAnswers}
-                          onAnswer={onAnswer}
-                          turnBlocks={message.blocks}
-                          level={level}
-                          customization={customization}
-                        />
-                      )
-                    }
-
-                    const { toolCall } = item
-                    return customization?.components?.ToolCall ? (
-                      <customization.components.ToolCall
-                        key={toolCall.id}
-                        toolCall={toolCall}
-                        answerData={askAnswers?.[toolCall.id]}
-                        onAnswer={onAnswer}
-                        answered={toolCallAnswered(
-                          toolCall,
-                          sessionStatus,
-                          askAnswers?.[toolCall.id],
-                        )}
-                        sessionId={sessionId}
-                        sessionStatus={sessionStatus}
-                        level={level}
-                        turnBlocks={message.blocks}
-                        reasoning={undefined}
-                        customization={customization}
-                      />
-                    ) : (
-                      <ToolCallBlock
-                        key={toolCall.id}
-                        toolCall={toolCall}
-                        answerData={askAnswers?.[toolCall.id]}
-                        onAnswer={onAnswer}
-                        answered={toolCallAnswered(
-                          toolCall,
-                          sessionStatus,
-                          askAnswers?.[toolCall.id],
-                        )}
-                        sessionId={sessionId}
-                        sessionStatus={sessionStatus}
-                        level={level}
-                        turnBlocks={message.blocks}
-                        customization={customization}
-                      />
-                    )
-                  })}
-                </div>
-              )}
+              {orderedParts.length === 0 && hasToolCalls && showToolDetails ? (
+                <DetailedToolCallList
+                  toolCalls={toolCalls}
+                  message={message}
+                  sessionId={sessionId}
+                  sessionStatus={sessionStatus}
+                  askAnswers={askAnswers}
+                  onAnswer={onAnswer}
+                  level={level}
+                  customization={customization}
+                />
+              ) : null}
             </div>
           )
         })()
@@ -1071,13 +1225,26 @@ function AssistantMessageContent({
   sessionId,
   reasoning,
   className,
+  toolCalls,
 }: {
   message: ChatMessage
   isStreaming: boolean
   sessionId: string
   reasoning?: string
   className?: string
+  /** 本轮（含子 Agent 循环）全部工具调用，用于把 kb_search 命中接到答案里的 [n] 角标上。
+   * 不传则退化成只用这条消息自己的 tool_calls（第二处调用点：折叠详情逐步展示，
+   * 那里天然就是"当前消息自己的调用"）。*/
+  toolCalls?: ToolCallInfo[]
 }) {
+  const effectiveToolCalls = toolCalls ?? message.tool_calls
+  // useMemo 而非每次渲染直接算：MarkdownContent 的 resolvedChildren/resolvedComponents
+  // 依赖 citations 的引用相等来跳过重算，流式渲染期间每帧算一个新对象会让那层
+  // memoization 形同虚设。
+  const citations = useMemo(
+    () => buildCitationsFromToolCalls(effectiveToolCalls),
+    [effectiveToolCalls],
+  )
   const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
   const text =
@@ -1128,6 +1295,7 @@ function AssistantMessageContent({
           messageId={message.entry_id}
           reasoning={reasoning}
           className={className}
+          citations={citations}
         />
       ) : null}
       {!text && reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
@@ -1141,12 +1309,14 @@ function AssistantText({
   messageId,
   reasoning,
   className,
+  citations,
 }: {
   text: string
   sessionId: string
   messageId?: string
   reasoning?: string
   className?: string
+  citations?: ReturnType<typeof buildCitationsFromToolCalls>
 }) {
   const sendMessage = useCallback(
     async (content: string) => {
@@ -1168,6 +1338,7 @@ function AssistantText({
           sessionId={sessionId}
           className="prose prose-invert chat-prose inline max-w-none [&_li>p]:inline [&_p:last-child]:inline"
           controls={{ code: true }}
+          citations={citations}
         >
           {text}
         </MarkdownContent>

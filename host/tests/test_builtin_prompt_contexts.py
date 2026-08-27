@@ -180,7 +180,10 @@ async def test_runtime_context_changes_on_cwd_but_retains_same_day(
     initial = projector.project(
         session_id="session-1",
         context_builder=context_builder,
-        expected=(first_context,),
+        expected=(
+            first_context,
+            _named_context(first_assembly, "workspace-context"),
+        ),
         branch_tip=None,
     )
     tip = _append_entries(store, initial.history_entries, None)
@@ -193,7 +196,10 @@ async def test_runtime_context_changes_on_cwd_but_retains_same_day(
     retained = projector.project(
         session_id="session-1",
         context_builder=context_builder,
-        expected=(_named_context(same_day, "runtime-context"),),
+        expected=(
+            _named_context(same_day, "runtime-context"),
+            _named_context(same_day, "workspace-context"),
+        ),
         branch_tip=tip,
     )
     assert retained.projected[0].action == "retained"
@@ -231,13 +237,14 @@ async def test_runtime_context_changes_on_cwd_but_retains_same_day(
     changed = projector.project(
         session_id="session-1",
         context_builder=context_builder,
-        expected=(_named_context(moved, "runtime-context"),),
+        expected=(
+            _named_context(moved, "runtime-context"),
+            _named_context(moved, "workspace-context"),
+        ),
         branch_tip=tip,
     )
-    assert (changed.projected[0].action, changed.projected[0].reason) == (
-        "published",
-        "changed",
-    )
+    assert changed.projected[0].action == "retained"
+    assert (changed.projected[1].action, changed.projected[1].reason) == ("published", "changed")
 
 
 @pytest.mark.asyncio

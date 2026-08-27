@@ -3,6 +3,17 @@ import {
   FileCompletionMenu,
   FileMention,
   FileSizeLimitDialog,
+  KbMention,
+  isKbSuggestionItem,
+  type KbSuggestionItem,
+  toKbSuggestionItems,
+  withKbSuggestionTimeout,
+  notifyWhenKbSuggestionsArriveLate,
+  fetchKnowledgeBases,
+  useKnowledgeBases,
+  buildEditorDocumentWithKbMentions,
+  collectKbMentions,
+  type KbMentionRef,
   ModelSelector,
   ReasoningModeSelect,
   PlanningToggle,
@@ -17,7 +28,7 @@ import {
   splitFilesBySize,
   type FileCompletionMenuProps,
   type FileCompletionMenuRef,
-  type FileSuggestionItem,
+  type MentionSuggestionItem,
   type OversizedFileInfo,
   transformSlashCommand,
   useRuntimeFeaturesStore,
@@ -61,8 +72,10 @@ import {
 } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
+import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { ComposerAttachmentViewport } from "../../agent/components/chat/ComposerAttachmentViewport"
+import { useSearch } from "wouter"
 
 interface HomeInputProps {
   onSend: (
@@ -75,6 +88,7 @@ interface HomeInputProps {
     thinkingEnabled?: boolean,
     reasoningLevel?: string,
     onUploadProgress?: (progress: number) => void,
+    extras?: HomeSendExtras,
   ) => Promise<void> | void
   value?: string
   onValueChange?: (text: string) => void
@@ -111,17 +125,11 @@ function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
 }
 
-function buildPlainTextDocument(text: string): EditorJSON {
-  return {
-    type: "doc",
-    content: text.split("\n").map((line) => ({
-      type: "paragraph",
-      content: line ? [{ type: "text", text: line }] : [],
-    })),
-  }
-}
-
-function replaceEditorText(editor: TiptapEditor | null, text: string) {
+function replaceEditorText(
+  editor: TiptapEditor | null,
+  text: string,
+  kbMentions: KbMentionRef[] = [],
+) {
   if (!editor) {
     return
   }
@@ -132,7 +140,7 @@ function replaceEditorText(editor: TiptapEditor | null, text: string) {
     return
   }
 
-  editor.commands.setContent(buildPlainTextDocument(text))
+  editor.commands.setContent(buildEditorDocumentWithKbMentions(text, kbMentions))
   editor.commands.focus("end")
 }
 
@@ -162,7 +170,12 @@ function isKeyboardComposing(event: KeyboardEvent) {
   return event.isComposing || (event as KeyboardEvent & { keyCode?: number }).keyCode === 229
 }
 
-const BASE_PLACEHOLDER = "描述你想完成的任务...  @引用文件，/调用技能"
+/** 除正文和附件外随首条消息一起发出的内容；目前只有 @ 的知识库。 */
+export interface HomeSendExtras {
+  kbIds?: number[]
+}
+
+const BASE_PLACEHOLDER = "描述你想完成的任务...  @引用文件或知识库，/调用技能"
 const PLANNING_PLACEHOLDER = "规划模式：先描述你的目标，我会先帮你梳理计划再执行"
 
 export function HomeInput({
@@ -205,6 +218,22 @@ export function HomeInput({
   // 仅在成功连接技能商店后才在输入区展示提示，未登录时不占位。
   const skillStoreConnected =
     !skillStatsLoading && !skillStatsError && skillStats.remote_connected
+  const queryClient = useQueryClient()
+  // 菜单打开时才拉知识库列表（缓存一分钟）；Hub 没接或失败就只剩文件分组。
+  const getKbSuggestionItems = useEffectEvent(async () => {
+    try {
+      return toKbSuggestionItems(await fetchKnowledgeBases(queryClient))
+    } catch {
+      return []
+    }
+  })
+  // 知识库结果超过短超时（withKbSuggestionTimeout）还没回来时，items() 先返回
+  // 空知识库分组；真结果到了如果还是同一个 query、菜单还开着，靠这个 ref 补一次
+  // 渲染，不然用户 @ 之后不再打字就永远看不到知识库分组。
+  const pendingKbRefreshRef = useRef<{
+    query: string
+    applyLateKbs: (kbs: KbSuggestionItem[]) => void
+  } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const placeholderRef = useRef(BASE_PLACEHOLDER)
@@ -284,21 +313,39 @@ export function HomeInput({
         suggestion: {
           char: "@",
           pluginKey: fileMentionSuggestionKey,
-          // 首页还没有会话，引用的是云电脑 HOME（`/root/...`）里的文件。
-          items: async ({ query }) => getUserHomeSuggestionItems(query),
+          // 首页还没有会话，引用的是云电脑 HOME（`/root/...`）里的文件；
+          // 知识库候选和会话内同一份（blade_hub /api/kb），菜单里单独一组，
+          // 同样加了短超时（withKbSuggestionTimeout）：Hub 慢或不可达不该拖着
+          // 本来秒回的云电脑文件候选一起等它。超时只是"这次先不等了"，真结果
+          // 迟到后如果菜单还开在同一个 query 上，靠 pendingKbRefreshRef（render()
+          // 那边挂的）补进去，不然用户 @ 之后不再打字就永远看不到知识库分组。
+          items: async ({ query }) => {
+            const kbPromise = getKbSuggestionItems()
+            // 文件那路单独起、不等知识库——避免下面「先等知识库超时结论」的
+            // await 把文件候选也拖着一起等（Promise 已经在跑，await 只是稍后
+            // 才去取结果，不影响它何时真正完成）。
+            const filesPromise = getUserHomeSuggestionItems(query).catch(() => [])
+            const kbs = await withKbSuggestionTimeout(kbPromise)
+            // 超时结论一出来就挂迟到监听，不等 filesPromise 也解决——如果文件
+            // 比知识库慢，迟到监听会被文件那个更慢的 await 一并拖住才挂上，
+            // 知识库真结果可能在监听挂上之前就已经到达并被错过。
+            notifyWhenKbSuggestionsArriveLate(kbPromise, kbs, (lateKbs) => {
+              if (pendingKbRefreshRef.current?.query === query) {
+                pendingKbRefreshRef.current.applyLateKbs(lateKbs)
+              }
+            })
+            const files = await filesPromise
+            return [...kbs, ...files]
+          },
           command: ({ editor: suggestionEditor, props, range }) => {
-            const item = props as unknown as FileSuggestionItem
+            const item = props as unknown as MentionSuggestionItem
             suggestionEditor
               .chain()
               .focus()
               .insertContentAt(range, [
-                {
-                  type: "fileMention",
-                  attrs: {
-                    name: item.name,
-                    path: item.path,
-                  },
-                },
+                isKbSuggestionItem(item)
+                  ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
+                  : { type: "fileMention", attrs: { name: item.name, path: item.path } },
                 {
                   type: "text",
                   text: " ",
@@ -331,6 +378,15 @@ export function HomeInput({
                   onExit={handleExit}
                 />,
               )
+              // 记住这次渲染用的 query 和 items，供 items() 里迟到的知识库结果
+              // 补渲染用；query 变了（用户接着打字）就自然被下一次覆盖。
+              pendingKbRefreshRef.current = {
+                query: props.query,
+                applyLateKbs: (kbs) => {
+                  if (kbs.length === 0) return
+                  renderMenu({ ...props, items: [...kbs, ...props.items] })
+                },
+              }
             }
 
             return {
@@ -344,6 +400,7 @@ export function HomeInput({
                 renderMenu(props as unknown as FileCompletionMenuProps)
               },
               onExit: () => {
+                pendingKbRefreshRef.current = null
                 menuRef.current = null
                 root?.unmount()
                 container?.remove()
@@ -364,6 +421,7 @@ export function HomeInput({
         },
       }),
       WorkflowMention,
+      KbMention,
       SkillMention.configure({
         suggestion: {
           char: "/",
@@ -468,7 +526,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--muted))] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--muted))] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_.kb-mention-pill]:inline-flex [&_.kb-mention-pill]:items-center [&_.kb-mention-pill]:rounded-full [&_.kb-mention-pill]:bg-[hsl(var(--accent))] [&_.kb-mention-pill]:px-2 [&_.kb-mention-pill]:py-0.5 [&_.kb-mention-pill]:font-medium [&_.kb-mention-pill]:text-[hsl(var(--primary))] [&_.kb-mention-pill]:select-none [&_.kb-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -493,7 +551,7 @@ export function HomeInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, previousEntry)
+            replaceEditorText(editorRef.current, previousEntry.text, previousEntry.kbMentions)
             return true
           }
 
@@ -504,7 +562,7 @@ export function HomeInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, nextEntry)
+            replaceEditorText(editorRef.current, nextEntry.text, nextEntry.kbMentions)
             return true
           }
 
@@ -551,6 +609,53 @@ export function HomeInput({
       editor.commands.insertContent(nextValue)
     }
   }, [editor, isControlled, value])
+
+  // `?kb=<id>` 预填：blade-os「用智能助手问这个」会带着库 id 跳过来，输入框开门就
+  // 摆好「@库名」药丸。只有带参数时才拉列表；列表里没有就强制刷新一次（可能是刚
+  // 建/刚分享的库还在一分钟缓存外），再没有就放弃。按参数值记账，参数变了会重来。
+  // 必须放在上面「受控 value 同步」effect 之后：同一轮 commit 里先插药丸再跑同步，
+  // 同步看到的还是旧的空 value，会把刚插的药丸清掉。
+  const search = useSearch()
+  const kbParam = new URLSearchParams(search).get("kb")
+  const {
+    data: knowledgeBases,
+    loading: knowledgeBasesLoading,
+    refetch: refetchKnowledgeBases,
+  } = useKnowledgeBases({ enabled: Boolean(kbParam) })
+  const kbPrefillStateRef = useRef<{ param: string; refetched: boolean; done: boolean } | null>(null)
+  useEffect(() => {
+    if (!editor || !kbParam) return
+    if (kbPrefillStateRef.current?.param !== kbParam) {
+      kbPrefillStateRef.current = { param: kbParam, refetched: false, done: false }
+    }
+    const state = kbPrefillStateRef.current
+    if (state.done) return
+    const kbId = Number(kbParam)
+    if (!Number.isInteger(kbId) || kbId <= 0) {
+      state.done = true
+      return
+    }
+    if (knowledgeBasesLoading) return
+    const kb = knowledgeBases.find((item) => item.id === kbId)
+    if (!kb) {
+      if (!state.refetched) {
+        state.refetched = true
+        void refetchKnowledgeBases()
+      } else {
+        state.done = true
+      }
+      return
+    }
+    state.done = true
+    editor
+      .chain()
+      .insertContentAt(0, [
+        { type: "kbMention", attrs: { kbId: kb.id, name: kb.name } },
+        { type: "text", text: " " },
+      ])
+      .focus("end")
+      .run()
+  }, [editor, kbParam, knowledgeBases, knowledgeBasesLoading, refetchKnowledgeBases])
 
   useEffect(() => {
     const closeActionMenu = (event: PointerEvent) => {
@@ -599,6 +704,8 @@ export function HomeInput({
     const json = editorRef.current?.getJSON() as EditorJSON | undefined
     const rawText = json ? serializeEditorContent(json) : draft
     const skill = findLeadingSkillMention(json)
+    const kbMentions = collectKbMentions(json)
+    const kbIds = kbMentions.map((item) => item.kbId)
     const text = (
       skill
         ? transformSlashCommand(skill.skillId, rawText, {
@@ -629,9 +736,10 @@ export function HomeInput({
         thinkingAvailable && selectedReasoningLevel ? true : undefined,
         thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         (progress) => setUploadProgress(progress),
+        kbIds.length > 0 ? { kbIds } : undefined,
       )
       if (text) {
-        inputHistory.addEntry(text)
+        inputHistory.addEntry(text, kbMentions)
       }
       editorRef.current?.commands.clearContent()
       syncValue("")

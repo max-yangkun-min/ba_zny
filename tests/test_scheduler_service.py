@@ -95,7 +95,6 @@ async def test_scheduler_triggers_session_chat_and_completes_run(
     assert engine.chats[0]["session_id"] == "session-1"
     assert engine.chats[0]["message"] == "run report"
     assert engine.chats[0]["event_handler"] is None
-    assert engine.chats[0]["model_override"] == "gpt-test"
     assert isinstance(engine.chats[0]["tool_approval_override"], AutoApproveToolApproval)
     assert engine.create_thread_ids[0] != threading.get_ident()
 

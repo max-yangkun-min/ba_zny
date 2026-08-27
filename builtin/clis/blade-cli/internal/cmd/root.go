@@ -21,7 +21,8 @@ func NewRoot() *cobra.Command {
 		Short: "Blade Agent CLI",
 		Long: `Blade Agent 的命令行工具。
 
-支持 Blade Hub 资源、对话测试（chat）、记忆（memory）、历史会话（session）、后台任务（bg）、应用端口和应用发布。
+支持 Blade Hub 资源、对话测试（chat）、记忆（memory）、历史会话（session）、后台任务（bg）、
+远程电脑（remote-computer）、应用端口。
 所有命令默认输出语义化文本；--json 输出 JSON；--jq <expr> 在 CLI 内裁剪字段，
 裁剪发生在进入 agent context 之前，可大幅减少 token。
 
@@ -42,8 +43,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newMemoryCmd())
 	root.AddCommand(newResourceCmd())
 	root.AddCommand(newBgCmd())
-	root.AddCommand(newDeployCmd())
-	root.AddCommand(newUndeployCmd())
+	root.AddCommand(newAppCmd())
 	root.AddCommand(newChatCmd())
 	root.AddCommand(newEliteDesignCmd())
 	root.AddCommand(newPbCmd())
@@ -58,6 +58,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newUiCmd())
 	root.AddCommand(newCaptureCmd())
 	root.AddCommand(newVersionCmd())
+	root.AddCommand(newRemoteComputerCmd())
 	root.AddCommand(newDaemonCmd())
 	root.AddCommand(newWorkflowCmd())
 	root.AddCommand(newAgentCmd())

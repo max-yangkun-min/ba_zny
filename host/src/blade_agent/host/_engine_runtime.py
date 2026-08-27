@@ -21,11 +21,13 @@ from blade_agent.core.protocols.execution import (
     SkillRunner,
 )
 from blade_agent.core.runtime.types import ToolResult
+from .sessions import is_daemon_backed
 
 from ._engine_helpers import build_sandbox_config, spawn_fork_agent
 from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
 from .sandbox import DockerSandboxProvider, SandboxCreateError, SandboxProvider
+from .skills.registry_url import normalized_registry_url, registry_enabled
 from .sandbox.daemon_provider import DaemonSandboxProvider
 from .tool_host.workflow import WorkflowToolProvider
 from .tool_host import (
@@ -34,6 +36,7 @@ from .tool_host import (
     FileToolProvider,
     ForkRequest,
     ForkToolProvider,
+    KnowledgeToolProvider,
     SearchToolProvider,
     SkillReadToolProvider,
     WebAccessConfig,
@@ -487,6 +490,17 @@ class EngineRuntimeMixin:
                 get_plan_tracker=self._get_plan_tracker,
             )
         )
+        # 知识库在 blade_hub 里，没接 Hub 的环境不注册：与其给一个必失败的工具，
+        # 不如让智能体从工具列表就知道这里没有知识库。
+        if registry_enabled():
+            self._tool_registry.register(
+                KnowledgeToolProvider(
+                    registry_token_resolver=self._resolve_session_registry_token,
+                    kb_scope_resolver=self._resolve_session_kb_scope,
+                    registry_url_provider=normalized_registry_url,
+                    citation_range_allocator=self.allocate_kb_citation_range,
+                )
+            )
         # 工作流:主智能体前台跑已安装工作流(子智能体看不到,见 fork._child_registry_scope)
         self._tool_registry.register(
             WorkflowToolProvider(self._resources.run_workflow, self._resources.list_workflows)
@@ -598,7 +612,7 @@ class EngineRuntimeMixin:
             return None
 
         binding = session_runtime_index.get(session_id)
-        if binding is None or binding.runtime_type != "daemon":
+        if binding is None or not is_daemon_backed(binding.runtime_type):
             return None
 
         daemon_id = binding.daemon_id

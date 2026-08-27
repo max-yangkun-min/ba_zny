@@ -91,3 +91,103 @@ def test_sandbox_port_from_host_none_without_domain(
 ) -> None:
     monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
     assert app_domain.sandbox_port_from_host("21000-s-test.app.localhost") is None
+
+
+def test_is_app_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "https://apps.example.com:81/")
+    assert app_domain.is_app_host("3000-s1-test.apps.example.com")
+    assert app_domain.is_app_host("My-App-K3M9X2AB.apps.example.com.")
+    # 域名本身、别的域、只是前缀像都不算
+    assert not app_domain.is_app_host("apps.example.com")
+    assert not app_domain.is_app_host("agent.example.com")
+    assert not app_domain.is_app_host("evil-apps.example.com")
+    assert not app_domain.is_app_host("")
+
+
+def test_is_app_host_false_without_domain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    assert not app_domain.is_app_host("x.apps.example.com")
+
+
+def test_published_domain_falls_back_to_preview_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "https://apps.example.com")
+    monkeypatch.delenv("BLADE_PUBLISHED_APP_DOMAIN", raising=False)
+    assert app_domain.published_app_domain() == "apps.example.com"
+    assert (
+        app_domain.published_app_url("My App", "k3m9x2ab")
+        == "https://my-app-k3m9x2ab.apps.example.com"
+    )
+
+
+def test_published_domain_separate_from_preview_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "https://apps.example.com")
+    monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "https://example.site")
+    assert app_domain.published_app_domain() == "example.site"
+    assert app_domain.published_app_scheme() == "https"
+    # 预览仍在预览域,发布走发布域
+    assert (
+        app_domain.sandbox_port_url(3000, "s1")
+        == "https://3000-s1-test.apps.example.com"
+    )
+    assert (
+        app_domain.published_app_url("My App", "k3m9x2ab")
+        == "https://my-app-k3m9x2ab.example.site"
+    )
+    # 两个域下的子域都算应用页面
+    assert app_domain.is_app_host("3000-s1-test.apps.example.com")
+    assert app_domain.is_app_host("my-app-k3m9x2ab.example.site")
+    assert not app_domain.is_app_host("example.site")
+    # 沙盒端口反解只认预览域
+    assert app_domain.sandbox_port_from_host("3000-s1-test.example.site") is None
+
+
+def test_published_domain_alone_does_not_enable_preview_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "example.site")
+    assert app_domain.app_domain() is None
+    assert app_domain.sandbox_port_url(3000, "s1") is None
+    assert app_domain.published_app_url("x", "k3m9x2ab") == "http://x-k3m9x2ab.example.site"
+
+
+def test_invalid_published_domain_does_not_fall_back_to_preview_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "https://apps.example.com")
+    monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "htps://example.site")
+    assert app_domain.published_app_domain() is None
+    assert app_domain.published_app_url("x", "k3m9x2ab") is None
+    # 只有空白值才回退
+    monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "   ")
+    assert app_domain.published_app_domain() == "apps.example.com"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https:/example.site",
+        "example.site/apps",
+        "ex ample.site",
+        "a:b:c",
+        "https://user:pass@example.site",
+        "https://example.site/apps",
+        "https://example.site?x=1",
+        "https://example.site#f",
+        "https://[example.site",
+        "https://example.site:99999",
+        "example.site:0",
+    ],
+)
+def test_malformed_bare_domain_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("BLADE_APP_DOMAIN", value)
+    assert app_domain.app_domain() is None
+    monkeypatch.delenv("BLADE_APP_DOMAIN")
+    monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", value)
+    assert app_domain.published_app_domain() is None

@@ -22,6 +22,23 @@ function message(
 }
 
 describe("轻量消息筛选", () => {
+  it("展示本轮自动注入的记忆引用", () => {
+    const rows = buildLiteRows({
+      messages: [
+        message("user", "user-1", "继续做报告"),
+        message("assistant", "assistant-final", "已按上次偏好处理", {
+          memory_refs: [{ id: 7, content_preview: "用户偏好使用中文", skill_name: null }],
+        }),
+      ],
+      followup: null,
+    })
+    expect(rows).toContainEqual({
+      type: "memory-refs",
+      key: expect.stringMatching(/^memory-refs-/),
+      refs: [{ id: 7, content_preview: "用户偏好使用中文", skill_name: null }],
+    })
+  })
+
   it("旧轮次只插入已保存评分，不恢复 follow-up 内容", () => {
     const oldFeedback: ResultFeedback = {
       session_id: "s1",
@@ -107,6 +124,65 @@ describe("轻量消息筛选", () => {
     expect(displayedText).not.toContain("思考过程")
     expect(displayedText).not.toContain("工具结果")
     expect(displayedText).not.toContain("不应单独显示的小结")
+  })
+
+  it("轻量模式下 assistant 文本行也带上本轮 kb_search 命中的引用证据", () => {
+    const kbResult = JSON.stringify({
+      summary: "在《季度报告库》检索到 1 条相关内容，回答时引用请标注 [n]。",
+      query: "毛利率",
+      kb_ids: [1],
+      hits: [
+        {
+          n: 1,
+          kb_id: 1,
+          kb_name: "季度报告库",
+          title: "Q2.pdf",
+          path: "Q2.pdf",
+          text: "毛利率环比下降",
+          page: 12,
+          preview_url: "http://bos/preview?path=Q2.pdf",
+        },
+      ],
+    })
+    const rows = buildLiteRows({
+      messages: [
+        message("user", "user-1", "毛利率为什么下降"),
+        message("assistant", "assistant-final", "据资料 [1] 说明，毛利率环比下降。", {
+          tool_calls: [
+            {
+              id: "tool-1",
+              name: "kb_search",
+              arguments: JSON.stringify({ query: "毛利率" }),
+              result: kbResult,
+              status: "done",
+            },
+          ],
+        }),
+      ],
+      followup: null,
+    })
+
+    const assistantRow = rows.find(
+      (row) => row.type === "text" && row.role === "assistant",
+    )
+    expect(assistantRow).toMatchObject({
+      citations: { 1: { n: 1, title: "Q2.pdf" } },
+    })
+  })
+
+  it("没有 kb_search 命中时，assistant 文本行不带 citations 字段", () => {
+    const rows = buildLiteRows({
+      messages: [
+        message("user", "user-1", "你好"),
+        message("assistant", "assistant-final", "你好，有什么可以帮你的？"),
+      ],
+      followup: null,
+    })
+
+    const assistantRow = rows.find(
+      (row) => row.type === "text" && row.role === "assistant",
+    )
+    expect(assistantRow && "citations" in assistantRow).toBe(false)
   })
 
   it("仅在工具运行中显示步骤，结束后自动收起", () => {

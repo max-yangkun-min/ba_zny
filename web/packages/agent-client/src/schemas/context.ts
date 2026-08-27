@@ -38,12 +38,14 @@ const BUILTIN_CONTEXT_TITLES: Record<string, string> = {
   "agent-instructions": "项目说明",
   "skill-catalog": "可用能力",
   "runtime-context": "当前工作环境",
+  "workspace-context": "当前工作区环境",
 }
 
 const BUILTIN_CONTEXT_DETAILS: Record<string, string> = {
   "agent-instructions": "这些说明会帮助智能体理解当前项目和工作要求。",
   "skill-catalog": "这些能力会帮助智能体选择合适的方式完成任务。",
   "runtime-context": "这些信息会帮助智能体了解当前文件夹和运行条件。",
+  "workspace-context": "这些信息会帮助智能体了解当前工作目录、文件和运行环境。",
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -102,6 +104,8 @@ export function getContextDisplayState(
             ? "已更新本次可用能力"
             : context.context_kind === "runtime-context"
               ? "已更新本次工作环境"
+              : context.context_kind === "workspace-context"
+                ? "已更新本次工作区环境"
               : "已更新本次对话背景")
   const detail = isRemoved
     ? `${title}已不再用于后续对话。`

@@ -26,6 +26,36 @@ describe("resolveAskQuestionState", () => {
     ).toEqual({ awaitingAnswer: true, answered: false })
   })
 
+  it("暂停会话中的 pending 提问可作答", () => {
+    expect(
+      resolveAskQuestionState({
+        toolStatus: "pending",
+        hasAnswerData: false,
+        fallbackAwaiting: true,
+      }),
+    ).toEqual({ awaitingAnswer: true, answered: false })
+  })
+
+  it("普通 pending 工具不会被误判为待回答", () => {
+    expect(
+      resolveAskQuestionState({
+        toolStatus: "pending",
+        hasAnswerData: false,
+        fallbackAwaiting: false,
+      }),
+    ).toEqual({ awaitingAnswer: false, answered: false })
+  })
+
+  it("非当前 pending 提问不会因会话等待输入而可作答", () => {
+    expect(
+      resolveAskQuestionState({
+        toolStatus: "pending",
+        hasAnswerData: false,
+        fallbackAwaiting: false,
+      }),
+    ).toEqual({ awaitingAnswer: false, answered: false })
+  })
+
   // 会话在等下一个问题的答案时，历史里已答过的旧提问不能跟着变回可作答。
   // 历史加载不会带回 answerData，只能靠工具状态区分。
   it("已完成的提问保持只读", () => {

@@ -96,6 +96,57 @@ describe("message list block planning", () => {
     expect(renderBlocks.map((block) => block.type)).toEqual(["context", "message"])
   })
 
+  it("只在上一轮助手回复后插入 context 视觉分割线", () => {
+    const renderBlocks = blocks([
+      message("user", "user-1", "第一轮"),
+      message("assistant", "assistant-1", "最终回复"),
+      message("assistant", "context-1", "", {
+        kind: "context",
+        context: {
+          context_kind: "runtime-context",
+          context_key: "session-runtime",
+          context_name: "runtime-context",
+          context_order: 300,
+          context_action: "published",
+          context_revision: "sha256:runtime",
+          sources: [],
+        },
+      }),
+      message("user", "user-2", "第二轮"),
+    ])
+
+    expect(renderBlocks.map((block) => block.type)).toEqual([
+      "message",
+      "assistant_turn",
+      "context_divider",
+      "context",
+      "message",
+    ])
+    expect(blocks([
+      message("user", "user-1", "第一轮"),
+      message("assistant", "assistant-1", "最终回复"),
+      message("assistant", "context-1", "", {
+        kind: "context",
+        context: {
+          context_kind: "runtime-context",
+          context_key: "session-runtime",
+          context_name: "runtime-context",
+          context_order: 300,
+          context_action: "published",
+          context_revision: "sha256:runtime",
+          sources: [],
+        },
+      }),
+      message("user", "user-2", "第二轮"),
+    ], true).slice(0, 5).map((block) => block.type)).toEqual([
+      "message",
+      "assistant_turn",
+      "context_divider",
+      "context",
+      "message",
+    ])
+  })
+
   it("用户消息使用乐观阶段保留下来的稳定渲染 key", () => {
     const renderBlocks = blocks([
       message("user", "server-user-1", "你好", { render_id: "local-user-request-1" }),
@@ -251,7 +302,12 @@ describe("message list block planning", () => {
         type: block.type,
         persistentId: block.persistentId,
         globalIndex,
-        messages: block.type === "assistant_turn" ? block.messages : [block.message],
+        messages:
+          block.type === "assistant_turn"
+            ? block.messages
+            : block.type === "context_divider"
+              ? []
+              : [block.message],
         isStreaming: false,
       })),
     )

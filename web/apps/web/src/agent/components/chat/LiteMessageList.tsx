@@ -7,11 +7,13 @@ import {
   normalizeMessageContent,
 } from "../../lib/chat"
 import { trackSessionEvent, trackSessionEventOnce } from "../../lib/analytics"
+import { buildCitationsFromToolCalls, type CitationEntry } from "../../lib/citations"
 import { useBladeClient } from "../../provider"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
-import { useMessagePin } from "@blade-hq/agent-react"
+import { chatErrorForDisplay } from "@blade-hq/agent-client"
+import { collectMemoryRefs, MemoryRefsHint, useMessagePin } from "@blade-hq/agent-react"
 import { useChatStore, type AgentLoopInfo } from "../../stores/chat-store"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
@@ -43,7 +45,12 @@ type TextRow = {
   text: string
   entryIds: string[]
   failed?: boolean
+  /** 本轮（含子智能体循环）真实检索到的引用证据，只有 assistant 文本行才有——
+   * 跟 AssistantTurnBlock.tsx 的 turnToolCalls/citations 同一套算法，不然轻量
+   * 模式下 kb_search 的 [n] 角标只能停在纯文本，点不开、也 hover 不出来源。 */
+  citations?: Record<number, CitationEntry>
 }
+type MemoryRefsRow = { type: "memory-refs"; key: string; refs: NonNullable<ChatMessage["memory_refs"]> }
 
 type FollowupRow = {
   type: "followup"
@@ -75,14 +82,17 @@ type ContextRow = {
   key: string
   context: NonNullable<ChatMessage["context"]>
 }
+type ContextDividerRow = { type: "context-divider"; key: string }
 
 type LiteRow =
   | TextRow
+  | MemoryRefsRow
   | FollowupRow
   | HistoricalFeedbackRow
   | QuestionRow
   | ToolDescriptionRow
   | ContextRow
+  | ContextDividerRow
 
 const LITE_LOADING_INDICATOR_HEIGHT = 38
 
@@ -124,6 +134,7 @@ export function buildLiteRows({
 
   for (const block of blocks) {
     let row: TextRow | null = null
+    let turnMessages: ChatMessage[] = []
     const followupMatchesBlock =
       block.type === "assistant_turn" &&
       followup != null &&
@@ -135,7 +146,11 @@ export function buildLiteRows({
           ? "error"
           : null
       if (role) {
-        const text = role === "user" ? userMessageText(block.message) : messageText(block.message)
+        const text = role === "user"
+          ? userMessageText(block.message)
+          : role === "error"
+            ? chatErrorForDisplay(messageText(block.message))
+            : messageText(block.message)
         if (text) {
           row = {
             type: "text",
@@ -152,7 +167,22 @@ export function buildLiteRows({
         key: block.key,
         context: block.message.context,
       })
+    } else if (block.type === "context_divider") {
+      rows.push({ type: "context-divider", key: block.key })
     } else if (block.type === "assistant_turn") {
+      // 含子智能体循环的全部工具调用——跟 AssistantTurnBlock.tsx 的 turnToolCalls
+      // 同一套算法，kb_search 命中要在本轮范围内找，不能只看单条消息自己的调用。
+      // 下面「问题」那段也要用同一份 turnMessages，提到外层的 let 里共用一次计算。
+      turnMessages = collectTurnMessages({
+        rootMessages: block.messages,
+        sessionMessages,
+        agentLoops,
+      })
+      const turnToolCalls = turnMessages
+        .filter((m) => m.role === "assistant")
+        .flatMap((m) => m.tool_calls ?? [])
+      const citations = buildCitationsFromToolCalls(turnToolCalls)
+      const hasCitations = Object.keys(citations).length > 0
       block.messages.forEach((message, index) => {
         if (
           message.status === "completed" ||
@@ -169,6 +199,7 @@ export function buildLiteRows({
               text,
               entryIds: message.entry_id ? [message.entry_id] : [],
               ...(message.status === "failed" ? { failed: true } : {}),
+              ...(hasCitations ? { citations } : {}),
             })
           }
         }
@@ -185,15 +216,15 @@ export function buildLiteRows({
           })
         }
       })
+      // 与完整 Chat/SDK 一致：记忆引用只展示根回合自身，子 Agent 的内部上下文不重复归因。
+      const memoryRefs = collectMemoryRefs(block.messages)
+      if (memoryRefs.length > 0) {
+        rows.push({ type: "memory-refs", key: `memory-refs-${block.key}`, refs: memoryRefs })
+      }
     }
 
     if (row) rows.push(row)
     if (block.type === "assistant_turn") {
-      const turnMessages = collectTurnMessages({
-        rootMessages: block.messages,
-        sessionMessages,
-        agentLoops,
-      })
       for (const question of getPersistentAskUserQuestions(turnMessages)) {
         rows.push({
           type: "question",
@@ -276,6 +307,12 @@ export function LiteMessageList({
     return null
   }, [rows])
   const latestUserEntryId = latestUserRow?.row.entryIds.at(-1)
+  const activeQuestionId = useMemo(
+    () => rows
+      .filter((row): row is QuestionRow => row.type === "question" && row.toolCall.status === "pending")
+      .at(-1)?.toolCall.id,
+    [rows],
+  )
   const scrollToLatest = useCallback(() => {
     if (scrollFrameRef.current != null) cancelAnimationFrame(scrollFrameRef.current)
     scrollFrameRef.current = requestAnimationFrame(() => {
@@ -314,10 +351,14 @@ export function LiteMessageList({
           ? `${row.key}:${row.toolCall.status ?? ""}`
           : row.type === "tool-description"
             ? `${row.key}:${row.running ? 1 : 0}`
-            : row.type === "context"
-              ? `${row.key}:${row.context.context_revision}`
-              : row.type === "historical-feedback"
+              : row.type === "context"
+                ? `${row.key}:${row.context.context_revision}`
+                : row.type === "context-divider"
+                  ? row.key
+                  : row.type === "historical-feedback"
               ? `${row.key}:${row.feedback.updated_at}`
+              : row.type === "memory-refs"
+                ? `${row.key}:${row.refs.length}`
               : `${row.key}:${row.followup.suggestions.length}:${row.followup.final_artifacts?.length ?? 0}`,
     )
     .join("|")
@@ -422,6 +463,8 @@ export function LiteMessageList({
               >
                 {row.type === "text" ? (
                   <PlainTextMessage row={row} sessionId={sessionId} />
+                ) : row.type === "memory-refs" ? (
+                  <MemoryRefsHint refs={row.refs} />
                 ) : row.type === "question" ? (
                   <Suspense fallback={<QuestionLoading />}>
                     <QuestionBlock
@@ -435,6 +478,7 @@ export function LiteMessageList({
                       )}
                       sessionId={sessionId}
                       sessionStatus={sessionStatus}
+                      isActiveQuestion={row.toolCall.id === activeQuestionId}
                       turnBlocks={row.turnBlocks}
                     />
                   </Suspense>
@@ -442,6 +486,8 @@ export function LiteMessageList({
                   <ToolDescription row={row} />
                 ) : row.type === "context" ? (
                   <ContextCard context={row.context} />
+                ) : row.type === "context-divider" ? (
+                  <div aria-hidden="true" className="h-px w-full bg-[hsl(var(--border)/0.55)]" />
                 ) : row.type === "historical-feedback" ? (
                   <HistoricalResultFeedback feedback={row.feedback} />
                 ) : (
@@ -510,6 +556,7 @@ function PlainTextMessage({
       sessionId={sessionId}
       className="lite-chat-markdown [&_p]:whitespace-pre-wrap"
       controls={{ code: true }}
+      citations={row.citations}
     >
       {row.text}
     </MarkdownContent>

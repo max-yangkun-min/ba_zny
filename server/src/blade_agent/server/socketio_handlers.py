@@ -22,7 +22,7 @@ from blade_agent.core.events import Event
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sandbox import SandboxError
 from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
-from blade_agent.host.sessions import SessionStatus
+from blade_agent.host.sessions import SessionStatus, is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
@@ -53,6 +53,7 @@ from blade_agent.server.deps import (
     append_pending_user_message,
     get_api_key_store,
     get_background_sessions,
+    get_daemon_registry,
     get_engine,
     get_registry_pat_for_user,
     get_sandbox_port_pool,
@@ -628,6 +629,21 @@ async def stop_session(
     request_task_session_stop(session_id)
     engine = get_engine()
     engine.stop(session_id)
+    runtime_binding = get_session_runtime_index().get(session_id)
+    if (
+        runtime_binding is not None
+        and runtime_binding.runtime_type == "native"
+        and runtime_binding.daemon_id
+    ):
+        try:
+            await get_daemon_registry().send_request(
+                runtime_binding.daemon_id,
+                "native_cancel",
+                {"session_id": session_id},
+                timeout=2,
+            )
+        except Exception:
+            log.warning("native agent stop request failed: session=%s", session_id, exc_info=True)
     active_bridge = _active_socket_bridges.get(session_id)
     if active_bridge is not None and not active_bridge.chat_ended:
         engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
@@ -894,7 +910,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             isinstance(workspace_path, Path)
             and (
                 runtime_binding is None
-                or runtime_binding.runtime_type != "daemon"
+                or not is_daemon_backed(runtime_binding.runtime_type)
             )
         ):
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
@@ -981,7 +997,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 await asyncio.to_thread(ensure_session_user_home, engine, session)
             runtime_binding = get_session_runtime_index().get(session_id)
             workspace_path = engine.get_session_sandbox(session_id)
-            if isinstance(workspace_path, Path) and (runtime_binding is None or runtime_binding.runtime_type != "daemon"):
+            if isinstance(workspace_path, Path) and (runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)):
                 await workspace_watchers.subscribe(sid, session_id, workspace_path)
             if not is_running and item.resume:
                 terminal = _recent_raw_terminal_events.get(session_id)
@@ -1292,7 +1308,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             solution_id=getattr(session, "solution_id", None),
             template_id=getattr(session, "template_id", None),
             workspace_watchable_resolver=lambda _session_id: (
-                runtime_binding is None or runtime_binding.runtime_type != "daemon"
+                runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
             ),
         )
         try:

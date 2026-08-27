@@ -19,6 +19,8 @@ from fastapi import (
 from starlette.background import BackgroundTask
 from starlette.responses import HTMLResponse, Response, StreamingResponse
 
+from blade_agent.host.sessions import is_daemon_backed
+from blade_agent.host.app_domain import host_from_header, is_app_host
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request, get_auth
 from blade_agent.server.deps import (
@@ -56,7 +58,7 @@ def _is_daemon_session(session_id: str) -> bool:
         binding = get_session_runtime_index().get(session_id)
     except Exception:
         return False
-    return binding is not None and getattr(binding, "runtime_type", "") == "daemon"
+    return binding is not None and is_daemon_backed(getattr(binding, "runtime_type", ""))
 
 
 def _strip_auth_query(raw_query: str) -> str:
@@ -138,7 +140,6 @@ async def _resolve_published_port(label: str) -> int:
 # SDK 认证路由前缀(app.py: include_router(auth.router, prefix="/api/auth"))。登录端点
 # 是 /api/auth/login,接受 ?next= 决定登录后回跳到哪。
 _SDK_LOGIN_PATH = "/api/auth/login"
-_APP_DOMAIN_MARKER = ".app."
 
 
 def _auth_cookie_name() -> str:
@@ -175,13 +176,7 @@ def _external_url(request: Request, path: str) -> str:
 
 
 def _is_app_subdomain_request(request: Request) -> bool:
-    host_header = request.headers.get("host", "")
-    try:
-        parsed = urlsplit(f"//{host_header}")
-    except ValueError:
-        return False
-    hostname = (parsed.hostname or "").lower()
-    return _APP_DOMAIN_MARKER in hostname
+    return is_app_host(host_from_header(request.headers.get("host", "")))
 
 
 def _login_challenge(request: Request, next_url: str) -> Response:
@@ -288,6 +283,18 @@ def _request_headers(
     return headers
 
 
+def _request_has_body(request: Request) -> bool:
+    if request.headers.get("transfer-encoding"):
+        return True
+    content_length = request.headers.get("content-length")
+    if content_length is None:
+        return False
+    try:
+        return int(content_length) > 0
+    except ValueError:
+        return True
+
+
 def _set_cookie_values(headers: httpx.Headers) -> list[str]:
     return list(headers.get_list("set-cookie"))
 
@@ -306,9 +313,18 @@ def _response_headers_for_app_proxy(headers: httpx.Headers) -> dict[str, str]:
     }
 
 
+def _sets_cookie_domain(value: str) -> bool:
+    """上游 Set-Cookie 带了 ``Domain=`` 属性。应用只能种自己 host 的 cookie——带 Domain 的
+    会落到父域(比如 ``Domain=bladeai.com.cn``),随请求发给 agent/hub/oauth,把平台登录态搅乱。"""
+    return any(
+        part.strip().lower().startswith("domain=")
+        for part in value.split(";")[1:]
+    )
+
+
 def _append_app_set_cookie_headers(response: Response, headers: httpx.Headers) -> None:
     for value in _set_cookie_values(headers):
-        if _is_platform_set_cookie(value):
+        if _is_platform_set_cookie(value) or _sets_cookie_domain(value):
             continue
         response.raw_headers.append((b"set-cookie", value.encode("latin-1")))
 
@@ -342,6 +358,7 @@ async def _forward_http(
 ) -> Response:
     """把请求流式反代到本机 ``port``。上游端口的归属/存在性由调用方先校验。"""
     target = _target_url(port, path, request.url.query)
+    content = request.stream() if _request_has_body(request) else None
     try:
         req = _client.build_request(
             request.method,
@@ -349,7 +366,7 @@ async def _forward_http(
             headers=_request_headers(
                 request, preserve_public_host=preserve_public_host
             ),
-            content=request.stream(),
+            content=content,
         )
         resp = await _client.send(req, stream=True)
     except httpx.HTTPError as exc:

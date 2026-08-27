@@ -37,6 +37,88 @@ function session(overrides: Partial<SessionInfo>): SessionInfo {
 }
 
 describe("fetchAllSessions", () => {
+  it("刷新进行中新增的 viewer 会话不会被旧快照丢弃", async () => {
+    let resolveList: (sessions: SessionInfo[]) => void = () => undefined
+    const listSessions = vi.spyOn(sessionsApi, "listSessions").mockReturnValue(
+      new Promise((resolve) => {
+        resolveList = resolve
+      }),
+    )
+    useSessionStore.setState({ sessions: [] })
+
+    const refresh = useSessionStore.getState().fetchAllSessions()
+    useSessionStore.setState({
+      sessions: [
+        session({
+          id: "sess-viewer",
+          viewer_role: "viewer",
+          workspace_path: "/root/project",
+        }),
+      ],
+    })
+    resolveList([])
+    await refresh
+
+    expect(useSessionStore.getState().sessions).toEqual([
+      expect.objectContaining({ id: "sess-viewer", viewer_role: "viewer", workspace_path: "/root/project" }),
+    ])
+    listSessions.mockRestore()
+  })
+
+  it("刷新进行中更新的 viewer 工作目录优先于旧详情快照", async () => {
+    let resolveList: (sessions: SessionInfo[]) => void = () => undefined
+    const listSessions = vi.spyOn(sessionsApi, "listSessions").mockReturnValue(
+      new Promise((resolve) => {
+        resolveList = resolve
+      }),
+    )
+    vi.spyOn(sessionsApi, "getSession").mockResolvedValue(
+      session({ id: "sess-viewer", workspace_path: null }),
+    )
+    useSessionStore.setState({
+      sessions: [session({ id: "sess-viewer", viewer_role: "viewer", workspace_path: null })],
+    })
+
+    const refresh = useSessionStore.getState().fetchAllSessions()
+    useSessionStore.setState({
+      sessions: [session({ id: "sess-viewer", viewer_role: "viewer", workspace_path: "/root/project" })],
+    })
+    resolveList([])
+    await refresh
+
+    expect(useSessionStore.getState().sessions[0]).toEqual(
+      expect.objectContaining({ id: "sess-viewer", workspace_path: "/root/project" }),
+    )
+    listSessions.mockRestore()
+  })
+
+  it("全局刷新时保留 viewer 会话的项目工作目录和只读标记", async () => {
+    vi.spyOn(sessionsApi, "listSessions").mockResolvedValue([])
+    vi.spyOn(sessionsApi, "getSession").mockResolvedValue(
+      session({ id: "sess-viewer", status: "completed", workspace_path: null }),
+    )
+    useSessionStore.setState({
+      sessions: [
+        session({
+          id: "sess-viewer",
+          viewer_role: "viewer",
+          workspace_path: "/root/project",
+        }),
+      ],
+    })
+
+    await useSessionStore.getState().fetchAllSessions()
+
+    expect(useSessionStore.getState().sessions).toEqual([
+      expect.objectContaining({
+        id: "sess-viewer",
+        viewer_role: "viewer",
+        workspace_path: "/root/project",
+      }),
+    ])
+    vi.restoreAllMocks()
+  })
+
   it("请求期间切换会话时不把 activeSessionId 恢复成请求开始时的旧值", async () => {
     let resolveSessions: (sessions: SessionInfo[]) => void = () => undefined
     const pendingSessions = new Promise<SessionInfo[]>((resolve) => {

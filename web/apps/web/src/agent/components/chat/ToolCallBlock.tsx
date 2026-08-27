@@ -97,6 +97,7 @@ interface Props {
   answerData?: AskUserAnswerData
   sessionId?: string
   sessionStatus?: string
+  isActiveQuestion?: boolean
   level?: 1 | 2
   turnBlocks?: ContentBlock[]
   reasoning?: string
@@ -184,12 +185,17 @@ export function resolveAskQuestionState({
   toolStatus,
   hasAnswerData,
   fallbackAnswered,
+  fallbackAwaiting,
 }: {
   toolStatus: ToolCallInfo["status"]
   hasAnswerData: boolean
   fallbackAnswered?: boolean
+  fallbackAwaiting?: boolean
 }) {
-  const awaitingAnswer = !hasAnswerData && toolStatus === "awaiting_answer"
+  const awaitingAnswer = !hasAnswerData && (
+    toolStatus === "awaiting_answer" ||
+    (toolStatus === "pending" && fallbackAwaiting === true)
+  )
   return {
     awaitingAnswer,
     answered:
@@ -209,6 +215,7 @@ export function ToolCallBlock({
   answerData,
   sessionId: providedSessionId,
   sessionStatus,
+  isActiveQuestion,
   level = 1,
   turnBlocks,
   reasoning,
@@ -257,6 +264,9 @@ export function ToolCallBlock({
       toolStatus: toolCall.status,
       hasAnswerData: Boolean(resolvedAnswerData),
       fallbackAnswered: resolvedAnswered,
+      fallbackAwaiting:
+        isActiveQuestion === true &&
+        (resolvedSessionStatus === "paused" || resolvedSessionStatus === "waiting_for_input"),
     })
     const canAnswer = questionState.awaitingAnswer && Boolean(resolvedOnAnswer)
     if (askData) {

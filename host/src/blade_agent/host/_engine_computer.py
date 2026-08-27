@@ -22,7 +22,7 @@ from .sandbox.docker import (
     restart_user_computer as restart_docker_user_computer,
     upgrade_user_computer as upgrade_docker_user_computer,
 )
-from .sessions import SessionStatus
+from .sessions import SessionStatus, is_daemon_backed
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +166,7 @@ class EngineComputerMixin:
                 runtime_index = getattr(self, "_session_runtime_index", None)
                 for session in self._session_manager.index.list_active_persistent(user_id):
                     binding = runtime_index.get(session.id) if runtime_index is not None else None
-                    if binding is not None and binding.runtime_type == "daemon":
+                    if binding is not None and is_daemon_backed(binding.runtime_type):
                         continue
                     self.stop(session.id)
                     await self._execution_runtime.drop_session_async(session.id)

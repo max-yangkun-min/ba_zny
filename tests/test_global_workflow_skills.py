@@ -21,6 +21,7 @@ EXPECTED_BUILTIN_SKILLS = {
     "frontend-design",
     "gis-map-dev",
     "mcp2cli",
+    "remote-computers",
     "what-can-you-do",
     "资源调度入口",
 }

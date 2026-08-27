@@ -999,6 +999,8 @@ def test_validate_model_selection_uses_effective_catalog(
     monkeypatch.setattr(deps, "get_engine", lambda: engine)
 
     assert deps.validate_model_selection(" gateway/chat ") == "gateway/chat"
+    assert deps.resolve_session_model("gateway/chat") == "gateway/chat"
+    assert deps.resolve_session_model("gateway/removed") == "gateway/chat"
     with pytest.raises(ValueError, match="当前不可用"):
         deps.validate_model_selection("anthropic/claude-opus-4.6:batch")
     with pytest.raises(ValueError, match="当前不可用"):
@@ -1019,6 +1021,9 @@ def test_validate_model_selection_uses_effective_catalog(
     )
     with pytest.raises(ValueError, match="当前不可用"):
         deps.validate_model_selection("gateway/chat")
+    with pytest.raises(ValueError) as exc_info:
+        deps.resolve_session_model("gateway/chat")
+    assert str(exc_info.value) == "没有可用于文本对话的模型，请检查模型服务配置"
 
 
 def test_validate_model_selection_applies_current_user_catalog_capabilities(

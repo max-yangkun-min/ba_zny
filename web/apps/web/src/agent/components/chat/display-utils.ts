@@ -1,4 +1,5 @@
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
+import { formatKbSearchLabel } from "./tool-renderers/kb-search-result"
 
 const TOOL_NAME_ALIASES: Record<string, string> = {
   agent: "Agent",
@@ -13,6 +14,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   finish_task: "FinishTask",
   glob: "Glob",
   grep: "Grep",
+  kb_search: "KbSearch",
   ls: "Ls",
   multi_edit: "MultiEdit",
   read: "Read",
@@ -34,6 +36,7 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   Ls: "列出目录",
   Glob: "匹配文件",
   Grep: "搜索文本",
+  KbSearch: "检索知识库",
   WebSearch: "搜索网页",
   WebFetch: "整理网页内容",
   Agent: "派生子智能体",
@@ -57,6 +60,7 @@ const TOOL_SUMMARY_TEMPLATES: Record<string, (n: number) => string> = {
   Ls: (n) => `查看 ${n} 个目录`,
   Glob: (n) => `匹配 ${n} 组文件`,
   Grep: (n) => `搜索 ${n} 次文本`,
+  KbSearch: (n) => `检索 ${n} 次知识库`,
   WebSearch: (n) => `搜索 ${n} 次网页`,
   WebFetch: (n) => `整理 ${n} 次网页`,
   ReadSkill: (n) => `读取 ${n} 个技能`,
@@ -71,8 +75,11 @@ const OUTPUT_TOOL_ICONS: Record<string, string> = {
 
 const PRIORITY_FILE_KEYS = [
   "file_path",
+  "filePath",
   "output_file",
+  "outputFile",
   "output_path",
+  "outputPath",
   "path",
   "filepath",
   "target_file",
@@ -238,6 +245,13 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   if (normalized === "FinishTask") {
     const title = args && typeof args.title === "string" ? args.title : ""
     return title ? `${baseLabel}：${title}` : baseLabel
+  }
+  if (normalized === "KbSearch") {
+    // 折叠卡片直接说结果：「🔍 在《季度报告库》检索到 5 条」；还没返回时先显示检索词。
+    const resultLabel = formatKbSearchLabel(toolCall.result)
+    if (resultLabel) return resultLabel
+    const query = getStringArgValue(args, "query")
+    return query ? `${baseLabel}：${query}` : baseLabel
   }
 
   return description || baseLabel

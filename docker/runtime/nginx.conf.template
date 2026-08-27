@@ -38,12 +38,19 @@ http {
         '' '';
     }
 
-    # The README's local Caddy terminates HTTPS and connects from loopback.
-    # Preserve its scheme, but do not trust a forwarded header from public clients.
+    # The outer gateway that terminates HTTPS (README's local Caddy on loopback, or the
+    # deployer's nginx on a private network / docker bridge) sets X-Forwarded-Proto.
+    # Preserve its scheme so login redirect_uri is built as https, but do not trust a
+    # forwarded header from public clients: only loopback and private ranges count.
     geo $blade_agent_trusted_outer_proxy {
         default 0;
         127.0.0.1/32 1;
         ::1/128 1;
+        10.0.0.0/8 1;
+        172.16.0.0/12 1;
+        192.168.0.0/16 1;
+        fc00::/7 1;
+        fe80::/10 1;
     }
 
     map "$blade_agent_trusted_outer_proxy:$http_x_forwarded_proto" $blade_agent_forwarded_proto {

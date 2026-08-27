@@ -449,7 +449,6 @@ function projectSlug(project: AppDevProject) {
 
 interface FactoryTemplate {
   id: string
-  slug: string
   badge: string
   title: string
   catLabel: string
@@ -487,7 +486,6 @@ function hubTemplateToFactoryTemplate(template: HubTemplateSummary): FactoryTemp
   ].filter(Boolean)
   return {
     id: template.id,
-    slug: template.slug,
     badge: template.badge?.text || firstTextChar(template.title),
     title: template.title,
     catLabel: template.category.label,
@@ -500,14 +498,15 @@ function hubTemplateToFactoryTemplate(template: HubTemplateSummary): FactoryTemp
     descLead: tagline,
     descBody: tagline,
     included: included.length > 0 ? Array.from(new Set(included)) : ["模板代码", "项目说明", "初始化资料"],
-    coverUrl: template.cover ? appDevTemplatesApi.getMediaUrl(template.slug, template.cover) : undefined,
+    coverUrl: template.cover ? appDevTemplatesApi.getMediaUrl(template.id, template.cover) : undefined,
     difficulty: template.meta.difficulty,
     estimatedMinutes: template.meta.estimated_minutes,
   }
 }
 
-function encodeTemplatePath(slug: string): string {
-  return encodeURIComponent(slug)
+/** `owner/slug` 逐段 encode——整体 encode 会把斜杠变成 %2F，路由和后端都认不出。 */
+function encodeTemplatePath(id: string): string {
+  return id.split("/").map(encodeURIComponent).join("/")
 }
 
 const DIFFICULTY_LABELS: Record<string, string> = {
@@ -650,13 +649,15 @@ export function AppDevPage() {
   const entryTrackedRef = useRef(false)
   const [isProjectListRoute] = useRoute("/projects/list")
   const [isTemplateCenterRoute] = useRoute("/projects/templates")
-  const [, templateDetailParams] = useRoute("/projects/templates/:slug")
+  const [, templateDetailParams] = useRoute("/projects/templates/:owner/:slug")
   const queryClient = useQueryClient()
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const [query, setQuery] = useState("")
   const [sortBy, setSortBy] = useState<"created" | "name">("created")
   const [selectedTemplateId, setSelectedTemplateId] = useState("")
-  const detailTemplateId = templateDetailParams ? templateDetailParams.slug : null
+  const detailTemplateId = templateDetailParams
+    ? `${templateDetailParams.owner}/${templateDetailParams.slug}`
+    : null
   const factoryActiveSection: "home" | "projects" | "templates" = isProjectListRoute
     ? "projects"
     : isTemplateCenterRoute || detailTemplateId
@@ -669,6 +670,7 @@ export function AppDevPage() {
   const [editDescription, setEditDescription] = useState("")
   const [deletingProject, setDeletingProject] = useState<AppDevProject | null>(null)
   const [infoProject, setInfoProject] = useState<AppDevProject | null>(null)
+  const [exportProject, setExportProject] = useState<AppDevProject | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [projectRequirement, setProjectRequirement] = useState("")
   const [memberUserIds, setMemberUserIds] = useState<string[]>([])
@@ -683,8 +685,6 @@ export function AppDevPage() {
   const [submitError, setSubmitError] = useState("")
   const [isAwaitingUploadSelection, setIsAwaitingUploadSelection] = useState(false)
   const [isParsingUpload, setIsParsingUpload] = useState(false)
-  const [importZipFile, setImportZipFile] = useState<File | null>(null)
-  const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -1013,56 +1013,6 @@ export function AppDevPage() {
     },
   })
 
-  const importMutation = useMutation({
-    mutationFn: async () => {
-      if (!importZipFile) throw new Error("请选择文件")
-      return createAppDevProject(
-        { description: "", create_mode: "blank" },
-        undefined,
-        importZipFile,
-      )
-    },
-    onSuccess: async (project) => {
-      const now = new Date().toISOString()
-      if (project.initialization_session_id) {
-        setSessionAnalyticsContext(project.initialization_session_id, {
-          surface: "software_factory",
-          projectId: project.id,
-        })
-        markFactorySessionInitializing(project.initialization_session_id)
-        useSessionStore.getState().registerCreatedSession(
-          { id: project.initialization_session_id, intent: project.name, status: "created", created_at: now, updated_at: now, solution_id: APP_DEV_SOLUTION_ID },
-          "executing",
-        )
-        useSessionStore.getState().setMode(project.initialization_session_id, "executing")
-      }
-      trackEvent("factory_work_started", {
-        surface: "software_factory",
-        project_id: project.id,
-        session_id: project.initialization_session_id,
-        source: "zip",
-      })
-      trackEvent("factory_project_saved", {
-        surface: "software_factory",
-        project_id: project.id,
-        session_id: project.initialization_session_id,
-        origin: "imported",
-        source: "zip",
-      })
-      setImportDialogOpen(false)
-      setImportZipFile(null)
-      await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
-      navigate(
-        project.initialization_session_id
-          ? `/p/${project.id}/chat/${project.initialization_session_id}`
-          : factoryProjectPath(project.id),
-      )
-    },
-    onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "导入失败")
-    },
-  })
-
   const updateMutation = useMutation({
     mutationFn: (payload: { id: number; name: string; description: string }) =>
       updateProject(payload.id, { name: payload.name, description: payload.description }),
@@ -1109,14 +1059,14 @@ export function AppDevPage() {
       originalRequirement: string
     }) => {
       const response = await apiFetchResponse(
-        `/api/app-dev/templates/${encodeTemplatePath(template.slug)}/download`,
+        `/api/app-dev/templates/${encodeTemplatePath(template.id)}/download`,
       )
       if (!response.ok) {
         const body = await response.json().catch(() => ({ detail: "模板下载失败" }))
         throw new Error(body.detail ?? "模板下载失败")
       }
       const blob = await response.blob()
-      const zipName = template.slug || "template"
+      const zipName = template.id.split("/").pop() || "template"
       const file = new File([blob], `${zipName}.zip`, { type: "application/zip" })
       return createAppDevProject(
         {
@@ -1186,7 +1136,7 @@ export function AppDevPage() {
     [selectedTemplateId, templates],
   )
   const detailTemplate = useMemo(
-    () => templates.find((template) => template.slug === detailTemplateId) ?? null,
+    () => templates.find((template) => template.id === detailTemplateId) ?? null,
     [detailTemplateId, templates],
   )
 
@@ -1360,7 +1310,7 @@ export function AppDevPage() {
               onOpenProjects={openProjectsPage}
               onSelectTemplate={setSelectedTemplateId}
               onOpenTemplateDetail={(template) => {
-                navigate(`/projects/templates/${encodeTemplatePath(template.slug)}`)
+                navigate(`/projects/templates/${encodeTemplatePath(template.id)}`)
               }}
               draftRequirement={projectRequirement}
               onDraftRequirementChange={setProjectRequirement}
@@ -1416,23 +1366,14 @@ export function AppDevPage() {
                     <SelectItem value="name">项目名称</SelectItem>
                   </SelectContent>
                 </Select>
-                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-card px-4 text-sm font-medium text-secondary-foreground hover:bg-accent">
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-card px-4 text-sm font-medium text-secondary-foreground hover:bg-accent"
+                >
                   <Download size={16} />
                   导入项目
-                  <input
-                    type="file"
-                    accept=".zip"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0]
-                      if (f) {
-                        setImportZipFile(f)
-                        setImportDialogOpen(true)
-                      }
-                      e.target.value = ""
-                    }}
-                  />
-                </label>
+                </button>
                 <button
                   type="button"
                   onClick={openFactoryHome}
@@ -1466,23 +1407,9 @@ export function AppDevPage() {
                     onOpen={() => openProjectHome(project.id)}
                     onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
                     onRename={() => startRenameProject(project)}
-                    onExportGit={async () => {
+                    onExportProject={() => {
                       setOpenMenuProjectId(null)
-                      try {
-                        const resp = await apiFetchResponse(`${API}/projects/${project.id}/export-git`)
-                        if (!resp.ok) throw new Error("导出失败")
-                        const blob = await resp.blob()
-                        const url = URL.createObjectURL(blob)
-                        const a = document.createElement("a")
-                        a.href = url
-                        a.download = `${project.name}.zip`
-                        document.body.appendChild(a)
-                        a.click()
-                        document.body.removeChild(a)
-                        URL.revokeObjectURL(url)
-                      } catch (e) {
-                        toast.error(e instanceof Error ? e.message : "导出失败")
-                      }
+                      setExportProject(project)
                     }}
                     onInfo={() => {
                       setOpenMenuProjectId(null)
@@ -1590,13 +1517,8 @@ export function AppDevPage() {
         <ProjectInfoDialog project={infoProject} onClose={() => setInfoProject(null)} />
       ) : null}
 
-      {importDialogOpen && importZipFile ? (
-        <ImportProjectZipDialog
-          fileName={importZipFile.name}
-          isPending={importMutation.isPending}
-          onClose={() => { setImportDialogOpen(false); setImportZipFile(null) }}
-          onSubmit={() => importMutation.mutate()}
-        />
+      {exportProject ? (
+        <ExportProjectDialog project={exportProject} onClose={() => setExportProject(null)} />
       ) : null}
 
       {importOpen ? (
@@ -1606,13 +1528,13 @@ export function AppDevPage() {
             trackEvent("factory_work_started", {
               surface: "software_factory",
               project_id: projectId,
-              source: "project_zip",
+              source: "project_archive",
             })
             trackEvent("factory_project_saved", {
               surface: "software_factory",
               project_id: projectId,
               origin: "imported",
-              source: "project_zip",
+              source: "project_archive",
             })
             setImportOpen(false)
             await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
@@ -2126,8 +2048,8 @@ function SoftwareFactoryTemplateDetail({
   onUseTemplate: (template: FactoryTemplate) => void
 }) {
   const detailQuery = useQuery({
-    queryKey: ["app-dev", "template-detail", template.slug],
-    queryFn: () => appDevTemplatesApi.get(template.slug),
+    queryKey: ["app-dev", "template-detail", template.id],
+    queryFn: () => appDevTemplatesApi.get(template.id),
     staleTime: 5 * 60 * 1000,
   })
   const detail = detailQuery.data
@@ -2137,7 +2059,7 @@ function SoftwareFactoryTemplateDetail({
   const mediaItems = useMemo<TemplateMediaItem[]>(() => {
     const items: TemplateMediaItem[] = []
     const seen = new Set<string>()
-    const toUrl = (path: string) => appDevTemplatesApi.getMediaUrl(template.slug, path)
+    const toUrl = (path: string) => appDevTemplatesApi.getMediaUrl(template.id, path)
     const pushImage = (path: string | null | undefined, title?: string | null) => {
       if (!path || seen.has(path)) return
       seen.add(path)
@@ -2162,7 +2084,7 @@ function SoftwareFactoryTemplateDetail({
       items.push({ kind: "image", key: "summary-cover", url: template.coverUrl })
     }
     return items
-  }, [demoVideo, detail, template.coverUrl, template.slug])
+  }, [demoVideo, detail, template.coverUrl, template.id])
   const [activeMediaKey, setActiveMediaKey] = useState<string | null>(null)
   const activeMedia = mediaItems.find((item) => item.key === activeMediaKey) ?? mediaItems[0]
   const included = detail?.included.length ? detail.included : template.included
@@ -2823,7 +2745,7 @@ function ProjectCard({
   onOpen,
   onMenuOpenChange,
   onRename,
-  onExportGit,
+  onExportProject,
   onInfo,
   onPinToggle,
   onDelete,
@@ -2836,7 +2758,7 @@ function ProjectCard({
   onOpen: () => void
   onMenuOpenChange: (open: boolean) => void
   onRename: () => void
-  onExportGit: () => void
+  onExportProject: () => void
   onInfo: () => void
   onPinToggle: () => void
   onDelete: () => void
@@ -2909,7 +2831,7 @@ function ProjectCard({
                 <Pencil size={14} />
                 重命名
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={onExportGit}>
+              <DropdownMenuItem onSelect={onExportProject}>
                 <Download size={14} />
                 导出项目
               </DropdownMenuItem>
@@ -3528,7 +3450,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
             </div>
           ) : null}
 
-          {/* 导出完整 Session */}
+          {/* 导出完整项目 */}
           <div className="mt-5 flex justify-end border-t border-border pt-3">
             <button
               type="button"
@@ -3536,7 +3458,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
               className="inline-flex items-center gap-1 text-[11px] text-muted-foreground/60 transition hover:text-muted-foreground"
             >
               <Download size={12} />
-              导出完整 Session
+              导出完整项目
             </button>
           </div>
         </div>
@@ -3596,60 +3518,5 @@ function SessionLink({ label, time, onClick }: { label: string; time: string; on
       <span className="shrink-0 text-[11px] text-muted-foreground">{new Date(time).toLocaleDateString("zh-CN")}</span>
       <ArrowUpRight size={12} className="shrink-0 text-muted-foreground/50" />
     </button>
-  )
-}
-
-// ── Import Project Zip Dialog ────────────────────────────────────────────
-
-function ImportProjectZipDialog({
-  fileName,
-  isPending,
-  onClose,
-  onSubmit,
-}: {
-  fileName: string
-  isPending: boolean
-  onClose: () => void
-  onSubmit: () => void
-}) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={isPending ? undefined : onClose} />
-      <div className="relative w-full max-w-md rounded-[12px] bg-card p-6 shadow-[var(--swf-shadow-overlay)]">
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={isPending}
-          className="absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
-          aria-label="关闭"
-        >
-          <X size={16} />
-        </button>
-
-        <h2 className="text-lg font-semibold text-foreground">导入项目</h2>
-        <p className="mt-1 text-sm text-muted-foreground">{fileName}</p>
-        <p className="mt-5 text-sm text-muted-foreground">项目创建后，智能体会根据内容生成名称。</p>
-
-        <div className="mt-6 flex justify-end gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isPending}
-            className="h-9 rounded-[8px] border border-border px-4 text-sm font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={isPending}
-            onClick={onSubmit}
-            className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-60"
-          >
-            {isPending ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
-            创建
-          </button>
-        </div>
-      </div>
-    </div>
   )
 }

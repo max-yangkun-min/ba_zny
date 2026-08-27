@@ -14,6 +14,38 @@ const LEGACY_FORK_CONTEXT_MARKERS = [
   "可通过 `read_file` 读取。",
   "# 你的任务",
 ]
+const INTERNAL_CHAT_ERROR_PATTERNS = [
+  /\b(?:ENOENT|EACCES|EPERM)\b/i,
+  /\[(?:Errno -?\d+|WinError \d+)\]/i,
+  /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN)\b/i,
+  /\b(?:Connection refused|Connection reset by peer|All connection attempts failed|getaddrinfo failed)\b/i,
+  /(?:^|[\s("'`])\/(?:root|home|Users|tmp|var|opt|etc)\//,
+  /[A-Za-z]:\\(?:Users|Windows|Program Files|AppData)\\/i,
+  /(?:^|\n)Traceback \(most recent call last\):/,
+  /(?:^|\n)\s*at\s+\S+(?:\s+\(|:\d+:\d+)/,
+  /(?:^|\n)File "[^"]+", line \d+/,
+]
+const SAFE_CHAT_ERROR_PREFIXES = [
+  "沙盒运行环境暂时不可用，请稍后重试。",
+  "模型服务暂时不可用，请检查模型配置后重试。",
+]
+const GENERIC_CHAT_ERROR = "消息发送失败，请重试。"
+
+/** Ordinary chat uses business copy; developer mode may retain diagnostics. */
+export function chatErrorForDisplay(message: string, developer = false): string {
+  const normalized = message.trim()
+  if (!developer) {
+    const safePrefix = SAFE_CHAT_ERROR_PREFIXES.find((prefix) => normalized.startsWith(prefix))
+    if (safePrefix) return safePrefix
+  }
+  if (!developer && /no source matches this model/i.test(normalized)) {
+    return "当前模型暂时不可用，请稍后重试或重新选择模型。"
+  }
+  if (!developer && INTERNAL_CHAT_ERROR_PATTERNS.some((pattern) => pattern.test(normalized))) {
+    return GENERIC_CHAT_ERROR
+  }
+  return normalized || GENERIC_CHAT_ERROR
+}
 
 export function normalizeMessageContent(content: unknown): MessageContent {
   if (typeof content === "string") return content

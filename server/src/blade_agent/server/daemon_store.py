@@ -32,6 +32,19 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def label_from_hostname(hostname: str) -> str:
+    """由 hostname 推出可用作名字的 label。
+
+    hostname 来自 daemon 连接时的查询参数，是外部输入。它和改名接口写的是同一列，
+    所以要过同一套约束：斜杠会让 ``/computers/{名字}`` 这类单段路径参数匹配不上，
+    控制字符会被打进终端。只在这里清洗，``hostname`` 列仍存原值。
+    """
+    cleaned = "".join(
+        ch for ch in hostname if ch.isprintable() or ch == " "
+    ).replace("/", "-").replace("\\", "-")
+    return cleaned.strip()
+
+
 @dataclass(frozen=True)
 class DaemonInstance:
     id: str
@@ -44,6 +57,8 @@ class DaemonInstance:
     blade_home: str | None
     workspace: str | None
     allowed_paths: list[str]
+    agent_runtimes: list[dict]
+    daemon_version: str | None
     created_at: str
     last_seen_at: str | None
 
@@ -59,8 +74,10 @@ _COLUMNS = (
     DaemonInstanceRow.blade_home,
     DaemonInstanceRow.workspace,
     DaemonInstanceRow.allowed_paths,
+    DaemonInstanceRow.agent_runtimes,
     DaemonInstanceRow.created_at,
     DaemonInstanceRow.last_seen_at,
+    DaemonInstanceRow.daemon_version,
 )
 
 
@@ -70,6 +87,13 @@ def _row_to_instance(row) -> DaemonInstance:  # noqa: ANN001
         allowed = json.loads(allowed_raw) if allowed_raw else ["~/"]
     except (json.JSONDecodeError, TypeError):
         allowed = ["~/"]
+    runtimes_raw = row[10]
+    try:
+        runtimes = json.loads(runtimes_raw) if runtimes_raw else []
+    except (json.JSONDecodeError, TypeError):
+        runtimes = []
+    if not isinstance(runtimes, list):
+        runtimes = []
     return DaemonInstance(
         id=str(row[0]),
         user_id=str(row[1]),
@@ -81,8 +105,10 @@ def _row_to_instance(row) -> DaemonInstance:  # noqa: ANN001
         blade_home=row[7],
         workspace=row[8],
         allowed_paths=allowed,
-        created_at=str(row[10]),
-        last_seen_at=row[11],
+        agent_runtimes=runtimes,
+        created_at=str(row[11]),
+        last_seen_at=row[12],
+        daemon_version=row[13],
     )
 
 
@@ -120,7 +146,9 @@ class DaemonStore:
                 ("blade_home", "TEXT"),
                 ("workspace", "TEXT"),
                 ("allowed_paths", "TEXT NOT NULL DEFAULT '[\"~/\"]'"),
+                ("agent_runtimes", "TEXT NOT NULL DEFAULT '[]'"),
                 ("last_seen_at", "TEXT"),
+                ("daemon_version", "TEXT"),
             ):
                 if column not in cols:
                     conn.exec_driver_sql(f"ALTER TABLE daemon_instances ADD COLUMN {column} {decl}")
@@ -183,22 +211,40 @@ class DaemonStore:
         arch: str | None = None,
         blade_home: str | None = None,
         workspace: str | None = None,
+        daemon_version: str | None = None,
     ) -> DaemonInstance:
         """daemon 连接时自动创建或更新实例。"""
         now = _now_iso()
         with self._lock, self._session() as s:
             existing = s.execute(
-                sa.select(DaemonInstanceRow.id).where(
+                sa.select(
+                    DaemonInstanceRow.id,
+                    DaemonInstanceRow.label,
+                    DaemonInstanceRow.hostname,
+                ).where(
                     DaemonInstanceRow.user_id == user_id,
                     DaemonInstanceRow.machine_id == machine_id,
                 )
             ).first()
             if existing is not None:
                 instance_id = str(existing[0])
+                current_label = str(existing[1] or "")
+                current_hostname = str(existing[2] or "")
                 values: dict = {"last_seen_at": now}
                 if hostname is not None:
                     values["hostname"] = hostname
-                    values["label"] = hostname
+                    # 只有名字还是自动跟着 hostname 走的时候才更新它。用户改过名之后
+                    # 再冲掉，改名就等于没生效——重连一次就回去了，而按显示的名字
+                    # 寻址会开始 404。
+                    #
+                    # 库里还没记过 hostname 的行（老 schema 留下的）也算自动：它的
+                    # label 本来就是当年自动登记的，让第一次上报的 hostname 认领它。
+                    # 代价是"老行改名后还没重连过"这一种情况会被冲掉一次，之后收敛。
+                    automatic = not current_hostname or current_label == label_from_hostname(
+                        current_hostname
+                    )
+                    if automatic:
+                        values["label"] = label_from_hostname(hostname) or hostname
                 if os is not None:
                     values["os"] = os
                 if arch is not None:
@@ -207,6 +253,8 @@ class DaemonStore:
                     values["blade_home"] = blade_home
                 if workspace is not None:
                     values["workspace"] = workspace
+                if daemon_version is not None:
+                    values["daemon_version"] = daemon_version
                 s.execute(
                     sa.update(DaemonInstanceRow)
                     .where(DaemonInstanceRow.id == instance_id)
@@ -218,7 +266,7 @@ class DaemonStore:
                     "id": instance_id,
                     "user_id": user_id,
                     "machine_id": machine_id,
-                    "label": hostname or machine_id,
+                    "label": label_from_hostname(hostname or "") or machine_id,
                     "hostname": hostname,
                     "os": os,
                     "arch": arch,
@@ -226,6 +274,7 @@ class DaemonStore:
                     "workspace": workspace,
                     "created_at": now,
                     "last_seen_at": now,
+                    "daemon_version": daemon_version,
                 }
                 if self._legacy_instance_key_column:
                     # 早期本地库把 daemon key 存在 daemon_instances.key，列为 NOT NULL 且常带 UNIQUE。
@@ -323,5 +372,59 @@ class DaemonStore:
                 sa.update(DaemonInstanceRow)
                 .where(DaemonInstanceRow.id == instance_id)
                 .values(last_seen_at=_now_iso())
+            )
+            s.commit()
+
+    def sync_agent_runtimes(self, instance_id: str, runtimes: list[dict]) -> None:
+        """同步 daemon 当前发现的运行时；缺席的旧运行时标记为 unavailable。"""
+        normalized: dict[str, dict] = {}
+        for runtime in runtimes:
+            if not isinstance(runtime, dict):
+                continue
+            runtime_id = str(runtime.get("id") or "").strip()
+            provider = str(runtime.get("provider") or "").strip()
+            if not runtime_id or not provider:
+                continue
+            capabilities = runtime.get("capabilities")
+            if not isinstance(capabilities, dict):
+                capabilities = {}
+            normalized[runtime_id] = {
+                "id": runtime_id,
+                "provider": provider,
+                "protocol": str(runtime.get("protocol") or "").strip(),
+                "display_name": str(runtime.get("display_name") or provider).strip(),
+                "version": str(runtime.get("version") or "").strip(),
+                "status": str(runtime.get("status") or "ready").strip(),
+                "capabilities": {
+                    str(key): bool(value) for key, value in capabilities.items()
+                },
+                "diagnostic": str(runtime.get("diagnostic") or "").strip() or None,
+            }
+
+        with self._lock, self._session() as s:
+            row = s.execute(
+                sa.select(DaemonInstanceRow.agent_runtimes).where(
+                    DaemonInstanceRow.id == instance_id
+                )
+            ).first()
+            if row is None:
+                return
+            try:
+                previous = json.loads(row[0]) if row[0] else []
+            except (json.JSONDecodeError, TypeError):
+                previous = []
+            if not isinstance(previous, list):
+                previous = []
+            merged: dict[str, dict] = {}
+            for runtime in previous:
+                if isinstance(runtime, dict) and runtime.get("id"):
+                    old = dict(runtime)
+                    old["status"] = "unavailable"
+                    merged[str(old["id"])] = old
+            merged.update(normalized)
+            s.execute(
+                sa.update(DaemonInstanceRow)
+                .where(DaemonInstanceRow.id == instance_id)
+                .values(agent_runtimes=json.dumps(list(merged.values()), ensure_ascii=False))
             )
             s.commit()

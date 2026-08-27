@@ -16,6 +16,7 @@ import {
   PanelLeft,
   Pin,
   Search,
+  ShieldCheck,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useInView } from "react-intersection-observer"
@@ -52,6 +53,7 @@ export function UnifiedSidebar({
   onToggleMode,
 }: UnifiedSidebarProps) {
   const user = useAuthStore((state) => state.user)
+  const isAdmin = Boolean(user?.is_admin)
   const lite = useRenderModeStore((state) => state.renderMode === "lite")
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
@@ -231,6 +233,11 @@ export function UnifiedSidebar({
               <Link href="/scheduled" className={railButtonClass} title="定时任务" aria-label="定时任务">
                 <CalendarClock size={16} aria-hidden="true" />
               </Link>
+              {isAdmin ? (
+                <a href="/admin" target="_blank" rel="noreferrer" className={railButtonClass} title="管理配置" aria-label="管理配置">
+                  <ShieldCheck size={16} aria-hidden="true" />
+                </a>
+              ) : null}
             </>
           ) : null}
         </div>
@@ -406,6 +413,17 @@ export function UnifiedSidebar({
               <Code2 size={18} aria-hidden="true" />
               <span>软件工厂</span>
             </Link>
+            {isAdmin ? (
+              <a
+                href="/admin"
+                target="_blank"
+                rel="noreferrer"
+                className={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]")}
+              >
+                <ShieldCheck size={18} aria-hidden="true" />
+                <span>管理配置</span>
+              </a>
+            ) : null}
             <Link
               href="/scheduled"
               className={cn(

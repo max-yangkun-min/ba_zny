@@ -1618,6 +1618,45 @@ async def test_chat_orchestrator_stop_cancels_only_target_session(
 
 
 @pytest.mark.asyncio
+async def test_chat_orchestrator_stop_all_waits_for_interrupted_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    started = asyncio.Event()
+
+    async def blocking_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        del kwargs
+        started.set()
+        await asyncio.Future()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", blocking_agent_loop)
+    session_manager = _RecordingSessionManager(tmp_path)
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+        memory_store=_RecordingMemoryStore(),
+    )
+    chat_task = asyncio.create_task(
+        orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+    )
+    await started.wait()
+
+    await orchestrator.stop_all_and_wait()
+
+    with pytest.raises(asyncio.CancelledError):
+        await chat_task
+    assert session_manager.index.status_updates[-1] == (
+        "session-1",
+        SessionStatus.INTERRUPTED,
+    )
+    assert orchestrator.running_tasks == {}
+
+
+@pytest.mark.asyncio
 async def test_stop_during_final_snapshot_emits_interrupted_end_after_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

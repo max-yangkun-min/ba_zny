@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 
-import { createElement } from "react"
+import { act, createElement } from "react"
+import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import { contextProjectionData } from "@blade-hq/agent-client"
 import type { TurnProjection } from "../../schemas/projection"
+import { useChatStore } from "../../stores/chat-store"
 import { DeveloperMessageList, formatDeveloperContent, getDeveloperBlockLabel } from "./DeveloperMessageList"
 
 vi.hoisted(() => {
+  const testGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  testGlobal.IS_REACT_ACT_ENVIRONMENT = true
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: (media: string) => ({
@@ -116,6 +120,72 @@ describe("开发者模式消息块", () => {
     expect(html).not.toContain("这些能力会帮助智能体选择合适的方式完成任务。")
   })
 
+  it("上下文注入默认折叠且可手动展开", () => {
+    const rawContext = "<available_skills>spreadsheet</available_skills>"
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    act(() => {
+      root.render(
+        createElement(DeveloperMessageList, {
+          sessionId: "session-1",
+          turns: [
+            turn({
+              id: "context-collapsed",
+              turn_id: "context-collapsed",
+              kind: "context",
+              role: "system",
+              context_kind: "skill-catalog",
+              context_key: "available-skills",
+              context_name: "skill-catalog",
+              context_order: 200,
+              context_action: "published",
+              context_revision: "sha256:skills",
+              context_content: rawContext,
+            }),
+          ],
+          isViewer: false,
+          isLoadingHistory: false,
+          sessionStatus: "idle",
+        }),
+      )
+    })
+
+    const details = container.querySelector("details")
+    expect(details?.hasAttribute("open")).toBe(false)
+    expect(container.textContent).toContain("spreadsheet")
+
+    act(() => {
+      container.querySelector("summary")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+    expect(details?.hasAttribute("open")).toBe(true)
+    act(() => root.unmount())
+    container.remove()
+  })
+
+  it("context 只在上一轮助手回复后显示纯视觉分割线", () => {
+    const html = renderDeveloperTurns([
+      turn({ turn_id: "assistant-previous", blocks: [{ type: "text", content: "上一轮最终回复" }] }),
+      turn({
+        turn_id: "context-next",
+        kind: "context",
+        role: "system",
+        context_kind: "runtime-context",
+        context_key: "runtime",
+        context_name: "runtime-context",
+        context_order: 300,
+        context_action: "published",
+        context_revision: "sha256:runtime",
+        context_content: "内部上下文",
+      }),
+      turn({ turn_id: "user-next", role: "user", blocks: [{ type: "text", content: "下一条消息" }] }),
+    ])
+    expect(html).toContain('aria-hidden="true"')
+    expect(html).not.toContain("下一轮上下文")
+    expect(html.indexOf("上一轮最终回复")).toBeLessThan(html.indexOf("aria-hidden=\"true\""))
+    expect(html.indexOf("aria-hidden=\"true\"")).toBeLessThan(html.indexOf("上下文注入: runtime_context"))
+  })
+
   it("只读查看者的开发者模式不显示原始上下文", () => {
     const html = renderDeveloperTurns([
       turn({
@@ -207,6 +277,177 @@ describe("开发者模式消息块", () => {
     expect(html).toContain("请分析这份报告")
   })
 
+  it("开发者模式只显示 root 顶层，并将子智能体 turn 收入默认折叠卡片", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        id: "root-agent",
+        turn_id: "root-agent",
+        blocks: [
+          { type: "tool_use", content: {}, tool_call_id: "agent-call", tool_name: "Agent" },
+          { type: "text", content: "父智能体最终回复" },
+        ],
+        tool_calls: [{
+          id: "agent-call",
+          tool_name: "Agent",
+          display_name: "Agent",
+          arguments: JSON.stringify({ description: "检查报告" }),
+          status: "done",
+        }],
+      }),
+      turn({
+        id: "child-turn",
+        turn_id: "child-turn",
+        loop_id: "agent:child",
+        parent_fork_tool_call_id: "agent-call",
+        blocks: [{ type: "text", content: "子智能体内部回复" }],
+      }),
+    ])
+
+    const container = document.createElement("div")
+    container.innerHTML = html
+    const agentCard = detailsWithSummary(html, "派生子智能体")
+    expect(agentCard?.open).toBe(false)
+    expect(container.textContent).toContain("父智能体最终回复")
+    expect(container.textContent).toContain("子智能体内部回复")
+    expect(container.querySelectorAll("summary")).toHaveLength(1)
+  })
+
+  it("流式子 turn 缺少顶层父 ID 时沿用 child loop 的归属", () => {
+    useChatStore.setState({
+      agentLoops: {
+        "session-1": {
+          "agent:child": {
+            toolCallId: "agent-call",
+            description: "检查报告",
+            status: "running",
+          },
+        },
+      },
+    })
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "root-agent-streaming",
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "agent-call", tool_name: "Agent" }],
+        tool_calls: [{
+          id: "agent-call",
+          tool_name: "Agent",
+          display_name: "Agent",
+          arguments: JSON.stringify({ description: "检查报告" }),
+          status: "pending",
+        }],
+      }),
+      turn({
+        turn_id: "child-streaming",
+        loop_id: "agent:child",
+        status: "streaming",
+        blocks: [{ type: "text", content: "实时子智能体回复" }],
+      }),
+    ])
+    expect(html).toContain("实时子智能体回复")
+    expect(detailsWithSummary(html, "派生子智能体")?.open).toBe(false)
+    useChatStore.setState({ agentLoops: {} })
+  })
+
+  it("子智能体等待回答时自动展开并提示状态", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "root-question-agent",
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "agent-question", tool_name: "Agent" }],
+        tool_calls: [{
+          id: "agent-question",
+          tool_name: "Agent",
+          display_name: "Agent",
+          arguments: JSON.stringify({ description: "需要确认" }),
+          status: "awaiting_answer",
+        }],
+      }),
+      turn({
+        turn_id: "child-question",
+        loop_id: "agent:question",
+        status: "paused",
+        parent_fork_tool_call_id: "agent-question",
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "question", tool_name: "AskUserQuestion" }],
+        tool_calls: [{
+          id: "question",
+          tool_name: "AskUserQuestion",
+          display_name: "AskUserQuestion",
+          arguments: JSON.stringify({ questions: [{ question: "请选择", options: [{ label: "继续" }] }] }),
+          status: "awaiting_answer",
+        }],
+      }),
+    ])
+    const card = detailsWithSummary(html, "派生子智能体")
+    expect(card?.open).toBe(true)
+    expect(html).toContain("派生子智能体 — 等待回答")
+  })
+
+  it("流式 nested child loop 沿用已归属父 loop 的 Agent 调用", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "root-outer-agent",
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "outer-agent", tool_name: "Agent" }],
+        tool_calls: [{
+          id: "outer-agent",
+          tool_name: "Agent",
+          display_name: "Agent",
+          arguments: JSON.stringify({ description: "外层任务" }),
+          status: "pending",
+        }],
+      }),
+      turn({
+        turn_id: "outer-streaming",
+        loop_id: "agent:outer",
+        status: "streaming",
+        blocks: [
+          { type: "tool_use", content: {}, tool_call_id: "nested-agent", tool_name: "Agent" },
+          { type: "text", content: "外层实时回复" },
+        ],
+        tool_calls: [{
+          id: "nested-agent",
+          tool_name: "Agent",
+          display_name: "Agent",
+          arguments: JSON.stringify({ description: "内层任务" }),
+          status: "pending",
+        }],
+      }),
+      turn({
+        turn_id: "nested-streaming",
+        loop_id: "agent:nested",
+        status: "streaming",
+        blocks: [{ type: "text", content: "内层实时回复" }],
+      }),
+    ])
+    expect(html).toContain("外层实时回复")
+    expect(html).toContain("内层实时回复")
+  })
+
+  it("仅有 tool_use block 的暂停提问也会展开子智能体卡片", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "root-block-question-agent",
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "block-agent", tool_name: "Agent" }],
+        tool_calls: [{
+          id: "block-agent",
+          tool_name: "Agent",
+          display_name: "Agent",
+          arguments: JSON.stringify({ description: "检查提问" }),
+          status: "pending",
+        }],
+      }),
+      turn({
+        turn_id: "child-block-question",
+        loop_id: "agent:block-question",
+        status: "paused",
+        parent_fork_tool_call_id: "block-agent",
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "block-question", tool_name: "AskUserQuestion" }],
+        tool_calls: [],
+      }),
+    ])
+    const card = detailsWithSummary(html, "派生子智能体")
+    expect(card?.open).toBe(true)
+    expect(html).toContain("派生子智能体 — 等待回答")
+  })
+
   it("不在界面标题或常驻信息中展示投影序号", () => {
     const html = renderDeveloperTurns([
       turn({
@@ -274,5 +515,22 @@ describe("开发者模式消息块", () => {
     expect(detailsWithSummary(html, "提问 · 等待回答")?.open).toBe(true)
     expect(detailsWithSummary(html, "提问 · 已完成")?.open).toBe(false)
     expect(detailsWithSummary(html, "读取文件")?.open).toBe(false)
+  })
+
+  it("暂停投影中尚未补齐工具状态的提问也默认展开", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        status: "paused",
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "ask-pending", tool_name: "AskUserQuestion" }],
+        tool_calls: [{
+          id: "ask-pending",
+          tool_name: "AskUserQuestion",
+          display_name: "AskUserQuestion",
+          arguments: JSON.stringify({ questions: [{ question: "请选择", options: [{ label: "确定" }] }] }),
+          status: "pending",
+        }],
+      }),
+    ])
+    expect(detailsWithSummary(html, "提问 · 等待回答")?.open).toBe(true)
   })
 })

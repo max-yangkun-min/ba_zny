@@ -14,6 +14,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   finish_task: "FinishTask",
   glob: "Glob",
   grep: "Grep",
+  kb_search: "KbSearch",
   ls: "Ls",
   multi_edit: "MultiEdit",
   read: "Read",
@@ -34,6 +35,7 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   Ls: "列出目录",
   Glob: "匹配文件",
   Grep: "搜索文本",
+  KbSearch: "检索知识库",
   WebSearch: "搜索网页",
   WebFetch: "整理网页内容",
   Agent: "派生子智能体",
@@ -47,8 +49,11 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
 
 const PRIORITY_FILE_KEYS = [
   "file_path",
+  "filePath",
   "output_file",
+  "outputFile",
   "output_path",
+  "outputPath",
   "path",
   "filepath",
   "target_file",

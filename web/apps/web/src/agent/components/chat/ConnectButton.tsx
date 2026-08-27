@@ -1,11 +1,12 @@
-import { FolderGit2, MessageSquare, Monitor, Plug } from "lucide-react"
+import { FolderGit2, MessageSquare, Plug } from "lucide-react"
+import { Popover as PopoverPrimitive } from "radix-ui"
+import { ComputerPickerPanel } from "./ComputerPickerPanel"
 
 const COMING_SOON: Array<{
-  icon: typeof Monitor
+  icon: typeof FolderGit2
   label: string
   hint?: string
 }> = [
-  { icon: Monitor, label: "连接到我的电脑" },
   { icon: FolderGit2, label: "连接代码仓库", hint: "GitHub / GitLab / Gitea" },
   { icon: MessageSquare, label: "连接飞书" },
 ]
@@ -13,47 +14,71 @@ const COMING_SOON: Array<{
 /**
  * 输入框工具条的「连接」入口。
  *
- * 实现上刻意只用 `agent/` 内部依赖（details 浮层 + 相对路径 import）：这一层同时被
+ * 实现上刻意只用 `agent/` 内部依赖（Radix 原语 + 相对路径 import）：这一层同时被
  * `apps/web` 和 `browser-extension` 消费，后者的 `#blade-agent-ui` 别名只映射到
  * `src/agent/`，反向依赖 `@/components/` 会让扩展编译不过。
  *
- * 手机端整个入口隐藏（`hidden md:flex`，断点与 `useIsMobile` 的 767px 对齐）：
- * 当前条目都还未开放，在空间紧张的移动端工具条里没有展示价值。
+ * 手机端整个入口隐藏（`hidden md:block`，断点与 `useIsMobile` 的 767px 对齐）。
  */
-export function ConnectButton() {
+export function ConnectButton({
+  sessionId,
+  open,
+  onOpenChange,
+}: {
+  sessionId: string | null
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+}) {
   return (
-    <details className="relative hidden md:block">
-      <summary
-        aria-label="连接"
-        title="连接"
-        className="flex h-9 w-9 shrink-0 cursor-pointer list-none items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
-      >
-        <Plug size={14} />
-      </summary>
-
-      <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(340px,calc(100vw-2rem))] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
-        <div className="px-3 pt-1 pb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
-          即将支持
-        </div>
-
-        {COMING_SOON.map(({ icon: Icon, label, hint }) => (
-          <div
-            key={label}
-            className="flex w-full cursor-default items-center gap-2 px-3 py-2 text-left opacity-60"
+    <div className="hidden md:block">
+      <PopoverPrimitive.Root open={open} onOpenChange={onOpenChange}>
+        <PopoverPrimitive.Trigger asChild>
+          <button
+            type="button"
+            aria-label="连接"
+            title="连接"
+            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
           >
-            <Icon size={14} className="shrink-0" />
-            <span className="flex-1 truncate">
-              {label}
-              {hint ? (
-                <span className="ml-1 text-[10px] text-[hsl(var(--muted-foreground))]">{hint}</span>
-              ) : null}
-            </span>
-            <span className="shrink-0 rounded border border-[hsl(var(--border))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-              敬请期待
-            </span>
-          </div>
-        ))}
-      </div>
-    </details>
+            <Plug size={14} />
+          </button>
+        </PopoverPrimitive.Trigger>
+
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Content
+            side="top"
+            align="start"
+            sideOffset={8}
+            className="z-50 w-[min(340px,calc(100vw-2rem))] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none"
+          >
+            <div className="px-3 pt-1 pb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
+              我的电脑
+            </div>
+            <ComputerPickerPanel sessionId={sessionId} />
+
+            <div className="mt-1 border-[hsl(var(--border))] border-t px-3 pt-2 pb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
+              即将支持
+            </div>
+
+            {COMING_SOON.map(({ icon: Icon, label, hint }) => (
+              <div
+                key={label}
+                className="flex w-full cursor-default items-center gap-2 px-3 py-2 text-left opacity-60"
+              >
+                <Icon size={14} className="shrink-0" />
+                <span className="flex-1 truncate">
+                  {label}
+                  {hint ? (
+                    <span className="ml-1 text-[10px] text-[hsl(var(--muted-foreground))]">{hint}</span>
+                  ) : null}
+                </span>
+                <span className="shrink-0 rounded border border-[hsl(var(--border))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+                  敬请期待
+                </span>
+              </div>
+            ))}
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
+    </div>
   )
 }

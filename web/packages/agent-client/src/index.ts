@@ -64,6 +64,17 @@ export type {
   UserInfo,
 } from "./resources/auth"
 export type { HeadlessResource } from "./resources/headless"
+export { ComputersResource } from "./resources/computers"
+export {
+  canToggleComputer,
+  computerState,
+  sortComputers,
+} from "./resources/computers"
+export type {
+  ComputerState,
+  SessionComputer,
+  SessionComputerList,
+} from "./resources/computers"
 export { ModelsResource } from "./resources/models"
 export type { ModelCatalog, ModelOption } from "./resources/models"
 export type { SessionsResource } from "./resources/sessions"
@@ -104,6 +115,7 @@ export type {
 } from "./schemas/message"
 export {
   buildMessageContent,
+  chatErrorForDisplay,
   contentPreview,
   extractTextAttachments,
   getFileParts,

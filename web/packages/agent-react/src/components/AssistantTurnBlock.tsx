@@ -1,4 +1,4 @@
-import type { AskUserAnswerData, ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
+import type { AskUserAnswerData, ChatMessage, MemoryRefInfo, ToolCallInfo } from "@blade-hq/agent-client"
 import {
   getFileParts,
   getImageParts,
@@ -88,6 +88,45 @@ function getLastContentMessage(messages: readonly ChatMessage[]) {
     if (hasRenderableMessageContent(messages[index])) return messages[index]
   }
   return null
+}
+
+type OrderedMessagePart =
+  | { type: "text"; key: string; content: ChatMessage["content"] }
+  | { type: "tools"; key: string; toolCalls: ToolCallInfo[] }
+
+// 与 apps/web 的同名同签名函数保持一致：projection blocks 是单条消息内
+// part 顺序的唯一来源，不能把整条消息二分类成 text-first/tool-first。
+function getOrderedMessageParts(
+  message: ChatMessage,
+  toolCalls: ToolCallInfo[],
+): OrderedMessagePart[] {
+  const blocks = message.blocks ?? []
+  if (!blocks.some((block) => block.type === "text") ||
+      !blocks.some((block) => block.type === "tool_use")) return []
+  const toolsById = new Map(toolCalls.map((toolCall) => [toolCall.id, toolCall]))
+  const seenToolIds = new Set<string>()
+  const parts: OrderedMessagePart[] = []
+  for (const [index, block] of blocks.entries()) {
+    if (block.type === "text" && block.content != null && block.content !== "") {
+      const content = Array.isArray(block.content)
+        ? block.content as ChatMessage["content"]
+        : String(block.content)
+      parts.push({ type: "text", key: `text-${index}`, content })
+    }
+    if (block.type !== "tool_use" || !block.tool_call_id) continue
+    const toolCall = toolsById.get(block.tool_call_id)
+    if (!toolCall) continue
+    seenToolIds.add(toolCall.id)
+    const previous = parts[parts.length - 1]
+    if (previous?.type === "tools") previous.toolCalls.push(toolCall)
+    else parts.push({ type: "tools", key: `tools-${index}`, toolCalls: [toolCall] })
+  }
+  const missingTools = toolCalls.filter((toolCall) => !seenToolIds.has(toolCall.id))
+  if (seenToolIds.size === 0) return []
+  if (missingTools.length > 0) {
+    parts.push({ type: "tools", key: "tools-missing", toolCalls: missingTools })
+  }
+  return parts
 }
 
 function findLatestReasoningMessageIndex(messages: readonly ChatMessage[]): number {
@@ -343,6 +382,15 @@ export function AssistantTurnBlock({
     (message) => message.status === "failed" && !hasRenderableMessageContent(message),
   )
   const finalMessage = getLastContentMessage(messages)
+  const turnToolCalls = messages.flatMap((message) => message.tool_calls ?? [])
+  const finalOrderedParts = finalMessage
+    ? getOrderedMessageParts(
+        finalMessage,
+        (finalMessage.tool_calls ?? []).filter(
+          (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+        ),
+      )
+    : []
   const hasExecutionProcess = messages.some(
     (message) => message.reasoning || (message.tool_calls?.length ?? 0) > 0,
   )
@@ -362,6 +410,7 @@ export function AssistantTurnBlock({
       (toolCall) => formatToolName(toolCall.name) === "AskUserQuestion",
     ),
   )
+  const activeQuestionId = questionToolCalls.filter((toolCall) => toolCall.status === "pending").at(-1)?.id
   const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
     () => (isStreaming || hasActionableToolCall ? "detail" : "compact"),
   )
@@ -394,6 +443,7 @@ export function AssistantTurnBlock({
   const liveExecutionDurationMs = isStreaming
     ? getExecutionDurationMs({ messages, isStreaming, now: clock })
     : executionDurationMs
+  const memoryRefs = collectMemoryRefs(messages)
 
   if (!hasExecutionProcess) {
     return (
@@ -401,6 +451,7 @@ export function AssistantTurnBlock({
         aria-busy={isStreaming || undefined}
         className="blade-chat-assistant-turn flex flex-col gap-3"
       >
+        {memoryRefs.length > 0 ? <MemoryRefsHint refs={memoryRefs} /> : null}
         {hasInterrupted && (
           <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
             已中断
@@ -434,6 +485,7 @@ export function AssistantTurnBlock({
       aria-busy={isStreaming || undefined}
       className="blade-chat-assistant-turn flex flex-col gap-3"
     >
+      {memoryRefs.length > 0 ? <MemoryRefsHint refs={memoryRefs} /> : null}
       {hasInterrupted && (
         <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
           已中断
@@ -493,6 +545,7 @@ export function AssistantTurnBlock({
             const toolCalls = (message.tool_calls ?? []).filter(
               (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
             )
+            const orderedParts = getOrderedMessageParts(message, toolCalls)
             const showReasoning =
               !!message.reasoning && isStreaming && index === latestReasoningIndex
 
@@ -504,7 +557,30 @@ export function AssistantTurnBlock({
                 {showReasoning && message.reasoning ? (
                   <ThinkingBlock reasoning={message.reasoning} isStreaming={streamingThis && !text} />
                 ) : null}
-                {hasRenderableMessageContent(message) && message !== finalMessage ? (
+                {orderedParts.length > 0 ? orderedParts.map((part) =>
+                  part.type === "text" ? (
+                    <AssistantMessageContent
+                      key={part.key}
+                      message={{ ...message, content: part.content, tool_calls: turnToolCalls }}
+                      sessionId={sessionId}
+                      streaming={streamingThis}
+                      compact
+                    />
+                  ) : (
+                    <div key={part.key} className="flex flex-col gap-0.5">
+                      {part.toolCalls.map((toolCall) => {
+                        const custom = toolCallRenderer?.(toolCall)
+                        return custom !== null && custom !== undefined ? (
+                          <div key={toolCall.id}>{custom}</div>
+                        ) : formatToolName(toolCall.name) === "Agent" ? (
+                          <AgentLoopBlock key={toolCall.id} toolCall={toolCall} />
+                        ) : (
+                          <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
+                        )
+                      })}
+                    </div>
+                  ),
+                ) : hasRenderableMessageContent(message) && message !== finalMessage ? (
                   <AssistantMessageContent
                     message={message}
                     sessionId={sessionId}
@@ -512,7 +588,7 @@ export function AssistantTurnBlock({
                     compact
                   />
                 ) : null}
-                {toolCalls.length > 0 ? (
+                {orderedParts.length === 0 && toolCalls.length > 0 ? (
                   <div className="flex flex-col gap-0.5">
                     {toolCalls.map((toolCall) => {
                       const custom = toolCallRenderer?.(toolCall)
@@ -531,7 +607,8 @@ export function AssistantTurnBlock({
           })}
         </div>
       ) : null}
-      {finalMessage ? (
+      {finalMessage &&
+      (effectiveMode === "compact" || finalOrderedParts.length === 0) ? (
         <div className="ml-10">
           <AssistantMessageContent
             message={finalMessage}
@@ -548,9 +625,33 @@ export function AssistantTurnBlock({
           onAnswer={onAnswer}
           answered={sessionStatus !== "waiting_for_input"}
           sessionStatus={sessionStatus}
+          isActiveQuestion={toolCall.id === activeQuestionId}
           renderer={toolCallRenderer}
         />
       ))}
+    </div>
+  )
+}
+
+export function collectMemoryRefs(messages: ChatMessage[]): MemoryRefInfo[] {
+  const refs = new Map<number, MemoryRefInfo>()
+  for (const message of messages) {
+    for (const ref of message.memory_refs ?? []) if (!refs.has(ref.id)) refs.set(ref.id, ref)
+  }
+  return [...refs.values()]
+}
+
+export function MemoryRefsHint({ refs }: { refs: MemoryRefInfo[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const label = refs.some((ref) => ref.skill_name) ? "参考了该技能的历史经验" : "参考了历史经验"
+  return (
+    <div className="blade-chat-memory-refs ml-1 w-full max-w-[680px]">
+      <button type="button" onClick={() => setExpanded((value) => !value)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[hsl(var(--primary)/0.22)] bg-[hsl(var(--primary)/0.07)] px-3 text-xs font-medium text-[hsl(var(--primary))]">
+        <BookOpen size={12} /><span>{label}（{refs.length}）</span><ChevronRight size={10} className={cn("transition-transform", expanded && "rotate-90")} />
+      </button>
+      {expanded ? <div className="mt-2 flex flex-col gap-2 rounded-xl border border-[hsl(var(--border)/0.8)] bg-[hsl(var(--muted)/0.28)] p-2.5">
+        {refs.map((ref) => <div key={ref.id} className="rounded-lg border border-[hsl(var(--border)/0.55)] bg-[hsl(var(--background)/0.72)] px-3 py-2.5 text-xs"><p className="line-clamp-2 break-words leading-5">{ref.content_preview}</p>{ref.skill_name ? <span className="mt-1 inline-flex text-[10px] text-[hsl(var(--primary))]">{ref.skill_name}</span> : null}</div>)}
+      </div> : null}
     </div>
   )
 }

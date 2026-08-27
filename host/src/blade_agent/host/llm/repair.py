@@ -127,16 +127,21 @@ def repair_messages(
 
     remaining = validate_invariants(repaired, compat)
     if remaining:
-        logger.error("history repair could not satisfy invariants: %s", remaining)
         source_entry_ids = _source_entry_ids(*repaired)
         repaired = _last_resort(repaired)
-        repairs.append(
-            Repair(
-                "last_resort",
-                f"仅保留最后一条用户消息（残留问题：{remaining[0]}）",
-                source_entry_ids=source_entry_ids,
-            )
+        last_resort_repair = Repair(
+            "last_resort",
+            f"仅保留最后一条用户消息（残留问题：{remaining[0]}）",
+            source_entry_ids=source_entry_ids,
         )
+        repairs.append(last_resort_repair)
+        last_resort_remaining = validate_invariants(repaired, compat)
+        if last_resort_remaining:
+            logger.error(
+                "history repair could not satisfy invariants after last resort: %s; repair=%s",
+                last_resort_remaining,
+                last_resort_repair.as_dict(),
+            )
     return repaired, repairs
 
 

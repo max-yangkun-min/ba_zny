@@ -15,6 +15,7 @@ import {
 } from "./rest"
 import { AuthResource } from "./resources/auth"
 import { HeadlessResource } from "./resources/headless"
+import { ComputersResource } from "./resources/computers"
 import { ModelsResource } from "./resources/models"
 import { SessionsResource } from "./resources/sessions"
 import { SessionHub } from "./session/hub"
@@ -50,6 +51,7 @@ export class BladeClient {
   readonly options: BladeClientOptions
   readonly auth: AuthResource
   readonly headless: HeadlessResource
+  readonly computers: ComputersResource
   readonly models: ModelsResource
   readonly sessions: SessionsResource
   /** 实时会话中枢：client.sessions.connect() 内部使用，一般不直接访问。 */
@@ -62,6 +64,7 @@ export class BladeClient {
     }
     this.auth = new AuthResource(this)
     this.headless = new HeadlessResource(this)
+    this.computers = new ComputersResource(this)
     this.models = new ModelsResource(this)
     this.sessions = new SessionsResource(this)
     this.hub = new SessionHub(this)

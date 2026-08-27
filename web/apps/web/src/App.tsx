@@ -96,6 +96,7 @@ const ModelServicePage = lazyNamed(
   () => import("./pages/ModelServicePage"),
   "ModelServicePage",
 )
+const AdminPage = lazyNamed(() => import("./pages/AdminPage"), "AdminPage")
 const MemoriesPage = lazyNamed(() => import("./pages/MemoriesPage"), "MemoriesPage")
 const SessionsConsolePage = lazyNamed(() => import("./pages/SessionsConsolePage"), "SessionsConsolePage")
 const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
@@ -118,6 +119,7 @@ const AgentBoardProjectPage = lazyNamed(
   () => import("./pages/AgentBoardProjectPage"),
   "AgentBoardProjectPage",
 )
+const AgentCliPage = lazyNamed(() => import("./pages/AgentCliPage"), "AgentCliPage")
 const AgentMonitorPage = lazyNamed(() => import("./pages/AgentMonitorPage"), "AgentMonitorPage")
 const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
 
@@ -221,6 +223,9 @@ function MainApp() {
       <Route path="/studio/app-dev" component={AppDevPage} />
       <Route path="/settings/llm-obs" component={LLMObservationPage} />
       <Route path="/settings/model-service" component={ModelServicePage} />
+      <Route path="/admin" component={AdminPage} />
+      <Route path="/agent-cli/:daemonId/:runtimeId" component={AgentCliPage} />
+      <Route path="/agent-cli/:daemonId" component={AgentCliPage} />
       <Route path="/studio">
         <Redirect to="/studio/prod_workspaces" />
       </Route>
@@ -231,8 +236,8 @@ function MainApp() {
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />
       <Route path="/projects/new" component={AppDevPage} />
-      {/* BH 模板是单段 slug，见 server/.../routes/app_dev_templates.py 模块文档字符串 */}
-      <Route path="/projects/templates/:slug" component={AppDevPage} />
+      {/* BH 模板 id 是 `<owner>/<slug>` 两段，见 server/.../routes/app_dev_templates.py 模块文档字符串 */}
+      <Route path="/projects/templates/:owner/:slug" component={AppDevPage} />
       <Route path="/projects/templates" component={AppDevPage} />
       <Route path="/projects/list" component={AppDevPage} />
       <Route path="/projects" component={AppDevPage} />
@@ -300,7 +305,8 @@ function MainApp() {
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePageRoute} />
       <Route path="/">
-        <Redirect to="/chat" />
+        {/* 保留查询串：blade-os 用 `/?kb=<id>` 跳过来预填 @知识库。 */}
+        <Redirect to={`/chat${window.location.search}`} />
       </Route>
       <Route component={NotFoundPage} />
     </Switch>

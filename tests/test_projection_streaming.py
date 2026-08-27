@@ -608,3 +608,84 @@ def test_projection_builder_streaming_and_history_final_state_match() -> None:
 
     historical = ProjectionBuilder().from_history(history)[0]
     assert strip_turn(final_streamed) == strip_turn(historical)
+
+
+def test_projection_builder_response_done_removes_patched_stream_text() -> None:
+    builder = ProjectionBuilder()
+    builder.on_event(
+        event("loop:turn", seconds=0, payload={"loop_name": "root", "turn": 1})
+    )
+    builder.on_event(
+        event(
+            "llm:content:delta",
+            seconds=1,
+            payload={"loop_name": "root", "content": "<tool_call>raw</tool_call>"},
+        )
+    )
+    final = builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "patched-tool",
+                        "function": {"name": "Write", "arguments": "{}"},
+                    }
+                ],
+            },
+        )
+    )
+
+    assert isinstance(final, PatchEnvelope)
+    assert [block["type"] for block in final.data["turn"]["blocks"]] == ["tool_use"]
+
+
+def test_projection_builder_response_done_applies_patched_block_order() -> None:
+    builder = ProjectionBuilder()
+    builder.on_event(
+        event("loop:turn", seconds=0, payload={"loop_name": "root", "turn": 1})
+    )
+    builder.on_event(
+        event(
+            "llm:content:delta",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "content": "开始<tool_call>raw</tool_call>完成后",
+            },
+        )
+    )
+    final = builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "content": "开始完成后",
+                "tool_calls": [
+                    {
+                        "id": "patched-tool",
+                        "function": {"name": "Write", "arguments": "{}"},
+                    }
+                ],
+                "response_blocks": [
+                    {"type": "text", "text": "开始"},
+                    {
+                        "type": "tool_call",
+                        "id": "patched-tool",
+                        "name": "Write",
+                        "arguments": "{}",
+                    },
+                    {"type": "text", "text": "完成后"},
+                ],
+            },
+        )
+    )
+
+    assert isinstance(final, PatchEnvelope)
+    blocks = final.data["turn"]["blocks"]
+    assert [block["type"] for block in blocks] == ["text", "tool_use", "text"]
+    assert [block["content"] for block in blocks] == ["开始", "{}", "完成后"]

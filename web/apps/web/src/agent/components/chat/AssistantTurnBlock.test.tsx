@@ -198,6 +198,34 @@ describe("AssistantTurnBlock 生成占位", () => {
     expect(html).toContain("首段流式正文")
     expect(html).not.toContain("正在生成...")
   })
+
+  it("仅有被过滤计划工具时仍显示流式正文", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="streaming-plan-only"
+        sessionId="streaming-plan-only-session"
+        isStreaming
+        messages={[{
+          role: "assistant",
+          content: "正在规划",
+          entry_id: "streaming-plan-only-message",
+          status: "streaming",
+          blocks: [
+            { type: "text", content: "正在规划" },
+            { type: "tool_use", content: "{}", tool_call_id: "plan-only-tool" },
+          ],
+          tool_calls: [{
+            id: "plan-only-tool",
+            name: "UpdatePlan",
+            arguments: "{}",
+            status: "pending",
+          }],
+        }]}
+      />,
+    )
+
+    expect(html).toContain("正在规划")
+  })
 })
 
 describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
@@ -235,6 +263,108 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).not.toContain("中间思考应该默认藏起来")
     expect(html).not.toContain("执行命令")
     expect(html).toContain('aria-expanded="false"')
+  })
+
+  it.each([
+    ["compact", false],
+    ["detail", true],
+  ] as const)("text-before-tool 在 %s 模式只显示一次", (_mode, forceExpanded) => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey={`ordered-${String(forceExpanded)}`}
+        sessionId={`ordered-session-${String(forceExpanded)}`}
+        forceExpanded={forceExpanded}
+        messages={[{
+          role: "assistant",
+          content: "工具前的说明",
+          entry_id: `ordered-message-${String(forceExpanded)}`,
+          status: "completed",
+          blocks: [
+            { type: "text", content: "工具前的说明" },
+            { type: "tool_use", content: "{}", tool_call_id: "ordered-tool" },
+          ],
+          tool_calls: [{
+            id: "ordered-tool",
+            name: "Bash",
+            arguments: "{}",
+            status: "done",
+          }],
+        }]}
+      />,
+    )
+
+    expect(html.match(/工具前的说明/g)).toHaveLength(1)
+    expect(html).toContain(`aria-expanded="${String(forceExpanded)}"`)
+  })
+
+  it("compact 模式按 text-tool-text 顺序渲染工具入口", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="ordered-interleaved"
+        sessionId="ordered-interleaved-session"
+        messages={[{
+          role: "assistant",
+          content: "前置说明后置结论",
+          entry_id: "ordered-interleaved-message",
+          status: "completed",
+          blocks: [
+            { type: "text", content: "前置说明" },
+            { type: "tool_use", content: "{}", tool_call_id: "ordered-preview" },
+            { type: "text", content: "后置结论" },
+            {
+              type: "tool_ui",
+              tool_call_id: "ordered-preview",
+              content: { target: "preview", title: "中间报告", resourceHTML: "<p>内容</p>" },
+            },
+          ],
+          tool_calls: [{
+            id: "ordered-preview",
+            name: "Write",
+            arguments: JSON.stringify({ file_path: "/workspace/中间报告.html" }),
+            status: "done",
+          }],
+        }]}
+      />,
+    )
+
+    expect(html.indexOf("前置说明")).toBeLessThan(
+      html.indexOf('title="预览 中间报告.html"'),
+    )
+    expect(html.indexOf('title="预览 中间报告.html"')).toBeLessThan(
+      html.indexOf("后置结论"),
+    )
+  })
+
+  it("compact 有序 text part 保留结构化附件", () => {
+    const structuredContent: ChatMessage["content"] = [
+      { type: "text", text: "附件说明" },
+      { type: "image_url", image_url: { url: "https://example.com/ordered.png" } },
+    ]
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="ordered-structured"
+        sessionId="ordered-structured-session"
+        messages={[{
+          role: "assistant",
+          content: structuredContent,
+          entry_id: "ordered-structured-message",
+          status: "completed",
+          blocks: [
+            { type: "text", content: structuredContent },
+            { type: "tool_use", content: "{}", tool_call_id: "ordered-structured-tool" },
+          ],
+          tool_calls: [{
+            id: "ordered-structured-tool",
+            name: "Bash",
+            arguments: "{}",
+            status: "done",
+          }],
+        }]}
+      />,
+    )
+
+    expect(html).toContain('src="https://example.com/ordered.png"')
+    expect(html).not.toContain("[object Object]")
   })
 
   it("纯图片最终回复始终显示在折叠区外", () => {
@@ -657,6 +787,47 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html).toContain('title="预览 销售报告.html"')
     expect(html).not.toContain("输入资料.md")
     expect(html).not.toContain("未完成报告.html")
+  })
+
+  it("text-only 最终消息不越过前一条消息的工具入口", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="execution-separate-final"
+        sessionId="execution-separate-final-session"
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            entry_id: "execution-separate-tool",
+            status: "completed",
+            tool_calls: [{
+              id: "separate-preview",
+              name: "Write",
+              arguments: JSON.stringify({ file_path: "/workspace/销售报告.html" }),
+              status: "done",
+            }],
+            blocks: [{
+              type: "tool_ui",
+              tool_call_id: "separate-preview",
+              content: {
+                target: "preview",
+                title: "销售报告",
+                resourceHTML: "<p>报告内容</p>",
+              },
+            }],
+          },
+          {
+            role: "assistant",
+            content: "最终总结",
+            entry_id: "execution-separate-final-message",
+            status: "completed",
+            blocks: [{ type: "text", content: "最终总结" }],
+          },
+        ]}
+      />,
+    )
+
+    expect(html.indexOf('title="打开 销售报告"')).toBeLessThan(html.indexOf("最终总结"))
   })
 
   it("默认折叠时保留成功 MultiEdit 的文件入口", () => {

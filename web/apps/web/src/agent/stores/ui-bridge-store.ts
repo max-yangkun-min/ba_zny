@@ -21,6 +21,13 @@ function clearSignalRecord<T>(
   return next
 }
 
+function clearValueRecord<T>(record: Record<string, T>, sessionId: string) {
+  if (!(sessionId in record)) return record
+  const next = { ...record }
+  delete next[sessionId]
+  return next
+}
+
 export interface PendingContextSignal {
   id: string
   label: string
@@ -42,6 +49,7 @@ interface UiBridgeState extends ClientAwareState {
   pendingContexts: Record<string, PendingContextSignal[]>
   draftAppends: Record<string, DraftAppendSignal[]>
   sendRequests: Record<string, SendRequestSignal[]>
+  modelDrafts: Record<string, string>
 
   addPendingContext: (sessionId: string, context: Omit<PendingContextSignal, "id">) => void
   removePendingContext: (sessionId: string, contextId: string) => void
@@ -56,6 +64,9 @@ interface UiBridgeState extends ClientAwareState {
   consumeSendRequests: (sessionId: string) => SendRequestSignal[]
   clearSendRequests: (sessionId: string) => void
 
+  setModelDraft: (sessionId: string, model: string) => void
+  clearModelDraft: (sessionId: string) => void
+
   clearSession: (sessionId: string) => void
 }
 
@@ -64,6 +75,7 @@ export const useUiBridgeStore = create<UiBridgeState>()((set, get) => ({
   pendingContexts: {},
   draftAppends: {},
   sendRequests: {},
+  modelDrafts: {},
 
   addPendingContext: (sessionId, context) =>
     set((state) => ({
@@ -165,6 +177,17 @@ export const useUiBridgeStore = create<UiBridgeState>()((set, get) => ({
   clearSendRequests: (sessionId) =>
     set((state) => ({
       sendRequests: clearSignalRecord(state.sendRequests, sessionId),
+    })),
+
+  setModelDraft: (sessionId, model) =>
+    set((state) =>
+      state.modelDrafts[sessionId] === model
+        ? state
+        : { modelDrafts: { ...state.modelDrafts, [sessionId]: model } },
+    ),
+  clearModelDraft: (sessionId) =>
+    set((state) => ({
+      modelDrafts: clearValueRecord(state.modelDrafts, sessionId),
     })),
 
   clearSession: (sessionId) =>

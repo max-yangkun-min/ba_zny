@@ -75,6 +75,12 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
     assert "'' '';" in template
     assert "geo $blade_agent_trusted_outer_proxy" in template
     assert "127.0.0.1/32 1;" in template
+    # 线上外层网关(39 → 220 走 virbr0 192.168.122.1)不在 loopback,也要被信任,
+    # 否则 X-Forwarded-Proto 被丢弃、登录 redirect_uri 退化成 http,纯 TLS 端口上的
+    # 已发布应用域(bladeai.site:8443)回调直接失败。公网地址仍不信任。
+    for cidr in ("10.0.0.0/8 1;", "172.16.0.0/12 1;", "192.168.0.0/16 1;"):
+        assert cidr in template
+    assert "default 0;" in template
     assert "::1/128 1;" in template
     assert "~^1:(https|http)$ $1;" in template
 

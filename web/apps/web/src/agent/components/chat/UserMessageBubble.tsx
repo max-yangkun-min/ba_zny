@@ -1,4 +1,5 @@
 import { useQueries } from "@tanstack/react-query"
+import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { apiFetchResponse, getAuthedUrl } from "../../api/client"
@@ -287,12 +288,12 @@ export function ErrorMessageBlock({
   message: ErrorChatMessage
   className?: string
 }) {
-  const text = getTextContent(message.content)
+  const text = chatErrorForDisplay(getTextContent(message.content))
   const looksLikeModelUnavailable = /no source matches this model|404/i.test(text)
   return (
-    <div className={cn("flex justify-center", className)}>
+    <div className={cn("flex min-w-0 justify-start", className)}>
       {/* 错误在消息流里不用红色：它多数是可重试的临时状况，红色会把整段对话变成事故现场。 */}
-      <div className="max-w-[85%] border-l-[3px] border-[hsl(var(--border))] px-4 py-1 text-sm leading-7 text-[hsl(var(--muted-foreground))]">
+      <div className="min-w-0 max-w-full whitespace-pre-wrap break-words border-l-[3px] border-[hsl(var(--border))] px-3 py-1 text-left text-sm leading-7 text-[hsl(var(--muted-foreground))] [overflow-wrap:anywhere]">
         {text}
         {looksLikeModelUnavailable ? (
           <div className="mt-1 opacity-80">模型可能未启动，请稍后重试。</div>

@@ -31,6 +31,8 @@ export function useModelConfig(): {
   models: ModelOption[]
   defaultModel: string
   thinkingAvailable: boolean
+  unavailableProviderIds: string[]
+  unavailableModelIds: string[]
   isLoading: boolean
   isFetching: boolean
   refresh: () => Promise<void>
@@ -45,6 +47,8 @@ export function useModelConfig(): {
     models: data?.models ?? [],
     defaultModel: data?.default ?? "",
     thinkingAvailable: data?.thinkingAvailable ?? false,
+    unavailableProviderIds: data?.unavailableProviderIds ?? [],
+    unavailableModelIds: data?.unavailableModelIds ?? [],
     isLoading,
     isFetching,
     refresh: async () => {

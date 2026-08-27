@@ -127,7 +127,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export { latestPostChatFollowup }
 
-function parentForkToolCallIdFromTurn(turn: TurnProjection): string | null {
+export function parentForkToolCallIdFromTurn(turn: TurnProjection): string | null {
   if (typeof turn.parent_fork_tool_call_id === "string" && turn.parent_fork_tool_call_id.length > 0) {
     return turn.parent_fork_tool_call_id
   }

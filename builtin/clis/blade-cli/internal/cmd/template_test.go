@@ -23,6 +23,7 @@ func TestTemplateListUsesHubTemplates(t *testing.T) {
 		writeJSON(t, w, map[string]any{
 			"items": []map[string]any{
 				{
+					"id":       "software-factory/hub-dashboard",
 					"slug":     "hub-dashboard",
 					"title":    "经营仪表盘",
 					"summary":  "来自模板中心",
@@ -52,7 +53,7 @@ func TestTemplateListUsesHubTemplates(t *testing.T) {
 	if result.Total != 2 {
 		t.Fatalf("total = %d, want 2", result.Total)
 	}
-	if result.Items[0].ID != "hub-dashboard" || result.Items[0].Source != "hub" {
+	if result.Items[0].ID != "software-factory/hub-dashboard" || result.Items[0].Source != "hub" {
 		t.Fatalf("first item = %#v", result.Items[0])
 	}
 	if result.Items[1].ID != "local-app" || result.Items[1].Source != "hub" {
@@ -68,7 +69,7 @@ func TestTemplateMaterializeHubArchiveStripsCommonRoot(t *testing.T) {
 		"demo-main/backend/app.py":      "app = True",
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/app-dev/templates/demo/download" {
+		if r.URL.Path != "/api/app-dev/templates/software-factory/demo/download" {
 			t.Fatalf("path = %s", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/zip")
@@ -77,7 +78,7 @@ func TestTemplateMaterializeHubArchiveStripsCommonRoot(t *testing.T) {
 	t.Cleanup(server.Close)
 	target := filepath.Join(workspace, "project")
 
-	if _, err := runRootForTest(t, server.URL, "hub", "template", "materialize", "demo", target); err != nil {
+	if _, err := runRootForTest(t, server.URL, "hub", "template", "materialize", "software-factory/demo", target); err != nil {
 		t.Fatalf("materialize hub template: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(target, "frontend", "index.html")); err != nil {

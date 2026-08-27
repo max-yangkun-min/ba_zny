@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from blade_agent.server import deps
 from blade_agent.server.daemon_store import DaemonStore
-from blade_agent.server.daemon_registry import DaemonRegistry
+from blade_agent.server.daemon_registry import DaemonDisconnected, DaemonRegistry, DaemonVersionError
+from blade_agent.server.session_computer_store import SessionComputerStore
+from blade_agent.server.auth_setup import authenticate_request
 
 router = APIRouter(prefix="/api/daemon", tags=["daemon"])
 
@@ -35,6 +38,8 @@ class DaemonInstanceResponse(BaseModel):
     workspace: str | None = None
     online: bool = False
     allowed_paths: list[str]
+    agent_runtimes: list[dict]
+    daemon_version: str | None = None
     created_at: str
     last_seen_at: str | None = None
 
@@ -47,6 +52,53 @@ class DaemonListResponse(BaseModel):
 class UpdateInstanceRequest(BaseModel):
     label: str | None = None
     allowed_paths: list[str] | None = None
+
+
+class TerminalSessionCreateRequest(BaseModel):
+    runtime_id: str
+    cwd: str | None = None
+    rows: int | None = None
+    cols: int | None = None
+
+
+class TerminalSessionCreateResponse(BaseModel):
+    session_id: str
+    url: str
+    runtime_id: str
+    command: str | None = None
+
+
+class TerminalSessionSummary(BaseModel):
+    session_id: str
+    runtime_id: str
+    command: str | None = None
+    started_at: int | None = None
+    done: bool = False
+    exit_code: int | None = None
+
+
+class TerminalSessionListResponse(BaseModel):
+    sessions: list[TerminalSessionSummary]
+    default_runtime_id: str = "bash"
+
+
+class TerminalSessionInputRequest(BaseModel):
+    data: str
+
+
+class TerminalSessionResizeRequest(BaseModel):
+    rows: int
+    cols: int
+
+
+class TerminalSessionPollResponse(BaseModel):
+    output: str = ""
+    offset: int = 0
+    base: int = 0
+    done: bool = False
+    runtime_id: str | None = None
+    command: str | None = None
+    exit_code: int | None = None
 
 
 # --------------- helpers ---------------
@@ -64,9 +116,48 @@ def _to_response(inst, registry: DaemonRegistry) -> DaemonInstanceResponse:  # n
         workspace=conn.workspace if conn else inst.workspace,
         online=conn is not None,
         allowed_paths=inst.allowed_paths,
+        agent_runtimes=inst.agent_runtimes,
+        daemon_version=(conn.daemon_version if conn else inst.daemon_version) or "legacy",
         created_at=inst.created_at,
         last_seen_at=inst.last_seen_at,
     )
+
+
+def _owned_online_instance(
+    instance_id: str,
+    user_id: str,
+    store: DaemonStore,
+    registry: DaemonRegistry,
+):  # noqa: ANN001
+    inst = store.get_instance(instance_id)
+    if inst is None or inst.user_id != user_id:
+        raise HTTPException(404, "daemon instance not found")
+    if not registry.is_online(instance_id):
+        raise HTTPException(409, "该 daemon 当前离线")
+    return inst
+
+
+def _runtime_available(inst, runtime_id: str) -> bool:  # noqa: ANN001
+    # Bash is the built-in terminal fallback and does not need to be reported
+    # as an agent runtime by the daemon.
+    if runtime_id in {"bash", "powershell"}:
+        return True
+    for runtime in inst.agent_runtimes:
+        if runtime.get("id") == runtime_id and runtime.get("status") == "ready":
+            return True
+    return False
+
+
+def _default_terminal_runtime(inst) -> str:  # noqa: ANN001
+    """Choose the shell from the daemon host, not from the user's browser."""
+    return "powershell" if str(inst.os or "").lower().startswith("windows") else "bash"
+
+
+def _rpc_result(response: dict) -> dict:
+    if not response.get("ok"):
+        raise HTTPException(400, str(response.get("error") or "daemon 请求失败"))
+    result = response.get("result")
+    return result if isinstance(result, dict) else {}
 
 
 # --------------- 密钥 ---------------
@@ -121,6 +212,14 @@ async def update_instance(
         raise HTTPException(404, "daemon instance not found")
 
     if body.label is not None:
+        # 斜杠不能进 label：CLI 用 /computers/{名字} 定位电脑，而 ASGI 在路由前就把
+        # %2F 解回 /，单段路径参数直接匹配不上——那台电脑会在 list 里看得见，
+        # info/start/stop 却全报找不到。控制字符同理不能进：它会被打进终端。
+        # 这里是唯一能写出这种名字的入口，在源头挡掉。
+        if "/" in body.label or "\\" in body.label:
+            raise HTTPException(400, "电脑名字不能包含斜杠")
+        if any(not (ch.isprintable() or ch == " ") for ch in body.label):
+            raise HTTPException(400, "电脑名字不能包含控制字符")
         store.update_label(instance_id, user_id, body.label)
 
     if body.allowed_paths is not None:
@@ -139,11 +238,269 @@ def delete_instance(
     user_id: str = Depends(deps.get_current_user_id),
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+    computer_store: SessionComputerStore = Depends(deps.get_session_computer_store),
 ) -> None:
     if registry.is_online(instance_id):
         raise HTTPException(409, "daemon 在线时不能删除，请先停止 daemon 进程")
     if not store.delete_instance(instance_id, user_id):
         raise HTTPException(404, "daemon instance not found")
+    # 会话对这台电脑的启用记录跟着一起走，别留下指向已删除电脑的行。
+    computer_store.delete_by_daemon(instance_id)
+
+
+@router.post("/instances/{instance_id}/runtime-inventory")
+async def refresh_runtime_inventory(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    """Reload the daemon's login-shell PATH and immediately re-probe providers."""
+    inst = store.get_instance(instance_id)
+    if inst is None or inst.user_id != user_id:
+        raise HTTPException(404, "daemon instance not found")
+    if not registry.is_online(instance_id):
+        raise HTTPException(409, "该 daemon 当前离线")
+    try:
+        response = await registry.send_request(
+            instance_id, "runtime_inventory_refresh", {}, timeout=10
+        )
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+    result = response.get("result") if isinstance(response, dict) else None
+    runtimes = result.get("runtimes") if isinstance(result, dict) else None
+    if isinstance(runtimes, list):
+        store.sync_agent_runtimes(instance_id, runtimes)
+    return {"ok": True, "runtimes": runtimes if isinstance(runtimes, list) else []}
+
+
+# --------------- CLI terminal sessions ---------------
+
+@router.get("/instances/{instance_id}/cli-sessions")
+async def list_cli_sessions(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> TerminalSessionListResponse:
+    inst = _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        result = _rpc_result(await registry.send_request(
+            instance_id,
+            "terminal_session_list",
+            {},
+            timeout=10,
+        ))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    sessions = result.get("sessions")
+    return TerminalSessionListResponse(
+        sessions=sessions if isinstance(sessions, list) else [],
+        default_runtime_id=_default_terminal_runtime(inst),
+    )
+
+
+@router.post("/instances/{instance_id}/cli-sessions")
+async def create_cli_session(
+    instance_id: str,
+    body: TerminalSessionCreateRequest,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> TerminalSessionCreateResponse:
+    inst = _owned_online_instance(instance_id, user_id, store, registry)
+    runtime_id = body.runtime_id.strip()
+    if not _runtime_available(inst, runtime_id):
+        raise HTTPException(400, "该智能体当前不可用")
+    session_id = f"term_{uuid.uuid4().hex[:12]}"
+    try:
+        result = _rpc_result(await registry.send_request(
+            instance_id,
+            "terminal_session_start",
+            {
+                "session_id": session_id,
+                "runtime_id": runtime_id,
+                "cwd": body.cwd or "",
+                "rows": body.rows or 30,
+                "cols": body.cols or 100,
+            },
+            timeout=15,
+        ))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    created_session_id = str(result.get("session_id") or session_id)
+    return TerminalSessionCreateResponse(
+        session_id=created_session_id,
+        url=f"/agent-cli/{instance_id}/{runtime_id}?session_id={created_session_id}",
+        runtime_id=str(result.get("runtime_id") or runtime_id),
+        command=str(result.get("command") or "") or None,
+    )
+
+
+@router.post("/instances/{instance_id}/cli-sessions/{session_id}/input")
+async def send_cli_session_input(
+    instance_id: str,
+    session_id: str,
+    body: TerminalSessionInputRequest,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        result = _rpc_result(await registry.send_request(
+            instance_id,
+            "terminal_session_input",
+            {"session_id": session_id, "data": body.data},
+            timeout=10,
+        ))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, **result}
+
+
+@router.get("/instances/{instance_id}/cli-sessions/{session_id}/poll")
+async def poll_cli_session(
+    instance_id: str,
+    session_id: str,
+    offset: int = 0,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> TerminalSessionPollResponse:
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        result = _rpc_result(await registry.send_request(
+            instance_id,
+            "terminal_session_poll",
+            {"session_id": session_id, "offset": offset},
+            timeout=10,
+        ))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return TerminalSessionPollResponse(**result)
+
+
+@router.post("/instances/{instance_id}/cli-sessions/{session_id}/resize")
+async def resize_cli_session(
+    instance_id: str,
+    session_id: str,
+    body: TerminalSessionResizeRequest,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        result = _rpc_result(await registry.send_request(
+            instance_id,
+            "terminal_session_resize",
+            {"session_id": session_id, "rows": body.rows, "cols": body.cols},
+            timeout=10,
+        ))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, **result}
+
+
+@router.delete("/instances/{instance_id}/cli-sessions/{session_id}", status_code=204)
+async def stop_cli_session(
+    instance_id: str,
+    session_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> None:
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        _rpc_result(await registry.send_request(
+            instance_id,
+            "terminal_session_stop",
+            {"session_id": session_id},
+            timeout=10,
+        ))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.websocket("/instances/{instance_id}/cli-sessions/{session_id}/stream")
+async def stream_cli_session(websocket: WebSocket, instance_id: str, session_id: str) -> None:
+    try:
+        auth = await authenticate_request(websocket, allow_query_token=True)  # type: ignore[arg-type]
+    except HTTPException as exc:
+        await websocket.close(code=1008, reason=str(exc.detail))
+        return
+
+    store = deps.get_daemon_store()
+    registry = deps.get_daemon_registry()
+    try:
+        _owned_online_instance(instance_id, auth.user_id, store, registry)
+    except HTTPException as exc:
+        await websocket.close(code=1008, reason=str(exc.detail))
+        return
+
+    await websocket.accept()
+    await registry.subscribe_terminal(instance_id, session_id, websocket)
+    try:
+        snapshot = _rpc_result(await registry.send_request(
+            instance_id,
+            "terminal_session_poll",
+            {"session_id": session_id, "offset": 0},
+            timeout=10,
+        ))
+        await websocket.send_json({
+            "type": "terminal_snapshot",
+            "session_id": session_id,
+            **snapshot,
+        })
+        while True:
+            message = await websocket.receive_json()
+            if not isinstance(message, dict):
+                continue
+            msg_type = message.get("type")
+            if msg_type == "input":
+                await _send_terminal_stream_command(
+                    registry, instance_id, "terminal_input", session_id,
+                    {"data": str(message.get("data") or "")},
+                )
+            elif msg_type == "resize":
+                await _send_terminal_stream_command(
+                    registry, instance_id, "terminal_resize", session_id,
+                    {"rows": int(message.get("rows") or 30), "cols": int(message.get("cols") or 100)},
+                )
+            elif msg_type in {"detach", "close"}:
+                break
+    except WebSocketDisconnect:
+        pass
+    except (DaemonVersionError, DaemonDisconnected) as exc:
+        try:
+            await websocket.send_json({"type": "terminal_error", "session_id": session_id, "error": str(exc)})
+        except Exception:
+            pass
+    except Exception as exc:
+        try:
+            await websocket.send_json({"type": "terminal_error", "session_id": session_id, "error": str(exc)})
+        except Exception:
+            pass
+    finally:
+        await registry.unsubscribe_terminal(instance_id, session_id, websocket)
+
+
+async def _send_terminal_stream_command(
+    registry: DaemonRegistry,
+    instance_id: str,
+    method: str,
+    session_id: str,
+    params: dict,
+) -> None:
+    conn = registry.get(instance_id)
+    if conn is None:
+        raise DaemonDisconnected(f"daemon {instance_id} not connected")
+    await conn.send_json({
+        "type": method,
+        "params": {"session_id": session_id, **params},
+    })
 
 
 # --------------- 下载 ---------------
@@ -183,3 +540,64 @@ def download_daemon_binary(platform: str) -> FileResponse:
         media_type="application/octet-stream",
         filename=filename,
     )
+
+
+@router.get("/install-script/{platform}", response_class=PlainTextResponse)
+def install_script(platform: str, fetch: str = "curl") -> PlainTextResponse:
+    """Return a self-contained installer for the selected daemon platform."""
+    entry = _PLATFORM_MAP.get(platform)
+    if entry is None:
+        raise HTTPException(404, f"unsupported platform: {platform}")
+    if fetch not in {"curl", "wget"}:
+        raise HTTPException(400, "fetch must be curl or wget")
+    _, filename = entry
+    download_url = f'${{BACKEND%/}}/api/daemon/download/{platform}'
+
+    if platform.startswith("windows"):
+        download_url = f'$($Backend.TrimEnd("/"))/api/daemon/download/{platform}'
+        # Keep statement separators explicit.  The documented one-line PowerShell
+        # installer uses ScriptBlock::Create((curl.exe ...)); some Windows curl/
+        # PowerShell combinations flatten the downloaded newlines before parsing.
+        script = f'''param([Parameter(Mandatory=$true)][string]$Backend, [Parameter(Mandatory=$true)][string]$Key);
+$ErrorActionPreference = "Stop";
+$dir = Join-Path $HOME ".local\\bin";
+New-Item -ItemType Directory -Force $dir | Out-Null;
+$target = Join-Path $dir "{filename}";
+Invoke-WebRequest -UseBasicParsing -Uri "{download_url}" -OutFile $target;
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User");
+if (-not (($userPath -split ';') -contains $dir)) {{ [Environment]::SetEnvironmentVariable("Path", (($dir, $userPath) -join ';'), "User"); }};
+$env:Path = "$dir;$env:Path";
+Write-Host "blade installed to $target";
+& $target daemon connect --backend $Backend --key $Key -d;
+'''
+        return PlainTextResponse(script)
+
+    fetch_command = (
+        f'curl -fsSL "{download_url}" -o "$tmp"'
+        if fetch == "curl"
+        else f'wget -qO "$tmp" "{download_url}"'
+    )
+    quarantine = (
+        'xattr -d com.apple.quarantine "$tmp" 2>/dev/null || true\n'
+        if platform.startswith("darwin")
+        else ""
+    )
+    return PlainTextResponse(f'''#!/bin/sh
+set -eu
+BACKEND="${{1:?backend URL is required}}"
+KEY="${{2:?daemon key is required}}"
+target="$HOME/.local/bin/blade"
+tmp="$target.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+mkdir -p "$HOME/.local/bin"
+{fetch_command}
+chmod +x "$tmp"
+mv -f "$tmp" "$target"
+trap - EXIT
+{quarantine}if ! grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.profile" 2>/dev/null; then
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.profile"
+fi
+export PATH="$HOME/.local/bin:$PATH"
+echo "blade installed to $target"
+exec blade daemon connect --backend "$BACKEND" --key "$KEY" -d
+''')

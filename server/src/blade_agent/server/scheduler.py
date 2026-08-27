@@ -138,7 +138,6 @@ class SchedulerService:
                 run.session_id,
                 task.prompt,
                 event_handler=None,
-                model_override=task.model,
                 tool_approval_override=(
                     AutoApproveToolApproval() if task.skip_confirmations else None
                 ),

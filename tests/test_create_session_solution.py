@@ -253,6 +253,8 @@ def test_create_daemon_session_persists_native_workspace(
             "session_id": "session-1",
             "runtime_type": "daemon",
             "daemon_id": "desktop-a",
+            "agent_runtime_id": None,
+            "provider_thread_id": None,
             "blade_home": r"C:\Users\alice\Blade\session-1",
         }
     ]

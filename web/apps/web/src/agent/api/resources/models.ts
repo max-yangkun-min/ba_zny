@@ -7,6 +7,8 @@ export const ModelOption = type({
   "inputModalities?": "string[]",
   "supportsImage?": "boolean",
   "thinkingAvailable?": "boolean",
+  "unavailableProviderIds?": "string[]",
+  "unavailableModelIds?": "string[]",
   "reasoningLevels?": "string[]",
   "defaultReasoningLevel?": "string",
 })
@@ -15,6 +17,8 @@ export type ModelOption = typeof ModelOption.infer
 export const ModelsConfig = type({
   default: "string",
   "thinkingAvailable?": "boolean",
+  "unavailableProviderIds?": "string[]",
+  "unavailableModelIds?": "string[]",
   models: ModelOption.array(),
 })
 

@@ -596,6 +596,7 @@ export class AgentSocket {
   private readonly deliveredBridgeKeys = new Set<string>()
   private readonly pendingReplayMessages = new Map<string, MessageContent>()
   private readonly pendingReplayModes = new Map<string, string | undefined>()
+  private readonly pendingReplayKbIds = new Map<string, number[] | undefined>()
   private readonly oomNotifiedKeys = new Set<string>()
   private readonly browserRevealedToolCalls = new Set<string>()
   private readonly computerMirrorRevealedToolCalls = new Set<string>()
@@ -792,10 +793,14 @@ export class AgentSocket {
       trackTerminalRuns(sessionId, data.events)
       applyWorkflowEvents(sessionId, data.events)
       const terminalChatEndStatus = extractTerminalChatEndStatus(data.events)
+      const currentSessionStatus = useSessionStore
+        .getState()
+        .sessions.find((session) => session.id === sessionId)?.status
       if (
         !terminalChatEndStatus &&
         hasChatRunEvent(data.events) &&
-        !useChatStore.getState().isStreaming[sessionId]
+        !useChatStore.getState().isStreaming[sessionId] &&
+        currentSessionStatus !== "waiting_for_input"
       ) {
         useSessionStore.getState().updateSessionStatus(sessionId, "running")
         useChatStore.getState().setStreaming(sessionId, true)
@@ -804,6 +809,10 @@ export class AgentSocket {
       if (existingTurns?.length) {
         this.projectionBuilder._seedTurns(existingTurns)
       }
+      const session = useSessionStore
+        .getState()
+        .sessions.find((candidate) => candidate.id === sessionId)
+      const isNativeSession = session?.runtime_type === "native"
       const applyStartedAt = performance.now()
       const updates = this.projectionBuilder.processBatch(data.events)
       const followupCompletesRun = acceptedPostChatFollowupCompletesLatestRun(
@@ -812,6 +821,24 @@ export class AgentSocket {
       )
       for (const update of updates) {
         if (update.kind === "upsert") {
+          // Native providers commonly announce loop:turn before the user
+          // message and before any provider output. That empty assistant turn
+          // is only a projection bootstrap; the message-list fallback already
+          // renders one pending assistant turn while the provider is starting.
+          // Keeping both creates two "正在生成..." placeholders on the first
+          // native request. The real turn is emitted again with its first
+          // content/tool/reasoning event, so only suppress this native-only
+          // empty bootstrap.
+          const turn = update.turn
+          if (
+            isNativeSession &&
+            turn.role === "assistant" &&
+            turn.status === "streaming" &&
+            turn.blocks.length === 0 &&
+            turn.tool_calls.length === 0
+          ) {
+            continue
+          }
           useChatStore.getState().upsertTurn(sessionId, update.turn)
           const mode = extractModeFromBlocks(update.turn.blocks)
           if (mode === "planning" || mode === "executing") {
@@ -864,6 +891,7 @@ export class AgentSocket {
       status?: string
       session_id?: string
       queued?: boolean
+      pause_tool_data?: Record<string, unknown>
       cancelled_client_request_ids?: string[]
       chat_run_id?: string
       duration_ms?: number
@@ -921,7 +949,34 @@ export class AgentSocket {
         this.recentChatEndAt.set(sessionId, Date.now())
         invalidateContextStats(sessionId)
         if (!data?.queued) {
-          void this._syncSessionTurnsFromHistory(sessionId)
+          const session = useSessionStore
+            .getState()
+            .sessions.find((candidate) => candidate.id === sessionId)
+          if (session?.runtime_type === "native") {
+            // Native providers stream provider items directly. Their terminal
+            // chat:end is separate from turn:events, so close only this live
+            // projection and do not immediately replace it with a history
+            // snapshot that may not contain the provider item details.
+            const terminalUpdates = this.projectionBuilder.processBatch([
+              {
+                type: "chat:end",
+                payload: {
+                  loop_name: "root",
+                  status,
+                  ...(data?.pause_tool_data
+                    ? { pause_tool_data: data.pause_tool_data }
+                    : {}),
+                },
+              },
+            ])
+            for (const update of terminalUpdates) {
+              if (update.kind !== "upsert") continue
+              useChatStore.getState().upsertTurn(sessionId, update.turn)
+              this._applyProjectionSideEffects(sessionId, update.turn)
+            }
+          } else {
+            void this._syncSessionTurnsFromHistory(sessionId)
+          }
         }
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "chat:end",
@@ -995,8 +1050,10 @@ export class AgentSocket {
         const keepReplay = !window.confirm("即将转入自主模式，是否继续？")
         const message = this.pendingReplayMessages.get(sessionId) ?? data.actual_message ?? ""
         const mode = this.pendingReplayModes.get(sessionId)
+        const kbIds = this.pendingReplayKbIds.get(sessionId)
         this.pendingReplayMessages.delete(sessionId)
         this.pendingReplayModes.delete(sessionId)
+        this.pendingReplayKbIds.delete(sessionId)
         this.socket.emit(
           "chat:send",
           {
@@ -1005,6 +1062,7 @@ export class AgentSocket {
             mode,
             client_request_id: this.pendingChatRequestIds.get(sessionId),
             replay_decision: keepReplay ? "keep_replay" : "continue_replay",
+            kb_ids: kbIds,
           },
           (response: { status: string; message?: string | null }) => {
             if (response.status === "accepted") return
@@ -1850,6 +1908,8 @@ export class AgentSocket {
         deprecate_entry_ids: string[]
       }
       replay_decision?: "keep_replay" | "continue_replay"
+      /** 用户 @ 的知识库；后端据此预检索并限定本轮 kb_search 的默认范围。 */
+      kbIds?: number[]
     },
   ): Promise<boolean> {
     this._ensureConnected()
@@ -1893,6 +1953,7 @@ export class AgentSocket {
     if (!extras?.replay_decision) {
       this.pendingReplayMessages.set(sessionId, message)
       this.pendingReplayModes.set(sessionId, mode)
+      this.pendingReplayKbIds.set(sessionId, extras?.kbIds)
     }
     const payload = {
       session_id: sessionId,
@@ -1905,6 +1966,7 @@ export class AgentSocket {
       reasoning_level: extras?.reasoningLevel,
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
+      kb_ids: extras?.kbIds && extras.kbIds.length > 0 ? extras.kbIds : undefined,
     }
     try {
       if (this._shouldWaitForJoinBeforeSend(sessionId)) {

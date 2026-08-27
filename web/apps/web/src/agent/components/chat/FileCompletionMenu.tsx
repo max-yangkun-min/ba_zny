@@ -1,5 +1,5 @@
 import type { SuggestionProps } from "@tiptap/suggestion"
-import { ChevronRight, File, Folder } from "lucide-react"
+import { BookOpen, ChevronRight, File, Folder } from "lucide-react"
 import { forwardRef, useCallback, useImperativeHandle, useMemo, useState } from "react"
 import * as sessionsApi from "../../api/sessions"
 import {
@@ -8,8 +8,10 @@ import {
   listUserHomeDir,
   type UserHomeRuntime,
 } from "../../api/user-home"
+import { filterKbSuggestions } from "../../lib/kb-suggestions"
 import { useSessionStore } from "../../stores/session-store"
 import type { FileSuggestionItem } from "./extensions/file-mention"
+import { isKbSuggestionItem, type KbSuggestionItem } from "./extensions/kb-mention"
 
 const ROOT_DIR = "."
 
@@ -22,9 +24,18 @@ type FileEntry = sessionsApi.FileEntry
  */
 export type FileBrowseScope = "session" | "userHome"
 
+/** `@` 菜单选中的条目：文件（插 fileMention）或知识库（插 kbMention）。 */
+export type MentionSuggestionItem = FileSuggestionItem | KbSuggestionItem
+
+/**
+ * `items` 里可以混着知识库候选（`kind: "kb"`）和文件条目：知识库来自 blade_hub
+ * `/api/kb`，文件来自会话工作区或云电脑 HOME。菜单把两者拆成「知识库 / 文件」
+ * 两组渲染，键盘上下键跨组连续移动。
+ */
 export interface FileCompletionMenuProps
-  extends Omit<SuggestionProps<FileSuggestionItem, FileSuggestionItem>, "command"> {
-  command: (props: FileSuggestionItem) => void
+  extends Omit<SuggestionProps<FileSuggestionItem, FileSuggestionItem>, "command" | "items"> {
+  items: Array<FileEntry | KbSuggestionItem>
+  command: (props: MentionSuggestionItem) => void
   onExit?: () => void
   sessionId?: string | null
   scope?: FileBrowseScope
@@ -207,14 +218,26 @@ export const FileCompletionMenu = forwardRef<FileCompletionMenuRef, FileCompleti
           : parseSuggestionQuery(query),
       [query, scope],
     )
+    const { kbItems, fileItems } = useMemo(() => {
+      const kbs: KbSuggestionItem[] = []
+      const files: FileEntry[] = []
+      for (const item of items) {
+        if (isKbSuggestionItem(item)) kbs.push(item)
+        else files.push(item)
+      }
+      // 知识库按用户敲的原始 query 过滤（两种文件模式下 query 语义不同，但对知识库
+      // 而言只要出现路径分隔符就说明在翻目录，分组直接收起）。
+      return { kbItems: filterKbSuggestions(kbs, query), fileItems: files }
+    }, [items, query])
     return (
       <FileCompletionMenuContent
-        key={`${scope}:${sessionId ?? "none"}:${dirPath}:${filterQuery}`}
+        key={`${scope}:${sessionId ?? "none"}:${dirPath}:${filterQuery}:${kbItems.length}`}
         ref={ref}
         command={command}
         editor={editor}
         filterQuery={filterQuery}
-        items={items as FileEntry[]}
+        items={fileItems}
+        kbItems={kbItems}
         onExit={onExit}
         range={range}
         scope={scope}
@@ -231,22 +254,32 @@ const FileCompletionMenuContent = forwardRef<
     editor: FileCompletionMenuProps["editor"]
     filterQuery: string
     items: FileEntry[]
+    kbItems: KbSuggestionItem[]
     onExit?: () => void
     range: FileCompletionMenuProps["range"]
     scope: FileBrowseScope
     sessionId?: string | null
   }
 >(function FileCompletionMenuContent(
-  { command, editor, filterQuery, items, onExit, range, scope, sessionId },
+  { command, editor, filterQuery, items, kbItems, onExit, range, scope, sessionId },
   ref,
 ) {
   const [rawSelectedIndex, setRawSelectedIndex] = useState(0)
   const filteredEntries = useMemo(() => filterEntries(items, filterQuery), [filterQuery, items])
+  // 键盘导航的扁平列表：知识库在前、文件在后，索引连续。
+  const navigableItems = useMemo<Array<KbSuggestionItem | FileEntry>>(
+    () => [...kbItems, ...filteredEntries],
+    [filteredEntries, kbItems],
+  )
   const selectedIndex =
-    filteredEntries.length === 0 ? 0 : Math.min(rawSelectedIndex, filteredEntries.length - 1)
+    navigableItems.length === 0 ? 0 : Math.min(rawSelectedIndex, navigableItems.length - 1)
 
   const handleSelect = useCallback(
-    (entry: FileEntry) => {
+    (entry: KbSuggestionItem | FileEntry) => {
+      if (isKbSuggestionItem(entry)) {
+        command(entry)
+        return
+      }
       if (entry.is_dir) {
         // 云电脑可能是 Windows daemon，子目录分隔符按它的操作系统来。
         const separator = scope === "userHome" ? getLastUserHomeRuntime().separator : "/"
@@ -270,17 +303,17 @@ const FileCompletionMenuContent = forwardRef<
       onKeyDown: (event: KeyboardEvent) => {
         if (event.key === "ArrowDown") {
           event.preventDefault()
-          if (filteredEntries.length > 0) {
-            setRawSelectedIndex((current) => (current + 1) % filteredEntries.length)
+          if (navigableItems.length > 0) {
+            setRawSelectedIndex((current) => (current + 1) % navigableItems.length)
           }
           return true
         }
 
         if (event.key === "ArrowUp") {
           event.preventDefault()
-          if (filteredEntries.length > 0) {
+          if (navigableItems.length > 0) {
             setRawSelectedIndex(
-              (current) => (current - 1 + filteredEntries.length) % filteredEntries.length,
+              (current) => (current - 1 + navigableItems.length) % navigableItems.length,
             )
           }
           return true
@@ -288,7 +321,7 @@ const FileCompletionMenuContent = forwardRef<
 
         if (event.key === "Enter") {
           event.preventDefault()
-          const entry = filteredEntries[selectedIndex]
+          const entry = navigableItems[selectedIndex]
           if (entry) {
             handleSelect(entry)
           }
@@ -304,44 +337,84 @@ const FileCompletionMenuContent = forwardRef<
         return false
       },
     }),
-    [filteredEntries, handleSelect, onExit, selectedIndex],
+    [handleSelect, navigableItems, onExit, selectedIndex],
   )
+
+  const rowClassName = (index: number) =>
+    `flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors ${
+      index === selectedIndex
+        ? "bg-[hsl(var(--accent))] text-[hsl(var(--accent-foreground))]"
+        : "text-[hsl(var(--popover-foreground))] hover:bg-[hsl(var(--accent))]"
+    }`
+  const selectedRef = (index: number) => (element: HTMLButtonElement | null) => {
+    if (element && index === selectedIndex) {
+      element.scrollIntoView({ block: "nearest" })
+    }
+  }
+  const showGroupLabels = kbItems.length > 0
+  const fileEmptyLabel =
+    scope === "session" && !sessionId ? "暂无会话" : filteredEntries.length === 0 ? "没有文件" : null
 
   return (
     <div className="max-h-64 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-[var(--swf-shadow-overlay)]">
-      {scope === "session" && !sessionId ? (
-        <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">暂无会话</div>
-      ) : filteredEntries.length === 0 ? (
-        <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">没有文件</div>
+      {kbItems.length > 0 ? (
+        <>
+          <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+            知识库
+          </div>
+          {kbItems.map((item, index) => (
+            <button
+              key={`kb-${item.kbId}`}
+              ref={selectedRef(index)}
+              type="button"
+              onMouseDown={(event) => {
+                event.preventDefault()
+                handleSelect(item)
+              }}
+              className={rowClassName(index)}
+            >
+              <BookOpen size={14} className="shrink-0 text-[hsl(var(--primary))]" />
+              <span className="truncate">{item.name}</span>
+              {item.description ? (
+                <span className="ml-auto max-w-[50%] truncate text-xs text-[hsl(var(--muted-foreground))]">
+                  {item.description}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </>
+      ) : null}
+      {showGroupLabels ? (
+        <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+          文件
+        </div>
+      ) : null}
+      {fileEmptyLabel ? (
+        <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">{fileEmptyLabel}</div>
       ) : (
-        filteredEntries.map((entry, index) => (
-          <button
-            key={entry.path}
-            ref={(element) => {
-              if (element && index === selectedIndex) {
-                element.scrollIntoView({ block: "nearest" })
-              }
-            }}
-            type="button"
-            onMouseDown={(event) => {
-              event.preventDefault()
-              handleSelect(entry)
-            }}
-            className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors ${
-              index === selectedIndex
-                ? "bg-[hsl(var(--accent))] text-[hsl(var(--accent-foreground))]"
-                : "text-[hsl(var(--popover-foreground))] hover:bg-[hsl(var(--accent))]"
-            }`}
-          >
-            {entry.is_dir ? (
-              <Folder size={14} className="shrink-0 text-[hsl(var(--primary))]" />
-            ) : (
-              <File size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
-            )}
-            <span className="truncate">{entry.name}</span>
-            {entry.is_dir && <ChevronRight size={12} className="ml-auto shrink-0 opacity-40" />}
-          </button>
-        ))
+        filteredEntries.map((entry, fileIndex) => {
+          const index = kbItems.length + fileIndex
+          return (
+            <button
+              key={entry.path}
+              ref={selectedRef(index)}
+              type="button"
+              onMouseDown={(event) => {
+                event.preventDefault()
+                handleSelect(entry)
+              }}
+              className={rowClassName(index)}
+            >
+              {entry.is_dir ? (
+                <Folder size={14} className="shrink-0 text-[hsl(var(--primary))]" />
+              ) : (
+                <File size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+              )}
+              <span className="truncate">{entry.name}</span>
+              {entry.is_dir && <ChevronRight size={12} className="ml-auto shrink-0 opacity-40" />}
+            </button>
+          )
+        })
       )}
     </div>
   )

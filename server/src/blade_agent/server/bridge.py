@@ -14,6 +14,7 @@ import socketio
 
 from blade_agent.core.events import Event, EventHandler
 from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
+from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
 from blade_agent.host._tool_bridge_meta import extract_tool_bridge_payload as _extract_tool_bridge_payload
 
@@ -212,7 +213,7 @@ def create_socket_bridge(
 
     def _workspace_is_watchable(sid: str) -> bool:
         binding = get_session_runtime_index().get(sid)
-        return binding is None or binding.runtime_type != "daemon"
+        return binding is None or not is_daemon_backed(binding.runtime_type)
 
     def _session_has_viewers(sid: str) -> bool:
         shared_session = engine.get_session(sid)

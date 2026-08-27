@@ -201,8 +201,8 @@ def test_context_lifecycle_matrix_covers_tool_result_and_refresh(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "contributor",
-    ["agent-instructions", "skill-catalog", "runtime-context"],
-    ids=["instructions-hook", "skills-hook", "runtime-hook"],
+    ["agent-instructions", "skill-catalog", "workspace-context"],
+    ids=["instructions-hook", "skills-hook", "workspace-hook"],
 )
 async def test_real_prompt_contributor_changes_publish_on_next_user_input(
     tmp_path: Path,
@@ -777,6 +777,7 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
         ("agent-instructions", "published", "changed"),
         ("skill-catalog", "retained", ""),
         ("runtime-context", "retained", ""),
+        ("workspace-context", "retained", ""),
     ]
     rewound_chain = store.entries(branch_tip=rewound.branch_tip)
     assert abandoned_user not in {entry["id"] for entry in rewound_chain}

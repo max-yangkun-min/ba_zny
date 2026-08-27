@@ -365,6 +365,147 @@ describe("双通道等价性", () => {
     ])
   })
 
+  it("保留文本与多个工具调用的真实流式顺序", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "content-tools-turn" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "结论" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "前缀" } },
+      {
+        type: "llm:tool_call:created",
+        payload: { loop_name: "root", id: "tool-b", function: { name: "Bash", arguments: "{}" } },
+      },
+      {
+        type: "llm:tool_call:created",
+        payload: { loop_name: "root", id: "tool-c", function: { name: "Read", arguments: "{}" } },
+      },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          content: "结论前缀",
+          tool_calls: [
+            { id: "tool-b", function: { name: "Bash", arguments: "{}" } },
+            { id: "tool-c", function: { name: "Read", arguments: "{}" } },
+          ],
+        },
+      },
+    ])
+    const final = [...updates].reverse().find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "content-tools-turn",
+    )
+    if (!final || final.kind !== "upsert") throw new Error("missing content/tools turn")
+    expect(final.turn.blocks.map((block) => block.type)).toEqual(["text", "tool_use", "tool_use"])
+    expect(final.turn.blocks.map((block) => block.tool_call_id)).toEqual([undefined, "tool-b", "tool-c"])
+  })
+
+  it("tool-first 消息在历史重载后保持流式顺序", async () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "tool-first-turn" } },
+      {
+        type: "llm:tool_call:created",
+        payload: { loop_name: "root", id: "tool-first", function: { name: "Bash", arguments: "{}" } },
+      },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "工具后的说明" } },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          content: "工具后的说明",
+          tool_calls: [{ id: "tool-first", function: { name: "Bash", arguments: "{}" } }],
+        },
+      },
+    ])
+    const streamed = [...updates].reverse().find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "tool-first-turn",
+    )
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const [historical] = projectHistory([{
+      id: "tool-first-turn",
+      kind: "message",
+      loop_name: "root",
+      message: {
+        role: "assistant",
+        content: "工具后的说明",
+        _blocks: [
+          { type: "tool_call", id: "tool-first", name: "Bash", arguments: "{}" },
+          { type: "text", text: "工具后的说明" },
+        ],
+        tool_calls: [{ id: "tool-first", function: { name: "Bash", arguments: "{}" } }],
+      },
+    }])
+
+    if (!streamed || streamed.kind !== "upsert") throw new Error("missing tool-first turn")
+    expect(streamed.turn.blocks.map((block) => block.type)).toEqual(["tool_use", "text"])
+    expect(historical.blocks).toEqual(streamed.turn.blocks)
+  })
+
+  it("response done 清除已被响应修正移除的流式文本", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "patched-turn" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "<tool_call>raw</tool_call>" } },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          content: "",
+          tool_calls: [{ id: "patched-tool", function: { name: "Write", arguments: "{}" } }],
+        },
+      },
+    ])
+    const final = [...updates].reverse().find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "patched-turn",
+    )
+    if (!final || final.kind !== "upsert") throw new Error("missing patched turn")
+    expect(final.turn.blocks.map((block) => block.type)).toEqual(["tool_use"])
+  })
+
+  it("response done 按修正后的块顺序拆分工具两侧正文", async () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "patched-order-turn" } },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", content: "开始<tool_call>raw</tool_call>完成后" },
+      },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          content: "开始完成后",
+          tool_calls: [{ id: "patched-tool", function: { name: "Write", arguments: "{}" } }],
+          response_blocks: [
+            { type: "text", text: "开始" },
+            { type: "tool_call", id: "patched-tool", name: "Write", arguments: "{}" },
+            { type: "text", text: "完成后" },
+          ],
+        },
+      },
+    ])
+    const final = [...updates].reverse().find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "patched-order-turn",
+    )
+    if (!final || final.kind !== "upsert") throw new Error("missing patched order turn")
+    expect(final.turn.blocks.map((block) => block.type)).toEqual(["text", "tool_use", "text"])
+    expect(final.turn.blocks.map((block) => block.content)).toEqual(["开始", "{}", "完成后"])
+
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const [historical] = projectHistory([{
+      id: "patched-order-turn",
+      kind: "message",
+      loop_name: "root",
+      message: {
+        role: "assistant",
+        content: "开始完成后",
+        _blocks: [
+          { type: "text", text: "开始" },
+          { type: "tool_call", id: "patched-tool", name: "Write", arguments: "{}" },
+          { type: "text", text: "完成后" },
+        ],
+        tool_calls: [{ id: "patched-tool", function: { name: "Write", arguments: "{}" } }],
+      },
+    }])
+    expect(historical.blocks).toEqual(final.turn.blocks)
+  })
+
   it("中断时使用语义通道补发的完整文本", () => {
     const updates = new ClientProjectionBuilder().processBatch([
       {
@@ -1350,5 +1491,129 @@ describe("提问卡片的流式与历史一致性", () => {
     expect(streamedToolCall?.result).toBe(invalidResult)
     expect(historicalToolCall?.status).toBe("error")
     expect(historicalToolCall?.result).toBe(invalidResult)
+  })
+})
+
+describe("原生智能体运行时的双通道一致性", () => {
+  it("native 工具完成后仍接收同一轮的最终文本", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "opencode-turn" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          provider: "opencode",
+          id: "call-write",
+          function: { name: "write", arguments: '{"filePath":"a.txt"}' },
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: {
+          loop_name: "root",
+          provider: "opencode",
+          provider_item_type: "tool",
+          tool_call_id: "call-write",
+          content: "Wrote file successfully.",
+          status: "completed",
+        },
+      },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", provider: "opencode", content: "已写入文件。" },
+      },
+      {
+        type: "llm:response:done",
+        payload: { loop_name: "root", provider: "opencode", status: "completed" },
+      },
+    ])
+    const final = updates.at(-1)
+
+    if (!final || final.kind !== "upsert") throw new Error("missing native turn")
+    expect(final.turn.status).toBe("completed")
+    expect(
+      final.turn.blocks.some(
+        (block) => block.type === "text" && block.content === "已写入文件。",
+      ),
+    ).toBe(true)
+    expect(final.turn.tool_calls[0]?.status).toBe("done")
+  })
+
+  it("历史 tool_result 会把 Codex 工具从运行中还原为完成", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const turns = projectHistory([
+      {
+        id: "a1",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call_codex",
+              type: "function",
+              function: { name: "codex.commandExecution", arguments: "{}" },
+            },
+          ],
+        },
+      },
+      {
+        id: "r1",
+        kind: "tool_result",
+        loop_name: "root",
+        data: {
+          tool_call_id: "call_codex",
+          content: "npm install completed",
+          is_error: false,
+          status: "completed",
+          exit_code: 0,
+        },
+      },
+    ] as never)
+
+    expect(turns[0]?.tool_calls[0]?.status).toBe("done")
+    expect(turns[0]?.tool_calls[0]?.result).toBe("npm install completed")
+  })
+
+  it("native 工具 entry 刷新后仍与最终回答属于同一轮", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const turns = projectHistory([
+      {
+        id: "native-tool",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call_native",
+              type: "function",
+              provider: "codex",
+              function: { name: "codex.fileChange", arguments: "{}" },
+            },
+          ],
+        },
+      },
+      {
+        id: "native-result",
+        kind: "tool_result",
+        loop_name: "root",
+        data: { tool_call_id: "call_native", content: "completed" },
+      },
+      {
+        id: "native-answer",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "assistant", content: "已完成" },
+      },
+    ] as never)
+
+    expect(turns).toHaveLength(1)
+    expect(turns[0]?.tool_calls[0]?.id).toBe("call_native")
+    expect(
+      turns[0]?.blocks.some((block) => block.type === "text" && block.content === "已完成"),
+    ).toBe(true)
   })
 })

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import httpx
@@ -49,7 +50,8 @@ def test_list_hub_templates_normalizes_blade_hub_templates_field(
         lambda path, params, headers=None: {
             "templates": [
                 {
-                    "id": "app-dev.demo",
+                    "id": "featured/demo",
+                    "owner": "featured",
                     "slug": "demo",
                     "title": "演示模板",
                     "summary": "快速开始",
@@ -77,7 +79,8 @@ def test_get_hub_template_accepts_plain_string_lists(
         templates,
         "_hub_get_json",
         lambda path, params=None, headers=None: {
-            "id": "app-dev.coa",
+            "id": "featured/coa",
+            "owner": "featured",
             "slug": "coa",
             "title": "COA 翼级简报系统",
             "category": {"id": "agent", "label": "含智能体"},
@@ -87,7 +90,7 @@ def test_get_hub_template_accepts_plain_string_lists(
         },
     )
 
-    detail = templates.get_hub_template("coa")
+    detail = templates.get_hub_template("featured/coa")
 
     assert [step.title for step in detail.usage_steps] == ["启动隔离 MySQL", "启动 Brief API"]
     assert [agent.name for agent in detail.agents] == ["COA 推演协作智能体"]
@@ -125,7 +128,7 @@ def test_app_dev_template_routes_proxy_list_and_download(
     assert observed == [(0, 100)]
 
     download_response = client.get(
-        "/api/app-dev/templates/demo/download",
+        "/api/app-dev/templates/featured/demo/download",
         headers=_auth(),
     )
     assert download_response.status_code == 200
@@ -158,7 +161,65 @@ def test_download_hub_template_stops_streaming_at_size_limit(
     monkeypatch.setattr(templates.httpx, "Client", lambda **kwargs: client)
 
     with pytest.raises(HTTPException) as exc_info:
-        templates.download_hub_template("demo")
+        templates.download_hub_template("featured/demo")
 
     assert exc_info.value.status_code == 413
     assert stream.read_count == 2
+
+
+def test_media_route_forwards_two_segment_id_to_hub(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BH 的模板 id 是两段，素材转发必须原样带上 owner 段。
+
+    退化成单段时 BH 会把 owner 当 slug、``media`` 当 slug，整站封面 404。
+    """
+    observed: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed.append(str(request.url))
+        return httpx.Response(200, content=b"png", headers={"content-type": "image/png"})
+
+    hub_client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(templates.httpx, "Client", lambda **kwargs: hub_client)
+    monkeypatch.setattr(templates, "_hub_base_url", lambda: "https://hub.test")
+    client = _make_client(tmp_path)
+
+    response = client.get(
+        "/api/app-dev/templates/featured/demo/media/assets/screenshots/x.png",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert observed == [
+        "https://hub.test/api/software-factory/featured/demo"
+        "/media/assets/screenshots/x.png"
+    ]
+
+
+def test_starter_skill_download_url_matches_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """project-management Skill 里写死的起步骨架下载 URL 必须真的能路由到。
+
+    对不上时智能体只会收到 404 并静默退化成空目录，没有任何报错。
+    """
+    skill = (
+        Path(__file__).resolve().parents[1]
+        / "host/src/blade_agent/host/solutions/builtin/app-dev/skills"
+        / "project-management/SKILL.md"
+    )
+    matches = re.findall(r"/api/app-dev/templates/\S+/download", skill.read_text())
+    assert matches, "SKILL.md 里找不到起步骨架下载 URL"
+
+    monkeypatch.setattr(
+        app_dev_templates,
+        "download_hub_template",
+        lambda template_id, headers=None: b"zip",
+    )
+    client = _make_client(tmp_path)
+
+    for url in matches:
+        assert client.get(url, headers=_auth()).status_code == 200, url

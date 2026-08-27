@@ -2,7 +2,6 @@ import {
   apiFetch,
   useAgents,
   useDataSources,
-  useKnowledgeBases,
   useToolProviders,
 } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -81,10 +80,9 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
 
   const { data: toolProviders = [] } = useToolProviders()
   const { data: dataSources = [] } = useDataSources()
-  const { data: knowledgeBases = [] } = useKnowledgeBases()
   const { data: agents = [] } = useAgents()
   const hasAvailableResources =
-    toolProviders.length > 0 || dataSources.length > 0 || knowledgeBases.length > 0 || agents.length > 0
+    toolProviders.length > 0 || dataSources.length > 0 || agents.length > 0
 
   const isSolutionSession = !!solutionInfo?.solution_test_session_id
 

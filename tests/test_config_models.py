@@ -932,6 +932,32 @@ def test_model_label_omits_provider_name_when_the_model_is_unambiguous() -> None
     assert [option.label for option in result.models] == ["blade-pro", "fast"]
 
 
+def test_model_label_does_not_prefix_provider_id_for_provider_namespaced_model() -> None:
+    """Provider IDs are routing metadata, not part of a model's display name.
+
+    A gateway may legitimately advertise a namespaced model such as
+    ``deepseek/deepseek-v4-flash-0731``.  Keep that real model ID intact, but
+    do not synthesize another ``localds/`` prefix from the Provider ID.
+    """
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(
+                id="localds::deepseek/deepseek-v4-flash-0731",
+                model_id="deepseek/deepseek-v4-flash-0731",
+                provider_id="localds",
+                provider_name="本地 DeepSeek 服务",
+            ),
+        )
+    )
+
+    result = config._build_runtime_models_config(
+        "localds::deepseek/deepseek-v4-flash-0731", catalog, ()
+    )
+
+    assert result.models[0].id == "localds::deepseek/deepseek-v4-flash-0731"
+    assert result.models[0].label == "deepseek/deepseek-v4-flash-0731"
+
+
 def test_model_label_keeps_provider_name_when_two_services_share_a_model() -> None:
     """同名模型来自两个服务时，标签必须带上 Provider 名，否则下拉里两条一模一样。"""
     catalog = EffectiveModelCatalog(

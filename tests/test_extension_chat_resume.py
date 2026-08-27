@@ -28,6 +28,9 @@ class _FakeEngine:
     def get_session(self, _session_id: str):
         return self.session
 
+    def update_session_model(self, _session_id: str, model: str) -> None:
+        self.session.model = model
+
     async def chat(self, session_id: str, message, **kwargs):
         self.chat_calls.append({"session_id": session_id, "message": message, **kwargs})
 
@@ -58,7 +61,6 @@ def patched(monkeypatch):
     monkeypatch.setattr(
         extension_chat, "validate_model_selection", lambda model, user_id=None: model
     )
-
     async def fake_registry_pat(_uid, bearer_token=None):
         return "pat"
 
@@ -146,22 +148,11 @@ async def test_new_model_outside_effective_catalog_is_rejected(
 
 
 @pytest.mark.asyncio
-async def test_existing_session_model_is_rechecked_before_chat(
-    patched, monkeypatch: pytest.MonkeyPatch
-):
+async def test_existing_session_model_is_resolved_by_engine_chat(patched):
     engine, bg = patched
     engine.session.model = "anthropic/claude-fable-5"
-    monkeypatch.setattr(
-        extension_chat,
-        "validate_model_selection",
-        lambda _model, _user_id=None: (_ for _ in ()).throw(
-            ValueError("模型当前暂不可用，请重新选择")
-        ),
-    )
 
-    with pytest.raises(HTTPException) as exc:
-        await _send(bg, {"message": "hello"})
+    await _send(bg, {"message": "hello"})
 
-    assert exc.value.status_code == 422
-    assert "暂不可用" in str(exc.value.detail)
-    assert bg == {}
+    assert engine.session.model == "anthropic/claude-fable-5"
+    assert engine.chat_calls[0]["model_override"] is None

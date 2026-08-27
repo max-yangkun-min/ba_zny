@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from blade_agent.host.sandbox.daemon_provider import daemon_native_path
+from blade_agent.host.sessions import is_daemon_backed
 
 from ._agent_board_runtime_binding import (
     ProjectRuntime,
@@ -90,7 +91,7 @@ async def sync_session_skills_to_daemon(engine: Any, session_id: str) -> None:
     from ..deps import get_session_runtime_index
 
     binding = get_session_runtime_index().get(session_id)
-    if binding is None or binding.runtime_type != "daemon" or not binding.daemon_id:
+    if binding is None or not is_daemon_backed(binding.runtime_type) or not binding.daemon_id:
         return
     info = engine.session_manager.index.get(session_id)
     user_id = getattr(info, "user_id", None)

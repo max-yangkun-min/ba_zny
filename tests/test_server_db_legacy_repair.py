@@ -153,6 +153,36 @@ def test_multica_repairs_missing_token_hash_and_last_verified_at(tmp_path: Path)
 
 def test_daemon_store_repairs_missing_machine_id(tmp_path: Path) -> None:
     _reset_db_cache()
+
+
+def test_daemon_store_syncs_runtime_inventory_and_marks_missing(tmp_path: Path) -> None:
+    _reset_db_cache()
+    db_path = tmp_path / "daemon-runtimes.db"
+
+    from blade_agent.server.daemon_store import DaemonStore
+
+    store = DaemonStore(db_path)
+    instance = store.upsert_instance("u1", "machine-1", hostname="Mac")
+    store.sync_agent_runtimes(
+        instance.id,
+        [{
+            "id": "rt_codex",
+            "provider": "codex",
+            "protocol": "codex-app-server",
+            "display_name": "Codex",
+            "version": "codex-cli 1.2.3",
+            "capabilities": {"streaming": True},
+        }],
+    )
+    current = store.get_instance(instance.id)
+    assert current is not None
+    assert current.agent_runtimes[0]["status"] == "ready"
+
+    store.sync_agent_runtimes(instance.id, [])
+    current = store.get_instance(instance.id)
+    assert current is not None
+    assert current.agent_runtimes[0]["status"] == "unavailable"
+    _reset_db_cache()
     db_path = tmp_path / "old-daemon.db"
     conn = sqlite3.connect(str(db_path))
     conn.execute(

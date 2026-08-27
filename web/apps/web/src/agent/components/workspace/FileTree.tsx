@@ -8,7 +8,15 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react"
-import type { ReactNode } from "react"
+import * as Tooltip from "@radix-ui/react-tooltip"
+import {
+  cloneElement,
+  isValidElement,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import * as sessionsApi from "../../api/sessions"
 import { apiFetchText } from "../../api/client"
@@ -206,50 +214,52 @@ export function FileTree({
   }
 
   return (
-    <AIFileTree
-      expanded={expandedDirs}
-      onExpandedChange={handleExpandedChange}
-      selectedPath={selectedPath}
-      onSelect={handleSelect}
-      className="border-none bg-transparent text-[12px]"
-    >
-      {rootEntries.map((entry) =>
-        entry.is_dir ? (
-          <FolderNode
-            key={entry.path}
-            entry={entry}
-            expandedDirs={expandedDirs}
-            isStreaming={isStreaming}
-            onOpenFile={handleOpenFile}
-            onSelectPath={handleSelect}
-            onToggleDir={toggleExpandedDir}
-            onTreePathChange={handleTreePathChange}
-            openingFilePath={openingFilePath}
-            selectedPath={selectedPath}
-            sessionId={sessionId}
-            readOnly={readOnly}
-            onShareFile={onShareFile}
-            allowDelete={allowDelete}
-            listDir={listDir}
-            queryKeyScope={queryKeyScope}
-          />
-        ) : (
-          <FileNode
-            key={entry.path}
-            entry={entry}
-            onOpenFile={handleOpenFile}
-            onSelectPath={handleSelect}
-            onTreePathChange={handleTreePathChange}
-            openingFilePath={openingFilePath}
-            selectedPath={selectedPath}
-            sessionId={sessionId}
-            readOnly={readOnly}
-            onShareFile={onShareFile}
-            allowDelete={allowDelete}
-          />
-        ),
-      )}
-    </AIFileTree>
+    <Tooltip.Provider delayDuration={200}>
+      <AIFileTree
+        expanded={expandedDirs}
+        onExpandedChange={handleExpandedChange}
+        selectedPath={selectedPath}
+        onSelect={handleSelect}
+        className="border-none bg-transparent text-[12px]"
+      >
+        {rootEntries.map((entry) =>
+          entry.is_dir ? (
+            <FolderNode
+              key={entry.path}
+              entry={entry}
+              expandedDirs={expandedDirs}
+              isStreaming={isStreaming}
+              onOpenFile={handleOpenFile}
+              onSelectPath={handleSelect}
+              onToggleDir={toggleExpandedDir}
+              onTreePathChange={handleTreePathChange}
+              openingFilePath={openingFilePath}
+              selectedPath={selectedPath}
+              sessionId={sessionId}
+              readOnly={readOnly}
+              onShareFile={onShareFile}
+              allowDelete={allowDelete}
+              listDir={listDir}
+              queryKeyScope={queryKeyScope}
+            />
+          ) : (
+            <FileNode
+              key={entry.path}
+              entry={entry}
+              onOpenFile={handleOpenFile}
+              onSelectPath={handleSelect}
+              onTreePathChange={handleTreePathChange}
+              openingFilePath={openingFilePath}
+              selectedPath={selectedPath}
+              sessionId={sessionId}
+              readOnly={readOnly}
+              onShareFile={onShareFile}
+              allowDelete={allowDelete}
+            />
+          ),
+        )}
+      </AIFileTree>
+    </Tooltip.Provider>
   )
 }
 
@@ -550,6 +560,9 @@ function FileNode({
   const isOpening = openingFilePath === entry.path
   const isSelected = selectedPath === entry.path
   const isUnread = useUiStore((state) => state.previewUnreadArtifactKeys.includes(entry.path))
+  const fileTagsLabel = normalizeDisplayTags(entry.tags)
+    .filter((tag) => tag !== "AI 生成")
+    .join(", ")
   const queryClient = useQueryClient()
   const renameInputRef = useRef<HTMLInputElement>(null)
   const [isRenaming, setIsRenaming] = useState(false)
@@ -633,28 +646,27 @@ function FileNode({
   }
 
   return (
-    <div
-      className={cn(
-        TREE_ROW_CLASS,
-        "items-center gap-1.5 py-1.5",
-        isSelected && "bg-muted",
-      )}
-      draggable={!isRenaming}
-      role={!isRenaming ? "button" : undefined}
-      tabIndex={!isRenaming ? 0 : undefined}
-      onClick={openEntry}
-      onDragStart={(e) => {
-        e.dataTransfer.setData("application/blade-file-ref", JSON.stringify({ path: entry.path, name: entry.name }))
-        e.dataTransfer.effectAllowed = "copy"
-      }}
-      onKeyDown={(event) => {
-        if (isRenaming) return
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault()
-          openEntry()
-        }
-      }}
-    >
+    <FileTagTooltip tags={entry.tags}>
+      <div
+        className={cn(
+          TREE_ROW_CLASS,
+          "items-center gap-1.5 py-1.5",
+          isSelected && "bg-muted",
+        )}
+        draggable={!isRenaming}
+        onClick={openEntry}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget || isRenaming) return
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault()
+            openEntry()
+          }
+        }}
+        onDragStart={(e) => {
+          e.dataTransfer.setData("application/blade-file-ref", JSON.stringify({ path: entry.path, name: entry.name }))
+          e.dataTransfer.effectAllowed = "copy"
+        }}
+      >
       <span className="size-2 shrink-0" />
       <FileTreeIcon>{getFileIcon(entry.name)}</FileTreeIcon>
       {isRenaming ? (
@@ -679,7 +691,24 @@ function FileNode({
         />
       ) : (
         <div className="flex min-w-0 flex-1 items-center text-left">
-          <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
+          <button
+            type="button"
+            aria-label={fileTagsLabel ? `${entry.name}；文件标签：${fileTagsLabel}` : undefined}
+            className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+            onClick={(event) => {
+              event.stopPropagation()
+              openEntry()
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation()
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault()
+                openEntry()
+              }
+            }}
+          >
+            {entry.name}
+          </button>
           <FolderPathHoverLabel path={getFolderPath(entry.path)} />
           {isUnread ? (
             <span
@@ -688,7 +717,6 @@ function FileNode({
               aria-label="新文件"
             />
           ) : null}
-          <FileTagList tags={entry.tags} />
         </div>
       )}
       {isOpening ? (
@@ -771,7 +799,8 @@ function FileNode({
           </TreeActionButton>
         </FileTreeActions>
       ) : null}
-    </div>
+      </div>
+    </FileTagTooltip>
   )
 }
 
@@ -879,48 +908,52 @@ function LazyDirChildren({
   )
 }
 
-// 来源标记改为小图标（原型的 row-badge 形式）：文字徽章会遮住文件名。
-// 注意：“AI 生成”不在此表——AI 新产出的文件用未读蓝点提示（看过即消失），
-// 不再用常驻图标，否则标记永远不会消失。
-const TAG_ICONS: Record<string, { icon: ReactNode; className: string }> = {
-  用户上传: {
-    icon: (
-      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-        <polyline points="17 8 12 3 7 8" />
-        <line x1="12" x2="12" y1="3" y2="15" />
-      </svg>
-    ),
-    className: "text-[hsl(var(--muted-foreground))]",
-  },
-}
-
-function FileTagList({ tags }: { tags?: string[] }) {
-  // “AI 生成”由未读蓝点表示，这里不再作为常驻标记展示。
+export function FileTagTooltip({ tags, children }: { tags?: string[]; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const touchPointerRef = useRef(false)
   const normalizedTags = normalizeDisplayTags(tags).filter((tag) => tag !== "AI 生成")
-  if (normalizedTags.length === 0) return null
+  if (normalizedTags.length === 0) return <>{children}</>
+  const label = normalizedTags.join(", ")
+  const trigger = isValidElement(children)
+    ? (() => {
+        const element = children as ReactElement<{
+          onPointerDown?: (event: ReactPointerEvent) => void
+          onClick?: (event: ReactMouseEvent) => void
+        }>
+        return cloneElement(element, {
+          onPointerDown: (event) => {
+            element.props.onPointerDown?.(event)
+            touchPointerRef.current = event.pointerType === "touch"
+            if (touchPointerRef.current) setOpen(true)
+          },
+          onClick: (event) => {
+            element.props.onClick?.(event)
+            if (touchPointerRef.current) {
+              // Radix closes a controlled tooltip from its click handler; reopen
+              // after that handler so a tap leaves the full label readable.
+              setTimeout(() => setOpen(true), 0)
+              touchPointerRef.current = false
+            }
+          },
+        })
+      })()
+    : children
   return (
-    <span className="ml-1 flex shrink-0 items-center gap-0.5 group-hover:hidden">
-      {normalizedTags.map((tag) => {
-        const entry = TAG_ICONS[tag]
-        if (entry) {
-          return (
-            <span key={tag} className={`inline-flex ${entry.className}`} title={tag}>
-              {entry.icon}
-            </span>
-          )
-        }
-        return (
-          <span
-            key={tag}
-            className="max-w-16 truncate rounded-full bg-[hsl(var(--muted))] px-1.5 py-[1px] text-[10px] leading-[14px] text-[hsl(var(--muted-foreground))]"
-            title={tag}
-          >
-            {tag}
-          </span>
-        )
-      })}
-    </span>
+    <Tooltip.Root open={open} onOpenChange={setOpen}>
+      <Tooltip.Trigger asChild>
+        {trigger}
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content
+          side="top"
+          sideOffset={4}
+          className="z-50 max-w-64 rounded-md bg-[hsl(var(--popover))] px-2 py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-md"
+        >
+          {label}
+          <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
   )
 }
 
