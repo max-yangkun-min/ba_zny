@@ -637,6 +637,38 @@ async def test_run_workflow_missing_required_input_lists_names(tmp_path: Path, m
 
 
 @pytest.mark.asyncio
+async def test_run_workflow_required_input_with_falsy_default_not_missing(tmp_path: Path, monkeypatch):
+    # 契约:default 是 0/false/"" 也算「有默认值」,必填但可省——按字段在不在判断,
+    # 不看真值,否则这些工作流不传参就永远起不来
+    wf_dir = tmp_path / "workflows" / "f"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "flow.json").write_text(json.dumps({
+        "version": 1,
+        "inputs": [{"name": "n", "description": "条数", "required": True, "default": 0}],
+        "steps": [{"id": "a", "type": "agent", "prompt": "x"}],
+    }), "utf-8")
+    from blade_agent.host.resources import runtime as rt_module
+
+    monkeypatch.setattr(
+        rt_module, "discover_workflows",
+        lambda store: [SimpleNamespace(name="f", path=wf_dir)],
+    )
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=RecordingRunner(),
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=lambda req: (_ for _ in ()).throw(AssertionError("不该派 fork")),
+        is_daemon_session=lambda sid: False,
+    )
+    ctx = SimpleNamespace(session_id="s", cwd=".", tool_call_id="tc1", event_handler=None)
+    result = await runtime.run_workflow("f", ctx)
+    # 越过输入校验进了执行路径(RecordingRunner 无 stream,收尾兜底成"执行异常")
+    assert "缺少必填输入" not in result.output and "执行异常" in result.output
+
+
+@pytest.mark.asyncio
 async def test_workflow_run_finalize_cancels_forks():
     run = WorkflowRun(session_id="s", name="flow", tool_call_id="tc1")
     started = asyncio.Event()

@@ -210,11 +210,12 @@ class ResourceRuntime:
             if not isinstance(key, str) or value is None:
                 continue  # null 语义就是"没提供",不能灌进去变成字面 "None"
             provided[key] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        # 有没有 default 看字段在不在,不看真值:默认值合法地可以是 0/false/""
         missing = [
             item
             for item in declared
             if item.get("required")
-            and not str(item.get("default") or "")
+            and item.get("default") is None
             and item["name"] not in provided
         ]
         if missing:
@@ -314,13 +315,16 @@ class ResourceRuntime:
             self.runs.finish(run)
             await asyncio.to_thread(shutil.rmtree, snapshot, True)
 
-        async def _execute_streamed() -> tuple[str, list[str], int | None]:
+        # [workflow] 行留档放在 _execute_streamed 外层:流式中途抛异常(沙盒断连等)
+        # 时 live 端已经看过这些步骤,错误结果里也得带上,刷新后时间线才不清零
+        wf_lines: list[str] = []
+        wf_bytes = 0
+
+        async def _execute_streamed() -> tuple[str, int | None]:
             # 尾巴(给 ToolResult)有界保存,整段 stdout 不驻留内存;stdout/stderr 各自
             # 按行缓冲后解析(chunk 可能切在半行上)。
             tail_parts: list[str] = []
             tail_len = 0
-            wf_lines: list[str] = []
-            wf_bytes = 0
             line_bufs = {"stdout": "", "stderr": ""}
             exit_code: int | None = None
             emitted = 0
@@ -392,17 +396,19 @@ class ResourceRuntime:
             for leftover in line_bufs.values():
                 if leftover.strip():
                     _emit_line(leftover)
-            return "".join(tail_parts), wf_lines, exit_code
+            return "".join(tail_parts), exit_code
 
         try:
-            output_raw, wf_lines, exit_code = await _execute_streamed()
+            output_raw, exit_code = await _execute_streamed()
         except asyncio.CancelledError:
             await _drain(asyncio.ensure_future(_settle("cancelled")))
             raise
         except Exception as exc:  # noqa: BLE001 — 运行时异常也要走 finalize
             if await _drain(asyncio.ensure_future(_settle("error"))):
                 raise asyncio.CancelledError  # 收尾期间到达的取消不能被吞成正常返回
-            return ToolResult(output=f"工作流「{name}」执行异常: {exc}", is_error=True)
+            # 已收到的步骤行随错误结果留档:live 看过的时间线刷新后不能清零
+            seen = ("\n".join(wf_lines) + "\n") if wf_lines else ""
+            return ToolResult(output=f"{seen}工作流「{name}」执行异常: {exc}", is_error=True)
         status = "done" if exit_code == 0 else "error"
         if await _drain(asyncio.ensure_future(_settle(status))):
             # 收尾期间会话删除已发起取消:不能返回"已完成"让 agent loop 继续发工具,
