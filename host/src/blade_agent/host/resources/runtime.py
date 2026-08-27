@@ -390,6 +390,18 @@ class ResourceRuntime:
             raise asyncio.CancelledError
         output = output_raw.strip()
         tail = output[-4000:]
+        if len(output) > 4000:
+            # 截掉的前段里的 [workflow] 行单独保底:前端刷新后靠它们重建步骤
+            # 时间线与卡标题,截没了标题就退化「工作流步骤」。只取完整行
+            # (被切断的半行与 tail 开头相连,拼了反而出破碎步骤),行集合再给
+            # 4000 封顶,防不可信 stdout 刷 [workflow] 前缀把结果撑爆。
+            head = output[: -4000]
+            head = head[: head.rfind("\n") + 1]
+            head_wf = "\n".join(
+                line for line in head.splitlines() if line.startswith("[workflow] ")
+            )[:4000]
+            if head_wf:
+                tail = f"{head_wf}\n{tail}"
         if exit_code != 0:
             return ToolResult(output=f"工作流「{name}」失败 (exit {exit_code})。\n{tail}", is_error=True)
         # 有声明但没传的(非必填)参数:在结果里点名——用户口头提了要求而模型没映射
