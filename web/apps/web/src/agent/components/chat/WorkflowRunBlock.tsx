@@ -21,12 +21,15 @@ const EMPTY_MESSAGES: ChatMessage[] = []
 
 /** 工作流步骤 fork 没有真父工具调用,合成一个最小 ToolCallInfo 喂 AgentLoopBlock。
  * id 用 loopName——AgentLoopBlock 靠 info.toolCallId === toolCall.id 找回子消息,
- * 而 rebuildAgentLoops 已把工作流 loop 的 toolCallId 也设成 loopName,两边对上。 */
-function synthToolCall(loopName: string, info: AgentLoopInfo): ToolCallInfo {
+ * 而 rebuildAgentLoops 已把工作流 loop 的 toolCallId 也设成 loopName,两边对上。
+ * desc 优先用步骤组的描述(来自 wf.log 行,持久在工具结果里):fork 描述不落史,
+ * 回合一结束 rebuild 就回落「工作流步骤」,标题连同 {{ref}} 胶囊一起丢——
+ * 而 group.desc 在完成态/刷新后都还原得出来。 */
+function synthToolCall(loopName: string, info: AgentLoopInfo, desc?: string): ToolCallInfo {
   return {
     id: loopName,
     name: "Agent",
-    arguments: JSON.stringify({ description: info.description }),
+    arguments: JSON.stringify({ description: desc || info.description }),
     status: info.status === "running" ? "pending" : "done",
   }
 }
@@ -321,7 +324,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
               return (
                 <div key={group.key} className="flex flex-col gap-1">
                   <AgentLoopBlock
-                    toolCall={synthToolCall(loop.loopName, loop.info)}
+                    toolCall={synthToolCall(loop.loopName, loop.info, group.desc)}
                     sessionId={sessionId}
                     defaultExpanded
                     renderDescription={renderRefText}
