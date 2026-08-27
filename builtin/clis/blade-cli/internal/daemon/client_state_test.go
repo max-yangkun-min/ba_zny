@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -199,5 +200,45 @@ func TestTouchAliveRefreshesTheStamp(t *testing.T) {
 	refreshed, _ := readPIDInfo(daemonPIDPath(cfg))
 	if refreshed.AliveAt <= 1 {
 		t.Fatalf("存活戳没刷新：%d", refreshed.AliveAt)
+	}
+}
+
+// --backend 接受 ws://，但大文件传输走的是 net/http——拿 ws:// 发请求会报
+// unsupported protocol scheme，控制连接连得好好的、push/pull 却全挂。
+func TestHTTPBaseURLNormalizesScheme(t *testing.T) {
+	cases := map[string]string{
+		"ws://host:8020":               "http://host:8020",
+		"wss://ba.example.com":         "https://ba.example.com",
+		"http://host:8020":             "http://host:8020",
+		"https://ba.example.com":       "https://ba.example.com",
+		"http://host:8020/":            "http://host:8020",
+		"https://ba.example.com/x?y=1": "https://ba.example.com",
+	}
+	for in, want := range cases {
+		got, err := httpBaseURL(in)
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if got != want {
+			t.Fatalf("httpBaseURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// api_url 和大文件传输基址是同一个概念，必须算出同一个值。
+func TestWSURLCarriesTheSameHTTPBase(t *testing.T) {
+	for _, backend := range []string{"ws://host:8020", "https://ba.example.com/"} {
+		raw, err := buildWSURL(backend, "k", "", "", "", "m", "v")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, _ := httpBaseURL(backend)
+		if got := u.Query().Get("api_url"); got != want {
+			t.Fatalf("backend %q: api_url = %q, want %q", backend, got, want)
+		}
 	}
 }

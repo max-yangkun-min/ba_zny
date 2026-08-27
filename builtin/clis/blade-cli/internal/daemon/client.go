@@ -131,8 +131,13 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 
 	server := newClientServer(workspace, home)
 	// 大文件传输另开 HTTP 连接，地址用这里实际连通的 backend，不用服务端下发的
-	// ——反向代理后面服务端看到的是内网地址。
-	server.transferBaseURL = strings.TrimRight(cfg.Backend, "/")
+	// ——反向代理后面服务端看到的是内网地址。归一成 http(s)：--backend 可以是
+	// ws://，直接拿去发 HTTP 请求会报 unsupported protocol scheme。
+	transferBase, err := httpBaseURL(cfg.Backend)
+	if err != nil {
+		return fmt.Errorf("resolve transfer base URL: %w", err)
+	}
+	server.transferBaseURL = transferBase
 
 	client := &Client{
 		server:       server,
@@ -421,23 +426,41 @@ func (c *Client) sendJSON(v any) {
 	}
 }
 
+// httpBaseURL 把 --backend 归一成能给 net/http 用的基址。
+//
+// --backend 接受 ws:// 和 wss://（见下面 buildWSURL 的 scheme 分支），拿它直接发
+// HTTP 请求会得到 unsupported protocol scheme——控制连接连得好好的，大文件传输
+// 却全挂。路径和查询串也要去掉，否则拼端点时会串进垃圾。
+//
+// 服务端拿到的 api_url 和大文件传输的基址是同一个概念，只算这一处，别各算一遍。
+func httpBaseURL(backend string) (string, error) {
+	u, err := url.Parse(backend)
+	if err != nil {
+		return "", fmt.Errorf("parse backend URL: %w", err)
+	}
+	switch u.Scheme {
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	}
+	u.Path = ""
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
 func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID, daemonVersion string) (string, error) {
 	u, err := url.Parse(backend)
 	if err != nil {
 		return "", fmt.Errorf("parse backend URL: %w", err)
 	}
 
-	apiURL := *u
-	switch apiURL.Scheme {
-	case "ws":
-		apiURL.Scheme = "http"
-	case "wss":
-		apiURL.Scheme = "https"
+	apiBase, err := httpBaseURL(backend)
+	if err != nil {
+		return "", err
 	}
-	apiURL.Path = ""
-	apiURL.RawPath = ""
-	apiURL.RawQuery = ""
-	apiURL.Fragment = ""
 
 	switch u.Scheme {
 	case "https":
@@ -453,7 +476,7 @@ func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID, daemonV
 	u.Path = "/ws/daemon"
 	q := u.Query()
 	q.Set("key", key)
-	q.Set("api_url", apiURL.String())
+	q.Set("api_url", apiBase)
 	if workspace != "" {
 		q.Set("workspace", workspace)
 	}
