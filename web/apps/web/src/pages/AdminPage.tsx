@@ -10,8 +10,9 @@ import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft }
 import { useQuery } from "@tanstack/react-query"
 import { Redirect, useLocation, useSearch } from "wouter"
 import { SessionsConsolePage } from "./SessionsConsolePage"
+import { AnalyticsDashboard } from "@/components/admin/AnalyticsDashboard"
 
-type Section = "models" | "env" | "runtime" | "capabilities" | "sessions" | "admins"
+type Section = "models" | "env" | "runtime" | "capabilities" | "sessions" | "admins" | "analytics"
 
 const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "models", label: "模型与服务", icon: Bot },
@@ -20,6 +21,7 @@ const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "capabilities", label: "平台能力", icon: Globe },
   { id: "sessions", label: "运行会话", icon: Activity },
   { id: "admins", label: "管理员权限", icon: Users },
+  { id: "analytics", label: "埋点看板", icon: Activity },
 ]
 
 export function AdminPage() {
@@ -62,6 +64,7 @@ function SectionContent({ section }: { section: Section }) {
   if (section === "env") return <div className="mx-auto max-w-3xl p-4"><PlatformEnvPanel active /></div>
   if (section === "runtime") return <div className="mx-auto max-w-3xl p-4"><SandboxLimitsPanel /></div>
   if (section === "capabilities") return <div className="mx-auto max-w-3xl space-y-4 p-4"><WebAccessCard /><AsrCard /><SentryCard /></div>
+  if (section === "analytics") return <AnalyticsDashboard />
   return <AdminsPanel />
 }
 

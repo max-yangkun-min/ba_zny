@@ -21,6 +21,7 @@ vi.mock("@/components/settings/RuntimePanel", () => ({
 vi.mock("@/components/settings/SentryCard", () => ({ SentryCard: () => <p>Sentry DSN 配置</p> }))
 vi.mock("@/components/settings/WebAccessCard", () => ({ WebAccessCard: () => <p>联网检索配置</p> }))
 vi.mock("./SessionsConsolePage", () => ({ SessionsConsolePage: () => <p>运行会话</p> }))
+vi.mock("@/components/admin/AnalyticsDashboard", () => ({ AnalyticsDashboard: () => <p>埋点看板内容</p> }))
 vi.mock("wouter", () => ({
   Redirect: ({ to }: { to: string }) => <p>redirect:{to}</p>,
   useLocation: () => ["/admin", vi.fn()],
@@ -77,5 +78,12 @@ describe("管理员配置页面", () => {
     expect(html).not.toContain("LLM 观测")
     expect(html).not.toContain("系统信息")
     expect(html).toContain("运行会话")
+  })
+
+  it("管理员可以打开埋点看板，普通用户仍被拒绝", () => {
+    routeState.search = "tab=analytics"
+    expect(renderPage()).toContain("埋点看板内容")
+    routeState.isAdmin = false
+    expect(renderPage()).toContain("redirect:/chat")
   })
 })
