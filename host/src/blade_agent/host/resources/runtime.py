@@ -344,8 +344,12 @@ class ResourceRuntime:
                 # 后前端全靠这些行重建时间线与卡标题,不能被普通 stdout 挤出去。
                 # 超界弃尾保头——时间线缺尾可见(卡数少了),缺头是静默错排。
                 if wf_bytes <= 16 * 1024:
-                    wf_lines.append(line)
-                    wf_bytes += len(line) + 1
+                    # 与 live 事件同一 text_cap:历史存未截断原文会让刷新后的
+                    # 文本比直播时的长,同一步骤两种渲染。留 256 字节给行前缀
+                    # 与步骤 id,极端长行两侧就一致了。
+                    snippet = line if len(line) <= text_cap + 256 else line[: text_cap + 256]
+                    wf_lines.append(snippet)
+                    wf_bytes += len(snippet) + 1
                 emitted += 1
                 if parsed["event"] == "step":
                     _emit_safe(

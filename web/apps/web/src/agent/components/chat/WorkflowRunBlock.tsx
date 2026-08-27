@@ -30,7 +30,13 @@ function synthToolCall(loopName: string, info: AgentLoopInfo, desc?: string): To
     id: loopName,
     name: "Agent",
     arguments: JSON.stringify({ description: desc || info.description }),
-    status: info.status === "running" ? "pending" : "done",
+    // error/cancelled/awaiting_answer 原样透传:失败的步骤卡不能渲染成绿色完成态
+    status:
+      info.status === "running"
+        ? "pending"
+        : info.status === "error" || info.status === "cancelled" || info.status === "awaiting_answer"
+          ? info.status
+          : "done",
   }
 }
 
@@ -228,6 +234,9 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   const { groupLoops, leftoverLoops } = useMemo(() => {
     const remaining = [...stepLoops]
     const assigned = groups.map((group) => {
+      // desc 匹配也只在 agent 组里做:描述不保证唯一,command/choice 组与后面
+      // 的 agent 步骤同名时会把 loop 抢走,后面的 agent 兜底救不回来
+      if (group.stepKind !== "agent") return null
       const index = remaining.findIndex(
         (candidate) => candidate.info.description === (group.desc || group.stepId),
       )

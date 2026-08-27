@@ -176,7 +176,11 @@ export function AgentLoopBlock({
       ? "awaiting_answer"
       : toolCall.status === "pending" || loopEntry?.info.status === "running"
         ? "running"
-        : "done"
+        : toolCall.status === "error" || loopEntry?.info.status === "error"
+          ? "error"
+          : toolCall.status === "cancelled" || loopEntry?.info.status === "cancelled"
+            ? "cancelled"
+            : "done"
   const latestReasoningIndex =
     status === "running" ? findLatestReasoningMessageIndex(childMessages) : -1
   const cardStyles = getLoopCardStyles(status)
