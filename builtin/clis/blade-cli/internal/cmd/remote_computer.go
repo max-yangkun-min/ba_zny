@@ -280,7 +280,7 @@ func displayWidth(text string) int {
 func renderComputerList(data any) string {
 	list, ok := data.(computerList)
 	if !ok || len(list.Computers) == 0 {
-		return "还没有连接任何电脑。在 Blade 设置页的「运行时」里下载并连接一台，再回来运行本命令。\n"
+		return "还没有连接任何电脑。在 Blade 设置页的「设备与连接」里下载并连接一台，再回来运行本命令。\n"
 	}
 	rows := append([]computer(nil), list.Computers...)
 	// 能用的排前面，其次在线的，最后按名字——一眼先看到手边有什么。

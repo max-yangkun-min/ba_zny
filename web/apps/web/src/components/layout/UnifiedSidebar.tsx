@@ -233,12 +233,12 @@ export function UnifiedSidebar({
               <Link href="/scheduled" className={railButtonClass} title="定时任务" aria-label="定时任务">
                 <CalendarClock size={16} aria-hidden="true" />
               </Link>
-              {isAdmin ? (
-                <a href="/admin" target="_blank" rel="noreferrer" className={railButtonClass} title="管理配置" aria-label="管理配置">
-                  <ShieldCheck size={16} aria-hidden="true" />
-                </a>
-              ) : null}
             </>
+          ) : null}
+          {isAdmin ? (
+            <a href="/admin" target="_blank" rel="noreferrer" className={railButtonClass} title="管理员配置（仅管理员可见）" aria-label="管理员配置（仅管理员可见）">
+              <ShieldCheck size={16} aria-hidden="true" />
+            </a>
           ) : null}
         </div>
         <div className="my-3 w-full border-t border-sidebar-border" aria-hidden="true" />
@@ -413,17 +413,6 @@ export function UnifiedSidebar({
               <Code2 size={18} aria-hidden="true" />
               <span>软件工厂</span>
             </Link>
-            {isAdmin ? (
-              <a
-                href="/admin"
-                target="_blank"
-                rel="noreferrer"
-                className={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]")}
-              >
-                <ShieldCheck size={18} aria-hidden="true" />
-                <span>管理配置</span>
-              </a>
-            ) : null}
             <Link
               href="/scheduled"
               className={cn(
@@ -438,6 +427,20 @@ export function UnifiedSidebar({
               <span>定时任务</span>
             </Link>
           </>
+        ) : null}
+        {isAdmin ? (
+          <a
+            href="/admin"
+            target="_blank"
+            rel="noreferrer"
+            className={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]")}
+          >
+            <ShieldCheck size={18} aria-hidden="true" />
+            <span>管理员配置</span>
+            <span className="ml-auto rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+              仅管理员可见
+            </span>
+          </a>
         ) : null}
       </nav>
 

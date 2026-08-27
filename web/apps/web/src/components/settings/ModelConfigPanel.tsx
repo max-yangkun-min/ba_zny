@@ -260,7 +260,7 @@ export function runtimeProvidersFromCollection(
   ]
 }
 
-export function ModelConfigPanel({ active = true }: { active?: boolean }) {
+export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { active?: boolean; compactAtAdmin?: boolean }) {
   const queryClient = useQueryClient()
   const loadedSelectionRef = useRef<string | null | undefined>(undefined)
   const [selectedId, setSelectedId] = useState<string | null | undefined>()
@@ -316,7 +316,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
     panel: ResizablePanel,
     event: ReactPointerEvent<HTMLDivElement>,
   ) => {
-    if (window.innerWidth <= 1120) return
+    if (window.innerWidth <= (compactAtAdmin ? 1360 : 1120)) return
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
     panelResizeCleanupRef.current?.()
@@ -963,7 +963,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
   return (
     <div className="relative isolate min-h-[calc(100vh-3rem)] bg-[hsl(var(--muted)/0.28)]">
       <div
-        className="grid h-[calc(100vh-3rem)] grid-cols-[var(--model-catalog-width)_6px_minmax(420px,1fr)_6px_var(--model-inspector-width)] max-[1120px]:h-auto max-[1120px]:grid-cols-[270px_minmax(0,1fr)] max-[760px]:grid-cols-1"
+        className={`grid h-[calc(100vh-3rem)] grid-cols-[var(--model-catalog-width)_6px_minmax(420px,1fr)_6px_var(--model-inspector-width)] ${compactAtAdmin ? "max-[1360px]:h-auto max-[1360px]:grid-cols-[270px_minmax(0,1fr)] max-[1000px]:grid-cols-1" : "max-[1120px]:h-auto max-[1120px]:grid-cols-[270px_minmax(0,1fr)] max-[760px]:grid-cols-1"}`}
         style={
           {
             "--model-catalog-width": `${panelWidths.catalog}px`,
@@ -971,7 +971,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
           } as CSSProperties
         }
       >
-        <aside className="flex min-h-0 flex-col border-r border-[hsl(var(--border))] bg-[hsl(var(--background))] max-[760px]:max-h-[46vh] max-[760px]:border-b max-[760px]:border-r-0">
+        <aside className={`flex min-h-0 flex-col border-r border-[hsl(var(--border))] bg-[hsl(var(--background))] ${compactAtAdmin ? "max-[1000px]:max-h-[46vh] max-[1000px]:border-b max-[1000px]:border-r-0" : "max-[760px]:max-h-[46vh] max-[760px]:border-b max-[760px]:border-r-0"}`}>
           <div className="relative p-3 pb-0">
             <button
               type="button"
@@ -1182,6 +1182,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
 
         <PanelWidthHandle
           label="调整模型目录宽度"
+          compactAtAdmin={compactAtAdmin}
           active={resizingPanel === "catalog"}
           onPointerDown={(event) => beginPanelResize("catalog", event)}
           onKeyDown={(event) => handlePanelResizeKey("catalog", event)}
@@ -1441,12 +1442,13 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
 
         <PanelWidthHandle
           label="调整结果面板宽度"
+          compactAtAdmin={compactAtAdmin}
           active={resizingPanel === "inspector"}
           onPointerDown={(event) => beginPanelResize("inspector", event)}
           onKeyDown={(event) => handlePanelResizeKey("inspector", event)}
         />
 
-        <aside className="min-w-0 overflow-y-auto border-l border-[hsl(var(--border))] bg-[hsl(var(--background))] max-[1120px]:col-span-2 max-[1120px]:border-l-0 max-[1120px]:border-t max-[760px]:col-span-1">
+        <aside className={`min-w-0 overflow-y-auto border-l border-[hsl(var(--border))] bg-[hsl(var(--background))] ${compactAtAdmin ? "max-[1360px]:col-span-2 max-[1360px]:border-l-0 max-[1360px]:border-t max-[1000px]:col-span-1" : "max-[1120px]:col-span-2 max-[1120px]:border-l-0 max-[1120px]:border-t max-[760px]:col-span-1"}`}>
           <div className="sticky top-0">
             <div className="border-b border-[hsl(var(--border))] p-4">
               <div className="flex rounded-xl bg-[hsl(var(--muted))] p-1">
@@ -1596,11 +1598,13 @@ function PanelWidthHandle({
   active,
   onPointerDown,
   onKeyDown,
+  compactAtAdmin,
 }: {
   label: string
   active: boolean
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void
+  compactAtAdmin?: boolean
 }) {
   return (
     <div
@@ -1613,7 +1617,7 @@ function PanelWidthHandle({
       onKeyDown={onKeyDown}
       data-active={active ? "true" : undefined}
       style={{ cursor: "ew-resize" }}
-      className="resize-line-edge z-10 border-0 bg-transparent p-0 outline-none max-[1120px]:hidden"
+      className={`resize-line-edge z-10 border-0 bg-transparent p-0 outline-none ${compactAtAdmin ? "max-[1360px]:hidden" : "max-[1120px]:hidden"}`}
     />
   )
 }

@@ -1,7 +1,6 @@
 import {
   envBucketsApi,
   skillsApi,
-  useAuthStore,
   type EnvBucket,
 } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -14,7 +13,6 @@ import { SkillCombobox } from "./SkillCombobox"
 
 interface EnvBucketsPanelProps {
   active: boolean
-  adminOnly?: boolean
 }
 
 type Section = "platform" | "user"
@@ -23,30 +21,33 @@ const USER_BUCKETS_QUERY_KEY = ["env-buckets"] as const
 const PLATFORM_ENV_QUERY_KEY = ["platform-env"] as const
 const SKILLS_LIST_QUERY_KEY = ["skills-list"] as const
 
-export function EnvBucketsPanel({ active, adminOnly = false }: EnvBucketsPanelProps) {
-  const isAdmin = useAuthStore((s) => s.user?.is_admin ?? false)
-  const [section, setSection] = useState<Section>(adminOnly ? "platform" : "user")
+/** Ordinary settings: read-only platform defaults and editable personal overrides. */
+export function EnvBucketsPanel({ active }: EnvBucketsPanelProps) {
+  const [section, setSection] = useState<Section>("user")
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex shrink-0 items-center gap-1 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-3">
         <SegmentButton
-          label="平台"
+          label="平台默认值"
           active={section === "platform"}
           onClick={() => setSection("platform")}
         />
-        {!adminOnly ? <SegmentButton label="我的" active={section === "user"} onClick={() => setSection("user")} /> : null}
+        <SegmentButton label="我的" active={section === "user"} onClick={() => setSection("user")} />
       </div>
-
       <div className="flex flex-1 flex-col overflow-hidden">
-        {section === "platform" &&
-          (isAdmin ? (
-            <PlatformBucketEditor active={active} />
-          ) : (
-            <PlatformReadonlyView active={active} />
-          ))}
-        {section === "user" && <UserPanel active={active} />}
+        {section === "platform" ? <PlatformReadonlyView active={active} /> : null}
+        {section === "user" ? <UserPanel active={active} /> : null}
       </div>
+    </div>
+  )
+}
+
+/** Platform-wide environment variables owned by the administrator page. */
+export function PlatformEnvPanel({ active }: EnvBucketsPanelProps) {
+  return (
+    <div className="flex h-full flex-col">
+      <PlatformBucketEditor active={active} />
     </div>
   )
 }
@@ -83,8 +84,6 @@ function Hint({ children }: { children: React.ReactNode }) {
   )
 }
 
-// admin 视角：可编辑平台桶；同名 key 已被某用户的 user.global 覆盖时不直接知道
-// （平台是全用户共享的，没法跟某个具体用户对比）。因此这里只能给一个静态提示。
 function PlatformBucketEditor({ active }: { active: boolean }) {
   const queryClient = useQueryClient()
   const query = useQuery({
@@ -92,16 +91,6 @@ function PlatformBucketEditor({ active }: { active: boolean }) {
     queryFn: envBucketsApi.getPlatformEnv,
     enabled: active,
   })
-  const userGlobalQuery = useQuery({
-    queryKey: USER_BUCKETS_QUERY_KEY,
-    queryFn: envBucketsApi.listEnvBuckets,
-    enabled: active,
-  })
-  const userGlobalEnv = useMemo(() => {
-    const bucket = userGlobalQuery.data?.find((b) => b.bucket === "global")
-    return bucket?.env ?? {}
-  }, [userGlobalQuery.data])
-
   const mutation = useMutation({
     mutationFn: (env: Record<string, string>) => envBucketsApi.setPlatformEnv(env),
     onSuccess: () => {
@@ -124,14 +113,12 @@ function PlatformBucketEditor({ active }: { active: boolean }) {
         isLoading={query.isLoading}
         isSaving={mutation.isPending}
         onSave={(env) => mutation.mutate(env)}
-        overriddenBy={userGlobalEnv}
         emptyHint="还没有平台环境变量。"
       />
     </div>
   )
 }
 
-// 非 admin 用户看到的「平台」面板：只读视图，所有用户共享。
 function PlatformReadonlyView({ active }: { active: boolean }) {
   const query = useQuery({
     queryKey: ["platform-env-readonly"],
@@ -142,7 +129,7 @@ function PlatformReadonlyView({ active }: { active: boolean }) {
   return (
     <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
       <Hint>
-        平台默认值，所有用户共享，由管理员配置。想覆盖某个值，请到「我的」配同名 key。
+        平台默认值由管理员配置，对所有用户生效。你可以在「我的」中用同名变量覆盖默认值。
       </Hint>
       <EnvBucketEditor
         env={query.data?.env ?? {}}

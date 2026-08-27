@@ -292,7 +292,7 @@ func renderBrowserStatus(data any) string {
 	var b strings.Builder
 	if !resp.Online {
 		b.WriteString("浏览器插件：未连接\n")
-		b.WriteString("请提示用户安装 Blade 浏览器插件（设置页「高级」区域下载），并在插件中填入 API key 连接。\n")
+		b.WriteString("请提示用户安装 Blade 浏览器插件（设置页「设备与连接」区域下载），并在插件中填入 API key 连接。\n")
 		return b.String()
 	}
 	fmt.Fprintf(&b, "浏览器插件：已连接（%d 个实例）\n", len(resp.Clients))

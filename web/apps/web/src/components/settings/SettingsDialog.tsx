@@ -9,9 +9,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Check,
-  Bot,
   Copy,
-  Download,
   ExternalLink,
   KeyRound,
   Loader2,
@@ -30,20 +28,17 @@ import { useLocation } from "wouter"
 import { useRenderModeStore } from "@/stores/render-mode-store"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
-import { AsrCard } from "./AsrCard"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
 import { RuntimePanel } from "./RuntimePanel"
 import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
-import { SentryCard } from "./SentryCard"
-import { WebAccessCard } from "./WebAccessCard"
 
 export type SettingsTab =
   | "general"
   | "profile"
-  | "api-keys"
-  | "env-buckets"
-  | "advanced"
   | "runtime"
+  | "env-buckets"
+  | "api-keys"
+  | "advanced"
 
 interface SettingsDialogProps {
   open: boolean
@@ -62,15 +57,17 @@ export function SettingsDialog({
   const browserUrl = useConfigStore((state) => state.browserUrl)
   const saveConfig = useConfigStore((state) => state.saveConfig)
   const configLoading = useConfigStore((state) => state.loading)
-  const isAdmin = useAuthStore((state) => state.user?.is_admin ?? false)
   const userId = useAuthStore((state) => state.user?.id ?? "")
   const [, navigate] = useLocation()
+  const currentRenderMode = useRenderModeStore((state) => state.renderMode)
+  const setRenderMode = useRenderModeStore((state) => state.setRenderMode)
 
   const [tab, setTab] = useState<SettingsTab>("general")
   const [backendUrlDraft, setBackendUrlDraft] = useState("")
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
   const [currentSessionMemoryEnabled, setCurrentSessionMemoryEnabled] = useState(true)
+  const [renderModeDraft, setRenderModeDraft] = useState(currentRenderMode)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [resettingComputer, setResettingComputer] = useState(false)
@@ -84,32 +81,43 @@ export function SettingsDialog({
     if (!open) return
     setBackendUrlDraft(backendUrl)
     setBrowserUrlDraft(browserUrl)
+    setRenderModeDraft(currentRenderMode)
     setCurrentSessionMemoryEnabled(sessionMemoryEnabled !== false)
     void userPreferencesApi
       .getUserPreference("memory.enabled")
       .then((value) => setMemoryDefaultEnabled(value !== "false"))
-  }, [open, backendUrl, browserUrl, sessionMemoryEnabled])
+  }, [open, backendUrl, browserUrl, currentRenderMode, sessionMemoryEnabled])
 
-  const handleSaveConfig = async () => {
+  const handleSavePreferences = async () => {
     setIsSavingConfig(true)
     try {
       await saveConfig({
-        backendUrl: backendUrlDraft.trim(),
+        backendUrl,
         browserUrl: browserUrlDraft.trim(),
       })
+      // 显示模式只写入浏览器本地状态，不应被服务端偏好保存失败阻塞。
+      setRenderMode(renderModeDraft)
       await userPreferencesApi.setUserPreference(
         "memory.enabled",
         memoryDefaultEnabled ? "true" : "false",
       )
       if (sessionId && currentSessionMemoryEnabled !== (sessionMemoryEnabled !== false)) {
-        const result = await sessionsApi.updateSessionMemory(
-          sessionId,
-          currentSessionMemoryEnabled,
-        )
-        useSessionStore
-          .getState()
-          .patchSession(sessionId, { memory_enabled: result.memory_enabled })
+        const result = await sessionsApi.updateSessionMemory(sessionId, currentSessionMemoryEnabled)
+        useSessionStore.getState().patchSession(sessionId, { memory_enabled: result.memory_enabled })
       }
+      onOpenChange(false)
+    } finally {
+      setIsSavingConfig(false)
+    }
+  }
+
+  const handleSaveServiceAddress = async () => {
+    setIsSavingConfig(true)
+    try {
+      await saveConfig({
+        backendUrl: backendUrlDraft.trim(),
+        browserUrl,
+      })
       onOpenChange(false)
     } finally {
       setIsSavingConfig(false)
@@ -136,10 +144,10 @@ export function SettingsDialog({
     try {
       await userPreferencesApi.restartSandbox()
       await queryClient.invalidateQueries({ queryKey: ["computer-upgrade-status"] })
-      toast.success("沙盒已重启，用户文件已保留；如升级镜像请重新登录浏览器")
+      toast.success("云电脑已重启，用户文件已保留；如已升级系统请重新登录浏览器")
       setRestartSandboxConfirmOpen(false)
     } catch (error) {
-      toast.error(await getComputerActionErrorMessage(error, "重启沙盒失败"))
+      toast.error(await getComputerActionErrorMessage(error, "重启云电脑失败"))
     } finally {
       setRestartingSandbox(false)
     }
@@ -193,7 +201,7 @@ export function SettingsDialog({
           <nav className="flex w-full shrink-0 gap-0.5 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 sm:w-44 sm:flex-col sm:overflow-x-visible sm:border-b-0 sm:border-r">
             <TabButton
               icon={<Settings size={13} />}
-              label="通用"
+              label="偏好"
               active={tab === "general"}
               onClick={() => setTab("general")}
             />
@@ -204,10 +212,10 @@ export function SettingsDialog({
               onClick={() => setTab("profile")}
             />
             <TabButton
-              icon={<KeyRound size={13} />}
-              label="API Keys"
-              active={tab === "api-keys"}
-              onClick={() => setTab("api-keys")}
+              icon={<Monitor size={13} />}
+              label="设备与连接"
+              active={tab === "runtime"}
+              onClick={() => setTab("runtime")}
             />
             <TabButton
               icon={<Variable size={13} />}
@@ -216,51 +224,38 @@ export function SettingsDialog({
               onClick={() => setTab("env-buckets")}
             />
             <TabButton
-              icon={<Wrench size={13} />}
-              label="高级"
-              active={tab === "advanced"}
-              onClick={() => setTab("advanced")}
+              icon={<KeyRound size={13} />}
+              label="API Keys"
+              active={tab === "api-keys"}
+              onClick={() => setTab("api-keys")}
             />
             <TabButton
-              icon={<Monitor size={13} />}
-              label="运行时"
-              active={tab === "runtime"}
-              onClick={() => setTab("runtime")}
+              icon={<Wrench size={13} />}
+              label="关于"
+              active={tab === "advanced"}
+              onClick={() => setTab("advanced")}
             />
           </nav>
 
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {tab === "general" && (
               <GeneralPanel
-                backendUrlDraft={backendUrlDraft}
-                setBackendUrlDraft={setBackendUrlDraft}
                 browserUrlDraft={browserUrlDraft}
                 setBrowserUrlDraft={setBrowserUrlDraft}
                 memoryDefaultEnabled={memoryDefaultEnabled}
                 setMemoryDefaultEnabled={setMemoryDefaultEnabled}
+                renderModeDraft={renderModeDraft}
+                setRenderModeDraft={setRenderModeDraft}
                 currentSessionMemoryEnabled={currentSessionMemoryEnabled}
                 setCurrentSessionMemoryEnabled={setCurrentSessionMemoryEnabled}
                 sessionId={sessionId ?? null}
                 isSavingConfig={isSavingConfig}
                 configLoading={configLoading}
-                resettingComputer={resettingComputer}
-                restartingSandbox={restartingSandbox}
-                upgradingComputer={upgradeMutation.isPending}
-                onSave={() => void handleSaveConfig()}
+                onSave={() => void handleSavePreferences()}
                 onCancel={() => onOpenChange(false)}
-                onRequestResetComputer={() => setResetConfirmOpen(true)}
-                onRequestRestartSandbox={() => setRestartSandboxConfirmOpen(true)}
-                onRequestUpgradeComputer={(targetVersion) => {
-                  setUpgradeTargetVersion(targetVersion)
-                  setUpgradeConfirmOpen(true)
-                }}
-                onEnterPressed={() => void handleSaveConfig()}
+                onEnterPressed={() => void handleSavePreferences()}
                 onEscPressed={() => {
                   if (!isSavingConfig) onOpenChange(false)
-                }}
-                onOpenSessionManagement={() => {
-                  onOpenChange(false)
-                  navigate("/sessions")
                 }}
               />
             )}
@@ -270,16 +265,32 @@ export function SettingsDialog({
             {tab === "api-keys" && <ApiKeysPanel active={tab === "api-keys"} />}
             {tab === "env-buckets" && <EnvBucketsPanel active={tab === "env-buckets"} />}
             {tab === "runtime" && (
-              <RuntimePanel backendUrl={backendUrlDraft} />
+              <RuntimePanel backendUrl={backendUrl}>
+                <ComputerMaintenancePanel
+                  configLoading={configLoading}
+                  isSavingConfig={isSavingConfig}
+                  resettingComputer={resettingComputer}
+                  restartingSandbox={restartingSandbox}
+                  upgradingComputer={upgradeMutation.isPending}
+                  onRequestResetComputer={() => setResetConfirmOpen(true)}
+                  onRequestRestartSandbox={() => setRestartSandboxConfirmOpen(true)}
+                onRequestUpgradeComputer={(targetVersion) => {
+                    setUpgradeTargetVersion(targetVersion)
+                    setUpgradeConfirmOpen(true)
+                  }}
+                />
+                <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2"><div><div className="text-sm">会话控制台</div><div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">查看和停止当前账号的运行会话</div></div><button type="button" onClick={() => { onOpenChange(false); navigate("/sessions") }} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs"><ExternalLink size={13} />打开</button></div>
+                <ConnectionPanel
+                  backendUrlDraft={backendUrlDraft}
+                  setBackendUrlDraft={setBackendUrlDraft}
+                  configLoading={configLoading}
+                  isSavingConfig={isSavingConfig}
+                  onSave={() => void handleSaveServiceAddress()}
+                />
+              </RuntimePanel>
             )}
             {tab === "advanced" && (
-              <AdvancedPanel
-                isAdmin={isAdmin}
-                onOpenModelService={() => {
-                  onOpenChange(false)
-                  navigate("/settings/model-service")
-                }}
-              />
+              <AdvancedPanel />
             )}
           </div>
         </div>
@@ -483,14 +494,14 @@ function RestartSandboxConfirmDialog({
       >
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
           <RotateCcw size={16} className="text-[hsl(var(--primary))]" />
-          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">重启沙盒</h3>
+          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">重启云电脑</h3>
         </div>
         <div className="space-y-2 px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
-          <p>重启会中断正在运行的进程；如果有更新的沙盒镜像，会自动使用新版本。</p>
+          <p>重启会中断正在运行的进程；如果有可用的系统更新，会自动使用新版本。</p>
           <p>用户文件和产品登录状态会保留；重启当前镜像时已安装工具也会保留。</p>
           <p>如果切换到更新的镜像，写在旧容器层里的系统级软件需要重新安装。</p>
           <p>浏览器登录态默认不持久化；切换到更新镜像后需要重新登录。</p>
-          <p>确定重启沙盒吗？</p>
+          <p>确定重启云电脑吗？</p>
         </div>
         <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
           <button type="button" onClick={onCancel} disabled={restarting} className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50">取消</button>
@@ -532,67 +543,41 @@ function TabButton({
 }
 
 interface GeneralPanelProps {
-  backendUrlDraft: string
-  setBackendUrlDraft: (value: string) => void
   browserUrlDraft: string
   setBrowserUrlDraft: (value: string) => void
   memoryDefaultEnabled: boolean
   setMemoryDefaultEnabled: (value: boolean) => void
+  renderModeDraft: "developer" | "normal" | "lite"
+  setRenderModeDraft: (value: "developer" | "normal" | "lite") => void
   currentSessionMemoryEnabled: boolean
   setCurrentSessionMemoryEnabled: (value: boolean) => void
   sessionId: string | null
   isSavingConfig: boolean
   configLoading: boolean
-  resettingComputer: boolean
-  restartingSandbox: boolean
-  upgradingComputer: boolean
   onSave: () => void
   onCancel: () => void
-  onRequestResetComputer: () => void
-  onRequestRestartSandbox: () => void
-  onRequestUpgradeComputer: (targetVersion: string | null) => void
   onEnterPressed: () => void
   onEscPressed: () => void
-  onOpenSessionManagement: () => void
 }
 
 function GeneralPanel(props: GeneralPanelProps) {
   const {
-    backendUrlDraft,
-    setBackendUrlDraft,
     browserUrlDraft,
     setBrowserUrlDraft,
     memoryDefaultEnabled,
     setMemoryDefaultEnabled,
+    renderModeDraft,
+    setRenderModeDraft,
     currentSessionMemoryEnabled,
     setCurrentSessionMemoryEnabled,
     sessionId,
     isSavingConfig,
     configLoading,
-    resettingComputer,
-    restartingSandbox,
-    upgradingComputer,
     onSave,
     onCancel,
-    onRequestResetComputer,
-    onRequestRestartSandbox,
-    onRequestUpgradeComputer,
     onEnterPressed,
     onEscPressed,
-    onOpenSessionManagement,
   } = props
-
-  const upgradeStatusQuery = useQuery({
-    queryKey: ["computer-upgrade-status"],
-    queryFn: () => userPreferencesApi.getComputerUpgradeStatus(),
-  })
-
-  const upgradeStatus = upgradeStatusQuery.data
-  const upgradeAvailable = upgradeStatus?.upgrade_available === true
-  const upgradeDescription = upgradeStatusQuery.isLoading
-    ? "正在检查可用升级。"
-    : getComputerUpgradeDescription(upgradeStatus)
-
   const handleKey = (event: React.KeyboardEvent) => {
     if (event.key === "Enter") {
       event.preventDefault()
@@ -607,30 +592,6 @@ function GeneralPanel(props: GeneralPanelProps) {
   return (
     <>
       <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-        <div className="space-y-2">
-          <label
-            htmlFor="backend-url-input"
-            className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
-          >
-            后端 URL
-          </label>
-          <input
-            id="backend-url-input"
-            type="url"
-            autoComplete="off"
-            spellCheck={false}
-            value={backendUrlDraft}
-            onChange={(event) => setBackendUrlDraft(event.target.value)}
-            onKeyDown={handleKey}
-            placeholder="http://localhost:8020"
-            disabled={configLoading || isSavingConfig}
-            className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
-          />
-          <div className="text-xs text-[hsl(var(--muted-foreground))]">
-            留空时使用当前站点地址
-          </div>
-        </div>
-
         <div className="space-y-2">
           <label
             htmlFor="browser-url-input"
@@ -665,90 +626,15 @@ function GeneralPanel(props: GeneralPanelProps) {
             className="h-4 w-4 rounded border-[hsl(var(--border))]"
           />
         </label>
-        {sessionId && (
+
+        {sessionId ? (
           <label className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
             <span className="text-sm text-[hsl(var(--foreground))]">当前会话使用记忆</span>
-            <input
-              type="checkbox"
-              checked={currentSessionMemoryEnabled}
-              onChange={(event) => setCurrentSessionMemoryEnabled(event.target.checked)}
-              disabled={configLoading || isSavingConfig}
-              className="h-4 w-4 rounded border-[hsl(var(--border))]"
-            />
+            <input type="checkbox" checked={currentSessionMemoryEnabled} onChange={(event) => setCurrentSessionMemoryEnabled(event.target.checked)} disabled={configLoading || isSavingConfig} className="h-4 w-4 rounded border-[hsl(var(--border))]" />
           </label>
-        )}
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
-          <div className="min-w-0">
-            <div className="text-sm text-[hsl(var(--foreground))]">后台会话管理</div>
-            <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-              查看、进入和停止正在运行的会话。
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenSessionManagement}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
-          >
-            <ExternalLink size={13} />
-            打开
-          </button>
-        </div>
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--destructive))/0.35] bg-[hsl(var(--card))] px-3 py-2">
-          <div className="min-w-0">
-            <div className="text-sm text-[hsl(var(--foreground))]">重置持久环境</div>
-            <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-              清空已装工具、登录状态和个人文件。
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onRequestResetComputer}
-            disabled={configLoading || isSavingConfig || resettingComputer}
-            className="shrink-0 rounded-md border border-[hsl(var(--destructive))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            重置
-          </button>
-        </div>
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--primary))/0.35] bg-[hsl(var(--card))] px-3 py-2">
-          <div className="min-w-0">
-            <div className="text-sm text-[hsl(var(--foreground))]">重启沙盒</div>
-            <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-              中断正在运行的进程；保留个人文件和登录状态，当前镜像重启会保留已装工具，有新镜像时自动升级。
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onRequestRestartSandbox}
-            disabled={configLoading || isSavingConfig || restartingSandbox}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--primary))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {restartingSandbox ? <Loader2 size={13} className="animate-spin" /> : null}
-            重启
-          </button>
-        </div>
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--primary))/0.35] bg-[hsl(var(--card))] px-3 py-2">
-          <div className="min-w-0">
-            <div className="text-sm text-[hsl(var(--foreground))]">升级系统</div>
-            <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-              {upgradeDescription}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onRequestUpgradeComputer(upgradeStatus?.target_version ?? null)}
-            disabled={
-              configLoading ||
-              isSavingConfig ||
-              upgradingComputer ||
-              upgradeStatusQuery.isLoading ||
-              !upgradeAvailable
-            }
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--primary))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {upgradingComputer ? <Loader2 size={13} className="animate-spin" /> : null}
-            升级
-          </button>
-        </div>
+        ) : null}
+
+        <DisplayModeSettings renderMode={renderModeDraft} setRenderMode={setRenderModeDraft} />
 
       </div>
 
@@ -795,6 +681,158 @@ function getComputerUpgradeDescription(
   }
 }
 
+function DisplayModeSettings({
+  renderMode,
+  setRenderMode,
+}: {
+  renderMode: "developer" | "normal" | "lite"
+  setRenderMode: (mode: "developer" | "normal" | "lite") => void
+}) {
+  const options = [
+    {
+      value: "developer" as const,
+      title: "开发者",
+      description: "按轮次查看实际进入模型的提示词块、上下文、工具调用和结果。",
+    },
+    {
+      value: "normal" as const,
+      title: "常规",
+      description: "显示完整的聊天工作台，包括工具步骤、思考过程、计划和对话细节。",
+    },
+    {
+      value: "lite" as const,
+      title: "精简",
+      description: "只显示消息文字、最终成果和推荐内容，更省电流畅。文件和浏览器仍可查看。",
+    },
+  ]
+
+  return (
+    <div className="space-y-2">
+      <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
+        显示模式
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            onClick={() => setRenderMode(option.value)}
+            aria-pressed={renderMode === option.value}
+            className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
+              renderMode === option.value
+                ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary)/0.08)]"
+                : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:bg-[hsl(var(--accent))]"
+            }`}
+          >
+            <div className="text-sm font-medium text-[hsl(var(--foreground))]">
+              {option.title}
+            </div>
+            <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+              {option.description}
+            </div>
+          </button>
+        ))}
+      </div>
+      <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
+        选择会保存在当前浏览器。
+      </p>
+    </div>
+  )
+}
+
+function ComputerMaintenancePanel({
+  configLoading,
+  isSavingConfig,
+  resettingComputer,
+  restartingSandbox,
+  upgradingComputer,
+  onRequestResetComputer,
+  onRequestRestartSandbox,
+  onRequestUpgradeComputer,
+}: {
+  configLoading: boolean
+  isSavingConfig: boolean
+  resettingComputer: boolean
+  restartingSandbox: boolean
+  upgradingComputer: boolean
+  onRequestResetComputer: () => void
+  onRequestRestartSandbox: () => void
+  onRequestUpgradeComputer: (targetVersion: string | null) => void
+}) {
+  const upgradeStatusQuery = useQuery({
+    queryKey: ["computer-upgrade-status"],
+    queryFn: () => userPreferencesApi.getComputerUpgradeStatus(),
+  })
+  const upgradeStatus = upgradeStatusQuery.data
+  const upgradeDescription = upgradeStatusQuery.isLoading
+    ? "正在检查可用升级。"
+    : getComputerUpgradeDescription(upgradeStatus)
+
+  return (
+    <div className="space-y-2">
+      <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
+        云电脑维护
+      </div>
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--primary))/0.35] bg-[hsl(var(--card))] px-3 py-2">
+        <div className="min-w-0">
+          <div className="text-sm text-[hsl(var(--foreground))]">重启云电脑</div>
+          <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            中断正在运行的进程；保留个人文件和登录状态，有新镜像时自动升级。
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onRequestRestartSandbox}
+          disabled={configLoading || isSavingConfig || restartingSandbox}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--primary))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {restartingSandbox ? <Loader2 size={13} className="animate-spin" /> : null}
+          重启
+        </button>
+      </div>
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--primary))/0.35] bg-[hsl(var(--card))] px-3 py-2">
+        <div className="min-w-0">
+          <div className="text-sm text-[hsl(var(--foreground))]">升级云电脑</div>
+          <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            {upgradeDescription}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onRequestUpgradeComputer(upgradeStatus?.target_version ?? null)}
+          disabled={
+            configLoading ||
+            isSavingConfig ||
+            upgradingComputer ||
+            upgradeStatusQuery.isLoading ||
+            upgradeStatus?.upgrade_available !== true
+          }
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--primary))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {upgradingComputer ? <Loader2 size={13} className="animate-spin" /> : null}
+          升级
+        </button>
+      </div>
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--destructive))/0.35] bg-[hsl(var(--card))] px-3 py-2">
+        <div className="min-w-0">
+          <div className="text-sm text-[hsl(var(--foreground))]">重置云电脑</div>
+          <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            清空已装工具、登录状态和个人文件，此操作无法恢复。
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onRequestResetComputer}
+          disabled={configLoading || isSavingConfig || resettingComputer}
+          className="shrink-0 rounded-md border border-[hsl(var(--destructive))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          重置
+        </button>
+      </div>
+    </div>
+  )
+}
+
 interface SystemInfoResponse {
   python_version: string
   platform: string
@@ -812,6 +850,46 @@ interface SystemInfoResponse {
     }>
   }>
   startup_env: Record<string, string>
+}
+
+function ConnectionPanel({
+  backendUrlDraft,
+  setBackendUrlDraft,
+  configLoading,
+  isSavingConfig,
+  onSave,
+}: {
+  backendUrlDraft: string
+  setBackendUrlDraft: (value: string) => void
+  configLoading: boolean
+  isSavingConfig: boolean
+  onSave: () => void
+}) {
+  return (
+    <div className="mt-4 space-y-3">
+      <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">服务连接与浏览器</div>
+      <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
+        <label htmlFor="backend-url-input" className="block text-sm">Blade Agent 服务地址</label>
+        <div className="mt-2 flex gap-2">
+          <input id="backend-url-input" type="url" value={backendUrlDraft} onChange={(event) => setBackendUrlDraft(event.target.value)} placeholder="http://localhost:8020" disabled={configLoading || isSavingConfig} className="min-w-0 flex-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm" />
+          <button type="button" onClick={onSave} disabled={configLoading || isSavingConfig} className="shrink-0 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))]">保存</button>
+        </div>
+        <div className="mt-1.5 text-xs text-[hsl(var(--muted-foreground))]">仅在连接独立部署的 Blade Agent 服务时填写；留空使用当前站点。</div>
+      </div>
+      <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-sm">Blade Browser Agent</div>
+            <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">连接并操作你的浏览器</div>
+          </div>
+          <a href="/api/browser/extension.zip" download className="shrink-0 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs">下载插件</a>
+        </div>
+        <div className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+          下载后解压，在 Chrome 打开 <code>chrome://extensions</code>，开启“开发者模式”，选择“加载已解压的扩展程序”，再在插件中填入本站地址和 API key。
+        </div>
+      </div>
+    </div>
+  )
 }
 
 function formatSystemInfoText(info: SystemInfoResponse): string {
@@ -860,16 +938,8 @@ function formatSystemInfoText(info: SystemInfoResponse): string {
   return lines.join("\n")
 }
 
-function AdvancedPanel({
-  isAdmin,
-  onOpenModelService,
-}: {
-  isAdmin: boolean
-  onOpenModelService: () => void
-}) {
+function AdvancedPanel() {
   const [copied, setCopied] = useState(false)
-  const renderMode = useRenderModeStore((state) => state.renderMode)
-  const setRenderMode = useRenderModeStore((state) => state.setRenderMode)
 
   const { data: systemInfo, isLoading } = useQuery<SystemInfoResponse>({
     queryKey: ["system-info"],
@@ -889,82 +959,11 @@ function AdvancedPanel({
 
   return (
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-      <div className="space-y-2">
-        <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
-          显示模式
-        </div>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {([
-            {
-              value: "developer" as const,
-              title: "开发者",
-              description: "按轮次查看实际进入模型的提示词块、上下文、工具调用和结果。",
-            },
-            {
-              value: "normal" as const,
-              title: "常规",
-              description: "显示完整的聊天工作台，包括工具步骤、思考过程、计划和对话细节。",
-            },
-            {
-              value: "lite" as const,
-              title: "精简",
-              description: "对话只显示消息文字、最终成果和推荐内容，更省电流畅。文件和浏览器仍可查看。",
-            },
-          ]).map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => setRenderMode(option.value)}
-              aria-pressed={renderMode === option.value}
-              className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                renderMode === option.value
-                  ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary)/0.08)]"
-                  : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:bg-[hsl(var(--accent))]"
-              }`}
-            >
-              <div className="text-sm font-medium text-[hsl(var(--foreground))]">
-                {option.title}
-              </div>
-              <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-                {option.description}
-              </div>
-            </button>
-          ))}
-        </div>
-        <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
-          选择会保存在当前浏览器；也可通过 URL 的 ?render_mode=developer、normal 或 lite 临时切换。
-        </p>
-      </div>
-
       {/* 工具 */}
       <div className="space-y-2">
         <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
           工具
         </div>
-        {isAdmin ? (
-          <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <Bot size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
-              <div className="min-w-0">
-                <div className="text-sm text-[hsl(var(--foreground))]">模型服务</div>
-                <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-                  配置模型服务连接、默认模型和能力
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenModelService}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
-            >
-              <ExternalLink size={13} />
-              管理
-            </button>
-          </div>
-        ) : null}
-        {isAdmin ? <WebAccessCard /> : null}
-        {isAdmin ? <AsrCard /> : null}
-        {isAdmin ? <SentryCard /> : null}
         <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
           <div className="min-w-0">
             <div className="text-sm text-[hsl(var(--foreground))]">LLM 观测面板</div>
@@ -981,46 +980,6 @@ function AdvancedPanel({
             <ExternalLink size={13} />
             打开
           </a>
-        </div>
-      </div>
-
-      {/* 浏览器插件 */}
-      <div className="space-y-2">
-        <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
-          浏览器插件
-        </div>
-        <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
-          <div className="flex items-center justify-between">
-            <div className="min-w-0">
-              <div className="text-sm text-[hsl(var(--foreground))]">Blade Browser Agent</div>
-              <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-                Chrome 浏览器插件，用于连接 Blade Agent
-              </div>
-            </div>
-            <a
-              href="/api/browser/extension.zip"
-              download
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
-            >
-              <Download size={13} />
-              下载
-            </a>
-          </div>
-          <ol className="mt-3 list-inside list-decimal space-y-1 border-t border-[hsl(var(--border))] pt-3 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-            <li>下载并解压 zip 文件到任意文件夹</li>
-            <li>
-              打开 Chrome，地址栏输入{" "}
-              <code className="rounded bg-[hsl(var(--muted))] px-1 py-0.5 font-mono text-[11px]">
-                chrome://extensions
-              </code>{" "}
-              并回车
-            </li>
-            <li>打开右上角「开发者模式」开关</li>
-            <li>点击「加载已解压的扩展程序」，选择解压的文件夹</li>
-            <li>
-              点击浏览器插件图标，找到 Blade Browser Agent，填入本站地址和 API Key 即可连接
-            </li>
-          </ol>
         </div>
       </div>
 

@@ -1,5 +1,6 @@
-import { apiFetch, useAuthStore, userPreferencesApi } from "@/agent"
+import { apiFetch, userPreferencesApi } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import type { ReactNode } from "react"
 import {
   Check,
   CircleCheck,
@@ -68,10 +69,15 @@ interface SandboxLimitsResponse extends SandboxLimits {
 
 const agentCliWindows = new Map<string, Window>()
 
-export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
+export function RuntimePanel({
+  backendUrl,
+  children,
+}: {
+  backendUrl: string
+  children?: ReactNode
+}) {
   const queryClient = useQueryClient()
   const serverOrigin = backendUrl || window.location.origin
-  const isAdmin = useAuthStore((state) => state.user?.is_admin ?? false)
 
   const listQuery = useQuery({
     queryKey: ["daemon-list"],
@@ -152,7 +158,7 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
   const setDefaultMutation = useMutation({
     mutationFn: (v: string) => userPreferencesApi.setUserPreference("runtime.default", v),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["runtime-default"] }),
-    onError: (error: Error) => toast.error(error.message || "运行时设置失败"),
+    onError: (error: Error) => toast.error(error.message || "默认电脑设置失败"),
   })
 
   const generateKeyMutation = useMutation({
@@ -168,7 +174,7 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
     mutationFn: () => apiFetch("/api/daemon/key", { method: "DELETE" }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })
-      toast.success("密钥已作废，所有 daemon 将断开")
+      toast.success("密钥已作废，所有已连接电脑将断开")
     },
   })
 
@@ -187,7 +193,7 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
       <div className="rounded-xl border-2 border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3">
         <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
-          当前默认运行时
+          当前默认电脑
         </div>
         {defaultQuery.isLoading && defaultRuntime === undefined ? (
           <div className="mt-2 flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
@@ -216,7 +222,7 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
             </div>
             {currentDaemonVersion ? (
               <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
-                <span className="shrink-0">daemon 版本：{currentDaemonVersion}</span>
+                <span className="shrink-0">连接程序版本：{currentDaemonVersion}</span>
                 {currentDaemon?.blade_home ? (
                   <span className="min-w-0 truncate">目录：{currentDaemon.blade_home}</span>
                 ) : null}
@@ -238,9 +244,9 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
         )}
       </div>
 
-      {/* 选择默认运行时 */}
+      {/* 选择默认电脑 */}
       <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
-        选择默认运行时
+        选择默认电脑
       </div>
 
       {listQuery.isLoading ? (
@@ -308,7 +314,7 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
                 embedded
                 onSelect={() => {
                   if (!inst.online) {
-                    toast.error("该 daemon 当前离线")
+                    toast.error("该电脑当前离线")
                     return
                   }
                   setDefaultMutation.mutate(inst.id)
@@ -346,7 +352,7 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
                   selected={daemonSelected}
                   onSelect={() => {
                     if (!inst.online) {
-                      toast.error("该 daemon 当前离线")
+                      toast.error("该电脑当前离线")
                       return
                     }
                     setDefaultMutation.mutate(inst.id)
@@ -431,12 +437,13 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
         {!listQuery.isLoading && daemonKey ? <PlatformInstructions serverOrigin={serverOrigin} daemonKey={daemonKey} /> : null}
       </div>
 
-      {isAdmin ? <SandboxLimitsCard /> : null}
+      {children}
     </div>
   )
 }
 
-function SandboxLimitsCard() {
+/** Platform sandbox limits shown only from the administrator page. */
+export function SandboxLimitsPanel() {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<SandboxLimits | null>(null)
 
@@ -605,7 +612,7 @@ function RuntimeListLoading() {
   return (
     <div className="flex items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-xs text-[hsl(var(--muted-foreground))]">
       <Loader2 size={14} className="animate-spin" />
-      正在加载 daemon 运行时...
+      正在加载电脑...
     </div>
   )
 }
@@ -635,9 +642,9 @@ function DaemonCard({
       apiFetch(`/api/daemon/instances/${instance.id}`, { method: "DELETE" }),
     onSuccess: () => {
       onRefresh()
-      toast.success("daemon 已删除")
+      toast.success("电脑连接已删除")
     },
-    onError: () => toast.error("删除失败，daemon 可能在线"),
+    onError: () => toast.error("删除失败，电脑可能仍在线"),
   })
 
   const renameMutation = useMutation({
@@ -753,7 +760,7 @@ function DaemonCard({
           <span className="shrink-0 font-mono text-[10px] opacity-50">{instance.machine_id}</span>
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
-          <span className="shrink-0">daemon 版本：{instance.daemon_version || "legacy"}</span>
+          <span className="shrink-0">连接程序版本：{instance.daemon_version || "legacy"}</span>
           {instance.blade_home ? <span className="min-w-0 truncate">目录：{instance.blade_home}</span> : null}
         </div>
       </div>
@@ -1266,7 +1273,7 @@ function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: strin
             className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
           >
             <Download size={10} />
-            下载blade运行时
+            下载电脑连接程序
           </a>
         </div>
       </div>
@@ -1348,7 +1355,7 @@ function OtherPlatformSection({
               className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
             >
               <Download size={10} />
-              下载blade运行时
+              下载电脑连接程序
             </a>
           </div>
           <InstallCommandTabs

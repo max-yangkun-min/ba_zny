@@ -73,7 +73,7 @@ export function ComputerPickerPanel({ sessionId }: { sessionId: string | null })
   if (computers.length === 0) {
     return (
       <PanelNote>
-        还没有连接任何电脑。到「设置 → 运行时」下载并连接一台，再回来这里选。
+        还没有连接任何电脑。到「设置 → 设备与连接」下载并连接一台，再回来这里选。
       </PanelNote>
     )
   }

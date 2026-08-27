@@ -1,6 +1,6 @@
 import { sessionsApi, useAuthStore, useSessionStore } from "@/agent"
 import { useInfiniteQuery } from "@tanstack/react-query"
-import { Code2, MessageSquarePlus, Settings, X } from "lucide-react"
+import { CalendarClock, Code2, MessageSquarePlus, Settings, ShieldCheck, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Dialog as DialogPrimitive } from "radix-ui"
@@ -122,6 +122,29 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             >
               <Code2 size={14} />
               软件工厂
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => go("/scheduled")}
+            className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
+          >
+            <CalendarClock size={14} />
+            定时任务
+          </button>
+
+          {user?.is_admin ? (
+            <button
+              type="button"
+              onClick={() => go("/admin")}
+              className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
+            >
+              <ShieldCheck size={14} />
+              <span>管理员配置</span>
+              <span className="ml-auto rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+                仅管理员可见
+              </span>
             </button>
           ) : null}
 
