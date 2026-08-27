@@ -15,6 +15,20 @@ type StreamdownProps = ComponentProps<typeof Streamdown>
 /** 平台内部提醒标记：不属于给用户看的内容，渲染前整段剥掉。 */
 const SYSTEM_REMINDER_RE = /<system-reminder>[\s\S]*?<\/system-reminder>/gi
 
+/** Keep inline formatting markers from being consumed by URL autolinking. */
+export function normalizeAdjacentUrlFormatting(value: string): string {
+  const protectedSegments: string[] = []
+  const protectedValue = value.replace(/(`{1,3}[\s\S]*?`{1,3}|\[[^\]]*\]\([^)]*\))/g, (segment) => {
+    const index = protectedSegments.push(segment) - 1
+    return `blade-url-protected-${index}-marker`
+  })
+  const normalized = protectedValue.replace(
+    /(\*\*|__|~~|\*|_)(https?:\/\/[^\s<>]+?)\1(?=[\s。，、！？；：,.!?;:]|$)/g,
+    (_, marker: string, url: string) => `${marker}[${url}](<${url}>)${marker}`,
+  )
+  return normalized.replace(/blade-url-protected-(\d+)-marker/g, (_, index: string) => protectedSegments[Number(index)])
+}
+
 type PreProps = ComponentPropsWithRef<"pre"> & ExtraProps
 
 /** 代码块外壳：常驻头部栏（语言标签 + 复制按钮），代码区浅底。 */
@@ -99,7 +113,7 @@ export interface MarkdownContentProps {
  */
 export function MarkdownContent({ children, className, mode, sessionId }: MarkdownContentProps) {
   const resolvedChildren = useMemo(() => {
-    return children.replace(SYSTEM_REMINDER_RE, "")
+    return normalizeAdjacentUrlFormatting(children.replace(SYSTEM_REMINDER_RE, ""))
   }, [children])
 
   return (

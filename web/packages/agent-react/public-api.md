@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 207 个公开声明。
+共 208 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -1070,6 +1070,12 @@ serviceModelId: string | undefined
 
 ```ts
 list: () => Promise<ModelCatalog>
+```
+
+## `normalizeAdjacentUrlFormatting` (function)
+
+```ts
+normalizeAdjacentUrlFormatting: (value: string) => string
 ```
 
 ## `normalizeMessageContent` (function)

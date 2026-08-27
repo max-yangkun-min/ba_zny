@@ -1,5 +1,31 @@
 import { describe, expect, it } from "vitest"
-import { collapseInlineToolCalls, injectCitationRefs } from "./MarkdownContent"
+import {
+  collapseInlineToolCalls,
+  injectCitationRefs,
+  normalizeAdjacentUrlFormatting,
+} from "./MarkdownContent"
+
+describe("normalizeAdjacentUrlFormatting", () => {
+  it("makes tightly formatted URLs explicit links", () => {
+    expect(normalizeAdjacentUrlFormatting("**https://example.com/path**。"))
+      .toBe("**[https://example.com/path](<https://example.com/path>)**。")
+    expect(normalizeAdjacentUrlFormatting("*https://example.com/path*"))
+      .toBe("*[https://example.com/path](<https://example.com/path>)*")
+  })
+
+  it("leaves ordinary and inline-code markdown unchanged", () => {
+    expect(normalizeAdjacentUrlFormatting("https://example.com/path"))
+      .toBe("https://example.com/path")
+    expect(normalizeAdjacentUrlFormatting("`https://example.com/path`"))
+      .toBe("`https://example.com/path`")
+    expect(normalizeAdjacentUrlFormatting("```\n**https://example.com/path**。\n```"))
+      .toBe("```\n**https://example.com/path**。\n```")
+    expect(normalizeAdjacentUrlFormatting("**[https://example.com/path](https://example.com/path)**。"))
+      .toBe("**[https://example.com/path](https://example.com/path)**。")
+    expect(normalizeAdjacentUrlFormatting("_https://example.com/path_。"))
+      .toBe("_[https://example.com/path](<https://example.com/path>)_。")
+  })
+})
 
 describe("collapseInlineToolCalls", () => {
   it("折叠正文中的 malformed tool-call", () => {

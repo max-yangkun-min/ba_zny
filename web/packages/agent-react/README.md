@@ -272,6 +272,8 @@ models.filter((m) => m.serviceModelId)
 <MarkdownContent sessionId={sessionId}>{markdownText}</MarkdownContent>
 ```
 
+`normalizeAdjacentUrlFormatting` 可在复用其他 Markdown 渲染器前，保护紧贴行内格式标记的 URL。
+
 ## Canonical 引用消息
 
 `ChatView` 会自动识别 ship-attack 会话中的 `[引用]` / `[用户输入]` canonical

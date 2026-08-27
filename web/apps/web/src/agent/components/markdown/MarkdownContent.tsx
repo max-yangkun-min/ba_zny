@@ -1,4 +1,5 @@
 import { mermaid } from "@streamdown/mermaid"
+import { normalizeAdjacentUrlFormatting } from "@blade-hq/agent-react"
 import { useQuery } from "@tanstack/react-query"
 import { Check, Copy, Download, X } from "lucide-react"
 import {
@@ -18,6 +19,8 @@ import { openInSandboxBrowser } from "../../lib/sandbox-browser-link"
 import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
 import { ExternalLinkDialog } from "./ExternalLinkDialog"
+
+export { normalizeAdjacentUrlFormatting }
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
 
@@ -62,6 +65,12 @@ const HIDDEN_SYSTEM_REMINDER_COMPONENTS = {
 } as NonNullable<StreamdownProps["components"]>
 const malformedToolCallContent = new Map<string, string>()
 
+/**
+ * Streamdown's autolink extension can consume a closing inline marker (and
+ * following punctuation) when a bare URL is wrapped tightly, e.g.
+ * `**https://example.com**。`. Turn the URL into an explicit markdown link
+ * before parsing so the destination is unambiguous while retaining styling.
+ */
 type SanitizeSchema = {
   tagNames?: string[]
   attributes?: Record<string, unknown>
@@ -639,7 +648,8 @@ export function MarkdownContent({
     () => {
       if (typeof children !== "string") return children
       const withResolvedImages = sessionId ? resolveSessionImageMarkdown(children, sessionId) : children
-      return collapseInlineToolCalls(injectCitationRefs(withResolvedImages, citations))
+      const normalized = normalizeAdjacentUrlFormatting(withResolvedImages)
+      return collapseInlineToolCalls(injectCitationRefs(normalized, citations))
     },
     [children, citations, sessionId],
   )

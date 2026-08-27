@@ -1,8 +1,12 @@
 import { render } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
-import { MarkdownContent } from "../src/components/MarkdownContent"
+import { MarkdownContent, normalizeAdjacentUrlFormatting } from "../src/components/MarkdownContent"
 
 describe("MarkdownContent", () => {
+  it("normalizes formatted URLs without leaking markers into the destination", () => {
+    expect(normalizeAdjacentUrlFormatting("**https://example.com/path**。"))
+      .toBe("**[https://example.com/path](<https://example.com/path>)**。")
+  })
   it("script 注入内容不产生 script 标签", () => {
     const { container } = render(
       <MarkdownContent>{'正文<script>window.pwned = true</script>'}</MarkdownContent>,
