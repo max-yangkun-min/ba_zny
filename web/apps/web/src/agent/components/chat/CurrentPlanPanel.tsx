@@ -2,6 +2,7 @@ import { Loader2 } from "lucide-react"
 import { useMemo } from "react"
 import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
+import { useHideTodoPreference } from "../../hooks/use-todo-preference"
 import { getPlanUpdateDisplayState, PlanUpdateBlock } from "./PlanUpdateBlock"
 
 const EMPTY_MESSAGES: ChatMessage[] = []
@@ -19,15 +20,18 @@ export function CurrentPlanPanelContent({
   messages,
   running = false,
   sessionId,
+  hideTodo = false,
 }: {
   messages: ChatMessage[]
   /** 会话是否还在执行；停止或加载历史时进度里的步骤不再转圈。 */
   running?: boolean
   /** Key the plan block by session so switching sessions resets its local UI state. */
   sessionId?: string
+  hideTodo?: boolean
 }) {
   const { current, updating } = getPlanUpdateDisplayState(messages)
 
+  if (hideTodo) return null
   if (!current && !updating) return null
 
   return (
@@ -52,16 +56,17 @@ export function CurrentPlanPanel({
 }) {
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const { data: hideTodo } = useHideTodoPreference()
   const hasPlanUpdate = useMemo(() => {
     const { current, updating } = getPlanUpdateDisplayState(messages)
     return current !== null || updating
   }, [messages])
 
-  if (!hasPlanUpdate) return null
+  if (hideTodo || !hasPlanUpdate) return null
 
   return (
     <div className={className}>
-      <CurrentPlanPanelContent messages={messages} running={isStreaming} sessionId={sessionId} />
+      <CurrentPlanPanelContent messages={messages} running={isStreaming} sessionId={sessionId} hideTodo={hideTodo} />
     </div>
   )
 }

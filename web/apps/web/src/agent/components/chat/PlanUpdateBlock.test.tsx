@@ -166,6 +166,23 @@ describe("pickCurrentPlanStep", () => {
 })
 
 describe("PlanUpdateBlock", () => {
+  it("关闭 todo 偏好时不展示任务进度", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanPanelContent
+        hideTodo
+        messages={[{
+          role: "assistant",
+          content: "",
+          tool_calls: [toolCall("update_plan", {
+            plan: [{ step: "隐藏的任务", status: "in_progress" }],
+          })],
+        }]}
+      />,
+    )
+
+    expect(html).toBe("")
+  })
+
   it("展示业务化进度和步骤状态", async () => {
     const { PlanUpdateBlock } = await import("./PlanUpdateBlock")
     const html = renderToStaticMarkup(

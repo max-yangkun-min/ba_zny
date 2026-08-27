@@ -26,6 +26,7 @@ import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { useRenderModeStore } from "@/stores/render-mode-store"
+import { HIDE_TODO_PREFERENCE_KEY, HIDE_TODO_QUERY_KEY } from "@/agent/hooks/use-todo-preference"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
@@ -66,6 +67,7 @@ export function SettingsDialog({
   const [backendUrlDraft, setBackendUrlDraft] = useState("")
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
+  const [hideTodo, setHideTodo] = useState(false)
   const [currentSessionMemoryEnabled, setCurrentSessionMemoryEnabled] = useState(true)
   const [renderModeDraft, setRenderModeDraft] = useState(currentRenderMode)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
@@ -86,6 +88,9 @@ export function SettingsDialog({
     void userPreferencesApi
       .getUserPreference("memory.enabled")
       .then((value) => setMemoryDefaultEnabled(value !== "false"))
+    void userPreferencesApi
+      .getUserPreference(HIDE_TODO_PREFERENCE_KEY)
+      .then((value) => setHideTodo(value === "true"))
   }, [open, backendUrl, browserUrl, currentRenderMode, sessionMemoryEnabled])
 
   const handleSavePreferences = async () => {
@@ -101,6 +106,11 @@ export function SettingsDialog({
         "memory.enabled",
         memoryDefaultEnabled ? "true" : "false",
       )
+      await userPreferencesApi.setUserPreference(
+        HIDE_TODO_PREFERENCE_KEY,
+        hideTodo ? "true" : "false",
+      )
+      await queryClient.invalidateQueries({ queryKey: HIDE_TODO_QUERY_KEY })
       if (sessionId && currentSessionMemoryEnabled !== (sessionMemoryEnabled !== false)) {
         const result = await sessionsApi.updateSessionMemory(sessionId, currentSessionMemoryEnabled)
         useSessionStore.getState().patchSession(sessionId, { memory_enabled: result.memory_enabled })
@@ -244,6 +254,8 @@ export function SettingsDialog({
                 setBrowserUrlDraft={setBrowserUrlDraft}
                 memoryDefaultEnabled={memoryDefaultEnabled}
                 setMemoryDefaultEnabled={setMemoryDefaultEnabled}
+                hideTodo={hideTodo}
+                setHideTodo={setHideTodo}
                 renderModeDraft={renderModeDraft}
                 setRenderModeDraft={setRenderModeDraft}
                 currentSessionMemoryEnabled={currentSessionMemoryEnabled}
@@ -547,6 +559,8 @@ interface GeneralPanelProps {
   setBrowserUrlDraft: (value: string) => void
   memoryDefaultEnabled: boolean
   setMemoryDefaultEnabled: (value: boolean) => void
+  hideTodo: boolean
+  setHideTodo: (value: boolean) => void
   renderModeDraft: "developer" | "normal" | "lite"
   setRenderModeDraft: (value: "developer" | "normal" | "lite") => void
   currentSessionMemoryEnabled: boolean
@@ -566,6 +580,8 @@ function GeneralPanel(props: GeneralPanelProps) {
     setBrowserUrlDraft,
     memoryDefaultEnabled,
     setMemoryDefaultEnabled,
+    hideTodo,
+    setHideTodo,
     renderModeDraft,
     setRenderModeDraft,
     currentSessionMemoryEnabled,
@@ -624,6 +640,22 @@ function GeneralPanel(props: GeneralPanelProps) {
             onChange={(event) => setMemoryDefaultEnabled(event.target.checked)}
             disabled={configLoading || isSavingConfig}
             className="h-4 w-4 rounded border-[hsl(var(--border))]"
+          />
+        </label>
+
+        <label className="flex items-start justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+          <span>
+            <span className="block text-sm text-[hsl(var(--foreground))]">关闭 todo 功能</span>
+            <span className="mt-0.5 block text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+              如果你已经熟悉智能体、不需要查看 to-do，可以关闭任务进度展示；这只影响界面显示，不会影响智能体的实际效果。
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={hideTodo}
+            onChange={(event) => setHideTodo(event.target.checked)}
+            disabled={configLoading || isSavingConfig}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-[hsl(var(--border))]"
           />
         </label>
 
