@@ -1046,6 +1046,7 @@ export function ChatInput({
   const queryClient = useQueryClient()
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
+  const [connectMenuOpen, setConnectMenuOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
@@ -2222,7 +2223,11 @@ export function ChatInput({
                 <details
                   ref={actionMenuRef}
                   className="relative"
-                  onToggle={(event) => setActionMenuOpen(event.currentTarget.open)}
+                  onToggle={(event) => {
+                    const open = event.currentTarget.open
+                    setActionMenuOpen(open)
+                    if (open) setConnectMenuOpen(false)
+                  }}
                 >
                   <summary
                     aria-label="添加内容"
@@ -2405,7 +2410,17 @@ export function ChatInput({
                     ) : null}
                   </div>
                 </details>
-                <ConnectButton sessionId={activeSessionId} />
+                <ConnectButton
+                  sessionId={activeSessionId}
+                  open={connectMenuOpen}
+                  onOpenChange={(open) => {
+                    setConnectMenuOpen(open)
+                    if (open) {
+                      actionMenuRef.current?.removeAttribute("open")
+                      setActionMenuOpen(false)
+                    }
+                  }}
+                />
                 {!lite && activeSessionId ? (
                   <BackgroundTasksPill sessionId={activeSessionId} />
                 ) : null}
