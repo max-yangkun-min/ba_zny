@@ -33,7 +33,8 @@ export interface WorkflowInputSummary {
   name: string
   description?: string | null
   required?: boolean
-  default?: string | null
+  /** flow.json 里原样的 JSON 默认值:0 / false / "" 都是合法默认值,不止字符串 */
+  default?: unknown
 }
 
 /** 已安装的工作流:选中后往输入框填「运行工作流 X」,由主智能体调 workflow:run 前台执行。 */
@@ -55,8 +56,18 @@ export type SkillSuggestionItem =
 export function workflowParamsTail(item: SkillWorkflowSuggestionItem): string {
   const params = (item.inputs ?? []).filter((p) => p.name)
   if (params.length === 0) return " "
+  // 有没有默认值看字段在不在,不看真值:0 / false / "" 都是合法默认值,
+  // 按真值判会把它们换成 <说明> 占位,用户直接发出去就覆盖掉了正确的默认值
   const filled = params
-    .map((p) => `${p.name}=${p.default ? p.default : `<${p.description || "填值"}>`}`)
+    .map((p) => {
+      const hasDefault = p.default !== undefined && p.default !== null
+      const value = hasDefault
+        ? typeof p.default === "string"
+          ? p.default
+          : JSON.stringify(p.default)
+        : `<${p.description || "填值"}>`
+      return `${p.name}=${value}`
+    })
     .join(" ")
   return ` ${filled} `
 }

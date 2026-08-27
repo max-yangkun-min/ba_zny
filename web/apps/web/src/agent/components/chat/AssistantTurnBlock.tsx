@@ -71,7 +71,7 @@ export type TurnDisplayMode = "compact" | "detail"
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 
-const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
+const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string; workflowRunId?: string }> = {}
 
 // The message list virtualizer may unmount old turns. Keep the user's choice
 // for the lifetime of this page without making it a global preference.
@@ -528,9 +528,17 @@ function AssistantTurnBlockBase({
       ),
     [allToolCalls],
   )
-  const hasAgentToolCall = useMemo(
-    () => allToolCalls.some((toolCall) => formatToolName(toolCall.name) === "Agent"),
+  const workflowRunToolCallIds = useMemo(
+    () =>
+      allToolCalls.filter((toolCall) => isWorkflowRunToolName(toolCall.name)).map((tc) => tc.id),
     [allToolCalls],
+  )
+  // 工作流运行也要订阅子消息:步骤 fork 写的文件同样属于本回合的交付
+  const hasAgentToolCall = useMemo(
+    () =>
+      allToolCalls.some((toolCall) => formatToolName(toolCall.name) === "Agent") ||
+      workflowRunToolCallIds.length > 0,
+    [allToolCalls, workflowRunToolCallIds],
   )
   const displayModeMemoryKey = `${sessionId}:${rawMessages[0]?.entry_id ?? turnKey}`
   const sessionMessages = useChatStore((state) =>
@@ -587,10 +595,27 @@ function AssistantTurnBlockBase({
     () => getPersistentAskUserQuestions(assistantTurnMessages),
     [assistantTurnMessages],
   )
+  // 工作流步骤 fork 的工具调用:它们不经 collectTurnMessages(那条链只从 Agent
+  // 调用生根),但步骤里写的文件同样是本回合交付。只并进工具调用集合,不并进
+  // assistantTurnMessages——执行轨迹由 WorkflowRunBlock 承载,并进去会重复渲染。
+  const workflowChildToolCalls = useMemo(() => {
+    if (workflowRunToolCallIds.length === 0) return []
+    const loopNames = new Set(
+      Object.entries(agentLoops)
+        .filter(
+          ([, info]) => info.workflowRunId && workflowRunToolCallIds.includes(info.workflowRunId),
+        )
+        .map(([loopName]) => loopName),
+    )
+    if (loopNames.size === 0) return []
+    return sessionMessages
+      .filter((message) => message.loop_name && loopNames.has(message.loop_name))
+      .flatMap((message) => message.tool_calls ?? [])
+  }, [agentLoops, sessionMessages, workflowRunToolCallIds])
   // 含子智能体循环的全部工具调用（文件交付卡片需要看到 fork Agent 写入的文件）。
   const turnToolCalls = useMemo(
-    () => assistantTurnMessages.flatMap((m) => m.tool_calls ?? []),
-    [assistantTurnMessages],
+    () => [...assistantTurnMessages.flatMap((m) => m.tool_calls ?? []), ...workflowChildToolCalls],
+    [assistantTurnMessages, workflowChildToolCalls],
   )
   const fileToolCalls = useMemo(
     () => getSuccessfulFileOutputToolCalls(turnToolCalls),

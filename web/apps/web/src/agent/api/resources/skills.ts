@@ -37,7 +37,8 @@ export interface WorkflowSummary {
     name: string
     description?: string | null
     required?: boolean
-    default?: string | null
+    /** flow.json 原样的 JSON 默认值(0 / false / "" 都合法) */
+    default?: unknown
   }[]
 }
 

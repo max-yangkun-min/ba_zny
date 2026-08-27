@@ -124,13 +124,18 @@ function groupEntries(entries: readonly WorkflowRunEntry[]): {
 }
 
 const EMPTY_OUTPUT_LOG_RE = /输出[:：]\s*[（(]空[)）]\s*$/
+// 编译器发的两种终止行原文(flow.py):裸「结束流程」与 else_stop 的
+// 「条件不满足,结束流程(sid)」。只认这两种——命令输出里正常出现「结束流程耗时
+// 2 秒」这类文字不能被当成终止行整条丢掉。
+const TERMINATOR_LOG_RE = /^(?:结束流程|条件不满足[,，]结束流程\([^)]*\))$/
 
 /** 只留有信息量的日志行:空行、「└ 输出: (空)」占位、「结束流程」提示都是噪音——
  * 终止统一由块底部的「⏹ 流程到此结束」行表达,不管流程是走到 end 节点结束
  * 还是自然跑完,观感一致。 */
 function meaningfulLogs(logs: string[]): string[] {
   return logs.filter(
-    (log) => log.trim() && !EMPTY_OUTPUT_LOG_RE.test(log.trim()) && !/结束流程/.test(log),
+    (log) =>
+      log.trim() && !EMPTY_OUTPUT_LOG_RE.test(log.trim()) && !TERMINATOR_LOG_RE.test(log.trim()),
   )
 }
 
