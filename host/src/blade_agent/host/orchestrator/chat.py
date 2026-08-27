@@ -77,6 +77,7 @@ from .chat_compaction import (
 )
 from .chat_checkpoints import maybe_snapshot_skill_files
 from .chat_history import (
+    ImageAttachmentPolicy,
     _emit_and_persist_tool_bridge,
     _emit_and_persist_tool_ui,
     _inject_image_attachments,
@@ -811,13 +812,16 @@ class ChatOrchestrator:
             ),
             llm_config=multimodal_llm_config,
         )
+        image_attachment_policy = ImageAttachmentPolicy(
+            supports_image_input=multimodal_policy.supports_image_input,
+        )
         runtime_user_message: dict[str, Any] | None = None
         interaction_messages: list[dict[str, Any]] = []
         if request.message is not None:
             runtime_message = _inject_image_attachments(
                 request.message,
                 user_workspace,
-                multimodal_policy,
+                image_attachment_policy,
             )
             runtime_user_message = {
                 "role": "user",
@@ -1227,6 +1231,11 @@ class ChatOrchestrator:
                         self._pending_user_message_drainer(request.session_id)
                         if self._pending_user_message_drainer is not None
                         else None
+                    ),
+                    prepare_pending_user_message=lambda message: _inject_image_attachments(
+                        message,
+                        self._workspace_context(request.session_id).host_path,
+                        image_attachment_policy,
                     ),
                     model=llm_config.model if llm_config is not None else None,
                 ),

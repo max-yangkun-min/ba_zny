@@ -584,6 +584,28 @@ async def agent_loop(
                 last_output=last_output,
             )
 
+        def _combine_runtime_supplements(messages: list[Any]) -> Any:
+            parts: list[Any] = []
+            for index, message in enumerate(messages):
+                if index > 0:
+                    parts.append({"type": "text", "text": "\n"})
+                if isinstance(message, list):
+                    parts.extend(message)
+                else:
+                    parts.append({"type": "text", "text": str(message)})
+            return parts
+
+        def _wrap_pending_message_content(content: Any) -> Any:
+            if isinstance(content, str):
+                return f"<user-supplement>{content}</user-supplement>"
+            if isinstance(content, list):
+                return [
+                    {"type": "text", "text": "<user-supplement>"},
+                    *content,
+                    {"type": "text", "text": "</user-supplement>"},
+                ]
+            return f"<user-supplement>{content}</user-supplement>"
+
         def _inject_pending_user_messages() -> bool:
             """Append queued user supplements and make them visible live.
 
@@ -597,11 +619,21 @@ async def agent_loop(
             pending_msgs = context.drain_pending_user_messages()
             if not pending_msgs:
                 return False
-            combined = "\n".join(pending_msgs)
+            display_content = "\n".join(pending_msgs)
+            runtime_messages = (
+                [context.prepare_pending_user_message(message) for message in pending_msgs]
+                if context.prepare_pending_user_message is not None
+                else pending_msgs
+            )
+            if all(isinstance(message, str) for message in runtime_messages):
+                combined_runtime_content: Any = "\n".join(runtime_messages)
+            else:
+                combined_runtime_content = _combine_runtime_supplements(runtime_messages)
+            runtime_content = _wrap_pending_message_content(combined_runtime_content)
             supplement: Entry = {
                 "role": "user",
-                "content": f"<user-supplement>{combined}</user-supplement>",
-                "_display_content": combined,
+                "content": runtime_content,
+                "_display_content": display_content,
             }
             supplement_id = _append_entry(conversation, supplement, on_entry)
             emit(
@@ -609,7 +641,7 @@ async def agent_loop(
                 "user:message",
                 context.session_id,
                 entry_id=str(supplement_id or ""),
-                display_content=combined,
+                display_content=display_content,
             )
             return True
 

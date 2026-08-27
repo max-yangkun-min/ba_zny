@@ -82,6 +82,7 @@ class ToolCallContext:
     wait_for_background_completion: Callable[[], Awaitable[bool]] | None = None
     on_background_task_completed: Callable[[str, dict[str, Any]], None] | None = None
     drain_pending_user_messages: Callable[[], list[str]] | None = None
+    prepare_pending_user_message: Callable[[str], Any] | None = None
     model: str | None = None
 
     def with_current_cwd(self, *, tool_call_id: str | None = None) -> ToolCallContext:

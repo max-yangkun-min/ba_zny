@@ -785,6 +785,61 @@ async def test_agent_loop_emits_user_message_for_injected_pending_messages() -> 
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_preserves_images_in_pending_user_messages() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Echo", {"text": "hello"})],
+            },
+            {"role": "assistant", "content": "看到了图片"},
+        ]
+    )
+    caller = _ToolCaller(lambda _name, arguments: ToolResult(output=arguments["text"]))
+    display_message = "请看这张图\n\n[附件: chart.png] 已上传到工作区路径: chart.png"
+    pending = [[display_message]]
+    image_part = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,aW1hZ2U="},
+    }
+
+    context = replace(
+        _context(recorder),
+        drain_pending_user_messages=lambda: pending.pop(0) if pending else [],
+        prepare_pending_user_message=lambda message: [
+            {"type": "text", "text": message},
+            image_part,
+        ],
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=context,
+        on_entry=lambda _entry: "entry-image",
+        event_handler=recorder,
+    )
+
+    assert result.output == "看到了图片"
+    supplement = next(
+        message
+        for message in llm.complete_calls[1]
+        if "user-supplement" in str(message.get("content", ""))
+    )
+    assert isinstance(supplement["content"], list)
+    assert image_part in supplement["content"]
+    user_event = next(event for event in recorder.events if event.type == "user:message")
+    assert user_event.payload["display_content"] == display_message
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_answers_pending_message_after_final_response() -> None:
     recorder = _EventRecorder()
     llm = _FakeLLM(

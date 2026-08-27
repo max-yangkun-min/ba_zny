@@ -439,6 +439,48 @@ export async function buildSubmitPayload(
   return onBeforeSend ? await onBeforeSend(mergedPayload) : mergedPayload
 }
 
+export function buildAppendPayload(
+  text: string,
+  attachments: ComposerAttachment[],
+): string {
+  const validAttachments = attachments.filter((attachment) => attachment.status !== "failed")
+  const payload = buildMessageContent(text, validAttachments)
+  if (typeof payload !== "string") {
+    throw new Error("Steer message payload must be text")
+  }
+  return payload
+}
+
+export function isSubmittedComposerStillCurrent(
+  submittedSessionId: string | null,
+  currentSessionId: string | null,
+  submittedEditorJson: unknown,
+  currentEditorJson: unknown,
+  submittedAttachmentIds: string[],
+  currentAttachmentIds: string[],
+): boolean {
+  return (
+    submittedSessionId === currentSessionId &&
+    JSON.stringify(submittedEditorJson ?? null) === JSON.stringify(currentEditorJson ?? null) &&
+    submittedAttachmentIds.length === currentAttachmentIds.length &&
+    submittedAttachmentIds.every((id, index) => id === currentAttachmentIds[index])
+  )
+}
+
+export function mergeSubmittedAttachmentUpdates(
+  current: ComposerAttachment[],
+  updated: ComposerAttachment[],
+  submittedAttachmentIds: string[],
+): ComposerAttachment[] {
+  const submittedIds = new Set(submittedAttachmentIds)
+  const updatedById = new Map(updated.map((attachment) => [attachment.id, attachment]))
+  return current.map((attachment) =>
+    submittedIds.has(attachment.id)
+      ? (updatedById.get(attachment.id) ?? attachment)
+      : attachment,
+  )
+}
+
 function estimateTokenCount(text: string): number {
   const cjkCount = (text.match(/[\u3400-\u9FFF]/g) ?? []).length
   const visibleCount = text.replace(/\s/g, "").length
@@ -1736,13 +1778,16 @@ export function ChatInput({
       toast.info("对话正在整理中，请稍后再发送")
       return
     }
-    // During streaming, append the message as a supplement instead of starting a new chat
-    if (isStreaming) {
+    // During streaming, send through chat:append instead of starting a new chat.
+    // Attachment validation, uploads and payload construction below are shared
+    // with regular messages so files cannot silently disappear.
+    const appendWhileStreaming = isStreaming
+    if (appendWhileStreaming) {
       if (!onAppend) return
       const json = editor?.getJSON()
       const text = serializeEditorContent(json)
-      if (!text.trim()) return
-      // 追加消息目前不走 kb_ids 这条管线（chat:append 只带纯文本），
+      if (!text.trim() && composerAttachments.length === 0) return
+      // 追加消息目前不走 kb_ids 这条管线，
       // 本轮 kb_search 的默认范围早在这轮开始时就锁定了，这里插入的
       // @知识库只会在文本里留下一句模型当真、后端却不生效的提示，
       // 比不让插还糟——所以直接挡在发送前，而不是悄悄丢掉 kb_ids。
@@ -1750,14 +1795,11 @@ export function ChatInput({
         toast.info("回答生成过程中暂不支持 @ 知识库，请等待本轮结束后再提问")
         return
       }
-      onAppend(text)
-      editor?.commands.clearContent()
+    }
+    if (!appendWhileStreaming && isModelLoading) {
       return
     }
-    if (isModelLoading) {
-      return
-    }
-    if (!hasAvailableModel) {
+    if (!appendWhileStreaming && !hasAvailableModel) {
       toast.error(modelAvailabilityMessage)
       return
     }
@@ -1794,6 +1836,8 @@ export function ChatInput({
     try {
       const json = editor?.getJSON()
       const rawText = serializeEditorContent(json)
+      let submittedSessionId = activeSessionId
+      const submittedAttachmentIds = composerAttachments.map((attachment) => attachment.id)
       const skill = findLeadingSkillMention(json)
       const kbMentions = collectKbMentions(json)
       const kbIds = kbMentions.map((item) => item.kbId)
@@ -1803,7 +1847,6 @@ export function ChatInput({
             installed: skill.installed,
           })
         : rawText
-
       const pendingFiles = composerAttachments.filter(
         (a): a is FileComposerAttachment => a.kind === "file" && a.status === "pending" && !!a.file,
       )
@@ -1822,11 +1865,14 @@ export function ChatInput({
                 thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
             })
             uploadSessionId = typeof ensured === "string" ? ensured : ensured.sessionId
+            submittedSessionId ??= uploadSessionId
             pendingFilesHandled = typeof ensured === "object" && ensured.pendingFilesHandled === true
           } catch {
             setComposerAttachments((prev) =>
               prev.map((a) =>
-                a.kind === "file" && a.status === "pending"
+                pendingFiles.some((pending) => pending.id === a.id) &&
+                a.kind === "file" &&
+                a.status === "pending"
                   ? { ...a, status: "failed" as const }
                   : a,
               ),
@@ -1842,11 +1888,19 @@ export function ChatInput({
                 ? { ...attachment, status: "uploaded" as const, uploadedPath: attachment.name }
                 : attachment,
             )
-            setComposerAttachments(updatedAttachments)
+            setComposerAttachments((current) =>
+              mergeSubmittedAttachmentUpdates(
+                current,
+                updatedAttachments,
+                submittedAttachmentIds,
+              ),
+            )
           } else if (pendingFiles.length > 0) {
             setComposerAttachments((prev) =>
               prev.map((a) =>
-                a.kind === "file" && a.status === "pending"
+                pendingFiles.some((pending) => pending.id === a.id) &&
+                a.kind === "file" &&
+                a.status === "pending"
                   ? { ...a, status: "uploading" as const, uploadProgress: 0 }
                   : a,
               ),
@@ -1897,14 +1951,22 @@ export function ChatInput({
                   uploadProgress: null,
                 }
               })
-              setComposerAttachments(updatedAttachments)
+              setComposerAttachments((current) =>
+                mergeSubmittedAttachmentUpdates(
+                  current,
+                  updatedAttachments,
+                  submittedAttachmentIds,
+                ),
+              )
               if (result.uploaded.length > 0) {
                 void queryClient.invalidateQueries({ queryKey: ["file-tree", uploadSessionId] })
               }
             } catch {
               setComposerAttachments((prev) =>
                 prev.map((a) =>
-                  a.kind === "file" && a.status === "uploading"
+                  pendingFiles.some((pending) => pending.id === a.id) &&
+                  a.kind === "file" &&
+                  a.status === "uploading"
                     ? { ...a, status: "failed" as const }
                     : a,
                 ),
@@ -1915,20 +1977,61 @@ export function ChatInput({
         }
       }
 
+      // Preserve existing steer text semantics: supplemental messages do not
+      // expand skills, consume pending contexts or pass through onBeforeSend.
+      // Only attachment upload and attachment payload construction are shared.
       const activePendingContexts = pendingContexts ?? []
-      const nextPayload = await buildSubmitPayload(
-        text,
-        updatedAttachments,
-        activePendingContexts,
-        onBeforeSend,
-      )
+      const appendPayload = appendWhileStreaming
+        ? buildAppendPayload(rawText, updatedAttachments)
+        : null
+      const nextPayload =
+        appendPayload ??
+        (await buildSubmitPayload(
+          text,
+          updatedAttachments,
+          activePendingContexts,
+          onBeforeSend,
+        ))
       if (isMessageContentEmpty(nextPayload)) {
+        return
+      }
+      const resetSubmittedComposer = () => {
+        const currentSessionId = useSessionStore.getState().activeSessionId
+        const currentEditorJson = editorRef.current?.getJSON()
+        const currentAttachmentIds = composerAttachmentsRef.current.map(
+          (attachment) => attachment.id,
+        )
+        if (
+          !isSubmittedComposerStillCurrent(
+            submittedSessionId,
+            currentSessionId,
+            json,
+            currentEditorJson,
+            submittedAttachmentIds,
+            currentAttachmentIds,
+          )
+        ) {
+          return false
+        }
+        resetComposer()
+        return true
+      }
+      if (appendWhileStreaming && appendPayload !== null) {
+        try {
+          onAppend?.(appendPayload)
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : "发送失败，请重试")
+          return
+        }
+        // chat:append is emitted synchronously. Clear only after it succeeds and
+        // only if the user has not changed or switched the live composer.
+        resetSubmittedComposer()
         return
       }
       // 乐观清空：消息离手立即清空输入框，不等服务端 ack（弱网/握手慢时
       // ack 可达数秒，旧文本滞留会让用户以为没发出去）。失败时用提交时的
       // 编辑器快照 json 恢复原文（保留技能/文件提及药丸）与附件。
-      resetComposer()
+      const composerWasReset = resetSubmittedComposer()
       let accepted: boolean
       try {
         accepted = await onSend(nextPayload, {
@@ -1947,6 +2050,7 @@ export function ChatInput({
       if (!accepted) {
         // 等待期间用户可能已开始输入新内容，此时不用旧快照覆盖。
         if (
+          composerWasReset &&
           editor &&
           !getEditorText(editor).trim() &&
           composerAttachmentsRef.current.length === 0

@@ -21,6 +21,7 @@ from blade_agent.host.orchestrator import (
     ChatResult,
     PromptBuildResult,
     PromptBuilder,
+    WorkspaceRuntimeContext,
 )
 from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
 from blade_agent.host.sessions.modes import ToolFilter
@@ -550,12 +551,30 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     session_llm_calls: list[tuple[str, str | None]] = []
     builtin_resolver_calls: list[str] = []
     workspace_rebind_calls: list[str] = []
+    current_workspace: list[Path] = []
+    injected_image_paths: list[Path] = []
+    rebound_workspace = tmp_path / "rebound-workspace"
+    rebound_workspace.mkdir()
+
+    def fake_inject_image_attachments(
+        message: Any,
+        session_dir: Path,
+        _policy: Any,
+    ) -> Any:
+        injected_image_paths.append(session_dir)
+        return message
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
         captured["first_system_prompt"] = await kwargs["system_prompt_resolver"]()
         captured["second_system_prompt"] = await kwargs["system_prompt_resolver"]()
+        current_workspace[0] = rebound_workspace
         await kwargs["on_workspace_path_changed"]()
+        captured["pending_runtime_message"] = kwargs[
+            "context"
+        ].prepare_pending_user_message(
+            "[附件: chart.png] 已上传到工作区路径: chart.png"
+        )
         assistant_entry = {
             "role": "assistant",
             "content": "assistant-output",
@@ -571,6 +590,10 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         return AgentLoopResult(output="final-output", turns_used=2)
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat._inject_image_attachments",
+        fake_inject_image_attachments,
+    )
 
     def session_llm_factory(session_id: str, model: str | None) -> _StubLLM:
         session_llm_calls.append((session_id, model))
@@ -583,6 +606,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     )
     session_manager.index._session_info.solution_id = "general_chat"
     session_manager.index._session_info.template_id = None
+    current_workspace.append(session_manager.user_workspace("session-1"))
     tool_registry = _RecordingToolRegistry()
     prompt_builder = _RecordingPromptBuilder()
     memory_store = _RecordingMemoryStore()
@@ -604,6 +628,12 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         ),
         workspace_runtime_rebinder=lambda session_id: (
             workspace_rebind_calls.append(session_id) or True
+        ),
+        workspace_context_resolver=lambda _session_id: WorkspaceRuntimeContext(
+            host_path=current_workspace[0],
+            tool_cwd=str(current_workspace[0]),
+            lease_binding="sandbox",
+            validate_host_path=True,
         ),
         user_profile_provider=profile_provider,
         user_profile_subject_resolver=lambda session_id: (
@@ -652,6 +682,13 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
     assert captured["max_turns"] == 7
     assert captured["context"].max_turns == 7
+    assert captured["pending_runtime_message"] == (
+        "[附件: chart.png] 已上传到工作区路径: chart.png"
+    )
+    assert injected_image_paths == [
+        session_manager.user_workspace("session-1"),
+        rebound_workspace,
+    ]
     assert session_manager.mode_manager.get_mode_calls == ["branch-root"]
     assert session_manager._context_builder.calls == []
     history_entries = session_manager._history_store.entries()
