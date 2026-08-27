@@ -16,7 +16,11 @@ from blade_agent.host.solutions import BizRole, Solution, SolutionRegistry, comp
 def _agent_instructions(builder: PromptBuilder, result) -> str:
     assert result.assemble_context is not None
     assembly = asyncio.run(builder.assemble(result.assemble_context))
-    item = next(item for item in assembly.contexts if item.name == "agent-instructions")
+    item = next(
+        item
+        for item in assembly.contexts
+        if item.name == "agent-instructions-solution"
+    )
     return str(item.result.value.content)
 
 

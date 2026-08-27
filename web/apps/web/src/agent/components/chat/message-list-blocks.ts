@@ -1,3 +1,4 @@
+import { groupAdjacentContextRuns } from "@blade-hq/agent-client"
 import { contentPreview, isHiddenInternalMessage } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 
@@ -29,7 +30,7 @@ export type RenderBlock =
       anchorId: string | null
     })
   | AssistantTurnRenderBlock
-  | (RenderBlockBase & { type: "context"; message: ChatMessage })
+  | (RenderBlockBase & { type: "context_group"; messages: ChatMessage[] })
   | (RenderBlockBase & { type: "context_divider" })
   | (RenderBlockBase & { type: "compaction"; message: ChatMessage })
   | (RenderBlockBase & {
@@ -108,6 +109,7 @@ export function buildMessageListBlocks({
 
 
   const blocks: RenderBlock[] = []
+  let contextBuffer: ChatMessage[] = []
   let assistantBuffer: ChatMessage[] = []
   let assistantTurnCount = 0
   let lastUserPreview = ""
@@ -135,7 +137,54 @@ export function buildMessageListBlocks({
     assistantBuffer = []
   }
 
-  for (const message of visible) {
+  // 一批上下文注入折叠成一行。会话首轮会一次注入十几个原子，逐条一行会把
+  // 真正的对话挤出屏幕。
+  //
+  // 相邻判定用 agent-client 的 groupAdjacentContextRuns，和调试日志、SDK 卡片
+  // 共用同一份；这里只按它给的分组落块。**不要**在这里另写一套相邻判定，
+  // 否则以后改边界规则时两边会静默分叉。
+  //
+  // 只产出 context_group 一种块，单条也不例外：流式时第二条到达会让同一个 key
+  // 的行从单条卡片变成分组卡片，React 看到组件类型变了就重挂 <details>，
+  // 用户刚展开的行会被收起来。
+  const flushContexts = () => {
+    if (contextBuffer.length === 0) return
+    const messagesInGroup = contextBuffer
+    contextBuffer = []
+    if (hasAssistantReply(blocks.at(-1))) {
+      blocks.push({
+        type: "context_divider",
+        key: `context-divider-${messagesInGroup[0].entry_id ?? blocks.length}`,
+        persistentId: null,
+        isStreaming: false,
+      })
+    }
+    // key 取组内第一条：这一组会边到边变长，key 里带数量或末条 id 同样会重挂。
+    const persistentId = messagesInGroup[0].entry_id ?? null
+    blocks.push({
+      type: "context_group",
+      messages: messagesInGroup,
+      key: persistentId ?? `context-group-${blocks.length}`,
+      persistentId,
+      isStreaming: false,
+    })
+  }
+
+  const contextRunStarts = new Set(
+    groupAdjacentContextRuns(
+      visible.map((message) =>
+        message.kind === "context" && message.context ? message.context.context_kind : null,
+      ),
+    ).map((run) => run[0]),
+  )
+
+  for (let visibleIndex = 0; visibleIndex < visible.length; visibleIndex += 1) {
+    const message = visible[visibleIndex]
+    // 分组边界由共享 helper 给出：走到新一组的起点，或走到一条非 Context，
+    // 就把上一组收口。中间的 Context 继续攒进当前组。
+    if (contextRunStarts.has(visibleIndex) || message.kind !== "context") {
+      flushContexts()
+    }
     const dividerKind = getPlanningDividerKind(message)
     if (dividerKind) {
       flushAssistant()
@@ -166,22 +215,7 @@ export function buildMessageListBlocks({
 
     if (message.kind === "context" && message.context) {
       flushAssistant()
-      if (hasAssistantReply(blocks.at(-1))) {
-        blocks.push({
-          type: "context_divider",
-          key: `context-divider-${message.entry_id ?? blocks.length}`,
-          persistentId: null,
-          isStreaming: false,
-        })
-      }
-      const persistentId = message.entry_id ?? null
-      blocks.push({
-        type: "context",
-        message,
-        key: persistentId ?? `context-${blocks.length}`,
-        persistentId,
-        isStreaming: false,
-      })
+      contextBuffer.push(message)
       continue
     }
 
@@ -207,6 +241,7 @@ export function buildMessageListBlocks({
   }
 
   flushAssistant()
+  flushContexts()
 
   if (sessionIsStreaming) {
     const last = blocks[blocks.length - 1]
@@ -373,7 +408,7 @@ export function snapshotMessageListRenderPlan(blocks: RenderBlock[]) {
     persistentId: block.persistentId,
     globalIndex,
     messages:
-      block.type === "assistant_turn"
+      block.type === "assistant_turn" || block.type === "context_group"
         ? block.messages
         : block.type === "context_divider"
           ? []

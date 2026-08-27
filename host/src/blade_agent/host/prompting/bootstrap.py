@@ -20,6 +20,12 @@ def build_prompt_registry(
     from blade_agent.host.prompting.builtin.runtime import (
         register_prompt_sections as register_runtime_sections,
     )
+    from blade_agent.host.prompting.builtin.retired_contexts import (
+        register_prompt_sections as register_retired_context_sections,
+    )
+    from blade_agent.host.prompting.builtin.sandbox_description import (
+        register_prompt_sections as register_sandbox_description_sections,
+    )
     from blade_agent.host.instructions.prompt_contribution import (
         register_prompt_sections as register_instruction_sections,
     )
@@ -48,5 +54,7 @@ def build_prompt_registry(
     register_skill_sections(registry)
     register_instruction_sections(registry)
     register_runtime_sections(registry)
+    register_sandbox_description_sections(registry)
+    register_retired_context_sections(registry)
     register_headless_sections(registry)
     return registry.freeze()

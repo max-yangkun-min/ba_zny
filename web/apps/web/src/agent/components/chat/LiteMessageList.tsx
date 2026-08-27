@@ -24,7 +24,7 @@ import {
   toolCallAnswered,
 } from "./assistant-turn-questions"
 import { buildMessageListBlocks } from "./message-list-blocks"
-import { ContextCard } from "./ContextCard"
+import { ContextGroupCard } from "./ContextCard"
 import { formatToolName, getToolDescription, getToolTone } from "./display-utils"
 import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
 import { MarkdownContent } from "../markdown/MarkdownContent"
@@ -77,10 +77,10 @@ type ToolDescriptionRow = {
   running: boolean
 }
 
-type ContextRow = {
-  type: "context"
+type ContextGroupRow = {
+  type: "context-group"
   key: string
-  context: NonNullable<ChatMessage["context"]>
+  contexts: NonNullable<ChatMessage["context"]>[]
 }
 type ContextDividerRow = { type: "context-divider"; key: string }
 
@@ -91,7 +91,7 @@ type LiteRow =
   | HistoricalFeedbackRow
   | QuestionRow
   | ToolDescriptionRow
-  | ContextRow
+  | ContextGroupRow
   | ContextDividerRow
 
 const LITE_LOADING_INDICATOR_HEIGHT = 38
@@ -161,12 +161,13 @@ export function buildLiteRows({
           }
         }
       }
-    } else if (block.type === "context" && block.message.context) {
-      rows.push({
-        type: "context",
-        key: block.key,
-        context: block.message.context,
-      })
+    } else if (block.type === "context_group") {
+      const contexts = block.messages
+        .map((message) => message.context)
+        .filter((context) => Boolean(context)) as NonNullable<ChatMessage["context"]>[]
+      if (contexts.length > 0) {
+        rows.push({ type: "context-group", key: block.key, contexts })
+      }
     } else if (block.type === "context_divider") {
       rows.push({ type: "context-divider", key: block.key })
     } else if (block.type === "assistant_turn") {
@@ -351,8 +352,8 @@ export function LiteMessageList({
           ? `${row.key}:${row.toolCall.status ?? ""}`
           : row.type === "tool-description"
             ? `${row.key}:${row.running ? 1 : 0}`
-              : row.type === "context"
-                ? `${row.key}:${row.context.context_revision}`
+              : row.type === "context-group"
+                ? `${row.key}:${row.contexts.length}:${row.contexts.at(-1)?.context_revision ?? ""}`
                 : row.type === "context-divider"
                   ? row.key
                   : row.type === "historical-feedback"
@@ -484,8 +485,8 @@ export function LiteMessageList({
                   </Suspense>
                 ) : row.type === "tool-description" ? (
                   <ToolDescription row={row} />
-                ) : row.type === "context" ? (
-                  <ContextCard context={row.context} />
+                ) : row.type === "context-group" ? (
+                  <ContextGroupCard contexts={row.contexts} />
                 ) : row.type === "context-divider" ? (
                   <div aria-hidden="true" className="h-px w-full bg-[hsl(var(--border)/0.55)]" />
                 ) : row.type === "historical-feedback" ? (

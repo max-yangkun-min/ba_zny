@@ -25,7 +25,7 @@ import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { CompactionCard } from "./CompactionCard"
-import { ContextCard } from "./ContextCard"
+import { ContextGroupCard } from "./ContextCard"
 import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { HistoricalResultFeedback } from "./ResultFeedback"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
@@ -109,7 +109,7 @@ function getMessagesResetSignature(messages: ChatMessage[]) {
 
 function estimateRenderBlockSize(block: RenderBlock) {
   if (block.type === "assistant_turn") return 320
-  if (block.type === "context") return 72
+  if (block.type === "context_group") return 72
   if (block.type === "context_divider") return 20
   if (block.type === "compaction") return 96
   if (block.type === "planning_divider") return 64
@@ -1507,10 +1507,13 @@ function MessageListContent({
       )
     }
 
-    if (block.type === "context") {
-      return block.message.context ? (
-        <div className="msg-animate" data-entry-id={block.message.entry_id}>
-          <ContextCard context={block.message.context} />
+    if (block.type === "context_group") {
+      const contexts = block.messages
+        .map((message) => message.context)
+        .filter((context) => Boolean(context)) as NonNullable<ChatMessage["context"]>[]
+      return contexts.length > 0 ? (
+        <div className="msg-animate" data-entry-id={block.messages[0].entry_id}>
+          <ContextGroupCard contexts={contexts} />
         </div>
       ) : null
     }

@@ -29,7 +29,7 @@ class _FakeContainer:
 
 
 @pytest.mark.asyncio
-async def test_install_agent_home_copies_agents_md_and_fills_git_identity() -> None:
+async def test_install_agent_home_writes_sandbox_desc_and_fills_git_identity() -> None:
     container = _FakeContainer()
 
     await install_agent_home(
@@ -41,8 +41,19 @@ async def test_install_agent_home_copies_agents_md_and_fills_git_identity() -> N
     assert len(container.exec_calls) == 1
     exec_args = container.exec_calls[0]
     command = exec_args[2]
-    assert "/opt/blade/sandbox-meta/AGENTS.md" in command
-    assert "/root/.agents/AGENTS.md" in command
+    # 沙盒说明写自己的路径，不再覆盖用户的全局 AGENTS.md。
+    assert "cp /opt/blade/sandbox-meta/AGENTS.md /root/.blade/SANDBOX_DESC.md" in command
+    assert "cp /opt/blade/sandbox-meta/AGENTS.md /root/.agents/AGENTS.md" not in command
+    # 唯一的判据：能逐字节证明是当前清单的拷贝才移开，其余一律原样留着生效。
+    # 认不出来的老版本平台拷贝和用户自己改过的文件无法区分，误判会让用户的规则
+    # 悄悄失效，代价比留一份过时清单大得多。
+    assert (
+        "cmp -s /opt/blade/sandbox-meta/AGENTS.md /root/.agents/AGENTS.md"
+        " && mv -f /root/.agents/AGENTS.md /root/.agents/AGENTS.md.platform-backup"
+        in command
+    )
+    # 移开也不删：证明成立时同样保留可恢复的备份。
+    assert "rm -f /root/.agents/AGENTS.md" not in command
     assert "git config --global --includes --get user.name" in command
     assert "git config --global --includes --get user.email" in command
     assert exec_args[4] == "张三 '$(touch /tmp/not-run)'"

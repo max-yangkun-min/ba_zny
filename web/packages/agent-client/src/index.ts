@@ -129,10 +129,13 @@ export {
 export {
   contextProjectionData,
   getContextDisplayState,
+  getContextGroupDisplayState,
+  groupAdjacentContextRuns,
 } from "./schemas/context"
 export type {
   ContextAction,
   ContextDisplayState,
+  ContextGroupDisplayState,
   ContextProjectionData,
   ContextProjectionFields,
   ContextSourceInfo,

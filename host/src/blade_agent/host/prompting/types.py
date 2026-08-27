@@ -61,6 +61,15 @@ class AssembleContext:
     public_services: tuple[tuple[str, str], ...] = ()
     instruction_config: InstructionDiscoveryConfig | None = None
     instruction_inline_sources: tuple[InlineInstructionSource, ...] = ()
+    sandbox_agents_md: str | None = None
+    # 扫描没完成，因此无法判断工作区是不是空的。和 workspace_tree=None
+    # （确认为空）是两回事：前者降级成 Unavailable 保留上一版，
+    # 后者才允许产出 removed。
+    workspace_tree_scan_failed: bool = False
+    # Scratch space for one assembly. Atoms that share an expensive pipeline
+    # memoize it here; a fresh AssembleContext is built per request, so nothing
+    # leaks across turns.
+    shared: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
 SystemRenderer: TypeAlias = Callable[[AssembleContext], str | None]

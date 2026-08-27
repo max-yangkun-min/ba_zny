@@ -186,10 +186,11 @@ def _llm_context_names(
 
 
 def _assert_child_context_order(text: str) -> None:
+    """子智能体的 Context 段落顺序必须与注册 order 一致：慢变化在前，快变化在后。"""
     positions = [
+        text.find("<network-reach>"),
         text.find("CHILD PARITY INSTRUCTIONS"),
         text.find("<available_skills>"),
-        text.find("<runtime-context>"),
     ]
     assert positions == sorted(positions)
     assert positions[0] >= 0
@@ -431,22 +432,26 @@ async def test_fork_pause_resume_completes_child_then_parent(
     assert [
         entry.get("data", {}).get("contribution_name") for entry in durable_contexts
     ] == [
-        "agent-instructions",
+        "platform-network-reach",
+        "date-info",
+        "runtime-web-capabilities",
+        "runtime-working-directory",
+        "agent-instructions-workspace",
         "skill-catalog",
-        "runtime-context",
-        "workspace-context",
-        "workspace-context",
+        "workspace-directory-tree",
     ]
     assert {entry.get("loop_name") for entry in durable_contexts} == {"root"}
     context_events = [event for event in handler.events if event.type == "context:entry"]
     assert [
         event.payload["entry"]["data"]["contribution_name"] for event in context_events
     ] == [
-        "agent-instructions",
+        "platform-network-reach",
+        "date-info",
+        "runtime-web-capabilities",
+        "runtime-working-directory",
+        "agent-instructions-workspace",
         "skill-catalog",
-        "runtime-context",
-        "workspace-context",
-        "workspace-context",
+        "workspace-directory-tree",
     ]
     assert {event.payload.get("loop_name") for event in context_events} == {"root"}
     assert any(
@@ -618,9 +623,9 @@ async def test_fork_resume_repause_refreshes_dynamic_tool_snapshot(
     assert first_pause.status == "paused"
     first_pause_state = engine._get_fork_pause_state("ask-child-1")
     assert first_pause_state is not None
-    assert "<runtime-context>" in first_pause_state.initial_user_prompt
+    assert "<web-capabilities>" in first_pause_state.initial_user_prompt
     assert first_pause_state.initial_user_prompt.index(
-        "<runtime-context>"
+        "<web-capabilities>"
     ) < first_pause_state.initial_user_prompt.index("# 你的任务")
 
     async def _repause_agent_loop(**kwargs: Any):
@@ -901,12 +906,18 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
     assert resumed.output == "rewind completed"
     visible_entries = engine.session_manager.history_store(session_id).entries()
     context_names = _llm_context_names(llm.complete_calls[2], visible_entries)
-    assert context_names[:3] == [
-        "agent-instructions",
+    # rewind 后只有说明文件真的改了，所以只有 agent-instructions 重新发布；
+    # 目录树没变，拆分前那次多余的 workspace-context 重发已经消失。
+    assert context_names == [
+        "platform-network-reach",
+        "date-info",
+        "runtime-web-capabilities",
+        "runtime-working-directory",
+        "agent-instructions-workspace",
         "skill-catalog",
-        "runtime-context",
+        "workspace-directory-tree",
+        "agent-instructions-workspace",
     ]
-    assert context_names[3:] == ["workspace-context", "agent-instructions", "workspace-context"]
     instruction_context_messages = [
         message
         for message in llm.complete_calls[2]
@@ -920,7 +931,7 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
     assert [
         event.payload["entry"]["data"]["contribution_name"]
         for event in changed_events
-    ] == ["agent-instructions", "workspace-context"]
+    ] == ["agent-instructions-workspace"]
     assert {
         event.payload["entry"]["data"]["action"] for event in changed_events
     } == {"published"}

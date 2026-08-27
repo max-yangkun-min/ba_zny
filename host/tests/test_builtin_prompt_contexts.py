@@ -35,8 +35,7 @@ async def _assemble(builder: PromptBuilder, **kwargs: Any) -> AssembledPrompt:
         mode=MODES[ModeId.EXECUTING],
         base_prompt="base",
         sandbox_agents_md="stable agents",
-        today=date(2026, 8, 17),
-        **kwargs,
+        **{"today": date(2026, 8, 17), **kwargs},
     )
     assert result.assemble_context is not None
     return await builder.assemble(result.assemble_context)
@@ -160,55 +159,71 @@ async def test_skill_catalog_lifecycle_changed_retained_removed_and_rehydrated(
 
 
 @pytest.mark.asyncio
-async def test_runtime_context_changes_on_cwd_but_retains_same_day(
-    tmp_path: Path,
-) -> None:
+async def test_one_change_publishes_only_its_own_atom(tmp_path: Path) -> None:
+    """拆分的核心不变量：改一处只重发一处，其余原子全部 retained。
+
+    拆分前 cwd、目录树、环境变量、日期共用一个 session-workspace revision，
+    动其中任何一个都会让整块重新发布。
+    """
     builder = PromptBuilder(network_env_getter=lambda: NetworkEnv.OFFLINE)
     projector = ContextProjector()
     store = JsonlHistoryStore(tmp_path / "session")
     context_builder = ContextBuilder(store)
-    first_assembly = await _assemble(
-        builder,
-        cwd="$HOME/first",
-        workspace_tree=".\n└── first.txt",
-    )
-    first_context = _named_context(first_assembly, "runtime-context")
-    assert isinstance(first_context.result, Present)
-    assert first_context.result.value.source.kind == "runtime-context"
-    assert first_context.result.value.source.form == "snapshot"
-    assert first_context.result.value.source.key == "session-runtime"
+
+    baseline_kwargs: dict[str, Any] = {
+        "cwd": "$HOME/first",
+        "workspace_tree": ".\n└── first.txt",
+        "available_env_keys": ("DEMO_TOKEN",),
+        "skills": [_skill("alpha", "/skills/alpha/SKILL.md")],
+    }
+
+    first = await _assemble(builder, **baseline_kwargs)
+    present_names = [
+        item.name for item in first.contexts if isinstance(item.result, Present)
+    ]
+    # 基线必须让被检查的原子全部 Present，否则 retained 断言会被 Absent 掩盖。
+    assert {
+        "date-info",
+        "runtime-web-capabilities",
+        "runtime-environment-variables",
+        "runtime-working-directory",
+        "skill-catalog",
+        "workspace-directory-tree",
+    } <= set(present_names)
+
     initial = projector.project(
         session_id="session-1",
         context_builder=context_builder,
-        expected=(
-            first_context,
-            _named_context(first_assembly, "workspace-context"),
-        ),
+        expected=first.contexts,
         branch_tip=None,
     )
+    assert {item.reason for item in initial.projected if item.message} == {"initial"}
     tip = _append_entries(store, initial.history_entries, None)
 
-    same_day = await _assemble(
-        builder,
-        cwd="$HOME/first",
-        workspace_tree=".\n└── first.txt",
-    )
-    retained = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(
-            _named_context(same_day, "runtime-context"),
-            _named_context(same_day, "workspace-context"),
-        ),
-        branch_tip=tip,
-    )
-    assert retained.projected[0].action == "retained"
-    assert retained.history_entries == ()
+    async def _publish_names(**overrides: Any) -> list[str]:
+        assembly = await _assemble(builder, **{**baseline_kwargs, **overrides})
+        projection = projector.project(
+            session_id="session-1",
+            context_builder=context_builder,
+            expected=assembly.contexts,
+            branch_tip=tip,
+        )
+        for item in projection.projected:
+            assert item.action in {"published", "retained"}
+        return [
+            item.name for item in projection.projected if item.action == "published"
+        ]
 
-    visible_tools_changed = await _assemble(
-        builder,
-        cwd="$HOME/first",
-        workspace_tree=".\n└── first.txt",
+    assert await _publish_names() == []
+    assert await _publish_names(cwd="$HOME/second") == ["runtime-working-directory"]
+    assert await _publish_names(workspace_tree=".\n└── second.txt") == [
+        "workspace-directory-tree"
+    ]
+    assert await _publish_names(available_env_keys=("DEMO_TOKEN", "EXTRA")) == [
+        "runtime-environment-variables"
+    ]
+    assert await _publish_names(today=date(2026, 8, 18)) == ["date-info"]
+    assert await _publish_names(
         tools=[
             ToolSpec(
                 name="search:WebSearch",
@@ -216,35 +231,8 @@ async def test_runtime_context_changes_on_cwd_but_retains_same_day(
                 description="搜索资料",
                 parameters={},
             )
-        ],
-    )
-    changed_tools = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(_named_context(visible_tools_changed, "runtime-context"),),
-        branch_tip=tip,
-    )
-    assert (changed_tools.projected[0].action, changed_tools.projected[0].reason) == (
-        "published",
-        "changed",
-    )
-
-    moved = await _assemble(
-        builder,
-        cwd="$HOME/second",
-        workspace_tree=".\n└── first.txt",
-    )
-    changed = projector.project(
-        session_id="session-1",
-        context_builder=context_builder,
-        expected=(
-            _named_context(moved, "runtime-context"),
-            _named_context(moved, "workspace-context"),
-        ),
-        branch_tip=tip,
-    )
-    assert changed.projected[0].action == "retained"
-    assert (changed.projected[1].action, changed.projected[1].reason) == ("published", "changed")
+        ]
+    ) == ["runtime-web-capabilities"]
 
 
 @pytest.mark.asyncio
@@ -292,3 +280,68 @@ async def test_skill_catalog_render_failure_is_unavailable(
 
     assert isinstance(rendered, Unavailable)
     assert rendered.error_code == "skill-catalog-render-failed"
+
+
+@pytest.mark.asyncio
+async def test_tree_scan_failure_retains_instead_of_removing(tmp_path: Path) -> None:
+    """扫描失败要保留上一版目录树，不能当成"工作区已空"产出 removed。
+
+    挂载短暂不可用或权限抖动时，`build_workspace_tree()` 扫不出结果。把它当成
+    确认为空，投影器会追加一条 removed 告诉模型之前那份目录结构不再适用；
+    下一轮扫描成功又要整个重发一遍，正是本次改动要消除的那种重复。
+    """
+    builder = PromptBuilder(network_env_getter=lambda: NetworkEnv.OFFLINE)
+    projector = ContextProjector()
+    store = JsonlHistoryStore(tmp_path / "session")
+    context_builder = ContextBuilder(store)
+
+    first = await _assemble(
+        builder,
+        cwd="$HOME/first",
+        workspace_tree=".\n└── first.txt",
+    )
+    initial = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=first.contexts,
+        branch_tip=None,
+    )
+    tip = _append_entries(store, initial.history_entries, None)
+
+    scan_failed = await _assemble(
+        builder,
+        cwd="$HOME/first",
+        workspace_tree=None,
+        workspace_tree_scan_failed=True,
+    )
+    tree_result = _named_context(scan_failed, "workspace-directory-tree").result
+    assert isinstance(tree_result, Unavailable)
+
+    projection = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=scan_failed.contexts,
+        branch_tip=tip,
+    )
+    tree_projected = next(
+        item for item in projection.projected if item.name == "workspace-directory-tree"
+    )
+    assert tree_projected.action == "retained"
+    assert projection.history_entries == ()
+
+    # 确认为空是另一回事：那时候该产出 removed，让模型知道工作区真的空了。
+    emptied = await _assemble(builder, cwd="$HOME/first", workspace_tree=None)
+    assert isinstance(
+        _named_context(emptied, "workspace-directory-tree").result, Absent
+    )
+    removed = projector.project(
+        session_id="session-1",
+        context_builder=context_builder,
+        expected=emptied.contexts,
+        branch_tip=tip,
+    )
+    assert next(
+        item.action
+        for item in removed.projected
+        if item.name == "workspace-directory-tree"
+    ) == "removed"

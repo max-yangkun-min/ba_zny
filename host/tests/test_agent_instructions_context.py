@@ -13,7 +13,6 @@ from blade_agent.host.instructions.reader import LocalInstructionFileSystem
 from blade_agent.host.instructions.prompt_contribution import (
     _display_source,
     build_instruction_inputs,
-    sandbox_agents_instruction,
 )
 from blade_agent.host.instructions.types import (
     InstructionDiagnostic,
@@ -66,6 +65,62 @@ class _RejectingInstructionFileSystem(LocalInstructionFileSystem):
         )
 
 
+_INSTRUCTION_ATOMS = (
+    "agent-instructions-solution",
+    "agent-instructions-home",
+    "agent-instructions-workspace",
+)
+
+
+def _merged_instructions(assembly: Any) -> Any:
+    """把三个说明原子合成一个视图，供只关心"最终有哪些说明"的用例使用。
+
+    任一原子 Unavailable 就整体 Unavailable；全都没有内容就是 Absent。
+    只关心单个 scope 的用例直接按原子名取，不要用这个。
+    """
+    from blade_agent.host.prompting.types import (
+        Absent,
+        AssembledContext,
+        ContextSource,
+        ContextValue,
+        Present,
+        Unavailable,
+    )
+
+    by_name = {item.name: item for item in assembly.contexts}
+    parts: list[str] = []
+    sources: list[Any] = []
+    for name in _INSTRUCTION_ATOMS:
+        item = by_name[name]
+        if isinstance(item.result, Unavailable):
+            return item
+        if isinstance(item.result, Present):
+            parts.append(str(item.result.value.content))
+            sources.extend(item.result.value.display.get("sources") or [])
+    merged_order = by_name[_INSTRUCTION_ATOMS[0]].order
+    if not parts:
+        return AssembledContext(
+            name="agent-instructions",
+            order=merged_order,
+            result=Absent(),
+        )
+    return AssembledContext(
+        name="agent-instructions",
+        order=merged_order,
+        result=Present(
+            ContextValue(
+                content="\n\n".join(parts),
+                source=ContextSource(
+                    kind="agent-instructions",
+                    form="instructions",
+                    key="merged-for-test",
+                ),
+                display={"title": "项目说明", "sources": sources},
+            )
+        ),
+    )
+
+
 async def _agent_context(
     builder: PromptBuilder,
     workspace: Path,
@@ -82,9 +137,7 @@ async def _agent_context(
     )
     assert result.assemble_context is not None
     assembly = await builder.assemble(result.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
     return result, context
 
 
@@ -198,9 +251,7 @@ async def test_solution_and_role_fallback_are_selected_by_scope(tmp_path: Path) 
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Present)
     assert str(context.result.value.content).count("UNIQUE SOLUTION SNAPSHOT") == 1
@@ -254,9 +305,7 @@ async def test_top_only_solution_is_not_reinjected_as_synthetic_role(
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Present)
     content = str(context.result.value.content)
@@ -265,7 +314,8 @@ async def test_top_only_solution_is_not_reinjected_as_synthetic_role(
 
 
 @pytest.mark.asyncio
-async def test_home_discovery_suppresses_baked_fallback(tmp_path: Path) -> None:
+async def test_home_instructions_and_sandbox_description_coexist(tmp_path: Path) -> None:
+    """沙盒说明不再伪装成 home 说明，所以不会被用户的 AGENTS.md 顶掉。"""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     home = tmp_path / "home"
@@ -283,25 +333,31 @@ async def test_home_discovery_suppresses_baked_fallback(tmp_path: Path) -> None:
     prompt = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         instruction_config=config,
-        instruction_inline_sources=(
-            sandbox_agents_instruction("BAKED HOME FALLBACK"),
-        ),
+        sandbox_agents_md="BAKED SANDBOX BODY",
     )
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    by_name = {item.name: item.result for item in assembly.contexts}
 
-    assert isinstance(context.result, Present)
-    content = str(context.result.value.content)
-    assert content.count("RUNTIME HOME") == 1
-    assert "BAKED HOME FALLBACK" not in content
+    instructions = by_name["agent-instructions-home"]
+    assert isinstance(instructions, Present)
+    instruction_content = str(instructions.value.content)
+    assert instruction_content.count("RUNTIME HOME") == 1
+    assert "BAKED SANDBOX BODY" not in instruction_content
+
+    description = by_name["sandbox-description"]
+    assert isinstance(description, Present)
+    description_content = str(description.value.content)
+    assert "BAKED SANDBOX BODY" in description_content
+    assert "请不要修改" in description_content
 
 
 @pytest.mark.asyncio
-async def test_home_read_failure_uses_baked_fallback(tmp_path: Path) -> None:
+async def test_home_read_failure_is_not_masked_by_sandbox_description(
+    tmp_path: Path,
+) -> None:
+    """平台内容不再替用户的 home 说明兜底——读不了就如实报告，不拿平台文案顶上。"""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     home = tmp_path / "home"
@@ -322,21 +378,16 @@ async def test_home_read_failure_uses_baked_fallback(tmp_path: Path) -> None:
     prompt = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         instruction_config=config,
-        instruction_inline_sources=(
-            sandbox_agents_instruction("BAKED HOME FALLBACK"),
-        ),
+        sandbox_agents_md="BAKED SANDBOX BODY",
     )
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    by_name = {item.name: item.result for item in assembly.contexts}
 
-    assert isinstance(context.result, Present)
-    content = str(context.result.value.content)
-    assert "UNREADABLE HOME" not in content
-    assert content.count("BAKED HOME FALLBACK") == 1
+    # 只有 home 这个原子失败，其它 scope 的说明和沙盒说明都不受牵连。
+    assert isinstance(by_name["agent-instructions-home"], Unavailable)
+    assert isinstance(by_name["sandbox-description"], Present)
 
 
 @pytest.mark.asyncio
@@ -379,9 +430,7 @@ async def test_instruction_template_is_strictly_rendered_once(
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Present)
     assert "SOLUTION session-1" in str(context.result.value.content)
@@ -441,9 +490,7 @@ async def test_role_snapshot_template_uses_discovery_reader(tmp_path: Path) -> N
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Present)
     assert str(context.result.value.content).count("ROLE SNAPSHOT session-1") == 1
@@ -524,9 +571,7 @@ async def test_rejected_role_snapshot_template_uses_persisted_fallback(
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Present)
     assert "PERSISTED ROLE FALLBACK session-1" in str(context.result.value.content)
@@ -592,9 +637,7 @@ async def test_role_snapshot_template_render_failure_uses_persisted_fallback(
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Present)
     content = str(context.result.value.content)
@@ -656,9 +699,7 @@ async def test_solution_success_does_not_suppress_broken_role_fallback(
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Present)
     content = str(context.result.value.content)
@@ -692,9 +733,7 @@ async def test_out_of_root_instruction_target_is_not_exposed_in_display(
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Present)
     sources = context.result.value.display["sources"]
@@ -842,7 +881,7 @@ async def test_agent_instructions_lifecycle_and_old_session_initial(
 
 
 @pytest.mark.asyncio
-async def test_workspace_failure_is_not_covered_by_home_fallback(
+async def test_workspace_failure_is_not_covered_by_sandbox_description(
     tmp_path: Path,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -859,16 +898,12 @@ async def test_workspace_failure_is_not_covered_by_home_fallback(
     prompt = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         instruction_config=config,
-        instruction_inline_sources=(
-            sandbox_agents_instruction("UNRELATED HOME FALLBACK"),
-        ),
+        sandbox_agents_md="UNRELATED SANDBOX BODY",
     )
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Unavailable)
     assert context.result.error_code == "agent-instructions-read-failed"
@@ -895,9 +930,7 @@ async def test_template_render_failure_only_source_is_unavailable(
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Unavailable)
     assert context.result.error_code == "agent-instructions-render-failed"
@@ -929,9 +962,7 @@ async def test_transient_failure_with_normal_source_is_unavailable_without_parti
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Unavailable)
     assert context.result.error_code == "agent-instructions-read-failed"
@@ -953,9 +984,7 @@ async def test_all_structurally_rejected_sources_are_absent(tmp_path: Path) -> N
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Absent)
 
@@ -984,9 +1013,7 @@ async def test_solution_instruction_render_failure_is_unavailable(
     assert prompt.assemble_context is not None
 
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Unavailable)
     assert context.result.error_code == "agent-instructions-render-failed"
@@ -1013,9 +1040,7 @@ async def test_dangling_candidate_keeps_other_agent_instructions_present(
     )
     assert prompt.assemble_context is not None
     assembly = await builder.assemble(prompt.assemble_context)
-    context = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Present)
     assert "VALID NESTED RULE" in str(context.result.value.content)
@@ -1118,10 +1143,17 @@ async def test_agent_instructions_tool_change_waits_for_next_user_input(
         entry
         for entry in chain
         if entry.get("kind") == "context"
-        and entry.get("data", {}).get("contribution_name") == "agent-instructions"
+        and entry.get("data", {}).get("contribution_name") == "agent-instructions-workspace"
         and "AFTER TOOL" in entry.get("message", {}).get("content", "")
     )
-    assert changed_entry["parent_id"] == tool_id
+    # 这一轮追加了多个 Context 原子，接在工具结果后面的是第一个，
+    # agent-instructions 挂在它前面那条 Context 上。真正的不变量是
+    # 整批 Context 都排在工具结果之后、用户消息之前。
+    tool_index = next(
+        index for index, entry in enumerate(chain) if entry["id"] == tool_id
+    )
+    assert chain[tool_index + 1]["parent_id"] == tool_id
+    assert chain[tool_index + 1]["kind"] == "context"
     assert next_step.user_entry_id is not None
     changed_index = next(
         index for index, entry in enumerate(chain) if entry["id"] == changed_entry["id"]
@@ -1185,8 +1217,109 @@ async def test_audited_solution_safety_rules_remain_system_enforced(
     assert business_marker not in result.system_prompt
     assert result.assemble_context is not None
     assembly = await builder.assemble(result.assemble_context)
-    instructions = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
-    )
+    instructions = _merged_instructions(assembly)
     assert isinstance(instructions.result, Present)
     assert business_marker in str(instructions.result.value.content)
+
+
+@pytest.mark.asyncio
+async def test_unreadable_workspace_file_only_fails_its_own_atom(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """一份文件读不了，只让它所属的那个原子 Unavailable。
+
+    拆分前任何一个 scope 读失败都会让整块说明 Unavailable，把还能读的
+    home 和 Solution 说明一起拖下水。
+    """
+    home = tmp_path / "home"
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENTS.md").write_text("READABLE HOME", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    agents = workspace / "AGENTS.md"
+    agents.write_text("UNREADABLE WORKSPACE", encoding="utf-8")
+    fs = _RejectingInstructionFileSystem(agents, "permission-denied")
+    config = replace(
+        _config(workspace),
+        host_file_system=fs,
+        workspace_file_system=fs,
+        home_root=home,
+        home_file_system=LocalInstructionFileSystem(),
+        home_visible_root="/root",
+    )
+
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        instruction_config=config,
+    )
+    assert prompt.assemble_context is not None
+    assembly = await builder.assemble(prompt.assemble_context)
+    by_name = {item.name: item.result for item in assembly.contexts}
+
+    workspace_result = by_name["agent-instructions-workspace"]
+    assert isinstance(workspace_result, Unavailable)
+    assert workspace_result.error_code == "agent-instructions-read-failed"
+
+    home_result = by_name["agent-instructions-home"]
+    assert isinstance(home_result, Present)
+    assert "READABLE HOME" in str(home_result.value.content)
+
+
+@pytest.mark.asyncio
+async def test_role_render_failure_keeps_other_scopes_available(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """角色模板渲染失败不能连累已经读好的 home 与 workspace 说明。
+
+    早期实现在这里直接 return，导致另外两个原子看到空内容返回 Absent，
+    于是用户的全局说明和项目说明被投影成 removed——比不修更糟。
+    """
+    home = tmp_path / "home"
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENTS.md").write_text("HOME SURVIVES", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("WORKSPACE SURVIVES", encoding="utf-8")
+
+    config = replace(
+        _config(workspace),
+        home_root=home,
+        home_file_system=LocalInstructionFileSystem(),
+        home_visible_root="/root",
+    )
+
+    def _boom(_context: object) -> str:
+        raise RuntimeError("role template is broken")
+
+    monkeypatch.setattr(
+        "blade_agent.host.solutions.prompt_contribution.render_solution_instruction_body",
+        _boom,
+    )
+
+    builder = PromptBuilder()
+    prompt = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        solution=SolutionRegistry.scan_builtin().get("skill_editor"),
+        biz_role_id="default",
+        instruction_config=config,
+    )
+    assert prompt.assemble_context is not None
+    assembly = await builder.assemble(prompt.assemble_context)
+    by_name = {item.name: item.result for item in assembly.contexts}
+
+    assert isinstance(by_name["agent-instructions-solution"], Unavailable)
+
+    home_result = by_name["agent-instructions-home"]
+    assert isinstance(home_result, Present)
+    assert "HOME SURVIVES" in str(home_result.value.content)
+
+    workspace_result = by_name["agent-instructions-workspace"]
+    assert isinstance(workspace_result, Present)
+    assert "WORKSPACE SURVIVES" in str(workspace_result.value.content)

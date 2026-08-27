@@ -76,6 +76,62 @@ describe("message list block planning", () => {
     }
   })
 
+  it("一批连续 Context 折叠成一个分组 block", () => {
+    const contextMessage = (entryId: string, key: string, order: number) =>
+      message("assistant", entryId, "", {
+        kind: "context",
+        context: {
+          context_kind: "runtime-context",
+          context_key: key,
+          context_name: key,
+          context_order: order,
+          context_action: "published" as const,
+          context_revision: `sha256:${key}`,
+          sources: [],
+        },
+      })
+    const injected = [
+      contextMessage("context-1", "web-capabilities", 320),
+      contextMessage("context-2", "environment-variables", 330),
+      contextMessage("context-3", "working-directory", 340),
+    ]
+
+    const renderBlocks = blocks([...injected, message("user", "user-1", "请继续")])
+    expect(renderBlocks.map((block) => block.type)).toEqual([
+      "context_group",
+      "message",
+    ])
+    // key 取组内第一条：流式时这一组会边到边变长，key 变了会把用户展开的面板收回去。
+    expect(renderBlocks[0].key).toBe("context-1")
+
+    // 流式中途每一步都必须是同一种块、同一个 key。类型或 key 变了 React 会重挂
+    // <details>，把用户刚展开的那一行收起来。
+    for (let count = 1; count <= injected.length; count += 1) {
+      const partial = blocks(injected.slice(0, count))
+      expect(partial.map((block) => block.type)).toEqual(["context_group"])
+      expect(partial[0].key).toBe("context-1")
+    }
+  })
+
+  it("Context 只产出 context_group 一种块，单条也不例外", () => {
+    const renderBlocks = blocks([
+      message("assistant", "context-solo", "", {
+        kind: "context",
+        context: {
+          context_kind: "date-info",
+          context_key: "today",
+          context_name: "date-info",
+          context_order: 140,
+          context_action: "published",
+          context_revision: "sha256:date",
+          sources: [],
+        },
+      }),
+    ])
+
+    expect(renderBlocks.map((block) => block.type)).toEqual(["context_group"])
+  })
+
   it("Context 单独生成卡片 block，不落入用户消息 block", () => {
     const renderBlocks = blocks([
       message("assistant", "context-1", "", {
@@ -93,7 +149,7 @@ describe("message list block planning", () => {
       message("user", "user-1", "请继续"),
     ])
 
-    expect(renderBlocks.map((block) => block.type)).toEqual(["context", "message"])
+    expect(renderBlocks.map((block) => block.type)).toEqual(["context_group", "message"])
   })
 
   it("只在上一轮助手回复后插入 context 视觉分割线", () => {
@@ -119,7 +175,7 @@ describe("message list block planning", () => {
       "message",
       "assistant_turn",
       "context_divider",
-      "context",
+      "context_group",
       "message",
     ])
     expect(blocks([
@@ -142,7 +198,7 @@ describe("message list block planning", () => {
       "message",
       "assistant_turn",
       "context_divider",
-      "context",
+      "context_group",
       "message",
     ])
   })
@@ -303,7 +359,7 @@ describe("message list block planning", () => {
         persistentId: block.persistentId,
         globalIndex,
         messages:
-          block.type === "assistant_turn"
+          block.type === "assistant_turn" || block.type === "context_group"
             ? block.messages
             : block.type === "context_divider"
               ? []

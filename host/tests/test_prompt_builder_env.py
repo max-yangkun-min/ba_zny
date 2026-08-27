@@ -67,7 +67,7 @@ def _build(
 
 def test_runtime_context_offline_by_default() -> None:
     prompt = _build()
-    assert "<runtime-context>" in prompt
+    assert "<network-reach>" in prompt
     assert "不能直连互联网" in prompt
 
 
@@ -152,9 +152,10 @@ def test_agents_md_sandbox_and_home_both_apply(
 
     prompt = _build(sandbox_agents_md="SANDBOX_AGENTS_BODY")
     assert '<instruction_file scope="home"' in prompt
-    # Discovery wins over the inline sandbox fallback when HOME is available.
+    # 两者各占一个 Context 原子，平台说明不再顶掉用户的 home 说明。
     assert "HOME_AGENTS_BODY" in prompt
-    assert "SANDBOX_AGENTS_BODY" not in prompt
+    assert "SANDBOX_AGENTS_BODY" in prompt
+    assert "SANDBOX_AGENTS_BODY" not in prompt[prompt.index("<agent_instructions>") :]
 
 
 def test_agents_md_none_falls_back_to_home(
@@ -181,8 +182,8 @@ def test_agents_md_workspace_is_appended_with_sandbox(
     prompt = _build(user_workspace=workspace, sandbox_agents_md="SANDBOX_BODY")
     sandbox_pos = prompt.find("SANDBOX_BODY")
     ws_pos = prompt.find("WS_BODY")
-    assert '<instruction_file scope="home"' in prompt
     assert '<instruction_file scope="workspace"' in prompt
+    # 沙盒说明是中变化，排在快变化的用户说明之前。
     assert 0 <= sandbox_pos < ws_pos
 
 
@@ -274,13 +275,73 @@ def test_agents_md_invalid_utf8_does_not_raise(
 # ---------- position relative to other segments ----------
 
 
-def test_runtime_context_appears_after_agents_md(
+def test_slow_changing_context_appears_before_agents_md(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """慢变化的运行环境排在用户说明之前，让历史前缀保持稳定。"""
     home = tmp_path / "home"
     (home / ".agents").mkdir(parents=True)
     (home / ".agents" / "AGENTS.md").write_text("HOME_MARKER", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
 
     prompt = _build(network_env=NetworkEnv.INTERNATIONAL, user_workspace=None)
-    assert prompt.find("HOME_MARKER") < prompt.find("<runtime-context>")
+    assert prompt.find("<network-reach>") < prompt.find("HOME_MARKER")
+
+
+def test_workspace_tree_root_scan_failure_raises_instead_of_looking_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """根目录列不出来必须抛出，不能返回 None 冒充"确认为空"。
+
+    冒充为空会让目录树原子返回 Absent，投影器据此追加 removed，告诉模型之前
+    那份目录结构不再适用——而实际上只是挂载短暂不可用。
+    """
+    from blade_agent.host.orchestrator.prompt import (
+        WorkspaceTreeScanError,
+        build_workspace_tree,
+    )
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "file.txt").write_text("x", encoding="utf-8")
+    assert build_workspace_tree(workspace) is not None
+
+    original_iterdir = Path.iterdir
+
+    def _fail_on_root(self: Path):
+        if self == workspace.resolve():
+            raise PermissionError("mount temporarily unavailable")
+        return original_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _fail_on_root)
+    with pytest.raises(WorkspaceTreeScanError):
+        build_workspace_tree(workspace)
+
+
+def test_workspace_tree_keeps_partial_result_when_a_subdir_is_unreadable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """子目录读不了只少一层节点，剩下的仍是一份真实的树，不该整棵降级。"""
+    from blade_agent.host.orchestrator.prompt import build_workspace_tree
+
+    workspace = tmp_path / "ws"
+    blocked = workspace / "blocked"
+    blocked.mkdir(parents=True)
+    (blocked / "hidden.txt").write_text("x", encoding="utf-8")
+    (workspace / "visible.txt").write_text("x", encoding="utf-8")
+
+    original_iterdir = Path.iterdir
+
+    def _fail_on_subdir(self: Path):
+        if self == blocked.resolve():
+            raise PermissionError("subdir unreadable")
+        return original_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _fail_on_subdir)
+    tree = build_workspace_tree(workspace)
+    assert tree is not None
+    assert "visible.txt" in tree
+    assert "blocked/" in tree
+    assert "hidden.txt" not in tree

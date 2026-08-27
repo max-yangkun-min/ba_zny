@@ -34,6 +34,12 @@ export interface ContextDisplayState {
   isRemoved: boolean
 }
 
+export interface ContextGroupDisplayState {
+  title: string
+  summary: string
+  count: number
+}
+
 const BUILTIN_CONTEXT_TITLES: Record<string, string> = {
   "agent-instructions": "项目说明",
   "skill-catalog": "可用能力",
@@ -87,9 +93,11 @@ export function contextProjectionData(
 export function getContextDisplayState(
   context: ContextProjectionData,
 ): ContextDisplayState {
+  // 后端为每个原子给了具体标题，优先用它。按 kind 查的表只是老历史条目的兜底：
+  // 同一个 kind 下现在有多个原子（三份说明、两块运行环境），标题不能再按 kind 定。
   const title =
-    BUILTIN_CONTEXT_TITLES[context.context_kind] ??
     nonEmptyString(context.display_title) ??
+    BUILTIN_CONTEXT_TITLES[context.context_kind] ??
     "对话背景"
   const isRemoved = context.context_action === "removed"
   const summary =
@@ -112,4 +120,53 @@ export function getContextDisplayState(
     : (BUILTIN_CONTEXT_DETAILS[context.context_kind] ??
       "这些信息会帮助智能体理解当前任务。")
   return { title, summary, detail, isRemoved }
+}
+
+/**
+ * 把一段渲染序列里连续的 Context 归成组。
+ *
+ * 入参是序列里每一项的 context kind，非 Context 项传 null；返回每一段连续
+ * Context 的下标数组。纯下标运算，不认识任何 UI 类型，所以调试日志、Lite 视图
+ * 和 SDK 卡片可以共用同一份分组判定，各自只管排版。
+ */
+export function groupAdjacentContextRuns(
+  kinds: readonly (string | null)[],
+): readonly (readonly number[])[] {
+  const runs: number[][] = []
+  let current: number[] | null = null
+  kinds.forEach((kind, index) => {
+    if (kind === null) {
+      current = null
+      return
+    }
+    if (current === null) {
+      current = []
+      runs.push(current)
+    }
+    current.push(index)
+  })
+  return runs
+}
+
+/** 折叠行的文案。展开后才逐条显示各自的标题与状态。 */
+export function getContextGroupDisplayState(
+  contexts: readonly ContextProjectionData[],
+): ContextGroupDisplayState {
+  const count = contexts.length
+  if (count === 1) {
+    const single = getContextDisplayState(contexts[0])
+    return { title: single.title, summary: single.summary, count }
+  }
+  const removed = contexts.filter(
+    (context) => context.context_action === "removed",
+  ).length
+  const updated = count - removed
+  const parts: string[] = []
+  if (updated > 0) parts.push(`${updated} 项已更新`)
+  if (removed > 0) parts.push(`${removed} 项已停用`)
+  return {
+    title: "对话背景",
+    summary: parts.join(" · ") || `${count} 项`,
+    count,
+  }
 }

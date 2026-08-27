@@ -157,3 +157,16 @@ class InstructionReadResult:
 class RenderedInstructions:
     content: str
     diagnostics: tuple[InstructionDiagnostic, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class InstructionBlock:
+    """One rendered instruction file, before it is wrapped in an envelope.
+
+    Keeping the blocks separate lets each scope group become its own Context
+    atom while the byte budget is still allocated once across all of them.
+    """
+
+    scope: str
+    diagnostic_index: int
+    body: str

@@ -183,7 +183,7 @@ describe("开发者模式消息块", () => {
     expect(html).toContain('aria-hidden="true"')
     expect(html).not.toContain("下一轮上下文")
     expect(html.indexOf("上一轮最终回复")).toBeLessThan(html.indexOf("aria-hidden=\"true\""))
-    expect(html.indexOf("aria-hidden=\"true\"")).toBeLessThan(html.indexOf("上下文注入: runtime_context"))
+    expect(html.indexOf("aria-hidden=\"true\"")).toBeLessThan(html.indexOf("runtime_context"))
   })
 
   it("只读查看者的开发者模式不显示原始上下文", () => {
@@ -246,14 +246,14 @@ describe("开发者模式消息块", () => {
     ])
 
     expect(html).toContain("这些说明会帮助智能体理解当前项目和工作要求。")
-    expect(html).toContain("上下文注入: agent_instructions")
+    expect(html).toContain("agent_instructions")
     expect(html).toContain("思考")
     expect(html).toContain("读取文件")
     expect(html).toContain("检查运行状态")
     expect(html).toContain("最终回复")
     expect(html).toContain("工具界面诊断")
     expect(html).toContain("工具桥接诊断")
-    expect(html.indexOf("上下文注入: agent_instructions")).toBeLessThan(html.indexOf("思考"))
+    expect(html.indexOf("agent_instructions")).toBeLessThan(html.indexOf("思考"))
     expect(html.indexOf("思考")).toBeLessThan(html.indexOf("读取文件"))
     expect(html.indexOf("读取文件")).toBeLessThan(html.indexOf("最终回复"))
     expect(html).not.toContain(">Think<")

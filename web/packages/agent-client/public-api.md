@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 158 个公开声明。
+共 161 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -394,6 +394,14 @@ summary: string
 title: string
 ```
 
+## `ContextGroupDisplayState` (interface)
+
+```ts
+count: number
+summary: string
+title: string
+```
+
 ## `contextProjectionData` (function)
 
 ```ts
@@ -567,6 +575,12 @@ target: string
 getContextDisplayState: (context: ContextProjectionData) => ContextDisplayState
 ```
 
+## `getContextGroupDisplayState` (function)
+
+```ts
+getContextGroupDisplayState: (contexts: readonly ContextProjectionData[]) => ContextGroupDisplayState
+```
+
 ## `getFileParts` (function)
 
 ```ts
@@ -619,6 +633,12 @@ truncated: boolean
 export type GlobalSearchResultItem =
   | GlobalSearchConversationResult
   | GlobalSearchFileResult
+```
+
+## `groupAdjacentContextRuns` (function)
+
+```ts
+groupAdjacentContextRuns: (kinds: readonly (string | null)[]) => readonly (readonly number[])[]
 ```
 
 ## `groupMessagesByLoop` (function)

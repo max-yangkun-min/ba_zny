@@ -22,11 +22,19 @@ from blade_agent.host.tool_host import ToolRegistry
 
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "prompt_context_legacy"
+# (contribution_name, order, source kind)。拆分后 contribution 名和 source kind
+# 不再一一对应：三个 platform-services 原子共用一个 kind，不同的 key。
 _EXPECTED_CONTEXTS = (
-    ("agent-instructions", 100),
-    ("skill-catalog", 200),
-    ("runtime-context", 300),
-    ("workspace-context", 310),
+    ("platform-network-reach", 120, "platform-services"),
+    ("date-info", 140, "date-info"),
+    ("sandbox-description", 310, "sandbox-description"),
+    ("runtime-web-capabilities", 320, "runtime-context"),
+    ("runtime-working-directory", 340, "runtime-context"),
+    ("agent-instructions-solution", 350, "agent-instructions"),
+    ("agent-instructions-home", 510, "agent-instructions"),
+    ("agent-instructions-workspace", 520, "agent-instructions"),
+    ("skill-catalog", 530, "skill-catalog"),
+    ("workspace-directory-tree", 540, "workspace-context"),
 )
 
 
@@ -213,19 +221,33 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
         for line in updated_bytes.splitlines()[len(original_lines) :]
     ]
     contexts = [entry for entry in appended if entry.get("kind") == "context"]
-    assert [
-        (entry["data"]["contribution_name"], entry["data"]["order"])
+    # 各 fixture 的 Solution 快照、工作区内容不同，Absent 的原子也不同，
+    # 所以只断言"是完整清单的子序列"：名字都认得、顺序不乱、没有多出来的。
+    appended_contexts = [
+        (
+            entry["data"]["contribution_name"],
+            entry["data"]["order"],
+            entry["source"]["kind"],
+        )
         for entry in contexts
-    ] == list(_EXPECTED_CONTEXTS)
-    assert [entry["source"]["kind"] for entry in contexts] == [
-        name for name, _order in _EXPECTED_CONTEXTS
     ]
+    remaining = list(_EXPECTED_CONTEXTS)
+    for item in appended_contexts:
+        assert item in remaining, item
+        remaining = remaining[remaining.index(item) + 1 :]
+    # 与部署环境无关、必然 Present 的几个，每个 fixture 都该有。
+    assert {name for name, _order, _kind in appended_contexts} >= {
+        "platform-network-reach",
+        "date-info",
+        "runtime-web-capabilities",
+        "runtime-working-directory",
+        "skill-catalog",
+    }
     assert all(entry["data"]["action"] == "published" for entry in contexts)
     assert all(entry["data"]["reason"] == "initial" for entry in contexts)
     assert contexts[0]["parent_id"] == (expected_parent or None)
-    assert contexts[1]["parent_id"] == contexts[0]["id"]
-    assert contexts[2]["parent_id"] == contexts[1]["id"]
-    assert contexts[3]["parent_id"] == contexts[2]["id"]
+    for previous, current in zip(contexts, contexts[1:]):
+        assert current["parent_id"] == previous["id"]
 
     direct_users = [
         entry
@@ -238,7 +260,7 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
         assert captured["history"][-1].get("_context") is True
     else:
         assert len(direct_users) == 1
-        assert direct_users[0]["parent_id"] == contexts[3]["id"]
+        assert direct_users[0]["parent_id"] == contexts[-1]["id"]
         assert captured["history"][-1].get("_context") is not True
 
     store = manager.history_store(session_id)
@@ -247,6 +269,6 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
         branch_tip=store.active_branch,
     )
     context_turns = [turn for turn in projected if turn.kind == TurnKind.CONTEXT]
-    assert len(context_turns) == 4
+    assert len(context_turns) == len(contexts)
     assert all(turn.role == "system" for turn in context_turns)
     assert all(turn.blocks == [] for turn in context_turns)

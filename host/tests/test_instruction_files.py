@@ -487,9 +487,12 @@ async def test_full_agent_instructions_render_uses_one_runtime_call(
 
     assembly = await builder.assemble(prompt.assemble_context)
     instructions = next(
-        item for item in assembly.contexts if item.name == "agent-instructions"
+        item
+        for item in assembly.contexts
+        if item.name == "agent-instructions-workspace"
     )
 
+    # 三个说明原子共享同一次 discovery，容器批量读取只发生一次。
     assert runtime.calls == 1
     if with_file:
         assert isinstance(instructions.result, Present)

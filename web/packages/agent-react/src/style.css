@@ -268,7 +268,9 @@
   transition: transform 150ms ease;
 }
 
-.blade-chat-context-card[open] .blade-chat-context-chevron {
+/* 只作用于卡片自己的 summary。分组卡片会把单条卡片套在里面，用后代选择器的话
+   外层一展开就会把里面所有收起的子卡片的箭头也转过来。 */
+.blade-chat-context-card[open] > .blade-chat-context-summary > .blade-chat-context-chevron {
   transform: rotate(180deg);
 }
 
@@ -278,6 +280,15 @@
   color: hsl(var(--muted-foreground));
   font-size: 0.75rem;
   line-height: 1.25rem;
+}
+
+/* 一次输入会注入十几项背景信息，折叠成一行后展开才逐条列出。 */
+.blade-chat-context-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  border-top: 1px solid hsl(var(--border));
+  padding: 0.5rem;
 }
 
 .blade-chat-error-bar {

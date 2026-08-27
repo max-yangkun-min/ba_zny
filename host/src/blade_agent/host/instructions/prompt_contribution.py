@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PureWindowsPath
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from .discovery import (
@@ -19,11 +20,13 @@ from .reader import (
 )
 from .renderer import (
     MAX_AGENT_INSTRUCTIONS_BYTES,
-    render_agent_instructions,
+    render_instruction_blocks,
     render_instruction_document,
+    wrap_instruction_blocks,
 )
 from .types import (
     InlineInstructionSource,
+    InstructionBlock,
     InstructionDiagnostic,
     InstructionDiscoveryConfig,
     InstructionDocument,
@@ -41,22 +44,28 @@ if TYPE_CHECKING:
         Unavailable,
     )
 
-BAKED_AGENTS_VISIBLE_PATH = "/opt/blade/sandbox-meta/AGENTS.md"
 _SCOPE_ORDER = {
     "home": 0,
     "solution": 1,
     "solution-role": 2,
     "workspace": 3,
 }
-
-
-def sandbox_agents_instruction(content: str) -> InlineInstructionSource:
-    return InlineInstructionSource(
-        source_path=BAKED_AGENTS_VISIBLE_PATH,
-        agent_visible_path=BAKED_AGENTS_VISIBLE_PATH,
-        scope="home",
-        content=content.strip(),
-    )
+# 按变化速度分组：Solution 与角色说明在会话建立时定下（中变化），
+# 用户的 home 与项目内说明随时可能被改写（快变化）。
+_SCOPE_GROUPS: dict[str, tuple[str, ...]] = {
+    "solution": ("solution", "solution-role"),
+    "home": ("home",),
+    "workspace": ("workspace",),
+}
+_GROUP_OF_SCOPE = {
+    scope: group for group, scopes in _SCOPE_GROUPS.items() for scope in scopes
+}
+_GROUP_TITLES = {
+    "solution": "方案说明",
+    "home": "全局说明",
+    "workspace": "项目说明",
+}
+_SHARED_BLOCKS_KEY = "agent-instructions:blocks"
 
 
 def build_instruction_inputs(
@@ -181,16 +190,20 @@ def _expand_runtime_home(path: str, runtime_home: str) -> str:
     return path
 
 
-async def render_agent_instructions_context(
-    context: AssembleContext,
-) -> Present | Absent | Unavailable:
-    from blade_agent.host.prompting.types import (
-        Absent,
-        ContextSource,
-        ContextValue,
-        Present,
-        Unavailable,
-    )
+@dataclass(frozen=True, slots=True)
+class _LoadedInstructions:
+    """One assembly's instruction pipeline result, shared by the three atoms."""
+
+    blocks: tuple[InstructionBlock, ...] = ()
+    diagnostics: tuple[Any, ...] = ()
+    # discovery 是一次进容器的批量读取，失败时对任何 scope 都一无所知，
+    # 三个原子只能一起 Unavailable。
+    shared_error: str | None = None
+    # 单份文件读失败或模板渲染失败可以按 scope 归因，只影响所属的那个原子。
+    scope_errors: dict[str, str] = field(default_factory=dict)
+
+
+async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
     from blade_agent.host.solutions.prompt_contribution import (
         render_solution_instruction_body,
     )
@@ -230,25 +243,31 @@ async def render_agent_instructions_context(
                 host_discovered = discover_instruction_files(host_config)
                 host_read = read_instruction_files(host_discovered.candidates)
             except Exception:
-                return Unavailable(error_code="agent-instructions-discovery-failed")
+                return _LoadedInstructions(
+                    shared_error="agent-instructions-discovery-failed"
+                )
             discovery_errors = (*runtime_errors, *host_discovered.errors)
             read_result = _merge_read_results(runtime_read, host_read)
         else:
             try:
                 discovered = discover_instruction_files(config)
             except Exception:
-                return Unavailable(error_code="agent-instructions-discovery-failed")
+                return _LoadedInstructions(
+                    shared_error="agent-instructions-discovery-failed"
+                )
             discovery_errors = discovered.errors
             try:
                 read_result = read_instruction_files(discovered.candidates)
             except Exception:
-                return Unavailable(error_code="agent-instructions-read-failed")
+                return _LoadedInstructions(
+                    shared_error="agent-instructions-read-failed"
+                )
 
     read_result = _without_empty_documents(
         _render_templates_once(_without_empty_documents(read_result))
     )
     if discovery_errors:
-        return Unavailable(error_code="agent-instructions-read-failed")
+        return _LoadedInstructions(shared_error="agent-instructions-read-failed")
     primary_scopes = {document.scope for document in read_result.documents}
     solution = context.solution
     role_id = context.biz_role_id or "default"
@@ -266,6 +285,7 @@ async def render_agent_instructions_context(
         and role.compiled_template.name != solution.compiled_template.name
     )
 
+    role_render_errors: dict[str, str] = {}
     if (
         "solution-role" not in primary_scopes
         and not any(item.scope == "solution-role" for item in inline_sources)
@@ -274,7 +294,11 @@ async def render_agent_instructions_context(
         try:
             solution_body = render_solution_instruction_body(context)
         except Exception:
-            return Unavailable(error_code="agent-instructions-render-failed")
+            # 角色模板渲染失败只影响方案说明。提前 return 会把已经读好的 home 和
+            # workspace 文档一起丢掉，它们的原子会看到空内容返回 Absent，
+            # 于是用户的全局说明和项目说明被标成 removed——反而比不修更糟。
+            role_render_errors["solution-role"] = "agent-instructions-render-failed"
+            solution_body = ""
         if solution_body.strip():
             inline_sources.append(
                 InlineInstructionSource(
@@ -301,38 +325,110 @@ async def render_agent_instructions_context(
         for item in combined.diagnostics[fallback_diagnostic_start:]
         if item.adopted
     }
-    failure_code = _uncovered_transient_failure(
-        combined.diagnostics,
-        fallback_diagnostic_start=fallback_diagnostic_start,
-        fallback_scopes=fallback_scopes,
-    )
-    if failure_code is not None:
-        return Unavailable(error_code=failure_code)
+    scope_errors = {
+        **role_render_errors,
+        **_transient_failures_by_scope(
+            combined.diagnostics,
+            fallback_diagnostic_start=fallback_diagnostic_start,
+            fallback_scopes=fallback_scopes,
+        ),
+    }
     if not combined.documents:
-        return Absent()
+        return _LoadedInstructions(
+            diagnostics=combined.diagnostics,
+            scope_errors=scope_errors,
+        )
 
     try:
-        rendered = render_agent_instructions(combined)
+        blocks, diagnostics = render_instruction_blocks(combined)
     except Exception:
-        return Unavailable(error_code="agent-instructions-render-failed")
-    if not rendered.content:
+        return _LoadedInstructions(
+            shared_error="agent-instructions-render-failed"
+        )
+    return _LoadedInstructions(
+        blocks=blocks,
+        diagnostics=diagnostics,
+        scope_errors=scope_errors,
+    )
+
+
+async def _shared_instructions(context: AssembleContext) -> _LoadedInstructions:
+    """Run the discovery/read pipeline once per assembly, not once per atom.
+
+    Discovery execs into the sandbox to read every candidate file in one batch;
+    running it three times would triple that round trip. A Task rather than a
+    plain value so this stays correct if contexts ever render concurrently.
+    """
+    task = context.shared.get(_SHARED_BLOCKS_KEY)
+    if task is None:
+        task = asyncio.ensure_future(_load_instructions(context))
+        context.shared[_SHARED_BLOCKS_KEY] = task
+    return await task
+
+
+async def _render_instruction_group(
+    context: AssembleContext,
+    group: str,
+) -> Present | Absent | Unavailable:
+    from blade_agent.host.prompting.types import (
+        Absent,
+        ContextSource,
+        ContextValue,
+        Present,
+        Unavailable,
+    )
+
+    loaded = await _shared_instructions(context)
+    if loaded.shared_error is not None:
+        return Unavailable(error_code=loaded.shared_error)
+    scopes = _SCOPE_GROUPS[group]
+    for scope in scopes:
+        error_code = loaded.scope_errors.get(scope)
+        if error_code is not None:
+            return Unavailable(error_code=error_code)
+
+    blocks = [block for block in loaded.blocks if block.scope in scopes]
+    # 诊断按 scope 全量带上，包括没被采纳的——UI 靠它显示哪个文件被拒绝、为什么。
+    sources = [
+        _display_source(item)
+        for item in loaded.diagnostics
+        if item.scope in scopes
+    ]
+    content = wrap_instruction_blocks(blocks)
+    if not content:
         return Absent()
     return Present(
         ContextValue(
-            content=rendered.content,
+            content=content,
             source=ContextSource(
                 kind="agent-instructions",
                 form="instructions",
-                key="baseline",
+                key=group,
             ),
             display={
-                "title": "项目说明",
-                "sources": [
-                    _display_source(item) for item in rendered.diagnostics
-                ],
+                "title": _GROUP_TITLES[group],
+                "sources": sources,
             },
         )
     )
+
+
+async def render_solution_instructions_context(
+    context: AssembleContext,
+) -> Present | Absent | Unavailable:
+    return await _render_instruction_group(context, "solution")
+
+
+async def render_home_instructions_context(
+    context: AssembleContext,
+) -> Present | Absent | Unavailable:
+    return await _render_instruction_group(context, "home")
+
+
+async def render_workspace_instructions_context(
+    context: AssembleContext,
+) -> Present | Absent | Unavailable:
+    return await _render_instruction_group(context, "workspace")
 
 
 def _render_templates_once(
@@ -357,12 +453,18 @@ def _render_templates_once(
     return InstructionReadResult(tuple(documents), tuple(diagnostics))
 
 
-def _uncovered_transient_failure(
+def _transient_failures_by_scope(
     diagnostics: tuple[InstructionDiagnostic, ...],
     *,
     fallback_diagnostic_start: int,
     fallback_scopes: set[str],
-) -> str | None:
+) -> dict[str, str]:
+    """Map each scope with an uncovered transient failure to its error code.
+
+    Attribution is per scope so one unreadable file only takes down the atom it
+    belongs to; before the split any of these failed the whole block.
+    """
+    failures: dict[str, str] = {}
     for index, diagnostic in enumerate(diagnostics):
         category = rejection_category(diagnostic.rejection_reason)
         if category not in TRANSIENT_FAILURE_CATEGORIES:
@@ -372,12 +474,13 @@ def _uncovered_transient_failure(
             and diagnostic.scope in fallback_scopes
         ):
             continue
-        return (
+        failures.setdefault(
+            diagnostic.scope,
             "agent-instructions-render-failed"
             if category == "template-render-failed"
-            else "agent-instructions-read-failed"
+            else "agent-instructions-read-failed",
         )
-    return None
+    return failures
 
 
 def _display_source(diagnostic: InstructionDiagnostic) -> dict[str, object]:
@@ -458,8 +561,20 @@ def _without_empty_documents(
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
+    # Solution 说明在会话建立时定下（中变化）；用户的 home 与项目说明
+    # 随时可能被改写（快变化），所以分处两个号段。
     registry.context(
-        name="agent-instructions",
-        order=100,
-        render=render_agent_instructions_context,
+        name="agent-instructions-solution",
+        order=350,
+        render=render_solution_instructions_context,
+    )
+    registry.context(
+        name="agent-instructions-home",
+        order=510,
+        render=render_home_instructions_context,
+    )
+    registry.context(
+        name="agent-instructions-workspace",
+        order=520,
+        render=render_workspace_instructions_context,
     )

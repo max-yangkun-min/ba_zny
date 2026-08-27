@@ -6,6 +6,7 @@ import {
   FileText,
   FolderOpen,
   Globe2,
+  Layers3,
   Loader2,
   MessageSquare,
   Pencil,
@@ -15,7 +16,7 @@ import {
   HelpCircle,
 } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { contextProjectionData, getContextDisplayState, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
+import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
 import { MarkdownContent } from "../markdown/MarkdownContent"
@@ -198,13 +199,48 @@ function ContextEvent({ turn, showRawContext }: { turn: TurnProjection; showRawC
   const content = showRawContext ? (turn.context_content ?? display.detail) : display.detail
   const Icon = context.context_kind === "skill-catalog" ? ClipboardList : FileText
   return (
-    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5">
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
         <Icon size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-        <span className="min-w-0 truncate text-[hsl(var(--foreground))]">上下文注入: {contextKindLabel(context.context_kind)}</span>
+        <span className="min-w-0 truncate text-[hsl(var(--foreground))]">{display.title}</span>
+        <span className="min-w-0 shrink truncate text-xs text-[hsl(var(--muted-foreground))]">· {contextKindLabel(context.context_kind)}</span>
       </summary>
       <div className="ml-6 mt-1.5 max-h-[32rem] overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-5 text-[hsl(var(--muted-foreground))]">
         <DeveloperContent content={content} />
+      </div>
+    </details>
+  )
+}
+
+/**
+ * 一批上下文注入折叠成一行。会话首轮会一次注入十几个原子，逐条一行会把
+ * 真正的对话挤出屏幕。
+ *
+ * 展开状态的 key 用组内第一条的 turn_id：流式时这一组会边到边变长，
+ * key 里带数量或末条 id 会让用户展开的面板被收回去。
+ */
+function ContextGroup({ turns, showRawContext }: { turns: TurnProjection[]; showRawContext: boolean }) {
+  const [open, setOpen] = useState(false)
+  const contexts = turns.map(contextProjectionData).filter((item) => item !== null)
+  if (contexts.length === 0) return null
+  // 单条也走这个外壳，不在数量变化时换成 ContextEvent：流式时第二条到达会让
+  // 这一行的组件类型变掉，React 重挂 <details>，用户刚展开的行会被收起来。
+  const group = getContextGroupDisplayState(contexts)
+  return (
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
+        <Layers3 size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+        <span className="shrink-0 text-[hsl(var(--foreground))]">
+          上下文注入{group.count > 1 ? ` · ${group.count} 项` : ""}
+        </span>
+        <span className="min-w-0 truncate text-xs text-[hsl(var(--muted-foreground))]">
+          {group.count > 1 ? group.summary : contextKindLabel(contexts[0].context_kind)}
+        </span>
+      </summary>
+      <div className="ml-6 border-l border-[hsl(var(--border)/0.55)] pl-3">
+        {turns.map((turn) => (
+          <ContextEvent key={turn.turn_id} turn={turn} showRawContext={showRawContext} />
+        ))}
       </div>
     </details>
   )
@@ -293,6 +329,51 @@ function useDeveloperScroll(turns: TurnProjection[]) {
   }
   return { scrollRef, onScroll }
 }
+
+type DeveloperRow =
+  | { key: string; showDivider: boolean; contextTurns: TurnProjection[]; turn?: undefined }
+  | { key: string; showDivider: boolean; contextTurns?: undefined; turn: TurnProjection }
+
+/**
+ * 把连续的 Context turn 合成一行，其余 turn 各占一行。
+ *
+ * 分组判定来自 agent-client 的 groupAdjacentContextRuns，三个展示面共用同一份，
+ * 这里只负责排版。分隔线按「组」插一条，不是组内每条都插。
+ */
+function buildDeveloperRows(rootTurns: TurnProjection[]): DeveloperRow[] {
+  const runs = groupAdjacentContextRuns(
+    rootTurns.map((turn) => (turn.kind === "context" ? turn.context_kind ?? "" : null)),
+  )
+  const runStartToIndices = new Map<number, readonly number[]>()
+  const insideRun = new Set<number>()
+  for (const run of runs) {
+    runStartToIndices.set(run[0], run)
+    for (const index of run) insideRun.add(index)
+  }
+  const rows: DeveloperRow[] = []
+  rootTurns.forEach((turn, index) => {
+    const run = runStartToIndices.get(index)
+    if (run) {
+      const previous = rootTurns[index - 1]
+      rows.push({
+        key: turn.turn_id,
+        showDivider: Boolean(
+          index > 0 &&
+            previous?.role === "assistant" &&
+            previous.blocks.some(
+              (block) => block.type === "text" && formatDeveloperContent(block.content).trim(),
+            ),
+        ),
+        contextTurns: run.map((position) => rootTurns[position]),
+      })
+      return
+    }
+    if (insideRun.has(index)) return
+    rows.push({ key: turn.turn_id, showDivider: false, turn })
+  })
+  return rows
+}
+
 
 function TurnTimeline({
   turn,
@@ -635,6 +716,7 @@ export function DeveloperMessageList({
     childTurnsByToolCallId.set(parentToolCallId, existing)
   }
   const { scrollRef, onScroll } = useDeveloperScroll(rootTurns)
+  const renderRows = buildDeveloperRows(rootTurns)
   return (
     <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6">
       <div className="mx-auto w-full max-w-3xl">
@@ -642,20 +724,24 @@ export function DeveloperMessageList({
           <div className="grid min-h-[240px] place-items-center text-sm text-[hsl(var(--muted-foreground))]">{isLoadingHistory ? "正在加载消息…" : "开始新的对话吧"}</div>
         ) : (
           <div className="space-y-0">
-            {rootTurns.map((turn, index) => (
-              <div key={turn.turn_id}>
-                {turn.kind === "context" && index > 0 && rootTurns[index - 1]?.role === "assistant" && rootTurns[index - 1].blocks.some((block) => block.type === "text" && formatDeveloperContent(block.content).trim()) ? <ContextDivider /> : null}
-                <TurnTimeline
-                  turn={turn}
-                sessionId={sessionId}
-                isViewer={isViewer}
-                sessionStatus={sessionStatus}
-                askAnswers={askAnswers}
-                onAnswer={(answer, toolCallId, answerData) => {
-                  if (!askAnswers?.[toolCallId]) onAnswer?.(answer, toolCallId, answerData)
-                }}
-                  childTurnsByToolCallId={childTurnsByToolCallId}
-                />
+            {renderRows.map((row) => (
+              <div key={row.key}>
+                {row.showDivider ? <ContextDivider /> : null}
+                {row.contextTurns ? (
+                  <ContextGroup turns={row.contextTurns} showRawContext={!isViewer} />
+                ) : (
+                  <TurnTimeline
+                    turn={row.turn}
+                    sessionId={sessionId}
+                    isViewer={isViewer}
+                    sessionStatus={sessionStatus}
+                    askAnswers={askAnswers}
+                    onAnswer={(answer, toolCallId, answerData) => {
+                      if (!askAnswers?.[toolCallId]) onAnswer?.(answer, toolCallId, answerData)
+                    }}
+                    childTurnsByToolCallId={childTurnsByToolCallId}
+                  />
+                )}
               </div>
             ))}
           </div>

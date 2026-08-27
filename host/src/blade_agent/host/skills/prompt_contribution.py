@@ -175,6 +175,6 @@ def register_prompt_sections(registry: PromptRegistry) -> None:
     )
     registry.context(
         name="skill-catalog",
-        order=200,
+        order=530,
         render=render_skill_catalog,
     )

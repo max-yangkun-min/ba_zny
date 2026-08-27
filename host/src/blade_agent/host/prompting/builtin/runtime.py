@@ -1,4 +1,9 @@
-"""Runtime-owned System Sections."""
+"""Runtime-owned User Contexts.
+
+Every renderer here owns exactly one atomic source. Keeping them separate is
+the point: a change in the working directory must not make the model re-read
+the environment variables, the directory tree or today's date.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
     AssembleContext,
+    ContextResult,
     ContextSource,
     ContextValue,
     Present,
@@ -49,14 +55,9 @@ def available_web_tools(
     return frozenset(found)
 
 
-def build_runtime_context(
-    *,
-    network_env: NetworkEnv,
-    services: Collection[ServiceInfo] = (),
-    web_tools: Collection[str] = (),
-) -> str:
-    lines = ["<runtime-context>"]
-
+def build_network_reach(network_env: NetworkEnv) -> str:
+    """Describe what this machine can reach directly, without platform tools."""
+    lines = ["<network-reach>"]
     if network_env == NetworkEnv.INTERNATIONAL:
         lines.append("这台机器的直连能力：可以直接访问全球互联网。")
     elif network_env == NetworkEnv.CHINA:
@@ -69,11 +70,16 @@ def build_runtime_context(
             "这台机器的直连能力：不能直连互联网，"
             "命令行里的 curl、下载依赖包等都会失败。"
         )
+    lines.append("</network-reach>")
+    return "\n".join(lines)
 
+
+def build_web_capabilities(web_tools: Collection[str] = ()) -> str:
+    """Describe the platform-managed search and fetch tools visible this turn."""
     has_search = "WebSearch" in web_tools
     has_fetch = "WebFetch" in web_tools
 
-    lines.append("")
+    lines = ["<web-capabilities>"]
     if has_search or has_fetch:
         usage = []
         if has_search:
@@ -82,7 +88,7 @@ def build_runtime_context(
             usage.append("用 WebFetch 读取具体网页的正文")
         lines.append("联网检索：可用。" + "，".join(usage) + "。")
         subject = "这两个工具" if len(usage) > 1 else "它"
-        lines.append(f"{subject}由平台单独接管，上面的直连限制不影响。")
+        lines.append(f"{subject}由平台单独接管，机器本身的直连限制不影响。")
         if has_search:
             lines.append("搜索结果自带正文片段，多数问题看片段就能回答，不必再逐个读网页。")
             if not has_fetch:
@@ -97,26 +103,22 @@ def build_runtime_context(
     else:
         lines.append("联网检索：当前没有 WebSearch / WebFetch 工具。")
         lines.append("查不到的信息不要凭印象编造，如实说明。")
-
-    online_services = [service for service in services if service.online]
-    if online_services:
-        lines.append("")
-        lines.append("当前环境可用的周边服务：")
-        for service in online_services:
-            lines.append(
-                f"- {service.name}（{service.url}）：{service.description}"
-            )
-
-    lines.append("</runtime-context>")
+    lines.append("</web-capabilities>")
     return "\n".join(lines)
 
 
-def _render_runtime_environment(context: AssembleContext) -> str:
-    return build_runtime_context(
-        network_env=context.network_env,
-        services=context.services,
-        web_tools=available_web_tools(context.tools),
+def build_online_services(services: Collection[ServiceInfo] = ()) -> str:
+    """List the surrounding services the platform has probed as online."""
+    online = [service for service in services if service.online]
+    if not online:
+        return ""
+    lines = ["<online-services>", "当前环境可用的周边服务："]
+    lines.extend(
+        f"- {service.name}（{service.url}）：{service.description}"
+        for service in online
     )
+    lines.append("</online-services>")
+    return "\n".join(lines)
 
 
 def build_env_keys_hint(env_keys: Sequence[str]) -> str:
@@ -137,75 +139,159 @@ def build_date_reminder(today: date) -> str:
     return _DATE_REMINDER_TEMPLATE.format(date=today.strftime("%Y-%m-%d"))
 
 
-def _render_workspace_snapshot(context: AssembleContext) -> str:
+def _context(
+    content: str,
+    *,
+    kind: str,
+    form: str,
+    key: str,
+    title: str,
+) -> Present:
+    return Present(
+        ContextValue(
+            content=content,
+            source=ContextSource(kind=kind, form=form, key=key),
+            display={"title": title},
+        )
+    )
+
+
+def _atom(
+    build: Any,
+    *,
+    kind: str,
+    form: str,
+    key: str,
+    title: str,
+    error_code: str,
+) -> Any:
+    """Wrap one pure builder into a Context renderer with its own identity."""
+
+    def render(context: AssembleContext) -> ContextResult:
+        try:
+            content = build(context)
+        except Exception:
+            return Unavailable(error_code=error_code)
+        if not content:
+            return Absent()
+        return _context(content, kind=kind, form=form, key=key, title=title)
+
+    render.__name__ = f"render_{key.replace('-', '_')}"
+    return render
+
+
+render_network_reach = _atom(
+    lambda context: build_network_reach(context.network_env),
+    kind="platform-services",
+    form="snapshot",
+    key="network-reach",
+    title="直连网络",
+    error_code="network-reach-render-failed",
+)
+
+render_online_services = _atom(
+    lambda context: build_online_services(context.services),
+    kind="platform-services",
+    form="snapshot",
+    key="online-services",
+    title="可用服务",
+    error_code="online-services-render-failed",
+)
+
+render_today = _atom(
+    lambda context: build_date_reminder(context.current_date),
+    kind="date-info",
+    form="snapshot",
+    key="today",
+    title="今天日期",
+    error_code="date-info-render-failed",
+)
+
+render_web_capabilities = _atom(
+    lambda context: build_web_capabilities(available_web_tools(context.tools)),
+    kind="runtime-context",
+    form="snapshot",
+    key="web-capabilities",
+    title="联网检索",
+    error_code="web-capabilities-render-failed",
+)
+
+render_environment_variables = _atom(
+    lambda context: build_env_keys_hint(context.env_keys),
+    kind="runtime-context",
+    form="snapshot",
+    key="environment-variables",
+    title="环境变量",
+    error_code="environment-variables-render-failed",
+)
+
+
+def _build_working_directory(context: AssembleContext) -> str:
+    from blade_agent.host.prompting.builtin.workspace import build_cwd_info
+
+    return build_cwd_info(
+        context.workspace.tool_cwd or None,
+        runtime_home=context.workspace.runtime_home,
+        path_namespace=context.workspace.path_namespace,
+    )
+
+
+class _WorkspaceTreeScanFailed(Exception):
+    """让 _atom 的兜底把扫描失败翻译成 Unavailable，保留上一版可见目录树。"""
+
+
+def _build_directory_tree(context: AssembleContext) -> str:
     from blade_agent.host.prompting.builtin.workspace import (
-        build_cwd_info,
         build_workspace_tree_reminder,
     )
 
-    parts = (
-        build_cwd_info(
-            context.workspace.tool_cwd or None,
-            runtime_home=context.workspace.runtime_home,
-            path_namespace=context.workspace.path_namespace,
-        ),
-        build_workspace_tree_reminder(context.workspace_tree),
-        build_env_keys_hint(context.env_keys),
-        build_date_reminder(context.current_date),
-    )
-    return "\n\n".join(part.strip() for part in parts if part and part.strip())
+    if context.workspace_tree_scan_failed:
+        raise _WorkspaceTreeScanFailed
+    return build_workspace_tree_reminder(context.workspace_tree)
 
 
-def _render_workspace_context(context: AssembleContext) -> Present | Absent | Unavailable:
-    try:
-        content = _render_workspace_snapshot(context)
-    except Exception:
-        return Unavailable(error_code="workspace-context-render-failed")
-    if not content:
-        return Absent()
-    return Present(
-        ContextValue(
-            content=content,
-            source=ContextSource(
-                kind="workspace-context",
-                form="snapshot",
-                key="session-workspace",
-            ),
-            display={"title": "当前工作环境"},
-        )
-    )
+render_working_directory = _atom(
+    _build_working_directory,
+    kind="runtime-context",
+    form="snapshot",
+    key="working-directory",
+    title="当前工作目录",
+    error_code="working-directory-render-failed",
+)
 
-
-def render_runtime_snapshot(
-    context: AssembleContext,
-) -> Present | Absent | Unavailable:
-    try:
-        content = _render_runtime_environment(context)
-    except Exception:
-        return Unavailable(error_code="runtime-context-render-failed")
-    if not content:
-        return Absent()
-    return Present(
-        ContextValue(
-            content=content,
-            source=ContextSource(
-                kind="runtime-context",
-                form="snapshot",
-                key="session-runtime",
-            ),
-            display={"title": "当前工作环境"},
-        )
-    )
+render_directory_tree = _atom(
+    _build_directory_tree,
+    kind="workspace-context",
+    form="snapshot",
+    key="directory-tree",
+    title="工作区目录",
+    error_code="directory-tree-render-failed",
+)
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
+    # Order bands encode how fast each atom changes: 100s barely move within a
+    # session, 300s follow the sandbox image or an occasional switch, 500s can
+    # change on every step the agent takes. Slow ones stay at the front of the
+    # history so the provider prefix cache keeps hitting.
+    registry.context(name="date-info", order=140, render=render_today)
     registry.context(
-        name="runtime-context",
-        order=300,
-        render=render_runtime_snapshot,
+        name="runtime-web-capabilities",
+        order=320,
+        render=render_web_capabilities,
     )
     registry.context(
-        name="workspace-context",
-        order=310,
-        render=_render_workspace_context,
+        name="runtime-environment-variables",
+        order=330,
+        render=render_environment_variables,
+    )
+    registry.context(
+        name="runtime-working-directory",
+        order=340,
+        render=render_working_directory,
+    )
+    registry.context(
+        name="workspace-directory-tree",
+        order=540,
+        render=render_directory_tree,
     )

@@ -182,7 +182,7 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
         ],
     )
 
-    instructions = _context_text(builder, result, "agent-instructions")
+    instructions = _context_text(builder, result, "agent-instructions-solution")
     assert "$HOME/智能助手工作空间/session-1" in instructions
     assert "21000" in instructions
     assert "21000" not in result.system_prompt
@@ -218,7 +218,7 @@ def test_solution_app_ui_protocol_gated_to_root_executing_agent() -> None:
     assert "进度面板协议" in executing.system_prompt
     assert "## 进度面板配置" not in executing.system_prompt
     assert "## 进度面板配置" in _context_text(
-        builder, executing, "agent-instructions"
+        builder, executing, "agent-instructions-solution"
     )
     assert "`.ui/state.json`" not in planning.system_prompt
     assert "## 进度面板配置" not in planning.system_prompt
@@ -246,7 +246,7 @@ def test_solution_prompt_uses_authoritative_runtime_cwd() -> None:
         user_workspace=Path("/host/user/文档/paseo"),
     )
 
-    instructions = _context_text(PromptBuilder(), result, "agent-instructions")
+    instructions = _context_text(PromptBuilder(), result, "agent-instructions-solution")
     assert "workspace=$HOME/文档/paseo" in instructions
     assert "workspace=$HOME/文档/paseo" not in result.system_prompt
     assert "当前工作目录: $HOME/文档/paseo" not in result.system_prompt
@@ -287,7 +287,7 @@ def test_solution_prompt_extends_platform_prompt() -> None:
 
     prompt = result.system_prompt
     assert "平台公共规则" in prompt
-    instructions = _context_text(builder, result, "agent-instructions")
+    instructions = _context_text(builder, result, "agent-instructions-solution")
     assert "Solution 业务规则" in instructions
     assert "Solution 业务规则" not in prompt
     assert MODES[ModeId.PLANNING].prompt.strip() in prompt

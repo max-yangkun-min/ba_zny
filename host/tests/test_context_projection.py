@@ -200,13 +200,18 @@ def test_context_lifecycle_matrix_covers_tool_result_and_refresh(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "contributor",
-    ["agent-instructions", "skill-catalog", "workspace-context"],
-    ids=["instructions-hook", "skills-hook", "workspace-hook"],
+    ("contributor", "source_kind"),
+    [
+        ("agent-instructions-workspace", "agent-instructions"),
+        ("skill-catalog", "skill-catalog"),
+        ("runtime-working-directory", "runtime-context"),
+    ],
+    ids=["instructions-hook", "skills-hook", "cwd-hook"],
 )
 async def test_real_prompt_contributor_changes_publish_on_next_user_input(
     tmp_path: Path,
     contributor: str,
+    source_kind: str,
 ) -> None:
     """The lifecycle matrix must exercise the real PromptBuilder contributors."""
     workspace = tmp_path / "workspace"
@@ -276,14 +281,14 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
     )
     first_context = context_for(first.assembly)
     assert isinstance(first_context.result, Present)
-    assert first_context.result.value.source.kind == contributor
-    if contributor == "agent-instructions":
+    assert first_context.result.value.source.kind == source_kind
+    if contributor == "agent-instructions-workspace":
         assert "instructions-v1" in first_context.result.value.content
     elif contributor == "skill-catalog":
         assert "alpha" in first_context.result.value.content
     else:
         assert str(workspace) in first_context.result.value.content
-    if contributor == "agent-instructions":
+    if contributor == "agent-instructions-workspace":
         instructions.write_text("instructions-v2", encoding="utf-8")
     elif contributor == "skill-catalog":
         state["skills"] = [
@@ -337,14 +342,13 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
     )
     assert (changed_item.action, changed_item.reason) == ("published", "changed")
 
-    if contributor == "agent-instructions":
+    if contributor == "agent-instructions-workspace":
         instructions.unlink()
     elif contributor == "skill-catalog":
         state["skills"] = []
     else:
-        # runtime-context always includes the current date by contract, so an
-        # actual assembly cannot become Absent; its real refresh is the changed
-        # branch above. Instructions and skills exercise the removed transition.
+        # 只要会话有工作目录，这个原子就恒为 Present，构造不出 Absent。
+        # removed 转换由说明文件和技能目录两个用例覆盖。
         return
 
     removed = await open_step(
@@ -730,7 +734,7 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
         entry
         for entry in first_chain
         if entry.get("kind") == "context"
-        and entry.get("data", {}).get("contribution_name") == "agent-instructions"
+        and entry.get("data", {}).get("contribution_name") == "sandbox-description"
     )
     first_assistant = store.append(
         {
@@ -773,12 +777,16 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
         },
     )
 
-    assert [(item.name, item.action, item.reason) for item in rewound.projection.projected] == [
-        ("agent-instructions", "published", "changed"),
-        ("skill-catalog", "retained", ""),
-        ("runtime-context", "retained", ""),
-        ("workspace-context", "retained", ""),
-    ]
+    # rewind 后只有沙盒说明真的换了版本，其余原子一律 retained。
+    projected = {
+        item.name: (item.action, item.reason)
+        for item in rewound.projection.projected
+    }
+    assert projected["sandbox-description"] == ("published", "changed")
+    assert {
+        action for name, (action, _reason) in projected.items()
+        if name != "sandbox-description"
+    } == {"retained"}
     rewound_chain = store.entries(branch_tip=rewound.branch_tip)
     assert abandoned_user not in {entry["id"] for entry in rewound_chain}
     assert abandoned_assistant not in {entry["id"] for entry in rewound_chain}
@@ -1391,3 +1399,90 @@ async def test_compactor_folds_context_but_excludes_it_from_summary_input(
     assert historical_contexts[0].context_action == "published"
     assert historical_contexts[0].context_kind == "test-context"
     assert historical_contexts[0].context_content.endswith("CONTEXT_SECRET")
+
+
+@pytest.mark.asyncio
+async def test_retired_identities_are_tombstoned_once_then_stay_quiet(
+    tmp_path: Path,
+) -> None:
+    """跨版本恢复的老会话要撤回拆分前的混合快照，且只撤回一次。
+
+    投影器只遍历当前注册项，所以没有墓碑的话，那些旧快照会永远留在模型可见
+    历史里，连用户删掉说明文件之后都撤不回来——它们的 key 再也不会被更新。
+    """
+    from blade_agent.host.prompting.builtin.retired_contexts import (
+        RETIRED_CONTRIBUTION_NAMES,
+    )
+
+    store = JsonlHistoryStore(tmp_path / "legacy")
+    context_builder = ContextBuilder(store)
+    projector = ContextProjector()
+
+    tip = None
+    for name in RETIRED_CONTRIBUTION_NAMES:
+        tip = store.append(
+            {
+                "kind": "context",
+                "loop_name": "root",
+                "source": {"kind": name, "form": "snapshot", "key": "legacy"},
+                "message": {"role": "user", "content": f"legacy {name}"},
+                "data": {
+                    "contribution_name": name,
+                    "order": 100,
+                    "revision": f"sha256:{name}",
+                    "action": "published",
+                    "reason": "initial",
+                    "supersedes_entry_id": None,
+                    "display": {},
+                },
+            },
+            branch_tip=tip,
+        )
+
+    expected = tuple(
+        AssembledContext(name=name, order=10 + index, result=Absent())
+        for index, name in enumerate(RETIRED_CONTRIBUTION_NAMES)
+    )
+    first = projector.project(
+        session_id="legacy-session",
+        context_builder=context_builder,
+        expected=expected,
+        branch_tip=tip,
+    )
+    assert [item.action for item in first.projected] == ["removed"] * len(expected)
+    for entry in first.history_entries:
+        tip = store.append(entry, branch_tip=tip)
+
+    # 再来一轮不能重复撤回。
+    second = projector.project(
+        session_id="legacy-session",
+        context_builder=context_builder,
+        expected=expected,
+        branch_tip=tip,
+    )
+    assert [item.action for item in second.projected] == ["retained"] * len(expected)
+    assert second.history_entries == ()
+
+
+@pytest.mark.asyncio
+async def test_retired_identities_produce_nothing_for_new_sessions(
+    tmp_path: Path,
+) -> None:
+    """新会话从没有过这些身份，墓碑必须完全不出声。"""
+    from blade_agent.host.prompting.builtin.retired_contexts import (
+        RETIRED_CONTRIBUTION_NAMES,
+    )
+
+    store = JsonlHistoryStore(tmp_path / "fresh")
+    projector = ContextProjector()
+    projection = projector.project(
+        session_id="fresh-session",
+        context_builder=ContextBuilder(store),
+        expected=tuple(
+            AssembledContext(name=name, order=10 + index, result=Absent())
+            for index, name in enumerate(RETIRED_CONTRIBUTION_NAMES)
+        ),
+        branch_tip=None,
+    )
+    assert projection.projected == ()
+    assert projection.history_entries == ()

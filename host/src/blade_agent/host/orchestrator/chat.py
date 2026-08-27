@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
 import inspect
 import logging
 import threading
@@ -123,6 +124,7 @@ from .prompt import (
     DEFAULT_NO_SKILL_BASE_PROMPT,
     PromptBuildResult,
     PromptBuilder,
+    WorkspaceTreeScanError,
     build_workspace_tree,
 )
 from .tool_registry_setup import build_mode_tool_registry as _build_mode_tool_registry
@@ -159,6 +161,33 @@ async def _rehydrate_after_forced_compaction(
 
 
 _MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
+
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceTreeScan:
+    """一次扫描的完整结果。
+
+    收成一个值是必要的：`tree=None` 既可能是"确认工作区为空"，也可能是"根本
+    没扫"，分开传就分不出来——空工作区会被当成没扫过，在每个工具往返里重扫一遍。
+    """
+
+    tree: str | None
+    scan_failed: bool
+
+
+def _scan_workspace_tree(session_dir: Any) -> WorkspaceTreeScan:
+    """扫描一次工作区目录树。
+
+    扫描失败不能当成"工作区为空"：那会让目录树原子返回 Absent，投影器据此追加
+    一条 removed，等于告诉模型之前那份目录结构不再适用，而实际上只是挂载短暂
+    不可用或权限抖动，下一轮扫描成功后又要重新发布一遍。
+    """
+    try:
+        return WorkspaceTreeScan(build_workspace_tree(Path(session_dir)), False)
+    except WorkspaceTreeScanError:
+        logger.warning("工作区目录树扫描失败，本轮保留上一版", exc_info=True)
+        return WorkspaceTreeScan(None, True)
 
 
 class ChatOrchestrator:
@@ -272,7 +301,6 @@ class ChatOrchestrator:
         # rewind can settle them without changing stop()/manual-compaction.
         self._exit_compaction_tasks: dict[str, asyncio.Task[Any]] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
-        self._workspace_tree_injected_sessions: set[str] = set()
 
     def _workspace_context(self, session_id: str) -> WorkspaceRuntimeContext:
         if self._workspace_context_resolver is not None:
@@ -442,7 +470,6 @@ class ChatOrchestrator:
 
     def cleanup_session(self, session_id: str) -> None:
         """清理 session 关联的内存状态，由 Engine._cleanup_session_state 调用。"""
-        self._workspace_tree_injected_sessions.discard(session_id)
         self._paused_root_dynamic_tools.pop(session_id, None)
         self._compaction_tasks.pop(session_id, None)
         self._context_projector.clear_session(session_id)
@@ -704,8 +731,10 @@ class ChatOrchestrator:
         # _build_prompt 内部含 mem0 向量检索（embedding 推理 + Chroma 查询）、技能语义
         # 搜索、Jinja2 渲染，均为同步 CPU/IO 操作，包一层线程池避免卡住事件循环。
         stage_started = time.monotonic()
-        initial_workspace_tree = self._maybe_build_workspace_tree(
-            session_info.id,
+        # 扫描要 stat 每个条目，工作区在慢速 bind mount 或网络盘上时会卡住；
+        # 留在事件循环线程会连累同进程里其它会话，所以和 _build_prompt 一样丢线程池。
+        initial_tree_scan = await asyncio.to_thread(
+            _scan_workspace_tree,
             user_workspace,
         )
         prompt, injection_result = await asyncio.to_thread(
@@ -728,7 +757,7 @@ class ChatOrchestrator:
             headless=request.headless,
             output_schema=request.output_schema,
             compaction_enabled=compaction_enabled,
-            workspace_tree=initial_workspace_tree,
+            workspace_tree_scan=initial_tree_scan,
         )
         prestart_timing["build_prompt_ms"] = (time.monotonic() - stage_started) * 1000.0
         prestart_timing["total_pre_chat_start_ms"] = sum(prestart_timing.values())
@@ -1015,7 +1044,7 @@ class ChatOrchestrator:
             return entry_id
 
         on_no_tool_call = make_no_tool_call_retry() if request.headless else None
-        loop_workspace_tree = initial_workspace_tree
+        loop_tree_scan = initial_tree_scan
         latest_request_assembly_trace = assembly_trace_as_dict(
             prompt_assembly.trace
         )
@@ -1073,7 +1102,7 @@ class ChatOrchestrator:
                 headless=request.headless,
                 output_schema=request.output_schema,
                 compaction_enabled=compaction_enabled,
-                workspace_tree=loop_workspace_tree,
+                workspace_tree_scan=loop_tree_scan,
             )
             if refreshed_prompt.assembly is not None:
                 return refreshed_prompt.assembly
@@ -1536,7 +1565,7 @@ class ChatOrchestrator:
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         compaction_enabled: bool = False,
-        workspace_tree: str | None = None,
+        workspace_tree_scan: WorkspaceTreeScan | None = None,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
@@ -1625,6 +1654,9 @@ class ChatOrchestrator:
                 else None
             ),
         )
+        # None 才表示"调用方没扫过"。用 tree is None 判断会把"确认为空"当成没扫，
+        # 每个工具往返都重扫一遍，工作区在网络盘上时会反复拖慢 agent loop。
+        tree_scan = workspace_tree_scan or _scan_workspace_tree(session_dir)
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -1645,11 +1677,8 @@ class ChatOrchestrator:
             user_workspace=Path(session_dir),
             session_skill_root=session_skill_root,
             session_skill_display_root=session_skill_display_root,
-            workspace_tree=(
-                workspace_tree
-                if workspace_tree is not None
-                else self._maybe_build_workspace_tree(session_id, session_dir)
-            ),
+            workspace_tree=tree_scan.tree,
+            workspace_tree_scan_failed=tree_scan.scan_failed,
             compaction_enabled=compaction_enabled,
             available_env_keys=available_env_keys,
             sandbox_agents_md=sandbox_agents_md,
@@ -1684,16 +1713,3 @@ class ChatOrchestrator:
             key=key,
             history_store=history_store,
         )
-
-    def _maybe_build_workspace_tree(
-        self, session_id: str, session_dir: Any
-    ) -> str | None:
-        """首次发现工作区非空时，生成一次目录树 reminder；之后本 session 不再注入。"""
-        if session_id in self._workspace_tree_injected_sessions:
-            return None
-        tree = build_workspace_tree(Path(session_dir))
-        if tree is None:
-            # 工作区仍为空：不标记，留待后续回合再尝试。
-            return None
-        self._workspace_tree_injected_sessions.add(session_id)
-        return tree

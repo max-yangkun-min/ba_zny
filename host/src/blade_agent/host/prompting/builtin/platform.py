@@ -129,11 +129,30 @@ def register_prompt_sections(
     agent_name: str,
     agent_identity: str,
 ) -> None:
+    from blade_agent.host.prompting.builtin.runtime import (
+        render_network_reach,
+        render_online_services,
+    )
+
     registry.section(name="platform:base", order=100, render=render_base_prompt)
+    # Slow band (100s): endpoints, direct reachability and probed services all
+    # follow the deployment environment, not anything the agent does. Direct
+    # network reach lives here rather than with the runtime atoms because it
+    # tracks the host machine, even though it is read at runtime.
     registry.context(
         name="platform-services",
-        order=250,
+        order=110,
         render=render_platform_services_context,
+    )
+    registry.context(
+        name="platform-network-reach",
+        order=120,
+        render=render_network_reach,
+    )
+    registry.context(
+        name="platform-online-services",
+        order=130,
+        render=render_online_services,
     )
     registry.section(
         name="agent:identity",

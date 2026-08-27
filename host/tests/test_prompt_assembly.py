@@ -273,6 +273,7 @@ def test_stage5_golden_explicitly_removes_root_dynamic_system_fragments() -> Non
         "child_executing_non_headless_with_solution_and_skill_layer",
         "child_planning_headless_without_solution_and_skill_layer",
     )
+    # stage1 是冻结的历史快照，标记用它当时的写法（那时还叫 runtime-context）。
     removed_markers = (
         "<available_skills>",
         "<workspace-info>",
@@ -306,14 +307,19 @@ async def test_stage5_moves_original_dynamic_text_into_contexts() -> None:
     skill_content = contexts["skill-catalog"].value.content
     assert isinstance(skill_content, str)
     assert '<skill id="golden-skill"' in skill_content
-    assert isinstance(contexts["runtime-context"], Present)
-    runtime_content = contexts["runtime-context"].value.content
-    workspace_content = contexts["workspace-context"].value.content
-    assert isinstance(runtime_content, str)
-    assert isinstance(workspace_content, str)
-    assert "<runtime-context>" in runtime_content
-    for marker in ("<workspace-info>", "# 工作区目录结构", "<environment-variables>", "# currentDate"):
-        assert marker in workspace_content
+    # 拆分后每段动态文本各归一个原子，不再挤在同一个 Context 里。
+    for name, marker in (
+        ("platform-network-reach", "<network-reach>"),
+        ("runtime-web-capabilities", "<web-capabilities>"),
+        ("runtime-working-directory", "<workspace-info>"),
+        ("workspace-directory-tree", "# 工作区目录结构"),
+        ("runtime-environment-variables", "<environment-variables>"),
+        ("date-info", "# currentDate"),
+    ):
+        assert isinstance(contexts[name], Present), name
+        content = contexts[name].value.content
+        assert isinstance(content, str)
+        assert marker in content, name
 
 
 def test_stage5_system_prompt_is_stable_across_dynamic_runtime_changes() -> None:
@@ -524,13 +530,38 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     assert len(sections) == 12
     assert len(rendered) == 12
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
-    assert [item.name for item in registry.contexts()] == [
+    context_names = [item.name for item in registry.contexts()]
+    # 前三个是拆分前身份的墓碑：老会话据此撤回混合快照，新会话下它们恒为
+    # Absent、不产生任何条目。见 builtin/retired_contexts.py。
+    assert context_names[:3] == [
         "agent-instructions",
-        "skill-catalog",
-        "platform-services",
         "runtime-context",
         "workspace-context",
     ]
+    assert context_names[3:] == [
+        "platform-services",
+        "platform-network-reach",
+        "platform-online-services",
+        "date-info",
+        "sandbox-description",
+        "runtime-web-capabilities",
+        "runtime-environment-variables",
+        "runtime-working-directory",
+        "agent-instructions-solution",
+        "agent-instructions-home",
+        "agent-instructions-workspace",
+        "skill-catalog",
+        "workspace-directory-tree",
+    ]
+    # 变化速度分组不变量：慢(100s) < 中(300s) < 快(500s)。
+    # 新增原子选错号段会让稳定内容跟着快变化的一起挪位置，前缀缓存失效。
+    bands = [
+        item.order // 100
+        for item in registry.contexts()
+        if item.name not in {"agent-instructions", "runtime-context", "workspace-context"}
+    ]
+    assert bands == sorted(bands)
+    assert set(bands) <= {1, 3, 5}
 
 
 @pytest.mark.asyncio

@@ -822,18 +822,24 @@ async def test_engine_persists_askuser_answer_before_chat(
     )
 
     entries = engine.session_manager.history_store(session_id).entries()
+    context_names = [
+        entry["data"]["contribution_name"]
+        for entry in entries
+        if entry["kind"] == "context"
+    ]
     assert [entry["kind"] for entry in entries] == [
         "ask_user_answer",
-        "context",
-        "context",
-        "context",
+        *["context"] * len(context_names),
         "message",
         "message",
     ]
-    assert [entry["data"]["contribution_name"] for entry in entries[1:4]] == [
+    # 关键不变量：ask_user_answer 先落库，Context 全部排在它之后、用户消息之前。
+    assert context_names == [
+        "platform-network-reach",
+        "date-info",
+        "runtime-web-capabilities",
+        "runtime-working-directory",
         "skill-catalog",
-        "runtime-context",
-        "workspace-context",
     ]
     assert entries[0]["data"] == {"tool_call_id": "ask-1", "answer": "yes"}
 

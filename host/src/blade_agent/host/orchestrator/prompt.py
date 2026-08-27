@@ -90,6 +90,15 @@ DEFAULT_CHILD_AGENT_BASE_PROMPT = """\
 - 如果父智能体在任务中提到了技能或工具名称，先从 `<available_skills>` 给出的 path 读取；需要 Hub Skill 时使用 `blade hub skill search/install/use`，工具统一通过 mcp2cli 调用。"""
 
 
+class WorkspaceTreeScanError(Exception):
+    """扫描没能完成，因此无法判断工作区到底是不是空的。
+
+    必须和"确认为空"区分开：把扫描失败当成空目录，会让目录树原子返回 Absent，
+    投影器据此追加一条 removed，等于告诉模型之前那份目录结构不再适用——
+    而实际上只是挂载短暂不可用或权限抖动。
+    """
+
+
 def build_workspace_tree(
     root: Path,
     *,
@@ -98,15 +107,21 @@ def build_workspace_tree(
 ) -> str | None:
     """生成工作区的浅层目录树（宿主侧执行，不触发沙盒容器）。
 
-    忽略以 `.` 开头的隐藏条目（如 `.blade`、`.agent` 等内部目录）。若工作区为空或读取失败，返回 None。
+    忽略以 `.` 开头的隐藏条目（如 `.blade`、`.agent` 等内部目录）。
+    确认工作区为空或路径不是目录时返回 None；扫描本身失败时抛
+    `WorkspaceTreeScanError`，由调用方决定降级方式。
     """
     try:
         base = Path(root).resolve()
-        if not base.is_dir():
-            return None
-        lines = _collect_tree_lines(base, max_depth=max_depth, max_entries=max_entries)
-    except OSError:
+        is_dir = base.is_dir()
+    except OSError as error:
+        raise WorkspaceTreeScanError(str(error)) from error
+    if not is_dir:
         return None
+    try:
+        lines = _collect_tree_lines(base, max_depth=max_depth, max_entries=max_entries)
+    except OSError as error:
+        raise WorkspaceTreeScanError(str(error)) from error
     if not lines:
         return None
     return "\n".join([".", *lines])
@@ -147,7 +162,13 @@ def _collect_tree_lines(base: Path, *, max_depth: int, max_entries: int) -> list
             children = sorted(
                 capped, key=lambda p: (not _is_real_dir(p), p.name.lower())
             )
-        except OSError:
+        except OSError as error:
+            # 根目录列不出来 = 整次扫描没完成，必须往上抛：吞掉会让上层拿到空
+            # 结果，当成"工作区已确认为空"去追加 removed。
+            # 子目录列不出来是另一回事，那时根目录已经读到了，少一层子节点仍是
+            # 一份真实的树，不该让整棵树降级。
+            if depth == 1:
+                raise WorkspaceTreeScanError(str(error)) from error
             return
         for index, child in enumerate(children):
             if state["count"] >= max_entries:
@@ -266,6 +287,7 @@ class PromptBuilder:
         session_skill_root: Path | None = None,
         session_skill_display_root: str | PurePosixPath | None = None,
         workspace_tree: str | None = None,
+        workspace_tree_scan_failed: bool = False,
         compaction_enabled: bool = False,
         available_env_keys: Sequence[str] = (),
         sandbox_agents_md: str | None = None,
@@ -293,15 +315,6 @@ class PromptBuilder:
             path_namespace=cast(PathNamespace, path_namespace),
         )
         inline_instructions = list(instruction_inline_sources)
-        if sandbox_agents_md and sandbox_agents_md.strip():
-            from blade_agent.host.instructions.prompt_contribution import (
-                sandbox_agents_instruction,
-            )
-
-            inline_instructions.insert(
-                0,
-                sandbox_agents_instruction(sandbox_agents_md),
-            )
         context = AssembleContext(
             session_id=session_id or "",
             user_id=user_id,
@@ -322,6 +335,7 @@ class PromptBuilder:
             output_schema=output_schema,
             workspace=workspace,
             workspace_tree=workspace_tree,
+            workspace_tree_scan_failed=workspace_tree_scan_failed,
             sandbox_ports=normalize_sandbox_ports(sandbox_ports),
             network_env=self._network_env_getter(),
             services=tuple(self._services_getter()),
@@ -337,6 +351,7 @@ class PromptBuilder:
             env_keys=tuple(available_env_keys),
             user_profile=user_profile,
             current_date=today or date.today(),
+            sandbox_agents_md=sandbox_agents_md,
             instruction_config=instruction_config,
             instruction_inline_sources=tuple(inline_instructions),
         )

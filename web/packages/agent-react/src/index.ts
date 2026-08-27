@@ -42,8 +42,8 @@ export type { ReplayBarProps } from "./components/ReplayBar"
 export { ReplayMismatchPrompt } from "./components/ReplayMismatchPrompt"
 export type { ReplayMismatchPromptProps } from "./components/ReplayMismatchPrompt"
 export type { ToolCallRenderer } from "./components/ToolCallBlock"
-export { ContextCard } from "./components/ContextCard"
-export type { ContextCardProps } from "./components/ContextCard"
+export { ContextCard, ContextGroupCard } from "./components/ContextCard"
+export type { ContextCardProps, ContextGroupCardProps } from "./components/ContextCard"
 export { collectMemoryRefs, MemoryRefsHint } from "./components/AssistantTurnBlock"
 
 // ============================== 判定逻辑（不许各写一份） ==============================
