@@ -74,4 +74,20 @@ describe("isHiddenInternalMessage", () => {
       }),
     ).toBe(false)
   })
+
+  it("can preserve legacy fork context for developer diagnostics", () => {
+    const content = [
+      "父智能体在派生你之前已经完成了一些操作。",
+      "可通过 `read_file` 读取。",
+      "# 你的任务",
+    ].join("\n")
+
+    expect(isHiddenInternalMessage({ role: "user", content })).toBe(true)
+    expect(
+      isHiddenInternalMessage(
+        { role: "user", content },
+        { includeLegacyForkContext: false },
+      ),
+    ).toBe(false)
+  })
 })

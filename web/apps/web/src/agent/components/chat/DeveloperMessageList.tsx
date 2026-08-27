@@ -15,7 +15,7 @@ import {
   HelpCircle,
 } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { contextProjectionData, getContextDisplayState, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
+import { contextProjectionData, getContextDisplayState, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
 import { MarkdownContent } from "../markdown/MarkdownContent"
@@ -257,7 +257,13 @@ function UserEvent({ turn }: { turn: TurnProjection }) {
     .filter((block) => block.type === "text")
     .map((block) => formatDeveloperContent(block.content))
     .join("\n\n")
-  if (!content.trim()) return null
+  if (
+    !content.trim() ||
+    isHiddenInternalMessage(
+      { role: "user", content },
+      { includeLegacyForkContext: false },
+    )
+  ) return null
   return (
     <div className="py-3">
       <UserMessageBubble

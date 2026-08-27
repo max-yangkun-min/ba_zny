@@ -277,6 +277,56 @@ describe("开发者模式消息块", () => {
     expect(html).toContain("请分析这份报告")
   })
 
+  it("不为历史系统提醒创建空用户气泡", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        id: "legacy-system-reminder",
+        turn_id: "legacy-system-reminder",
+        role: "user",
+        blocks: [{
+          type: "text",
+          content: "<system-reminder>后台任务已完成</system-reminder>",
+        }],
+      }),
+    ])
+
+    expect(html).not.toContain('data-testid="user-bubble"')
+    expect(html).not.toContain("后台任务已完成")
+  })
+
+  it("保留开发者模式中的旧版子智能体上下文", () => {
+    const legacyForkContext = [
+      "父智能体在派生你之前已经完成了一些操作。",
+      "可通过 `read_file` 读取。",
+      "# 你的任务",
+      "检查报告中的异常数据",
+    ].join("\n")
+    const html = renderDeveloperTurns([
+      turn({
+        id: "legacy-fork-parent",
+        turn_id: "legacy-fork-parent",
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "legacy-agent", tool_name: "Agent" }],
+        tool_calls: [{
+          id: "legacy-agent",
+          tool_name: "Agent",
+          display_name: "Agent",
+          arguments: JSON.stringify({ description: "检查报告" }),
+          status: "done",
+        }],
+      }),
+      turn({
+        id: "legacy-fork-context",
+        turn_id: "legacy-fork-context",
+        loop_id: "agent:legacy",
+        parent_fork_tool_call_id: "legacy-agent",
+        role: "user",
+        blocks: [{ type: "text", content: legacyForkContext }],
+      }),
+    ])
+
+    expect(html).toContain("检查报告中的异常数据")
+  })
+
   it("开发者模式只显示 root 顶层，并将子智能体 turn 收入默认折叠卡片", () => {
     const html = renderDeveloperTurns([
       turn({

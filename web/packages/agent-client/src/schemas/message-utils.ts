@@ -74,13 +74,16 @@ export function isLegacyForkContextText(text: string): boolean {
   return LEGACY_FORK_CONTEXT_MARKERS.every((marker) => normalized.includes(marker))
 }
 
-export function isHiddenInternalMessage(message: Pick<ChatMessage, "role" | "content">): boolean {
+export function isHiddenInternalMessage(
+  message: Pick<ChatMessage, "role" | "content">,
+  options: { includeLegacyForkContext?: boolean } = {},
+): boolean {
   if (message.role !== "user") return false
   const text = getTextContent(normalizeMessageContent(message.content))
   return (
     isSystemReminderText(text) ||
     isSystemNotificationText(text) ||
-    isLegacyForkContextText(text)
+    ((options.includeLegacyForkContext ?? true) && isLegacyForkContextText(text))
   )
 }
 
