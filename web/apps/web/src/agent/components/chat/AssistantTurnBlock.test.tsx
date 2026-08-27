@@ -784,7 +784,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
 
     expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('title="打开 销售报告"')
-    expect(html).toContain('title="预览 销售报告.html"')
+    expect(html).not.toContain('title="预览 销售报告.html"')
     expect(html).not.toContain("输入资料.md")
     expect(html).not.toContain("未完成报告.html")
   })
@@ -830,7 +830,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     expect(html.indexOf('title="打开 销售报告"')).toBeLessThan(html.indexOf("最终总结"))
   })
 
-  it("默认折叠时保留成功 MultiEdit 的文件入口", () => {
+  it("普通视图默认折叠时不显示固定文件快捷入口", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock
         turnKey="execution-multi-edit-output"
@@ -859,7 +859,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     )
 
     expect(html).toContain('aria-expanded="false"')
-    expect(html).toContain('title="预览 销售报告.md"')
+    expect(html).not.toContain('title="预览 销售报告.md"')
   })
 
   it("普通工具详情只展示文件名，不展示工作区文件路径", () => {

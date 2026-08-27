@@ -515,6 +515,7 @@ function AssistantTurnBlockBase({
   forceExpanded = false,
   customization,
 }: Props) {
+  const isDeveloperMode = useRenderModeStore((state) => state.renderMode === "developer")
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const allToolCalls = useMemo(() => messages.flatMap((m) => m.tool_calls ?? []), [messages])
   const detailToolCalls = useMemo(
@@ -819,7 +820,7 @@ function AssistantTurnBlockBase({
           ))}
         </div>
       ) : null}
-      {fileToolCalls.some((toolCall) => !compactOrderedToolIds.has(toolCall.id)) ? (
+      {isDeveloperMode && fileToolCalls.some((toolCall) => !compactOrderedToolIds.has(toolCall.id)) ? (
         <div className="ml-10 flex flex-wrap gap-x-3 gap-y-1">
           {fileToolCalls.filter((toolCall) => !compactOrderedToolIds.has(toolCall.id)).map((toolCall) => (
             <ToolFilePreviewAction
