@@ -348,9 +348,14 @@ class ResourceRuntime:
                 # 两边一起停,直播与刷新看到的时间线始终一致。
                 if wf_bytes > 16 * 1024:
                     return
-                # 与 live 事件同一 text_cap:历史存未截断原文会让刷新后的文本
-                # 比直播时的长。留 256 字节给行前缀与步骤 id。
-                snippet = line if len(line) <= text_cap + 256 else line[: text_cap + 256]
+                # 与 live 事件精确同宽:live 截的是解析后的字段(desc/text)到
+                # text_cap,历史行按「行长 - 字段超出部分」截,前缀/步骤头按实际
+                # 长度保留,刷新重解析出的文本与直播完全一致。step 行超长 desc
+                # 会连尾部后缀一起截掉(kind 退化)——desc 是编辑器里的步骤描述,
+                # 超 4096 属对抗性输入,不为它重构行格式。
+                field = parsed.get("desc") if parsed["event"] == "step" else parsed.get("text")
+                over = max(len(field or "") - text_cap, 0)
+                snippet = line[: len(line) - over] if over else line
                 wf_lines.append(snippet)
                 wf_bytes += len(snippet) + 1
                 emitted += 1
