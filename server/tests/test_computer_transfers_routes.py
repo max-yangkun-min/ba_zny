@@ -343,3 +343,67 @@ def test_rpc_carries_a_path_not_an_absolute_url(env) -> None:
     params = registry.params_for("transfer_push")
     assert params["endpoint"].startswith("/api/daemon/transfers/")
     assert "url" not in params
+
+
+def test_reads_keep_a_transfer_out_of_the_idle_sweep(env) -> None:
+    """读不刷新活动时间的话，下了半小时还没下完的大文件会被清扫删掉。"""
+    from datetime import timedelta
+
+    from blade_agent.server.computer_transfer_store import TRANSFER_IDLE_TIMEOUT, _now
+
+    client, registry, transfers = env
+    registry.results["path_info"] = {"exists": True, "is_dir": False, "size": 5}
+    created = client.post(
+        "/api/sessions/s1/computers/dmi_1/transfers",
+        json={"direction": "pull", "remote_path": "a.bin"},
+    ).json()
+    token = transfers.get(created["id"]).token
+    client.put(
+        f"/api/daemon/transfers/{created['id']}/chunk?token={token}&offset=0",
+        content=b"hello",
+    )
+
+    # 假装它已经闲置很久了
+    transfer = transfers.get(created["id"])
+    transfer.updated_at = _now() - TRANSFER_IDLE_TIMEOUT - timedelta(minutes=1)
+
+    # 一次读应该把它拉回"活动"
+    client.get(
+        f"/api/sessions/s1/computers/dmi_1/transfers/{created['id']}/content?offset=0&length=5"
+    )
+    assert transfers.sweep() == 0
+    assert transfers.get(created["id"]) is not None
+
+
+def test_pull_content_can_be_fetched_in_slices(env) -> None:
+    """整文件一把给出去的话，连接一断客户端只能从头再来。"""
+    client, registry, transfers = env
+    registry.results["path_info"] = {"exists": True, "is_dir": False, "size": 10}
+    created = client.post(
+        "/api/sessions/s1/computers/dmi_1/transfers",
+        json={"direction": "pull", "remote_path": "a.bin"},
+    ).json()
+    token = transfers.get(created["id"]).token
+    client.put(
+        f"/api/daemon/transfers/{created['id']}/chunk?token={token}&offset=0",
+        content=b"0123456789",
+    )
+
+    base = f"/api/sessions/s1/computers/dmi_1/transfers/{created['id']}/content"
+    assert client.get(f"{base}?offset=0&length=4").content == b"0123"
+    assert client.get(f"{base}?offset=4&length=4").content == b"4567"
+    assert client.get(f"{base}?offset=8&length=4").content == b"89"
+
+
+def test_polling_state_also_counts_as_activity(env) -> None:
+    from datetime import timedelta
+
+    from blade_agent.server.computer_transfer_store import TRANSFER_IDLE_TIMEOUT, _now
+
+    client, _, transfers = env
+    created = _start_push(client, 3).json()
+    transfers.get(created["id"]).updated_at = (
+        _now() - TRANSFER_IDLE_TIMEOUT - timedelta(minutes=1)
+    )
+    client.get(f"/api/sessions/s1/computers/dmi_1/transfers/{created['id']}")
+    assert transfers.sweep() == 0

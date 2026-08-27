@@ -166,6 +166,17 @@ class ComputerTransferStore:
             transfer.updated_at = _now()
             return transfer
 
+    def touch(self, transfer: Transfer) -> None:
+        """标记这次传输仍在活动。
+
+        闲置判定原来只在写入时刷新，**读完全不刷**：daemon 正在下载一个 push、
+        或者 CLI 正在取一个 ready 的 pull，超过闲置阈值就会被当成废弃删掉，
+        对方的下一个分块请求直接 404。2 GB / 30 分钟 ≈ 1.1 MB/s，慢于这个速度
+        的链路必然失败——而两端客户端的超时都给到了小时级，等于自己打自己。
+        """
+        with self._lock:
+            transfer.updated_at = _now()
+
     def mark(self, transfer: Transfer, state: str, error: str | None = None) -> Transfer:
         with self._lock:
             transfer.state = state

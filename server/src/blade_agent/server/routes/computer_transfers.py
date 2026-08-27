@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from blade_agent.server import deps
@@ -108,6 +108,23 @@ async def _read_bounded_body(request: Request, transfer: Transfer, offset: int) 
         if len(buffer) > limit:
             raise HTTPException(413, f"单块最多 {limit} 字节")
     return bytes(buffer)
+
+
+def _slice_response(
+    store: ComputerTransferStore, transfer: Transfer, offset: int, length: int
+) -> Response:
+    """取中转文件的一段。
+
+    读也算活动：不刷 ``updated_at`` 的话，一个下了半小时还没下完的大文件会被
+    闲置清扫直接删掉，下一个分块请求得到 404。
+    """
+    if offset < 0 or offset > transfer.total_size:
+        raise HTTPException(416, "位置超出文件范围")
+    store.touch(transfer)
+    with transfer.temp_path.open("rb") as handle:
+        handle.seek(offset)
+        chunk = handle.read(max(0, min(length, DEFAULT_CHUNK_BYTES)))
+    return Response(content=chunk, media_type="application/octet-stream")
 
 
 def _ticket_transfer(
@@ -212,9 +229,10 @@ def get_transfer(
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> TransferResponse:
     """``received`` 就是续传点：断线重来先读它，从那里接着传。"""
-    return _to_response(
-        _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
-    )
+    transfer = _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
+    # 客户端还在轮询就说明它没放弃，别让清扫把正在用的传输删掉。
+    store.touch(transfer)
+    return _to_response(transfer)
 
 
 @session_router.put("/{transfer_id}/chunk")
@@ -242,16 +260,23 @@ async def upload_chunk_from_session(
 def download_content_to_session(
     transfer_id: str,
     session_id: str,
+    offset: int = Query(0),
+    length: int = Query(DEFAULT_CHUNK_BYTES),
     instance: DaemonInstance = Depends(_operable_dep),
     user_id: str = Depends(deps.get_current_user_id),
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
-) -> FileResponse:
+) -> Response:
+    """按 offset/length 取一段。
+
+    和 daemon 侧对称：分块取才能断了从断点续，整文件一把流式给出去的话，
+    连接一断客户端就只能从头再来一遍。
+    """
     transfer = _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
     if transfer.direction != "pull":
         raise HTTPException(400, "只有 pull 方向能从会话这边下载")
     if transfer.state != "ready":
         raise HTTPException(409, f"还没准备好（{transfer.state}）")
-    return FileResponse(transfer.temp_path, media_type="application/octet-stream")
+    return _slice_response(store, transfer, offset, length)
 
 
 @session_router.post("/{transfer_id}/commit")
@@ -358,12 +383,7 @@ def download_content_to_daemon(
     transfer = _ticket_transfer(transfer_id, token, store)
     if transfer.direction != "push":
         raise HTTPException(400, "只有 push 方向能由电脑下载")
-    if offset < 0 or offset > transfer.total_size:
-        raise HTTPException(416, "位置超出文件范围")
-    with transfer.temp_path.open("rb") as handle:
-        handle.seek(offset)
-        chunk = handle.read(max(0, min(length, DEFAULT_CHUNK_BYTES)))
-    return Response(content=chunk, media_type="application/octet-stream")
+    return _slice_response(store, transfer, offset, length)
 
 
 @daemon_router.get("/{transfer_id}/state")
@@ -373,7 +393,9 @@ def transfer_state_for_daemon(
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> TransferResponse:
     """电脑重试之前对齐续传点：上一块可能已经写进去了，只是应答没回来。"""
-    return _to_response(_ticket_transfer(transfer_id, token, store))
+    transfer = _ticket_transfer(transfer_id, token, store)
+    store.touch(transfer)
+    return _to_response(transfer)
 
 
 @daemon_router.post("/{transfer_id}/complete")

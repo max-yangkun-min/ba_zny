@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -165,21 +166,12 @@ func runPull(cmd *cobra.Command, session, computerRef, remotePath, localPath str
 		return client.NewInputError("建本地目录失败：%v", err)
 	}
 	// 先落到临时文件再改名：中途失败不会留下半个文件冒充成功。
-	temp := localPath + ".blade-partial"
-	handle, err := os.Create(temp)
-	if err != nil {
-		return client.NewInputError("建本地文件失败：%v", err)
-	}
-	downloadErr := api.GetToWriterSlow(
-		base+"/"+created.ID+"/content", nil, handle, transferDownloadTimeout)
-	closeErr := handle.Close()
-	if downloadErr != nil {
+	// 名字带 transfer id：两个 pull 写同一个本地路径时，共用同名临时文件会互相
+	// 覆盖，一个 rename 之后另一个还在写已改名的 inode。
+	temp := fmt.Sprintf("%s.%s.blade-partial", localPath, created.ID)
+	if err := downloadInChunks(api, base, created, temp); err != nil {
 		os.Remove(temp)
-		return downloadErr
-	}
-	if closeErr != nil {
-		os.Remove(temp)
-		return client.NewInputError("写本地文件失败：%v", closeErr)
+		return err
 	}
 	if err := os.Rename(temp, localPath); err != nil {
 		os.Remove(temp)
@@ -262,6 +254,70 @@ func putChunkWithRetry(
 		}
 	}
 	return offset, lastErr
+}
+
+// downloadInChunks 分块取回内容，每块独立重试。
+//
+// 整文件一把流式拿的话，连接一断就得从头再来——而 pull 的最后一腿断掉后重跑
+// 会新建传输，让远程电脑把文件从头再传一遍。分块之后断点就在本地文件的大小上。
+func downloadInChunks(
+	api *client.Client, base string, created transferState, temp string,
+) error {
+	chunk := created.ChunkSize
+	if chunk <= 0 {
+		chunk = 8 * 1024 * 1024
+	}
+	handle, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return client.NewInputError("建本地文件失败：%v", err)
+	}
+	defer handle.Close()
+
+	// 已经落盘多少就是本地的断点。
+	var offset int64
+	if info, statErr := handle.Stat(); statErr == nil {
+		offset = info.Size()
+	}
+
+	for offset < created.Size {
+		data, fetchErr := fetchChunkWithRetry(api, base, created.ID, offset, chunk)
+		if fetchErr != nil {
+			return fetchErr
+		}
+		if len(data) == 0 {
+			return client.NewServerError(
+				"服务端在 %d 处返回空内容，文件不完整", offset)
+		}
+		if _, writeErr := handle.Write(data); writeErr != nil {
+			return client.NewInputError("写本地文件失败：%v", writeErr)
+		}
+		offset += int64(len(data))
+	}
+	return handle.Sync()
+}
+
+func fetchChunkWithRetry(
+	api *client.Client, base, transferID string, offset int64, length int64,
+) ([]byte, error) {
+	path := fmt.Sprintf("%s/%s/content?offset=%d&length=%d",
+		base, transferID, offset, length)
+	var lastErr error
+	for attempt := 0; attempt < transferMaxAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(transferRetryBase * time.Duration(1<<uint(attempt-1)))
+		}
+		var buf bytes.Buffer
+		err := api.GetToWriterSlow(path, nil, &buf, transferDownloadTimeout)
+		if err == nil {
+			return buf.Bytes(), nil
+		}
+		lastErr = err
+		// 4xx 是业务性拒绝，重试没有意义。
+		if typed := client.AsTypedError(err); typed != nil && typed.Kind == client.ErrInput {
+			return nil, err
+		}
+	}
+	return nil, lastErr
 }
 
 func waitForTransfer(
