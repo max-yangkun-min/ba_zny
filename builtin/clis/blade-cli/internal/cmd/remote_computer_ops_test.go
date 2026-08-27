@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func opsServer(
@@ -73,6 +74,26 @@ func TestRemoteExecPassesCwdTimeoutAndEnv(t *testing.T) {
 	env, _ := body["env"].(map[string]any)
 	if env["A"] != "1" || env["B"] != "2" {
 		t.Fatalf("env = %v", env)
+	}
+}
+
+func TestRemoteExecHTTPTimeoutCoversRemoteExecution(t *testing.T) {
+	tests := []struct {
+		name           string
+		timeoutSeconds int
+		want           time.Duration
+	}{
+		{name: "default", timeoutSeconds: 0, want: 150 * time.Second},
+		{name: "negative uses default", timeoutSeconds: -1, want: 150 * time.Second},
+		{name: "explicit", timeoutSeconds: 30, want: 60 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := remoteExecHTTPTimeout(tt.timeoutSeconds); got != tt.want {
+				t.Fatalf("remoteExecHTTPTimeout(%d) = %v, want %v", tt.timeoutSeconds, got, tt.want)
+			}
+		})
 	}
 }
 

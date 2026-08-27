@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
@@ -18,6 +19,11 @@ import (
 )
 
 // 这些子命令都要求电脑先被本次会话 start 过，且当前在线；两个前提由服务端强制。
+
+const (
+	remoteExecDefaultTimeout = 120 * time.Second
+	remoteExecHTTPGrace      = 30 * time.Second
+)
 
 type execResult struct {
 	Output      string `json:"output"`
@@ -133,7 +139,12 @@ func newRemoteExecCmd() *cobra.Command {
 				body["timeout_sec"] = timeout
 			}
 			var out execResult
-			if err := api.Post(computersPath(sid, args[0], "exec"), body, &out); err != nil {
+			if err := api.PostWithTimeout(
+				computersPath(sid, args[0], "exec"),
+				body,
+				&out,
+				remoteExecHTTPTimeout(timeout),
+			); err != nil {
 				return err
 			}
 			if err := format.Render(
@@ -157,6 +168,13 @@ func newRemoteExecCmd() *cobra.Command {
 	c.Flags().IntVar(&timeout, "timeout", 0, "超时秒数，默认 120")
 	c.Flags().StringArrayVar(&envPairs, "env", nil, "注入环境变量 KEY=VALUE，可重复")
 	return c
+}
+
+func remoteExecHTTPTimeout(timeoutSeconds int) time.Duration {
+	if timeoutSeconds <= 0 {
+		return remoteExecDefaultTimeout + remoteExecHTTPGrace
+	}
+	return time.Duration(timeoutSeconds)*time.Second + remoteExecHTTPGrace
 }
 
 func renderExecResult(data any) string {
