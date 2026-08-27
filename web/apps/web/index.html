@@ -7,6 +7,37 @@
     <link rel="icon" type="image/png" href="/images/scenes/assistant.png" />
     <link rel="preload" href="%BASE_URL%config.json" as="fetch" crossorigin="anonymous" />
     <title>Blade Agent</title>
+    <!-- 埋点引导。tracker 全平台只有 blade-os 一份(GET /t.js),这段只负责找到它:
+         先看 _bl_os(从 OS 桌面点进来时 OS 挂在 URL 上),再查本服务 config.json
+         的服务表。两条都拿不到 = 这个部署没开埋点,于是什么都不发生。 -->
+    <script>
+      (function () {
+        var SERVICE = 'ba';
+        function load(origin) {
+          if (!origin) return;
+          var s = document.createElement('script');
+          s.defer = true;
+          s.src = String(origin).replace(/\/+$/, '') + '/t.js';
+          s.setAttribute('data-service', SERVICE);
+          document.head.appendChild(s);
+        }
+        var os = null;
+        try {
+          os = new URLSearchParams(location.search).get('_bl_os');
+          if (os) sessionStorage.setItem('_bl_os', os);
+          else os = sessionStorage.getItem('_bl_os');
+        } catch (e) {
+          /* 无痕模式下 sessionStorage 会抛,退化成只对本次页面有效 */
+        }
+        if (os) return load(os);
+        fetch(new URL('config.json', document.baseURI), { credentials: 'omit' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (c) { load(c && c.services && c.services.os); })
+          .catch(function () {
+            /* 没有 config.json(如 bo)或服务表里没有 os:不埋点,不报错 */
+          });
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
