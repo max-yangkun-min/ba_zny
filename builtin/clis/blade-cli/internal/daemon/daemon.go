@@ -249,6 +249,8 @@ func writeResponse(w io.Writer, resp response) error {
 
 func (s *Server) dispatch(req request) response {
 	switch req.Method {
+	case "report":
+		return response{OK: true, Result: s.collectReport()}
 	case "runtime_inventory_refresh":
 		if s.runtimeInventoryRefresh == nil {
 			return response{OK: false, Error: "unknown method: runtime_inventory_refresh", Code: "unknown_method"}

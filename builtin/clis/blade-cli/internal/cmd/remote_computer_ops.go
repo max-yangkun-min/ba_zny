@@ -63,10 +63,18 @@ type okResult struct {
 	Path string `json:"path"`
 }
 
+type computerReport struct {
+	OS string `json:"os"`; User string `json:"user"`; Hostname string `json:"hostname"`; Arch string `json:"arch"`
+	CPUCores int `json:"cpu_cores"`; MemoryBytes uint64 `json:"memory_bytes"`; Locale string `json:"locale"`; Timezone string `json:"timezone"`
+	Volumes []map[string]any `json:"volumes"`; FileTree []map[string]any `json:"file_tree"`; Applications []string `json:"applications"`
+	Sections map[string]map[string]any `json:"sections"`; Warnings []string `json:"warnings"`
+}
+
 // remoteComputerOpsCommands 挂在 remote-computer 下，与 list/info/start/stop 平级。
 func remoteComputerOpsCommands() []*cobra.Command {
 	return []*cobra.Command{
 		newRemoteExecCmd(),
+		newRemoteReportCmd(),
 		newRemoteLsCmd(),
 		newRemoteStatCmd(),
 		newRemoteCatCmd(),
@@ -78,6 +86,27 @@ func remoteComputerOpsCommands() []*cobra.Command {
 		newRemotePushCmd(),
 		newRemotePullCmd(),
 	}
+}
+
+func newRemoteReportCmd() *cobra.Command {
+	var session string
+	c := &cobra.Command{Use: "report <电脑>", Short: "查看一台电脑的机器信息摘要", Args: cobra.ExactArgs(1), SilenceUsage: true, SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sid, err := computerSessionID(session); if err != nil { return err }; api, err := newClient(); if err != nil { return err }
+			var out computerReport; if err := api.PostWithTimeout(computersPath(sid, args[0], "report"), map[string]any{}, &out, 20*time.Second); err != nil { return err }
+			return format.Render(cmd.OutOrStdout(), currentFormatOptions(), out, renderComputerReport)
+		},}
+	addComputerSessionFlag(c, &session); return c
+}
+
+func renderComputerReport(data any) string {
+	r, ok := data.(computerReport); if !ok { return "" }
+	var b strings.Builder
+	fmt.Fprintf(&b, "操作系统\t%s\n用户名\t%s\n主机名\t%s\n架构\t%s\nCPU 核数\t%d\n内存\t%d 字节\n语言\t%s\n时区\t%s\n", r.OS, r.User, r.Hostname, r.Arch, r.CPUCores, r.MemoryBytes, r.Locale, r.Timezone)
+	b.WriteString("本地卷:\n"); for _, v := range r.Volumes { fmt.Fprintf(&b, "  %v（总计 %v 字节，可用 %v 字节）\n", v["path"], v["total_bytes"], v["free_bytes"]) }
+	b.WriteString("文件树:\n"); for _, e := range r.FileTree { fmt.Fprintf(&b, "  %v\n", e["path"]) }
+	b.WriteString("可启动应用:\n  "); b.WriteString(strings.Join(r.Applications, ", ")); b.WriteString("\n")
+	return b.String()
 }
 
 func newRemoteExecCmd() *cobra.Command {

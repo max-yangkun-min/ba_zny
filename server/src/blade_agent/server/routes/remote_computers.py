@@ -261,6 +261,22 @@ class OkResponse(BaseModel):
     path: str = ""
 
 
+class ReportResponse(BaseModel):
+    os: str = ""
+    user: str = ""
+    hostname: str = ""
+    arch: str = ""
+    cpu_cores: int = 0
+    memory_bytes: int = 0
+    locale: str = ""
+    timezone: str = ""
+    volumes: list[dict] = []
+    file_tree: list[dict] = []
+    applications: list[str] = []
+    sections: dict[str, dict] = {}
+    warnings: list[str] = []
+
+
 def _anchor(instance: DaemonInstance, path: str) -> str:
     """把相对路径钉到那台电脑的用户主目录上。
 
@@ -356,6 +372,16 @@ def _operable_dep(
     return _operable(
         session_id, computer_ref, user_id, engine, daemon_store, computer_store, runtime_index
     )
+
+
+@router.post("/{computer_ref}/report", response_model=ReportResponse)
+async def report_computer(
+    instance: DaemonInstance = Depends(_operable_dep),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> ReportResponse:
+    """显式采集一次机器摘要；连接握手和列表接口不会触发采集。"""
+    result = await _rpc(registry, instance, "report", {}, timeout=15)
+    return ReportResponse(**result)
 
 
 @router.post("/{computer_ref}/exec")
