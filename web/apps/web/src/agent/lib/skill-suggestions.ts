@@ -85,11 +85,15 @@ async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSug
     }))
     workflowsCache.set(sessionId ?? "__home__", items)
     return items
-  } catch {
-    // 失败也进缓存(负缓存):离线部署里只有第一次查询等 1.5s,
-    // 之后本地技能零等待,后台刷新成功会覆盖这个空值
-    workflowsCache.set(sessionId ?? "__home__", [])
-    return []
+  } catch (err) {
+    // 被 abort ≠ 失败:那只是更新的一次击键接管了请求。此时写负缓存会让
+    // 后续每次击键都拿着空列表出菜单(菜单不随后台刷新重渲染),工作流从
+    // / 菜单里凭空消失,直到用户再多敲一个键。只有真失败才进负缓存——
+    // 离线部署里仍只有第一次查询等 1.5s。
+    if ((err as Error)?.name !== "AbortError") {
+      workflowsCache.set(sessionId ?? "__home__", [])
+    }
+    return workflowsCache.get(sessionId ?? "__home__") ?? []
   } finally {
     clearTimeout(timer)
     if (workflowsAbort === ac) workflowsAbort = null
