@@ -63,6 +63,10 @@ _AUTH_WHITELIST: tuple[str, ...] = (
     # Published applications report anonymous page views without the author's
     # session credentials; the collector validates the public app identity.
     "/api/app-runtime/v1/events",
+    # 大文件中转：daemon 另开一条 HTTP 连接搬数据，它手上只有控制连接下发的一次性
+    # 票据，没有用户的 API key。票据与单次传输绑定、不可猜、会过期，是这条通道的
+    # 全部凭据——端点自己校验，不走这层。
+    "/api/daemon/transfers",
 )
 """这些路径上跳过 API key 解析，由各自原有的鉴权 / 公开策略处理。"""
 

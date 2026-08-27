@@ -38,6 +38,8 @@ type Client struct {
 	conn         *websocket.Conn
 	mu           sync.Mutex
 	allowedPaths []string
+	// 上次把心跳写进 pid 文件的时间，用来节流写盘。
+	lastLinkWrite time.Time
 }
 
 type daemonPIDInfo struct {
@@ -46,7 +48,35 @@ type daemonPIDInfo struct {
 	Key       string `json:"key,omitempty"`
 	MachineID string `json:"machine_id,omitempty"`
 	Version   string `json:"version,omitempty"`
+	// 进程自己记的连接状态，以及最后一次确认还连着的时间。
+	Linked   string `json:"linked,omitempty"`
+	LinkedAt int64  `json:"linked_at,omitempty"`
+	// AliveAt 是进程无论连没连上都在刷的存活戳。
+	//
+	// 光看 PID 存在是不够的：进程异常退出后 PID 会被系统回收给别的程序，那时候
+	// 拿这条记录去 kill 会打到无关进程上（SIGTERM 还会升级到 SIGKILL）。存活戳
+	// 只有我们自己的进程会刷，过期就说明记录的主人已经不在了。
+	AliveAt int64 `json:"alive_at,omitempty"`
 }
+
+// daemon 进程的三种状态。
+const (
+	// StateConnecting 进程活着，但还没连上后端——刚启动，或者掉线正在重连。
+	StateConnecting = "connecting"
+	// StateRunning 进程活着且连着后端，正常干活。
+	StateRunning = "running"
+	// StateDead 进程没了。pid 文件还在，说明它不是被正常停掉的。
+	StateDead = "dead"
+)
+
+// 心跳多久没刷新就不再认为它在正常运行。服务端每 30 秒 ping 一次，漏 3 拍。
+const linkStaleAfter = 90 * time.Second
+
+// 进程自己每 aliveInterval 刷一次存活戳，超过 aliveStaleAfter 没刷就当它不在了。
+const (
+	aliveInterval   = 15 * time.Second
+	aliveStaleAfter = 60 * time.Second
+)
 
 type ClientStatus struct {
 	PID       int
@@ -54,6 +84,8 @@ type ClientStatus struct {
 	Key       string
 	MachineID string
 	Version   string
+	// State 是 StateConnecting / StateRunning / StateDead 之一。
+	State string
 }
 
 func RunClient(ctx context.Context, cfg ClientConfig) error {
@@ -98,6 +130,14 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 	defer releaseClientSingleton(cfg)
 
 	server := newClientServer(workspace, home)
+	// 大文件传输另开 HTTP 连接，地址用这里实际连通的 backend，不用服务端下发的
+	// ——反向代理后面服务端看到的是内网地址。归一成 http(s)：--backend 可以是
+	// ws://，直接拿去发 HTTP 请求会报 unsupported protocol scheme。
+	transferBase, err := httpBaseURL(cfg.Backend)
+	if err != nil {
+		return fmt.Errorf("resolve transfer base URL: %w", err)
+	}
+	server.transferBaseURL = transferBase
 
 	client := &Client{
 		server:       server,
@@ -115,6 +155,7 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 
 	fmt.Fprintf(os.Stderr, "blade daemon connect: workspace=%s machine_id=%s\n", workspace, cfg.MachineID)
 	fmt.Fprintf(os.Stderr, "connecting to %s ...\n", cfg.Backend)
+	go runAliveTicker(stopCtx, cfg)
 
 	delay := time.Second
 	maxDelay := 60 * time.Second
@@ -180,6 +221,9 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 	c.mu.Unlock()
 
 	fmt.Fprintln(os.Stderr, "connected")
+	markLinkState(cfg, StateRunning)
+	// 这条连接结束就意味着又在重连了，别把状态留在"运行中"骗人。
+	defer markLinkState(cfg, StateConnecting)
 	inventoryCtx, stopInventory := context.WithCancel(ctx)
 	defer stopInventory()
 	go c.runtimeInventoryLoop(inventoryCtx)
@@ -206,6 +250,8 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 			c.handleConnected(msg)
 		case "ping":
 			c.sendJSON(map[string]string{"type": "pong"})
+			// 借服务端的 ping 刷新时间戳：没有它就分不出"连着"和"卡死了"。
+			c.refreshLinkState(cfg)
 		case "config_update":
 			c.handleConfigUpdate(msg)
 		case "terminal_input", "terminal_resize":
@@ -380,23 +426,41 @@ func (c *Client) sendJSON(v any) {
 	}
 }
 
+// httpBaseURL 把 --backend 归一成能给 net/http 用的基址。
+//
+// --backend 接受 ws:// 和 wss://（见下面 buildWSURL 的 scheme 分支），拿它直接发
+// HTTP 请求会得到 unsupported protocol scheme——控制连接连得好好的，大文件传输
+// 却全挂。路径和查询串也要去掉，否则拼端点时会串进垃圾。
+//
+// 服务端拿到的 api_url 和大文件传输的基址是同一个概念，只算这一处，别各算一遍。
+func httpBaseURL(backend string) (string, error) {
+	u, err := url.Parse(backend)
+	if err != nil {
+		return "", fmt.Errorf("parse backend URL: %w", err)
+	}
+	switch u.Scheme {
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	}
+	u.Path = ""
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
 func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID, daemonVersion string) (string, error) {
 	u, err := url.Parse(backend)
 	if err != nil {
 		return "", fmt.Errorf("parse backend URL: %w", err)
 	}
 
-	apiURL := *u
-	switch apiURL.Scheme {
-	case "ws":
-		apiURL.Scheme = "http"
-	case "wss":
-		apiURL.Scheme = "https"
+	apiBase, err := httpBaseURL(backend)
+	if err != nil {
+		return "", err
 	}
-	apiURL.Path = ""
-	apiURL.RawPath = ""
-	apiURL.RawQuery = ""
-	apiURL.Fragment = ""
 
 	switch u.Scheme {
 	case "https":
@@ -412,7 +476,7 @@ func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID, daemonV
 	u.Path = "/ws/daemon"
 	q := u.Query()
 	q.Set("key", key)
-	q.Set("api_url", apiURL.String())
+	q.Set("api_url", apiBase)
 	if workspace != "" {
 		q.Set("workspace", workspace)
 	}
@@ -513,12 +577,77 @@ func stopExistingClient(cfg ClientConfig) error {
 	return nil
 }
 
+// runAliveTicker 无论连没连上都持续刷存活戳。
+//
+// 连接状态那条只在连上时才刷，所以一个一直连不上后端的 daemon 光靠它会被当成
+// 已经死了；而存活戳的用途是"这条记录的主人还在不在"，跟连没连上无关。
+func runAliveTicker(ctx context.Context, cfg ClientConfig) {
+	ticker := time.NewTicker(aliveInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			touchAlive(cfg)
+		}
+	}
+}
+
+func touchAlive(cfg ClientConfig) {
+	path := daemonPIDPath(cfg)
+	info, ok := readPIDInfo(path)
+	if !ok {
+		return
+	}
+	info.AliveAt = time.Now().Unix()
+	if data, err := json.Marshal(info); err == nil {
+		_ = os.WriteFile(path, data, 0o600)
+	}
+}
+
+// refreshLinkState 节流刷新心跳时间戳。每 30 秒来一次 ping，没必要每次都写盘。
+func (c *Client) refreshLinkState(cfg ClientConfig) {
+	now := time.Now()
+	c.mu.Lock()
+	due := now.Sub(c.lastLinkWrite) >= 20*time.Second
+	if due {
+		c.lastLinkWrite = now
+	}
+	c.mu.Unlock()
+	if due {
+		markLinkState(cfg, StateRunning)
+	}
+}
+
+// markLinkState 把连接状态落到 pid 文件，供 `blade daemon list` 读取。
+// 进程自己是唯一知道"连上没有"的人，光看进程活着分不出"正在重连"和"正常干活"。
+func markLinkState(cfg ClientConfig, state string) {
+	path := daemonPIDPath(cfg)
+	info, ok := readPIDInfo(path)
+	if !ok {
+		return
+	}
+	info.Linked = state
+	info.LinkedAt = time.Now().Unix()
+	info.AliveAt = time.Now().Unix()
+	if data, err := json.Marshal(info); err == nil {
+		_ = os.WriteFile(path, data, 0o600)
+	}
+}
+
 func writePIDFile(cfg ClientConfig, pid int) error {
 	path := daemonPIDPath(cfg)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create pid dir: %w", err)
 	}
-	info := daemonPIDInfo{PID: pid, Backend: cfg.Backend, Key: cfg.Key, MachineID: cfg.MachineID, Version: Version}
+	info := daemonPIDInfo{
+		PID: pid, Backend: cfg.Backend, Key: cfg.Key, MachineID: cfg.MachineID,
+		Version: Version,
+		// 刚落地时还没连上，先记连接中；连上之后再翻成运行中。
+		Linked: StateConnecting, LinkedAt: time.Now().Unix(),
+		AliveAt: time.Now().Unix(),
+	}
 	data, err := json.Marshal(info)
 	if err != nil {
 		return err
@@ -584,30 +713,98 @@ func ListClients(bladeHome string) []ClientStatus {
 		if !ok || info.PID <= 0 {
 			continue
 		}
-		if !processAlive(info.PID) {
-			_ = os.Remove(path)
-			continue
-		}
 		result = append(result, ClientStatus{
 			PID:       info.PID,
 			Backend:   info.Backend,
 			Key:       info.Key,
 			MachineID: info.MachineID,
 			Version:   info.Version,
+			State:     deriveClientState(info, processAlive(info.PID), time.Now()),
 		})
 	}
 	return result
 }
 
+// deriveClientState 由"进程还在不在"和"最后一次确认连着是什么时候"推出状态。
+//
+// 连不上后端就是连接中——它一直在重试。心跳过期也算连接中而不是运行中：
+// 进程可能卡死或者悄悄掉线了，这时候说"运行中"是在骗人。
+func deriveClientState(info daemonPIDInfo, alive bool, now time.Time) string {
+	if !alive || !recordIsOurs(info, now) {
+		return StateDead
+	}
+	if info.Linked != StateRunning {
+		return StateConnecting
+	}
+	if info.LinkedAt > 0 && now.Sub(time.Unix(info.LinkedAt, 0)) > linkStaleAfter {
+		return StateConnecting
+	}
+	return StateRunning
+}
+
+// PruneDeadClients 清掉进程已经不在的记录。
+//
+// ListClients 会把死掉的留着显示——不然用户永远看不到"它死了"这个事实，
+// 只会觉得 daemon 凭空消失。但记录不能无限堆着，所以给一个显式的清理入口。
+func PruneDeadClients(bladeHome string) int {
+	pattern := filepath.Join(bladeHome, "daemon-*.pid")
+	matches, _ := filepath.Glob(pattern)
+	removed := 0
+	for _, path := range matches {
+		info, ok := readPIDInfo(path)
+		if !ok || info.PID <= 0 || !processAlive(info.PID) {
+			if os.Remove(path) == nil {
+				removed++
+			}
+		}
+	}
+	return removed
+}
+
+// recordIsOurs 判断这条记录的主人是不是还活着。
+//
+// 老版本写的记录没有存活戳，只能退回"PID 还在就算数"——那是升级前的既有行为，
+// 不因为升级把用户正在跑的 daemon 变成不可管理。新记录一律按存活戳判。
+func recordIsOurs(info daemonPIDInfo, now time.Time) bool {
+	if info.AliveAt == 0 {
+		return true
+	}
+	return now.Sub(time.Unix(info.AliveAt, 0)) <= aliveStaleAfter
+}
+
+// signalTarget 返回可以安全发信号的 PID。
+//
+// PID 存在不等于它是我们的 daemon：进程异常退出后 PID 会被回收给别的程序。
+// 只对存活戳还新鲜的记录发信号，否则宁可不动——错杀一个无关进程比留一条
+// 记录不清理糟糕得多。
+func signalTarget(info daemonPIDInfo, now time.Time) (int, bool) {
+	if info.PID <= 0 || !processAlive(info.PID) {
+		return 0, false
+	}
+	if !recordIsOurs(info, now) {
+		return 0, false
+	}
+	return info.PID, true
+}
+
 func KillClient(bladeHome string, pid int) error {
 	pattern := filepath.Join(bladeHome, "daemon-*.pid")
 	matches, _ := filepath.Glob(pattern)
+	now := time.Now()
 	for _, path := range matches {
-		if readPIDFile(path) == pid {
-			terminateProcess(pid)
+		info, ok := readPIDInfo(path)
+		if !ok || info.PID != pid {
+			continue
+		}
+		if target, safe := signalTarget(info, now); safe {
+			terminateProcess(target)
 			_ = os.Remove(path)
 			return nil
 		}
+		// 记录的主人已经不在了，PID 可能被系统回收给了别的程序。
+		// 只清记录，不发信号。
+		_ = os.Remove(path)
+		return nil
 	}
 	return fmt.Errorf("daemon client (PID %d) not found", pid)
 }
@@ -615,12 +812,15 @@ func KillClient(bladeHome string, pid int) error {
 func KillAllClients(bladeHome string) int {
 	pattern := filepath.Join(bladeHome, "daemon-*.pid")
 	matches, _ := filepath.Glob(pattern)
+	now := time.Now()
 	killed := 0
 	for _, path := range matches {
-		pid := readPIDFile(path)
-		if pid > 0 && processAlive(pid) {
-			terminateProcess(pid)
-			killed++
+		info, ok := readPIDInfo(path)
+		if ok {
+			if target, safe := signalTarget(info, now); safe {
+				terminateProcess(target)
+				killed++
+			}
 		}
 		_ = os.Remove(path)
 	}

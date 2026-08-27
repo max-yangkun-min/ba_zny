@@ -41,6 +41,7 @@ from blade_agent.host.user_profile import UserProfileProvider
 
 from .daemon_store import DaemonStore
 from .daemon_registry import DaemonRegistry
+from .computer_transfer_store import ComputerTransferStore
 from .session_computer_store import SessionComputerStore
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
@@ -88,6 +89,7 @@ _sdk_authorization_store: SdkAuthorizationStore | None = None
 _daemon_store: DaemonStore | None = None
 _daemon_registry: DaemonRegistry | None = None
 _session_computer_store: SessionComputerStore | None = None
+_computer_transfer_store: ComputerTransferStore | None = None
 _session_runtime_index: SessionRuntimeIndex | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
@@ -261,7 +263,7 @@ def init_deps(
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
     global _daemon_store, _daemon_registry, _session_runtime_index
-    global _session_computer_store
+    global _session_computer_store, _computer_transfer_store
     global _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service, _analytics_store
     global _agent_biz_role_store
@@ -427,6 +429,8 @@ def init_deps(
     _daemon_store = DaemonStore(workspace / ".sessions.db")
     _daemon_registry = DaemonRegistry()
     _session_computer_store = SessionComputerStore(workspace / ".sessions.db")
+    # 大文件中转的临时文件放 workspace 下，跟着部署走，不污染系统临时目录。
+    _computer_transfer_store = ComputerTransferStore(workspace / ".transfers")
     _session_runtime_index = SessionRuntimeIndex(workspace)
     session_runtime_index = _session_runtime_index
     from .search_index_runtime import SearchIndexRuntime, build_search_index
@@ -743,6 +747,11 @@ def get_daemon_registry() -> DaemonRegistry:
 def get_session_computer_store() -> SessionComputerStore:
     assert _session_computer_store is not None, "SessionComputerStore not initialized"
     return _session_computer_store
+
+
+def get_computer_transfer_store() -> ComputerTransferStore:
+    assert _computer_transfer_store is not None, "ComputerTransferStore not initialized"
+    return _computer_transfer_store
 
 
 def get_api_key_last_used_buffer() -> LastUsedBuffer:
