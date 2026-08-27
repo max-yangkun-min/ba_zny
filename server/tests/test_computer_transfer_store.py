@@ -144,3 +144,30 @@ def test_sweep_reclaims_idle_transfers(store: ComputerTransferStore) -> None:
 def test_rejects_an_unknown_direction(store: ComputerTransferStore) -> None:
     with pytest.raises(TransferError, match="方向"):
         _create(store, direction="sideways")
+
+
+def test_sweep_reclaims_orphan_files_without_records(store: ComputerTransferStore) -> None:
+    """服务端重启后内存记录全没了，上一轮的临时文件再也没人认领。"""
+    import os
+    import time
+
+    orphan = store._root / "tr_orphan-abc"  # noqa: SLF001
+    orphan.write_bytes(b"x" * 10)
+    old = time.time() - TRANSFER_IDLE_TIMEOUT.total_seconds() - 60
+    os.utime(orphan, (old, old))
+
+    assert store.sweep() >= 1
+    assert not orphan.exists()
+
+
+def test_startup_sweep_clears_everything_left_behind(store: ComputerTransferStore) -> None:
+    leftover = store._root / "tr_leftover"  # noqa: SLF001
+    leftover.write_bytes(b"x")
+    assert store.sweep_orphans_on_start() == 1
+    assert not leftover.exists()
+
+
+def test_sweep_keeps_files_that_still_have_records(store: ComputerTransferStore) -> None:
+    transfer = _create(store)
+    assert store.sweep() == 0
+    assert transfer.temp_path.exists()

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -29,9 +30,19 @@ type transferParams struct {
 	TransferID string `json:"transfer_id"`
 	Token      string `json:"token"`
 	Path       string `json:"path"`
-	URL        string `json:"url"`
-	Size       int64  `json:"size"`
-	ChunkSize  int64  `json:"chunk_size"`
+	// Endpoint 是服务端下发的路径（不含域名）。服务端在反向代理后面拿到的是内网
+	// 地址，下发完整 URL 我们会连不上；用自己实际连通的 backend 拼才可靠。
+	Endpoint  string `json:"endpoint"`
+	Size      int64  `json:"size"`
+	ChunkSize int64  `json:"chunk_size"`
+
+	// baseURL 由 RPC 分发时填入，不来自线上数据。
+	baseURL string `json:"-"`
+}
+
+// url 拼出这次传输的端点基址。
+func (p transferParams) url() string {
+	return strings.TrimRight(p.baseURL, "/") + p.Endpoint
 }
 
 func (p transferParams) chunkSize() int64 {
@@ -70,6 +81,13 @@ func (s *Server) runTransferPush(params transferParams, path string) error {
 	defer file.Close()
 
 	client := transferClient()
+	// 空文件一个块都不会发，服务端永远停在 uploading，CLI 轮询到六小时超时。
+	// 显式发一个零长度的块，让它走到 ready。
+	if info, err := file.Stat(); err == nil && info.Size() == 0 {
+		_, sendErr := s.sendChunkWithRetry(client, params, 0, nil)
+		return sendErr
+	}
+
 	buf := make([]byte, params.chunkSize())
 	var offset int64
 	for {
@@ -112,7 +130,7 @@ func (s *Server) sendChunkWithRetry(
 			}
 		}
 		endpoint := fmt.Sprintf("%s/chunk?token=%s&offset=%d",
-			params.URL, url.QueryEscape(params.Token), offset)
+			params.url(), url.QueryEscape(params.Token), offset)
 		req, err := http.NewRequest(http.MethodPut, endpoint, bytes.NewReader(chunk))
 		if err != nil {
 			return offset, err
@@ -159,7 +177,10 @@ func (s *Server) runTransferPull(params transferParams, path string) error {
 		return err
 	}
 	// 先写临时文件再改名：中途失败不会在目标位置留下半个文件。
-	temp := path + ".blade-partial"
+	// 名字里带 transfer id：两个 push 打到同一个远程路径时，共用同名临时文件会
+	// 互相覆盖，而且一个 rename 之后另一个还在写已经改名的 inode——传输报成功，
+	// 内容却是坏的。
+	temp := fmt.Sprintf("%s.%s.blade-partial", path, params.TransferID)
 	file, err := os.Create(temp)
 	if err != nil {
 		return err
@@ -205,7 +226,7 @@ func fetchChunkWithRetry(
 			time.Sleep(transferRetryBase * time.Duration(1<<uint(attempt-1)))
 		}
 		endpoint := fmt.Sprintf("%s/content?token=%s&offset=%d&length=%d",
-			params.URL, url.QueryEscape(params.Token), offset, params.chunkSize())
+			params.url(), url.QueryEscape(params.Token), offset, params.chunkSize())
 		resp, err := client.Get(endpoint)
 		if err != nil {
 			lastErr = err
@@ -226,7 +247,7 @@ func fetchChunkWithRetry(
 
 // fetchTransferOffset 问服务端已经收到哪儿了。这是续传的权威依据。
 func fetchTransferOffset(client *http.Client, params transferParams) (int64, error) {
-	endpoint := fmt.Sprintf("%s/state?token=%s", params.URL, url.QueryEscape(params.Token))
+	endpoint := fmt.Sprintf("%s/state?token=%s", params.url(), url.QueryEscape(params.Token))
 	resp, err := client.Get(endpoint)
 	if err != nil {
 		return 0, err
@@ -246,12 +267,12 @@ func fetchTransferOffset(client *http.Client, params transferParams) (int64, err
 
 func reportTransferFailed(params transferParams, cause error) {
 	endpoint := fmt.Sprintf("%s/failed?token=%s&reason=%s",
-		params.URL, url.QueryEscape(params.Token), url.QueryEscape(cause.Error()))
+		params.url(), url.QueryEscape(params.Token), url.QueryEscape(cause.Error()))
 	postTransferSignal(endpoint)
 }
 
 func reportTransferComplete(params transferParams) {
-	endpoint := fmt.Sprintf("%s/complete?token=%s", params.URL, url.QueryEscape(params.Token))
+	endpoint := fmt.Sprintf("%s/complete?token=%s", params.url(), url.QueryEscape(params.Token))
 	postTransferSignal(endpoint)
 }
 

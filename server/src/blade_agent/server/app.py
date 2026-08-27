@@ -47,6 +47,7 @@ from .deps import (
     get_api_key_store,
     get_daemon_store,
     get_daemon_registry,
+    get_computer_transfer_store,
     get_engine,
     get_payload_log_store,
     get_publish_service,
@@ -290,6 +291,37 @@ async def _run_startup_archive_tmp_cleanup() -> None:
         logger.info("startup background archive tmp cleanup finished")
     except Exception:
         logger.debug("archive tmp cleanup in background failed (non-fatal)", exc_info=True)
+
+
+#: 中转文件的清扫间隔。闲置判定本身是 30 分钟，扫得比它勤一点就够。
+TRANSFER_SWEEP_INTERVAL_SECONDS = 10 * 60
+
+
+async def _run_transfer_sweeper(interval_seconds: int) -> None:
+    """清掉废弃的大文件中转文件。
+
+    每次传输最大 2 GB，没人回收的话反复传几次就能把服务端磁盘吃光。启动时先清
+    上一轮的遗留——那些文件的内存记录已经随重启消失，再也没人认领得了。
+    """
+    import asyncio
+
+    try:
+        store = get_computer_transfer_store()
+    except AssertionError:
+        return
+    try:
+        removed = await asyncio.to_thread(store.sweep_orphans_on_start)
+        if removed:
+            logger.info("startup transfer cleanup removed %d stale files", removed)
+    except Exception:
+        logger.debug("startup transfer cleanup failed (non-fatal)", exc_info=True)
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await asyncio.to_thread(store.sweep)
+        except Exception:
+            logger.debug("transfer sweep failed (non-fatal)", exc_info=True)
 
 
 async def _run_startup_workflow_snapshot_reap() -> None:
@@ -645,6 +677,9 @@ def create_app(
         startup_workflow_snapshot_reap_task = asyncio.create_task(
             _run_startup_workflow_snapshot_reap()
         )
+        transfer_sweeper_task = asyncio.create_task(
+            _run_transfer_sweeper(TRANSFER_SWEEP_INTERVAL_SECONDS)
+        )
         startup_agent_board_recovery_task = asyncio.create_task(
             _run_startup_agent_board_recovery()
         )
@@ -741,6 +776,16 @@ def create_app(
             try:
                 await asset_cleanup_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            transfer_sweeper_task.cancel()
+            try:
+                await transfer_sweeper_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            # 在途传输的临时文件跟着进程一起走，不留到下次启动。
+            try:
+                get_computer_transfer_store().discard_all()
+            except (AssertionError, Exception):  # noqa: BLE001
                 pass
             await scheduler.shutdown()
             scheduler_task.cancel()

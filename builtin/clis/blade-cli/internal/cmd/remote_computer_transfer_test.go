@@ -19,6 +19,10 @@ type transferRelay struct {
 	state    string
 	size     int64
 	dropOnce bool
+	// failChunks：接下来 N 次分块请求返回 500
+	failChunks int
+	// commitBeforeFailing：先把内容记下再返回 500，模拟"写进去了但应答丢了"
+	commitBeforeFailing bool
 }
 
 func (r *transferRelay) handler(t *testing.T) http.HandlerFunc {
@@ -47,6 +51,14 @@ func (r *transferRelay) handler(t *testing.T) http.HandlerFunc {
 			}
 			buf := make([]byte, req.ContentLength)
 			_, _ = req.Body.Read(buf)
+			if r.failChunks > 0 {
+				r.failChunks--
+				if r.commitBeforeFailing {
+					r.received = append(r.received, buf...)
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			// 注入一次"只收了一半"：客户端必须按返回的 received 续传
 			if r.dropOnce && len(buf) > 1 {
 				r.dropOnce = false
@@ -224,5 +236,83 @@ func TestHumanSize(t *testing.T) {
 		if got := humanSize(tc.in); got != tc.want {
 			t.Fatalf("humanSize(%d) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// review 修复的回归钉子。
+
+// 没有这层重试的话，一次 5xx 就让整个命令失败、transfer id 丢掉，
+// 重跑从 0 开始——"可续传"在 CLI 这一腿上根本不存在。
+func TestPushRetriesTransientChunkFailures(t *testing.T) {
+	t.Setenv("BLADE_SESSION_ID", "s1")
+	relay := &transferRelay{failChunks: 2}
+	server := computerServer(t, relay.handler(t))
+	local := filepath.Join(t.TempDir(), "a.bin")
+	payload := []byte("0123456789ab")
+	if err := os.WriteFile(local, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runRootForTest(
+		t, server.URL, "remote-computer", "push", "mac", local, "b.bin",
+	); err != nil {
+		t.Fatal(err)
+	}
+	if string(relay.received) != string(payload) {
+		t.Fatalf("重试后内容不对：%q", relay.received)
+	}
+}
+
+// 上一块可能已经写进去了只是应答没回来，重试前要跟服务端对齐，别重复写。
+func TestPushRealignsWithServerBeforeRetrying(t *testing.T) {
+	t.Setenv("BLADE_SESSION_ID", "s1")
+	relay := &transferRelay{failChunks: 1, commitBeforeFailing: true}
+	server := computerServer(t, relay.handler(t))
+	local := filepath.Join(t.TempDir(), "a.bin")
+	payload := []byte("0123456789ab")
+	if err := os.WriteFile(local, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runRootForTest(
+		t, server.URL, "remote-computer", "push", "mac", local, "b.bin",
+	); err != nil {
+		t.Fatal(err)
+	}
+	if string(relay.received) != string(payload) {
+		t.Fatalf("对齐后内容不对：%q（重复写了？）", relay.received)
+	}
+}
+
+// 4xx 是业务性拒绝，重试没有意义，要立刻失败而不是耗满 5 次。
+func TestPushGivesUpOnBusinessRejection(t *testing.T) {
+	t.Setenv("BLADE_SESSION_ID", "s1")
+	attempts := 0
+	server := computerServer(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/transfers") {
+			writeJSON(t, w, map[string]any{"id": "tr_1", "size": 3, "chunk_size": 4})
+			return
+		}
+		if req.Method == http.MethodPut {
+			attempts++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = w.Write([]byte(`{"detail":"单块超限"}`))
+			return
+		}
+		writeJSON(t, w, map[string]any{"id": "tr_1", "state": "uploading"})
+	})
+	local := filepath.Join(t.TempDir(), "a.bin")
+	if err := os.WriteFile(local, []byte("abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runRootForTest(
+		t, server.URL, "remote-computer", "push", "mac", local, "b.bin",
+	); err == nil {
+		t.Fatal("业务性拒绝必须失败")
+	}
+	if attempts != 1 {
+		t.Fatalf("4xx 不该重试，实际试了 %d 次", attempts)
 	}
 }

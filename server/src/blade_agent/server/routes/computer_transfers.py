@@ -70,11 +70,44 @@ def _owned_transfer(
     session_id: str,
     user_id: str,
     store: ComputerTransferStore,
+    daemon_id: str | None = None,
 ) -> Transfer:
+    """归属校验。
+
+    ``daemon_id`` 不是可选的装饰：URL 里的电脑必须就是创建这次传输的那台，
+    否则拿 A 的传输走 B 的地址 commit，会把文件按 A 的路径写到 B 上去。
+    """
     transfer = store.get(transfer_id)
     if transfer is None or transfer.user_id != user_id or transfer.session_id != session_id:
         raise HTTPException(404, "传输不存在")
+    if daemon_id is not None and transfer.daemon_id != daemon_id:
+        raise HTTPException(404, "传输不属于这台电脑")
     return transfer
+
+
+async def _read_bounded_body(request: Request, transfer: Transfer, offset: int) -> bytes:
+    """带上限地读请求体。
+
+    ``await request.body()`` 会把整个请求先缓冲进内存再交给上层校验。生产代理
+    允许很大的请求体，所以一个畸形或误发的请求能在"块最大 8 MB"的约定下
+    直接吃掉几 GB 内存。这里先看 Content-Length，再边收边卡上限。
+    """
+    remaining = transfer.total_size - offset
+    limit = min(DEFAULT_CHUNK_BYTES, max(0, remaining))
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > limit:
+                raise HTTPException(413, f"单块最多 {limit} 字节")
+        except ValueError as exc:
+            raise HTTPException(400, "Content-Length 不是合法数字") from exc
+
+    buffer = bytearray()
+    async for piece in request.stream():
+        buffer.extend(piece)
+        if len(buffer) > limit:
+            raise HTTPException(413, f"单块最多 {limit} 字节")
+    return bytes(buffer)
 
 
 def _ticket_transfer(
@@ -144,8 +177,9 @@ async def create_transfer(
         raise HTTPException(400, str(exc)) from exc
 
     if body.direction == "pull":
-        # 让那台电脑把文件推上来。基址取自本次请求，部署换域名不用改配置。
-        base = str(request.base_url).rstrip("/")
+        # 只下发路径，不下发完整 URL：反向代理后面 request.base_url 拿到的是内网
+        # 地址，daemon 连不上——控制连接明明在线，传输却必然失败。daemon 自己知道
+        # 它是从哪个地址连上来的，让它拼。
         try:
             await _rpc(
                 registry,
@@ -155,7 +189,7 @@ async def create_transfer(
                     "transfer_id": transfer.id,
                     "token": transfer.token,
                     "path": native,
-                    "url": f"{base}/api/daemon/transfers/{transfer.id}",
+                    "endpoint": f"/api/daemon/transfers/{transfer.id}",
                     "chunk_size": DEFAULT_CHUNK_BYTES,
                 },
                 timeout=30,
@@ -173,11 +207,14 @@ async def create_transfer(
 def get_transfer(
     transfer_id: str,
     session_id: str,
+    instance: DaemonInstance = Depends(_operable_dep),
     user_id: str = Depends(deps.get_current_user_id),
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> TransferResponse:
     """``received`` 就是续传点：断线重来先读它，从那里接着传。"""
-    return _to_response(_owned_transfer(transfer_id, session_id, user_id, store))
+    return _to_response(
+        _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
+    )
 
 
 @session_router.put("/{transfer_id}/chunk")
@@ -186,13 +223,14 @@ async def upload_chunk_from_session(
     transfer_id: str,
     session_id: str,
     offset: int = Query(...),
+    instance: DaemonInstance = Depends(_operable_dep),
     user_id: str = Depends(deps.get_current_user_id),
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> TransferResponse:
-    transfer = _owned_transfer(transfer_id, session_id, user_id, store)
+    transfer = _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
     if transfer.direction != "push":
         raise HTTPException(400, "只有 push 方向能从会话这边上传")
-    data = await request.body()
+    data = await _read_bounded_body(request, transfer, offset)
     try:
         store.append_chunk(transfer, offset, data)
     except TransferError as exc:
@@ -204,10 +242,11 @@ async def upload_chunk_from_session(
 def download_content_to_session(
     transfer_id: str,
     session_id: str,
+    instance: DaemonInstance = Depends(_operable_dep),
     user_id: str = Depends(deps.get_current_user_id),
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> FileResponse:
-    transfer = _owned_transfer(transfer_id, session_id, user_id, store)
+    transfer = _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
     if transfer.direction != "pull":
         raise HTTPException(400, "只有 pull 方向能从会话这边下载")
     if transfer.state != "ready":
@@ -226,7 +265,7 @@ async def commit_push(
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> TransferResponse:
     """CLI 传完之后调这个，服务端校验完整性再让那台电脑来取。"""
-    transfer = _owned_transfer(transfer_id, session_id, user_id, store)
+    transfer = _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
     if transfer.direction != "push":
         raise HTTPException(400, "只有 push 方向需要 commit")
     if transfer.received != transfer.total_size:
@@ -238,7 +277,6 @@ async def commit_push(
         raise HTTPException(409, "校验和不匹配，内容在传输中损坏了")
 
     store.mark(transfer, "delivering")
-    base = str(request.base_url).rstrip("/")
     try:
         # 只等一个"收到了"的应答，真正的搬运在那台电脑上后台跑，完成或失败由它回报。
         # 同步等完的话，2 GB 会挂起一个近两小时的 RPC future，而且 CLI 全程看不到进度。
@@ -250,7 +288,7 @@ async def commit_push(
                 "transfer_id": transfer.id,
                 "token": transfer.token,
                 "path": transfer.remote_path,
-                "url": f"{base}/api/daemon/transfers/{transfer.id}",
+                "endpoint": f"/api/daemon/transfers/{transfer.id}",
                 "size": transfer.total_size,
                 "chunk_size": DEFAULT_CHUNK_BYTES,
             },
@@ -268,10 +306,11 @@ async def commit_push(
 def delete_transfer(
     transfer_id: str,
     session_id: str,
+    instance: DaemonInstance = Depends(_operable_dep),
     user_id: str = Depends(deps.get_current_user_id),
     store: ComputerTransferStore = Depends(deps.get_computer_transfer_store),
 ) -> None:
-    _owned_transfer(transfer_id, session_id, user_id, store)
+    _owned_transfer(transfer_id, session_id, user_id, store, instance.id)
     store.delete(transfer_id)
 
 
@@ -294,7 +333,7 @@ async def upload_chunk_from_daemon(
     transfer = _ticket_transfer(transfer_id, token, store)
     if transfer.direction != "pull":
         raise HTTPException(400, "只有 pull 方向能由电脑上传")
-    data = await request.body()
+    data = await _read_bounded_body(request, transfer, offset)
     try:
         store.append_chunk(transfer, offset, data)
     except TransferError as exc:

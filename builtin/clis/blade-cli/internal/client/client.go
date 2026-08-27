@@ -175,7 +175,38 @@ func (c *Client) GetToWriter(
 	query map[string]string,
 	destination io.Writer,
 ) error {
-	req := c.rest.R().SetDoNotParseResponse(true)
+	return c.getToWriterWithTimeout(path, query, destination, 0)
+}
+
+// GetToWriterSlow 与 GetToWriter 相同，但用独立的长超时客户端。
+//
+// resty 的 SetTimeout 落在 http.Client 上，而 Go 的 client timeout **把读响应体
+// 也算在内**。默认 30 秒意味着 2 GB 要跑到 68 MB/s 才不会中断——大文件下载在
+// 常见网络下必然失败。大文件传输必须用这个入口。
+func (c *Client) GetToWriterSlow(
+	path string,
+	query map[string]string,
+	destination io.Writer,
+	timeout time.Duration,
+) error {
+	return c.getToWriterWithTimeout(path, query, destination, timeout)
+}
+
+func (c *Client) getToWriterWithTimeout(
+	path string,
+	query map[string]string,
+	destination io.Writer,
+	timeout time.Duration,
+) error {
+	rest := c.rest
+	if timeout > 0 {
+		rest = resty.New().
+			SetBaseURL(c.URL).
+			SetHeader("Authorization", "Bearer "+c.Token).
+			SetHeader("Accept", "application/json").
+			SetTimeout(timeout)
+	}
+	req := rest.R().SetDoNotParseResponse(true)
 	for key, value := range query {
 		if value != "" {
 			req.SetQueryParam(key, value)

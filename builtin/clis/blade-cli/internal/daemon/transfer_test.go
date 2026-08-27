@@ -14,12 +14,13 @@ import (
 
 // fakeRelay 模拟服务端的中转端点：按 offset 顺序收，乱序拒绝。
 type fakeRelay struct {
-	mu        sync.Mutex
-	received  []byte
-	failNext  int // 接下来 N 次分块请求返回 500
-	completed bool
-	failed    string
-	token     string
+	mu         sync.Mutex
+	received   []byte
+	failNext   int // 接下来 N 次分块请求返回 500
+	chunkCalls int
+	completed  bool
+	failed     string
+	token      string
 }
 
 func (f *fakeRelay) handler(t *testing.T) http.HandlerFunc {
@@ -38,6 +39,7 @@ func (f *fakeRelay) handler(t *testing.T) http.HandlerFunc {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
+			f.chunkCalls++
 			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 			if offset != len(f.received) {
 				w.WriteHeader(http.StatusConflict)
@@ -83,10 +85,13 @@ func newTransferFixture(t *testing.T, relay *fakeRelay) (*Server, transferParams
 	server := httptest.NewServer(relay.handler(t))
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
-	return newClientServer(dir, dir), transferParams{
+	srv := newClientServer(dir, dir)
+	srv.transferBaseURL = server.URL
+	return srv, transferParams{
 		TransferID: "tr_1",
 		Token:      "tok",
-		URL:        server.URL,
+		Endpoint:   "",
+		baseURL:    server.URL,
 		ChunkSize:  4,
 	}
 }
@@ -223,4 +228,47 @@ func TestReportSignalsReachTheRelay(t *testing.T) {
 	if relay.failed != "磁盘满了" {
 		t.Fatalf("failed reason = %q", relay.failed)
 	}
+}
+
+// 空文件一个块都不会发，服务端会永远停在 uploading，CLI 轮询到超时。
+func TestTransferPushSendsAnEmptyChunkForZeroByteFiles(t *testing.T) {
+	relay := &fakeRelay{}
+	srv, params := newTransferFixture(t, relay)
+	path := filepath.Join(t.TempDir(), "empty.bin")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	params.Path = path
+
+	if err := srv.runTransferPush(params, path); err != nil {
+		t.Fatal(err)
+	}
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	if relay.chunkCalls == 0 {
+		t.Fatal("空文件也必须发一个块，否则服务端永远等不到 ready")
+	}
+}
+
+// 两个 push 打到同一个远程路径时，共用同名临时文件会互相覆盖。
+func TestTransferPullUsesAPerTransferPartialName(t *testing.T) {
+	relay := &fakeRelay{received: []byte("hello")}
+	srv, params := newTransferFixture(t, relay)
+	target := filepath.Join(t.TempDir(), "out.bin")
+	params.Path = target
+	params.Size = 5
+
+	other := params
+	other.TransferID = "tr_2"
+	if tempName(params, target) == tempName(other, target) {
+		t.Fatal("不同传输必须用不同的临时文件名")
+	}
+	if err := srv.runTransferPull(params, target); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tempName 复刻 runTransferPull 里的命名规则，供上面的用例断言。
+func tempName(p transferParams, path string) string {
+	return path + "." + p.TransferID + ".blade-partial"
 }

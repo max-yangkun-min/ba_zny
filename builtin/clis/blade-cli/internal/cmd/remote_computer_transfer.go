@@ -22,6 +22,11 @@ import (
 const (
 	transferPollInterval = 700 * time.Millisecond
 	transferPollTimeout  = 6 * time.Hour
+	// 下载 2 GB 要多久取决于链路，给足余量。共享客户端的 30 秒超时把读响应体
+	// 也算在内，用它下载大文件必然中断。
+	transferDownloadTimeout = 6 * time.Hour
+	transferMaxAttempts     = 5
+	transferRetryBase       = 500 * time.Millisecond
 	// 老 daemon 不认新 RPC 时服务端回的信号，据此回落到 base64 单文件通道。
 	transferUpgradeCode = "daemon_upgrade_required"
 	// base64 通道的读上限，回落时用它判断还够不够。
@@ -165,7 +170,8 @@ func runPull(cmd *cobra.Command, session, computerRef, remotePath, localPath str
 	if err != nil {
 		return client.NewInputError("建本地文件失败：%v", err)
 	}
-	downloadErr := api.GetToWriter(base+"/"+created.ID+"/content", nil, handle)
+	downloadErr := api.GetToWriterSlow(
+		base+"/"+created.ID+"/content", nil, handle, transferDownloadTimeout)
 	closeErr := handle.Close()
 	if downloadErr != nil {
 		os.Remove(temp)
@@ -205,12 +211,11 @@ func uploadChunks(
 	for {
 		n, readErr := file.ReadAt(buf, offset)
 		if n > 0 {
-			var state transferState
-			path := fmt.Sprintf("%s/%s/chunk?offset=%d", base, created.ID, offset)
-			if err := api.PutRaw(path, buf[:n], &state); err != nil {
+			committed, err := putChunkWithRetry(api, base, created.ID, offset, buf[:n])
+			if err != nil {
 				return err
 			}
-			offset = state.Received
+			offset = committed
 		}
 		if readErr == io.EOF {
 			return nil
@@ -219,6 +224,44 @@ func uploadChunks(
 			return client.NewInputError("读本地文件失败：%v", readErr)
 		}
 	}
+}
+
+// putChunkWithRetry 传一块并返回服务端确认的已提交位置。
+//
+// 没有这层重试的话，一次网络抖动或者 5xx 就让整个命令失败、transfer id 丢掉，
+// 重跑从 0 开始——2 GB 传到 99% 断一下就得全部重来，"可续传"只是句空话。
+// 重试之前先问服务端收到哪儿了：上一次可能已经写进去了，只是应答没回来。
+func putChunkWithRetry(
+	api *client.Client, base, transferID string, offset int64, chunk []byte,
+) (int64, error) {
+	var lastErr error
+	for attempt := 0; attempt < transferMaxAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(transferRetryBase * time.Duration(1<<uint(attempt-1)))
+			var state transferState
+			if err := api.Get(base+"/"+transferID, nil, &state); err == nil {
+				if state.Received >= offset+int64(len(chunk)) {
+					return state.Received, nil
+				}
+				if state.Received != offset {
+					return state.Received, client.NewServerError(
+						"续传点漂移：服务端在 %d，本地在 %d", state.Received, offset)
+				}
+			}
+		}
+		var state transferState
+		path := fmt.Sprintf("%s/%s/chunk?offset=%d", base, transferID, offset)
+		err := api.PutRaw(path, chunk, &state)
+		if err == nil {
+			return state.Received, nil
+		}
+		lastErr = err
+		// 4xx 是业务性拒绝（票据、位置、超限），重试没有意义。
+		if typed := client.AsTypedError(err); typed != nil && typed.Kind == client.ErrInput {
+			return offset, err
+		}
+	}
+	return offset, lastErr
 }
 
 func waitForTransfer(

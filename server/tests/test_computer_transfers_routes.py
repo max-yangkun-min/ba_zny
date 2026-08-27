@@ -268,3 +268,78 @@ def test_delete_cleans_up_the_temp_file(env) -> None:
     assert path.exists()
     client.delete(f"/api/sessions/s1/computers/dmi_1/transfers/{transfer['id']}")
     assert not path.exists()
+
+
+# ---- review 修复的回归钉子 ----
+
+
+def test_transfer_is_bound_to_its_computer(tmp_path: Path) -> None:
+    """拿 A 的传输走 B 的地址，会把文件按 A 的路径写到 B 上去。"""
+    from blade_agent.server import db as db_module
+
+    db_module.dispose_all()
+    registry = FakeRegistry()
+    transfers = ComputerTransferStore(tmp_path / "transfers")
+    harness = _harness(
+        tmp_path,
+        instances=[_instance("dmi_1", "mac"), _instance("dmi_2", "win")],
+    )
+    harness.store.set_enabled("s1", "dmi_1", "u1", True)
+    harness.store.set_enabled("s1", "dmi_2", "u1", True)
+    app = harness.client.app
+    app.include_router(computer_transfers.session_router)
+    app.dependency_overrides[deps.get_daemon_registry] = lambda: registry
+    app.dependency_overrides[deps.get_computer_transfer_store] = lambda: transfers
+
+    created = harness.client.post(
+        "/api/sessions/s1/computers/dmi_1/transfers",
+        json={"direction": "push", "remote_path": "a.bin", "size": 3},
+    ).json()
+
+    # 同一个会话，换一台电脑的地址
+    wrong = harness.client.get(
+        f"/api/sessions/s1/computers/dmi_2/transfers/{created['id']}"
+    )
+    assert wrong.status_code == 404
+    right = harness.client.get(
+        f"/api/sessions/s1/computers/dmi_1/transfers/{created['id']}"
+    )
+    assert right.status_code == 200
+
+
+def test_oversized_chunk_is_rejected_before_buffering(env) -> None:
+    """畸形请求不该在校验之前就把内存吃满。"""
+    client, _, _ = env
+    transfer = _start_push(client, 4).json()
+    base = f"/api/sessions/s1/computers/dmi_1/transfers/{transfer['id']}"
+    response = client.put(f"{base}/chunk?offset=0", content=b"x" * 64)
+    assert response.status_code == 413
+
+
+def test_pull_of_an_empty_file_can_reach_ready(env) -> None:
+    """零字节文件一个块都不会发，服务端会永远停在 uploading。"""
+    client, registry, transfers = env
+    registry.results["path_info"] = {"exists": True, "is_dir": False, "size": 0}
+    created = client.post(
+        "/api/sessions/s1/computers/dmi_1/transfers",
+        json={"direction": "pull", "remote_path": "empty.bin"},
+    ).json()
+    token = transfers.get(created["id"]).token
+    state = client.put(
+        f"/api/daemon/transfers/{created['id']}/chunk?token={token}&offset=0",
+        content=b"",
+    ).json()
+    assert state["state"] == "ready"
+
+
+def test_rpc_carries_a_path_not_an_absolute_url(env) -> None:
+    """反向代理后面 request.base_url 是内网地址，下发它 daemon 连不上。"""
+    client, registry, _ = env
+    registry.results["path_info"] = {"exists": True, "is_dir": False, "size": 5}
+    client.post(
+        "/api/sessions/s1/computers/dmi_1/transfers",
+        json={"direction": "pull", "remote_path": "a.bin"},
+    )
+    params = registry.params_for("transfer_push")
+    assert params["endpoint"].startswith("/api/daemon/transfers/")
+    assert "url" not in params

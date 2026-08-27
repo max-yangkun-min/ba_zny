@@ -186,7 +186,11 @@ class ComputerTransferStore:
     # ---- 清理 ----
 
     def sweep(self, *, now: datetime | None = None) -> int:
-        """回收闲置太久的传输。2 GB 的临时文件留在盘上没人管是会出事的。"""
+        """回收闲置太久的传输，以及磁盘上没有记录认领的孤儿文件。
+
+        只扫内存记录是不够的：服务端重启之后记录全没了，上一轮留下的临时文件
+        就再也没人认领，2 GB 一份堆在盘上。所以这里同时按磁盘扫一遍。
+        """
         moment = now or _now()
         stale = [
             transfer_id
@@ -195,7 +199,29 @@ class ComputerTransferStore:
         ]
         for transfer_id in stale:
             self.delete(transfer_id)
-        return len(stale)
+
+        known = {t.temp_path for t in self._transfers.values()}
+        orphans = 0
+        for path in self._root.glob("tr_*"):
+            if path in known or not path.is_file():
+                continue
+            try:
+                touched = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+            except OSError:
+                continue
+            if moment - touched > TRANSFER_IDLE_TIMEOUT:
+                path.unlink(missing_ok=True)
+                orphans += 1
+        return len(stale) + orphans
+
+    def sweep_orphans_on_start(self) -> int:
+        """启动时清掉上一轮遗留的全部中转文件——它们已经没有任何记录认领了。"""
+        removed = 0
+        for path in self._root.glob("tr_*"):
+            if path.is_file():
+                path.unlink(missing_ok=True)
+                removed += 1
+        return removed
 
     def discard_all(self) -> None:
         """进程退出时清空中转目录。"""
