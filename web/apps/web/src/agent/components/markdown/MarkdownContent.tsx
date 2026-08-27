@@ -1,6 +1,5 @@
 import { mermaid } from "@streamdown/mermaid"
 import { normalizeAdjacentUrlFormatting } from "@blade-hq/agent-react"
-import { useQuery } from "@tanstack/react-query"
 import { Check, Copy, Download, X } from "lucide-react"
 import {
   type ComponentProps,
@@ -13,43 +12,18 @@ import {
 import { createPortal } from "react-dom"
 import { type ExtraProps, Streamdown, defaultRehypePlugins } from "streamdown"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
-import { apiFetch, getAuthedUrl } from "../../api/client"
+import { getAuthedUrl } from "../../api/client"
 import type { CitationEntry } from "../../lib/citations"
-import { openInSandboxBrowser } from "../../lib/sandbox-browser-link"
 import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
-import { ExternalLinkDialog } from "./ExternalLinkDialog"
 
 export { normalizeAdjacentUrlFormatting }
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
 
-const LINK_SAFETY_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = {
-  enabled: true,
-  renderModal: (props) => <ExternalLinkDialog {...props} />,
-}
+/** 外链直接在新标签页打开；URL 仍先经过下方 sanitize 与 harden。 */
+const DIRECT_LINK_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = { enabled: false }
 
-// Blade OS 部署的应用发布出来的端口固定在这个区间(host/deploy/manager.py 的
-// DEPLOY_PORT_START/END,deploy skill 的 pick-port 复用同一个区间分配)。这类地址
-// 发布在宿主机上，不是当前沙盒自己起的服务；沙盒里自己起的本地开发服务器
-// (Vite/Express 这类)约定用远低于这个区间的端口，不会跟这个区间冲突。
-/** 「在浏览器中打开」走的是沙盒里的 browserd(见 BrowserMirror.tsx)，运行在
- * 沙盒自己的网络命名空间里——127.0.0.1/localhost 在它自己看来就是它自己，不是
- * 宿主机。部署到 Blade OS 的应用发布在宿主机上（这类地址端口落在
- * BLADE_OS_DEPLOY_PORT_START~END 区间），原样传给 browserd 会直接连不上（实测
- * 踩过：用户点部署完的链接、选"在浏览器中打开"，面板里打不开，容易被误判成部署
- * 失败）。这里换成 host.docker.internal——沙盒和 Blade OS 共享同一台宿主机的
- * docker 网络，这个域名专门用来从容器内部访问宿主机。不能无差别把所有
- * 127.0.0.1/localhost 都改写：沙盒自己起的本地开发服务器（端口不落在这个区间）
- * 就是要用 127.0.0.1 才对，改了反而会打不开。 */
-/** 在会话的沙盒浏览器（「浏览器」面板）中打开链接：新建归属本会话的标签页，
- * 并把右侧面板切到「浏览器」标签——不然新标签开在用户看不见的地方，等于白点。
- * 失败静默（浏览器镜像未启用等），不打断用户。
- *
- * 注意：这里不看 rightPanelAutoJump——那个开关管的是"agent 后台操作浏览器时
- * 要不要自动跟过去围观"，跟这里不是一回事：用户点"在浏览器中打开"是**直接的
- * 前台操作**，就是奔着看这个新标签去的，不该被"后台自动跳转"开关拦下来只留一个
- * 未读点。*/
 const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["plugins"]>
 
 const SYSTEM_REMINDER_TAG = "system-reminder"
@@ -684,47 +658,11 @@ export function MarkdownContent({
     }),
     [plugins],
   )
-  // 浏览器镜像是否可用（要求探测真的成功，不是"非 404"这种宽松判定）：这个按钮
-  // 点了就直接 POST /tabs，503（沙盒未创建/browserd 未启动）时那次请求一样会失败，
-  // 跟 RightPanel 判断"要不要显示标签"不是同一个问题——RightPanel 的标签打开后
-  // 自己有加载态可以等 browserd 起来，这个按钮是一次性动作，等不到就该先不出现。
-  const { data: hasBrowserMirror = false } = useQuery({
-    queryKey: ["browser-mirror-ready", sessionId],
-    queryFn: async () => {
-      const resp = await apiFetch<unknown>(`/api/sessions/${sessionId}/browser/health`, {
-        method: "GET",
-      }).then(
-        () => true,
-        () => false,
-      )
-      return resp
-    },
-    enabled: Boolean(sessionId),
-    staleTime: 60_000,
-  })
-
-  // 有会话上下文且浏览器镜像可用时，外链弹窗多一个「在浏览器中打开」——开进本会话的沙盒浏览器
-  const linkSafety = useMemo<NonNullable<StreamdownProps["linkSafety"]>>(
-    () =>
-      sessionId && hasBrowserMirror
-        ? {
-            enabled: true,
-            renderModal: (modalProps) => (
-              <ExternalLinkDialog
-                {...modalProps}
-                onOpenInternal={() => openInSandboxBrowser(sessionId, modalProps.url)}
-              />
-            ),
-          }
-        : LINK_SAFETY_CONFIG,
-    [sessionId, hasBrowserMirror],
-  )
-
   return (
     <Streamdown
       {...props}
-      className={cn("break-words [&_button[data-streamdown=link]]:max-w-full", props.className)}
-      linkSafety={linkSafety}
+      className={cn("break-words", props.className)}
+      linkSafety={DIRECT_LINK_CONFIG}
       mode={mode ?? "static"}
       rehypePlugins={resolvedRehypePlugins}
       allowedTags={resolvedAllowedTags}
