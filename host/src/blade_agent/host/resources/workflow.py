@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -101,6 +102,56 @@ def run(main_coro):
         print(f"[workflow] 失败: {exc}", file=sys.stderr, flush=True)
         sys.exit(1)
 '''.lstrip()
+
+
+_LOG_PREFIX = "[workflow] "
+_STEP_RE = re.compile(r"^步骤 (?P<id>\S+?):(?P<desc>.*)$", re.DOTALL)
+_PARALLEL_SUFFIX_RE = re.compile(r"\(并行 \d+ 分支\)$")
+_CHOICE_SUFFIX = "(条件判断)"
+_AGENT_SUFFIX = "(子智能体)"
+
+
+def parse_workflow_log_line(line: str) -> dict | None:
+    """把 harness/编译器打到 stdout 的一行,解析成一个工作流事件 payload 片段。
+
+    与 bh ``flow.py::_emit`` 的 wf.log 词表锁步——每个顶层步骤起跑打
+    ``[workflow] 步骤 <id>:<desc>``,choice 带 ``(条件判断)`` 后缀、parallel 带
+    ``(并行 N 分支)`` 后缀;其余 ``[workflow] …`` 行(如 sh 的 ``  └ 输出``、失败提示)
+    归成 log。解析宽松:词表若变,最坏是步骤退化成 log,不会抛。
+
+    返回 ``{"event": "step", ...}`` / ``{"event": "log", "text": ...}``;
+    非 ``[workflow]`` 前缀的行(用户程序自己的输出)返回 None,不上报。
+    """
+    if not line.startswith(_LOG_PREFIX):
+        return None
+    body = line[len(_LOG_PREFIX) :]
+    m = _STEP_RE.match(body)
+    if not m:
+        return {"event": "log", "text": body}
+    step_id, desc = m.group("id"), m.group("desc")
+    kind = "step"
+    if desc.endswith(_AGENT_SUFFIX):
+        kind, desc = "agent", desc[: -len(_AGENT_SUFFIX)]
+    elif desc.endswith(_CHOICE_SUFFIX):
+        kind, desc = "choice", desc[: -len(_CHOICE_SUFFIX)]
+    elif _PARALLEL_SUFFIX_RE.search(desc):
+        kind, desc = "parallel", _PARALLEL_SUFFIX_RE.sub("", desc)
+    return {"event": "step", "step_id": step_id, "desc": desc.rstrip(), "kind": kind}
+
+
+def read_flow_inputs(workflow_dir: Path) -> list[dict]:
+    """读 flow.json 顶层 inputs 声明(有界、no-follow);缺失/坏文件按无声明处理。"""
+    raw = read_manifest_bytes(workflow_dir / "flow.json", LIMITS.workflow_manifest_bytes)
+    if raw is None:
+        return []
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return []
+    inputs = data.get("inputs") if isinstance(data, dict) else None
+    if not isinstance(inputs, list):
+        return []
+    return [item for item in inputs if isinstance(item, dict) and isinstance(item.get("name"), str)]
 
 
 @dataclass(frozen=True, slots=True)

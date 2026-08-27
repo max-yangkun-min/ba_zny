@@ -23,7 +23,51 @@ from blade_agent.host.resources.hub import InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.resources.store import ResourceStore
 from blade_agent.host.resources.sync import AccountSync
-from blade_agent.host.resources.workflow import HARNESS_SOURCE, WorkflowRun, discover_workflows
+from blade_agent.host.resources.workflow import (
+    HARNESS_SOURCE,
+    WorkflowRun,
+    discover_workflows,
+    parse_workflow_log_line,
+)
+
+
+def test_parse_workflow_log_line_classifies_step_kinds():
+    """与 bh flow.py::_emit 的 wf.log 词表锁步:步骤行按后缀分 kind,其余归 log,
+    非 [workflow] 前缀不上报。词表若漂移最坏退化成 log(不抛)。"""
+    # agent:带 (子智能体) 后缀
+    assert parse_workflow_log_line("[workflow] 步骤 s1:随便生成一个数(子智能体)") == {
+        "event": "step",
+        "step_id": "s1",
+        "desc": "随便生成一个数",
+        "kind": "agent",
+    }
+    # command / 旧词表 agent:无后缀,退化为 step
+    assert parse_workflow_log_line("[workflow] 步骤 s1:随便生成一个数") == {
+        "event": "step",
+        "step_id": "s1",
+        "desc": "随便生成一个数",
+        "kind": "step",
+    }
+    # choice
+    assert parse_workflow_log_line("[workflow] 步骤 s2:判断大小(条件判断)") == {
+        "event": "step",
+        "step_id": "s2",
+        "desc": "判断大小",
+        "kind": "choice",
+    }
+    # parallel
+    assert parse_workflow_log_line("[workflow] 步骤 p1:两路出诗(并行 2 分支)") == {
+        "event": "step",
+        "step_id": "p1",
+        "desc": "两路出诗",
+        "kind": "parallel",
+    }
+    # sh 输出 / 失败提示 → log
+    assert parse_workflow_log_line("[workflow]   └ 输出: 42") == {"event": "log", "text": "  └ 输出: 42"}
+    assert parse_workflow_log_line("[workflow] 失败: sh 步骤失败") == {"event": "log", "text": "失败: sh 步骤失败"}
+    # 用户程序自己的输出:不上报
+    assert parse_workflow_log_line("hello from my agent") is None
+    assert parse_workflow_log_line("") is None
 
 
 def _zip(files: dict[str, str]) -> bytes:
@@ -556,6 +600,72 @@ async def test_run_workflow_rejects_daemon_sessions_cleanly(tmp_path: Path):
         "flow", SimpleNamespace(session_id="daemon-session", cwd=".", tool_call_id="tc1")
     )
     assert result.is_error and "本地电脑" in result.output
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_missing_required_input_lists_names(tmp_path: Path, monkeypatch):
+    # 契约:必填输入缺失时起跑前报错并列出「参数名(说明)」——模型靠这段文案补参重试
+    wf_dir = tmp_path / "workflows" / "f"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "flow.json").write_text(json.dumps({
+        "version": 1,
+        "inputs": [{"name": "topic", "description": "诗的主题", "required": True}],
+        "steps": [{"id": "a", "type": "agent", "prompt": "x"}],
+    }), "utf-8")
+    from blade_agent.host.resources import runtime as rt_module
+
+    monkeypatch.setattr(
+        rt_module, "discover_workflows",
+        lambda store: [SimpleNamespace(name="f", path=wf_dir)],
+    )
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=RecordingRunner(),
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=lambda req: (_ for _ in ()).throw(AssertionError("不该派 fork")),
+        is_daemon_session=lambda sid: False,
+    )
+    ctx = SimpleNamespace(session_id="s", cwd=".", tool_call_id="tc1", event_handler=None)
+    result = await runtime.run_workflow("f", ctx)
+    assert result.is_error and "topic" in result.output and "诗的主题" in result.output
+    # 补上必填后不再被输入校验拦:走进执行路径(RecordingRunner 的 stream 未实现,
+    # 被 run_workflow 的收尾兜底转成"执行异常"结果——正好证明已越过校验)
+    result2 = await runtime.run_workflow("f", ctx, inputs={"topic": "猫"})
+    assert result2.is_error and "执行异常" in result2.output
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_required_input_with_falsy_default_not_missing(tmp_path: Path, monkeypatch):
+    # 契约:default 是 0/false/"" 也算「有默认值」,必填但可省——按字段在不在判断,
+    # 不看真值,否则这些工作流不传参就永远起不来
+    wf_dir = tmp_path / "workflows" / "f"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "flow.json").write_text(json.dumps({
+        "version": 1,
+        "inputs": [{"name": "n", "description": "条数", "required": True, "default": 0}],
+        "steps": [{"id": "a", "type": "agent", "prompt": "x"}],
+    }), "utf-8")
+    from blade_agent.host.resources import runtime as rt_module
+
+    monkeypatch.setattr(
+        rt_module, "discover_workflows",
+        lambda store: [SimpleNamespace(name="f", path=wf_dir)],
+    )
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=RecordingRunner(),
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=lambda req: (_ for _ in ()).throw(AssertionError("不该派 fork")),
+        is_daemon_session=lambda sid: False,
+    )
+    ctx = SimpleNamespace(session_id="s", cwd=".", tool_call_id="tc1", event_handler=None)
+    result = await runtime.run_workflow("f", ctx)
+    # 越过输入校验进了执行路径(RecordingRunner 无 stream,收尾兜底成"执行异常")
+    assert "缺少必填输入" not in result.output and "执行异常" in result.output
 
 
 @pytest.mark.asyncio

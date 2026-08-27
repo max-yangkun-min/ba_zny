@@ -270,8 +270,10 @@ export { filterKbSuggestions, toKbSuggestionItems, withKbSuggestionTimeout, noti
 export {
   SkillMention,
   skillMentionSuggestionKey,
+  workflowParamsTail,
   workflowRunText,
 } from "./components/chat/extensions/skill-mention"
+export { WorkflowMention } from "./components/chat/extensions/workflow-mention"
 export type { SkillSuggestionItem } from "./components/chat/extensions/skill-mention"
 export { getSkillSuggestions, getSlashSuggestions } from "./lib/skill-suggestions"
 export type { SkillMentionAvailability } from "./lib/chat"

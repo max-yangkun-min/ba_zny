@@ -34,6 +34,11 @@ export function serializeEditorContent(node: EditorJSON | null | undefined): str
     return skillId ? `<skill>${skillId}</skill>` : ""
   }
 
+  if (node.type === "workflowMention") {
+    const name = typeof node.attrs?.name === "string" ? node.attrs.name : ""
+    return name ? `运行工作流 ${name}` : ""
+  }
+
   if (node.type === "kbMention") {
     // 用户原话里保留「@库名」就够了，库 id 单独走 kb_ids 字段随消息发给后端。
     const name = kbMentionName(node)
@@ -65,7 +70,7 @@ function scanLeadingSkillMention(
     return { skill: null, seenContent: seenContent || /\S/.test(node.text ?? "") }
   }
 
-  if (node.type === "hardBreak" || node.type === "fileMention") {
+  if (node.type === "hardBreak" || node.type === "fileMention" || node.type === "workflowMention") {
     return { skill: null, seenContent: true }
   }
 

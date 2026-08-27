@@ -33,6 +33,13 @@ export interface WorkflowSummary {
   display_name?: string | null
   description?: string | null
   kind?: string
+  inputs?: {
+    name: string
+    description?: string | null
+    required?: boolean
+    /** flow.json 原样的 JSON 默认值(0 / false / "" 都合法) */
+    default?: unknown
+  }[]
 }
 
 export class SkillsResource {

@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from blade_agent.core.events import emit
 from blade_agent.core.hooks import HookRunner, LlmRequestHook
 from blade_agent.core.protocols.execution import CommandRunner, FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
@@ -23,7 +24,15 @@ from .hooks import SandboxHookExecutor, discover_hook_files
 from .limits import LIMITS
 from .store import ResourceStore
 from .sync import AccountSync
-from .workflow import HARNESS_FILENAME, HARNESS_SOURCE, WorkflowRun, WorkflowRuns, discover_workflows
+from .workflow import (
+    HARNESS_FILENAME,
+    HARNESS_SOURCE,
+    WorkflowRun,
+    WorkflowRuns,
+    discover_workflows,
+    parse_workflow_log_line,
+    read_flow_inputs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +132,14 @@ class ResourceRuntime:
             # 发出去必失败的能力摆给用户选
             return []
         return [
-            {"name": w.name, "display_name": w.display_name, "description": w.description, "kind": w.kind}
+            {
+                "name": w.name,
+                "display_name": w.display_name,
+                "description": w.description,
+                "kind": w.kind,
+                # 声明的输入参数:/ 菜单靠它生成带参插入文本,用户才有机会填参
+                "inputs": read_flow_inputs(w.path),
+            }
             for w in discover_workflows(self.store_for(session_id))
         ]
 
@@ -158,7 +174,9 @@ class ResourceRuntime:
 
     # ------------------------------------------------------------ workflow
 
-    async def run_workflow(self, name: str, context: ToolCallContext) -> ToolResult:
+    async def run_workflow(
+        self, name: str, context: ToolCallContext, inputs: dict | None = None
+    ) -> ToolResult:
         session_id = context.session_id
         if self._is_daemon_session(session_id):
             # harness 的 cd 目标是沙盒容器约定路径(见 _display_path/CONTAINER_AGENT_HOME),
@@ -183,6 +201,37 @@ class ResourceRuntime:
         runtime = self._execution_runtime
         if not isinstance(runtime, CommandRunner):
             return ToolResult(output="当前运行时不支持执行工作流", is_error=True)
+
+        # 声明的输入参数:必填缺失在起跑前就报清楚(带说明),模型按提示补参重试;
+        # 值统一转字符串经 env(JSON 一坨)进沙盒,编译后的 main.py 起跑时灌进 ctx。
+        declared = read_flow_inputs(info.path)
+        provided: dict[str, str] = {}
+        for key, value in (inputs or {}).items():
+            if not isinstance(key, str) or value is None:
+                continue  # null 语义就是"没提供",不能灌进去变成字面 "None"
+            provided[key] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        # 有没有 default 看字段在不在,不看真值:默认值合法地可以是 0/false/""
+        missing = [
+            item
+            for item in declared
+            if item.get("required")
+            and item.get("default") is None
+            and item["name"] not in provided
+        ]
+        if missing:
+            listing = "、".join(
+                f"{item['name']}({item.get('description') or '无说明'})" for item in missing
+            )
+            return ToolResult(
+                output=f"工作流「{name}」缺少必填输入: {listing}。请通过 inputs 参数提供后重试。",
+                is_error=True,
+            )
+        inputs_blob = json.dumps(provided, ensure_ascii=False) if (declared or provided) else ""
+        if len(inputs_blob.encode("utf-8")) > LIMITS.workflow_env_value_bytes:
+            return ToolResult(
+                output=f"工作流「{name}」输入过大(上限 {LIMITS.workflow_env_value_bytes} 字节)",
+                is_error=True,
+            )
 
         run = self.runs.start(session_id, name, context.tool_call_id)
         run.context = context  # fork 回调复用同一工具调用上下文
@@ -236,41 +285,161 @@ class ResourceRuntime:
             return ToolResult(output=f"工作流「{name}」快照失败: {exc}", is_error=True)
         display_dir = self._display_path(session_id) / "workflows" / snapshot.name
         env = {**self._env_for(session_id), "BLADE_WORKFLOW_RUN_ID": run.run_id}
+        if inputs_blob:
+            env["BLADE_WORKFLOW_INPUTS"] = inputs_blob
         # 快照目录进 PYTHONPATH 是为了 import harness;管理员/用户配置的 PYTHONPATH
         # 不能被顶掉——前置拼接(沙盒是 POSIX,分隔符固定 ":")
         configured = env.get("PYTHONPATH")
         env["PYTHONPATH"] = str(display_dir) + (f":{configured}" if configured else "")
         command = f"cd {shlex.quote(str(display_dir))} && python3 main.py"
 
+        # 前端「工作流运行块」的活体来源:run.context.event_handler 就是本会话的
+        # SocketBridge,run 全程活着。起跑先发 run:start(前端立刻建块占位),流式读
+        # stdout 逐步发 step/log,收尾发 run:end。事件只作展示,沙盒 stdout 不可信——
+        # 条数(events_per_run)与文本(event_text_bytes)都封顶,防刷屏。
+        handler = context.event_handler
+
+        def _emit_safe(event_type: str, **payload: Any) -> None:
+            # 事件只作展示:handler 侧抛错不能把 run/快照晾成孤儿(收尾必须走到 finalize)
+            with contextlib.suppress(Exception):
+                emit(handler, event_type, session_id, workflow_run_id=run.run_id, **payload)
+
+        _emit_safe("workflow:run:start", tool_call_id=run.tool_call_id, name=name)
+
         async def _settle(status: str) -> None:
-            """收尾三件套(finalize+注销+删快照)整体防取消:run_command 返回之后
+            """收尾四件套(run:end+finalize+注销+删快照)整体防取消:run_command 返回之后
             任何一步被 CancelledError 打断,run 都会以 running 状态永远留在注册表里,
             run_id 还能继续接受 agents:run 回调。"""
+            _emit_safe("workflow:run:end", status=status)
             await run.finalize(status)
             self.runs.finish(run)
             await asyncio.to_thread(shutil.rmtree, snapshot, True)
 
-        try:
-            result = await runtime.run_command(
+        # [workflow] 行留档放在 _execute_streamed 外层:流式中途抛异常(沙盒断连等)
+        # 时 live 端已经看过这些步骤,错误结果里也得带上,刷新后时间线才不清零
+        wf_lines: list[str] = []
+        wf_bytes = 0
+
+        async def _execute_streamed() -> tuple[str, int | None]:
+            # 尾巴(给 ToolResult)有界保存,整段 stdout 不驻留内存;stdout/stderr 各自
+            # 按行缓冲后解析(chunk 可能切在半行上)。
+            tail_parts: list[str] = []
+            tail_len = 0
+            line_bufs = {"stdout": "", "stderr": ""}
+            exit_code: int | None = None
+            emitted = 0
+            text_cap = LIMITS.workflow_event_text_bytes
+
+            def _keep_tail(text: str) -> None:
+                nonlocal tail_len
+                tail_parts.append(text)
+                tail_len += len(text)
+                while tail_len > 8192 and len(tail_parts) > 1:
+                    tail_len -= len(tail_parts.pop(0))
+
+            def _emit_line(line: str) -> None:
+                nonlocal emitted, wf_bytes
+                if emitted >= LIMITS.workflow_events_per_run:
+                    return
+                parsed = parse_workflow_log_line(line)
+                if parsed is None:
+                    return
+                # [workflow] 行独立有界留档:8KiB 输出尾窗留不住早期步骤行,而刷新
+                # 后前端全靠这些行重建时间线与卡标题,不能被普通 stdout 挤出去。
+                # 超界弃尾保头——时间线缺尾可见(卡数少了),缺头是静默错排。
+                # live 事件与历史留档共享同一 16KiB 预算:界不对等会让直播时
+                # 可见的后段步骤在刷新后消失(ToolResult 止于历史界)。超界后
+                # 两边一起停,直播与刷新看到的时间线始终一致。
+                if wf_bytes > 16 * 1024:
+                    return
+                # 与 live 事件精确同宽:live 截的是解析后的字段(desc/text)到
+                # text_cap,历史行按「行长 - 字段超出部分」截,前缀/步骤头按实际
+                # 长度保留,刷新重解析出的文本与直播完全一致。step 行超长 desc
+                # 会连尾部后缀一起截掉(kind 退化)——desc 是编辑器里的步骤描述,
+                # 超 4096 属对抗性输入,不为它重构行格式。
+                field = parsed.get("desc") if parsed["event"] == "step" else parsed.get("text")
+                over = max(len(field or "") - text_cap, 0)
+                snippet = line[: len(line) - over] if over else line
+                wf_lines.append(snippet)
+                wf_bytes += len(snippet) + 1
+                emitted += 1
+                if parsed["event"] == "step":
+                    _emit_safe(
+                        "workflow:step",
+                        step_id=parsed["step_id"][:200],
+                        desc=parsed["desc"][:text_cap],
+                        kind=parsed["kind"],
+                    )
+                else:
+                    _emit_safe("workflow:log", text=parsed["text"][:text_cap])
+
+            async for chunk in runtime.run_command_stream(
                 command, cwd=context.cwd, timeout=LIMITS.workflow_timeout_seconds, env=env
-            )
+            ):
+                if chunk.kind == "end":
+                    exit_code = chunk.exit_code
+                    continue
+                data = chunk.data or ""
+                if not data:
+                    continue
+                _keep_tail(data)
+                buf = line_bufs.get(chunk.kind)
+                if buf is None:
+                    continue
+                buf += data
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    _emit_line(line)
+                # 行缓冲封顶:合法 [workflow] 行远小于此,无换行的超长行(不可信 stdout)
+                # 直接丢弃——否则 buf 无界增长,绕过上面所有封顶把 host 打到 OOM
+                line_bufs[chunk.kind] = buf if len(buf) <= 16 * 1024 else ""
+            for leftover in line_bufs.values():
+                if leftover.strip():
+                    _emit_line(leftover)
+            return "".join(tail_parts), exit_code
+
+        try:
+            output_raw, exit_code = await _execute_streamed()
         except asyncio.CancelledError:
             await _drain(asyncio.ensure_future(_settle("cancelled")))
             raise
         except Exception as exc:  # noqa: BLE001 — 运行时异常也要走 finalize
             if await _drain(asyncio.ensure_future(_settle("error"))):
                 raise asyncio.CancelledError  # 收尾期间到达的取消不能被吞成正常返回
-            return ToolResult(output=f"工作流「{name}」执行异常: {exc}", is_error=True)
-        status = "done" if result.exit_code == 0 else "error"
+            # 已收到的步骤行随错误结果留档:live 看过的时间线刷新后不能清零
+            seen = ("\n".join(wf_lines) + "\n") if wf_lines else ""
+            return ToolResult(output=f"{seen}工作流「{name}」执行异常: {exc}", is_error=True)
+        status = "done" if exit_code == 0 else "error"
         if await _drain(asyncio.ensure_future(_settle(status))):
             # 收尾期间会话删除已发起取消:不能返回"已完成"让 agent loop 继续发工具,
             # 把 stop_and_wait 里的删除流程晾着
             raise asyncio.CancelledError
-        output = (result.output or "").strip()
+        output = output_raw.strip()
         tail = output[-4000:]
-        if result.exit_code != 0:
-            return ToolResult(output=f"工作流「{name}」失败 (exit {result.exit_code})。\n{tail}", is_error=True)
-        return ToolResult(output=f"工作流「{name}」已完成。\n{tail}", metadata={"workflow_run_id": run.run_id})
+        if wf_lines:
+            # [workflow] 行用流式全程收集的有界副本(见 _emit_line),不依赖输出
+            # 尾窗——早期步骤行被 8KiB tail 挤掉后,刷新重建的时间线才不缺头。
+            # tail 里再滤掉 wf 行避免重复(半行截断的首行不带前缀,天然无碍)。
+            body = "\n".join(
+                line for line in tail.splitlines() if not line.startswith("[workflow] ")
+            ).strip()
+            tail = "\n".join(wf_lines) + (f"\n{body}" if body else "")
+        if exit_code != 0:
+            return ToolResult(output=f"工作流「{name}」失败 (exit {exit_code})。\n{tail}", is_error=True)
+        # 有声明但没传的(非必填)参数:在结果里点名——用户口头提了要求而模型没映射
+        # 进 inputs 时,这行让模型意识到该带参重跑,也让用户明白为什么没生效
+        unprovided = [item for item in declared if item["name"] not in provided]
+        note = (
+            "提示: 本次未提供参数 "
+            + "、".join(f"{item['name']}({item.get('description') or '无说明'})" for item in unprovided)
+            + ",已按默认/空值执行,结果有效。仅当用户确实提出过对应要求而没传入时,"
+            "才带上 inputs 重新调用;否则不要重跑。\n"
+            if unprovided
+            else ""
+        )
+        return ToolResult(
+            output=f"工作流「{name}」已完成。\n{note}{tail}", metadata={"workflow_run_id": run.run_id}
+        )
 
     async def _ensure_synced(self, session_id: str) -> None:
         await self.sync.run_now(session_id)

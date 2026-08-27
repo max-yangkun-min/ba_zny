@@ -113,6 +113,10 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         usage: isRecord(message._usage) ? { ...message._usage } : null,
         duration_ms: numberOrZero(message._duration_ms),
         started_at: typeof entry.timestamp === "string" ? entry.timestamp : undefined,
+        // fork 子会话的父锚点:历史里落在消息级 _parent_fork_tool_call_id。丢掉它,
+        // 刷新后工作流步骤 fork 就配不回 workflow:run 工具调用(普通 Agent fork 有
+        // root Agent 工具调用兜底配对,工作流 fork 没有,子智能体卡会整体消失)。
+        parent_fork_tool_call_id: stringOrNull(message._parent_fork_tool_call_id),
       }
 
       const isNativeToolEntry =

@@ -71,7 +71,11 @@ async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSug
   workflowsAbort = ac
   // 1.5s 预算由本次请求自己的 controller 承担:定时器只 abort 自己这发,
   // 不碰模块全局引用——过期定时器不能反过来掐掉后来者的请求
-  const timer = setTimeout(() => ac.abort(), 1500)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    ac.abort()
+  }, 1500)
   try {
     const res = sessionId
       ? await listSessionWorkflows(sessionId, { signal: ac.signal })
@@ -81,14 +85,19 @@ async function loadWorkflows(sessionId: string | null): Promise<SkillWorkflowSug
       name: w.name,
       displayName: w.display_name || w.name,
       description: w.description || "",
+      inputs: w.inputs ?? [],
     }))
     workflowsCache.set(sessionId ?? "__home__", items)
     return items
-  } catch {
-    // 失败也进缓存(负缓存):离线部署里只有第一次查询等 1.5s,
-    // 之后本地技能零等待,后台刷新成功会覆盖这个空值
-    workflowsCache.set(sessionId ?? "__home__", [])
-    return []
+  } catch (err) {
+    // 被新击键接管的 abort ≠ 失败,不写负缓存(否则菜单拿空列表且不随后台
+    // 刷新重渲染,工作流凭空消失);但自己的 1.5s 超时 abort 是真失败——
+    // 后端挂起(而非快速拒绝)时必须进负缓存,不然每次击键都白等 1.5s,
+    // 还把 Promise.all 里的技能建议一并拖住。
+    if (timedOut || (err as Error)?.name !== "AbortError") {
+      workflowsCache.set(sessionId ?? "__home__", [])
+    }
+    return workflowsCache.get(sessionId ?? "__home__") ?? []
   } finally {
     clearTimeout(timer)
     if (workflowsAbort === ac) workflowsAbort = null

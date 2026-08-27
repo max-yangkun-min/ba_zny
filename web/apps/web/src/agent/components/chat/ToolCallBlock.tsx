@@ -7,7 +7,7 @@ import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock } from "../../schemas/projection"
 import { useAnswerCallbackStore } from "../../stores/answer-callback-store"
-import { useChatStore } from "../../stores/chat-store"
+import { isWorkflowRunToolName, useChatStore } from "../../stores/chat-store"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import {
@@ -249,6 +249,12 @@ export function ToolCallBlock({
       ? false
       : (answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input"))
   const resolvedOnAnswer = onAnswer ?? answerCallback
+  // 工作流运行:体验由 MessageList 里顶层常驻的「工作流运行块」承载(老 #1841 样式),
+  // 这里(执行过程折叠内)不再重复渲染原始工具调用。用原始 name——线上名是
+  // workflow__run(LLM 层双下划线拼接),formatToolName 认不出。
+  if (isWorkflowRunToolName(toolCall.name)) {
+    return null
+  }
   // Special rendering for AskUserQuestion
   if (normalizedName === "AskUserQuestion") {
     const askData =

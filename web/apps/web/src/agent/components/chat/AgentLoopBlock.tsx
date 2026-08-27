@@ -1,5 +1,5 @@
-import { Bot, Check, ChevronRight, FileText, Loader2, MessageSquareMore } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { Ban, Bot, Check, ChevronRight, FileText, Loader2, MessageSquareMore, X } from "lucide-react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
@@ -23,6 +23,10 @@ interface Props {
   sessionId: string
   reasoning?: string
   hideAskUserQuestions?: boolean
+  /** 初始展开(工作流步骤卡默认摊开,老 #1841 体验);等待回答仍强制展开。 */
+  defaultExpanded?: boolean
+  /** 自定义卡头描述渲染(工作流用它把 {{ref}} 画成引用胶囊)。 */
+  renderDescription?: (description: string) => ReactNode
 }
 
 type LoopStatus = "running" | "done" | "error" | "cancelled" | "awaiting_answer"
@@ -76,6 +80,8 @@ export function AgentLoopBlock({
   sessionId,
   reasoning,
   hideAskUserQuestions = false,
+  defaultExpanded = false,
+  renderDescription,
 }: Props) {
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
@@ -106,7 +112,7 @@ export function AgentLoopBlock({
     () => visibleLoopToolCalls.some((childToolCall) => childToolCall.status === "awaiting_answer"),
     [visibleLoopToolCalls],
   )
-  const [expanded, setExpanded] = useState(hasAwaitingAnswer)
+  const [expanded, setExpanded] = useState(defaultExpanded || hasAwaitingAnswer)
   const completedToolLabels = useMemo<CompletedToolLabel[]>(
     () =>
       visibleLoopToolCalls
@@ -170,7 +176,11 @@ export function AgentLoopBlock({
       ? "awaiting_answer"
       : toolCall.status === "pending" || loopEntry?.info.status === "running"
         ? "running"
-        : "done"
+        : toolCall.status === "error" || loopEntry?.info.status === "error"
+          ? "error"
+          : toolCall.status === "cancelled" || loopEntry?.info.status === "cancelled"
+            ? "cancelled"
+            : "done"
   const latestReasoningIndex =
     status === "running" ? findLatestReasoningMessageIndex(childMessages) : -1
   const cardStyles = getLoopCardStyles(status)
@@ -202,7 +212,7 @@ export function AgentLoopBlock({
                   <Bot size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                 )}
                 <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                  {description}
+                  {renderDescription ? renderDescription(description) : description}
                   {status === "awaiting_answer" ? " — 等待回答" : ""}
                 </span>
               </span>
@@ -269,9 +279,16 @@ export function AgentLoopBlock({
               className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
               <span className="min-w-0 flex items-center gap-2">
-                <Check size={14} className="shrink-0 text-[hsl(var(--swf-success))]" />
+                {/* 终态图标随状态走:失败/取消不能顶着绿勾报成功 */}
+                {status === "error" ? (
+                  <X size={14} className={cn("shrink-0", cardStyles.iconClass)} />
+                ) : status === "cancelled" ? (
+                  <Ban size={14} className={cn("shrink-0", cardStyles.iconClass)} />
+                ) : (
+                  <Check size={14} className="shrink-0 text-[hsl(var(--swf-success))]" />
+                )}
                 <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                  {description}
+                  {renderDescription ? renderDescription(description) : description}
                 </span>
               </span>
             </button>
