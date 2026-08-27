@@ -5,15 +5,18 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
 
 from blade_agent.host import db
-from blade_agent.host.db_models import SessionServiceRoute
+from blade_agent.host.db_models import SessionRow, SessionRuntimeRow, SessionServiceRoute
+from blade_agent.host.sessions import SessionStatus
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,56 @@ class SessionServiceRouteStore:
                 session_id=str(row.session_id),
                 service_url=str(row.service_url),
             )
+
+    def interrupt_stale_local_chats(
+        self,
+        *,
+        service_url: str | None,
+        active_session_ids: Collection[str] = (),
+    ) -> int:
+        """Atomically settle stale sandbox chats left running by an old process.
+
+        With direct multi-instance routing enabled, only sessions explicitly
+        owned by this service are eligible. Daemon/native and headless runs
+        have their own startup recovery paths and must remain untouched.
+        """
+        active_ids = tuple(dict.fromkeys(active_session_ids))
+        conditions = [
+            SessionRow.status == SessionStatus.RUNNING.value,
+            sa.or_(SessionRow.is_headless.is_(False), SessionRow.is_headless.is_(None)),
+            ~sa.exists(
+                sa.select(1).where(
+                    SessionRuntimeRow.session_id == SessionRow.id,
+                    SessionRuntimeRow.runtime_type != "sandbox",
+                )
+            ),
+        ]
+        if service_url is not None:
+            normalized_service_url = _normalize_service_url(service_url)
+            conditions.append(
+                sa.exists(
+                    sa.select(1).where(
+                        SessionServiceRoute.session_id == SessionRow.id,
+                        SessionServiceRoute.service_url == normalized_service_url,
+                    )
+                )
+            )
+        if active_ids:
+            conditions.append(~SessionRow.id.in_(active_ids))
+
+        now = datetime.now(timezone.utc).isoformat()
+        with self._sessionmaker() as session:
+            result = session.execute(
+                sa.update(SessionRow)
+                .where(*conditions)
+                .values(
+                    status=SessionStatus.INTERRUPTED.value,
+                    updated_at=now,
+                    feedback_eligible_entry_id=None,
+                )
+            )
+            session.commit()
+        return db.rowcount(result)
 
 
 def _normalize_service_url(value: str) -> str:

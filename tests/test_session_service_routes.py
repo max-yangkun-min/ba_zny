@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 from starlette.requests import Request
 
+from blade_agent.host.sessions import SessionIndex, SessionStatus
+from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 from blade_agent.server.session_route_proxy import SessionRouteProxy
 from blade_agent.server.session_service_routes import (
     SessionServiceRouteStore,
@@ -119,6 +121,74 @@ def test_session_service_route_store_upserts(tmp_path: Path) -> None:
     assert target.session_id == "session-1"
     assert target.service_url == "http://ba-2:8020"
     assert store.target_for_session("missing") is None
+
+
+def test_interrupt_stale_local_chats_is_owner_safe_and_idempotent(
+    tmp_path: Path,
+) -> None:
+    index = SessionIndex(tmp_path)
+    store = SessionServiceRouteStore(tmp_path / ".sessions.db")
+    runtime_index = SessionRuntimeIndex(tmp_path)
+
+    for session_id in (
+        "local-stale",
+        "local-active",
+        "remote-stale",
+        "unowned-stale",
+        "local-waiting",
+        "local-headless",
+        "local-daemon",
+    ):
+        index.create(
+            session_id,
+            session_id,
+            is_headless=session_id == "local-headless",
+        )
+        index.update_status(session_id, SessionStatus.RUNNING)
+    index.update_status("local-waiting", SessionStatus.WAITING_FOR_INPUT)
+    runtime_index.bind("local-daemon", "daemon", daemon_id="daemon-1")
+
+    for session_id in (
+        "local-stale",
+        "local-active",
+        "local-waiting",
+        "local-headless",
+        "local-daemon",
+    ):
+        store.bind(session_id, "http://ba-1:8020")
+    store.bind("remote-stale", "http://ba-2:8020")
+
+    assert store.interrupt_stale_local_chats(
+        service_url="http://ba-1:8020",
+        active_session_ids={"local-active"},
+    ) == 1
+    assert index.get("local-stale").status is SessionStatus.INTERRUPTED  # type: ignore[union-attr]
+    for session_id, expected in (
+        ("local-active", SessionStatus.RUNNING),
+        ("remote-stale", SessionStatus.RUNNING),
+        ("unowned-stale", SessionStatus.RUNNING),
+        ("local-waiting", SessionStatus.WAITING_FOR_INPUT),
+        ("local-headless", SessionStatus.RUNNING),
+        ("local-daemon", SessionStatus.RUNNING),
+    ):
+        assert index.get(session_id).status is expected  # type: ignore[union-attr]
+    assert store.interrupt_stale_local_chats(
+        service_url="http://ba-1:8020",
+        active_session_ids={"local-active"},
+    ) == 0
+
+
+def test_interrupt_stale_local_chats_without_routing_owns_unbound_chat(
+    tmp_path: Path,
+) -> None:
+    index = SessionIndex(tmp_path)
+    index.create("stale", "stale")
+    index.update_status("stale", SessionStatus.RUNNING)
+
+    store = SessionServiceRouteStore(tmp_path / ".sessions.db")
+
+    assert store.interrupt_stale_local_chats(service_url=None) == 1
+    assert index.get("stale").status is SessionStatus.INTERRUPTED  # type: ignore[union-attr]
 
 
 @pytest.mark.asyncio

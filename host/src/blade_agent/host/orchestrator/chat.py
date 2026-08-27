@@ -428,6 +428,17 @@ class ChatOrchestrator:
                 with contextlib.suppress(asyncio.CancelledError):
                     await asyncio.wait({task})
 
+    async def stop_all_and_wait(self) -> None:
+        """Cancel every chat owned by this process and wait for terminal state writes."""
+        tasks = list(self._running_tasks.items())
+        if not tasks:
+            return
+        for session_id, _task in tasks:
+            self.stop(session_id)
+        await asyncio.gather(
+            *(task for _session_id, task in tasks), return_exceptions=True
+        )
+
     def cleanup_session(self, session_id: str) -> None:
         """清理 session 关联的内存状态，由 Engine._cleanup_session_state 调用。"""
         self._workspace_tree_injected_sessions.discard(session_id)
