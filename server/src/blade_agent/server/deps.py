@@ -95,6 +95,44 @@ _workspace_assistant_session_store: WorkspaceAssistantSessionStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _pending_user_messages: dict[str, list[str]] = {}
 _connected_computer_snapshots: dict[str, tuple[str, ...]] = {}
+_environment_key_snapshots: dict[str, tuple[str, ...]] = {}
+_environment_context_force_full: set[str] = set()
+_environment_key_pending: dict[str, tuple[str, ...]] = {}
+
+def _environment_context_diff(session_id: str) -> list[str]:
+    """Return environment variable key additions/removals for prompt context."""
+    engine = _engine
+    user_db = _user_db
+    runtime_store = _runtime_env_store
+    if engine is None or engine.get_session(session_id) is None or user_db is None or runtime_store is None:
+        _environment_key_pending.pop(session_id, None)
+        return ["__UNAVAILABLE__"]
+    try:
+        keys = tuple(sorted(_make_env_resolver(user_db, runtime_store, engine)(session_id, None)))
+    except Exception:
+        _environment_key_pending.pop(session_id, None)
+        return ["__UNAVAILABLE__"]
+    previous = _environment_key_snapshots.get(session_id)
+    if previous == keys:
+        return ["__UNCHANGED__"]
+    if session_id in _environment_context_force_full:
+        _environment_key_pending[session_id] = keys
+        return ["__FULL_BASELINE__", *keys]
+    _environment_key_pending[session_id] = keys
+    if previous is None:
+        return ["+ " + key for key in keys]
+    return [*("+ " + key for key in keys if key not in previous), *("- " + key for key in previous if key not in keys)]
+
+def _clear_environment_context_snapshot(session_id: str) -> None:
+    _environment_key_snapshots.pop(session_id, None)
+    _environment_key_pending.pop(session_id, None)
+    _environment_context_force_full.add(session_id)
+
+def _commit_environment_context_snapshot(session_id: str) -> None:
+    pending = _environment_key_pending.pop(session_id, None)
+    if pending is not None:
+        _environment_key_snapshots[session_id] = pending
+        _environment_context_force_full.discard(session_id)
 
 def _connected_computers_diff(session_id: str) -> str | None:
     """Return only changed connected-computer lines for the Context projector."""
@@ -523,6 +561,9 @@ def init_deps(
     init_auth(user_db)
     mark_stage("auth_init")
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
+    engine.set_environment_context_resolver(_environment_context_diff)
+    engine.set_environment_context_reset(_clear_environment_context_snapshot)
+    engine.set_environment_context_commit(_commit_environment_context_snapshot)
     engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
     def _resolve_new_session_model(user_id: str) -> str | None:
         return _resolve_engine_default_model(

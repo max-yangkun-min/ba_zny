@@ -13,11 +13,19 @@ from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.instructions.reader import LocalInstructionFileSystem
 from blade_agent.host.instructions.types import InstructionDiscoveryConfig
 from blade_agent.host.orchestrator.prompt import PromptBuilder
+from blade_agent.host.prompting.builtin.runtime import build_env_keys_hint
 from blade_agent.host.sessions.modes import ModeId, ModeSpec
 
 
 _MODE = ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt")
 _ALL_WEB_TOOLS = ("search:WebSearch", "webfetch:WebFetch")
+
+
+def test_environment_context_renders_diff_markers() -> None:
+    content = build_env_keys_hint(("+ NEW_TOKEN", "- OLD_TOKEN"))
+    assert "+ NEW_TOKEN" in content
+    assert "- OLD_TOKEN" in content
+    assert build_env_keys_hint(("__UNCHANGED__",)) == "__UNCHANGED__"
 
 
 def _build(

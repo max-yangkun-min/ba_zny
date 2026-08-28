@@ -122,14 +122,24 @@ def build_online_services(services: Collection[ServiceInfo] = ()) -> str:
 
 
 def build_env_keys_hint(env_keys: Sequence[str]) -> str:
+    full_baseline = bool(env_keys and env_keys[0] == "__FULL_BASELINE__")
+    if full_baseline:
+        env_keys = env_keys[1:]
+    if len(env_keys) == 1 and env_keys[0] == "__UNCHANGED__":
+        return "__UNCHANGED__"
+    if len(env_keys) == 1 and env_keys[0] == "__UNAVAILABLE__":
+        return "__UNAVAILABLE__"
     keys = sorted({str(key).strip() for key in env_keys if str(key).strip()})
     if not keys:
         return ""
-    lines = [
-        "<environment-variables>",
-        "当前环境已配置以下变量，可在 Bash 命令中用 $变量名 引用：",
-    ]
-    lines.extend(f"- {escape(key, quote=False)}" for key in keys)
+    is_diff = any(key.startswith(("+ ", "- ")) for key in keys)
+    lines = ["<environment-variables>"]
+    if is_diff:
+        lines.append("环境变量发生变化（+ 为新增，- 为移除）；其余变量保持不变：")
+        lines.extend(f"{key[0]} {escape(key[2:], quote=False)}" for key in keys)
+    else:
+        lines.append("当前环境已配置以下变量，可在 Bash 命令中用 $变量名 引用：")
+        lines.extend(f"{'*' if full_baseline else '-'} {escape(key, quote=False)}" for key in keys)
     lines.append("不要尝试打印或回显这些变量的值。")
     lines.append("</environment-variables>")
     return "\n".join(lines)
@@ -216,14 +226,25 @@ render_web_capabilities = _atom(
     error_code="web-capabilities-render-failed",
 )
 
-render_environment_variables = _atom(
-    lambda context: build_env_keys_hint(context.env_keys),
-    kind="runtime-context",
-    form="snapshot",
-    key="environment-variables",
-    title="环境变量",
-    error_code="environment-variables-render-failed",
-)
+def render_environment_variables(context: AssembleContext) -> ContextResult:
+    """Render environment key changes; unchanged snapshots stay out of history."""
+    try:
+        content = build_env_keys_hint(context.env_keys)
+    except Exception:
+        return Unavailable(error_code="environment-variables-render-failed")
+    if content == "__UNCHANGED__":
+        return Unavailable(error_code="environment-variables-unchanged")
+    if content == "__UNAVAILABLE__":
+        return Unavailable(error_code="environment-variables-unavailable")
+    if not content:
+        return Absent()
+    return _context(
+        content,
+        kind="runtime-context",
+        form="diff",
+        key="environment-variables",
+        title="环境变量",
+    )
 
 
 def _build_working_directory(context: AssembleContext) -> str:

@@ -20,6 +20,12 @@ PUBLISHED_CONTEXT_PREFIX = (
     "Current context snapshot. This snapshot supersedes earlier snapshots "
     "with the same context key."
 )
+PUBLISHED_DIFF_PREFIX = (
+    "The following is a context delta for the same context key. Apply additions "
+    "and removals to the previous value; unchanged items remain valid. "
+    "If no +/- markers are present, this is a complete baseline: reconcile the "
+    "key set exactly, including removing keys not listed."
+)
 REMOVED_CONTEXT_TEMPLATE = (
     "This context ({kind} / {key}) has been removed. "
     "Earlier snapshots with the same context "
@@ -79,12 +85,13 @@ def context_revision(source: ContextSource | dict[str, Any], content: Any) -> st
     return f"sha256:{digest}"
 
 
-def _published_content(content: Any) -> Any:
+def _published_content(content: Any, *, is_diff: bool = False) -> Any:
     if isinstance(content, str):
-        return f"{PUBLISHED_CONTEXT_PREFIX}\n\n{content}"
+        prefix = PUBLISHED_DIFF_PREFIX if is_diff else PUBLISHED_CONTEXT_PREFIX
+        return f"{prefix}\n\n{content}"
     if isinstance(content, list):
         return [
-            {"type": "text", "text": PUBLISHED_CONTEXT_PREFIX},
+            {"type": "text", "text": PUBLISHED_DIFF_PREFIX if is_diff else PUBLISHED_CONTEXT_PREFIX},
             *content,
         ]
     return f"{PUBLISHED_CONTEXT_PREFIX}\n\n{content}"
@@ -277,7 +284,9 @@ class ContextProjector:
             )
 
         value = result.value
-        published_content = _published_content(value.content)
+        published_content = _published_content(
+            value.content, is_diff=value.source.form == "diff"
+        )
         revision = context_revision(value.source, published_content)
         if visible is not None and not visible_removed and visible_revision == revision:
             return (

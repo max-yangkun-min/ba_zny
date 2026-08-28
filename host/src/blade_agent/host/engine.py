@@ -1065,6 +1065,9 @@ class Engine(
         else:
             result = store.checkout(checkpoint_id, position)
         self._clear_fork_pause_states(session_id)
+        reset_environment_context = getattr(self, "reset_environment_context", None)
+        if callable(reset_environment_context):
+            reset_environment_context(session_id)
         result["mode"] = mode
         result["files_restored"] = restored
         result["linear"] = linear
@@ -1109,6 +1112,9 @@ class Engine(
         await self._restore_skill_files(session_id, checkpoint_id)
         store.checkout(checkpoint_id, "turn_end")
         self._clear_fork_pause_states(session_id)
+        reset_environment_context = getattr(self, "reset_environment_context", None)
+        if callable(reset_environment_context):
+            reset_environment_context(session_id)
         return {"id": checkpoint_id, "leaf_id": checkpoint_id}
 
     def list_resumable_sessions(self) -> list[SessionInfo]:

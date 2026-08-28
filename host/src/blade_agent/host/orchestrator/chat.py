@@ -10,7 +10,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -245,6 +245,8 @@ class ChatOrchestrator:
         hook_runner_factory: Callable[..., HookRunner | None] | None = None,
         pre_chat_hook: Callable[[str], None] | None = None,
         connected_computers_resolver: Callable[[str], str | None] | None = None,
+        environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
+        environment_context_commit: Callable[[str], None] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
@@ -262,6 +264,9 @@ class ChatOrchestrator:
         # 每轮开始触发账号资源后台同步(去抖,立即返回)
         self._pre_chat_hook = pre_chat_hook
         self._connected_computers_resolver = connected_computers_resolver
+        self._environment_context_resolver = environment_context_resolver
+        self._environment_context_commit = environment_context_commit
+        self._environment_context_reset: Callable[[str], None] | None = None
 
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
@@ -310,6 +315,15 @@ class ChatOrchestrator:
 
     def set_connected_computers_resolver(self, resolver: Callable[[str], str | None] | None) -> None:
         self._connected_computers_resolver = resolver
+
+    def set_environment_context_resolver(self, resolver: Callable[[str], Sequence[str]] | None) -> None:
+        self._environment_context_resolver = resolver
+
+    def set_environment_context_reset(self, reset: Callable[[str], None] | None) -> None:
+        self._environment_context_reset = reset
+
+    def set_environment_context_commit(self, commit: Callable[[str], None] | None) -> None:
+        self._environment_context_commit = commit
 
     def _workspace_context(self, session_id: str) -> WorkspaceRuntimeContext:
         if self._workspace_context_resolver is not None:
@@ -482,6 +496,11 @@ class ChatOrchestrator:
         self._paused_root_dynamic_tools.pop(session_id, None)
         self._compaction_tasks.pop(session_id, None)
         self._context_projector.clear_session(session_id)
+
+    def reset_environment_context(self, session_id: str) -> None:
+        """Reset the dynamic baseline after a history branch move."""
+        if self._environment_context_reset is not None:
+            self._environment_context_reset(session_id)
 
     async def run_manual_compaction(
         self,
@@ -958,6 +977,8 @@ class ChatOrchestrator:
             direct_user_entry=direct_user_entry,
             event_handler=handler,
         )
+        if self._environment_context_commit is not None:
+            self._environment_context_commit(request.session_id)
         prompt_assembly = opened_step.assembly
         current_branch_tip = opened_step.branch_tip
         current_branch_tip_ref[0] = current_branch_tip
@@ -1644,9 +1665,15 @@ class ChatOrchestrator:
         # 仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）；
         # skill 桶的 key 不暴露——LLM 不编写 skill 代码，无需知道。
         available_env_keys: list[str] = []
-        if self._env_resolver is not None:
+        if self._environment_context_resolver is not None:
+            try:
+                available_env_keys = list(self._environment_context_resolver(session_id))
+            except Exception:
+                available_env_keys = ["__UNAVAILABLE__"]
+        elif self._env_resolver is not None:
             try:
                 available_env_keys = list(self._env_resolver(session_id, None).keys())
+                available_env_keys.insert(0, "__FULL_BASELINE__")
             except Exception:
                 logger.warning(
                     "env resolver failed while building prompt", exc_info=True

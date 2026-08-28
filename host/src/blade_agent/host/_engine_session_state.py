@@ -10,7 +10,7 @@ import os
 import shutil
 import tempfile
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -382,6 +382,18 @@ class EngineSessionStateMixin:
 
     def set_env_resolver(self, resolver: EnvResolver | None) -> None:
         self._env_resolver = resolver
+
+    def set_environment_context_resolver(self, resolver: Callable[[str], Sequence[str]] | None) -> None:
+        self._chat_orchestrator.set_environment_context_resolver(resolver)
+
+    def set_environment_context_reset(self, reset: Callable[[str], None] | None) -> None:
+        self._chat_orchestrator.set_environment_context_reset(reset)
+
+    def set_environment_context_commit(self, commit: Callable[[str], None] | None) -> None:
+        self._chat_orchestrator.set_environment_context_commit(commit)
+
+    def reset_environment_context(self, session_id: str) -> None:
+        self._chat_orchestrator.reset_environment_context(session_id)
 
     def set_session_access_host_resolver(
         self, resolver: Callable[[str], Any | None] | None
