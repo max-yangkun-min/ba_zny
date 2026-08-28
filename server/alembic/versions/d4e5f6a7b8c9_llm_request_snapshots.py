@@ -5,6 +5,7 @@ Revises: e5f6a7b8c9d0
 Create Date: 2026-07-16
 """
 
+from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
 import sqlalchemy as sa
@@ -16,6 +17,8 @@ down_revision: str | None = "e5f6a7b8c9d0"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+_METRICS_RETENTION_DAYS = 30
+
 
 def upgrade() -> None:
     op.add_column(
@@ -23,25 +26,6 @@ def upgrade() -> None:
         sa.Column("loop_name", sa.Text(), server_default="root", nullable=False),
     )
     op.add_column("llm_payloads", sa.Column("request_url", sa.Text(), nullable=True))
-    op.execute(
-        """
-        DELETE FROM llm_payloads AS old
-        WHERE EXISTS (
-            SELECT 1 FROM llm_payloads AS newer
-            WHERE newer.session_id = old.session_id
-              AND (
-                  newer.seq > old.seq
-                  OR (newer.seq = old.seq AND newer.id > old.id)
-              )
-        )
-        """
-    )
-    op.create_index(
-        "uq_payloads_session_loop",
-        "llm_payloads",
-        ["session_id", "loop_name"],
-        unique=True,
-    )
     op.create_table(
         "llm_call_metrics",
         sa.Column("id", sa.Text(), nullable=False),
@@ -69,6 +53,45 @@ def upgrade() -> None:
         "llm_call_metrics",
         ["session_id", "finished_at"],
         unique=False,
+    )
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(days=_METRICS_RETENTION_DAYS)
+    ).isoformat()
+    op.execute(
+        sa.text(
+            """
+            INSERT INTO llm_call_metrics
+            (id, session_id, loop_name, chat_run_id, model, source,
+             finished_at, duration_ms, error, prompt_tokens,
+             completion_tokens, cached_tokens)
+            SELECT id, session_id, loop_name, chat_run_id, model,
+                   COALESCE(source, 'ui'), finished_at, duration_ms, error,
+                   prompt_tokens, completion_tokens, cached_tokens
+            FROM llm_payloads
+            WHERE finished_at IS NOT NULL AND finished_at >= :cutoff
+            """
+        ).bindparams(cutoff=cutoff)
+    )
+    # llm_payloads 从旧的逐调用日志收敛为每个 agent 的最新调试快照；统计指标必须
+    # 在删除旧行之前复制到 append-only 表，否则升级前曲线会不可恢复地丢失。
+    op.execute(
+        """
+        DELETE FROM llm_payloads AS old
+        WHERE EXISTS (
+            SELECT 1 FROM llm_payloads AS newer
+            WHERE newer.session_id = old.session_id
+              AND (
+                  newer.seq > old.seq
+                  OR (newer.seq = old.seq AND newer.id > old.id)
+              )
+        )
+        """
+    )
+    op.create_index(
+        "uq_payloads_session_loop",
+        "llm_payloads",
+        ["session_id", "loop_name"],
+        unique=True,
     )
 
 

@@ -23,6 +23,8 @@ from ..db_models import (
 
 logger = logging.getLogger(__name__)
 
+METRICS_RETENTION_DAYS = 30
+
 
 def _trace_field(raw: Any, key: str) -> Any:
     if not raw:
@@ -114,6 +116,29 @@ class PayloadLogStore:
             ):
                 if col not in cols:
                     conn.exec_driver_sql(f"ALTER TABLE llm_payloads ADD COLUMN {col} {col_def}")
+            # 缓存统计最初直接查询 llm_payloads。拆出 append-only 指标表时，
+            # SQLite 只创建了空表，老版本重启升级后曲线因此从零开始。必须在下面把
+            # llm_payloads 收敛成每个 agent 一份快照之前回填，才能保住所有旧调用。
+            # 限定到指标留存窗，避免定期清理过的老指标在后续重启时重新出现。
+            cutoff = (
+                datetime.now(timezone.utc) - timedelta(days=METRICS_RETENTION_DAYS)
+            ).isoformat()
+            result = conn.exec_driver_sql(
+                """
+                INSERT OR IGNORE INTO llm_call_metrics
+                (id, session_id, loop_name, chat_run_id, model, source,
+                 finished_at, duration_ms, error, prompt_tokens,
+                 completion_tokens, cached_tokens)
+                SELECT id, session_id, loop_name, chat_run_id, model,
+                       COALESCE(source, 'ui'), finished_at, duration_ms, error,
+                       prompt_tokens, completion_tokens, cached_tokens
+                FROM llm_payloads
+                WHERE finished_at IS NOT NULL AND finished_at >= ?
+                """,
+                (cutoff,),
+            )
+            if result.rowcount:
+                logger.info("backfilled %d legacy LLM call metrics", result.rowcount)
             conn.exec_driver_sql(
                 """
                 DELETE FROM llm_payloads AS old

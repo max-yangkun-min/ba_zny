@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -551,6 +552,61 @@ def test_payload_summary_includes_chat_run_id(tmp_path: Path) -> None:
     detail = store.get_payload("s1", record.id)
     assert detail is not None
     assert detail["chat_run_id"] == "run-1"
+
+
+def test_store_backfills_recent_legacy_snapshots_into_metrics(tmp_path: Path) -> None:
+    db_path = tmp_path / ".sessions.db"
+    recent_at = datetime.now(timezone.utc).isoformat()
+    expired_at = datetime.now(timezone.utc) - timedelta(days=31)
+    raw = sqlite3.connect(str(db_path))
+    raw.execute(
+        """
+        CREATE TABLE llm_payloads (
+            id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+            chat_run_id TEXT, seq INTEGER NOT NULL, model TEXT NOT NULL,
+            request_body_json TEXT NOT NULL, response_summary_json TEXT,
+            started_at TEXT NOT NULL, finished_at TEXT, duration_ms INTEGER,
+            error TEXT, source TEXT, prompt_tokens INTEGER,
+            completion_tokens INTEGER, cached_tokens INTEGER
+        )
+        """
+    )
+    raw.executemany(
+        """
+        INSERT INTO llm_payloads
+        (id, session_id, chat_run_id, seq, model, request_body_json,
+         started_at, finished_at, duration_ms, source, prompt_tokens,
+         completion_tokens, cached_tokens)
+        VALUES (?, 's1', 'run-1', ?, 'model-a', '{"messages": []}',
+                ?, ?, 10, 'ui', 10, 2, 6)
+        """,
+        (
+            ("recent-legacy-1", 1, recent_at, recent_at),
+            ("recent-legacy-2", 2, recent_at, recent_at),
+            ("expired-legacy", 3, expired_at.isoformat(), expired_at.isoformat()),
+        ),
+    )
+    raw.commit()
+    raw.close()
+
+    store = PayloadLogStore.for_workspace(tmp_path)
+    # 再开一次验证幂等，不能重复插入已经回填的指标。
+    PayloadLogStore.for_workspace(tmp_path)
+
+    now = datetime.now(timezone.utc)
+    stats = store.query_cache_stats(
+        (now - timedelta(days=1)).isoformat(),
+        (now + timedelta(days=1)).isoformat(),
+    )
+    assert stats["summary"]["total_requests"] == 2
+    assert stats["summary"]["cache_hit_rate"] == 60.0
+
+    raw = sqlite3.connect(str(db_path))
+    metrics = raw.execute("SELECT id FROM llm_call_metrics ORDER BY id").fetchall()
+    snapshots = raw.execute("SELECT id FROM llm_payloads ORDER BY id").fetchall()
+    raw.close()
+    assert metrics == [("recent-legacy-1",), ("recent-legacy-2",)]
+    assert snapshots == [("expired-legacy",)]
 
 
 def test_replacement_snapshot_gets_new_identity(tmp_path: Path) -> None:
