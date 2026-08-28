@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from blade_agent.server import deps
 from blade_agent.server.asr.factory import is_asr_enabled
 from blade_agent.server.asr.settings import AsrSettings, AsrSettingsStore
-from blade_agent.server.auth import AuthenticatedUser, UserDB
+from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from blade_agent.server.routes import admin_asr, config
 
 
@@ -23,7 +23,7 @@ def _client(*, user_db: UserDB, store: AsrSettingsStore, user_id: str) -> TestCl
     return TestClient(app)
 
 
-def test_unconfigured_asr_falls_back_to_env_without_exposing_key(
+def test_unconfigured_asr_does_not_read_environment(
     user_db: UserDB, monkeypatch
 ) -> None:
     user_db.grant_admin("admin")
@@ -36,19 +36,26 @@ def test_unconfigured_asr_falls_back_to_env_without_exposing_key(
         .json()
     )
 
-    assert body == {
-        "enabled": True,
-        "api_key_preview": "******-key",
-        "source": "env",
-    }
+    assert body["enabled"] is False
+    assert body["api_key_preview"] == ""
+    assert body["source"] == "none"
+    assert body["provider"] == "volcengine"
     assert "secret" not in str(body)
 
 
-def test_saved_asr_key_is_used_immediately_and_can_disable_env_fallback(
-    user_db: UserDB, monkeypatch
-) -> None:
+def test_legacy_key_is_not_used_as_complete_runtime_settings(user_db: UserDB) -> None:
+    """旧记录的兼容规则尚未确定，不能把单个密钥猜成一套新配置。"""
+
+    user_db.set_preference(PLATFORM_USER_ID, "asr.api_key", "legacy-key")
+
+    store = AsrSettingsStore(user_db)
+
+    assert store.load_saved() is None
+    assert store.load().enabled is False
+
+
+def test_saved_asr_key_is_used_immediately_and_can_disable(user_db: UserDB) -> None:
     user_db.grant_admin("admin")
-    monkeypatch.setenv("ASR_API_KEY", "env-key")
     store = AsrSettingsStore(user_db)
     client = _client(user_db=user_db, store=store, user_id="admin")
 
@@ -67,11 +74,100 @@ def test_saved_asr_key_is_used_immediately_and_can_disable_env_fallback(
     assert is_asr_enabled("volcengine", api_key=store.load().api_key) is False
 
 
+def test_admin_can_change_provider_protocol_and_stream_without_restart(
+    user_db: UserDB,
+) -> None:
+    user_db.grant_admin("admin")
+    store = AsrSettingsStore(user_db)
+    client = _client(user_db=user_db, store=store, user_id="admin")
+
+    response = client.put(
+        "/api/admin/asr",
+        json={
+            "provider": "qwen",
+            "api_key": "runtime-key",
+            "base_url": "https://qwen.example/v1",
+            "model": "qwen3-asr-custom",
+            "language": "zh",
+            "api_mode": "audio_transcriptions",
+            "stream": True,
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["provider"] == "qwen"
+    assert body["base_url"] == "https://qwen.example/v1"
+    assert body["model"] == "qwen3-asr-custom"
+    assert body["stream"] is True
+    assert body["source"] == "saved"
+
+    # The store is read again for the next recording; no process restart is involved.
+    assert store.load().provider == "qwen"
+    assert store.load().api_key == "runtime-key"
+    assert store.load().stream is True
+
+
+def test_switching_provider_without_new_key_clears_old_credential(
+    user_db: UserDB,
+) -> None:
+    user_db.grant_admin("admin")
+    store = AsrSettingsStore(user_db)
+    client = _client(user_db=user_db, store=store, user_id="admin")
+
+    client.put("/api/admin/asr", json={"api_key": "volc-key"})
+    response = client.put(
+        "/api/admin/asr",
+        json={"provider": "qwen", "base_url": "https://qwen.example/v1"},
+    )
+
+    assert response.status_code == 200
+    assert store.load().provider == "qwen"
+    assert store.load().api_key == ""
+    assert response.json()["enabled"] is True
+
+
+def test_switching_provider_with_null_key_clears_old_credential(
+    user_db: UserDB,
+) -> None:
+    user_db.grant_admin("admin")
+    store = AsrSettingsStore(user_db)
+    client = _client(user_db=user_db, store=store, user_id="admin")
+
+    client.put("/api/admin/asr", json={"api_key": "volc-key"})
+    response = client.put(
+        "/api/admin/asr",
+        json={"provider": "qwen", "base_url": "https://qwen.example/v1", "api_key": None},
+    )
+
+    assert response.status_code == 200
+    assert store.load().api_key == ""
+
+
+def test_unrelated_saved_update_preserves_hidden_url_components(
+    user_db: UserDB,
+) -> None:
+    user_db.grant_admin("admin")
+    store = AsrSettingsStore(user_db)
+    store.save(
+        AsrSettings(
+            provider="qwen",
+            api_key="key",
+            base_url="https://user:password@asr.example/v1?tenant=one",
+        )
+    )
+    client = _client(user_db=user_db, store=store, user_id="admin")
+
+    response = client.put("/api/admin/asr", json={"model": "qwen3-asr-new"})
+
+    assert response.status_code == 200
+    assert store.load().base_url == "https://user:password@asr.example/v1?tenant=one"
+    assert response.json()["base_url"] == "https://asr.example/v1"
+
+
 def test_public_runtime_config_reads_latest_saved_key(
     user_db: UserDB, monkeypatch
 ) -> None:
-    monkeypatch.setenv("ASR_PROVIDER", "volcengine")
-    monkeypatch.setenv("ASR_API_KEY", "env-key")
     store = AsrSettingsStore(user_db)
     monkeypatch.setattr(config.deps, "get_user_db", lambda: user_db)
 

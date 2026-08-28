@@ -24,7 +24,7 @@ from blade_agent.server.asr.base import AsrCallbacks
 
 log = logging.getLogger(__name__)
 
-_ENDPOINT = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel"
+_DEFAULT_ENDPOINT = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel"
 
 _MSG_FULL_CLIENT = 0x1
 _MSG_AUDIO_ONLY = 0x2
@@ -47,6 +47,7 @@ def _header(msg_type: int, flags: int, byte2: int) -> bytes:
 @dataclass(slots=True)
 class VolcengineAsrConfig:
     api_key: str
+    endpoint: str = _DEFAULT_ENDPOINT
     resource_id: str = "volc.seedasr.sauc.duration"
 
 
@@ -69,14 +70,22 @@ class VolcengineAsrBridge:
             "X-Api-Resource-Id": self._config.resource_id,
             "X-Api-Connect-Id": connect_id,
         }
-        self._ws = await websockets.connect(
-            _ENDPOINT,
-            additional_headers=headers,
-            max_size=1_000_000_000,
-            open_timeout=5,
-        )
-        await self._send_config()
-        self._reader_task = asyncio.create_task(self._reader_loop())
+        try:
+            self._ws = await websockets.connect(
+                self._config.endpoint,
+                additional_headers=headers,
+                max_size=1_000_000_000,
+                open_timeout=5,
+            )
+            await self._send_config()
+            self._reader_task = asyncio.create_task(self._reader_loop())
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # 连接异常可能包含管理员填写的 user-info/query 凭据；只记录类型并向上层返回固定文案。
+            self._ws = None
+            log.warning("volcengine asr start failed: %s", type(exc).__name__)
+            raise RuntimeError("无法连接豆包 Seed-ASR 服务") from exc
 
     async def send_audio(self, pcm: bytes, is_last: bool) -> None:
         if self._ws is None or self._closing:

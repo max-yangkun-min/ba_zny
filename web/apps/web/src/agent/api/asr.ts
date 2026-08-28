@@ -2,12 +2,26 @@ import { apiFetch } from "./client"
 
 export interface AsrSettings {
   enabled: boolean
+  provider: "volcengine" | "qwen"
   api_key_preview: string
-  source: "saved" | "env" | "none"
+  source: "saved" | "none"
+  base_url: string
+  model: string
+  language: string
+  api_mode: "audio_transcriptions" | "chat_completions"
+  stream: boolean
+  resource_id: string
 }
 
 export interface AsrInput {
+  provider?: "volcengine" | "qwen"
   api_key?: string
+  base_url?: string
+  model?: string
+  language?: string
+  api_mode?: "audio_transcriptions" | "chat_completions"
+  stream?: boolean
+  resource_id?: string
 }
 
 export function getAsrSettings(): Promise<AsrSettings> {

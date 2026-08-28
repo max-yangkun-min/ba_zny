@@ -1,24 +1,20 @@
-"""Qwen3-ASR（vLLM OpenAI 兼容网关）桥接。
+"""Qwen ASR bridge with explicit endpoint and response-mode selection.
 
-Qwen3-ASR 是批式模型：必须把完整音频一次性 POST 到 `/v1/audio/transcriptions`，
-不像 Volcengine 能边说边吐 partial。为了给用户"流式"观感，这里：
-
-1. `send_audio` 阶段把 PCM16 帧累积到内存 buffer（有硬上限防 OOM）
-2. `stop` 时把 buffer 打包成 WAV，带 `stream=true` 调 Qwen
-3. vLLM 返回 SSE token 流，优先从 `<asr_text>...</asr_text>` 标签间抽文本；
-   整流结束都没见到标签时，退化用整段累积文本作为 final，避免静默吞结果
-
-这样用户"说完→松手→文字以打字机方式流入输入框"。
+The model name alone does not identify the wire protocol.  This module keeps
+``audio_transcriptions`` and ``chat_completions`` as separate request builders
+and only enables SSE parsing when ``stream`` is explicitly configured.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import logging
 import wave
 from dataclasses import dataclass, field
+from typing import Any, Literal
 
 import httpx
 
@@ -27,34 +23,43 @@ from blade_agent.server.asr.base import AsrCallbacks
 
 log = logging.getLogger(__name__)
 
+QwenAsrApiMode = Literal["audio_transcriptions", "chat_completions"]
+QWEN_ASR_HOTFIX_VERSION = "protocol-matrix-20260821"
 _ASR_OPEN = "<asr_text>"
 _ASR_CLOSE = "</asr_text>"
-
-# 少于 0.2 秒的音频直接丢弃，避免调 Qwen 只拿到空文本还浪费一次请求
-_MIN_PCM_BYTES = int(16000 * 0.2) * 2  # 16kHz * 0.2s * 2 bytes
-# 单会话最长 5 分钟（16k mono PCM16 ≈ 9.6 MB），防止漏关麦把 worker 顶到 OOM
+_MIN_PCM_BYTES = int(16000 * 0.2) * 2
 _MAX_PCM_BYTES = 16000 * 2 * 60 * 5
-
-# vLLM 在 <asr_text> 外常见的控制/模板 token，作为 fallback 时的清洗词表
-_CONTROL_TOKENS = ("<asr_text>", "</asr_text>", "language", "None")
+_CONTROL_TOKENS = (_ASR_OPEN, _ASR_CLOSE, "language", "None")
 
 
 @dataclass(slots=True)
 class QwenAsrConfig:
+    """Runtime settings for one Qwen ASR session."""
+
     base_url: str
     model: str = "qwen3-asr"
     language: str = "zh"
     api_key: str = ""
+    api_mode: QwenAsrApiMode = "audio_transcriptions"
+    # Existing private Qwen deployments rely on SSE unless an administrator
+    # explicitly switches the runtime setting off.
+    stream: bool = True
     request_timeout: float = 30.0
     probe_timeout: float = 5.0
     extra_form: dict[str, str] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        if self.api_mode not in ("audio_transcriptions", "chat_completions"):
+            raise ValueError(f"不支持的 Qwen 提交方式: {self.api_mode!r}")
+
 
 class AsrBufferOverflow(RuntimeError):
-    """录音超出单会话上限。"""
+    """Raised when one recording exceeds the in-memory safety limit."""
 
 
 def _pcm16_mono_16k_to_wav(pcm: bytes) -> bytes:
+    """Wrap the frontend's PCM16/16kHz/mono bytes in a WAV container."""
+
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
         wav.setnchannels(1)
@@ -65,10 +70,8 @@ def _pcm16_mono_16k_to_wav(pcm: bytes) -> bytes:
 
 
 def _extract_asr_text(buffer: str) -> tuple[str, bool]:
-    """从累积的模型输出里提取 <asr_text>...</asr_text> 之间的内容。
+    """Return visible text enclosed by the model's optional ASR tags."""
 
-    返回 (当前可见文本, 是否已闭合)。闭合后再增长也不会再拼上。
-    """
     start = buffer.find(_ASR_OPEN)
     if start < 0:
         return "", False
@@ -80,15 +83,54 @@ def _extract_asr_text(buffer: str) -> tuple[str, bool]:
 
 
 def _fallback_strip_control(raw: str) -> str:
-    """整流结束仍未见到 <asr_text> 时，尽量从整段模型输出里还原出转写文本。"""
+    """Clean control tokens when a provider omits ``<asr_text>`` tags."""
+
     cleaned = raw
     for token in _CONTROL_TOKENS:
         cleaned = cleaned.replace(token, " ")
     return " ".join(cleaned.split())
 
 
+def _content_text(value: Any) -> str:
+    """Extract text from OpenAI-style string or content-part values."""
+
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+        return "".join(parts)
+    raise ValueError("Qwen ASR response content must be a string or list")
+
+
+def _safe_error_message(exc: Exception) -> str:
+    """Keep callback errors useful without echoing URLs or response bodies."""
+
+    if isinstance(exc, httpx.TimeoutException):
+        return "Qwen ASR request timed out"
+    if isinstance(exc, httpx.HTTPError):
+        return "Qwen ASR connection failed"
+    return str(exc)
+
+
+def _json_object(resp: httpx.Response) -> dict[str, Any]:
+    """Decode and type-check a non-streaming JSON response."""
+
+    try:
+        payload = resp.json()
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("Qwen ASR response is not valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Qwen ASR response JSON must be an object")
+    return payload
+
+
 class QwenAsrBridge:
-    """Qwen3-ASR 批式识别，伪流式返回。"""
+    """Batch transcription bridge with optional SSE callbacks."""
 
     def __init__(self, config: QwenAsrConfig, callbacks: AsrCallbacks) -> None:
         self._config = config
@@ -98,11 +140,10 @@ class QwenAsrBridge:
         self._overflowed = False
 
     async def start(self) -> None:
-        """探活：打一次 /models 确认服务可达，否则让上层立刻发 asr:error。"""
+        """Probe service reachability without guessing its ASR protocol."""
+
         url = self._config.base_url.rstrip("/") + "/models"
-        headers: dict[str, str] = {}
-        if self._config.api_key:
-            headers["Authorization"] = f"Bearer {self._config.api_key}"
+        headers = self._headers()
         try:
             async with httpx.AsyncClient(
                 timeout=self._config.probe_timeout, verify=get_ssl_verify()
@@ -110,24 +151,27 @@ class QwenAsrBridge:
                 resp = await client.get(url, headers=headers)
                 resp.raise_for_status()
         except httpx.HTTPError as exc:
-            raise RuntimeError(f"无法连接 Qwen ASR ({url}): {exc}") from exc
+            raise RuntimeError("无法连接 Qwen ASR 服务") from exc
 
     async def send_audio(self, pcm: bytes, is_last: bool) -> None:
+        """Buffer PCM and submit once the caller marks the recording complete."""
+
         if self._closed or self._overflowed:
             return
         if pcm:
             if len(self._buffer) + len(pcm) > _MAX_PCM_BYTES:
                 self._overflowed = True
-                await self._cb.on_error("录音超过单段上限（5 分钟），已自动停止")
+                await self._cb.on_error("录音超过单段上限（5 分钟）")
                 await self._cb.on_closed()
                 self._closed = True
                 return
             self._buffer.extend(pcm)
         if is_last:
-            # 兼容调用方可能用 is_last=True 代替 stop()
             await self.stop()
 
     async def stop(self) -> None:
+        """Submit the buffered recording and close callbacks exactly once."""
+
         if self._closed:
             return
         self._closed = True
@@ -136,77 +180,154 @@ class QwenAsrBridge:
                 await self._cb.on_final("")
                 return
             await self._transcribe(bytes(self._buffer))
-        except httpx.HTTPError as exc:
-            log.warning("qwen asr http error: %s", exc)
-            await self._cb.on_error(f"调用 Qwen ASR 失败: {exc}")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.exception("qwen asr unexpected error")
-            await self._cb.on_error(f"Qwen ASR 异常: {exc}")
+            log.warning("qwen asr request failed: %s", type(exc).__name__)
+            await self._cb.on_error(_safe_error_message(exc))
         finally:
             await self._cb.on_closed()
 
-    async def _transcribe(self, pcm: bytes) -> None:
-        wav = _pcm16_mono_16k_to_wav(pcm)
-        url = self._config.base_url.rstrip("/") + "/audio/transcriptions"
+    def _headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
         if self._config.api_key:
             headers["Authorization"] = f"Bearer {self._config.api_key}"
+        return headers
 
-        data: dict[str, str] = {
+    async def _transcribe(self, pcm: bytes) -> None:
+        wav = _pcm16_mono_16k_to_wav(pcm)
+        if self._config.api_mode == "audio_transcriptions":
+            await self._transcribe_audio_transcriptions(wav)
+        else:
+            await self._transcribe_chat_completions(wav)
+
+    async def _transcribe_audio_transcriptions(self, wav: bytes) -> None:
+        """Call multipart ``/audio/transcriptions`` and parse JSON or SSE."""
+
+        url = self._config.base_url.rstrip("/") + "/audio/transcriptions"
+        data = {
             "model": self._config.model,
             "language": self._config.language,
-            "stream": "true",
+            "stream": str(self._config.stream).lower(),
             "response_format": "json",
+            **self._config.extra_form,
         }
-        data.update(self._config.extra_form)
         files = {"file": ("speech.wav", wav, "audio/wav")}
-
         async with httpx.AsyncClient(
             timeout=self._config.request_timeout, verify=get_ssl_verify()
         ) as client:
-            async with client.stream(
-                "POST", url, headers=headers, data=data, files=files
-            ) as resp:
-                if resp.status_code >= 400:
-                    body = await resp.aread()
-                    await self._cb.on_error(
-                        f"Qwen ASR HTTP {resp.status_code}: "
-                        f"{body.decode('utf-8', errors='replace')[:200]}"
-                    )
-                    return
-                emitted, raw, saw_tag = await self._consume_sse(resp)
+            if self._config.stream:
+                async with client.stream(
+                    "POST", url, headers=self._headers(), data=data, files=files
+                ) as resp:
+                    await self._ensure_success(resp)
+                    self._ensure_sse_content_type(resp)
+                    emitted, raw, saw_tag = await self._consume_sse(resp)
+                final_text = emitted.strip() if saw_tag else _fallback_strip_control(raw).strip()
+                await self._cb.on_final(final_text)
+                return
+            resp = await client.post(url, headers=self._headers(), data=data, files=files)
+            await self._ensure_success(resp)
+            if "json" not in resp.headers.get("content-type", "").lower():
+                raise ValueError("Qwen ASR response Content-Type is not JSON")
+            payload = _json_object(resp)
+            text = payload.get("text")
+            if not isinstance(text, str):
+                raise ValueError("Qwen ASR response is missing string field 'text'")
+            await self._cb.on_final(text)
 
-        if saw_tag:
-            final_text = emitted.strip()
-        else:
-            # 标签缺失：用清洗过的整段 raw 作为 final，别静默吞结果
-            final_text = _fallback_strip_control(raw).strip()
-            if final_text:
-                log.warning("qwen asr: <asr_text> tag missing, using raw fallback")
-        await self._cb.on_final(final_text)
+    async def _transcribe_chat_completions(self, wav: bytes) -> None:
+        """Call JSON ``/chat/completions`` using an explicit audio_url part."""
+
+        url = self._config.base_url.rstrip("/") + "/chat/completions"
+        audio_data = base64.b64encode(wav).decode("ascii")
+        payload = {
+            "model": self._config.model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "audio_url", "audio_url": {"url": f"data:audio/wav;base64,{audio_data}"}},
+                        {"type": "text", "text": f"Transcribe this audio in {self._config.language}."},
+                    ],
+                }
+            ],
+            "stream": self._config.stream,
+        }
+        async with httpx.AsyncClient(
+            timeout=self._config.request_timeout, verify=get_ssl_verify()
+        ) as client:
+            if self._config.stream:
+                async with client.stream(
+                    "POST", url, headers=self._headers(), json=payload
+                ) as resp:
+                    await self._ensure_success(resp)
+                    self._ensure_sse_content_type(resp)
+                    emitted, raw, saw_tag = await self._consume_sse(resp)
+                final_text = emitted.strip() if saw_tag else _fallback_strip_control(raw).strip()
+                await self._cb.on_final(final_text)
+                return
+            resp = await client.post(url, headers=self._headers(), json=payload)
+            await self._ensure_success(resp)
+            if "json" not in resp.headers.get("content-type", "").lower():
+                raise ValueError("Qwen ASR response Content-Type is not JSON")
+            body = _json_object(resp)
+            choices = body.get("choices")
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                raise ValueError("Qwen ASR response is missing 'choices'")
+            message = choices[0].get("message")
+            if not isinstance(message, dict) or "content" not in message:
+                raise ValueError("Qwen ASR response is missing 'choices[0].message.content'")
+            await self._cb.on_final(_content_text(message["content"]).strip())
+
+    async def _ensure_success(self, resp: httpx.Response) -> None:
+        if resp.status_code < 200 or resp.status_code >= 300:
+            raise RuntimeError(f"Qwen ASR HTTP {resp.status_code}")
+
+    @staticmethod
+    def _ensure_sse_content_type(resp: httpx.Response) -> None:
+        if "text/event-stream" not in resp.headers.get("content-type", "").lower():
+            raise ValueError("Qwen ASR stream response Content-Type is not SSE")
 
     async def _consume_sse(self, resp: httpx.Response) -> tuple[str, str, bool]:
-        """读 SSE，返回 (可见文本, 全部 raw, 是否见过 asr_text 标签)。"""
+        """Parse SSE data lines; malformed JSON is an explicit protocol error."""
+
         raw = ""
         emitted = ""
         saw_tag = False
-        async for line in resp.aiter_lines():
+        lines = resp.aiter_lines()
+        for line_number in range(1, 10_000_000):
+            try:
+                line = await lines.__anext__()
+            except StopAsyncIteration:
+                break
             if not line or not line.startswith("data:"):
                 continue
             data = line[len("data:") :].strip()
-            if not data or data == "[DONE]":
+            if not data:
                 continue
+            if data == "[DONE]":
+                break
             try:
                 chunk = json.loads(data)
-            except json.JSONDecodeError:
-                log.warning("qwen asr: non-JSON sse line: %r", line[:200])
-                continue
-            for choice in chunk.get("choices") or []:
-                delta = (choice.get("delta") or {}).get("content") or ""
-                if delta:
-                    raw += delta
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Qwen ASR SSE line {line_number} is not valid JSON") from exc
+            if not isinstance(chunk, dict):
+                raise ValueError("Qwen ASR SSE payload must be an object")
+            choices = chunk.get("choices")
+            if not isinstance(choices, list):
+                raise ValueError("Qwen ASR SSE payload is missing 'choices'")
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    raise ValueError("Qwen ASR SSE choice must be an object")
+                delta = choice.get("delta")
+                if not isinstance(delta, dict):
+                    raise ValueError("Qwen ASR SSE choice is missing 'delta'")
+                content = delta.get("content", "")
+                if content is None:
+                    continue
+                piece = _content_text(content)
+                raw += piece
             current, closed = _extract_asr_text(raw)
             if current or closed:
                 saw_tag = True

@@ -1334,8 +1334,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not request_id:
             request_id = str(uuid.uuid4())
 
-        # provider 只由服务端 env 决定，不接受客户端覆盖（避免绕过部署方配置）
-        provider = resolve_asr_provider()
+        # provider 只由管理员运行时配置决定，不接受客户端覆盖。
+        asr_settings = AsrSettingsStore(get_user_db()).load()
+        provider = resolve_asr_provider(asr_settings)
 
         # 用户反复点麦克风：把旧会话 detach 掉后台清理，不阻塞新会话握手
         existing = _asr_bridges.pop(sid, None)
@@ -1374,7 +1375,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     on_error=on_error,
                     on_closed=on_closed,
                 ),
-                api_key=AsrSettingsStore(get_user_db()).load().api_key,
+                settings=asr_settings,
             )
         except AsrProviderNotConfigured as exc:
             await sio.emit(

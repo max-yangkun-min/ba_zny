@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, model_serializer
 
 from blade_agent.server.asr.factory import is_asr_enabled, resolve_asr_provider
-from blade_agent.server.asr.settings import AsrSettingsStore
+from blade_agent.server.asr.settings import AsrSettings, AsrSettingsStore
 from blade_agent.server import deps
 from blade_agent.host.checkpoints import is_file_checkpoints_enabled
 from blade_agent.host.llm.config import EngineConfig, LLMProfile
@@ -97,23 +97,20 @@ def _public_sentry_settings() -> SentrySettings:
         )
 
 
-def _asr_api_key() -> str:
-    try:
-        return AsrSettingsStore(deps.get_user_db()).load().api_key
-    except AssertionError:
-        return os.environ.get("ASR_API_KEY", "").strip()
-
-
 @router.get("")
 def get_runtime_config() -> RuntimeConfig:
-    provider = resolve_asr_provider()
+    try:
+        settings = AsrSettingsStore(deps.get_user_db()).load()
+    except AssertionError:
+        settings = AsrSettings()
+    provider = resolve_asr_provider(settings)
     sentry = _public_sentry_settings()
     return RuntimeConfig(
         sentryDsn=sentry.dsn,
         sentryEnvironment=sentry.resolved_environment(),
         posthogKey=os.environ.get("POSTHOG_KEY", ""),
         posthogHost=os.environ.get("POSTHOG_HOST", ""),
-        asrEnabled=is_asr_enabled(provider, api_key=_asr_api_key()),
+        asrEnabled=is_asr_enabled(provider, settings=settings),
         asrProvider=provider,
         gisMapUrl=os.environ.get("BLADE_GIS_MAP_URL", ""),
         bladeOsPath=os.environ.get("BLADE_OS_PATH", ""),
