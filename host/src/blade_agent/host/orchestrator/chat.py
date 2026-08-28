@@ -127,7 +127,10 @@ from .prompt import (
     WorkspaceTreeScanError,
     build_workspace_tree,
 )
-from .tool_registry_setup import build_mode_tool_registry as _build_mode_tool_registry
+from .tool_registry_setup import (
+    USER_HIDDEN_TODO_TOOL,
+    build_mode_tool_registry as _build_mode_tool_registry,
+)
 
 
 def _resolve_session_solution(
@@ -662,10 +665,19 @@ class ChatOrchestrator:
         if request.headless:
             effective_tool_filter = build_headless_tool_filter(mode.tool_filter)
 
+        disable_tools = list(getattr(session_info, "disable_tools", ()))
+        todo_resolver = getattr(self, "_todo_preference_resolver", None)
+        if (
+            session_info.user_id
+            and callable(todo_resolver)
+            and todo_resolver(session_info.user_id)
+            and USER_HIDDEN_TODO_TOOL not in disable_tools
+        ):
+            disable_tools.append(USER_HIDDEN_TODO_TOOL)
         mode_registry = _build_mode_tool_registry(
             self._tool_registry,
             effective_tool_filter,
-            disable_tools=getattr(session_info, "disable_tools", ()),
+            disable_tools=disable_tools,
         )
         if request.headless:
             inject_submit_result_tool(

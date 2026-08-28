@@ -5,6 +5,8 @@ from __future__ import annotations
 from ..sessions.modes import ToolFilter
 from ..tool_host import MutableLoopToolRegistry, ToolRegistry
 
+USER_HIDDEN_TODO_TOOL = "__blade_pref:hidden_todo"
+
 
 def build_mode_tool_registry(
     registry: ToolRegistry,
@@ -17,6 +19,9 @@ def build_mode_tool_registry(
     for item in disable_tools or ():
         text = str(item).strip()
         if not text:
+            continue
+        if text == USER_HIDDEN_TODO_TOOL:
+            exclude_names.add("builtin:update_plan")
             continue
         exclude_names.add(text)
         if ":" not in text:

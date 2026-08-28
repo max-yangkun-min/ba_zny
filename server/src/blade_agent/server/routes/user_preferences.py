@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import threading
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from blade_agent.server import deps
 from blade_agent.server.auth import UserDB
+from blade_agent.host.orchestrator.tool_registry_setup import USER_HIDDEN_TODO_TOOL
 
 router = APIRouter(tags=["user-preferences"])
+_preference_update_lock = threading.Lock()
 
 PERSISTENT_DEFAULT_KEY = "sandbox.persistent_default"
 
@@ -61,7 +65,17 @@ def set_user_preference(
     user_id: str = Depends(deps.get_current_user_id),
     user_db: UserDB = Depends(deps.get_user_db),
 ) -> UserPreferenceValue:
-    user_db.set_preference(user_id, key, body.value)
+    with _preference_update_lock:
+        user_db.set_preference(user_id, key, body.value)
+        if key == "ui.hide_todo":
+            # Keep the model's tool list in sync with the UI preference. This is
+            # deliberately applied to existing sessions as well as future turns.
+            engine = deps.get_engine()
+            engine.session_manager.update_user_tool_disabled(
+                user_id,
+                USER_HIDDEN_TODO_TOOL,
+                body.value == "true",
+            )
     return UserPreferenceValue(value=body.value)
 
 

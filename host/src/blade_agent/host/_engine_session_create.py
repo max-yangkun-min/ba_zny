@@ -44,6 +44,9 @@ _SESSION_ID_CREATE_RETRIES = 5
 
 
 class EngineSessionCreateMixin:
+    def set_todo_preference_resolver(self, resolver: Callable[[str], bool]) -> None:
+        self._todo_preference_resolver = resolver
+
     def set_default_model_resolver(
         self,
         resolver: Callable[[str], str | None],
@@ -112,6 +115,12 @@ class EngineSessionCreateMixin:
             raise ValueError("solution_input and template_id are mutually exclusive")
         if solution_ref is not None and solution_id is not None:
             raise ValueError("solution_ref and solution_id are mutually exclusive")
+        if user_id and callable(getattr(self, "_todo_preference_resolver", None)):
+            if self._todo_preference_resolver(user_id):
+                configured = list(disable_tools or ())
+                if "__blade_pref:hidden_todo" not in configured:
+                    configured.append("__blade_pref:hidden_todo")
+                disable_tools = configured
         if (
             solution_ref is not None or solution_id is not None
         ) and template_id not in (

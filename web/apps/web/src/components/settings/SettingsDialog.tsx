@@ -626,7 +626,7 @@ function GeneralPanel(props: GeneralPanelProps) {
           <span>
             <span className="block text-sm text-[hsl(var(--foreground))]">关闭 todo 功能</span>
             <span className="mt-0.5 block text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-              如果你已经熟悉智能体、不需要查看 to-do，可以关闭任务进度展示；这只影响界面显示，不会影响智能体的实际效果。
+              关闭后将同时隐藏任务进度，并让智能体不再使用待办工具。
             </span>
           </span>
           <input

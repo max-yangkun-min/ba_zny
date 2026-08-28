@@ -324,6 +324,35 @@ class SessionIndex:
             return None
         return self.get(session_id)
 
+    def update_user_tool_disabled(
+        self, user_id: str, tool_name: str, disabled: bool
+    ) -> int:
+        """Apply a user-level tool preference to all of the user's sessions."""
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(SessionRow.id, SessionRow.disable_tools_json).where(
+                    SessionRow.user_id == user_id
+                )
+            ).all()
+            changed = 0
+            for session_id, raw_tools in rows:
+                tools = _load_string_list_json(raw_tools)
+                next_tools = [item for item in tools if item != tool_name]
+                if disabled:
+                    next_tools.append(tool_name)
+                if next_tools == tools:
+                    continue
+                s.execute(
+                    sa.update(SessionRow)
+                    .where(SessionRow.id == session_id)
+                    .values(
+                        disable_tools_json=json.dumps(next_tools, ensure_ascii=False),
+                    )
+                )
+                changed += 1
+            s.commit()
+        return changed
+
     def update_replay_state(
         self,
         session_id: str,

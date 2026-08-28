@@ -932,6 +932,11 @@ class SessionManager:
     ) -> SessionInfo | None:
         return self._index.update_session_env(session_id, session_env)
 
+    def update_user_tool_disabled(
+        self, user_id: str, tool_name: str, disabled: bool
+    ) -> int:
+        return self._index.update_user_tool_disabled(user_id, tool_name, disabled)
+
     def _persistent_workspace_path(
         self,
         session_id: str,
