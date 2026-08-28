@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import zipfile
+from io import BytesIO
 from pathlib import Path
 
 import httpx
@@ -90,7 +92,10 @@ def test_get_hub_template_accepts_plain_string_lists(
 
     detail = templates.get_hub_template("coa")
 
-    assert [step.title for step in detail.usage_steps] == ["启动隔离 MySQL", "启动 Brief API"]
+    assert [step.title for step in detail.usage_steps] == [
+        "启动隔离 MySQL",
+        "启动 Brief API",
+    ]
     assert [agent.name for agent in detail.agents] == ["COA 推演协作智能体"]
     assert [output.name for output in detail.outputs] == ["COA 阶段简报"]
 
@@ -155,7 +160,9 @@ def test_download_hub_template_stops_streaming_at_size_limit(
     client = httpx.Client(transport=transport)
 
     monkeypatch.setattr(templates, "MAX_TEMPLATE_ZIP_SIZE", 5)
-    monkeypatch.setattr(templates, "_hub_api_url", lambda path: f"https://hub.test{path}")
+    monkeypatch.setattr(
+        templates, "_hub_api_url", lambda path: f"https://hub.test{path}"
+    )
     monkeypatch.setattr(templates.httpx, "Client", lambda **kwargs: client)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -179,7 +186,9 @@ def test_media_route_forwards_single_segment_slug_to_hub(
 
     def handler(request: httpx.Request) -> httpx.Response:
         observed.append(str(request.url))
-        return httpx.Response(200, content=b"png", headers={"content-type": "image/png"})
+        return httpx.Response(
+            200, content=b"png", headers={"content-type": "image/png"}
+        )
 
     hub_client = httpx.Client(transport=httpx.MockTransport(handler))
     monkeypatch.setattr(templates.httpx, "Client", lambda **kwargs: hub_client)
@@ -196,6 +205,40 @@ def test_media_route_forwards_single_segment_slug_to_hub(
         "https://hub.test/api/software-factory/demo"
         "/media/assets/screenshots/x.png"
     ]
+
+
+def test_starter_template_download_serves_bundled_zip_without_hub(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """默认起步骨架必须走本地打包，不能因为 Hub 不可达就跟着拉不到。
+
+    故意把 download_hub_template 打成必挂——只要这条路由真的碰了它，测试就会炸，
+    从而证明起步骨架这条路径完全不依赖 Blade Hub 是否在线。
+    """
+
+    def _must_not_call(template_id: str, headers=None):
+        raise AssertionError(f"不该转发 Blade Hub：{template_id}")
+
+    monkeypatch.setattr(app_dev_templates, "download_hub_template", _must_not_call)
+    client = _make_client(tmp_path)
+
+    response = client.get(
+        f"/api/app-dev/templates/{templates.BUNDLED_STARTER_TEMPLATE_SLUG}/download",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(BytesIO(response.content)) as zf:
+        names = zf.namelist()
+        assert "package.json" in names
+        assert "src/App.tsx" in names
+        # 没有顶层包装目录——跟 Hub 现在返回的结构一致，SKILL.md 里 unzip -d . 才能直接用。
+        assert all(
+            not n.startswith(f"{templates.BUNDLED_STARTER_TEMPLATE_SLUG}/")
+            for n in names
+        )
 
 
 def test_starter_skill_download_url_matches_route(

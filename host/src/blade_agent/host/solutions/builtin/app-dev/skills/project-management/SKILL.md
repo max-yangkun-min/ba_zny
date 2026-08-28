@@ -25,12 +25,19 @@ metadata:
    Tailwind CSS v4 + shadcn/ui，这是统一起步框架，不要凭空另选）再往下走：
 
    ```bash
-   curl -fsS -H "Authorization: Bearer $BLADE_API_TOKEN" \
-     "${BLADE_API_URL%/}/api/app-dev/templates/software-factory-starter/download" \
-     -o /tmp/starter.zip && unzip -q /tmp/starter.zip -d . && rm -f /tmp/starter.zip
+   for i in 1 2 3; do
+     curl -fsS -H "Authorization: Bearer $BLADE_API_TOKEN" \
+       "${BLADE_API_URL%/}/api/app-dev/templates/software-factory-starter/download" \
+       -o /tmp/starter.zip && break
+     sleep 1
+   done
+   unzip -q /tmp/starter.zip -d . 2>/dev/null && rm -f /tmp/starter.zip
    ```
 
-   下载失败（网络问题、模板中心没配好等）就照旧退化成空目录起步，不要因此重试或卡住。这种
+   这份骨架随 blade-agent 一起打包，这条请求打的是 blade-agent 自己的接口，不再
+   转发 Blade Hub，离线部署也能正常拿到；请求本身失败（比如服务端异常、沙盒到
+   服务端的连接一过性抖动）大概率一次重试就好了，最多重试 3 次，仍然失败就照旧
+   退化成空目录起步，不要死循环重试或卡住。这种
    从零起步的情况下第 5 步也无事可做，直接往下走。已有成果时：保存前停止从当前 Workspace
    运行的成果服务。PocketBase 应用要先确认 `pb_migrations` 可以重建数据结构；需要保留的
    可重复示例数据写入不含凭据的 seed 脚本。平台保存时会排除 `.pb` 和 `pb_data`，不得把

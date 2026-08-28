@@ -32,8 +32,10 @@ from ..deps import (
     get_user_db,
 )
 from ._app_dev_templates import (
+    BUNDLED_STARTER_TEMPLATE_SLUG,
     SoftwareFactoryTemplateDetail,
     SoftwareFactoryTemplateListResponse,
+    bundled_starter_template_zip,
     download_hub_template,
     fetch_hub_template_media,
     get_hub_template,
@@ -132,8 +134,13 @@ async def download_app_dev_template(
     slug: str,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
-    headers = await _hub_headers_for(auth_user)
-    zip_content = await asyncio.to_thread(download_hub_template, slug, headers)
+    # 软件工厂默认起步骨架随代码打包在本地，不转发 Blade Hub——它是每个新项目都会
+    # 走的核心路径，不能因为 Hub 不在线/拉不到（离线部署下永远拉不到）就跟着不可用。
+    if slug == BUNDLED_STARTER_TEMPLATE_SLUG:
+        zip_content = await asyncio.to_thread(bundled_starter_template_zip)
+    else:
+        headers = await _hub_headers_for(auth_user)
+        zip_content = await asyncio.to_thread(download_hub_template, slug, headers)
     safe_slug = slug.replace('"', "").replace("\r", "").replace("\n", "")
     return Response(
         content=zip_content,

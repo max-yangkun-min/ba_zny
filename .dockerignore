@@ -1,5 +1,6 @@
 .git
 .gitignore
+!builtin/templates/**/.gitignore
 .githooks/
 
 # Python

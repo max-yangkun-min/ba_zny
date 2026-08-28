@@ -1,0 +1,113 @@
+{
+  "schema_version": "1.0",
+  "id": "app-dev.software-factory-starter",
+  "slug": "software-factory-starter",
+  "order": 1,
+  "title": "软件工厂起步骨架",
+  "summary": "React + Vite + TypeScript + Tailwind CSS + shadcn/ui + PocketBase 的通用技术起点，不含具体业务场景，用来统一软件工厂新建应用的默认技术栈和目录约定。",
+  "description": "这不是一个业务 demo，是一套空白技术骨架：前端 React 19 + Vite + TypeScript + Tailwind CSS v4，预置一批常用 shadcn/ui 组件（表单输入、反馈、数据展示、导航浮层四类，共 24 个），后端用 PocketBase（目录约定和 deploy/pocketbase 技能对齐：pb_public 托管前端产物、pb_migrations 随代码走、pb_data 不进代码库）。用来解决软件工厂项目起步阶段技术选型不确定、每次都要从零决策技术栈、上线阶段才暴露兼容性问题的情况——照这份骨架起步，把决策成本挪到一次性的模板维护上，不是每个项目各自决策一遍。没有强制性：这只是默认值，具体应用该长什么样、要不要换掉某个组件，按需求判断，不受这份骨架约束。",
+  "category": {
+    "id": "starter",
+    "label": "起步骨架"
+  },
+  "badge": {
+    "text": "骨架",
+    "color": "#2c6e69"
+  },
+  "meta": {
+    "stack": [
+      "React 19",
+      "Vite",
+      "TypeScript",
+      "Tailwind CSS v4",
+      "shadcn/ui",
+      "PocketBase",
+      "ECharts",
+      "TanStack Query",
+      "wouter"
+    ],
+    "fit": [
+      "软件工厂新建应用的默认起点",
+      "需要统一技术栈、避免每次重新选型的场景",
+      "PocketBase 单容器可以覆盖后端需求的中小型业务应用"
+    ],
+    "tags": [
+      "起步骨架",
+      "PocketBase",
+      "Tailwind",
+      "shadcn/ui",
+      "技术栈定调",
+      "通用"
+    ],
+    "difficulty": "easy",
+    "estimated_minutes": 3,
+    "author": "Blade AI",
+    "updated_at": "2026-08-21T00:00:00+08:00"
+  },
+  "media": {
+    "cover": {
+      "path": "assets/screenshots/starter-page.png",
+      "alt": "软件工厂起步骨架自检页面截图"
+    },
+    "screenshots": [
+      {
+        "path": "assets/screenshots/starter-page.png",
+        "title": "自检页面：表单/列表/弹窗组件示例"
+      }
+    ]
+  },
+  "included": [
+    "React + Vite + TypeScript 项目骨架",
+    "Tailwind CSS v4 已配置，含 shadcn/ui 主题变量（明暗两套）",
+    "24 个常用 shadcn/ui 组件（表单输入 9 个、反馈 5 个、数据展示 6 个、导航浮层 4 个）",
+    "PocketBase SDK 封装（同源地址，不硬编码后端地址）",
+    "Vite 开发代理已配好，自动读取 blade pocketbase 分配的动态端口",
+    "pb_migrations/ 目录占位，配合 automigrate 随代码提交表结构变更",
+    "ECharts、TanStack Query、wouter——图表/数据请求/多页面路由，预装但不预接线，用到再 import",
+    "deploy/ 下的 Dockerfile、entrypoint.sh 预置好了，含超管账号随机密码认领防护；docker-compose.yaml/meta.yaml 由 blade app deploy up 的参数化 flag 现场生成，不用手写"
+  ],
+  "usage_steps": [
+    {
+      "step": 1,
+      "title": "安装依赖",
+      "description": "pnpm install。"
+    },
+    {
+      "step": 2,
+      "title": "起 PocketBase（可选）",
+      "description": "需要后端数据时，按 pocketbase 技能的标准流程用 blade pocketbase start 起本地实例。纯前端应用可以跳过这步。"
+    },
+    {
+      "step": 3,
+      "title": "启动开发服务",
+      "description": "pnpm dev，打开 src/App.tsx 看自检页面，确认表单校验、Toast、Dialog、Table 这几类组件都正常工作。"
+    },
+    {
+      "step": 4,
+      "title": "开始实现需求",
+      "description": "把 App.tsx 换成真实业务界面，组件从 src/components/ui/ 按需引用，不需要重新决策技术栈或手写基础组件。"
+    }
+  ],
+  "creation": {
+    "mode": "prompt",
+    "default_project_name": "软件工厂起步骨架",
+    "initial_prompt": "这是一套没有固定业务场景的技术骨架（React + Vite + Tailwind + shadcn/ui + PocketBase），不要照抄某个具体demo的业务逻辑。请先向用户确认真实需求是什么，再在这套骨架基础上实现对应的业务功能——骨架只提供技术起点，不代表任何预设的产品方向。实现时记得把骨架自带的占位标识换成这个应用自己的：index.html 里的 <title> 还是骨架默认的 software-factory-starter，浏览器标签页会一直显示这个名字，别漏改。"
+  },
+  "capabilities": [
+    "pocketbase_backend",
+    "shadcn_ui_components",
+    "tailwind_styling",
+    "form_validation",
+    "data_visualization",
+    "multi_page_routing",
+    "server_state_fetching"
+  ],
+  "agents": [],
+  "outputs": [
+    {
+      "type": "scaffold",
+      "name": "空白技术骨架",
+      "description": "没有业务逻辑的可运行起点，供后续按需求实现具体功能。"
+    }
+  ]
+}
