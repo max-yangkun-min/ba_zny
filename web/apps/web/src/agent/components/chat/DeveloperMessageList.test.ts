@@ -77,6 +77,18 @@ function detailsWithSummary(html: string, summaryText: string): HTMLDetailsEleme
 }
 
 describe("开发者模式消息块", () => {
+  it("展示真实阶段耗时并按类别提供瀑布图", () => {
+    const html = renderDeveloperTurns([
+      turn({ turn_id: "assistant-1", started_at: "2026-01-01T00:00:00.000Z", duration_ms: 1_200, blocks: [{ type: "text", content: "完成" }] }),
+      turn({ turn_id: "assistant-2", sequence: 2, started_at: "2026-01-01T00:00:02.000Z", duration_ms: 800, tool_calls: [{ id: "tool-1", tool_name: "Bash", display_name: "执行命令", arguments: "{}", status: "done", duration_ms: 500 }] }),
+    ])
+    expect(html).toContain("耗时瀑布图")
+    expect(html).toContain("等待首 token")
+    expect(html).toContain("流式吐 token")
+    expect(html).toContain("工具执行")
+    expect(html).toContain("tool-tool-1")
+  })
+
   it("使用投影块的真实内容，不伪造展示文本", () => {
     const payload = { source: "role", content: "实际提示词" }
     expect(formatDeveloperContent(payload)).toContain("实际提示词")

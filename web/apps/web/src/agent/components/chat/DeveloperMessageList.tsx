@@ -14,6 +14,7 @@ import {
   Terminal,
   Wrench,
   HelpCircle,
+  ArrowDownUp,
 } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
@@ -63,10 +64,6 @@ export function formatDeveloperContent(content: unknown): string {
 
 export function getDeveloperBlockLabel(type: ContentBlock["type"]): string {
   return BLOCK_LABELS[type] ?? type
-}
-
-function hasDeveloperContent(content: unknown): boolean {
-  return content != null && !(typeof content === "string" && content.length === 0)
 }
 
 function developerContentPreview(content: unknown): { text: string; truncated: boolean } {
@@ -591,7 +588,7 @@ function ToolEventWithAnswer({
     setOpen(isAwaitingAnswer)
   }, [isAwaitingAnswer])
   return (
-    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5">
+    <details id={`tool-${toolCall.id}`} open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5 scroll-mt-4">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
         <Icon size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
         <span className="shrink-0 font-medium text-[hsl(var(--foreground))]">{summary}</span>
@@ -612,6 +609,74 @@ function ToolEventWithAnswer({
         )}
       </div>
     </details>
+  )
+}
+
+type WaterfallPhase = "wait" | "stream" | "tool"
+type WaterfallItem = { id: string; phase: WaterfallPhase; label: string; duration: number; start: number; toolId?: string }
+
+const WATERFALL_META: Record<WaterfallPhase, { label: string; color: string }> = {
+  wait: { label: "等待首 token", color: "bg-amber-400" },
+  stream: { label: "流式吐 token", color: "bg-sky-500" },
+  tool: { label: "工具执行", color: "bg-violet-500" },
+}
+
+function formatWaterfallDuration(ms: number) {
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)} s`
+}
+
+function buildWaterfallItems(turns: TurnProjection[]): WaterfallItem[] {
+  const items: WaterfallItem[] = []
+  let cursor = 0
+  for (const turn of turns.filter((item) => item.role === "assistant" && item.kind !== "context")) {
+    const duration = Math.max(0, turn.duration_ms ?? 0)
+    // Calls in one turn are dispatched as a batch and may overlap. The
+    // projection exposes elapsed durations but not per-call start offsets, so
+    // reserve the longest call span instead of summing overlapping work.
+    const toolDuration = turn.tool_calls.reduce((longest, tool) => Math.max(longest, Math.max(0, tool.duration_ms ?? 0)), 0)
+    const stream = Math.max(0, duration - toolDuration)
+    if (stream > 0) items.push({ id: `${turn.turn_id}-stream`, phase: "stream", label: "流式吐 token", duration: stream, start: cursor })
+    cursor += stream
+    for (const tool of turn.tool_calls) {
+      const toolMs = Math.max(0, tool.duration_ms ?? 0)
+      if (!toolMs) continue
+      items.push({ id: `${turn.turn_id}-${tool.id}`, phase: "tool", label: `${formatToolName(tool.tool_name)} · ${tool.display_name}`, duration: toolMs, start: cursor, toolId: tool.id })
+      cursor += toolMs
+    }
+  }
+  return items
+}
+
+function DurationWaterfall({ turns }: { turns: TurnProjection[] }) {
+  const [sort, setSort] = useState<"time" | WaterfallPhase>("time")
+  const items = buildWaterfallItems(turns)
+  if (items.length === 0) return null
+  const maxEnd = Math.max(...items.map((item) => item.start + item.duration), 1)
+  const visible = [...items].sort((a, b) => sort === "time" ? a.start - b.start : a.phase === sort ? -1 : b.phase === sort ? 1 : a.phase.localeCompare(b.phase) || b.duration - a.duration)
+  return (
+    <section aria-label="耗时瀑布图" className="mb-5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.25)] p-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="text-xs font-semibold text-[hsl(var(--foreground))]">耗时瀑布图</h2>
+        <label className="flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+          <ArrowDownUp size={12} aria-hidden="true" />排序
+          <select aria-label="瀑布图排序" value={sort} onChange={(event) => setSort(event.target.value as "time" | WaterfallPhase)} className="rounded border border-[hsl(var(--border))] bg-transparent px-1 py-0.5">
+            <option value="time">按时间</option><option value="wait">等待首 token</option><option value="stream">流式吐 token</option><option value="tool">工具执行</option>
+          </select>
+        </label>
+      </div>
+      <div className="mb-2 flex flex-wrap gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
+        {(Object.entries(WATERFALL_META) as [WaterfallPhase, { label: string; color: string }][]).map(([phase, meta]) => <span key={phase} className="flex items-center gap-1"><i className={`h-2 w-2 rounded-sm ${meta.color}`} />{meta.label}</span>)}
+      </div>
+      <div className="space-y-1.5">
+        {visible.map((item) => {
+          const meta = WATERFALL_META[item.phase]
+          return <button key={item.id} type="button" title={`${item.label} · ${formatWaterfallDuration(item.duration)}`} onClick={() => item.toolId && document.getElementById(`tool-${item.toolId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })} className="group flex w-full items-center gap-2 text-left text-[11px]">
+            <span className="w-28 shrink-0 truncate text-[hsl(var(--muted-foreground))]">{item.label}</span><span className="relative h-4 min-w-0 flex-1 rounded-sm bg-[hsl(var(--border)/0.3)]"><span className={`absolute inset-y-0 rounded-sm ${meta.color} transition-opacity group-hover:opacity-80`} style={{ left: `${(item.start / maxEnd) * 100}%`, width: `${Math.max((item.duration / maxEnd) * 100, 0.6)}%` }} /></span><span className="w-14 shrink-0 text-right tabular-nums text-[hsl(var(--muted-foreground))]">{formatWaterfallDuration(item.duration)}</span>
+          </button>
+        })}
+      </div>
+    </section>
   )
 }
 
@@ -740,6 +805,7 @@ export function DeveloperMessageList({
       <TurnNavRail items={promptNavItems} activeTurnId={null} onSelectTurn={handleSelectPrompt} />
       <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain px-5 py-6">
       <div className="mx-auto w-full max-w-3xl">
+        <DurationWaterfall turns={rootTurns} />
         {rootTurns.length === 0 ? (
           <div className="grid min-h-[240px] place-items-center text-sm text-[hsl(var(--muted-foreground))]">{isLoadingHistory ? "正在加载消息…" : "开始新的对话吧"}</div>
         ) : (
