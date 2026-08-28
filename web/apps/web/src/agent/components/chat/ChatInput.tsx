@@ -1667,33 +1667,7 @@ export function ChatInput({
   const submittingRef = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [sendMode, setSendMode] = useState<"direct" | "queue">("direct")
-  const [promptQueue, setPromptQueue] = useState<Array<{ sessionId: string | null; text: string }>>([])
-  const queueSendingRef = useRef(false)
-  const queueBlockedRef = useRef(false)
-  const previousStreamingRef = useRef(isStreaming)
-
-  // Keep this queue transition contract aligned with the SDK composer:
-  // retain until accepted, pause on rejection, and resume on the next turn.
-  // A queued prompt is sent only after the active turn has finished. Keeping
-  // this at the composer level also covers reconnects and all ChatView layouts.
-  useEffect(() => {
-    if (isStreaming) { queueBlockedRef.current = false; previousStreamingRef.current = true; return }
-    if (queueBlockedRef.current || promptQueue.length === 0 || queueSendingRef.current) return
-    const next = promptQueue[0]
-    if (next.sessionId !== activeSessionId) return
-    queueSendingRef.current = true
-    Promise.resolve()
-      // Use the same pre-send hook as ordinary submissions so queued turns
-      // retain host-provided context (quotes, diffs, etc.).
-      .then(() => onBeforeSend?.(next.text) ?? next.text)
-      .then((payload) => onSend(payload))
-      .then((accepted) => {
-      if (accepted) setPromptQueue((current) => current.slice(1))
-      else queueBlockedRef.current = true
-      }).finally(() => {
-      queueSendingRef.current = false
-    })
-  }, [activeSessionId, isStreaming, onBeforeSend, onSend, promptQueue])
+  // Queue ownership lives on the server; this composer only submits prompts.
 
   useEffect(() => {
     let changed = false
@@ -1841,7 +1815,7 @@ export function ChatInput({
         const queuedText = skill
           ? transformSlashCommand(skill.skillId, text.trim(), { local: skill.local, installed: skill.installed })
           : text.trim()
-        setPromptQueue((current) => [...current, { sessionId: activeSessionId, text: queuedText }])
+        if (onAppend) onAppend(queuedText)
         resetComposer()
         return
       }
@@ -2248,19 +2222,6 @@ export function ChatInput({
               <button type="button" onClick={() => setSendMode("queue")} aria-pressed={sendMode === "queue"}
                 className={`rounded px-2 py-1 ${sendMode === "queue" ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]" : ""}`}>排队执行</button>
             </fieldset>
-            {promptQueue.length > 0 ? (
-              <details className="relative">
-                <summary className="cursor-pointer select-none list-none rounded px-2 py-1 hover:bg-[hsl(var(--accent))]">待执行 {promptQueue.length} 条</summary>
-                <div className="absolute bottom-full right-0 z-20 mb-2 w-72 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 shadow-lg">
-                  {promptQueue.map((item, index) => (
-                    <div key={`${index}-${item}`} className="flex items-start gap-2 border-b border-[hsl(var(--border))] py-2 last:border-0">
-                      <span className="min-w-0 flex-1 truncate">{item.text}</span>
-                      <button type="button" className="shrink-0 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]" onClick={() => setPromptQueue((current) => current.filter((_, i) => i !== index))} aria-label={`取消第 ${index + 1} 条排队消息`}>取消</button>
-                    </div>
-                  ))}
-                </div>
-              </details>
-            ) : null}
           </div>
           {statusBarAddon ? (
             <div className="mb-2 flex flex-wrap items-center gap-2">{statusBarAddon}</div>

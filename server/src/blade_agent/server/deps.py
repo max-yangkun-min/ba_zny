@@ -708,13 +708,22 @@ def get_pending_user_messages() -> dict[str, list[str]]:
 
 def drain_pending_user_messages(session_id: str) -> list[str]:
     """取出并清空指定 session 的所有待处理用户补充消息。"""
-    msgs = _pending_user_messages.pop(session_id, [])
-    return msgs
+    fallback = _pending_user_messages.pop(session_id, [])
+    try:
+        durable = get_user_db().drain_chat_messages(session_id)
+        return [*durable, *fallback]
+    except Exception:
+        logger.warning("failed to drain durable chat queue for %s", session_id, exc_info=True)
+        return fallback
 
 
 def append_pending_user_message(session_id: str, message: str) -> None:
     """追加一条用户补充消息到指定 session 的待处理队列。"""
-    _pending_user_messages.setdefault(session_id, []).append(message)
+    try:
+        get_user_db().enqueue_chat_message(session_id, message)
+    except Exception:
+        logger.warning("failed to persist chat queue entry for %s", session_id, exc_info=True)
+        _pending_user_messages.setdefault(session_id, []).append(message)
 
 
 def get_runtime_env_store() -> RuntimeEnvStore:

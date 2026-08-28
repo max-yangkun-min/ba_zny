@@ -354,6 +354,25 @@ export class AgentSession {
     }
   }
 
+  /** Queue a plain-text prompt while a turn is streaming. */
+  async queue(content: string): Promise<boolean> {
+    const text = content.trim()
+    if (!text) return false
+    this.runtime.ensureConnected()
+    this.runtime.emitEvent("chat:append", { session_id: this.sessionId, message: text })
+    return true
+  }
+
+  async listQueue(): Promise<Array<{ id: number; message: string }>> {
+    const response = await this.runtime.emitWithAck("chat:queue:list", { session_id: this.sessionId }, 10_000)
+    return Array.isArray(response?.items) ? response.items as Array<{ id: number; message: string }> : []
+  }
+
+  async cancelQueued(id: number): Promise<boolean> {
+    const response = await this.runtime.emitWithAck("chat:queue:cancel", { session_id: this.sessionId, id }, 10_000)
+    return response?.cancelled === true
+  }
+
   private async sendUnlocked(content: MessageContent, options: SendOptions): Promise<boolean> {
     await this.ensureIdleBeforeSend()
     if (this.state.isStreaming || this.state.activeCompaction || this.manualCompactionPending) {

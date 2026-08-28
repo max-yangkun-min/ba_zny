@@ -692,14 +692,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
 
             active_task = bg.get(session_id)
             if active_task is not None and not active_task.done():
-                await sio.emit(
-                    "system:error",
-                    {
-                        "message": "Session already has an active chat",
-                        "session_id": session_id,
-                    },
-                    to=sid,
-                )
+                await sio.emit("system:error", {"message": "Session already has an active chat", "session_id": session_id}, to=sid)
                 _untrack_pending_chat_send(session_id, request_task)
                 return
 

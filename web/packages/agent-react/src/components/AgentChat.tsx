@@ -288,7 +288,7 @@ function ChatSessionView({
       onSuggestion={setInputText}
       onSend={handleSend}
       onAppend={(text) => {
-        void session?.send(text, { mode: state?.mode ?? undefined })
+        void session?.queue(text)
       }}
       onStop={handleStop}
       sessionStatus={state?.status ?? undefined}

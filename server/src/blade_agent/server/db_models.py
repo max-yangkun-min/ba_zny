@@ -379,3 +379,13 @@ class MulticaUserTokenMap(Base):
     last_verified_at = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
+
+
+class PendingChatMessage(Base):
+    __tablename__ = "pending_chat_messages"
+    __table_args__ = (sa.Index("idx_pending_chat_messages_session", "session_id", "id"),)
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    session_id = sa.Column(sa.Text, nullable=False)
+    message = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)

@@ -1,6 +1,6 @@
 import { ArrowUp, Loader2, Square } from "lucide-react"
 import type { KeyboardEvent } from "react"
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { cn } from "../lib/utils"
 
 interface Props {
@@ -57,37 +57,13 @@ export function ChatInput({
 }: Props) {
   const trimmed = value.trim()
   const [sendMode, setSendMode] = useState<"direct" | "queue">("direct")
-  const [promptQueue, setPromptQueue] = useState<string[]>([])
-  const queueSendingRef = useRef(false)
-  const queueBlockedRef = useRef(false)
-  const previousQueueKeyRef = useRef(queueKey)
-  useEffect(() => {
-    if (previousQueueKeyRef.current === queueKey) return
-    previousQueueKeyRef.current = queueKey
-    setPromptQueue([])
-    queueBlockedRef.current = false
-  }, [queueKey])
+  void queueKey
   const canSend = trimmed.length > 0 && (!isStreaming || sendMode === "queue")
-
-  // Keep this queue transition contract aligned with the built-in composer:
-  // retain until accepted, pause on rejection, and resume on the next turn.
-  useEffect(() => {
-    if (isStreaming) { queueBlockedRef.current = false; return }
-    if (queueBlockedRef.current || promptQueue.length === 0 || queueSendingRef.current) return
-    const next = promptQueue[0]
-    queueSendingRef.current = true
-    Promise.resolve().then(() => onSend(next)).then((accepted) => {
-      if (accepted) setPromptQueue((current) => current.slice(1))
-      else queueBlockedRef.current = true
-    }).finally(() => {
-      queueSendingRef.current = false
-    })
-  }, [isStreaming, onSend, promptQueue])
 
   const handleSend = async () => {
     if (!canSend) return
     if (isStreaming && sendMode === "queue") {
-      setPromptQueue((current) => [...current, trimmed])
+      if (onAppend) onAppend(trimmed)
       onValueChange("")
       return
     }
@@ -123,7 +99,6 @@ export function ChatInput({
           <button type="button" onClick={() => setSendMode("direct")} aria-pressed={sendMode === "direct"} disabled={isStreaming && !onAppend} className={`rounded px-2 py-1 ${sendMode === "direct" ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]" : ""}`}>直接插入</button>
           <button type="button" onClick={() => setSendMode("queue")} aria-pressed={sendMode === "queue"} className={`rounded px-2 py-1 ${sendMode === "queue" ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]" : ""}`}>排队执行</button>
         </fieldset>
-        {promptQueue.length > 0 ? <details className="relative"><summary className="cursor-pointer list-none rounded px-2 py-1 hover:bg-[hsl(var(--accent))]">待执行 {promptQueue.length} 条</summary><div className="absolute bottom-full right-0 z-20 mb-2 w-64 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 shadow-lg">{promptQueue.map((item, index) => <div key={`${index}-${item}`} className="flex gap-2 border-b border-[hsl(var(--border))] py-2 last:border-0"><span className="min-w-0 flex-1 truncate">{item}</span><button type="button" onClick={() => setPromptQueue((current) => current.filter((_, i) => i !== index))}>取消</button></div>)}</div></details> : null}
       </div>
       <div className="blade-chat-input-inner mx-auto flex max-w-[748px] items-end gap-2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
         <textarea

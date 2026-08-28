@@ -1058,6 +1058,33 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     register_agent_board_socket_handlers(sio, validate_socket_payload)
     chat_send = register_chat_send_handler(sio)
 
+    @sio.on("chat:queue:list")  # type: ignore[misc]
+    async def chat_queue_list(sid: str, data: dict[str, Any]) -> dict[str, Any]:
+        session_id = data.get("session_id") if isinstance(data, dict) else None
+        if not isinstance(session_id, str) or not await _require_session_owner(sio, sid, session_id):
+            return {"status": "error", "message": "Access denied"}
+        items = get_user_db().list_chat_messages(session_id)
+        payload = {"session_id": session_id, "items": items}
+        await sio.emit("chat:queue", payload, to=sid)
+        return payload
+
+    @sio.on("chat:queue:cancel")  # type: ignore[misc]
+    async def chat_queue_cancel(sid: str, data: dict[str, Any]) -> dict[str, Any]:
+        session_id = data.get("session_id") if isinstance(data, dict) else None
+        message_id = data.get("id") if isinstance(data, dict) else None
+        if not isinstance(session_id, str) or not await _require_session_owner(sio, sid, session_id):
+            return {"status": "error", "message": "Access denied"}
+        if isinstance(message_id, bool) or not isinstance(message_id, (int, str)):
+            return {"status": "error", "message": "Invalid queue id"}
+        try:
+            message_id = int(message_id)
+        except ValueError:
+            return {"status": "error", "message": "Invalid queue id"}
+        cancelled = get_user_db().cancel_chat_message(session_id, message_id)
+        payload = {"session_id": session_id, "id": message_id, "cancelled": cancelled}
+        await sio.emit("chat:queue:updated", payload, to=sid)
+        return payload
+
     @sio.on("chat:append")  # type: ignore[misc]
     async def chat_append(sid: str, data: dict[str, Any]) -> None:
         payload = await validate_socket_payload(sio, sid, ChatAppend, data)

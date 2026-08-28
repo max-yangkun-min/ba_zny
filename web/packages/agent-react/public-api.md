@@ -72,6 +72,7 @@ toolCallId: string
 append: (text: string) => void
 attach: (label: string, data: unknown) => void
 attachApp: (options: AttachAppOptions) => Promise<AppCliAttachment | null>
+cancelQueued: (id: number) => Promise<boolean>
 compact: () => Promise<Record<string, unknown>>
 countFiles: (dirPath?: string) => Promise<number>
 dispose: () => void
@@ -81,9 +82,11 @@ getState: () => SessionState
 insertText: (text: string) => void
 isDisposed: boolean
 listDir: (dirPath?: string) => Promise<FileEntry[]>
+listQueue: () => Promise<Array<{ id: number; message: string; }>>
 off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => void
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
+queue: (content: string) => Promise<boolean>
 send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
 sessionId: string
 setReplaySpeed: (speed: ReplaySpeed) => Promise<void>
