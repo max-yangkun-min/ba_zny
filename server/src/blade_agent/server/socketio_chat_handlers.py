@@ -30,6 +30,7 @@ from blade_agent.server.deps import (
     get_runtime_env_store,
     get_daemon_registry,
     get_session_runtime_index,
+    resolve_session_model,
     validate_model_selection,
 )
 from blade_agent.server.observability import observe_chat_send_accepted, observe_stage
@@ -587,8 +588,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 return
         asyncio.create_task(_warmup())
 
-        session_model = getattr(session, "model", None)
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
+        session_model = getattr(session, "model", None)
         should_update_model = False
         if model_override is not None:
             try:
@@ -608,6 +609,18 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             should_update_model = validated_model != session_model
             if should_update_model:
                 model_override = validated_model
+        else:
+            if isinstance(session_model, str) and session_model.strip():
+                try:
+                    model_override = await asyncio.to_thread(resolve_session_model, session_model, getattr(session, "user_id", None))
+                except AssertionError:
+                    model_override = None
+                    should_update_model = False
+                except ValueError:
+                    model_override = None
+                    should_update_model = False
+                if model_override is not None:
+                    should_update_model = model_override != session_model
 
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)

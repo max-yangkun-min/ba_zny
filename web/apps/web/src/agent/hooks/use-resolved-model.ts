@@ -55,28 +55,35 @@ export function resolveModelChoice({
   }
 
   const ids = models.map((model) => model.id)
-  const sessionModel = activeSessionModel
   const inList = (id: string | null | undefined): id is string =>
     !!id && ids.includes(id)
 
-  if (inList(activeSessionModel)) {
-    return {
-      resolvedModel: activeSessionModel,
-      hasAvailableModel: true,
-      isLoading,
-    }
-  }
-  const provider = sessionModel?.includes("::") ? sessionModel.split("::", 1)[0] : "default"
-  if (sessionModel && unavailableProviderIds.includes(provider) && !unavailableModelIds.includes(sessionModel)) {
-    return { resolvedModel: sessionModel, hasAvailableModel: true, isLoading }
-  }
-  // 会话原模型失效后使用系统默认模型，不让用户处理服务配置变化。
-  // 此时不采用个人偏好：系统默认才是管理员为不可用模型设置的回退目标。
   if (activeSessionModel) {
+    const provider = activeSessionModel.includes("::") ? activeSessionModel.split("::", 1)[0] : "default"
+    if (
+      models.length === 0 &&
+      (unavailableProviderIds.length > 0 || unavailableModelIds.length > 0)
+    ) {
+      return { resolvedModel: activeSessionModel, hasAvailableModel: true, isLoading }
+    }
+    if (inList(activeSessionModel)) {
+      return {
+        resolvedModel: activeSessionModel,
+        hasAvailableModel: true,
+        isLoading,
+      }
+    }
+    if (unavailableProviderIds.includes(provider) && !unavailableModelIds.includes(activeSessionModel)) {
+      return { resolvedModel: activeSessionModel, hasAvailableModel: true, isLoading }
+    }
     if (inList(defaultModel)) {
       return { resolvedModel: defaultModel, hasAvailableModel: true, isLoading }
     }
-    return { resolvedModel: "", hasAvailableModel: false, isLoading }
+    return {
+      resolvedModel: "",
+      hasAvailableModel: false,
+      isLoading,
+    }
   }
   if (inList(preferredModel)) {
     return { resolvedModel: preferredModel, hasAvailableModel: true, isLoading }
@@ -122,7 +129,9 @@ export function useResolvedModel(activeSessionModel?: string | null): {
   const selectedModel = models.find((model) => model.id === resolved.resolvedModel)
   const modelAvailabilityMessage = resolved.hasAvailableModel
     ? ""
-    : "没有可用于文本对话的模型，请检查模型服务配置"
+    : activeSessionModel && models.length > 0
+      ? "当前会话模型不可用，请重新选择模型"
+      : "没有可用于文本对话的模型，请检查模型服务配置"
   return {
     ...resolved,
     thinkingAvailable: selectedThinkingAvailable,

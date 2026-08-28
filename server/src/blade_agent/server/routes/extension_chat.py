@@ -17,6 +17,7 @@ from blade_agent.server.deps import (
     get_background_sessions,
     get_engine,
     get_registry_pat_for_user_async,
+    resolve_session_model,
     get_socketio_server,
     validate_model_selection,
 )
@@ -139,8 +140,8 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
     if session_id in bg and not bg[session_id].done():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session already has an active chat")
 
-    session_model = getattr(session, "model", None)
     model_override = body.model.strip() if isinstance(body.model, str) and body.model.strip() else None
+    session_model = getattr(session, "model", None)
     should_update_model = False
     if model_override is not None:
         try:
@@ -154,13 +155,33 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
         should_update_model = validated_model != session_model
         if should_update_model:
             model_override = validated_model
+    else:
+        if isinstance(session_model, str) and session_model.strip():
+            try:
+                    model_override = await asyncio.to_thread(resolve_session_model, session_model, auth.user_id)
+            except AssertionError:
+                # Lightweight callers/tests may not initialize model dependencies;
+                # the engine will use the persisted session model directly.
+                model_override = None
+                should_update_model = False
+            except ValueError:
+                # If no fallback is configured, let the engine report its normal error.
+                model_override = None
+                should_update_model = False
+            if model_override is not None:
+                should_update_model = model_override != session_model
+    sio = get_socketio_server()
     if should_update_model:
         assert model_override is not None
         update_session_model = getattr(engine, "update_session_model", None)
         if callable(update_session_model):
             update_session_model(session_id, model_override)
+            await sio.emit(
+                "session:updated",
+                {"session_id": session_id, "model": model_override},
+                room=session_id,
+            )
 
-    sio = get_socketio_server()
     registry_token = (
         await get_registry_pat_for_user_async(
             auth.user_id,

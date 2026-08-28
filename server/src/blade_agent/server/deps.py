@@ -55,18 +55,8 @@ from .session_service_routes import (
     current_service_url_from_env,
 )
 from .workspace_assistant_store import WorkspaceAssistantSessionStore
-from .model_catalog import (
-    EffectiveModelCatalog,
-    ModelCatalogService,
-    resolve_new_session_model,
-    resolve_platform_default,
-)
-from .runtime_model_config import (
-    DEFAULT_PROVIDER_ID,
-    RuntimeModelSettings,
-    RuntimeModelSettingsStore,
-    merge_model_config,
-)
+from .model_catalog import EffectiveModelCatalog, ModelCatalogService, resolve_new_session_model, resolve_platform_default
+from .runtime_model_config import DEFAULT_PROVIDER_ID, RuntimeModelSettings, RuntimeModelSettingsStore, merge_model_config
 from .runtime_sandbox_limits import RuntimeSandboxLimitsStore
 from .sdk_authorization import SdkAuthorizationStore
 from .sentry_config import SentrySettingsStore
@@ -545,11 +535,11 @@ def init_deps(
         )
 
     engine.set_default_model_resolver(_resolve_new_session_model)
+    engine.set_session_model_resolver(resolve_session_model)
     def todo_preference_resolver(user_id: str) -> bool:
         return user_db.get_preference(user_id, "ui.hide_todo") == "true"
     engine.set_todo_preference_resolver(todo_preference_resolver)
     engine.chat_orchestrator._todo_preference_resolver = todo_preference_resolver
-    engine.set_session_model_resolver(resolve_session_model)
     if config.gateway_mode:
         logger.info("LLM 鉴权模式: gateway（使用用户 PAT）")
     else:
@@ -652,17 +642,8 @@ def resolve_session_model(model_id: str, user_id: str | None = None) -> str:
     selected = model_id.strip()
     settings, catalog = _get_effective_model_catalog(user_id)
     selected_item = catalog.get(selected)
-    selected_provider_id = (
-        selected.split("::", 1)[0]
-        if "::" in selected
-        else DEFAULT_PROVIDER_ID
-    )
-    if (
-        selected
-        and selected_item is None
-        and selected_provider_id in catalog.unavailable_provider_ids
-    ):
-        # A failed first refresh cannot prove a historical model is gone.
+    provider_id = selected.split("::", 1)[0] if "::" in selected else DEFAULT_PROVIDER_ID
+    if selected and selected_item is None and provider_id in catalog.unavailable_provider_ids:
         get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
         return selected
     if selected and selected_item is not None and selected_item.chat_available:

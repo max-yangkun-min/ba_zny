@@ -427,9 +427,7 @@ def _build_runtime_models_config(
         thinkingAvailable=any(item.thinkingAvailable for item in options),
         models=options,
         unavailableProviderIds=sorted(catalog.unavailable_provider_ids) or None,
-        unavailableModelIds=sorted(
-            item.id for item in catalog.models if not item.chat_available
-        ) or None,
+        unavailableModelIds=sorted(item.id for item in catalog.models if not item.chat_available) or None,
     )
 
 

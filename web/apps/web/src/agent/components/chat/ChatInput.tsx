@@ -67,8 +67,8 @@ import {
 import { fetchKnowledgeBases } from "../../hooks/use-registry"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
-  useModelConfig,
   usePreferredModel,
+  useModelConfig,
   useReasoningLevelPreference,
 } from "../../hooks/use-model-preferences"
 import {
@@ -1138,11 +1138,6 @@ export function ChatInput({
   } = useResolvedModel(
     resolveComposerModel(activeSessionId, activeSessionModel, explicitModelSelection),
   )
-  useEffect(() => {
-    if (!activeSessionId || !sharedModelDraft || isModelLoading) return
-    const draftIsAvailable = modelCatalog.some((model) => model.id === sharedModelDraft)
-    if (!draftIsAvailable && resolvedModel !== sharedModelDraft) clearModelDraft(activeSessionId)
-  }, [activeSessionId, sharedModelDraft, isModelLoading, modelCatalog, resolvedModel, clearModelDraft])
   const selectedModel = resolvedModel
   const { reasoningLevelPreference, setReasoningLevelPreference } =
     useReasoningLevelPreference(selectedModel)
@@ -1151,6 +1146,12 @@ export function ChatInput({
     newSessionModelSelectionRef.current = null
     setNewSessionModelSelection(null)
   }, [activeSessionId])
+  useEffect(() => {
+    if (!activeSessionId || !sharedModelDraft || isModelLoading || modelCatalog.length === 0) return
+    if (!modelCatalog.some((model) => model.id === sharedModelDraft)) {
+      clearModelDraft(activeSessionId)
+    }
+  }, [activeSessionId, sharedModelDraft, isModelLoading, modelCatalog, clearModelDraft])
   useEffect(() => {
     if (
       !activeSessionId ||
@@ -2094,7 +2095,14 @@ export function ChatInput({
       try {
         accepted = await onSend(nextPayload, {
           targetSessionId: uploadTargetSessionId,
-          model: activeSessionId && !latestSharedModelDraft ? null : submitModel,
+          model:
+            activeSessionId && !latestSharedModelDraft
+              ? null
+              : activeSessionId &&
+                  latestSharedModelDraft &&
+                  !modelCatalog.some((model) => model.id === latestSharedModelDraft)
+                ? selectedModel
+                : submitModel,
           thinkingOverride:
             thinkingAvailable && selectedReasoningLevel ? true : undefined,
           reasoningLevel:
