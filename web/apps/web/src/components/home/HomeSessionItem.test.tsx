@@ -39,12 +39,12 @@ function baseSession(overrides: Partial<SessionInfo>): SessionInfo {
   }
 }
 
-function render(session: SessionInfo) {
+function render(session: SessionInfo, isActive = false) {
   act(() => {
     root.render(
       <HomeSessionItem
         session={session}
-        isActive={false}
+        isActive={isActive}
         isEditing={false}
         titleDraft=""
         titleSaving={false}
@@ -115,10 +115,32 @@ describe("HomeSessionItem", () => {
     expect(container.querySelector(".animate-spin")).toBeNull()
   })
 
-  it("置顶会话优先显示置顶图标，即使正在 running", () => {
+  it("置顶会话仍显示 running 状态图标，不被置顶标记覆盖", () => {
     render(baseSession({ status: "running", intent: "", is_pinned: true }))
 
-    expect(container.querySelector(".animate-spin")).toBeNull()
-    expect(container.querySelector("svg.fill-\\[hsl\\(var\\(--primary\\)\\)\\]")).not.toBeNull()
+    expect(container.querySelector(".animate-spin")).not.toBeNull()
+    const svgClasses = Array.from(container.querySelectorAll("svg"), (svg) => svg.getAttribute("class") ?? "")
+    expect(svgClasses.some((className) => className.includes("fill-[hsl(var(--primary))"))).toBe(false)
+  })
+
+  it("置顶会话仍显示等待输入状态图标", () => {
+    render(baseSession({ status: "waiting_for_input", intent: "季度报告", is_pinned: true }))
+
+    const svgClasses = Array.from(container.querySelectorAll("svg"), (svg) => svg.getAttribute("class") ?? "")
+    expect(svgClasses.some((className) => className.includes("swf-warning"))).toBe(true)
+  })
+
+  it("置顶普通会话仍显示普通会话图标", () => {
+    render(baseSession({ status: "completed", intent: "季度报告", is_pinned: true }))
+
+    const svgClasses = Array.from(container.querySelectorAll("svg"), (svg) => svg.getAttribute("class") ?? "")
+    expect(svgClasses.some((className) => className.includes("muted-foreground"))).toBe(true)
+  })
+
+  it("当前置顶会话额外显示置顶标记，但不覆盖状态图标", () => {
+    render(baseSession({ status: "running", intent: "季度报告", is_pinned: true }), true)
+
+    expect(container.querySelector(".animate-spin")).not.toBeNull()
+    expect(container.querySelector('[aria-label="已置顶"]')).not.toBeNull()
   })
 })

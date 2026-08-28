@@ -171,13 +171,7 @@ export function HomeSessionItem({
       ) : (
         <div className="relative flex min-w-0 items-center gap-1">
           <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left">
-            {isPinned ? (
-              <Pin
-                size={14}
-                className="motion-confirm-pop shrink-0 fill-[hsl(var(--primary))] text-[hsl(var(--primary))]"
-                aria-hidden="true"
-              />
-            ) : isWaitingForInput ? (
+            {isWaitingForInput ? (
               <MessageCircleMore
                 size={15}
                 strokeWidth={1.7}
@@ -197,6 +191,13 @@ export function HomeSessionItem({
                 aria-hidden="true"
               />
             )}
+            {isPinned && isActive ? (
+              <Pin
+                size={12}
+                className="shrink-0 fill-[hsl(var(--primary))] text-[hsl(var(--primary))]"
+                aria-label="已置顶"
+              />
+            ) : null}
             <span
               className={`min-w-0 flex-1 truncate font-medium leading-snug ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
             >
