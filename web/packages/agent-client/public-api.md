@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 161 个公开声明。
+共 162 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -89,7 +89,7 @@ sessionUpdated: { intent?: string; status?: SessionStatus; model?: string | null
 taskListUpdated: { tasks: unknown[]; }
 toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
 toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; }
-toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; }
+toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
 workspaceChanged: { filePath?: string; }
 ```
 
@@ -1098,6 +1098,12 @@ memoryEnabled: boolean | undefined
 model: string | undefined
 ```
 
+## `SessionConnectOptions` (interface)
+
+```ts
+setup: ((session: AgentSession) => void) | undefined
+```
+
 ## `SessionContextStats` (interface)
 
 ```ts
@@ -1168,7 +1174,7 @@ tools_tokens: number | null | undefined
 ## `SessionHub` (class)
 
 ```ts
-connect: (sessionId: string) => Promise<AgentSession>
+connect: (sessionId: string, options?: SessionConnectOptions) => Promise<AgentSession>
 disconnect: () => void
 disposeAll: () => void
 getConnection: () => ConnectionStatus

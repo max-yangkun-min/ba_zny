@@ -1,6 +1,7 @@
 @import "../../../web/apps/web/src/agent/style.css";
 @source "./**/*.{ts,tsx}";
 @source "../../../web/apps/web/src/agent";
+@source "../../../web/packages/agent-react/src";
 
 html,
 body,

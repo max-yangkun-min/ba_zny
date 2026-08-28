@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react"
-import type { ChatMessage } from "@blade-hq/agent-client"
+import type { ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
 import { describe, expect, it } from "vitest"
 import { AssistantTurnBlock } from "../src/components/AssistantTurnBlock"
 
@@ -617,5 +617,96 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
       "false",
     )
+  })
+
+  it("纯 LLM 的同名 update_plan 工具仍交给自定义 renderer", () => {
+    const renderer = vi.fn(() => <div>自定义进度工具结果</div>)
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            status: "streaming",
+            tool_calls: [
+              {
+                id: "llm-update-plan",
+                name: "update_plan",
+                arguments: JSON.stringify({ custom: true }),
+                status: "done",
+              },
+            ],
+          },
+        ]}
+        isStreaming
+        toolCallRenderer={renderer}
+      />,
+    )
+
+    expect(screen.getByText("自定义进度工具结果")).toBeTruthy()
+    expect(renderer).toHaveBeenCalledWith(expect.objectContaining({ id: "llm-update-plan" }))
+  })
+
+  it("任务面板只隐藏能成功表达的 update_plan，失败和非法参数仍显示在执行过程", () => {
+    const renderer = vi.fn((toolCall: ToolCallInfo) => <div>{toolCall.id}</div>)
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            status: "completed",
+            tool_calls: [
+              {
+                id: "valid-plan",
+                name: "update_plan",
+                arguments: '{"plan":[{"step":"完成验证","status":"completed"}]}',
+                status: "done",
+              },
+              {
+                id: "failed-plan",
+                name: "update_plan",
+                arguments: '{"plan":[]}',
+                result: "Invalid plan",
+                status: "error",
+              },
+              {
+                id: "malformed-plan",
+                name: "update_plan",
+                arguments: '{"unexpected":true}',
+                status: "done",
+              },
+              {
+                id: "stale-pending-plan",
+                name: "update_plan",
+                arguments: '{"plan":[{"step":"未完成尝试","status":"pending"}]}',
+                status: "pending",
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "",
+            status: "streaming",
+            tool_calls: [
+              {
+                id: "live-pending-plan",
+                name: "update_plan",
+                arguments: '{"plan":[{"step":"正在更新","status":"pending"}]}',
+                status: "pending",
+              },
+            ],
+          },
+        ]}
+        hidePlanUpdateTools
+        toolCallRenderer={renderer}
+      />,
+    )
+
+    expect(screen.queryByText("valid-plan")).toBeNull()
+    expect(screen.getByText("failed-plan")).toBeTruthy()
+    expect(screen.getByText("malformed-plan")).toBeTruthy()
+    expect(screen.getByText("stale-pending-plan")).toBeTruthy()
+    expect(screen.queryByText("live-pending-plan")).toBeNull()
   })
 })

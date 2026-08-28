@@ -14,6 +14,7 @@ import { MessageList } from "./MessageList"
 import type { ToolCallRenderer } from "./ToolCallBlock"
 import type { FollowupInteractionEvent } from "./PostChatFollowupBlock"
 import type { ResultFeedback } from "@blade-hq/agent-client"
+import { CurrentPlanPanel } from "./PlanUpdateBlock"
 
 export interface ChatViewClassNames {
   root?: string
@@ -74,6 +75,10 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   onResultFeedbackSaved?: (feedback: ResultFeedback) => void
   /** 输入框上方的内部区域（纯 LLM 模式的高级设置用）。不传时不渲染任何节点。 */
   beforeInput?: ReactNode
+  /** 仅 Agent 模式启用 Blade 的 update_plan 面板。 */
+  showPlanUpdates?: boolean
+  /** 仅实时成功的 update_plan 递增；历史 hydration 不得改变。 */
+  planRevealRevision?: number
   /** 连接状态条下方的横幅（回放模式条用）。不传时不渲染任何节点。 */
   banner?: ReactNode
 }
@@ -110,6 +115,8 @@ export function ChatSurface({
   onResultFeedbackSaved,
   onFollowupInteraction,
   beforeInput,
+  showPlanUpdates = false,
+  planRevealRevision = 0,
   banner,
 }: ChatSurfaceProps) {
   return (
@@ -142,6 +149,7 @@ export function ChatSurface({
         askAnswers={askAnswers}
         onAnswer={onAnswer}
         toolCallRenderer={renderers?.toolCall}
+        hidePlanUpdateTools={showPlanUpdates}
         emptyState={slots?.emptyState}
         className={classNames?.messageList}
         sessionId={sessionId}
@@ -150,6 +158,15 @@ export function ChatSurface({
         onResultFeedbackSaved={onResultFeedbackSaved}
         onFollowupInteraction={onFollowupInteraction}
       />
+      {showPlanUpdates ? (
+        <CurrentPlanPanel
+          messages={messages}
+          running={isStreaming}
+          revealRevision={planRevealRevision}
+          sessionId={sessionId}
+          className="border-t border-[hsl(var(--border))]"
+        />
+      ) : null}
       {beforeInput}
       <ChatInput
         value={inputText}

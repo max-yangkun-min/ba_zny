@@ -418,6 +418,11 @@ assert.match(
   "React sidepanel stylesheet should tell Tailwind to scan extension and first-party agent UI source files",
 );
 assert.match(
+  await readFile(path.join(extensionDir, "src/sidepanel/sidepanel-app.css"), "utf8"),
+  /@source "\.\.\/\.\.\/\.\.\/web\/packages\/agent-react\/src"/,
+  "React sidepanel stylesheet should tell Tailwind to scan shared agent-react source files",
+);
+assert.match(
   sidepanelChatAdapterTs,
   /createBrowserExtensionSession[\s\S]*BLADE_SESSION_SOURCE[\s\S]*browser_extension/s,
   "extension chat adapter should create BA sessions marked as browser_extension",

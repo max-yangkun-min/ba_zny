@@ -3,6 +3,7 @@
 @import "../design-tokens.css";
 @plugin "@tailwindcss/typography";
 @source "./**/*.{ts,tsx}";
+@source "../../../../packages/agent-react/src";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

@@ -21,6 +21,7 @@ export { SDK_NAME, SDK_VERSION } from "./version"
 export { AgentSession } from "./session/agent-session"
 export type { AttachAppOptions, SendOptions } from "./session/agent-session"
 export { SessionHub } from "./session/hub"
+export type { SessionConnectOptions } from "./session/hub"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
 export { SessionSetupError } from "./session/definition"
 export type {

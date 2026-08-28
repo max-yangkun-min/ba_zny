@@ -32,6 +32,7 @@ import { useTaskStore } from "../stores/task-store"
 import { useUiBridgeStore } from "../stores/ui-bridge-store"
 import { type PreviewTarget, useUiStore } from "../stores/ui-store"
 import { agentSocket, setAgentSocket } from "./socket-state"
+import { isPlanUpdateTool, parsePlanUpdate } from "../components/chat/PlanUpdateBlock"
 
 type QueryClientLike = {
   invalidateQueries: (
@@ -598,12 +599,16 @@ export class AgentSocket {
   private readonly pendingReplayModes = new Map<string, string | undefined>()
   private readonly pendingReplayKbIds = new Map<string, number[] | undefined>()
   private readonly oomNotifiedKeys = new Set<string>()
+  private readonly finishedPlanToolCalls = new Set<string>()
   private readonly browserRevealedToolCalls = new Set<string>()
   private readonly computerMirrorRevealedToolCalls = new Set<string>()
   private readonly pendingTurnPatches = new Map<string, Map<string, SessionPatchEnvelope>>()
   private readonly joinedSessions = new Map<string, boolean>()
   private readonly requestedJoins = new Set<string>()
   private readonly pendingJoins = new Map<string, Promise<void>>()
+  private readonly pendingInitialBaselines = new Map<string, Promise<void>>()
+  /** 断线后等待重新订阅应答的会话；服务端在应答前发送的 replay 不算实时更新。 */
+  private readonly reconnectingSessions = new Set<string>()
   private readonly recentChatEndAt = new Map<string, number>()
   private readonly pendingChatRequestIds = new Map<string, string>()
   private readonly boardProjectRefCounts = new Map<number, number>()
@@ -785,9 +790,15 @@ export class AgentSocket {
       applyTurn(sessionId, data)
     })
 
-    s.on("turn:events", (data: { session_id?: string; events: RawEvent[] }) => {
+    s.on("turn:events", (data: {
+      session_id?: string
+      events: RawEvent[]
+      replayed?: boolean
+    }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId || !data.events?.length) return
+      const isReconnectReplay =
+        data.replayed === true && this.reconnectingSessions.has(sessionId)
       trackStartedRuns(sessionId, data.events)
       trackPersistedMessages(sessionId, data.events)
       trackTerminalRuns(sessionId, data.events)
@@ -844,7 +855,7 @@ export class AgentSocket {
           if (mode === "planning" || mode === "executing") {
             useSessionStore.getState().setMode(sessionId, mode)
           }
-          this._applyProjectionSideEffects(sessionId, update.turn)
+          this._applyProjectionSideEffects(sessionId, update.turn, isReconnectReplay)
         } else if (update.kind === "workspace_changed") {
           notifyWorkspaceFilesChanged(sessionId, undefined, update.workspacePath)
           if (update.workspacePath) {
@@ -1293,6 +1304,14 @@ export class AgentSocket {
     })
 
     this.socket.on("disconnect", (reason: string) => {
+      if (this.subscribedSession) {
+        this.reconnectingSessions.add(this.subscribedSession)
+      }
+      // 旧 sid 的 room 持有已经失效；立即清掉可让显式重试与自动 connect
+      // 走同一条重新订阅路径，也避免把旧 join 误当成仍然有效。
+      this.joinedSessions.clear()
+      this.requestedJoins.clear()
+      this.pendingJoins.clear()
       useConnectionStore.getState().markDisconnected()
       console.log("[agent-socket] disconnected:", reason)
     })
@@ -1304,7 +1323,11 @@ export class AgentSocket {
     })
   }
 
-  private _applyProjectionSideEffects(sessionId: string, turn: TurnProjection) {
+  private _applyProjectionSideEffects(
+    sessionId: string,
+    turn: TurnProjection,
+    suppressPlanReveal = false,
+  ) {
     for (const block of turn.blocks) {
       if (block.type === "tool_result" && isOomResult(block.content)) {
         this._notifySandboxOom(sessionId, block.tool_call_id ?? turn.id)
@@ -1446,6 +1469,19 @@ export class AgentSocket {
     }
 
     for (const toolCall of turn.tool_calls) {
+      const planDeliveryKey = `${sessionId}:${toolCall.id}`
+      if (
+        (turn.loop_id || "root") === "root" &&
+        toolCall.status === "done" &&
+        !this.finishedPlanToolCalls.has(planDeliveryKey) &&
+        isPlanUpdateTool({ name: toolCall.tool_name }) &&
+        parsePlanUpdate(toolCall.arguments)
+      ) {
+        this.finishedPlanToolCalls.add(planDeliveryKey)
+        if (!suppressPlanReveal) {
+          useChatStore.getState().markPlanUpdatedLive(sessionId)
+        }
+      }
       if (toolCall.status === "done" || toolCall.status === "error") {
         if (isOomResult(toolCall.result)) {
           this._notifySandboxOom(sessionId, toolCall.id)
@@ -1594,6 +1630,21 @@ export class AgentSocket {
     }
   }
 
+  private _seedFinishedPlanToolCalls(sessionId: string, turns: TurnProjection[]) {
+    for (const turn of turns) {
+      for (const toolCall of turn.tool_calls) {
+        if (
+          (turn.loop_id || "root") === "root" &&
+          toolCall.status === "done" &&
+          isPlanUpdateTool({ name: toolCall.tool_name }) &&
+          parsePlanUpdate(toolCall.arguments)
+        ) {
+          this.finishedPlanToolCalls.add(`${sessionId}:${toolCall.id}`)
+        }
+      }
+    }
+  }
+
   private async _syncIdleSessionStatus(sessionId: string) {
     try {
       const session = await this.client.sessions.getSession(sessionId)
@@ -1657,6 +1708,8 @@ export class AgentSocket {
       this.requestedJoins.delete(previousSessionId)
       this.joinedSessions.delete(previousSessionId)
       this.pendingJoins.delete(previousSessionId)
+      this.pendingInitialBaselines.delete(previousSessionId)
+      this.reconnectingSessions.delete(previousSessionId)
     }
     if (!isSameSession) {
       // 延迟切换只保护当前回复；换会话后新订阅应直接使用用户最新选择。
@@ -1670,11 +1723,41 @@ export class AgentSocket {
       useUiStore.getState().clearArtifacts()
       useCardStateStore.getState().clearAllStates()
       this.projectionBuilder.reset()
+      this.reconnectingSessions.delete(sessionId)
     }
     if (this.joinedSessions.get(sessionId) === this.streamTokens) {
       void this.refreshRunningState(sessionId).catch(() => undefined)
+      return
     }
-    void this._ensureJoined(sessionId)
+    if (this.reconnectingSessions.has(sessionId)) {
+      void this._ensureJoined(sessionId)
+      return
+    }
+    void this._ensureInitialJoined(sessionId)
+  }
+
+  /** 首次 full 订阅前先取得权威历史并建立计划基线。重连不走这里，而是先
+   *  重新入房间再补数，避免制造新的断线窗口。 */
+  private _ensureInitialJoined(sessionId: string): Promise<void> {
+    const pending = this.pendingInitialBaselines.get(sessionId)
+    if (pending) return pending
+
+    const prepare = async () => {
+      const sessionState = useSessionStore.getState()
+      let existingTurns = useChatStore.getState().turns[sessionId]
+      if (!existingTurns?.length && !sessionState.isFreshSession(sessionId)) {
+        await this._syncSessionTurnsFromHistory(sessionId)
+        existingTurns = useChatStore.getState().turns[sessionId]
+      }
+      if (this.subscribedSession !== sessionId) return
+      if (existingTurns?.length) this._seedFinishedPlanToolCalls(sessionId, existingTurns)
+      await this._ensureJoined(sessionId)
+    }
+    const initialJoin = prepare().finally(() => {
+      this.pendingInitialBaselines.delete(sessionId)
+    })
+    this.pendingInitialBaselines.set(sessionId, initialJoin)
+    return initialJoin
   }
 
   subscribeAgentBoardProject(projectId: string | number) {
@@ -1742,6 +1825,8 @@ export class AgentSocket {
       this.requestedJoins.delete(previousSessionId)
       this.joinedSessions.delete(previousSessionId)
       this.pendingJoins.delete(previousSessionId)
+      this.pendingInitialBaselines.delete(previousSessionId)
+      this.reconnectingSessions.delete(previousSessionId)
     }
     this.streamTokens = this.desiredStreamTokens
     this.previewArtifactsByToolCall.clear()
@@ -1799,6 +1884,7 @@ export class AgentSocket {
             reject(new Error(response.message || "Session subscription failed"))
             return
           }
+          this.reconnectingSessions.delete(sessionId)
           if (this.requestedJoins.has(sessionId)) {
             this.joinedSessions.set(sessionId, requestedStreamTokens)
           }

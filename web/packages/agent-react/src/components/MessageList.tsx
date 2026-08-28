@@ -79,6 +79,7 @@ interface Props {
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   toolCallRenderer?: ToolCallRenderer
+  hidePlanUpdateTools?: boolean
   emptyState?: ReactNode
   className?: string
   /** 会话 id；传给助手消息的统一上下文。 */
@@ -102,6 +103,7 @@ export function MessageList({
   askAnswers,
   onAnswer,
   toolCallRenderer,
+  hidePlanUpdateTools = false,
   emptyState,
   className,
   sessionId,
@@ -263,6 +265,7 @@ export function MessageList({
                               onAnswer={onAnswer}
                               sessionStatus={sessionStatus}
                               toolCallRenderer={toolCallRenderer}
+                              hidePlanUpdateTools={hidePlanUpdateTools}
                               sessionId={sessionId}
                             />
                             {blockFeedback && !hasActiveFollowup ? (

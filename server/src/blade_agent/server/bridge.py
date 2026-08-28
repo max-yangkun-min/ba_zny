@@ -803,7 +803,9 @@ class SocketBridge(EventHandler):
             if room == shared_viewer_room(self.session_id):
                 replay_events = self._viewer_safe_events(replay_events)
             for event_payload, _ in self._raw_event_frames(replay_events):
-                await self.sio.emit("turn:events", event_payload, to=sid)
+                await self.sio.emit(
+                    "turn:events", {**event_payload, "replayed": True}, to=sid
+                )
             await self.sio.enter_room(sid, room)
             if stream_tokens:
                 await self.sio.enter_room(sid, overlay_room)

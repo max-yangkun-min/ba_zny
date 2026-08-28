@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@blade-hq/agent-client": "workspace:*",
+    "@blade-hq/agent-react": "workspace:*",
     "@tanstack/react-query": "^5.95.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

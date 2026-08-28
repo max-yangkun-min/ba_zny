@@ -12,6 +12,7 @@ import { useAgentSession } from "../hooks/use-agent-session"
 import { useReplay } from "../hooks/use-replay"
 import { ReplayBar } from "./ReplayBar"
 import { ReplayMismatchPrompt } from "./ReplayMismatchPrompt"
+import { isPlanUpdateTool, parsePlanUpdate } from "./PlanUpdateBlock"
 import { cn } from "../lib/utils"
 import { ChatSurface, themeAttr, type ChatPresentationProps } from "./ChatSurface"
 import type { FollowupInteractionEvent } from "./PostChatFollowupBlock"
@@ -119,9 +120,31 @@ function ChatSessionView({
   onUnauthorized,
 }: AgentChatProps & { onUnauthorized: () => void }) {
   const client = useBladeClient()
+  const [planRevealRevisions, setPlanRevealRevisions] = useState(
+    () => new Map<string, number>(),
+  )
+  const handleSessionConnected = useCallback((connectedSession: AgentSession) => {
+    return connectedSession.on("toolResult", ({ toolCall, turn, source }) => {
+      if (
+        source === "reconnect_replay" ||
+        (turn.loop_id || "root") !== "root" ||
+        toolCall.status !== "done" ||
+        !isPlanUpdateTool(toolCall) ||
+        !parsePlanUpdate(toolCall.arguments)
+      ) {
+        return
+      }
+      setPlanRevealRevisions((current) => {
+        const next = new Map(current)
+        next.set(connectedSession.sessionId, (current.get(connectedSession.sessionId) ?? 0) + 1)
+        return next
+      })
+    })
+  }, [])
   const { session, state, error } = useAgentSession(sessionId, {
     createOptions,
     onSessionCreated,
+    onSessionConnected: handleSessionConnected,
   })
   // 开箱即用的聊天界面自带回放处理：不接的话，用它打开回放会话就是个普通聊天
   // ——看不出在回放、退不出去，说错话还会走"无人监听"兜底静默转成真实运行。
@@ -209,6 +232,9 @@ function ChatSessionView({
   }, [session, commands])
 
   const isStreaming = state?.isStreaming ?? false
+  const planRevealRevision = resolvedSessionId
+    ? (planRevealRevisions.get(resolvedSessionId) ?? 0)
+    : 0
   const isStopping = stopRequested && isStreaming
   const connectError =
     error && !isUnauthorizedError(error)
@@ -254,6 +280,8 @@ function ChatSessionView({
       resultFeedbackByEntry={resultFeedbackByEntry}
       onResultFeedbackSaved={handleResultFeedbackSaved}
       isStreaming={isStreaming}
+      showPlanUpdates
+      planRevealRevision={planRevealRevision}
       isStopping={isStopping}
       inputText={inputText}
       onInputChange={setInputText}

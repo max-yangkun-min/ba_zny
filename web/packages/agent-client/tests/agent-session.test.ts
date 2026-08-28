@@ -22,6 +22,8 @@ class FakeSocket {
   }
   ackErrors: Record<string, Error | undefined> = {}
   beforeAck: ((event: string, data: unknown) => void) | null = null
+  deferAcks = false
+  private pendingAcks: Array<() => void> = []
 
   private handlers = new Map<string, Set<AnyHandler>>()
   readonly io = {
@@ -59,7 +61,9 @@ class FakeSocket {
         this.emitted.push({ event, data })
         this.beforeAck?.(event, data)
         const response = this.ackResponses[event] ?? {}
-        queueMicrotask(() => cb(this.ackErrors[event] ?? null, response))
+        const respond = () => queueMicrotask(() => cb(this.ackErrors[event] ?? null, response))
+        if (this.deferAcks) this.pendingAcks.push(respond)
+        else respond()
       },
     }
   }
@@ -81,6 +85,10 @@ class FakeSocket {
 
   emittedEvents(name: string) {
     return this.emitted.filter((entry) => entry.event === name)
+  }
+
+  flushNextAck(): void {
+    this.pendingAcks.shift()?.()
   }
 }
 
@@ -289,6 +297,229 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
+  it("重连历史补数不派发 toolResult，后续实时工具结果才派发", async () => {
+    const socket = new FakeSocket()
+    const planArguments = (step: string) =>
+      JSON.stringify({ plan: [{ step, status: "in_progress" }] })
+    const planTurn = (id: string, sequence: number, step: string) =>
+      makeTurn({
+        turn_id: id,
+        sequence,
+        tool_calls: [
+          {
+            id: `${id}-plan`,
+            tool_name: "update_plan",
+            display_name: "更新任务进度",
+            arguments: planArguments(step),
+            result: "Plan updated",
+            status: "done",
+          },
+        ],
+      })
+    let history: TurnProjection[] = []
+    const client = {
+      socket: () => socket,
+      sessions: {
+        getSessionTurns: vi.fn(async () => history),
+        getSession: vi.fn(async () => ({ replay_state: null })),
+      },
+    } as unknown as BladeClient
+    const session = await new SessionHub(client).connect("s1")
+    const results: string[] = []
+    session.on("toolResult", ({ toolCall }) => results.push(toolCall.id))
+
+    history = [planTurn("missed", 1, "断线期间完成")]
+    socket.ackResponses["session:subscribe"] = { ok: true, is_running: true }
+    socket.fire("disconnect")
+    socket.fire("connect")
+
+    await vi.waitFor(() =>
+      expect(session.getState().messages.at(-1)?.tool_calls?.[0]?.id).toBe("missed-plan"),
+    )
+    expect(session.getState().isStreaming).toBe(true)
+    expect(results).toEqual([])
+
+    socket.fire("turn:end", {
+      ...planTurn("live", 2, "重连后的实时更新"),
+      session_id: "s1",
+    })
+    expect(results).toEqual(["live-plan"])
+  })
+
+  it("重连加入房间后的 REST 结果不会吞掉在途的实时 toolResult", async () => {
+    const socket = new FakeSocket()
+    const planTurn = makeTurn({
+      turn_id: "live-during-reconnect",
+      sequence: 1,
+      tool_calls: [
+        {
+          id: "live-during-reconnect-plan",
+          tool_name: "update_plan",
+          display_name: "更新任务进度",
+          arguments: JSON.stringify({
+            plan: [{ step: "重连期间的实时更新", status: "in_progress" }],
+          }),
+          result: "Plan updated",
+          status: "done",
+        },
+      ],
+    })
+    let resolveReconnectHistory!: (turns: TurnProjection[]) => void
+    let reconnecting = false
+    const getSessionTurns = vi.fn(async () => {
+      if (!reconnecting) return []
+      return new Promise<TurnProjection[]>((resolve) => {
+        resolveReconnectHistory = resolve
+      })
+    })
+    const client = {
+      socket: () => socket,
+      sessions: {
+        getSessionTurns,
+        getSession: vi.fn(async () => ({ replay_state: null })),
+      },
+    } as unknown as BladeClient
+    const session = await new SessionHub(client).connect("s1")
+    const results: Array<{ id: string; source: string }> = []
+    session.on("toolResult", ({ toolCall, source }) => {
+      results.push({ id: toolCall.id, source })
+    })
+
+    reconnecting = true
+    socket.fire("disconnect")
+    socket.fire("connect")
+    await vi.waitFor(() => expect(getSessionTurns).toHaveBeenCalledTimes(2))
+    resolveReconnectHistory([planTurn])
+    await vi.waitFor(() =>
+      expect(session.getState().messages.at(-1)?.tool_calls?.[0]?.id).toBe(
+        "live-during-reconnect-plan",
+      ),
+    )
+    expect(results).toEqual([])
+
+    socket.fire("turn:end", { ...planTurn, session_id: "s1" })
+    expect(results).toEqual([
+      { id: "live-during-reconnect-plan", source: "live" },
+    ])
+  })
+
+  it("区分首次订阅与重连回放，重连后的实时结果仍标记为 live", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const rawPlanEvents = (id: string) => [
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: `${id}-turn` } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id,
+          function: { name: "update_plan", arguments: '{"plan":[]}' },
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: { loop_name: "root", tool_call_id: id, content: "Plan updated" },
+      },
+    ]
+    socket.beforeAck = (event) => {
+      if (event !== "session:subscribe") return
+      socket.fire("turn:events", {
+        session_id: "s1",
+        events: rawPlanEvents("bootstrap-plan"),
+        replayed: true,
+      })
+    }
+    const results: Array<{ id: string; source: string }> = []
+    const session = await hub.connect("s1", {
+      setup: (connected) => {
+        connected.on("toolResult", ({ toolCall, source }) => {
+          results.push({ id: toolCall.id, source })
+        })
+      },
+    })
+
+    socket.beforeAck = (event) => {
+      if (event !== "session:subscribe") return
+      socket.fire("turn:events", {
+        session_id: "s1",
+        events: rawPlanEvents("reconnect-plan"),
+        replayed: true,
+      })
+    }
+    socket.fire("disconnect")
+    socket.fire("connect")
+    await vi.waitFor(() =>
+      expect(results).toContainEqual({ id: "reconnect-plan", source: "reconnect_replay" }),
+    )
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: rawPlanEvents("live-plan"),
+    })
+    expect(results).toEqual([
+      { id: "bootstrap-plan", source: "bootstrap_replay" },
+      { id: "reconnect-plan", source: "reconnect_replay" },
+      { id: "live-plan", source: "live" },
+    ])
+    expect(session.getState().messages.at(-1)?.tool_calls?.[0]?.id).toBe("live-plan")
+  })
+
+  it("连续重连会串行订阅且各自保持 reconnect replay 来源", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const rawPlanEvents = (id: string) => [
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: `${id}-turn` } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id,
+          function: { name: "update_plan", arguments: '{"plan":[]}' },
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: { loop_name: "root", tool_call_id: id, content: "Plan updated" },
+      },
+    ]
+    const results: Array<{ id: string; source: string }> = []
+    session.on("toolResult", ({ toolCall, source }) => {
+      results.push({ id: toolCall.id, source })
+    })
+    const subscriptionsBefore = socket.emittedEvents("session:subscribe").length
+    socket.deferAcks = true
+
+    const first = session._rejoinAfterReconnect()
+    await vi.waitFor(() =>
+      expect(socket.emittedEvents("session:subscribe")).toHaveLength(subscriptionsBefore + 1),
+    )
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: rawPlanEvents("first-reconnect-plan"),
+      replayed: true,
+    })
+    const second = session._rejoinAfterReconnect()
+    await Promise.resolve()
+    expect(socket.emittedEvents("session:subscribe")).toHaveLength(subscriptionsBefore + 1)
+
+    socket.flushNextAck()
+    await vi.waitFor(() =>
+      expect(socket.emittedEvents("session:subscribe")).toHaveLength(subscriptionsBefore + 2),
+    )
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: rawPlanEvents("second-reconnect-plan"),
+      replayed: true,
+    })
+    socket.flushNextAck()
+    await Promise.all([first, second])
+
+    expect(results).toEqual([
+      { id: "first-reconnect-plan", source: "reconnect_replay" },
+      { id: "second-reconnect-plan", source: "reconnect_replay" },
+    ])
+  })
+
   it("并发连接同一会话时等待同一次 bootstrap，不提前返回半初始化实例", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
@@ -301,6 +532,101 @@ describe("AgentSession + SessionHub", () => {
     expect(secondSession).toBe(firstSession)
     expect(client.sessions.getSessionTurns).toHaveBeenCalledTimes(1)
     expect(socket.emittedEvents("session:subscribe")).toHaveLength(1)
+  })
+
+  it("在 bootstrap 开始前安装监听，不漏掉订阅应答前的实时工具结果", async () => {
+    const socket = new FakeSocket()
+    const received: string[] = []
+    socket.beforeAck = (event) => {
+      if (event !== "session:subscribe") return
+      socket.fire("turn:end", {
+        ...makeTurn({
+          turn_id: "live-turn",
+          sequence: 1,
+          tool_calls: [
+            {
+              id: "live-plan",
+              tool_name: "update_plan",
+              display_name: "更新任务进度",
+              arguments: '{"plan":[]}',
+              result: "Plan updated",
+              status: "done",
+            },
+          ],
+        }),
+        session_id: "s1",
+      })
+    }
+
+    await new SessionHub(makeClient(socket)).connect("s1", {
+      setup: (session) => {
+        session.on("toolResult", ({ toolCall }) => received.push(toolCall.id))
+      },
+    })
+
+    expect(received).toEqual(["live-plan"])
+  })
+
+  it("REST 历史已包含的工具结果不会被紧随其后的订阅回放重复投递", async () => {
+    const socket = new FakeSocket()
+    const historicalPlan = makeTurn({
+      turn_id: "historical-plan-turn",
+      sequence: 1,
+      tool_calls: [
+        {
+          id: "historical-plan",
+          tool_name: "update_plan",
+          display_name: "更新任务进度",
+          arguments: '{"plan":[]}',
+          result: "Plan updated",
+          status: "done",
+        },
+      ],
+    })
+    socket.beforeAck = (event) => {
+      if (event !== "session:subscribe") return
+      socket.fire("turn:end", { ...historicalPlan, session_id: "s1" })
+    }
+    const received: string[] = []
+
+    await new SessionHub(makeClient(socket, { s1: [historicalPlan] })).connect("s1", {
+      setup: (session) => {
+        session.on("toolResult", ({ toolCall }) => received.push(toolCall.id))
+      },
+    })
+
+    expect(received).toEqual([])
+  })
+
+  it("复用 bootstrap 中的会话时，每个持有方都能独立安装监听", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const setups: string[] = []
+
+    const first = hub.connect("s1", { setup: () => setups.push("first") })
+    const second = hub.connect("s1", { setup: () => setups.push("second") })
+    const [firstSession, secondSession] = await Promise.all([first, second])
+
+    expect(secondSession).toBe(firstSession)
+    expect(setups).toEqual(["first", "second"])
+  })
+
+  it("复用会话的 setup 失败时只归还本次持有，不释放其它使用方", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const first = await hub.connect("s1")
+
+    await expect(
+      hub.connect("s1", {
+        setup: () => {
+          throw new Error("监听安装失败")
+        },
+      }),
+    ).rejects.toThrow("监听安装失败")
+
+    expect(first.isDisposed).toBe(false)
+    expect(hub.peek("s1")).toBe(first)
+    expect(socket.emittedEvents("session:unsubscribe")).toHaveLength(0)
   })
 
   it("连两次同一会话只归还一次时不退订，仍能收到服务端事件", async () => {

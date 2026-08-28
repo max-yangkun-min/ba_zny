@@ -19,6 +19,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   multi_edit: "MultiEdit",
   read: "Read",
   read_skill: "ReadSkill",
+  update_plan: "UpdatePlan",
   web_fetch: "WebFetch",
   web_search: "WebSearch",
   write: "Write",

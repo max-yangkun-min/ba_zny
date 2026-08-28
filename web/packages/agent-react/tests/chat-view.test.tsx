@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { AgentSession, type ResultFeedbackReason } from "@blade-hq/agent-client"
 import { ChatView } from "../src/components/ChatView"
+import { BladeProvider } from "../src/context"
 import { resolveAskQuestionState, ToolCallBlock } from "../src/components/ToolCallBlock"
 import { makeFakeClient, makeTurn, renderWithClient } from "./helpers"
 
@@ -43,6 +44,181 @@ describe("ChatView", () => {
     await waitFor(() => {
       expect(screen.getByText("开始对话")).toBeTruthy()
     })
+  })
+
+  it("在输入框上方展示历史任务进度并保持默认收起", async () => {
+    const argumentsJson = JSON.stringify({
+      plan: [{ step: "同步 SDK 任务进度", status: "in_progress" }],
+    })
+    const client = makeFakeClient({
+      turns: [
+        makeTurn({
+          role: "assistant",
+          blocks: [{ type: "tool_use", content: argumentsJson, tool_call_id: "plan-1" }],
+          tool_calls: [
+            {
+              id: "plan-1",
+              tool_name: "update_plan",
+              display_name: "更新任务进度",
+              arguments: argumentsJson,
+              status: "done",
+            },
+          ],
+        }),
+      ],
+    })
+    renderWithClient(<ChatView sessionId="s1" />, client)
+
+    await waitFor(() => expect(screen.getByRole("button", { expanded: false })).toBeTruthy())
+    expect(screen.getAllByText("同步 SDK 任务进度")).toHaveLength(2)
+    expect(screen.queryByText("UpdatePlan")).toBeNull()
+  })
+
+  it("实时成功的 update_plan 会显式触发任务进度展开", async () => {
+    let session: AgentSession | null = null
+    const client = makeFakeClient({ turns: [] })
+    renderWithClient(
+      <ChatView sessionId="s1" onSessionReady={(ready) => { session = ready }} />,
+      client,
+    )
+    await waitFor(() => expect(session).not.toBeNull())
+    const argumentsJson = JSON.stringify({
+      plan: [{ step: "实时同步任务", status: "in_progress" }],
+    })
+
+    act(() => {
+      ;(session as AgentSession)._handleTurnEnd(
+        makeTurn({
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "live-plan",
+              tool_name: "update_plan",
+              display_name: "更新任务进度",
+              arguments: argumentsJson,
+              result: "Plan updated",
+              status: "done",
+            },
+          ],
+        }),
+      )
+    })
+
+    await waitFor(() => expect(screen.getByRole("button", { expanded: true })).toBeTruthy())
+  })
+
+  it("切换会话时不会把上一会话的实时展开信号带到历史计划", async () => {
+    const historicalArguments = JSON.stringify({
+      plan: [{ step: "历史任务", status: "in_progress" }],
+    })
+    const client = makeFakeClient({
+      turns: [
+        makeTurn({
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "historical-plan",
+              tool_name: "update_plan",
+              display_name: "更新任务进度",
+              arguments: historicalArguments,
+              result: "Plan updated",
+              status: "done",
+            },
+          ],
+        }),
+      ],
+    })
+    let readySession: AgentSession | null = null
+    const view = render(
+      <BladeProvider client={client}>
+        <ChatView sessionId="session-a" onSessionReady={(ready) => { readySession = ready }} />
+      </BladeProvider>,
+    )
+    await waitFor(() => expect(readySession?.sessionId).toBe("session-a"))
+
+    act(() => {
+      ;(readySession as AgentSession)._handleTurnEnd(
+        makeTurn({
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "live-plan-a",
+              tool_name: "update_plan",
+              display_name: "更新任务进度",
+              arguments: JSON.stringify({
+                plan: [{ step: "A 的实时任务", status: "in_progress" }],
+              }),
+              result: "Plan updated",
+              status: "done",
+            },
+          ],
+        }),
+      )
+    })
+    await waitFor(() => expect(screen.getByRole("button", { expanded: true })).toBeTruthy())
+
+    view.rerender(
+      <BladeProvider client={client}>
+        <ChatView sessionId="session-b" onSessionReady={(ready) => { readySession = ready }} />
+      </BladeProvider>,
+    )
+    await waitFor(() => expect(readySession?.sessionId).toBe("session-b"))
+    expect(screen.getByRole("button", { expanded: false })).toBeTruthy()
+    expect(screen.getAllByText("历史任务")).toHaveLength(2)
+  })
+
+  it("切换会话连接期间收到的新任务会在目标会话就绪后展开", async () => {
+    const client = makeFakeClient({ turns: [] })
+    const sessionA = AgentSession.fromTurns("session-a", [])
+    const sessionB = AgentSession.fromTurns("session-b", [])
+    let resolveSessionB!: (session: AgentSession) => void
+    const sessionBReady = new Promise<AgentSession>((resolve) => {
+      resolveSessionB = resolve
+    })
+    client.hub.connect = vi.fn((sessionId, options) => {
+      const next = sessionId === "session-a" ? sessionA : sessionB
+      options?.setup?.(next)
+      return sessionId === "session-a" ? Promise.resolve(next) : sessionBReady
+    })
+    let readySession: AgentSession | null = null
+    const view = render(
+      <BladeProvider client={client}>
+        <ChatView sessionId="session-a" onSessionReady={(ready) => { readySession = ready }} />
+      </BladeProvider>,
+    )
+    await waitFor(() => expect(readySession?.sessionId).toBe("session-a"))
+
+    view.rerender(
+      <BladeProvider client={client}>
+        <ChatView sessionId="session-b" onSessionReady={(ready) => { readySession = ready }} />
+      </BladeProvider>,
+    )
+    await waitFor(() => expect(client.hub.connect).toHaveBeenCalledTimes(2))
+    const argumentsJson = JSON.stringify({
+      plan: [{ step: "B 的实时任务", status: "in_progress" }],
+    })
+    act(() => {
+      sessionB._handleTurnEnd(
+        makeTurn({
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "live-plan-b",
+              tool_name: "update_plan",
+              display_name: "更新任务进度",
+              arguments: argumentsJson,
+              result: "Plan updated",
+              status: "done",
+            },
+          ],
+        }),
+      )
+      resolveSessionB(sessionB)
+    })
+
+    await waitFor(() => expect(readySession?.sessionId).toBe("session-b"))
+    await waitFor(() => expect(screen.getByRole("button", { expanded: true })).toBeTruthy())
+    expect(screen.getByText("B 的实时任务")).toBeTruthy()
   })
 
   it("渲染历史投影中的结构化会话小结和成果", async () => {

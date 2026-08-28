@@ -15,7 +15,12 @@ export interface AgentSessionEvents {
   /** 智能体发起了一次工具调用（首次出现）。 */
   toolCall: { toolCall: ToolCallInfo; turn: TurnProjection }
   /** 一次工具调用出结果（done / error / cancelled）。 */
-  toolResult: { toolCall: ToolCallInfo; turn: TurnProjection }
+  toolResult: {
+    toolCall: ToolCallInfo
+    turn: TurnProjection
+    /** 实时到达，或首次连接/断线重连时由服务端回放。 */
+    source: "live" | "bootstrap_replay" | "reconnect_replay"
+  }
   /** 一轮回复结束。status: completed / paused / interrupted / failed。 */
   chatEnd: { status: string }
   /** 运行错误（system:error、发送失败等）。 */

@@ -57,6 +57,8 @@ interface ChatState extends ClientAwareState {
   askAnswers: Record<string, Record<string, AskUserAnswerData>>
   isStreaming: Record<string, boolean>
   acceptedRunVersion: Record<string, number>
+  /** 仅实时成功的 update_plan 递增；历史 setTurns 不改变。 */
+  planRevealRevision: Record<string, number>
   agentLoops: Record<string, Record<string, AgentLoopInfo>>
   workflowRuns: Record<string, Record<string, WorkflowRunState>>
   activeCompactions: Record<string, ActiveCompactionState | null>
@@ -76,6 +78,7 @@ interface ChatState extends ClientAwareState {
   markFailed: (sessionId: string) => void
   setStreaming: (sessionId: string, streaming: boolean) => void
   markBackendRunStarted: (sessionId: string) => void
+  markPlanUpdatedLive: (sessionId: string) => void
   setCompactionPending: (sessionId: string, pending: boolean) => void
   setAskAnswers: (sessionId: string, answers: Record<string, AskUserAnswerData>) => void
   applyWorkflowEvent: (sessionId: string, type: string, payload: Record<string, unknown>) => void
@@ -573,6 +576,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   askAnswers: {},
   isStreaming: {},
   acceptedRunVersion: {},
+  planRevealRevision: {},
   agentLoops: {},
   workflowRuns: {},
   activeCompactions: {},
@@ -749,6 +753,15 @@ export const useChatStore = create<ChatState>()((set) => ({
     }))
   },
 
+  markPlanUpdatedLive: (sessionId) => {
+    set((state) => ({
+      planRevealRevision: {
+        ...state.planRevealRevision,
+        [sessionId]: (state.planRevealRevision[sessionId] ?? 0) + 1,
+      },
+    }))
+  },
+
   setCompactionPending: (sessionId, pending) => {
     set((state) => ({
       pendingCompactions: { ...state.pendingCompactions, [sessionId]: pending },
@@ -839,6 +852,8 @@ export const useChatStore = create<ChatState>()((set) => ({
         state.pendingCompactions
       const { [sessionId]: _acceptedRunVersion, ...restAcceptedRunVersions } =
         state.acceptedRunVersion
+      const { [sessionId]: _planRevealRevision, ...restPlanRevealRevisions } =
+        state.planRevealRevision
       return {
         turns: restTurns,
         messages: restMessages,
@@ -848,6 +863,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         activeCompactions: restCompactions,
         pendingCompactions: restPendingCompactions,
         acceptedRunVersion: restAcceptedRunVersions,
+        planRevealRevision: restPlanRevealRevisions,
       }
     })
   },

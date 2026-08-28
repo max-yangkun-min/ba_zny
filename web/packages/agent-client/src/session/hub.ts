@@ -36,6 +36,14 @@ type BackgroundTaskEvent = {
   output_preview?: string[]
 }
 
+export interface SessionConnectOptions {
+  /**
+   * 在会话进入事件路由后、历史加载与房间订阅开始前同步执行。
+   * 适合安装不能漏掉 bootstrap 回放事件的监听器。
+   */
+  setup?: (session: AgentSession) => void
+}
+
 /**
  * 每个 BladeClient 一个：管理一条 Socket.IO 连接，按 session_id 把事件
  * 路由给各 AgentSession 实例。多会话共享连接、状态互不干扰。
@@ -75,16 +83,29 @@ export class SessionHub {
    * 只有最后一份归还才退订房间——否则 StrictMode 双跑、路由抖动这类"连两次
    * 只释放一次"的场景会把仍在用的会话退订掉，之后所有 turn/chat 事件静默丢失。
    */
-  async connect(sessionId: string): Promise<AgentSession> {
+  async connect(sessionId: string, options: SessionConnectOptions = {}): Promise<AgentSession> {
     const existing = this.sessions.get(sessionId)
     if (existing && !existing.isDisposed) {
       this.hold(sessionId)
+      try {
+        options.setup?.(existing)
+      } catch (error) {
+        // setup 属于本次持有；失败只归还这一份，不影响其它使用方。
+        existing.dispose()
+        throw error
+      }
       return this.bootstrapPending.get(sessionId) ?? existing
     }
     this.ensureBound()
     const session = new AgentSession(sessionId, this.runtimeFor(), this.connection)
     this.sessions.set(sessionId, session)
     this.hold(sessionId)
+    try {
+      options.setup?.(session)
+    } catch (error) {
+      session.dispose()
+      throw error
+    }
     this.ensureConnected()
     const bootstrap = session._bootstrap().then(() => session)
     this.bootstrapPending.set(sessionId, bootstrap)
@@ -275,9 +296,14 @@ export class SessionHub {
     socket.on("turn:end", (data: TurnProjection & { session_id?: string }) => {
       for (const session of this.route(data.session_id)) session._handleTurnEnd(data)
     })
-    socket.on("turn:events", (data: { session_id?: string; events: RawEvent[] }) => {
-      for (const session of this.route(data.session_id)) session._handleTurnEvents(data.events ?? [])
-    })
+    socket.on(
+      "turn:events",
+      (data: { session_id?: string; events: RawEvent[]; replayed?: boolean }) => {
+        for (const session of this.route(data.session_id)) {
+          session._handleTurnEvents(data.events ?? [], data.replayed === true)
+        }
+      },
+    )
     socket.on("chat:start", (data?: { session_id?: string }) => {
       for (const session of this.route(data?.session_id)) session._handleChatStart()
     })

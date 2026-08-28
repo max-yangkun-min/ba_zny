@@ -196,6 +196,10 @@ export class AgentSession {
 
   private joined = false
   private joinPending: Promise<void> | null = null
+  // bootstrap 与每次 reconnect 共用一条订阅生命周期队列。它们都会重置 join
+  // 状态并临时设置 replay source，禁止并发，否则较早操作的 finally 会清掉
+  // 较晚操作仍在使用的来源上下文。
+  private subscriptionQueue: Promise<unknown> = Promise.resolve()
   // 回放控制请求排成一条队列。连着点"5x"再点"退出回放"时，并发发出去的两个
   // 请求响应可能乱序回来，晚到的旧值会把已经退出的会话又显示成回放中；用
   // 序号丢弃过期响应又会在失败时留下中间态。串行执行就没有这些情况：每个
@@ -205,6 +209,7 @@ export class AgentSession {
   private pendingReplayMode: string | undefined
   private pendingReplayKbIds: number[] | undefined
   private recentChatEndAt = 0
+  private subscriptionReplaySource: "bootstrap_replay" | "reconnect_replay" | null = null
   private disposed = false
   private getAppContext: AttachAppOptions["getContext"] | null = null
   private sendPending = false
@@ -586,34 +591,57 @@ export class AgentSession {
   }
 
   /** @internal socket 重连后由 Hub 调用：重新加入房间并补数。 */
-  async _rejoinAfterReconnect(): Promise<void> {
+  _rejoinAfterReconnect(): Promise<void> {
+    // 边界快照必须在收到 connect 时同步取得。队列实际开始前到达的 live turn
+    // 也属于本次重连后的新变化，历史补数不能把它清掉。
     const turnsBeforeRejoin = this.state.turns
-    this.joined = false
-    this.joinPending = null
-    try {
-      await this.ensureJoined()
-      // 回放状态和历史一起补：断线期间错过的 session:updated（别处退出了回放、
-      // 改了倍速）不补的话，快照会一直停在旧值。
-      await Promise.all([
-        this.syncTurnsFromHistory({
-          clearOnEmpty: true,
-          preserveChangesSince: turnsBeforeRejoin,
-        }),
-        this.syncReplayFromSession(),
-      ])
-    } catch {
-      // 重连补数尽力而为；后续 Socket 重连仍会再次尝试
-    }
+    return this.enqueueSubscription(async () => {
+      this.joined = false
+      this.joinPending = null
+      try {
+        this.subscriptionReplaySource = "reconnect_replay"
+        try {
+          await this.ensureJoined()
+        } finally {
+          this.subscriptionReplaySource = null
+        }
+        // 回放状态和历史一起补：断线期间错过的 session:updated（别处退出了回放、
+        // 改了倍速）不补的话，快照会一直停在旧值。
+        await Promise.all([
+          this.syncTurnsFromHistory({
+            clearOnEmpty: true,
+            preserveChangesSince: turnsBeforeRejoin,
+          }),
+          this.syncReplayFromSession(),
+        ])
+      } catch {
+        // 重连补数尽力而为；后续 Socket 重连仍会再次尝试
+      }
+    })
   }
 
   /** @internal 首次连接：加载历史 + 加入房间。 */
-  async _bootstrap(): Promise<void> {
-    await this.syncTurnsFromHistory({ suppressErrors: false })
-    await this.ensureJoined()
-    // 必须在进房间之后再拉回放状态：反过来的话，两者之间别的标签页改了倍速或
-    // 退出了回放，那条 session:updated 我们还没订阅、收不到，快照会一直停在旧值。
-    // 拉一次而不是等推送，是为了让 connect() 返回时第一帧就知道自己在不在回放。
-    await this.syncReplayFromSession()
+  _bootstrap(): Promise<void> {
+    return this.enqueueSubscription(async () => {
+      await this.syncTurnsFromHistory({ suppressErrors: false })
+      this.subscriptionReplaySource = "bootstrap_replay"
+      try {
+        await this.ensureJoined()
+      } finally {
+        this.subscriptionReplaySource = null
+      }
+      // 必须在进房间之后再拉回放状态：反过来的话，两者之间别的标签页改了倍速或
+      // 退出了回放，那条 session:updated 我们还没订阅、收不到，快照会一直停在旧值。
+      // 拉一次而不是等推送，是为了让 connect() 返回时第一帧就知道自己在不在回放。
+      await this.syncReplayFromSession()
+    })
+  }
+
+  /** 订阅生命周期串行执行；一次失败只由自己的调用方观察，不截断后续重连。 */
+  private enqueueSubscription(operation: () => Promise<void>): Promise<void> {
+    const run = this.subscriptionQueue.then(operation)
+    this.subscriptionQueue = run.catch(() => undefined)
+    return run
   }
 
   /** 改回放是 owner 专属（服务端 PATCH 走 _get_owned_session）。 */
@@ -683,7 +711,7 @@ export class AgentSession {
   }
 
   /** @internal 历史回放通道（event_format: raw）。 */
-  _handleTurnEvents(events: RawEvent[]): void {
+  _handleTurnEvents(events: RawEvent[], replayed = false): void {
     if (!events.length) return
     const terminalChatEndStatus = extractTerminalChatEndStatus(events)
     if (
@@ -699,7 +727,10 @@ export class AgentSession {
     const updates = this.projectionBuilder.processBatch(events)
     for (const update of updates) {
       if (update.kind === "upsert") {
-        this.applyTurn(update.turn)
+        this.applyTurn(
+          update.turn,
+          replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live",
+        )
       } else if (update.kind === "workspace_changed") {
         this.emitter.emit("workspaceChanged", {})
       }
@@ -915,11 +946,14 @@ export class AgentSession {
     this.emitter.emit("chatEnd", { status })
   }
 
-  private applyTurn(turn: TurnProjection): void {
+  private applyTurn(
+    turn: TurnProjection,
+    source: AgentSessionEvents["toolResult"]["source"] = "live",
+  ): void {
     this.flushPatches()
     const previous = this.state
     this.update((s) => upsertTurn(s, turn))
-    this.emitTurnDerivedEvents(previous, turn)
+    this.emitTurnDerivedEvents(previous, turn, source)
   }
 
   private schedulePatchFlush(): void {
@@ -969,7 +1003,11 @@ export class AgentSession {
   }
 
   /** turn 数据落地后统一派生语义事件（指令 / 工具调用 / 消息 / 模式 / 预览 / OOM）。 */
-  private emitTurnDerivedEvents(previous: SessionState, turn: TurnProjection): void {
+  private emitTurnDerivedEvents(
+    previous: SessionState,
+    turn: TurnProjection,
+    source: AgentSessionEvents["toolResult"]["source"] = "live",
+  ): void {
     const mode = extractModeFromBlocks(turn.blocks)
     if (mode && previous.mode !== mode) {
       this.emitter.emit("modeChange", { mode })
@@ -1028,7 +1066,7 @@ export class AgentSession {
         toolCall.status === "done" || toolCall.status === "error" || toolCall.status === "cancelled"
       if (finished && !this.finishedToolCallIds.has(toolCall.id)) {
         this.finishedToolCallIds.add(toolCall.id)
-        this.emitter.emit("toolResult", { toolCall: info, turn })
+        this.emitter.emit("toolResult", { toolCall: info, turn, source })
         if (isOomResult(toolCall.result)) {
           this.notifySandboxOom(toolCall.id)
         }
@@ -1080,6 +1118,9 @@ export class AgentSession {
     try {
       const turns = await this.runtime.fetchTurns(this.sessionId)
       if (turns.length === 0 && !clearOnEmpty) return
+      // 只有首次订阅前加载的历史可以建立投递基线。加入房间后再拉到的新结果
+      // 可能是 REST 先于已在途的实时事件返回，提前标记会吞掉真正的 live 投递。
+      if (!this.joined) this.seedToolCallDeliveryBaseline(turns)
       this.update((state) => {
         const mergeBaseline = preserveChangesSince ?? turnsAtRequestStart
         if (state.turns === mergeBaseline) return withTurns(state, turns)
@@ -1098,6 +1139,22 @@ export class AgentSession {
     } catch (error) {
       if (!suppressErrors) throw error
       // 尽力而为的历史补数，失败时保留现有内存状态
+    }
+  }
+
+  /** 首次订阅前的 REST 历史建立语义事件基线，随后同一工具的订阅回放不再投递。 */
+  private seedToolCallDeliveryBaseline(turns: TurnProjection[]): void {
+    for (const turn of turns) {
+      for (const toolCall of turn.tool_calls) {
+        this.seenToolCallIds.add(toolCall.id)
+        if (
+          toolCall.status === "done" ||
+          toolCall.status === "error" ||
+          toolCall.status === "cancelled"
+        ) {
+          this.finishedToolCallIds.add(toolCall.id)
+        }
+      }
     }
   }
 

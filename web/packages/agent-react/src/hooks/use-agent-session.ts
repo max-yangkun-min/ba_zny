@@ -11,6 +11,11 @@ export interface UseAgentSessionOptions {
   createOptions?: CreateSessionRequest
   /** 自动创建出的 sessionId 通过此回调交还调用方持有（重挂载复用的依据）。 */
   onSessionCreated?: (sessionId: string) => void
+  /**
+   * 会话进入实时事件路由后、历史加载与房间订阅开始前同步执行。
+   * 返回的清理函数会在切换会话或卸载时执行。
+   */
+  onSessionConnected?: (session: AgentSession) => () => void
 }
 
 export interface UseAgentSessionResult {
@@ -51,15 +56,23 @@ export function useAgentSession(
   const [error, setError] = useState<Error | null>(null)
 
   // 当前连接：id + 实例 + 一个递增的「代」号，用于让过期的异步连接结果作废。
-  const connRef = useRef<{ id: string | null; session: AgentSession | null; gen: number }>({
+  const connRef = useRef<{
+    id: string | null
+    session: AgentSession | null
+    cleanup: (() => void) | null
+    gen: number
+  }>({
     id: null,
     session: null,
+    cleanup: null,
     gen: 0,
   })
   // 自动创建去重：StrictMode 双跑时同一组件实例只创建一次会话。
   const createdIdPromiseRef = useRef<Promise<string> | null>(null)
   const onCreatedRef = useRef(options.onSessionCreated)
   onCreatedRef.current = options.onSessionCreated
+  const onConnectedRef = useRef(options.onSessionConnected)
+  onConnectedRef.current = options.onSessionConnected
   const createOptionsRef = useRef(options.createOptions)
   createOptionsRef.current = options.createOptions
   // 最新的目标 sessionId，供挂载 effect 的异步链读取（不进依赖，避免重连）。
@@ -70,6 +83,7 @@ export function useAgentSession(
   const connect = useMemo(() => {
     return (targetId: string | undefined) => {
       const gen = ++connRef.current.gen
+      let pendingCleanup: (() => void) | null = null
       const idPromise = targetId
         ? Promise.resolve(targetId)
         : // biome-ignore lint/suspicious/noAssignInExpressions: ??= 挂 ref 是 StrictMode 下"只创建一次"的关键
@@ -84,18 +98,27 @@ export function useAgentSession(
             }))
 
       idPromise
-        .then((id) => client.hub.connect(id))
+        .then((id) =>
+          client.hub.connect(id, {
+            setup: (next) => {
+              pendingCleanup = onConnectedRef.current?.(next) ?? null
+            },
+          }),
+        )
         .then((next) => {
           if (connRef.current.gen !== gen) {
+            pendingCleanup?.()
             next.dispose() // 已被更新的连接请求取代
             return
           }
           connRef.current.id = next.sessionId
           connRef.current.session = next
+          connRef.current.cleanup = pendingCleanup
           setSession(next)
           setError(null)
         })
         .catch((err) => {
+          pendingCleanup?.()
           if (connRef.current.gen !== gen) return
           createdIdPromiseRef.current = null // 创建失败允许下次重试
           setError(err instanceof Error ? err : new Error(String(err)))
@@ -109,8 +132,11 @@ export function useAgentSession(
     return () => {
       connRef.current.gen++ // 作废在途的连接结果
       const toRelease = connRef.current.session
+      const cleanup = connRef.current.cleanup
       connRef.current.id = null
       connRef.current.session = null
+      connRef.current.cleanup = null
+      cleanup?.()
       setSession(null)
       if (toRelease) setTimeout(() => toRelease.dispose(), DISPOSE_DELAY_MS)
     }
@@ -123,8 +149,11 @@ export function useAgentSession(
     if (connRef.current.id === null) return // 首连仍在进行，交给挂载 effect
     if (sessionId === connRef.current.id) return
     const previous = connRef.current.session
+    const cleanup = connRef.current.cleanup
     connRef.current.id = null
     connRef.current.session = null
+    connRef.current.cleanup = null
+    cleanup?.()
     if (previous) setTimeout(() => previous.dispose(), DISPOSE_DELAY_MS)
     connect(sessionId)
   }, [sessionId, connect])

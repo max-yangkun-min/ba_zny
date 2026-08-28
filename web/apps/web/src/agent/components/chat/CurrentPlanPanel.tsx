@@ -1,5 +1,5 @@
 import { Loader2 } from "lucide-react"
-import { useMemo } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
 import { useHideTodoPreference } from "../../hooks/use-todo-preference"
@@ -19,12 +19,15 @@ function PlanUpdatingNotice() {
 export function CurrentPlanPanelContent({
   messages,
   running = false,
+  autoReveal = false,
   sessionId,
   hideTodo = false,
 }: {
   messages: ChatMessage[]
   /** 会话是否还在执行；停止或加载历史时进度里的步骤不再转圈。 */
   running?: boolean
+  /** 仅当前这次消息变更来自实时成功的 update_plan 时为 true。 */
+  autoReveal?: boolean
   /** Key the plan block by session so switching sessions resets its local UI state. */
   sessionId?: string
   hideTodo?: boolean
@@ -37,7 +40,14 @@ export function CurrentPlanPanelContent({
   return (
     <>
       {updating ? <PlanUpdatingNotice /> : null}
-      {current ? <PlanUpdateBlock key={sessionId ?? "current-session"} toolCall={current} running={running} /> : null}
+      {current ? (
+        <PlanUpdateBlock
+          key={sessionId ?? "current-session"}
+          toolCall={current}
+          running={running}
+          autoReveal={autoReveal}
+        />
+      ) : null}
     </>
   )
 }
@@ -57,6 +67,14 @@ export function CurrentPlanPanel({
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
   const { data: hideTodo } = useHideTodoPreference()
+  const revealRevision = useChatStore((state) => state.planRevealRevision[sessionId] ?? 0)
+  const revealBaselineRef = useRef({ sessionId, revision: revealRevision })
+  const autoReveal =
+    revealBaselineRef.current.sessionId === sessionId &&
+    revealBaselineRef.current.revision !== revealRevision
+  useEffect(() => {
+    revealBaselineRef.current = { sessionId, revision: revealRevision }
+  }, [revealRevision, sessionId])
   const hasPlanUpdate = useMemo(() => {
     const { current, updating } = getPlanUpdateDisplayState(messages)
     return current !== null || updating
@@ -66,7 +84,13 @@ export function CurrentPlanPanel({
 
   return (
     <div className={className}>
-      <CurrentPlanPanelContent messages={messages} running={isStreaming} sessionId={sessionId} hideTodo={hideTodo} />
+      <CurrentPlanPanelContent
+        messages={messages}
+        running={isStreaming}
+        autoReveal={autoReveal}
+        sessionId={sessionId}
+        hideTodo={hideTodo}
+      />
     </div>
   )
 }

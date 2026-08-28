@@ -25,6 +25,7 @@ import { AgentLoopBlock } from "./AgentLoopBlock"
 import { MarkdownContent } from "./MarkdownContent"
 import { Shimmer } from "./Shimmer"
 import { ToolCallBlock, type ToolCallRenderer } from "./ToolCallBlock"
+import { isPlanUpdateTool, parsePlanUpdate } from "./PlanUpdateBlock"
 import { formatToolName } from "./display-utils"
 
 interface Props {
@@ -34,6 +35,8 @@ interface Props {
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
   toolCallRenderer?: ToolCallRenderer
+  /** Agent 模式把 update_plan 收口到输入框上方的任务面板；纯 LLM 同名工具照常展示。 */
+  hidePlanUpdateTools?: boolean
   /** 会话 id；传给 Markdown 渲染的统一上下文。 */
   sessionId?: string
 }
@@ -375,8 +378,20 @@ export function AssistantTurnBlock({
   onAnswer,
   sessionStatus,
   toolCallRenderer,
+  hidePlanUpdateTools = false,
   sessionId,
 }: Props) {
+  const shouldHideToolCall = (message: ChatMessage, toolCall: ToolCallInfo) => {
+    if (
+      !hidePlanUpdateTools ||
+      !isPlanUpdateTool(toolCall) ||
+      parsePlanUpdate(toolCall.arguments) === null
+    ) {
+      return false
+    }
+    return toolCall.status === "done" ||
+      (toolCall.status === "pending" && message.status === "streaming")
+  }
   const hasInterrupted = messages.some((message) => message.status === "interrupted")
   const hasFailedWithoutContent = messages.some(
     (message) => message.status === "failed" && !hasRenderableMessageContent(message),
@@ -387,12 +402,16 @@ export function AssistantTurnBlock({
     ? getOrderedMessageParts(
         finalMessage,
         (finalMessage.tool_calls ?? []).filter(
-          (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+          (toolCall) =>
+            formatToolName(toolCall.name) !== "AskUserQuestion" &&
+            !shouldHideToolCall(finalMessage, toolCall),
         ),
       )
     : []
   const hasExecutionProcess = messages.some(
-    (message) => message.reasoning || (message.tool_calls?.length ?? 0) > 0,
+    (message) =>
+      message.reasoning ||
+      (message.tool_calls ?? []).some((toolCall) => !shouldHideToolCall(message, toolCall)),
   )
   const latestReasoningIndex = isStreaming
     ? findLatestReasoningMessageIndex(messages)
@@ -402,7 +421,9 @@ export function AssistantTurnBlock({
       message.status === "failed" ||
       message.status === "interrupted" ||
       (message.tool_calls ?? []).some(
-        (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
+        (toolCall) =>
+          !shouldHideToolCall(message, toolCall) &&
+          (toolCall.status === "error" || toolCall.status === "cancelled"),
       ),
   )
   const questionToolCalls = messages.flatMap((message) =>
@@ -543,7 +564,9 @@ export function AssistantTurnBlock({
             const streamingThis = isStreaming && isLast
             const text = getMessageText(message)
             const toolCalls = (message.tool_calls ?? []).filter(
-              (toolCall) => formatToolName(toolCall.name) !== "AskUserQuestion",
+              (toolCall) =>
+                formatToolName(toolCall.name) !== "AskUserQuestion" &&
+                !shouldHideToolCall(message, toolCall),
             )
             const orderedParts = getOrderedMessageParts(message, toolCalls)
             const showReasoning =

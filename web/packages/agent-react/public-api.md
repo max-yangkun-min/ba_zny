@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 213 个公开声明。
+共 224 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -117,7 +117,7 @@ sessionUpdated: { intent?: string; status?: SessionStatus; model?: string | null
 taskListUpdated: { tasks: unknown[]; }
 toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
 toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; }
-toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; }
+toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
 workspaceChanged: { filePath?: string; }
 ```
 
@@ -618,6 +618,12 @@ path: string | undefined
 token: string | (() => string | null | undefined) | undefined
 ```
 
+## `CurrentPlanPanel` (function)
+
+```ts
+CurrentPlanPanel: ({ messages, running, revealRevision, sessionId, className, }: { messages: ChatMessage[]; running?: boolean; revealRevision?: number; sessionId?: string; className?: string; }) => JSX.Element | null
+```
+
 ## `DEFAULT_REPLAY_SPEED` (const)
 
 ```ts
@@ -772,6 +778,12 @@ getFileParts: (content: MessageContent) => FileContentPart[]
 getImageParts: (content: MessageContent) => ImageUrlContentPart[]
 ```
 
+## `getPlanUpdateDisplayState` (function)
+
+```ts
+getPlanUpdateDisplayState: (messages: ChatMessage[]) => PlanUpdateDisplayState
+```
+
 ## `getTextContent` (function)
 
 ```ts
@@ -890,6 +902,12 @@ isHiddenInternalMessage: (message: Pick<ChatMessage, "role" | "content">, option
 
 ```ts
 isInboundEnvelope: (value: unknown) => value is InboundEnvelope
+```
+
+## `isPlanUpdateTool` (function)
+
+```ts
+isPlanUpdateTool: (toolCall: Pick<ToolCallInfo, "name">) => boolean
 ```
 
 ## `latestPostChatFollowup` (function)
@@ -1149,6 +1167,12 @@ quotes: WhatIfQuote[]
 userText: string
 ```
 
+## `parsePlanUpdate` (function)
+
+```ts
+parsePlanUpdate: (argumentsJson: string) => PlanUpdateData | null
+```
+
 ## `parseWhatIfPrompt` (function)
 
 ```ts
@@ -1163,6 +1187,43 @@ loop_id: string
 patch_type: string
 sequence: number
 turn_id: string
+```
+
+## `pickCurrentPlanStep` (function)
+
+```ts
+pickCurrentPlanStep: (plan: PlanUpdateData["plan"]) => PlanUpdateData["plan"][number] | null
+```
+
+## `PLAN_AUTO_COLLAPSE_MS` (const)
+
+```ts
+PLAN_AUTO_COLLAPSE_MS: 5000
+```
+
+## `PlanStepStatus` (type)
+
+```ts
+export type PlanStepStatus = "pending" | "in_progress" | "completed"
+```
+
+## `PlanUpdateBlock` (function)
+
+```ts
+PlanUpdateBlock: ({ toolCall, running, autoReveal, }: { toolCall: ToolCallInfo; running?: boolean; autoReveal?: boolean; }) => JSX.Element | null
+```
+
+## `PlanUpdateData` (interface)
+
+```ts
+plan: { step: string; status: PlanStepStatus; }[]
+```
+
+## `PlanUpdateDisplayState` (interface)
+
+```ts
+current: ToolCallInfo | null
+updating: boolean
 ```
 
 ## `PlatformEndpoints` (interface)
@@ -1450,6 +1511,12 @@ memoryEnabled: boolean | undefined
 model: string | undefined
 ```
 
+## `SessionConnectOptions` (interface)
+
+```ts
+setup: ((session: AgentSession) => void) | undefined
+```
+
 ## `SessionContextStats` (interface)
 
 ```ts
@@ -1520,7 +1587,7 @@ tools_tokens: number | null | undefined
 ## `SessionHub` (class)
 
 ```ts
-connect: (sessionId: string) => Promise<AgentSession>
+connect: (sessionId: string, options?: SessionConnectOptions) => Promise<AgentSession>
 disconnect: () => void
 disposeAll: () => void
 getConnection: () => ConnectionStatus
@@ -1958,6 +2025,7 @@ useAgentSession: (sessionId?: string, options?: UseAgentSessionOptions) => UseAg
 
 ```ts
 createOptions: CreateSessionRequest | undefined
+onSessionConnected: ((session: AgentSession) => () => void) | undefined
 onSessionCreated: ((sessionId: string) => void) | undefined
 ```
 

@@ -1,4 +1,4 @@
-import { AgentSession, type BladeClient } from "@blade-hq/agent-client"
+import { AgentSession, type BladeClient, type TurnProjection } from "@blade-hq/agent-client"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
@@ -46,7 +46,16 @@ describe("useAgentSession", () => {
     const client = {
       hasToken: () => true,
       sessions: { create: async () => AgentSession.fromTurns("auto-x", []) },
-      hub: { connect: async (id: string) => AgentSession.fromTurns(id, []) },
+      hub: {
+        connect: async (
+          id: string,
+          options?: { setup?: (session: AgentSession) => void },
+        ) => {
+          const session = AgentSession.fromTurns(id, [])
+          options?.setup?.(session)
+          return session
+        },
+      },
     } as unknown as BladeClient
 
     const { result, rerender } = renderHook(
@@ -59,5 +68,63 @@ describe("useAgentSession", () => {
       rerender({ sid: "session-b" })
     })
     await waitFor(() => expect(result.current.session?.sessionId).toBe("session-b"))
+  })
+
+  it("发布 session 前先完成事件订阅，连接窗口内的结果不会丢失", async () => {
+    const session = AgentSession.fromTurns("running-session", [])
+    const received: string[] = []
+    const liveTurn: TurnProjection = {
+      id: "live-turn",
+      sequence: 1,
+      turn_id: "live-turn",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "live-tool",
+          tool_name: "update_plan",
+          display_name: "更新任务进度",
+          arguments: '{"plan":[]}',
+          result: "Plan updated",
+          status: "done",
+        },
+      ],
+      model: null,
+      usage: null,
+      duration_ms: 0,
+    }
+    const client = {
+      hasToken: () => true,
+      sessions: { create: async () => AgentSession.fromTurns("unused", []) },
+      hub: {
+        connect: async (
+          _id: string,
+          options?: { setup?: (session: AgentSession) => void },
+        ) => {
+          options?.setup?.(session)
+          session._handleTurnEnd(liveTurn)
+          return session
+        },
+      },
+    } as unknown as BladeClient
+
+    const { result } = renderHook(
+      () =>
+        useAgentSession("running-session", {
+          onSessionConnected: (connected) => {
+            const off = connected.on("toolResult", ({ toolCall }) => {
+              received.push(toolCall.id)
+            })
+            return off
+          },
+        }),
+      { wrapper: wrapper(client) },
+    )
+
+    await waitFor(() => expect(result.current.session).toBe(session))
+    expect(received).toEqual(["live-tool"])
+    expect(result.current.state?.messages.at(-1)?.tool_calls?.[0]?.id).toBe("live-tool")
   })
 })

@@ -83,7 +83,14 @@ export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
         })),
     },
     hub: {
-      connect: async (sessionId: string) => AgentSession.fromTurns(sessionId, turns),
+      connect: async (
+        sessionId: string,
+        options?: { setup?: (session: AgentSession) => void },
+      ) => {
+        const session = AgentSession.fromTurns(sessionId, turns)
+        options?.setup?.(session)
+        return session
+      },
     },
   }
   return fake as unknown as BladeClient

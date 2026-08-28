@@ -799,6 +799,11 @@ async def test_first_subscription_replays_tool_call_events_in_wire_order() -> No
         "llm:response:done",
     ]
     assert [item["stream_sequence"] for item in replayed] == [1, 2, 3, 4]
+    assert all(
+        batch["replayed"] is True
+        for event, batch, target in sio.emitted
+        if event == "turn:events" and target == "sid-1"
+    )
 
     await bridge.replay_and_subscribe(
         "sid-without-tokens", "session-1", stream_tokens=False

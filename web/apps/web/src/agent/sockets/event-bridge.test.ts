@@ -117,6 +117,250 @@ function fakeClient(
   } as unknown as BladeClient
 }
 
+describe("实时任务进度信号", () => {
+  it("历史加载建立已完成基线，只有新出现的根 update_plan 才递增且只递增一次", async () => {
+    const sessionId = "session-live-plan"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const planTurn: TurnProjection = {
+      id: "turn-plan",
+      sequence: 1,
+      turn_id: "turn-plan",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "plan-1",
+          tool_name: "update_plan",
+          display_name: "更新任务进度",
+          arguments: JSON.stringify({
+            plan: [{ step: "验证实时更新", status: "in_progress" }],
+          }),
+          result: "Plan updated",
+          status: "done",
+        },
+      ],
+      model: null,
+      usage: null,
+      duration_ms: 0,
+    }
+    useChatStore.getState().setTurns(sessionId, [planTurn])
+    const socket = new AgentSocket(fakeClient(async () => [planTurn], false, undefined, handlers))
+
+    socket.subscribe(sessionId)
+    await vi.waitFor(() =>
+      expect(useChatStore.getState().turns[sessionId]?.[0]?.tool_calls[0]?.id).toBe("plan-1"),
+    )
+    expect(useChatStore.getState().planRevealRevision[sessionId] ?? 0).toBe(0)
+
+    handlers.get("turn:end")?.({ ...planTurn, session_id: sessionId })
+    expect(useChatStore.getState().planRevealRevision[sessionId] ?? 0).toBe(0)
+
+    const newPlanTurn = {
+      ...planTurn,
+      id: "turn-plan-2",
+      turn_id: "turn-plan-2",
+      tool_calls: [{ ...planTurn.tool_calls[0], id: "plan-2" }],
+    }
+    handlers.get("turn:end")?.({ ...newPlanTurn, session_id: sessionId })
+    expect(useChatStore.getState().planRevealRevision[sessionId]).toBe(1)
+
+    handlers.get("turn:end")?.({ ...newPlanTurn, session_id: sessionId })
+    expect(useChatStore.getState().planRevealRevision[sessionId]).toBe(1)
+
+    socket.unsubscribe()
+    useChatStore.getState().clearMessages(sessionId)
+  })
+
+  it("加入房间后的 REST 结果不会吞掉在途的实时任务信号", async () => {
+    const sessionId = "session-rest-live-race"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const planTurn: TurnProjection = {
+      id: "race-plan-turn",
+      sequence: 1,
+      turn_id: "race-plan-turn",
+      loop_id: "root",
+      role: "assistant",
+      status: "completed",
+      blocks: [],
+      tool_calls: [
+        {
+          id: "race-plan",
+          tool_name: "update_plan",
+          display_name: "更新任务进度",
+          arguments: JSON.stringify({
+            plan: [{ step: "订阅后的实时任务", status: "in_progress" }],
+          }),
+          result: "Plan updated",
+          status: "done",
+        },
+      ],
+      model: null,
+      usage: null,
+      duration_ms: 0,
+    }
+    let resolveHistory!: (turns: TurnProjection[]) => void
+    const fetchTurns = vi
+      .fn<() => Promise<TurnProjection[]>>()
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(
+        () =>
+          new Promise<TurnProjection[]>((resolve) => {
+            resolveHistory = resolve
+          }),
+      )
+    const socket = new AgentSocket(fakeClient(fetchTurns, false, undefined, handlers))
+
+    socket.subscribe(sessionId)
+    await vi.waitFor(() => expect(fetchTurns).toHaveBeenCalledTimes(2))
+    resolveHistory([planTurn])
+    await vi.waitFor(() =>
+      expect(useChatStore.getState().turns[sessionId]?.[0]?.tool_calls[0]?.id).toBe("race-plan"),
+    )
+    expect(useChatStore.getState().planRevealRevision[sessionId] ?? 0).toBe(0)
+
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: [
+        {
+          type: "loop:turn",
+          payload: { loop_name: "root", turn_id: planTurn.turn_id },
+        },
+        {
+          type: "llm:tool_call:created",
+          payload: {
+            loop_name: "root",
+            id: "race-plan",
+            function: {
+              name: "update_plan",
+              arguments: planTurn.tool_calls[0].arguments,
+            },
+          },
+        },
+        {
+          type: "tool:result:done",
+          payload: {
+            loop_name: "root",
+            tool_call_id: "race-plan",
+            content: "Plan updated",
+          },
+        },
+      ],
+    })
+    expect(useChatStore.getState().planRevealRevision[sessionId]).toBe(1)
+
+    socket.unsubscribe()
+    useChatStore.getState().clearMessages(sessionId)
+  })
+
+  it("断线重连回放只更新任务基线，随后真正实时的更新才递增", async () => {
+    const sessionId = "session-reconnect-plan"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const rawPlanEvents = (id: string) => [
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: `${id}-turn` } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id,
+          function: {
+            name: "update_plan",
+            arguments: JSON.stringify({
+              plan: [{ step: id, status: "in_progress" }],
+            }),
+          },
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: { loop_name: "root", tool_call_id: id, content: "Plan updated" },
+      },
+    ]
+    let subscribeCount = 0
+    useChatStore.getState().setTurns(sessionId, [
+      {
+        id: "initial-plan-turn",
+        sequence: 1,
+        turn_id: "initial-plan-turn",
+        loop_id: "root",
+        role: "assistant",
+        status: "completed",
+        blocks: [],
+        tool_calls: [
+          {
+            id: "initial-plan",
+            tool_name: "update_plan",
+            display_name: "更新任务进度",
+            arguments: JSON.stringify({
+              plan: [{ step: "历史已有任务", status: "in_progress" }],
+            }),
+            result: "Plan updated",
+            status: "done",
+          },
+        ],
+        model: null,
+        usage: null,
+        duration_ms: 0,
+      },
+    ])
+    const socket = new AgentSocket(
+      fakeClient(
+        async () => [],
+        true,
+        (event, _payload, respond) => {
+          if (event !== "session:subscribe") return undefined
+          subscribeCount += 1
+          if (subscribeCount === 1) {
+            handlers.get("turn:events")?.({
+              session_id: sessionId,
+              events: rawPlanEvents("initial-plan"),
+              replayed: true,
+            })
+            handlers.get("turn:events")?.({
+              session_id: sessionId,
+              events: rawPlanEvents("bootstrap-plan"),
+              replayed: true,
+            })
+          } else if (subscribeCount === 2) {
+            handlers.get("turn:events")?.({
+              session_id: sessionId,
+              events: rawPlanEvents("replayed-plan"),
+              replayed: true,
+            })
+          }
+          respond(null, { ok: true, is_running: true })
+          return true
+        },
+        handlers,
+      ),
+    )
+
+    socket.subscribe(sessionId)
+    await vi.waitFor(() => expect(subscribeCount).toBe(1))
+    expect(useChatStore.getState().planRevealRevision[sessionId]).toBe(1)
+    handlers.get("disconnect")?.("transport close")
+    socket.subscribe(sessionId)
+    await vi.waitFor(() => expect(subscribeCount).toBe(2))
+    expect(useChatStore.getState().planRevealRevision[sessionId]).toBe(1)
+
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: rawPlanEvents("replayed-plan"),
+    })
+    expect(useChatStore.getState().planRevealRevision[sessionId]).toBe(1)
+
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: rawPlanEvents("live-plan"),
+    })
+    expect(useChatStore.getState().planRevealRevision[sessionId]).toBe(2)
+
+    socket.unsubscribe()
+    useChatStore.getState().clearMessages(sessionId)
+  })
+})
+
 describe("AgentSocket session list sync", () => {
   it("其它客户端创建会话后刷新本地列表与 React Query 列表缓存", async () => {
     const handlers = new Map<string, (...args: unknown[]) => void>()
@@ -624,7 +868,25 @@ describe("AgentSocket session room switching", () => {
     const agentSocket = new AgentSocket(fakeClient(async () => [], false, timedEmits))
 
     agentSocket.subscribe("session-a")
+    await vi.waitFor(() =>
+      expect(
+        timedEmits.mock.calls.filter(
+          ([event, payload]) =>
+            event === "session:subscribe" &&
+            (payload as { session_id?: string }).session_id === "session-a",
+        ),
+      ).toHaveLength(1),
+    )
     agentSocket.subscribe("session-b")
+    await vi.waitFor(() =>
+      expect(
+        timedEmits.mock.calls.some(
+          ([event, payload]) =>
+            event === "session:subscribe" &&
+            (payload as { session_id?: string }).session_id === "session-b",
+        ),
+      ).toBe(true),
+    )
     agentSocket.subscribe("session-a")
 
     await vi.waitFor(() => {

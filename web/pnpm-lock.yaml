@@ -42,6 +42,9 @@ importers:
       '@blade-hq/agent-client':
         specifier: workspace:*
         version: link:../web/packages/agent-client
+      '@blade-hq/agent-react':
+        specifier: workspace:*
+        version: link:../web/packages/agent-react
       '@tanstack/react-query':
         specifier: ^5.95.2
         version: 5.95.2(react@19.2.4)
