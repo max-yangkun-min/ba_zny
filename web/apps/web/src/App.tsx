@@ -1,7 +1,7 @@
 import { useSceneBranding } from "@/hooks/use-scene-branding"
 import { useConfigStore } from "@/stores/config-store"
 import { syncRenderModeFromUrl } from "@/stores/render-mode-store"
-import { sessionsApi, useAuthStore } from "@/agent"
+import { sessionsApi, useAuthStore, useSessionStore } from "@/agent"
 import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
 import { useQuery } from "@tanstack/react-query"
 import type { ComponentType } from "react"
@@ -190,6 +190,18 @@ function ShareRoute() {
 function MainApp() {
   const user = useAuthStore((s) => s.user)
   const [path] = useLocation()
+  const previousPathRef = useRef(path)
+
+  useEffect(() => {
+    const wasHome = previousPathRef.current === "/" || previousPathRef.current === "/chat"
+    const isHome = path === "/" || path === "/chat"
+    previousPathRef.current = path
+    if (user && wasHome && !isHome) {
+      // 首页连接时由侧栏负责分页读取；离开首页后，依赖完整 Zustand
+      // session store 的页面需要补一次全量对账。
+      void useSessionStore.getState().fetchAllSessions().catch(() => undefined)
+    }
+  }, [path, user])
 
   if (!user) {
     return <LoginPage />

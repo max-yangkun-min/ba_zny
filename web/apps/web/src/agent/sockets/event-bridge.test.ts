@@ -362,6 +362,36 @@ describe("实时任务进度信号", () => {
 })
 
 describe("AgentSocket session list sync", () => {
+  it("首页连接只失效分页缓存，不额外拉取全量会话", async () => {
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const fetchAllSessions = vi.fn().mockResolvedValue(undefined)
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined)
+    const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
+    const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
+    const originalLocation = (globalThis as { location?: unknown }).location
+    ;(globalThis as { location?: unknown }).location = { pathname: "/chat" }
+    useSessionStore.setState({ fetchAllSessions })
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+
+    try {
+      new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+      handlers.get("connect")?.()
+
+      await vi.waitFor(() => expect(invalidateQueries).toHaveBeenCalled())
+      expect(fetchAllSessions).not.toHaveBeenCalled()
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["sessions", "home-sidebar"],
+      })
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["sessions", "mobile-drawer"],
+      })
+    } finally {
+      ;(globalThis as { location?: unknown }).location = originalLocation
+      useSessionStore.setState({ fetchAllSessions: originalFetchAllSessions })
+      ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = originalQueryClient
+    }
+  })
+
   it("其它客户端创建会话后刷新本地列表与 React Query 列表缓存", async () => {
     const handlers = new Map<string, (...args: unknown[]) => void>()
     const fetchAllSessions = vi.fn().mockResolvedValue(undefined)
@@ -394,6 +424,8 @@ describe("AgentSocket session list sync", () => {
     const invalidateQueries = vi.fn().mockResolvedValue(undefined)
     const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
     const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
+    const originalLocation = (globalThis as { location?: unknown }).location
+    ;(globalThis as { location?: unknown }).location = { pathname: "/ship-attack" }
     useSessionStore.setState({ fetchAllSessions })
     ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
 
@@ -411,6 +443,7 @@ describe("AgentSocket session list sync", () => {
         queryKey: ["sessions", "mobile-drawer"],
       })
     } finally {
+      ;(globalThis as { location?: unknown }).location = originalLocation
       useSessionStore.setState({ fetchAllSessions: originalFetchAllSessions })
       ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = originalQueryClient
     }

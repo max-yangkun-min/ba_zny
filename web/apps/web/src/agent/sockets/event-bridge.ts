@@ -185,11 +185,17 @@ function invalidateSessionSkills(sessionId: string) {
 
 let sessionListRefreshPromise: Promise<void> | null = null
 let sessionListRefreshQueued = false
+let sessionListRefreshQueuedIncludeStore = false
 
-async function refreshSessionListsOnce() {
+function isHomeSessionListRoute() {
+  const pathname = (globalThis as { location?: { pathname?: string } }).location?.pathname
+  return pathname === "/" || pathname === "/chat"
+}
+
+async function refreshSessionListsOnce(includeStore = true) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
   await Promise.all([
-    useSessionStore.getState().fetchAllSessions().catch(() => undefined),
+    includeStore ? useSessionStore.getState().fetchAllSessions().catch(() => undefined) : undefined,
     queryClient
       ?.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
       .catch(() => undefined),
@@ -199,16 +205,19 @@ async function refreshSessionListsOnce() {
   ])
 }
 
-function refreshSessionLists() {
+function refreshSessionLists(includeStore = true) {
   if (sessionListRefreshPromise) {
     sessionListRefreshQueued = true
+    sessionListRefreshQueuedIncludeStore ||= includeStore
     return
   }
 
   const run = async () => {
     do {
       sessionListRefreshQueued = false
-      await refreshSessionListsOnce()
+      const shouldIncludeStore = includeStore || sessionListRefreshQueuedIncludeStore
+      sessionListRefreshQueuedIncludeStore = false
+      await refreshSessionListsOnce(shouldIncludeStore)
     } while (sessionListRefreshQueued)
   }
   sessionListRefreshPromise = run().finally(() => {
@@ -1280,7 +1289,9 @@ export class AgentSocket {
       this.joinedSessions.clear()
       this.requestedJoins.clear()
       this.pendingJoins.clear()
-      refreshSessionLists()
+      // 首页侧栏通过 React Query 分页读取会话；避免连接时再发起一次全量
+      // listSessions 请求。非首页仍需刷新 Zustand store，供其它页面使用。
+      refreshSessionLists(!isHomeSessionListRoute())
       const sessionId = this.subscribedSession
       if (sessionId) {
         useSessionStore.getState().setActiveSession(sessionId)
