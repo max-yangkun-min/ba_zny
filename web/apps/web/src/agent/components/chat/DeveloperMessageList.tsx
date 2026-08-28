@@ -14,7 +14,6 @@ import {
   Terminal,
   Wrench,
   HelpCircle,
-  ArrowDownUp,
 } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
@@ -620,13 +619,14 @@ function ToolEventWithAnswer({
   )
 }
 
-type WaterfallPhase = "wait" | "stream" | "tool"
+type WaterfallPhase = "wait" | "stream" | "tool" | "delivery"
 type WaterfallItem = { id: string; phase: WaterfallPhase; label: string; duration: number; start: number; toolId?: string }
 
 const WATERFALL_META: Record<WaterfallPhase, { label: string; color: string }> = {
   wait: { label: "等待首 token", color: "bg-amber-400" },
   stream: { label: "流式吐 token", color: "bg-sky-500" },
   tool: { label: "工具执行", color: "bg-violet-500" },
+  delivery: { label: "首 token 全链路", color: "bg-emerald-500" },
 }
 
 function formatWaterfallDuration(ms: number) {
@@ -636,53 +636,76 @@ function formatWaterfallDuration(ms: number) {
 
 function buildWaterfallItems(turns: TurnProjection[]): WaterfallItem[] {
   const items: WaterfallItem[] = []
-  let cursor = 0
-  for (const turn of turns.filter((item) => item.role === "assistant" && item.kind !== "context")) {
-    const duration = Math.max(0, turn.duration_ms ?? 0)
-    // Calls in one turn are dispatched as a batch and may overlap. The
-    // projection exposes elapsed durations but not per-call start offsets, so
-    // reserve the longest call span instead of summing overlapping work.
-    const toolDuration = turn.tool_calls.reduce((longest, tool) => Math.max(longest, Math.max(0, tool.duration_ms ?? 0)), 0)
-    const stream = Math.max(0, duration - toolDuration)
-    if (stream > 0) items.push({ id: `${turn.turn_id}-stream`, phase: "stream", label: "流式吐 token", duration: stream, start: cursor })
-    cursor += stream
+  let fallbackStart = 0
+  const assistantTurns = turns.filter((item) => item.role === "assistant" && item.kind !== "context")
+  for (const [index, turn] of assistantTurns.entries()) {
+    const parsedStart = turn.started_at ? Date.parse(turn.started_at) : Number.NaN
+    const turnStart = Number.isFinite(parsedStart) ? parsedStart : fallbackStart
+    const firstToken = Math.max(0, turn.first_token_ms ?? 0)
+    const stream = Math.max(0, turn.stream_duration_ms ?? 0)
+    const turnLabel = `第 ${index + 1} 轮`
+    if (turn.first_token_ms != null) items.push({ id: `${turn.turn_id}-wait`, phase: "wait", label: `${turnLabel} · 等待首 token`, duration: firstToken, start: turnStart })
+    if (turn.stream_duration_ms != null) items.push({ id: `${turn.turn_id}-stream`, phase: "stream", label: `${turnLabel} · 流式吐 token`, duration: stream, start: turnStart + firstToken })
+    if (turn.first_token_delivery_ms != null) items.push({ id: `${turn.turn_id}-delivery`, phase: "delivery", label: `${turnLabel} · provider 到客户端确认`, duration: Math.max(0, turn.first_token_delivery_ms), start: turnStart + firstToken })
+    const toolStart = turnStart + firstToken + stream
+    let nextToolStart = toolStart
+    let parallelToolStart = toolStart
+    let parallelToolSpan = 0
+    let inParallelToolGroup = false
     for (const tool of turn.tool_calls) {
       const toolMs = Math.max(0, tool.duration_ms ?? 0)
       if (!toolMs) continue
-      items.push({ id: `${turn.turn_id}-${tool.id}`, phase: "tool", label: `${formatToolName(tool.tool_name)} · ${tool.display_name}`, duration: toolMs, start: cursor, toolId: tool.id })
-      cursor += toolMs
+      const ranInParallel = tool.ran_in_parallel === true
+      if (ranInParallel) {
+        if (!inParallelToolGroup) {
+          parallelToolStart = nextToolStart
+          parallelToolSpan = 0
+          inParallelToolGroup = true
+        }
+        parallelToolSpan = Math.max(parallelToolSpan, toolMs)
+        nextToolStart = parallelToolStart + parallelToolSpan
+      } else {
+        inParallelToolGroup = false
+      }
+      const start = ranInParallel ? parallelToolStart : nextToolStart
+      items.push({ id: `${turn.turn_id}-${tool.id}`, phase: "tool", label: `${turnLabel} · ${formatToolName(tool.tool_name)} · ${tool.display_name}`, duration: toolMs, start, toolId: tool.id })
+      if (!ranInParallel) nextToolStart += toolMs
     }
+    fallbackStart = turnStart + Math.max(turn.duration_ms ?? 0, nextToolStart - turnStart)
   }
   return items
 }
 
+function layoutWaterfallRow(items: WaterfallItem[]) {
+  const laneEnds: number[] = []
+  const positioned = [...items].sort((a, b) => a.start - b.start).map((item) => {
+    let lane = laneEnds.findIndex((end) => end <= item.start)
+    if (lane < 0) lane = laneEnds.length
+    laneEnds[lane] = item.start + item.duration
+    return { ...item, lane }
+  })
+  return { items: positioned, laneCount: Math.max(laneEnds.length, 1) }
+}
+
 function DurationWaterfall({ turns }: { turns: TurnProjection[] }) {
-  const [sort, setSort] = useState<"time" | WaterfallPhase>("time")
   const items = buildWaterfallItems(turns)
   if (items.length === 0) return null
-  const maxEnd = Math.max(...items.map((item) => item.start + item.duration), 1)
-  const visible = [...items].sort((a, b) => sort === "time" ? a.start - b.start : a.phase === sort ? -1 : b.phase === sort ? 1 : a.phase.localeCompare(b.phase) || b.duration - a.duration)
+  const minStart = Math.min(...items.map((item) => item.start))
+  const maxEnd = Math.max(...items.map((item) => item.start + item.duration), minStart + 1)
+  const span = maxEnd - minStart
+  const rows = (Object.entries(WATERFALL_META) as [WaterfallPhase, { label: string; color: string }][])
+    .map(([phase, meta]) => ({ phase, meta, ...layoutWaterfallRow(items.filter((item) => item.phase === phase)) }))
+    .filter((row) => row.items.length > 0)
   return (
     <section aria-label="耗时瀑布图" className="mb-5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.25)] p-3">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-xs font-semibold text-[hsl(var(--foreground))]">耗时瀑布图</h2>
-        <label className="flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
-          <ArrowDownUp size={12} aria-hidden="true" />排序
-          <select aria-label="瀑布图排序" value={sort} onChange={(event) => setSort(event.target.value as "time" | WaterfallPhase)} className="rounded border border-[hsl(var(--border))] bg-transparent px-1 py-0.5">
-            <option value="time">按时间</option><option value="wait">等待首 token</option><option value="stream">流式吐 token</option><option value="tool">工具执行</option>
-          </select>
-        </label>
-      </div>
-      <div className="mb-2 flex flex-wrap gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
-        {(Object.entries(WATERFALL_META) as [WaterfallPhase, { label: string; color: string }][]).map(([phase, meta]) => <span key={phase} className="flex items-center gap-1"><i className={`h-2 w-2 rounded-sm ${meta.color}`} />{meta.label}</span>)}
-      </div>
+      <h2 className="mb-2 text-xs font-semibold text-[hsl(var(--foreground))]">耗时瀑布图</h2>
       <div className="space-y-1.5">
-        {visible.map((item) => {
-          const meta = WATERFALL_META[item.phase]
-          return <button key={item.id} type="button" title={`${item.label} · ${formatWaterfallDuration(item.duration)}`} onClick={() => item.toolId && document.getElementById(`tool-${item.toolId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })} className="group flex w-full items-center gap-2 text-left text-[11px]">
-            <span className="w-28 shrink-0 truncate text-[hsl(var(--muted-foreground))]">{item.label}</span><span className="relative h-4 min-w-0 flex-1 rounded-sm bg-[hsl(var(--border)/0.3)]"><span className={`absolute inset-y-0 rounded-sm ${meta.color} transition-opacity group-hover:opacity-80`} style={{ left: `${(item.start / maxEnd) * 100}%`, width: `${Math.max((item.duration / maxEnd) * 100, 0.6)}%` }} /></span><span className="w-14 shrink-0 text-right tabular-nums text-[hsl(var(--muted-foreground))]">{formatWaterfallDuration(item.duration)}</span>
-          </button>
-        })}
+        {rows.map(({ phase, meta, items: rowItems, laneCount }) => <div key={phase} aria-label={`${meta.label}行`} className="flex items-center gap-2 text-[11px]">
+          <span className="flex w-28 shrink-0 items-center gap-1 truncate text-[hsl(var(--muted-foreground))]"><i className={`h-2 w-2 shrink-0 rounded-sm ${meta.color}`} />{meta.label}</span>
+          <span className="relative min-w-0 flex-1 rounded-sm bg-[hsl(var(--border)/0.3)]" style={{ height: `${Math.max(20, laneCount * 10 + 4)}px` }}>
+            {rowItems.map((item) => <button key={item.id} type="button" aria-label={`${item.label}，${formatWaterfallDuration(item.duration)}`} title={`${item.label} · ${formatWaterfallDuration(item.duration)}`} onClick={() => item.toolId && document.getElementById(`tool-${item.toolId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })} className={`absolute h-2 rounded-sm ${meta.color} transition-opacity hover:opacity-80`} style={{ left: `${((item.start - minStart) / span) * 100}%`, top: `${item.lane * 10 + 2}px`, width: `${Math.max((item.duration / span) * 100, 0.6)}%` }} />)}
+          </span>
+        </div>)}
       </div>
     </section>
   )

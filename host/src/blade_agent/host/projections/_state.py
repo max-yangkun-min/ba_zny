@@ -139,6 +139,9 @@ class TurnState:
     tool_calls: list[ToolCallProjection] = field(default_factory=list)
     usage: dict[str, Any] | None = None
     response_done: bool = False
+    first_token_ms: int | None = None
+    stream_duration_ms: int | None = None
+    first_token_delivery_ms: float | None = None
     memory_refs: list[MemoryRef] | None = None
 
     def snapshot(self, *, sequence: int, status: str, finished_at: datetime | None = None) -> TurnProjection:
@@ -163,6 +166,9 @@ class TurnState:
             model=self.model,
             usage=None if self.usage is None else dict(self.usage),
             duration_ms=duration_ms,
+            first_token_ms=self.first_token_ms,
+            stream_duration_ms=self.stream_duration_ms,
+            first_token_delivery_ms=self.first_token_delivery_ms,
             started_at=self.started_at.isoformat(),
             context_window=self.context_window,
             memory_refs=self.memory_refs,

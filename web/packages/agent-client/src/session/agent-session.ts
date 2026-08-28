@@ -1,6 +1,7 @@
 import {
   acceptedPostChatFollowupCompletesLatestRun,
   ClientProjectionBuilder,
+  hasChatRunEvent,
   type RawEvent,
 } from "../shared/projection"
 import type { MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
@@ -152,13 +153,6 @@ function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
     return typeof status === "string" ? status : "completed"
   }
   return null
-}
-
-function hasChatRunEvent(events: RawEvent[]): boolean {
-  return events.some(
-    (event) =>
-      event.type !== "session:post_chat_followup" && !event.type.startsWith("compaction:"),
-  )
 }
 
 interface UiMetaLike {

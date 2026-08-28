@@ -1,6 +1,6 @@
 import type { BladeClient } from "../blade-client"
 import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
-import type { RawEvent } from "../shared/projection"
+import { acknowledgeTurnEvents, type RawEvent } from "../shared/projection"
 import { AgentSession, type SessionRuntime } from "./agent-session"
 import type { ConnectionStatus } from "./state"
 
@@ -297,8 +297,27 @@ export class SessionHub {
       for (const session of this.route(data.session_id)) session._handleTurnEnd(data)
     })
     socket.on(
+      "turn:timing",
+      (data: {
+        session_id?: string
+        loop_name?: string
+        turn_id?: string
+        first_token_delivery_ms?: number
+      }) => {
+        for (const session of this.route(data.session_id)) {
+          session._handleTurnEvents([
+            { type: "llm:first_token:delivered", payload: data },
+          ])
+        }
+      },
+    )
+    socket.on(
       "turn:events",
-      (data: { session_id?: string; events: RawEvent[]; replayed?: boolean }) => {
+      (
+        data: { session_id?: string; events: RawEvent[]; replayed?: boolean },
+        acknowledge?: () => void,
+      ) => {
+        acknowledgeTurnEvents(acknowledge)
         for (const session of this.route(data.session_id)) {
           session._handleTurnEvents(data.events ?? [], data.replayed === true)
         }

@@ -79,14 +79,93 @@ function detailsWithSummary(html: string, summaryText: string): HTMLDetailsEleme
 describe("开发者模式消息块", () => {
   it("展示真实阶段耗时并按类别提供瀑布图", () => {
     const html = renderDeveloperTurns([
-      turn({ turn_id: "assistant-1", started_at: "2026-01-01T00:00:00.000Z", duration_ms: 1_200, blocks: [{ type: "text", content: "完成" }] }),
-      turn({ turn_id: "assistant-2", sequence: 2, started_at: "2026-01-01T00:00:02.000Z", duration_ms: 800, tool_calls: [{ id: "tool-1", tool_name: "Bash", display_name: "执行命令", arguments: "{}", status: "done", duration_ms: 500 }] }),
+      turn({ turn_id: "assistant-1", started_at: "2026-01-01T00:00:00.000Z", duration_ms: 1_200, first_token_ms: 200, stream_duration_ms: 1_000, first_token_delivery_ms: 18, blocks: [{ type: "text", content: "完成" }] }),
+      turn({ turn_id: "assistant-2", sequence: 2, started_at: "2026-01-01T00:00:02.000Z", duration_ms: 800, first_token_ms: 100, stream_duration_ms: 200, first_token_delivery_ms: 12, tool_calls: [{ id: "tool-1", tool_name: "fork:Agent", display_name: "子智能体一", arguments: "{}", status: "done", duration_ms: 500, ran_in_parallel: true }, { id: "tool-2", tool_name: "fork:Agent", display_name: "子智能体二", arguments: "{}", status: "done", duration_ms: 500, ran_in_parallel: true }] }),
     ])
     expect(html).toContain("耗时瀑布图")
     expect(html).toContain("等待首 token")
     expect(html).toContain("流式吐 token")
     expect(html).toContain("工具执行")
+    expect(html).toContain("首 token 全链路")
+    expect(html.match(/等待首 token行/g)).toHaveLength(1)
+    expect(html.match(/流式吐 token行/g)).toHaveLength(1)
     expect(html).toContain("tool-tool-1")
+    expect(html).toContain("tool-tool-2")
+    expect(html).toContain("top:2px")
+    expect(html).toContain("top:12px")
+  })
+
+  it("普通工具依次排布，只有并发子智能体使用泳道", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "assistant-1",
+        first_token_ms: 100,
+        stream_duration_ms: 200,
+        tool_calls: [
+          { id: "tool-bash", tool_name: "Bash", display_name: "执行命令", arguments: "{}", status: "done", duration_ms: 500 },
+          { id: "tool-read", tool_name: "Read", display_name: "读取文件", arguments: "{}", status: "done", duration_ms: 300 },
+        ],
+      }),
+    ])
+    const container = document.createElement("div")
+    container.innerHTML = html
+    const bash = container.querySelector<HTMLButtonElement>("[aria-label^='第 1 轮 · Bash']")
+    const read = container.querySelector<HTMLButtonElement>("[aria-label^='第 1 轮 · Read']")
+
+    expect(bash).not.toBeNull()
+    expect(read).not.toBeNull()
+    const bashEnd = Number.parseFloat(bash?.style.left ?? "0") + Number.parseFloat(bash?.style.width ?? "0")
+    expect(Number.parseFloat(read?.style.left ?? "0")).toBeGreaterThanOrEqual(bashEnd - 1e-9)
+    expect(read?.style.top).toBe(bash?.style.top)
+  })
+
+  it("审批模式下串行执行的子智能体不会按名字伪装成并发", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "approved-agents",
+        tool_calls: [
+          { id: "agent-1", tool_name: "fork:Agent", display_name: "子智能体一", arguments: "{}", status: "done", duration_ms: 500 },
+          { id: "agent-2", tool_name: "fork:Agent", display_name: "子智能体二", arguments: "{}", status: "done", duration_ms: 300 },
+        ],
+      }),
+    ])
+    const container = document.createElement("div")
+    container.innerHTML = html
+    const first = container.querySelector<HTMLButtonElement>("[aria-label^='第 1 轮 · Agent · 子智能体一']")
+    const second = container.querySelector<HTMLButtonElement>("[aria-label^='第 1 轮 · Agent · 子智能体二']")
+    expect(first).not.toBeNull()
+    expect(second).not.toBeNull()
+    const firstEnd = Number.parseFloat(first?.style.left ?? "0") + Number.parseFloat(first?.style.width ?? "0")
+    expect(Number.parseFloat(second?.style.left ?? "0")).toBeGreaterThanOrEqual(firstEnd - 1e-9)
+    expect(second?.style.top).toBe(first?.style.top)
+  })
+
+  it("历史轮次偏移包含上一轮工具耗时", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "assistant-1",
+        first_token_ms: 100,
+        stream_duration_ms: 200,
+        tool_calls: [
+          { id: "tool-long", tool_name: "Bash", display_name: "执行命令", arguments: "{}", status: "done", duration_ms: 5_000 },
+        ],
+      }),
+      turn({
+        turn_id: "assistant-2",
+        sequence: 2,
+        first_token_ms: 100,
+        stream_duration_ms: 200,
+      }),
+    ])
+    const container = document.createElement("div")
+    container.innerHTML = html
+    const tool = container.querySelector<HTMLButtonElement>("[aria-label^='第 1 轮 · Bash']")
+    const nextWait = container.querySelector<HTMLButtonElement>("[aria-label^='第 2 轮 · 等待首 token']")
+
+    expect(tool).not.toBeNull()
+    expect(nextWait).not.toBeNull()
+    const toolEnd = Number.parseFloat(tool?.style.left ?? "0") + Number.parseFloat(tool?.style.width ?? "0")
+    expect(Number.parseFloat(nextWait?.style.left ?? "0")).toBeGreaterThanOrEqual(toolEnd - 1e-9)
   })
 
   it("使用投影块的真实内容，不伪造展示文本", () => {

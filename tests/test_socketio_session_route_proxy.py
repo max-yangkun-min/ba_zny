@@ -242,6 +242,62 @@ async def test_internal_route_proxy_declares_server_identity(
     }
 
 
+@pytest.mark.asyncio
+async def test_route_proxy_relays_browser_ack_for_first_token_frame() -> None:
+    handlers: dict[str, Any] = {}
+    browser_callbacks: list[Any] = []
+
+    class FakeClient:
+        def on(self, event: str, handler: Any) -> None:
+            handlers[event] = handler
+
+    class FakeSio:
+        async def emit(
+            self,
+            event: str,
+            data: dict[str, Any],
+            *,
+            to: str,
+            callback: Any = None,
+        ) -> None:
+            assert event == "turn:events"
+            assert data["session_id"] == "session01"
+            assert to == "sid-1"
+            browser_callbacks.append(callback)
+
+    route = socket_session_route_proxy._RouteClient(  # noqa: SLF001
+        sid="sid-1",
+        session_id="session01",
+        service_url="http://ba-2:8020",
+        client=FakeClient(),  # type: ignore[arg-type]
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+    proxy._bind_forwarders(FakeSio(), route)  # type: ignore[arg-type]  # noqa: SLF001
+    payload = {
+        "session_id": "session01",
+        "events": [
+            {
+                "type": "llm:content:delta",
+                "payload": {
+                    "content": "首 token",
+                    "_provider_observed_monotonic_ns": 123,
+                },
+            }
+        ],
+    }
+
+    upstream_handler = handlers["turn:events"]
+    forwarding = asyncio.create_task(upstream_handler(payload))
+    await asyncio.sleep(0)
+
+    assert not forwarding.done()
+    assert len(browser_callbacks) == 1
+    browser_ack = browser_callbacks[0]
+    assert callable(browser_ack)
+    browser_ack()
+    assert await forwarding is None
+
+
 @pytest.mark.process
 @pytest.mark.asyncio
 async def test_routed_context_raw_event_matches_real_rest_history_projection(

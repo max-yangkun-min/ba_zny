@@ -150,6 +150,27 @@ def test_history_signature_ignores_detached_post_chat_followup(
     assert search_index.has_stale_session_for_user("u1") is False
 
 
+def test_history_signature_ignores_detached_turn_timing(tmp_path: Path) -> None:
+    workspace, session_index, search_index = _search_index(tmp_path)
+    session_index.create("s1", "标题", user_id="u1")
+    store = _history(workspace, "s1")
+    store.append(
+        {"kind": "message", "message": {"role": "user", "content": "正文"}}
+    )
+    search_index.rebuild_conversation("s1")
+
+    store.append_annotation(
+        {
+            "kind": "turn_timing",
+            "loop_name": "root",
+            "data": {"turn_id": "turn-1", "first_token_delivery_ms": 12.5},
+        }
+    )
+
+    assert search_index.stale_session_ids() == []
+    assert search_index.has_stale_session_for_user("u1") is False
+
+
 def test_history_signature_stays_stale_when_message_follows_post_chat_followup(
     tmp_path: Path,
 ) -> None:

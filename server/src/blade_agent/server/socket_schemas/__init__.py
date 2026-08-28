@@ -164,6 +164,13 @@ class TurnEvents(BaseModel):
     events: list[RawWireEvent]
 
 
+class TurnTiming(BaseModel):
+    session_id: str
+    loop_name: str
+    turn_id: str
+    first_token_delivery_ms: float = Field(ge=0)
+
+
 class ChatCompactAck(_AllowExtraModel):
     status: str
     message: str | None = None
@@ -234,6 +241,7 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "system:error": SystemError,
     "system:notification": SystemNotification,
     "turn:events": TurnEvents,
+    "turn:timing": TurnTiming,
     "task:updated": None,
     "task:synced": None,
     "artifact:created": None,

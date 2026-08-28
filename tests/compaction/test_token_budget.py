@@ -186,6 +186,7 @@ def test_sanitize_messages_for_token_count_drops_internal_reasoning_details() ->
         ],
         "_usage": {"prompt_tokens": 123},
         "_finish_reason": "stop",
+        "_ran_in_parallel": True,
     }
 
     sanitized = sanitize_messages_for_token_count([message])

@@ -28,6 +28,53 @@ def test_projection_builder_marks_failed_partial_history_turn() -> None:
     assert turns[0].blocks[0].content == "已经处理了一半"
 
 
+def test_projection_builder_drops_partial_tool_call_from_failed_history_turn() -> None:
+    turns = ProjectionBuilder().from_history(
+        FakeHistoryStore(
+            [
+                {
+                    "id": "failed-tool-turn",
+                    "kind": "message",
+                    "loop_name": "root",
+                    "message": {
+                        "role": "assistant",
+                        "content": "已经处理了一半",
+                        "_blocks": [
+                            {"type": "text", "text": "已经处理了一半"},
+                            {
+                                "type": "tool_call",
+                                "id": "partial-call",
+                                "name": "Write",
+                                "arguments": '{"file_path":',
+                            },
+                        ],
+                        "tool_calls": [
+                            {
+                                "id": "partial-call",
+                                "function": {
+                                    "name": "Write",
+                                    "arguments": '{"file_path":',
+                                },
+                            }
+                        ],
+                        "_error": True,
+                        "_first_token_ms": 180,
+                        "_stream_duration_ms": 420,
+                    },
+                }
+            ]
+        )
+    )
+
+    assert len(turns) == 1
+    assert turns[0].status == "failed"
+    assert turns[0].tool_calls == []
+    assert [block.type for block in turns[0].blocks] == ["text"]
+    assert turns[0].blocks[0].content == "已经处理了一半"
+    assert turns[0].first_token_ms == 180
+    assert turns[0].stream_duration_ms == 420
+
+
 def test_projection_builder_marks_interrupted_partial_history_turn() -> None:
     """历史加载出的中断轮次要和流式时一样显示"已中断"，不是"失败"。"""
     turns = ProjectionBuilder().from_history(
@@ -50,6 +97,33 @@ def test_projection_builder_marks_interrupted_partial_history_turn() -> None:
     assert len(turns) == 1
     assert turns[0].status == "interrupted"
     assert turns[0].blocks[0].content == "已经处理了一半"
+
+
+def test_projection_builder_restores_persisted_first_token_delivery() -> None:
+    history = FakeHistoryStore(
+        [
+            {
+                "id": "timed-turn",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "assistant", "content": "完成"},
+            }
+        ]
+    )
+    history.annotations = lambda: [
+        {
+            "kind": "turn_timing",
+            "loop_name": "root",
+            "data": {
+                "turn_id": "timed-turn",
+                "first_token_delivery_ms": 18.5,
+            },
+        }
+    ]
+
+    turns = ProjectionBuilder().from_history(history)
+
+    assert turns[0].first_token_delivery_ms == 18.5
 
 
 def test_projection_builder_removes_incomplete_tool_call_from_failed_turn() -> None:
@@ -180,7 +254,7 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
 
     outputs = [
         builder.on_event(event("loop:turn", seconds=0, payload={"loop_name": "root", "turn": 1, "model": "gpt-5"})),
-        builder.on_event(event("llm:thinking:delta", seconds=1, payload={"loop_name": "root", "content": "先分析"})),
+        builder.on_event(event("llm:thinking:delta", seconds=1, payload={"loop_name": "root", "content": "先分析", "first_token_ms": 300, "first_token_delivery_ms": 24.5})),
         builder.on_event(event("llm:content:delta", seconds=2, payload={"loop_name": "root", "content": "读取"})),
         builder.on_event(event("llm:content:delta", seconds=3, payload={"loop_name": "root", "content": "文件"})),
         builder.on_event(
@@ -202,6 +276,8 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
                     "loop_name": "root",
                     "model": "gpt-5",
                     "usage": {"total_tokens": 12},
+                    "first_token_ms": 300,
+                    "stream_duration_ms": 1_700,
                     "tool_calls": [
                         {
                             "id": "call_1",
@@ -242,6 +318,9 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
     assert end.duration_ms == 6000
     assert end.model == "gpt-5"
     assert end.usage == {"total_tokens": 12}
+    assert end.first_token_ms == 300
+    assert end.stream_duration_ms == 1_700
+    assert end.first_token_delivery_ms == 24.5
     assert [block.type for block in end.blocks] == ["thinking", "text", "tool_use", "tool_result"]
     assert end.blocks[0].content == "先分析"
     assert end.blocks[1].content == "读取文件"
@@ -256,6 +335,75 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
     assert isinstance(marker, TurnProjection)
     assert marker.blocks[0].type == "mode_change"
     assert marker.blocks[0].content == {"from": "executing", "to": "planning"}
+
+
+def test_projection_builder_applies_late_delivery_to_finalized_text_turn() -> None:
+    builder = ProjectionBuilder(delta_flush_interval=0)
+    builder.on_event(
+        event(
+            "loop:turn",
+            seconds=0,
+            payload={"loop_name": "root", "turn_id": "text-turn"},
+        )
+    )
+    builder.on_event(
+        event(
+            "llm:content:delta",
+            seconds=1,
+            payload={"loop_name": "root", "content": "完成", "first_token_ms": 200},
+        )
+    )
+    finalized = builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "content": "完成",
+                "first_token_ms": 200,
+                "stream_duration_ms": 800,
+            },
+        )
+    )
+    assert isinstance(finalized, TurnProjection)
+    assert finalized.first_token_delivery_ms is None
+
+    builder.on_event(
+        event(
+            "loop:turn",
+            seconds=3,
+            payload={"loop_name": "root", "turn_id": "next-turn"},
+        )
+    )
+
+    delivered = builder.on_event(
+        event(
+            "llm:first_token:delivered",
+            seconds=4,
+            payload={
+                "loop_name": "root",
+                "turn_id": "text-turn",
+                "first_token_delivery_ms": 18.5,
+            },
+        )
+    )
+
+    assert isinstance(delivered, TurnProjection)
+    assert delivered.turn_id == "text-turn"
+    assert delivered.status == "completed"
+    assert delivered.first_token_delivery_ms == 18.5
+    assert delivered.sequence > finalized.sequence
+
+    next_turn = builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=5,
+            payload={"loop_name": "root", "content": "下一轮"},
+        )
+    )
+    assert isinstance(next_turn, TurnProjection)
+    assert next_turn.turn_id == "next-turn"
+    assert next_turn.first_token_delivery_ms is None
 
 
 def test_projection_builder_waits_for_pause_tool_until_chat_end() -> None:

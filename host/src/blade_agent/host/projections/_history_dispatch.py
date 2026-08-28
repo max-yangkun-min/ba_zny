@@ -36,6 +36,7 @@ def bootstrap_builder_state(
     builder._active_turns = {}
     builder._last_turn_ids = {}
     builder._latest_turns = {}
+    builder._turns_by_id = {}
     builder._active_compactions = {}
     builder._loop_descriptions = {}
     builder._pending_child_pauses = {}
@@ -45,7 +46,9 @@ def bootstrap_builder_state(
 
     turns = build_turns_from_history(builder, store, branch_tip)
     for turn in turns:
-        builder._latest_turns[turn.loop_id] = turn.model_copy(deep=True)
+        copied = turn.model_copy(deep=True)
+        builder._latest_turns[turn.loop_id] = copied
+        builder._turns_by_id[turn.turn_id] = copied
         builder._last_turn_ids[turn.loop_id] = turn.turn_id
     builder._pending_child_pauses = _collect_pending_child_pauses(
         store.entries(branch_tip=branch_tip)
@@ -62,8 +65,29 @@ def build_turns_from_history(
     pending_child_pauses: dict[str, dict[str, str]] = {}
     pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
     answered_tool_call_ids: set[str] = set()
-    for entry in _entries_with_child_loop_branches(store, branch_tip):
+    entries = _entries_with_child_loop_branches(store, branch_tip)
+    annotations = getattr(store, "annotations", None)
+    if callable(annotations):
+        entries.extend(
+            entry
+            for entry in annotations()
+            if isinstance(entry, dict) and entry.get("kind") == "turn_timing"
+        )
+    for entry in entries:
         kind = str(entry.get("kind") or "message")
+        if kind == "turn_timing":
+            data = entry.get("data")
+            if not isinstance(data, dict):
+                continue
+            turn_id = str(data.get("turn_id") or "")
+            duration = data.get("first_token_delivery_ms")
+            target = next(
+                (projection for projection in projections if projection.turn_id == turn_id),
+                None,
+            )
+            if target is not None and isinstance(duration, (int, float)) and duration >= 0:
+                target.first_token_delivery_ms = float(duration)
+            continue
         if kind not in _VISIBLE_HISTORY_KINDS:
             continue
 
@@ -354,7 +378,11 @@ def build_turns_from_history(
                 else None
             )
             builder._attach_tool_result_to_projection(
-                projection, tool_call_id, result, tool_dur
+                projection,
+                tool_call_id,
+                result,
+                tool_dur,
+                ran_in_parallel=message.get("_ran_in_parallel") is True,
             )
             continue
 

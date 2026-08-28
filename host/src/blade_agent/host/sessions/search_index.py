@@ -22,7 +22,12 @@ from ..db_models import (
 from ..workspace.file_watcher import iter_visible_files
 from ._index_serialization import row_to_info
 from ._session_search import make_snippet
-from .history import FILE_REF_PREFIX, _extract_text, history_stat_signature
+from .history import (
+    DETACHED_ANNOTATION_KINDS,
+    FILE_REF_PREFIX,
+    _extract_text,
+    history_stat_signature,
+)
 from .index import SessionIndex, SessionInfo, _escape_like_prefix
 
 logger = logging.getLogger(__name__)
@@ -121,9 +126,11 @@ def _history_signature_matches(path: Path, indexed_signature: str) -> bool:
             if not line.strip():
                 continue
             entry = json.loads(line)
-            # Follow-up annotations are detached UI metadata and do not change
-            # the searchable conversation body.
-            if not isinstance(entry, dict) or entry.get("kind") != "post_chat_followup":
+            # Detached annotations do not change the searchable conversation body.
+            if (
+                not isinstance(entry, dict)
+                or entry.get("kind") not in DETACHED_ANNOTATION_KINDS
+            ):
                 return False
     except (OSError, PermissionError, UnicodeError, json.JSONDecodeError):
         return False

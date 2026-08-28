@@ -318,6 +318,22 @@ export namespace TurnEventsPayloadSchema {
 }
 export type TurnEventsPayload = TurnEventsPayloadSchema.TurnEventsPayload
 
+export namespace TurnTimingPayloadSchema {
+  export type SessionId = string
+  export type LoopName = string
+  export type TurnId = string
+  export type FirstTokenDeliveryMs = number
+
+  export interface TurnTimingPayload {
+  session_id: SessionId
+  loop_name: LoopName
+  turn_id: TurnId
+  first_token_delivery_ms: FirstTokenDeliveryMs
+  [k: string]: unknown
+  }
+}
+export type TurnTimingPayload = TurnTimingPayloadSchema.TurnTimingPayload
+
 export namespace AsrReadyPayloadSchema {
   export type RequestId = string
   export type Provider = string
@@ -478,6 +494,7 @@ export interface ServerToClientEvents {
   "system:error": (payload: SystemErrorPayload) => void
   "system:notification": (payload: SystemNotificationPayload) => void
   "turn:events": (payload: TurnEventsPayload) => void
+  "turn:timing": (payload: TurnTimingPayload) => void
   "task:updated": (payload: unknown) => void
   "task:synced": (payload: unknown) => void
   "artifact:created": (payload: unknown) => void

@@ -72,6 +72,7 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
         "llm:stream:reset",
         "llm:tool_call:created",
         "llm:tool_call:arguments:delta",
+        "llm:content:done",
         "llm:response:done",
         "tool:result:delta",
         "tool:result:done",
@@ -227,6 +228,20 @@ def create_socket_bridge(
         except Exception:
             return False
 
+    def _persist_turn_timing(
+        sid: str, loop_name: str, turn_id: str, duration_ms: float
+    ) -> None:
+        engine.session_manager.history_store(sid).append_annotation(
+            {
+                "kind": "turn_timing",
+                "loop_name": loop_name,
+                "data": {
+                    "turn_id": turn_id,
+                    "first_token_delivery_ms": duration_ms,
+                },
+            }
+        )
+
     return SocketBridge(
         sio,
         session_id,
@@ -236,6 +251,7 @@ def create_socket_bridge(
         display_name_resolver=engine.display_name_for_tool,
         workspace_path_resolver=engine.get_session_sandbox,
         workspace_watchable_resolver=_workspace_is_watchable,
+        persist_turn_timing=_persist_turn_timing,
     )
 
 
@@ -256,6 +272,7 @@ class SocketBridge(EventHandler):
         workspace_watchable_resolver: Callable[[str], bool] | None = None,
         on_background_started: Callable[[str], None] | None = None,
         on_background_completed: Callable[[set[str]], None] | None = None,
+        persist_turn_timing: Callable[[str, str, str, float], None] | None = None,
     ) -> None:
         self.sio = sio
         self.session_id = session_id
@@ -270,6 +287,7 @@ class SocketBridge(EventHandler):
         )
         self._on_background_started = on_background_started
         self._on_background_completed = on_background_completed
+        self._persist_turn_timing = persist_turn_timing
         self.chat_started = False
         # Which run's `chat:end` we have already forwarded. A plain boolean
         # latched forever, so when a background completion reused this handler
@@ -290,6 +308,15 @@ class SocketBridge(EventHandler):
         self._raw_stream_sequence = 0
         self._partial_content_by_loop: dict[str, str] = {}
         self._response_done_loops: set[str] = set()
+        self._turn_ids_by_loop: dict[str, str] = {}
+        self._terminal_turn_ids: set[str] = set()
+        self._first_token_delivery_by_turn: dict[str, float] = {}
+        self._persisted_turn_timing: set[str] = set()
+        self._stream_attempt_by_loop: dict[str, int] = {}
+        self._stream_attempt_by_turn: dict[str, int] = {}
+        self._delivery_origin_by_sequence: dict[
+            int, tuple[str, str, int, int]
+        ] = {}
 
     def update_session_shared(self, shared: bool) -> None:
         """Keep the active bridge in sync with the session sharing setting."""
@@ -353,6 +380,7 @@ class SocketBridge(EventHandler):
             self._reset_chat_end_guard()
             self._partial_content_by_loop.clear()
             self._response_done_loops.clear()
+            self._delivery_origin_by_sequence.clear()
         elif event.type == "chat:end":
             self._mark_chat_ended(event)
             from .search_index_runtime import schedule_search_index_rebuild
@@ -384,6 +412,13 @@ class SocketBridge(EventHandler):
         if event.type == "llm:stream:reset":
             self._drop_agent_board_partial_state(session_id)
         self._track_response_content(event)
+        if event.type == "chat:end":
+            for active_loop_name in self._turn_ids_by_loop:
+                self._persist_ready_turn_timing(active_loop_name)
+        else:
+            self._persist_ready_turn_timing(
+                str(event.payload.get("loop_name") or "root")
+            )
         self._maybe_emit_agent_board_file_op(event)
 
         if event.type in _FORWARDED_CONTROL_EVENTS:
@@ -442,9 +477,26 @@ class SocketBridge(EventHandler):
 
     def _track_response_content(self, event: Event) -> None:
         loop_name = str(event.payload.get("loop_name") or "root")
+        if event.type == "loop:turn":
+            turn_id = str(event.payload.get("turn_id") or "")
+            self._turn_ids_by_loop[loop_name] = turn_id
+            self._stream_attempt_by_loop[loop_name] = 0
+            if turn_id:
+                self._stream_attempt_by_turn[turn_id] = 0
         if event.type in {"loop:turn", "llm:stream:reset"}:
             self._partial_content_by_loop.pop(loop_name, None)
             self._response_done_loops.discard(loop_name)
+            if event.type == "llm:stream:reset":
+                turn_id = self._turn_ids_by_loop.get(loop_name, "")
+                if turn_id:
+                    self._first_token_delivery_by_turn.pop(turn_id, None)
+                self._stream_attempt_by_loop[loop_name] = (
+                    self._stream_attempt_by_loop.get(loop_name, 0) + 1
+                )
+                if turn_id:
+                    self._stream_attempt_by_turn[turn_id] = (
+                        self._stream_attempt_by_loop[loop_name]
+                    )
         elif event.type == "llm:content:delta":
             self._partial_content_by_loop[loop_name] = (
                 self._partial_content_by_loop.get(loop_name, "")
@@ -452,6 +504,91 @@ class SocketBridge(EventHandler):
             )
         elif event.type == "llm:response:done":
             self._response_done_loops.add(loop_name)
+            turn_id = self._turn_ids_by_loop.get(loop_name, "")
+            if turn_id:
+                self._terminal_turn_ids.add(turn_id)
+        elif event.type == "chat:end":
+            self._terminal_turn_ids.update(
+                turn_id for turn_id in self._turn_ids_by_loop.values() if turn_id
+            )
+
+    def _record_first_token_delivery(
+        self,
+        loop_name: str,
+        turn_id: str,
+        attempt: int,
+        duration_ms: float,
+    ) -> None:
+        if not turn_id or turn_id in self._first_token_delivery_by_turn:
+            return
+        current_turn_id = self._turn_ids_by_loop.get(loop_name, "")
+        if attempt != self._stream_attempt_by_turn.get(turn_id, 0):
+            return
+        if current_turn_id != turn_id and turn_id not in self._terminal_turn_ids:
+            return
+        self._first_token_delivery_by_turn[turn_id] = duration_ms
+        payload = {
+            "session_id": self.session_id,
+            "loop_name": loop_name,
+            "turn_id": turn_id,
+            "first_token_delivery_ms": duration_ms,
+        }
+        asyncio.create_task(self.sio.emit("turn:timing", payload, room=self.session_id))
+        if self._session_is_shared():
+            asyncio.create_task(
+                self.sio.emit(
+                    "turn:timing", payload, room=shared_viewer_room(self.session_id)
+                )
+            )
+        self._persist_ready_turn_timing(loop_name, turn_id)
+
+    def _delivery_acknowledgement(
+        self, origins: list[tuple[str, str, int, int]]
+    ) -> Callable[..., None]:
+        acknowledged = False
+
+        def on_received(*_args: Any) -> None:
+            nonlocal acknowledged
+            if acknowledged:
+                return
+            acknowledged = True
+            received_ns = time.monotonic_ns()
+            for loop_name, turn_id, origin_ns, attempt in origins:
+                self._record_first_token_delivery(
+                    loop_name,
+                    turn_id,
+                    attempt,
+                    max(0, (received_ns - origin_ns) / 1_000_000),
+                )
+
+        return on_received
+
+    def _persist_ready_turn_timing(
+        self, loop_name: str, turn_id: str | None = None
+    ) -> None:
+        target_turn_id = turn_id or self._turn_ids_by_loop.get(loop_name, "")
+        duration_ms = self._first_token_delivery_by_turn.get(target_turn_id)
+        if (
+            self._persist_turn_timing is None
+            or not target_turn_id
+            or duration_ms is None
+            or target_turn_id not in self._terminal_turn_ids
+            or target_turn_id in self._persisted_turn_timing
+        ):
+            return
+        try:
+            self._persist_turn_timing(
+                self.session_id, loop_name, target_turn_id, duration_ms
+            )
+        except Exception:
+            logger.warning(
+                "failed to persist first-token delivery timing: session=%s turn=%s",
+                self.session_id,
+                target_turn_id,
+                exc_info=True,
+            )
+            return
+        self._persisted_turn_timing.add(target_turn_id)
 
     def _forward_incomplete_content(self) -> None:
         for loop_name, content in self._partial_content_by_loop.items():
@@ -467,6 +604,18 @@ class SocketBridge(EventHandler):
     def _queue_wire_event(self, wire: dict[str, Any]) -> None:
         self._raw_stream_sequence += 1
         wire["stream_sequence"] = self._raw_stream_sequence
+        payload = wire.get("payload")
+        if isinstance(payload, dict):
+            origin_ns = payload.get("_provider_observed_monotonic_ns")
+            if isinstance(origin_ns, int):
+                loop_name = str(payload.get("loop_name") or "root")
+                turn_id = self._turn_ids_by_loop.get(loop_name, "")
+                self._delivery_origin_by_sequence[self._raw_stream_sequence] = (
+                    loop_name,
+                    turn_id,
+                    origin_ns,
+                    self._stream_attempt_by_loop.get(loop_name, 0),
+                )
         self._event_buffer.append(wire)
         self._pending_raw_events.append(wire)
 
@@ -706,7 +855,26 @@ class SocketBridge(EventHandler):
             )
             for payload, size in self._raw_event_frames(segment):
                 observe_socket_emit("turn:events", size)
-                await self.sio.emit("turn:events", payload, room=owner_room)
+                origins = [
+                    origin
+                    for event in payload["events"]
+                    if isinstance(event.get("stream_sequence"), int)
+                    and (
+                        origin := self._delivery_origin_by_sequence.get(
+                            event["stream_sequence"], None
+                        )
+                    )
+                    is not None
+                ]
+                if origins:
+                    await self.sio.emit(
+                        "turn:events",
+                        payload,
+                        room=owner_room,
+                        callback=self._delivery_acknowledgement(origins),
+                    )
+                else:
+                    await self.sio.emit("turn:events", payload, room=owner_room)
             if shared:
                 for payload, _size in self._raw_event_frames(
                     self._viewer_safe_events(segment)
@@ -803,9 +971,27 @@ class SocketBridge(EventHandler):
             if room == shared_viewer_room(self.session_id):
                 replay_events = self._viewer_safe_events(replay_events)
             for event_payload, _ in self._raw_event_frames(replay_events):
-                await self.sio.emit(
-                    "turn:events", {**event_payload, "replayed": True}, to=sid
-                )
+                origins = [
+                    origin
+                    for event in event_payload["events"]
+                    if isinstance(event.get("stream_sequence"), int)
+                    and (
+                        origin := self._delivery_origin_by_sequence.get(
+                            event["stream_sequence"], None
+                        )
+                    )
+                    is not None
+                ]
+                replay_payload = {**event_payload, "replayed": True}
+                if origins and room != shared_viewer_room(self.session_id):
+                    await self.sio.emit(
+                        "turn:events",
+                        replay_payload,
+                        to=sid,
+                        callback=self._delivery_acknowledgement(origins),
+                    )
+                else:
+                    await self.sio.emit("turn:events", replay_payload, to=sid)
             await self.sio.enter_room(sid, room)
             if stream_tokens:
                 await self.sio.enter_room(sid, overlay_room)

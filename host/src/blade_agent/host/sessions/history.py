@@ -27,6 +27,7 @@ EXTERNALIZED_MESSAGE_KINDS = frozenset(
 SEARCHABLE_MESSAGE_KINDS = frozenset(
     {"message", "planning_summary", "compaction"}
 )
+DETACHED_ANNOTATION_KINDS = frozenset({"post_chat_followup", "turn_timing"})
 _SYSTEM_REMINDER_RE = re.compile(
     r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",
     re.IGNORECASE,
@@ -460,7 +461,7 @@ class JsonlHistoryStore(HistoryStore):
             if kind == "session_header":
                 new_raw.append(raw)
                 continue
-            if kind == "post_chat_followup":
+            if kind in DETACHED_ANNOTATION_KINDS:
                 new_raw.append(raw)
                 continue
             if kind == "rewind_marker":
@@ -680,7 +681,7 @@ class JsonlHistoryStore(HistoryStore):
 
     def _apply_loaded_entry(self, raw: dict[str, Any]) -> None:
         kind = raw.get("kind")
-        if kind == "post_chat_followup":
+        if kind in DETACHED_ANNOTATION_KINDS:
             self._annotations.append(raw)
             return
         if kind == "rewind_marker":
@@ -774,7 +775,7 @@ class JsonlHistoryStore(HistoryStore):
         entry: dict[str, Any],
         granularity: CheckpointGranularity,
     ) -> bool:
-        if entry.get("kind") == "post_chat_followup":
+        if entry.get("kind") in DETACHED_ANNOTATION_KINDS:
             return False
         if granularity is CheckpointGranularity.ANY:
             return True

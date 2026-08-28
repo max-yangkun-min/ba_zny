@@ -3,12 +3,18 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 162 个公开声明。
+共 164 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
 ```ts
 acceptedPostChatFollowupCompletesLatestRun: (events: RawEvent[], updates: ProjectionUpdate[]) => boolean
+```
+
+## `acknowledgeTurnEvents` (function)
+
+```ts
+acknowledgeTurnEvents: (acknowledge?: () => void) => void
 ```
 
 ## `ActiveCompactionState` (interface)
@@ -648,6 +654,12 @@ groupAdjacentContextRuns: (kinds: readonly (string | null)[]) => readonly (reado
 
 ```ts
 groupMessagesByLoop: (messages: ChatMessage[]) => MessageGroup[]
+```
+
+## `hasChatRunEvent` (function)
+
+```ts
+hasChatRunEvent: (events: RawEvent[]) => boolean
 ```
 
 ## `HeadlessResource` (class)
@@ -1550,6 +1562,8 @@ display_title: string | null | undefined
 duration_ms: number | undefined
 failure_reason: string | null | undefined
 fallback_applied: boolean | null | undefined
+first_token_delivery_ms: number | null | undefined
+first_token_ms: number | null | undefined
 id: string
 kind: "message" | "context" | "compaction" | undefined
 loop_id: string
@@ -1563,6 +1577,7 @@ sequence: number
 sources: ContextSourceInfo[] | null | undefined
 started_at: string | null | undefined
 status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
+stream_duration_ms: number | null | undefined
 summary_full: string | null | undefined
 summary_preview: string | null | undefined
 tokens_after: number | null | undefined

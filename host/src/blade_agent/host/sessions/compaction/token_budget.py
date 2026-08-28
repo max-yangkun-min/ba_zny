@@ -22,6 +22,8 @@ _COUNT_INTERNAL_FIELDS = frozenset(
         "_blocks",
         "_display_content",
         "_duration_ms",
+        "_first_token_ms",
+        "_stream_duration_ms",
         "_finish_reason",
         "_image_part_indices",
         "_reasoning_details",

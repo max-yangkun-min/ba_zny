@@ -93,6 +93,7 @@ class ProjectionBuilder:
         self._active_turns: dict[str, _TurnState] = {}
         self._last_turn_ids: dict[str, str] = {}
         self._latest_turns: dict[str, TurnProjection] = {}
+        self._turns_by_id: dict[str, TurnProjection] = {}
         self._display_name_resolver = display_name_resolver or (lambda name: name)
         self._synthetic_counter = 0
         self._active_compactions: dict[str, dict[str, Any]] = {}
@@ -177,6 +178,7 @@ class ProjectionBuilder:
             self._last_turn_ids[loop_id] = turn_id
             projection = state.snapshot(sequence=self._next_sequence(), status="streaming")
             self._latest_turns[loop_id] = projection
+            self._turns_by_id[turn_id] = projection
             return projection
 
         if event_type == "mode:change":
@@ -287,6 +289,39 @@ class ProjectionBuilder:
             )
             return self._collect_loop_updates(loop_id, parent_loop_id)
 
+        if event_type == "llm:first_token:delivered":
+            target_turn_id = str(payload.get("turn_id") or "")
+            active_state = self._active_turns.get(loop_id)
+            if active_state is not None and (
+                not target_turn_id or active_state.turn_id == target_turn_id
+            ):
+                self._apply_first_token_delivery(active_state, payload)
+                return self._sync_patch(active_state)
+            latest = (
+                self._turns_by_id.get(target_turn_id)
+                if target_turn_id
+                else self._latest_turns.get(loop_id)
+            )
+            duration = payload.get("first_token_delivery_ms")
+            if (
+                latest is None
+                or latest.role != "assistant"
+                or not isinstance(duration, (int, float))
+                or duration < 0
+            ):
+                return None
+            projection = latest.model_copy(
+                update={
+                    "sequence": self._next_sequence(),
+                    "first_token_delivery_ms": duration,
+                }
+            )
+            self._turns_by_id[projection.turn_id] = projection
+            current_latest = self._latest_turns.get(loop_id)
+            if current_latest is not None and current_latest.turn_id == projection.turn_id:
+                self._latest_turns[loop_id] = projection
+            return projection
+
         state = self._active_turns.get(loop_id)
         if state is None:
             if event_type == "chat:end":
@@ -317,12 +352,17 @@ class ProjectionBuilder:
             state.tool_calls.clear()
             state.usage = None
             state.response_done = False
+            state.first_token_ms = None
+            state.stream_duration_ms = None
+            state.first_token_delivery_ms = None
             return self._sync_patch(state)
 
         if event_type == "llm:thinking:delta":
+            self._apply_first_token_delivery(state, payload)
             return self._buffer_stream_delta(state, "thinking", "", str(payload.get("content") or ""))
 
         if event_type == "llm:content:delta":
+            self._apply_first_token_delivery(state, payload)
             return self._buffer_stream_delta(state, "text", "", str(payload.get("content") or ""))
 
         if event_type == "llm:content:complete":
@@ -340,6 +380,7 @@ class ProjectionBuilder:
         if event_type == "llm:tool_call:arguments:delta" or (
             event_type == "llm:tool_call:created" and "arguments_delta" in payload
         ):
+            self._apply_first_token_delivery(state, payload)
             delta = str(payload.get("arguments_delta") or "")
             tool_call_id = str(payload.get("id") or "")
             if delta and tool_call_id:
@@ -347,6 +388,7 @@ class ProjectionBuilder:
             return None
 
         if event_type == "llm:tool_call:created":
+            self._apply_first_token_delivery(state, payload)
             self._upsert_tool_call(
                 state,
                 tool_call_id=str(payload.get("id") or ""),
@@ -355,8 +397,13 @@ class ProjectionBuilder:
             )
             return self._sync_patch(state)
 
+        if event_type == "llm:content:done":
+            self._apply_stream_timing(state, payload)
+            return self._sync_patch(state)
+
         if event_type == "llm:response:done":
             state.response_done = True
+            self._apply_stream_timing(state, payload)
             if model := self._as_optional_str(payload.get("model")):
                 state.model = model
             usage = payload.get("usage")
@@ -383,7 +430,17 @@ class ProjectionBuilder:
                 if isinstance(raw_duration, (int, float)) and raw_duration >= 0
                 else None
             )
-            self._apply_tool_result(state, tool_call_id, content, status, tool_duration_ms)
+            ran_in_parallel = payload.get("ran_in_parallel")
+            self._apply_tool_result(
+                state,
+                tool_call_id,
+                content,
+                status,
+                tool_duration_ms,
+                ran_in_parallel=(
+                    ran_in_parallel if isinstance(ran_in_parallel, bool) else None
+                ),
+            )
             if self._should_finalize_after_tool_results(state):
                 return self._finalize(loop_id, "completed", event.timestamp)
             return self._sync_patch(state)
@@ -558,6 +615,15 @@ class ProjectionBuilder:
         return None
 
     @staticmethod
+    def _apply_first_token_delivery(state: _TurnState, payload: dict[str, Any]) -> None:
+        first_token_ms = payload.get("first_token_ms")
+        if state.first_token_ms is None and isinstance(first_token_ms, (int, float)) and first_token_ms >= 0:
+            state.first_token_ms = round(first_token_ms)
+        duration = payload.get("first_token_delivery_ms")
+        if state.first_token_delivery_ms is None and isinstance(duration, (int, float)) and duration >= 0:
+            state.first_token_delivery_ms = float(duration)
+
+    @staticmethod
     def _drop_incomplete_tool_calls(state: _TurnState) -> None:
         if state.response_done:
             return
@@ -600,12 +666,14 @@ class ProjectionBuilder:
         tool_call_id: str,
         result: str | list,
         duration_ms: int | None = None,
+        ran_in_parallel: bool | None = None,
     ) -> None:
         _attach_tool_result_to_projection(
             projection,
             tool_call_id,
             result,
             duration_ms=duration_ms,
+            ran_in_parallel=ran_in_parallel,
             source_loop=self._source_loop_for(projection.loop_id),
         )
 
@@ -698,6 +766,7 @@ class ProjectionBuilder:
         result: str | list,
         status: str,
         duration_ms: int | None = None,
+        ran_in_parallel: bool | None = None,
     ) -> None:
         _apply_tool_result(
             state,
@@ -705,8 +774,18 @@ class ProjectionBuilder:
             result,
             status,
             duration_ms=duration_ms,
+            ran_in_parallel=ran_in_parallel,
             source_loop=self._source_loop_for(state.loop_id),
         )
+
+    @staticmethod
+    def _apply_stream_timing(state: _TurnState, payload: dict[str, Any]) -> None:
+        first_token_ms = payload.get("first_token_ms")
+        stream_duration_ms = payload.get("stream_duration_ms")
+        if isinstance(first_token_ms, (int, float)) and first_token_ms >= 0:
+            state.first_token_ms = round(first_token_ms)
+        if isinstance(stream_duration_ms, (int, float)) and stream_duration_ms >= 0:
+            state.stream_duration_ms = round(stream_duration_ms)
 
     def _upsert_tool_call(
         self,
@@ -802,6 +881,7 @@ class ProjectionBuilder:
             return None
         self._last_turn_ids[loop_id] = projection.turn_id
         self._latest_turns[loop_id] = projection
+        self._turns_by_id[projection.turn_id] = projection
         return projection
 
     def _emit_marker(
@@ -944,6 +1024,7 @@ class ProjectionBuilder:
         sequence = self._next_sequence()
         projection = state.snapshot(sequence=sequence, status="streaming")
         self._latest_turns[state.loop_id] = projection
+        self._turns_by_id[projection.turn_id] = projection
         self._last_turn_ids[state.loop_id] = projection.turn_id
         return PatchEnvelope(
             sequence=sequence,

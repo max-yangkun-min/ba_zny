@@ -20,7 +20,10 @@ def projection_from_assistant_message(
     blocks_from_history_message: Callable[[dict[str, Any]], list[ContentBlock]],
     as_optional_str: Callable[[Any], str | None],
 ) -> TurnProjection:
-    tool_calls = [
+    # _error 只标记 LLM 断流时落盘的部分 assistant 消息。此时 canonical
+    # tool_calls 也可能只是半截参数，必须和流式 chat:end failed 一样丢弃；
+    # 正常完成后发生的工具错误记录在 tool result 上，不会走这条分支。
+    tool_calls = [] if message.get("_error") else [
         ToolCallProjection(
             id=str(tool_call.get("id") or ""),
             tool_name=str((tool_call.get("function") or {}).get("name") or ""),
@@ -35,6 +38,8 @@ def projection_from_assistant_message(
     ]
 
     blocks = blocks_from_history_message(message)
+    if message.get("_error"):
+        blocks = [block for block in blocks if block.type != "tool_use"]
     return TurnProjection(
         id=entry_id,
         sequence=sequence,
@@ -53,6 +58,18 @@ def projection_from_assistant_message(
         model=as_optional_str(message.get("_model")),
         usage=message.get("_usage") if isinstance(message.get("_usage"), dict) else None,
         duration_ms=0,
+        first_token_ms=(
+            round(message["_first_token_ms"])
+            if isinstance(message.get("_first_token_ms"), (int, float))
+            and message["_first_token_ms"] >= 0
+            else None
+        ),
+        stream_duration_ms=(
+            round(message["_stream_duration_ms"])
+            if isinstance(message.get("_stream_duration_ms"), (int, float))
+            and message["_stream_duration_ms"] >= 0
+            else None
+        ),
         parent_fork_tool_call_id=as_optional_str(message.get("_parent_fork_tool_call_id")),
     )
 
@@ -64,6 +81,7 @@ def attach_tool_result_to_projection(
     *,
     duration_ms: int | None,
     source_loop: dict[str, str] | None,
+    ran_in_parallel: bool | None = None,
 ) -> None:
     status = _tool_status_from_result(result)
     for index, tool_call in enumerate(projection.tool_calls):
@@ -77,6 +95,8 @@ def attach_tool_result_to_projection(
         update: dict[str, Any] = {"status": status, "result": enriched_result}
         if duration_ms is not None:
             update["duration_ms"] = duration_ms
+        if ran_in_parallel is not None:
+            update["ran_in_parallel"] = ran_in_parallel
         projection.tool_calls[index] = tool_call.model_copy(update=update)
         result = enriched_result
         break
@@ -104,6 +124,7 @@ def apply_tool_result(
     *,
     duration_ms: int | None,
     source_loop: dict[str, str] | None,
+    ran_in_parallel: bool | None = None,
 ) -> None:
     tool_name = ""
     display_name = ""
@@ -118,6 +139,8 @@ def apply_tool_result(
         update: dict[str, Any] = {"status": status, "result": enriched_result}
         if duration_ms is not None:
             update["duration_ms"] = duration_ms
+        if ran_in_parallel is not None:
+            update["ran_in_parallel"] = ran_in_parallel
         state.tool_calls[index] = tool_call.model_copy(update=update)
         tool_name = tool_call.tool_name
         display_name = tool_call.display_name

@@ -7,7 +7,7 @@ import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
 import { makePatch, makeTurn, textBlock } from "./factories"
 
-type AnyHandler = (data?: unknown) => void
+type AnyHandler = (...args: unknown[]) => void
 
 /** 模拟 socket.io-client 的 Socket：on/emit/timeout().emit/connect/disconnect/io.on。 */
 class FakeSocket {
@@ -79,8 +79,8 @@ class FakeSocket {
   }
 
   /** 模拟服务端推送事件。 */
-  fire(event: string, data?: unknown): void {
-    for (const fn of [...(this.handlers.get(event) ?? [])]) fn(data)
+  fire(event: string, ...args: unknown[]): void {
+    for (const fn of [...(this.handlers.get(event) ?? [])]) fn(...args)
   }
 
   emittedEvents(name: string) {
@@ -138,6 +138,25 @@ function sleep(ms: number) {
 }
 
 describe("AgentSession + SessionHub", () => {
+  it("在共享事件入口立即确认 turn:events 已到达客户端", async () => {
+    const socket = new FakeSocket()
+    await new SessionHub(makeClient(socket)).connect("s1")
+    const acknowledge = vi.fn()
+
+    socket.fire(
+      "turn:events",
+      {
+        session_id: "s1",
+        events: [
+          { type: "loop:turn", payload: { loop_name: "root", turn_id: "turn-1" } },
+        ],
+      },
+      acknowledge,
+    )
+
+    expect(acknowledge).toHaveBeenCalledOnce()
+  })
+
   it("会话实例提供常用工作区短方法", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
@@ -1061,6 +1080,36 @@ describe("AgentSession + SessionHub", () => {
       recaption: "工作已经完成并验证",
     })
 
+  })
+
+  it("完成后的交付耗时只更新观测字段，不会重启会话", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
+        {
+          type: "llm:content:delta",
+          payload: { loop_name: "root", content: "完成", first_token_ms: 180 },
+        },
+        { type: "chat:end", payload: { loop_name: "root", status: "completed" } },
+      ],
+    })
+
+    socket.fire("turn:timing", {
+      session_id: "s1",
+      loop_name: "root",
+      turn_id: "a1",
+      first_token_delivery_ms: 18.5,
+    })
+
+    expect(session.getState()).toMatchObject({
+      status: "completed",
+      isStreaming: false,
+    })
+    expect(session.getState().turns.at(-1)?.first_token_delivery_ms).toBe(18.5)
   })
 
   it("缺失 chat:end 时由当前轮会话小结结束流式状态", async () => {

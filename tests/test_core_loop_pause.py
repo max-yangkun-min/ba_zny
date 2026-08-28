@@ -10,6 +10,7 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from _core_loop_helpers import (
+    _EventRecorder,
     _FakeLLM,
     _PostRewriteHookRunner,
     _StaticApproval,
@@ -411,6 +412,49 @@ async def test_agent_loop_does_not_parallelize_fork_calls_when_approval_requires
     assert result.pause_tool["tool_call_id"] == "fork-frontend"
     assert not caller.calls
     assert len(approval.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_marks_approved_fork_calls_as_sequential() -> None:
+    recorder = _EventRecorder()
+    entries: list[dict[str, Any]] = []
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call("fork:Agent", {"description": "前端"}, tool_call_id="fork-1"),
+                    _tool_call("fork:Agent", {"description": "后端"}, tool_call_id="fork-2"),
+                ],
+            },
+            {"role": "assistant", "content": "完成"},
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="done"))
+    approval = _StaticApproval(ApprovalResult(decision=ApprovalDecision.APPROVE))
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写值班系统"}],
+        tool_specs=[{"type": "function", "function": {"name": "fork:Agent"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        tool_approval=approval,
+        event_handler=recorder,
+        on_entry=entries.append,
+    )
+
+    assert result.output == "完成"
+    done_events = [event for event in recorder.events if event.type == "tool:result:done"]
+    assert len(done_events) == 2
+    assert all(event.payload["ran_in_parallel"] is None for event in done_events)
+    tool_entries = [entry for entry in entries if entry.get("role") == "tool"]
+    assert len(tool_entries) == 2
+    assert all("_ran_in_parallel" not in entry for entry in tool_entries)
 
 
 @pytest.mark.asyncio

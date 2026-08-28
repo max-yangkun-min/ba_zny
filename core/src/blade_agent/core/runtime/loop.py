@@ -662,19 +662,31 @@ async def agent_loop(
             )
             streamed_content_parts: list[str] = []
             streamed_reasoning_parts: list[str] = []
-            streamed_blocks: list[dict[str, Any]] = []
             streamed_response_blocks: list[dict[str, Any]] = []
+            llm_started_at: float | None = None
+            first_token_at: float | None = None
 
-            def _append_streamed_block(
-                block_type: str,
-                content_key: str,
-                text: str,
-            ) -> None:
-                if streamed_blocks and streamed_blocks[-1].get("type") == block_type:
-                    previous = str(streamed_blocks[-1].get(content_key) or "")
-                    streamed_blocks[-1][content_key] = previous + text
+            def _first_token_timing() -> dict[str, int]:
+                nonlocal first_token_at
+                if first_token_at is not None:
+                    return {}
+                first_token_at = time.monotonic()
+                timing = {"_provider_observed_monotonic_ns": time.monotonic_ns()}
+                if llm_started_at is not None:
+                    timing["first_token_ms"] = round(
+                        (first_token_at - llm_started_at) * 1000
+                    )
+                return timing
+
+            def _attach_stream_timing(message: Entry, finished_at: float) -> None:
+                if llm_started_at is None or first_token_at is None:
                     return
-                streamed_blocks.append({"type": block_type, content_key: text})
+                message["_first_token_ms"] = round(
+                    (first_token_at - llm_started_at) * 1000
+                )
+                message["_stream_duration_ms"] = round(
+                    (finished_at - first_token_at) * 1000
+                )
 
             def _append_response_block(
                 block_type: str,
@@ -713,12 +725,14 @@ async def agent_loop(
             )
 
             def _on_delta(delta: Any) -> None:
+                nonlocal first_token_at, llm_started_at
                 payload = _to_payload(delta)
                 if payload.pop("_stream_reset", False):
                     streamed_content_parts.clear()
                     streamed_reasoning_parts.clear()
-                    streamed_blocks.clear()
                     streamed_response_blocks.clear()
+                    first_token_at = None
+                    llm_started_at = time.monotonic()
                     emit(
                         handler,
                         "llm:stream:reset",
@@ -726,10 +740,10 @@ async def agent_loop(
                         loop_name=context.loop_name,
                     )
                     return
+                payload.update(_first_token_timing())
                 content = payload.get("content")
                 if isinstance(content, str):
                     streamed_content_parts.append(content)
-                    _append_streamed_block("text", "text", content)
                     _append_response_block("text", "text", content)
                 emit(
                     handler,
@@ -741,7 +755,6 @@ async def agent_loop(
 
             def _on_reasoning_delta(text: str) -> None:
                 streamed_reasoning_parts.append(text)
-                _append_streamed_block("thinking", "thinking", text)
                 _append_response_block("thinking", "thinking", text)
                 emit(
                     handler,
@@ -749,10 +762,12 @@ async def agent_loop(
                     context.session_id,
                     loop_name=context.loop_name,
                     content=text,
+                    **_first_token_timing(),
                 )
 
             def _on_tool_call_created(tool_call: Any) -> None:
                 payload = _to_payload(tool_call)
+                payload.update(_first_token_timing())
                 tool_call_id = str(payload.get("id") or "")
                 function = payload.get("function")
                 function_dict = function if isinstance(function, dict) else {}
@@ -822,6 +837,7 @@ async def agent_loop(
                 else tool_specs or []
             )
             try:
+                llm_started_at = time.monotonic()
                 raw_response = await llm.complete(
                     request_conversation,
                     tools=current_tool_specs or None,
@@ -860,12 +876,29 @@ async def agent_loop(
                         )
                     partial_content = "".join(streamed_content_parts)
                     partial_reasoning = "".join(streamed_reasoning_parts)
-                    if partial_content or partial_reasoning:
+                    if streamed_response_blocks:
+                        partial_tool_calls = [
+                            {
+                                "id": str(block.get("id") or ""),
+                                "type": "function",
+                                "function": {
+                                    "name": str(block.get("name") or ""),
+                                    "arguments": str(block.get("arguments") or ""),
+                                },
+                            }
+                            for block in streamed_response_blocks
+                            if block.get("type") == "tool_call"
+                            and str(block.get("id") or "")
+                        ]
                         partial_message: Entry = {
                             "role": "assistant",
                             "content": partial_content,
-                            "_blocks": [dict(block) for block in streamed_blocks],
+                            "_blocks": [
+                                dict(block) for block in streamed_response_blocks
+                            ],
                         }
+                        if partial_tool_calls:
+                            partial_message["tool_calls"] = partial_tool_calls
                         # 两种标记对应两种投影状态：中断显示"已中断"，异常显示"失败"。
                         if interrupted:
                             partial_message["_interrupted"] = True
@@ -875,12 +908,25 @@ async def agent_loop(
                             partial_message["_reasoning"] = partial_reasoning
                         if current_turn_id is not None:
                             partial_message["_turn_id"] = current_turn_id
+                        _attach_stream_timing(partial_message, time.monotonic())
                         _append_entry(conversation, partial_message, on_entry)
+                        emit(
+                            handler,
+                            "llm:content:done",
+                            context.session_id,
+                            loop_name=context.loop_name,
+                            first_token_ms=partial_message.get("_first_token_ms"),
+                            stream_duration_ms=partial_message.get(
+                                "_stream_duration_ms"
+                            ),
+                        )
                 raise
             assistant_message = apply_response_patches(
                 _normalize_message(raw_response),
                 model=llm_config.model if llm_config is not None else None,
             )
+            llm_finished_at = time.monotonic()
+            _attach_stream_timing(assistant_message, llm_finished_at)
             if streamed_response_blocks:
                 patched_content = _extract_message_text(assistant_message.get("content"))
                 streamed_content = "".join(
@@ -1032,6 +1078,8 @@ async def agent_loop(
                 "llm:content:done",
                 context.session_id,
                 loop_name=context.loop_name,
+                first_token_ms=assistant_message.get("_first_token_ms"),
+                stream_duration_ms=assistant_message.get("_stream_duration_ms"),
             )
             _append_entry(conversation, assistant_message, on_entry)
 
@@ -1044,6 +1092,11 @@ async def agent_loop(
                 for key, value in assistant_message.items()
                 if not key.startswith("_") and value is not None
             }
+            if "_first_token_ms" in assistant_message:
+                response_payload["first_token_ms"] = assistant_message["_first_token_ms"]
+                response_payload["stream_duration_ms"] = assistant_message[
+                    "_stream_duration_ms"
+                ]
             response_blocks = assistant_message.get("_blocks")
             if isinstance(response_blocks, list):
                 response_payload["response_blocks"] = [
@@ -1112,7 +1165,9 @@ async def agent_loop(
                 final_output = last_output
                 return AgentLoopResult(output=last_output, turns_used=turns_used)
 
-            async def _execute_tool_call(tool_call: dict[str, Any]) -> dict[str, Any]:
+            async def _execute_tool_call(
+                tool_call: dict[str, Any], *, ran_in_parallel: bool
+            ) -> dict[str, Any]:
                 nonlocal cancellation_requested
                 tool_call_id = str(tool_call.get("id", ""))
                 function = tool_call.get("function", {})
@@ -1325,6 +1380,8 @@ async def agent_loop(
                     tool_message["_skill_origin"] = skill_origin
                 if tool_duration_ms is not None:
                     tool_message["_duration_ms"] = round(tool_duration_ms)
+                if ran_in_parallel:
+                    tool_message["_ran_in_parallel"] = True
                 return {
                     "tool_call_id": tool_call_id,
                     "llm_tool_name": llm_tool_name,
@@ -1338,6 +1395,7 @@ async def agent_loop(
                     "skill_origin": skill_origin,
                     "exec_arguments": exec_arguments,
                     "pause_result": None,
+                    "ran_in_parallel": ran_in_parallel,
                 }
 
             async def _run_tool_batch(
@@ -1414,6 +1472,9 @@ async def agent_loop(
                         is_error=tool_result.is_error,
                         duration_ms=tool_duration_ms,
                         skill_origin=skill_origin,
+                        ran_in_parallel=(
+                            True if item.get("ran_in_parallel") is True else None
+                        ),
                     )
                     if tool_result.metadata and tool_result.metadata.get("workspace_changed") is True:
                         workspace_change = tool_result.metadata.get("workspace_change")
@@ -1477,7 +1538,10 @@ async def agent_loop(
                 if should_run_parallel:
                     try:
                         batch_results = await asyncio.gather(
-                            *(_execute_tool_call(tool_call) for tool_call in batch)
+                            *(
+                                _execute_tool_call(tool_call, ran_in_parallel=True)
+                                for tool_call in batch
+                            )
                         )
                     except asyncio.CancelledError:
                         cancellation_requested = True
@@ -1503,7 +1567,11 @@ async def agent_loop(
                         return pending_pause_result
                 else:
                     for tool_call in batch:
-                        maybe_result = _apply_tool_result(await _execute_tool_call(tool_call))
+                        maybe_result = _apply_tool_result(
+                            await _execute_tool_call(
+                                tool_call, ran_in_parallel=False
+                            )
+                        )
                         if maybe_result is not None:
                             if maybe_result.finish_reason == "terminal_tool":
                                 _append_skipped_tool_responses_for_terminal()

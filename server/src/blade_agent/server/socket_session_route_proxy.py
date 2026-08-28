@@ -12,6 +12,7 @@ import socketio
 from blade_agent.server.sdk_version import INTERNAL_CLIENT_NAME, server_version
 
 log = logging.getLogger(__name__)
+_ROUTED_DELIVERY_ACK_TIMEOUT = 30.0
 
 _FORWARDED_EVENTS = (
     "artifact:created",
@@ -35,6 +36,7 @@ _FORWARDED_EVENTS = (
     "turn:events",
     "turn:patch",
     "turn:start",
+    "turn:timing",
     "workspace:files_changed",
 )
 
@@ -207,10 +209,52 @@ class SocketSessionRouteProxy:
     def _bind_forwarders(self, sio: socketio.AsyncServer, route: _RouteClient) -> None:
         for event in _FORWARDED_EVENTS:
 
-            async def forward(data: Any = None, event_name: str = event) -> None:
-                await sio.emit(event_name, data, to=route.sid)
+            async def forward(data: Any = None, event_name: str = event) -> Any:
+                if event_name != "turn:events" or not _needs_delivery_ack(data):
+                    await sio.emit(event_name, data, to=route.sid)
+                    return None
+
+                received: asyncio.Future[tuple[Any, ...]] = (
+                    asyncio.get_running_loop().create_future()
+                )
+
+                def acknowledge(*args: Any) -> None:
+                    if not received.done():
+                        received.set_result(args)
+
+                await sio.emit(event_name, data, to=route.sid, callback=acknowledge)
+                try:
+                    args = await asyncio.wait_for(
+                        received, timeout=_ROUTED_DELIVERY_ACK_TIMEOUT
+                    )
+                except TimeoutError:
+                    log.warning(
+                        "routed turn delivery acknowledgement timed out: session=%s sid=%s",
+                        route.session_id,
+                        route.sid,
+                    )
+                    raise
+                if len(args) == 1:
+                    return args[0]
+                return args or None
 
             route.client.on(event, handler=forward)
+
+
+def _needs_delivery_ack(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    events = data.get("events")
+    if not isinstance(events, list):
+        return False
+    return any(
+        isinstance(event, dict)
+        and isinstance(event.get("payload"), dict)
+        and isinstance(
+            event["payload"].get("_provider_observed_monotonic_ns"), int
+        )
+        for event in events
+    )
 
 
 async def _socket_auth_token(sio: socketio.AsyncServer, sid: str) -> str | None:

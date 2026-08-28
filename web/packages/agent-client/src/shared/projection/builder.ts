@@ -25,6 +25,11 @@ export interface RawEvent {
   payload: Record<string, unknown>
 }
 
+/** 在任何事件处理前确认 Socket.IO 批次已到达客户端。 */
+export function acknowledgeTurnEvents(acknowledge?: () => void): void {
+  acknowledge?.()
+}
+
 export type ProjectionUpdate =
   | { kind: "upsert"; turn: TurnProjection }
   | {
@@ -35,10 +40,13 @@ export type ProjectionUpdate =
       workspacePath?: string
     }
 
-function hasChatRunEvent(events: RawEvent[]): boolean {
+/** 是否包含会改变聊天运行生命周期的事件。纯观测/整理事件不启动新一轮。 */
+export function hasChatRunEvent(events: RawEvent[]): boolean {
   return events.some(
     (event) =>
-      event.type !== "session:post_chat_followup" && !event.type.startsWith("compaction:"),
+      event.type !== "llm:first_token:delivered" &&
+      event.type !== "session:post_chat_followup" &&
+      !event.type.startsWith("compaction:"),
   )
 }
 
@@ -156,6 +164,7 @@ export class ClientProjectionBuilder {
   private activeTurns = new Map<string, TurnState>()
   private lastTurnIds = new Map<string, string>()
   private latestTurns = new Map<string, TurnProjection>()
+  private turnsById = new Map<string, TurnProjection>()
   private loopDescriptions = new Map<string, string>()
   private pendingChildPauses = new Map<string, ChildPauseInfo>()
   private pendingMemoryRefs = new Map<string, { turnId: string; refs: MemoryRef[] }>()
@@ -222,6 +231,28 @@ export class ClientProjectionBuilder {
     if (event.type.startsWith("compaction:"))
       return this.onCompaction(event.type, loopId, payload)
 
+    if (event.type === "llm:first_token:delivered") {
+      const targetTurnId = String(payload.turn_id ?? "")
+      const active = this.activeTurns.get(loopId)
+      if (active && (!targetTurnId || active.turnId === targetTurnId)) {
+        this.applyFirstTokenDelivery(active, payload)
+        return this.syncPatch(active)
+      }
+      const latest = targetTurnId
+        ? this.turnsById.get(targetTurnId)
+        : this.latestTurns.get(loopId)
+      const duration = payload.first_token_delivery_ms
+      if (!latest || latest.role !== "assistant" || typeof duration !== "number" || duration < 0) {
+        return null
+      }
+      const turn = { ...latest, first_token_delivery_ms: duration }
+      this.turnsById.set(turn.turn_id, turn)
+      if (this.latestTurns.get(loopId)?.turn_id === turn.turn_id) {
+        this.latestTurns.set(loopId, turn)
+      }
+      return [{ kind: "upsert", turn }]
+    }
+
     const state = this.activeTurns.get(loopId)
     if (!state) {
       if (event.type === "chat:end") {
@@ -238,17 +269,27 @@ export class ClientProjectionBuilder {
         state.toolCalls = []
         state.usage = null
         state.responseDone = false
+        state.firstTokenMs = null
+        state.streamDurationMs = null
+        state.firstTokenDeliveryMs = null
         return this.syncPatch(state)
       case "llm:thinking:delta":
+        this.applyFirstTokenDelivery(state, payload)
         return this.onDelta(state, "thinking", "", String(payload.content ?? ""))
       case "llm:content:delta":
+        this.applyFirstTokenDelivery(state, payload)
         return this.onDelta(state, "text", "", String(payload.content ?? ""))
       case "llm:content:complete":
         replaceTextContent(state, String(payload.content ?? ""))
         return this.syncPatch(state)
+      case "llm:content:done":
+        this.applyStreamTiming(state, payload)
+        return this.syncPatch(state)
       case "llm:tool_call:created":
+        this.applyFirstTokenDelivery(state, payload)
         return this.onToolCallCreated(state, payload)
       case "llm:tool_call:arguments:delta":
+        this.applyFirstTokenDelivery(state, payload)
         return this.onToolCallArgumentsDelta(state, payload)
       case "llm:response:done":
         return this.onResponseDone(state, loopId, payload)
@@ -277,6 +318,7 @@ export class ClientProjectionBuilder {
     this.activeTurns.clear()
     this.lastTurnIds.clear()
     this.latestTurns.clear()
+    this.turnsById.clear()
     this.loopDescriptions.clear()
     this.pendingChildPauses.clear()
     this.pendingMemoryRefs.clear()
@@ -294,15 +336,18 @@ export class ClientProjectionBuilder {
 
   _seedTurns(turns: TurnProjection[]): void {
     const latestTurns = new Map<string, TurnProjection>()
+    const turnsById = new Map<string, TurnProjection>()
     for (const turn of turns) {
       this.seedSequence(turn.sequence)
       if (!isConversationTurn(turn)) continue
+      turnsById.set(turn.turn_id, turn)
       const current = latestTurns.get(turn.loop_id)
       if (!current || turn.sequence >= current.sequence) {
         latestTurns.set(turn.loop_id, turn)
       }
     }
     this.latestTurns = latestTurns
+    this.turnsById = turnsById
   }
 
   // --- Event handlers ---
@@ -363,6 +408,7 @@ export class ClientProjectionBuilder {
 
     const turn = snapshot(state, this.nextSeq(), "streaming")
     this.latestTurns.set(loopId, turn)
+    this.turnsById.set(turn.turn_id, turn)
     return [{ kind: "upsert", turn }]
   }
 
@@ -636,6 +682,7 @@ export class ClientProjectionBuilder {
     payload: Record<string, unknown>,
   ): ProjectionUpdate[] | null {
     state.responseDone = true
+    this.applyStreamTiming(state, payload)
     const model = optStr(payload.model)
     if (model) state.model = model
     if (typeof payload.usage === "object" && payload.usage !== null) {
@@ -678,6 +725,35 @@ export class ClientProjectionBuilder {
     return this.syncPatch(state)
   }
 
+  private applyFirstTokenDelivery(
+    state: TurnState,
+    payload: Record<string, unknown>,
+  ): void {
+    const firstTokenMs = payload.first_token_ms
+    if (state.firstTokenMs === null && typeof firstTokenMs === "number" && firstTokenMs >= 0) {
+      state.firstTokenMs = Math.round(firstTokenMs)
+    }
+    const duration = payload.first_token_delivery_ms
+    if (state.firstTokenDeliveryMs === null && typeof duration === "number" && duration >= 0) {
+      state.firstTokenDeliveryMs = duration
+    }
+  }
+
+  private applyStreamTiming(
+    state: TurnState,
+    payload: Record<string, unknown>,
+  ): void {
+    if (typeof payload.first_token_ms === "number" && payload.first_token_ms >= 0) {
+      state.firstTokenMs = Math.round(payload.first_token_ms)
+    }
+    if (
+      typeof payload.stream_duration_ms === "number" &&
+      payload.stream_duration_ms >= 0
+    ) {
+      state.streamDurationMs = Math.round(payload.stream_duration_ms)
+    }
+  }
+
   private onToolResultDone(
     state: TurnState,
     loopId: string,
@@ -693,9 +769,11 @@ export class ClientProjectionBuilder {
       typeof rawDuration === "number" && rawDuration >= 0
         ? Math.round(rawDuration)
         : null
+    const ranInParallel =
+      typeof payload.ran_in_parallel === "boolean" ? payload.ran_in_parallel : null
 
     const sl = sourceLoopFor(state.loopId, this.loopDescriptions)
-    applyToolResult(state, toolCallId, content, status, durationMs, sl)
+    applyToolResult(state, toolCallId, content, status, durationMs, ranInParallel, sl)
 
     // Native providers may emit a completed tool item before the final text
     // item of the same turn. Their explicit llm:response:done is the terminal
@@ -989,6 +1067,7 @@ export class ClientProjectionBuilder {
   private syncPatch(state: TurnState): ProjectionUpdate[] {
     const turn = snapshot(state, this.nextSeq(), "streaming")
     this.latestTurns.set(state.loopId, turn)
+    this.turnsById.set(turn.turn_id, turn)
     this.lastTurnIds.set(state.loopId, turn.turn_id)
     return [{ kind: "upsert", turn }]
   }
@@ -1003,6 +1082,7 @@ export class ClientProjectionBuilder {
     const turn = snapshot(state, this.nextSeq(), status)
     this.lastTurnIds.set(loopId, turn.turn_id)
     this.latestTurns.set(loopId, turn)
+    this.turnsById.set(turn.turn_id, turn)
     return [{ kind: "upsert", turn }]
   }
 

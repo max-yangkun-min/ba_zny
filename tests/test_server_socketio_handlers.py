@@ -5,7 +5,7 @@ import contextlib
 import logging
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 import socketio
@@ -1975,8 +1975,9 @@ async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
         data: dict[str, object],
         to: str | None = None,
         room: str | None = None,
+        callback: Callable[..., Any] | None = None,
     ) -> None:
-        del to, room
+        del to, room, callback
         emitted.append((event, data))
 
     sio.get_session = fake_get_session  # type: ignore[method-assign]

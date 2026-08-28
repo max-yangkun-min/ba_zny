@@ -247,6 +247,31 @@ def test_post_chat_followup_is_a_detached_jsonl_annotation(tmp_path: Path) -> No
     assert "parent_id" not in followup
 
 
+def test_turn_timing_remains_detached_after_history_reload(tmp_path: Path) -> None:
+    session_root = tmp_path / "session"
+    store = JsonlHistoryStore(session_root)
+    user = _append_message(store, "user", "question")
+    assistant = _append_message(store, "assistant", "answer")
+    store.append_annotation(
+        {
+            "kind": "turn_timing",
+            "data": {
+                "turn_id": "turn-1",
+                "first_token_delivery_ms": 12.5,
+            },
+        }
+    )
+
+    reloaded = JsonlHistoryStore(session_root)
+
+    assert [entry["id"] for entry in reloaded.entries()] == [user, assistant]
+    assert reloaded.active_branch == assistant
+    assert reloaded.branches == [assistant]
+    timing = reloaded.annotations()[-1]
+    assert timing["kind"] == "turn_timing"
+    assert "parent_id" not in timing
+
+
 def test_context_builder_filters_compressed_planning_messages(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     store.append({"kind": "planning_enter"})

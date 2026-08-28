@@ -79,6 +79,7 @@ export type {
 export { ModelsResource } from "./resources/models"
 export type { ModelCatalog, ModelOption } from "./resources/models"
 export type { SessionsResource } from "./resources/sessions"
+export { hasChatRunEvent } from "./shared/projection"
 export type {
   CreateSessionRequest,
   AppCliAttachment,
@@ -181,7 +182,11 @@ export { Task, TaskStatus } from "./schemas/task"
 export type { BackgroundTask, BackgroundTaskStopResult } from "./schemas/background"
 
 // 低层通道（apps/web 等高级集成用；一般第三方不需要）
-export { acceptedPostChatFollowupCompletesLatestRun, ClientProjectionBuilder } from "./shared/projection"
+export {
+  acceptedPostChatFollowupCompletesLatestRun,
+  acknowledgeTurnEvents,
+  ClientProjectionBuilder,
+} from "./shared/projection"
 export type { RawEvent } from "./shared/projection"
 export { createSocket } from "./socket"
 export type { CreateSocketOptions, TypedSocket } from "./socket"

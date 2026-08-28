@@ -55,6 +55,7 @@ class ToolCallProjection(BaseModel):
     status: ToolCallStatus = "pending"
     result: Any = None
     duration_ms: int | None = None
+    ran_in_parallel: bool = False
     pending_question_ref: PendingQuestionRef | None = None
 
 
@@ -77,6 +78,9 @@ class TurnProjection(BaseModel):
     model: str | None = None
     usage: dict[str, Any] | None = None
     duration_ms: int = 0
+    first_token_ms: int | None = None
+    stream_duration_ms: int | None = None
+    first_token_delivery_ms: float | None = None
     started_at: str | None = None
     context_window: int = 0
     memory_refs: list[MemoryRef] | None = None

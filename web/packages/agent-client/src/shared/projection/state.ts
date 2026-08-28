@@ -17,6 +17,9 @@ export interface TurnState {
   toolCalls: ToolCallProjection[]
   usage: Record<string, unknown> | null
   responseDone: boolean
+  firstTokenMs: number | null
+  streamDurationMs: number | null
+  firstTokenDeliveryMs: number | null
   memoryRefs: MemoryRef[] | null
   parentForkToolCallId: string | null
 }
@@ -41,6 +44,9 @@ export function createTurnState(
     toolCalls: [],
     usage: null,
     responseDone: false,
+    firstTokenMs: null,
+    streamDurationMs: null,
+    firstTokenDeliveryMs: null,
     memoryRefs: opts.memoryRefs ?? null,
     parentForkToolCallId: null,
   }
@@ -64,6 +70,9 @@ export function snapshot(
     model: state.model,
     usage: state.usage ? { ...state.usage } : null,
     duration_ms: Math.max(0, Date.now() - state.startedAt),
+    first_token_ms: state.firstTokenMs,
+    stream_duration_ms: state.streamDurationMs,
+    first_token_delivery_ms: state.firstTokenDeliveryMs,
     started_at: new Date(state.startedAt).toISOString(),
     context_window: state.contextWindow,
     memory_refs: state.memoryRefs,

@@ -58,6 +58,235 @@ function clone<T>(value: T): T {
 }
 
 describe("双通道等价性", () => {
+  it("保留首 token 与流式阶段的真实耗时", async () => {
+    const builder = new ClientProjectionBuilder()
+    const updates = builder.processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "timed" } },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", content: "好", first_token_ms: 240, first_token_delivery_ms: 18.5 },
+      },
+      {
+        type: "llm:response:done",
+        payload: { loop_name: "root", content: "好", first_token_ms: 240, stream_duration_ms: 760 },
+      },
+    ])
+    const live = [...updates].reverse().find((update) => update.kind === "upsert")
+    expect(live?.kind === "upsert" ? live.turn : null).toMatchObject({
+      first_token_ms: 240,
+      stream_duration_ms: 760,
+      first_token_delivery_ms: 18.5,
+    })
+
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const [history] = projectHistory([
+      {
+        id: "timed",
+        kind: "message",
+        loop_name: "root",
+        timestamp: "2026-01-01T00:00:00Z",
+        message: {
+          role: "assistant",
+          content: "好",
+          _first_token_ms: 240,
+          _stream_duration_ms: 760,
+        },
+      },
+      {
+        id: "timing",
+        kind: "turn_timing",
+        loop_name: "root",
+        data: { turn_id: "timed", first_token_delivery_ms: 18.5 },
+      },
+    ])
+    expect(history).toMatchObject({
+      first_token_ms: 240,
+      stream_duration_ms: 760,
+      first_token_delivery_ms: 18.5,
+    })
+  })
+
+  it("流式重试只保留成功尝试的首 token 耗时", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "retry" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "旧", first_token_ms: 100, first_token_delivery_ms: 90 } },
+      { type: "llm:stream:reset", payload: { loop_name: "root" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "新", first_token_ms: 220 } },
+      { type: "llm:first_token:delivered", payload: { loop_name: "root", first_token_delivery_ms: 15 } },
+      { type: "llm:response:done", payload: { loop_name: "root", content: "新", first_token_ms: 220, stream_duration_ms: 500 } },
+    ])
+    const latest = [...updates].reverse().find((update) => update.kind === "upsert")
+    expect(latest?.kind === "upsert" ? latest.turn : null).toMatchObject({
+      first_token_ms: 220,
+      first_token_delivery_ms: 15,
+    })
+  })
+
+  it("跨轮延迟确认按 turn ID 更新原轮，不污染当前轮", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "old-turn" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "旧轮" } },
+      { type: "llm:response:done", payload: { loop_name: "root", content: "旧轮" } },
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "current-turn" } },
+      {
+        type: "llm:first_token:delivered",
+        payload: {
+          loop_name: "root",
+          turn_id: "old-turn",
+          first_token_delivery_ms: 18.5,
+        },
+      },
+      { type: "llm:response:done", payload: { loop_name: "root", content: "当前轮" } },
+    ])
+    const oldTurn = [...updates].reverse().find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "old-turn",
+    )
+    const currentTurn = [...updates].reverse().find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "current-turn",
+    )
+
+    expect(oldTurn?.kind === "upsert" ? oldTurn.turn.first_token_delivery_ms : null).toBe(18.5)
+    expect(
+      currentTurn?.kind === "upsert" ? currentTurn.turn.first_token_delivery_ms : null,
+    ).toBeNull()
+  })
+
+  it("失败或中断也从流结束事件得到完整流耗时", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "partial" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "部分", first_token_ms: 180 } },
+      { type: "llm:content:done", payload: { loop_name: "root", first_token_ms: 180, stream_duration_ms: 420 } },
+      { type: "chat:end", payload: { loop_name: "root", status: "interrupted" } },
+    ])
+    const latest = [...updates].reverse().find((update) => update.kind === "upsert")
+    expect(latest?.kind === "upsert" ? latest.turn : null).toMatchObject({
+      status: "interrupted",
+      first_token_ms: 180,
+      stream_duration_ms: 420,
+    })
+  })
+
+  it("失败的半截工具调用在流式与历史中都不会恢复成待执行", async () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "failed-tool" } },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", content: "已经处理了一半", first_token_ms: 180 },
+      },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "partial-call",
+          function: { name: "Write", arguments: '{"file_path":' },
+        },
+      },
+      {
+        type: "llm:content:done",
+        payload: { loop_name: "root", first_token_ms: 180, stream_duration_ms: 420 },
+      },
+      { type: "chat:end", payload: { loop_name: "root", status: "failed" } },
+    ])
+    const streamed = [...updates].reverse().find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "failed-tool",
+    )
+
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const [historical] = projectHistory([{
+      id: "failed-tool",
+      kind: "message",
+      loop_name: "root",
+      message: {
+        role: "assistant",
+        content: "已经处理了一半",
+        _blocks: [
+          { type: "text", text: "已经处理了一半" },
+          { type: "tool_call", id: "partial-call", name: "Write", arguments: '{"file_path":' },
+        ],
+        tool_calls: [
+          { id: "partial-call", function: { name: "Write", arguments: '{"file_path":' } },
+        ],
+        _error: true,
+        _first_token_ms: 180,
+        _stream_duration_ms: 420,
+      },
+    }])
+
+    if (!streamed || streamed.kind !== "upsert") throw new Error("missing failed turn")
+    expect(streamed.turn).toMatchObject({
+      status: "failed",
+      blocks: [{ type: "text", content: "已经处理了一半" }],
+      tool_calls: [],
+      first_token_ms: 180,
+      stream_duration_ms: 420,
+    })
+    expect(historical).toMatchObject({
+      status: "failed",
+      blocks: streamed.turn.blocks,
+      tool_calls: streamed.turn.tool_calls,
+      first_token_ms: streamed.turn.first_token_ms,
+      stream_duration_ms: streamed.turn.stream_duration_ms,
+    })
+  })
+
+  it("实时与历史都保留运行时确认的工具并发事实", async () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "parallel-tools" } },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          tool_calls: [{ id: "agent-1", function: { name: "fork:Agent", arguments: "{}" } }],
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: {
+          loop_name: "root",
+          tool_call_id: "agent-1",
+          content: "done",
+          duration_ms: 300,
+          ran_in_parallel: true,
+        },
+      },
+    ])
+    const live = [...updates].reverse().find((update) => update.kind === "upsert")
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const [history] = projectHistory([
+      {
+        id: "parallel-tools",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "agent-1", function: { name: "fork:Agent", arguments: "{}" } }],
+        },
+      },
+      {
+        id: "parallel-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "agent-1",
+          content: "done",
+          _duration_ms: 300,
+          _ran_in_parallel: true,
+        },
+      },
+    ])
+
+    expect(live?.kind === "upsert" ? live.turn.tool_calls[0] : null).toMatchObject({
+      duration_ms: 300,
+      ran_in_parallel: true,
+    })
+    expect(history.tool_calls[0]).toMatchObject({
+      duration_ms: 300,
+      ran_in_parallel: true,
+    })
+  })
+
   it("工具展示名在实时、历史回填和旧历史回落中保持一致", async () => {
     const live = new ClientProjectionBuilder().processBatch([
       { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
@@ -1606,12 +1835,19 @@ describe("原生智能体运行时的双通道一致性", () => {
         id: "native-answer",
         kind: "message",
         loop_name: "root",
-        message: { role: "assistant", content: "已完成" },
+        message: {
+          role: "assistant",
+          content: "已完成",
+          _first_token_ms: 210,
+          _stream_duration_ms: 390,
+        },
       },
     ] as never)
 
     expect(turns).toHaveLength(1)
     expect(turns[0]?.tool_calls[0]?.id).toBe("call_native")
+    expect(turns[0]?.first_token_ms).toBe(210)
+    expect(turns[0]?.stream_duration_ms).toBe(390)
     expect(
       turns[0]?.blocks.some((block) => block.type === "text" && block.content === "已完成"),
     ).toBe(true)

@@ -52,6 +52,13 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     const kind = String(entry.kind ?? "")
     const loopId = String(entry.loop_name ?? "root")
     const id = String(entry.id ?? `history-${sequence + 1}`)
+    if (kind === "turn_timing" && isRecord(entry.data)) {
+      const turnId = typeof entry.data.turn_id === "string" ? entry.data.turn_id : ""
+      const duration = numberOrNull(entry.data.first_token_delivery_ms)
+      const target = turns.find((turn) => turn.turn_id === turnId)
+      if (target && duration !== null) target.first_token_delivery_ms = duration
+      continue
+    }
     if (kind === "post_chat_followup" && isRecord(entry.data)) {
       const assistantEntryId = String(entry.data.assistant_entry_id ?? "")
       if (
@@ -83,6 +90,9 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
             ? "error"
             : inferToolStatus(String(message.content ?? ""))
           toolCall.result = message.content ?? ""
+          const duration = numberOrNull(message._duration_ms)
+          if (duration !== null) toolCall.duration_ms = duration
+          if (message._ran_in_parallel === true) toolCall.ran_in_parallel = true
           owner.blocks.push({
             type: "tool_result",
             content: message.content ?? "",
@@ -93,7 +103,12 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       }
       if (role !== "user" && role !== "assistant" && role !== "system") continue
 
-      const toolCalls = role === "assistant" ? buildToolCalls(message.tool_calls) : []
+      // _error 只属于 LLM 断流时保存的部分 assistant 消息，里面的
+      // canonical tool_calls 可能仍是半截参数。和 live chat:end failed
+      // 保持一致，不把它们恢复成待执行工具；正文、reasoning 和耗时仍保留。
+      const toolCalls = role === "assistant" && !message._error
+        ? buildToolCalls(message.tool_calls)
+        : []
       const blocks = buildBlocks(message, toolCalls)
       const turn: FollowupTurn = {
         id,
@@ -112,6 +127,8 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         model: stringOrNull(message.model),
         usage: isRecord(message._usage) ? { ...message._usage } : null,
         duration_ms: numberOrZero(message._duration_ms),
+        first_token_ms: numberOrNull(message._first_token_ms),
+        stream_duration_ms: numberOrNull(message._stream_duration_ms),
         started_at: typeof entry.timestamp === "string" ? entry.timestamp : undefined,
         // fork 子会话的父锚点:历史里落在消息级 _parent_fork_tool_call_id。丢掉它,
         // 刷新后工作流步骤 fork 就配不回 workflow:run 工具调用(普通 Agent fork 有
@@ -138,6 +155,9 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         previousTurn.model = turn.model ?? previousTurn.model
         previousTurn.usage = turn.usage ?? previousTurn.usage
         previousTurn.duration_ms = turn.duration_ms || previousTurn.duration_ms
+        previousTurn.first_token_ms = turn.first_token_ms ?? previousTurn.first_token_ms
+        previousTurn.stream_duration_ms =
+          turn.stream_duration_ms ?? previousTurn.stream_duration_ms
         if (turn.started_at) previousTurn.started_at = turn.started_at
         if (loopId === "root") latestRootMessage = previousTurn as FollowupTurn
         latestAssistantByLoop.set(loopId, previousTurn)
@@ -449,6 +469,10 @@ function stringOrNull(value: unknown): string | null {
 
 function numberOrZero(value: unknown): number {
   return typeof value === "number" ? value : 0
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && value >= 0 ? value : null
 }
 
 function findLatestAssistant(

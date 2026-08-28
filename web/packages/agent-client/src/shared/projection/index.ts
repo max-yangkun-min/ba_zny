@@ -1,6 +1,8 @@
 export {
   acceptedPostChatFollowupCompletesLatestRun,
+  acknowledgeTurnEvents,
   ClientProjectionBuilder,
+  hasChatRunEvent,
   type RawEvent,
   type ProjectionUpdate,
 } from "./builder"

@@ -11,7 +11,9 @@ import { buildToolPreviewKey } from "../lib/tool-preview"
 import { isAppDevApplicationPreview, isEliteDesignPreview, isUiMeta } from "../lib/ui-meta"
 import {
   acceptedPostChatFollowupCompletesLatestRun,
+  acknowledgeTurnEvents,
   ClientProjectionBuilder,
+  hasChatRunEvent,
   type RawEvent,
 } from "@blade-hq/agent-client"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
@@ -570,13 +572,6 @@ function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
   return null
 }
 
-function hasChatRunEvent(events: RawEvent[]): boolean {
-  return events.some(
-    (event) =>
-      event.type !== "session:post_chat_followup" && !event.type.startsWith("compaction:"),
-  )
-}
-
 function isGisTargetListPayload(value: unknown): value is { targets: unknown[] } {
   return isRecord(value) && Array.isArray(value.targets)
 }
@@ -799,11 +794,31 @@ export class AgentSocket {
       applyTurn(sessionId, data)
     })
 
+    s.on("turn:timing", (data: {
+      session_id?: string
+      loop_name?: string
+      turn_id?: string
+      first_token_delivery_ms?: number
+    }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      const existingTurns = useChatStore.getState().turns[sessionId]
+      if (existingTurns?.length) {
+        this.projectionBuilder._seedTurns(existingTurns)
+      }
+      for (const update of this.projectionBuilder.processBatch([
+        { type: "llm:first_token:delivered", payload: data },
+      ])) {
+        if (update.kind === "upsert") applyTurn(sessionId, update.turn)
+      }
+    })
+
     s.on("turn:events", (data: {
       session_id?: string
       events: RawEvent[]
       replayed?: boolean
-    }) => {
+    }, acknowledge?: () => void) => {
+      acknowledgeTurnEvents(acknowledge)
       const sessionId = this._resolveSessionId(data)
       if (!sessionId || !data.events?.length) return
       const isReconnectReplay =

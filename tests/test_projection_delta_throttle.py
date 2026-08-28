@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -203,6 +204,330 @@ def test_content_delta_wire_timing_does_not_mutate_engine_event() -> None:
     assert wire["payload"]["content"] == "hello"
     assert isinstance(wire["payload"]["_ba_observed_monotonic_ns"], int)
     assert "_ba_observed_monotonic_ns" not in payload
+
+
+@pytest.mark.asyncio
+async def test_first_token_delivery_uses_client_ack_and_persists_after_response() -> None:
+    callbacks: list[object] = []
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    class _AcknowledgingSocketServer:
+        async def emit(self, *args: object, **kwargs: object) -> None:
+            if args and isinstance(args[0], str) and len(args) > 1 and isinstance(args[1], dict):
+                emitted.append((args[0], args[1]))
+            callback = kwargs.get("callback")
+            if callable(callback):
+                callbacks.append(callback)
+                callback()
+
+    persisted: list[tuple[str, str, str, float]] = []
+    bridge = SocketBridge(
+        _AcknowledgingSocketServer(),
+        "session-1",
+        persist_turn_timing=lambda *args: persisted.append(args),
+    )
+    bridge._turn_ids_by_loop["root"] = "turn-1"
+    bridge._response_done_loops.add("root")
+    bridge._terminal_turn_ids.add("turn-1")
+    events = [
+        {
+            "type": "llm:content:delta",
+            "payload": {
+                "content": "hello",
+                "_provider_observed_monotonic_ns": time.monotonic_ns(),
+            },
+        },
+    ]
+
+    bridge._queue_wire_event(events[0])
+    pending = bridge._pending_raw_events
+    bridge._pending_raw_events = []
+    await bridge._emit_routed_events(pending)
+    await asyncio.sleep(0)
+
+    duration = bridge._first_token_delivery_by_turn["turn-1"]
+    assert len(callbacks) == 1
+    assert isinstance(duration, float)
+    assert duration >= 0
+    assert persisted == [("session-1", "root", "turn-1", duration)]
+    timing = next(payload for name, payload in emitted if name == "turn:timing")
+    assert timing["turn_id"] == "turn-1"
+    assert timing["first_token_delivery_ms"] == duration
+    assert not any(
+        event["type"] == "llm:first_token:delivered"
+        for event in bridge._pending_raw_events
+    )
+
+    retry_bridge = SocketBridge(_AcknowledgingSocketServer(), "session-2")
+    stale_ack = retry_bridge._delivery_acknowledgement(
+        [("root", "retry-turn", time.monotonic_ns(), 0)]
+    )
+    retry_bridge._turn_ids_by_loop["root"] = "retry-turn"
+    retry_bridge._stream_attempt_by_loop["root"] = 1
+    retry_bridge._stream_attempt_by_turn["retry-turn"] = 1
+    stale_ack()
+    assert "retry-turn" not in retry_bridge._first_token_delivery_by_turn
+
+
+@pytest.mark.asyncio
+async def test_interrupted_turn_persists_acknowledged_first_token_delivery() -> None:
+    class _SocketServer:
+        async def emit(self, *args: object, **kwargs: object) -> None:
+            return None
+
+    persisted: list[tuple[str, str, str, float]] = []
+    bridge = SocketBridge(
+        _SocketServer(),
+        "session-1",
+        persist_turn_timing=lambda *args: persisted.append(args),
+    )
+    bridge.on_event(
+        Event(
+            type="loop:turn",
+            session_id="session-1",
+            payload={"loop_name": "root", "turn_id": "turn-interrupted"},
+        )
+    )
+    bridge._record_first_token_delivery("root", "turn-interrupted", 0, 12.5)
+    assert persisted == []
+
+    bridge.on_event(
+        Event(
+            type="chat:end",
+            session_id="session-1",
+            payload={"loop_name": "root", "status": "interrupted"},
+        )
+    )
+
+    assert persisted == [("session-1", "root", "turn-interrupted", 12.5)]
+
+
+@pytest.mark.asyncio
+async def test_first_token_delivery_attributes_ack_to_its_original_turn() -> None:
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    class _SocketServer:
+        async def emit(self, event: str, payload: dict[str, object], **kwargs: object) -> None:
+            del kwargs
+            emitted.append((event, payload))
+
+    bridge = SocketBridge(_SocketServer(), "session-1")
+    bridge.on_event(
+        Event(
+            type="loop:turn",
+            session_id="session-1",
+            payload={"loop_name": "root", "turn_id": "turn-1"},
+        )
+    )
+    previous_turn_ack = bridge._delivery_acknowledgement(
+        [("root", "turn-1", time.monotonic_ns(), 0)]
+    )
+    bridge.on_event(
+        Event(
+            type="llm:response:done",
+            session_id="session-1",
+            payload={"loop_name": "root"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="loop:turn",
+            session_id="session-1",
+            payload={"loop_name": "root", "turn_id": "turn-2"},
+        )
+    )
+
+    previous_turn_ack()
+    await asyncio.sleep(0)
+
+    assert bridge._first_token_delivery_by_turn["turn-1"] >= 0
+    assert "turn-2" not in bridge._first_token_delivery_by_turn
+    timing = next(payload for name, payload in emitted if name == "turn:timing")
+    assert timing["turn_id"] == "turn-1"
+
+
+@pytest.mark.asyncio
+async def test_buffered_first_token_ack_persists_its_original_turn() -> None:
+    callbacks: list[object] = []
+
+    class _SocketServer:
+        async def emit(self, *args: object, **kwargs: object) -> None:
+            callback = kwargs.get("callback")
+            if callable(callback):
+                callbacks.append(callback)
+
+    persisted: list[tuple[str, str, str, float]] = []
+    bridge = SocketBridge(
+        _SocketServer(),
+        "session-1",
+        persist_turn_timing=lambda *args: persisted.append(args),
+    )
+    bridge.on_event(
+        Event(
+            type="loop:turn",
+            session_id="session-1",
+            payload={"loop_name": "root", "turn_id": "turn-1"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "content": "first",
+                "_provider_observed_monotonic_ns": time.monotonic_ns(),
+            },
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:response:done",
+            session_id="session-1",
+            payload={"loop_name": "root"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="loop:turn",
+            session_id="session-1",
+            payload={"loop_name": "root", "turn_id": "turn-2"},
+        )
+    )
+
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+    assert len(callbacks) == 1
+    callback = callbacks[0]
+    assert callable(callback)
+    callback()
+
+    duration = bridge._first_token_delivery_by_turn["turn-1"]
+    assert persisted == [("session-1", "root", "turn-1", duration)]
+    assert "turn-2" not in bridge._first_token_delivery_by_turn
+
+
+@pytest.mark.asyncio
+async def test_buffered_first_token_keeps_its_original_stream_attempt() -> None:
+    callbacks: list[object] = []
+
+    class _SocketServer:
+        async def emit(self, *args: object, **kwargs: object) -> None:
+            callback = kwargs.get("callback")
+            if callable(callback):
+                callbacks.append(callback)
+
+    bridge = SocketBridge(_SocketServer(), "session-1")
+    bridge.on_event(
+        Event(
+            type="loop:turn",
+            session_id="session-1",
+            payload={"loop_name": "root", "turn_id": "retry-turn"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "content": "discarded",
+                "_provider_observed_monotonic_ns": time.monotonic_ns(),
+            },
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:stream:reset",
+            session_id="session-1",
+            payload={"loop_name": "root"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "content": "kept",
+                "_provider_observed_monotonic_ns": time.monotonic_ns(),
+            },
+        )
+    )
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+
+    assert len(callbacks) == 2
+    old_ack, current_ack = callbacks
+    assert callable(old_ack)
+    assert callable(current_ack)
+    bridge.on_event(
+        Event(
+            type="llm:response:done",
+            session_id="session-1",
+            payload={"loop_name": "root"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="loop:turn",
+            session_id="session-1",
+            payload={"loop_name": "root", "turn_id": "next-turn"},
+        )
+    )
+    old_ack()
+    assert "retry-turn" not in bridge._first_token_delivery_by_turn
+    current_ack()
+    assert bridge._first_token_delivery_by_turn["retry-turn"] >= 0
+    assert "next-turn" not in bridge._first_token_delivery_by_turn
+
+
+@pytest.mark.asyncio
+async def test_replayed_first_token_frame_can_acknowledge_delivery() -> None:
+    callbacks: list[object] = []
+
+    class _ReplaySocketServer:
+        async def emit(self, *args: object, **kwargs: object) -> None:
+            callback = kwargs.get("callback")
+            if callable(callback):
+                callbacks.append(callback)
+
+        async def leave_room(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        async def enter_room(self, *args: object, **kwargs: object) -> None:
+            return None
+
+    bridge = SocketBridge(_ReplaySocketServer(), "session-1")
+    bridge.on_event(
+        Event(
+            type="loop:turn",
+            session_id="session-1",
+            payload={"loop_name": "root", "turn_id": "turn-1"},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "content": "hello",
+                "_provider_observed_monotonic_ns": time.monotonic_ns(),
+            },
+        )
+    )
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+    assert len(callbacks) == 1
+
+    await bridge.replay_and_subscribe("sid-1", "session-1")
+
+    assert len(callbacks) == 2
+    replay_ack = callbacks[-1]
+    assert callable(replay_ack)
+    replay_ack()
+    assert bridge._first_token_delivery_by_turn["turn-1"] >= 0
 
 
 def test_agent_board_partial_arguments_accumulate_with_throttle() -> None:

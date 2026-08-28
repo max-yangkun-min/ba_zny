@@ -35,6 +35,7 @@ export interface ToolCallProjection {
   status: "pending" | "done" | "error" | "cancelled" | "awaiting_answer" | string
   result?: unknown
   duration_ms?: number | null
+  ran_in_parallel?: boolean
   pending_question_ref?: PendingQuestionRef | null
 }
 
@@ -72,6 +73,9 @@ export interface TurnProjection {
   model?: string | null
   usage?: Record<string, unknown> | null
   duration_ms?: number
+  first_token_ms?: number | null
+  stream_duration_ms?: number | null
+  first_token_delivery_ms?: number | null
   started_at?: string | null
   context_window?: number
   memory_refs?: MemoryRef[] | null

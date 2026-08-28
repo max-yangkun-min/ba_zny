@@ -118,6 +118,32 @@ function fakeClient(
 }
 
 describe("实时任务进度信号", () => {
+  it("收到 turn 事件后立即确认客户端已接收", async () => {
+    const sessionId = "session-delivery-ack"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const socket = new AgentSocket(
+      fakeClient(() => Promise.resolve([]), false, undefined, handlers),
+    )
+    socket.subscribe(sessionId)
+    const acknowledge = vi.fn()
+
+    handlers.get("turn:events")?.(
+      {
+        session_id: sessionId,
+        events: [
+          {
+            type: "loop:turn",
+            payload: { loop_name: "root", turn_id: "turn-1" },
+          },
+        ],
+      },
+      acknowledge,
+    )
+
+    expect(acknowledge).toHaveBeenCalledOnce()
+    socket.unsubscribe()
+  })
+
   it("历史加载建立已完成基线，只有新出现的根 update_plan 才递增且只递增一次", async () => {
     const sessionId = "session-live-plan"
     const handlers = new Map<string, (...args: unknown[]) => void>()
@@ -562,6 +588,33 @@ describe("AgentSocket product analytics", () => {
 })
 
 describe("AgentSocket running state recovery", () => {
+  it("完成后的交付耗时只更新观测字段，不会重启会话", () => {
+    const sessionId = "session-late-delivery"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    useSessionStore.getState().upsertSession({
+      id: sessionId,
+      intent: "",
+      status: "completed",
+      created_at: "2026-07-29T00:00:00Z",
+      updated_at: "2026-07-29T00:01:00Z",
+      viewer_role: "owner",
+    })
+    useChatStore.getState().setStreaming(sessionId, false)
+
+    new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+    handlers.get("turn:timing")?.({
+      session_id: sessionId,
+      loop_name: "root",
+      turn_id: "completed-turn",
+      first_token_delivery_ms: 18.5,
+    })
+
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(false)
+    expect(
+      useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.status,
+    ).toBe("completed")
+  })
+
   it("服务端确认空闲后清理残留的流式状态", async () => {
     const sessionId = "session-stale-streaming"
     const fetchTurns = vi.fn(async () => [])

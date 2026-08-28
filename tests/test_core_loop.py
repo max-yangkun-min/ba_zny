@@ -280,8 +280,12 @@ async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
         event for event in recorder.events if event.type == "llm:response:done"
     ]
     assert response_events[0].payload["content"] == "开始\n\n完成后"
+    assert response_events[0].payload["first_token_ms"] >= 0
+    assert response_events[0].payload["stream_duration_ms"] >= 0
     assert response_events[0].payload["tool_calls"][0]["function"]["name"] == "Write"
     first_assistant = next(entry for entry in entries if entry["role"] == "assistant")
+    assert first_assistant["_first_token_ms"] >= 0
+    assert first_assistant["_stream_duration_ms"] >= 0
     expected_blocks = [
         {"type": "text", "text": "开始\n"},
         {
@@ -339,6 +343,8 @@ async def test_agent_loop_emits_streaming_tool_call_argument_deltas() -> None:
     assert len(created_events) == 1
     assert created_events[0].payload["id"] == "call-1"
     assert created_events[0].payload["function"]["name"] == "Write"
+    assert isinstance(created_events[0].payload["_provider_observed_monotonic_ns"], int)
+    assert created_events[0].payload["first_token_ms"] >= 0
     delta_events = [
         event
         for event in recorder.events
@@ -418,6 +424,9 @@ async def test_agent_loop_runs_multiple_fork_agents_in_parallel() -> None:
         "fork-frontend",
         "fork-backend",
     ]
+    done_events = [event for event in recorder.events if event.type == "tool:result:done"]
+    assert len(done_events) == 2
+    assert all(event.payload["ran_in_parallel"] is True for event in done_events)
 
 
 @pytest.mark.asyncio
@@ -1726,20 +1735,40 @@ async def test_agent_loop_persists_streamed_text_when_llm_fails() -> None:
             on_entry=entries.append,
         )
 
-    assert entries == [
-        {
-            "role": "assistant",
-            "content": "已经处理了一半",
-            "_reasoning": "正在分析",
-            "_blocks": [
-                {"type": "text", "text": "已经"},
-                {"type": "thinking", "thinking": "正在分析"},
-                {"type": "text", "text": "处理了一半"},
-            ],
-            "_error": True,
-            "_turn_id": "failed-turn",
-        }
-    ]
+    assert len(entries) == 1
+    partial_entry = entries[0]
+    assert partial_entry.pop("_first_token_ms") >= 0
+    assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry == {
+        "role": "assistant",
+        "content": "已经处理了一半",
+        "_reasoning": "正在分析",
+        "_blocks": [
+            {"type": "text", "text": "已经"},
+            {"type": "thinking", "thinking": "正在分析"},
+            {"type": "text", "text": "处理了一半"},
+            {
+                "type": "tool_call",
+                "id": "partial-call",
+                "name": "Write",
+                "arguments": "",
+            },
+        ],
+        "tool_calls": [
+            {
+                "id": "partial-call",
+                "type": "function",
+                "function": {"name": "Write", "arguments": ""},
+            }
+        ],
+        "_error": True,
+        "_turn_id": "failed-turn",
+    }
+    stream_done = next(
+        event for event in recorder.events if event.type == "llm:content:done"
+    )
+    assert stream_done.payload["first_token_ms"] >= 0
+    assert stream_done.payload["stream_duration_ms"] >= 0
 
 
 @pytest.mark.asyncio
@@ -1861,22 +1890,29 @@ async def test_agent_loop_persists_streamed_text_when_user_stops() -> None:
             on_entry=entries.append,
         )
 
-    assert entries == [
-        {
-            "role": "assistant",
-            "content": "已经处理了一半",
-            "_reasoning": "正在分析",
-            "_blocks": [
-                {"type": "text", "text": "已经"},
-                {"type": "thinking", "thinking": "正在分析"},
-                {"type": "text", "text": "处理了一半"},
-            ],
-            "_interrupted": True,
-            "_turn_id": "interrupted-turn",
-        }
-    ]
+    assert len(entries) == 1
+    partial_entry = entries[0]
+    assert partial_entry.pop("_first_token_ms") >= 0
+    assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry == {
+        "role": "assistant",
+        "content": "已经处理了一半",
+        "_reasoning": "正在分析",
+        "_blocks": [
+            {"type": "text", "text": "已经"},
+            {"type": "thinking", "thinking": "正在分析"},
+            {"type": "text", "text": "处理了一半"},
+        ],
+        "_interrupted": True,
+        "_turn_id": "interrupted-turn",
+    }
     # 主动停止不是错误，不能弹错误提示。
     assert [event for event in recorder.events if event.type == "llm:error"] == []
+    stream_done = next(
+        event for event in recorder.events if event.type == "llm:content:done"
+    )
+    assert stream_done.payload["first_token_ms"] >= 0
+    assert stream_done.payload["stream_duration_ms"] >= 0
 
 
 @pytest.mark.asyncio
@@ -1930,18 +1966,20 @@ async def test_agent_loop_discards_previous_attempt_after_stream_retry() -> None
             on_entry=entries.append,
         )
 
-    assert entries == [
-        {
-            "role": "assistant",
-            "content": "第二次仍失败",
-            "_reasoning": "第二次推理",
-            "_blocks": [
-                {"type": "thinking", "thinking": "第二次推理"},
-                {"type": "text", "text": "第二次仍失败"},
-            ],
-            "_error": True,
-        }
-    ]
+    assert len(entries) == 1
+    partial_entry = entries[0]
+    assert partial_entry.pop("_first_token_ms") >= 0
+    assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry == {
+        "role": "assistant",
+        "content": "第二次仍失败",
+        "_reasoning": "第二次推理",
+        "_blocks": [
+            {"type": "thinking", "thinking": "第二次推理"},
+            {"type": "text", "text": "第二次仍失败"},
+        ],
+        "_error": True,
+    }
     assert sum(event.type == "llm:stream:reset" for event in recorder.events) == 1
 
 
@@ -1978,17 +2016,106 @@ async def test_agent_loop_persists_streamed_reasoning_when_llm_fails() -> None:
             on_entry=entries.append,
         )
 
-    assert entries == [
-        {
-            "role": "assistant",
-            "content": "",
-            "_reasoning": "还没来得及输出答案",
-            "_blocks": [
-                {"type": "thinking", "thinking": "还没来得及输出答案"},
-            ],
-            "_error": True,
-        }
-    ]
+    assert len(entries) == 1
+    partial_entry = entries[0]
+    assert partial_entry.pop("_first_token_ms") >= 0
+    assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry == {
+        "role": "assistant",
+        "content": "",
+        "_reasoning": "还没来得及输出答案",
+        "_blocks": [
+            {"type": "thinking", "thinking": "还没来得及输出答案"},
+        ],
+        "_error": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_persists_tool_call_only_partial_when_llm_fails() -> None:
+    class _FailingToolCallLLM(_FakeLLM):
+        async def complete(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            tools: list[dict[str, Any]] | None = None,
+            config: Any = None,
+            on_delta: Any = None,
+            on_reasoning_delta: Any = None,
+            on_tool_call_created: Any = None,
+        ) -> dict[str, Any]:
+            del messages, tools, config, on_delta, on_reasoning_delta
+            assert on_tool_call_created is not None
+            on_tool_call_created(
+                {
+                    "id": "partial-call",
+                    "function": {"name": "Write"},
+                    "arguments_delta": '{"file_path":',
+                }
+            )
+            on_tool_call_created(
+                {
+                    "id": "partial-call",
+                    "function": {"name": "Write"},
+                    "arguments_delta": '"a.txt"}',
+                }
+            )
+            raise RuntimeError("upstream disconnected")
+
+    recorder = _EventRecorder()
+    entries: list[dict[str, Any]] = []
+    context = replace(
+        _context(recorder),
+        turn_id_factory=lambda _turn: "tool-call-only-turn",
+    )
+
+    with pytest.raises(RuntimeError, match="upstream disconnected"):
+        await agent_loop(
+            llm=_FailingToolCallLLM([]),
+            llm_config=LLMRequestConfig(model="test-model"),
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "继续处理"}],
+            tool_specs=[],
+            call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+            resolve_tool_name=lambda name: name,
+            context=context,
+            event_handler=recorder,
+            on_entry=entries.append,
+        )
+
+    assert len(entries) == 1
+    partial_entry = entries[0]
+    assert partial_entry.pop("_first_token_ms") >= 0
+    assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry == {
+        "role": "assistant",
+        "content": "",
+        "_blocks": [
+            {
+                "type": "tool_call",
+                "id": "partial-call",
+                "name": "Write",
+                "arguments": '{"file_path":"a.txt"}',
+            }
+        ],
+        "tool_calls": [
+            {
+                "id": "partial-call",
+                "type": "function",
+                "function": {
+                    "name": "Write",
+                    "arguments": '{"file_path":"a.txt"}',
+                },
+            }
+        ],
+        "_error": True,
+        "_turn_id": "tool-call-only-turn",
+    }
+    stream_done = next(
+        event for event in recorder.events if event.type == "llm:content:done"
+    )
+    assert stream_done.payload["first_token_ms"] >= 0
+    assert stream_done.payload["stream_duration_ms"] >= 0
 
 
 @pytest.mark.asyncio

@@ -633,6 +633,48 @@ def test_prepare_history_sanitizes_interrupted_partial_assistant_for_next_turn()
     ]
 
 
+def test_prepare_messages_strips_observability_metadata_from_provider_wire() -> None:
+    prepared = _prepare_messages_for_request(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {"name": "Write", "arguments": "{}"},
+                    }
+                ],
+                "_first_token_ms": 120,
+                "_stream_duration_ms": 340,
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call-1",
+                "content": "done",
+                "_ran_in_parallel": True,
+            },
+        ],
+        OpenAICompat(),
+    )
+
+    assert prepared == [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "Write", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": "done"},
+    ]
+
+
 def test_prepare_history_uses_runtime_text_only_override_to_strip_images() -> None:
     model_capabilities.clear_model_capability_overrides()
     model_capabilities.mark_model_text_only("https://api.example.com/v1", "text-model")
