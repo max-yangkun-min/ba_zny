@@ -26,6 +26,10 @@ export function ContextCard({ context, className }: { context: ContextProjection
         </span>
         <ChevronDown
           size={14}
+          style={{
+            transitionDuration: "var(--motion-duration-fast)",
+            transitionTimingFunction: "var(--motion-ease-enter)",
+          }}
           className="shrink-0 text-[hsl(var(--muted-foreground))] transition-transform group-open/context-card:rotate-180"
           aria-hidden="true"
         />

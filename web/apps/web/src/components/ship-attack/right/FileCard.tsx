@@ -333,8 +333,12 @@ function MarkdownCard({
       <div className="relative">
         <div
           ref={contentRef}
-          className="px-4 py-3 overflow-hidden transition-[max-height] duration-300"
-          style={!expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
+          className="px-4 py-3 overflow-hidden transition-[max-height]"
+          style={{
+            transitionDuration: "var(--motion-duration-base)",
+            transitionTimingFunction: "var(--motion-ease-reflow)",
+            ...(!expanded ? { maxHeight: COLLAPSED_HEIGHT } : null),
+          }}
         >
           {error ? (
             <span className="text-xs text-[hsl(var(--muted-foreground))]">无法加载文件内容</span>
@@ -402,8 +406,12 @@ function JsonCard({
       <div className="relative">
         <div
           ref={contentRef}
-          className="px-4 py-3 overflow-hidden transition-[max-height] duration-300"
-          style={!expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
+          className="px-4 py-3 overflow-hidden transition-[max-height]"
+          style={{
+            transitionDuration: "var(--motion-duration-base)",
+            transitionTimingFunction: "var(--motion-ease-reflow)",
+            ...(!expanded ? { maxHeight: COLLAPSED_HEIGHT } : null),
+          }}
         >
           {error ? (
             <span className="text-xs text-[hsl(var(--muted-foreground))]">无法加载文件内容</span>
@@ -608,8 +616,12 @@ export function FigurePairCarousel({
               <div className="relative">
                 <div
                   ref={contentRef}
-                  className="overflow-hidden transition-[max-height] duration-300"
-                  style={!expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
+                  className="overflow-hidden transition-[max-height]"
+                  style={{
+                    transitionDuration: "var(--motion-duration-base)",
+                    transitionTimingFunction: "var(--motion-ease-reflow)",
+                    ...(!expanded ? { maxHeight: COLLAPSED_HEIGHT } : null),
+                  }}
                 >
                   {explanationQuery.isError ? (
                     <span className="text-xs text-[hsl(var(--muted-foreground))]">

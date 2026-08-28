@@ -14,8 +14,8 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import { Files, PanelLeft, PanelRight } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useState } from "react"
-import { Panel, PanelGroup } from "react-resizable-panels"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { type ImperativePanelHandle, Panel, PanelGroup } from "react-resizable-panels"
 import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
@@ -41,10 +41,25 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const [showLeftPanel, setShowLeftPanel] = useState(true)
   const [showRightPanel, setShowRightPanel] = useState(false)
+  const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
+  const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
   const [mobileSessionLoading, setMobileSessionLoading] = useState(false)
   const revealRightPanel = useCallback(() => setShowRightPanel(true), [])
 
   useRightPanelReveal(revealRightPanel)
+
+  // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx/
+  // AgentBoardProjectPage.tsx 的右侧面板同一个修法。
+  useLayoutEffect(() => {
+    if (isMobile) return
+    const panel = rightPanelRef.current
+    if (!panel) return
+    if (showRightPanel) {
+      panel.expand()
+    } else {
+      panel.collapse()
+    }
+  }, [isMobile, showRightPanel])
 
   useEffect(() => {
     upsertSession(session)
@@ -238,7 +253,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
           <Panel
             id="factory-draft-chat"
             order={1}
-            defaultSize={showRightPanel && !isMobile ? 45 : 100}
+            defaultSize={45}
             minSize={isMobile ? 100 : 35}
           >
             <div className="h-full min-h-0">
@@ -249,15 +264,32 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
               />
             </div>
           </Panel>
-          {showRightPanel && !isMobile ? (
+          {!isMobile ? (
             <>
-              <ResizeHandle />
-              <Panel id="factory-draft-results" order={2} defaultSize={55} minSize={38}>
-                <RightPanel
-                  sessionId={sessionId}
-                  showAppDevBoard={false}
-                  workspaceMode
-                />
+              <ResizeHandle
+                disabled={!showRightPanel}
+                tabIndex={showRightPanel ? 0 : -1}
+                onDragging={setIsRightPanelResizing}
+              />
+              <Panel
+                ref={rightPanelRef}
+                id="factory-draft-results"
+                order={2}
+                className={isRightPanelResizing ? undefined : "motion-panel"}
+                defaultSize={55}
+                minSize={38}
+                collapsedSize={0}
+                collapsible
+                onCollapse={() => setShowRightPanel(false)}
+                onExpand={() => setShowRightPanel(true)}
+              >
+                {showRightPanel ? (
+                  <RightPanel
+                    sessionId={sessionId}
+                    showAppDevBoard={false}
+                    workspaceMode
+                  />
+                ) : null}
               </Panel>
             </>
           ) : null}

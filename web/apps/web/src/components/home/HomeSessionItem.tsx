@@ -174,7 +174,7 @@ export function HomeSessionItem({
             {isPinned ? (
               <Pin
                 size={14}
-                className="shrink-0 fill-[hsl(var(--primary))] text-[hsl(var(--primary))]"
+                className="motion-confirm-pop shrink-0 fill-[hsl(var(--primary))] text-[hsl(var(--primary))]"
                 aria-hidden="true"
               />
             ) : isWaitingForInput ? (
@@ -232,9 +232,9 @@ export function HomeSessionItem({
               {pinning ? (
                 <Loader2 size={14} className="animate-spin" aria-hidden="true" />
               ) : isPinned ? (
-                <PinOff size={14} aria-hidden="true" />
+                <PinOff size={14} className="motion-confirm-pop" aria-hidden="true" />
               ) : (
-                <Pin size={14} aria-hidden="true" />
+                <Pin size={14} className="motion-confirm-pop" aria-hidden="true" />
               )}
             </button>
             <button

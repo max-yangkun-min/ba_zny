@@ -6,7 +6,7 @@ import {
   useSessionStore,
   useUiStore,
 } from "@/agent"
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   type ImperativePanelHandle,
   Panel,
@@ -92,6 +92,12 @@ export function AppShell() {
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const wasCompactScreenRef = useRef(false)
   const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
+  const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
+  // 程序化 collapse/expand（store 默认值、进入会话时的自动布局决策）期间置位，
+  // 让 onCollapse/onExpand 能区分"用户拖拽把手"与"代码驱动"——跟 UnifiedShell.tsx
+  // 的 isSyncingPanelRef 同一个理由：代码驱动的收起不该被当成用户主动关闭文件区上报，
+  // 否则会错误置位 userAdjustedFiles、把 auto-jump 永久关掉。
+  const isSyncingRightPanelRef = useRef(false)
   const {
     sidebarMode,
     handleSidebarModeChange,
@@ -109,11 +115,13 @@ export function AppShell() {
     if (isCompactScreen) return
     const panel = rightPanelRef.current
     if (!panel) return
+    isSyncingRightPanelRef.current = true
     if (rightCollapsed) {
       panel.collapse()
     } else {
       panel.expand()
     }
+    isSyncingRightPanelRef.current = false
   }, [isCompactScreen, rightCollapsed])
 
   // 顶栏放在聊天列内部（与聊天正文同宽），让右侧文件区从最顶部起始。
@@ -156,15 +164,32 @@ export function AppShell() {
               </div>
             </div>
           </Panel>
-          <ResizeHandle disabled={rightCollapsed} tabIndex={rightCollapsed ? -1 : 0} />
+          <ResizeHandle
+            disabled={rightCollapsed}
+            tabIndex={rightCollapsed ? -1 : 0}
+            onDragging={setIsRightPanelResizing}
+          />
           <Panel
             ref={rightPanelRef}
             id="chat-route-right"
             order={2}
+            className={isRightPanelResizing ? undefined : "motion-panel"}
             defaultSize={45}
             minSize={34}
             collapsedSize={0}
             collapsible
+            onCollapse={() => {
+              setRightPanelCollapsed(true)
+              if (!isSyncingRightPanelRef.current) {
+                handleRightPanelCollapsedChange(true, "user")
+              }
+            }}
+            onExpand={() => {
+              setRightPanelCollapsed(false)
+              if (!isSyncingRightPanelRef.current) {
+                handleRightPanelCollapsedChange(false, "user")
+              }
+            }}
           >
             {rightCollapsed ? null : <RightPanel compactLayout />}
           </Panel>

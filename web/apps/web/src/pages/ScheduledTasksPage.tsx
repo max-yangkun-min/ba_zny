@@ -908,7 +908,7 @@ function ScheduledTaskDialog({
               高级设置
               {advancedOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
             </CollapsibleTrigger>
-            <CollapsibleContent>
+            <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
               <div className="mt-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.4] p-4">
                 <DarkField label="模型">
                   <input

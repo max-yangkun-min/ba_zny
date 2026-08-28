@@ -41,6 +41,9 @@ export function UnifiedShell({
   const collapsedSidebarSize = isCompactScreen ? 4 : (68 / viewportWidth) * 100
   const wasCompactScreenRef = useRef(false)
   const desktopSidebarWasCollapsedRef = useRef(false)
+  // 拖拽把手调整宽度时关掉过渡，否则拖拽会有拖影延迟；折叠/展开（点按钮、代码驱动）
+  // 才需要平滑过渡。
+  const [isSidebarResizing, setIsSidebarResizing] = useState(false)
   // 程序化 collapse/expand（模式同步、窄屏适配）期间置位，
   // 让 onCollapse/onExpand 能区分"用户拖拽把手"与"代码驱动"。
   const isSyncingPanelRef = useRef(false)
@@ -111,6 +114,7 @@ export function UnifiedShell({
           id="unified-shell-sidebar"
           order={1}
           ref={sidebarRef}
+          className={isSidebarResizing ? undefined : "motion-panel"}
           defaultSize={isCompactScreen ? 82 : 18}
           minSize={isCompactScreen ? 72 : 14}
           maxSize={isCompactScreen ? 90 : 34}
@@ -136,7 +140,7 @@ export function UnifiedShell({
         >
           <UnifiedSidebar variant={variant} mode={sidebarMode} onToggleMode={toggleSidebar} />
         </Panel>
-        <ResizeHandle />
+        <ResizeHandle onDragging={setIsSidebarResizing} />
         <Panel id="unified-shell-main" order={2} minSize={isCompactScreen ? 10 : 40}>
           <div className="flex h-full flex-col min-w-0">
             {showHeader && (

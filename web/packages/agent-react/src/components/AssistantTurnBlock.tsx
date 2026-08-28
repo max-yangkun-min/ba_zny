@@ -547,8 +547,13 @@ export function AssistantTurnBlock({
             </span>
             <ChevronRight
               size={14}
+              // 260ms + cubic-bezier(0.25,0.1,0.25,1) 是 apps/web 那份同名组件的动效 token
+              // 数值（design-tokens.css 的 --motion-duration-base / --motion-ease-enter）。
+              // 这个包是独立发布的 SDK，没有内部 app 的 CSS 变量可用，只能保持数值同步、
+              // 各自写字面量——两处实现要一起改，不能只改一边。
+              style={{ transitionDuration: "260ms", transitionTimingFunction: "cubic-bezier(0.25, 0.1, 0.25, 1)" }}
               className={cn(
-                "shrink-0 transition-transform duration-300",
+                "shrink-0 transition-transform",
                 effectiveMode === "detail" && "rotate-90",
               )}
               aria-hidden="true"

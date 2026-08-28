@@ -202,7 +202,7 @@ export const FileTreeFolder = ({
               <FileTreeName>{name}</FileTreeName>
             </button>
           </div>
-          <CollapsibleContent>
+          <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
             <div className="ml-4 border-l pl-2">{children}</div>
           </CollapsibleContent>
         </div>

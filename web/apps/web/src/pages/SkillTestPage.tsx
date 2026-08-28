@@ -6,9 +6,10 @@ import {
 } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { Share2 } from "lucide-react"
-import { useEffect } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"
 import {
+  type ImperativePanelHandle,
   Panel,
   PanelGroup,
 } from "react-resizable-panels"
@@ -65,6 +66,19 @@ export function SkillTestPage() {
   }, [testSessionId])
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
+  const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
+  const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
+  const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
+  // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx 右侧面板同一个修法。
+  useLayoutEffect(() => {
+    const panel = rightPanelRef.current
+    if (!panel) return
+    if (rightPanelCollapsed) {
+      panel.collapse()
+    } else {
+      panel.expand()
+    }
+  }, [rightPanelCollapsed])
 
   const handleShare = () => {
     const fullUrl = `${window.location.origin}/skill_test/?source_session_id=${encodeURIComponent(sourceSessionId)}&session_id=${encodeURIComponent(testSessionId)}`
@@ -124,14 +138,23 @@ export function SkillTestPage() {
           <Panel defaultSize={55} minSize={28}>
             <CenterPanel chatInputLabel="技能测试对话输入框" />
           </Panel>
-          {!rightPanelCollapsed && (
-            <>
-              <ResizeHandle />
-              <Panel defaultSize={25} minSize={24} collapsible>
-                <RightPanel />
-              </Panel>
-            </>
-          )}
+          <ResizeHandle
+            disabled={rightPanelCollapsed}
+            tabIndex={rightPanelCollapsed ? -1 : 0}
+            onDragging={setIsRightPanelResizing}
+          />
+          <Panel
+            ref={rightPanelRef}
+            className={isRightPanelResizing ? undefined : "motion-panel"}
+            defaultSize={25}
+            minSize={24}
+            collapsedSize={0}
+            collapsible
+            onCollapse={() => setRightPanelCollapsed(true)}
+            onExpand={() => setRightPanelCollapsed(false)}
+          >
+            {rightPanelCollapsed ? null : <RightPanel />}
+          </Panel>
         </PanelGroup>
       </div>
     </div>

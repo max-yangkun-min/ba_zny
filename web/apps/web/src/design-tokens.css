@@ -183,6 +183,47 @@
   --swf-shadow-raised: 0 1px 2px hsl(0 0% 0% / 0.08);
 }
 
+/* 动效 token（见 docs/specs/260815-motion-design-unification/design.html 第 4 节）。
+   不分光深色，全局一份。四档时长 + 苹果顺滑风缓动（两个方向共用一条，不引入回弹），
+   --motion-ease-confirm 只给"状态确认"类小模块用（完成打勾、置顶切换），
+   --motion-stagger 只给多元素依次入场用，单个元素不要用。
+
+   --motion-ease-reflow 是真机验证后追加的：--motion-ease-enter（= CSS 关键字
+   ease）尾部拖得长，用在 opacity/transform 这类只走合成层的属性上没问题，但
+   width/flex-grow/max-height/grid-template-rows 这类会触发 reflow 的布局属性，
+   尾部拖长了就是明显的"卡顿感"（真实反馈：侧栏折叠改用苹果 HIG 曲线后被吐槽
+   "卡"，换成这条 easeOutExpo 才解决，不是时长问题）。easeOutExpo 本身来自
+   BrowserMirror.tsx 接管悬浮球那次独立测出的真实 Manus 曲线。判断标准：这个
+   过渡会不会导致浏览器重新排版，会 → 用 --motion-ease-reflow，不会 → 用
+   --motion-ease-enter/exit。
+   --motion-duration-ambient 给持续 loop 的环境动效用（运行态扫光这类），
+   跟其余四档"一次性状态切换"语义不同，reduced-motion 下同样关掉。 */
+:root {
+  --motion-duration-instant: 120ms;
+  --motion-duration-fast: 180ms;
+  --motion-duration-base: 260ms;
+  --motion-duration-slow: 380ms;
+  --motion-duration-ambient: 2.6s;
+
+  --motion-ease-enter: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --motion-ease-exit: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --motion-ease-confirm: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --motion-ease-reflow: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --motion-stagger: 45ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-duration-instant: 0ms;
+    --motion-duration-fast: 0ms;
+    --motion-duration-base: 0ms;
+    --motion-duration-slow: 0ms;
+    --motion-duration-ambient: 0ms;
+    --motion-stagger: 0ms;
+  }
+}
+
 /* Register CSS variables as Tailwind theme values (v4)
    so classes like bg-background, text-muted-foreground work
    in streamdown, ai-elements, and other third-party components */

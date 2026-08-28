@@ -1,4 +1,4 @@
-import { Panel, PanelGroup } from "react-resizable-panels"
+import { type ImperativePanelHandle, Panel, PanelGroup } from "react-resizable-panels"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { CenterPanel } from "@/components/layout/CenterPanel"
@@ -593,6 +593,8 @@ function ChatPanel({
   const [boardDialogTaskId, setBoardDialogTaskId] = useState<number | null>(null)
   const [showLeftPanel, setShowLeftPanel] = useState(true)
   const [showRightPanel, setShowRightPanel] = useState(false)
+  const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
+  const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
   const [mobileOpeningSessionId, setMobileOpeningSessionId] = useState<string | null>(null)
   const activeSessionItemRef = useRef<HTMLDivElement | null>(null)
   const isMobile = useMediaQuery("(max-width: 1024px)")
@@ -629,6 +631,18 @@ function ChatPanel({
   useEffect(() => {
     if (isNarrowScreen && showRightPanel) setShowLeftPanel(false)
   }, [isNarrowScreen, showRightPanel])
+  // 右侧面板（对话/成果）改成常驻挂载、用折叠代替条件卸载，这样宽度变化才有过渡可言——
+  // 之前是 {effectiveShowRightPanel ? <><ResizeHandle/><Panel/></> : null}，面板整个从
+  // React 树里消失/出现，没有中间态可以过渡，跟 AppShell.tsx 右侧面板同一个问题、同一个修法。
+  useLayoutEffect(() => {
+    const panel = rightPanelRef.current
+    if (!panel) return
+    if (effectiveShowRightPanel) {
+      panel.expand()
+    } else {
+      panel.collapse()
+    }
+  }, [effectiveShowRightPanel])
   const setActiveSessionId = useCallback(
     (sid: string | null, options?: { focus?: "start" }) => {
       setActiveSessionIdRaw(sid)
@@ -1270,7 +1284,7 @@ function ChatPanel({
           <Panel
             id="project-session-preview"
             order={1}
-            defaultSize={effectiveShowRightPanel ? 42 : 100}
+            defaultSize={42}
             minSize={isCompactScreen ? 70 : 30}
           >
             {compactShowingRightPanel ? (
@@ -1320,24 +1334,38 @@ function ChatPanel({
             )}
           </Panel>
 
-          {effectiveShowRightPanel ? (
-            <>
-              <ResizeHandle />
-              <Panel id="project-right-panel" order={2} defaultSize={58} minSize={42} maxSize={72}>
-                <RightPanel
-                  extraTabs={factoryExtraTabs}
-                  showAppDevBoard={false}
-                  sessionId={activeSession?.session_id ?? null}
-                  workspaceMode
-                  workspaceInitialTab={workspaceTabRequest.tab}
+          <ResizeHandle
+            disabled={!effectiveShowRightPanel}
+            tabIndex={effectiveShowRightPanel ? 0 : -1}
+            onDragging={setIsRightPanelResizing}
+          />
+          <Panel
+            ref={rightPanelRef}
+            id="project-right-panel"
+            order={2}
+            className={isRightPanelResizing ? undefined : "motion-panel"}
+            defaultSize={58}
+            minSize={42}
+            maxSize={72}
+            collapsedSize={0}
+            collapsible
+            onCollapse={() => setShowRightPanel(false)}
+            onExpand={() => setShowRightPanel(true)}
+          >
+            {effectiveShowRightPanel ? (
+              <RightPanel
+                extraTabs={factoryExtraTabs}
+                showAppDevBoard={false}
+                sessionId={activeSession?.session_id ?? null}
+                workspaceMode
+                workspaceInitialTab={workspaceTabRequest.tab}
                 workspaceDefaultTab={workspaceDefaultTab}
-                  workspaceTabActivationId={workspaceTabRequest.activationId}
-                  projectMessageContext={project}
-                  onManualTabChange={handleRightPanelTabChange}
-                />
-              </Panel>
-            </>
-          ) : null}
+                workspaceTabActivationId={workspaceTabRequest.activationId}
+                projectMessageContext={project}
+                onManualTabChange={handleRightPanelTabChange}
+              />
+            ) : null}
+          </Panel>
         </PanelGroup>
         </div>
       )}

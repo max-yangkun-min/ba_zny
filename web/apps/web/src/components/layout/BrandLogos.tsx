@@ -38,11 +38,12 @@ const logoSizeClasses = {
   prominent: "h-10 max-w-[132px]",
 } as const
 
-export function BrandLogos({
-  className,
-  compact = false,
-  variant = "header",
-}: BrandLogosProps) {
+/**
+ * 品牌 Logo 的判定逻辑（有没有配置自定义/co-branding Logo、用哪张默认图）只在这里写一份，
+ * `BrandLogos` 和侧栏顶部的 `SidebarBrandMark` 都复用它——不允许各自重新查一遍
+ * `/api/users/me/config/logos` 或各写一份 usesDefault 判断。
+ */
+export function useBrandLogoState({ compact = false }: { compact?: boolean } = {}) {
   const userId = useAuthStore((state) => state.user?.id)
   const theme = useUiStore((state) => state.theme)
   const effectiveTheme = resolveEffectiveTheme(theme)
@@ -68,11 +69,31 @@ export function BrandLogos({
   const configIdentity = configuredUrls.join("\n")
   const failedUrls = failed.configIdentity === configIdentity ? failed.urls : new Set<string>()
   const availableUrls = configuredUrls.filter((url) => !failedUrls.has(url))
-  const visibleUrls = (compact ? availableUrls.slice(0, 1) : availableUrls)
+  const visibleUrls = compact ? availableUrls.slice(0, 1) : availableUrls
   const usesDefault = compact || visibleUrls.length === 0
   const urls = usesDefault
     ? [compact || effectiveTheme !== "dark" ? "/images/logo.png" : "/images/logo-dark.png"]
     : visibleUrls
+
+  return {
+    urls,
+    usesDefault,
+    effectiveTheme,
+    onUrlError: (url: string) =>
+      setFailed((current) => {
+        const next = current.configIdentity === configIdentity ? new Set(current.urls) : new Set<string>()
+        next.add(url)
+        return { configIdentity, urls: next }
+      }),
+  }
+}
+
+export function BrandLogos({
+  className,
+  compact = false,
+  variant = "header",
+}: BrandLogosProps) {
+  const { urls, usesDefault, onUrlError } = useBrandLogoState({ compact })
   const isCoBranded = urls.length > 1
 
   return (
@@ -106,19 +127,7 @@ export function BrandLogos({
                 logoSizeClasses[variant],
                 className,
               )}
-              onError={
-                usesDefault
-                  ? undefined
-                  : () =>
-                      setFailed((current) => {
-                        const urls =
-                          current.configIdentity === configIdentity
-                            ? new Set(current.urls)
-                            : new Set<string>()
-                        urls.add(url)
-                        return { configIdentity, urls }
-                      })
-              }
+              onError={usesDefault ? undefined : () => onUrlError(url)}
             />
           </span>
         </span>

@@ -107,7 +107,7 @@ function PairGroup({
         )}
         <span className="truncate">{groupLabel}</span>
       </CollapsibleTrigger>
-      <CollapsibleContent>
+      <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
         <FileButton
           file={pair.figure}
           onClick={() => onFileClick(pair.figure)}

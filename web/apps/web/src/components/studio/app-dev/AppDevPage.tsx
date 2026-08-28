@@ -1694,7 +1694,7 @@ function SoftwareFactoryTemplateCenter({
               生成，改文案必须重新跑，否则会安静地退回无衬线（有 --check 兜）。 */}
           <h1
             data-serif-title
-            className="swf-serif mt-4 text-[28px] font-normal leading-[1.15] text-foreground sm:mt-5 sm:text-[36px]"
+            className="home-greeting-in swf-serif mt-4 text-[28px] font-normal leading-[1.15] text-foreground sm:mt-5 sm:text-[36px]"
           >
             你想搭建什么？
           </h1>
@@ -1717,6 +1717,7 @@ function SoftwareFactoryTemplateCenter({
             innerClassName="w-full"
             inputLabel="描述你想要的软件"
             placeholderText="输入 / 调用技能，输入 @ 引用文件…"
+            typewriterPlaceholder
           />
         </div>
 
@@ -1726,17 +1727,19 @@ function SoftwareFactoryTemplateCenter({
           <button
             type="button"
             onClick={() => setWorkspaceImportMode("cloud")}
-            className="inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-muted px-3 text-[13px] font-semibold text-foreground transition sm:px-4 sm:text-sm"
+            style={{ animationDelay: "calc(150ms + var(--motion-stagger) * 0)" }}
+            className="home-scenario-in inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-muted px-3 text-[13px] font-semibold text-foreground transition sm:px-4 sm:text-sm"
           >
             <FolderInput size={16} />
             导入项目
           </button>
-          {TEMPLATE_PROMPT_CHIPS.map(({ label, icon: SceneIcon }) => (
+          {TEMPLATE_PROMPT_CHIPS.map(({ label, icon: SceneIcon }, index) => (
             <button
               key={label}
               type="button"
               onClick={() => onPromptChip(label)}
-              className="inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-transparent px-3 text-[13px] font-medium text-muted-foreground transition hover:border-[hsl(var(--swf-border-strong))] hover:text-foreground sm:pr-4 sm:text-sm"
+              style={{ animationDelay: `calc(150ms + var(--motion-stagger) * ${index + 1})` }}
+              className="home-scenario-in inline-flex h-9 items-center gap-2 rounded-[12px] border border-border bg-transparent px-3 text-[13px] font-medium text-muted-foreground transition hover:border-[hsl(var(--swf-border-strong))] hover:text-foreground sm:pr-4 sm:text-sm"
             >
               <span className="grid h-6 w-6 place-items-center rounded-[8px] bg-muted text-foreground">
                 <SceneIcon size={14} />

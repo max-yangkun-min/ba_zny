@@ -13,6 +13,9 @@ export interface SessionGroupView {
   key: "pinned" | SessionGroupKey | string
   label: string
   sessions: SessionInfo[]
+  /** monthGroupOlder 拆出来的月份分组："更早"这些历史记录，UI 侧默认收起来，
+   * 只显示一行"更早 · N 条"，点开才展开成一个个月份——不是常驻不能收起。 */
+  isArchive?: boolean
 }
 
 export const GENERAL_CHAT_SOLUTION_ID = "general_chat"
@@ -195,7 +198,7 @@ export function groupSessionsByTime(
         const monthLabel = formatMonthGroupLabel(getSessionTimestamp(session))
         if (monthLabel !== currentMonth) {
           currentMonth = monthLabel
-          result.push({ key: monthLabel, label: monthLabel, sessions: [] })
+          result.push({ key: monthLabel, label: monthLabel, sessions: [], isArchive: true })
         }
         result[result.length - 1].sessions.push(session)
       }

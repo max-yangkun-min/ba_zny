@@ -13,9 +13,9 @@ import {
   useCoEditStore,
 } from "@agent/collab-editor"
 import { useQuery } from "@tanstack/react-query"
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useParams } from "wouter"
-import { Panel, PanelGroup } from "react-resizable-panels"
+import { type ImperativePanelHandle, Panel, PanelGroup } from "react-resizable-panels"
 import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { SolutionGeneratePanel } from "../components/layout/SolutionGeneratePanel"
@@ -225,6 +225,19 @@ export function SolutionGenerateWorkspace({
   }, [])
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
+  const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
+  const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
+  const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
+  // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx 右侧面板同一个修法。
+  useLayoutEffect(() => {
+    const panel = rightPanelRef.current
+    if (!panel) return
+    if (rightPanelCollapsed) {
+      panel.collapse()
+    } else {
+      panel.expand()
+    }
+  }, [rightPanelCollapsed])
 
   if (!sessionId) {
     return (
@@ -273,12 +286,23 @@ export function SolutionGenerateWorkspace({
               sessionId={sessionId}
             />
           </Panel>
-          <ResizeHandle />
-          {!rightPanelCollapsed && (
-            <Panel defaultSize={42} minSize={24} collapsible>
-                <SolutionGeneratePanel routeSessionId={sessionId} />
-              </Panel>
-          )}
+          <ResizeHandle
+            disabled={rightPanelCollapsed}
+            tabIndex={rightPanelCollapsed ? -1 : 0}
+            onDragging={setIsRightPanelResizing}
+          />
+          <Panel
+            ref={rightPanelRef}
+            className={isRightPanelResizing ? undefined : "motion-panel"}
+            defaultSize={42}
+            minSize={24}
+            collapsedSize={0}
+            collapsible
+            onCollapse={() => setRightPanelCollapsed(true)}
+            onExpand={() => setRightPanelCollapsed(false)}
+          >
+            {rightPanelCollapsed ? null : <SolutionGeneratePanel routeSessionId={sessionId} />}
+          </Panel>
         </PanelGroup>
       </div>
     </div>

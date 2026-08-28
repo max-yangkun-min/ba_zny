@@ -1,5 +1,10 @@
 @import url("/fonts/fonts.css");
 @import "tailwindcss";
+/* animate-in/animate-out/fade-in-0/zoom-in-95/slide-in-from-* 这套 shadcn 风格动效工具类
+   （Popover/DropdownMenu/Select/Tooltip/reasoning.tsx 等到处在用）之前从来没装过 tw-animate-css，
+   Tailwind 不认识这些类名，全部静默生成不出任何 CSS——写了等于没写，这些弹层这么久以来
+   开合其实都是瞬时的。见 docs/specs/260815-motion-design-unification/design.html。 */
+@import "tw-animate-css";
 /* 全站设计令牌的唯一来源，SDK 侧的 src/agent/style.css 也 import 同一份。 */
 @import "./design-tokens.css";
 @plugin "@tailwindcss/typography";
@@ -631,7 +636,7 @@ select:not(:disabled) {
   padding-left: 2rem;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 150ms ease;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-enter);
   background: linear-gradient(
     to left,
     var(--hover-row-surface, hsl(var(--sidebar-bg))) 70%,
@@ -799,6 +804,33 @@ select:not(:disabled) {
   animation: msg-in 0.15s ease-out forwards;
 }
 
+/* 首页进场编排（design.html 2.2 节）：结构性骨架（问候语大标题所在的布局位置、
+   输入框）不用这套动画，只有问候语文字本身延迟一拍淡入、场景卡片逐个错开出现——
+   复刻 Manus"新建任务"实测到的分批到位节奏，不是所有元素同帧一起渲染。 */
+@keyframes home-entrance {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.home-greeting-in {
+  animation: home-entrance var(--motion-duration-slow) var(--motion-ease-enter) both;
+  animation-delay: 80ms;
+}
+.home-scenario-in {
+  animation: home-entrance var(--motion-duration-base) var(--motion-ease-enter) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-greeting-in,
+  .home-scenario-in {
+    animation: none;
+  }
+}
+
 /* Running-state sweep, borrowed from deepseek-harness's ReasoningRow. */
 .status-sweep::after {
   content: "";
@@ -812,7 +844,7 @@ select:not(:disabled) {
     hsl(var(--primary) / 0.08) 50%,
     transparent
   );
-  animation: status-sweep 2.6s ease-out infinite;
+  animation: status-sweep var(--motion-duration-ambient) ease-out infinite;
   pointer-events: none;
   z-index: 0;
 }
@@ -824,6 +856,72 @@ select:not(:disabled) {
 
 @media (prefers-reduced-motion: reduce) {
   .status-sweep::after {
+    animation: none;
+  }
+}
+
+/* 动效 token 配套的复用工具类
+   （见 docs/specs/260815-motion-design-unification/design.html 第 4 节）。 */
+
+/* 面板宽度折叠：自研 width state 类的侧栏用 width，react-resizable-panels
+   用 flex-grow（它的 flex-basis 恒为 0，实际靠 flex-grow 这个数值分配空间，
+   width/flex-basis 从不变化——只挂 width 会导致 Panel 折叠时过渡完全不生效）。
+   拖拽调整宽度时必须去掉过渡（加 [data-resizing="true"] 或直接切成
+   transition-none），否则拖拽会有拖影延迟。用 --motion-ease-reflow（见
+   design-tokens.css 里的说明），不用 --motion-ease-enter。 */
+.motion-panel {
+  transition-property: width, flex-basis, flex-grow;
+  transition-duration: var(--motion-duration-base);
+  transition-timing-function: var(--motion-ease-reflow);
+}
+.motion-panel[data-resizing="true"] {
+  transition: none;
+}
+
+/* 内容高度展开："从 0 到内容自身高度"场景（任务进度折叠列表、文件树浮出面板等）。
+   用 grid-template-rows 的 0fr/1fr 技巧，不用 JS 测 scrollHeight，
+   也不用去猜一个够大的 max-height 数字。grid-template-rows 同样会触发 reflow，
+   跟 .motion-panel 一样用 --motion-ease-reflow。 */
+.motion-reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-duration-base) var(--motion-ease-reflow);
+}
+.motion-reveal.open {
+  grid-template-rows: 1fr;
+}
+.motion-reveal > .motion-reveal-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 内容高度展开的另一种载体：max-height（FileCard 这类不方便改结构用
+   grid-template-rows 的场景）。同样会触发 reflow，用 --motion-ease-reflow。 */
+.motion-reveal-max-height {
+  overflow: hidden;
+  transition: max-height var(--motion-duration-base) var(--motion-ease-reflow);
+}
+
+/* "状态确认"类小模块的登场动画：完成打勾、置顶切换这类状态图标，实际渲染的
+   是完全不同的图标组件（比如 Loader2 换成 Check），不是同一个元素在变化，
+   CSS transition 对这种"换元素"完全没用（没有可过渡的中间态）。
+   用 mount 时播放一次的 @keyframes 代替：配合 React 侧给图标加 key={status}
+   强制换状态时重新挂载，animation 在每次挂载时都会重新播放，transition 不会。 */
+@keyframes motion-confirm-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.motion-confirm-pop {
+  animation: motion-confirm-pop var(--motion-duration-instant) var(--motion-ease-confirm);
+}
+@media (prefers-reduced-motion: reduce) {
+  .motion-confirm-pop {
     animation: none;
   }
 }

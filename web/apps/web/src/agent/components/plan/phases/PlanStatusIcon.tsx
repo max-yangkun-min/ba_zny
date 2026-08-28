@@ -9,20 +9,12 @@ export function PlanStatusIcon({
   size?: number
 }) {
   if (status === "pending") {
-    return (
-      <Circle
-        size={size}
-        className="shrink-0 text-[hsl(var(--muted-foreground))] transition-transform duration-300"
-      />
-    )
+    return <Circle size={size} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
   }
 
   if (status === "running") {
     return (
-      <Loader2
-        size={size}
-        className="shrink-0 animate-spin text-[hsl(var(--primary))] transition-transform duration-300"
-      />
+      <Loader2 size={size} className="shrink-0 animate-spin text-[hsl(var(--primary))]" />
     )
   }
 
@@ -30,15 +22,10 @@ export function PlanStatusIcon({
     return (
       <CheckCircle2
         size={size}
-        className="shrink-0 scale-105 text-[hsl(var(--swf-success))] transition-transform duration-300"
+        className="motion-confirm-pop shrink-0 text-[hsl(var(--swf-success))]"
       />
     )
   }
 
-  return (
-    <XCircle
-      size={size}
-      className="shrink-0 text-destructive transition-transform duration-300"
-    />
-  )
+  return <XCircle size={size} className="shrink-0 text-destructive" />
 }

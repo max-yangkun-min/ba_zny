@@ -70,7 +70,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -586,12 +586,48 @@ export function HomeInput({
     },
   })
 
-  useEffect(() => {
-    placeholderRef.current = isPlanningMode ? PLANNING_PLACEHOLDER : BASE_PLACEHOLDER
-    // 触发一次空事务，让 Placeholder 装饰按新文案重新渲染。
-    if (editor) {
+  // 首屏占位符打字机效果（design.html 2.2 节：Manus 实测输入框占位符是逐字打出的，
+  // 不是一次性闪现）。只在挂载后第一次播放一遍，之后规划模式切换文案仍然直接整句换，
+  // 不重放——这只是"页面刚打开"那一下的入场效果，不是每次占位符变化都要打字。
+  // Placeholder 扩展的装饰是 ProseMirror 插件 state 的纯函数（只认 doc/selection），
+  // 改 ref 不会自己触发重渲染，必须每一步都 dispatch 一次空事务强制它重新算。
+  const typewriterPlayedRef = useRef(false)
+  // 挂载时 placeholderRef 的初值就是完整占位符（供已播放过/reduceMotion 场景直接展示），
+  // 打字机要播放这条分支必须在浏览器画出第一帧之前把它清空并同步 dispatch 一次——
+  // 用 useEffect 会等到首帧画完、下一个 interval tick 才清，导致完整句子先闪一下
+  // 再"坍缩"成一个字符往下打，必须用 useLayoutEffect 抢在首帧绘制前完成。
+  useLayoutEffect(() => {
+    if (!editor) return
+    if (isPlanningMode) {
+      placeholderRef.current = PLANNING_PLACEHOLDER
       editor.view.dispatch(editor.state.tr)
+      return
     }
+
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+
+    if (typewriterPlayedRef.current || reduceMotion) {
+      placeholderRef.current = BASE_PLACEHOLDER
+      editor.view.dispatch(editor.state.tr)
+      return
+    }
+    typewriterPlayedRef.current = true
+
+    const chars = Array.from(BASE_PLACEHOLDER)
+    let revealed = 0
+    placeholderRef.current = ""
+    editor.view.dispatch(editor.state.tr)
+    const timer = window.setInterval(() => {
+      revealed += 1
+      placeholderRef.current = chars.slice(0, revealed).join("")
+      editor.view.dispatch(editor.state.tr)
+      if (revealed >= chars.length) {
+        window.clearInterval(timer)
+      }
+    }, 28)
+    return () => window.clearInterval(timer)
   }, [editor, isPlanningMode])
 
   useEffect(() => {

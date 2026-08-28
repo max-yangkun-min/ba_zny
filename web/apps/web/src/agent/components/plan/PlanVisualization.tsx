@@ -92,8 +92,9 @@ export function PlanVisualization({
                   <div key={p.key} className="flex items-center">
                     {i > 0 && (
                       <div
+                        style={{ transitionDuration: "var(--motion-duration-base)" }}
                         className={cn(
-                          "mx-1.5 h-px w-6 transition-colors duration-300",
+                          "mx-1.5 h-px w-6 transition-colors",
                           isDone && !isStatusPhase
                             ? "bg-[hsl(var(--primary))]"
                             : "bg-[hsl(var(--border))]",
@@ -104,8 +105,9 @@ export function PlanVisualization({
                       type="button"
                       disabled={!isReachable}
                       onClick={() => isReachable && setSelectedTab(i === latestIdx ? null : i)}
+                      style={{ transitionDuration: "var(--motion-duration-base)" }}
                       className={cn(
-                        "flex items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition-all duration-300",
+                        "flex items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition-all",
                         isViewing && "bg-[hsl(var(--primary)/0.15)] text-[hsl(var(--primary))]",
                         !isViewing &&
                           isDone &&

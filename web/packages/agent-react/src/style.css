@@ -264,8 +264,11 @@
   white-space: nowrap;
 }
 
+/* 180ms + cubic-bezier(0.25,0.1,0.25,1)：跟 apps/web 同名组件的
+   --motion-duration-fast / --motion-ease-enter 数值保持一致（这个包独立发布，
+   没有内部 app 的 CSS 变量可用，只能各自写字面量）。 */
 .blade-chat-context-chevron {
-  transition: transform 150ms ease;
+  transition: transform 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 /* 只作用于卡片自己的 summary。分组卡片会把单条卡片套在里面，用后代选择器的话

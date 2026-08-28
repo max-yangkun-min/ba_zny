@@ -760,8 +760,12 @@ function AssistantTurnBlockBase({
               </span>
               <ChevronRight
                 size={14}
+                style={{
+                  transitionDuration: "var(--motion-duration-base)",
+                  transitionTimingFunction: "var(--motion-ease-enter)",
+                }}
                 className={cn(
-                  "shrink-0 transition-transform duration-300",
+                  "shrink-0 transition-transform",
                   effectiveMode === "detail" && "rotate-90",
                 )}
                 aria-hidden="true"

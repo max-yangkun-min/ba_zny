@@ -219,6 +219,9 @@ interface Props {
   isResyncingSkills?: boolean
   inputLabel?: string
   placeholderText?: string
+  /** 首屏打字机效果：占位符挂载后逐字打出一遍，只在真正的"首页入口"用（比如软件工厂
+   * 首页），不要在会话内的常规输入框打开——那种场景每次清空重新打一遍会很烦人。 */
+  typewriterPlaceholder?: boolean
   /**
    * Opt-in: invoked when the user presses Escape twice quickly on the composer,
    * and by the "回到之前的某一步" item in the composer menu. Undefined for
@@ -988,6 +991,7 @@ export function ChatInput({
   isResyncingSkills = false,
   inputLabel = "输入消息",
   placeholderText,
+  typewriterPlaceholder = false,
   onDoubleEscape,
   composerHint,
   statusBarAddon,
@@ -2085,9 +2089,59 @@ export function ChatInput({
 
   const [showAddContext, setShowAddContext] = useState(false)
   const isPlanning = mode === "planning"
-  const placeholder = isPlanning
+  const fullPlaceholder = isPlanning
     ? "规划进行中… 可输入补充需求或等待完成"
     : (placeholderText ?? "输入 / 调用技能，输入 @ 引用文件…")
+
+  // 首屏打字机效果（design.html 2.2 节）：只在 typewriterPlaceholder=true 的入口
+  // （目前是软件工厂首页）挂载后播放一遍，规划模式切换等后续文案变化直接整句换、不重放。
+  // reduceMotion 跳过打字机的场景，初值必须直接给满句——state 的懒初始化函数在首帧绘制前
+  // 同步跑，不能像下面那个 effect 一样等到 passive effect 才补，否则会有一帧空白闪烁。
+  const [typedPlaceholder, setTypedPlaceholder] = useState(() => {
+    if (!typewriterPlaceholder) return fullPlaceholder
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    return reduceMotion ? fullPlaceholder : ""
+  })
+  const typewriterPlayedRef = useRef(false)
+  const isTypingRef = useRef(false)
+
+  // 首次挂载时播放一遍打字机（只跑一次，不随 fullPlaceholder/isPlanning 变化重放）。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 只读挂载时的 fullPlaceholder 起点，之后的变化交给下面那个 effect
+  useEffect(() => {
+    if (!typewriterPlaceholder || typewriterPlayedRef.current) return
+    typewriterPlayedRef.current = true
+
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    if (reduceMotion) return
+
+    isTypingRef.current = true
+    const chars = Array.from(fullPlaceholder)
+    let revealed = 0
+    const timer = window.setInterval(() => {
+      revealed += 1
+      setTypedPlaceholder(chars.slice(0, revealed).join(""))
+      if (revealed >= chars.length) {
+        window.clearInterval(timer)
+        isTypingRef.current = false
+      }
+    }, 28)
+    return () => {
+      window.clearInterval(timer)
+      isTypingRef.current = false
+    }
+  }, [typewriterPlaceholder])
+
+  // 打字机播放完（或没启用/被 reduced-motion 跳过）之后，占位符文案照常跟随 prop 变化。
+  useEffect(() => {
+    if (isTypingRef.current) return
+    setTypedPlaceholder(fullPlaceholder)
+  }, [fullPlaceholder])
+
+  const placeholder = typewriterPlaceholder ? typedPlaceholder : fullPlaceholder
   const attachments = renderAttachments?.() ?? null
   const hasRenderedAttachments = attachments !== null
   const hasPendingContexts = (pendingContexts?.length ?? 0) > 0

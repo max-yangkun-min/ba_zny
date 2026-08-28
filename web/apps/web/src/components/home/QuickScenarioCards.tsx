@@ -41,6 +41,7 @@ import {
   Wrench,
   X,
 } from "lucide-react"
+import type { CSSProperties } from "react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
 interface QuickScenarioCardsProps {
@@ -71,6 +72,11 @@ export const BUILTIN_SCENARIOS = [
     prompt: "帮我检索并整理这个主题的关键信息、来源和结论",
   },
 ] as const
+
+/** 首页场景卡片逐个错开出现的进场延迟，配合 app.css 的 `.home-scenario-in`（design.html 2.2 节）。 */
+function scenarioEntranceStyle(index: number): CSSProperties {
+  return { animationDelay: `calc(150ms + var(--motion-stagger) * ${index})` }
+}
 
 const DEFAULT_PROMPT_TEMPLATE = '{user_input}'
 
@@ -680,12 +686,14 @@ function CustomScenarioModal({
 
 function CustomScenarioCard({
   scenario,
+  entranceIndex,
   onSelect,
   onDelete,
   onEdit,
   deleting,
 }: {
   scenario: QuickScenario
+  entranceIndex: number
   onSelect: (scenario: QuickScenario) => void
   onDelete: (scenarioId: number, scenarioName: string) => void
   onEdit: (scenario: QuickScenario) => void
@@ -694,7 +702,10 @@ function CustomScenarioCard({
   const Icon = ICON_BY_VALUE[scenario.icon]
 
   return (
-    <div className="group relative inline-flex">
+    <div
+      style={scenarioEntranceStyle(entranceIndex)}
+      className="home-scenario-in group relative inline-flex"
+    >
       <button
         type="button"
         onClick={() => onSelect(scenario)}
@@ -783,12 +794,13 @@ export function QuickScenarioCards({
     <>
       <div className="flex w-full flex-col items-center gap-2">
         <div className="flex w-full flex-wrap items-center justify-center gap-2">
-          {BUILTIN_SCENARIOS.map(({ icon: Icon, label, prompt }) => (
+          {BUILTIN_SCENARIOS.map(({ icon: Icon, label, prompt }, index) => (
             <button
               key={label}
               type="button"
               onClick={() => onSelectScenarioPrompt(prompt)}
-              className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
+              style={scenarioEntranceStyle(index)}
+              className="home-scenario-in flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
             >
               <Icon size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
               <span className="text-[12px] font-medium text-[hsl(var(--secondary-foreground))]">
@@ -797,10 +809,11 @@ export function QuickScenarioCards({
             </button>
           ))}
 
-          {customScenarios.map((scenario) => (
+          {customScenarios.map((scenario, index) => (
             <CustomScenarioCard
               key={scenario.id}
               scenario={scenario}
+              entranceIndex={BUILTIN_SCENARIOS.length + index}
               onSelect={onSelectCustomScenario}
               onEdit={(target) => {
                 setEditingScenario(target)
@@ -818,7 +831,8 @@ export function QuickScenarioCards({
           <button
             type="button"
             onClick={onSelectAppDev}
-            className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
+            style={scenarioEntranceStyle(BUILTIN_SCENARIOS.length + customScenarios.length)}
+            className="home-scenario-in flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
           >
             <Code2 size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
             <span className="text-[12px] font-medium text-[hsl(var(--secondary-foreground))]">软件工厂</span>
@@ -830,7 +844,8 @@ export function QuickScenarioCards({
               setEditingScenario(null)
               setShowModal(true)
             }}
-            className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
+            style={scenarioEntranceStyle(BUILTIN_SCENARIOS.length + customScenarios.length + 1)}
+            className="home-scenario-in flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
           >
             <Plus size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
             <span className="text-[12px] font-medium text-[hsl(var(--secondary-foreground))]">

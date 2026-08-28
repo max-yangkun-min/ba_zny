@@ -26,6 +26,7 @@ import { ChevronDown, ChevronRight, Search, Database, Wrench, Bot, Check, Plus, 
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,6 +34,7 @@ import {
 } from "react"
 import { useLocation, useParams } from "wouter"
 import {
+  type ImperativePanelHandle,
   Panel,
   PanelGroup,
 } from "react-resizable-panels"
@@ -360,6 +362,19 @@ export function SkillCreatorWorkspace({
   }, [])
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
+  const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
+  const middlePanelRef = useRef<ImperativePanelHandle | null>(null)
+  const [isMiddlePanelResizing, setIsMiddlePanelResizing] = useState(false)
+  // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx 右侧面板同一个修法。
+  useLayoutEffect(() => {
+    const panel = middlePanelRef.current
+    if (!panel) return
+    if (rightPanelCollapsed) {
+      panel.collapse()
+    } else {
+      panel.expand()
+    }
+  }, [rightPanelCollapsed])
   const checkpointsEnabled = useRuntimeFeaturesStore((s) => s.checkpointsEnabled)
   const [rewindOpen, setRewindOpen] = useState(false)
   const [rewindAnchor, setRewindAnchor] = useState<DOMRect | null>(null)
@@ -404,15 +419,28 @@ export function SkillCreatorWorkspace({
           <Panel defaultSize={18} minSize={16} collapsible>
             <SkillCreatorLeftPanel sessionId={sessionId} skillName={skillName} />
           </Panel>
-          <ResizeHandle />
-          {!rightPanelCollapsed && (
-            <>
-              <Panel defaultSize={42} minSize={24} collapsible>
-                <SkillCreatorPanel />
-              </Panel>
-              <ResizeHandle />
-            </>
-          )}
+          <ResizeHandle
+            disabled={rightPanelCollapsed}
+            tabIndex={rightPanelCollapsed ? -1 : 0}
+            onDragging={setIsMiddlePanelResizing}
+          />
+          <Panel
+            ref={middlePanelRef}
+            className={isMiddlePanelResizing ? undefined : "motion-panel"}
+            defaultSize={42}
+            minSize={24}
+            collapsedSize={0}
+            collapsible
+            onCollapse={() => setRightPanelCollapsed(true)}
+            onExpand={() => setRightPanelCollapsed(false)}
+          >
+            {rightPanelCollapsed ? null : <SkillCreatorPanel />}
+          </Panel>
+          <ResizeHandle
+            disabled={rightPanelCollapsed}
+            tabIndex={rightPanelCollapsed ? -1 : 0}
+            onDragging={setIsMiddlePanelResizing}
+          />
           <Panel defaultSize={40} minSize={28}>
             <CenterPanel
               renderAttachments={renderAttachments}

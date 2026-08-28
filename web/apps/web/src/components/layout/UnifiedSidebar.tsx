@@ -1,4 +1,4 @@
-import { cn } from "@/lib/utils"
+import { cn, isMacPlatform } from "@/lib/utils"
 import {
   type SessionInfo,
   sessionsApi,
@@ -8,6 +8,8 @@ import {
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
 import {
   CalendarClock,
+  ChevronRight,
+  Clock,
   Code2,
   ListTodo,
   Import,
@@ -18,13 +20,14 @@ import {
   Search,
   ShieldCheck,
 } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
-import { VersionBadge } from "../layout/VersionBadge"
+import { SidebarBrandMark } from "../layout/SidebarBrandMark"
 import {
   filterSessionsBySelectedSolution,
   groupSessionsByTime,
+  type SessionGroupView,
 } from "../session/session-list-utils"
 import { SessionSearchDialog } from "../session/SessionSearchDialog"
 import { useSessionImport } from "../session/useSessionImport"
@@ -92,19 +95,24 @@ export function UnifiedSidebar({
       enabled: Boolean(user),
     })
 
-  useEffect(() => {
-    if (!inView || !hasNextPage || isFetchingNextPage) {
-      return
-    }
-    void fetchNextPage()
-  }, [fetchNextPage, hasNextPage, inView, isFetchingNextPage])
-
   useEffect(
     () => () => {
       if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
     },
     [],
   )
+
+  // Cmd/Ctrl+K 新建对话，跟"新建对话"这一行本身绑定的动作一致（导航到 /chat，
+  // 由 /chat 路由自己的 effect 清空当前会话），不单独重复一份"新建"逻辑。
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return
+      event.preventDefault()
+      void navigate("/chat")
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [navigate])
 
   const keepHistoryOpen = () => {
     if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
@@ -134,6 +142,70 @@ export function UnifiedSidebar({
     [sessions],
   )
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
+  // "更早"默认收起成一行（数量 + 展开按钮），不是把每个月份都摊平常驻在列表里——
+  // 摊平的话历史久的账号一进来光是"更早"那部分就能占满整个侧栏。
+  const [olderExpanded, setOlderExpanded] = useState(false)
+  // "当前"：正在看的这个会话摘到最上面单独一组，不管它本来落在置顶/今天/昨天
+  // 哪个桶里——跟时间分组、置顶是两个维度，"我现在在哪"应该始终最先看到。
+  const activeSession = useMemo(
+    () => allLoadedSessions.find((item) => location === `/chat/${item.id}`) ?? null,
+    [allLoadedSessions, location],
+  )
+  // 直接从 URL 进来的会话如果还没被分页加载到（比如老到超出首页大小、又不巧落
+  // 在某个已归档月份里），在 activeSession 靠 allLoadedSessions 找到它之前，
+  // 下面的懒加载挡板不能拦——否则它会一直缺席"当前"分组，直到用户手动展开
+  // "更早"并滚动到底。一旦找到就交还给正常的懒加载节奏，不是无条件拉全部历史。
+  const routedSessionId = location.startsWith("/chat/") ? location.slice("/chat/".length) : null
+  const routedSessionMissing =
+    routedSessionId !== null && !allLoadedSessions.some((item) => item.id === routedSessionId)
+  const excludeActiveSession = useCallback(
+    (groups: SessionGroupView[]) => {
+      if (!activeSession) return groups
+      return groups
+        .map((group) => ({
+          ...group,
+          sessions: group.sessions.filter((item) => item.id !== activeSession.id),
+        }))
+        .filter((group) => group.sessions.length > 0)
+    },
+    [activeSession],
+  )
+  const regularGroups = useMemo(
+    () => excludeActiveSession(groupedSessions.filter((group) => !group.isArchive)),
+    [groupedSessions, excludeActiveSession],
+  )
+  const archiveGroups = useMemo(
+    () => excludeActiveSession(groupedSessions.filter((group) => group.isArchive)),
+    [groupedSessions, excludeActiveSession],
+  )
+  const archiveSessionCount = archiveGroups.reduce((sum, group) => sum + group.sessions.length, 0)
+  // "更早"折叠时其内容靠 motion-reveal 压成 0 高度，不是真的从流式布局里移走——
+  // sentinel 因此会一直贴着可见内容底部，在 rootMargin 内保持 inView。不加这个
+  // 挡板的话，折叠状态下也会把还没打开的归档历史一次性拉到底,失去懒加载的意义。
+  const archiveCollapsedGuardOpen = archiveGroups.length === 0 || olderExpanded
+  useEffect(() => {
+    // 拉页失败后 isFetchingNextPage 会回落到 false，hasNextPage/routedSessionMissing
+    // 通常还是 true——不挡住的话，失败一次就立刻重试，一直失败就一直重试，
+    // 尤其 routedSessionMissing 这条不看 inView，用户不用停在底部也会被打成请求风暴。
+    if (!hasNextPage || isFetchingNextPage || isError) return
+    // 直接从 URL 进来的会话还没加载到时不受 inView/归档折叠挡板限制——
+    // 用户不是在滚动翻历史，是被链接直接带到这个会话，sentinel 有没有进入
+    // 视口跟这次要不要继续拉页无关，找到之前都得继续拉。
+    if (routedSessionMissing) {
+      void fetchNextPage()
+      return
+    }
+    if (!inView || !archiveCollapsedGuardOpen) return
+    void fetchNextPage()
+  }, [
+    fetchNextPage,
+    hasNextPage,
+    inView,
+    isError,
+    isFetchingNextPage,
+    archiveCollapsedGuardOpen,
+    routedSessionMissing,
+  ])
 
   function beginEditTitle(session: SessionInfo) {
     setEditingSessionId(session.id)
@@ -343,12 +415,10 @@ export function UnifiedSidebar({
   return (
     <aside className="flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
       <div className="flex items-center justify-between gap-2 px-1 pb-3">
-        {/* 版本号跟在 Logo 右侧，别另起一行——单独一行会在 Logo 下方留一块空白 */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <Link href="/chat" className="flex min-w-0 items-center">
-            <BrandLogos variant="sidebar" />
+            <SidebarBrandMark />
           </Link>
-          <VersionBadge className="shrink-0" />
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -373,28 +443,36 @@ export function UnifiedSidebar({
       </div>
 
       <nav className="mb-2.5 space-y-0.5 px-1">
-        <div className="group/new-chat flex items-center rounded-[9px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]">
+        <div className="hover-row flex items-center rounded-[9px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] [--hover-row-surface:hsl(var(--sidebar-item-hover))]">
           <Link
             href="/chat"
             className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
           >
             <MessageSquarePlus size={18} aria-hidden="true" />
-            <span>新建对话</span>
+            <span className="min-w-0 flex-1">新建对话</span>
+            <kbd className="shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+              {isMacPlatform() ? "⌘K" : "Ctrl K"}
+            </kbd>
           </Link>
-          <button
-            type="button"
-            onClick={() => sessionImport.openImportFile()}
-            disabled={sessionImport.importing || sessionImport.previewing}
-            className="mr-1 grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] group-hover/new-chat:opacity-100 focus-visible:opacity-100 disabled:opacity-50"
-            title="导入对话"
-            aria-label="导入对话"
+          <div
+            className="hover-row-actions pr-1"
+            data-visible={sessionImport.importing || sessionImport.previewing ? "true" : undefined}
           >
-            {sessionImport.importing || sessionImport.previewing ? (
-              <Loader2 size={14} className="animate-spin" />
-            ) : (
-              <Import size={14} />
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => sessionImport.openImportFile()}
+              disabled={sessionImport.importing || sessionImport.previewing}
+              className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+              title="导入对话"
+              aria-label="导入对话"
+            >
+              {sessionImport.importing || sessionImport.previewing ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Import size={14} />
+              )}
+            </button>
+          </div>
         </div>
         {!lite ? (
           <>
@@ -445,6 +523,16 @@ export function UnifiedSidebar({
       </nav>
 
       <section className="group/history flex min-h-0 flex-1 flex-col">
+        {allLoadedSessions.length > 0 ? (
+          <div
+            className={cn(
+              "flex h-8 shrink-0 items-center px-2 font-semibold text-[hsl(var(--muted-foreground))]",
+              SIDEBAR_SECONDARY_TEXT_CLASS,
+            )}
+          >
+            对话
+          </div>
+        ) : null}
         <div ref={setScrollRoot} className="hover-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
           {isPending ? (
             <div className="space-y-1">
@@ -468,40 +556,140 @@ export function UnifiedSidebar({
                   暂无历史会话
                 </div>
               ) : (
-                groupedSessions.map((group) => (
-                  <div key={group.key}>
-                    <div
-                      className={cn(
-                        "flex items-center gap-1 px-2 pb-1 font-semibold text-[hsl(var(--muted-foreground))]",
-                        SIDEBAR_SECONDARY_TEXT_CLASS,
-                      )}
-                    >
-                      {group.key === "pinned" ? <Pin size={12} aria-hidden="true" /> : null}
-                      {group.label}
-                    </div>
-                    <div className="space-y-0.5">
-                      {group.sessions.map((session) => (
+                <>
+                  {activeSession ? (
+                    <div>
+                      <div
+                        className={cn(
+                          "flex items-center gap-1 px-2 pb-1 font-semibold text-[hsl(var(--muted-foreground))]",
+                          SIDEBAR_SECONDARY_TEXT_CLASS,
+                        )}
+                      >
+                        当前
+                      </div>
+                      <div className="space-y-0.5">
                         <HomeSessionItem
-                          key={session.id}
-                          session={session}
-                          isActive={location === `/chat/${session.id}`}
-                          isEditing={editingSessionId === session.id}
+                          session={activeSession}
+                          isActive
+                          isEditing={editingSessionId === activeSession.id}
                           titleDraft={titleDraft}
                           titleSaving={titleSaving}
-                          onNavigate={() => void navigate(`/chat/${session.id}`)}
-                          onBeginEdit={() => beginEditTitle(session)}
+                          onNavigate={() => void navigate(`/chat/${activeSession.id}`)}
+                          onBeginEdit={() => beginEditTitle(activeSession)}
                           onCancelEdit={cancelEditTitle}
                           onDraftChange={setTitleDraft}
-                          onSaveTitle={() => saveTitle(session)}
-                          onTogglePin={() => handleTogglePin(session)}
+                          onSaveTitle={() => saveTitle(activeSession)}
+                          onTogglePin={() => handleTogglePin(activeSession)}
                           onConfirmDelete={(deleteWorkspace) =>
-                            handleConfirmDelete(session, deleteWorkspace)
+                            handleConfirmDelete(activeSession, deleteWorkspace)
                           }
                         />
-                      ))}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  ) : null}
+                  {regularGroups.map((group) => (
+                    <div key={group.key}>
+                      <div
+                        className={cn(
+                          "flex items-center gap-1 px-2 pb-1 font-semibold text-[hsl(var(--muted-foreground))]",
+                          SIDEBAR_SECONDARY_TEXT_CLASS,
+                        )}
+                      >
+                        {group.key === "pinned" ? <Pin size={12} aria-hidden="true" /> : null}
+                        {group.label}
+                      </div>
+                      <div className="space-y-0.5">
+                        {group.sessions.map((session) => (
+                          <HomeSessionItem
+                            key={session.id}
+                            session={session}
+                            isActive={location === `/chat/${session.id}`}
+                            isEditing={editingSessionId === session.id}
+                            titleDraft={titleDraft}
+                            titleSaving={titleSaving}
+                            onNavigate={() => void navigate(`/chat/${session.id}`)}
+                            onBeginEdit={() => beginEditTitle(session)}
+                            onCancelEdit={cancelEditTitle}
+                            onDraftChange={setTitleDraft}
+                            onSaveTitle={() => saveTitle(session)}
+                            onTogglePin={() => handleTogglePin(session)}
+                            onConfirmDelete={(deleteWorkspace) =>
+                              handleConfirmDelete(session, deleteWorkspace)
+                            }
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {archiveGroups.length > 0 ? (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setOlderExpanded((current) => !current)}
+                        className="flex h-9 w-full items-center gap-2 rounded-[8px] px-2 text-[hsl(var(--foreground)/0.85)] transition-colors hover:bg-sidebar-item-hover"
+                        aria-expanded={olderExpanded}
+                      >
+                        <Clock size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                        <span className="min-w-0 flex-1 truncate text-left text-[13px]">更早</span>
+                        <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">
+                          {archiveSessionCount}
+                          {hasNextPage ? "+" : ""}
+                        </span>
+                        <ChevronRight
+                          size={13}
+                          style={{
+                            transitionDuration: "var(--motion-duration-fast)",
+                            transitionTimingFunction: "var(--motion-ease-enter)",
+                          }}
+                          className={cn(
+                            "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+                            olderExpanded && "rotate-90",
+                          )}
+                          aria-hidden="true"
+                        />
+                      </button>
+                      <div className={cn("motion-reveal", olderExpanded && "open")}>
+                        <div className="motion-reveal-inner" inert={!olderExpanded || undefined}>
+                          <div className="space-y-3 pt-1">
+                            {archiveGroups.map((group) => (
+                              <div key={group.key}>
+                                <div
+                                  className={cn(
+                                    "px-2 pb-1 font-semibold text-[hsl(var(--muted-foreground))]",
+                                    SIDEBAR_SECONDARY_TEXT_CLASS,
+                                  )}
+                                >
+                                  {group.label}
+                                </div>
+                                <div className="space-y-0.5">
+                                  {group.sessions.map((session) => (
+                                    <HomeSessionItem
+                                      key={session.id}
+                                      session={session}
+                                      isActive={location === `/chat/${session.id}`}
+                                      isEditing={editingSessionId === session.id}
+                                      titleDraft={titleDraft}
+                                      titleSaving={titleSaving}
+                                      onNavigate={() => void navigate(`/chat/${session.id}`)}
+                                      onBeginEdit={() => beginEditTitle(session)}
+                                      onCancelEdit={cancelEditTitle}
+                                      onDraftChange={setTitleDraft}
+                                      onSaveTitle={() => saveTitle(session)}
+                                      onTogglePin={() => handleTogglePin(session)}
+                                      onConfirmDelete={(deleteWorkspace) =>
+                                        handleConfirmDelete(session, deleteWorkspace)
+                                      }
+                                    />
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                </>
               )}
               {hasNextPage ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}
               {isFetchingNextPage ? (

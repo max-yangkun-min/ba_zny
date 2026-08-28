@@ -7,6 +7,7 @@ import {
 import { IconButton } from "@/components/common/IconButton"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { VersionBadge } from "@/components/layout/VersionBadge"
+import { cn } from "@/lib/utils"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,7 +27,6 @@ import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import * as AlertDialog from "@radix-ui/react-alert-dialog"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  ChevronDown,
   ChevronRight,
   FileText,
   Folder,
@@ -266,7 +266,19 @@ export function FactoryWorkspaceSidebar({
   // 反过来存的话，项目列表是异步来的，初始集合里没有它们，得再补一个 effect
   // 在数据到达后把 id 灌进去——那种同步迟早会漏（新建的项目、切换用户后重新
   // 拉取的列表），漏了的表现就是某个项目莫名其妙是收起的。
+  //
+  // 这份状态现在只喂折叠态收起历史入口那个小悬浮层（visibleProjects 那份），
+  // 保留原语义。主列表（下面 projects.map 那份）改用 mainListExpandOverride：
+  // 记「用户手动切换过的项目」，默认展开态不查这份 Set，直接算
+  // project.id === currentProject?.id——不依赖任何异步到达的集合，天然绕开了
+  // 上面这段注释担心的那个坑，同时又能做到"默认只展开当前项目"（design.html
+  // 侧边栏双态设计要的效果）。
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<number>>(() => new Set())
+  const [mainListExpandOverride, setMainListExpandOverride] = useState<Map<number, boolean>>(
+    () => new Map(),
+  )
+  const isMainListProjectExpanded = (projectId: number) =>
+    mainListExpandOverride.get(projectId) ?? projectId === currentProject?.id
   // 反过来记「被展开的对话」：看板对话默认藏起来，展开是用户主动做的动作。
   const [expandedSessionIds, setExpandedSessionIds] = useState<Set<string>>(() => new Set())
   const [draftsExpanded, setDraftsExpanded] = useState(true)
@@ -411,14 +423,15 @@ export function FactoryWorkspaceSidebar({
       queryKey: ["agent-board", "sessions", String(project.id)],
       queryFn: () => fetchProjectSessions(project.id),
       staleTime: 30_000,
-      // 项目默认展开，所以会话列表也跟着默认要拉——展开却不拉，看到的就是空
-      // 目录。收起的项目不拉，侧栏整个折叠时也不拉。
+      // 主列表默认只有当前项目展开，其余项目收起时不用拉会话列表——展开了
+      // 才拉，跟主列表的默认折叠态保持一致，顺带省掉一堆没人看的请求。
+      // historyOpen 覆盖折叠态收起历史入口那个小悬浮层，跟主列表展开状态无关。
       enabled:
         searchOpen ||
         historyOpen ||
         (!collapsed &&
           project.id !== currentProject?.id &&
-          !collapsedProjectIds.has(project.id)),
+          isMainListProjectExpanded(project.id)),
     })),
   })
   const sessionsByProjectId = useMemo(() => {
@@ -562,6 +575,12 @@ export function FactoryWorkspaceSidebar({
         next.delete(project.id)
         return next
       })
+      setMainListExpandOverride((current) => {
+        if (!current.has(project.id)) return current
+        const next = new Map(current)
+        next.delete(project.id)
+        return next
+      })
       setShowAllSessionProjectIds((current) => {
         const next = new Set(current)
         next.delete(project.id)
@@ -623,7 +642,9 @@ export function FactoryWorkspaceSidebar({
               ? "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]"
               : "hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]"
           }`}
-          style={depth > 0 ? { marginLeft: depth * 14 } : undefined}
+          // depth 0（项目自己的根会话）也要缩进一级——之前是 depth>0 才缩进，
+          // 根会话跟项目行完全对齐，看不出"这是项目底下的对话"这层嵌套关系。
+          style={{ marginLeft: (depth + 1) * 14 }}
         >
           {boardSessions.length > 0 ? (
             <button
@@ -754,7 +775,7 @@ export function FactoryWorkspaceSidebar({
   return (
     <aside
       className={`group/rail relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg text-sidebar-foreground ${
-        sidebarResizing ? "select-none transition-none" : "transition-[width] duration-200"
+        sidebarResizing ? "select-none transition-none" : "motion-panel"
       }`}
       style={{
         width: isMobile ? "100%" : collapsed ? FACTORY_SIDEBAR_COLLAPSED_WIDTH : sidebarWidth,
@@ -1084,7 +1105,7 @@ export function FactoryWorkspaceSidebar({
               项目列表暂时无法读取
             </p>
           ) : visibleProjects.map((project) => {
-            const expanded = !collapsedProjectIds.has(project.id)
+            const expanded = isMainListProjectExpanded(project.id)
             const sessions = sessionsByProjectId.get(project.id) ?? []
             const projectIndex = projects.findIndex((item) => item.id === project.id)
             const sessionsLoading = project.id === currentProject?.id
@@ -1115,15 +1136,20 @@ export function FactoryWorkspaceSidebar({
                 )
             return (
               <div key={project.id}>
-                <div className="hover-row group/project flex items-center rounded-[8px] hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
+                <div
+                  className={cn(
+                    "hover-row group/project flex items-center rounded-[8px] hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]",
+                    expanded &&
+                      "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]",
+                  )}
+                >
                   {!collapsed ? (
                     <button
                       type="button"
                       onClick={() => {
-                        setCollapsedProjectIds((current) => {
-                          const next = new Set(current)
-                          if (next.has(project.id)) next.delete(project.id)
-                          else next.add(project.id)
+                        setMainListExpandOverride((current) => {
+                          const next = new Map(current)
+                          next.set(project.id, !isMainListProjectExpanded(project.id))
                           return next
                         })
                       }}
@@ -1220,11 +1246,14 @@ export function FactoryWorkspaceSidebar({
                         }
                         className="flex h-9 w-full items-center gap-2 rounded-[10px] pl-6 pr-2 text-[13px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
                       >
-                        {showAllSessions ? (
-                          <ChevronDown size={12} className="shrink-0" />
-                        ) : (
-                          <ChevronRight size={12} className="shrink-0" />
-                        )}
+                        <ChevronRight
+                          size={12}
+                          style={{
+                            transitionDuration: "var(--motion-duration-fast)",
+                            transitionTimingFunction: "var(--motion-ease-enter)",
+                          }}
+                          className={cn("shrink-0 transition-transform", showAllSessions && "rotate-90")}
+                        />
                         <span className="truncate">
                           {showAllSessions
                             ? "折叠其他人会话"
@@ -1258,52 +1287,57 @@ export function FactoryWorkspaceSidebar({
             >
               <span id="factory-sidebar-drafts-heading">草稿</span>
               <span className="ml-auto tabular-nums">{visibleDrafts.length}</span>
-              {draftsExpanded ? (
-                <ChevronDown size={14} className="ml-1" />
-              ) : (
-                <ChevronRight size={14} className="ml-1" />
-              )}
+              <ChevronRight
+                size={14}
+                style={{
+                  transitionDuration: "var(--motion-duration-fast)",
+                  transitionTimingFunction: "var(--motion-ease-enter)",
+                }}
+                className={cn("ml-1 transition-transform", draftsExpanded && "rotate-90")}
+              />
             </button>
-            {draftsExpanded ? (
-              <div className="max-h-48 overflow-y-auto">
-                {visibleDrafts.map((draft) => {
-                  const active = draft.session_id === activeSessionId
-                  return (
-                    <div
-                      key={draft.session_id}
-                      className={`hover-row group/draft flex items-center rounded-[10px] ${
-                        active
-                          ? "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]"
-                          : "hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onSelectDraft?.(draft.session_id)}
-                        className={`flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[10px] pl-2 pr-2 text-left text-xs ${
+            <div className={cn("motion-reveal", draftsExpanded && "open")}>
+              <div className="motion-reveal-inner" inert={!draftsExpanded || undefined}>
+                <div className="max-h-48 overflow-y-auto">
+                  {visibleDrafts.map((draft) => {
+                    const active = draft.session_id === activeSessionId
+                    return (
+                      <div
+                        key={draft.session_id}
+                        className={`hover-row group/draft flex items-center rounded-[10px] ${
                           active
-                            ? "text-[hsl(var(--foreground))]"
-                            : "text-[hsl(var(--secondary-foreground))] group-hover/draft:text-[hsl(var(--foreground))]"
+                            ? "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]"
+                            : "hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]"
                         }`}
-                        title={getSessionTitle(draft)}
                       >
-                        <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
-                        <span className="min-w-0 flex-1 truncate">{getSessionTitle(draft)}</span>
-                      </button>
-                      <div className="hover-row-actions pr-1">
-                        <IconButton
-                          icon={Trash2}
-                          label="删除草稿"
-                          size="sm"
-                          tone="danger"
-                          onClick={() => setDeletingDraft(draft)}
-                        />
+                        <button
+                          type="button"
+                          onClick={() => onSelectDraft?.(draft.session_id)}
+                          className={`flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[10px] pl-2 pr-2 text-left text-xs ${
+                            active
+                              ? "text-[hsl(var(--foreground))]"
+                              : "text-[hsl(var(--secondary-foreground))] group-hover/draft:text-[hsl(var(--foreground))]"
+                          }`}
+                          title={getSessionTitle(draft)}
+                        >
+                          <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+                          <span className="min-w-0 flex-1 truncate">{getSessionTitle(draft)}</span>
+                        </button>
+                        <div className="hover-row-actions pr-1">
+                          <IconButton
+                            icon={Trash2}
+                            label="删除草稿"
+                            size="sm"
+                            tone="danger"
+                            onClick={() => setDeletingDraft(draft)}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  )
-                })}
+                    )
+                  })}
+                </div>
               </div>
-            ) : null}
+            </div>
           </section>
         ) : null}
 

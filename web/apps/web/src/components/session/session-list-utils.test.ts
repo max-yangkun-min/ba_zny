@@ -5,6 +5,7 @@ import {
   getSelectedSolutionFromSession,
   getSessionFileRoute,
   getSessionRoute,
+  groupSessionsByTime,
 } from "./session-list-utils"
 
 function session(id: string, solutionId: string): SessionInfo {
@@ -65,5 +66,42 @@ describe("selected Solution sessions", () => {
       solutionId: "draft",
       snapshotSessionId: "temporary",
     })
+  })
+})
+
+describe("groupSessionsByTime older-month archive flag", () => {
+  function sessionAt(id: string, isoDate: string): SessionInfo {
+    return {
+      id,
+      intent: id,
+      status: "created",
+      created_at: isoDate,
+      updated_at: isoDate,
+      solution_id: null,
+      solution_ref: null,
+    }
+  }
+
+  it("marks monthGroupOlder groups as archive so the sidebar can collapse them", () => {
+    // 相对"现在"（session-utils 内部拿系统时间）足够久远的两个不同月份，
+    // 保证都落进 older 桶而不是 today/yesterday/week。
+    const groups = groupSessionsByTime(
+      [sessionAt("a", "2020-01-15T00:00:00Z"), sessionAt("b", "2020-02-15T00:00:00Z")],
+      { monthGroupOlder: true },
+    )
+
+    expect(groups.length).toBeGreaterThan(0)
+    for (const group of groups) {
+      expect(group.isArchive).toBe(true)
+    }
+  })
+
+  it("leaves today/yesterday/week groups without the archive flag", () => {
+    const groups = groupSessionsByTime([sessionAt("today", new Date().toISOString())], {
+      monthGroupOlder: true,
+    })
+
+    expect(groups).toHaveLength(1)
+    expect(groups[0].isArchive).toBeUndefined()
   })
 })

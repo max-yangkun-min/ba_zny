@@ -53,6 +53,7 @@ export function BladeCoaLayout({
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const [navCollapsed, setNavCollapsed] = useState(false)
   const navPanelRef = useRef<ImperativePanelHandle>(null)
+  const [isNavResizing, setIsNavResizing] = useState(false)
 
   useEffect(() => {
     if (activeSessionId !== sessionId) {
@@ -118,6 +119,7 @@ export function BladeCoaLayout({
       <PanelGroup direction="horizontal" className="h-full">
         <Panel
           ref={navPanelRef}
+          className={isNavResizing ? undefined : "motion-panel"}
           defaultSize={18}
           minSize={14}
           maxSize={28}
@@ -142,7 +144,7 @@ export function BladeCoaLayout({
             />
           )}
         </Panel>
-        <ResizeHandle />
+        <ResizeHandle onDragging={setIsNavResizing} />
         <Panel defaultSize={57} minSize={36}>
           <BladeCoaFrame title={iframeTitle} url={iframeUrl} />
         </Panel>

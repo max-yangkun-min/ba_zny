@@ -26,7 +26,7 @@ export function GreetingHeader() {
   return (
     <header className="flex w-full flex-col items-center text-center">
       {/* 字重锁 400：中文宋体一加粗，笔画交叉处就糊成一团。 */}
-      <h1 className="swf-serif text-[28px] font-normal leading-[1.15] text-[hsl(var(--foreground))] sm:text-[36px]">
+      <h1 className="home-greeting-in swf-serif text-[28px] font-normal leading-[1.15] text-[hsl(var(--foreground))] sm:text-[36px]">
         {greetingMessage}
       </h1>
     </header>

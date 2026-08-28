@@ -27,10 +27,10 @@ export function MobileFactoryPanelDrawer({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 transition-opacity duration-200 data-[state=closed]:opacity-0 data-[state=open]:opacity-100" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 transition-opacity duration-(--motion-duration-slow) data-[state=closed]:opacity-0 data-[state=open]:opacity-100" />
         <DialogPrimitive.Content
           aria-describedby={undefined}
-          className={`fixed inset-y-0 ${positionClass} ${widthClass} ${closedClass} z-50 flex flex-col overflow-hidden bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)] transition-transform duration-200 data-[state=open]:translate-x-0`}
+          className={`fixed inset-y-0 ${positionClass} ${widthClass} ${closedClass} z-50 flex flex-col overflow-hidden bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)] transition-transform duration-(--motion-duration-slow) data-[state=open]:translate-x-0`}
           style={{
             paddingTop: "env(safe-area-inset-top)",
             paddingBottom: "env(safe-area-inset-bottom)",

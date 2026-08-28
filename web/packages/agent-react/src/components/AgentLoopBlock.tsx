@@ -59,8 +59,9 @@ export function AgentLoopBlock({ toolCall }: Props) {
         {hasResult ? (
           <ChevronRight
             size={14}
+            style={{ transitionDuration: "260ms", transitionTimingFunction: "cubic-bezier(0.25, 0.1, 0.25, 1)" }}
             className={cn(
-              "shrink-0 transition-transform duration-300",
+              "shrink-0 transition-transform",
               expanded && "rotate-90",
             )}
             aria-hidden="true"
