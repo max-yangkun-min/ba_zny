@@ -2,16 +2,20 @@
 name: deploy
 description: >-
   当用户明确要求把应用正式上线、长期运行、通过固定地址访问或分享给他人时使用；
-  生成独立可构建的 Dockerfile 和 docker-compose 部署清单，交给 Blade OS 完成部署与后续管理。
-  只是本地预览、临时调试，或用户还没要求正式上线时不要触发。用户明确提到"应用市场"/
-  "应用商店"/"上架"/"让别人也能装这个应用"时，那是 publish skill 的范畴，不是这个。
+  生成独立可构建的 Dockerfile，通过 `blade app deploy up` 的参数把端口、启动命令这些信息
+  交给 Blade OS 完成部署与后续管理。只是本地预览、临时调试，或用户还没要求正式上线时不要
+  触发。用户明确提到"应用市场"/"应用商店"/"上架"/"让别人也能装这个应用"时，那是
+  publish skill 的范畴，不是这个。
 ---
 
 # 部署上线
 
-把当前应用交给 Blade OS 管理成一个独立、长期运行的服务。产出的部署清单必须自包含——不
-依赖当前开发沙盒里已经装好的依赖或运行时，Blade OS 会在一个全新的、干净的容器里重新构建
-它。你只负责生成部署清单这几个文件；打包、上传、后续管理全部由 `blade app deploy` 命令完成。
+把当前应用交给 Blade OS 管理成一个独立、长期运行的服务。构建产物必须自包含——不依赖当前
+开发沙盒里已经装好的依赖或运行时，Blade OS 会在一个全新的、干净的容器里重新构建它。你只
+负责写 Dockerfile；`docker-compose.yaml`/`meta.yaml` 不用手写、也不支持手写——`blade app
+deploy up` 接收结构化参数（端口、启动命令、环境变量……）后由服务端直接生成，磁盘上不管有
+没有这两个文件都不采信。当前只支持单容器（见「标准流程」）。打包、上传、后续管理全部由
+`blade app deploy` 命令完成。
 
 ## 何时使用
 
@@ -32,9 +36,8 @@ description: >-
 
 ## 上线前先去掉开发环境的地址
 
-生成部署清单之前，把访问自身服务的地址改成读环境变量（值在第 3 步 compose 的
-`environment` 里给），应用要用的数据放进项目目录跟代码一起进归档。上线后别只看页面，
-有几个入口就验几个。
+写 Dockerfile 之前，把访问自身服务的地址改成读环境变量（值在「触发部署」一步的 `--env`
+里给），应用要用的数据放进项目目录跟代码一起进归档。上线后别只看页面，有几个入口就验几个。
 
 踩过的坑：上线后页面显示 533 条记录，同一个应用的命令行工具一条都查不到——工具里写死
 了开发端口连不上，退回去读 SQLite 库文件也不在。页面走相对路径看着一切正常，断掉的是
@@ -45,25 +48,56 @@ description: >-
 
 ## 标准流程
 
-`deploy/` 下已经有 `Dockerfile`/`docker-compose.yaml`/`meta.yaml` 时（从软件工厂起步骨架
-起步的项目会自带，见 `pocketbase` skill「发布」一节），先看这是不是当前应用真正在用的部署
-形态——是的话直接替换里面的占位符（沙盒镜像标签、端口、访问地址），不用整套重新生成；
-应用的架构已经偏离骨架默认形态（比如加了骨架没有的独立后端服务）才需要在已有基础上调整
-或改写。目录里没有这几个文件（从零起步，或用户明确要求了其他技术栈）才从下面第 1 步开始
-从头生成。
+写好 Dockerfile 后直接走「触发部署」里的参数化流程——不用手写 `docker-compose.yaml`/
+`meta.yaml`，`blade app deploy up` 的参数由服务端生成这两个文件。`deploy/` 下如果已经
+有从软件工厂起步骨架带来的这两个文件（比如 `pocketbase` skill「发布」一节提到的那几个
+文件），不用管它们、不用替换里面的占位符——参数化流程不采信项目目录里现成的这两个文件，
+只认这次调用传的参数；那几个文件保持原样就行，不会被打进最终归档。
+
+当前只支持单容器：需要额外的纯后端支撑组件（数据库、缓存）、或单容器但要持久化 2 个
+以上独立目录（`--persist-path` 只支持传一个）时，说明这次需求超出了这个 skill 当前的
+能力范围，如实告诉用户，不要试图手写 compose 绕过去（手写 compose 已经不再支持，写了
+也不会被采信）。
 
 ### 1. 生成专属 Dockerfile
 
-大多数应用是单个服务，一个 Dockerfile 就够；只有真的需要多个组件独立运行时（比如前端
-和后端分开跑、或者还需要一个数据库容器），才为每个组件各写一个 Dockerfile，
-`deploy/docker-compose.yaml` 里对应一个 service——不需要提前专门判断"单容器还是多容器"，
-分析项目实际有几个需要独立运行的组件，直接照着写就行。
+大多数应用是单个服务，一个 Dockerfile 就够。
 
-**Dockerfile 统一放在 `deploy/` 下**（比如 `deploy/Dockerfile`，多个就 `deploy/Dockerfile.web`
-这样区分），跟 `docker-compose.yaml`/`meta.yaml` 放一块；下面的 `COPY . .` 拷的是**整个
-项目**（`server/`、`client/`、`node_modules/` 等都在内），不是 `deploy/` 目录自己那几个
-文件——第 3 步 `docker-compose.yaml` 的 `build.context` 要写 `..` 才能跟这个对上，别写
-成 `.`（原因见第 3 步）。
+**平台目前只支持发布一个"对外访问入口"**：`service_url`/`public_url` 只有一个字段，
+发布域名代理也只转发到一个端口。所以**"需要被浏览器直接访问"的容器只能有一个**——
+前后端要分开跑时，把它们合并成同一个容器对外服务，不要拆成两个都需要独立公网地址的
+容器，第二个会发布不出去，出了内网网关就打不通。优先让一个进程同时 serve API 和
+构建好的前端静态文件（最常见：后端框架托管 `dist/`）；确实需要两个独立进程时，跟
+`pocketbase` skill「除了 PocketBase 还需要一个自建后端时」一节同样的做法——**不要用
+`tini`/`dumb-init` 当 PID1**：沙盒镜像（`FROM` 的就是它）里没装这两个，离线环境也装
+不上。改用纯 shell 的入口脚本，`bash` 沙盒镜像里是有的：
+
+```bash
+#!/bin/bash
+set -e
+process1 &  # 对外服务的那个进程
+p1=$!
+process2 &  # 自建后端，只监听 loopback
+p2=$!
+trap 'kill "$p1" "$p2" 2>/dev/null' TERM INT
+# wait -n 退出码就是先退出那个进程的退出码——任一进程崩了它也会非零，
+# set -e 下会当场终止脚本，exit_code=$? 和下面的 kill 都不会跑到，另一个
+# 进程变孤儿（Codex review 指出的真实问题）。这一步必须先关掉 errexit
+# 才能把退出码接住。
+set +e
+wait -n "$p1" "$p2"   # 任一进程退出就跟着退出，不留另一个变孤儿
+exit_code=$?
+kill "$p1" "$p2" 2>/dev/null
+exit "$exit_code"
+```
+
+同样**不要引入 nginx/独立反代**：沙盒镜像不带 nginx，离线环境装不上，平台也没有现成的
+多进程 supervisor 模板可靠编排它。
+
+**Dockerfile 统一放在 `deploy/Dockerfile`**；下面的 `COPY . .` 拷的是**整个项目**
+（`server/`、`client/`、`node_modules/` 等都在内），不是 `deploy/` 目录自己这一个文件
+——`--build-context` 默认值就是"项目根目录"（跟 `--dockerfile` 默认的 `deploy/Dockerfile`
+配套），不用自己算，见「触发部署」一节。
 
 **先要一下沙盒镜像标签，Dockerfile 里的 `FROM` 用它，不要用 `node:xx`/`python:xx`
 这类要另外拉取的官方镜像**：
@@ -156,65 +190,33 @@ CMD ["python", "app.py"]
 blade app deploy pick-port
 ```
 
-返回 `{"port": <数字>}`——这是这台宿主机当前真正空闲的端口（真实探测，不是瞎猜），
-拿到之后直接写进 `deploy/docker-compose.yaml` 的 `ports` 字段。**不要自己随手挑一个数字**
-（比如 8080/8888/9090 这类常见端口大概率已经被别的服务占用，实测报过冲突）。
+返回 `{"port": <数字>}`——这是这台宿主机当前真正空闲的端口（真实探测，不是瞎猜）。
+**不要自己随手挑一个数字**（比如 8080/8888/9090 这类常见端口大概率已经被别的服务占用，
+实测报过冲突）。这个端口不用写进任何文件，「触发部署」一步直接当 `--host-port` 传给
+`blade app deploy up`。
 
-同一个项目重新部署时继续复用同一份 compose 里已经写的端口（保持访问地址
-不变），不用重新 `pick-port`；只有第一次部署或者明确要换端口时才需要重新要一个。
+同一个项目重新部署时优先复用上一次的端口（保持访问地址不变），不是每次都重新
+`pick-port`：这次对话里刚部署过就直接沿用刚才那个值；接手一个更早之前已经上线的
+项目、自己没有这个端口的记忆时，先 `blade app deploy status` 看返回的 `service_url`
+（形如 `http://<host>:<端口>/`），把里面的端口原样传回去。只有第一次部署、或者
+`status` 也查不到端口（比如从没成功部署过）时，才需要重新 `pick-port` 要一个。
 
-### 3. 生成 deploy/docker-compose.yaml
+### 3. 触发部署
 
-只使用下列字段，其余字段(`extends`/`profiles`/`configs`/`secrets`/`healthcheck`/
-`labels`/`env_file`/`deploy`等)一律不支持，写了会被直接拒绝：
+不用手写 `docker-compose.yaml`/`meta.yaml`，把这些信息通过参数直接传给
+`blade app deploy up`：
 
-`build`(`context`+`dockerfile`)/`image`/`container_name`/`command`/`environment`/
-`ports`/`volumes`/`depends_on`/`restart`/`networks`。
-
-**`context` 必须写 `..`，不能写 `.`**：`docker-compose.yaml` 固定放在 `deploy/` 下，
-`context`/`dockerfile` 都是相对它自己所在目录（`deploy/`）解析的——写 `.` 意味着构建
-上下文是 `deploy/` 目录本身，只有 `docker-compose.yaml`/`meta.yaml`/`Dockerfile` 这三个
-文件，第 1 步 Dockerfile 里的 `COPY . .` 会只拷到这三个文件，`server/`/`node_modules/`
-等整个项目源码全部拷不进去，容器起来后直接找不到入口文件（实测踩过：探活失败、`blade app deploy
-logs` 报"容器不存在"，排查半天才发现是这里写错了）。写 `..` 才是"项目根目录"（`deploy/`
-的上一级），配合 `dockerfile: deploy/Dockerfile`，才跟第 1 步 `COPY . .` 拷整个项目的
-预期对得上：
-
-```yaml
-services:
-  app:
-    build:
-      context: ..              # 项目根，不是 deploy/ 自己——见上面的强调
-      dockerfile: deploy/Dockerfile
-    ports:
-      - "8080:3000"   # 宿主:容器
-    restart: unless-stopped
-```
-
-多容器时每个服务一个 `build`，用 `depends_on` 声明启动顺序（只影响启动顺序，不支持按
-健康状态门控）。
-
-### 4. 生成 deploy/meta.yaml
-
-```yaml
-install_required: true
-compose_file: docker-compose.yaml
-service_url: http://<真实可访问地址>:<第 2 步选的端口>/   # 不能写 localhost
-health_check:
-  type: http          # 或 tcp
-  target: http://<真实可访问地址>:<第 2 步选的端口>/   # http 类型要写完整 URL，不是只写路径；
-                                                        # tcp 类型写 host:port
-  expected_status: 200
-  interval_seconds: 10
-  timeout_seconds: 3
-  retries: 3
-  start_period_seconds: 15
-```
-
-`target` 必须是完整 URL(直接传给探活逻辑发请求),通常跟 `service_url` 一致;只写一个
-路径(比如 `/`或 `/healthz`)会探活失败,报错里能看到具体原因。
-
-### 5. 触发部署
+- `--container-port`：应用在容器内监听的端口（跟 Dockerfile 里的 `EXPOSE`/`CMD` 一致）。
+- `--host-port`：第 2 步拿到的端口。**这两个端口必须一起传**，只传一个会报错。
+- `--command`（可选）：容器启动命令；不传就用 Dockerfile 自己的 `CMD`/`ENTRYPOINT`
+  （PocketBase 这类需要复杂启动逻辑——比如生成超管密码——的场景不要传这个，让
+  Dockerfile 的 `ENTRYPOINT` 自己接管）。
+- `--env KEY=VALUE`（可重复指定）：需要写死给容器的环境变量，对应「上线前先去掉开发
+  环境的地址」一节提到的那些值。
+- `--persist-path`（可选）：容器内需要持久化的目录（比如 SQLite 库文件、PocketBase
+  的 `pb_data`）。给了会自动挂一个具名卷，数据不会随容器重建丢失。
+- `--health-check-path`（可选，默认 `/`）：健康检查探测的路径，是容器内的路径
+  （比如 `/healthz`），不是完整 URL——scheme/host/port 由服务端自己拼，不用你算。
 
 图标一般这时候已经在 `start-app` 阶段选过了（见下面「图标」一节），有就直接传
 `--icon-name`/`--icon-background`；没有就先跳到「图标」一节选完再回来。
@@ -222,7 +224,10 @@ health_check:
 ```bash
 blade app deploy up --title "<展示名>" \
   --url-name "<英文短名>" \
-  --icon-name "<图标名>" --icon-background "<背景色>" --wait
+  --icon-name "<图标名>" --icon-background "<背景色>" \
+  --container-port <容器内端口> --host-port <第 2 步拿到的端口> \
+  --persist-path "<需要持久化的容器内路径，没有就不传>" \
+  --wait
 ```
 
 - `--wait`：容器创建是异步的，`up` 受理成功不代表已经跑起来。加这个参数让 CLI
@@ -243,19 +248,25 @@ blade app deploy up --title "<展示名>" \
   `<英文短名>-<short_id>.<域名>` 这一段，不影响中文展示名。优先使用用户明确给出的
   英文产品名、英文简称或项目中已经存在的英文 slug；没有可靠英文名时不要硬编，服务端
   会直接使用 `<short_id>.<域名>`。
-- 默认在当前工作目录（`deploy/` 所在的项目根）下操作；如果 `deploy/` 不在当前目录，加
-  `--app-dir <绝对路径>` 指定。
+- 默认在当前工作目录（`deploy/` 所在的项目根，不是 `deploy/` 本身）下操作；如果不在
+  当前目录，加 `--app-dir <绝对路径>` 指定。
 - `blade app deploy` 内部回调的是 blade-agent server 自己的接口（用沙盒里现成的
   `$BLADE_API_URL`/`$BLADE_API_TOKEN`，跟 `blade` 命令行同一套凭证），不会、也不能直接
   连 Blade OS——转发和鉴权都在 server 端完成，命令行和沙盒都碰不到 Blade OS 的密钥。
 
-### 6. 回执用户
+### 4. 回执用户
 
 命令成功会返回 JSON，包含 `service_url`（可能暂时为空，Blade OS 还在异步构建/启动）、
 `external_url`、`verify_url`、`status` 和 `archive_path`。**回执给用户的访问地址：响应里
 有 `external_url`（非空）就报它，否则报 `service_url`**——部署环境配了对外域名时后端会给出
 `external_url`（形如 `http://<短码>.app.localhost` 或 `http://<英文短名>-<短码>.app.localhost`，这是给用户浏览器用的域名地址），
-没配域名时 `external_url` 为空、继续用 `service_url`（形如 `http://127.0.0.1:<端口>/`）。
+没配域名时 `external_url` 为空、继续用 `service_url`（形如 `http://127.0.0.1:<端口>/`）——
+原样报给用户，**不要自己拼一个域名替换里面的主机名**（真实踩过：连不通）。
+**`status` 已经是 `running`、但 `external_url` 和 `service_url` 都是空的**，不是异步
+还没跑完（这种情况不会自己变好，重新 `up`/轮询也不会等到值）——当前部署拓扑下没有
+任何可靠信号能算出浏览器真正连得到的地址（多见于多实例部署），如实告诉用户"应用已经
+在运行，但当前部署环境算不出可直接访问的地址，需要联系部署环境的管理员确认访问方式"，
+不要编一个地址、也不要一直重试。
 `archive_path`（形如
 `deploy/<slug>.zip`）是这次上传给 Blade OS 的归档在项目里的一份副本，出现在"项目文件"
 面板里，用户可以自己下载去手动部署——项目本身被删除时这份文件会一起消失，不需要单独清理，
@@ -383,14 +394,9 @@ blade app deploy up --title "<展示名>" \
 
 ## 常见问题
 
-- **报错"未找到 deploy/docker-compose.yaml 或 deploy/meta.yaml"**：先完成第 1-4 步生成
-  这两个文件，再执行 `blade app deploy up`。
-- **报错提到不支持的字段**：检查 compose 是否用了白名单外的字段（常见:
-  写了`healthcheck`/`env_file`，或者在 `depends_on` 里写了 `condition`），改用 meta.yaml
-  的 `health_check` 表达探活需求。
-- **报错端口冲突**：重新 `blade app deploy pick-port` 要一个新端口，改 compose 后 `blade app deploy up`
-  （极少见——`pick-port` 已经做过真实探测,几乎不会撞;真撞上大概率是两次 `pick-port`
-  之间被别的进程抢先占用了,重试一次就好）。
+- **报错"--container-port 和 --host-port 必须一起提供"**：这两个 flag 是必填的，
+  两个都要传，不支持只传一个或都不传（见「触发部署」）。
+- **报错端口冲突**（极少见）：重新 `blade app deploy pick-port` 要个新端口再 `up`。
 - **`BLADE_API_URL`/`BLADE_API_TOKEN`/`BLADE_SESSION_ID` 未设置**：说明当前不在正常的
   Blade Agent 会话沙盒里执行，不要尝试手动设置这些变量绕过检查。
 - **`blade app deploy status` 已经是 `running`，但自己在沙盒里拿 `service_url` 手动 `curl`
@@ -399,11 +405,9 @@ blade app deploy up --title "<展示名>" \
   对的那个字段连了，见上面「回执用户」那节。`status` 已经是
   `running` 就是成功，`blade app deploy verify` 返回 `reachable: false` 也不是失败信号，
   不要因为这个去 `retry`/`stop`+`up`/`down`+`up`。
-- **`blade app deploy change-icon`（或 `up` 里带的 `--icon-name`/`--icon-background`）报
-  422**：图标名/背景色不在当前受控图标库里——重新跑一次 `blade app deploy search-icons`
-  拿最新候选，或者跳过图标这一步（`up` 不传这两个参数，或者放弃这次
-  `change-icon`）即可，不影响服务本身；不要因为这个失败去
-  `retry`/`stop`+`up`/`down`+`up`，图标只是装饰，不是部署是否成功的信号。
+- **`change-icon`（或 `up` 带的 `--icon-name`/`--icon-background`）报 422**：图标名/
+  背景色不在受控图标库里——重新 `search-icons` 拿最新候选，或跳过图标这步，不影响
+  服务本身、不是部署是否成功的信号，同样不要因此 `retry`/`down`+`up`。
 - **遇到上面这份清单里没有的报错**：先 `blade app deploy logs --tail 200` 拿完整日志，
   照着日志里的真实报错去定位，不要凭猜测直接改代码或反复 `retry`/`down`+`up`——
   这份清单只覆盖已知的几种情况，日志才是唯一权威的排查依据。

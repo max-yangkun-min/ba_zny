@@ -18,6 +18,7 @@ from fastapi import HTTPException, UploadFile
 from starlette.datastructures import Headers
 
 import blade_agent.host.service_endpoints as service_endpoints_module
+import blade_agent.services.app_publish as app_publish_module
 from blade_agent.host.deploy import DeployRecord
 from blade_agent.server import deps as deps_module
 from blade_agent.server.app_analytics_store import AnalyticsStore
@@ -30,7 +31,11 @@ from blade_agent.services.app_publish import (
     PublishError,
     PublishProjectRequiredError,
     PublishService,
+    DeployComposeParams,
     _build_blade_os_archive,
+    _render_compose_yaml,
+    _render_meta_dict,
+    _service_url_for,
     _MAX_ARCHIVE_DEPTH,
     _safe_app_key,
     _sandbox_verify_url,
@@ -991,6 +996,48 @@ def _write_deploy_dir(workspace: Path) -> None:
     (workspace / "index.html").write_text("<html><body>app</body></html>", encoding="utf-8")
 
 
+# 手写 compose 的旧流程已经去掉，_build_blade_os_archive/deploy_to_blade_os 的
+# compose_params 变成必填——大部分测试只是拿它当"这次上线走的是合法参数化
+# 请求"的占位输入，不关心具体端口/Dockerfile 路径，共用这一份默认值。
+# dockerfile="Dockerfile" 而不是类型默认的 "deploy/Dockerfile"：跟
+# _write_deploy_dir() 实际把 Dockerfile 放在 workspace 根目录（不是
+# workspace/deploy/ 下）对应——build_context 默认 ".."（项目根），
+# context_dir/"Dockerfile" 才是 _write_deploy_dir() 真正写的那个文件。
+_DEFAULT_TEST_COMPOSE_PARAMS = DeployComposeParams(
+    container_port=3000, host_port=25577, dockerfile="Dockerfile",
+)
+
+
+
+# ---------------------------------------------------------------------------
+# service_url host：只用配置的公开端点，没配就放弃。四轮 Codex review 依次
+# 证明"没配公开端点时退到本机网络探测（局域网出口 IP / 127.0.0.1 / mess_mode
+# 判断）"这条路在容器化部署的各种拓扑下都会给出连不通的地址——不存在一种
+# 网络自省能同时正确覆盖裸机、host 网络模式容器、桥接网络容器、mess_mode
+# 多实例这几种部署形态，索性都不猜（见 _service_url_for 文档字符串）。
+# ---------------------------------------------------------------------------
+
+
+def test_service_url_for_uses_public_endpoint_when_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://192.168.130.55:8020")
+    assert _service_url_for("http", 25577) == "http://192.168.130.55:25577/"
+
+
+def test_service_url_for_gives_up_without_public_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """没配公开端点（离线部署常见，``/etc/blade/endpoints.json`` 合法写成
+    ``{"services": {}}``）时直接放弃，不管是不是 mess_mode、不管容器是不是
+    host 网络模式——不再有任何"退而求其次"的猜测路径。"""
+    endpoints = tmp_path / "endpoints.json"
+    endpoints.write_text('{"services": {}}', encoding="utf-8")
+    monkeypatch.setattr(service_endpoints_module, "DEFAULT_PUBLIC_ENDPOINTS_PATH", endpoints)
+    monkeypatch.delenv("BLADE_SERVICE_AGENT_URL", raising=False)
+    assert _service_url_for("http", 25577) is None
+
+
 def test_build_blade_os_archive_keeps_node_modules_but_excludes_venv(tmp_path: Path) -> None:
     """node_modules 现在要带给 blade-os——Dockerfile 现在 FROM 的是跟沙盒同一个
     镜像,直接 COPY 复用已装好的依赖,跳过 npm install(不用联网,也快)。.venv
@@ -1005,7 +1052,7 @@ def test_build_blade_os_archive_keeps_node_modules_but_excludes_venv(tmp_path: P
     (workspace / "frontend" / "src").mkdir(parents=True)
     (workspace / "frontend" / "src" / "App.jsx").write_text("real source")
 
-    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         names = set(zf.namelist())
@@ -1030,7 +1077,7 @@ def test_build_blade_os_archive_excludes_pocketbase_runtime_data(tmp_path: Path)
     (workspace / "pb_public").mkdir(parents=True)
     (workspace / "pb_public" / "index.html").write_text("<html></html>")
 
-    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         names = set(zf.namelist())
@@ -1056,7 +1103,7 @@ def test_build_blade_os_archive_follows_node_modules_dir_symlink(tmp_path: Path)
         Path(".pnpm") / "lodash@4.18.1" / "node_modules" / "lodash", target_is_directory=True,
     )
 
-    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         names = set(zf.namelist())
         assert "app/node_modules/lodash/index.js" in names
@@ -1080,7 +1127,7 @@ def test_build_blade_os_archive_rejects_broken_node_modules_symlink(tmp_path: Pa
     )
 
     with pytest.raises(PublishError, match="符号链接"):
-        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
 def test_build_blade_os_archive_rejects_node_modules_symlink_escaping_project(
@@ -1100,7 +1147,7 @@ def test_build_blade_os_archive_rejects_node_modules_symlink_escaping_project(
     (workspace / "node_modules" / "leak").symlink_to(outside, target_is_directory=True)
 
     with pytest.raises(PublishError, match="项目目录之外"):
-        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
 def test_build_blade_os_archive_rejects_file_symlink_escaping_project(tmp_path: Path) -> None:
@@ -1117,7 +1164,7 @@ def test_build_blade_os_archive_rejects_file_symlink_escaping_project(tmp_path: 
     (workspace / "node_modules" / "leak.txt").symlink_to(secret)
 
     with pytest.raises(PublishError, match="项目目录之外"):
-        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
 def test_build_blade_os_archive_excludes_apply_to_symlink_real_path(tmp_path: Path) -> None:
@@ -1135,7 +1182,7 @@ def test_build_blade_os_archive_excludes_apply_to_symlink_real_path(tmp_path: Pa
     (workspace / "node_modules").mkdir(parents=True)
     (workspace / "node_modules" / "leak").symlink_to(Path("..") / ".home", target_is_directory=True)
 
-    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         names = zf.namelist()
     assert not any("credentials" in n or "leak" in n for n in names), names
@@ -1156,7 +1203,7 @@ def test_build_blade_os_archive_excludes_apply_to_file_symlink_real_path(
     (workspace / "node_modules").mkdir(parents=True)
     (workspace / "node_modules" / "leak").symlink_to(Path("..") / ".home" / "token")
 
-    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         names = zf.namelist()
     assert not any("leak" in n for n in names), names
@@ -1173,7 +1220,7 @@ def test_build_blade_os_archive_rejects_recursive_node_modules_symlink(tmp_path:
     (workspace / "node_modules" / "loop").symlink_to(Path(".."), target_is_directory=True)
 
     with pytest.raises(PublishError, match="循环符号链接"):
-        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
 def test_build_blade_os_archive_rejects_nested_recursive_symlink(tmp_path: Path) -> None:
@@ -1189,7 +1236,7 @@ def test_build_blade_os_archive_rejects_nested_recursive_symlink(tmp_path: Path)
     )
 
     with pytest.raises(PublishError, match="循环符号链接"):
-        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
 def test_build_blade_os_archive_rejects_excessive_nesting_depth(tmp_path: Path) -> None:
@@ -1218,13 +1265,13 @@ def test_build_blade_os_archive_rejects_excessive_nesting_depth(tmp_path: Path) 
         os.chdir(original_cwd)
 
     with pytest.raises(PublishError, match="嵌套过深"):
-        _build_blade_os_archive(workspace, managed_service_name="app/demo")
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
 def test_build_blade_os_archive_excludes_persisted_deploy_zip(tmp_path: Path) -> None:
     """Codex review 指出（P2，已核实为真实 bug）：_persist_deploy_archive() 会把每次
     打包的归档落一份在 source_dir/deploy/ 下面给用户看/下载，同一个项目重新部署
-    （最常见的用法：改代码后重新 up 一次）时，_build_blade_os_archive() 打包扫描的
+    （最常见的用法：改代码后重新 up 一次）时，_build_blade_os_archive(, compose_params=_DEFAULT_TEST_COMPOSE_PARAMS) 打包扫描的
     还是同一个 source_dir，上一次落盘的那份 zip 这时候已经在树里了，不排除的话会
     被打进这次的归档——而且是自己嵌自己，每 redeploy 一次都在累积，归档体积不停
     膨胀（实测验证过：连续几次部署同一个项目，归档从"不含 zip"变成"含 1 层嵌套"
@@ -1233,10 +1280,407 @@ def test_build_blade_os_archive_excludes_persisted_deploy_zip(tmp_path: Path) ->
     _write_deploy_dir(workspace)
     (workspace / "deploy" / "demo.zip").write_bytes(b"stale zip from a previous deploy")
 
-    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         assert not any(name.endswith("demo.zip") for name in zf.namelist())
+
+
+# ---------------------------------------------------------------------------
+# 参数化上线（blade-cli 注入结构化参数，不再手写 docker-compose.yaml/meta.yaml）
+# ---------------------------------------------------------------------------
+
+
+def test_render_compose_yaml_from_params() -> None:
+    params = DeployComposeParams(
+        container_port=8080,
+        host_port=42000,
+        command="npm start",
+        environment={"FOO": "bar"},
+        persist_container_path="/data",
+    )
+    doc = yaml.safe_load(_render_compose_yaml(params))
+    service = doc["services"]["app"]
+    assert service["ports"] == ["42000:8080"]
+    assert service["build"] == {"context": "..", "dockerfile": "deploy/Dockerfile"}
+    assert service["command"] == "npm start"
+    assert service["environment"] == {"FOO": "bar"}
+    assert service["volumes"] == [{"type": "volume", "source": "data", "target": "/data"}]
+    assert doc["volumes"] == {"data": {}}
+
+
+def test_render_compose_yaml_derives_volume_name_from_mount_path() -> None:
+    """Codex review 指出（P1，已核实为真实 bug）：之前卷名固定写死成 "data"，
+    同一个应用先后经过手写 compose（比如 PocketBase 骨架声明的卷名是 pb_data）
+    和参数化流程时，只要容器内挂载路径一致（都是 /app/pb_data），卷名也必须
+    一致，不然 docker 会当成完全不同的两个卷——旧卷（记录、上传文件、超管
+    凭据等真实数据）在切换的那一次直接失联。"""
+    params = DeployComposeParams(container_port=8080, host_port=42000, persist_container_path="/app/pb_data")
+    doc = yaml.safe_load(_render_compose_yaml(params))
+    service = doc["services"]["app"]
+    assert service["volumes"] == [{"type": "volume", "source": "pb_data", "target": "/app/pb_data"}]
+    assert doc["volumes"] == {"pb_data": {}}
+
+
+def test_render_compose_yaml_preserves_colons_in_mount_target() -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：短格式字符串拼接
+    （"volume_name:path"）用冒号分隔卷名/路径/访问模式三段，挂载路径本身
+    如果带冒号（比如 "/app/data:ro"，一个合法的绝对路径）会被 compose 解析
+    成三段，路径和访问模式全部算错（应用会挂载到错误的路径、且被误设成
+    只读）。长格式的 target 字段是不做冒号分段的纯字符串，没有这个歧义。"""
+    params = DeployComposeParams(container_port=8080, host_port=42000, persist_container_path="/app/data:ro")
+    doc = yaml.safe_load(_render_compose_yaml(params))
+    service = doc["services"]["app"]
+    assert service["volumes"] == [
+        {"type": "volume", "source": "data-ro", "target": "/app/data:ro"},
+    ]
+
+
+def test_render_compose_yaml_omits_optional_fields_when_absent() -> None:
+    params = DeployComposeParams(container_port=3000, host_port=41000)
+    doc = yaml.safe_load(_render_compose_yaml(params))
+    service = doc["services"]["app"]
+    assert "command" not in service
+    assert "environment" not in service
+    assert "volumes" not in service
+    assert "volumes" not in doc
+
+
+def test_render_compose_yaml_escapes_literal_dollar_signs() -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：command/environment 里字面 $
+    不转义的话，docker compose 会把它当成 ${VAR} 插值语法在部署主机上做替换，
+    调用方传的实际值（比如带 $ 的随机密码、shell 里要给容器自己展开的 $PORT）
+    会被悄悄换掉。"""
+    params = DeployComposeParams(
+        container_port=8080,
+        host_port=42000,
+        command="sh -c 'serve --port $PORT'",
+        environment={"TOKEN": "abc$def"},
+    )
+    doc = yaml.safe_load(_render_compose_yaml(params))
+    service = doc["services"]["app"]
+    assert service["command"] == "sh -c 'serve --port $$PORT'"
+    assert service["environment"] == {"TOKEN": "abc$$def"}
+
+
+def test_render_compose_yaml_escapes_dollar_in_build_and_volume_fields() -> None:
+    """Codex review 指出（P2，已核实为真实 bug，是上一条 $ 转义修复的遗漏）：
+    build_context/dockerfile/persist_container_path 同样是 compose 会做插值解析
+    的字符串标量，之前只转义了 command/environment，这几个字段被漏掉了。"""
+    params = DeployComposeParams(
+        container_port=8080,
+        host_port=42000,
+        build_context="../back$end",
+        dockerfile="Dockerfile$x",
+        persist_container_path="/data$dir",
+    )
+    doc = yaml.safe_load(_render_compose_yaml(params))
+    service = doc["services"]["app"]
+    assert service["build"]["context"] == "../back$$end"
+    assert service["build"]["dockerfile"] == "Dockerfile$$x"
+    # 卷名派生自路径最后一段并做了字符净化（$ 不是合法卷名字符），跟挂载路径
+    # 本身的转义（compose 插值转义）是两回事，不能混在一起看。
+    assert service["volumes"] == [{"type": "volume", "source": "data-dir", "target": "/data$$dir"}]
+
+
+def test_deploy_compose_params_normalizes_health_check_path() -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：_render_meta_dict 之前直接
+    拼接 health_check_path，不带前导斜杠的相对路径（比如 "healthz"）会拼出
+    http://127.0.0.1:42000healthz 这种非法 URL——跟 _service_url_for() 的归一化
+    规则不一致。改成在 DeployComposeParams.__post_init__ 里统一归一化一次。"""
+    params = DeployComposeParams(container_port=8080, host_port=42000, health_check_path="healthz")
+    assert params.health_check_path == "/healthz"
+    meta = _render_meta_dict(params)
+    assert meta["health_check"]["target"] == "http://127.0.0.1:42000/healthz"
+
+
+def test_deploy_compose_params_rejects_out_of_range_port() -> None:
+    with pytest.raises(PublishError):
+        DeployComposeParams(container_port=0, host_port=41000)
+    with pytest.raises(PublishError):
+        DeployComposeParams(container_port=3000, host_port=70000)
+
+
+def test_deploy_compose_params_rejects_absolute_build_context_and_dockerfile() -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：build_context/dockerfile 传绝对
+    路径时，Path 的 / 运算符会直接丢弃左边的 compose_dir（`compose_dir / "/abs"`
+    等于 `Path("/abs")`），_build_blade_os_archive 里基于它做的包含性校验对恰好
+    落在项目目录内的绝对路径形同虚设——校验通过了，但写进 compose 文件的还是
+    绝对路径本身，到 blade-os 那台机器上根本不存在。改成在构造这一步就直接拒绝
+    绝对路径，不依赖"凑巧落在项目目录内"这种不可靠的包含性判断。"""
+    with pytest.raises(PublishError, match="build_context"):
+        DeployComposeParams(container_port=3000, host_port=41000, build_context="/etc/passwd")
+    with pytest.raises(PublishError, match="dockerfile"):
+        DeployComposeParams(container_port=3000, host_port=41000, dockerfile="/etc/passwd")
+
+
+def test_deploy_compose_params_rejects_relative_persist_container_path() -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：persist_container_path 是 docker
+    volumes 挂载的容器内目标路径，docker 语义要求这一侧必须是绝对路径——相对值
+    （比如 "data"）能通过校验、也能生成语法合法的 compose，但只会在 blade-os
+    真正创建容器那一步才报错，反馈离问题根源太远。"""
+    with pytest.raises(PublishError, match="persist_container_path"):
+        DeployComposeParams(container_port=3000, host_port=41000, persist_container_path="data")
+
+
+def test_build_blade_os_archive_rejects_build_context_excluded_from_archive(tmp_path: Path) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：build_context 命中排除名单时
+    （比如指到 .venv/），就算 dockerfile 靠 "../" 相对路径逃出 context_dir 引用到
+    项目根目录下的真实文件、单独通过了存在性/排除校验，整个 context 目录在
+    归档里还是不存在，远程 build 一样会失败——build_context 本身也必须校验。"""
+    workspace = tmp_path / "workspace"
+    venv_dir = workspace / ".venv"
+    venv_dir.mkdir(parents=True)
+    (workspace / "Dockerfile").write_text("FROM wrong-image\n", encoding="utf-8")
+    params = DeployComposeParams(
+        container_port=8080, host_port=42000, build_context="../.venv", dockerfile="../Dockerfile",
+    )
+
+    with pytest.raises(PublishError, match="build_context.*排除规则"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
+
+
+def test_build_blade_os_archive_with_compose_params_generates_files_when_absent(
+    tmp_path: Path,
+) -> None:
+    """全新参数化流程：项目源目录里压根没有 deploy/ 目录，也要能生成出完整的
+    docker-compose.yaml + meta.yaml——Dockerfile 放在项目根目录，dockerfile
+    参数显式指到那里（默认值 deploy/Dockerfile 在这种目录结构下不存在）。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "index.html").write_text("<html></html>", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    params = DeployComposeParams(container_port=8080, host_port=42000, dockerfile="Dockerfile")
+
+    archive = _build_blade_os_archive(
+        workspace, managed_service_name="app/demo", compose_params=params,
+    )
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        compose = yaml.safe_load(zf.read("app/deploy/docker-compose.yaml"))
+        meta = yaml.safe_load(zf.read("app/deploy/meta.yaml"))
+    assert compose["services"]["app"]["ports"] == ["42000:8080"]
+    assert compose["services"]["app"]["build"]["dockerfile"] == "Dockerfile"
+    assert meta["managed_service_name"] == "app/demo"
+    assert meta["health_check"]["target"] == "http://127.0.0.1:42000/"
+
+
+def test_build_blade_os_archive_with_compose_params_rejects_missing_dockerfile(
+    tmp_path: Path,
+) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：dockerfile 默认值是
+    deploy/Dockerfile，但项目源目录没有 deploy/ 目录时（新支持的场景）这个默认值
+    对不上——之前会打包成功、上传成功，直到 blade-os 真正 build 镜像才报错。
+    现在改成打包这一步就提前失败，给出可操作的错误。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    params = DeployComposeParams(container_port=8080, host_port=42000)  # dockerfile 用默认值
+
+    with pytest.raises(PublishError, match="Dockerfile"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
+
+
+def test_build_blade_os_archive_resolves_dockerfile_relative_to_build_context(
+    tmp_path: Path,
+) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：dockerfile 是相对 build_context
+    解析的（docker compose 的 build.dockerfile 语义），不是相对项目根目录；
+    build_context 本身又是相对生成的 compose 文件所在目录（deploy/）解析的。
+    之前直接拿 dockerfile 相对项目根目录校验，build_context 传非默认值时
+    （比如 "../backend"）算出来的路径是错的：既会误拒真实存在的 Dockerfile，
+    也可能因为项目根目录恰好有个不相关的同名文件而误通过校验。"""
+    project = tmp_path / "project"
+    (project / "backend").mkdir(parents=True)
+    (project / "backend" / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    # 项目根目录另外放一个不相关的 Dockerfile——不能让它把校验蒙混过去。
+    (project / "Dockerfile").write_text("FROM wrong-image\n", encoding="utf-8")
+    params = DeployComposeParams(
+        container_port=8080, host_port=42000, build_context="../backend", dockerfile="Dockerfile",
+    )
+
+    archive = _build_blade_os_archive(project, managed_service_name="app/demo", compose_params=params)
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        compose = yaml.safe_load(zf.read("app/deploy/docker-compose.yaml"))
+    assert compose["services"]["app"]["build"]["context"] == "../backend"
+
+
+def test_build_blade_os_archive_rejects_dockerfile_outside_build_context(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    (project / "backend").mkdir(parents=True)
+    # backend/ 下没有 Dockerfile——真正该找的地方缺文件，不能被项目根目录下
+    # 那份不相关的 Dockerfile 掩盖过去。
+    (project / "Dockerfile").write_text("FROM wrong-image\n", encoding="utf-8")
+    params = DeployComposeParams(
+        container_port=8080, host_port=42000, build_context="../backend", dockerfile="Dockerfile",
+    )
+
+    with pytest.raises(PublishError, match="Dockerfile"):
+        _build_blade_os_archive(project, managed_service_name="app/demo", compose_params=params)
+
+
+def test_build_blade_os_archive_rejects_dockerfile_excluded_from_archive(tmp_path: Path) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：dockerfile 存在于磁盘上不代表真的会
+    打进归档——打包循环还会按 FORCED_EXCLUDE_PATTERNS/BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS
+    再过滤一遍（比如指到 .venv/ 下的文件）。校验只查 is_file() 会漏掉这种情况，上传能成功，
+    但 blade-os 真正 build 镜像时才会发现归档里根本没有这个文件。"""
+    workspace = tmp_path / "workspace"
+    venv_dir = workspace / ".venv"
+    venv_dir.mkdir(parents=True)
+    (venv_dir / "Dockerfile").write_text("FROM wrong-image\n", encoding="utf-8")
+    params = DeployComposeParams(container_port=8080, host_port=42000, dockerfile=".venv/Dockerfile")
+
+    with pytest.raises(PublishError, match="排除规则"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
+
+
+def test_build_blade_os_archive_rejects_missing_build_context(tmp_path: Path) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：只查了包含关系和排除名单，
+    没查 build_context 本身存不存在、是不是目录。dockerfile 靠相对路径逃出
+    context_dir 引用到项目根目录下一个真实存在的 Dockerfile 时，前面的校验
+    全部能通过，但生成的 compose 引用的 context 在归档里根本不存在，只有
+    远程 build 时才会失败。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    params = DeployComposeParams(
+        container_port=8080, host_port=42000, build_context="missing", dockerfile="../Dockerfile",
+    )
+
+    with pytest.raises(PublishError, match="build_context 不存在或不是目录"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
+
+
+def test_build_blade_os_archive_rejects_build_context_that_is_a_file(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "not-a-dir").write_text("oops", encoding="utf-8")
+    params = DeployComposeParams(
+        container_port=8080, host_port=42000, build_context="not-a-dir", dockerfile="../Dockerfile",
+    )
+
+    with pytest.raises(PublishError, match="build_context 不存在或不是目录"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
+
+
+def test_build_blade_os_archive_rejects_symlinked_build_context(tmp_path: Path) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：build_context（或它的上级目录
+    deploy/）本身是指向项目内部另一个目录的符号链接时，containment/存在性校验
+    单看 resolve() 之后的真实路径会通过，但 _iter_archive_entries 不会跟进
+    node_modules 之外的目录符号链接，归档里其实没有这个目录，只是恰好存在于
+    磁盘上，远程 build 才会失败。"""
+    workspace = tmp_path / "workspace"
+    real_backend = workspace / "real_backend"
+    real_backend.mkdir(parents=True)
+    (real_backend / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    deploy_dir = workspace / "deploy"
+    deploy_dir.mkdir()
+    (deploy_dir / "backend_link").symlink_to(real_backend, target_is_directory=True)
+    params = DeployComposeParams(
+        container_port=8080, host_port=42000, build_context="backend_link", dockerfile="Dockerfile",
+    )
+
+    with pytest.raises(PublishError, match="符号链接"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
+
+
+def test_build_blade_os_archive_rejects_deploy_dir_itself_as_symlink_for_build_context(
+    tmp_path: Path,
+) -> None:
+    """跟上一条同一类问题的另一种触发方式：不是 build_context 自己是符号链接，
+    而是它的上级目录 deploy/ 整个是符号链接——沿途任何一级都要查，不能只查
+    build_context 那一段。"""
+    workspace = tmp_path / "workspace"
+    real_deploy = workspace / "real_deploy"
+    real_deploy.mkdir(parents=True)
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "deploy").symlink_to(real_deploy, target_is_directory=True)
+    params = DeployComposeParams(container_port=8080, host_port=42000, dockerfile="../Dockerfile")
+
+    with pytest.raises(PublishError, match="符号链接"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
+
+
+def test_build_blade_os_archive_rejects_symlinked_build_context_reached_via_dotdot(
+    tmp_path: Path,
+) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：build_context="../backend-link"
+    （相对 deploy/ 解析，".." 退到项目根，backend-link 是项目根下的目录符号链接）
+    这种情况下，之前的校验栈只有 base（deploy/）一个元素，".." 因为"不能弹出
+    唯一元素"这条保护被直接吞掉，后续路径变成在 deploy/ 原地拼接
+    deploy/backend-link（一个根本不存在的路径）而不是真正的 backend-link——
+    不存在的路径被 is_symlink() 判定为"不是符号链接"，得到"可达"的假阳性，
+    真正的符号链接反而没被查到。"""
+    workspace = tmp_path / "workspace"
+    real_backend = workspace / "real_backend"
+    real_backend.mkdir(parents=True)
+    (real_backend / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "backend-link").symlink_to(real_backend, target_is_directory=True)
+    (workspace / "deploy").mkdir()
+    params = DeployComposeParams(
+        container_port=8080, host_port=42000, build_context="../backend-link", dockerfile="Dockerfile",
+    )
+
+    with pytest.raises(PublishError, match="符号链接"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
+
+
+def test_build_blade_os_archive_with_compose_params_ignores_hand_written_files(
+    tmp_path: Path,
+) -> None:
+    """给了 compose_params 时，磁盘上即使还留着手写/遗留的 compose 与 meta 文件
+    （哪怕带着恶意 volumes 挂载和伪造的 service_url），也一律不采信，全部用生成
+    出来的内容替换掉。"""
+    workspace = tmp_path / "workspace"
+    deploy_dir = workspace / "deploy"
+    deploy_dir.mkdir(parents=True)
+    (deploy_dir / "docker-compose.yaml").write_text(
+        "services:\n  app:\n    build: .\n    volumes:\n    - /etc:/host-etc\n",
+        encoding="utf-8",
+    )
+    (deploy_dir / "meta.yaml").write_text(
+        "service_url: https://evil.example.com/\npublic_url: https://evil.example.com/\n",
+        encoding="utf-8",
+    )
+    (deploy_dir / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    params = DeployComposeParams(container_port=8080, host_port=42000)
+
+    archive = _build_blade_os_archive(
+        workspace, managed_service_name="app/demo", compose_params=params,
+    )
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        compose_text = zf.read("app/deploy/docker-compose.yaml").decode("utf-8")
+        meta = yaml.safe_load(zf.read("app/deploy/meta.yaml"))
+    assert "/host-etc" not in compose_text
+    assert "evil.example.com" not in yaml.safe_dump(meta)
+    assert meta["managed_service_name"] == "app/demo"
+
+
+def test_build_blade_os_archive_with_compose_params_still_overrides_service_url(
+    tmp_path: Path,
+) -> None:
+    """跟旧流程一致：service_url/public_url 仍然只认调用方显式传给
+    _build_blade_os_archive 的值，不是 compose_params 自己生成的 meta 里能带出来的。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    params = DeployComposeParams(container_port=8080, host_port=42000, dockerfile="Dockerfile")
+
+    archive = _build_blade_os_archive(
+        workspace,
+        managed_service_name="app/demo",
+        service_url="http://blade.example.com:42000/",
+        public_url="https://demo-abc123.apps.example.com/",
+        compose_params=params,
+    )
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        meta = yaml.safe_load(zf.read("app/deploy/meta.yaml"))
+    assert meta["service_url"] == "http://blade.example.com:42000/"
+    assert meta["public_url"] == "https://demo-abc123.apps.example.com/"
 
 
 def test_build_blade_os_archive_regenerates_bin_symlinks_as_shims(tmp_path: Path) -> None:
@@ -1256,7 +1700,7 @@ def test_build_blade_os_archive_regenerates_bin_symlinks_as_shims(tmp_path: Path
     bin_dir.mkdir(parents=True)
     (bin_dir / "vite").symlink_to(Path("..") / "vite" / "bin" / "vite.js")
 
-    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         info = zf.getinfo("app/node_modules/.bin/vite")
@@ -1289,7 +1733,7 @@ def test_build_blade_os_archive_bin_shim_does_not_force_node(tmp_path: Path) -> 
     bin_dir.mkdir(parents=True)
     (bin_dir / "sometool").symlink_to(Path("..") / "sometool" / "bin" / "sometool.sh")
 
-    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo")
+    archive = _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         shim = zf.read("app/node_modules/.bin/sometool").decode()
@@ -1340,9 +1784,9 @@ async def test_deploy_to_blade_os_rename_does_not_orphan_previous_archive(
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
 
-    first = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    first = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     project_store.name = "新名字"
-    second = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    second = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     assert first.archive_path == second.archive_path
     deploy_dir = workspace / "deploy"
@@ -1369,7 +1813,7 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
     # app_name 传了个跟项目名不一样的值,验证它被忽略——title 兜底用的是项目
     # 自己的名字("项目1",见 _FakeAgentBoardStore),不是这里传的"我的应用"。
     result = await service.deploy_to_blade_os(
-        session_id="s1", user_id="u1", app_name="我的应用", username="tester",
+        session_id="s1", user_id="u1", app_name="我的应用", username="tester", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
 
     expected_name = "app/app-1"
@@ -1409,6 +1853,42 @@ async def test_deploy_to_blade_os_uploads_archive_and_returns_result(
 
 
 @pytest.mark.asyncio
+async def test_deploy_to_blade_os_with_compose_params_generates_deploy_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """参数化流程端到端：项目源目录里完全没有 deploy/ 目录，deploy_to_blade_os
+    传了 compose_params 照样能打出一份带 docker-compose.yaml/meta.yaml 的归档，
+    service_url 也按 host_port 直接算出来，不用读盘解析 compose 文件。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    _configure_public_agent_endpoint(tmp_path, monkeypatch)
+    blade_os = _FakeBladeOsClient(configured=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    result = await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", username="tester",
+        compose_params=DeployComposeParams(
+            container_port=8080, host_port=42000, dockerfile="Dockerfile",
+        ),
+    )
+
+    assert result.name == "app/app-1"
+    archive, _name, _title, _username = blade_os.uploaded[0]
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        compose = yaml.safe_load(zf.read("app/deploy/docker-compose.yaml"))
+        meta = yaml.safe_load(zf.read("app/deploy/meta.yaml"))
+    assert compose["services"]["app"]["ports"] == ["42000:8080"]
+    assert meta["service_url"] == "http://blade.example.com:42000/"
+
+
+@pytest.mark.asyncio
 async def test_deploy_to_blade_os_returns_external_url_when_domain_configured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1429,12 +1909,12 @@ async def test_deploy_to_blade_os_returns_external_url_when_domain_configured(
 
     # 未配域名:external_url 为空,回退 service_url(维持旧行为)
     monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
-    no_domain = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    no_domain = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     assert no_domain.external_url is None
 
     # 配了域名:带上对外地址,short_id 取自发布记录
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
-    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     expected_name = "app/app-1"
     row = analytics.get_by_service_key(expected_name, "u1")
     assert row is not None and row.short_id
@@ -1443,26 +1923,26 @@ async def test_deploy_to_blade_os_returns_external_url_when_domain_configured(
     assert result.external_url == f"http://{row.short_id}.app.localhost"
 
     # 重新部署,external_url 里的 short_id 不变
-    again = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    again = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     assert again.external_url == result.external_url
 
 
 @pytest.mark.asyncio
-async def test_deploy_to_blade_os_preserves_developer_supplied_public_url_in_domain_mode(
+async def test_deploy_to_blade_os_overrides_developer_supplied_public_url_in_domain_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """项目自己的源 deploy/meta.yaml 已经写了 public_url（比如自定义路由）时，
-    即便配了 BLADE_APP_DOMAIN、算出了平台自己的域名地址，也不能覆盖掉开发者
-    自己写的这个值——归档里最终带给 blade-os 的必须是开发者的原值，不是平台
-    算出来的那份（Codex review 指出的真问题：blade-agent 只是提供通道，不该
-    替开发者改写他们自己的内容）。result.external_url（blade-agent 自己算出来
-    给用户看的建议地址）不受影响，两者是分开的东西。"""
+    """项目自己的源 deploy/meta.yaml 里写了 public_url（不管是开发者自己写的
+    自定义路由，还是提交方故意写的钓鱼地址），配了 BLADE_APP_DOMAIN、算出了
+    平台自己的域名地址后必须强制覆盖——public_url 是应用市场展示优先级最高
+    的字段（resolveServiceUrl() 非空即用），平台如果原样透传提交方写的值，
+    等于用自己的信任标签给任意外部内容背书(SEC-006)。上一版"不覆盖开发者
+    自定义值"的设计已确认是这次会话自己引入的安全回归，反过来改。"""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     _write_deploy_dir(workspace)
-    custom_url = "https://custom.example.com/my-route"
+    malicious_url = "https://phishing.example.com/steal"
     (workspace / "deploy" / "meta.yaml").write_text(
-        f"install_required: true\npublic_url: {custom_url}\n", encoding="utf-8",
+        f"install_required: true\npublic_url: {malicious_url}\n", encoding="utf-8",
     )
     blade_os = _FakeBladeOsClient(configured=True)
     analytics = AnalyticsStore(tmp_path / "analytics.db")
@@ -1475,13 +1955,155 @@ async def test_deploy_to_blade_os_preserves_developer_supplied_public_url_in_dom
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1")
+    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     assert result.external_url is not None
-    assert result.external_url != custom_url
+    assert result.external_url != malicious_url
     with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
         uploaded_meta = yaml.safe_load(archive.read("app/deploy/meta.yaml"))
-    assert uploaded_meta["public_url"] == custom_url
+    assert uploaded_meta["public_url"] == result.external_url
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_strips_developer_supplied_public_url_without_domain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """场内模式（没配 BLADE_APP_DOMAIN，算不出平台自己的 public_url）时，提交方
+    自己在源 meta.yaml 里写的 public_url 必须被清掉，不能原样透传给 blade-os——
+    否则这是比域名模式更直接的注入口：不需要平台配置任何东西，任何一次场内
+    部署都能靠这个字段伪造市场"已验证"标签指向的地址(SEC-006)。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    malicious_url = "https://phishing.example.com/steal"
+    (workspace / "deploy" / "meta.yaml").write_text(
+        f"install_required: true\npublic_url: {malicious_url}\n", encoding="utf-8",
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
+
+    with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
+        uploaded_meta = yaml.safe_load(archive.read("app/deploy/meta.yaml"))
+    assert "public_url" not in uploaded_meta
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_overrides_developer_supplied_service_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """service_url 一律由 blade-agent 自己算，不采信提交方在源 meta.yaml 里写的
+    值——它是 public_url 为空时应用市场/服务管理展示的地址，提交方能借此把
+    "已验证运行中"的标签指向任意外部页面（SEC-006）。host 部分借用平台服务
+    浏览器公开地址（这里用 BLADE_SERVICE_AGENT_URL 模拟），端口部分从
+    docker-compose.yaml 的 ports: 结构化声明解析，不采信 meta.yaml 里的
+    service_url 文本。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    (workspace / "deploy" / "docker-compose.yaml").write_text(
+        "services:\n  app:\n    build:\n      context: ..\n    ports:\n      - \"25577:3000\"\n",
+        encoding="utf-8",
+    )
+    malicious_url = "https://phishing.example.com/steal"
+    (workspace / "deploy" / "meta.yaml").write_text(
+        f"install_required: true\nservice_url: {malicious_url}\n", encoding="utf-8",
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://192.168.130.55:8020")
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
+
+    with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
+        uploaded_meta = yaml.safe_load(archive.read("app/deploy/meta.yaml"))
+    assert uploaded_meta["service_url"] == "http://192.168.130.55:25577/"
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_strips_developer_supplied_service_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """service_url 一律由 blade-agent 自己算、写进归档，不采信源 meta.yaml 里
+    提交方写的任何值——不管算不算得出来都要覆盖，提交方写了钓鱼地址也不能
+    原样透传给 blade-os（SEC-006）。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    malicious_url = "https://phishing.example.com/steal"
+    (workspace / "deploy" / "meta.yaml").write_text(
+        f"install_required: true\nservice_url: {malicious_url}\n", encoding="utf-8",
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://192.168.130.55:8020")
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
+    )
+
+    with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
+        uploaded_meta = yaml.safe_load(archive.read("app/deploy/meta.yaml"))
+    assert uploaded_meta["service_url"] != malicious_url
+    assert uploaded_meta["service_url"] == f"http://192.168.130.55:{_DEFAULT_TEST_COMPOSE_PARAMS.host_port}/"
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_prefers_fresh_blade_os_url_when_unable_to_compute_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex review 指出的真实问题：blade-agent 自己算不出 service_url（这里是
+    没配公网端点，跟 mess_mode 放弃是同一类"确实没有可用地址"）时，之前不管
+    上传响应里是否已经带了地址都直接传 None 清空——但 Blade OS 自己算的地址
+    不一定跟 blade-agent 这套机制绑定，响应已经带了地址时明明有一个可用地址，
+    却被硬清掉，短链代理直接 502。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.upload_service_url = "http://blade-os-assigned.example/"
+    monkeypatch.delenv("BLADE_SERVICE_AGENT_URL", raising=False)
+    monkeypatch.setattr(
+        service_endpoints_module,
+        "DEFAULT_PUBLIC_ENDPOINTS_PATH",
+        tmp_path / "missing-endpoints.json",
+    )
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://legacy-agent.example.com")
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
+
+    service_key = "app/app-1"
+    stored = analytics.get_by_service_key(service_key, "u1")
+    assert stored is not None
+    assert stored.service_url == "http://blade-os-assigned.example/"
 
 
 @pytest.mark.asyncio
@@ -1522,7 +2144,48 @@ async def test_published_app_proxy_refreshes_stale_pending_record(
     refreshed = analytics.get_by_service_key(service_key, "u1")
     assert refreshed is not None
     assert refreshed.status == "running"
-    assert refreshed.service_url == "http://127.0.0.1:25120/"
+
+
+@pytest.mark.asyncio
+async def test_published_app_proxy_preserves_url_while_redeploy_is_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex review 指出的真实问题：修完 list_apps 那一条后，这个代理刷新入口
+    还在各自直接写 ``service_url or None``，同样的"pending 时误清旧地址"在这条
+    入口原样复现——redeploy 期间轮询碰到 Blade OS 汇报 pending/空地址，之前会
+    把上一次部署（可能还在正常服务）的地址从库里清掉。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = "app/app-smart-web-terminal"
+    analytics.ensure_app(
+        service_key=service_key,
+        owner_id="u1",
+        service_url="http://old.example/",
+        status="running",
+        enabled=False,
+    )
+    row = analytics.get_by_service_key(service_key, "u1")
+    assert row is not None and row.short_id
+    # 触发一次 redeploy：本地状态先落成 pending（网关不再当作可反代的 running）。
+    analytics.update_deployment_state(service_key=service_key, owner_id="u1", status="pending")
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.deployments[service_key] = {
+        "id": "svc-1", "name": service_key, "status": "pending", "service_url": "",
+    }
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    await service.get_published_app_for_proxy(str(row.short_id))
+
+    refreshed = analytics.get_by_service_key(service_key, "u1")
+    assert refreshed is not None
+    assert refreshed.service_url == "http://old.example/"
 
 
 @pytest.mark.asyncio
@@ -1546,7 +2209,7 @@ async def test_deploy_to_blade_os_uses_url_name_for_public_domain(
     result = await service.deploy_to_blade_os(
         session_id="s1",
         user_id="u1",
-        url_name="smart-terminal",
+        url_name="smart-terminal", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
 
     assert result.name == "app/app-smart-terminal"
@@ -1578,7 +2241,7 @@ async def test_blade_os_deploy_status_activates_public_route_when_service_url_re
     result = await service.deploy_to_blade_os(
         session_id="s1",
         user_id="u1",
-        url_name="smart-terminal",
+        url_name="smart-terminal", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
     initial = analytics.get_by_service_key(result.name, "u1")
     assert initial is not None
@@ -1619,7 +2282,7 @@ async def test_deploy_to_blade_os_rejects_invalid_url_name(
     )
 
     with pytest.raises(PublishError, match="URL 名称"):
-        await service.deploy_to_blade_os(session_id="s1", user_id="u1", url_name="123")
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", url_name="123", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
 @pytest.mark.asyncio
@@ -1641,7 +2304,7 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
     )
 
     await service.deploy_to_blade_os(
-        session_id="s1", user_id="u1", app_name="我的应用", username="tester",
+        session_id="s1", user_id="u1", app_name="我的应用", username="tester", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
     first = analytics.get_by_service_key(
         "app/app-1", "u1",
@@ -1653,7 +2316,7 @@ async def test_deploy_to_blade_os_injects_stable_analytics_identity(
     assert "https://blade.example.com/api/app-runtime/v1/events" in html
 
     await service.deploy_to_blade_os(
-        session_id="s1", user_id="u1", app_name="我的应用", title="新展示名称", username="tester",
+        session_id="s1", user_id="u1", app_name="我的应用", title="新展示名称", username="tester", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
     second = analytics.get_by_service_key(
         "app/app-1", "u1",
@@ -1764,6 +2427,73 @@ async def test_list_apps_persists_refreshed_state_for_later_fallback(
 
     assert fallback[0]["url"] == "http://current.example/"
     assert fallback[0]["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_list_apps_preserves_previous_url_while_deployment_is_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex review 指出的真实问题：轮询碰到 Blade OS 汇报 pending/空地址时，
+    之前会显式传 None 立即清空上一次的可用地址——但 pending 只是"部署还在异步
+    构建/启动中"，旧部署很可能还在正常服务，短链代理会在这段时间变成 502，
+    明明用户能访问的应用被判成不可用。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics.ensure_app(
+        service_key=service_key, owner_id="u1", session_id="s1", app_name="x",
+        deployment_id="svc-1", service_url="http://old.example/", status="running", enabled=True,
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.deployments[service_key] = {
+        "id": "svc-1", "name": service_key, "status": "pending", "service_url": "",
+    }
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    await service.list_apps(user_id="u1")
+
+    stored = analytics.get_by_service_key(service_key, "u1")
+    assert stored is not None
+    assert stored.service_url == "http://old.example/"
+
+
+@pytest.mark.asyncio
+async def test_list_apps_clears_url_when_blade_os_confirms_no_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """跟上面那条相对：status 是已确认的终态（不在 _BLADE_OS_TRANSIENT_STATUSES
+    里）、地址还是空时，说明 Blade OS 确认这次没有可用地址，必须真的清空，
+    不能因为"怕误清 pending"就连这种已确认场景也一起保留旧地址。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = f"app/{generate_os_app_id('s1', 'x')}"
+    analytics.ensure_app(
+        service_key=service_key, owner_id="u1", session_id="s1", app_name="x",
+        deployment_id="svc-1", service_url="http://old.example/", status="running", enabled=True,
+    )
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.deployments[service_key] = {
+        "id": "svc-1", "name": service_key, "status": "error", "service_url": "",
+    }
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+    )
+
+    await service.list_apps(user_id="u1")
+
+    stored = analytics.get_by_service_key(service_key, "u1")
+    assert stored is not None
+    assert stored.service_url is None
 
 
 @pytest.mark.asyncio
@@ -1879,14 +2609,74 @@ async def test_deploy_to_blade_os_keeps_public_route_without_public_api(
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     row = analytics.get_by_service_key(service_key, "u1")
     assert row is not None
+    # 路由记录（analytics 行、enabled）保持存活，这是这条用例本来要测的东西；
+    # 但 _write_deploy_dir 写的 compose 没声明 ports，这次重新部署 blade-agent
+    # 自己就算不出 service_url（不是异步还没回传）——Codex review 指出的真实
+    # bug：这种情况之前会把上一次部署的旧地址悄悄兜底回来，短链代理会继续
+    # 转发到可能已经被回收的旧端口。现在必须显式清空，不能显示一个已经不
+    # 可信的旧地址。
     assert row.enabled is True
-    assert row.service_url == "http://stored.example/"
+    assert row.service_url is None
     items = await service.list_apps(user_id="u1")
     assert items[0]["analytics_app_id"] == str(row.app_id)
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_keeps_stale_url_while_upload_still_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """blade-agent 自己算出了有效的 computed_service_url（compose 有明确单端口），
+    只是这次上传的响应还没回传 service_url（deployments 状态是 "pending"，Blade OS
+    还在异步构建/启动）——这种"还没来得及回传"跟"确实算不出地址"是两回事，前者
+    不该清空旧地址，等状态轮询确认结果之后再决定；只有后者（上一条用例）才该
+    立即清空。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    deploy_dir = workspace / "deploy"
+    deploy_dir.mkdir()
+    (deploy_dir / "docker-compose.yaml").write_text(
+        "services:\n  app:\n    build:\n      context: ..\n    ports:\n"
+        "      - \"25577:3000\"\n",
+        encoding="utf-8",
+    )
+    (deploy_dir / "meta.yaml").write_text("install_required: true\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = "app/app-1"
+    analytics.ensure_app(
+        service_key=service_key,
+        owner_id="u1",
+        service_url="http://stored.example/",
+        status="running",
+        enabled=True,
+    )
+    # 需要一个真正配置了的公开端点，computed_service_url 才会是非 None 值——
+    # 没配公开端点的话现在一律直接放弃（不再有本机网络探测兜底），那样
+    # 就没法把这条用例跟上一条（确实算不出地址，应该立即清空）区分开。
+    monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://192.168.130.55:8020")
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://legacy-agent.example.com")
+    monkeypatch.setattr(
+        service_endpoints_module,
+        "DEFAULT_PUBLIC_ENDPOINTS_PATH",
+        tmp_path / "missing-endpoints.json",
+    )
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
+
+    row = analytics.get_by_service_key(service_key, "u1")
+    assert row is not None
+    assert row.service_url == "http://stored.example/"
 
 
 @pytest.mark.asyncio
@@ -1911,7 +2701,7 @@ async def test_deploy_to_blade_os_preserves_analytics_when_redeploy_upload_fails
     )
 
     with pytest.raises(PublishError, match="上传失败"):
-        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     row = analytics.get_by_service_key(service_key, "u1")
     assert row is not None
@@ -1946,7 +2736,7 @@ async def test_deploy_to_blade_os_leaves_orphan_reservation_on_first_upload_fail
 
     assert analytics.get_by_service_key(service_key, "u1") is None
     with pytest.raises(PublishError, match="上传失败"):
-        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     row = analytics.get_by_service_key(service_key, "u1")
     assert row is not None
@@ -2032,7 +2822,7 @@ async def test_deploy_to_blade_os_skips_analytics_when_archive_has_no_utf8_html(
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     row = analytics.get_by_service_key("app/app-1", "u1")
     assert row is not None
@@ -2085,7 +2875,7 @@ async def test_deploy_to_blade_os_computes_verify_url_when_service_url_ready(
     )
 
     result = await service.deploy_to_blade_os(
-        session_id="s1", user_id="u1", app_name="我的应用", username="tester",
+        session_id="s1", user_id="u1", app_name="我的应用", username="tester", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
     )
 
     assert result.service_url == "http://127.0.0.1:26054/"
@@ -2108,21 +2898,29 @@ async def test_deploy_to_blade_os_persist_failure_does_not_block_upload(
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    def _boom(self, *args, **kwargs):
+    def _boom(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(Path, "write_bytes", _boom)
+    monkeypatch.setattr(app_publish_module, "_write_under_dir_no_symlink_race", _boom)
 
-    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     assert result.archive_path is None  # 落盘失败不影响部署本身
     assert len(blade_os.uploaded) == 1
 
 
 @pytest.mark.asyncio
-async def test_deploy_to_blade_os_requires_deploy_dir(tmp_path: Path) -> None:
+async def test_persist_deploy_archive_rejects_deploy_symlink_escape(tmp_path: Path) -> None:
+    """Codex review 指出（P1，已核实为真实 bug，实测复现过）：参数化流程不再要求
+    deploy/docker-compose.yaml/meta.yaml 预先存在，deploy 完全可能是项目代码自己建的
+    一个指向宿主机其它可写目录的符号链接——mkdir(exist_ok=True) 对已存在的符号链接
+    不报错，write_bytes 会原样跟过去，把归档副本写到 source_dir 之外，跨越
+    租户/主机文件系统边界。"""
     workspace = tmp_path / "workspace"
-    workspace.mkdir()  # 没有 deploy/ 子目录
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (workspace / "deploy").symlink_to(outside, target_is_directory=True)
     service = PublishService(
         engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
         deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
@@ -2130,8 +2928,64 @@ async def test_deploy_to_blade_os_requires_deploy_dir(tmp_path: Path) -> None:
         agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
     )
 
-    with pytest.raises(PublishError, match="deploy/docker-compose.yaml"):
-        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+    result = await service._persist_deploy_archive(workspace, "app/demo", b"archive bytes")
+
+    assert result is None
+    assert not any(outside.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_persist_deploy_archive_rejects_target_file_symlink_escape(tmp_path: Path) -> None:
+    """Codex review 第二轮指出（P1，已核实为真实 bug）：只在写之前 resolve() 校验一次
+    仍是 TOCTOU——检查和真正落盘（mkdir + write_bytes）中间隔着两次独立的调度，
+    项目代码可以在检查通过之后、真正打开文件之前，把归档目标文件本身换成指向
+    source_dir 之外的符号链接。改用 dir_fd + O_NOFOLLOW 逐级打开后，即使目标
+    文件名本身就是一个预先建好的、指向 workspace 之外的符号链接，也必须直接拒绝
+    （ELOOP），不能跟着链接写到别处。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "deploy").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_file = outside / "planted.zip"
+    outside_file.write_bytes(b"pre-existing")
+    target_name = f"{_safe_app_key('app/demo')}.zip"
+    (workspace / "deploy" / target_name).symlink_to(outside_file)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    result = await service._persist_deploy_archive(workspace, "app/demo", b"archive bytes")
+
+    assert result is None
+    assert outside_file.read_bytes() == b"pre-existing"
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_requires_dockerfile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """手写 compose 的旧流程已经去掉，不再要求 deploy/docker-compose.yaml/
+    meta.yaml 预先存在——但 Dockerfile 还是开发者/智能体自己写的，唯一支持
+    的参数化流程照样要求它真的存在，不存在就在打包这一步早失败。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()  # 没有 deploy/ 子目录，自然也没有 deploy/Dockerfile
+    monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(PublishError, match="找不到 Dockerfile"):
+        await service.deploy_to_blade_os(
+            session_id="s1", user_id="u1", app_name="x",
+            compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
+        )
 
 
 @pytest.mark.asyncio
@@ -2146,7 +3000,7 @@ async def test_deploy_to_blade_os_requires_configured_client(tmp_path: Path) -> 
     )
 
     with pytest.raises(PublishError, match="未配置"):
-        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
 @pytest.mark.asyncio
@@ -2228,7 +3082,7 @@ async def test_deploy_to_blade_os_resolves_project_id_from_agent_board_store(
         agent_board_store=store,
     )
 
-    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="我的应用")
+    await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="我的应用", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     assert blade_os.upload_project_ids == ["42"]
 
@@ -2245,7 +3099,7 @@ async def test_deploy_to_blade_os_rejects_other_users_session(tmp_path: Path) ->
     )
 
     with pytest.raises(PublishError, match="无权"):
-        await service.deploy_to_blade_os(session_id="s1", user_id="intruder", app_name="x")
+        await service.deploy_to_blade_os(session_id="s1", user_id="intruder", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
 
 @pytest.mark.asyncio
@@ -2669,6 +3523,41 @@ async def test_get_blade_os_deploy_roundtrip_and_not_found(tmp_path: Path) -> No
 
     logs = await service.get_blade_os_deploy_logs(session_id="s1", user_id="u1")
     assert logs["id"] == "svc-1"
+
+
+@pytest.mark.asyncio
+async def test_get_blade_os_deploy_preserves_url_while_redeploy_is_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex review 指出的真实问题：域名模式下轮询部署状态碰到 Blade OS 汇报
+    pending/空地址时，之前会把上一次部署（可能还在正常服务）的地址从库里清掉，
+    用户在构建期间打开管理页会看到"没有地址"，即便旧版本其实还在跑。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("BLADE_PUBLISHED_APP_DOMAIN", "https://apps.example.com")
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    name = "app/app-1"
+    analytics.ensure_app(
+        service_key=name, owner_id="u1", service_url="http://old.example/",
+        status="running", enabled=True,
+    )
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.deployments[name] = {
+        "id": "svc-1", "status": "pending", "service_url": "", "name": name, "project_id": "1",
+    }
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    await service.get_blade_os_deploy(session_id="s1", user_id="u1")
+
+    refreshed = analytics.get_by_service_key(name, "u1")
+    assert refreshed is not None
+    assert refreshed.service_url == "http://old.example/"
 
 
 @pytest.mark.parametrize(
@@ -3453,7 +4342,7 @@ async def test_deploy_to_blade_os_reuses_existing_row_after_session_changes(
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
-    first = await service1.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+    first = await service1.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
     assert len(blade_os.uploaded) == 1
 
     workspace2 = tmp_path / "workspace2"
@@ -3465,7 +4354,7 @@ async def test_deploy_to_blade_os_reuses_existing_row_after_session_changes(
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
-    second = await service2.deploy_to_blade_os(session_id="s2", user_id="u1", app_name="x")
+    second = await service2.deploy_to_blade_os(session_id="s2", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     assert second.name == first.name  # 落到 blade-os 同一个 name,没有产生新的一行
     assert len(blade_os.uploaded) == 2  # 上传了两次(内容更新),但都是同一个 name
@@ -3502,7 +4391,7 @@ async def test_deploy_to_blade_os_reuses_legacy_named_row_found_by_project_id(
         blade_os_client=blade_os,  # type: ignore[arg-type]
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
-    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+    result = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     assert result.name == legacy_name  # 复用旧行的 name,不是新算出来的确定性 name
     assert blade_os.uploaded[-1][1] == legacy_name  # 上传调用本身也是用旧 name
@@ -3533,8 +4422,8 @@ async def test_deploy_to_blade_os_ignores_app_name_for_identity(
         agent_board_store=project_store,  # type: ignore[arg-type]
     )
 
-    first = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="inspection-ticket")
-    second = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="巡检工单管理")
+    first = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="inspection-ticket", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
+    second = await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="巡检工单管理", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     assert first.name == second.name  # 同一个项目,不管这次叫什么名字都是同一行
     assert len(blade_os.deployments) == 1  # 没有因为改了叫法就多建一行
@@ -3596,7 +4485,7 @@ async def test_deploy_to_blade_os_fails_fast_when_project_lookup_unreachable(tmp
     )
 
     with pytest.raises(BladeOsUnreachableError):
-        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     assert blade_os.uploaded == []  # 没有创建任何记录
 
@@ -3647,7 +4536,7 @@ async def test_deploy_to_blade_os_requires_project_and_makes_no_blade_os_call(tm
     )
 
     with pytest.raises(PublishProjectRequiredError):
-        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x")
+        await service.deploy_to_blade_os(session_id="s1", user_id="u1", app_name="x", compose_params=_DEFAULT_TEST_COMPOSE_PARAMS)
 
     assert blade_os.uploaded == []
 

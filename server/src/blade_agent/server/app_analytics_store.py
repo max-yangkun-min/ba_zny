@@ -23,6 +23,14 @@ _MAX_EVENTS_PER_MINUTE = 1_000
 _APP_ID_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,128}$")
 _SERVICE_KEY_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,200}$")
 
+# ensure_app() 的 service_url 参数专用哨兵——区分"调用方没传这个参数,保持原值
+# 不动"和"调用方显式传了 None,就是要清空它"。默认值不能直接写 None,那样这两种
+# 意图从函数签名上就分不清,`service_url or row.service_url` 这种写法会把
+# "确实该清空"的 None 悄悄兜底回旧值(Codex review 指出的真实问题:mess_mode
+# 下重新部署算不出 service_url 时传 None 想清掉过期地址,实际完全没生效,
+# 短链代理会继续转发到上一次部署的旧端口)。
+_UNSET_SERVICE_URL: Any = object()
+
 # 对外域名 {product_name}-{short_id}.<域名> 里的 short_id：8 位小写 base36，主机名安全、
 # 不暴露内部自增主键。域名标签大小写不敏感，统一小写避免歧义。
 _SHORT_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -118,7 +126,7 @@ class AnalyticsStore:
         name: str = "",
         app_name: str = "",
         session_id: str | None = None,
-        service_url: str | None = None,
+        service_url: str | None = _UNSET_SERVICE_URL,
         status: str = "",
         enabled: bool = True,
     ) -> str:
@@ -149,7 +157,7 @@ class AnalyticsStore:
                     app_name=app_name[:200],
                     name=name[:200],
                     deployment_id=deployment_id,
-                    service_url=service_url,
+                    service_url=None if service_url is _UNSET_SERVICE_URL else service_url,
                     status=status[:64],
                     created_at=now,
                     updated_at=now,
@@ -173,7 +181,7 @@ class AnalyticsStore:
                         short_id=short_id,
                         session_id=session_id or row.session_id,
                         deployment_id=deployment_id or (str(row.deployment_id) if row.deployment_id is not None else None),
-                        service_url=service_url or row.service_url,
+                        service_url=row.service_url if service_url is _UNSET_SERVICE_URL else service_url,
                         status=status[:64] or str(row.status),
                         enabled=enabled,
                         updated_at=now,
@@ -246,7 +254,7 @@ class AnalyticsStore:
         service_key: str,
         owner_id: str,
         deployment_id: str | None = None,
-        service_url: str | None = None,
+        service_url: str | None = _UNSET_SERVICE_URL,
         status: str = "",
         expected_updated_at: str | None = None,
     ) -> bool:
@@ -254,7 +262,13 @@ class AnalyticsStore:
 
         When ``expected_updated_at`` is provided, the update is rejected if a
         concurrent deploy/delete changed the lifecycle row after it was read.
-        """
+
+        ``service_url``：不传（默认哨兵）就保持原值；显式传 ``None`` 就清空——
+        跟 ``ensure_app`` 同一个道理，调用方（状态轮询）确实算出"这次探测不到
+        任何可用地址"时传 None 必须真的生效，不能被 ``service_url or row.service_url``
+        悄悄兜底回旧值，不然应用状态已经变成 running、可实际上短链代理还在转发
+        给上一次部署、可能已经被回收/重新分配的旧端口（Codex review 指出的
+        真实问题）。"""
         service_key = self._validate_service_key(service_key)
         now = _iso(_now())
         with self._sessionmaker() as session:
@@ -273,7 +287,7 @@ class AnalyticsStore:
                 .where(*conditions)
                 .values(
                     deployment_id=deployment_id or row.deployment_id,
-                    service_url=service_url or row.service_url,
+                    service_url=row.service_url if service_url is _UNSET_SERVICE_URL else service_url,
                     status=status[:64] or str(row.status),
                     enabled=bool(row.enabled),
                     updated_at=now,

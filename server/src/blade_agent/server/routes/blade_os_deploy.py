@@ -12,7 +12,7 @@ import logging
 import random
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from blade_agent.host.deploy.manager import DEPLOY_PORT_END, DEPLOY_PORT_START, _is_port_available
 from blade_agent.host.llm.config import EngineConfig
@@ -22,6 +22,7 @@ from blade_agent.services.app_publish import (
     BladeOsDeployNotFoundError,
     BladeOsUnreachableError,
     BladeOsUpstreamError,
+    DeployComposeParams,
     PublishError,
     PublishProjectRequiredError,
     PublishService,
@@ -31,6 +32,40 @@ router = APIRouter(prefix="/api/deploy-to-os", tags=["deploy-to-os"])
 logger = logging.getLogger(__name__)
 
 _ACTIONS = {"stop", "start", "retry"}
+
+
+class ComposeParams(BaseModel):
+    """blade-cli 参数化上线用的结构化输入(见 DeployComposeParams)——deploy
+    skill 不再手写 docker-compose.yaml/meta.yaml,改成把这几个字段随
+    /api/deploy-to-os 一起提交,由服务端在打包时现生成这两个文件。
+
+    container_port/host_port 用 StrictInt 而不是普通 int:Python 里 bool 是
+    int 的子类,Pydantic 非严格模式的 int 字段会把 True/False 悄悄转成 1/0,
+    等传到 DeployComposeParams.__post_init__ 时已经是普通 int,那里专门写的
+    isinstance(port, bool) 校验永远看不到 bool 值,直接连 REST 打进来的畸形
+    请求会用端口 1 生成一次部署,而不是被拒绝（Codex review 指出的真实
+    问题)。"""
+
+    container_port: StrictInt
+    host_port: StrictInt
+    build_context: str = ".."
+    dockerfile: str = "deploy/Dockerfile"
+    command: str | None = None
+    environment: dict[str, str] = {}
+    persist_container_path: str | None = None
+    health_check_path: str = "/"
+
+    def to_params(self) -> DeployComposeParams:
+        return DeployComposeParams(
+            container_port=self.container_port,
+            host_port=self.host_port,
+            build_context=self.build_context,
+            dockerfile=self.dockerfile,
+            command=self.command,
+            environment=dict(self.environment),
+            persist_container_path=self.persist_container_path,
+            health_check_path=self.health_check_path,
+        )
 
 
 class DeployToOSRequest(BaseModel):
@@ -49,6 +84,10 @@ class DeployToOSRequest(BaseModel):
     # 对外访问域名里的英文短名。只影响 app-{name}-{short_id}.<domain> 的装饰段,
     # 不影响中文展示名(title)。
     url_name: str | None = None
+    # 必填:唯一支持的上线路径,不采信项目目录里可能存在的
+    # deploy/docker-compose.yaml/meta.yaml,服务端现生成。手写 compose 的旧流程
+    # 已经彻底去掉,不再是"可选,不给就退回旧流程"。
+    compose: ComposeParams
 
 
 class ChangeIconRequest(BaseModel):
@@ -98,6 +137,7 @@ async def deploy_to_os(
             icon_name=body.icon_name,
             icon_background=body.icon_background,
             url_name=body.url_name,
+            compose_params=body.compose.to_params(),
         )
     except PublishError as exc:
         raise _http_error(exc) from exc

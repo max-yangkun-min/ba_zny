@@ -80,6 +80,36 @@ def test_short_id_is_stable_across_redeploys(tmp_path: Path) -> None:
     assert second.short_id == first.short_id
 
 
+def test_ensure_app_omitting_service_url_keeps_existing_value(tmp_path: Path) -> None:
+    """不传 service_url 时保持原值不动——比如只想刷新 status/enabled，不该
+    连带把已经算好的地址清空。"""
+    _client(tmp_path)
+    store = get_analytics_store()
+    store.ensure_app(
+        service_key="app/blade-app-demo", owner_id="owner", service_url="http://127.0.0.1:25010/",
+    )
+    store.ensure_app(service_key="app/blade-app-demo", owner_id="owner", status="running")
+    row = store.get_by_service_key("app/blade-app-demo", "owner")
+    assert row is not None
+    assert row.service_url == "http://127.0.0.1:25010/"
+
+
+def test_ensure_app_explicit_none_clears_service_url(tmp_path: Path) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：之前 service_url 参数是
+    ``service_url or row.service_url``，显式传 None（比如 mess_mode 下重新
+    部署算不出地址，想清掉上一次的旧地址）会被悄悄兜底回旧值——短链代理会
+    继续转发到上一次部署、可能已经被别的进程占用的旧端口。"""
+    _client(tmp_path)
+    store = get_analytics_store()
+    store.ensure_app(
+        service_key="app/blade-app-demo", owner_id="owner", service_url="http://127.0.0.1:25010/",
+    )
+    store.ensure_app(service_key="app/blade-app-demo", owner_id="owner", service_url=None)
+    row = store.get_by_service_key("app/blade-app-demo", "owner")
+    assert row is not None
+    assert row.service_url is None
+
+
 def test_get_app_by_short_id_only_returns_live_apps(tmp_path: Path) -> None:
     _client(tmp_path)
     store = get_analytics_store()

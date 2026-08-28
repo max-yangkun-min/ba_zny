@@ -95,6 +95,12 @@ metadata:
    export default defineConfig({
      server: {
        proxy: {
+         // 同时接了 intelligent-app/connect-blade-agent-frontend skill 的 SDK 登录
+         // 跳转时必须加这条、且排在下面通用 "/api" 规则前面：SDK 弹窗打开的是
+         // <BA_URL>/api/auth/sdk/authorize，也落在 "/api" 前缀下，不单独转发的话
+         // 会被下面这条通用规则接住转给 PocketBase——PocketBase 对这个路径一无
+         // 所知，授权弹窗表现为空白页/404。没接这个 skill 就不用加。
+         "/api/auth": { target: process.env.BLADE_API_URL, changeOrigin: true },
          "/api": { target: `http://127.0.0.1:${pbPort}`, changeOrigin: true, ws: true },
          "/_":   { target: `http://127.0.0.1:${pbPort}`, changeOrigin: true },
        },
@@ -116,12 +122,16 @@ metadata:
      `200 + 空集`，create 不命中通常为 400，view/update/delete 不命中通常为 404。
    - schema、rule 或角色变化后重跑；`blade db audit` 和完整权限矩阵都通过，才可交付或发布。
 
-5. **发布**：**先把前端构建进 `pb_public`**（`vite build --outDir pb_public`）。项目如果是从软件工厂
-   起步骨架起步的，`deploy/` 下的 `Dockerfile`/`docker-compose.yaml`/`meta.yaml`/`entrypoint.sh`
+5. **发布**：**先把前端构建进 `pb_public`**（`vite build --outDir pb_public`）。跟 deploy skill
+   「标准流程」一致，走参数化流程——`docker-compose.yaml`/`meta.yaml` 不用手写也不用管，哪怕
+   软件工厂起步骨架带出来这两个文件，也不用替换里面的占位符（参数化流程不采信它们，会被
+   直接覆盖生成）。项目如果是从软件工厂起步骨架起步的，`deploy/Dockerfile`/`entrypoint.sh`
    已经按下面这套 PocketBase 单容器规范预置好了（含超管账号随机密码认领，见下面「默认单容器」），
-   不用重新生成——只需要把 `Dockerfile` 里的 `__SANDBOX_IMAGE__` 换成 `blade app deploy sandbox-image`
-   的返回值，`docker-compose.yaml`/`meta.yaml` 里的 `__HOST_PORT__` 换成 `blade app deploy pick-port`
-   的返回值，`meta.yaml` 里的 `__SERVICE_HOST__` 换成真实可访问地址，再 `blade app deploy up`。目录里
+   只需要把 `Dockerfile` 里的 `__SANDBOX_IMAGE__` 换成 `blade app deploy sandbox-image` 的
+   返回值；其余按 deploy skill「触发部署」一节走 `blade app deploy up`：`--container-port`
+   传容器内监听端口、`--host-port` 传 `blade app deploy pick-port` 的返回值、`--persist-path
+   /app/pb_data` 挂持久卷（跟骨架 compose 原来声明的卷名一致，不会因为切换流程丢失已有数据），
+   **不要传 `--command`**（见下面「默认单容器」，让 `entrypoint.sh` 自己接管启动逻辑）。目录里
    没有这几个文件（从零起步、或用户指定了其他技术栈）时，才按 `deploy` skill 的标准流程从头
    生成——具体步骤见 deploy skill，这里只写 PocketBase 特有的部分。
 
@@ -129,8 +139,9 @@ metadata:
 
    **PocketBase 自己同时对外提供前端静态文件和业务 API，一个容器、一个进程就够**：容器内启动命令用
    `pocketbase serve --http=0.0.0.0:<容器内端口> --publicDir=/app/pb_public --indexFallback --dir=/app/pb_data`，
-   `deploy/docker-compose.yaml` 的 `ports` 直接把这个端口映射对外。`--publicDir` 托管前端产物，
-   `--indexFallback` 保证 SPA 路由可用，前端和 API 天然同源同端口。
+   这个容器内端口就是上面「发布」第 5 步传给 `--container-port` 的那个值，由参数化流程直接映射
+   对外，不用手写 `docker-compose.yaml` 的 `ports`。`--publicDir` 托管前端产物，`--indexFallback`
+   保证 SPA 路由可用，前端和 API 天然同源同端口。
 
    **不要为了"用反向代理挡住 `/_/`、`_superusers` 等管理面"而引入 nginx/独立反代容器或多容器 compose——这条路在当前平台走不通，不要重新纠结**：沙盒镜像不带 nginx，Dockerfile 里临时装 nginx 需要联网，离线沙盒里基本装不上；就算装上，也没有平台侧现成的多进程 supervisor 模板去可靠编排"反代+PocketBase"两个进程。反复来回在"单容器直接暴露管理面"和"多容器上反代"之间摇摆本身就是浪费——按下面的方式接受单容器、把风险收敛在密码强度上即可。
 
@@ -145,13 +156,14 @@ metadata:
    唯一验证可行、也是默认可接受的权衡；如果应用的业务数据本身高度敏感（比如真实医疗、财务数据），
    管理端跟着业务 API 一起暴露是否可接受，要跟用户明确后再定，不要自己默默拍板。
 
-   `deploy/docker-compose.yaml` 用 `volumes` 声明 `pb_data` 为持久卷；**不用你手动处理排除**——`pb_data`（含 backups）和 `.pb`（本地实例元信息、超管凭据）不读 `.dockerignore`（那只影响本地手动 `docker build`），`blade app deploy up` 打包上传给 blade-os 走的是另一条归档路径，平台侧已经把这两个目录列进强制排除名单，不会带进部署归档。
+   `/app/pb_data` 由上面「发布」第 5 步的 `--persist-path` 挂成持久卷（不用手写 `docker-compose.yaml` 的 `volumes`）；**不用你手动处理排除**——`pb_data`（含 backups）和 `.pb`（本地实例元信息、超管凭据）不读 `.dockerignore`（那只影响本地手动 `docker build`），`blade app deploy up` 打包上传给 blade-os 走的是另一条归档路径，平台侧已经把这两个目录列进强制排除名单，不会带进部署归档。
    > **发布前必查:前端别把 `pb_public` 留空。** 开发期前端跑在 Vite dev server,发布必须 `vite build` 到 `pb_public`,否则线上没有前端。
 
-   **除了 PocketBase 还需要一个自建后端时**（比如独立的 API 网关/Python 服务）：**只要这个服务需要被浏览器或外部直接访问，就必须和 PocketBase 一样监听 `0.0.0.0:<它自己的容器内端口>`，并在 `deploy/docker-compose.yaml` 的 `ports` 里单独声明一条映射对外**——绑在 `127.0.0.1`/loopback 的进程收不到 Docker 映射端口转进来的流量，这是两回事，别混。优先让它和 PocketBase 在同一个容器里跑成两个进程（入口脚本 + `tini`/`dumb-init` 当 PID1，转发 SIGTERM，任一关键进程死则容器退出），只有真正意义上的内部协作进程（外部/浏览器永远不会直接访问，比如只被 PocketBase `pb_hooks` 内部调用的辅助服务）才用 loopback。确实需要独立扩缩容、替换或技术栈隔离、绕不开要拆容器时，才按 deploy skill 的多 Dockerfile/多 service 写法来，但同样不要引入 nginx 当路由层。
-   > **平台目前只托管一个 `service_url`**：`deploy/meta.yaml` 的健康检查、桌面图标、应用市场可见性只认 PocketBase 这一个地址；自建服务哪怕单独映射了端口、能被访问到，也不受 Blade OS 的探活/图标覆盖，是"能连上但平台不管"的状态，这层限制要跟用户说清楚。
+   **除了 PocketBase 还需要一个自建后端时**（比如独立的 API 网关/Python 服务）：跟 deploy skill 的规则一致——**平台目前只支持发布一个对外访问入口**（`service_url`/`public_url` 是单个字段，发布域名代理也只转发一个端口），"需要被浏览器直接访问"的容器/端口只能有一个。**默认做法是让自建后端只监听 `127.0.0.1`（不在 `docker-compose.yaml` 的 `ports` 里单独声明映射），跟 PocketBase 在同一个容器里跑成两个进程**（入口脚本用纯 shell 拉起两个进程、转发 SIGTERM、任一进程退出就跟着退出，写法见 deploy skill「平台目前只支持发布一个"对外访问入口"」一节的示例脚本——**不要用 `tini`/`dumb-init`，沙盒镜像里没装**）。PocketBase 继续对外监听自己那一个端口，但 PocketBase **不会自动把某个路径转发给同容器里的另一个进程**，浏览器请求光靠"同一个容器""同一个端口"这两点凑不出真实的路由——需要在 `pb_hooks/` 下用 `routerAdd` 给自建后端要用的路径前缀（比如 `/custom-api/`）注册一条自定义路由，handler 里用 `$http.send` 转发到 `127.0.0.1:<自建后端端口>` 对应路径、再把状态码和响应体原样传回浏览器，这样浏览器发到 PocketBase 端口的请求才能真正落到自建后端；不要假设"同容器就自动同源可达"。不要给自建后端单独开一条对外端口映射：单独映射出去的端口，从这个应用真正对外的访问地址（域名/应用市场链接）根本连不到，只有直接拿到部署主机的内网地址才连得上，普通终端用户走不到这条路，跟"能连上但平台不管"完全是两回事——那个端口按现在的部署拓扑压根就没有对外通路。
 
-   **对外地址**：PocketBase 自己的业务 API 用同源相对路径或 `location.origin`；如果确实起了独立的自建后端，它是**另一个端口、不同源**，前端引用它时用 `` `${location.protocol}//${location.hostname}:<自建服务对外端口>` `` 这种基于当前访问地址派生的写法，不要写死宿主机 IP——写死了换机器/换域名照样连不上。同一应用里，属于 PocketBase 的地址和属于自建服务的地址不要混着写。
+   真的绕不开要给自建后端一个独立公网端口（比如体量大需要单独扩缩容、技术栈必须完全隔离）时，**当前平台没有支持这个的机制**——只支持单容器、一个对外入口，不存在"多 Dockerfile/多 service"这条路（那条手写 compose 的旧流程已经去掉）。如实把这个限制讲给用户，不要试图绕过去，也不要自己默默拍板当成能做。
+
+   **对外地址**：PocketBase 自己的业务 API、以及走默认做法（同容器内转发）的自建后端，都用同源相对路径或 `location.origin`，不要各写各的源——当前平台不支持给自建后端单独开一个独立公网端口，不会出现需要写死端口的场景。
 
 ## API 与鉴权
 

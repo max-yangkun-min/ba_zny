@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import ssl
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import httpx
@@ -39,12 +40,23 @@ router = APIRouter(tags=["session-port-proxy"])
 _PROXY_HOST = os.environ.get("BLADE_SANDBOX_PORT_PROXY_HOST", "127.0.0.1")
 _TIMEOUT = httpx.Timeout(connect=5.0, read=None, write=30.0, pool=5.0)
 _LIMITS = httpx.Limits(max_connections=512, max_keepalive_connections=128)
+# 这个 client 只连 _PROXY_HOST（loopback/内网代理目标，见 _target_url），从不用于
+# 真正对外的请求——即使上游用 https（health_check 声明过），证书也是签给应用
+# 真实域名的，拿它去验证 127.0.0.1 这个连接目标必然主机名不匹配，握手直接失败
+# （Codex review 指出的真实问题）。跳过证书校验对这条内部 loopback 链路是安全的：
+# 风险模型是"进程内到同宿主机另一个端口"，不是"经公网连未知服务器"。
 _client = httpx.AsyncClient(
     timeout=_TIMEOUT,
     limits=_LIMITS,
     follow_redirects=False,
     trust_env=False,
+    verify=False,
 )
+# websockets.connect() 走 wss 时同理，需要显式给一个不校验证书的 SSLContext，
+# 不给的话它会用默认上下文（校验主机名/证书链），对 loopback 目标同样会失败。
+_INSECURE_WSS_CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+_INSECURE_WSS_CONTEXT.check_hostname = False
+_INSECURE_WSS_CONTEXT.verify_mode = ssl.CERT_NONE
 _AUTH_QUERY_KEYS = frozenset({"token"})
 _PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
@@ -72,13 +84,23 @@ def _strip_auth_query(raw_query: str) -> str:
     return urlencode(kept, doseq=True)
 
 
-def _target_url(port: int, path: str, raw_query: str) -> str:
+def _target_url(port: int, path: str, raw_query: str, *, scheme: str = "http") -> str:
+    """沙盒开发端口没有 scheme 概念,一律用默认的 http；已发布应用的端口是否走
+    https 由 service_url 里存的 scheme 决定(同一台机器上的容器如果自己内部
+    终止了 TLS,拿明文 http 去连会直接握手失败),调用方从 service_url 解析出
+    scheme 后传进来,不能在这里写死。"""
     target_path = "/" + path.lstrip("/")
     query = _strip_auth_query(raw_query)
-    url = f"http://{_PROXY_HOST}:{port}{target_path}"
+    url = f"{scheme}://{_PROXY_HOST}:{port}{target_path}"
     if query:
         url = f"{url}?{query}"
     return url
+
+
+def _as_websocket_url(url: str) -> str:
+    if url.startswith("https://"):
+        return "wss://" + url[len("https://") :]
+    return "ws://" + url[len("http://") :]
 
 
 def _require_owned_sandbox_port(
@@ -97,9 +119,12 @@ def _require_owned_sandbox_port(
         raise HTTPException(403, "端口不属于当前会话用户的沙盒")
 
 
-def _port_from_service_url(service_url: str) -> int | None:
-    """从已发布应用记录的 ``service_url``(形如 ``http://127.0.0.1:<port>/``)反解宿主端口。
-    该地址是发布时写死的 loopback 地址,已发布容器跟 server 同宿主机,直接连这个端口即可。"""
+def _scheme_and_port_from_service_url(service_url: str) -> tuple[str, int] | None:
+    """从已发布应用记录的 ``service_url``(形如 ``http://127.0.0.1:<port>/``)反解
+    scheme 和宿主端口。该地址是发布时写死的 loopback 地址,已发布容器跟 server
+    同宿主机,直接连这个端口即可——但 scheme 不能一并丢弃硬编码成 http:
+    健康检查声明过 https 的应用,容器内部就是只认 TLS 的,拿明文 http 去连会直接
+    握手失败(502),必须原样带着 service_url 里算出来的 scheme 一起转发。"""
     try:
         parsed = urlsplit(service_url)
     except ValueError:
@@ -107,11 +132,13 @@ def _port_from_service_url(service_url: str) -> int | None:
     port = parsed.port
     if port is None or not 1 <= port <= 65535:
         return None
-    return port
+    scheme = parsed.scheme or "http"
+    return scheme, port
 
 
-async def _resolve_published_port(label: str) -> int:
-    """把对外域名 ``{product_name}-{short_id}.<域名>`` 的最左标签解析成已发布应用的宿主端口。
+async def _resolve_published_target(label: str) -> tuple[str, int]:
+    """把对外域名 ``{product_name}-{short_id}.<域名>`` 的最左标签解析成已发布应用的
+    scheme + 宿主端口。
 
     只按 short_id 路由——short_id 是最后一个 ``-`` 段(product_name 只是装饰前缀,可含
     连字符/中文转写/为空,都不影响命中)。查不到在线应用或地址不可用时抛 HTTP 错误。
@@ -123,10 +150,10 @@ async def _resolve_published_port(label: str) -> int:
     app = await get_publish_service().get_published_app_for_proxy(short_id)
     if app is None:
         raise HTTPException(404, "应用不存在或已下线")
-    port = _port_from_service_url(app.get("service_url") or "")
-    if port is None:
+    resolved = _scheme_and_port_from_service_url(app.get("service_url") or "")
+    if resolved is None:
         raise HTTPException(502, "应用地址暂不可用")
-    return port
+    return resolved
 
 
 # --------------------------------------------------------------------------
@@ -354,10 +381,11 @@ async def _forward_http(
     port: int,
     path: str,
     *,
+    scheme: str = "http",
     preserve_public_host: bool = False,
 ) -> Response:
     """把请求流式反代到本机 ``port``。上游端口的归属/存在性由调用方先校验。"""
-    target = _target_url(port, path, request.url.query)
+    target = _target_url(port, path, request.url.query, scheme=scheme)
     content = request.stream() if _request_has_body(request) else None
     try:
         req = _client.build_request(
@@ -454,7 +482,7 @@ async def _proxy_websocket(
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
         return
-    target = _target_url(port, path, websocket.url.query).replace("http://", "ws://", 1)
+    target = _as_websocket_url(_target_url(port, path, websocket.url.query))
     await websocket.accept()
     try:
         async with websockets.connect(
@@ -462,6 +490,7 @@ async def _proxy_websocket(
             max_size=None,
             open_timeout=10,
             additional_headers=_websocket_headers(websocket),
+            ssl=_INSECURE_WSS_CONTEXT if target.startswith("wss://") else None,
         ) as upstream:
             await _pump_websocket(websocket, upstream)
     except (OSError, websockets.WebSocketException) as exc:
@@ -520,7 +549,7 @@ async def _safe_close(websocket: WebSocket, code: int, reason: str) -> None:
 # --------------------------------------------------------------------------
 # 已发布应用域名代理：{product_name}-{short_id}.<域名> → nginx → /app-proxy/{label}
 # 沙盒开发端口(/proxy/...)是会话私有、按端口归属校验;这里是「已发布应用」,按 short_id
-# 查发布信息反解宿主端口再转发,一期任意登录用户可访问(见 _resolve_published_port)。
+# 查发布信息反解 scheme + 宿主端口再转发,一期任意登录用户可访问(见 _resolve_published_target)。
 # --------------------------------------------------------------------------
 
 
@@ -529,7 +558,7 @@ async def _proxy_published_app(request: Request, label: str, path: str) -> Respo
     if challenge is not None:
         return challenge
     try:
-        port = await _resolve_published_port(label)
+        scheme, port = await _resolve_published_target(label)
     except HTTPException as exc:
         if not _wants_html(request):
             raise
@@ -546,7 +575,7 @@ async def _proxy_published_app(request: Request, label: str, path: str) -> Respo
             "应用暂时无法访问",
             "可能是服务未启动或异常退出。请让智能体进行排查或重启后再访问。",
         )
-    return await _forward_http(request, port, path, preserve_public_host=True)
+    return await _forward_http(request, port, path, scheme=scheme, preserve_public_host=True)
 
 
 @router.api_route("/app-proxy/{label}", methods=_PROXY_METHODS)
@@ -583,11 +612,11 @@ async def _proxy_published_app_websocket(
 ) -> None:
     try:
         await authenticate_request(websocket)  # type: ignore[arg-type]
-        port = await _resolve_published_port(label)
+        scheme, port = await _resolve_published_target(label)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
         return
-    target = _target_url(port, path, websocket.url.query).replace("http://", "ws://", 1)
+    target = _as_websocket_url(_target_url(port, path, websocket.url.query, scheme=scheme))
     await websocket.accept()
     try:
         async with websockets.connect(
@@ -595,6 +624,7 @@ async def _proxy_published_app_websocket(
             max_size=None,
             open_timeout=10,
             additional_headers=_websocket_headers(websocket),
+            ssl=_INSECURE_WSS_CONTEXT if target.startswith("wss://") else None,
         ) as upstream:
             await _pump_websocket(websocket, upstream)
     except (OSError, websockets.WebSocketException) as exc:

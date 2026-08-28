@@ -73,11 +73,15 @@ def test_pocketbase_skill_keeps_data_and_admin_routes_out_of_public_deploy() -> 
     # Codex review 在 #1642 指出的真实问题，不要回归）。
     assert "平台侧已经把这两个目录列进强制排除名单" in content
     assert "`.dockerignore` 排除 `pb_data/` 和 `.pb/`" not in content
-    # 自建后端需要被外部访问时必须监听 0.0.0.0 并单独映射端口，不能只留 loopback——
-    # 旧文案让它"只监听容器内地址"却又要求各自 ports 映射，自相矛盾（同样是
-    # Codex review 指出的问题）。
-    assert "就必须和 PocketBase 一样监听 `0.0.0.0" in content
+    # 平台只支持发布一个对外访问入口（deploy/SKILL.md 同一条规则），自建后端默认
+    # 只监听 loopback、跟 PocketBase 同容器转发，不单独声明 ports 映射——单独映射出去
+    # 的端口，从应用真正对外的地址（域名/应用市场链接）根本连不到，不是"能连上但
+    # 平台不管"（Codex review 两轮指出的问题：先是要求单独映射端口跟"单入口"规则
+    # 冲突，之后又发现旧文案让它"只监听容器内地址"却又要求各自 ports 映射、自相
+    # 矛盾——现在的写法是"只监听 loopback 且不声明端口映射"，两者不再同时出现）。
+    assert "只监听 `127.0.0.1`（不在 `docker-compose.yaml` 的 `ports` 里单独声明映射）" in content
     assert "自建服务只监听容器内地址" not in content
+    assert "只要这个服务需要被浏览器或外部直接访问，就必须和 PocketBase 一样监听 `0.0.0.0" not in content
     assert "`_superusers`" in content
     # 旧的"必须 nginx 反代拦截管理端 + 平台提供正式模板前不许部署"要求已废弃：
     # 沙盒镜像不带 nginx，这条路线走不通，不要回归。
@@ -109,6 +113,22 @@ def test_pocketbase_skill_keeps_data_and_admin_routes_out_of_public_deploy() -> 
         in dockerfile
     )
     assert "/opt/blade/offline-npm" in dockerfile
+
+
+def test_pocketbase_skill_vite_proxy_example_does_not_swallow_blade_agent_sdk_auth() -> None:
+    """issue #1974：pocketbase skill 给的 Vite 代理示例把整个 /api 前缀都转发给
+    PocketBase，而 intelligent-app/connect-blade-agent-frontend skill 的 SDK 登录
+    跳转用绝对路径 <BA_URL>/api/auth/sdk/authorize 打开授权弹窗，同样落在 /api
+    前缀下——两者在这一层撞车，同时接了两个 skill 的应用会遇到授权弹窗被
+    PocketBase 吞掉（表现为空白页/404）。示例必须补一条更具体的 /api/auth
+    规则、排在通用 /api 规则前面转发给 blade-agent 自己。"""
+    content = (APP_DEV / "skills/pocketbase/SKILL.md").read_text(encoding="utf-8")
+
+    auth_idx = content.index('"/api/auth"')
+    generic_idx = content.index('"/api":')
+    assert auth_idx < generic_idx, "/api/auth 代理规则必须排在通用 /api 规则前面"
+    assert "process.env.BLADE_API_URL" in content
+    assert "SDK 登录" in content
 
 
 def test_start_app_ships_a_default_gitignore_and_tells_the_agent_to_copy_it() -> None:

@@ -15,10 +15,11 @@ import time
 import uuid
 import zipfile
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -187,6 +188,146 @@ class BladeOsDeployResult:
     # 出现在"项目文件"面板里，可以自己下载去手动部署；项目本身被删除时随之一起删除，
     # 不需要单独清理。写入失败时为 None，不影响本次部署本身。
     archive_path: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DeployComposeParams:
+    """blade-cli 参数化上线用的结构化输入——开发者/智能体不用手写
+    ``deploy/docker-compose.yaml``/``deploy/meta.yaml``，服务端在打包这一刻
+    根据这几个字段直接生成，磁盘上这两个文件（如果还存在）一律不采信。
+
+    ``container_port``/``host_port``：容器内进程实际监听的端口 / 要发布到
+    宿主机的端口（后者一般是 ``blade app deploy pick-port`` 现测出来的真实
+    空闲端口）。``build_context``/``dockerfile``：跟手写 compose 时的语义
+    完全一致，``Dockerfile`` 本身还是开发者/智能体自己写，这里只是告诉生成器
+    去哪找。``persist_container_path`` 给了就自动挂一个具名卷（不采信、也不
+    提供指定宿主机路径的选项——见 report.html 问题二对 volumes 字段的分析），
+    必须是容器内的绝对路径（docker volumes 挂载目标本身的语义要求）。
+    """
+
+    container_port: int
+    host_port: int
+    build_context: str = ".."
+    dockerfile: str = "deploy/Dockerfile"
+    command: str | None = None
+    environment: dict[str, str] = field(default_factory=dict)
+    persist_container_path: str | None = None
+    health_check_path: str = "/"
+
+    def __post_init__(self) -> None:
+        # 走 blade-cli 正常流程时端口早在 pick-port 那一步就是合法值，这里的
+        # 校验是防调用方绕过 CLI 直接打 API、塞非法端口进来——跟 volumes/
+        # container_name/network_mode 那几个字段同一类"服务端不能只信客户端"
+        # 的边界，不是给正常路径挡错。
+        for label, port in (("container_port", self.container_port), ("host_port", self.host_port)):
+            if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+                raise PublishError(f"{label} 不是合法端口号: {port!r}")
+        if not self.dockerfile or "\x00" in self.dockerfile:
+            raise PublishError("dockerfile 路径不合法")
+        # build_context/dockerfile 必须是相对路径：它们最终要在这份归档打包上传
+        # 之后、在 blade-os 那台机器上被 docker 解析，那时候沙盒本地的绝对路径
+        # 早就不存在了。绝对路径还有另一个更隐蔽的坑——Path 的 / 运算符对绝对
+        # 路径右操作数会直接丢弃左边（``compose_dir / "/abs/path"`` 等于
+        # ``Path("/abs/path")``），_build_blade_os_archive 里基于 build_context
+        # 解析 dockerfile 位置的包含性校验会被绕过：一个恰好落在项目目录内的
+        # 绝对路径能通过校验，但写进 compose 文件的还是这个绝对路径本身，一样
+        # 在 blade-os 那边找不到（Codex review 指出的真实问题，不是靠"凑巧在
+        # 项目目录内所以校验能过"就代表这个值真的能用）。
+        for label, value in (("build_context", self.build_context), ("dockerfile", self.dockerfile)):
+            if Path(value).is_absolute():
+                raise PublishError(f"{label} 必须是相对路径，不能是绝对路径：{value!r}")
+        # persist_container_path 反过来必须是绝对路径——它是 docker volumes 挂载的
+        # 容器内目标路径，docker 语义要求这一侧必须是绝对路径，相对路径
+        # （比如 "data"）能通过这里的校验、也能生成语法合法的 compose，但
+        # 只会在 blade-os 真正创建容器那一步才报错（Codex review 指出的真实问题）。
+        if self.persist_container_path is not None and not self.persist_container_path.startswith("/"):
+            raise PublishError(
+                f"persist_container_path 必须是容器内的绝对路径：{self.persist_container_path!r}",
+            )
+        # health_check_path 跟 _service_url_for() 拼 service_url 时用的是同一套
+        # "补前导斜杠"规则——两处都从这个字段派生 URL（_render_meta_dict 生成
+        # 健康检查目标、deploy_to_blade_os 拼 service_url），必须在唯一入口
+        # （这里）统一归一化，不能各自实现一遍、算出两个不一致的路径。
+        # frozen dataclass 不能直接赋值，用 object.__setattr__。
+        if self.health_check_path and not self.health_check_path.startswith("/"):
+            object.__setattr__(self, "health_check_path", f"/{self.health_check_path}")
+
+
+def _escape_compose_dollar(value: str) -> str:
+    """docker compose 对 YAML 里的字符串标量做 ``${VAR}``/``$VAR`` 插值替换
+    （读取 host 的环境变量/.env），字面 ``$`` 要写成 ``$$`` 才能保留原样——不转义
+    的话，一个恰好含 ``$`` 的启动命令或环境变量值（比如随机生成的密码里带
+    ``$``）会被 compose 在部署主机上悄悄替换掉，应用收到的实际值就不是调用方
+    传进来的那个了。"""
+    return value.replace("$", "$$")
+
+
+def _persist_volume_name(container_path: str) -> str:
+    """docker volume 名字派生自挂载路径的最后一段（比如 ``/app/pb_data`` ->
+    ``pb_data``），不写死成固定的 ``data``——同一个应用先后经过手写 compose 和
+    参数化流程（或者反过来）时，只要两边容器内挂载路径一致，卷名也必须一致，
+    不然 docker 会当成完全不同的两个卷：旧卷（记录、上传文件、超管凭据等真实
+    数据）在切换的那一次直接失联，新卷从空白开始，表现为"数据全部丢失"
+    （Codex review 指出的真实问题：PocketBase 骨架的手写 compose 声明的卷名是
+    ``pb_data``，参数化流程之前固定生成 ``data``，跟骨架已经在跑的项目对不上）。
+    最后一段不是合法卷名字符（比如就是根路径 ``/``）时退回 ``data``。"""
+    name = container_path.rstrip("/").rsplit("/", 1)[-1]
+    safe = re.sub(r"[^a-zA-Z0-9_.-]", "-", name).strip("-_.")
+    return safe or "data"
+
+
+def _render_compose_yaml(params: DeployComposeParams) -> str:
+    # 字面 $ 转义要统一套在每一个写进 compose 文件的调用方结构化字符串值上
+    # （command/environment 之外，build_context/dockerfile/持久化路径同样是
+    # compose 会做 ${VAR} 插值解析的字符串标量），不能只挑几个字段做，漏一个
+    # 都是同一类"部署主机悄悄替换调用方的值"的问题。
+    service: dict[str, Any] = {
+        "build": {
+            "context": _escape_compose_dollar(params.build_context),
+            "dockerfile": _escape_compose_dollar(params.dockerfile),
+        },
+        "ports": [f"{params.host_port}:{params.container_port}"],
+        "restart": "unless-stopped",
+    }
+    if params.command:
+        service["command"] = _escape_compose_dollar(params.command)
+    if params.environment:
+        service["environment"] = {
+            k: _escape_compose_dollar(v) for k, v in params.environment.items()
+        }
+    compose: dict[str, Any] = {"services": {"app": service}}
+    if params.persist_container_path:
+        # 长格式（type/source/target 分开的字段）而不是短格式字符串拼接
+        # （"volume_name:path"）：短格式用冒号分隔卷名/路径/访问模式三段，
+        # 挂载路径本身如果带冒号（比如 "/app/data:ro"，一个合法的绝对路径）
+        # 会被 compose 解析成三段，路径和访问模式全部算错（Codex review
+        # 指出的真实问题）。长格式的 target 字段是不做冒号分段的纯字符串，
+        # 没有这个歧义。
+        volume_name = _persist_volume_name(params.persist_container_path)
+        service["volumes"] = [
+            {
+                "type": "volume",
+                "source": volume_name,
+                "target": _escape_compose_dollar(params.persist_container_path),
+            },
+        ]
+        compose["volumes"] = {volume_name: {}}
+    return yaml.safe_dump(compose, allow_unicode=True, sort_keys=False)
+
+
+def _render_meta_dict(params: DeployComposeParams) -> dict[str, Any]:
+    return {
+        "install_required": True,
+        "health_check": {
+            "type": "http",
+            "target": f"http://127.0.0.1:{params.host_port}{params.health_check_path}",
+            "expected_status": 200,
+            "interval_seconds": 10,
+            "timeout_seconds": 3,
+            "retries": 3,
+            "start_period_seconds": 15,
+        },
+    }
 
 
 def _normalize_public_url_name(url_name: str | None) -> str | None:
@@ -372,6 +513,76 @@ def _matches_any(relative: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatch(relative, pattern) for pattern in patterns)
 
 
+def _bind_directory_reachable(root: Path, path: Path) -> bool:
+    """判断 ``path``（字面路径，不能先 ``resolve()``）自己是不是一个会被
+    ``_iter_archive_entries`` 跳过的目录符号链接——node_modules 之外的目录
+    符号链接维持原来 ``rglob`` 的行为不跟进。不是符号链接、或者是 node_modules
+    下的目录符号链接、或者是文件符号链接（archiver 对文件符号链接总是跟进，
+    不受这条规则限制），都算"可达"。"""
+    if not path.is_symlink():
+        return True
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    if not resolved.is_dir():
+        return True
+    try:
+        under_node_modules = "node_modules" in path.relative_to(root).parts
+    except ValueError:
+        under_node_modules = False
+    return under_node_modules
+
+
+def _path_reachable_in_archive(root: Path, base: Path, relative: str) -> bool:
+    """从 ``base``（字面路径，不能先 ``resolve()``——resolve 会把沿途的符号链接
+    直接抹掉，等于抹掉了这个函数唯一要检查的东西）按 ``relative`` 里的字面
+    ``..``/子目录名逐段导航，跟 ``_iter_archive_entries`` 的目录符号链接过滤
+    规则保持一致地判断沿途会不会撞上一个"会被跳过"的目录符号链接（见
+    ``_bind_directory_reachable``）。
+
+    Codex review 指出的真实问题：``build_context``（或它的上级目录 ``deploy/``）
+    本身是指向项目内部另一个目录的符号链接时，containment/存在性校验单看
+    ``resolve()`` 之后的真实路径会通过，但打包时这段符号链接被跳过，归档里
+    根本没有这个目录，远程 build 会失败。
+
+    只处理"通过普通目录发现的符号链接"这一种情况；``..`` 是纯逻辑上退一级
+    （不去 stat 文件系统，也不需要——docker compose 对相对路径就是这样逐段
+    解释的），不当作一次符号链接检查。
+
+    ``base`` 自己也必须先查一遍：``relative`` 以 ``..`` 开头时（``build_context``
+    的默认值就是 ``..``）会立刻从 ``base`` 往上退，如果只检查"新压进栈"的
+    前进节点、不检查 ``base`` 自己，``deploy/`` 整个是符号链接这种情况会被
+    完全跳过检查（第一步就是退一级，永远不会走到"压新节点"这个分支）。
+
+    栈必须用 ``root`` 到 ``base`` 的完整路径链路初始化，不能只放 ``base``
+    自己一个元素：``relative`` 以 ``..`` 开头时（``build_context`` 的默认值
+    就是 ``..``）要真的退到 ``base.parent``，栈里只有 ``base`` 一个元素时
+    "不能弹出唯一元素"这条保护会把这次 ``..`` 直接吞掉，导致后续路径在
+    ``base`` 原地拼接、而不是退到真正的上级目录，得到一个不存在的错误路径
+    （"可达"的假阳性），真正应该被查到的符号链接反而漏检了（Codex review
+    指出的真实问题）。"""
+    if not _bind_directory_reachable(root, base):
+        return False
+    stack: list[Path] = [root]
+    for part in base.relative_to(root).parts:
+        stack.append(stack[-1] / part)
+    for part in Path(relative).parts:
+        if part in (".", ""):
+            continue
+        if part == "..":
+            if len(stack) > 1:
+                stack.pop()
+            continue
+        current = stack[-1] / part
+        if not _bind_directory_reachable(root, current):
+            return False
+        if current.is_symlink():
+            current = current.resolve()
+        stack.append(current)
+    return True
+
+
 def _should_copy(relative: str, manifest: AppManifest) -> bool:
     if _matches_any(relative, FORCED_EXCLUDE_PATTERNS):
         return False
@@ -393,6 +604,38 @@ def _safe_app_key(app_name: str) -> str:
     safe = _OS_APP_SAFE_RE.sub("-", app_name.lower()).strip("-") or "app"
     suffix = hashlib.sha1(app_name.encode("utf-8")).hexdigest()[:6]
     return f"{safe[:50]}-{suffix}"
+
+
+def _write_under_dir_no_symlink_race(root: Path, relative: str, data: bytes) -> None:
+    """把 ``data`` 写到 ``root`` 下 ``relative`` 指的路径，全程用 dir_fd + O_NOFOLLOW
+    逐级打开，不留"先 resolve() 检查、再 mkdir/write_bytes 落盘"这中间的窗口——
+    项目源目录里的内容是不可信输入（项目代码自己可写),两步之间可能被换成指向
+    root 之外的符号链接,把这份归档副本写到宿主机任意可写路径（Codex review 指出
+    的租户/主机文件系统越界问题；早前只在写之前 resolve() 校验一次仍是 TOCTOU，
+    检查和真正落盘中间隔着两次独立的线程调度）。目录/文件缺失就地创建，每一级
+    都是"created-or-open-with-O_NOFOLLOW"，中途任何一级被换成符号链接都会在
+    open() 时因 ELOOP 报错，不会跟过去。"""
+    parts = relative.split("/")
+    dir_fd = os.open(str(root), os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, dir_fd=dir_fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = next_fd
+        fd = os.open(
+            parts[-1],
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+            0o644,
+            dir_fd=dir_fd,
+        )
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    finally:
+        os.close(dir_fd)
 
 
 def snapshot_workspace(source: Path, release_root: Path, session_id: str, manifest: AppManifest) -> Path:
@@ -433,10 +676,43 @@ def snapshot_workspace(source: Path, release_root: Path, session_id: str, manife
     return target
 
 
-def _meta_yaml_with_identity(
-    meta_path: Path, managed_service_name: str, *, public_url: str | None = None
+def _service_url_for(scheme: str, port: int) -> str | None:
+    """把 scheme + 宿主端口拼成完整 service_url（固定根路径 ``/``——探活路径
+    和应用 UI 入口路径没有可靠信号能区分，不猜）。host 部分只用"平台服务
+    浏览器公开地址"（``public_service_url("agent")``，配置来源是
+    ``/etc/blade/endpoints.json`` 或对应环境变量，跟 ``public_url``——域名
+    模式，走完全独立的 ``app_domain`` 配置——不是一回事）；没配置就直接
+    放弃，返回 ``None``。``port`` 直接来自 ``DeployComposeParams.host_port``
+    ——参数化流程是唯一支持的上线路径，不需要再读盘解析 compose 文件拿端口。
+
+    这里之前有一套按部署拓扑分级的兜底（配置缺失时退到本机局域网出口 IP、
+    再退到 127.0.0.1、mess_mode 下另外判断），四轮 review 依次证明每一级
+    在某种真实拓扑下都会给出一个连不通的地址：局域网探测在容器桥接网络下
+    拿到的是容器自己的桥接 IP，不是宿主机地址；127.0.0.1 在多实例部署下
+    可能是另一个进程的地址；而"是不是在容器桥接网络里"这件事本身就没有
+    办法从进程内部可靠判断——不存在一个网络自省能同时正确覆盖裸机、
+    host 网络模式容器、桥接网络容器、mess_mode 多实例这几种部署形态。
+    与其继续按"又发现一种新拓扑"加下一级兜底，不如承认这类猜测在容器化
+    部署下本质上不可靠：需要 service_url 就必须显式配置公开端点，这是
+    唯一在所有拓扑下都不会给错答案的选择，也是 blade-agent 自己的生产部署
+    （通过反向代理网关暴露）已经在用的方式。"""
+    agent_url = public_service_url("agent")
+    host = urlsplit(agent_url).hostname if agent_url else None
+    if not host:
+        return None
+    if ":" in host:  # IPv6 字面量，urlsplit().hostname 会去掉方括号，拼回去时得补上
+        host = f"[{host}]"
+    return f"{scheme}://{host}:{port}/"
+
+
+def _apply_identity_fields(
+    data: dict[str, Any],
+    managed_service_name: str,
+    *,
+    public_url: str | None,
+    service_url: str | None,
 ) -> str:
-    """在 ``deploy/meta.yaml`` 的内容里补 ``managed_service_name``（和可选的 ``public_url``）字段。
+    """把身份/地址字段套进 ``_render_meta_dict`` 生成的 meta 字典再序列化。
 
     ``managed_service_name``：这样打包出来的这份归档——不管是脚本自动上传的，还是
     用户后来把这份 zip 下载下来又手动传去 blade-os 一次——都带着同一个身份标识，
@@ -450,22 +726,26 @@ def _meta_yaml_with_identity(
     ``service_url`` 一样读这个字段落库——blade-os 自己没有 short_id 这个概念，
     算不出这个地址，只能靠 blade-agent（唯一知道 short_id 的一方）算好了带过去，
     不然 blade-os 自己的服务管理页面只能拿 service_url 硬替换主机名，拼出裸端口
-    地址（见 blade-os issue #181）。没配域名（场内模式）时这里是 None，不写这个
-    字段，blade-os 沿用原来展示 service_url 的老路径，这本来就是对的。
+    地址（见 blade-os issue #181）。
 
-    只在打包这一刻内存里注入，不会改动项目里 `deploy/meta.yaml` 这份源文件本身。
+    ``public_url``/``service_url`` 一律以 blade-agent 这里算出来的值为准，
+    调用方传进来的 ``data`` 里即使已经有同名字段也一律覆盖——两者都是
+    应用市场/服务管理展示地址（``public_url`` 优先级更高，``resolveServiceUrl()``
+    非空即用；``public_url`` 为空时展示 ``service_url``），如果原样保留调用方
+    传入的值，等于用平台自己的信任标签给任意外部内容背书（SEC-006）。算出了值
+    就强制覆盖；算不出来就把 ``data`` 里可能已有的值删掉，不能原样透传给
+    blade-os——半个能算、半个信提交值等于没堵。
     """
-    try:
-        data = yaml.safe_load(meta_path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
+    data = dict(data)
     data["managed_service_name"] = managed_service_name
-    # 只在算出了值时覆盖；算不出来（没配域名）不代表开发者没在源 meta.yaml 里自己
-    # 写过 public_url（比如自定义路由），平台不该替开发者删掉他们自己写的字段。
     if public_url:
         data["public_url"] = public_url
+    else:
+        data.pop("public_url", None)
+    if service_url:
+        data["service_url"] = service_url
+    else:
+        data.pop("service_url", None)
     return yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
 
 
@@ -479,11 +759,63 @@ _MAX_ARCHIVE_DEPTH = 200
 # 误判为失活。
 _REVIEW_SUMMARY_CLAIM_STALE_SECONDS = 300.0
 
+# Blade OS 汇报的这几种状态是"部署还在异步进行中"，不是"确认没有可用地址"——
+# 这段时间 service_url 拿不到是正常的，不代表旧地址已经失效（旧部署很可能还在
+# 跑、还在正常服务），跟 running-但-url-空/exited/error 这类"已确认无地址"要
+# 分开处理（见 _service_url_update_kwargs）。
+_BLADE_OS_TRANSIENT_STATUSES = frozenset({"pending", "building", "starting", "restarting"})
+
+
+def _service_url_update_kwargs(
+    *, status: str, service_url: str
+) -> dict[str, str | None]:
+    """从 Blade OS 汇报的 (status, service_url) 算出传给 ``update_deployment_state``
+    的 ``service_url`` kwarg——每个从 Blade OS 拉取最新状态、往 analytics 表回写的
+    入口都要走这一个函数，不能各写一份（Codex review 指出的真实问题：修完
+    ``list_apps`` 这一条后，``get_published_app_for_proxy``/``get_blade_os_deploy``
+    两个入口还在各自直接写 ``service_url or None``，同样的"pending 时误清旧地址"
+    在这两条入口原样复现，公网代理域名在构建期间打开或轮询状态都会先 404/502
+    一阵）。
+
+    地址非空——直接用这个新值。地址为空、状态还在 ``_BLADE_OS_TRANSIENT_STATUSES``
+    里——部署还在异步进行中，不是"确认没有地址"，不传这个参数，保持原值不动。
+    地址为空、状态已经是确认终态（running-但-url-空是异常、或者 exited/error 这类）
+    ——是真的没有可用地址了，显式传 None 清空，不然短链代理会继续转发到已经
+    回收/重新分配的旧端口。"""
+    if service_url:
+        return {"service_url": service_url}
+    if status.strip().lower() in _BLADE_OS_TRANSIENT_STATUSES:
+        return {}
+    return {"service_url": None}
+
 
 def _build_blade_os_archive(
-    source_dir: Path, *, managed_service_name: str, public_url: str | None = None
+    source_dir: Path,
+    *,
+    managed_service_name: str,
+    compose_params: DeployComposeParams,
+    public_url: str | None = None,
+    service_url: str | None = None,
 ) -> bytes:
     """把 ``deploy/`` + 项目源码打成 zip 交给 blade-os。
+
+    ``compose_params`` 是必填参数，不是可选项：唯一支持的上线路径是 blade-cli
+    参数化注入，项目源目录里即使还留着 ``deploy/docker-compose.yaml``/
+    ``deploy/meta.yaml``（比如手改过、或者从更早的手写 compose 流程升级过来），
+    这里也一律不采信，统一改成用 ``_render_compose_yaml``/``_render_meta_dict``
+    现生成的内容替换掉——磁盘上到底有没有这两个文件，不应该影响生成结果。
+    ``deploy/Dockerfile`` 不受影响，开发者/智能体照样自己写，这里只接管
+    compose/meta 这两份纯配置文件。
+
+    手写 compose（连带它需要的字段白名单校验、多容器场景）曾经是一条可选的
+    旧流程，已经彻底去掉——不是"默认走参数化、手写兜底"，是手写这条路径本身
+    不再存在。理由：这条路径打包时磁盘上有什么就原样上传，字段安全性完全靠
+    单独维护一份白名单挡，白名单本身还需要跟 Blade OS 下游校验的真实行为
+    保持同步（历史上已经对不上一次：container_name 曾经被判定为允许字段，
+    Blade OS 实际拒绝）——多维护一条路径、一份白名单，换来的只是一个现在
+    也不再需要的多容器场景，不值得。真要支持多容器时应该扩展
+    ``DeployComposeParams`` 本身（比如支持多个 service 各自的 port 对），
+    而不是重新开一条不受结构化校验保护的手写通道。
 
     顶层包一层 wrapper 目录——blade-os 的 ``_unzip()`` 靠"唯一顶层目录"识别并剥掉
     打包时的包裹层，不包这一层的话 ``deploy/meta.yaml`` 会被误判成顶层内容而剥漏。
@@ -514,8 +846,84 @@ def _build_blade_os_archive(
     会在新容器里 ``require()`` 炸掉的归档。
     """
     meta_relative = "deploy/meta.yaml"
+    compose_relative = "deploy/docker-compose.yaml"
     buf = io.BytesIO()
     root = source_dir.resolve()
+    # 参数化流程默认指向 deploy/Dockerfile，但走"项目源目录里压根没有
+    # deploy/ 目录"这条新支持的路子时（比如 Dockerfile 直接放在项目根目录），
+    # 默认值就对不上了——生成的 compose 文件会引用一个归档里根本不存在的
+    # 路径，上传能成功，但 blade-os 真正 build 镜像时才会失败，报错离问题
+    # 根源太远。这里在打包这一步就校验、早失败，跟 deploy_dir 存在性检查
+    # 是同一类"提前给出可操作错误"的原则。
+    #
+    # dockerfile 是相对 build_context 解析的（docker compose 的 build.dockerfile
+    # 语义如此），不是相对项目根目录；build_context 本身又是相对生成的
+    # compose 文件所在目录（固定是 deploy/）解析的——跟 blade-cli 侧
+    # solution.go 的部署预检用的是同一套解析顺序，两边算出来的路径不能对不上。
+    compose_dir = (root / "deploy").resolve()
+    context_dir = (compose_dir / compose_params.build_context).resolve()
+    try:
+        context_relative = context_dir.relative_to(root).as_posix()
+    except ValueError as exc:
+        raise PublishError(f"build_context 必须在项目目录内：{compose_params.build_context}") from exc
+    if not context_dir.is_dir():
+        # 只查了包含关系和排除名单，没查这个路径本身是不是真的存在、是不是
+        # 目录——build_context 指到一个不存在的路径、或者指到一个普通文件时，
+        # 只要 dockerfile 靠相对路径逃出 context_dir 引用到别处一个真实存在的
+        # 文件，前面的校验全部能通过，但生成的 compose 文件里的 context 在
+        # 归档里还是不存在，只有远程 build 时才会失败（Codex review 指出的
+        # 真实问题）。
+        raise PublishError(f"build_context 不存在或不是目录：{compose_params.build_context}")
+    # build_context 本身命中排除名单（比如指到 .venv/）时，Dockerfile 就算另外
+    # 通过了下面的存在性/排除校验（例如靠 ../Dockerfile 相对路径逃出 context_dir
+    # 引用到项目根目录下的真实文件），整个 context 目录在归档里还是不存在，
+    # 远程 build 一样会失败——跟 dockerfile 单独校验是同一类问题，必须一起查。
+    if context_relative != "." and (
+        _matches_any(context_relative, FORCED_EXCLUDE_PATTERNS)
+        or _matches_any(context_relative, BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS)
+    ):
+        raise PublishError(
+            f"build_context 路径命中了打包排除规则，不会被打进归档：{compose_params.build_context}",
+        )
+    # build_context 存在、也没命中排除名单，不代表打包时真的会走到它——
+    # deploy/ 自己或 build_context 沿途某一级如果是指向项目内部另一个目录的
+    # 符号链接，_iter_archive_entries 不会跟进（node_modules 之外的目录符号
+    # 链接维持原来 rglob 的行为不跟进），归档里其实没有这个目录，只是恰好
+    # 存在于磁盘上，远程 build 会失败（Codex review 指出的真实问题）。
+    if not _path_reachable_in_archive(root, root / "deploy", compose_params.build_context):
+        raise PublishError(
+            f"build_context 路径经过了一个不会被打包的目录符号链接：{compose_params.build_context}",
+        )
+    dockerfile_path = (context_dir / compose_params.dockerfile).resolve()
+    try:
+        dockerfile_path.relative_to(root)
+    except ValueError as exc:
+        raise PublishError(f"dockerfile 路径必须在项目目录内：{compose_params.dockerfile}") from exc
+    if not dockerfile_path.is_file():
+        raise PublishError(
+            f"找不到 Dockerfile：{compose_params.dockerfile}"
+            f"（相对 build_context {compose_params.build_context} 解析），"
+            "请确认路径正确",
+        )
+    # 文件存在不代表真的会打进归档——下面的打包循环还会按
+    # FORCED_EXCLUDE_PATTERNS/BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS 过滤一遍
+    # （比如 dockerfile 指到 .venv/Dockerfile、.git/Dockerfile 这类本来就该被排除
+    # 的路径）。这里必须用同一套排除名单提前判一次，不然 compose 里引用的
+    # Dockerfile 在归档里其实不存在，要等 blade-os 真正 build 镜像时才会报错。
+    dockerfile_relative = dockerfile_path.relative_to(root).as_posix()
+    if _matches_any(dockerfile_relative, FORCED_EXCLUDE_PATTERNS) or _matches_any(
+        dockerfile_relative, BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS
+    ):
+        raise PublishError(
+            f"Dockerfile 路径命中了打包排除规则，不会被打进归档：{compose_params.dockerfile}",
+        )
+    # dockerfile 自己的相对导航也可能独立经过一段 context_dir 之外的目录符号
+    # 链接（跟 build_context 是同一类问题，分开查是因为两者的起点不一样）。
+    if not _path_reachable_in_archive(root, context_dir, compose_params.dockerfile):
+        raise PublishError(
+            f"dockerfile 路径经过了一个不会被打包的目录符号链接：{compose_params.dockerfile}",
+        )
+    meta_written = False
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for path, relative in _iter_archive_entries(root, "", root=root):
             if isinstance(path, bytes):
@@ -545,19 +953,44 @@ def _build_blade_os_archive(
                 or _matches_any(real_relative, BLADE_OS_ARCHIVE_EXTRA_EXCLUDE_PATTERNS)
             ):
                 continue
+            if relative == compose_relative:
+                # 磁盘上这份手写/遗留的 compose 文件不采信，跳过，循环结束后
+                # 统一写生成版本（见下面 zf.writestr(compose_relative, ...)）。
+                continue
             if relative == meta_relative:
+                # meta.yaml 同理不采信磁盘内容，身份字段（managed_service_name/
+                # public_url/service_url）现算现写，跟 compose 是同一套原则。
                 zf.writestr(
                     f"app/{relative}",
-                    _meta_yaml_with_identity(path, managed_service_name, public_url=public_url),
+                    _apply_identity_fields(
+                        _render_meta_dict(compose_params),
+                        managed_service_name,
+                        public_url=public_url,
+                        service_url=service_url,
+                    ),
                 )
+                meta_written = True
                 continue
             zf.write(path, f"app/{relative}")
+        zf.writestr(f"app/{compose_relative}", _render_compose_yaml(compose_params))
+        if not meta_written:
+            # 项目源目录里原本就没有 deploy/meta.yaml（比如全新起步骨架）——
+            # 直接写生成的默认内容。
+            zf.writestr(
+                f"app/{meta_relative}",
+                _apply_identity_fields(
+                    _render_meta_dict(compose_params),
+                    managed_service_name,
+                    public_url=public_url,
+                    service_url=service_url,
+                ),
+            )
     return buf.getvalue()
 
 
 def _patch_archive_public_url(archive: bytes, public_url: str) -> bytes:
     """归档已经打好、通过完整校验之后，把算出来的 public_url 补进已有的
-    ``app/deploy/meta.yaml``——但只在这个字段当前还是空的时候才补。
+    ``app/deploy/meta.yaml``。
 
     不重新调 `_build_blade_os_archive` 整个目录树重扫一遍——public_url 只有算出
     short_id 之后（`ensure_app()`，会先落一条分析记录）才知道，但落这条记录必须晚于
@@ -565,11 +998,11 @@ def _patch_archive_public_url(archive: bytes, public_url: str) -> bytes:
     一条指向从未真正上传成功的部署的孤儿记录）。这里只重写归档里已有的一个条目，
     不重新走排除名单/符号链接判定那一整套逻辑。
 
-    不覆盖已有值：项目自己的源 `deploy/meta.yaml` 可能已经写了 public_url（比如
-    自定义路由），`_build_blade_os_archive` 打包这一步已经原样带过来了——这里如果
-    不管三七二十一覆盖上算出来的这份，等于平台替开发者删了他们自己写的内容
-    （见 `_meta_yaml_with_identity` 同样的原则）。只有域名模式确实算出了地址、
-    且开发者没自己指定过时，才用算出来的这份补上。
+    无条件覆盖：不采信归档里可能已有的 public_url（正常情况下 `_meta_yaml_with_identity`
+    在打包这一步已经把开发者源 meta.yaml 里写的同名字段清掉了，这里再覆盖一次是
+    双保险，不依赖那一步的结果）。`public_url` 是应用市场展示优先级最高的字段，
+    平台不能采信提交方自己写的值，一律以这里算出来的为准（SEC-006，理由同
+    `_meta_yaml_with_identity`）。
     """
     src = zipfile.ZipFile(io.BytesIO(archive), "r")
     meta_entry = "app/deploy/meta.yaml"
@@ -581,9 +1014,8 @@ def _patch_archive_public_url(archive: bytes, public_url: str) -> bytes:
                 loaded = yaml.safe_load(data.decode("utf-8")) or {}
                 if not isinstance(loaded, dict):
                     loaded = {}
-                if not loaded.get("public_url"):
-                    loaded["public_url"] = public_url
-                    data = yaml.safe_dump(loaded, allow_unicode=True, sort_keys=False).encode("utf-8")
+                loaded["public_url"] = public_url
+                data = yaml.safe_dump(loaded, allow_unicode=True, sort_keys=False).encode("utf-8")
             dst.writestr(info, data)
     return out.getvalue()
 
@@ -881,6 +1313,16 @@ class PublishService:
             return None
         try:
             row = analytics_store.get_by_service_key(service_key, user_id)
+        except PermissionError:
+            # 落库时记的 owner_id 跟当前请求的 owner_id 对不上(比如账号身份
+            # 解析前后不一致)。外部表现是"公网地址一直算不出来、只能回退到
+            # 裸端口的 service_url"，跟"这台环境没配域名"长得一模一样，不加
+            # 日志的话没法区分——这里只加可见性，不改变现有回退行为。
+            logger.warning(
+                "external_url denied by owner mismatch: service_key=%s user_id=%s",
+                service_key, user_id,
+            )
+            return None
         except Exception:
             return None
         short_id = str(row.short_id) if row is not None and row.short_id else ""
@@ -899,6 +1341,7 @@ class PublishService:
         icon_name: str | None = None,
         icon_background: str | None = None,
         url_name: str | None = None,
+        compose_params: DeployComposeParams,
     ) -> BladeOsDeployResult:
         # 临时排查日志:确认 deploy 时提交的 icon_name 是不是 search-icons
         # 返回过的候选之一(跟 search_deploy_to_os_icons 的日志一起看)。
@@ -918,7 +1361,10 @@ class PublishService:
         # 名字,用 title 参数,那才是"自定义展示名"的专用通道。
         app_name = project.name
         source_dir = self._resolve_deploy_source_dir(
-            session_id, user_id, app_dir=app_dir, working_dir=working_dir,
+            session_id,
+            user_id,
+            app_dir=app_dir,
+            working_dir=working_dir,
         )
 
         # 先查 blade-os 上这个 project_id 有没有已存在的行——不是单纯为了在
@@ -979,10 +1425,18 @@ class PublishService:
             analytics_was_enabled = bool(
                 existing_analytics is not None and existing_analytics.enabled is True
             )
+            # host_port 是调用方（blade-cli）直接给的结构化值，不用读盘解析
+            # compose 文件——唯一支持的流程本来就没有磁盘文件可读。固定用根
+            # 路径，不拿 health_check_path 拼进来（health_check_path 只是
+            # 探活用的，跟应用 UI 入口路径没有必然关系，见 _service_url_for
+            # 文档字符串）。
+            computed_service_url = _service_url_for("http", compose_params.host_port)
             archive = await asyncio.to_thread(
                 _build_blade_os_archive,
                 source_dir,
                 managed_service_name=name,
+                service_url=computed_service_url,
+                compose_params=compose_params,
             )
             domain_mode = app_domain.app_domain() is not None
             # short_id 的分配不能只挂在"有没有配访问统计上报端点"（public_api_url）
@@ -1021,6 +1475,16 @@ class PublishService:
             # 透传，不要被下面这个笼统的 except 重新包成"访问统计准备失败"——
             # 那会把用户导向错误的排查方向。
             raise
+        except PermissionError:
+            # 同一个 owner 不匹配的问题在这里也会先于 _published_external_url()
+            # 被触发（get_by_service_key 落库时的 owner_id 跟当前请求对不上），
+            # 不单独记录的话，这次部署直接失败，报的还是笼统的"访问统计准备失败"，
+            # 看不出跟 external_url 算不出来是同一个根因。
+            logger.warning(
+                "deploy_to_blade_os denied by owner mismatch: service_key=%s user_id=%s",
+                name, user_id,
+            )
+            raise PublishError("访问统计准备失败，未提交部署，请重试")
         except Exception as exc:
             analytics_app_id = None
             analytics_ready = False
@@ -1050,6 +1514,29 @@ class PublishService:
         )
         deployment_service_url = str(data.get("service_url") or "") or stored_service_url
         route_enabled = bool(deployment_service_url)
+        # service_url 传给 ensure_app 时要分情况，不能一律传 data 里的值，也不能
+        # 一律不传：
+        # - 上传响应已经带了 fresh_service_url（blade-os 自己算的地址，不一定跟
+        #   computed_service_url 走同一套机制——它可能是 blade-os 自己的域名/网关
+        #   算出来的），不管 computed_service_url 是不是 None，都优先用这个新值
+        #   （Codex review 指出的真实问题：之前 computed_service_url 是 None 时
+        #   直接传 None 清空，完全没看响应里其实已经有一个可用地址，短链代理在
+        #   这段时间会变成 502，明明部署已经成功）。
+        # - 响应没带地址、且 computed_service_url 本身就是 None（blade-agent 自己
+        #   算不出地址：mess_mode 放弃、多端口有歧义……），说明这次部署确实没有
+        #   可用地址，不是"blade-os 还没来得及回传"这种临时异步状态，必须显式传
+        #   None 立即清空旧路由，不然短链代理会继续转发到上一次部署、可能已经被
+        #   回收/重新分配的旧端口（Codex review 指出的真实问题）。
+        # - 响应没带地址、但 computed_service_url 是有效值，说明部署本身还在
+        #   异步构建/启动，这种情况不传这个参数（ensure_app 保持原值不动），等
+        #   状态轮询（update_deployment_state）拿到确切结果后再决定，不能这里
+        #   就当成"没有地址"提前清掉。
+        service_url_kwargs: dict[str, str | None] = {}
+        fresh_service_url = str(data.get("service_url") or "")
+        if fresh_service_url:
+            service_url_kwargs["service_url"] = fresh_service_url
+        elif computed_service_url is None:
+            service_url_kwargs["service_url"] = None
         try:
             if analytics_app_id and analytics_store is not None:
                 analytics_store.ensure_app(
@@ -1059,9 +1546,9 @@ class PublishService:
                     name=title or app_name,
                     app_name=app_name,
                     session_id=session_id,
-                    service_url=str(data.get("service_url") or "") or None,
                     status=str(data.get("status") or ""),
                     enabled=analytics_ready or route_enabled,
+                    **service_url_kwargs,
                 )
             elif not public_api_url and analytics_store is not None:
                 analytics_store.ensure_app(
@@ -1071,9 +1558,9 @@ class PublishService:
                     name=title or app_name,
                     app_name=app_name,
                     session_id=session_id,
-                    service_url=str(data.get("service_url") or "") or None,
                     status=str(data.get("status") or ""),
                     enabled=route_enabled,
+                    **service_url_kwargs,
                 )
         except Exception as exc:
             logger.warning("failed to update analytics deployment for %s", name, exc_info=True)
@@ -1146,8 +1633,11 @@ class PublishService:
                 service_key=service_key,
                 owner_id=owner_id,
                 deployment_id=str(managed.get("id") or "") or None,
-                service_url=str(managed.get("service_url") or "") or None,
                 status=str(managed.get("status") or ""),
+                **_service_url_update_kwargs(
+                    status=str(managed.get("status") or ""),
+                    service_url=str(managed.get("service_url") or ""),
+                ),
             )
         except Exception:
             logger.debug("failed to refresh published app proxy state for %s", service_key, exc_info=True)
@@ -1160,7 +1650,7 @@ class PublishService:
         同一份 bytes，这里写失败不影响部署本身。"""
         rel_path = f"deploy/{_safe_app_key(app_name)}.zip"
         try:
-            await asyncio.to_thread((source_dir / rel_path).write_bytes, archive)
+            await asyncio.to_thread(_write_under_dir_no_symlink_race, source_dir, rel_path, archive)
         except Exception:
             logger.warning(
                 "failed to persist blade-os deploy archive copy: dir=%s app=%s",
@@ -1186,8 +1676,11 @@ class PublishService:
                     service_key=deploy_name,
                     owner_id=user_id,
                     deployment_id=str(row.get("id") or "") or None,
-                    service_url=str(row.get("service_url") or "") or None,
                     status=str(row.get("status") or ""),
+                    **_service_url_update_kwargs(
+                        status=str(row.get("status") or ""),
+                        service_url=str(row.get("service_url") or ""),
+                    ),
                 )
                 external_url = self._published_external_url(
                     analytics_store,
@@ -1195,6 +1688,16 @@ class PublishService:
                     self._published_url_label_from_deploy_name(project_id, deploy_name),
                     user_id,
                 )
+            except PermissionError:
+                # update_deployment_state() 落库时的 owner_id 跟当前请求对不上，
+                # 也会先于 _published_external_url() 被触发，是同一个根因——这里
+                # 是轮询状态的接口，不单独记录的话每次轮询都会静默吞掉，完全看
+                # 不到任何日志。
+                logger.warning(
+                    "get_blade_os_deploy denied by owner mismatch: service_key=%s user_id=%s",
+                    deploy_name, user_id,
+                )
+                external_url = None
             except Exception:
                 external_url = None
         return {
@@ -1712,13 +2215,17 @@ class PublishService:
                 managed = managed_by_name.get(str(analytics["service_key"]))
                 if managed is not None:
                     try:
+                        update_kwargs = _service_url_update_kwargs(
+                            status=str(managed.get("status") or ""),
+                            service_url=str(managed.get("service_url") or ""),
+                        )
                         get_analytics_store().update_deployment_state(
                             service_key=str(analytics["service_key"]),
                             owner_id=user_id,
                             deployment_id=str(managed.get("id") or "") or None,
-                            service_url=str(managed.get("service_url") or "") or None,
                             status=str(managed.get("status") or ""),
                             expected_updated_at=str(analytics["updated_at"]),
+                            **update_kwargs,
                         )
                     except Exception:
                         logger.debug(
@@ -1951,9 +2458,17 @@ class PublishService:
         return resolved
 
     def _resolve_deploy_source_dir(
-        self, session_id: str, user_id: str, *, app_dir: str | None, working_dir: str | None,
+        self,
+        session_id: str,
+        user_id: str,
+        *,
+        app_dir: str | None,
+        working_dir: str | None,
     ) -> Path:
-        """给 blade-os 部署用:解析出要打包的目录,要求其中有 ``deploy/`` 子目录。"""
+        """给 blade-os 部署用:解析出要打包的目录。``deploy/docker-compose.yaml``/
+        ``meta.yaml`` 不要求预先存在——唯一支持的部署流程是参数化流程，这两个
+        文件本来就是服务端现生成、注入进归档的（见 ``_build_blade_os_archive``），
+        不需要、也不采信项目目录里已经有的同名文件。"""
         if app_dir:
             source_dir = self._resolve_root_dir(session_id, user_id, app_dir)
         else:
@@ -1971,11 +2486,6 @@ class PublishService:
                 if not candidate.is_dir():
                     raise PublishError(f"工作目录不存在：{working_dir}")
                 source_dir = candidate
-        deploy_dir = source_dir / "deploy"
-        if not (deploy_dir / "docker-compose.yaml").is_file() or not (deploy_dir / "meta.yaml").is_file():
-            raise PublishError(
-                "未找到 deploy/docker-compose.yaml 或 deploy/meta.yaml，请先用 deploy skill 生成部署清单",
-            )
         return source_dir
 
     def _require_owned_session(self, session_id: str, user_id: str) -> None:
@@ -2026,7 +2536,7 @@ class PublishService:
         raw_status = str(managed.get("status") or "").lower()
         if raw_status == "running":
             status: DeployStatus = "running"
-        elif raw_status in {"pending", "building", "starting", "restarting"}:
+        elif raw_status in _BLADE_OS_TRANSIENT_STATUSES:
             status = "restarting"
         else:
             status = "exited"

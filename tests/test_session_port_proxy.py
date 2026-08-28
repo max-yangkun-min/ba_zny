@@ -118,6 +118,24 @@ def test_target_url_supports_root_path() -> None:
     assert session_port_proxy._target_url(3000, "", "") == "http://127.0.0.1:3000/"
 
 
+def test_target_url_honors_explicit_scheme() -> None:
+    assert (
+        session_port_proxy._target_url(3000, "", "", scheme="https")
+        == "https://127.0.0.1:3000/"
+    )
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("http://127.0.0.1:3000/", "ws://127.0.0.1:3000/"),
+        ("https://127.0.0.1:3000/", "wss://127.0.0.1:3000/"),
+    ],
+)
+def test_as_websocket_url_matches_scheme(url: str, expected: str) -> None:
+    assert session_port_proxy._as_websocket_url(url) == expected
+
+
 def test_require_owned_sandbox_port_accepts_user_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -189,16 +207,22 @@ def test_require_owned_sandbox_port_rejects_port_outside_user_block(
 @pytest.mark.parametrize(
     "service_url,expected",
     [
-        ("http://127.0.0.1:25010/", 25010),
-        ("http://127.0.0.1:25010", 25010),
-        ("http://localhost:8000/app", 8000),
+        ("http://127.0.0.1:25010/", ("http", 25010)),
+        ("http://127.0.0.1:25010", ("http", 25010)),
+        ("http://localhost:8000/app", ("http", 8000)),
+        ("https://127.0.0.1:25010/", ("https", 25010)),
         ("", None),
         ("not-a-url", None),
         ("http://127.0.0.1/", None),
     ],
 )
-def test_port_from_service_url(service_url: str, expected: int | None) -> None:
-    assert session_port_proxy._port_from_service_url(service_url) == expected
+def test_scheme_and_port_from_service_url(
+    service_url: str, expected: tuple[str, int] | None,
+) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：这里只反解端口、丢掉了 scheme，
+    导致健康检查声明过 https 的已发布应用，实际转发时永远被硬编码成 http，
+    容器内部只认 TLS 时会直接握手失败（502）。"""
+    assert session_port_proxy._scheme_and_port_from_service_url(service_url) == expected
 
 
 def _stub_publish_service(app: dict | None) -> SimpleNamespace:
@@ -209,7 +233,7 @@ def _stub_publish_service(app: dict | None) -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
-async def test_resolve_published_port_routes_by_trailing_short_id(
+async def test_resolve_published_target_routes_by_trailing_short_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, str] = {}
@@ -226,14 +250,14 @@ async def test_resolve_published_port_routes_by_trailing_short_id(
 
     # product_name 带连字符/中文转写都不影响,只取最后一段 short_id
     assert (
-        await session_port_proxy._resolve_published_port("my-cool-app-k3m9x2ab")
-        == 25010
+        await session_port_proxy._resolve_published_target("my-cool-app-k3m9x2ab")
+        == ("http", 25010)
     )
     assert captured["short_id"] == "k3m9x2ab"
 
 
 @pytest.mark.asyncio
-async def test_resolve_published_port_handles_label_without_product_name(
+async def test_resolve_published_target_handles_label_without_product_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -241,23 +265,39 @@ async def test_resolve_published_port_handles_label_without_product_name(
         "get_publish_service",
         lambda: _stub_publish_service({"service_url": "http://127.0.0.1:25010/"}),
     )
-    assert await session_port_proxy._resolve_published_port("k3m9x2ab") == 25010
+    assert await session_port_proxy._resolve_published_target("k3m9x2ab") == ("http", 25010)
 
 
 @pytest.mark.asyncio
-async def test_resolve_published_port_missing_app_is_404(
+async def test_resolve_published_target_carries_https_scheme(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：已发布应用的 service_url 可能是
+    https（health_check.target 声明过 https 时），反解出来的 scheme 必须带着走，
+    不能只留端口——否则实际转发永远被硬编码成 http，跟容器内部真实监听的协议
+    对不上，直接握手失败。"""
+    monkeypatch.setattr(
+        session_port_proxy,
+        "get_publish_service",
+        lambda: _stub_publish_service({"service_url": "https://127.0.0.1:25010/"}),
+    )
+    assert await session_port_proxy._resolve_published_target("k3m9x2ab") == ("https", 25010)
+
+
+@pytest.mark.asyncio
+async def test_resolve_published_target_missing_app_is_404(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         session_port_proxy, "get_publish_service", lambda: _stub_publish_service(None)
     )
     with pytest.raises(HTTPException) as exc_info:
-        await session_port_proxy._resolve_published_port("gone-abcd1234")
+        await session_port_proxy._resolve_published_target("gone-abcd1234")
     assert exc_info.value.status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_resolve_published_port_unparsable_url_is_502(
+async def test_resolve_published_target_unparsable_url_is_502(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -266,7 +306,7 @@ async def test_resolve_published_port_unparsable_url_is_502(
         lambda: _stub_publish_service({"service_url": "http://127.0.0.1/"}),
     )
     with pytest.raises(HTTPException) as exc_info:
-        await session_port_proxy._resolve_published_port("app-abcd1234")
+        await session_port_proxy._resolve_published_target("app-abcd1234")
     assert exc_info.value.status_code == 502
 
 
@@ -280,25 +320,27 @@ async def test_published_app_proxy_preserves_public_host(
         captured["next_url"] = next_url
         return _auth(), None
 
-    async def _resolve_published_port(label: str) -> int:
+    async def _resolve_published_target(label: str) -> tuple[str, int]:
         captured["label"] = label
-        return 25010
+        return "https", 25010
 
     async def _forward_http(
         request: Request,
         port: int,
         path: str,
         *,
+        scheme: str = "http",
         preserve_public_host: bool = False,
     ) -> StreamingResponse:
         captured["port"] = port
+        captured["scheme"] = scheme
         captured["path"] = path
         captured["preserve_public_host"] = preserve_public_host
         return StreamingResponse(iter([b"ok"]))
 
     monkeypatch.setattr(session_port_proxy, "_proxy_gate", _proxy_gate)
     monkeypatch.setattr(
-        session_port_proxy, "_resolve_published_port", _resolve_published_port
+        session_port_proxy, "_resolve_published_target", _resolve_published_target
     )
     monkeypatch.setattr(session_port_proxy, "_forward_http", _forward_http)
 
@@ -311,6 +353,9 @@ async def test_published_app_proxy_preserves_public_host(
     assert response.status_code == 200
     assert captured["label"] == "smart-terminal-l23g59ev"
     assert captured["port"] == 25010
+    # Codex review 指出：转发不能把 service_url 解析出的 scheme 丢在半路，
+    # 已发布应用是 https 时必须原样带到 _forward_http。
+    assert captured["scheme"] == "https"
     assert captured["path"] == "dashboard"
     assert captured["preserve_public_host"] is True
 

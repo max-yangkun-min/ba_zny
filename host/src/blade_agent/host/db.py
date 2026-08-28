@@ -139,6 +139,29 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
                 conn.exec_driver_sql(
                     f"ALTER TABLE session_runtime ADD COLUMN {column} TEXT"
                 )
+    # agent_board_project_market_version 同理：listing_id/pending_* 这几列是
+    # 后加的，老部署的库里这张表已经存在（只有 project_id/last_known_version/
+    # updated_at），create_all 不会给已存在的表补列，实测在一台老库上直接
+    # 复现过：INSERT 时报 "table agent_board_project_market_version has no
+    # column named listing_id"，市场版本轮询、AI 评价总结重算全部 500。
+    with engine.begin() as conn:
+        market_version_columns = {
+            str(row[1])
+            for row in conn.exec_driver_sql(
+                "PRAGMA table_info(agent_board_project_market_version)"
+            ).fetchall()
+        }
+        for column, declaration in (
+            ("listing_id", "TEXT"),
+            ("pending_version", "INTEGER"),
+            ("pending_token", "TEXT"),
+            ("pending_started_at", "TEXT"),
+        ):
+            if market_version_columns and column not in market_version_columns:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE agent_board_project_market_version "
+                    f"ADD COLUMN {column} {declaration}"
+                )
     _cleanup_sqlite_fk_orphans(engine)
     _SQLITE_SCHEMA_READY.add(url)
 

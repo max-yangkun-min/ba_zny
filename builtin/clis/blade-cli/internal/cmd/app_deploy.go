@@ -114,24 +114,66 @@ func newAppDeploySearchIconsCmd() *cobra.Command {
 	return c
 }
 
+type appDeployComposeParams struct {
+	ContainerPort int `json:"container_port"`
+	HostPort      int `json:"host_port"`
+	// build_context 不能带 omitempty：空字符串是合法值（意思是"context 就是
+	// deploy/ 目录自己"），--build-context "" 是显式给出的，不能被 omitempty
+	// 悄悄丢掉、让服务端套用自己的默认值 ".."——那样传的和收到的语义完全相反
+	// （Codex review 指出的真实问题）。--build-context 的 flag 默认值是 ".."
+	// 而不是空串，所以这里为空只可能是调用方显式传了空字符串。
+	BuildContext         string            `json:"build_context"`
+	Dockerfile           string            `json:"dockerfile,omitempty"`
+	Command              string            `json:"command,omitempty"`
+	Environment          map[string]string `json:"environment,omitempty"`
+	PersistContainerPath string            `json:"persist_container_path,omitempty"`
+	HealthCheckPath      string            `json:"health_check_path,omitempty"`
+}
+
 type appDeployUpRequest struct {
-	SessionID      string `json:"session_id"`
-	AppDir         string `json:"app_dir,omitempty"`
-	Title          string `json:"title,omitempty"`
-	URLName        string `json:"url_name,omitempty"`
-	IconName       string `json:"icon_name,omitempty"`
-	IconBackground string `json:"icon_background,omitempty"`
+	SessionID      string                  `json:"session_id"`
+	AppDir         string                  `json:"app_dir,omitempty"`
+	Title          string                  `json:"title,omitempty"`
+	URLName        string                  `json:"url_name,omitempty"`
+	IconName       string                  `json:"icon_name,omitempty"`
+	IconBackground string                  `json:"icon_background,omitempty"`
+	Compose        *appDeployComposeParams `json:"compose,omitempty"`
+}
+
+// parseEnvFlags 把 --env KEY=VALUE（可重复）解析成 map，跟 docker run -e 的
+// 写法一致，不用逗号分隔——环境变量值本身可能含逗号。
+func parseEnvFlags(pairs []string) (map[string]string, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
+		key, value, found := strings.Cut(pair, "=")
+		if !found || key == "" {
+			return nil, client.NewInputError(fmt.Sprintf("--env 格式不对，要 KEY=VALUE：%q", pair))
+		}
+		out[key] = value
+	}
+	return out, nil
 }
 
 func newAppDeployUpCmd() *cobra.Command {
 	var (
-		appDir         string
-		title          string
-		urlName        string
-		iconName       string
-		iconBackground string
-		wait           bool
-		waitTimeout    int
+		appDir               string
+		title                string
+		urlName              string
+		iconName             string
+		iconBackground       string
+		wait                 bool
+		waitTimeout          int
+		containerPort        int
+		hostPort             int
+		buildContext         string
+		dockerfile           string
+		command              string
+		envPairs             []string
+		persistContainerPath string
+		healthCheckPath      string
 	)
 	c := &cobra.Command{
 		Use:   "up",
@@ -140,6 +182,35 @@ func newAppDeployUpCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if waitTimeout < 0 {
 				return client.NewInputError("--wait-timeout 不能为负数")
+			}
+			// --container-port/--host-port 是必填的：唯一支持的上线路径是参数化
+			// 流程，服务端在打包这一步自己生成 docker-compose.yaml/meta.yaml，
+			// 不再有"不给端口对就退回手写 compose"这条旧流程可退。
+			if !cmd.Flags().Changed("container-port") || !cmd.Flags().Changed("host-port") {
+				return client.NewInputError("--container-port 和 --host-port 必须一起提供")
+			}
+			// --dockerfile "" 显式给了空字符串（常见于插值 shell 变量、变量恰好为空）
+			// 时，request 结构体的 json:"dockerfile,omitempty" 会把这个字段整个从
+			// 请求体里删掉——服务端因此认为调用方没传这个字段，悄悄套用自己的默认值
+			// deploy/Dockerfile，而不是让 DeployComposeParams.__post_init__ 里已有的
+			// "空路径不合法"校验生效。这里必须在序列化之前就把"显式给了空值"当成
+			// 错误拒绝，不能指望 omitempty 替我们处理。
+			if cmd.Flags().Changed("dockerfile") && dockerfile == "" {
+				return client.NewInputError("--dockerfile 不能是空字符串")
+			}
+			env, err := parseEnvFlags(envPairs)
+			if err != nil {
+				return err
+			}
+			compose := &appDeployComposeParams{
+				ContainerPort:        containerPort,
+				HostPort:             hostPort,
+				BuildContext:         buildContext,
+				Dockerfile:           dockerfile,
+				Command:              command,
+				Environment:          env,
+				PersistContainerPath: persistContainerPath,
+				HealthCheckPath:      healthCheckPath,
 			}
 			sessionID, err := currentSessionID()
 			if err != nil {
@@ -166,6 +237,7 @@ func newAppDeployUpCmd() *cobra.Command {
 				URLName:        urlName,
 				IconName:       iconName,
 				IconBackground: iconBackground,
+				Compose:        compose,
 			}
 			var upResp map[string]any
 			if err := cli.PostWithTimeout(deployBase, body, &upResp, deployUpTimeout); err != nil {
@@ -188,6 +260,17 @@ func newAppDeployUpCmd() *cobra.Command {
 	c.Flags().StringVar(&iconBackground, "icon-background", "", "应用图标背景色")
 	c.Flags().BoolVar(&wait, "wait", false, "提交后轮询等待上线结果")
 	c.Flags().IntVar(&waitTimeout, "wait-timeout", 180, "等待上线结果的超时时间（秒）")
+	// 服务端在打包这一刻根据这几个 flag 直接生成 deploy/docker-compose.yaml、
+	// deploy/meta.yaml，不采信项目目录里已经有的同名文件——两个端口必须一起
+	// 给（必填），其余都有默认值。
+	c.Flags().IntVar(&containerPort, "container-port", 0, "容器内进程实际监听的端口（必填，需要和 --host-port 一起给）")
+	c.Flags().IntVar(&hostPort, "host-port", 0, "要发布到宿主机的端口（必填，一般是 pick-port 探测到的空闲端口）")
+	c.Flags().StringVar(&buildContext, "build-context", "..", "Dockerfile 的 build context（相对 deploy/ 目录）")
+	c.Flags().StringVar(&dockerfile, "dockerfile", "deploy/Dockerfile", "Dockerfile 路径（相对 --build-context）")
+	c.Flags().StringVar(&command, "command", "", "容器启动命令（不填就用 Dockerfile 里的默认值）")
+	c.Flags().StringArrayVar(&envPairs, "env", nil, "容器环境变量，KEY=VALUE，可重复指定")
+	c.Flags().StringVar(&persistContainerPath, "persist-path", "", "需要持久化的容器内路径（给了就挂一个具名卷）")
+	c.Flags().StringVar(&healthCheckPath, "health-check-path", "/", "健康检查探测路径")
 	return c
 }
 
