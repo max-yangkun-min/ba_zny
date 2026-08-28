@@ -1266,6 +1266,22 @@ async def resume_session_rest(
                 event_handler=bridge,
                 registry_token=token,
             )
+            pending_title = engine.take_pending_session_title(session_id)
+            pending_memory = engine.take_pending_memory_extraction(session_id)
+            new_intent = await engine.finalize_pending_session_title(
+                session_id, pending_title
+            )
+            if isinstance(new_intent, str) and new_intent.strip():
+                from blade_agent.server.socketio_chat_handlers import (
+                    _broadcast_session_intent_updated,
+                )
+
+                await _broadcast_session_intent_updated(
+                    sio, engine, session_id, new_intent
+                )
+            await engine.finalize_pending_memory_extraction(
+                session_id, pending_memory
+            )
         except asyncio.CancelledError:
             engine.stop(session_id)
             raise

@@ -14,7 +14,6 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import ToolCallContext
 
 from ._engine_helpers import (
-    _is_internal_user_message,
     build_loop_turn_id_factory,
     extract_message_text,
 )
@@ -113,13 +112,6 @@ class ForkResumeMixin:
             if askuser_answer is not None
             else None
         )
-        visible_user_request = bool(
-            message is not None
-            and not headless
-            and not _is_internal_user_message(
-                {"role": "user", "content": message}
-            )
-        )
         pending_pause_state = self._pending_fork_pause_state(session_id)
         if pending_history_pause is not None:
             pending_tool_call_id = pending_history_pause.child_pause_tool_call_id
@@ -171,7 +163,7 @@ class ForkResumeMixin:
                         message=message,
                         interaction_start=interaction_start,
                         generate_followup=(
-                            visible_user_request and result.status == "completed"
+                            not headless and result.status == "completed"
                         ),
                         interaction_messages=result.interaction_messages,
                         trace_context=result.trace_context,
@@ -235,7 +227,7 @@ class ForkResumeMixin:
                     message=message,
                     interaction_start=interaction_start,
                     generate_followup=(
-                        visible_user_request and result.status == "completed"
+                        not headless and result.status == "completed"
                     ),
                     interaction_messages=result.interaction_messages,
                     trace_context=result.trace_context,

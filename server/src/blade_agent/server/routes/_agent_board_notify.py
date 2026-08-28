@@ -198,6 +198,17 @@ async def notify_origin_session(
     bridge = create_socket_bridge(sio, engine, target_sid)
     try:
         await engine.chat(target_sid, message, event_handler=bridge)
+        # 该路径直接调用 engine.chat，不经过 Socket.IO chat handler 的
+        # finally 收尾；必须在这里接管同一套 follow-up / memory finalize，
+        # 否则 follow-up 只会留在 pending 状态，下一轮可能覆盖它。
+        pending_title = engine.take_pending_session_title(target_sid)
+        pending_memory = engine.take_pending_memory_extraction(target_sid)
+        new_intent = await engine.finalize_pending_session_title(target_sid, pending_title)
+        if isinstance(new_intent, str) and new_intent.strip():
+            from ..socketio_chat_handlers import _broadcast_session_intent_updated
+
+            await _broadcast_session_intent_updated(sio, engine, target_sid, new_intent)
+        await engine.finalize_pending_memory_extraction(target_sid, pending_memory)
     except RuntimeError as exc:
         if "already running" in str(exc):
             append_pending_user_message(target_sid, message)

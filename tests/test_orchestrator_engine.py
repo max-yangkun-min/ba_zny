@@ -1032,7 +1032,7 @@ async def test_manual_title_during_followup_prevents_auto_title(
 
 
 @pytest.mark.asyncio
-async def test_followup_skips_internal_and_headless_runs_and_title_stays_locked_across_branches(
+async def test_followup_runs_for_internal_wakeups_but_skips_headless_runs_and_title_stays_locked_across_branches(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -1061,11 +1061,18 @@ async def test_followup_skips_internal_and_headless_runs_and_title_stays_locked_
     )
     session_id = engine.create_session("")
 
+    await engine.chat(session_id, "初始请求")
+    pending = engine.take_pending_session_title(session_id)
+    assert pending is not None
+    await engine.finalize_pending_session_title(session_id, pending)
+
     await engine.chat(
         session_id,
         "<system-notification>后台任务完成</system-notification>",
     )
-    assert engine.take_pending_session_title(session_id) is None
+    pending = engine.take_pending_session_title(session_id)
+    assert pending is not None
+    await engine.finalize_pending_session_title(session_id, pending)
 
     await engine.chat(session_id, "隐藏运行", headless=True)
     assert engine.take_pending_session_title(session_id) is None
@@ -1073,7 +1080,7 @@ async def test_followup_skips_internal_and_headless_runs_and_title_stays_locked_
     await engine.chat(session_id, "可见请求")
     pending = engine.take_pending_session_title(session_id)
     assert pending is not None
-    assert pending["needs_title"] is True
+    assert pending["needs_title"] is False
     await engine.finalize_pending_session_title(session_id, pending)
     history = engine.session_manager.history_store(session_id)
     history.checkout(pending["user_entry_id"], "before")
