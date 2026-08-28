@@ -10,7 +10,9 @@ from fastapi import APIRouter, Depends, Query
 
 from blade_agent.host.sessions import PayloadLogStore
 
-from ..deps import get_current_user_id, get_payload_log_store
+from ..deps import get_current_auth, get_payload_log_store, get_user_db
+from ..auth import AuthenticatedUser, resolve_admin, UserDB
+from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +25,12 @@ def get_cache_stats(
     end: str | None = Query(default=None, description="ISO 8601 end time"),
     interval: Literal["5m", "1h", "1d"] = Query(default="1h"),
     source: Literal["ui", "sdk", "all"] = Query(default="all"),
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    user_db: UserDB = Depends(get_user_db),
     store: PayloadLogStore = Depends(get_payload_log_store),
 ) -> dict[str, Any]:
+    if not resolve_admin(user_db, auth):
+        raise HTTPException(status_code=403, detail="需要管理员权限")
     now = datetime.now(timezone.utc)
     if end is None:
         end_dt = now
@@ -51,7 +56,7 @@ def get_cache_stats(
             end=end_dt.isoformat(),
             interval=interval,
             source=source,
-            user_id=user_id,
+            user_id=None,
         )
     except Exception:
         logger.warning("cache stats query failed", exc_info=True)

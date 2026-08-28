@@ -8,7 +8,7 @@ import { useAuthStore } from "@/agent"
 import { apiFetch } from "@/agent/api/client"
 import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
-import { Redirect, useLocation, useSearch } from "wouter"
+import { useLocation, useSearch } from "wouter"
 import { SessionsConsolePage } from "./SessionsConsolePage"
 import { AnalyticsDashboard } from "@/components/admin/AnalyticsDashboard"
 
@@ -29,16 +29,17 @@ export function AdminPage() {
   const search = useSearch()
   const [, navigate] = useLocation()
   const requested = new URLSearchParams(search).get("tab") as Section | null
-  const section = sections.some((item) => item.id === requested) ? requested! : "models"
-
-  if (!isAdmin) return <Redirect to="/chat" />
+  const section = isAdmin
+    ? (sections.some((item) => item.id === requested) ? requested! : "models")
+    : "sessions"
+  const visibleSections = isAdmin ? sections : sections.filter((item) => item.id === "sessions")
 
   return (
     <div className="flex min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <aside className="hidden w-60 shrink-0 border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 sm:block">
-        <div className="mb-6 flex items-center gap-2 px-2 text-sm font-semibold"><ShieldCheck size={18} />管理员配置</div>
+        <div className="mb-6 flex items-center gap-2 px-2 text-sm font-semibold"><ShieldCheck size={18} />{isAdmin ? "管理员配置" : "运行会话"}</div>
         <nav className="space-y-1">
-          {sections.map(({ id, label, icon: Icon }) => (
+          {visibleSections.map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" onClick={() => navigate(`/admin?tab=${id}`)} className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm ${section === id ? "bg-[hsl(var(--accent))]" : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent)/0.6)]"}`}>
               <Icon size={15} />{label}
             </button>
@@ -49,9 +50,9 @@ export function AdminPage() {
         <header className="sticky top-0 z-20 flex h-12 items-center gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--background)/0.96)] px-4 backdrop-blur">
           <button type="button" onClick={() => navigate("/chat")} aria-label="返回聊天" className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"><ArrowLeft size={18} /></button>
           <h1 className="text-base font-semibold">{sections.find((item) => item.id === section)?.label}</h1>
-          <span className="ml-auto flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]"><ShieldCheck size={14} />仅管理员可见</span>
+          {isAdmin ? <span className="ml-auto flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]"><ShieldCheck size={14} />仅管理员可见</span> : null}
         </header>
-        <div className="border-b border-[hsl(var(--border))] p-2 sm:hidden"><select value={section} onChange={(event) => navigate(`/admin?tab=${event.target.value}`)} className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm">{sections.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></div>
+        <div className="border-b border-[hsl(var(--border))] p-2 sm:hidden"><select value={section} onChange={(event) => navigate(`/admin?tab=${event.target.value}`)} className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm">{visibleSections.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></div>
         <SectionContent section={section} />
       </main>
     </div>

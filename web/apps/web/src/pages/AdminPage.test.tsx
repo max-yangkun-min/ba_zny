@@ -40,12 +40,12 @@ beforeEach(() => {
 })
 
 describe("管理员配置页面", () => {
-  it("拒绝非管理员访问且不渲染配置内容", () => {
+  it("普通用户只能访问自己的运行会话", () => {
     routeState.isAdmin = false
 
     const html = renderPage()
 
-    expect(html).toContain("redirect:/chat")
+    expect(html).toContain("运行会话")
     expect(html).not.toContain("模型服务配置")
     expect(html).not.toContain("Sentry DSN 配置")
   })
@@ -84,6 +84,7 @@ describe("管理员配置页面", () => {
     routeState.search = "tab=analytics"
     expect(renderPage()).toContain("埋点看板内容")
     routeState.isAdmin = false
-    expect(renderPage()).toContain("redirect:/chat")
+    expect(renderPage()).toContain("运行会话")
+    expect(renderPage()).not.toContain("埋点看板内容")
   })
 })

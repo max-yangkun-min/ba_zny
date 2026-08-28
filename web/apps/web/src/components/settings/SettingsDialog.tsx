@@ -943,6 +943,7 @@ function formatSystemInfoText(info: SystemInfoResponse): string {
 
 function AdvancedPanel() {
   const [copied, setCopied] = useState(false)
+  const isAdmin = useAuthStore((state) => Boolean(state.user?.is_admin))
 
   const { data: systemInfo, isLoading } = useQuery<SystemInfoResponse>({
     queryKey: ["system-info"],
@@ -967,7 +968,7 @@ function AdvancedPanel() {
         <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
           工具
         </div>
-        <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+        {isAdmin ? <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
           <div className="min-w-0">
             <div className="text-sm text-[hsl(var(--foreground))]">LLM 观测面板</div>
             <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
@@ -983,7 +984,7 @@ function AdvancedPanel() {
             <ExternalLink size={13} />
             打开
           </a>
-        </div>
+        </div> : null}
       </div>
 
       {/* 系统信息 */}

@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query"
 import { Activity, Database, Percent, RefreshCw } from "lucide-react"
 import { useMemo, useState } from "react"
+import { Redirect } from "wouter"
+import { useAuthStore } from "@/agent"
 import {
   CartesianGrid,
   Legend,
@@ -65,6 +67,7 @@ function StatCard({
 }
 
 export function LLMObservationPage() {
+  const isAdmin = useAuthStore((state) => Boolean(state.user?.is_admin))
   const [interval, setInterval_] = useState<Interval>("1h")
   const [source, setSource] = useState<Source>("all")
   const [range, setRange] = useState("24h")
@@ -80,7 +83,10 @@ export function LLMObservationPage() {
       return fetchCacheStats({ start, end, interval, source })
     },
     refetchInterval: 60_000,
+    enabled: isAdmin,
   })
+
+  if (!isAdmin) return <Redirect to="/chat" />
 
   const data: CacheStatsResponse | undefined = query.data
 
