@@ -301,6 +301,7 @@ class PromptBuilder:
         child_skill_layer: str | None = None,
         instruction_config: InstructionDiscoveryConfig | None = None,
         instruction_inline_sources: Sequence[InlineInstructionSource] = (),
+        connected_computers: str | None = None,
     ) -> PromptBuildResult:
         from blade_agent.host.solutions.prompt_contribution import (
             normalize_sandbox_ports,
@@ -336,6 +337,7 @@ class PromptBuilder:
             workspace=workspace,
             workspace_tree=workspace_tree,
             workspace_tree_scan_failed=workspace_tree_scan_failed,
+            connected_computers=connected_computers,
             sandbox_ports=normalize_sandbox_ports(sandbox_ports),
             network_env=self._network_env_getter(),
             services=tuple(self._services_getter()),

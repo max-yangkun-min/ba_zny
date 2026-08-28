@@ -25,6 +25,7 @@ type nativeCodexParams struct {
 	Message        string `json:"message"`
 	Cwd            string `json:"cwd"`
 	ApprovalPolicy string `json:"approval_policy,omitempty"`
+	Context        string `json:"context,omitempty"`
 }
 
 type nativeCodexInitParams struct {
@@ -106,7 +107,11 @@ func (s *Server) nativeCodexChat(params nativeCodexParams) error {
 	} else if sess.ThreadIDAuthoritative() && params.ThreadID != "" && params.ThreadID != sess.ThreadID() {
 		return fmt.Errorf("native thread mismatch: daemon=%q request=%q", sess.ThreadID(), params.ThreadID)
 	}
-	return sess.Chat(params.Message, params.ApprovalPolicy, nativeWritableRoots(cwd, s.home))
+	message := params.Message
+	if strings.TrimSpace(params.Context) != "" {
+		message = params.Context + "\n\n" + message
+	}
+	return sess.Chat(message, params.ApprovalPolicy, nativeWritableRoots(cwd, s.home))
 }
 
 func (s *Server) getNativeSession(sessionID, runtimeID, cwd, userHome string) (nativeSession, error) {

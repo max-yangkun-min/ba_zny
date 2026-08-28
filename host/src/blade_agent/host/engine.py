@@ -569,6 +569,10 @@ class Engine(
         """Server 组合层注入:按 user_id 解析持久 PAT(Host 不得反向依赖 Server)。"""
         self._account_pat_resolver = resolver
 
+    def set_connected_computers_resolver(self, resolver: Callable[[str], str | None] | None) -> None:
+        self._connected_computers_resolver = resolver
+        self._chat_orchestrator.set_connected_computers_resolver(resolver)
+
     async def _resolve_account_sync_token(self, session_id: str) -> str | None:
         """AccountSync 用:后台/无请求路径触发,不能借聊天轮次里那份临时 token。
 

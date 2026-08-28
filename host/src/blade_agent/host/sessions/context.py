@@ -355,7 +355,13 @@ class ContextBuilder:
                 # is already durable. Keep Context snapshots inside that
                 # folded range in place so the retry branch remains
                 # Context -> direct user without appending a duplicate user.
-                if preserve_context_entries and entry.get("kind") == "context":
+                source = entry.get("source")
+                is_diff_context = (
+                    entry.get("kind") == "context"
+                    and isinstance(source, dict)
+                    and source.get("form") == "diff"
+                )
+                if (preserve_context_entries or is_diff_context) and entry.get("kind") == "context":
                     result.append(entry)
                 continue
             result.append(entry)

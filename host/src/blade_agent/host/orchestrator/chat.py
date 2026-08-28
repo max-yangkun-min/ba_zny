@@ -241,6 +241,7 @@ class ChatOrchestrator:
         display_name_resolver: Callable[[str], str] | None = None,
         hook_runner_factory: Callable[..., HookRunner | None] | None = None,
         pre_chat_hook: Callable[[str], None] | None = None,
+        connected_computers_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
@@ -257,6 +258,8 @@ class ChatOrchestrator:
         self._hook_runner_factory = hook_runner_factory
         # 每轮开始触发账号资源后台同步(去抖,立即返回)
         self._pre_chat_hook = pre_chat_hook
+        self._connected_computers_resolver = connected_computers_resolver
+
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
         self._session_manager = session_manager
@@ -301,6 +304,9 @@ class ChatOrchestrator:
         # rewind can settle them without changing stop()/manual-compaction.
         self._exit_compaction_tasks: dict[str, asyncio.Task[Any]] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
+
+    def set_connected_computers_resolver(self, resolver: Callable[[str], str | None] | None) -> None:
+        self._connected_computers_resolver = resolver
 
     def _workspace_context(self, session_id: str) -> WorkspaceRuntimeContext:
         if self._workspace_context_resolver is not None:
@@ -1693,6 +1699,10 @@ class ChatOrchestrator:
             ),
             instruction_config=instruction_config,
             instruction_inline_sources=instruction_inline_sources,
+            connected_computers=(
+                self._connected_computers_resolver(session_id)
+                if self._connected_computers_resolver is not None else None
+            ),
         )
         return prompt, injection_result
 
