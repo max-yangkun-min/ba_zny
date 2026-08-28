@@ -95,6 +95,7 @@ import { useSessionStore } from "../../stores/session-store"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import {
   FileCompletionMenu,
+  installSuggestionOutsideDismiss,
   type FileCompletionMenuProps,
   type FileCompletionMenuRef,
   type MentionSuggestionItem,
@@ -1362,6 +1363,7 @@ export function ChatInput({
             let container: HTMLDivElement | null = null
             let root: ReturnType<typeof createRoot> | null = null
             const menuRef = { current: null as FileCompletionMenuRef | null }
+            let removeOutsideDismiss: (() => void) | null = null
 
             const handleExit = () => {
               const view = editorRef.current?.view
@@ -1400,6 +1402,10 @@ export function ChatInput({
                 container = document.createElement("div")
                 document.body.appendChild(container)
                 root = createRoot(container)
+                removeOutsideDismiss = installSuggestionOutsideDismiss(container, () => {
+                  const view = editorRef.current?.view
+                  if (view) exitSuggestion(view, fileMentionSuggestionKey)
+                })
                 renderMenu(props as unknown as FileCompletionMenuProps)
               },
               onUpdate: (props: SuggestionProps) => {
@@ -1407,6 +1413,8 @@ export function ChatInput({
               },
               onExit: () => {
                 menuRef.current = null
+                removeOutsideDismiss?.()
+                removeOutsideDismiss = null
                 root?.unmount()
                 container?.remove()
                 root = null

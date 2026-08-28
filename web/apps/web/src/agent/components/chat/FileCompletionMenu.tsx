@@ -45,6 +45,21 @@ export interface FileCompletionMenuRef {
   onKeyDown: (event: KeyboardEvent) => boolean
 }
 
+/** Close the body-mounted suggestion menu when the user taps outside it. */
+export function installSuggestionOutsideDismiss(
+  container: HTMLElement,
+  onDismiss: () => void,
+): () => void {
+  const onPointerDown = (event: PointerEvent) => {
+    const target = event.target
+    if (!(target instanceof Node) || !container.contains(target)) {
+      onDismiss()
+    }
+  }
+  document.addEventListener("pointerdown", onPointerDown, true)
+  return () => document.removeEventListener("pointerdown", onPointerDown, true)
+}
+
 interface ParsedQuery {
   dirPath: string
   filterQuery: string

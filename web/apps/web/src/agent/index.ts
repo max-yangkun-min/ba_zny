@@ -257,6 +257,7 @@ export { SkillCompletionMenu } from "./components/chat/SkillCompletionMenu"
 export type { SkillCompletionMenuRef } from "./components/chat/SkillCompletionMenu"
 export {
   FileCompletionMenu,
+  installSuggestionOutsideDismiss,
   getUserHomeSuggestionItems,
 } from "./components/chat/FileCompletionMenu"
 export type {

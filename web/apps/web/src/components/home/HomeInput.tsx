@@ -1,6 +1,7 @@
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   FileCompletionMenu,
+  installSuggestionOutsideDismiss,
   FileMention,
   FileSizeLimitDialog,
   KbMention,
@@ -357,6 +358,7 @@ export function HomeInput({
             let container: HTMLDivElement | null = null
             let root: ReturnType<typeof createRoot> | null = null
             const menuRef = { current: null as FileCompletionMenuRef | null }
+            let removeOutsideDismiss: (() => void) | null = null
 
             const handleExit = () => {
               const view = editorRef.current?.view
@@ -394,6 +396,10 @@ export function HomeInput({
                 container = document.createElement("div")
                 document.body.appendChild(container)
                 root = createRoot(container)
+                removeOutsideDismiss = installSuggestionOutsideDismiss(container, () => {
+                  const view = editorRef.current?.view
+                  if (view) exitSuggestion(view, fileMentionSuggestionKey)
+                })
                 renderMenu(props as unknown as FileCompletionMenuProps)
               },
               onUpdate: (props: SuggestionProps) => {
@@ -402,6 +408,8 @@ export function HomeInput({
               onExit: () => {
                 pendingKbRefreshRef.current = null
                 menuRef.current = null
+                removeOutsideDismiss?.()
+                removeOutsideDismiss = null
                 root?.unmount()
                 container?.remove()
                 root = null
