@@ -134,6 +134,7 @@ interface StickyStatusBarProps {
   isStreaming: boolean
   isLastTurn: boolean
   onJumpToLatest: () => void
+  promptPreview?: string | null
 }
 
 export function StickyStatusBar({
@@ -142,6 +143,7 @@ export function StickyStatusBar({
   isStreaming,
   isLastTurn,
   onJumpToLatest,
+  promptPreview = null,
 }: StickyStatusBarProps) {
   const events = useRuntimeStore((state) => state.events[sessionId] ?? EMPTY_EVENTS)
   const startedAt = useMemo(() => getTurnStartedAt(events), [events])
@@ -167,11 +169,11 @@ export function StickyStatusBar({
       </span>
       <div className="relative z-10 min-w-0 flex-1">
         <div className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-          {action.label}
+          {promptPreview || action.label}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
           {elapsedLabel ? <span className="font-mono">已持续 {elapsedLabel}</span> : null}
-          <span>点击跳到最新位置</span>
+          <span>{promptPreview ? "点击跳到当前提问" : "点击跳到最新位置"}</span>
         </div>
       </div>
     </button>

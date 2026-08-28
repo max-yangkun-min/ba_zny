@@ -255,6 +255,19 @@ export function MessageList({
     [lastTurnId, renderBlocks],
   )
   const stickyTurnAnchorId = stickyTurn?.anchorId ?? null
+  const stickyPrompt = useMemo(() => {
+    if (!stickyTurn?.userEntryId) return null
+    const userBlock = renderBlocks.find(
+      (block) => block.type === "message" && block.message.entry_id === stickyTurn.userEntryId,
+    )
+    if (!userBlock || userBlock.type !== "message") return null
+    const content = userBlock.message.content
+    const text = typeof content === "string"
+      ? content
+      : content.filter((part) => part.type === "text").map((part) => part.text).join("")
+    const normalized = text.replace(/\s+/g, " ").trim()
+    return normalized.length > 80 ? `${normalized.slice(0, 80)}…` : normalized
+  }, [renderBlocks, stickyTurn?.userEntryId])
   const scrollEntryId = useMemo(() => normalizeScrollEntryKey(scrollToEntryKey), [scrollToEntryKey])
   const shouldAnchorEntry = Boolean(scrollEntryId)
   const hasMessages = messages.length > 0
@@ -1278,6 +1291,7 @@ export function MessageList({
             sessionId={sessionId}
             sessionStatus={sessionStatus}
             stickyTurn={stickyTurn}
+            stickyPrompt={stickyPrompt}
             customization={customization}
             followupTurnId={followupTurnId}
             postChatFollowup={postChatFollowup}
@@ -1313,6 +1327,7 @@ function MessageListContent({
   sessionId,
   sessionStatus,
   stickyTurn,
+  stickyPrompt,
   customization,
   followupTurnId,
   postChatFollowup,
@@ -1339,6 +1354,7 @@ function MessageListContent({
   sessionId: string
   sessionStatus?: string
   stickyTurn: AssistantTurnRenderBlock | null
+  stickyPrompt: string | null
   customization?: ChatViewCustomization
   followupTurnId: string | null
   postChatFollowup: PostChatFollowup | null
@@ -1361,12 +1377,19 @@ function MessageListContent({
   const { scrollToBottom } = useStickToBottomContext()
 
   const handleJumpToLatest = useCallback(() => {
+    if (stickyTurn?.userEntryId) {
+      const prompt = document.getElementById(`chat-entry-${stickyTurn.userEntryId}`)
+      if (prompt) {
+        prompt.scrollIntoView({ behavior: "smooth", block: "start" })
+        return
+      }
+    }
     if (lastTurnId) {
       document.getElementById(lastTurnId)?.scrollIntoView({ behavior: "smooth", block: "end" })
       return
     }
     scrollToBottom()
-  }, [lastTurnId, scrollToBottom])
+  }, [lastTurnId, scrollToBottom, stickyTurn?.userEntryId])
 
   const RenderBlockView = (block: RenderBlock, globalBlockIndex: number) => {
     if (block.type === "message") {
@@ -1572,6 +1595,7 @@ function MessageListContent({
             isLastTurn={stickyTurn.anchorId === lastTurnId}
             isStreaming={stickyTurn.isStreaming}
             onJumpToLatest={handleJumpToLatest}
+            promptPreview={stickyPrompt}
           />
         ) : null}
 

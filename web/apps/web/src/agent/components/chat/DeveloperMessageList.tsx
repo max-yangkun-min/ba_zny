@@ -32,6 +32,8 @@ import {
 import { ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
 import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { CompactionCard } from "./CompactionCard"
+import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
+import { contentPreview } from "../../lib/chat"
 
 const BLOCK_LABELS: Record<ContentBlock["type"], string> = {
   text: "文本",
@@ -301,7 +303,7 @@ function UserEvent({ turn }: { turn: TurnProjection }) {
     )
   ) return null
   return (
-    <div className="py-3">
+    <div id={`developer-entry-${turn.turn_id}`} data-entry-id={turn.turn_id} className="py-3 scroll-mt-6">
       <UserMessageBubble
         message={{
           role: "user",
@@ -717,8 +719,26 @@ export function DeveloperMessageList({
   }
   const { scrollRef, onScroll } = useDeveloperScroll(rootTurns)
   const renderRows = buildDeveloperRows(rootTurns)
+  const promptNavItems = rootTurns
+    .filter((turn) => {
+      if (turn.role !== "user") return false
+      const content = turn.blocks.filter((block) => block.type === "text").map((block) => formatDeveloperContent(block.content)).join("\n\n")
+      return Boolean(content.trim()) && !isHiddenInternalMessage({ role: "user", content }, { includeLegacyForkContext: false })
+    })
+    .map<TurnNavItem>((turn) => ({
+      id: turn.turn_id,
+      title: contentPreview(
+        turn.blocks.filter((block) => block.type === "text").map((block) => formatDeveloperContent(block.content)).join("\n"),
+        42,
+      ) || "用户提问",
+    }))
+  const handleSelectPrompt = (turnId: string) => {
+    document.getElementById(`developer-entry-${turnId}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }
   return (
-    <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6">
+    <div className="relative min-h-0 flex-1">
+      <TurnNavRail items={promptNavItems} activeTurnId={null} onSelectTurn={handleSelectPrompt} />
+      <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain px-5 py-6">
       <div className="mx-auto w-full max-w-3xl">
         {rootTurns.length === 0 ? (
           <div className="grid min-h-[240px] place-items-center text-sm text-[hsl(var(--muted-foreground))]">{isLoadingHistory ? "正在加载消息…" : "开始新的对话吧"}</div>
@@ -762,6 +782,7 @@ export function DeveloperMessageList({
             />
           </div>
         ) : null}
+      </div>
       </div>
     </div>
   )
