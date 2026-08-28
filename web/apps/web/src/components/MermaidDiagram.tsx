@@ -11,7 +11,6 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
   const rawId = useId().replace(/:/g, "")
   const containerRef = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<"loading" | "rendered" | "error">("loading")
-  const [error, setError] = useState("")
   const theme = useUiStore((s) => s.theme)
   const effectiveTheme = resolveEffectiveTheme(theme)
 
@@ -33,12 +32,11 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
           setState("rendered")
         }
       })
-      .catch((err) => {
+      .catch(() => {
         if (active) {
           if (containerRef.current) {
             containerRef.current.innerHTML = ""
           }
-          setError(err instanceof Error ? err.message : String(err))
           setState("error")
         }
       })
@@ -49,9 +47,15 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
 
   if (state === "error") {
     return (
-      <div className={`rounded-md border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300 ${className ?? ""}`}>
-        <div className="mb-1 font-medium">Mermaid 渲染失败</div>
-        <pre className="whitespace-pre-wrap break-all text-[11px] opacity-80">{error}</pre>
+      <div
+        className={`not-prose my-4 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.25] ${className ?? ""}`}
+      >
+        <div className="border-b border-[hsl(var(--border))] px-4 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+          图表暂时无法显示，已保留原始内容
+        </div>
+        <pre className="m-0 overflow-x-auto p-4 text-[13px] leading-6">
+          <code className="language-mermaid">{code}</code>
+        </pre>
       </div>
     )
   }

@@ -15,7 +15,7 @@ import {
   Info,
   ChevronRight,
 } from "lucide-react"
-import { MermaidDiagram } from "./MermaidDiagram"
+import { MermaidDiagram } from "../MermaidDiagram"
 
 interface SkillVisualizationProps {
   sessionId: string
