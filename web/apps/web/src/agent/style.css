@@ -1,4 +1,9 @@
 @import "tailwindcss";
+/* animate-in/animate-out/fade-in-0/zoom-in-95/slide-in-from-* 这套 shadcn 风格动效工具类
+   （Popover/Tooltip 等在 agent/ 下也在用）之前只有宿主应用的 app.css 装了 tw-animate-css，
+   这份 SDK 侧样式入口没装，Tailwind 不认识这些类名——同样的 ConnectButton 弹层，在
+   apps/web 里能看到开合动画，在只消费这份 style.css 的 browser-extension 里却是瞬时的。 */
+@import "tw-animate-css";
 /* 全站设计令牌的唯一来源，宿主应用的 src/app.css 也 import 同一份。 */
 @import "../design-tokens.css";
 @plugin "@tailwindcss/typography";

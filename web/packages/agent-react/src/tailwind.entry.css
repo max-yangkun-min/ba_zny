@@ -1,5 +1,9 @@
 /* 构建期输入：把组件里的 Tailwind class 编译成静态 CSS，注入 Shadow DOM。
  * 只扫描本包组件源码，产物随 blade-agent.js 自包含（离线约束，无 CDN）。 */
 @import "tailwindcss";
+/* animate-in/fade-in-0/zoom-in-95/slide-in-from-* 这套 shadcn 风格动效工具类没有这个插件
+ * Tailwind 认不出，静默生成不出 CSS——SDK 侧任何用了这些类名的 Popover/Tooltip 组件，
+ * 接入方拿到手都会是瞬时开合，没有过渡效果。 */
+@import "tw-animate-css";
 @source "./components";
 @source "./context.tsx";
