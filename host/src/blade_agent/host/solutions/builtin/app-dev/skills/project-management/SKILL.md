@@ -26,7 +26,7 @@ metadata:
 
    ```bash
    curl -fsS -H "Authorization: Bearer $BLADE_API_TOKEN" \
-     "${BLADE_API_URL%/}/api/app-dev/templates/software-factory/software-factory-starter/download" \
+     "${BLADE_API_URL%/}/api/app-dev/templates/software-factory-starter/download" \
      -o /tmp/starter.zip && unzip -q /tmp/starter.zip -d . && rm -f /tmp/starter.zip
    ```
 

@@ -50,8 +50,7 @@ def test_list_hub_templates_normalizes_blade_hub_templates_field(
         lambda path, params, headers=None: {
             "templates": [
                 {
-                    "id": "featured/demo",
-                    "owner": "featured",
+                    "id": "app-dev.demo",
                     "slug": "demo",
                     "title": "演示模板",
                     "summary": "快速开始",
@@ -79,8 +78,7 @@ def test_get_hub_template_accepts_plain_string_lists(
         templates,
         "_hub_get_json",
         lambda path, params=None, headers=None: {
-            "id": "featured/coa",
-            "owner": "featured",
+            "id": "app-dev.coa",
             "slug": "coa",
             "title": "COA 翼级简报系统",
             "category": {"id": "agent", "label": "含智能体"},
@@ -90,7 +88,7 @@ def test_get_hub_template_accepts_plain_string_lists(
         },
     )
 
-    detail = templates.get_hub_template("featured/coa")
+    detail = templates.get_hub_template("coa")
 
     assert [step.title for step in detail.usage_steps] == ["启动隔离 MySQL", "启动 Brief API"]
     assert [agent.name for agent in detail.agents] == ["COA 推演协作智能体"]
@@ -128,7 +126,7 @@ def test_app_dev_template_routes_proxy_list_and_download(
     assert observed == [(0, 100)]
 
     download_response = client.get(
-        "/api/app-dev/templates/featured/demo/download",
+        "/api/app-dev/templates/demo/download",
         headers=_auth(),
     )
     assert download_response.status_code == 200
@@ -161,19 +159,21 @@ def test_download_hub_template_stops_streaming_at_size_limit(
     monkeypatch.setattr(templates.httpx, "Client", lambda **kwargs: client)
 
     with pytest.raises(HTTPException) as exc_info:
-        templates.download_hub_template("featured/demo")
+        templates.download_hub_template("demo")
 
     assert exc_info.value.status_code == 413
     assert stream.read_count == 2
 
 
-def test_media_route_forwards_two_segment_id_to_hub(
+def test_media_route_forwards_single_segment_slug_to_hub(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """BH 的模板 id 是两段，素材转发必须原样带上 owner 段。
+    """BH 的模板 id 是单段 slug（PR #228 两段式用户空间已关闭、不会合入，见
+    app_dev_templates.py 模块文档字符串），素材转发原样带一段 slug 即可。
 
-    退化成单段时 BH 会把 owner 当 slug、``media`` 当 slug，整站封面 404。
+    误当成两段转发时，BH 会把 slug 段当 owner、把 "media" 当 slug，整站
+    封面 404（真实复现过）。
     """
     observed: list[str] = []
 
@@ -187,13 +187,13 @@ def test_media_route_forwards_two_segment_id_to_hub(
     client = _make_client(tmp_path)
 
     response = client.get(
-        "/api/app-dev/templates/featured/demo/media/assets/screenshots/x.png",
+        "/api/app-dev/templates/demo/media/assets/screenshots/x.png",
         headers=_auth(),
     )
 
     assert response.status_code == 200
     assert observed == [
-        "https://hub.test/api/software-factory/featured/demo"
+        "https://hub.test/api/software-factory/demo"
         "/media/assets/screenshots/x.png"
     ]
 
