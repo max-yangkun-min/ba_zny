@@ -94,6 +94,28 @@ def test_platform_admin_claims_are_compatible(claims: dict[str, object]) -> None
     assert is_platform_admin_claims(claims)
 
 
+def test_platform_admin_accepts_legacy_camel_case_claim() -> None:
+    """已有中心会话可能仍携带 blade-oauth 的旧 camelCase 字段。"""
+    for claims in (
+        {"isAdmin": True},
+        SimpleNamespace(isAdmin=True),
+        SimpleNamespace(model_extra={"isAdmin": True}),
+    ):
+        assert is_platform_admin_claims(claims)
+        assert platform_admin_claim(claims) is True
+
+
+def test_claims_to_dict_preserves_provider_mapping_shape() -> None:
+    """PAT/session payloads may be mappings rather than CasdoorClaims objects."""
+    claims = claims_to_dict(
+        {"sub": "u1", "role": "superadmin", "isAdmin": True, "permissions": ["*"]}
+    )
+    assert claims["sub"] == "u1"
+    assert claims["role"] == "superadmin"
+    assert claims["is_admin"] is True
+    assert claims["permissions"] == ["*"]
+
+
 @pytest.mark.parametrize(
     "claims",
     [

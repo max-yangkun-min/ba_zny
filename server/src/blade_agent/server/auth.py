@@ -46,20 +46,36 @@ _EXPLICIT_ADMIN_SOURCES = frozenset({"env", "manual"})
 
 
 def _claim_value(claims: Any, key: str) -> Any:
+    keys = (key, "isAdmin") if key == "is_admin" else (key,)
     if isinstance(claims, dict):
-        value = claims.get(key)
+        for claim_key in keys:
+            value = claims.get(claim_key)
+            if value is not None:
+                return value
+        properties = claims.get("properties")
+        if isinstance(properties, dict):
+            for claim_key in keys:
+                value = properties.get(claim_key)
+                if value is not None:
+                    return value
+        return None
+    for claim_key in keys:
+        value = getattr(claims, claim_key, None)
         if value is not None:
             return value
-        properties = claims.get("properties")
-        return properties.get(key) if isinstance(properties, dict) else None
-    value = getattr(claims, key, None)
-    if value is not None:
-        return value
     properties = getattr(claims, "properties", None)
-    if isinstance(properties, dict) and properties.get(key) is not None:
-        return properties.get(key)
+    if isinstance(properties, dict):
+        for claim_key in keys:
+            value = properties.get(claim_key)
+            if value is not None:
+                return value
     extra = getattr(claims, "model_extra", None)
-    return extra.get(key) if isinstance(extra, dict) else None
+    if isinstance(extra, dict):
+        for claim_key in keys:
+            value = extra.get(claim_key)
+            if value is not None:
+                return value
+    return None
 
 
 def is_platform_admin_claims(claims: Any) -> bool:
@@ -118,15 +134,23 @@ def claims_to_dict(claims: Any) -> dict[str, Any]:
     只允许有这一份：cookie/JWT 与 v3 PAT 两条认证链路都要带出同样的字段，否则
     「管理员是谁」在两条链路上会得出不同结论。
     """
+    roles = _claim_value(claims, "roles")
+    # CasdoorClaims normalizes the provider's singular `role` into `roles`,
+    # but accepting both shapes here also covers central-session/PAT payloads
+    # returned by older blade-oauth versions.
+    role = _claim_value(claims, "role")
+    if role is None and isinstance(roles, (list, tuple)) and roles:
+        role = roles[0]
     return {
-        "sub": getattr(claims, "sub", None),
-        "email": getattr(claims, "email", None),
-        "name": getattr(claims, "name", None),
-        "preferred_username": getattr(claims, "preferred_username", None),
-        "role": getattr(claims, "role", None),
-        "roles": getattr(claims, "roles", None),
-        "is_admin": getattr(claims, "is_admin", None),
-        "properties": getattr(claims, "properties", None),
+        "sub": _claim_value(claims, "sub"),
+        "email": _claim_value(claims, "email"),
+        "name": _claim_value(claims, "name"),
+        "preferred_username": _claim_value(claims, "preferred_username"),
+        "role": role,
+        "roles": roles,
+        "is_admin": _claim_value(claims, "is_admin"),
+        "permissions": _claim_value(claims, "permissions"),
+        "properties": _claim_value(claims, "properties"),
     }
 
 
