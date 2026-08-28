@@ -1,6 +1,7 @@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { sessionsApi, useSessionStore } from "@/agent"
+import { sessionsApi, useBladeClient, useSessionStore } from "@/agent"
 import type { SessionInfo } from "@/agent"
+import { SessionMemoryToggle } from "@blade-hq/agent-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Check, Download, Loader2, Settings } from "lucide-react"
 import { useEffect, useState } from "react"
@@ -16,6 +17,7 @@ export function SessionSettingsMenu({
   const [nameDraft, setNameDraft] = useState(session.intent || "")
   const [isSavingName, setIsSavingName] = useState(false)
   const [isExporting, setIsExporting] = useState(false)
+  const client = useBladeClient()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
 
@@ -112,6 +114,23 @@ export function SessionSettingsMenu({
               )}
             </button>
           </div>
+        </div>
+
+        <div className="mt-3 border-t border-[hsl(var(--border))] pt-3">
+          <SessionMemoryToggle
+            client={client}
+            sessionId={session.id}
+            enabled={session.memory_enabled !== false}
+            className="rounded-md px-1 py-1.5"
+            labelClassName="text-xs text-[hsl(var(--foreground))]"
+            inputClassName="h-4 w-4 rounded border-[hsl(var(--border))]"
+            onSaved={(sessionId, enabled) => {
+              patchSession(sessionId, { memory_enabled: enabled })
+            }}
+            onError={(error) => {
+              toast.error(error instanceof Error ? `保存失败: ${error.message}` : "保存记忆设置失败")
+            }}
+          />
         </div>
 
         <div className="mt-3 border-t border-[hsl(var(--border))] pt-3">

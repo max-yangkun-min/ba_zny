@@ -3,6 +3,7 @@ import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspa
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { factoryChatClassNames } from "@/components/layout/factory-chat-layout"
 import { RightPanel } from "@/components/layout/RightPanel"
+import { SessionSettingsMenu } from "@/components/session/SessionSettingsMenu"
 import { useRightPanelReveal } from "@/components/layout/use-right-panel-reveal"
 import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
 import {
@@ -30,6 +31,9 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const settingsSession = useSessionStore((state) =>
+    state.sessions.find((item) => item.id === sessionId),
+  )
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const upsertSession = useSessionStore((state) => state.upsertSession)
   const patchSession = useSessionStore((state) => state.patchSession)
@@ -217,6 +221,9 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
               </button>
             </p>
           </div>
+          {settingsSession && settingsSession.viewer_role !== "viewer" ? (
+            <SessionSettingsMenu session={settingsSession} side="bottom" />
+          ) : null}
           <button
             type="button"
             onClick={() => setShowRightPanel((visible) => !visible)}

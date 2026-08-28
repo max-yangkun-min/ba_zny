@@ -4,7 +4,6 @@ import {
   resolveEffectiveTheme,
   useAuthStore,
   useRuntimeFeaturesStore,
-  useSessionStore,
   useUiStore,
 } from "@/agent"
 import { MEMORIES_ROUTE } from "@/agent/routes"
@@ -23,11 +22,6 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
   const theme = useUiStore((state) => state.theme)
   const setTheme = useUiStore((state) => state.setTheme)
   const effectiveTheme = resolveEffectiveTheme(theme)
-  const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const session = useSessionStore((state) =>
-    state.sessions.find((item) => item.id === activeSessionId),
-  )
-
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -143,8 +137,6 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
-        sessionId={activeSessionId}
-        sessionMemoryEnabled={session?.memory_enabled}
       />
     </div>
   )

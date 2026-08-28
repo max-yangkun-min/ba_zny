@@ -59,6 +59,8 @@ export type {
 export { ContextCard, ContextGroupCard } from "./components/ContextCard"
 export type { ContextCardProps, ContextGroupCardProps } from "./components/ContextCard"
 export { collectMemoryRefs, MemoryRefsHint } from "./components/AssistantTurnBlock"
+export { SessionMemoryToggle } from "./components/SessionMemoryToggle"
+export type { SessionMemoryToggleProps } from "./components/SessionMemoryToggle"
 
 // ============================== 判定逻辑（不许各写一份） ==============================
 // apps/web 已开始按能力逐步消费这个包（见仓库 CLAUDE.md「聊天界面的能力先进

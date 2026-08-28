@@ -3,6 +3,7 @@ import { ChatView } from "@/agent/components/chat"
 import { openSessionFileInPreview } from "@/agent/lib/open-session-file"
 import { FolderClosed } from "lucide-react"
 import { useState } from "react"
+import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
 import { MobileFileDrawer } from "./MobileFileDrawer"
 import { MobileFilePreview } from "./MobileFilePreview"
 import { MobileShell } from "./MobileShell"
@@ -11,8 +12,8 @@ import { useRenderModeStore } from "@/stores/render-mode-store"
 export function MobileChatPage() {
   const renderMode = useRenderModeStore((state) => state.renderMode)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const title = useSessionStore(
-    (state) => state.sessions.find((session) => session.id === state.activeSessionId)?.intent,
+  const session = useSessionStore(
+    (state) => state.sessions.find((item) => item.id === state.activeSessionId),
   )
   const pushArtifact = useUiStore((state) => state.pushArtifact)
   const setMobilePreviewOpen = useUiStore((state) => state.setMobilePreviewOpen)
@@ -39,16 +40,21 @@ export function MobileChatPage() {
 
   return (
     <MobileShell
-      title={title?.trim() || "新会话"}
+      title={session?.intent?.trim() || "新会话"}
       actions={
-        <button
-          type="button"
-          aria-label="查看文件"
-          onClick={() => setFileDrawerOpen(true)}
-          className="grid h-11 w-11 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
-        >
-          <FolderClosed size={20} />
-        </button>
+        <>
+          {session && session.viewer_role !== "viewer" ? (
+            <SessionSettingsMenu session={session} side="bottom" />
+          ) : null}
+          <button
+            type="button"
+            aria-label="查看文件"
+            onClick={() => setFileDrawerOpen(true)}
+            className="grid h-11 w-11 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
+          >
+            <FolderClosed size={20} />
+          </button>
+        </>
       }
     >
       {/* 共用网页版 ChatInput；轻量模式只收起附加控件，仍保留语音、上传、@ 和 /。 */}

@@ -263,6 +263,69 @@ describe("updateSessionStatus", () => {
   })
 })
 
+describe("setActiveSession", () => {
+  it("把详情中的记忆状态合回已有的最小会话，同时保留项目工作目录", async () => {
+    vi.spyOn(sessionsApi, "getSession").mockResolvedValue(
+      session({
+        id: "sess-factory",
+        memory_enabled: false,
+        workspace_path: "/standalone/session",
+      }),
+    )
+    vi.spyOn(sessionsApi, "getSessionTurns").mockResolvedValue([])
+    vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    useSessionStore.setState({
+      sessions: [
+        session({
+          id: "sess-factory",
+          memory_enabled: undefined,
+          workspace_path: "/project/workspace",
+        }),
+      ],
+    })
+
+    useSessionStore.getState().setActiveSession("sess-factory")
+
+    await vi.waitFor(() => {
+      expect(useSessionStore.getState().sessions[0]).toEqual(
+        expect.objectContaining({
+          memory_enabled: false,
+          workspace_path: "/project/workspace",
+        }),
+      )
+    })
+    vi.restoreAllMocks()
+  })
+
+  it("较早发出的详情晚到时不覆盖期间保存的记忆和标题", async () => {
+    let resolveDetail: (value: SessionInfo) => void = () => undefined
+    vi.spyOn(sessionsApi, "getSession").mockReturnValue(
+      new Promise((resolve) => {
+        resolveDetail = resolve
+      }),
+    )
+    vi.spyOn(sessionsApi, "getSessionTurns").mockResolvedValue([])
+    vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    useSessionStore.setState({
+      sessions: [session({ id: "sess-race", intent: "旧标题", memory_enabled: true })],
+    })
+
+    useSessionStore.getState().setActiveSession("sess-race")
+    useSessionStore.getState().patchSession("sess-race", {
+      intent: "新标题",
+      memory_enabled: false,
+    })
+    resolveDetail(session({ id: "sess-race", intent: "旧标题", memory_enabled: true }))
+
+    await vi.waitFor(() => {
+      expect(useSessionStore.getState().sessions[0]).toEqual(
+        expect.objectContaining({ intent: "新标题", memory_enabled: false }),
+      )
+    })
+    vi.restoreAllMocks()
+  })
+})
+
 describe("registerCreatedSession", () => {
   let queryClient: QueryClient
 

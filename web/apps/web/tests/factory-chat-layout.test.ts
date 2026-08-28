@@ -35,4 +35,11 @@ describe("软件工厂聊天布局", () => {
     expect(draftLayoutSource).toContain("factoryChatClassNames(isMobile)")
     expect(draftLayoutSource).not.toContain("[&_.mx-auto.max-w-3xl]:max-w-6xl")
   })
+
+  it("临时项目对话在自己的标题栏提供会话设置", () => {
+    expect(draftLayoutSource).toContain(
+      '<SessionSettingsMenu session={settingsSession} side="bottom" />',
+    )
+    expect(draftLayoutSource).toContain('settingsSession.viewer_role !== "viewer"')
+  })
 })

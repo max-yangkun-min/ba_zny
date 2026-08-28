@@ -1,10 +1,8 @@
 import { useConfigStore } from "@/stores/config-store"
 import {
   apiFetch,
-  sessionsApi,
   userPreferencesApi,
   useAuthStore,
-  useSessionStore,
 } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -44,15 +42,11 @@ export type SettingsTab =
 interface SettingsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  sessionId?: string | null
-  sessionMemoryEnabled?: boolean | null
 }
 
 export function SettingsDialog({
   open,
   onOpenChange,
-  sessionId,
-  sessionMemoryEnabled,
 }: SettingsDialogProps) {
   const backendUrl = useConfigStore((state) => state.backendUrl)
   const browserUrl = useConfigStore((state) => state.browserUrl)
@@ -68,7 +62,6 @@ export function SettingsDialog({
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
   const [hideTodo, setHideTodo] = useState(false)
-  const [currentSessionMemoryEnabled, setCurrentSessionMemoryEnabled] = useState(true)
   const [renderModeDraft, setRenderModeDraft] = useState(currentRenderMode)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
@@ -84,14 +77,13 @@ export function SettingsDialog({
     setBackendUrlDraft(backendUrl)
     setBrowserUrlDraft(browserUrl)
     setRenderModeDraft(currentRenderMode)
-    setCurrentSessionMemoryEnabled(sessionMemoryEnabled !== false)
     void userPreferencesApi
       .getUserPreference("memory.enabled")
       .then((value) => setMemoryDefaultEnabled(value !== "false"))
     void userPreferencesApi
       .getUserPreference(HIDE_TODO_PREFERENCE_KEY)
       .then((value) => setHideTodo(value === "true"))
-  }, [open, backendUrl, browserUrl, currentRenderMode, sessionMemoryEnabled])
+  }, [open, backendUrl, browserUrl, currentRenderMode])
 
   const handleSavePreferences = async () => {
     setIsSavingConfig(true)
@@ -111,10 +103,6 @@ export function SettingsDialog({
         hideTodo ? "true" : "false",
       )
       await queryClient.invalidateQueries({ queryKey: HIDE_TODO_QUERY_KEY })
-      if (sessionId && currentSessionMemoryEnabled !== (sessionMemoryEnabled !== false)) {
-        const result = await sessionsApi.updateSessionMemory(sessionId, currentSessionMemoryEnabled)
-        useSessionStore.getState().patchSession(sessionId, { memory_enabled: result.memory_enabled })
-      }
       onOpenChange(false)
     } finally {
       setIsSavingConfig(false)
@@ -258,9 +246,6 @@ export function SettingsDialog({
                 setHideTodo={setHideTodo}
                 renderModeDraft={renderModeDraft}
                 setRenderModeDraft={setRenderModeDraft}
-                currentSessionMemoryEnabled={currentSessionMemoryEnabled}
-                setCurrentSessionMemoryEnabled={setCurrentSessionMemoryEnabled}
-                sessionId={sessionId ?? null}
                 isSavingConfig={isSavingConfig}
                 configLoading={configLoading}
                 onSave={() => void handleSavePreferences()}
@@ -563,9 +548,6 @@ interface GeneralPanelProps {
   setHideTodo: (value: boolean) => void
   renderModeDraft: "developer" | "normal" | "lite"
   setRenderModeDraft: (value: "developer" | "normal" | "lite") => void
-  currentSessionMemoryEnabled: boolean
-  setCurrentSessionMemoryEnabled: (value: boolean) => void
-  sessionId: string | null
   isSavingConfig: boolean
   configLoading: boolean
   onSave: () => void
@@ -584,9 +566,6 @@ function GeneralPanel(props: GeneralPanelProps) {
     setHideTodo,
     renderModeDraft,
     setRenderModeDraft,
-    currentSessionMemoryEnabled,
-    setCurrentSessionMemoryEnabled,
-    sessionId,
     isSavingConfig,
     configLoading,
     onSave,
@@ -658,14 +637,6 @@ function GeneralPanel(props: GeneralPanelProps) {
             className="mt-0.5 h-4 w-4 shrink-0 rounded border-[hsl(var(--border))]"
           />
         </label>
-
-        {sessionId ? (
-          <label className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
-            <span className="text-sm text-[hsl(var(--foreground))]">当前会话使用记忆</span>
-            <input type="checkbox" checked={currentSessionMemoryEnabled} onChange={(event) => setCurrentSessionMemoryEnabled(event.target.checked)} disabled={configLoading || isSavingConfig} className="h-4 w-4 rounded border-[hsl(var(--border))]" />
-          </label>
-        ) : null}
-
         <DisplayModeSettings renderMode={renderModeDraft} setRenderMode={setRenderModeDraft} />
 
       </div>

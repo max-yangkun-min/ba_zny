@@ -1,4 +1,4 @@
-import { sessionsApi, useAuthStore, useSessionStore } from "@/agent"
+import { sessionsApi, useAuthStore } from "@/agent"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import { CalendarClock, Code2, MessageSquarePlus, Settings, ShieldCheck, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
@@ -23,10 +23,6 @@ interface MobileSessionDrawerProps {
 export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerProps) {
   const user = useAuthStore((state) => state.user)
   const lite = useRenderModeStore((state) => state.renderMode === "lite")
-  const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const sessionMemoryEnabled = useSessionStore((state) =>
-    state.sessions.find((session) => session.id === state.activeSessionId)?.memory_enabled,
-  )
   const [, navigate] = useLocation()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -201,8 +197,6 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
-        sessionId={activeSessionId}
-        sessionMemoryEnabled={sessionMemoryEnabled}
       />
     </>
   )

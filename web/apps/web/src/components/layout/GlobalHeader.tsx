@@ -17,6 +17,7 @@ import { SceneBrand } from "./SceneBrand"
 import { SessionActionDialogs } from "./SessionActionDialogs"
 import { VersionBadge } from "./VersionBadge"
 import { BrandLogos } from "./BrandLogos"
+import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
 
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -217,6 +218,9 @@ export function GlobalHeader() {
               ) : null}
             </div>
           )}
+          {activeSessionId && session && isOwner ? (
+            <SessionSettingsMenu session={session} side="bottom" />
+          ) : null}
         </div>
 
         <div className="flex items-center gap-3 text-[13px] text-[hsl(var(--foreground))]">
@@ -231,8 +235,6 @@ export function GlobalHeader() {
             avatarUrl={user?.avatar_url}
             displayName={user?.display_name || user?.username}
             bizRoleName={bizRoleName}
-            sessionId={activeSessionId}
-            sessionMemoryEnabled={session?.memory_enabled}
             onLogout={logout}
           />
         </div>

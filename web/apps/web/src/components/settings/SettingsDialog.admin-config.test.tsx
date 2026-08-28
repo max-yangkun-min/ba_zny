@@ -27,6 +27,10 @@ vi.mock("@/stores/render-mode-store", () => ({
   useRenderModeStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({ renderMode: "normal", setRenderMode: vi.fn() }),
 }))
+vi.mock("@/agent/hooks/use-todo-preference", () => ({
+  HIDE_TODO_PREFERENCE_KEY: "ui.hide_todo",
+  HIDE_TODO_QUERY_KEY: ["user-preference", "ui.hide_todo"],
+}))
 vi.mock("@/agent", () => {
   const useSessionStore = Object.assign(
     (selector: (state: Record<string, unknown>) => unknown) => selector({}),
@@ -114,6 +118,8 @@ describe("普通设置的配置归属", () => {
 
     expect(container.textContent).toContain("浏览器固定网址")
     expect(container.textContent).toContain("显示模式")
+    expect(container.textContent).toContain("新会话默认使用记忆")
+    expect(container.textContent).not.toContain("当前会话使用记忆")
     expect(container.textContent).not.toContain("Blade Agent 服务地址")
     expect(container.textContent).not.toContain("重置云电脑")
   })

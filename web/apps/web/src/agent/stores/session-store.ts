@@ -167,8 +167,8 @@ function startHistoryLoad(
 
 /**
  * 切换会话时后端可能已经走完了一轮对话但前端没订阅，sessions 列表里的 status
- * 还停留在旧值（running / waiting_for_input 混乱）。异步拉一次 detail 合回
- * sessions 数组，保证 AskUser 卡片的 answered 判定正确。
+ * 还停留在旧值（running / waiting_for_input 混乱），最小会话也可能缺少记忆配置。
+ * 异步详情只刷新激活所需字段；记忆只补缺失值，避免旧请求覆盖刚完成的保存。
  */
 function refreshSessionDetail(set: SessionSet, sessionId: string): void {
   sessionsApi
@@ -182,6 +182,7 @@ function refreshSessionDetail(set: SessionSet, sessionId: string): void {
                     ...s,
                     status: detail.status,
                     updated_at: detail.updated_at,
+                    memory_enabled: s.memory_enabled ?? detail.memory_enabled,
                     // A detail request may have started before a project
                     // binding and return the old standalone path. Keep an
                     // already-authoritative project path from the store.

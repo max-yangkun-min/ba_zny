@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 224 个公开声明。
+共 226 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -1634,6 +1634,27 @@ SessionInfo = type({
   "workspace_path?": "string | null",
   "match?": "unknown",
 })
+```
+
+## `SessionMemoryToggle` (function)
+
+```ts
+SessionMemoryToggle: ({ sessionId, enabled, client: clientProp, disabled, label, className, labelClassName, inputClassName, onSaved, onError, }: SessionMemoryToggleProps) => JSX.Element
+```
+
+## `SessionMemoryToggleProps` (interface)
+
+```ts
+className: string | undefined
+client: BladeClient | undefined
+disabled: boolean | undefined
+enabled: boolean
+inputClassName: string | undefined
+label: string | undefined
+labelClassName: string | undefined
+onError: ((error: unknown) => void) | undefined
+onSaved: ((sessionId: string, enabled: boolean) => void) | undefined
+sessionId: string
 ```
 
 ## `SessionPortMapping` (interface)

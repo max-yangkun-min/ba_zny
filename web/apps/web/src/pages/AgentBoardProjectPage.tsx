@@ -3,6 +3,7 @@ import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { SessionActionDialogs } from "@/components/layout/SessionActionDialogs"
+import { SessionSettingsMenu } from "@/components/session/SessionSettingsMenu"
 import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { RightPanel, type ExtraTab } from "@/components/layout/RightPanel"
 import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
@@ -1814,6 +1815,9 @@ function SessionPreview({
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
   const patchSession = useSessionStore((s) => s.patchSession)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const sessionInfo = useSessionStore((state) =>
+    state.sessions.find((item) => item.id === session.session_id),
+  )
   const currentUserId = useAuthStore((s) => s.user?.id)
   const publicSharingEnabled = useRuntimeFeaturesStore((s) => s.publicSharingEnabled)
   const sessionId = session.session_id
@@ -1984,6 +1988,9 @@ function SessionPreview({
           ) : null}
         </div>
         <div className="flex items-center gap-1">
+          {isOwnedByMe && sessionInfo ? (
+            <SessionSettingsMenu session={sessionInfo} side="bottom" />
+          ) : null}
           {layoutControls}
         </div>
       </div>

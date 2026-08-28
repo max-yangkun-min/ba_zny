@@ -24,3 +24,7 @@ export function useBladeClient(): BladeClient {
   }
   return client
 }
+
+export function useOptionalBladeClient(): BladeClient | null {
+  return useContext(BladeClientContext)
+}

@@ -22,8 +22,6 @@ interface HeaderActionsProps {
   avatarUrl?: string | null
   displayName?: string | null
   bizRoleName?: string | null
-  sessionId?: string | null
-  sessionMemoryEnabled?: boolean | null
   onLogout: () => void
 }
 
@@ -32,8 +30,6 @@ export function HeaderActions({
   avatarUrl,
   displayName,
   bizRoleName,
-  sessionId,
-  sessionMemoryEnabled,
   onLogout,
 }: HeaderActionsProps) {
   const memoryEnabled = useRuntimeFeaturesStore((state) => state.memoryEnabled)
@@ -163,8 +159,6 @@ export function HeaderActions({
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
-        sessionId={sessionId}
-        sessionMemoryEnabled={sessionMemoryEnabled}
       />
     </>
   )
