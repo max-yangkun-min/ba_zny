@@ -128,38 +128,6 @@ export function getToolDescription(toolCall: ToolCallInfo): string | null {
   return getCommandDescription(args) || null
 }
 
-function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false): string | null {
-  if (depth > 3) return null
-  if (typeof value === "string") {
-    const trimmed = value.trim()
-    if (!trimmed) return null
-    if (allowPlainString || trimmed.includes("/") || /\.[a-z0-9]{1,8}$/i.test(trimmed)) {
-      return trimmed
-    }
-    return null
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findFileLikeValue(item, depth + 1, allowPlainString)
-      if (found) return found
-    }
-    return null
-  }
-  if (isPlainObject(value)) {
-    for (const key of PRIORITY_FILE_KEYS) {
-      const direct = findFileLikeValue(value[key], depth + 1, true)
-      if (direct) return direct
-    }
-    for (const nested of Object.values(value)) {
-      const found = findFileLikeValue(nested, depth + 1, allowPlainString)
-      if (found) return found
-    }
-  }
-  return null
-}
-
-
-
 function formatFileName(filePath: string): string {
   return filePath.split(/[\\/]/).pop() ?? filePath
 }
@@ -273,21 +241,61 @@ export function getToolStatusLabel(status?: ToolCallInfo["status"]): string {
 }
 
 export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
+  return extractToolFilePaths(toolCall)[0] ?? null
+}
+
+/** 从文件类工具参数中提取全部可定位的文件路径（按出现顺序去重）。 */
+export function extractToolFilePaths(toolCall: ToolCallInfo): string[] {
   const formattedName = formatToolName(toolCall.name)
   const argsValue = safeParseJson(toolCall.arguments)
-  let filePath: string | null = null
-
   if (
     formattedName === "Read" ||
     formattedName === "Write" ||
     formattedName === "Edit" ||
     formattedName === "MultiEdit"
   ) {
-    filePath = findFileLikeValue(argsValue)
+    const paths: string[] = []
+    const collect = (value: unknown, depth = 0, allowPlainString = false) => {
+      if (depth > 4) return
+      if (typeof value === "string") {
+        const path = value.trim()
+        if (path && (allowPlainString || path.includes("/") || path.includes("\\") || /\.[a-z0-9]{1,8}$/i.test(path))) {
+          if (!isInternalStatusFile(path) && !paths.includes(path)) paths.push(path)
+        }
+        return
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) collect(item, depth + 1, allowPlainString)
+        return
+      }
+      if (!isPlainObject(value)) return
+      for (const key of PRIORITY_FILE_KEYS) collect(value[key], depth + 1, true)
+      // Do not inspect arbitrary content/description values: prose and file
+      // contents frequently contain slashes and file-like suffixes.
+      for (const [key, nested] of Object.entries(value)) {
+        if (!PRIORITY_FILE_KEYS.includes(key) && nested && typeof nested === "object") collect(nested, depth + 1, false)
+      }
+    }
+    collect(argsValue)
+    // Unified diff patches may carry several paths in one string argument.
+    const collectPatchHeaders = (value: unknown) => {
+      if (typeof value === "string") {
+        for (const match of value.matchAll(/^\*\*\*\s+(?:Update|Delete|Add) File:\s*(.+)$/gm)) {
+          const path = match[1].trim()
+          if (path && !isInternalStatusFile(path) && !paths.includes(path)) paths.push(path)
+        }
+      } else if (Array.isArray(value)) {
+        for (const item of value) collectPatchHeaders(item)
+      } else if (isPlainObject(value)) {
+        for (const [key, nested] of Object.entries(value)) {
+          if (key.toLowerCase().includes("patch") || key.toLowerCase().includes("diff")) collectPatchHeaders(nested)
+        }
+      }
+    }
+    collectPatchHeaders(argsValue)
+    return paths
   }
-
-  if (!filePath || isInternalStatusFile(filePath)) return null
-  return filePath
+  return []
 }
 
 export function getToolOutputTag(toolCall: ToolCallInfo): ToolSummaryTag | null {

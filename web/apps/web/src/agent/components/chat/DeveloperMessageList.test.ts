@@ -289,6 +289,47 @@ describe("开发者模式消息块", () => {
     expect(html).toContain("请分析这份报告")
   })
 
+  it("文件类工具标题显示绝对路径", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "file-tool",
+        tool_calls: [{
+          id: "file-tool-call",
+          tool_name: "Edit",
+          display_name: "Edit",
+          arguments: JSON.stringify({ file_path: "/workspace/reports/季度报告.md" }),
+          status: "done",
+          result: null,
+        }],
+      }),
+    ])
+
+    expect(html).toContain("编辑文件")
+    expect(html).toContain("· /workspace/reports/季度报告.md")
+  })
+
+  it("MultiEdit 标题区分多个文件路径", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "multi-file-tool",
+        tool_calls: [{
+          id: "multi-file-tool-call",
+          tool_name: "MultiEdit",
+          display_name: "MultiEdit",
+          arguments: JSON.stringify({ files: [
+            { file_path: "/workspace/a.md" },
+            { file_path: "/workspace/b.md" },
+          ] }),
+          status: "done",
+          result: null,
+        }],
+      }),
+    ])
+
+    expect(html).toContain("编辑文件")
+    expect(html).toContain("· /workspace/a.md、/workspace/b.md")
+  })
+
   it("不为历史系统提醒创建空用户气泡", () => {
     const html = renderDeveloperTurns([
       turn({

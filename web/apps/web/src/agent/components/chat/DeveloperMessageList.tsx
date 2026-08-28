@@ -27,6 +27,7 @@ import type { ContentBlock, PostChatFollowup, TurnProjection } from "../../schem
 import { parentForkToolCallIdFromTurn, useChatStore } from "../../stores/chat-store"
 import {
   extractToolFilePath,
+  extractToolFilePaths,
   formatToolName,
   getToolDescription,
 } from "./display-utils"
@@ -264,7 +265,7 @@ function ThinkingEvent({ content, streaming }: { content: unknown; streaming: bo
   )
 }
 
-function developerToolLabel(name: string): string {
+function developerToolLabel(toolCall: ToolCallInfo): string {
   const labels: Record<string, string> = {
     Bash: "执行命令", BgBash: "后台执行命令", Read: "读取文件", ReadSkill: "读取技能",
     Write: "写入文件", Edit: "编辑文件", MultiEdit: "编辑文件", Ls: "列出目录",
@@ -273,7 +274,9 @@ function developerToolLabel(name: string): string {
     FinishTask: "任务完成", ExitPlanMode: "提交计划", ListSessions: "列出历史会话",
     GetSessionHistory: "读取会话历史",
   }
-  return labels[formatToolName(name)] ?? formatToolName(name)
+  const name = formatToolName(toolCall.name)
+  const label = labels[name] ?? name
+  return label
 }
 
 
@@ -576,13 +579,17 @@ function ToolEventWithAnswer({
     ? parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ?? parseAskUserQuestion(toolCall.arguments)
     : null
   const description = getToolDescription(toolCall)
+  const filePaths = extractToolFilePaths(toolCall)
+  const filePathSummary = filePaths.length > 3
+    ? `${filePaths.slice(0, 3).join("、")} 等 ${filePaths.length} 个文件`
+    : filePaths.join("、")
   const isAwaitingAnswer = Boolean(questionData) && !answerData && (
     toolCall.status === "awaiting_answer" ||
     (toolCall.status === "pending" && turnStatus === "paused")
   )
   const summary = questionData
     ? `提问 · ${answerData ? "已回答" : isAwaitingAnswer ? "等待回答" : "已完成"}`
-    : developerToolLabel(toolCall.name)
+    : developerToolLabel(toolCall)
   const [open, setOpen] = useState(isAwaitingAnswer)
   useEffect(() => {
     setOpen(isAwaitingAnswer)
@@ -592,6 +599,7 @@ function ToolEventWithAnswer({
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
         <Icon size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
         <span className="shrink-0 font-medium text-[hsl(var(--foreground))]">{summary}</span>
+        {!questionData && filePathSummary ? <span className="min-w-0 truncate text-[hsl(var(--muted-foreground))]" title={filePaths.join("、")}>· {filePathSummary}</span> : null}
         {!questionData && description ? <span className="min-w-0 truncate text-[hsl(var(--muted-foreground))]">· {description}</span> : null}
       </summary>
       <div className="ml-6 mt-1.5">
