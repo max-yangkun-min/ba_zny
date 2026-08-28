@@ -65,6 +65,7 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   onInputChange: (value: string) => void
   onSuggestion?: (value: string) => void
   onSend: (text: string) => Promise<boolean>
+  onAppend?: (text: string) => void
   onStop: () => void
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
@@ -105,6 +106,7 @@ export function ChatSurface({
   onInputChange,
   onSuggestion,
   onSend,
+  onAppend,
   onStop,
   sessionStatus,
   askAnswers,
@@ -172,10 +174,12 @@ export function ChatSurface({
         value={inputText}
         onValueChange={onInputChange}
         onSend={onSend}
+        onAppend={onAppend}
         onStop={onStop}
         isStreaming={isStreaming}
         isStopping={isStopping}
         placeholder={placeholder}
+        queueKey={sessionId}
         className={classNames?.chatInput}
       />
       {slots?.footer}

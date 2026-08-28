@@ -1657,6 +1657,34 @@ export function ChatInput({
 
   const submittingRef = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [sendMode, setSendMode] = useState<"direct" | "queue">("direct")
+  const [promptQueue, setPromptQueue] = useState<Array<{ sessionId: string | null; text: string }>>([])
+  const queueSendingRef = useRef(false)
+  const queueBlockedRef = useRef(false)
+  const previousStreamingRef = useRef(isStreaming)
+
+  // Keep this queue transition contract aligned with the SDK composer:
+  // retain until accepted, pause on rejection, and resume on the next turn.
+  // A queued prompt is sent only after the active turn has finished. Keeping
+  // this at the composer level also covers reconnects and all ChatView layouts.
+  useEffect(() => {
+    if (isStreaming) { queueBlockedRef.current = false; previousStreamingRef.current = true; return }
+    if (queueBlockedRef.current || promptQueue.length === 0 || queueSendingRef.current) return
+    const next = promptQueue[0]
+    if (next.sessionId !== activeSessionId) return
+    queueSendingRef.current = true
+    Promise.resolve()
+      // Use the same pre-send hook as ordinary submissions so queued turns
+      // retain host-provided context (quotes, diffs, etc.).
+      .then(() => onBeforeSend?.(next.text) ?? next.text)
+      .then((payload) => onSend(payload))
+      .then((accepted) => {
+      if (accepted) setPromptQueue((current) => current.slice(1))
+      else queueBlockedRef.current = true
+      }).finally(() => {
+      queueSendingRef.current = false
+    })
+  }, [activeSessionId, isStreaming, onBeforeSend, onSend, promptQueue])
 
   useEffect(() => {
     let changed = false
@@ -1792,10 +1820,23 @@ export function ChatInput({
     // with regular messages so files cannot silently disappear.
     const appendWhileStreaming = isStreaming
     if (appendWhileStreaming) {
-      if (!onAppend) return
       const json = editor?.getJSON()
       const text = serializeEditorContent(json)
       if (!text.trim() && composerAttachments.length === 0) return
+      if (sendMode === "queue") {
+        if (composerAttachments.length > 0 || collectKbMentions(json).length > 0) {
+          toast.info("排队发送暂不支持附件或知识库引用，请等待本轮结束后再发送")
+          return
+        }
+        const skill = findLeadingSkillMention(json)
+        const queuedText = skill
+          ? transformSlashCommand(skill.skillId, text.trim(), { local: skill.local, installed: skill.installed })
+          : text.trim()
+        setPromptQueue((current) => [...current, { sessionId: activeSessionId, text: queuedText }])
+        resetComposer()
+        return
+      }
+      if (!onAppend) return
       // 追加消息目前不走 kb_ids 这条管线，
       // 本轮 kb_search 的默认范围早在这轮开始时就锁定了，这里插入的
       // @知识库只会在文本里留下一句模型当真、后端却不生效的提示，
@@ -2183,6 +2224,28 @@ export function ChatInput({
       {/* 输入区不自己刷底色，直接透出所在面板的背景，跟上面的消息区保持同色 */}
       <div className={`px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
+          <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[hsl(var(--muted-foreground))]">
+            <fieldset className="flex items-center gap-1 rounded-md border border-[hsl(var(--border))] p-0.5">
+              <legend className="sr-only">发送方式</legend>
+              <button type="button" onClick={() => setSendMode("direct")} aria-pressed={sendMode === "direct"}
+                className={`rounded px-2 py-1 ${sendMode === "direct" ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]" : ""}`}>直接插入</button>
+              <button type="button" onClick={() => setSendMode("queue")} aria-pressed={sendMode === "queue"}
+                className={`rounded px-2 py-1 ${sendMode === "queue" ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]" : ""}`}>排队执行</button>
+            </fieldset>
+            {promptQueue.length > 0 ? (
+              <details className="relative">
+                <summary className="cursor-pointer select-none list-none rounded px-2 py-1 hover:bg-[hsl(var(--accent))]">待执行 {promptQueue.length} 条</summary>
+                <div className="absolute bottom-full right-0 z-20 mb-2 w-72 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 shadow-lg">
+                  {promptQueue.map((item, index) => (
+                    <div key={`${index}-${item}`} className="flex items-start gap-2 border-b border-[hsl(var(--border))] py-2 last:border-0">
+                      <span className="min-w-0 flex-1 truncate">{item.text}</span>
+                      <button type="button" className="shrink-0 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]" onClick={() => setPromptQueue((current) => current.filter((_, i) => i !== index))} aria-label={`取消第 ${index + 1} 条排队消息`}>取消</button>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            ) : null}
+          </div>
           {statusBarAddon ? (
             <div className="mb-2 flex flex-wrap items-center gap-2">{statusBarAddon}</div>
           ) : null}

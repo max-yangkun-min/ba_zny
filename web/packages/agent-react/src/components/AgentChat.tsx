@@ -287,6 +287,9 @@ function ChatSessionView({
       onInputChange={setInputText}
       onSuggestion={setInputText}
       onSend={handleSend}
+      onAppend={(text) => {
+        void session?.send(text, { mode: state?.mode ?? undefined })
+      }}
       onStop={handleStop}
       sessionStatus={state?.status ?? undefined}
       askAnswers={state?.askAnswers}
