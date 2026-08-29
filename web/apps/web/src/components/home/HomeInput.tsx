@@ -76,6 +76,7 @@ import { createRoot } from "react-dom/client"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { ComposerAttachmentViewport } from "../../agent/components/chat/ComposerAttachmentViewport"
+import { ConnectButton } from "../../agent/components/chat/ConnectButton"
 import { useSearch } from "wouter"
 
 interface HomeInputProps {
@@ -1019,6 +1020,7 @@ export function HomeInput({
           </div>
 
           <div className="flex items-center gap-2">
+            <ConnectButton sessionId={null} />
             <button
               type="button"
               onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}

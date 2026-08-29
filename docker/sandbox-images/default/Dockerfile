@@ -74,6 +74,8 @@ ARG PYTHON_INDEX_TRUSTED_HOST=
 ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
 ARG DUCKDB_VERSION=1.5.4
 ARG OFFICECLI_VERSION=1.0.139
+ARG GH_CLI_VERSION=2.98.0
+ARG LARK_CLI_VERSION=1.0.90
 
 ARG APT_MIRROR
 ARG APT_HTTP_PROXY
@@ -152,6 +154,29 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 RUN npm install -g pnpm@10.33.0 --registry="${NPM_CONFIG_REGISTRY}" && \
     node --version && \
     pnpm --version
+
+# GitHub 与飞书连接由 Agent 直接调用官方 CLI；固定版本随镜像预装，运行时不下载。
+RUN set -e; \
+    case "${TARGETARCH}" in amd64|arm64) cli_arch="${TARGETARCH}" ;; *) echo "unsupported CLI architecture: ${TARGETARCH}" >&2; exit 1 ;; esac; \
+    gh_archive="gh_${GH_CLI_VERSION}_linux_${cli_arch}.tar.gz"; \
+    gh_base="https://github.com/cli/cli/releases/download/v${GH_CLI_VERSION}"; \
+    curl --fail --location --retry 3 "${gh_base}/${gh_archive}" --output "/tmp/${gh_archive}"; \
+    curl --fail --location --retry 3 "${gh_base}/gh_${GH_CLI_VERSION}_checksums.txt" --output /tmp/gh-checksums.txt; \
+    cd /tmp; \
+    grep " ${gh_archive}$" gh-checksums.txt | sha256sum -c -; \
+    tar -xzf "${gh_archive}"; \
+    install -m 0755 "gh_${GH_CLI_VERSION}_linux_${cli_arch}/bin/gh" /usr/local/bin/gh; \
+    lark_archive="lark-cli-${LARK_CLI_VERSION}-linux-${cli_arch}.tar.gz"; \
+    lark_base="https://github.com/larksuite/cli/releases/download/v${LARK_CLI_VERSION}"; \
+    curl --fail --location --retry 3 "${lark_base}/${lark_archive}" --output "/tmp/${lark_archive}"; \
+    curl --fail --location --retry 3 "${lark_base}/checksums.txt" --output /tmp/lark-checksums.txt; \
+    grep " ${lark_archive}$" /tmp/lark-checksums.txt | sha256sum -c -; \
+    tar -xzf "/tmp/${lark_archive}" -C /tmp; \
+    install -m 0755 /tmp/lark-cli /usr/local/bin/lark-cli; \
+    rm -rf "/tmp/${gh_archive}" /tmp/gh-checksums.txt "gh_${GH_CLI_VERSION}_linux_${cli_arch}" \
+        "/tmp/${lark_archive}" /tmp/lark-checksums.txt /tmp/lark-cli /tmp/CHANGELOG.md /tmp/LICENSE /tmp/README.md; \
+    gh --version; \
+    lark-cli --help >/dev/null
 
 # pnpm 默认 store 在 $HOME/.local/share/pnpm/store，也就是 /root/... 下——但持久沙盒
 # 启动时会把整个 /root 用宿主机上的用户目录整体 bind-mount 覆盖掉（见

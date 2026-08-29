@@ -1,4 +1,13 @@
-import { apiFetchText, sessionsApi, useSessionStore, useUiBridgeStore, useUiStore } from "@/agent"
+import {
+  apiFetchText,
+  getSocket,
+  sessionsApi,
+  useConnectionStore,
+  useSessionStore,
+  useUiBridgeStore,
+  useUiStore,
+} from "@/agent"
+import { getConnectionPrompt, parseConnectionProvider } from "@/agent/lib/connection-prompts"
 import { useIsMobile } from "@/hooks/use-is-mobile"
 import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
@@ -16,13 +25,41 @@ type ChatRouteBridgeProps = {
   renderShell?: () => ReactNode
 }
 
+const connectionPromptsInFlight = new Set<string>()
+
 export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, renderShell }: ChatRouteBridgeProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const connectionStatus = useConnectionStore((state) => state.status)
   const isMobile = useIsMobile()
   const renderMode = useRenderModeStore((state) => state.renderMode)
   const [isReady, setIsReady] = useState(false)
   const [, navigate] = useLocation()
   useOpenSessionFileQuery(sessionId)
+
+  useEffect(() => {
+    if (!isReady || activeSessionId !== sessionId || connectionStatus !== "connected") return
+    const url = new URL(window.location.href)
+    const provider = parseConnectionProvider(url.searchParams.get("connect"))
+    if (!provider) return
+    const requestKey = `${sessionId}:${provider}`
+    if (connectionPromptsInFlight.has(requestKey)) return
+    connectionPromptsInFlight.add(requestKey)
+
+    void getSocket()
+      .send(sessionId, getConnectionPrompt(provider), "executing")
+      .then((accepted) => {
+        if (!accepted) return
+        const currentUrl = new URL(window.location.href)
+        if (parseConnectionProvider(currentUrl.searchParams.get("connect")) !== provider) return
+        currentUrl.searchParams.delete("connect")
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`,
+        )
+      })
+      .finally(() => connectionPromptsInFlight.delete(requestKey))
+  }, [activeSessionId, connectionStatus, isReady, sessionId])
 
   useEffect(() => {
     let cancelled = false
