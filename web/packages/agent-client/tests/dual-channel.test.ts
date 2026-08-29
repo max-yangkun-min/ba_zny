@@ -58,6 +58,118 @@ function clone<T>(value: T): T {
 }
 
 describe("双通道等价性", () => {
+  it("tool_bridge 的流式与历史投影保留同一个 canonical delivery id", async () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "bridge-owner" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "tool-1",
+          function: { name: "map", arguments: "{}" },
+        },
+      },
+      {
+        type: "loop:tool_bridge",
+        payload: {
+          loop_name: "root",
+          tool_call_id: "tool-1",
+          delivery_id: "bridge-delivery-1",
+          bridge: { action: "map.add", payload: { id: 1 } },
+        },
+      },
+    ])
+    const live = [...updates].reverse().find((update) => update.kind === "upsert")
+
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const [history] = projectHistory([
+      {
+        id: "bridge-owner",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "tool-1", function: { name: "map", arguments: "{}" } }],
+        },
+      },
+      {
+        id: "bridge-delivery-1",
+        kind: "tool_bridge",
+        loop_name: "root",
+        data: {
+          tool_call_id: "tool-1",
+          bridge: { action: "map.add", payload: { id: 1 } },
+        },
+      },
+    ] as never)
+
+    expect(live?.kind === "upsert" ? live.turn.blocks.at(-1) : null).toMatchObject({
+      type: "tool_bridge",
+      delivery_id: "bridge-delivery-1",
+    })
+    expect(history?.blocks.at(-1)).toMatchObject({
+      type: "tool_bridge",
+      delivery_id: "bridge-delivery-1",
+    })
+  })
+
+  it("standalone 或 missing-owner tool_bridge 在 live/history/projected 三通道都不污染展示", async () => {
+    const liveUpdates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "assistant-1" } },
+      {
+        type: "loop:tool_bridge",
+        payload: {
+          loop_name: "root",
+          delivery_id: "standalone-command-1",
+          bridge: { action: "map.reset" },
+        },
+      },
+      {
+        type: "loop:tool_bridge",
+        payload: {
+          loop_name: "root",
+          tool_call_id: "missing-tool",
+          delivery_id: "missing-owner-command-1",
+          bridge: { action: "map.zoom" },
+        },
+      },
+    ])
+    const live = [...liveUpdates].reverse().find((update) => update.kind === "upsert")
+
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const [history] = projectHistory([
+      {
+        id: "assistant-1",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "assistant", content: "完成" },
+      },
+      {
+        id: "standalone-command-1",
+        kind: "tool_bridge",
+        loop_name: "root",
+        data: { bridge: { action: "map.reset" } },
+      },
+      {
+        id: "missing-owner-command-1",
+        kind: "tool_bridge",
+        loop_name: "root",
+        data: { tool_call_id: "missing-tool", bridge: { action: "map.zoom" } },
+      },
+    ] as never)
+    const projected = makeTurn({
+      turn_id: "assistant-1",
+      blocks: [textBlock("完成")],
+    })
+
+    expect(live?.kind === "upsert" ? live.turn.blocks : []).not.toContainEqual(
+      expect.objectContaining({ type: "tool_bridge" }),
+    )
+    expect(history?.blocks).not.toContainEqual(expect.objectContaining({ type: "tool_bridge" }))
+    expect(projected.blocks).not.toContainEqual(expect.objectContaining({ type: "tool_bridge" }))
+  })
+
   it("保留首 token 与流式阶段的真实耗时", async () => {
     const builder = new ClientProjectionBuilder()
     const updates = builder.processBatch([
@@ -1726,7 +1838,7 @@ describe("提问卡片的流式与历史一致性", () => {
 describe("原生智能体运行时的双通道一致性", () => {
   it("native 工具完成后仍接收同一轮的最终文本", () => {
     const updates = new ClientProjectionBuilder().processBatch([
-      { type: "loop:turn", payload: { loop_name: "root", turn_id: "opencode-turn" } },
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "native-answer" } },
       {
         type: "llm:tool_call:created",
         payload: {
@@ -1755,6 +1867,15 @@ describe("原生智能体运行时的双通道一致性", () => {
         type: "llm:response:done",
         payload: { loop_name: "root", provider: "opencode", status: "completed" },
       },
+      {
+        type: "session:post_chat_followup",
+        payload: {
+          assistant_entry_id: "native-answer",
+          recaption: "已完成任务",
+          suggestions: ["继续"],
+          feedback_eligible: true,
+        },
+      },
     ])
     const final = updates.at(-1)
 
@@ -1766,6 +1887,10 @@ describe("原生智能体运行时的双通道一致性", () => {
       ),
     ).toBe(true)
     expect(final.turn.tool_calls[0]?.status).toBe("done")
+    expect(final.turn.post_chat_followup).toMatchObject({
+      assistant_entry_id: "native-answer",
+      feedback_eligible: true,
+    })
   })
 
   it("历史 tool_result 会把 Codex 工具从运行中还原为完成", async () => {
@@ -1842,14 +1967,85 @@ describe("原生智能体运行时的双通道一致性", () => {
           _stream_duration_ms: 390,
         },
       },
+      {
+        id: "native-timing",
+        kind: "turn_timing",
+        data: {
+          turn_id: "native-tool",
+          first_token_delivery_ms: 180,
+        },
+      },
+      {
+        id: "native-followup",
+        kind: "post_chat_followup",
+        data: {
+          assistant_entry_id: "native-answer",
+          recaption: "已完成任务",
+          suggestions: ["继续"],
+          final_artifacts: [{ target: "result.md", label: "结果" }],
+          feedback_eligible: true,
+        },
+      },
     ] as never)
 
     expect(turns).toHaveLength(1)
+    expect(turns[0]?.id).toBe("native-answer")
+    expect(turns[0]?.turn_id).toBe("native-answer")
     expect(turns[0]?.tool_calls[0]?.id).toBe("call_native")
     expect(turns[0]?.first_token_ms).toBe(210)
+    expect(turns[0]?.first_token_delivery_ms).toBe(180)
     expect(turns[0]?.stream_duration_ms).toBe(390)
+    expect(turns[0]?.post_chat_followup).toMatchObject({
+      assistant_entry_id: "native-answer",
+      recaption: "已完成任务",
+      suggestions: ["继续"],
+      final_artifacts: [{ target: "result.md", label: "结果" }],
+      feedback_eligible: true,
+    })
     expect(
       turns[0]?.blocks.some((block) => block.type === "text" && block.content === "已完成"),
     ).toBe(true)
   })
+
+  it.each([undefined, "_interrupted", "_error"] as const)(
+    "native tool-only %s 终态刷新后保留 live turn 身份",
+    async (marker) => {
+      const { projectHistory } = await import("../src/shared/projection/history")
+      const terminalMessage: Record<string, unknown> = {
+        role: "assistant",
+        content: "",
+      }
+      if (marker) terminalMessage[marker] = true
+      const turns = projectHistory([
+        {
+          id: "native-tool",
+          kind: "message",
+          loop_name: "root",
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: [{
+              id: "call_native",
+              provider: "codex",
+              function: { name: "codex.fileChange", arguments: "{}" },
+            }],
+          },
+        },
+        {
+          id: "native:tool-only",
+          kind: "message",
+          loop_name: "root",
+          message: terminalMessage,
+        },
+      ] as never)
+
+      expect(turns).toHaveLength(1)
+      expect(turns[0]?.id).toBe("native:tool-only")
+      expect(turns[0]?.turn_id).toBe("native:tool-only")
+      expect(turns[0]?.tool_calls[0]?.id).toBe("call_native")
+      expect(turns[0]?.status).toBe(
+        marker === "_interrupted" ? "interrupted" : marker === "_error" ? "failed" : "completed",
+      )
+    },
+  )
 })

@@ -63,7 +63,9 @@ def test_context_builder_skips_failed_reasoning_only_message(tmp_path: Path) -> 
     assert all(isinstance(message.get("_entry_id"), str) for message in context)
 
 
-def test_context_builder_keeps_canonical_context_entries_distinct(tmp_path: Path) -> None:
+def test_context_builder_keeps_canonical_context_entries_distinct(
+    tmp_path: Path,
+) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     context_ids = [
         store.append(
@@ -102,7 +104,9 @@ def test_context_builder_keeps_canonical_context_entries_distinct(tmp_path: Path
     ]
 
 
-def test_jsonl_history_store_branch_checkout_and_pending_tool_calls(tmp_path: Path) -> None:
+def test_jsonl_history_store_branch_checkout_and_pending_tool_calls(
+    tmp_path: Path,
+) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     store.create_header(session_id="session-1", model="demo", intent="intent")
     user1 = _append_message(store, "user", "first")
@@ -145,7 +149,9 @@ def test_jsonl_history_store_branch_checkout_and_pending_tool_calls(tmp_path: Pa
         assistant_tool,
         tool_result,
     ]
-    assert [entry["id"] for entry in store.entries(branch_tip=branch_user)] == [branch_user]
+    assert [entry["id"] for entry in store.entries(branch_tip=branch_user)] == [
+        branch_user
+    ]
 
 
 def test_jsonl_history_store_list_checkpoints_with_granularity(tmp_path: Path) -> None:
@@ -185,10 +191,13 @@ def test_jsonl_history_store_list_checkpoints_with_granularity(tmp_path: Path) -
     assert user_checkpoints[1]["parent_id"] == user
     assert [item["id"] for item in tool_checkpoints] == [assistant_tool]
     assert len(any_checkpoints) == 4
-    assert store.checkpoint_branch_tip(
-        granularity=CheckpointGranularity.USER_MESSAGE,
-        branch_tip=assistant_tool,
-    ) == follow_up
+    assert (
+        store.checkpoint_branch_tip(
+            granularity=CheckpointGranularity.USER_MESSAGE,
+            branch_tip=assistant_tool,
+        )
+        == follow_up
+    )
 
 
 def test_jsonl_history_store_append_uses_explicit_branch_tip(tmp_path: Path) -> None:
@@ -203,11 +212,19 @@ def test_jsonl_history_store_append_uses_explicit_branch_tip(tmp_path: Path) -> 
         branch_tip=base,
     )
 
-    assert [entry["id"] for entry in store.entries(branch_tip=sibling_a)] == [base, sibling_a]
-    assert [entry["id"] for entry in store.entries(branch_tip=sibling_b)] == [base, sibling_b]
+    assert [entry["id"] for entry in store.entries(branch_tip=sibling_a)] == [
+        base,
+        sibling_a,
+    ]
+    assert [entry["id"] for entry in store.entries(branch_tip=sibling_b)] == [
+        base,
+        sibling_b,
+    ]
 
 
-def test_jsonl_history_store_list_checkpoints_includes_sibling_branches(tmp_path: Path) -> None:
+def test_jsonl_history_store_list_checkpoints_includes_sibling_branches(
+    tmp_path: Path,
+) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     root = _append_message(store, "user", "root")
     branch_a = _append_message(store, "assistant", "a")
@@ -281,7 +298,10 @@ def test_context_builder_filters_compressed_planning_messages(tmp_path: Path) ->
     store.append(
         {
             "kind": "planning_summary",
-            "message": {"role": "user", "content": "<planning-summary>summary</planning-summary>"},
+            "message": {
+                "role": "user",
+                "content": "<planning-summary>summary</planning-summary>",
+            },
         }
     )
     _append_message(store, "assistant", "after planning")
@@ -294,7 +314,9 @@ def test_context_builder_filters_compressed_planning_messages(tmp_path: Path) ->
     ]
 
 
-def test_context_builder_filters_compressed_mode_change_planning_messages(tmp_path: Path) -> None:
+def test_context_builder_filters_compressed_mode_change_planning_messages(
+    tmp_path: Path,
+) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     store.append(
         {
@@ -313,7 +335,10 @@ def test_context_builder_filters_compressed_mode_change_planning_messages(tmp_pa
     store.append(
         {
             "kind": "planning_summary",
-            "message": {"role": "user", "content": "<planning-summary>summary</planning-summary>"},
+            "message": {
+                "role": "user",
+                "content": "<planning-summary>summary</planning-summary>",
+            },
         }
     )
     _append_message(store, "assistant", "after planning")
@@ -341,7 +366,10 @@ def test_context_builder_filters_compressed_mode_change_planning_messages_when_s
     store.append(
         {
             "kind": "planning_summary",
-            "message": {"role": "user", "content": "<planning-summary>summary</planning-summary>"},
+            "message": {
+                "role": "user",
+                "content": "<planning-summary>summary</planning-summary>",
+            },
         }
     )
     store.append(
@@ -360,15 +388,21 @@ def test_context_builder_filters_compressed_mode_change_planning_messages_when_s
     ]
 
 
-def test_context_builder_scan_markers_reads_externalized_messages(tmp_path: Path) -> None:
+def test_context_builder_scan_markers_reads_externalized_messages(
+    tmp_path: Path,
+) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     long_text = "x" * (11 * 1024) + "<remote-skills-searched>"
     _append_message(store, "assistant", long_text)
 
     builder = ContextBuilder(store)
 
-    assert builder.has_marker("<remote-skills-searched>", branch_tip=store.active_branch)
-    assert builder.scan_markers(["missing", "<remote-skills-searched>"], branch_tip=store.active_branch) == {
+    assert builder.has_marker(
+        "<remote-skills-searched>", branch_tip=store.active_branch
+    )
+    assert builder.scan_markers(
+        ["missing", "<remote-skills-searched>"], branch_tip=store.active_branch
+    ) == {
         "missing": False,
         "<remote-skills-searched>": True,
     }
@@ -376,8 +410,17 @@ def test_context_builder_scan_markers_reads_externalized_messages(tmp_path: Path
 
 def test_context_builder_ignores_tool_ui_entries_in_llm_context(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
-    _append_message(store, "assistant", "", tool_calls=[{"id": "call-1", "function": {"name": "UiPreviewHtml", "arguments": "{}"}}])
-    _append_message(store, "tool", '{"message":"preview payload"}', tool_call_id="call-1")
+    _append_message(
+        store,
+        "assistant",
+        "",
+        tool_calls=[
+            {"id": "call-1", "function": {"name": "UiPreviewHtml", "arguments": "{}"}}
+        ],
+    )
+    _append_message(
+        store, "tool", '{"message":"preview payload"}', tool_call_id="call-1"
+    )
     store.append(
         {
             "kind": "tool_ui",
@@ -401,7 +444,9 @@ def test_context_builder_ignores_tool_ui_entries_in_llm_context(tmp_path: Path) 
     assert context[1]["content"] == '{"message":"preview payload"}'
 
 
-def test_persist_runtime_entry_chains_tool_ui_after_tool_message(tmp_path: Path) -> None:
+def test_persist_runtime_entry_chains_tool_ui_after_tool_message(
+    tmp_path: Path,
+) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     branch_tip_ref: list[str | None] = [None]
 
@@ -451,9 +496,16 @@ def test_persist_runtime_entry_chains_tool_ui_after_tool_message(tmp_path: Path)
     assert all_entries[next_assistant_id]["parent_id"] == tool_ui_id
 
 
-def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(tmp_path: Path) -> None:
+def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(
+    tmp_path: Path,
+) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     branch_tip_ref: list[str | None] = [None]
+    emitted_events = []
+
+    class _Handler:
+        def on_event(self, event) -> None:
+            emitted_events.append(event)
 
     assistant_id = _persist_runtime_entry(
         store,
@@ -488,7 +540,9 @@ def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(tmp_pa
 
     ui = _sanitize_tool_ui_in_place(entry)
     bridges = _sanitize_tool_bridge_in_place(entry)
-    tool_id = _persist_runtime_entry(store, entry, current_branch_tip_ref=branch_tip_ref)
+    tool_id = _persist_runtime_entry(
+        store, entry, current_branch_tip_ref=branch_tip_ref
+    )
     _emit_and_persist_tool_ui(
         entry,
         ui or {},
@@ -503,7 +557,7 @@ def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(tmp_pa
         history_store=store,
         current_branch_tip_ref=branch_tip_ref,
         session_id="session-1",
-        event_handler=None,
+        event_handler=_Handler(),
     )
     next_assistant_id = _persist_runtime_entry(
         store,
@@ -515,14 +569,27 @@ def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(tmp_pa
     assert bridges == [{"action": "map.highlight", "payload": {"ids": [1]}}]
     assert json.loads(entry["content"]) == {"result": {"message": "ok"}}
 
-    chain_ids = [history_entry["id"] for history_entry in store.entries(branch_tip=next_assistant_id)]
-    assert chain_ids == [assistant_id, tool_id, chain_ids[2], chain_ids[3], next_assistant_id]
+    chain_ids = [
+        history_entry["id"]
+        for history_entry in store.entries(branch_tip=next_assistant_id)
+    ]
+    assert chain_ids == [
+        assistant_id,
+        tool_id,
+        chain_ids[2],
+        chain_ids[3],
+        next_assistant_id,
+    ]
 
-    all_entries = {history_entry["id"]: history_entry for history_entry in store.all_entries()}
+    all_entries = {
+        history_entry["id"]: history_entry for history_entry in store.all_entries()
+    }
     tool_message = all_entries[tool_id]["message"]
     assert tool_message["content"] == '{"result": {"message": "ok"}}'
     assert all_entries[chain_ids[2]]["kind"] == "tool_ui"
     assert all_entries[chain_ids[2]]["parent_id"] == tool_id
+    assert emitted_events[0].type == "loop:tool_bridge"
+    assert emitted_events[0].payload["delivery_id"] == chain_ids[3]
     assert all_entries[chain_ids[3]]["kind"] == "tool_bridge"
     assert all_entries[chain_ids[3]]["parent_id"] == chain_ids[2]
 
@@ -549,7 +616,9 @@ def test_normalize_runtime_entry_splits_ui_side_channels_before_persisting() -> 
     assert normalized.entry is entry
     assert normalized.turn_id == "turn-1"
     assert normalized.ui == {"resourceHTML": "x", "target": "inline", "height": 360}
-    assert normalized.bridges == ({"action": "appendInput", "payload": {"text": "继续"}},)
+    assert normalized.bridges == (
+        {"action": "appendInput", "payload": {"text": "继续"}},
+    )
     assert "_turn_id" not in entry
     assert json.loads(entry["content"]) == {"message": "ok"}
 
@@ -580,7 +649,10 @@ def test_persist_runtime_entry_records_image_part_indices(tmp_path: Path) -> Non
             "role": "user",
             "content": [
                 {"type": "text", "text": "看图"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAA"},
+                },
             ],
         },
         current_branch_tip_ref=branch_tip_ref,
@@ -590,7 +662,9 @@ def test_persist_runtime_entry_records_image_part_indices(tmp_path: Path) -> Non
     assert entry["message"]["_image_part_indices"] == [1]
 
 
-def test_context_builder_records_image_indices_for_synthetic_tool_result(tmp_path: Path) -> None:
+def test_context_builder_records_image_indices_for_synthetic_tool_result(
+    tmp_path: Path,
+) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     _append_message(
         store,
@@ -606,7 +680,10 @@ def test_context_builder_records_image_indices_for_synthetic_tool_result(tmp_pat
                 "tool_call_id": "call-1",
                 "content": [
                     {"type": "text", "text": "已读取图片"},
-                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "data:image/png;base64,AAA"},
+                    },
                 ],
             },
         }
@@ -625,7 +702,11 @@ def test_load_skips_corrupted_jsonl_lines(tmp_path: Path) -> None:
     history_dir.mkdir(parents=True)
     session_file = history_dir / "session.jsonl"
 
-    good_entry = {"kind": "session_header", "id": "s1", "timestamp": "2026-01-01T00:00:00Z"}
+    good_entry = {
+        "kind": "session_header",
+        "id": "s1",
+        "timestamp": "2026-01-01T00:00:00Z",
+    }
     corrupted_line = (
         '{"kind": "message", "id": "m1", "message": {"role": "user", "content": "trunca'
     )

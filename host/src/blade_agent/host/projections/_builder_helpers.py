@@ -6,7 +6,10 @@ import json
 from datetime import datetime
 from typing import Any, Callable
 
-from ._state import TurnState as _TurnState, tool_status_from_result as _tool_status_from_result
+from ._state import (
+    TurnState as _TurnState,
+    tool_status_from_result as _tool_status_from_result,
+)
 from .types import ContentBlock, ToolCallProjection, TurnProjection
 
 
@@ -16,6 +19,7 @@ def projection_from_assistant_message(
     loop_id: str,
     message: dict[str, Any],
     sequence: int,
+    started_at: str | None = None,
     display_name: Callable[[str], str],
     blocks_from_history_message: Callable[[dict[str, Any]], list[ContentBlock]],
     as_optional_str: Callable[[Any], str | None],
@@ -23,19 +27,25 @@ def projection_from_assistant_message(
     # _error 只标记 LLM 断流时落盘的部分 assistant 消息。此时 canonical
     # tool_calls 也可能只是半截参数，必须和流式 chat:end failed 一样丢弃；
     # 正常完成后发生的工具错误记录在 tool result 上，不会走这条分支。
-    tool_calls = [] if message.get("_error") else [
-        ToolCallProjection(
-            id=str(tool_call.get("id") or ""),
-            tool_name=str((tool_call.get("function") or {}).get("name") or ""),
-            display_name=str(tool_call.get("display_name") or "")
-            or display_name(str((tool_call.get("function") or {}).get("name") or "")),
-            arguments=str((tool_call.get("function") or {}).get("arguments") or ""),
-            status="pending",
-            result=None,
-        )
-        for tool_call in message.get("tool_calls", []) or []
-        if isinstance(tool_call, dict)
-    ]
+    tool_calls = (
+        []
+        if message.get("_error")
+        else [
+            ToolCallProjection(
+                id=str(tool_call.get("id") or ""),
+                tool_name=str((tool_call.get("function") or {}).get("name") or ""),
+                display_name=str(tool_call.get("display_name") or "")
+                or display_name(
+                    str((tool_call.get("function") or {}).get("name") or "")
+                ),
+                arguments=str((tool_call.get("function") or {}).get("arguments") or ""),
+                status="pending",
+                result=None,
+            )
+            for tool_call in message.get("tool_calls", []) or []
+            if isinstance(tool_call, dict)
+        ]
+    )
 
     blocks = blocks_from_history_message(message)
     if message.get("_error"):
@@ -55,9 +65,16 @@ def projection_from_assistant_message(
         ),
         blocks=blocks,
         tool_calls=tool_calls,
-        model=as_optional_str(message.get("_model")),
-        usage=message.get("_usage") if isinstance(message.get("_usage"), dict) else None,
-        duration_ms=0,
+        model=as_optional_str(message.get("_model") or message.get("model")),
+        usage=message.get("_usage")
+        if isinstance(message.get("_usage"), dict)
+        else None,
+        duration_ms=(
+            round(message["_duration_ms"])
+            if isinstance(message.get("_duration_ms"), (int, float))
+            and message["_duration_ms"] >= 0
+            else 0
+        ),
         first_token_ms=(
             round(message["_first_token_ms"])
             if isinstance(message.get("_first_token_ms"), (int, float))
@@ -70,7 +87,10 @@ def projection_from_assistant_message(
             and message["_stream_duration_ms"] >= 0
             else None
         ),
-        parent_fork_tool_call_id=as_optional_str(message.get("_parent_fork_tool_call_id")),
+        parent_fork_tool_call_id=as_optional_str(
+            message.get("_parent_fork_tool_call_id")
+        ),
+        started_at=started_at,
     )
 
 
@@ -82,8 +102,9 @@ def attach_tool_result_to_projection(
     duration_ms: int | None,
     source_loop: dict[str, str] | None,
     ran_in_parallel: bool | None = None,
+    is_error: bool = False,
 ) -> None:
-    status = _tool_status_from_result(result)
+    status = "error" if is_error else _tool_status_from_result(result)
     for index, tool_call in enumerate(projection.tool_calls):
         if tool_call.id != tool_call_id:
             continue
@@ -283,6 +304,7 @@ def history_marker(
     block_type: str,
     content: Any = "",
     tool_call_id: str | None = None,
+    client_request_id: str | None = None,
 ) -> TurnProjection:
     return TurnProjection(
         id=turn_id,
@@ -302,6 +324,7 @@ def history_marker(
         model=None,
         usage=None,
         duration_ms=0,
+        client_request_id=client_request_id,
     )
 
 

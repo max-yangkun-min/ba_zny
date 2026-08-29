@@ -16,6 +16,8 @@ export interface ContentBlock {
     | "plan_status"
     | "ask_user_answer"
   content: unknown
+  /** Stable history-entry identity for a tool_bridge delivery. */
+  delivery_id?: string | null
   tool_call_id?: string | null
   tool_name?: string | null
   display_name?: string | null
@@ -93,6 +95,8 @@ export interface TurnProjection {
   sources?: import("./context").ContextSourceInfo[] | null
   /** Client-only stable identity for reconciling an optimistic user turn. */
   client_render_id?: string | null
+  /** Send identity echoed by the server for exact optimistic reconciliation. */
+  client_request_id?: string | null
   compaction_id?: string | null
   summary_preview?: string | null
   summary_full?: string | null

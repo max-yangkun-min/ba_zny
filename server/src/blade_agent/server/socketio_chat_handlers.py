@@ -213,6 +213,30 @@ def _mark_pending_chat_send_verified(task: asyncio.Task[Any] | None) -> None:
         _verified_queued_chat_send_tasks.add(task)
 
 
+def _build_native_answer_entry(
+    *,
+    turn_id: str,
+    answer: str,
+    content_items: list[dict[str, Any]],
+    thinking: str,
+    marker: str | None = None,
+) -> dict[str, Any]:
+    """Build the terminal persisted entry for one native live turn."""
+    assistant_message: dict[str, Any] = {"role": "assistant", "content": answer}
+    if content_items:
+        assistant_message["provider_items"] = content_items
+    if thinking:
+        assistant_message["_reasoning"] = thinking
+    if marker:
+        assistant_message[marker] = True
+    return {
+        "id": turn_id,
+        "kind": "message",
+        "loop_name": "root",
+        "message": assistant_message,
+    }
+
+
 async def _run_native_chat(
     *,
     sio: socketio.AsyncServer,
@@ -227,6 +251,7 @@ async def _run_native_chat(
     askuser_answer: dict[str, Any] | None = None,
     display_message: Any = None,
     context_note: str | None = None,
+    client_request_id: str | None = None,
 ) -> None:
     raw_message, _ = _extract_text_from_message(message)
     display_raw, _ = _extract_text_from_message(display_message if display_message is not None else message)
@@ -246,21 +271,43 @@ async def _run_native_chat(
     history = engine.session_manager.history_store(session_id)
     pending = native_pending_request(session_id)
     if askuser_answer and pending is not None:
-        history.append({
+        answer_data = {
+            "tool_call_id": pending.get("tool_call_id"),
+            **askuser_answer,
+            "answer": display_raw,
+        }
+        answer_entry_id = history.append({
             "kind": "ask_user_answer",
             "loop_name": "root",
-            "data": {"tool_call_id": pending.get("tool_call_id"), **askuser_answer},
+            "data": answer_data,
+            **({"client_request_id": client_request_id} if client_request_id else {}),
         })
+        bridge.on_event(Event(
+            type="loop:ask_user_answer",
+            session_id=session_id,
+            payload={
+                "loop_name": "root",
+                "tool_call_id": pending.get("tool_call_id"),
+                "entry_id": answer_entry_id,
+                "answer_data": answer_data,
+                "client_request_id": client_request_id,
+            },
+        ))
     else:
         user_entry_id = history.append({
             "kind": "message",
             "loop_name": "root",
             "message": {"role": "user", "content": display_raw},
+            **({"client_request_id": client_request_id} if client_request_id else {}),
         })
         bridge.on_event(Event(
             type="user:message",
             session_id=session_id,
-            payload={"entry_id": user_entry_id, "display_content": display_raw},
+            payload={
+                "entry_id": user_entry_id,
+                "display_content": display_raw,
+                "client_request_id": client_request_id,
+            },
         ))
     done = prepare_native_turn(session_id)
     if askuser_answer and pending is not None:
@@ -304,20 +351,14 @@ async def _run_native_chat(
         必须产生相同结果，暂停和失败的轮次同样算数。marker 沿用内置 agent loop
         的约定：中断投影成"已中断"，失败投影成"失败"。
         """
-        if not answer and not thinking:
-            return
-        assistant_message: dict[str, Any] = {"role": "assistant", "content": answer}
-        if content_items:
-            assistant_message["provider_items"] = content_items
-        if thinking:
-            assistant_message["_reasoning"] = thinking
-        if marker:
-            assistant_message[marker] = True
-        history.append({
-            "kind": "message",
-            "loop_name": "root",
-            "message": assistant_message,
-        })
+        entry = _build_native_answer_entry(
+            turn_id=run_id,
+            answer=answer,
+            content_items=content_items,
+            thinking=thinking,
+            marker=marker,
+        )
+        history.append(entry)
 
     if status == "paused":
         _persist_native_answer()
@@ -383,6 +424,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         data = payload.model_dump(mode="python", exclude_none=True)
         session_id = data.get("session_id", "")
         message = data.get("message", "")
+        client_request_id = data.get("client_request_id")
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
         model = data.get("model")
@@ -841,6 +883,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         askuser_answer=askuser_answer if has_resume_payload else None,
                         display_message=display_message,
                         context_note=(computer_context if isinstance(computer_context, str) and not computer_context.startswith("__") else None),
+                        client_request_id=client_request_id if isinstance(client_request_id, str) else None,
                     )
                     return
                 if should_update_model and model_override is not None:
@@ -980,6 +1023,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     "headless": headless,
                     "output_schema": output_schema if isinstance(output_schema, dict) else None,
                 }
+                if isinstance(client_request_id, str):
+                    chat_kwargs["client_request_id"] = client_request_id
                 runtime_notes: list[str] = []
                 if isinstance(app_cli_command, str):
                     runtime_notes.append(

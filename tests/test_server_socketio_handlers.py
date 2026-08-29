@@ -47,6 +47,44 @@ def test_safe_error_message_keeps_model_guidance_for_other_errors() -> None:
     assert message.startswith("模型服务暂时不可用")
 
 
+def test_native_terminal_history_entry_keeps_live_turn_identity() -> None:
+    entry = socketio_chat_handlers._build_native_answer_entry(
+        turn_id="native:123",
+        answer="已完成",
+        content_items=[{"id": "item-1", "text": "已完成"}],
+        thinking="分析",
+    )
+
+    assert entry == {
+        "id": "native:123",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+            "role": "assistant",
+            "content": "已完成",
+            "provider_items": [{"id": "item-1", "text": "已完成"}],
+            "_reasoning": "分析",
+        },
+    }
+
+    assert socketio_chat_handlers._build_native_answer_entry(
+        turn_id="native:tool-only",
+        answer="",
+        content_items=[],
+        thinking="",
+        marker="_interrupted",
+    ) == {
+        "id": "native:tool-only",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "_interrupted": True,
+        },
+    }
+
+
 class _FakeEngine:
     def __init__(self, *, mode: str = "planning") -> None:
         self._mode = mode
@@ -105,6 +143,7 @@ class _FakeEngine:
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         display_message: object | None = None,
+        client_request_id: str | None = None,
     ) -> None:
         del event_handler, registry_token, model_override
         self.call_order.append("chat")
@@ -122,6 +161,8 @@ class _FakeEngine:
             call["display_message"] = display_message
         if reasoning_level_override is not None:
             call["reasoning_level_override"] = reasoning_level_override
+        if client_request_id is not None:
+            call["client_request_id"] = client_request_id
         self.chat_calls.append(call)
 
     def _chat_operation(self, session_id: str):
@@ -981,6 +1022,7 @@ async def test_chat_send_passes_thinking_override_and_reasoning_level(
         {
             "session_id": "session01",
             "message": "这轮关闭思考",
+            "client_request_id": "request-1",
             "thinking_override": False,
             "reasoning_level": "high",
         },
@@ -994,6 +1036,7 @@ async def test_chat_send_passes_thinking_override_and_reasoning_level(
             "session_id": "session01",
             "message": "这轮关闭思考",
             "askuser_answer": None,
+            "client_request_id": "request-1",
             "thinking_override": False,
             "reasoning_level_override": "high",
         }

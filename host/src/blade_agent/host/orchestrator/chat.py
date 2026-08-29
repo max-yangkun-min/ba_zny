@@ -946,6 +946,7 @@ class ChatOrchestrator:
                 "kind": "message",
                 "loop_name": "root",
                 "message": stored_user_message,
+                **({"client_request_id": request.client_request_id} if request.client_request_id else {}),
             }
 
         current_branch_tip_ref = [current_branch_tip]
@@ -992,6 +993,7 @@ class ChatOrchestrator:
                     request.session_id,
                     entry_id=current_turn_start_entry_id,
                     display_content=display_content,
+                    client_request_id=request.client_request_id,
                     chat_run_id=chat_run_id,
                 )
         # Persist memory injection for history rebuild (task 19)

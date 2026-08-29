@@ -60,6 +60,26 @@ class FakeResizeObserver {
   }
 }
 
+class FakeIntersectionObserver {
+  static latest: FakeIntersectionObserver | null = null
+  private readonly callback: IntersectionObserverCallback
+
+  constructor(callback: IntersectionObserverCallback) {
+    this.callback = callback
+    FakeIntersectionObserver.latest = this
+  }
+
+  observe() {}
+  disconnect() {}
+
+  trigger(target: Element) {
+    this.callback(
+      [{ target, isIntersecting: true } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    )
+  }
+}
+
 function message(role: ChatMessage["role"], entryId: string, content: string): ChatMessage {
   return {
     role,
@@ -84,6 +104,7 @@ describe("LiteMessageList 新发言顶置", () => {
     )
     vi.stubGlobal("cancelAnimationFrame", (id: number) => window.clearTimeout(id))
     vi.stubGlobal("ResizeObserver", FakeResizeObserver)
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver)
   })
 
   afterEach(() => {
@@ -91,6 +112,103 @@ describe("LiteMessageList 新发言顶置", () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     useChatStore.setState({ agentLoops: {}, askAnswers: {} })
+  })
+
+  it("顶部 sentinel 持续相交时只发起一次旧页请求", () => {
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    roots.push(root)
+    const onLoadOlder = vi.fn<(beforeCommit?: () => void) => Promise<boolean>>(
+      () => new Promise<boolean>(() => {}),
+    )
+
+    act(() => {
+      root.render(
+        <LiteMessageList
+          sessionId="lite-scroll"
+          messages={[message("user", "user-1", "第一问")]}
+          followup={null}
+          isViewer={false}
+          isLoadingHistory={false}
+          onLoadOlder={onLoadOlder}
+        />,
+      )
+    })
+    const sentinel = container.querySelector("[data-history-sentinel]")
+
+    expect(sentinel).not.toBeNull()
+    act(() => {
+      FakeIntersectionObserver.latest?.trigger(sentinel as Element)
+      FakeIntersectionObserver.latest?.trigger(sentinel as Element)
+    })
+
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+    expect(onLoadOlder.mock.calls[0]?.[0]).toEqual(expect.any(Function))
+  })
+
+  it("游标修复恢复时重建 sentinel observer", () => {
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    roots.push(root)
+    const onLoadOlder = vi.fn(async () => false)
+    const render = (historyLoadRevision: number) => (
+      <LiteMessageList
+        sessionId="lite-scroll"
+        messages={[message("user", "user-1", "第一问")]}
+        followup={null}
+        isViewer={false}
+        isLoadingHistory={false}
+        onLoadOlder={onLoadOlder}
+        historyLoadRevision={historyLoadRevision}
+      />
+    )
+
+    act(() => root.render(render(0)))
+    const firstSentinel = container.querySelector("[data-history-sentinel]")
+
+    act(() => root.render(render(1)))
+    const restoredSentinel = container.querySelector("[data-history-sentinel]")
+
+    expect(restoredSentinel).not.toBe(firstSentinel)
+    act(() => FakeIntersectionObserver.latest?.trigger(restoredSentinel as Element))
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+  })
+
+  it("旧页没有增加可见高度时仍按前进的游标补满视口", async () => {
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    roots.push(root)
+    let height = 100
+    const onLoadOlder = vi.fn(async (beforeCommit?: () => void) => {
+      beforeCommit?.()
+      const advanced = onLoadOlder.mock.calls.length < 3
+      if (advanced) height += 10
+      return advanced
+    })
+
+    act(() => {
+      root.render(
+        <LiteMessageList
+          sessionId="lite-scroll"
+          messages={[message("user", "user-1", "第一问")]}
+          followup={null}
+          isViewer={false}
+          isLoadingHistory={false}
+          onLoadOlder={onLoadOlder}
+        />,
+      )
+    })
+    const scroller = container.firstElementChild as HTMLElement
+    const sentinel = container.querySelector("[data-history-sentinel]") as Element
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => height })
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 })
+
+    await act(async () => {
+      FakeIntersectionObserver.latest?.trigger(sentinel)
+      await vi.runAllTimersAsync()
+    })
+
+    expect(onLoadOlder).toHaveBeenCalledTimes(3)
   })
 
   it("补足尾部空白后仍把最新用户消息滚到视口顶部", () => {

@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
 from blade_agent.host import app_domain
+from blade_agent.host.projections import ProjectionBuilder, visible_history_entries
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.db import get_host_id
@@ -66,7 +67,10 @@ from blade_agent.host.solutions.remote_sync import (
     RemoteSolutionManifestError,
 )
 from blade_agent.server.auth import AuthenticatedUser, resolve_admin
-from blade_agent.server.bridge import broadcast_user_session_created, create_socket_bridge
+from blade_agent.server.bridge import (
+    broadcast_user_session_created,
+    create_socket_bridge,
+)
 from blade_agent.server.deps import (
     get_current_auth,
     get_current_user_id,
@@ -110,7 +114,63 @@ from ._daemon_session_assets import materialize_daemon_session_assets
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 log = logging.getLogger(__name__)
 
+_DEFAULT_TURN_PAGE_SIZE = 40
+_MAX_TURN_PAGE_SIZE = 100
+
 _resolve_import_target = _session_import_target
+
+
+class SessionTurnsPage(BaseModel):
+    turns: list[dict[str, Any]]
+    next_before: str | None
+    current_mode: Literal["planning", "executing"]
+
+
+class HistoricalCommand(BaseModel):
+    delivery_id: str
+    tool_call_id: str | None = None
+    action: str
+    payload: Any = None
+
+
+class _ReadableHistoryView:
+    """Projection-only view that removes private context before materialization."""
+
+    def __init__(self, store: Any, *, include_context_content: bool) -> None:
+        self._store = store
+        self._include_context_content = include_context_content
+
+    def _safe(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if self._include_context_content:
+            return entries
+        result: list[dict[str, Any]] = []
+        for entry in entries:
+            if entry.get("kind") != "context" or "message" not in entry:
+                result.append(entry)
+                continue
+            safe = dict(entry)
+            safe.pop("message", None)
+            result.append(safe)
+        return result
+
+    def entries(
+        self,
+        *,
+        branch_tip: str | None = None,
+        materialize_external: bool = True,
+    ) -> list[dict[str, Any]]:
+        return self._safe(
+            self._store.entries(
+                branch_tip=branch_tip,
+                materialize_external=materialize_external,
+            )
+        )
+
+    def all_entries(self) -> list[dict[str, Any]]:
+        return self._safe(self._store.all_entries())
+
+    def annotations(self) -> list[dict[str, Any]]:
+        return self._store.annotations()
 
 
 async def _registry_token(auth: AuthenticatedUser) -> str | None:
@@ -394,9 +454,7 @@ async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
     return listeners
 
 
-def _port_lease_url(
-    port: int, preview_path: str | None, session_id: str
-) -> str | None:
+def _port_lease_url(port: int, preview_path: str | None, session_id: str) -> str | None:
     if preview_path is None:
         return None
     # 配了对外域名:预览地址走域名代理(宿主端口已不对外开放,{HOST}:port 连不上)。
@@ -578,7 +636,9 @@ def list_console_sessions(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, Any]:
     """Return the compact, REST-only view used by the lightweight console."""
-    requested_state = run_state.strip().lower() or None if isinstance(run_state, str) else None
+    requested_state = (
+        run_state.strip().lower() or None if isinstance(run_state, str) else None
+    )
     search_query = q.strip().lower() or None if isinstance(q, str) else None
     allowed_states = {"live", "stale", "interrupted", "waiting", "completed", "failed"}
     if requested_state is not None and requested_state not in allowed_states:
@@ -587,7 +647,11 @@ def list_console_sessions(
     requested_user_id = (target_user_id or "").strip()
     if requested_user_id and requested_user_id != auth.user_id and not is_admin:
         raise HTTPException(403, "Admin required")
-    scope_user_id = None if is_admin and requested_user_id == "all" else (requested_user_id or auth.user_id)
+    scope_user_id = (
+        None
+        if is_admin and requested_user_id == "all"
+        else (requested_user_id or auth.user_id)
+    )
     engine = get_engine()
     _db_total = engine.count_sessions(user_id=scope_user_id)
     sessions = engine.list_sessions(user_id=scope_user_id, limit=None, offset=0)
@@ -604,7 +668,11 @@ def list_console_sessions(
         state = derive_run_state(session.status, is_live=is_live)
         if requested_state is not None and state != requested_state:
             continue
-        if search_query and search_query not in session.id.lower() and search_query not in (session.intent or "").lower():
+        if (
+            search_query
+            and search_query not in session.id.lower()
+            and search_query not in (session.intent or "").lower()
+        ):
             continue
         linked = board_links.get(session.id)
         item: dict[str, Any] = {
@@ -618,8 +686,12 @@ def list_console_sessions(
             "status": session.status.value,
             "created_at": session.created_at,
             "updated_at": session.updated_at,
-            "runtime_type": getattr(get_session_runtime_index().get(session.id), "runtime_type", None),
-            "daemon_id": getattr(get_session_runtime_index().get(session.id), "daemon_id", None),
+            "runtime_type": getattr(
+                get_session_runtime_index().get(session.id), "runtime_type", None
+            ),
+            "daemon_id": getattr(
+                get_session_runtime_index().get(session.id), "daemon_id", None
+            ),
         }
         if is_admin:
             owner = get_user_db().get_by_id(session.user_id or "")
@@ -629,7 +701,10 @@ def list_console_sessions(
             item["username"] = auth.username
         if is_live:
             item["elapsed_seconds"] = max(
-                0.0, (datetime.now(session.updated_at.tzinfo) - session.updated_at).total_seconds()
+                0.0,
+                (
+                    datetime.now(session.updated_at.tzinfo) - session.updated_at
+                ).total_seconds(),
             )
         items.append(item)
     items.sort(
@@ -966,7 +1041,9 @@ async def create_session(
                 runtime_daemon_id = pref
             elif parse_native_runtime_selection(pref) is not None:
                 runtime_type = "native"
-                runtime_daemon_id, runtime_agent_id = parse_native_runtime_selection(pref)  # type: ignore[misc]
+                runtime_daemon_id, runtime_agent_id = parse_native_runtime_selection(
+                    pref
+                )  # type: ignore[misc]
             else:
                 runtime_type = "sandbox"
         if is_daemon_backed(runtime_type):
@@ -983,12 +1060,21 @@ async def create_session(
                 raise HTTPException(409, f"daemon「{inst.label}」当前离线，请先启动")
             if runtime_type == "native":
                 if not runtime_agent_id:
-                    raise HTTPException(422, "agent_runtime_id is required when runtime_type=native")
+                    raise HTTPException(
+                        422, "agent_runtime_id is required when runtime_type=native"
+                    )
                 runtime_row = next(
-                    (item for item in inst.agent_runtimes if item.get("id") == runtime_agent_id),
+                    (
+                        item
+                        for item in inst.agent_runtimes
+                        if item.get("id") == runtime_agent_id
+                    ),
                     None,
                 )
-                if runtime_row is None or runtime_row.get("status") not in {"ready", "available"}:
+                if runtime_row is None or runtime_row.get("status") not in {
+                    "ready",
+                    "available",
+                }:
                     raise HTTPException(409, "所选智能体当前不可用，请刷新运行时列表")
 
         if is_daemon_backed(runtime_type) and runtime_daemon_id:
@@ -1023,9 +1109,14 @@ async def create_session(
                         timeout=45,
                     )
                     if not native_result.get("ok"):
-                        raise HTTPException(502, str(native_result.get("error") or "Codex 会话初始化失败"))
+                        raise HTTPException(
+                            502,
+                            str(native_result.get("error") or "Codex 会话初始化失败"),
+                        )
                     native_payload = native_result.get("result")
-                    if not isinstance(native_payload, dict) or not native_payload.get("thread_id"):
+                    if not isinstance(native_payload, dict) or not native_payload.get(
+                        "thread_id"
+                    ):
                         raise HTTPException(502, "Codex 未返回 thread_id")
                     provider_thread_id = str(native_payload["thread_id"])
 
@@ -1204,7 +1295,9 @@ async def resume_session_rest(
     if session.user_id != auth.user_id and not _console_is_admin(auth):
         raise HTTPException(403, "Access denied")
     background = get_background_sessions().get(session_id)
-    if engine.has_running_chat(session_id) or (background is not None and not background.done()):
+    if engine.has_running_chat(session_id) or (
+        background is not None and not background.done()
+    ):
         raise HTTPException(409, "会话正在运行")
     run_state = derive_run_state(session.status, is_live=False)
     if run_state not in {"stale", "interrupted"}:
@@ -1220,9 +1313,7 @@ async def resume_session_rest(
                     break
             if linked is not None:
                 break
-    recovery_message = (
-        "<system-reminder>服务已恢复，请从当前历史和工作目录继续未完成的工作。</system-reminder>"
-    )
+    recovery_message = "<system-reminder>服务已恢复，请从当前历史和工作目录继续未完成的工作。</system-reminder>"
 
     if linked is not None and linked[1].board_task_id is not None:
         board_store_for_task = board_store
@@ -1279,9 +1370,7 @@ async def resume_session_rest(
                 await _broadcast_session_intent_updated(
                     sio, engine, session_id, new_intent
                 )
-            await engine.finalize_pending_memory_extraction(
-                session_id, pending_memory
-            )
+            await engine.finalize_pending_memory_extraction(session_id, pending_memory)
         except asyncio.CancelledError:
             engine.stop(session_id)
             raise
@@ -1471,8 +1560,7 @@ def _acquire_session_port_sync(
             "reclaimed idle app dev ports for %s: %s",
             runtime_user_id,
             ", ".join(
-                f"{item.host_port}({item.last_command or '未知'})"
-                for item in reclaimed
+                f"{item.host_port}({item.last_command or '未知'})" for item in reclaimed
             ),
         )
     lease = store.acquire_port_lease(
@@ -1625,9 +1713,7 @@ def _release_session_port_sync(
         raise HTTPException(404, f"端口 {host_port} 不属于当前应用")
     return {
         "port": released.host_port,
-        "message": (
-            f"已归还端口 {released.host_port}，它现在可以被其他应用申请。"
-        ),
+        "message": (f"已归还端口 {released.host_port}，它现在可以被其他应用申请。"),
     }
 
 
@@ -1677,7 +1763,11 @@ async def register_session_preview(
             port = parsed.port
         except ValueError as exc:
             raise HTTPException(400, "无效的预览地址") from exc
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or port is None:
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or port is None
+        ):
             raise HTTPException(400, "预览地址必须包含 http(s) 协议和端口")
     if parsed.username is not None or parsed.password is not None:
         raise HTTPException(400, "预览地址不能包含账号信息")
@@ -1796,7 +1886,9 @@ async def delete_session(
                 409,
                 "只能同时删除这个会话自己的默认工作文件夹",
             )
-        if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type):
+        if runtime_binding is not None and is_daemon_backed(
+            runtime_binding.runtime_type
+        ):
             assert runtime_binding.daemon_id is not None
             daemon_workspace_to_delete = (runtime_binding.daemon_id, expected)
         else:
@@ -1897,6 +1989,91 @@ def get_session_messages(session_id: str, user_id: str = Depends(get_current_use
         session_id,
         include_context_content=session.user_id == user_id,
     )
+
+
+@router.get("/{session_id}/turns", response_model=SessionTurnsPage)
+def get_session_turns_page(
+    session_id: str,
+    limit: int = Query(_DEFAULT_TURN_PAGE_SIZE, ge=1, le=_MAX_TURN_PAGE_SIZE),
+    before: str | None = Query(None),
+    user_id: str = Depends(get_current_user_id),
+) -> SessionTurnsPage:
+    engine = get_engine()
+    session = _get_readable_session(engine, session_id, user_id)
+    store = engine.session_manager.history_store(session_id)
+    # Projection and mode must observe the same timeline even if a rewind lands
+    # while this request is materializing a long history.
+    branch_tip = store.active_branch
+    readable_store = _ReadableHistoryView(
+        store,
+        include_context_content=session.user_id == user_id,
+    )
+    turns = ProjectionBuilder(engine.display_name_for_tool).from_history(
+        readable_store,
+        branch_tip=branch_tip,
+    )
+    end = len(turns)
+    if before is not None:
+        anchor = next(
+            (index for index, turn in enumerate(turns) if turn.turn_id == before),
+            None,
+        )
+        if anchor is None:
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "cursor_invalid",
+                    "message": "History cursor is no longer valid",
+                },
+            )
+        end = anchor
+    start = max(0, end - limit)
+    page = turns[start:end]
+    return SessionTurnsPage(
+        turns=[turn.model_dump(mode="json") for turn in page],
+        next_before=page[0].turn_id if start > 0 and page else None,
+        current_mode=cast(
+            Literal["planning", "executing"],
+            str(engine.get_mode(session_id, branch_tip=branch_tip)),
+        ),
+    )
+
+
+@router.get("/{session_id}/turn-commands", response_model=list[HistoricalCommand])
+def get_session_turn_commands(
+    session_id: str,
+    user_id: str = Depends(get_current_user_id),
+) -> list[HistoricalCommand]:
+    engine = get_engine()
+    _get_readable_session(engine, session_id, user_id)
+    store = engine.session_manager.history_store(session_id)
+    branch_tip = store.active_branch
+    commands: list[HistoricalCommand] = []
+    for entry in visible_history_entries(store, branch_tip):
+        if entry.get("kind") != "tool_bridge":
+            continue
+        data = entry.get("data")
+        if not isinstance(data, dict):
+            continue
+        bridge = data.get("bridge")
+        if not isinstance(bridge, dict):
+            continue
+        action = bridge.get("action")
+        if not isinstance(action, str) or not action:
+            continue
+        commands.append(
+            HistoricalCommand(
+                delivery_id=str(entry.get("id") or ""),
+                tool_call_id=(
+                    str(data["tool_call_id"])
+                    if isinstance(data.get("tool_call_id"), str)
+                    else None
+                ),
+                action=action,
+                payload=bridge.get("payload"),
+            )
+        )
+    return commands
 
 
 def _result_feedback_to_dict(feedback: Any) -> dict[str, Any]:
@@ -2003,7 +2180,6 @@ def update_replay_session(
     if replay_state is None:
         raise HTTPException(404, "Replay mode is not enabled for this session")
     return {"replay_state": replay_state}
-
 
 
 @router.get("/{session_id}/replay/preview")

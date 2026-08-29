@@ -26,6 +26,7 @@ import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeStore } from "../stores/runtime-store"
 import {
   invalidateHomeSidebarSessions,
+  recordLiveTurnRevision,
   setOnSessionChange,
   useSessionStore,
 } from "../stores/session-store"
@@ -726,7 +727,9 @@ export class AgentSocket {
       const patches = [...patchesByTurn.values()].sort((left, right) => left.sequence - right.sequence)
       const startedAt = performance.now()
       for (const patch of patches) {
-        useChatStore.getState().applyTurnPatch(targetSessionId, patch)
+        const applied = useChatStore.getState().applyTurnPatch(targetSessionId, patch)
+        if (!applied) continue
+        recordLiveTurnRevision(targetSessionId, patch.turn_id)
         const turn = patch.data.turn
         if (!turn) continue
         const mode = extractModeFromBlocks(turn.blocks)
@@ -750,6 +753,7 @@ export class AgentSocket {
 
     const applyTurn = (sessionId: string, turn: TurnProjection) => {
       this._flushPendingTurnPatches(sessionId)
+      recordLiveTurnRevision(sessionId, turn.turn_id)
       useChatStore.getState().upsertTurn(sessionId, turn)
       invalidateContextStats(sessionId)
       const mode = extractModeFromBlocks(turn.blocks)
@@ -874,6 +878,7 @@ export class AgentSocket {
           ) {
             continue
           }
+          recordLiveTurnRevision(sessionId, update.turn.turn_id)
           useChatStore.getState().upsertTurn(sessionId, update.turn)
           const mode = extractModeFromBlocks(update.turn.blocks)
           if (mode === "planning" || mode === "executing") {
@@ -1006,6 +1011,7 @@ export class AgentSocket {
             ])
             for (const update of terminalUpdates) {
               if (update.kind !== "upsert") continue
+              recordLiveTurnRevision(sessionId, update.turn.turn_id)
               useChatStore.getState().upsertTurn(sessionId, update.turn)
               this._applyProjectionSideEffects(sessionId, update.turn)
             }
@@ -1648,9 +1654,13 @@ export class AgentSocket {
 
   private async _syncSessionTurnsFromHistory(sessionId: string) {
     try {
-      const turns = await this.client.sessions.getSessionTurns(sessionId)
-      if (turns.length === 0) return
-      useChatStore.getState().setTurns(sessionId, turns)
+      // 先从本 AgentSocket 持有的 client 启动请求，再交给 store 串行提交；
+      // 这样不依赖全局 bootstrap client，也不会让队列调度延迟网络窗口。
+      const pageRequest = this.client.sessions.getSessionTurnsPage(sessionId)
+      await useSessionStore.getState().refreshSessionHistory(sessionId, async () => ({
+        page: await pageRequest,
+        tasks: null,
+      }))
     } catch {
       // Best-effort history repair for missed early realtime events.
     }

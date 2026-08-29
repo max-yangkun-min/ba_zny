@@ -586,7 +586,33 @@ export class ClientProjectionBuilder {
     const directTurn = this.activeTurns.get(loopId) ?? this.latestTurns.get(loopId)
     setToolCallStatus(directTurn, toolCallId, "done", null, null)
 
-    return this.collectLoopUpdates(loopId, parentLoopId)
+    const updates = this.collectLoopUpdates(loopId, parentLoopId)
+    const entryId = typeof payload.entry_id === "string" ? payload.entry_id : ""
+    if (!entryId) return updates
+    const answerData = isRecord(payload.answer_data) ? payload.answer_data : {}
+    const answerTurn: TurnProjection = {
+      id: entryId,
+      sequence: this.nextSeq(),
+      turn_id: entryId,
+      loop_id: loopId,
+      kind: "message",
+      role: "assistant",
+      status: "completed",
+      blocks: [
+        {
+          type: "ask_user_answer",
+          content: answerData,
+          tool_call_id: toolCallId || null,
+        },
+      ],
+      tool_calls: [],
+      model: null,
+      usage: null,
+      duration_ms: 0,
+      client_request_id:
+        typeof payload.client_request_id === "string" ? payload.client_request_id : null,
+    }
+    return [...updates, { kind: "upsert", turn: answerTurn }]
   }
 
   private onUserMessage(
@@ -608,6 +634,8 @@ export class ClientProjectionBuilder {
       model: null,
       usage: null,
       duration_ms: 0,
+      client_request_id:
+        typeof payload.client_request_id === "string" ? payload.client_request_id : null,
     }
     this.latestTurns.set("root", turn)
     return [{ kind: "upsert", turn }]
@@ -820,10 +848,15 @@ export class ClientProjectionBuilder {
   ): ProjectionUpdate[] | null {
     const bridge = payload.bridge
     if (typeof bridge !== "object" || bridge === null) return null
+    const toolCallId = String(payload.tool_call_id ?? "")
+    // A command without an owning tool call is still delivered by
+    // AgentSession from the raw event, but it has no chat display projection.
+    if (!toolCallId || !state.toolCalls.some((toolCall) => toolCall.id === toolCallId)) return null
     state.blocks.push({
       type: "tool_bridge",
       content: bridge,
-      tool_call_id: String(payload.tool_call_id ?? "") || null,
+      delivery_id: String(payload.delivery_id ?? "") || null,
+      tool_call_id: toolCallId,
     })
     return this.syncPatch(state)
   }

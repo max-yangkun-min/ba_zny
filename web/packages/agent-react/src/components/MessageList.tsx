@@ -88,6 +88,12 @@ interface Props {
   onFollowupInteraction?: (event: FollowupInteractionEvent) => void
   resultFeedbackByEntry?: ReadonlyMap<string, ResultFeedback>
   onResultFeedbackSaved?: (feedback: ResultFeedback) => void
+  historyPaging?: {
+    hasOlder: boolean
+    loading: boolean
+    /** Resolves true only when the paging cursor advanced. */
+    loadOlder: (beforeCommit?: () => void) => Promise<boolean>
+  }
 }
 
 /**
@@ -111,6 +117,7 @@ export function MessageList({
   onFollowupInteraction,
   resultFeedbackByEntry = new Map(),
   onResultFeedbackSaved,
+  historyPaging,
 }: Props) {
   const visibleRootMessages = messages.filter((message) => {
     if ((message.loop_name ?? "root") !== "root") return false
@@ -228,6 +235,9 @@ export function MessageList({
       >
         <StickToBottom.Content className="blade-chat-messages-scroll">
           <div className="blade-chat-messages-content mx-auto max-w-[748px]">
+            {historyPaging && (historyPaging.hasOlder || historyPaging.loading)
+              ? <LoadOlderSentinel {...historyPaging} />
+              : null}
             {isStreaming && latestUserMessage && latestPromptPreview ? (
               <button
                 type="button"
@@ -347,6 +357,105 @@ export function MessageList({
         />
         <ScrollToBottomButton />
       </StickToBottom>
+    </div>
+  )
+}
+
+function LoadOlderSentinel({
+  hasOlder,
+  loading,
+  loadOlder,
+}: {
+  hasOlder: boolean
+  loading: boolean
+  loadOlder: (beforeCommit?: () => void) => Promise<boolean>
+}) {
+  const { contentRef, scrollRef } = useStickToBottomContext()
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const stateRef = useRef({ hasOlder, loading, loadOlder })
+  stateRef.current = { hasOlder, loading, loadOlder }
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current
+    const scroller = scrollRef.current
+    if (!sentinel || !scroller || typeof IntersectionObserver === "undefined") return
+    let entered = false
+    let disposed = false
+
+    const firstVisible = () => {
+      const top = scroller.getBoundingClientRect().top
+      for (const row of contentRef.current?.querySelectorAll<HTMLElement>("[data-entry-id]") ?? []) {
+        const rect = row.getBoundingClientRect()
+        if (rect.bottom >= top) return { id: row.dataset.entryId, offset: rect.top - top }
+      }
+      return null
+    }
+    const load = async () => {
+      if (disposed || !stateRef.current.hasOlder || stateRef.current.loading) return
+      const commitSnapshot: {
+        anchor: { id: string | undefined; offset: number } | null
+        height: number
+      } = { anchor: null, height: scroller.scrollHeight }
+      let advanced = false
+      try {
+        advanced = await stateRef.current.loadOlder(() => {
+          commitSnapshot.anchor = firstVisible()
+          commitSnapshot.height = scroller.scrollHeight
+        })
+      } catch {
+        return
+      }
+      if (disposed) return
+      // The paging controller resolves after publishing its new snapshot, but
+      // React may not have committed the prepended rows yet. Anchor against the
+      // next layout, never against the old DOM that initiated the request.
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      if (disposed) return
+      const anchor = commitSnapshot.anchor
+      const heightBefore = commitSnapshot.height
+      const anchored = anchor?.id
+        ? Array.from(contentRef.current?.querySelectorAll<HTMLElement>("[data-entry-id]") ?? [])
+          .find((row) => row.dataset.entryId === anchor.id)
+        : null
+      if (anchored && anchor) {
+        scroller.scrollTop += anchored.getBoundingClientRect().top
+          - scroller.getBoundingClientRect().top
+          - anchor.offset
+      } else {
+        scroller.scrollTop += scroller.scrollHeight - heightBefore
+      }
+      if (
+        !disposed &&
+        advanced &&
+        stateRef.current.hasOlder &&
+        !stateRef.current.loading &&
+        scroller.scrollHeight <= scroller.clientHeight
+      ) {
+        await load()
+      }
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry?.isIntersecting) {
+          entered = false
+          return
+        }
+        if (entered) return
+        entered = true
+        void load()
+      },
+      { root: scroller, rootMargin: "160px 0px 0px" },
+    )
+    observer.observe(sentinel)
+    return () => {
+      disposed = true
+      observer.disconnect()
+    }
+  }, [contentRef, scrollRef])
+
+  return (
+    <div ref={sentinelRef} data-history-sentinel className="flex h-6 items-center justify-center">
+      {loading ? <span className="text-xs text-[hsl(var(--muted-foreground))]">正在加载更早消息…</span> : null}
     </div>
   )
 }

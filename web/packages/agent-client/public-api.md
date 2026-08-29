@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 164 个公开声明。
+共 170 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -57,10 +57,12 @@ dispose: () => void
 downloadFile: (filePath: string, downloadName?: string) => Promise<void>
 exitReplay: () => Promise<void>
 getState: () => SessionState
+hasOlderHistory: boolean
 insertText: (text: string) => void
 isDisposed: boolean
 listDir: (dirPath?: string) => Promise<FileEntry[]>
 listQueue: () => Promise<Array<{ id: number; message: string; }>>
+loadOlderHistory: (options?: { beforeCommit?: () => void; }) => Promise<void>
 off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => void
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
@@ -376,6 +378,7 @@ export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "di
 
 ```ts
 content: unknown
+delivery_id: string | null | undefined
 display_name: string | null | undefined
 tool_call_id: string | null | undefined
 tool_name: string | null | undefined
@@ -670,6 +673,15 @@ runInSession: { <T = unknown>(sessionId: string, prompt: string, options: Headle
 runWithSession: { <T = unknown>(prompt: string, options: HeadlessRunOptions & { schema: JsonSchemaObject; }): Promise<HeadlessRunInSessionResult<T>>; (prompt: string, options?: HeadlessRunOptions): Promise<HeadlessRunInSessionResult<string>>; }
 ```
 
+## `HistoricalCommand` (interface)
+
+```ts
+action: string
+deliveryId: string
+payload: unknown
+toolCallId: string | undefined
+```
+
 ## `ImageUrlContentPart` (interface)
 
 ```ts
@@ -736,6 +748,13 @@ export enum LayoutType {
   SolutionApp = "solution-app",
   Custom = "custom",
 }
+```
+
+## `LiveRevisionState` (interface)
+
+```ts
+byTurnId: ReadonlyMap<string, number>
+current: number
 ```
 
 ## `loadPlatformEndpoints` (function)
@@ -908,6 +927,12 @@ bizRoleId: string | undefined
 kind: "prepared"
 ```
 
+## `prependOlder` (function)
+
+```ts
+prependOlder: (current: TurnProjection[], page: TurnProjection[]) => TurnProjection[]
+```
+
 ## `PrimarySkillParallelMode` (interface)
 
 ```ts
@@ -950,10 +975,22 @@ payload: Record<string, unknown>
 type: string
 ```
 
+## `reconcileHistoricalUserTurns` (function)
+
+```ts
+reconcileHistoricalUserTurns: (currentTurns: TurnProjection[], incomingTurns: TurnProjection[]) => TurnProjection[]
+```
+
 ## `reconcileOptimisticUserTurns` (function)
 
 ```ts
 reconcileOptimisticUserTurns: (currentTurns: TurnProjection[], incomingTurns: TurnProjection[]) => TurnProjection[]
+```
+
+## `replaceWindow` (function)
+
+```ts
+replaceWindow: (current: TurnProjection[], page: TurnProjection[], liveRevisionAtStart: number, liveRevisions: LiveRevisionState) => TurnProjection[]
 ```
 
 ## `ReplayPreview` (interface)
@@ -1299,7 +1336,9 @@ getSessionCheckpoints: (sessionId: string, init?: RequestInit) => Promise<{ node
 getSessionContextStats: (sessionId: string, init?: RequestInit) => Promise<SessionContextStats>
 getSessionHistory: (sessionId: string, init?: RequestInit) => Promise<SessionHistory>
 getSessionTasks: (sessionId: string) => Promise<Task[]>
+getSessionTurnCommands: (sessionId: string) => Promise<HistoricalCommand[]>
 getSessionTurns: (sessionId: string) => Promise<TurnProjection[]>
+getSessionTurnsPage: (sessionId: string, options?: { limit?: number; before?: string; }) => Promise<SessionTurnsPage>
 getSharedSession: (token: string) => Promise<TurnProjection[]>
 importSession: (file: File, name?: string, solutionOverride?: string | null | ImportSessionOptions) => Promise<{ session_id: string; }>
 listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<BackgroundTask[]>
@@ -1340,8 +1379,10 @@ askAnswers: Record<string, AskUserAnswerData>
 connection: ConnectionStatus
 errorMessage: string | null
 isStreaming: boolean
+loadingOlder: boolean
 messages: ChatMessage[]
 mode: "planning" | "executing" | null
+nextBefore: string | null
 replay: ReplaySnapshot | null
 sessionId: string
 status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
@@ -1355,6 +1396,14 @@ viewerRole: "owner" | "viewer" | null
 SessionStatus = type(
   "'created' | 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting_for_input'",
 )
+```
+
+## `SessionTurnsPage` (interface)
+
+```ts
+currentMode: "planning" | "executing"
+nextBefore: string | null
+turns: TurnProjection[]
 ```
 
 ## `ShareLinkResult` (interface)
@@ -1548,6 +1597,7 @@ archived_files: ArchivedFileInfo[] | null | undefined
 archived_tool_calls: ArchivedToolCallInfo[] | null | undefined
 blocks: ContentBlock[]
 client_render_id: string | null | undefined
+client_request_id: string | null | undefined
 compaction_id: string | null | undefined
 context_action: ContextAction | null | undefined
 context_content: unknown

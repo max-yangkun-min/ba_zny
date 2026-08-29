@@ -34,6 +34,7 @@ export type {
 } from "./session/definition"
 export {
   createInitialSessionState,
+  reconcileHistoricalUserTurns,
   reconcileOptimisticUserTurns,
   toReplaySnapshot,
 } from "./session/state"
@@ -93,8 +94,10 @@ export type {
   GlobalSearchResultItem,
   ResultFeedback,
   ResultFeedbackReason,
+  HistoricalCommand,
   SessionContextStats,
   SessionHistory,
+  SessionTurnsPage,
   ShareLinkResult,
   UploadFileEntry,
   UploadFilesOptions,
@@ -156,6 +159,8 @@ export type {
   TurnProjection,
 } from "./schemas/projection"
 export { latestPostChatFollowup } from "./schemas/projection-utils"
+export { prependOlder, replaceWindow } from "./session/history-page"
+export type { LiveRevisionState } from "./session/history-page"
 export { DEFAULT_REPLAY_SPEED } from "./schemas/session"
 export { SessionInfo, SessionStatus } from "./schemas/session"
 export type {

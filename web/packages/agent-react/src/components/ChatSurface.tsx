@@ -80,6 +80,12 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   showPlanUpdates?: boolean
   /** 仅实时成功的 update_plan 递增；历史 hydration 不得改变。 */
   planRevealRevision?: number
+  historyPaging?: {
+    hasOlder: boolean
+    loading: boolean
+    /** Resolves true only when the paging cursor advanced. */
+    loadOlder: (beforeCommit?: () => void) => Promise<boolean>
+  }
   /** 连接状态条下方的横幅（回放模式条用）。不传时不渲染任何节点。 */
   banner?: ReactNode
 }
@@ -119,6 +125,7 @@ export function ChatSurface({
   beforeInput,
   showPlanUpdates = false,
   planRevealRevision = 0,
+  historyPaging,
   banner,
 }: ChatSurfaceProps) {
   return (
@@ -159,6 +166,7 @@ export function ChatSurface({
         resultFeedbackByEntry={resultFeedbackByEntry}
         onResultFeedbackSaved={onResultFeedbackSaved}
         onFollowupInteraction={onFollowupInteraction}
+        historyPaging={historyPaging}
       />
       {showPlanUpdates ? (
         <CurrentPlanPanel

@@ -42,6 +42,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
   // refresh projection can restore the same assistant turn shown by the live
   // event stream.
   const nativeToolTurns = new Set<TurnProjection>()
+  const turnEntryAliases = new Map<string, TurnProjection>()
   let latestRootMessage: FollowupTurn | null = null
   // root loop 最后一条 assistant turn，用于收尾时恢复未作答的提问。
   // 用户发言会清空它：此时提问已经被文字回复带过去了，不该再变回可作答。
@@ -55,7 +56,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     if (kind === "turn_timing" && isRecord(entry.data)) {
       const turnId = typeof entry.data.turn_id === "string" ? entry.data.turn_id : ""
       const duration = numberOrNull(entry.data.first_token_delivery_ms)
-      const target = turns.find((turn) => turn.turn_id === turnId)
+      const target = turnEntryAliases.get(turnId)
       if (target && duration !== null) target.first_token_delivery_ms = duration
       continue
     }
@@ -149,6 +150,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         previousTurn.loop_id === loopId &&
         nativeToolTurns.has(previousTurn)
       ) {
+        nativeToolTurns.delete(previousTurn)
         previousTurn.blocks.push(...turn.blocks)
         previousTurn.tool_calls.push(...turn.tool_calls)
         previousTurn.status = turn.status
@@ -159,6 +161,13 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         previousTurn.stream_duration_ms =
           turn.stream_duration_ms ?? previousTurn.stream_duration_ms
         if (turn.started_at) previousTurn.started_at = turn.started_at
+        // A folded native turn is identified by its terminal persisted entry,
+        // matching post-chat follow-up and feedback keys. Earlier entry IDs
+        // stay private aliases for annotations such as turn timing.
+        previousTurn.id = turn.id
+        previousTurn.turn_id = turn.turn_id
+        if (isNativeToolEntry) nativeToolTurns.add(previousTurn)
+        turnEntryAliases.set(id, previousTurn)
         if (loopId === "root") latestRootMessage = previousTurn as FollowupTurn
         latestAssistantByLoop.set(loopId, previousTurn)
         continue
@@ -171,6 +180,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         latestRootMessage = turn
       }
       turns.push(turn)
+      turnEntryAliases.set(id, turn)
       if (isNativeToolEntry) nativeToolTurns.add(turn)
       if (role === "assistant") latestAssistantByLoop.set(loopId, turn)
       if (loopId === "root") {
@@ -241,12 +251,18 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     } else if (kind === "tool_ui" || kind === "tool_bridge") {
       const data = entry.data ?? {}
       const toolCallId = String(data.tool_call_id ?? "")
-      const owner = toolOwners.get(toolCallId) ?? findLatestAssistant(turns, loopId)
+      // Standalone bridge commands have no display owner. They are restored
+      // through the command log and must not be attached to an unrelated
+      // latest assistant turn merely because it happens to be nearby.
+      const owner = kind === "tool_bridge"
+        ? (toolCallId ? toolOwners.get(toolCallId) : undefined)
+        : toolOwners.get(toolCallId) ?? findLatestAssistant(turns, loopId)
       const content = kind === "tool_ui" ? data.ui : data.bridge
       if (owner && content !== undefined) {
         owner.blocks.push({
           type: kind,
           content,
+          ...(kind === "tool_bridge" ? { delivery_id: id } : {}),
           tool_call_id: toolCallId || null,
         })
       }

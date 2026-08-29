@@ -68,7 +68,9 @@ def _sanitize_tool_ui_in_place(entry: dict[str, Any]) -> dict[str, Any] | None:
     return ui
 
 
-def _sanitize_tool_bridge_in_place(entry: dict[str, Any]) -> list[dict[str, Any]] | None:
+def _sanitize_tool_bridge_in_place(
+    entry: dict[str, Any],
+) -> list[dict[str, Any]] | None:
     if entry.get("kind") is not None:
         return None
     if entry.get("role") != "tool":
@@ -112,16 +114,16 @@ def with_persisted_tool_display_names(
     return persisted
 
 
-def normalize_runtime_entry_in_place(entry: dict[str, Any]) -> RuntimeEntryNormalization:
+def normalize_runtime_entry_in_place(
+    entry: dict[str, Any],
+) -> RuntimeEntryNormalization:
     """Canonicalize one runtime entry before it enters live/history context.
 
     Tool UI/bridge payloads are split into side-channel entries, while the
     returned/mutated entry remains the compact LLM-visible message.
     """
     turn_id = (
-        str(entry.pop("_turn_id"))
-        if isinstance(entry.get("_turn_id"), str)
-        else None
+        str(entry.pop("_turn_id")) if isinstance(entry.get("_turn_id"), str) else None
     )
     ui = _sanitize_tool_ui_in_place(entry)
     bridges = _sanitize_tool_bridge_in_place(entry) or []
@@ -181,7 +183,7 @@ def _emit_and_persist_tool_bridge(
             "tool_call_id": tool_call_id,
             "bridge": dict(bridge),
         }
-        _persist_runtime_entry(
+        delivery_id = _persist_runtime_entry(
             history_store,
             {
                 "kind": "tool_bridge",
@@ -191,7 +193,14 @@ def _emit_and_persist_tool_bridge(
             current_branch_tip_ref=current_branch_tip_ref,
         )
         if event_handler is not None:
-            emit(event_handler, "loop:tool_bridge", session_id, loop_name=loop_name, **bridge_entry)
+            emit(
+                event_handler,
+                "loop:tool_bridge",
+                session_id,
+                loop_name=loop_name,
+                delivery_id=delivery_id,
+                **bridge_entry,
+            )
 
 
 def _persist_runtime_entry(
@@ -328,19 +337,21 @@ def _attachment_paths_from_parts(content: list[Any]) -> list[str]:
     return paths
 
 
-def _replace_image_parts_with_omitted_text(content: list[Any], reason: str) -> list[Any]:
+def _replace_image_parts_with_omitted_text(
+    content: list[Any], reason: str
+) -> list[Any]:
     paths = _attachment_paths_from_parts(content)
     image_index = 0
     result: list[Any] = []
     for part in content:
         if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES:
             relative_path = (
-                paths[image_index]
-                if image_index < len(paths)
-                else "直接上传的图片"
+                paths[image_index] if image_index < len(paths) else "直接上传的图片"
             )
             image_index += 1
-            result.append({"type": "text", "text": _image_omitted_text(relative_path, reason)})
+            result.append(
+                {"type": "text", "text": _image_omitted_text(relative_path, reason)}
+            )
             continue
         result.append(part)
     return result

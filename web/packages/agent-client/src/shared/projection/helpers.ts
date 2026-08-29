@@ -358,12 +358,24 @@ export function buildCompactionTurn(
     summary_preview: summaryPreview,
     summary_full: summaryFull,
     archived_count: archivedCount,
+    archived_files: Array.isArray(data.archived_files)
+      ? data.archived_files.filter(
+          (item): item is Record<string, unknown> =>
+            typeof item === "object" && item !== null && !Array.isArray(item),
+        )
+      : null,
+    archived_tool_calls: Array.isArray(data.archived_tool_calls)
+      ? data.archived_tool_calls.filter(
+          (item): item is Record<string, unknown> =>
+            typeof item === "object" && item !== null && !Array.isArray(item),
+        )
+      : null,
     tokens_before: tokensBefore,
     tokens_after: tokensAfter,
     saved_ratio: savedRatio,
     trigger: asTrigger(data.trigger),
-    failure_reason:
-      typeof data.reason === "string" && data.reason ? (data.reason as string) : null,
+    failure_reason: [data.failure_reason, data.fallback_reason, data.reason]
+      .find((value): value is string => typeof value === "string" && value.length > 0) ?? null,
     fallback_applied: typeof data.fallback_applied === "boolean" ? data.fallback_applied : null,
   }
 }

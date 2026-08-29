@@ -19,6 +19,8 @@ export interface ContentBlock {
   tool_call_id?: string | null
   tool_name?: string | null
   display_name?: string | null
+  /** tool_bridge 的跨历史/实时 canonical 投递身份。 */
+  delivery_id?: string | null
 }
 
 export interface PendingQuestionRef {
@@ -96,6 +98,7 @@ export interface TurnProjection {
   sources?: import("@blade-hq/agent-client").ContextSourceInfo[] | null
   /** Client-only stable identity for reconciling an optimistic user turn. */
   client_render_id?: string | null
+  client_request_id?: string | null
   compaction_id?: string | null
   summary_preview?: string | null
   summary_full?: string | null

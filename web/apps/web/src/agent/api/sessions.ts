@@ -10,6 +10,7 @@ export type {
   ImportSessionOptions,
   PaginatedSessionsResult,
   SessionContextStats,
+  SessionTurnsPage,
   SessionHistory,
   SessionsResource,
   ShareLinkResult,
@@ -117,6 +118,7 @@ export const revokeShare = (...args: Parameters<SessionsResource["revokeShare"]>
 export const getSharedSession = (...args: Parameters<SessionsResource["getSharedSession"]>) => r().getSharedSession(...args)
 export const getSessionTasks = (...args: Parameters<SessionsResource["getSessionTasks"]>) => r().getSessionTasks(...args)
 export const getSessionTurns = (...args: Parameters<SessionsResource["getSessionTurns"]>) => r().getSessionTurns(...args)
+export const getSessionTurnsPage = (...args: Parameters<SessionsResource["getSessionTurnsPage"]>) => r().getSessionTurnsPage(...args)
 export const getSessionContextStats = (...args: Parameters<SessionsResource["getSessionContextStats"]>) => r().getSessionContextStats(...args)
 export const getSessionHistory = (...args: Parameters<SessionsResource["getSessionHistory"]>) => r().getSessionHistory(...args)
 export const tokenizePrompt = (

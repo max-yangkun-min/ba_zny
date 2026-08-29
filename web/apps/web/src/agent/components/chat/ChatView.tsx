@@ -94,9 +94,38 @@ export function ChatView({
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
   const errorMessage = useSessionStore((s) => s.errorMessages[sessionId])
   const isLoadingHistory = useIsSessionHistoryLoading(sessionId)
+  const nextBefore = useSessionStore((s) => s.historyNextBefore[sessionId] ?? null)
+  const historyLoadRevision = useSessionStore(
+    (s) => s.historyWindowRevision[sessionId] ?? 0,
+  )
+  const loadOlder = useCallback(
+    (beforeCommit?: () => void) =>
+      useSessionStore.getState().loadOlderHistory(sessionId, { beforeCommit }),
+    [sessionId],
+  )
+  const [paginationActivation, setPaginationActivation] = useState(() => ({
+    sessionId,
+    activated: Boolean(nextBefore),
+  }))
+  useEffect(() => {
+    setPaginationActivation((current) => {
+      if (current.sessionId !== sessionId) {
+        return { sessionId, activated: Boolean(nextBefore) }
+      }
+      if (!current.activated && nextBefore) {
+        return { sessionId, activated: true }
+      }
+      return current
+    })
+  }, [nextBefore, sessionId])
+  // Mount the sentinel when the first cursor arrives, then keep its loader
+  // stable even when subsequent commits advance or exhaust that cursor.
+  const onLoadOlder =
+    paginationActivation.sessionId === sessionId && paginationActivation.activated
+      ? loadOlder
+      : undefined
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
   const turns = useChatStore((s) => s.turns[sessionId] ?? EMPTY_TURNS)
-  const acceptedRunVersion = useChatStore((s) => s.acceptedRunVersion[sessionId] ?? 0)
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
     [sessionId],
@@ -228,6 +257,8 @@ export function ChatView({
             turns={turns}
             isViewer={isViewer}
             isLoadingHistory={isLoadingHistory}
+            onLoadOlder={onLoadOlder}
+            historyLoadRevision={historyLoadRevision}
             isStreaming={isStreaming}
             sessionStatus={sessionStatus}
             postChatFollowup={postChatFollowup}
@@ -245,6 +276,8 @@ export function ChatView({
           followup={postChatFollowup}
           isViewer={isViewer}
           isLoadingHistory={isLoadingHistory}
+          onLoadOlder={onLoadOlder}
+          historyLoadRevision={historyLoadRevision}
           isStreaming={isStreaming}
           sessionStatus={sessionStatus}
           resultFeedbackByEntry={resultFeedbackByEntry}
@@ -268,6 +301,8 @@ export function ChatView({
             onResultFeedbackSaved={handleResultFeedbackSaved}
             isViewer={isViewer}
             isLoadingHistory={isLoadingHistory}
+            onLoadOlder={onLoadOlder}
+            historyLoadRevision={historyLoadRevision}
           />
         </Suspense>
       )}

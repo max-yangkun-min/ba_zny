@@ -37,6 +37,7 @@ class ContentBlock(BaseModel):
     type: ContentBlockType
     content: Any = ""
     tool_call_id: str | None = None
+    delivery_id: str | None = None
     tool_name: str | None = None
     display_name: str | None = None
 
@@ -63,6 +64,21 @@ class MemoryRef(BaseModel):
     id: int
     content_preview: str
     skill_name: str | None = None
+
+
+class FinalArtifact(BaseModel):
+    kind: Literal["file", "link"]
+    target: str
+    label: str
+
+
+class PostChatFollowup(BaseModel):
+    assistant_entry_id: str
+    recaption: str = ""
+    suggestions: list[str] = Field(default_factory=list)
+    final_artifacts: list[FinalArtifact] = Field(default_factory=list)
+    feedback_eligible: bool = False
+    feedback_scope: Literal["latest_result"] = "latest_result"
 
 
 class TurnProjection(BaseModel):
@@ -96,16 +112,20 @@ class TurnProjection(BaseModel):
     display_title: str | None = None
     display_summary: str | None = None
     sources: list[Any] | None = None
+    client_request_id: str | None = None
     compaction_id: str | None = None
     summary_preview: str | None = None
     summary_full: str | None = None
     archived_count: int | None = None
+    archived_files: list[dict[str, Any]] | None = None
+    archived_tool_calls: list[dict[str, Any]] | None = None
     tokens_before: int | None = None
     tokens_after: int | None = None
     saved_ratio: float | None = None
     trigger: CompactionTrigger | None = None
     failure_reason: str | None = None
     fallback_applied: bool | None = None
+    post_chat_followup: PostChatFollowup | None = None
 
 
 class PatchEnvelope(BaseModel):

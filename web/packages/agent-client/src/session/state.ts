@@ -52,6 +52,9 @@ export interface SessionState {
   replay: ReplaySnapshot | null
   /** 当前身份对这个会话的权限；"viewer" 表示只读（分享链接打开的）。 */
   viewerRole: "owner" | "viewer" | null
+  /** Stable anchor for the next older projected page. */
+  nextBefore: string | null
+  loadingOlder: boolean
 }
 
 /** 回放会话的快照视图，由服务端的 replay_state 归一化而来。 */
@@ -87,6 +90,8 @@ export function createInitialSessionState(sessionId: string): SessionState {
     activeCompaction: null,
     replay: null,
     viewerRole: null,
+    nextBefore: null,
+    loadingOlder: false,
   }
 }
 
@@ -501,14 +506,87 @@ export function reconcileOptimisticUserTurns(
   currentTurns: TurnProjection[],
   incomingTurns: TurnProjection[],
 ): TurnProjection[] {
-  const currentById = new Map(currentTurns.map((turn) => [turn.turn_id, turn]))
-  const optimisticUserTurn = currentTurns.find(
+  return reconcileUserTurns(currentTurns, incomingTurns, true)
+}
+
+/** Reconcile a bulk authoritative window only by an echoed request identity.
+ * Positional fallback is reserved for a single live turn from an older server. */
+export function reconcileHistoricalUserTurns(
+  currentTurns: TurnProjection[],
+  incomingTurns: TurnProjection[],
+): TurnProjection[] {
+  return reconcileUserTurns(currentTurns, incomingTurns, false)
+}
+
+function reconcileUserTurns(
+  currentTurns: TurnProjection[],
+  incomingTurns: TurnProjection[],
+  allowLiveFallback: boolean,
+): TurnProjection[] {
+  const preservedTurns = preserveClientRenderIds(currentTurns, incomingTurns)
+  const optimisticUserTurns = currentTurns.filter(
     (turn) =>
       turn.role === "user" &&
       (turn.kind ?? "message") === "message" &&
       turn.turn_id.startsWith("local-user-"),
   )
-  let optimisticUserMatched = false
+  const optimisticByRequestId = new Map(
+    optimisticUserTurns.map((turn) => [
+      turn.turn_id.slice("local-user-".length),
+      turn,
+    ]),
+  )
+  const currentTurnIds = new Set(currentTurns.map((turn) => turn.turn_id))
+  const claimedOptimisticIds = new Set<string>()
+  const reconciled = preservedTurns.map((turn) => {
+    const exactOptimistic =
+      typeof turn.client_request_id === "string"
+        ? optimisticByRequestId.get(turn.client_request_id)
+        : undefined
+    if (
+      exactOptimistic &&
+      !claimedOptimisticIds.has(exactOptimistic.turn_id) &&
+      isUserConfirmation(turn)
+    ) {
+      claimedOptimisticIds.add(exactOptimistic.turn_id)
+      return { ...turn, client_render_id: exactOptimistic.turn_id }
+    }
+    const fallbackOptimistic = optimisticUserTurns.find(
+      (candidate) => !claimedOptimisticIds.has(candidate.turn_id),
+    )
+    if (
+      allowLiveFallback &&
+      typeof turn.client_request_id !== "string" &&
+      fallbackOptimistic &&
+      isUserConfirmation(turn) &&
+      !turn.turn_id.startsWith("local-user-") &&
+      !currentTurnIds.has(turn.turn_id)
+    ) {
+      claimedOptimisticIds.add(fallbackOptimistic.turn_id)
+      return { ...turn, client_render_id: fallbackOptimistic.turn_id }
+    }
+    return turn
+  })
+  return claimedOptimisticIds.size === 0
+    ? reconciled
+    : reconciled.filter((turn) => !claimedOptimisticIds.has(turn.turn_id))
+}
+
+function isUserConfirmation(turn: TurnProjection): boolean {
+  return (
+    (turn.role === "user" && (turn.kind ?? "message") === "message") ||
+    turn.blocks.some((block) => block.type === "ask_user_answer")
+  )
+}
+
+/** Preserve render identity only for the same authoritative turn. Bulk history
+ * replacement must not infer that an unrelated historical user confirms a
+ * retained optimistic user turn. */
+function preserveClientRenderIds(
+  currentTurns: TurnProjection[],
+  incomingTurns: TurnProjection[],
+): TurnProjection[] {
+  const currentById = new Map(currentTurns.map((turn) => [turn.turn_id, turn]))
   return incomingTurns.map((turn) => {
     const current = currentById.get(turn.turn_id)
     if (current) {
@@ -516,16 +594,6 @@ export function reconcileOptimisticUserTurns(
       return turn.client_render_id || !currentRenderId
         ? turn
         : { ...turn, client_render_id: currentRenderId }
-    }
-    if (
-      !optimisticUserMatched &&
-      optimisticUserTurn &&
-      turn.role === "user" &&
-      (turn.kind ?? "message") === "message" &&
-      !turn.turn_id.startsWith("local-user-")
-    ) {
-      optimisticUserMatched = true
-      return { ...turn, client_render_id: optimisticUserTurn.turn_id }
     }
     return turn
   })
@@ -557,7 +625,7 @@ function areAgentLoopsEqual(
  * turn 推进（新消息 / rewind / 重连）时旧错误自动消失。
  */
 export function withTurns(state: SessionState, turns: TurnProjection[]): SessionState {
-  const orderedTurns = orderTurns(reconcileOptimisticUserTurns(state.turns, turns))
+  const orderedTurns = orderTurns(reconcileHistoricalUserTurns(state.turns, turns))
   const { messages, agentLoops, activeCompaction } = materialize(orderedTurns)
   const isWaitingForInput = orderedTurns.some((turn) =>
     turn.tool_calls.some((toolCall) => toolCall.status === "awaiting_answer"),
@@ -614,9 +682,13 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
 
 let localTurnCounter = 0
 
-export function addUserMessage(state: SessionState, content: MessageContent): SessionState {
+export function addUserMessage(
+  state: SessionState,
+  content: MessageContent,
+  clientRequestId?: string,
+): SessionState {
   localTurnCounter += 1
-  const turnId = `local-user-${Date.now()}-${localTurnCounter}`
+  const turnId = `local-user-${clientRequestId ?? `${Date.now()}-${localTurnCounter}`}`
   const optimisticTurn: TurnProjection = {
     id: turnId,
     sequence: Math.max(0, ...state.turns.map((turn) => turn.sequence)) + 1,
@@ -636,10 +708,9 @@ export function addUserMessage(state: SessionState, content: MessageContent): Se
 export function upsertTurn(state: SessionState, turn: TurnProjection): SessionState {
   let existing = [...state.turns]
   const [nextTurn] = reconcileOptimisticUserTurns(existing, [turn])
-  if (nextTurn.client_render_id && turn.role === "user") {
-    existing = existing.filter(
-      (item) => !(item.role === "user" && item.turn_id.startsWith("local-user-")),
-    )
+  const claimedOptimisticId = nextTurn.client_render_id
+  if (claimedOptimisticId?.startsWith("local-user-")) {
+    existing = existing.filter((item) => item.turn_id !== claimedOptimisticId)
   }
   const index = existing.findIndex((item) => item.turn_id === nextTurn.turn_id)
   if (index >= 0) {
@@ -661,13 +732,7 @@ export function applyTurnPatch(state: SessionState, patch: PatchEnvelope): Sessi
     return state
   }
 
-  const nextTurn = { ...turn, sequence: patch.sequence }
-  if (index >= 0) {
-    existing[index] = nextTurn
-  } else {
-    existing.push(nextTurn)
-  }
-  return withTurns(state, existing)
+  return upsertTurn(state, { ...turn, sequence: patch.sequence })
 }
 
 export function addErrorMessage(state: SessionState, content: string): SessionState {

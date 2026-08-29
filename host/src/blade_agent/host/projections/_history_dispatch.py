@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Protocol
 
 from blade_agent.core.protocols.history import HistoryStore
 
@@ -16,16 +16,35 @@ from ._child_pause import (
     clear_child_pause as _clear_child_pause,
     parse_child_pause_entry as _parse_child_pause_entry,
 )
-from ._compaction import build_compaction_turn as _build_compaction_turn
+from ._compaction import (
+    build_compaction_turn as _build_compaction_turn,
+    compaction_failure_reason as _compaction_failure_reason,
+)
 from ._context import build_context_turn as _build_context_turn
 from ._tool_bridge import (
     apply_history_tool_bridge_entry as _apply_history_tool_bridge_entry,
 )
 from ._tool_ui import apply_history_tool_ui_entry as _apply_history_tool_ui_entry
 from ._state import VISIBLE_HISTORY_KINDS as _VISIBLE_HISTORY_KINDS
-from .types import ContentBlock, MemoryRef, TurnProjection
+from .types import (
+    ContentBlock,
+    FinalArtifact,
+    MemoryRef,
+    PostChatFollowup,
+    TurnProjection,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class ProjectionHistoryStore(Protocol):
+    """Minimal read-only history contract required by projection rebuilds."""
+
+    def entries(
+        self,
+        *,
+        branch_tip: str | None = None,
+    ) -> list[dict[str, Any]]: ...
 
 
 def bootstrap_builder_state(
@@ -57,7 +76,7 @@ def bootstrap_builder_state(
 
 def build_turns_from_history(
     builder: Any,
-    store: HistoryStore,
+    store: ProjectionHistoryStore,
     branch_tip: str | None = None,
 ) -> list[TurnProjection]:
     projections: list[TurnProjection] = []
@@ -65,13 +84,17 @@ def build_turns_from_history(
     pending_child_pauses: dict[str, dict[str, str]] = {}
     pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
     answered_tool_call_ids: set[str] = set()
-    entries = _entries_with_child_loop_branches(store, branch_tip)
+    native_tool_turn_ids: set[str] = set()
+    turn_entry_aliases: dict[str, TurnProjection] = {}
+    latest_root_message: TurnProjection | None = None
+    entries = visible_history_entries(store, branch_tip)
     annotations = getattr(store, "annotations", None)
     if callable(annotations):
         entries.extend(
             entry
             for entry in annotations()
-            if isinstance(entry, dict) and entry.get("kind") == "turn_timing"
+            if isinstance(entry, dict)
+            and entry.get("kind") in {"turn_timing", "post_chat_followup"}
         )
     for entry in entries:
         kind = str(entry.get("kind") or "message")
@@ -81,12 +104,26 @@ def build_turns_from_history(
                 continue
             turn_id = str(data.get("turn_id") or "")
             duration = data.get("first_token_delivery_ms")
-            target = next(
-                (projection for projection in projections if projection.turn_id == turn_id),
-                None,
-            )
-            if target is not None and isinstance(duration, (int, float)) and duration >= 0:
+            target = turn_entry_aliases.get(turn_id)
+            if (
+                target is not None
+                and isinstance(duration, (int, float))
+                and duration >= 0
+            ):
                 target.first_token_delivery_ms = float(duration)
+            continue
+        if kind == "post_chat_followup":
+            data = entry.get("data")
+            if not isinstance(data, dict) or latest_root_message is None:
+                continue
+            assistant_entry_id = str(data.get("assistant_entry_id") or "")
+            if (
+                latest_root_message.role == "assistant"
+                and latest_root_message.turn_id == assistant_entry_id
+            ):
+                latest_root_message.post_chat_followup = _normalize_post_chat_followup(
+                    data, assistant_entry_id
+                )
             continue
         if kind not in _VISIBLE_HISTORY_KINDS:
             continue
@@ -143,8 +180,7 @@ def build_turns_from_history(
                     loop_id=str(entry.get("loop_name") or "root"),
                     change=change,
                     turn_id=str(
-                        entry.get("id")
-                        or builder._next_turn_id("workspace_change")
+                        entry.get("id") or builder._next_turn_id("workspace_change")
                     ),
                 )
             )
@@ -216,6 +252,11 @@ def build_turns_from_history(
                     block_type="ask_user_answer",
                     content=dict(data),
                     tool_call_id=tool_call_id or None,
+                    client_request_id=(
+                        str(entry["client_request_id"])
+                        if isinstance(entry.get("client_request_id"), str)
+                        else None
+                    ),
                 )
             )
             continue
@@ -266,6 +307,7 @@ def build_turns_from_history(
                 str(data.get("tool_call_id") or ""),
                 content,
                 None,
+                is_error=data.get("is_error") is True,
             )
             continue
 
@@ -278,11 +320,7 @@ def build_turns_from_history(
             continue
 
         if kind == "tool_bridge":
-            _apply_history_tool_bridge_entry(
-                projections,
-                entry,
-                next_sequence=builder._next_sequence,
-            )
+            _apply_history_tool_bridge_entry(projections, entry)
             continue
 
         if kind == "context":
@@ -317,11 +355,12 @@ def build_turns_from_history(
                     timestamp=None,
                     content=message.get("content"),
                     archived_files=data.get("archived_files"),
+                    archived_tool_calls=data.get("archived_tool_calls"),
                     tokens_before=data.get("tokens_before"),
                     tokens_after=data.get("tokens_after"),
                     saved_ratio=data.get("saved_ratio"),
                     trigger=data.get("trigger"),
-                    failure_reason=data.get("fallback_reason"),
+                    failure_reason=_compaction_failure_reason(data),
                     fallback_applied=data.get("fallback_applied"),
                 )
             )
@@ -347,6 +386,7 @@ def build_turns_from_history(
                     timestamp=None,
                     content=f"<compaction-summary>\n已归档 {archived_count} 个大型工具结果。\n</compaction-summary>",
                     archived_files=archived_files,
+                    archived_tool_calls=data.get("archived_tool_calls"),
                     tokens_before=data.get("tokens_before"),
                     tokens_after=data.get("tokens_after"),
                     saved_ratio=data.get("saved_ratio"),
@@ -383,28 +423,43 @@ def build_turns_from_history(
                 result,
                 tool_dur,
                 ran_in_parallel=message.get("_ran_in_parallel") is True,
+                is_error=message.get("_error") is True,
             )
             continue
 
         if role == "user":
             last_assistant_by_loop.pop(loop_id, None)
             pending_memory_inject.pop(loop_id, None)
-            display_content = message.get("_display_content", message.get("content", ""))
-            projections.append(
-                TurnProjection(
-                    id=entry_id,
-                    sequence=builder._next_sequence(),
-                    turn_id=entry_id,
-                    loop_id=loop_id,
-                    role="user",
-                    status="completed",
-                    blocks=[ContentBlock(type="text", content=display_content)],
-                    tool_calls=[],
-                    model=None,
-                    usage=None,
-                    duration_ms=0,
-                )
+            display_content = message.get(
+                "_display_content", message.get("content", "")
             )
+            projection = TurnProjection(
+                id=entry_id,
+                sequence=builder._next_sequence(),
+                turn_id=entry_id,
+                loop_id=loop_id,
+                role="user",
+                status="completed",
+                blocks=[ContentBlock(type="text", content=display_content)],
+                tool_calls=[],
+                model=None,
+                usage=None,
+                duration_ms=0,
+                started_at=(
+                    str(entry["timestamp"])
+                    if isinstance(entry.get("timestamp"), str)
+                    else None
+                ),
+                client_request_id=(
+                    str(entry["client_request_id"])
+                    if isinstance(entry.get("client_request_id"), str)
+                    else None
+                ),
+            )
+            projections.append(projection)
+            turn_entry_aliases[entry_id] = projection
+            if loop_id == "root":
+                latest_root_message = projection
             continue
 
         pending = pending_memory_inject.pop(loop_id, None)
@@ -419,11 +474,66 @@ def build_turns_from_history(
             loop_id=loop_id,
             message=message,
             sequence=builder._next_sequence(),
+            # Persisted assistant entries may carry the loop:turn timestamp;
+            # fall back to entry persistence time for legacy sessions.
+            started_at=(
+                str(entry.get("started_at"))
+                if isinstance(entry.get("started_at"), str)
+                else (
+                    str(entry["timestamp"])
+                    if isinstance(entry.get("timestamp"), str)
+                    else None
+                )
+            ),
         )
         if refs:
             projection.memory_refs = refs
+        projection_has_native_tools = any(
+            isinstance(tool_call, dict) and isinstance(tool_call.get("provider"), str)
+            for tool_call in message.get("tool_calls", []) or []
+        )
+        previous = projections[-1] if projections else None
+        if (
+            previous is not None
+            and previous.role == "assistant"
+            and previous.loop_id == loop_id
+            and previous.turn_id in native_tool_turn_ids
+        ):
+            previous_turn_id = previous.turn_id
+            previous.blocks.extend(projection.blocks)
+            previous.tool_calls.extend(projection.tool_calls)
+            previous.status = projection.status
+            previous.model = projection.model or previous.model
+            previous.usage = projection.usage or previous.usage
+            previous.duration_ms = projection.duration_ms or previous.duration_ms
+            if projection.first_token_ms is not None:
+                previous.first_token_ms = projection.first_token_ms
+            if projection.stream_duration_ms is not None:
+                previous.stream_duration_ms = projection.stream_duration_ms
+            # A folded native turn keeps the first (actual loop start) time;
+            # the terminal entry's persistence timestamp is not a new start.
+            previous.started_at = previous.started_at or projection.started_at
+            # Native providers persist tool items and final text as separate
+            # assistant entries. The folded turn uses the terminal entry as
+            # its public identity (follow-up/feedback/cursor key), while every
+            # constituent entry remains an internal annotation alias.
+            previous.id = projection.id
+            previous.turn_id = projection.turn_id
+            native_tool_turn_ids.discard(previous_turn_id)
+            if projection_has_native_tools:
+                native_tool_turn_ids.add(previous.turn_id)
+            turn_entry_aliases[entry_id] = previous
+            last_assistant_by_loop[loop_id] = previous
+            if loop_id == "root":
+                latest_root_message = previous
+            continue
         projections.append(projection)
+        turn_entry_aliases[entry_id] = projection
         last_assistant_by_loop[loop_id] = projection
+        if projection_has_native_tools:
+            native_tool_turn_ids.add(projection.turn_id)
+        if loop_id == "root":
+            latest_root_message = projection
 
     root_turn = last_assistant_by_loop.get("root")
     if root_turn is not None:
@@ -460,8 +570,8 @@ def build_turns_from_history(
     return projections
 
 
-def _entries_with_child_loop_branches(
-    store: HistoryStore,
+def visible_history_entries(
+    store: ProjectionHistoryStore,
     branch_tip: str | None,
 ) -> list[dict[str, Any]]:
     primary_entries = store.entries(branch_tip=branch_tip)
@@ -503,3 +613,51 @@ def _parse_tool_arguments(arguments: str) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _normalize_post_chat_followup(
+    data: dict[str, Any], assistant_entry_id: str
+) -> PostChatFollowup | None:
+    suggestions: list[str] = []
+    raw_suggestions = data.get("suggestions")
+    if isinstance(raw_suggestions, list):
+        for value in raw_suggestions:
+            if not isinstance(value, str):
+                continue
+            text = value.strip()
+            if text and text not in suggestions:
+                suggestions.append(text)
+    artifacts: list[FinalArtifact] = []
+    seen_targets: set[str] = set()
+    raw_artifacts = data.get("final_artifacts")
+    if isinstance(raw_artifacts, list):
+        for value in raw_artifacts:
+            if not isinstance(value, dict):
+                continue
+            target = str(value.get("target") or "").strip()
+            if not target or target in seen_targets:
+                continue
+            is_link = target.lower().startswith(("http://", "https://"))
+            if not is_link and ".." in target.split("/"):
+                continue
+            seen_targets.add(target)
+            artifacts.append(
+                FinalArtifact(
+                    kind="link" if is_link else "file",
+                    target=target,
+                    label=str(value.get("label") or "").strip(),
+                )
+            )
+            if len(artifacts) == 20:
+                break
+    recaption = str(data.get("recaption") or "")
+    feedback_eligible = data.get("feedback_eligible") is True
+    if not suggestions and not recaption and not artifacts and not feedback_eligible:
+        return None
+    return PostChatFollowup(
+        assistant_entry_id=assistant_entry_id,
+        recaption=recaption,
+        suggestions=suggestions[:3],
+        final_artifacts=artifacts,
+        feedback_eligible=feedback_eligible,
+    )

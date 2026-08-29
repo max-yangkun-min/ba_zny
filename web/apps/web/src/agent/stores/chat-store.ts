@@ -2,6 +2,7 @@ import { create } from "zustand"
 import {
   contextProjectionData,
   latestPostChatFollowup,
+  reconcileHistoricalUserTurns,
   reconcileOptimisticUserTurns,
 } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
@@ -72,7 +73,7 @@ interface ChatState extends ClientAwareState {
   removeOptimisticUserMessages: (sessionId: string, clientRequestIds?: string[]) => void
   setTurns: (sessionId: string, turns: TurnProjection[]) => void
   upsertTurn: (sessionId: string, turn: TurnProjection) => void
-  applyTurnPatch: (sessionId: string, patch: PatchEnvelope) => void
+  applyTurnPatch: (sessionId: string, patch: PatchEnvelope) => boolean
   addErrorMessage: (sessionId: string, content: string) => void
   markInterrupted: (sessionId: string) => void
   markFailed: (sessionId: string) => void
@@ -623,7 +624,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   setTurns: (sessionId, turns) => {
     set((state) => {
       const previousTurns = state.turns[sessionId] ?? []
-      const reconciledTurns = reconcileOptimisticUserTurns(previousTurns, turns)
+      const reconciledTurns = reconcileHistoricalUserTurns(previousTurns, turns)
       const previousById = new Map(previousTurns.map((turn) => [turn.turn_id, turn]))
       const mergedTurns = reconciledTurns.map((turn) =>
         preserveLocalTurnMetadata(turn, previousById.get(turn.turn_id)),
@@ -636,9 +637,10 @@ export const useChatStore = create<ChatState>()((set) => ({
     set((state) => {
       let existing = [...(state.turns[sessionId] ?? [])]
       const [nextTurn] = reconcileOptimisticUserTurns(existing, [turn])
-      if (nextTurn.client_render_id && turn.role === "user") {
+      const claimedOptimisticId = nextTurn.client_render_id
+      if (claimedOptimisticId?.startsWith("local-user-")) {
         existing = existing.filter(
-          (item) => !(item.role === "user" && item.turn_id.startsWith("local-user-")),
+          (item) => item.turn_id !== claimedOptimisticId,
         )
       }
       const index = existing.findIndex((item) => item.turn_id === nextTurn.turn_id)
@@ -652,6 +654,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   },
 
   applyTurnPatch: (sessionId, patch) => {
+    let applied = false
     set((state) => {
       const turn = patch.data.turn
       if (!turn) return state
@@ -663,12 +666,21 @@ export const useChatStore = create<ChatState>()((set) => ({
         return state
       }
 
-      const nextTurn = {
+      const [nextTurn] = reconcileOptimisticUserTurns(existing, [{
         ...turn,
         sequence: patch.sequence,
+      }])
+      const claimedOptimisticId = nextTurn.client_render_id
+      if (claimedOptimisticId?.startsWith("local-user-")) {
+        const optimisticIndex = existing.findIndex(
+          (item) => item.turn_id === claimedOptimisticId,
+        )
+        if (optimisticIndex >= 0) existing.splice(optimisticIndex, 1)
       }
-      if (index >= 0) {
-        existing[index] = preserveLocalTurnMetadata(nextTurn, existing[index])
+      const nextIndex = existing.findIndex((item) => item.turn_id === nextTurn.turn_id)
+      applied = true
+      if (nextIndex >= 0) {
+        existing[nextIndex] = preserveLocalTurnMetadata(nextTurn, existing[nextIndex])
       } else {
         existing.push(nextTurn)
       }
@@ -676,6 +688,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         ...updateSessionState(state, sessionId, existing),
       }
     })
+    return applied
   },
 
   addErrorMessage: (sessionId, content) => {

@@ -554,6 +554,28 @@ describe("MessageList hybrid rendering", () => {
 })
 
 describe("MessageList active turn observer", () => {
+  it("顶部 sentinel 持续相交时只发起一次旧页请求", () => {
+    const onLoadOlder = vi.fn<(beforeCommit?: () => void) => Promise<boolean>>(
+      () => new Promise<boolean>(() => {}),
+    )
+    const view = renderMessageList(completeTurns(2), { onLoadOlder })
+    mountedRoots.push(view)
+    const sentinel = view.container.querySelector("[data-history-sentinel]")
+    const observer = FakeIntersectionObserver.instances.find(
+      (item) => item.rootMargin === "160px 0px 0px",
+    )
+
+    expect(sentinel).not.toBeNull()
+    expect(observer).toBeDefined()
+    act(() => {
+      observer?.trigger([sentinel as Element])
+      observer?.trigger([sentinel as Element])
+    })
+
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+    expect(onLoadOlder.mock.calls[0]?.[0]).toEqual(expect.any(Function))
+  })
+
   it("连续滚动时保持 15% 语义，并在虚拟项卸载时注销旧元素", () => {
     virtualState.indexes = [0, 1, 2, 3]
     const positions = new Map([

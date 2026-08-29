@@ -63,7 +63,7 @@ function askTurn(status: "cancelled" | "awaiting_answer"): TurnProjection {
 }
 
 function fakeClient(
-  fetchTurns: () => Promise<TurnProjection[]>,
+  fetchTurns: (sessionId?: string) => Promise<TurnProjection[]>,
   isRunning = false,
   onTimedEmit?: (
     event: string,
@@ -112,7 +112,12 @@ function fakeClient(
         updated_at: "2026-07-29T00:01:00Z",
         viewer_role: "owner",
       }),
-      getSessionTurns: fetchTurns,
+      getSessionTurns: (sessionId: string) => fetchTurns(sessionId),
+      getSessionTurnsPage: async (sessionId: string) => ({
+        turns: await fetchTurns(sessionId),
+        nextBefore: null,
+        currentMode: "executing",
+      }),
     },
   } as unknown as BladeClient
 }
@@ -915,6 +920,7 @@ describe("AgentSocket running state recovery", () => {
         status: "completed",
         blocks: [{ type: "text", content: "你好" }],
         tool_calls: [],
+        client_request_id: optimisticTurnId?.slice("local-user-".length),
       },
     ])
 

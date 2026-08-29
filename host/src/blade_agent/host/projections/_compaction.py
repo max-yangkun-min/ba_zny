@@ -35,6 +35,15 @@ def compaction_summary_full(content: Any) -> str | None:
     return text or None
 
 
+def compaction_failure_reason(data: dict[str, Any]) -> str | None:
+    """Normalize the persisted and live compaction failure field aliases."""
+    for key in ("failure_reason", "fallback_reason", "reason"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def build_compaction_turn(
     *,
     sequence: int,
@@ -44,6 +53,7 @@ def build_compaction_turn(
     timestamp: datetime | None = None,
     content: Any = None,
     archived_files: Any = None,
+    archived_tool_calls: Any = None,
     archived_count: Any = None,
     tokens_before: Any = None,
     tokens_after: Any = None,
@@ -79,12 +89,26 @@ def build_compaction_turn(
         summary_preview=compaction_summary_preview(content),
         summary_full=compaction_summary_full(content),
         archived_count=count,
+        archived_files=(
+            [dict(item) for item in archived_files if isinstance(item, dict)]
+            if isinstance(archived_files, list)
+            else None
+        ),
+        archived_tool_calls=(
+            [dict(item) for item in archived_tool_calls if isinstance(item, dict)]
+            if isinstance(archived_tool_calls, list)
+            else None
+        ),
         tokens_before=before,
         tokens_after=after,
         saved_ratio=ratio,
         trigger=_as_trigger(trigger),
-        failure_reason=str(failure_reason) if isinstance(failure_reason, str) and failure_reason else None,
-        fallback_applied=fallback_applied if isinstance(fallback_applied, bool) else None,
+        failure_reason=str(failure_reason)
+        if isinstance(failure_reason, str) and failure_reason
+        else None,
+        fallback_applied=fallback_applied
+        if isinstance(fallback_applied, bool)
+        else None,
     )
 
 

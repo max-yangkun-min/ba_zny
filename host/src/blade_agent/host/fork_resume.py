@@ -57,6 +57,7 @@ class ForkResumeMixin:
         branch_tip: str | None = None,
         event_handler: Any = None,
         display_message: Any | None = None,
+        client_request_id: str | None = None,
         askuser_answer: dict[str, Any] | None = None,
         registry_token: str | None = None,
         tool_approval_override: ToolApproval | None = None,
@@ -146,6 +147,7 @@ class ForkResumeMixin:
                         session_id=session_id,
                         message=message,
                         display_message=display_message,
+                        client_request_id=client_request_id,
                         askuser_answer=normalized_askuser_answer,
                         pause_state=pause_state,
                         model_override=model_override,
@@ -208,6 +210,7 @@ class ForkResumeMixin:
                     session_id=session_id,
                     message=message,
                     display_message=display_message,
+                    client_request_id=client_request_id,
                     model_override=model_override,
                     thinking_override=thinking_override,
                     reasoning_level_override=reasoning_level_override,
@@ -242,6 +245,7 @@ class ForkResumeMixin:
         session_id: str,
         message: Any,
         display_message: Any | None,
+        client_request_id: str | None,
         askuser_answer: dict[str, Any],
         pause_state: ChildPauseState,
         model_override: str | None,
@@ -258,11 +262,18 @@ class ForkResumeMixin:
             raise RuntimeError("fork pause session mismatch")
         history_store = self._session_manager.history_store(session_id)
         handler = event_handler or self._event_handler_for_session(session_id)
-        history_store.append(
+        answer_data = dict(askuser_answer)
+        display_answer = extract_message_text(
+            display_message if display_message is not None else message
+        )
+        if display_answer:
+            answer_data["answer"] = display_answer
+        answer_entry_id = history_store.append(
             {
                 "kind": "ask_user_answer",
                 "loop_name": pause_state.child_loop_name,
-                "data": dict(askuser_answer),
+                "data": answer_data,
+                **({"client_request_id": client_request_id} if client_request_id else {}),
             }
         )
         emit(
@@ -271,6 +282,9 @@ class ForkResumeMixin:
             session_id,
             loop_name=pause_state.child_loop_name,
             tool_call_id=str(askuser_answer.get("tool_call_id") or ""),
+            entry_id=answer_entry_id,
+            answer_data=answer_data,
+            client_request_id=client_request_id,
         )
 
         context_builder = self._session_manager.context_builder(session_id)

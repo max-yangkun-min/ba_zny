@@ -9,6 +9,14 @@ import { makePatch, makeTurn, textBlock } from "./factories"
 
 type AnyHandler = (...args: unknown[]) => void
 
+function projectedPage(turns: TurnProjection[]): {
+  turns: TurnProjection[]
+  nextBefore: string | null
+  currentMode: "executing"
+} {
+  return { turns, nextBefore: null, currentMode: "executing" as const }
+}
+
 /** 模拟 socket.io-client 的 Socket：on/emit/timeout().emit/connect/disconnect/io.on。 */
 class FakeSocket {
   connected = false
@@ -101,7 +109,26 @@ function makeClient(
   return {
     socket: () => socket,
     sessions: {
-      getSessionTurns: vi.fn(async (sessionId: string) => turnsBySession[sessionId] ?? []),
+      getSessionTurnsPage: vi.fn(async (sessionId: string) =>
+        projectedPage(turnsBySession[sessionId] ?? [])),
+      getSessionTurnCommands: vi.fn(async (sessionId: string) =>
+        (turnsBySession[sessionId] ?? []).flatMap((turn) =>
+          turn.blocks.flatMap((block, index) => {
+            if (
+              block.type !== "tool_bridge" ||
+              typeof block.content !== "object" ||
+              block.content === null ||
+              !("action" in block.content)
+            ) return []
+            const content = block.content as { action: string; payload?: unknown }
+            return [{
+              deliveryId: `${turn.turn_id}:${index}`,
+              toolCallId: block.tool_call_id ?? undefined,
+              action: content.action,
+              payload: content.payload,
+            }]
+          }),
+        )),
       getSession: vi.fn(async (sessionId: string) => ({
         replay_state: replayStateBySession[sessionId] ?? null,
         viewer_role: viewerRoleBySession[sessionId],
@@ -271,10 +298,10 @@ describe("AgentSession + SessionHub", () => {
   it("回复在历史加载后、加入房间前结束时，通过 resume 终态补齐历史", async () => {
     const socket = new FakeSocket()
     let history = [makeTurn({ turn_id: "h1", sequence: 1, blocks: [textBlock("回复了一半")] })]
-    const getSessionTurns = vi.fn(async () => history)
+    const getSessionTurns = vi.fn(async () => projectedPage(history))
     const client = {
       socket: () => socket,
-      sessions: { getSessionTurns },
+      sessions: { getSessionTurnsPage: getSessionTurns },
     } as unknown as BladeClient
 
     socket.beforeAck = (event, data) => {
@@ -293,10 +320,10 @@ describe("AgentSession + SessionHub", () => {
   it("断线期间远端已完成的新消息会在重连后从权威历史补齐", async () => {
     const socket = new FakeSocket()
     let history = [makeTurn({ turn_id: "h1", sequence: 1, blocks: [textBlock("旧消息")] })]
-    const getSessionTurns = vi.fn(async () => history)
+    const getSessionTurns = vi.fn(async () => projectedPage(history))
     const client = {
       socket: () => socket,
-      sessions: { getSessionTurns },
+      sessions: { getSessionTurnsPage: getSessionTurns },
     } as unknown as BladeClient
     const session = await new SessionHub(client).connect("s1")
     const callsBeforeReconnect = getSessionTurns.mock.calls.length
@@ -339,7 +366,7 @@ describe("AgentSession + SessionHub", () => {
     const client = {
       socket: () => socket,
       sessions: {
-        getSessionTurns: vi.fn(async () => history),
+        getSessionTurnsPage: vi.fn(async () => projectedPage(history)),
         getSession: vi.fn(async () => ({ replay_state: null })),
       },
     } as unknown as BladeClient
@@ -386,15 +413,15 @@ describe("AgentSession + SessionHub", () => {
     let resolveReconnectHistory!: (turns: TurnProjection[]) => void
     let reconnecting = false
     const getSessionTurns = vi.fn(async () => {
-      if (!reconnecting) return []
-      return new Promise<TurnProjection[]>((resolve) => {
-        resolveReconnectHistory = resolve
+      if (!reconnecting) return projectedPage([])
+      return new Promise<ReturnType<typeof projectedPage>>((resolve) => {
+        resolveReconnectHistory = (turns) => resolve(projectedPage(turns))
       })
     })
     const client = {
       socket: () => socket,
       sessions: {
-        getSessionTurns,
+        getSessionTurnsPage: getSessionTurns,
         getSession: vi.fn(async () => ({ replay_state: null })),
       },
     } as unknown as BladeClient
@@ -549,7 +576,7 @@ describe("AgentSession + SessionHub", () => {
     const [firstSession, secondSession] = await Promise.all([first, second])
 
     expect(secondSession).toBe(firstSession)
-    expect(client.sessions.getSessionTurns).toHaveBeenCalledTimes(1)
+    expect(client.sessions.getSessionTurnsPage).toHaveBeenCalledTimes(1)
     expect(socket.emittedEvents("session:subscribe")).toHaveLength(1)
   })
 
@@ -698,14 +725,14 @@ describe("AgentSession + SessionHub", () => {
     socket.ackErrors["session:subscribe"] = undefined
     const retried = await hub.connect("s1")
     expect(retried.isDisposed).toBe(false)
-    expect(client.sessions.getSessionTurns).toHaveBeenCalledTimes(2)
+    expect(client.sessions.getSessionTurnsPage).toHaveBeenCalledTimes(2)
   })
 
   it("首次历史加载失败时保留鉴权错误，不用订阅超时覆盖", async () => {
     const socket = new FakeSocket()
     const authError = Object.assign(new Error("未登录"), { status: 401 })
     const client = makeClient(socket)
-    vi.mocked(client.sessions.getSessionTurns).mockRejectedValueOnce(authError)
+    vi.mocked(client.sessions.getSessionTurnsPage).mockRejectedValueOnce(authError)
     const hub = new SessionHub(client)
 
     await expect(hub.connect("s1")).rejects.toBe(authError)
@@ -1082,6 +1109,80 @@ describe("AgentSession + SessionHub", () => {
 
   })
 
+  it.each(["followup-before-repair", "repair-before-followup"] as const)(
+    "native 终态身份在 %s 顺序下都保留会话小结",
+    async (order) => {
+      const socket = new FakeSocket()
+      const repairResolvers: Array<
+        (page: ReturnType<typeof projectedPage>) => void
+      > = []
+      let fetchCount = 0
+      const getSessionTurns = vi.fn(async () => {
+        fetchCount += 1
+        if (fetchCount === 1) return projectedPage([])
+        return new Promise<ReturnType<typeof projectedPage>>((resolve) => {
+          repairResolvers.push(resolve)
+        })
+      })
+      const client = {
+        socket: () => socket,
+        sessions: { getSessionTurnsPage: getSessionTurns },
+      } as unknown as BladeClient
+      const session = await new SessionHub(client).connect("s1")
+      const terminalTurn = makeTurn({
+        turn_id: "native:123",
+        sequence: 1,
+        status: "completed",
+        blocks: [textBlock("已完成")],
+      })
+      const followup = {
+        assistant_entry_id: "native:123",
+        recaption: "工作已经完成并验证",
+        suggestions: ["继续"],
+      }
+
+      socket.fire("turn:events", {
+        session_id: "s1",
+        events: [
+          { type: "loop:turn", payload: { loop_name: "root", turn_id: "native:123" } },
+          { type: "llm:content:delta", payload: { loop_name: "root", content: "已完成" } },
+          { type: "chat:end", payload: { loop_name: "root", status: "completed" } },
+        ],
+      })
+      await vi.waitFor(() => expect(getSessionTurns).toHaveBeenCalledTimes(2))
+
+      const emitFollowup = () => socket.fire("turn:events", {
+        session_id: "s1",
+        events: [{ type: "session:post_chat_followup", payload: followup }],
+      })
+      if (order === "followup-before-repair") emitFollowup()
+      repairResolvers.shift()?.({
+        ...projectedPage([terminalTurn]),
+        nextBefore: "first-repair-committed",
+      })
+      if (order === "repair-before-followup") {
+        await vi.waitFor(() =>
+          expect(session.getState().nextBefore).toBe("first-repair-committed"),
+        )
+        emitFollowup()
+      }
+      await vi.waitFor(() => expect(getSessionTurns).toHaveBeenCalledTimes(3))
+      const authoritativeTurn = session.getState().turns[0]
+      expect(authoritativeTurn?.post_chat_followup).toMatchObject(followup)
+      repairResolvers.shift()?.({
+        ...projectedPage(authoritativeTurn ? [authoritativeTurn] : []),
+        nextBefore: "final-repair-committed",
+      })
+      await vi.waitFor(() =>
+        expect(session.getState().nextBefore).toBe("final-repair-committed"),
+      )
+
+      await vi.waitFor(() =>
+        expect(session.getState().turns[0]?.post_chat_followup).toMatchObject(followup),
+      )
+    },
+  )
+
   it("完成后的交付耗时只更新观测字段，不会重启会话", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
@@ -1354,12 +1455,14 @@ describe("AgentSession + SessionHub", () => {
 
     expect(session.getState().isStreaming).toBe(true)
     expect(session.getState().messages.at(-1)).toMatchObject({ role: "user", content: "你好" })
+    const optimisticTurnId = session.getState().turns.at(-1)?.turn_id
     const sendEvents = socket.emittedEvents("chat:send")
     expect(sendEvents).toHaveLength(1)
     expect(sendEvents[0].data).toMatchObject({
       session_id: "s1",
       message: "你好",
       mode: "executing",
+      client_request_id: optimisticTurnId?.slice("local-user-".length),
     })
   })
 
@@ -1637,7 +1740,7 @@ describe("socket 实例被替换（setBaseUrl）", () => {
     const client = {
       socket: () => current,
       sessions: {
-        getSessionTurns: vi.fn(async () => []),
+        getSessionTurnsPage: vi.fn(async () => projectedPage([])),
       },
     } as unknown as BladeClient
     const hub = new SessionHub(client)

@@ -5,6 +5,33 @@ from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnK
 from tests.projection_fixtures import FakeHistoryStore, event, strip_turn
 
 
+def test_projection_builder_emits_identified_ask_answer_marker() -> None:
+    result = ProjectionBuilder().on_event(
+        event(
+            "loop:ask_user_answer",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "tool_call_id": "ask-1",
+                "entry_id": "answer-1",
+                "client_request_id": "request-1",
+                "answer_data": {
+                    "tool_call_id": "ask-1",
+                    "selections": {"0": [0]},
+                    "custom": {},
+                    "answer": "选择 A",
+                },
+            },
+        )
+    )
+
+    assert isinstance(result, TurnProjection)
+    assert result.turn_id == "answer-1"
+    assert result.client_request_id == "request-1"
+    assert result.blocks[0].type == "ask_user_answer"
+    assert result.blocks[0].content["answer"] == "选择 A"
+
+
 def test_projection_builder_marks_failed_partial_history_turn() -> None:
     turns = ProjectionBuilder().from_history(
         FakeHistoryStore(

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
 import { QueryClient } from "@tanstack/react-query"
+import { BladeApiError } from "@blade-hq/agent-client"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import * as sessionsApi from "../api/sessions"
+import type { TurnProjection } from "../schemas/projection"
 import type { SessionInfo } from "../schemas/session"
+import { useChatStore } from "./chat-store"
 
 vi.hoisted(() => {
   // session-store 间接拉到 ui-store 的系统主题监听，jsdom 默认没有
@@ -34,6 +37,23 @@ function session(overrides: Partial<SessionInfo>): SessionInfo {
     updated_at: "2026-08-18T00:00:00Z",
     ...overrides,
   }
+}
+
+function turn(id: string, sequence = 1): TurnProjection {
+  return {
+    id,
+    turn_id: id,
+    sequence,
+    loop_id: "root",
+    role: "assistant",
+    status: "completed",
+    blocks: [{ type: "text", content: id }],
+    tool_calls: [],
+  }
+}
+
+function userTurn(id: string, sequence = 1): TurnProjection {
+  return { ...turn(id, sequence), role: "user" }
 }
 
 describe("fetchAllSessions", () => {
@@ -196,6 +216,322 @@ describe("fetchAllSessions", () => {
     ])
     expect(useSessionStore.getState().loading).toBe(false)
     listSessions.mockRestore()
+  })
+})
+
+describe("reloadSessionHistory", () => {
+  it("把临时加载失败收口为 best-effort，不产生 rejected promise", async () => {
+    const failure = new Error("temporary history failure")
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockRejectedValue(failure)
+    const getSession = vi
+      .spyOn(sessionsApi, "getSession")
+      .mockRejectedValue(failure)
+    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+
+    await expect(
+      useSessionStore.getState().reloadSessionHistory("reload-failure"),
+    ).resolves.toBeUndefined()
+
+    expect(getTurns).toHaveBeenCalledWith("reload-failure")
+    expect(consoleError).toHaveBeenCalledWith(
+      "Failed to reload session history",
+      expect.any(Error),
+    )
+    getTurns.mockRestore()
+    getSession.mockRestore()
+    getTasks.mockRestore()
+    consoleError.mockRestore()
+  })
+
+  it("撤权时清理会话且不让晚到的详情响应复活", async () => {
+    let resolveDetail: (value: SessionInfo) => void = () => undefined
+    const detail = vi.spyOn(sessionsApi, "getSession").mockReturnValue(
+      new Promise<SessionInfo>((resolve) => {
+        resolveDetail = resolve
+      }),
+    )
+    const revoked = new BladeApiError(
+      new Response(null, { status: 403, statusText: "Forbidden" }),
+      "Access denied",
+    )
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockRejectedValue(revoked)
+    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    useSessionStore.setState({
+      sessions: [session({ id: "revoked-session", viewer_role: "viewer" })],
+      activeSessionId: "revoked-session",
+    })
+
+    await expect(
+      useSessionStore.getState().reloadSessionHistory("revoked-session"),
+    ).resolves.toBeUndefined()
+    expect(useSessionStore.getState().activeSessionId).toBeNull()
+    expect(useSessionStore.getState().sessions).toEqual([])
+
+    resolveDetail(session({ id: "revoked-session", viewer_role: "viewer" }))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(useSessionStore.getState().sessions).toEqual([])
+
+    getTurns.mockRestore()
+    getTasks.mockRestore()
+    detail.mockRestore()
+  })
+})
+
+describe("refreshSessionHistory pagination handoff", () => {
+  it("首屏请求在途时保留新发消息，随后只由 live user 确认", async () => {
+    const sessionId = "history-with-optimistic"
+    let resolveHistory: (history: {
+      page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
+      tasks: null
+    }) => void = () => undefined
+    const history = new Promise<{
+      page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
+      tasks: null
+    }>((resolve) => {
+      resolveHistory = resolve
+    })
+    const getSession = vi
+      .spyOn(sessionsApi, "getSession")
+      .mockResolvedValue(session({ id: sessionId }))
+    useSessionStore.setState({ sessions: [session({ id: sessionId })] })
+    useChatStore.getState().setTurns(sessionId, [])
+
+    const refresh = useSessionStore.getState().refreshSessionHistory(sessionId, () => history)
+    useChatStore.getState().addUserMessage(sessionId, "new", "request-new")
+    resolveHistory({
+      page: {
+        turns: [userTurn("old-user")],
+        nextBefore: null,
+        currentMode: "executing",
+      },
+      tasks: null,
+    })
+    await refresh
+
+    expect(useChatStore.getState().turns[sessionId]?.map(({ turn_id }) => turn_id)).toEqual([
+      "old-user",
+      "local-user-request-new",
+    ])
+    useChatStore.getState().upsertTurn(sessionId, {
+      ...userTurn("confirmed-user", 2),
+      client_request_id: "request-new",
+    })
+    expect(useChatStore.getState().turns[sessionId]).toEqual([
+      expect.objectContaining({ turn_id: "old-user" }),
+      expect.objectContaining({
+        turn_id: "confirmed-user",
+        client_render_id: "local-user-request-new",
+      }),
+    ])
+    getSession.mockRestore()
+  })
+
+  it("live AskUser answer marker 原子替换乐观消息", () => {
+    const sessionId = "ask-answer-marker"
+    useChatStore.getState().setTurns(sessionId, [])
+    useChatStore.getState().addUserMessage(sessionId, "选择 A", "answer-request")
+
+    useChatStore.getState().upsertTurn(sessionId, {
+      ...turn("answer-entry"),
+      role: "assistant",
+      blocks: [
+        {
+          type: "ask_user_answer",
+          content: {
+            tool_call_id: "ask-1",
+            selections: { 0: [0] },
+            custom: {},
+            answer: "选择 A",
+          },
+          tool_call_id: "ask-1",
+        },
+      ],
+      client_request_id: "answer-request",
+    })
+
+    expect(useChatStore.getState().turns[sessionId]).toEqual([
+      expect.objectContaining({
+        turn_id: "answer-entry",
+        client_render_id: "local-user-answer-request",
+      }),
+    ])
+    expect(useChatStore.getState().messages[sessionId]).toEqual([
+      expect.objectContaining({
+        role: "user",
+        content: "选择 A",
+        render_id: "local-user-answer-request",
+      }),
+    ])
+  })
+
+  it("首次由 patch 到达的 AskUser answer marker 也替换乐观消息", () => {
+    const sessionId = "ask-answer-marker-patch"
+    useChatStore.getState().setTurns(sessionId, [])
+    useChatStore.getState().addUserMessage(sessionId, "选择 A", "answer-request")
+    const marker = {
+      ...turn("answer-entry"),
+      role: "assistant" as const,
+      blocks: [
+        {
+          type: "ask_user_answer" as const,
+          content: { answer: "选择 A" },
+          tool_call_id: "ask-1",
+        },
+      ],
+      client_request_id: "answer-request",
+    }
+
+    useChatStore.getState().applyTurnPatch(sessionId, {
+      sequence: 2,
+      turn_id: marker.turn_id,
+      loop_id: "root",
+      patch_type: "upsert",
+      data: { turn: marker },
+    })
+
+    expect(useChatStore.getState().turns[sessionId]).toEqual([
+      expect.objectContaining({
+        turn_id: "answer-entry",
+        client_render_id: "local-user-answer-request",
+      }),
+    ])
+  })
+
+  it("repair 失败时恢复当前窗口的分页游标", async () => {
+    const sessionId = "repair-failure"
+    const getSession = vi
+      .spyOn(sessionsApi, "getSession")
+      .mockResolvedValue(session({ id: sessionId }))
+    useSessionStore.setState({
+      sessions: [session({ id: sessionId })],
+      historyNextBefore: { [sessionId]: "cursor-current" },
+      historyLoadingOlder: { [sessionId]: true },
+    })
+
+    await expect(
+      useSessionStore.getState().refreshSessionHistory(sessionId, async () => {
+        throw new Error("temporary failure")
+      }),
+    ).rejects.toThrow("temporary failure")
+
+    expect(useSessionStore.getState().historyNextBefore[sessionId]).toBe("cursor-current")
+    expect(useSessionStore.getState().historyLoadingOlder[sessionId]).toBe(false)
+    getSession.mockRestore()
+  })
+
+  it("排队 repair 失败时恢复前一项刚提交的游标", async () => {
+    const sessionId = "queued-repair-failure"
+    let resolveFirst: (history: {
+      page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
+      tasks: null
+    }) => void = () => undefined
+    const firstPage = new Promise<{
+      page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
+      tasks: null
+    }>((resolve) => {
+      resolveFirst = resolve
+    })
+    const getSession = vi
+      .spyOn(sessionsApi, "getSession")
+      .mockResolvedValue(session({ id: sessionId }))
+    useSessionStore.setState({
+      sessions: [session({ id: sessionId })],
+      historyNextBefore: { [sessionId]: "cursor-old" },
+      historyLoadingOlder: {},
+    })
+
+    const first = useSessionStore.getState().refreshSessionHistory(sessionId, () => firstPage)
+    const second = useSessionStore.getState().refreshSessionHistory(sessionId, async () => {
+      throw new Error("queued failure")
+    })
+    resolveFirst({
+      page: {
+        turns: [turn("repaired")],
+        nextBefore: "cursor-new",
+        currentMode: "executing",
+      },
+      tasks: null,
+    })
+
+    await expect(first).resolves.toBeUndefined()
+    await expect(second).rejects.toThrow("queued failure")
+    expect(useSessionStore.getState().historyNextBefore[sessionId]).toBe("cursor-new")
+    getSession.mockRestore()
+  })
+
+  it("repair 释放旧分页去重槽并阻止旧响应覆盖新窗口", async () => {
+    const sessionId = "repair-pagination"
+    let resolveOld: (page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>) => void =
+      () => undefined
+    let resolveNew: (page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>) => void =
+      () => undefined
+    const oldPage = new Promise<Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>>(
+      (resolve) => {
+        resolveOld = resolve
+      },
+    )
+    const newPage = new Promise<Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>>(
+      (resolve) => {
+        resolveNew = resolve
+      },
+    )
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockReturnValueOnce(oldPage)
+      .mockReturnValueOnce(newPage)
+    const getSession = vi
+      .spyOn(sessionsApi, "getSession")
+      .mockResolvedValue(session({ id: sessionId }))
+    useSessionStore.setState({
+      sessions: [session({ id: sessionId })],
+      historyNextBefore: { [sessionId]: "cursor-a" },
+      historyLoadingOlder: {},
+      historyWindowRevision: {},
+    })
+    useChatStore.getState().setTurns(sessionId, [turn("current")])
+
+    const staleRequest = useSessionStore.getState().loadOlderHistory(sessionId)
+    await useSessionStore.getState().refreshSessionHistory(sessionId, async () => ({
+      page: {
+        turns: [turn("repaired", 2)],
+        nextBefore: "cursor-b",
+        currentMode: "executing",
+      },
+      tasks: null,
+    }))
+
+    expect(useSessionStore.getState().historyWindowRevision[sessionId]).toBe(1)
+    const repairedRequest = useSessionStore.getState().loadOlderHistory(sessionId)
+    expect(getTurns).toHaveBeenNthCalledWith(2, sessionId, { before: "cursor-b" })
+
+    resolveOld({
+      turns: [turn("stale", 0)],
+      nextBefore: null,
+      currentMode: "executing",
+    })
+    await expect(staleRequest).resolves.toBe(false)
+    expect(useSessionStore.getState().historyLoadingOlder[sessionId]).toBe(true)
+
+    resolveNew({
+      turns: [turn("older", 1)],
+      nextBefore: null,
+      currentMode: "executing",
+    })
+    await expect(repairedRequest).resolves.toBe(true)
+    expect(useSessionStore.getState().historyLoadingOlder[sessionId]).toBe(false)
+    expect(useChatStore.getState().turns[sessionId]?.map(({ turn_id }) => turn_id)).toEqual([
+      "older",
+      "repaired",
+    ])
+
+    getTurns.mockRestore()
+    getSession.mockRestore()
   })
 })
 

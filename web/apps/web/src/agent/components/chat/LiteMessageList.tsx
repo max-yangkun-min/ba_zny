@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { ArrowRight, BookOpen, Bot, Download, ExternalLink, FilePenLine, FileText, Globe2, Loader2, Search, Terminal, Wrench } from "lucide-react"
+import { ArrowRight, BookOpen, Download, ExternalLink, FilePenLine, FileText, Loader2, Search, Terminal, Wrench } from "lucide-react"
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   extractTextAttachments,
@@ -25,7 +25,7 @@ import {
 } from "./assistant-turn-questions"
 import { buildMessageListBlocks } from "./message-list-blocks"
 import { ContextGroupCard } from "./ContextCard"
-import { formatToolName, getToolDescription, getToolTone } from "./display-utils"
+import { getToolDescription, getToolTone } from "./display-utils"
 import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 
@@ -269,6 +269,8 @@ export function LiteMessageList({
   resultFeedbackByEntry = new Map(),
   onResultFeedbackSaved,
   onAnswer,
+  onLoadOlder,
+  historyLoadRevision = 0,
 }: {
   sessionId: string
   messages: ChatMessage[]
@@ -280,11 +282,60 @@ export function LiteMessageList({
   resultFeedbackByEntry?: ReadonlyMap<string, SavedResultFeedback>
   onResultFeedbackSaved?: (feedback: SavedResultFeedback) => void
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
+  historyLoadRevision?: number
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const trailingSpacerRef = useRef<HTMLDivElement>(null)
   const stickToBottomRef = useRef(true)
   const scrollFrameRef = useRef<number | null>(null)
+  const loadingOlderRef = useRef(false)
+  useEffect(() => {
+    void historyLoadRevision
+    const element = scrollRef.current
+    if (!element || !onLoadOlder) return
+    const sentinel = document.createElement("div")
+    sentinel.dataset.historySentinel = ""
+    element.prepend(sentinel)
+    let disposed = false
+    const loadOlder = async () => {
+      if (loadingOlderRef.current) return
+      loadingOlderRef.current = true
+      let anchorKey: string | undefined
+      let anchorOffset = 0
+      let height = element.scrollHeight
+      const advanced = await onLoadOlder(() => {
+        const top = element.getBoundingClientRect().top
+        const row = Array.from(element.querySelectorAll<HTMLElement>("[data-lite-row-key]"))
+          .find((item) => item.getBoundingClientRect().bottom >= top)
+        anchorKey = row?.dataset.liteRowKey
+        anchorOffset = row ? row.getBoundingClientRect().top - top : 0
+        height = element.scrollHeight
+      }).catch(() => false)
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      if (disposed) return
+      const anchored = anchorKey
+        ? Array.from(element.querySelectorAll<HTMLElement>("[data-lite-row-key]"))
+          .find((item) => item.dataset.liteRowKey === anchorKey)
+        : null
+      element.scrollTop += anchored
+        ? anchored.getBoundingClientRect().top - element.getBoundingClientRect().top - anchorOffset
+        : element.scrollHeight - height
+      loadingOlderRef.current = false
+      if (advanced && element.scrollHeight <= element.clientHeight) void loadOlder()
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return
+      void loadOlder()
+    }, { root: element, rootMargin: "160px 0px 0px" })
+    observer.observe(sentinel)
+    return () => {
+      disposed = true
+      loadingOlderRef.current = false
+      observer.disconnect()
+      sentinel.remove()
+    }
+  }, [onLoadOlder, historyLoadRevision])
   const showContexts = true
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
@@ -298,7 +349,7 @@ export function LiteMessageList({
         resultFeedbackByEntry,
         showContexts,
       }),
-    [agentLoops, followup, messages, resultFeedbackByEntry, showContexts],
+    [agentLoops, followup, messages, resultFeedbackByEntry],
   )
   const latestUserRow = useMemo(() => {
     for (let index = rows.length - 1; index >= 0; index -= 1) {

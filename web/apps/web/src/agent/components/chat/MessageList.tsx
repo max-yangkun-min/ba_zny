@@ -154,6 +154,8 @@ interface Props {
   isViewer?: boolean
   /** 历史消息还在加载中（大会话要等几秒）。 */
   isLoadingHistory?: boolean
+  onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
+  historyLoadRevision?: number
 }
 
 export function MessageList({
@@ -170,6 +172,8 @@ export function MessageList({
   onResultFeedbackSaved,
   isViewer = false,
   isLoadingHistory = false,
+  onLoadOlder,
+  historyLoadRevision = 0,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
@@ -338,6 +342,7 @@ export function MessageList({
   const [activeTurnId, setActiveTurnId] = useState<string | null>(lastTurnId)
   const [virtualScrollMargin, setVirtualScrollMargin] = useState(0)
   const [scrollContainerElement, setScrollContainerElement] = useState<HTMLElement | null>(null)
+  const loadingOlderRef = useRef(false)
 
   const stablePrefixEnd = useMemo(() => findStablePrefixEnd(renderBlocks), [renderBlocks])
   const stablePrefix = useMemo(
@@ -469,6 +474,7 @@ export function MessageList({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scheduleMeasure 是 Effect Event；只在滚动元素因 entry key 重建时重绑。
   useEffect(() => {
+    void historyLoadRevision
     scrollContainerRef.current =
       stickContextRef.current?.scrollRef.current ?? findScrollContainer(containerRef.current)
     const sc = scrollContainerRef.current
@@ -503,11 +509,59 @@ export function MessageList({
     for (const element of mountedTurnElementsRef.current.values()) observer.observe(element)
     for (const element of measuredRowElementsRef.current.values()) observer.observe(element)
 
+    let historySentinel: HTMLDivElement | null = null
+    let historyObserver: IntersectionObserver | null = null
+    let historyDisposed = false
+    if (onLoadOlder) {
+      historySentinel = document.createElement("div")
+      historySentinel.dataset.historySentinel = ""
+      sc.prepend(historySentinel)
+      const loadOlder = async () => {
+        if (loadingOlderRef.current) return
+        loadingOlderRef.current = true
+        let anchorKey: string | undefined
+        let anchorOffset = 0
+        let height = sc.scrollHeight
+        const advanced = await onLoadOlder(() => {
+          const scrollerTop = sc.getBoundingClientRect().top
+          const row = Array.from(sc.querySelectorAll<HTMLElement>("[data-block-id]"))
+            .find((item) => item.getBoundingClientRect().bottom >= scrollerTop)
+          anchorKey = row?.dataset.blockId
+          anchorOffset = row ? row.getBoundingClientRect().top - scrollerTop : 0
+          height = sc.scrollHeight
+        }).catch(() => false)
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        if (historyDisposed) return
+        const anchored = anchorKey
+          ? Array.from(sc.querySelectorAll<HTMLElement>("[data-block-id]"))
+            .find((item) => item.dataset.blockId === anchorKey)
+          : null
+        if (anchored) {
+          sc.scrollTop += anchored.getBoundingClientRect().top
+            - sc.getBoundingClientRect().top
+            - anchorOffset
+        } else {
+          sc.scrollTop += sc.scrollHeight - height
+        }
+        loadingOlderRef.current = false
+        if (advanced && sc.scrollHeight <= sc.clientHeight) void loadOlder()
+      }
+      historyObserver = new IntersectionObserver(([entry]) => {
+        if (!entry?.isIntersecting) return
+        void loadOlder()
+      }, { root: sc, rootMargin: "160px 0px 0px" })
+      historyObserver.observe(historySentinel)
+    }
+
     sc.addEventListener("scroll", scheduleMeasure, { passive: true })
     window.addEventListener("resize", scheduleMeasure)
     scheduleMeasure()
     return () => {
       observer.disconnect()
+      historyDisposed = true
+      loadingOlderRef.current = false
+      historyObserver?.disconnect()
+      historySentinel?.remove()
       if (intersectionObserverRef.current === observer) {
         intersectionObserverRef.current = null
       }
@@ -520,7 +574,7 @@ export function MessageList({
         frameRef.current = null
       }
     }
-  }, [scrollEntryId])
+  }, [scrollEntryId, onLoadOlder, historyLoadRevision])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scheduleMeasure 是 Effect Event，React 要求不放进依赖数组。
   const getTurnElementRef = useCallback(

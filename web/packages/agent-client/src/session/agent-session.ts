@@ -13,7 +13,10 @@ import type {
   AppCliAttachment,
   AppCliDefinition,
   FileEntry,
+  HistoricalCommand,
+  SessionTurnsPage,
 } from "../resources/sessions"
+import { prependOlder, replaceWindow } from "./history-page"
 import {
   addErrorMessage,
   addUserMessage,
@@ -39,7 +42,8 @@ export interface SessionRuntime {
     timeoutMs: number,
   ): Promise<Record<string, unknown> | undefined>
   ensureConnected(): void
-  fetchTurns(sessionId: string): Promise<TurnProjection[]>
+  fetchTurnsPage(sessionId: string, before?: string): Promise<SessionTurnsPage>
+  fetchCommands(sessionId: string): Promise<HistoricalCommand[]>
   /** 会话详情，目前只用来取回放状态。 */
   fetchSessionInfo(
     sessionId: string,
@@ -86,6 +90,17 @@ export interface SendOptions {
 }
 
 const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
+const COMMAND_RESTORE_RETRY_BASE_MS = 1_000
+const COMMAND_RESTORE_RETRY_MAX_MS = 30_000
+let fallbackRequestCounter = 0
+
+function createClientRequestId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID()
+  }
+  fallbackRequestCounter += 1
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}-${fallbackRequestCounter}`
+}
 
 // ASCII 关键词用 \b；中文"退出码"不能依赖 \b（CJK 在 JS 正则里不算 word），
 // 137 两端用 (?<!\d)(?!\d) 锚定，避免 1370 之类误判。
@@ -136,6 +151,26 @@ function isToolBridgeContent(value: unknown): value is ToolBridgeContent {
     !Array.isArray(value) &&
     typeof (value as { action?: unknown }).action === "string"
   )
+}
+
+function isCursorInvalidError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    (error as { status?: unknown }).status === 409
+  )
+}
+
+function commandDeliveryKey(deliveryId: string): string {
+  return `tool-command:${deliveryId}`
+}
+
+interface PendingCommandDelivery {
+  deliveryKey: string
+  action: string
+  payload: unknown
+  toolCallId: string | undefined
 }
 
 export function sessionStatusFromChatEnd(status: string | undefined): SessionStatus {
@@ -194,11 +229,30 @@ export class AgentSession {
   // 状态并临时设置 replay source，禁止并发，否则较早操作的 finally 会清掉
   // 较晚操作仍在使用的来源上下文。
   private subscriptionQueue: Promise<unknown> = Promise.resolve()
+  private replaceQueue: Promise<unknown> = Promise.resolve()
+  private timelineEpoch = 0
+  private pagingGeneration = 0
+  private liveRevision = 0
+  private modeRevision = 0
+  private readonly liveRevisions = new Map<string, number>()
+  private readonly pendingOptimisticTurnIds = new Set<string>()
+  /** Consecutive supplements are persisted as one authoritative user turn. */
+  private pendingAppendTurnId: string | null = null
+  private olderPending: Promise<void> | null = null
+  private replaceInFlight = 0
   // 回放控制请求排成一条队列。连着点"5x"再点"退出回放"时，并发发出去的两个
   // 请求响应可能乱序回来，晚到的旧值会把已经退出的会话又显示成回放中；用
   // 序号丢弃过期响应又会在失败时留下中间态。串行执行就没有这些情况：每个
   // 响应都是当时最新的，失败也只影响自己。
   private replayQueue: Promise<unknown> = Promise.resolve()
+  // Historical snapshots and live commands share one delivery barrier. A
+  // repair closes the barrier before joining, snapshots the raw command log
+  // after the join, then releases buffered commands in socket arrival order.
+  private commandRestoreQueue: Promise<unknown> = Promise.resolve()
+  private commandRecoveryGeneration = 0
+  private commandRestoreRetryAttempt = 0
+  private commandRestoreRetryHandle: ReturnType<typeof globalThis.setTimeout> | null = null
+  private bufferedCommandDeliveries: PendingCommandDelivery[] | null = null
   private pendingReplayMessage: MessageContent | null = null
   private pendingReplayMode: string | undefined
   private pendingReplayKbIds: number[] | undefined
@@ -233,7 +287,8 @@ export class AgentSession {
         emitEvent: readonlyError,
         emitWithAck: async () => readonlyError(),
         ensureConnected: readonlyError,
-        fetchTurns: async () => turns,
+        fetchTurnsPage: async () => ({ turns, nextBefore: null, currentMode: "executing" }),
+        fetchCommands: async () => [],
         // 静态历史没有回放身份可言，给个空详情即可，不要抛错——_bootstrap
         // 不会跑到这里，但保持只读语义一致。
         fetchSessionInfo: async () => ({ replay_state: null }),
@@ -258,6 +313,63 @@ export class AgentSession {
   /** 返回当前会话快照。引用稳定：状态未变化时返回同一对象。 */
   getState(): SessionState {
     return this.state
+  }
+
+  get hasOlderHistory(): boolean {
+    return this.state.nextBefore !== null
+  }
+
+  /** Load the page immediately preceding the current display window. */
+  loadOlderHistory(options: { beforeCommit?: () => void } = {}): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    if (this.olderPending) return this.olderPending
+    if (this.replaceInFlight > 0) {
+      // A sentinel may fire for an intermediate successful repair while a
+      // later queued repair is still pending. Carry that one-shot trigger to
+      // the final authoritative window instead of requiring a new
+      // intersection transition.
+      return this.replaceQueue.then(() => this.loadOlderHistory(options))
+    }
+    const before = this.state.nextBefore
+    if (!before) return Promise.resolve()
+    const epoch = this.timelineEpoch
+    const generation = this.pagingGeneration
+    this.update((state) => ({ ...state, loadingOlder: true }))
+    const request = this.runtime
+      .fetchTurnsPage(this.sessionId, before)
+      .then((page) => {
+        if (
+          epoch !== this.timelineEpoch ||
+          generation !== this.pagingGeneration ||
+          this.state.nextBefore !== before
+        ) return
+        options.beforeCommit?.()
+        this.update((state) => ({
+          ...withTurns(state, prependOlder(state.turns, page.turns)),
+          nextBefore: page.nextBefore,
+          loadingOlder: false,
+        }))
+      })
+      .catch((error) => {
+        if (
+          isCursorInvalidError(error) &&
+          epoch === this.timelineEpoch &&
+          generation === this.pagingGeneration &&
+          this.state.nextBefore === before
+        ) {
+          this.timelineEpoch += 1
+          return this.replaceFromHistory()
+        }
+        // Keep the current window and cursor. A later sentinel entry or an
+        // explicit caller retry can safely try the same stable anchor again.
+      })
+      .finally(() => {
+        if (this.olderPending !== request) return
+        this.olderPending = null
+        this.update((state) => ({ ...state, loadingOlder: false }))
+      })
+    this.olderPending = request
+    return request
   }
 
   /** 订阅状态变化。返回取消订阅函数。 */
@@ -402,13 +514,15 @@ export class AgentSession {
     }
     const askUserAnswer = options.askUserAnswer
     let optimisticTurnId: string | null = null
+    const clientRequestId = createClientRequestId()
     let optimisticAskAnswer: AskUserAnswerData | undefined
     let previousAskAnswer: AskUserAnswerData | undefined
     this.update((state) => {
-      const next = addUserMessage(state, content)
+      const next = addUserMessage(state, content, clientRequestId)
       optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
       return next
     })
+    if (optimisticTurnId) this.markOptimisticTurnPending(optimisticTurnId)
     this.update((s) => ({ ...s, isStreaming: true }))
     if (askUserAnswer && typeof askUserAnswer.tool_call_id === "string") {
       const { tool_call_id, ...rest } = askUserAnswer
@@ -427,6 +541,7 @@ export class AgentSession {
     const payload = {
       session_id: this.sessionId,
       message: content,
+      client_request_id: clientRequestId,
       mode: options.mode,
       askuser_answer: askUserAnswer,
       model: options.model,
@@ -502,13 +617,47 @@ export class AgentSession {
       }
       return addErrorMessage({ ...next, isStreaming: false }, message)
     })
+    if (optimisticTurnId) {
+      this.pendingOptimisticTurnIds.delete(optimisticTurnId)
+      this.liveRevisions.delete(optimisticTurnId)
+      if (this.pendingAppendTurnId === optimisticTurnId) this.pendingAppendTurnId = null
+    }
   }
 
   /** 智能体运行期间追加补充说明（不打断当前回复）。 */
   append(text: string): void {
     this.runtime.ensureConnected()
-    this.runtime.emitEvent("chat:append", { session_id: this.sessionId, message: text })
-    this.update((s) => addUserMessage(s, text))
+    const existingAppendId = this.pendingAppendTurnId
+    let optimisticTurnId: string | null = existingAppendId
+    this.update((state) => {
+      const existing = existingAppendId
+        ? state.turns.find((turn) => turn.turn_id === existingAppendId)
+        : undefined
+      if (existing && existing.role === "user") {
+        const blocks = existing.blocks.map((block, index) =>
+          index === 0 && block.type === "text"
+            ? { ...block, content: `${block.content}\n${text}` }
+            : block,
+        )
+        return withTurns(state, state.turns.map((turn) =>
+          turn.turn_id === existingAppendId ? { ...turn, blocks } : turn,
+        ))
+      }
+      const next = addUserMessage(state, text, createClientRequestId())
+      optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
+      return next
+    })
+    if (optimisticTurnId) {
+      this.pendingAppendTurnId = optimisticTurnId
+      if (!this.pendingOptimisticTurnIds.has(optimisticTurnId)) {
+        this.markOptimisticTurnPending(optimisticTurnId)
+      }
+    }
+    this.runtime.emitEvent("chat:append", {
+      session_id: this.sessionId,
+      message: text,
+      ...(optimisticTurnId ? { client_request_id: optimisticTurnId.slice("local-user-".length) } : {}),
+    })
   }
 
   /** 停止当前回复。 */
@@ -585,10 +734,20 @@ export class AgentSession {
     if (this.disposed) return
     if (!this.runtime.onDispose(this)) return
     this.disposed = true
+    this.timelineEpoch += 1
+    this.invalidateOlderPaging()
+    this.state = { ...this.state, nextBefore: null, loadingOlder: false }
     this.cancelPatchFlush()
     this.listeners.clear()
     this.emitter.clear()
     this.commands.clear()
+    this.commandRecoveryGeneration += 1
+    this.commandRestoreRetryAttempt = 0
+    this.bufferedCommandDeliveries = null
+    if (this.commandRestoreRetryHandle !== null) {
+      globalThis.clearTimeout(this.commandRestoreRetryHandle)
+      this.commandRestoreRetryHandle = null
+    }
   }
 
   get isDisposed(): boolean {
@@ -607,23 +766,29 @@ export class AgentSession {
   _rejoinAfterReconnect(): Promise<void> {
     // 边界快照必须在收到 connect 时同步取得。队列实际开始前到达的 live turn
     // 也属于本次重连后的新变化，历史补数不能把它清掉。
-    const turnsBeforeRejoin = this.state.turns
+    this.timelineEpoch += 1
+    this.invalidateOlderPaging()
+    this.update((state) => ({ ...state, nextBefore: null, loadingOlder: false }))
+    const reconnectLiveRevision = this.liveRevision
+    const reconnectModeRevision = this.modeRevision
+    const commandRecoveryGeneration = this.beginCommandRecovery()
     return this.enqueueSubscription(async () => {
       this.joined = false
       this.joinPending = null
       try {
         this.subscriptionReplaySource = "reconnect_replay"
         try {
-          await this.ensureJoined()
+          await this.ensureJoined(reconnectLiveRevision)
         } finally {
           this.subscriptionReplaySource = null
+          this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
         }
         // 回放状态和历史一起补：断线期间错过的 session:updated（别处退出了回放、
         // 改了倍速）不补的话，快照会一直停在旧值。
         await Promise.all([
-          this.syncTurnsFromHistory({
-            clearOnEmpty: true,
-            preserveChangesSince: turnsBeforeRejoin,
+          this.replaceFromHistory({
+            liveRevisionAtStart: reconnectLiveRevision,
+            modeRevisionAtStart: reconnectModeRevision,
           }),
           this.syncReplayFromSession(),
         ])
@@ -635,14 +800,16 @@ export class AgentSession {
 
   /** @internal 首次连接：加载历史 + 加入房间。 */
   _bootstrap(): Promise<void> {
+    const commandRecoveryGeneration = this.beginCommandRecovery()
     return this.enqueueSubscription(async () => {
-      await this.syncTurnsFromHistory({ suppressErrors: false })
+      await this.replaceFromHistory({ suppressErrors: false })
       this.subscriptionReplaySource = "bootstrap_replay"
       try {
         await this.ensureJoined()
       } finally {
         this.subscriptionReplaySource = null
       }
+      this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
       // 必须在进房间之后再拉回放状态：反过来的话，两者之间别的标签页改了倍速或
       // 退出了回放，那条 session:updated 我们还没订阅、收不到，快照会一直停在旧值。
       // 拉一次而不是等推送，是为了让 connect() 返回时第一帧就知道自己在不在回放。
@@ -726,6 +893,11 @@ export class AgentSession {
   /** @internal 历史回放通道（event_format: raw）。 */
   _handleTurnEvents(events: RawEvent[], replayed = false): void {
     if (!events.length) return
+    // Commands are transport semantics, not display semantics. Consume the
+    // canonical raw delivery before projection so standalone commands (no
+    // tool_call_id/display owner) still reach the host page. If a visible
+    // block is projected afterwards, the same delivery id deduplicates it.
+    this.dispatchRawCommands(events)
     const terminalChatEndStatus = extractTerminalChatEndStatus(events)
     if (
       !terminalChatEndStatus &&
@@ -814,8 +986,16 @@ export class AgentSession {
 
   /** @internal */
   _handleRewind(checkpointId: string): void {
-    this.update((s) => ({ ...s, mode: null, errorMessage: null }))
-    void this.syncTurnsFromHistory({ clearOnEmpty: true })
+    this.timelineEpoch += 1
+    this.invalidateOlderPaging()
+    this.update((s) => ({
+      ...s,
+      mode: null,
+      errorMessage: null,
+      nextBefore: null,
+      loadingOlder: false,
+    }))
+    void this.replaceFromHistory()
     this.emitter.emit("rewind", { checkpointId })
   }
 
@@ -925,12 +1105,12 @@ export class AgentSession {
   }
 
   /** @internal 加入房间的应答里带 is_running，据此校准流式状态。 */
-  _applyRunningState(isRunning: boolean): void {
+  _applyRunningState(isRunning: boolean, liveRevisionAtJoin = this.liveRevision): void {
     if (isRunning) {
       this.update((s) => ({ ...s, status: "running", isStreaming: true }))
     } else if (this.state.isStreaming) {
       this.update((s) => ({ ...s, isStreaming: false }))
-      void this.syncTurnsFromHistory()
+      void this.replaceFromHistory({ liveRevisionAtStart: liveRevisionAtJoin })
     }
   }
 
@@ -955,8 +1135,32 @@ export class AgentSession {
   private completeChat(status: string): void {
     this.finishStreaming(status)
     this.recentChatEndAt = Date.now()
-    void this.syncTurnsFromHistory()
+    void this.replaceFromHistory()
     this.emitter.emit("chatEnd", { status })
+  }
+
+  private markTurnFresh(turnId: string): void {
+    this.liveRevision += 1
+    this.liveRevisions.set(turnId, this.liveRevision)
+  }
+
+  private markOptimisticTurnPending(turnId: string): void {
+    this.pendingOptimisticTurnIds.add(turnId)
+    this.markTurnFresh(turnId)
+  }
+
+  private pruneOptimisticLiveRevisions(): void {
+    const retained = new Set(
+      this.state.turns
+        .map((turn) => turn.turn_id)
+        .filter((turnId) => turnId.startsWith("local-user-")),
+    )
+    for (const turnId of this.liveRevisions.keys()) {
+      if (turnId.startsWith("local-user-") && !retained.has(turnId)) {
+        this.pendingOptimisticTurnIds.delete(turnId)
+        this.liveRevisions.delete(turnId)
+      }
+    }
   }
 
   private applyTurn(
@@ -964,8 +1168,11 @@ export class AgentSession {
     source: AgentSessionEvents["toolResult"]["source"] = "live",
   ): void {
     this.flushPatches()
+    this.markTurnFresh(turn.turn_id)
+    if (extractModeFromBlocks(turn.blocks)) this.modeRevision += 1
     const previous = this.state
     this.update((s) => upsertTurn(s, turn))
+    this.pruneOptimisticLiveRevisions()
     this.emitTurnDerivedEvents(previous, turn, source)
   }
 
@@ -1002,11 +1209,15 @@ export class AgentSession {
     this.pendingTurnPatches.clear()
     for (const patch of patches) {
       const previous = this.state
-      this.update((s) => applyTurnPatch(s, patch))
+      const next = applyTurnPatch(previous, patch)
+      if (next === previous) continue
+      this.liveRevision += 1
+      this.liveRevisions.set(patch.turn_id, this.liveRevision)
       const turn = patch.data.turn
-      if (turn) {
-        this.emitTurnDerivedEvents(previous, turn)
-      }
+      if (turn && extractModeFromBlocks(turn.blocks)) this.modeRevision += 1
+      this.setState(next)
+      this.pruneOptimisticLiveRevisions()
+      if (turn) this.emitTurnDerivedEvents(previous, turn)
     }
     if (this.patchFlushCancel) {
       this.patchFlushCancel()
@@ -1095,20 +1306,52 @@ export class AgentSession {
     }
   }
 
-  private dispatchCommand(turn: TurnProjection, block: ContentBlock): void {
+  private dispatchCommand(
+    turn: TurnProjection,
+    block: ContentBlock,
+  ): void {
     if (!isToolBridgeContent(block.content)) return
     const { action, payload } = block.content
-    let payloadKey = ""
-    try {
-      payloadKey = JSON.stringify(payload ?? null)
-    } catch {
-      payloadKey = String(payload ?? "")
+    const deliveryKey = block.delivery_id
+      ? commandDeliveryKey(block.delivery_id)
+      : `legacy-tool-command:${turn.turn_id}:${block.tool_call_id ?? ""}:${action}:${JSON.stringify(payload)}`
+    this.deliverCommand(deliveryKey, action, payload, block.tool_call_id ?? undefined)
+  }
+
+  private dispatchRawCommands(events: RawEvent[]): void {
+    for (const event of events) {
+      if (event.type !== "loop:tool_bridge") continue
+      const deliveryId = String(event.payload.delivery_id ?? "")
+      const bridge = event.payload.bridge
+      if (!deliveryId || !isToolBridgeContent(bridge)) continue
+      this.deliverCommand(
+        commandDeliveryKey(deliveryId),
+        bridge.action,
+        bridge.payload,
+        String(event.payload.tool_call_id ?? "") || undefined,
+      )
     }
-    const deliveryKey = [block.tool_call_id ?? turn.id, action, payloadKey].join(" ")
+  }
+
+  private deliverCommand(
+    deliveryKey: string,
+    action: string,
+    payload: unknown,
+    toolCallId: string | undefined,
+  ): void {
+    if (this.bufferedCommandDeliveries) {
+      this.bufferedCommandDeliveries.push({ deliveryKey, action, payload, toolCallId })
+      return
+    }
+    this.deliverCommandNow({ deliveryKey, action, payload, toolCallId })
+  }
+
+  private deliverCommandNow(command: PendingCommandDelivery): void {
+    const { deliveryKey, action, payload, toolCallId } = command
     if (this.deliveredCommandKeys.has(deliveryKey)) return
     this.deliveredCommandKeys.add(deliveryKey)
-    const meta = { toolCallId: block.tool_call_id ?? undefined }
-    this.emitter.emit("command", { action, payload, toolCallId: meta.toolCallId })
+    const meta = { toolCallId }
+    this.emitter.emit("command", { action, payload, toolCallId })
     this.commands.dispatch(action, payload, meta)
   }
 
@@ -1119,39 +1362,164 @@ export class AgentSession {
     this.emitter.emit("sandboxOom", { toolCallId: key })
   }
 
-  private async syncTurnsFromHistory(
-    options: {
-      clearOnEmpty?: boolean
-      suppressErrors?: boolean
-      preserveChangesSince?: TurnProjection[]
-    } = {},
-  ): Promise<void> {
-    const { clearOnEmpty = false, suppressErrors = true, preserveChangesSince } = options
-    const turnsAtRequestStart = this.state.turns
-    try {
-      const turns = await this.runtime.fetchTurns(this.sessionId)
-      if (turns.length === 0 && !clearOnEmpty) return
-      // 只有首次订阅前加载的历史可以建立投递基线。加入房间后再拉到的新结果
-      // 可能是 REST 先于已在途的实时事件返回，提前标记会吞掉真正的 live 投递。
-      if (!this.joined) this.seedToolCallDeliveryBaseline(turns)
-      this.update((state) => {
-        const mergeBaseline = preserveChangesSince ?? turnsAtRequestStart
-        if (state.turns === mergeBaseline) return withTurns(state, turns)
-
-        const historyById = new Map(turns.map((turn) => [turn.turn_id, turn]))
-        let merged = withTurns(state, turns)
-        for (const current of state.turns) {
-          const fromHistory = historyById.get(current.turn_id)
-          if (!fromHistory || current.sequence > fromHistory.sequence) {
-            merged = upsertTurn(merged, current)
+  private replaceFromHistory(options: {
+    suppressErrors?: boolean
+    liveRevisionAtStart?: number
+    modeRevisionAtStart?: number
+  } = {}): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    const operationEpoch = this.timelineEpoch
+    const liveRevisionAtStart = options.liveRevisionAtStart ?? this.liveRevision
+    const modeRevisionAtStart = options.modeRevisionAtStart ?? this.modeRevision
+    // Invalidate immediately so the current window cannot accept a late
+    // older page while this replacement waits in the queue, and release its
+    // dedupe ownership before a repaired cursor can become visible.
+    this.invalidateOlderPaging()
+    this.replaceInFlight += 1
+    const operation = async () => {
+      let previousNextBefore: string | null = null
+      try {
+        if (this.disposed || operationEpoch !== this.timelineEpoch) return
+        // A previous queued replace may have committed after this replace was
+        // requested. Re-establish the boundary when this operation actually
+        // starts so its window cannot leak an older request into this one.
+        this.invalidateOlderPaging()
+        previousNextBefore = this.state.nextBefore
+        this.update((state) => ({ ...state, nextBefore: null, loadingOlder: false }))
+        const page = await this.runtime.fetchTurnsPage(this.sessionId)
+        if (this.disposed || operationEpoch !== this.timelineEpoch) return
+        if (!this.joined) this.seedToolCallDeliveryBaseline(page.turns)
+        this.update((state) => {
+          const next = withTurns(
+            state,
+            replaceWindow(state.turns, page.turns, liveRevisionAtStart, {
+              current: this.liveRevision,
+              byTurnId: this.liveRevisions,
+            }),
+          )
+          return {
+            ...next,
+            mode:
+              this.modeRevision === modeRevisionAtStart
+                ? page.currentMode
+                : state.mode,
+            nextBefore: page.nextBefore,
+            loadingOlder: false,
           }
+        })
+        this.pruneOptimisticLiveRevisions()
+        this.projectionBuilder._seedTurns(this.state.turns)
+      } catch (error) {
+        if (!this.disposed && operationEpoch === this.timelineEpoch) {
+          this.update((state) => ({
+            ...state,
+            nextBefore: previousNextBefore,
+            loadingOlder: false,
+          }))
         }
-        return merged
-      })
-      this.replayCommandsFromTurns(turns)
-    } catch (error) {
-      if (!suppressErrors) throw error
-      // 尽力而为的历史补数，失败时保留现有内存状态
+        if (options.suppressErrors === false) throw error
+        // Keep the visible snapshot. Reconnect, terminal repair, or explicit
+        // reload will enqueue another authoritative replace.
+      } finally {
+        this.replaceInFlight -= 1
+      }
+    }
+    const run = this.replaceQueue.then(operation)
+    this.replaceQueue = run.catch(() => undefined)
+    return run
+  }
+
+  private invalidateOlderPaging(): void {
+    this.pagingGeneration += 1
+    this.olderPending = null
+  }
+
+  private beginCommandRecovery(): number {
+    this.commandRecoveryGeneration += 1
+    this.commandRestoreRetryAttempt = 0
+    this.bufferedCommandDeliveries ??= []
+    if (this.commandRestoreRetryHandle !== null) {
+      globalThis.clearTimeout(this.commandRestoreRetryHandle)
+      this.commandRestoreRetryHandle = null
+    }
+    return this.commandRecoveryGeneration
+  }
+
+  private scheduleHistoricalCommandRestore(generation: number): void {
+    const restore = async () => {
+      if (this.disposed || generation !== this.commandRecoveryGeneration) return
+      try {
+        const commands = await this.runtime.fetchCommands(this.sessionId)
+        if (this.disposed) return
+        for (const command of commands) {
+          if (this.disposed) return
+          this.deliverCommandNow({
+            deliveryKey: commandDeliveryKey(command.deliveryId),
+            action: command.action,
+            payload: command.payload,
+            toolCallId: command.toolCallId,
+          })
+        }
+        // A newer reconnect has already installed another observation
+        // boundary. Its snapshot must decide when the shared live suffix is
+        // safe to release; an older response may only seed dedupe state.
+        if (generation !== this.commandRecoveryGeneration) return
+        this.commandRestoreRetryAttempt = 0
+        this.flushBufferedCommands(generation)
+      } catch {
+        // Keep the barrier closed: releasing its live suffix would make a
+        // later authoritative prefix arrive out of order. Retry this
+        // generation in the background so a healthy socket does not leave the
+        // command lane frozen forever.
+        if (
+          !this.disposed &&
+          generation === this.commandRecoveryGeneration &&
+          this.commandRestoreRetryHandle === null
+        ) {
+          const retryDelay = Math.min(
+            COMMAND_RESTORE_RETRY_BASE_MS * 2 ** this.commandRestoreRetryAttempt,
+            COMMAND_RESTORE_RETRY_MAX_MS,
+          )
+          this.commandRestoreRetryAttempt += 1
+          this.commandRestoreRetryHandle = globalThis.setTimeout(() => {
+            this.commandRestoreRetryHandle = null
+            if (!this.disposed && generation === this.commandRecoveryGeneration) {
+              this.scheduleHistoricalCommandRestore(generation)
+            }
+          }, retryDelay)
+        }
+      }
+    }
+    const run = this.commandRestoreQueue.then(restore)
+    this.commandRestoreQueue = run.catch(() => undefined)
+  }
+
+  private flushBufferedCommands(generation: number): void {
+    const pending = [...(this.bufferedCommandDeliveries ?? [])]
+    // Keep a barrier installed while invoking user handlers: they may
+    // synchronously emit another command, reconnect, or dispose this session.
+    this.bufferedCommandDeliveries = []
+    let index = 0
+    while (index < pending.length) {
+      if (this.disposed) return
+      if (generation !== this.commandRecoveryGeneration) {
+        const currentGenerationBuffer = this.bufferedCommandDeliveries ?? []
+        this.bufferedCommandDeliveries = [
+          ...pending.slice(index),
+          ...currentGenerationBuffer,
+        ]
+        return
+      }
+      this.deliverCommandNow(pending[index]!)
+      index += 1
+      const reentrantBuffer = this.bufferedCommandDeliveries
+      if (index === pending.length && reentrantBuffer && reentrantBuffer.length > 0) {
+        pending.push(...reentrantBuffer)
+        this.bufferedCommandDeliveries = []
+      }
+    }
+    if (!this.disposed && generation === this.commandRecoveryGeneration) {
+      this.bufferedCommandDeliveries = null
     }
   }
 
@@ -1171,26 +1539,7 @@ export class AgentSession {
     }
   }
 
-  /**
-   * 把历史里的指令补投给宿主页面。
-   *
-   * 重开会话、断线补数时，地图高亮这类"页面当前状态"必须能恢复——
-   * 否则刷新一次页面，之前智能体让页面做的事就全丢了。
-   * 只回放指令：toolCall / message 这些事件如果按历史全量重放，
-   * 监听器会在挂载瞬间收到几百条陈年事件。
-   * dispatch 内部按 deliveredCommandKeys 去重，重复调用安全。
-   */
-  private replayCommandsFromTurns(turns: TurnProjection[]): void {
-    for (const turn of turns) {
-      for (const block of turn.blocks) {
-        if (block.type === "tool_bridge" && isToolBridgeContent(block.content)) {
-          this.dispatchCommand(turn, block)
-        }
-      }
-    }
-  }
-
-  private ensureJoined(): Promise<void> {
+  private ensureJoined(liveRevisionBoundary = this.liveRevision): Promise<void> {
     if (this.joined) return Promise.resolve()
     if (this.joinPending) return this.joinPending
 
@@ -1213,7 +1562,7 @@ export class AgentSession {
           )
         }
         this.joined = true
-        this._applyRunningState(Boolean(response?.is_running))
+        this._applyRunningState(Boolean(response?.is_running), liveRevisionBoundary)
       })
       .finally(() => {
         this.joinPending = null

@@ -42,6 +42,7 @@ class ChatSend(BaseModel):
 class ChatAppend(BaseModel):
     session_id: str = Field(min_length=1)
     message: str = Field(min_length=1)
+    client_request_id: str | None = None
 
 
 class ChatStop(BaseModel):

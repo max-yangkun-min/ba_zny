@@ -736,6 +736,8 @@ export function DeveloperMessageList({
   resultFeedbackByEntry = new Map(),
   onResultFeedbackSaved,
   onAnswer,
+  onLoadOlder,
+  historyLoadRevision = 0,
 }: {
   sessionId: string
   turns: TurnProjection[]
@@ -747,6 +749,8 @@ export function DeveloperMessageList({
   resultFeedbackByEntry?: ReadonlyMap<string, SavedResultFeedback>
   onResultFeedbackSaved?: (feedback: SavedResultFeedback) => void
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
+  historyLoadRevision?: number
 }) {
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
@@ -814,6 +818,53 @@ export function DeveloperMessageList({
     childTurnsByToolCallId.set(parentToolCallId, existing)
   }
   const { scrollRef, onScroll } = useDeveloperScroll(rootTurns)
+  const loadingOlderRef = useRef(false)
+  useEffect(() => {
+    void historyLoadRevision
+    const element = scrollRef.current
+    if (!element || !onLoadOlder) return
+    const sentinel = document.createElement("div")
+    sentinel.dataset.historySentinel = ""
+    element.prepend(sentinel)
+    let disposed = false
+    const loadOlder = async () => {
+      if (loadingOlderRef.current) return
+      loadingOlderRef.current = true
+      let anchorId: string | undefined
+      let anchorOffset = 0
+      let height = element.scrollHeight
+      const advanced = await onLoadOlder(() => {
+        const top = element.getBoundingClientRect().top
+        const row = Array.from(element.querySelectorAll<HTMLElement>("[data-entry-id]"))
+          .find((item) => item.getBoundingClientRect().bottom >= top)
+        anchorId = row?.dataset.entryId
+        anchorOffset = row ? row.getBoundingClientRect().top - top : 0
+        height = element.scrollHeight
+      }).catch(() => false)
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      if (disposed) return
+      const anchored = anchorId
+        ? Array.from(element.querySelectorAll<HTMLElement>("[data-entry-id]"))
+          .find((item) => item.dataset.entryId === anchorId)
+        : null
+      element.scrollTop += anchored
+        ? anchored.getBoundingClientRect().top - element.getBoundingClientRect().top - anchorOffset
+        : element.scrollHeight - height
+      loadingOlderRef.current = false
+      if (advanced && element.scrollHeight <= element.clientHeight) void loadOlder()
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return
+      void loadOlder()
+    }, { root: element, rootMargin: "160px 0px 0px" })
+    observer.observe(sentinel)
+    return () => {
+      disposed = true
+      loadingOlderRef.current = false
+      observer.disconnect()
+      sentinel.remove()
+    }
+  }, [onLoadOlder, historyLoadRevision, scrollRef])
   const renderRows = buildDeveloperRows(rootTurns)
   const promptNavItems = rootTurns
     .filter((turn) => {

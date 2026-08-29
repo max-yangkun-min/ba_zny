@@ -86,10 +86,12 @@ export type ChatStopPayload = ChatStopPayloadSchema.ChatStopPayload
 export namespace ChatAppendPayloadSchema {
   export type SessionId = string
   export type Message = string
+  export type ClientRequestId = (string | null)
 
   export interface ChatAppendPayload {
   session_id: SessionId
   message: Message
+  client_request_id?: ClientRequestId
   [k: string]: unknown
   }
 }

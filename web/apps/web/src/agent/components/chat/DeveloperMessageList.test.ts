@@ -76,7 +76,64 @@ function detailsWithSummary(html: string, summaryText: string): HTMLDetailsEleme
   return summary?.closest("details") ?? null
 }
 
+class FakeHistoryIntersectionObserver {
+  static latest: FakeHistoryIntersectionObserver | null = null
+  private readonly callback: IntersectionObserverCallback
+
+  constructor(callback: IntersectionObserverCallback) {
+    this.callback = callback
+    FakeHistoryIntersectionObserver.latest = this
+  }
+
+  observe() {}
+  disconnect() {}
+
+  trigger(target: Element) {
+    this.callback(
+      [{ target, isIntersecting: true } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    )
+  }
+}
+
 describe("开发者模式消息块", () => {
+  it("仅有子智能体轮次时仍可从顶部 sentinel 加载旧页", () => {
+    vi.stubGlobal("IntersectionObserver", FakeHistoryIntersectionObserver)
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const onLoadOlder = vi.fn<(beforeCommit?: () => void) => Promise<boolean>>(
+      () => new Promise<boolean>(() => {}),
+    )
+
+    try {
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "child-only-history",
+            turns: [turn({ loop_id: "agent:child", blocks: [{ type: "text", content: "子任务" }] })],
+            isViewer: false,
+            isLoadingHistory: false,
+            onLoadOlder,
+          }),
+        )
+      })
+      const sentinel = container.querySelector("[data-history-sentinel]")
+
+      expect(sentinel).not.toBeNull()
+      act(() => {
+        FakeHistoryIntersectionObserver.latest?.trigger(sentinel as Element)
+        FakeHistoryIntersectionObserver.latest?.trigger(sentinel as Element)
+      })
+      expect(onLoadOlder).toHaveBeenCalledTimes(1)
+      expect(onLoadOlder.mock.calls[0]?.[0]).toEqual(expect.any(Function))
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("展示真实阶段耗时并按类别提供瀑布图", () => {
     const html = renderDeveloperTurns([
       turn({ turn_id: "assistant-1", started_at: "2026-01-01T00:00:00.000Z", duration_ms: 1_200, first_token_ms: 200, stream_duration_ms: 1_000, first_token_delivery_ms: 18, blocks: [{ type: "text", content: "完成" }] }),

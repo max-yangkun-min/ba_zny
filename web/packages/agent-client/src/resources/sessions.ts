@@ -154,6 +154,19 @@ export interface SessionContextStats {
   compaction_ratio: number
 }
 
+export interface SessionTurnsPage {
+  turns: TurnProjection[]
+  nextBefore: string | null
+  currentMode: "planning" | "executing"
+}
+
+export interface HistoricalCommand {
+  deliveryId: string
+  toolCallId?: string
+  action: string
+  payload?: unknown
+}
+
 export type ResultFeedbackReason =
   | "not_solved"
   | "inaccurate"
@@ -547,6 +560,41 @@ export class SessionsResource {
       `/api/sessions/${sessionId}/messages`,
     )
     return projectHistory(entries)
+  }
+
+  async getSessionTurnsPage(
+    sessionId: string,
+    options: { limit?: number; before?: string } = {},
+  ): Promise<SessionTurnsPage> {
+    const query = new URLSearchParams()
+    if (options.limit !== undefined) query.set("limit", String(options.limit))
+    if (options.before !== undefined) query.set("before", options.before)
+    const suffix = query.size ? `?${query}` : ""
+    const page = await this.client.json<{
+      turns: TurnProjection[]
+      next_before: string | null
+      current_mode: "planning" | "executing"
+    }>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/turns${suffix}`)
+    return {
+      turns: page.turns,
+      nextBefore: page.next_before,
+      currentMode: page.current_mode,
+    }
+  }
+
+  async getSessionTurnCommands(sessionId: string): Promise<HistoricalCommand[]> {
+    const commands = await this.client.json<Array<{
+      delivery_id: string
+      tool_call_id?: string | null
+      action: string
+      payload?: unknown
+    }>>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/turn-commands`)
+    return commands.map((command) => ({
+      deliveryId: command.delivery_id,
+      toolCallId: command.tool_call_id ?? undefined,
+      action: command.action,
+      payload: command.payload,
+    }))
   }
 
   listResultFeedback(sessionId: string): Promise<ResultFeedback[]> {

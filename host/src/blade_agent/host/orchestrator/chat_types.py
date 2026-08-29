@@ -15,6 +15,7 @@ class ChatRequest:
     session_id: str
     message: Any | None
     display_message: Any | None = None
+    client_request_id: str | None = None
     model_override: str | None = None
     thinking_override: bool | None = None
     reasoning_level_override: str | None = None

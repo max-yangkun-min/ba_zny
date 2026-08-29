@@ -282,6 +282,15 @@ function ChatSessionView({
       isStreaming={isStreaming}
       showPlanUpdates
       planRevealRevision={planRevealRevision}
+      historyPaging={session && state ? {
+        hasOlder: session.hasOlderHistory,
+        loading: state.loadingOlder,
+        loadOlder: async (beforeCommit) => {
+          const before = session.getState().nextBefore
+          await session.loadOlderHistory({ beforeCommit })
+          return before !== session.getState().nextBefore
+        },
+      } : undefined}
       isStopping={isStopping}
       inputText={inputText}
       onInputChange={setInputText}

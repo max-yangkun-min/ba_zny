@@ -64,13 +64,17 @@ def is_same_intent(actual: str, expected: str) -> bool:
 
 
 def is_same_replay_input(actual: Any, expected: Any) -> bool:
-    return _non_text_signature(actual) == _non_text_signature(expected) and is_same_intent(
+    return _non_text_signature(actual) == _non_text_signature(
+        expected
+    ) and is_same_intent(
         extract_message_text(actual),
         extract_message_text(expected),
     )
 
 
-def validate_replay_source(session_manager: SessionManager, source_session_id: str) -> None:
+def validate_replay_source(
+    session_manager: SessionManager, source_session_id: str
+) -> None:
     """能不能拿这个会话当回放素材。
 
     preview 和真正创建都走这里，所以加号菜单、``/replay/new`` 链接和 SDK
@@ -132,7 +136,7 @@ def get_next_replay_slice(
 
     following: list[dict[str, Any]] = []
     next_user_id: str | None = None
-    for entry in entries[start_index + 1:]:
+    for entry in entries[start_index + 1 :]:
         if _is_user_message(entry):
             next_user_id = str(entry.get("id") or "") or None
             break
@@ -250,10 +254,13 @@ async def run_replay_slice(
         session_manager.index.update_status(session_id, SessionStatus.COMPLETED)
         # 读-合并-写必须在一把锁里：拆成两步的话，中间那次 PATCH（用户改倍速
         # 或退出）会被这一轮的旧快照覆盖，正是这个合并要防的事。
-        next_state = session_manager.merge_replay_state(
-            session_id,
-            lambda latest: _merge_user_replay_changes(latest, next_state),
-        ) or next_state
+        next_state = (
+            session_manager.merge_replay_state(
+                session_id,
+                lambda latest: _merge_user_replay_changes(latest, next_state),
+            )
+            or next_state
+        )
         emit(
             event_handler,
             "session:updated",
@@ -261,11 +268,19 @@ async def run_replay_slice(
             loop_name="root",
             replay_state=next_state,
         )
-        emit(event_handler, "chat:end", session_id, loop_name="root", status="completed")
+        emit(
+            event_handler, "chat:end", session_id, loop_name="root", status="completed"
+        )
         return next_state
     except asyncio.CancelledError:
         session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
-        emit(event_handler, "chat:end", session_id, loop_name="root", status="interrupted")
+        emit(
+            event_handler,
+            "chat:end",
+            session_id,
+            loop_name="root",
+            status="interrupted",
+        )
         raise
 
 
@@ -302,6 +317,7 @@ def _emit_replayed_entry(
                 "loop:tool_bridge",
                 session_id,
                 loop_name=loop_name,
+                delivery_id=str(entry.get("id") or ""),
                 tool_call_id=str(data.get("tool_call_id") or ""),
                 bridge=dict(bridge),
             )
@@ -354,7 +370,10 @@ def _merge_user_replay_changes(
         if field in latest:
             merged[field] = latest[field]
     # 这一轮把录制内容放完了，引擎自己也要转自主——用户没主动退出时以它为准。
-    if next_state.get("status") == "autonomous" and latest.get("status") != "autonomous":
+    if (
+        next_state.get("status") == "autonomous"
+        and latest.get("status") != "autonomous"
+    ):
         merged["status"] = "autonomous"
         merged["autonomous_reason"] = next_state.get("autonomous_reason")
     return merged
@@ -372,7 +391,9 @@ def mark_autonomous(
     }
 
 
-def update_replay_speed(replay_state: dict[str, object], speed: int) -> dict[str, object]:
+def update_replay_speed(
+    replay_state: dict[str, object], speed: int
+) -> dict[str, object]:
     return {**replay_state, "speed": _normalize_speed(speed)}
 
 
@@ -461,9 +482,7 @@ async def _execute_recorded_tools(
                         workspace_context.tool_cwd
                         if workspace_context is not None
                         else str(
-                            session_manager.sandbox_workspace_for_session(
-                                session_id
-                            )
+                            session_manager.sandbox_workspace_for_session(session_id)
                         )
                     ),
                     workspace_root=(
@@ -491,7 +510,10 @@ async def _execute_recorded_tools(
                     mode=mode,
                 ),
             )
-            if tool_result.metadata and tool_result.metadata.get("workspace_changed") is True:
+            if (
+                tool_result.metadata
+                and tool_result.metadata.get("workspace_changed") is True
+            ):
                 emit(
                     event_handler,
                     "workspace:changed",
@@ -606,7 +628,7 @@ def _parse_arguments(value: Any) -> dict[str, Any]:
 def _chunk_text(text: str) -> list[str]:
     if len(text) <= 24:
         return [text]
-    return [text[index:index + 12] for index in range(0, len(text), 12)]
+    return [text[index : index + 12] for index in range(0, len(text), 12)]
 
 
 def _normalize_text(value: str) -> str:
@@ -620,12 +642,25 @@ def _non_text_signature(content: Any) -> tuple[str, ...]:
     for item in content:
         if not isinstance(item, dict) or item.get("type") == "text":
             continue
-        parts.append(json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        parts.append(
+            json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        )
     return tuple(parts)
 
 
 def _has_negation_mismatch(left: str, right: str) -> bool:
-    negation_prefixes = ("不要", "不能", "不许", "别", "请勿", "勿", "禁止", "不", "no", "not")
+    negation_prefixes = (
+        "不要",
+        "不能",
+        "不许",
+        "别",
+        "请勿",
+        "勿",
+        "禁止",
+        "不",
+        "no",
+        "not",
+    )
     left_negated = left.startswith(negation_prefixes)
     right_negated = right.startswith(negation_prefixes)
     return left_negated != right_negated

@@ -6,6 +6,7 @@ import {
   createInitialSessionState,
   markFailed,
   markInterrupted,
+  reconcileOptimisticUserTurns,
   upsertTurn,
   withTurns,
   type SessionState,
@@ -90,25 +91,135 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
     })
   })
 
-  it("历史首次确认用户消息时保留乐观渲染 ID", () => {
+  it("批量历史窗口不会把无身份 user 当作乐观消息确认", () => {
     let state = addUserMessage(createInitialSessionState("s1"), "你好")
-    const optimisticTurnId = state.turns[0].turn_id
 
     state = withTurns(state, [
       makeTurn({ turn_id: "u1", role: "user", sequence: 1, blocks: [textBlock("你好")] }),
     ])
 
-    expect(state.turns[0]).toMatchObject({
-      turn_id: "u1",
-      client_render_id: optimisticTurnId,
-    })
-    expect(state.messages[0]).toMatchObject({
-      entry_id: "u1",
-      render_id: optimisticTurnId,
-    })
+    expect(state.turns[0]).toMatchObject({ turn_id: "u1" })
+    expect(state.turns[0].client_render_id).toBeUndefined()
+    expect(state.messages[0].render_id).toBeUndefined()
   })
 
-  it("历史首次确认只把乐观渲染 ID 分配给新增用户消息", () => {
+  it("批量历史窗口按 request identity 精确确认乐观消息", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "你好")
+    const optimisticTurnId = state.turns[0].turn_id
+    const clientRequestId = optimisticTurnId.slice("local-user-".length)
+
+    state = withTurns(state, [
+      makeTurn({
+        turn_id: "u1",
+        role: "user",
+        sequence: 1,
+        blocks: [textBlock("你好")],
+        client_request_id: clientRequestId,
+      }),
+    ])
+
+    expect(state.turns).toEqual([
+      expect.objectContaining({
+        turn_id: "u1",
+        client_render_id: optimisticTurnId,
+        client_request_id: clientRequestId,
+      }),
+    ])
+  })
+
+  it("AskUser answer marker 也按 request identity 精确确认", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "选择 A", "answer-request")
+
+    state = withTurns(state, [
+      makeTurn({
+        turn_id: "answer-entry",
+        role: "assistant",
+        sequence: 1,
+        blocks: [
+          {
+            type: "ask_user_answer",
+            content: { answer: "选择 A" },
+            tool_call_id: "ask-1",
+          },
+        ],
+        client_request_id: "answer-request",
+      }),
+    ])
+
+    expect(state.turns).toEqual([
+      expect.objectContaining({
+        turn_id: "answer-entry",
+        client_render_id: "local-user-answer-request",
+      }),
+    ])
+  })
+
+  it("live AskUser answer marker 原子替换乐观消息", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "选择 A", "answer-request")
+
+    state = upsertTurn(
+      state,
+      makeTurn({
+        turn_id: "answer-entry",
+        role: "assistant",
+        sequence: 1,
+        blocks: [
+          {
+            type: "ask_user_answer",
+            content: {
+              tool_call_id: "ask-1",
+              selections: { 0: [0] },
+              custom: {},
+              answer: "选择 A",
+            },
+            tool_call_id: "ask-1",
+          },
+        ],
+        client_request_id: "answer-request",
+      }),
+    )
+
+    expect(state.turns).toEqual([
+      expect.objectContaining({
+        turn_id: "answer-entry",
+        client_render_id: "local-user-answer-request",
+      }),
+    ])
+    expect(state.messages).toEqual([
+      expect.objectContaining({
+        role: "user",
+        content: "选择 A",
+        render_id: "local-user-answer-request",
+      }),
+    ])
+  })
+
+  it("首次由 patch 到达的 AskUser answer marker 也替换乐观消息", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "选择 A", "answer-request")
+    const marker = makeTurn({
+      turn_id: "answer-entry",
+      role: "assistant",
+      blocks: [
+        {
+          type: "ask_user_answer",
+          content: { answer: "选择 A" },
+          tool_call_id: "ask-1",
+        },
+      ],
+      client_request_id: "answer-request",
+    })
+
+    state = applyTurnPatch(state, makePatch(marker, 2))
+
+    expect(state.turns).toEqual([
+      expect.objectContaining({
+        turn_id: "answer-entry",
+        client_render_id: "local-user-answer-request",
+      }),
+    ])
+  })
+
+  it("批量历史窗口不会按位置把乐观渲染 ID 分配给新增用户消息", () => {
     const oldUserTurn = makeTurn({
       turn_id: "u-old",
       role: "user",
@@ -117,7 +228,6 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
     })
     let state = stateWith([oldUserTurn])
     state = addUserMessage(state, "新消息")
-    const optimisticTurnId = state.turns.at(-1)?.turn_id
 
     state = withTurns(state, [
       oldUserTurn,
@@ -131,10 +241,8 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
 
     expect(state.messages[0]).toMatchObject({ entry_id: "u-old" })
     expect(state.messages[0].render_id).toBeUndefined()
-    expect(state.messages[1]).toMatchObject({
-      entry_id: "u-new",
-      render_id: optimisticTurnId,
-    })
+    expect(state.messages[1]).toMatchObject({ entry_id: "u-new" })
+    expect(state.messages[1].render_id).toBeUndefined()
   })
 
   it("服务端 assistant turn 不清理乐观 user turn", () => {
@@ -145,6 +253,107 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
     )
     expect(state.turns).toHaveLength(2)
     expect(state.messages.map((m) => m.role)).toEqual(["user", "assistant"])
+  })
+
+  it("多个乐观 user turn 会被 live real turn 逐个认领", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "第一条")
+    const firstOptimisticId = state.turns[0].turn_id
+    state = addUserMessage(state, "第二条")
+    const secondOptimisticId = state.turns[1].turn_id
+
+    state = upsertTurn(
+      state,
+      makeTurn({
+        turn_id: "u1",
+        role: "user",
+        sequence: 1,
+        blocks: [textBlock("第一条")],
+      }),
+    )
+    expect(state.turns.map((turn) => turn.turn_id)).toEqual(["u1", secondOptimisticId])
+    expect(state.turns[0].client_render_id).toBe(firstOptimisticId)
+
+    state = upsertTurn(
+      state,
+      makeTurn({
+        turn_id: "u2",
+        role: "user",
+        sequence: 2,
+        blocks: [textBlock("第二条")],
+      }),
+    )
+    expect(state.turns.map((turn) => turn.turn_id)).toEqual(["u1", "u2"])
+    expect(state.turns[1].client_render_id).toBe(secondOptimisticId)
+  })
+
+  it("带外部 request identity 的 live user 不会认领本地乐观消息", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "本地消息", "local-request")
+
+    state = upsertTurn(
+      state,
+      makeTurn({
+        turn_id: "foreign-user",
+        role: "user",
+        sequence: 1,
+        blocks: [textBlock("其它客户端")],
+        client_request_id: "foreign-request",
+      }),
+    )
+
+    expect(state.turns.map((turn) => turn.turn_id)).toEqual([
+      "local-user-local-request",
+      "foreign-user",
+    ])
+    expect(state.turns[1].client_render_id).toBeUndefined()
+  })
+
+  it("exact 与旧服务端 fallback 混合时每个乐观消息只认领一次", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "第一条", "request-a")
+    state = addUserMessage(state, "第二条", "request-b")
+
+    const reconciled = reconcileOptimisticUserTurns(state.turns, [
+      makeTurn({
+        turn_id: "exact-a",
+        role: "user",
+        sequence: 1,
+        client_request_id: "request-a",
+      }),
+      makeTurn({ turn_id: "legacy-b", role: "user", sequence: 2 }),
+    ])
+
+    expect(reconciled).toEqual([
+      expect.objectContaining({
+        turn_id: "exact-a",
+        client_render_id: "local-user-request-a",
+      }),
+      expect.objectContaining({
+        turn_id: "legacy-b",
+        client_render_id: "local-user-request-b",
+      }),
+    ])
+  })
+
+  it("首次通过 patch 到达的 real user turn 也会认领乐观 turn", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "你好")
+    const optimisticTurnId = state.turns[0].turn_id
+    state = applyTurnPatch(
+      state,
+      makePatch(
+        makeTurn({
+          turn_id: "u1",
+          role: "user",
+          blocks: [textBlock("你好")],
+        }),
+        10,
+      ),
+    )
+
+    expect(state.turns).toHaveLength(1)
+    expect(state.turns[0]).toMatchObject({
+      turn_id: "u1",
+      client_render_id: optimisticTurnId,
+      sequence: 10,
+    })
   })
 
   it("upsertTurn 按 turn_id 原地替换已有 turn", () => {

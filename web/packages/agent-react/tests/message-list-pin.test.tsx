@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@blade-hq/agent-client"
 import { act, fireEvent, render } from "@testing-library/react"
+import { useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { MessageList } from "../src/components/MessageList"
 
@@ -44,6 +45,174 @@ describe("SDK MessageList 新发言顶置", () => {
       <MessageList sessionId="streaming-status" messages={messages} isStreaming={false} />,
     )
     expect(view.queryByRole("status")).toBeNull()
+  })
+
+  it("历史 sentinel 进入视口时只触发一次 older 请求", async () => {
+    let callback: IntersectionObserverCallback | null = null
+    class FakeIntersectionObserver {
+      constructor(next: IntersectionObserverCallback) { callback = next }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return [] }
+      root = null
+      rootMargin = ""
+      thresholds = []
+    }
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver)
+    let resolve!: (advanced: boolean) => void
+    const pending = new Promise<boolean>((done) => { resolve = done })
+    const loadOlder = vi.fn((beforeCommit?: () => void) => {
+      beforeCommit?.()
+      return pending
+    })
+    const view = render(
+      <MessageList
+        sessionId="paged"
+        messages={[message("assistant", "recent", "最近消息")]}
+        isStreaming={false}
+        historyPaging={{ hasOlder: true, loading: false, loadOlder }}
+      />,
+    )
+    const sentinel = view.container.querySelector("[data-history-sentinel]")
+    expect(sentinel).not.toBeNull()
+
+    act(() => {
+      callback?.([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
+      callback?.([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
+    })
+    expect(loadOlder).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolve(true)
+      await pending
+      vi.runAllTimers()
+    })
+  })
+
+  it("游标前进但页面无可见行时仍继续加载，并在提交布局后恢复锚点", async () => {
+    let callback: IntersectionObserverCallback | null = null
+    class FakeIntersectionObserver {
+      constructor(next: IntersectionObserverCallback) { callback = next }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return [] }
+      root = null
+      rootMargin = ""
+      thresholds = []
+    }
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver)
+
+    let layoutHeight = 100
+    let committedPages = 0
+    const fetchOlder = vi.fn()
+    const loadOlder = vi.fn(async (beforeCommit?: () => void) => {
+      if (committedPages >= 2) return false
+      fetchOlder()
+      beforeCommit?.()
+      committedPages += 1
+      // 第一页模拟只有 child/hidden turns：cursor 前进但 DOM 高度不变。
+      if (committedPages === 2) layoutHeight += 100
+      return true
+    })
+    function Harness() {
+      const [page, setPage] = useState(0)
+      const load = async (beforeCommit?: () => void) => {
+        const advanced = await loadOlder(beforeCommit)
+        setPage((current) => current + 1)
+        return advanced
+      }
+      return (
+        <MessageList
+          sessionId="underfilled"
+          messages={[
+            ...Array.from({ length: Math.max(0, page - 1) }, (_, index) =>
+              message("user", `older-${index}`, `更早 ${index}`),
+            ),
+            message("assistant", "recent-anchor", "最近消息"),
+          ]}
+          isStreaming={false}
+          historyPaging={{ hasOlder: page < 2, loading: false, loadOlder: load }}
+        />
+      )
+    }
+    const view = render(<Harness />)
+    const content = view.container.querySelector(".blade-chat-messages-scroll") as HTMLElement
+    const scroller = content.parentElement as HTMLElement
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, get: () => 500 },
+      scrollHeight: { configurable: true, get: () => layoutHeight },
+      scrollTop: { configurable: true, writable: true, value: 0 },
+    })
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const entryId = this.dataset.entryId
+      const top = entryId === "recent-anchor" ? 20 + committedPages * 100 : 0
+      return {
+        x: 0,
+        y: top,
+        top,
+        right: 100,
+        bottom: top + 20,
+        left: 0,
+        width: 100,
+        height: 20,
+        toJSON: () => ({}),
+      }
+    })
+
+    await act(async () => {
+      callback?.(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      await vi.runAllTimersAsync()
+    })
+
+    expect(fetchOlder).toHaveBeenCalledTimes(2)
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(100)
+  })
+
+  it("游标未前进时停止自动补页，避免失败后无限重试", async () => {
+    let callback: IntersectionObserverCallback | null = null
+    class FakeIntersectionObserver {
+      constructor(next: IntersectionObserverCallback) { callback = next }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return [] }
+      root = null
+      rootMargin = ""
+      thresholds = []
+    }
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver)
+    const loadOlder = vi.fn(async () => false)
+    const view = render(
+      <MessageList
+        sessionId="failed-page"
+        messages={[message("assistant", "recent", "最近消息")]}
+        isStreaming={false}
+        historyPaging={{ hasOlder: true, loading: false, loadOlder }}
+      />,
+    )
+    const content = view.container.querySelector(".blade-chat-messages-scroll") as HTMLElement
+    const scroller = content.parentElement as HTMLElement
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 500 },
+      scrollHeight: { configurable: true, value: 100 },
+    })
+
+    await act(async () => {
+      callback?.(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      await vi.runAllTimersAsync()
+    })
+
+    expect(loadOlder).toHaveBeenCalledTimes(1)
   })
 
   it("题卡回答的乐观用户消息到达时补足空白并放到视口顶部", () => {

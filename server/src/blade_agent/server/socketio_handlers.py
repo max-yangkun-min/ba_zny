@@ -1091,6 +1091,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if payload is None:
             return
         sid_val, msg = payload.session_id, payload.message
+        client_request_id = payload.client_request_id
         if not isinstance(sid_val, str) or not await _require_session_owner(sio, sid, sid_val):
             await sio.emit("system:error", {"message": "Access denied", "session_id": sid_val}, to=sid)
             return
@@ -1160,7 +1161,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 "chat:append downgraded to chat:send for session %s (no active chat)",
                 sid_val,
             )
-            await chat_send(sid, {"session_id": sid_val, "message": msg})
+            await chat_send(
+                sid,
+                {
+                    "session_id": sid_val,
+                    "message": msg,
+                    **({"client_request_id": client_request_id} if client_request_id else {}),
+                },
+            )
             return
         append_pending_user_message(sid_val, msg)
         await sio.emit("chat:append:ack", {"session_id": sid_val}, to=sid)

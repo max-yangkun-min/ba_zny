@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { BladeApiError } from "@blade-hq/agent-client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -9,10 +10,15 @@ const getSessionTurns = vi.fn()
 vi.mock("../src/agent/api/sessions", () => ({
   getSession: (...args: unknown[]) => getSession(...args),
   getSessionTasks: (...args: unknown[]) => getSessionTasks(...args),
-  getSessionTurns: (...args: unknown[]) => getSessionTurns(...args),
+  getSessionTurnsPage: (...args: unknown[]) =>
+    Promise.resolve(getSessionTurns(...args)).then((result) =>
+      Array.isArray(result)
+        ? { turns: result, nextBefore: null, currentMode: "executing" }
+        : result,
+    ),
 }))
 
-const { sessionHistoryQueryKey, useSessionStore } = await import(
+const { recordLiveTurnRevision, sessionHistoryQueryKey, useSessionStore } = await import(
   "../src/agent/stores/session-store"
 )
 const { useChatStore } = await import("../src/agent/stores/chat-store")
@@ -154,6 +160,142 @@ describe("打开历史会话时的加载态", () => {
     expect(
       queryClient()?.getQueryCache().findAll({ queryKey: sessionHistoryQueryKey(SESSION_ID) }),
     ).toHaveLength(0)
+  })
+
+  it("recent page 安装后按稳定游标向前加载", async () => {
+    getSessionTurns.mockResolvedValueOnce({
+      turns: [
+        { ...turnFixture("turn-3"), sequence: 3 },
+        { ...turnFixture("turn-4"), sequence: 4 },
+      ],
+      nextBefore: "turn-3",
+      currentMode: "planning",
+    })
+    useSessionStore.getState().setActiveSession(SESSION_ID)
+    await vi.waitFor(() => {
+      expect(useChatStore.getState().turns[SESSION_ID]).toHaveLength(2)
+    })
+    expect(useSessionStore.getState().modes[SESSION_ID]).toBe("planning")
+
+    getSessionTurns.mockResolvedValueOnce({
+      turns: [
+        { ...turnFixture("turn-1"), sequence: 1 },
+        { ...turnFixture("turn-2"), sequence: 2 },
+      ],
+      nextBefore: null,
+      currentMode: "planning",
+    })
+    const beforeCommit = vi.fn()
+    await useSessionStore.getState().loadOlderHistory(SESSION_ID, { beforeCommit })
+
+    expect(beforeCommit).toHaveBeenCalledOnce()
+    expect(getSessionTurns).toHaveBeenLastCalledWith(SESSION_ID, { before: "turn-3" })
+    expect(useChatStore.getState().turns[SESSION_ID]?.map((turn) => turn.turn_id)).toEqual([
+      "turn-1", "turn-2", "turn-3", "turn-4",
+    ])
+    expect(useSessionStore.getState().historyNextBefore[SESSION_ID]).toBeNull()
+  })
+
+  it("后发权威刷新失败时保留前一个成功窗口", async () => {
+    getSessionTurns.mockResolvedValueOnce([turnFixture("initial")])
+    useSessionStore.getState().setActiveSession(SESSION_ID)
+    await vi.waitFor(() => {
+      expect(useChatStore.getState().turns[SESSION_ID]?.[0]?.turn_id).toBe("initial")
+    })
+
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    const firstRefresh = useSessionStore.getState().refreshSessionHistory(SESSION_ID, async () => ({
+      page: await first.promise as never,
+      tasks: null,
+    }))
+    const secondRefresh = useSessionStore.getState().refreshSessionHistory(SESSION_ID, async () => ({
+      page: await second.promise as never,
+      tasks: null,
+    }))
+    first.resolve({ turns: [turnFixture("first-success")], nextBefore: null, currentMode: "executing" })
+    await firstRefresh
+    second.reject(new Error("later failed"))
+    await expect(secondRefresh).rejects.toThrow("later failed")
+
+    expect(useChatStore.getState().turns[SESSION_ID]?.[0]?.turn_id).toBe("first-success")
+  })
+
+  it("排队等待期间到达的 live turn 不会被旧快照覆盖", async () => {
+    getSessionTurns.mockResolvedValueOnce([turnFixture("initial")])
+    useSessionStore.getState().setActiveSession(SESSION_ID)
+    await vi.waitFor(() => {
+      expect(useChatStore.getState().turns[SESSION_ID]?.[0]?.turn_id).toBe("initial")
+    })
+
+    const blocker = deferred<unknown>()
+    const staleSnapshot = deferred<unknown>()
+    const firstRefresh = useSessionStore.getState().refreshSessionHistory(SESSION_ID, async () => ({
+      page: await blocker.promise as never,
+      tasks: null,
+    }))
+    const secondRefresh = useSessionStore.getState().refreshSessionHistory(SESSION_ID, async () => ({
+      page: await staleSnapshot.promise as never,
+      tasks: null,
+    }))
+    const live = { ...turnFixture("live-turn"), sequence: 20, status: "completed" }
+    recordLiveTurnRevision(SESSION_ID, "live-turn")
+    useChatStore.getState().upsertTurn(SESSION_ID, live as never)
+
+    blocker.resolve({ turns: [], nextBefore: null, currentMode: "executing" })
+    await firstRefresh
+    staleSnapshot.resolve({
+      turns: [{ ...turnFixture("live-turn"), sequence: 10, status: "streaming" }],
+      nextBefore: null,
+      currentMode: "executing",
+    })
+    await secondRefresh
+
+    expect(useChatStore.getState().turns[SESSION_ID]?.[0]).toMatchObject({
+      turn_id: "live-turn",
+      status: "completed",
+    })
+  })
+
+  it("reset 后旧身份的在途历史不能重新写回", async () => {
+    const stale = deferred<unknown[]>()
+    getSessionTurns.mockReturnValue(stale.promise)
+    useSessionStore.getState().setActiveSession(SESSION_ID)
+
+    useSessionStore.getState().reset()
+    stale.resolve([turnFixture("old-user-turn")])
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(useChatStore.getState().turns[SESSION_ID]).toBeUndefined()
+    expect(useSessionStore.getState().activeSessionId).toBeNull()
+  })
+
+  it("游标失效后清空旧窗口并恢复最新权威页", async () => {
+    getSessionTurns
+      .mockResolvedValueOnce({
+        turns: [turnFixture("old-window")],
+        nextBefore: "old-window",
+        currentMode: "executing",
+      })
+      .mockRejectedValueOnce(
+        new BladeApiError(new Response(null, { status: 409 }), "cursor_invalid"),
+      )
+      .mockResolvedValueOnce({
+        turns: [turnFixture("latest-window")],
+        nextBefore: null,
+        currentMode: "executing",
+      })
+    useSessionStore.getState().setActiveSession(SESSION_ID)
+    await vi.waitFor(() => {
+      expect(useSessionStore.getState().historyNextBefore[SESSION_ID]).toBe("old-window")
+    })
+
+    await useSessionStore.getState().loadOlderHistory(SESSION_ID)
+    await vi.waitFor(() => {
+      expect(useChatStore.getState().turns[SESSION_ID]?.[0]?.turn_id).toBe("latest-window")
+    })
+    expect(useSessionStore.getState().historyNextBefore[SESSION_ID]).toBeNull()
   })
 })
 

@@ -1,9 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query"
+import { BladeApiError, prependOlder, replaceWindow } from "@blade-hq/agent-client"
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { setSessionWorkspaceRootAccessor } from "../lib/session-workspace-root"
-import type { ContentBlock, TurnProjection } from "../schemas/projection"
+import type { TurnProjection } from "../schemas/projection"
 import type { ModeId, SessionInfo, SessionStatus } from "../schemas/session"
 import type { Task } from "../schemas/task"
 import { setChatStoreSessionAccessor, useChatStore } from "./chat-store"
@@ -25,6 +26,10 @@ interface SessionState extends ClientAwareState {
   modes: Record<string, SessionMode>
   rewindDrafts: Record<string, string>
   errorMessages: Record<string, string>
+  historyNextBefore: Record<string, string | null>
+  historyLoadingOlder: Record<string, boolean>
+  /** Increments after an authoritative history window is committed. */
+  historyWindowRevision: Record<string, number>
   /** Session IDs that were just created and haven't had their first history load yet */
   _freshSessions: Set<string>
 
@@ -39,8 +44,14 @@ interface SessionState extends ClientAwareState {
   /** 本地刚创建、还没有历史可等的会话；从服务端读到的既有会话不算。 */
   isFreshSession: (sessionId: string) => boolean
   setActiveSession: (id: string) => void
+  /** 终态或重连后的权威窗口修复；与其它修复串行，后发失败不淘汰旧成功。 */
+  refreshSessionHistory: (
+    id: string,
+    loadPage?: () => Promise<SessionHistoryData>,
+  ) => Promise<void>
   /** 历史被 rewind / checkout 改写后重新加载：作废在途的旧结果，强制重新请求。 */
-  reloadSessionHistory: (id: string) => void
+  reloadSessionHistory: (id: string) => Promise<void>
+  loadOlderHistory: (id: string, options?: { beforeCommit?: () => void }) => Promise<boolean>
   clearActiveSession: () => void
   deleteSession: (id: string, options?: { deleteWorkspace?: boolean }) => Promise<void>
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
@@ -92,6 +103,12 @@ export function sessionHistoryQueryKey(sessionId: string) {
  * 消息，必须作废并重新请求。世代在发起时同步取，与请求返回的先后无关。
  */
 const historyGenerations = new Map<string, number>()
+const historyLiveRevision = new Map<string, number>()
+const historyLiveRevisions = new Map<string, Map<string, number>>()
+const historyModeRevision = new Map<string, number>()
+const olderHistoryGenerations = new Map<string, number>()
+const olderHistoryRequests = new Map<string, Promise<boolean>>()
+const historyReplaceQueues = new Map<string, Promise<void>>()
 let sessionListGeneration = 0
 // 只有成功提交的更新世代才能淘汰更旧响应；后发请求失败时，旧成功结果仍可落地。
 let committedSessionListGeneration = 0
@@ -107,8 +124,26 @@ function advanceHistoryGeneration(sessionId: string): number {
   return generation
 }
 
+function invalidateOlderHistory(sessionId: string) {
+  olderHistoryGenerations.set(
+    sessionId,
+    (olderHistoryGenerations.get(sessionId) ?? 0) + 1,
+  )
+  olderHistoryRequests.delete(sessionId)
+}
+
+function invalidateSessionHistory(sessionId: string) {
+  advanceHistoryGeneration(sessionId)
+  historyLiveRevision.delete(sessionId)
+  historyLiveRevisions.delete(sessionId)
+  historyModeRevision.delete(sessionId)
+  invalidateOlderHistory(sessionId)
+  // 新身份/新 timeline 不能排在旧身份尚未结束的网络请求后面。
+  historyReplaceQueues.delete(sessionId)
+}
+
 interface SessionHistoryData {
-  turns: TurnProjection[]
+  page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
   /** 任务是附带拉的，失败不影响消息展示。 */
   tasks: Task[] | null
 }
@@ -129,14 +164,17 @@ async function loadSessionHistory(
   get: () => SessionState,
   sessionId: string,
   generation: number,
+  loadPage?: () => Promise<SessionHistoryData>,
+  liveRevisionAtStart = historyLiveRevision.get(sessionId) ?? 0,
+  modeRevisionAtStart = historyModeRevision.get(sessionId) ?? 0,
 ): Promise<void> {
-  const load = async (): Promise<SessionHistoryData> => {
-    const [turns, tasks] = await Promise.all([
-      sessionsApi.getSessionTurns(sessionId),
+  const load = loadPage ?? (async (): Promise<SessionHistoryData> => {
+    const [page, tasks] = await Promise.all([
+      sessionsApi.getSessionTurnsPage(sessionId),
       sessionsApi.getSessionTasks(sessionId).catch(() => null),
     ])
-    return { turns, tasks }
-  }
+    return { page, tasks }
+  })
   const queryClient = getQueryClient()
   const history = queryClient
     ? await queryClient.fetchQuery({
@@ -147,7 +185,84 @@ async function loadSessionHistory(
     : await load()
   // 历史在加载期间被改写（rewind / checkout），这份结果已经过期
   if (currentHistoryGeneration(sessionId) !== generation) return
-  applySessionHistory(set, get, sessionId, history)
+  applySessionHistory(
+    set,
+    get,
+    sessionId,
+    history,
+    liveRevisionAtStart,
+    modeRevisionAtStart,
+  )
+}
+
+export function recordLiveTurnRevision(sessionId: string, turnId: string) {
+  const revision = (historyLiveRevision.get(sessionId) ?? 0) + 1
+  historyLiveRevision.set(sessionId, revision)
+  let revisions = historyLiveRevisions.get(sessionId)
+  if (!revisions) {
+    revisions = new Map()
+    historyLiveRevisions.set(sessionId, revisions)
+  }
+  revisions.set(turnId, revision)
+}
+
+function queueHistoryReplace(
+  set: SessionSet,
+  get: () => SessionState,
+  sessionId: string,
+  generation: number,
+  loadPage?: () => Promise<SessionHistoryData>,
+): Promise<void> {
+  // 请求在队列外即可启动；freshness 边界也必须在此同步采样，不能等前序
+  // replace 结束后才采样，否则排队期间的 live update 会被旧 snapshot 覆盖。
+  const liveRevisionAtStart = historyLiveRevision.get(sessionId) ?? 0
+  const modeRevisionAtStart = historyModeRevision.get(sessionId) ?? 0
+  const operation = async () => {
+    if (currentHistoryGeneration(sessionId) !== generation) return
+    // The cursor belongs to the currently visible authoritative window.
+    // Release any older-page ownership when this replacement actually starts,
+    // then restore that window's cursor if the replacement fails. Sampling at
+    // operation time matters for queued repairs: an earlier repair may have
+    // committed a newer cursor while this one was waiting.
+    invalidateOlderHistory(sessionId)
+    const previousNextBefore = get().historyNextBefore[sessionId] ?? null
+    set((state) => ({
+      historyNextBefore: { ...state.historyNextBefore, [sessionId]: null },
+      historyLoadingOlder: { ...state.historyLoadingOlder, [sessionId]: false },
+    }))
+    try {
+      await loadSessionHistory(
+        set,
+        get,
+        sessionId,
+        generation,
+        loadPage,
+        liveRevisionAtStart,
+        modeRevisionAtStart,
+      )
+    } catch (error) {
+      if (currentHistoryGeneration(sessionId) === generation) {
+        set((state) => ({
+          historyNextBefore: {
+            ...state.historyNextBefore,
+            [sessionId]: previousNextBefore,
+          },
+          historyLoadingOlder: { ...state.historyLoadingOlder, [sessionId]: false },
+        }))
+      }
+      throw error
+    }
+  }
+  const previous = historyReplaceQueues.get(sessionId)
+  // 没有前序任务时同步进入 fetch，保持加载态与请求去重在调用返回前可见。
+  const run = previous ? previous.catch(() => undefined).then(operation) : operation()
+  const tracked = run.finally(() => {
+    if (historyReplaceQueues.get(sessionId) === tracked) {
+      historyReplaceQueues.delete(sessionId)
+    }
+  })
+  historyReplaceQueues.set(sessionId, tracked)
+  return tracked
 }
 
 function startHistoryLoad(
@@ -156,7 +271,7 @@ function startHistoryLoad(
   sessionId: string,
   generation: number,
 ): void {
-  loadSessionHistory(set, get, sessionId, generation).catch((error) => {
+  void queueHistoryReplace(set, get, sessionId, generation).catch((error) => {
     if (isSessionAccessRevoked(error)) {
       handleUnreadableSession(set, get, sessionId)
       return
@@ -170,10 +285,15 @@ function startHistoryLoad(
  * 还停留在旧值（running / waiting_for_input 混乱），最小会话也可能缺少记忆配置。
  * 异步详情只刷新激活所需字段；记忆只补缺失值，避免旧请求覆盖刚完成的保存。
  */
-function refreshSessionDetail(set: SessionSet, sessionId: string): void {
-  sessionsApi
-    .getSession(sessionId)
+function refreshSessionDetail(
+  set: SessionSet,
+  sessionId: string,
+  generation = currentHistoryGeneration(sessionId),
+): void {
+  void Promise.resolve()
+    .then(() => sessionsApi.getSession(sessionId))
     .then((detail) => {
+      if (currentHistoryGeneration(sessionId) !== generation) return
       set((state) => ({
         sessions: state.sessions.some((s) => s.id === sessionId)
           ? state.sessions.map((s) =>
@@ -197,6 +317,9 @@ function refreshSessionDetail(set: SessionSet, sessionId: string): void {
 }
 
 function isSessionAccessRevoked(error: unknown) {
+  if (error instanceof BladeApiError) {
+    return error.status === 403 || error.status === 404
+  }
   if (error instanceof Error) {
     const msg = error.message
     return msg.includes("API 403") || msg.includes("API 404")
@@ -214,12 +337,19 @@ function pruneSessionState(state: SessionState, sessionId: string) {
   nextFresh.delete(sessionId)
   const { [sessionId]: _mode, ...modes } = state.modes
   const { [sessionId]: _rewindDraft, ...rewindDrafts } = state.rewindDrafts
+  const { [sessionId]: _nextBefore, ...historyNextBefore } = state.historyNextBefore
+  const { [sessionId]: _loadingOlder, ...historyLoadingOlder } = state.historyLoadingOlder
+  const { [sessionId]: _windowRevision, ...historyWindowRevision } =
+    state.historyWindowRevision
 
   return {
     sessions: state.sessions.filter((session) => session.id !== sessionId),
     activeSessionId: state.activeSessionId === sessionId ? null : state.activeSessionId,
     modes,
     rewindDrafts,
+    historyNextBefore,
+    historyLoadingOlder,
+    historyWindowRevision,
     _freshSessions: nextFresh,
   }
 }
@@ -241,6 +371,7 @@ function handleUnreadableSession(
   sessionId: string,
 ) {
   const wasActive = get().activeSessionId === sessionId
+  invalidateSessionHistory(sessionId)
   removeSessionArtifacts(sessionId)
   set((state) => pruneSessionState(state, sessionId))
   if (wasActive) {
@@ -252,18 +383,6 @@ function handleUnreadableSession(
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-function extractModeFromBlocks(blocks: ContentBlock[]): SessionMode | null {
-  const modeBlock = blocks.find((block) => block.type === "mode_change")
-  if (
-    modeBlock &&
-    isPlainRecord(modeBlock.content) &&
-    (modeBlock.content.to === "planning" || modeBlock.content.to === "executing")
-  ) {
-    return modeBlock.content.to
-  }
-  return null
 }
 
 function toSelectionMap(value: unknown): Record<number, number[]> {
@@ -316,23 +435,45 @@ function applySessionHistory(
   ) => void,
   get: () => SessionState,
   sessionId: string,
-  { turns, tasks }: SessionHistoryData,
+  { page, tasks }: SessionHistoryData,
+  liveRevisionAtStart: number,
+  modeRevisionAtStart: number,
 ) {
+  // The cursor belongs to this authoritative window. Any older-page request
+  // started against the replaced window must neither commit nor keep owning
+  // the dedupe lane after this synchronous commit boundary.
+  invalidateOlderHistory(sessionId)
+  const turns = replaceWindow(
+    useChatStore.getState().turns[sessionId] ?? [],
+    page.turns,
+    liveRevisionAtStart,
+    {
+      current: historyLiveRevision.get(sessionId) ?? 0,
+      byTurnId: historyLiveRevisions.get(sessionId) ?? new Map(),
+    },
+  )
   if (tasks) useTaskStore.getState().setTasks(sessionId, tasks)
   useChatStore.getState().setAskAnswers(sessionId, extractAskAnswers(turns))
 
-  let inferredMode: SessionMode = DEFAULT_SESSION_MODE
-  for (const turn of turns) {
-    const nextMode = extractModeFromBlocks(turn.blocks)
-    if (nextMode) {
-      inferredMode = nextMode
-    }
-  }
   set((state) => {
-    if (state.modes[sessionId] == null) {
-      return { modes: { ...state.modes, [sessionId]: inferredMode } }
+    const modeUnchanged = (historyModeRevision.get(sessionId) ?? 0) === modeRevisionAtStart
+    return {
+      modes: modeUnchanged
+        ? { ...state.modes, [sessionId]: page.currentMode }
+        : state.modes,
+      historyNextBefore: {
+        ...state.historyNextBefore,
+        [sessionId]: page.nextBefore,
+      },
+      historyLoadingOlder: {
+        ...state.historyLoadingOlder,
+        [sessionId]: false,
+      },
+      historyWindowRevision: {
+        ...state.historyWindowRevision,
+        [sessionId]: (state.historyWindowRevision[sessionId] ?? 0) + 1,
+      },
     }
-    return state
   })
 
   // 刚创建的会话：本地乐观消息才是对的，空历史不能覆盖它，否则 create 到
@@ -370,6 +511,8 @@ function registerCreatedSessionState(
   set((state) => ({
     sessions: [session, ...state.sessions.filter((item) => item.id !== session.id)],
     modes: { ...state.modes, [session.id]: state.modes[session.id] ?? mode },
+    historyNextBefore: { ...state.historyNextBefore, [session.id]: null },
+    historyLoadingOlder: { ...state.historyLoadingOlder, [session.id]: false },
     _freshSessions: fresh
       ? new Set(state._freshSessions).add(session.id)
       : new Set([...state._freshSessions].filter((id) => id !== session.id)),
@@ -417,6 +560,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   modes: {},
   rewindDrafts: {},
   errorMessages: {},
+  historyNextBefore: {},
+  historyLoadingOlder: {},
+  historyWindowRevision: {},
   _freshSessions: new Set(),
 
   fetchAllSessions: async () => {
@@ -475,6 +621,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       const activeSessionId = currentState.activeSessionId
 
       for (const sessionId of removedSessionIds) {
+        invalidateSessionHistory(sessionId)
         removeSessionArtifacts(sessionId)
       }
 
@@ -560,15 +707,98 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   isFreshSession: (sessionId) => get()._freshSessions.has(sessionId),
 
   setActiveSession: (id) => {
-    set({ activeSessionId: id })
+    const switching = get().activeSessionId !== id
+    const generation = currentHistoryGeneration(id)
+    set((state) => ({
+      activeSessionId: id,
+      ...(switching
+        ? {
+            historyNextBefore: { ...state.historyNextBefore, [id]: null },
+            historyLoadingOlder: { ...state.historyLoadingOlder, [id]: false },
+          }
+        : {}),
+    }))
     onSessionChange?.(id)
-    refreshSessionDetail(set, id)
-    startHistoryLoad(set, get, id, currentHistoryGeneration(id))
+    refreshSessionDetail(set, id, generation)
+    startHistoryLoad(set, get, id, generation)
+  },
+
+  refreshSessionHistory: (id, loadPage) => {
+    const generation = currentHistoryGeneration(id)
+    refreshSessionDetail(set, id, generation)
+    return queueHistoryReplace(set, get, id, generation, loadPage)
   },
 
   reloadSessionHistory: (id) => {
-    refreshSessionDetail(set, id)
-    startHistoryLoad(set, get, id, advanceHistoryGeneration(id))
+    invalidateSessionHistory(id)
+    const generation = currentHistoryGeneration(id)
+    set((state) => ({
+      historyNextBefore: { ...state.historyNextBefore, [id]: null },
+      historyLoadingOlder: { ...state.historyLoadingOlder, [id]: false },
+    }))
+    refreshSessionDetail(set, id, generation)
+    return queueHistoryReplace(set, get, id, generation).catch((error) => {
+      if (isSessionAccessRevoked(error)) {
+        handleUnreadableSession(set, get, id)
+        return
+      }
+      console.error("Failed to reload session history", error)
+    })
+  },
+
+  loadOlderHistory: (id, options = {}) => {
+    const existing = olderHistoryRequests.get(id)
+    if (existing) return existing
+    const before = get().historyNextBefore[id]
+    if (!before) return Promise.resolve(false)
+    const generation = currentHistoryGeneration(id)
+    const olderGeneration = olderHistoryGenerations.get(id) ?? 0
+    set((state) => ({
+      historyLoadingOlder: { ...state.historyLoadingOlder, [id]: true },
+    }))
+    const request = sessionsApi
+      .getSessionTurnsPage(id, { before })
+      .then((page) => {
+        if (
+          currentHistoryGeneration(id) !== generation ||
+          (olderHistoryGenerations.get(id) ?? 0) !== olderGeneration ||
+          get().historyNextBefore[id] !== before
+        ) return false
+        options.beforeCommit?.()
+        const turns = prependOlder(useChatStore.getState().turns[id] ?? [], page.turns)
+        useChatStore.getState().setTurns(id, turns)
+        useChatStore.getState().setAskAnswers(id, extractAskAnswers(turns))
+        set((state) => ({
+          historyNextBefore: { ...state.historyNextBefore, [id]: page.nextBefore },
+          historyLoadingOlder: { ...state.historyLoadingOlder, [id]: false },
+        }))
+        return page.nextBefore !== before
+      })
+      .catch((error) => {
+        if (
+          !(error instanceof BladeApiError) ||
+          error.status !== 409 ||
+          currentHistoryGeneration(id) !== generation ||
+          (olderHistoryGenerations.get(id) ?? 0) !== olderGeneration ||
+          get().historyNextBefore[id] !== before
+        ) return false
+        invalidateSessionHistory(id)
+        set((state) => ({
+          historyNextBefore: { ...state.historyNextBefore, [id]: null },
+          historyLoadingOlder: { ...state.historyLoadingOlder, [id]: false },
+        }))
+        void queueHistoryReplace(set, get, id, currentHistoryGeneration(id)).catch(() => {})
+        return false
+      })
+      .finally(() => {
+        if (olderHistoryRequests.get(id) !== request) return
+        olderHistoryRequests.delete(id)
+        set((state) => ({
+          historyLoadingOlder: { ...state.historyLoadingOlder, [id]: false },
+        }))
+      })
+    olderHistoryRequests.set(id, request)
+    return request
   },
 
   clearActiveSession: () => {
@@ -578,6 +808,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   deleteSession: async (id, options) => {
     await sessionsApi.deleteSession(id, options)
+    invalidateSessionHistory(id)
     invalidateHomeSidebarSessions()
     const wasActive = get().activeSessionId === id
     await get().fetchAllSessions()
@@ -674,10 +905,12 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   setMode: (sessionId, mode) => {
+    historyModeRevision.set(sessionId, (historyModeRevision.get(sessionId) ?? 0) + 1)
     set((state) => ({ modes: { ...state.modes, [sessionId]: mode } }))
   },
 
   togglePlanningMode: (sessionId) => {
+    historyModeRevision.set(sessionId, (historyModeRevision.get(sessionId) ?? 0) + 1)
     const current = get().modes[sessionId] ?? DEFAULT_SESSION_MODE
     const next = current === "executing" ? "planning" : "executing"
     set((state) => ({ modes: { ...state.modes, [sessionId]: next } }))
@@ -698,6 +931,14 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   reset: () => {
     sessionListGeneration += 1
     committedSessionListGeneration = sessionListGeneration
+    const sessionIds = new Set([
+      ...get().sessions.map((session) => session.id),
+      ...historyGenerations.keys(),
+      ...olderHistoryGenerations.keys(),
+      ...olderHistoryRequests.keys(),
+      ...historyReplaceQueues.keys(),
+    ])
+    for (const sessionId of sessionIds) invalidateSessionHistory(sessionId)
     set({
       sessions: [],
       activeSessionId: null,
@@ -705,6 +946,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       modes: {},
       rewindDrafts: {},
       errorMessages: {},
+      historyNextBefore: {},
+      historyLoadingOlder: {},
+      historyWindowRevision: {},
       _freshSessions: new Set(),
     })
     invalidateHomeSidebarSessions()

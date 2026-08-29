@@ -22,7 +22,10 @@ from ._builder_helpers import (
     projection_from_assistant_message as _projection_from_assistant_message,
     source_loop_for as _source_loop_for,
 )
-from ._compaction import build_compaction_turn as _build_compaction_turn
+from ._compaction import (
+    build_compaction_turn as _build_compaction_turn,
+    compaction_failure_reason as _compaction_failure_reason,
+)
 from ._context import (
     CONTEXT_ENTRY_EVENT as _CONTEXT_ENTRY_EVENT,
     build_context_turn as _build_context_turn,
@@ -35,6 +38,7 @@ from ._child_pause import (
     clear_child_pause as _clear_child_pause,
 )
 from ._history_dispatch import (
+    ProjectionHistoryStore,
     bootstrap_builder_state as _bootstrap_builder_state,
     build_turns_from_history as _build_turns_from_history,
 )
@@ -55,12 +59,20 @@ from ._tool_bridge import (
     sanitize_tool_result_content as _sanitize_tool_bridge_result_content,
 )
 from ._tool_ui import attach_tool_ui_block as _attach_tool_ui_block
-from .types import ContentBlock, MemoryRef, PatchEnvelope, ToolCallProjection, TurnProjection
+from .types import (
+    ContentBlock,
+    MemoryRef,
+    PatchEnvelope,
+    ToolCallProjection,
+    TurnProjection,
+)
 
 logger = logging.getLogger(__name__)
 
 ProjectionEventPayload: TypeAlias = PatchEnvelope | TurnProjection
-ProjectionEventResult: TypeAlias = ProjectionEventPayload | list[ProjectionEventPayload] | None
+ProjectionEventResult: TypeAlias = (
+    ProjectionEventPayload | list[ProjectionEventPayload] | None
+)
 
 # 流式 delta 的合并窗口：窗口内的 token / tool-call 参数 delta 只累积不构建投影，
 # 到点才做一次快照 + 广播。前端渲染是逐帧的，50ms 聚合肉眼无感，但能把
@@ -154,7 +166,9 @@ class ProjectionBuilder:
             )
 
         if event_type == "loop:turn":
-            turn_id = str(payload.get("turn_id") or self._next_turn_id(f"turn:{loop_id}"))
+            turn_id = str(
+                payload.get("turn_id") or self._next_turn_id(f"turn:{loop_id}")
+            )
             pending = self._pending_memory_inject.pop(loop_id, None)
             if pending is not None:
                 inject_turn_id, refs = pending
@@ -164,7 +178,9 @@ class ProjectionBuilder:
             else:
                 memory_refs = None
             raw_cw = payload.get("context_window")
-            context_window = int(raw_cw) if isinstance(raw_cw, (int, float)) and raw_cw > 0 else 0
+            context_window = (
+                int(raw_cw) if isinstance(raw_cw, (int, float)) and raw_cw > 0 else 0
+            )
             state = _TurnState(
                 turn_id=turn_id,
                 loop_id=loop_id,
@@ -176,7 +192,9 @@ class ProjectionBuilder:
             )
             self._active_turns[loop_id] = state
             self._last_turn_ids[loop_id] = turn_id
-            projection = state.snapshot(sequence=self._next_sequence(), status="streaming")
+            projection = state.snapshot(
+                sequence=self._next_sequence(), status="streaming"
+            )
             self._latest_turns[loop_id] = projection
             self._turns_by_id[turn_id] = projection
             return projection
@@ -186,11 +204,15 @@ class ProjectionBuilder:
                 "mode_change",
                 loop_id,
                 event.timestamp,
-                content=self._mode_change_content(payload.get("from"), payload.get("to")),
+                content=self._mode_change_content(
+                    payload.get("from"), payload.get("to")
+                ),
             )
 
         if event_type.startswith("compaction:"):
-            return self._compaction_projection(event_type, loop_id, event.timestamp, payload)
+            return self._compaction_projection(
+                event_type, loop_id, event.timestamp, payload
+            )
 
         if event_type == "plan:status:update":
             statuses = payload.get("statuses")
@@ -200,7 +222,10 @@ class ProjectionBuilder:
                 "plan_status",
                 loop_id,
                 event.timestamp,
-                content={"plan_yaml": payload.get("plan_yaml", ""), "statuses": statuses},
+                content={
+                    "plan_yaml": payload.get("plan_yaml", ""),
+                    "statuses": statuses,
+                },
             )
 
         if event_type == "workspace:changed":
@@ -250,7 +275,11 @@ class ProjectionBuilder:
                 status="running",
                 title=description or f"Background: {task_id or 'task'}",
                 detail=command,
-                metadata={"task_id": task_id, "command": command, "description": description},
+                metadata={
+                    "task_id": task_id,
+                    "command": command,
+                    "description": description,
+                },
             )
 
         if event_type == "bg:tasks_completed":
@@ -274,20 +303,47 @@ class ProjectionBuilder:
 
         if event_type == "loop:ask_user_answer":
             tool_call_id = str(payload.get("tool_call_id") or "")
-            parent_loop_id = self._pending_child_pauses.get(tool_call_id, {}).get("parent_loop_name")
+            parent_loop_id = self._pending_child_pauses.get(tool_call_id, {}).get(
+                "parent_loop_name"
+            )
             _clear_child_pause(
                 answer_tool_call_id=tool_call_id,
                 pending_child_pauses=self._pending_child_pauses,
-                parent_turn_lookup=lambda target_loop_id: self._active_turns.get(target_loop_id)
-                or self._latest_turns.get(target_loop_id),
-                child_turn_lookup=lambda target_loop_id: self._active_turns.get(target_loop_id)
-                or self._latest_turns.get(target_loop_id),
+                parent_turn_lookup=lambda target_loop_id: (
+                    self._active_turns.get(target_loop_id)
+                    or self._latest_turns.get(target_loop_id)
+                ),
+                child_turn_lookup=lambda target_loop_id: (
+                    self._active_turns.get(target_loop_id)
+                    or self._latest_turns.get(target_loop_id)
+                ),
             )
             _clear_ask_user_pause(
                 turn=self._active_turns.get(loop_id) or self._latest_turns.get(loop_id),
                 tool_call_id=tool_call_id,
             )
-            return self._collect_loop_updates(loop_id, parent_loop_id)
+            updates = self._collect_loop_updates(loop_id, parent_loop_id)
+            entry_id = payload.get("entry_id")
+            if not isinstance(entry_id, str) or not entry_id:
+                return updates
+            answer_data = payload.get("answer_data")
+            marker = self._history_marker(
+                turn_id=entry_id,
+                loop_id=loop_id,
+                block_type="ask_user_answer",
+                content=answer_data if isinstance(answer_data, dict) else {},
+                tool_call_id=tool_call_id or None,
+                client_request_id=(
+                    str(payload["client_request_id"])
+                    if isinstance(payload.get("client_request_id"), str)
+                    else None
+                ),
+            )
+            if updates is None:
+                return marker
+            if isinstance(updates, list):
+                return [*updates, marker]
+            return [updates, marker]
 
         if event_type == "llm:first_token:delivered":
             target_turn_id = str(payload.get("turn_id") or "")
@@ -318,7 +374,10 @@ class ProjectionBuilder:
             )
             self._turns_by_id[projection.turn_id] = projection
             current_latest = self._latest_turns.get(loop_id)
-            if current_latest is not None and current_latest.turn_id == projection.turn_id:
+            if (
+                current_latest is not None
+                and current_latest.turn_id == projection.turn_id
+            ):
                 self._latest_turns[loop_id] = projection
             return projection
 
@@ -338,7 +397,9 @@ class ProjectionBuilder:
                     detail=self._as_optional_str(payload.get("error")),
                     metadata={
                         "skill_id": self._as_optional_str(payload.get("skill_id")),
-                        "description": self._as_optional_str(payload.get("description")),
+                        "description": self._as_optional_str(
+                            payload.get("description")
+                        ),
                         "parent_fork_tool_call_id": self._as_optional_str(
                             payload.get("parent_fork_tool_call_id")
                         ),
@@ -359,11 +420,15 @@ class ProjectionBuilder:
 
         if event_type == "llm:thinking:delta":
             self._apply_first_token_delivery(state, payload)
-            return self._buffer_stream_delta(state, "thinking", "", str(payload.get("content") or ""))
+            return self._buffer_stream_delta(
+                state, "thinking", "", str(payload.get("content") or "")
+            )
 
         if event_type == "llm:content:delta":
             self._apply_first_token_delivery(state, payload)
-            return self._buffer_stream_delta(state, "text", "", str(payload.get("content") or ""))
+            return self._buffer_stream_delta(
+                state, "text", "", str(payload.get("content") or "")
+            )
 
         if event_type == "llm:content:complete":
             self._replace_text_content(state, str(payload.get("content") or ""))
@@ -384,7 +449,9 @@ class ProjectionBuilder:
             delta = str(payload.get("arguments_delta") or "")
             tool_call_id = str(payload.get("id") or "")
             if delta and tool_call_id:
-                return self._buffer_stream_delta(state, "tool_args", tool_call_id, delta)
+                return self._buffer_stream_delta(
+                    state, "tool_args", tool_call_id, delta
+                )
             return None
 
         if event_type == "llm:tool_call:created":
@@ -473,9 +540,13 @@ class ProjectionBuilder:
                 source_loop = pause_tool_data.get("source_loop")
                 if isinstance(source_loop, dict):
                     source_loop_name = str(source_loop.get("name") or "")
-                    source_loop_description = self._as_optional_str(source_loop.get("description"))
+                    source_loop_description = self._as_optional_str(
+                        source_loop.get("description")
+                    )
                     if source_loop_name and source_loop_description:
-                        self._loop_descriptions[source_loop_name] = source_loop_description
+                        self._loop_descriptions[source_loop_name] = (
+                            source_loop_description
+                        )
                 child_tool_call_id = str(
                     payload.get("child_pause_tool_call_id")
                     or pause_tool_data.get("tool_call_id")
@@ -497,7 +568,11 @@ class ProjectionBuilder:
                     child_loop_name = str(
                         payload.get("child_loop_name")
                         or (pending or {}).get("child_loop_name")
-                        or (source_loop.get("name") if isinstance(source_loop, dict) else "")
+                        or (
+                            source_loop.get("name")
+                            if isinstance(source_loop, dict)
+                            else ""
+                        )
                         or loop_id
                     )
                     if pending is None:
@@ -524,12 +599,14 @@ class ProjectionBuilder:
                         pause_tool_data=pause_tool_data,
                         child_loop_name=child_loop_name,
                         child_tool_call_id=child_tool_call_id,
-                        description=self._pending_child_pauses[child_tool_call_id]["description"],
+                        description=self._pending_child_pauses[child_tool_call_id][
+                            "description"
+                        ],
                         display_name_resolver=self._display_name,
                     )
-                    parent_turn = self._active_turns.get(parent_loop_name) or self._latest_turns.get(
+                    parent_turn = self._active_turns.get(
                         parent_loop_name
-                    )
+                    ) or self._latest_turns.get(parent_loop_name)
                     if parent_turn is not None:
                         _apply_child_pause(
                             parent_turn=parent_turn,
@@ -552,9 +629,13 @@ class ProjectionBuilder:
                 source_loop = pause_tool_data.get("source_loop")
                 if isinstance(source_loop, dict):
                     source_loop_name = str(source_loop.get("name") or "")
-                    source_loop_description = self._as_optional_str(source_loop.get("description"))
+                    source_loop_description = self._as_optional_str(
+                        source_loop.get("description")
+                    )
                     if source_loop_name and source_loop_description:
-                        self._loop_descriptions[source_loop_name] = source_loop_description
+                        self._loop_descriptions[source_loop_name] = (
+                            source_loop_description
+                        )
                     if status == "paused" and source_loop_name:
                         _apply_child_pause(
                             parent_turn=state,
@@ -567,7 +648,10 @@ class ProjectionBuilder:
                             display_name_resolver=self._display_name,
                             pending_child_pauses=self._pending_child_pauses,
                         )
-                elif status == "paused" and normalized_pause_tool_name == "AskUserQuestion":
+                elif (
+                    status == "paused"
+                    and normalized_pause_tool_name == "AskUserQuestion"
+                ):
                     _apply_ask_user_pause_to_turn(
                         turn=state,
                         pause_tool_data=pause_tool_data,
@@ -602,7 +686,9 @@ class ProjectionBuilder:
                     detail=self._as_optional_str(payload.get("error")),
                     metadata={
                         "skill_id": self._as_optional_str(payload.get("skill_id")),
-                        "description": self._as_optional_str(payload.get("description")),
+                        "description": self._as_optional_str(
+                            payload.get("description")
+                        ),
                         "parent_fork_tool_call_id": self._as_optional_str(
                             payload.get("parent_fork_tool_call_id")
                         ),
@@ -610,17 +696,27 @@ class ProjectionBuilder:
                     },
                 )
             )
-            return self._finalize(loop_id, "completed" if ok else "failed", event.timestamp)
+            return self._finalize(
+                loop_id, "completed" if ok else "failed", event.timestamp
+            )
 
         return None
 
     @staticmethod
     def _apply_first_token_delivery(state: _TurnState, payload: dict[str, Any]) -> None:
         first_token_ms = payload.get("first_token_ms")
-        if state.first_token_ms is None and isinstance(first_token_ms, (int, float)) and first_token_ms >= 0:
+        if (
+            state.first_token_ms is None
+            and isinstance(first_token_ms, (int, float))
+            and first_token_ms >= 0
+        ):
             state.first_token_ms = round(first_token_ms)
         duration = payload.get("first_token_delivery_ms")
-        if state.first_token_delivery_ms is None and isinstance(duration, (int, float)) and duration >= 0:
+        if (
+            state.first_token_delivery_ms is None
+            and isinstance(duration, (int, float))
+            and duration >= 0
+        ):
             state.first_token_delivery_ms = float(duration)
 
     @staticmethod
@@ -628,13 +724,11 @@ class ProjectionBuilder:
         if state.response_done:
             return
         state.tool_calls.clear()
-        state.blocks = [
-            block for block in state.blocks if block.type != "tool_use"
-        ]
+        state.blocks = [block for block in state.blocks if block.type != "tool_use"]
 
     def from_history(
         self,
-        store: HistoryStore,
+        store: ProjectionHistoryStore,
         branch_tip: str | None = None,
     ) -> list[TurnProjection]:
         return _build_turns_from_history(self, store, branch_tip)
@@ -646,18 +740,22 @@ class ProjectionBuilder:
         loop_id: str,
         message: dict[str, Any],
         sequence: int,
+        started_at: str | None = None,
     ) -> TurnProjection:
         return _projection_from_assistant_message(
             entry_id=entry_id,
             loop_id=loop_id,
             message=message,
             sequence=sequence,
+            started_at=started_at,
             display_name=self._display_name,
             blocks_from_history_message=self._blocks_from_history_message,
             as_optional_str=self._as_optional_str,
         )
 
-    def _blocks_from_history_message(self, message: dict[str, Any]) -> list[ContentBlock]:
+    def _blocks_from_history_message(
+        self, message: dict[str, Any]
+    ) -> list[ContentBlock]:
         return _blocks_from_history_message(message, self._display_name)
 
     def _attach_tool_result_to_projection(
@@ -667,6 +765,7 @@ class ProjectionBuilder:
         result: str | list,
         duration_ms: int | None = None,
         ran_in_parallel: bool | None = None,
+        is_error: bool = False,
     ) -> None:
         _attach_tool_result_to_projection(
             projection,
@@ -674,10 +773,13 @@ class ProjectionBuilder:
             result,
             duration_ms=duration_ms,
             ran_in_parallel=ran_in_parallel,
+            is_error=is_error,
             source_loop=self._source_loop_for(projection.loop_id),
         )
 
-    def _apply_response_payload(self, state: _TurnState, payload: dict[str, Any]) -> None:
+    def _apply_response_payload(
+        self, state: _TurnState, payload: dict[str, Any]
+    ) -> None:
         tool_calls = payload.get("tool_calls")
         if isinstance(tool_calls, list):
             for raw_tool_call in tool_calls:
@@ -735,9 +837,7 @@ class ProjectionBuilder:
     @staticmethod
     def _replace_text_content(state: _TurnState, content: str) -> None:
         current_content = "".join(
-            str(block.content or "")
-            for block in state.blocks
-            if block.type == "text"
+            str(block.content or "") for block in state.blocks if block.type == "text"
         )
         if current_content == content:
             return
@@ -753,7 +853,11 @@ class ProjectionBuilder:
             blocks.append(block)
         if content and not inserted:
             tool_index = next(
-                (index for index, block in enumerate(blocks) if block.type == "tool_use"),
+                (
+                    index
+                    for index, block in enumerate(blocks)
+                    if block.type == "tool_use"
+                ),
                 len(blocks),
             )
             blocks.insert(tool_index, replacement)
@@ -843,7 +947,9 @@ class ProjectionBuilder:
                 )
             )
 
-    def _append_text_block(self, state: _TurnState, block_type: str, content: Any) -> None:
+    def _append_text_block(
+        self, state: _TurnState, block_type: str, content: Any
+    ) -> None:
         if content in (None, ""):
             return
         if state.blocks and state.blocks[-1].type == block_type:
@@ -860,7 +966,9 @@ class ProjectionBuilder:
             return True
         if any(tool_call.status == "pending" for tool_call in state.tool_calls):
             return False
-        return not any(tool_call.tool_name in _PAUSE_TOOL_NAMES for tool_call in state.tool_calls)
+        return not any(
+            tool_call.tool_name in _PAUSE_TOOL_NAMES for tool_call in state.tool_calls
+        )
 
     def _finalize(
         self,
@@ -910,6 +1018,7 @@ class ProjectionBuilder:
         block_type: str,
         content: Any = "",
         tool_call_id: str | None = None,
+        client_request_id: str | None = None,
     ) -> TurnProjection:
         return _history_marker_helper(
             turn_id=turn_id,
@@ -918,6 +1027,7 @@ class ProjectionBuilder:
             block_type=block_type,
             content=content,
             tool_call_id=tool_call_id,
+            client_request_id=client_request_id,
         )
 
     @staticmethod
@@ -961,7 +1071,10 @@ class ProjectionBuilder:
             self._stream_buffers[state.loop_id] = buffer
         buffer.parts.append(delta)
         now = self._clock()
-        if now - self._last_patch_at.get(state.loop_id, 0.0) < self._delta_flush_interval:
+        if (
+            now - self._last_patch_at.get(state.loop_id, 0.0)
+            < self._delta_flush_interval
+        ):
             return None
         return self._sync_patch(state)
 
@@ -1054,7 +1167,9 @@ class ProjectionBuilder:
         if workspace_path:
             workspace_changed["workspace_path"] = workspace_path
         data: dict[str, Any] = {"workspace_changed": workspace_changed}
-        turn_id = self._last_turn_ids.get(loop_id) or self._next_turn_id(f"workspace:{loop_id}")
+        turn_id = self._last_turn_ids.get(loop_id) or self._next_turn_id(
+            f"workspace:{loop_id}"
+        )
         if state is not None:
             turn = state.snapshot(sequence=sequence, status="streaming")
             self._last_turn_ids[loop_id] = turn.turn_id
@@ -1091,8 +1206,7 @@ class ProjectionBuilder:
         else:
             title = "工作目录已切换"
             detail = (
-                f"工作目录已从 {old_path} 切换到 {new_path}。"
-                "后续工作将在新目录进行。"
+                f"工作目录已从 {old_path} 切换到 {new_path}。后续工作将在新目录进行。"
             )
         return _build_system_notification_turn(
             sequence=self._next_sequence(),
@@ -1159,12 +1273,13 @@ class ProjectionBuilder:
             timestamp=timestamp,
             content=current.get("content"),
             archived_files=current.get("archived_files"),
+            archived_tool_calls=current.get("archived_tool_calls"),
             archived_count=current.get("archived_count"),
             tokens_before=current.get("tokens_before"),
             tokens_after=current.get("tokens_after"),
             saved_ratio=current.get("saved_ratio"),
             trigger=current.get("trigger"),
-            failure_reason=current.get("reason"),
+            failure_reason=_compaction_failure_reason(current),
             fallback_applied=current.get("fallback_applied"),
         )
 
@@ -1182,7 +1297,9 @@ class ProjectionBuilder:
             return updates[0]
         return updates
 
-    def _projection_update_for_loop(self, loop_id: str) -> ProjectionEventPayload | None:
+    def _projection_update_for_loop(
+        self, loop_id: str
+    ) -> ProjectionEventPayload | None:
         state = self._active_turns.get(loop_id)
         if state is not None:
             return self._sync_patch(state)
