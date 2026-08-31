@@ -614,13 +614,17 @@ def _console_is_admin(auth: AuthenticatedUser) -> bool:
 @router.get("/console/users")
 def list_console_users(
     auth: AuthenticatedUser = Depends(get_current_auth),
-) -> dict[str, list[dict[str, str]]]:
+) -> dict[str, list[dict[str, Any]]]:
     """List user choices for the admin-only console filter."""
     if not _console_is_admin(auth):
         raise HTTPException(403, "Admin required")
     return {
         "items": [
-            {"id": user.id, "username": user.username}
+            {
+                "id": user.id,
+                "username": user.username,
+                "display_name": user.display_name,
+            }
             for user in get_user_db().list_users()
         ]
     }
@@ -653,6 +657,7 @@ def list_console_sessions(
         else (requested_user_id or auth.user_id)
     )
     engine = get_engine()
+    users_by_id = {user.id: user for user in get_user_db().list_users()} if is_admin else {}
     _db_total = engine.count_sessions(user_id=scope_user_id)
     sessions = engine.list_sessions(user_id=scope_user_id, limit=None, offset=0)
     board_links: dict[str, Any] = {}
@@ -668,10 +673,18 @@ def list_console_sessions(
         state = derive_run_state(session.status, is_live=is_live)
         if requested_state is not None and state != requested_state:
             continue
+        owner = users_by_id.get(session.user_id or "")
+        searchable_owner = " ".join(
+            value for value in (
+                getattr(owner, "username", None),
+                getattr(owner, "display_name", None),
+            ) if isinstance(value, str)
+        ).lower()
         if (
             search_query
             and search_query not in session.id.lower()
             and search_query not in (session.intent or "").lower()
+            and search_query not in searchable_owner
         ):
             continue
         linked = board_links.get(session.id)
@@ -694,11 +707,12 @@ def list_console_sessions(
             ),
         }
         if is_admin:
-            owner = get_user_db().get_by_id(session.user_id or "")
             item["user_id"] = session.user_id
             item["username"] = getattr(owner, "username", None)
+            item["display_name"] = getattr(owner, "display_name", None)
         elif session.user_id == auth.user_id:
             item["username"] = auth.username
+            item["display_name"] = None
         if is_live:
             item["elapsed_seconds"] = max(
                 0.0,

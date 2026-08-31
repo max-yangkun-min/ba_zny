@@ -91,3 +91,30 @@ def test_console_route_filters_derived_state_and_rejects_cross_user(monkeypatch:
             auth=_auth("u1"), run_state=None, target_user_id="u2", limit=20, offset=0
         )
     assert exc_info.value.status_code == 403
+
+
+def test_console_admin_includes_display_name_and_searches_user_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(timezone.utc)
+    sessions = [_session("one", user_id="u1", status=SessionStatus.COMPLETED, updated_at=now)]
+    engine = SimpleNamespace(
+        count_sessions=lambda **_kwargs: 1,
+        list_sessions=lambda **_kwargs: sessions,
+        has_running_chat=lambda _session_id: False,
+    )
+    user = SimpleNamespace(id="u1", username="handle-1", display_name="张三")
+    user_db = SimpleNamespace(list_users=lambda: [user])
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "get_user_db", lambda: user_db)
+    monkeypatch.setattr(sessions_routes, "get_agent_board_store_optional", lambda: None)
+    monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _id: None))
+    monkeypatch.setattr(sessions_routes, "_console_is_admin", lambda _auth: True)
+
+    payload = sessions_routes.list_console_sessions(
+        auth=_auth("admin", admin=True), q="张三", target_user_id="all", limit=10, offset=0
+    )
+
+    assert payload["items"][0]["user_id"] == "u1"
+    assert payload["items"][0]["username"] == "handle-1"
+    assert payload["items"][0]["display_name"] == "张三"

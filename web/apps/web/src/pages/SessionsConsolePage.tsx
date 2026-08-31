@@ -110,7 +110,7 @@ export function SessionsConsolePage() {
                 <option value="all">全部用户</option>
                 <option value="">我的会话</option>
                 {usersQuery.data?.items.map((user) => (
-                  <option key={user.id} value={user.id}>{user.username}</option>
+                  <option key={user.id} value={user.id}>{user.display_name || user.username || user.id}</option>
                 ))}
               </select>
             )}
@@ -131,7 +131,7 @@ export function SessionsConsolePage() {
               {query.data?.items.map((item) => (
                 <div key={item.id} className="group grid gap-4 px-5 py-5 transition hover:bg-slate-50/80 sm:grid-cols-[minmax(0,1fr)_130px_150px_110px] sm:items-center">
                   <div className="min-w-0"><div className="truncate font-medium text-slate-800">{item.intent || "未命名会话"}</div><div className="mt-1 truncate font-mono text-[11px] text-slate-400">{item.id}</div><div className="mt-1 text-xs text-slate-400">启动：{formatDate(item.created_at)}</div></div>
-                  <div className="min-w-0 text-xs text-slate-600"><div className="mb-1 text-[10px] text-slate-400 sm:hidden">用户</div><div className="truncate">{item.username || "未知用户"}</div></div>
+                  <div className="min-w-0 text-xs text-slate-600"><div className="mb-1 text-[10px] text-slate-400 sm:hidden">用户</div><div className="truncate">{item.display_name || item.username || "未知用户"}</div>{item.user_id && <div className="mt-1 truncate font-mono text-[10px] text-slate-400">{item.user_id}</div>}</div>
                   <div className="flex items-center gap-2 text-sm text-slate-500"><span className={`inline-flex shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium leading-5 ring-1 ${STATE_STYLES[item.run_state]}`}>{STATE_LABELS[item.run_state]}</span><Clock3 className="size-3.5" /><span>{item.run_state === "live" ? formatElapsed(item.elapsed_seconds) : formatElapsed((Date.now() - new Date(item.created_at).getTime()) / 1000)}</span></div>
                   <div className="flex shrink-0 justify-end gap-1 whitespace-nowrap">{(!isAdmin || item.user_id === currentUserId) && <button type="button" onClick={() => navigate(sessionPath(item))} className="rounded-lg px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-100">进入</button>}<button type="button" disabled={item.run_state !== "live" || stop.isPending} onClick={() => stop.mutate(item.id)} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-rose-600 opacity-70 transition hover:bg-rose-50 hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"><Square className="size-3.5 fill-current" />停止</button></div>
                 </div>

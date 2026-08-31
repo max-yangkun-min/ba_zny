@@ -173,11 +173,13 @@ export interface ConsoleSessionItem {
   max_turns?: number
   user_id?: string | null
   username?: string | null
+  display_name?: string | null
 }
 
 export interface ConsoleUser {
   id: string
   username: string
+  display_name?: string | null
 }
 
 export function listConsoleUsers(): Promise<{ items: ConsoleUser[] }> {
