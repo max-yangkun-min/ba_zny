@@ -87,7 +87,8 @@ WORKDIR /app/builtin/clis/blade-cli
 COPY builtin/clis/blade-cli/go.mod builtin/clis/blade-cli/go.sum ./
 RUN go mod download
 COPY builtin/clis/blade-cli ./
-RUN CLI_LDFLAGS="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${BLADE_AGENT_VERSION} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${BLADE_AGENT_VERSION}" && \
+ARG BLADE_AGENT_COMMIT=""
+RUN CLI_LDFLAGS="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${BLADE_AGENT_VERSION} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${BLADE_AGENT_VERSION} -X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=${BLADE_AGENT_COMMIT} -X github.com/so2liu/blade-agent/cli/internal/daemon.Commit=${BLADE_AGENT_COMMIT}" && \
     GOOS=linux GOARCH="${TARGETARCH}" \
     go build -trimpath -ldflags "${CLI_LDFLAGS}" -o "/out/blade" . && \
     mkdir -p /out/linux-amd64 /out/linux-arm64 \

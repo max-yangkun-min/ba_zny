@@ -135,9 +135,12 @@ export function RuntimePanel({
     : defaultRuntime === "sandbox"
   const [selectedComputerId, setSelectedComputerId] = useState("sandbox")
 
+  // 只在「默认电脑换了」时切换选中项，**不跟随在线状态**。
+  // 原来把 online 也放进依赖里：那台电脑一掉线，选中项就被弹回沙盒，
+  // 用户正在看的那一栏会自己跳走。离线本身在界面上已经标出来了。
   useEffect(() => {
-    setSelectedComputerId(currentDaemon?.online ? currentDaemon.id : "sandbox")
-  }, [currentDaemon?.id, currentDaemon?.online])
+    setSelectedComputerId(currentDaemon?.id ?? "sandbox")
+  }, [currentDaemon?.id])
 
   useEffect(() => {
     const incomingIds = instances.map((instance) => instance.id)
@@ -617,6 +620,108 @@ function RuntimeListLoading() {
   )
 }
 
+type UpgradeCheck = {
+  current_version?: string | null
+  outdated: boolean
+  available: boolean
+  busy: boolean
+  busy_reason: string
+  writable: boolean
+  reason: string
+}
+
+/**
+ * 「检测升级」。
+ *
+ * 分两步：先检测再升级，不做成一键。升级会重启连接程序、打断那台电脑上正在跑的
+ * 命令和会话，用户有权先知道会付出什么代价再决定。
+ *
+ * 判断依据是二进制的 sha256 而不是版本号——dev 构建的版本号全是 "dev"，比不出来。
+ * 所以文案是「与服务端版本不一致」而不是「有新版本」：哈希判断不了新旧，
+ * 开发机上的连接程序完全可能比服务端还新。
+ */
+function DaemonUpgradeButton({
+  instance,
+  onDone,
+}: {
+  instance: DaemonInstance
+  onDone: () => void
+}) {
+  const [check, setCheck] = useState<UpgradeCheck | null>(null)
+
+  const checkMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<UpgradeCheck>(`/api/daemon/instances/${instance.id}/upgrade`),
+    onSuccess: (data) => setCheck(data),
+    onError: (error: Error) => toast.error(error.message || "检测失败"),
+  })
+
+  const applyMutation = useMutation({
+    mutationFn: (force: boolean) =>
+      apiFetch<{ message?: string }>(`/api/daemon/instances/${instance.id}/upgrade`, {
+        method: "POST",
+        body: JSON.stringify({ force }),
+      }),
+    onSuccess: (data) => {
+      toast.success(data.message || "已升级")
+      setCheck(null)
+      onDone()
+    },
+    onError: (error: Error) => toast.error(error.message || "升级失败"),
+  })
+
+  if (!instance.online) return null
+
+  const pending = checkMutation.isPending || applyMutation.isPending
+
+  if (!check) {
+    return (
+      <button
+        type="button"
+        disabled={pending}
+        onClick={(event) => {
+          event.stopPropagation()
+          checkMutation.mutate()
+        }}
+        className="shrink-0 rounded border border-[hsl(var(--border))] px-1.5 py-px text-[10px] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+      >
+        {checkMutation.isPending ? "检测中…" : "检测升级"}
+      </button>
+    )
+  }
+
+  if (!check.available || !check.outdated || !check.writable) {
+    return (
+      <span className="shrink-0 text-[10px]" title={check.reason}>
+        {check.reason || "已是最新"}
+      </span>
+    )
+  }
+
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-[10px]">
+      <span className="text-[hsl(var(--foreground))]">与服务端版本不一致</span>
+      {check.busy ? (
+        // 有活在跑时说清会打断什么，让用户自己决定要不要现在做
+        <span className="text-[hsl(var(--destructive))]" title={check.busy_reason}>
+          {check.busy_reason}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        disabled={pending}
+        onClick={(event) => {
+          event.stopPropagation()
+          applyMutation.mutate(check.busy)
+        }}
+        className="rounded border border-[hsl(var(--border))] px-1.5 py-px transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+      >
+        {applyMutation.isPending ? "升级中…" : check.busy ? "仍然升级" : "升级"}
+      </button>
+    </span>
+  )
+}
+
 function DaemonCard({
   instance,
   selected,
@@ -761,6 +866,7 @@ function DaemonCard({
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
           <span className="shrink-0">连接程序版本：{instance.daemon_version || "legacy"}</span>
+          <DaemonUpgradeButton instance={instance} onDone={onRefresh} />
           {instance.blade_home ? <span className="min-w-0 truncate">目录：{instance.blade_home}</span> : null}
         </div>
       </div>

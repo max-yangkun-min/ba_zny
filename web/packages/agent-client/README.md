@@ -316,12 +316,25 @@ await client.computers.setEnabled(sessionId, computer.id, false)  // 停用
 做电脑选择器时用这几个纯函数，别自己重算状态：
 
 ```ts
-import { canToggleComputer, computerState, sortComputers } from "@blade-hq/agent-client"
+import {
+  canToggleComputer, computerState, sortComputers,
+  computerOS, computerPlatformLabel, computerDaemonVersion,
+} from "@blade-hq/agent-client"
 
-sortComputers(computers)      // 可用的在前，其次在线的，最后按名字
-computerState(computer)       // ComputerState: "primary" | "enabled" | "offline" | "idle"
-canToggleComputer(computer)   // 主运行时返回 false
+sortComputers(computers)         // 可用的在前，其次在线的，最后按名字
+computerState(computer)          // ComputerState: "primary" | "enabled" | "offline" | "idle"
+canToggleComputer(computer)      // 主运行时返回 false
+
+computerOS(computer)             // ComputerOS: "macos" | "windows" | "linux" | "unknown"
+computerPlatformLabel(computer)  // "darwin/arm64"
+computerDaemonVersion(computer)  // "dev (bc3ad71d1)"，未知时是空串
 ```
+
+`computerOS` 判定的是 daemon 上报的 `runtime.GOOS`，各处自己 `startsWith` 一遍必然会分叉；
+图标怎么画交给界面，这里只回答"是哪一类系统"。
+
+`computerDaemonVersion` 返回的是服务端存的完整串——dev 构建带 commit，
+因为 dev 的版本号全都是 `dev`，光看它分不出是哪次构建的二进制。**不要在前端另拼一套格式。**
 
 `ComputersResource` 是 `client.computers` 的类型。
 

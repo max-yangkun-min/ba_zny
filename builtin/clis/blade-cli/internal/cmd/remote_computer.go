@@ -209,6 +209,17 @@ func terminalSafe(text string) string {
 	}, text)
 }
 
+// daemonVersionOf 是那台电脑上 blade daemon 的版本。
+//
+// 服务端存的就是 daemon 上报的完整串（dev 构建带 commit），这里原样显示，
+// 不在客户端另拼一套格式。
+func daemonVersionOf(c computer) string {
+	if strings.TrimSpace(c.DaemonVersion) == "" {
+		return "未知"
+	}
+	return c.DaemonVersion
+}
+
 func computerPlatform(c computer) string {
 	switch {
 	case c.OS != "" && c.Arch != "":
@@ -294,7 +305,7 @@ func renderComputerList(data any) string {
 		return rows[i].Label < rows[j].Label
 	})
 
-	headers := []string{"名字", "在线", "本会话可用", "系统", "最后在线"}
+	headers := []string{"名字", "在线", "本会话可用", "系统", "连接程序", "最后在线"}
 	cells := make([][]string, 0, len(rows))
 	now := time.Now()
 	for _, row := range rows {
@@ -303,6 +314,7 @@ func renderComputerList(data any) string {
 			yesNo(row.Online),
 			computerAvailability(row),
 			computerPlatform(row),
+			daemonVersionOf(row),
 			humanizeSince(row.LastSeenAt, now),
 		})
 	}
@@ -367,7 +379,7 @@ func renderComputerInfo(data any) string {
 	if len(c.AllowedPaths) > 0 {
 		write("可访问", strings.Join(c.AllowedPaths, "、"))
 	}
-	write("daemon 版本", c.DaemonVersion)
+	write("连接程序", daemonVersionOf(c))
 	write("最后在线", humanizeSince(c.LastSeenAt, time.Now()))
 	if c.Home != "" {
 		b.WriteString("\n命令默认在主目录下执行；要去别处，传绝对路径。\n")

@@ -34,7 +34,9 @@ type Server struct {
 	workspace string
 	home      string
 	// transferBaseURL 是这个 daemon 实际连通的后端地址，大文件传输用它拼端点。
-	transferBaseURL         string
+	transferBaseURL string
+	// clientCfg 是这个 daemon 的连接配置。升级要用它拼下载地址、拉接班进程。
+	clientCfg               ClientConfig
 	readOnlyRoots           []string
 	mu                      sync.RWMutex
 	extraRoots              []string // client 模式：白名单路径
@@ -416,6 +418,18 @@ func (s *Server) dispatch(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: map[string]bool{"removed": true}}
+	case "upgrade_probe":
+		return response{OK: true, Result: s.Probe()}
+	case "upgrade_apply":
+		var params upgradeApplyParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.applyUpgrade(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
 	case "transfer_push":
 		var params transferParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {

@@ -69,10 +69,14 @@ export type { HeadlessResource } from "./resources/headless"
 export { ComputersResource } from "./resources/computers"
 export {
   canToggleComputer,
+  computerDaemonVersion,
+  computerOS,
+  computerPlatformLabel,
   computerState,
   sortComputers,
 } from "./resources/computers"
 export type {
+  ComputerOS,
   ComputerState,
   SessionComputer,
   SessionComputerList,

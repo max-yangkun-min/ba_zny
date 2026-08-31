@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -240,5 +242,132 @@ func TestWSURLCarriesTheSameHTTPBase(t *testing.T) {
 		if got := u.Query().Get("api_url"); got != want {
 			t.Fatalf("backend %q: api_url = %q, want %q", backend, got, want)
 		}
+	}
+}
+
+func TestRecordIDIsStableAndDistinguishesKeys(t *testing.T) {
+	// PID 每次重启都变，machine_id 又是整机唯一的——两者都不能指代"某一个 daemon"
+	a := recordID("machine-1", "dk_aaa")
+	if a != recordID("machine-1", "dk_aaa") {
+		t.Fatal("同样的输入必须得到同样的 id")
+	}
+	if a == recordID("machine-1", "dk_bbb") {
+		t.Fatal("同一台机器上连不同后端的 daemon 必须区分开")
+	}
+	if len(a) != 8 {
+		t.Fatalf("id 长度 = %d", len(a))
+	}
+}
+
+func TestFindRecordAcceptsIDAndPID(t *testing.T) {
+	home := t.TempDir()
+	writeTestPID(t, home, daemonPIDInfo{
+		PID: os.Getpid(), MachineID: "m1", Key: "dk_a", AliveAt: time.Now().Unix(),
+	})
+	want := recordID("m1", "dk_a")
+
+	byID, ok := FindRecord(home, want)
+	if !ok || byID.ID != want {
+		t.Fatalf("按 id 找不到：%+v", byID)
+	}
+	byPID, ok := FindRecord(home, strconv.Itoa(os.Getpid()))
+	if !ok || byPID.ID != want {
+		t.Fatalf("按 pid 找不到：%+v", byPID)
+	}
+	if _, ok := FindRecord(home, "nope"); ok {
+		t.Fatal("不存在的 ref 不该命中")
+	}
+}
+
+// restart 时旧进程退出会把自己的记录删掉；要求文件必须存在的话，restart 会变成
+// "停掉了、记录没了、也没起来"——最糟的结果。
+func TestWriteRecordCreatesTheFileWhenItIsGone(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "daemon-m1-dk_a.pid")
+	record := ClientStatus{
+		Path: path, Backend: "http://x", Key: "dk_a",
+		MachineID: "m1", Workspace: "/tmp/ws",
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("前提：文件不存在")
+	}
+	if err := writeRecordAt(path, 4242, record); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := readPIDInfo(path)
+	if !ok {
+		t.Fatal("记录没写出来")
+	}
+	if got.PID != 4242 || got.Backend != "http://x" || got.Workspace != "/tmp/ws" {
+		t.Fatalf("配置没留住：%+v", got)
+	}
+	// 版本换成当前二进制的——这正是自动更新要的行为
+	if got.Version != Version || got.Commit != Commit {
+		t.Fatalf("版本应该换成当前二进制的：%+v", got)
+	}
+	if got.Linked != StateConnecting {
+		t.Fatalf("新起来的应该是 connecting：%q", got.Linked)
+	}
+}
+
+func TestListReportsTheRecordPath(t *testing.T) {
+	home := t.TempDir()
+	path := writeTestPID(t, home, daemonPIDInfo{
+		PID: os.Getpid(), MachineID: "m1", Key: "dk_a", AliveAt: time.Now().Unix(),
+	})
+	clients := ListClients(home)
+	if len(clients) != 1 || clients[0].Path != path {
+		t.Fatalf("记录要带上自己的文件路径：%+v", clients)
+	}
+}
+
+// 没传 --workspace 时，记录里必须存解析后的绝对路径，不能是空。
+//
+// 空的话 restart 不带这个参数，子进程改用 os.Getwd()——工作区会被悄悄挪到
+// 执行 restart 时所在的目录，而且不报任何错。
+func TestRunClientRecordsResolvedWorkspace(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	if err := os.Chdir(work); err != nil {
+		t.Fatal(err)
+	}
+
+	// 复刻 RunClient 里的解析：没传就取当前目录，再转绝对路径
+	cfg := ClientConfig{BladeHome: home, MachineID: "m1", Key: "dk_a"}
+	resolved := cfg.Workspace
+	if resolved == "" {
+		resolved, _ = os.Getwd()
+	}
+	resolved, _ = filepath.Abs(resolved)
+	cfg.Workspace = resolved
+
+	if err := writePIDFile(cfg, os.Getpid()); err != nil {
+		t.Fatal(err)
+	}
+	info, ok := readPIDInfo(daemonPIDPath(cfg))
+	if !ok {
+		t.Fatal("记录没写出来")
+	}
+	if info.Workspace == "" {
+		t.Fatal("工作区不能是空——restart 会据此丢掉 --workspace")
+	}
+	if !filepath.IsAbs(info.Workspace) {
+		t.Fatalf("工作区必须是绝对路径：%q", info.Workspace)
+	}
+}
+
+// RunClient 必须把解析后的工作区回填进 cfg，否则写记录时拿到的还是命令行原样。
+func TestRunClientBackfillsWorkspaceIntoConfig(t *testing.T) {
+	src, err := os.ReadFile("client.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "cfg.Workspace = workspace") {
+		t.Fatal("RunClient 里缺少 cfg.Workspace 回填；记录会存成空工作区")
 	}
 }

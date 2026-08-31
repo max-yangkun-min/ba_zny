@@ -101,3 +101,24 @@ def test_legacy_row_without_a_hostname_lets_the_first_one_claim_the_name(
 
     after = store.upsert_instance("u1", "m1", hostname="real-host")
     assert after.label == "real-host"
+
+
+def test_instances_are_listed_in_a_stable_order(store: DaemonStore) -> None:
+    """按接入时间排，不按最后在线时间。
+
+    按 last_seen_at 排的话，谁上下线一次列表就重排，用户刷新一次页面顺序就变了。
+    """
+    first = store.upsert_instance("u1", "m1", hostname="first")
+    second = store.upsert_instance("u1", "m2", hostname="second")
+    third = store.upsert_instance("u1", "m3", hostname="third")
+    expected = [first.id, second.id, third.id]
+
+    assert [i.id for i in store.list_instances("u1")] == expected
+
+    # 让中间那台"刚刚在线"——按 last_seen_at 排的话它会跳到最前面
+    store.touch_heartbeat(second.id)
+    assert [i.id for i in store.list_instances("u1")] == expected
+
+    # 第一台也动一下，顺序仍然不变
+    store.touch_heartbeat(first.id)
+    assert [i.id for i in store.list_instances("u1")] == expected
