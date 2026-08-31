@@ -4,6 +4,7 @@ import {
   prodSolutionApi,
   skillsApi,
 } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   BookOpen,
@@ -795,11 +796,17 @@ export function ProdAgentPage() {
         )}
       </section>
 
-      {showCreateDialog ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
-          <div className="w-full max-w-6xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-xl">
+      <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
+        <DialogContent
+          showCloseButton={false}
+          className="w-full max-w-6xl p-5"
+          // 模板/技能/初始化脚本/预览地址这些字段是本地草稿，只有显式关闭才提交/丢弃；
+          // 之前手写的遮罩本来就没接点击外部/Esc 关闭，不能让 Radix 默认接管。
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => event.preventDefault()}
+        >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-medium">{isEditMode ? "编辑智能体" : "创建智能体（初版）"}</h2>
+              <DialogTitle className="text-lg font-medium">{isEditMode ? "编辑智能体" : "创建智能体（初版）"}</DialogTitle>
               <button
                 type="button"
                 className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
@@ -1185,56 +1192,62 @@ export function ProdAgentPage() {
                 ) : null}
               </div>
             </div>
-          </div>
-        </div>
-      ) : null}
-      {showCreateDialog && editingRawSkillIndex !== null && rawSkillRows[editingRawSkillIndex] ? (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 px-4">
-          <div className="w-full max-w-2xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-sm font-medium">编辑原文技能</div>
-              <button
-                type="button"
-                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                onClick={() => setEditingRawSkillIndex(null)}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="space-y-2">
-              <input
-                className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-                placeholder="skill name"
-                value={rawSkillRows[editingRawSkillIndex]?.name ?? ""}
-                onChange={(e) => setRawSkillField(editingRawSkillIndex, "name", e.target.value)}
-              />
-              <textarea
-                className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-                rows={10}
-                placeholder="skill content"
-                value={rawSkillRows[editingRawSkillIndex]?.content ?? ""}
-                onChange={(e) => setRawSkillField(editingRawSkillIndex, "content", e.target.value)}
-              />
-              <div className="flex justify-between">
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={showCreateDialog && editingRawSkillIndex !== null && Boolean(rawSkillRows[editingRawSkillIndex ?? -1])}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setEditingRawSkillIndex(null)
+        }}
+      >
+        <DialogContent showCloseButton={false} className="w-full max-w-2xl p-4">
+          {editingRawSkillIndex !== null && rawSkillRows[editingRawSkillIndex] ? (
+            <>
+              <div className="mb-3 flex items-center justify-between">
+                <DialogTitle className="text-sm font-medium">编辑原文技能</DialogTitle>
                 <button
                   type="button"
-                  className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1.5 text-xs"
-                  onClick={() => removeRawSkillRow(editingRawSkillIndex)}
-                >
-                  删除
-                </button>
-                <button
-                  type="button"
-                  className="rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
+                  className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
                   onClick={() => setEditingRawSkillIndex(null)}
                 >
-                  完成
+                  <X size={16} />
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
+              <div className="space-y-2">
+                <input
+                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                  placeholder="skill name"
+                  value={rawSkillRows[editingRawSkillIndex]?.name ?? ""}
+                  onChange={(e) => setRawSkillField(editingRawSkillIndex, "name", e.target.value)}
+                />
+                <textarea
+                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                  rows={10}
+                  placeholder="skill content"
+                  value={rawSkillRows[editingRawSkillIndex]?.content ?? ""}
+                  onChange={(e) => setRawSkillField(editingRawSkillIndex, "content", e.target.value)}
+                />
+                <div className="flex justify-between">
+                  <button
+                    type="button"
+                    className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1.5 text-xs"
+                    onClick={() => removeRawSkillRow(editingRawSkillIndex)}
+                  >
+                    删除
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
+                    onClick={() => setEditingRawSkillIndex(null)}
+                  >
+                    完成
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

@@ -1556,10 +1556,10 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
       ) : null}
 
       <AlertDialog.Root open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
-          <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px]" />
+          <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
           <AlertDialog.Content
             onEscapeKeyDown={(event) => event.preventDefault()}
-            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-2xl focus:outline-none max-[480px]:p-5"
+            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-2xl focus:outline-none max-[480px]:p-5 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
           >
             <AlertDialog.Title className="text-base font-bold">
               {providerDeleteBlockedReason

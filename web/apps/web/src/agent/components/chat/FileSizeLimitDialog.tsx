@@ -1,6 +1,5 @@
 import { X } from "lucide-react"
-import { useEffect } from "react"
-import { createPortal } from "react-dom"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../ui/dialog"
 import { ATTACHMENT_SIZE_LIMIT_BYTES, formatFileSize, type OversizedFileInfo } from "../../lib/attachment-upload"
 
 interface Props {
@@ -16,59 +15,30 @@ export function FileSizeLimitDialog({
   files,
   limitBytes = ATTACHMENT_SIZE_LIMIT_BYTES,
 }: Props) {
-  useEffect(() => {
-    if (!open) return
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onOpenChange(false)
-      }
-    }
-    window.addEventListener("keydown", handleKey)
-    return () => window.removeEventListener("keydown", handleKey)
-  }, [open, onOpenChange])
-
   if (!open || files.length === 0) {
     return null
   }
 
   const limitText = formatFileSize(limitBytes)
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={() => onOpenChange(false)}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          onOpenChange(false)
-        }
-      }}
-      // biome-ignore lint/a11y/useSemanticElements: 原生 <dialog> 需要 showModal() + 内置 backdrop，本组件用外层 div 充当点击关闭的 backdrop，不走 modal API。
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="file-size-limit-dialog-title"
-    >
-      <div
-        className="w-full max-w-lg overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)]"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent showCloseButton={false} className="w-full max-w-lg gap-0 p-0">
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
           <div>
-            <h3 id="file-size-limit-dialog-title" className="text-sm font-semibold text-[hsl(var(--foreground))]">
+            <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">
               附件超过大小限制
-            </h3>
+            </DialogTitle>
             <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
               单个附件最大支持 {limitText}。以下文件未加入附件列表。
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onOpenChange(false)}
+          <DialogClose
             title="关闭"
             className="flex h-7 w-7 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
           >
             <X size={14} />
-          </button>
+          </DialogClose>
         </div>
         <div className="max-h-[min(50vh,24rem)] overflow-auto px-4 py-3">
           <div className="flex flex-col gap-2">
@@ -96,8 +66,7 @@ export function FileSizeLimitDialog({
             确定
           </button>
         </div>
-      </div>
-    </div>,
-    document.body,
+      </DialogContent>
+    </Dialog>
   )
 }

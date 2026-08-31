@@ -27,6 +27,7 @@ import { Fragment, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible"
+import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog"
 
 type ScheduledTab = "calendar" | "tasks"
 type ScheduleKind = "daily" | "weekly" | "monthly"
@@ -798,12 +799,25 @@ function ScheduledTaskDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-8">
-      <div className="flex max-h-full w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-[var(--swf-shadow-overlay)]">
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <DialogContent
+        className="flex max-h-[85vh] w-full max-w-xl flex-col gap-0 overflow-hidden p-0 text-[hsl(var(--foreground))]"
+        showCloseButton={false}
+        // 表单可能有未保存的标题/提示词/排期，点击外部或按 Esc 意外关掉会丢失
+        // 输入——之前手写的遮罩本来就没接这两种隐式关闭，只能靠头部/底部的
+        // 显式按钮关闭，这里保持原有行为，不能让 Radix 默认的隐式关闭生效。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
+      >
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-6 py-4">
-          <h2 className="text-base font-semibold">
+          <DialogTitle className="text-base font-semibold">
             {isEditing ? "编辑定时任务" : "新建定时任务"}
-          </h2>
+          </DialogTitle>
           <button
             type="button"
             onClick={onClose}
@@ -948,8 +962,8 @@ function ScheduledTaskDialog({
             保存
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

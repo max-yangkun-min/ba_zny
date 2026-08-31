@@ -1,6 +1,7 @@
 import { Check, ChevronRight, Download, Folder, FolderOpen, Loader2, Upload, X } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { apiFetchResponse, getBaseUrl } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 const API = "/api/agent-board"
 
@@ -311,18 +312,16 @@ export function ExportProjectDialog({
     }
   }, [project.id, includeSessions, selectedPaths, onClose])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !exporting) onClose()
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [onClose, exporting])
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={exporting ? undefined : onClose} />
-      <div className="relative w-full max-w-[500px] rounded-[12px] bg-card p-8 shadow-[var(--swf-shadow-overlay)]">
+    <Dialog open onOpenChange={(open) => { if (!open && !exporting) onClose() }}>
+      <DialogContent
+        showCloseButton={false}
+        className="w-full max-w-[500px] p-8"
+        // onOpenChange 只挡了 exporting 期间，勾选文件这个阶段也不该被 Esc/点击
+        // 外部意外关闭——之前手写的遮罩本来就没接这两种隐式关闭。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
+      >
         <button
           type="button"
           onClick={onClose}
@@ -332,7 +331,7 @@ export function ExportProjectDialog({
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-foreground">导出完整项目</h2>
+        <DialogTitle className="text-2xl font-semibold tracking-normal text-foreground">导出完整项目</DialogTitle>
         <p className="mt-2 text-base text-muted-foreground">{project.name}</p>
 
         <div className="mt-6 grid gap-4">
@@ -428,8 +427,8 @@ export function ExportProjectDialog({
             {exporting ? "导出中..." : "开始导出"}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -546,18 +545,16 @@ export function ImportProjectDialog({
     }
   }, [file, projectDirPath, dirTargets, onImported])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !importing) onClose()
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [onClose, importing])
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={importing ? undefined : onClose} />
-      <div className="relative w-full max-w-[560px] rounded-[12px] bg-card p-8 shadow-[var(--swf-shadow-overlay)]">
+    <Dialog open onOpenChange={(open) => { if (!open && !importing) onClose() }}>
+      <DialogContent
+        showCloseButton={false}
+        className="w-full max-w-[560px] p-8"
+        // onOpenChange 只挡了 importing 期间，选文件/映射路径这个阶段也不该被
+        // Esc/点击外部意外关闭——之前手写的遮罩本来就没接这两种隐式关闭。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
+      >
         <button
           type="button"
           onClick={onClose}
@@ -567,7 +564,7 @@ export function ImportProjectDialog({
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-foreground">通过完整项目归档创建</h2>
+        <DialogTitle className="text-2xl font-semibold tracking-normal text-foreground">通过完整项目归档创建</DialogTitle>
 
         {!preview ? (
           <>
@@ -704,7 +701,7 @@ export function ImportProjectDialog({
             </div>
           </>
         )}
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

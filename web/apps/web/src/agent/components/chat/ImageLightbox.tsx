@@ -142,7 +142,7 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
     return createPortal(
       // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/80"
+        className="fixed inset-0 z-50 flex animate-in items-center justify-center bg-black/80 fade-in-0 duration-(--motion-duration-fast)"
         onClick={close}
       >
         <button
@@ -163,7 +163,10 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
 
   return createPortal(
     // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
-    <div className="fixed inset-0 z-50 bg-black/80" onClick={handleAreaClick}>
+    <div
+      className="fixed inset-0 z-50 animate-in bg-black/80 fade-in-0 duration-(--motion-duration-fast)"
+      onClick={handleAreaClick}
+    >
       {/* Top-right actions — stopPropagation prevents handleAreaClick from closing the lightbox */}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: only used to stop event propagation */}
       <div

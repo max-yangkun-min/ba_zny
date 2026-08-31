@@ -21,8 +21,14 @@ import {
   QuoteAttachment,
   useCoEditStore,
 } from "@agent/collab-editor"
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronDown, ChevronRight, Search, Database, Wrench, Bot, Check, Plus, Minus, X, Upload, FlaskConical, Hammer } from "lucide-react"
+import { ChevronDown, ChevronRight, Search, Database, Wrench, Bot, Check, Plus, Minus, Upload, FlaskConical, Hammer } from "lucide-react"
 import {
   useCallback,
   useEffect,
@@ -891,26 +897,22 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(e) => { if (e.key === "Escape") onClose() }}
+    <Dialog
+      open={true}
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
     >
-      <div
-        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
+      <DialogContent
+        className="w-full max-w-md gap-0 rounded-2xl p-0"
+        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——选到一半的
+        // 发布组织不该被意外关闭丢掉。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
       >
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
-          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">发布技能</h3>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
-          >
-            <X size={16} />
-          </button>
-        </div>
+        <DialogHeader className="border-b border-[hsl(var(--border))] px-5 py-4">
+          <DialogTitle className="text-base font-semibold">发布技能</DialogTitle>
+        </DialogHeader>
 
         <div className="px-5 py-4 space-y-4">
           <div>
@@ -960,7 +962,7 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
             {publishing ? "发布中..." : "确认发布"}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

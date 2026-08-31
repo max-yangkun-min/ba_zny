@@ -38,7 +38,7 @@ async function settle() {
 
 async function waitForText(text: string) {
   for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (container.textContent?.includes(text)) return
+    if (document.body.textContent?.includes(text)) return
     await settle()
   }
   throw new Error(`text not found: ${text}`)
@@ -57,7 +57,7 @@ async function renderPanel() {
 }
 
 function clickButton(text: string) {
-  const button = Array.from(container.querySelectorAll("button")).find(
+  const button = Array.from(document.body.querySelectorAll("button")).find(
     (item) => item.textContent?.trim() === text,
   )
   if (!button) throw new Error(`button not found: ${text}`)
@@ -97,17 +97,17 @@ describe("设置中的我的资料", () => {
     await renderPanel()
 
     expect(
-      container.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')?.value,
+      document.body.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')?.value,
     ).toBe("供应链")
-    expect(container.textContent).toContain("已处理")
-    expect(container.textContent).toContain("2026")
+    expect(document.body.textContent).toContain("已处理")
+    expect(document.body.textContent).toContain("2026")
   })
 
   it("后台重新读取资料时保留尚未保存的输入", async () => {
     profileApi.getUserProfile.mockResolvedValue(existingProfile)
     await renderPanel()
 
-    const input = container.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')
+    const input = document.body.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')
     setInput(input as HTMLInputElement, "尚未保存的修改")
     await act(async () => {
       queryClient.setQueryData(["user-profile", "user-a"], {
@@ -118,7 +118,7 @@ describe("设置中的我的资料", () => {
     })
 
     expect(
-      container.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')?.value,
+      document.body.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')?.value,
     ).toBe("尚未保存的修改")
   })
 
@@ -131,7 +131,7 @@ describe("设置中的我的资料", () => {
     }))
     await renderPanel()
 
-    const input = container.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')
+    const input = document.body.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')
     setInput(input as HTMLInputElement, "  战略顾问  ")
     clickButton("保存资料")
     await waitForText("资料已保存")
@@ -143,7 +143,7 @@ describe("设置中的我的资料", () => {
       result_preference: "两者都看",
       response_effort: 8,
     })
-    expect(container.textContent).toContain("资料已保存")
+    expect(document.body.textContent).toContain("资料已保存")
   })
 
   it("清除失败时保留当前输入，并显示业务错误", async () => {
@@ -151,19 +151,19 @@ describe("设置中的我的资料", () => {
     profileApi.clearUserProfile.mockRejectedValue(new Error("server failure"))
     await renderPanel()
 
-    const input = container.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')
+    const input = document.body.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')
     setInput(input as HTMLInputElement, "尚未保存的修改")
     clickButton("清除全部资料")
-    expect(container.textContent).toContain("回答速度与质量会恢复为 5")
-    expect(container.textContent).toContain("首次引导状态不会重置")
+    expect(document.body.textContent).toContain("回答速度与质量会恢复为 5")
+    expect(document.body.textContent).toContain("首次引导状态不会重置")
     clickButton("确认清除")
     await waitForText("资料清除失败")
 
     expect(profileApi.clearUserProfile).toHaveBeenCalledTimes(1)
     expect(
-      container.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')?.value,
+      document.body.querySelector<HTMLInputElement>('[aria-label="请补充你的工作类型"]')?.value,
     ).toBe("尚未保存的修改")
-    expect(container.textContent).toContain("资料清除失败，请检查网络后重试")
+    expect(document.body.textContent).toContain("资料清除失败，请检查网络后重试")
   })
 
   it("确认清除后清空四项资料，但继续显示引导已处理", async () => {
@@ -184,7 +184,7 @@ describe("设置中的我的资料", () => {
     await waitForText("资料已清除")
 
     expect(profileApi.clearUserProfile).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('[aria-label="请补充你的工作类型"]')).toBeNull()
-    expect(container.textContent).toContain("已处理")
+    expect(document.body.querySelector('[aria-label="请补充你的工作类型"]')).toBeNull()
+    expect(document.body.textContent).toContain("已处理")
   })
 })

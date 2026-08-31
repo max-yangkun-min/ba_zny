@@ -8,6 +8,7 @@ import type {
 } from "@/agent"
 import { prodSolutionApi, useAuthStore } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import {
   ArrowLeftRight,
   Bot,
@@ -692,13 +693,16 @@ export function ProdWorkspacePage({
           </div>
         </div>
       </main>
-      {issueDialogOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm">
-          <div
-            className={`flex w-full flex-col overflow-visible rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl transition-all duration-300 ${
-              issueDialogExpanded ? "h-5/6 max-w-4xl" : "h-96 max-w-2xl"
-            }`}
-          >
+      <Dialog open={issueDialogOpen} onOpenChange={setIssueDialogOpen}>
+        <DialogContent
+          showCloseButton={false}
+          className={`flex w-full flex-col gap-0 overflow-visible rounded-[14px] p-0 transition-all duration-300 ${
+            issueDialogExpanded ? "h-5/6 max-w-4xl" : "h-96 max-w-2xl"
+          }`}
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => event.preventDefault()}
+        >
+            <DialogTitle className="sr-only">手动创建 issue</DialogTitle>
             <div className="flex shrink-0 items-center justify-between px-5 pb-2 pt-3">
               <div className="flex min-w-0 items-center gap-1.5 text-xs">
                 <span className="truncate text-[hsl(var(--muted-foreground))]">
@@ -881,13 +885,15 @@ export function ProdWorkspacePage({
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      ) : null}
-      {workspaceDialogOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
-          <div className="w-full max-w-6xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
-            <div className="mb-3 text-base font-semibold">新增工作区</div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={workspaceDialogOpen} onOpenChange={(open) => { if (!open) closeWorkspaceDialog() }}>
+        <DialogContent
+          className="w-full max-w-6xl gap-0 p-4"
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => event.preventDefault()}
+        >
+            <DialogTitle className="mb-3 text-base font-semibold">新增工作区</DialogTitle>
             <div className="space-y-3">
               <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
                 <div className="space-y-3">
@@ -1085,9 +1091,8 @@ export function ProdWorkspacePage({
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      ) : null}
+        </DialogContent>
+      </Dialog>
       {workspaceEditOpen && selectedWorkspaceId ? (
         <div className="fixed inset-y-0 right-0 left-[calc(9rem+240px)] z-50 flex flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl max-lg:left-0">
           <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">

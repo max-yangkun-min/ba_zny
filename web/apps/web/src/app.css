@@ -1108,9 +1108,6 @@ select:not(:disabled) {
   }
 
   .factory-import-dialog-compact {
-    padding: 8px;
-  }
-  .factory-import-dialog-compact .factory-import-dialog-card {
     max-height: calc(100dvh - 16px);
     overflow-y: auto;
     padding: 16px;

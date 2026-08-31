@@ -62,8 +62,8 @@ const solutionSession = {
   solution_id: "acme/legal-review",
 }
 
-function findButton(container: HTMLElement, text: string): HTMLButtonElement {
-  const button = [...container.querySelectorAll("button")].find((item) =>
+function findButton(text: string): HTMLButtonElement {
+  const button = [...document.body.querySelectorAll("button")].find((item) =>
     item.textContent?.includes(text),
   )
   if (!button) throw new Error(`button not found: ${text}`)
@@ -109,8 +109,8 @@ describe("SessionSearchDialog", () => {
     })
 
     expect(mocks.searchOwnedContent).not.toHaveBeenCalled()
-    expect(container.textContent).toContain("输入关键词，搜索历史对话和工作区文件")
-    expect(container.querySelector("input")?.getAttribute("placeholder")).toBe("搜索对话和文件")
+    expect(document.body.textContent).toContain("输入关键词，搜索历史对话和工作区文件")
+    expect(document.body.querySelector("input")?.getAttribute("placeholder")).toBe("搜索对话和文件")
   })
 
   it("keeps the indexing notice when no results are ready yet", async () => {
@@ -127,16 +127,16 @@ describe("SessionSearchDialog", () => {
         </QueryClientProvider>,
       )
     })
-    const input = container.querySelector("input") as HTMLInputElement
+    const input = document.body.querySelector("input") as HTMLInputElement
     await act(async () => {
       setInputValue(input, "报告")
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain("没有匹配的对话或文件")
+      expect(document.body.textContent).toContain("没有匹配的对话或文件")
     })
-    expect(container.textContent).toContain("较早内容仍在整理")
+    expect(document.body.textContent).toContain("较早内容仍在整理")
   })
 
   it("groups results and routes ordinary, Solution, and file results correctly", async () => {
@@ -174,7 +174,7 @@ describe("SessionSearchDialog", () => {
         </QueryClientProvider>,
       )
     })
-    const input = container.querySelector("input") as HTMLInputElement
+    const input = document.body.querySelector("input") as HTMLInputElement
     await act(async () => {
       setInputValue(input, "报告")
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -184,20 +184,20 @@ describe("SessionSearchDialog", () => {
     })
 
     expect(mocks.searchOwnedContent).toHaveBeenCalledWith({ q: "报告", limit: 50 })
-    expect(container.textContent).toContain("对话")
-    expect(container.textContent).toContain("文件")
-    expect(container.textContent).toContain("较早内容仍在整理")
-    expect(container.textContent).toContain("请输入更具体的关键词")
+    expect(document.body.textContent).toContain("对话")
+    expect(document.body.textContent).toContain("文件")
+    expect(document.body.textContent).toContain("较早内容仍在整理")
+    expect(document.body.textContent).toContain("请输入更具体的关键词")
 
-    act(() => findButton(container, "季度项目报告").click())
+    act(() => findButton("季度项目报告").click())
     expect(mocks.navigate).toHaveBeenLastCalledWith("/chat/normal-session")
 
-    act(() => findButton(container, "合同审阅").click())
+    act(() => findButton("合同审阅").click())
     expect(mocks.navigate).toHaveBeenLastCalledWith(
       "/sol/acme%2Flegal-review/sess/solution-session",
     )
 
-    act(() => findButton(container, "合同报告.docx").click())
+    act(() => findButton("合同报告.docx").click())
     expect(mocks.navigate).toHaveBeenLastCalledWith(
       "/sol/acme%2Flegal-review/sess/solution-session?file=%E8%BE%93%E5%87%BA%2F%E5%90%88%E5%90%8C%E6%8A%A5%E5%91%8A.docx&name=%E5%90%88%E5%90%8C%E6%8A%A5%E5%91%8A.docx",
     )

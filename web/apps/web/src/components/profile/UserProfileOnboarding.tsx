@@ -1,7 +1,8 @@
 import { userProfileApi, type UserProfile } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, RefreshCw } from "lucide-react"
-import { type ReactNode, useEffect, useState } from "react"
+import { type ReactNode, useState } from "react"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import {
   createUserProfileFormValue,
   serializeUserProfileForm,
@@ -101,19 +102,16 @@ function UserProfileOnboarding({ userId, profile }: { userId: string; profile: U
 
   const submitting = saveMutation.isPending || skipMutation.isPending
 
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = "hidden"
-    return () => {
-      document.body.style.overflow = previousOverflow
-    }
-  }, [])
-
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto overscroll-contain bg-black/40 p-2 text-[hsl(var(--foreground))] sm:p-4">
+    <Dialog open>
+      <DialogContent
+        showCloseButton={false}
+        className="flex h-[min(620px,calc(100dvh-1rem))] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-[hsl(var(--background))] p-0 sm:h-[min(620px,calc(100dvh-2rem))]"
+      >
+      <DialogTitle className="sr-only">完善我的资料</DialogTitle>
       <form
         aria-label="完善我的资料"
-        className="flex h-[min(620px,calc(100dvh-1rem))] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl sm:h-[min(620px,calc(100dvh-2rem))]"
+        className="flex h-full flex-col overflow-hidden"
         onSubmit={(event) => {
           event.preventDefault()
           setError(null)
@@ -153,6 +151,7 @@ function UserProfileOnboarding({ userId, profile }: { userId: string; profile: U
           </button>
         </div>
       </form>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

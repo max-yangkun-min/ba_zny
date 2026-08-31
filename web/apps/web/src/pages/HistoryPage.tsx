@@ -2,6 +2,12 @@ import { sessionsApi } from "@/agent"
 
 type HistoryNode = sessionsApi.HistoryNode
 type ContentPart = sessionsApi.ContentPart
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { useQuery } from "@tanstack/react-query"
 import { useMemo, useState, useCallback } from "react"
 import { useLocation, useRoute } from "wouter"
@@ -155,40 +161,26 @@ function NodeDetailDialog({
   onClose,
 }: { node: HistoryNode; onClose: () => void }) {
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={onClose}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onClose()
+    <Dialog
+      open={true}
+      onOpenChange={(open) => {
+        if (!open) onClose()
       }}
     >
-      <div
-        className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)]"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={() => {}}
-      >
+      <DialogContent className="flex max-h-[80vh] w-full max-w-2xl flex-col gap-0 overflow-hidden p-0">
         {/* Header */}
-        <div className="flex items-center justify-between border-b px-4 py-3">
+        <DialogHeader className="flex-row items-center justify-between space-y-0 border-b px-4 py-3">
           <div className="flex items-center gap-2">
             <span
               className={`inline-block rounded px-2 py-0.5 text-xs font-medium text-[hsl(var(--background))] ${nodeColor(node)}`}
             >
               {roleBadge(node)}
             </span>
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">
+            <DialogTitle className="text-xs font-normal text-[hsl(var(--muted-foreground))]">
               {node.id}
-            </span>
+            </DialogTitle>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-          >
-            <svg role="img" aria-label="关闭" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M18 6L6 18M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
+        </DialogHeader>
 
         {/* Body */}
         <div className="flex-1 overflow-auto p-4">
@@ -323,8 +315,8 @@ function NodeDetailDialog({
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

@@ -1,4 +1,10 @@
 import { apiFetch, apiFetchResponse } from "@/agent"
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,
@@ -11,7 +17,6 @@ import {
   PlayCircle,
   RefreshCw,
   SkipForward,
-  X,
   XCircle,
 } from "lucide-react"
 import { useCallback, useState } from "react"
@@ -353,52 +358,48 @@ export function EnvPage() {
       </div>
 
       {/* Check Dialog */}
-      {dialogOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="w-full max-w-[960px] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
-            {/* Dialog Header */}
-            <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
-              <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">环境检查</h3>
-              <button
-                type="button"
-                onClick={() => setDialogOpen(false)}
-                className="rounded-lg p-1 text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <Dialog
+        open={dialogOpen}
+        onOpenChange={(open) => {
+          if (!open) setDialogOpen(false)
+        }}
+      >
+        <DialogContent className="max-h-[85vh] w-full max-w-[960px] gap-0 overflow-hidden p-0">
+          {/* Dialog Header */}
+          <DialogHeader className="border-b border-[hsl(var(--border))] px-5 py-4">
+            <DialogTitle className="text-base font-semibold">环境检查</DialogTitle>
+          </DialogHeader>
 
-            {/* Dialog Body */}
-            <div className="max-h-[70vh] overflow-y-auto px-5 py-4">
-              {checks.length === 0 && checking && (
-                <div className="flex items-center justify-center py-10">
-                  <Loader2 className="h-5 w-5 animate-spin text-[hsl(var(--muted-foreground))]" />
-                  <span className="ml-2 text-sm text-[hsl(var(--muted-foreground))]">正在初始化...</span>
-                </div>
-              )}
-              {checks.length > 0 && (
-                <div className="space-y-2">
-                  {checks.map((c) => (
-                    <CheckRow
-                      key={c.id}
-                      item={c}
-                      batchRunning={checking}
-                      onRecheck={recheckItem}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Dialog Footer */}
-            {!checking && checks.length > 0 && (
-              <div className="border-t border-[hsl(var(--border))] px-5 py-3">
-                <CheckSummary checks={checks} />
+          {/* Dialog Body */}
+          <div className="max-h-[70vh] overflow-y-auto px-5 py-4">
+            {checks.length === 0 && checking && (
+              <div className="flex items-center justify-center py-10">
+                <Loader2 className="h-5 w-5 animate-spin text-[hsl(var(--muted-foreground))]" />
+                <span className="ml-2 text-sm text-[hsl(var(--muted-foreground))]">正在初始化...</span>
+              </div>
+            )}
+            {checks.length > 0 && (
+              <div className="space-y-2">
+                {checks.map((c) => (
+                  <CheckRow
+                    key={c.id}
+                    item={c}
+                    batchRunning={checking}
+                    onRecheck={recheckItem}
+                  />
+                ))}
               </div>
             )}
           </div>
-        </div>
-      )}
+
+          {/* Dialog Footer */}
+          {!checking && checks.length > 0 && (
+            <div className="border-t border-[hsl(var(--border))] px-5 py-3">
+              <CheckSummary checks={checks} />
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

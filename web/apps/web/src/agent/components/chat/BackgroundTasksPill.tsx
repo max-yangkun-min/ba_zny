@@ -1,5 +1,6 @@
 import { ChevronDown, EyeOff, FileText, Square, Terminal } from "lucide-react"
 import { useMemo, useState } from "react"
+import { Dialog, DialogContent, DialogTitle } from "../ui/dialog"
 import { getBackgroundTask } from "../../api/sessions"
 import { useBackgroundTasks } from "../../hooks/use-background-tasks"
 import { cn } from "../../lib/utils"
@@ -103,6 +104,9 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
     loading: boolean
     error: string | null
   } | null>(null)
+  // 关闭时只收起弹窗，不清空 logTask——退场动画播放期间内容需要保持可见，
+  // 不能在动画播完之前就变空。
+  const [logDialogOpen, setLogDialogOpen] = useState(false)
 
   const { activeTasks, historyTasks, runningCount, attentionCount } = useMemo(
     () => splitTasks(tasks, dismissed),
@@ -130,6 +134,7 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
   const openTaskLog = async (task: BackgroundTask) => {
     const title = `${task.id} ${task.description || task.command || "后台任务"}`
     setLogTask({ id: task.id, title, output: "", loading: true, error: null })
+    setLogDialogOpen(true)
     try {
       const detail = await getBackgroundTask(sessionId, task.id, 300)
       setLogTask({
@@ -163,40 +168,36 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
 
   return (
     <>
-      {logTask ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setLogTask(null)
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") setLogTask(null)
-          }}
-          role="presentation"
-          tabIndex={-1}
+      <Dialog
+        open={logDialogOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setLogDialogOpen(false)
+        }}
+      >
+        <DialogContent
+          showCloseButton={false}
+          className="flex max-h-[82vh] w-full max-w-3xl flex-col gap-0 overflow-hidden p-0"
         >
-          <div className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
-            <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-3">
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                  {logTask.title}
-                </div>
-                <div className="text-xs text-[hsl(var(--muted-foreground))]">后台任务日志</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLogTask(null)}
-                className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
-              >
-                关闭
-              </button>
+          <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-3">
+            <div className="min-w-0">
+              <DialogTitle className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
+                {logTask?.title}
+              </DialogTitle>
+              <div className="text-xs text-[hsl(var(--muted-foreground))]">后台任务日志</div>
             </div>
-            <pre className="min-h-64 flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-5 text-[hsl(var(--foreground))]">
-              {logTask.loading ? "加载中..." : logTask.error || logTask.output}
-            </pre>
+            <button
+              type="button"
+              onClick={() => setLogDialogOpen(false)}
+              className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+            >
+              关闭
+            </button>
           </div>
-        </div>
-      ) : null}
+          <pre className="min-h-64 flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-5 text-[hsl(var(--foreground))]">
+            {logTask?.loading ? "加载中..." : logTask?.error || logTask?.output}
+          </pre>
+        </DialogContent>
+      </Dialog>
       {/*
         输入框里的常驻入口：只在有后台任务时出现，全程灰色不抢主对话的注意力。
         鼠标移上来展开、移开收起（面板是本容器的子元素，指针移到面板上不算移开）；

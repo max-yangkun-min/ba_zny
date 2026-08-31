@@ -1,5 +1,6 @@
 import { memoriesApi } from "@/agent"
 import { MEMORY_CONTENT_MAX_LENGTH } from "@/components/memory/constants"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useMutation } from "@tanstack/react-query"
 import { Loader2, X } from "lucide-react"
 import { useState } from "react"
@@ -63,8 +64,6 @@ export function MemoryCreateDialog({
     },
   })
 
-  if (!open) return null
-
   const submit = () => {
     if (contentError || ownerError || mutation.isPending) return
     setSubmitError(null)
@@ -81,23 +80,26 @@ export function MemoryCreateDialog({
   }
 
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={() => {
-        if (!mutation.isPending) closeDialog()
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen || mutation.isPending) return
+        closeDialog()
       }}
     >
       {/* 弹窗高度封顶、表单区自己滚：窗口矮或表单变长时，底部的取消/保存不能被裁掉。 */}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
-      <div
-        className="flex max-h-[calc(100vh-2rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
+      <DialogContent
+        showCloseButton={false}
+        className="flex max-h-[calc(100vh-2rem)] w-full max-w-md flex-col gap-0 overflow-hidden p-0"
+        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
+        // 记忆内容不该被意外关闭丢掉。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
-          <div className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
             新增记忆
-          </div>
+          </DialogTitle>
           <button
             type="button"
             onClick={closeDialog}
@@ -262,7 +264,7 @@ export function MemoryCreateDialog({
             保存
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

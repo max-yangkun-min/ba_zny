@@ -1,4 +1,5 @@
 import type { PrimarySkillParallelMode as ParallelMode } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { X } from "lucide-react"
 import { useEffect, useState } from "react"
 
@@ -65,12 +66,22 @@ export function ParallelLaunchDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
-      <div className="w-full max-w-md overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-lg">
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <DialogContent
+        className="max-w-md gap-0 overflow-hidden p-0"
+        showCloseButton={false}
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
+      >
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
-          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">
             {title ?? (singleSelect ? "方案拟制" : "并行拟制")}
-          </h3>
+          </DialogTitle>
           <button
             type="button"
             onClick={onClose}
@@ -157,7 +168,7 @@ export function ParallelLaunchDialog({
                 : `启动 ${selected.size} 个方案`}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

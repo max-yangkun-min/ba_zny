@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, Plus, X } from "lucide-react"
 import { useState } from "react"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import type { ResourceCategoryConfig, ResourceItem } from "./solution-utils"
 import { getResourceConfigPreview, resolveDialogBadgeClass, RESOURCE_TYPE_LABELS } from "./solution-utils"
 
@@ -26,17 +27,15 @@ export function SolutionAddResourceDialog({
   const tags = Array.isArray(item.tags) ? item.tags.filter(Boolean) : []
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose()
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose()
       }}
     >
-      <div
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
+      <DialogContent
+        showCloseButton={false}
+        className="flex max-h-[85vh] w-full max-w-2xl flex-col gap-0 overflow-hidden p-0"
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[hsl(var(--border))] px-5 py-4">
           <div className="flex min-w-0 items-start gap-3">
@@ -45,9 +44,9 @@ export function SolutionAddResourceDialog({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h3 className="truncate text-base font-semibold text-[hsl(var(--foreground))]">
+                <DialogTitle className="truncate text-base font-semibold text-[hsl(var(--foreground))]">
                   {item.name}
-                </h3>
+                </DialogTitle>
                 <span className="rounded-full bg-[hsl(var(--secondary))] px-2 py-0.5 text-[10px] text-[hsl(var(--secondary-foreground))]">
                   {typeLabel}
                 </span>
@@ -141,7 +140,7 @@ export function SolutionAddResourceDialog({
             {adding ? "添加中..." : "添加到 SKILL"}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

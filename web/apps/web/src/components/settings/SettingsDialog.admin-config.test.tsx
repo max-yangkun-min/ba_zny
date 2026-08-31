@@ -78,7 +78,7 @@ let root: Root
 let queryClient: QueryClient
 
 function clickTab(label: string) {
-  const button = Array.from(container.querySelectorAll("button")).find(
+  const button = Array.from(document.body.querySelectorAll("button")).find(
     (item) => item.textContent?.trim() === label,
   )
   if (!button) throw new Error(`tab not found: ${label}`)
@@ -111,51 +111,51 @@ afterEach(() => {
 describe("普通设置的配置归属", () => {
   it("按普通用户能理解的归属展示设置目录", () => {
     for (const label of ["偏好", "我的资料", "设备与连接", "环境变量", "API Keys", "关于"]) {
-      expect(Array.from(container.querySelectorAll("button")).some(
+      expect(Array.from(document.body.querySelectorAll("button")).some(
         (button) => button.textContent?.trim() === label,
       )).toBe(true)
     }
 
-    expect(container.textContent).toContain("浏览器固定网址")
-    expect(container.textContent).toContain("显示模式")
-    expect(container.textContent).toContain("新会话默认使用记忆")
-    expect(container.textContent).not.toContain("当前会话使用记忆")
-    expect(container.textContent).not.toContain("Blade Agent 服务地址")
-    expect(container.textContent).not.toContain("重置云电脑")
+    expect(document.body.textContent).toContain("浏览器固定网址")
+    expect(document.body.textContent).toContain("显示模式")
+    expect(document.body.textContent).toContain("新会话默认使用记忆")
+    expect(document.body.textContent).not.toContain("当前会话使用记忆")
+    expect(document.body.textContent).not.toContain("Blade Agent 服务地址")
+    expect(document.body.textContent).not.toContain("重置云电脑")
   })
 
   it("管理员打开普通设置时也只看到个人环境变量和个人电脑配置", () => {
     clickTab("环境变量")
-    expect(container.textContent).toContain("个人环境变量")
-    expect(container.textContent).toContain("平台默认值（只读）")
-    expect(container.textContent).not.toContain("可编辑平台环境变量")
+    expect(document.body.textContent).toContain("个人环境变量")
+    expect(document.body.textContent).toContain("平台默认值（只读）")
+    expect(document.body.textContent).not.toContain("可编辑平台环境变量")
 
     clickTab("设备与连接")
-    expect(container.textContent).toContain("个人电脑配置")
-    expect(container.textContent).toContain("云电脑维护")
-    expect(container.textContent).toContain("会话控制台")
-    expect(container.textContent).toContain("Blade Agent 服务地址")
-    expect(container.textContent).toContain("Blade Browser Agent")
-    expect(container.textContent).not.toContain("沙盒资源限制")
+    expect(document.body.textContent).toContain("个人电脑配置")
+    expect(document.body.textContent).toContain("云电脑维护")
+    expect(document.body.textContent).toContain("会话控制台")
+    expect(document.body.textContent).toContain("Blade Agent 服务地址")
+    expect(document.body.textContent).toContain("Blade Browser Agent")
+    expect(document.body.textContent).not.toContain("沙盒资源限制")
   })
 
   it("关于页只保留个人工具和运行环境信息", () => {
     clickTab("关于")
 
-    expect(container.querySelector<HTMLAnchorElement>('a[href="/admin"]')).toBeNull()
-    expect(container.textContent).toContain("LLM 观测面板")
-    expect(container.textContent).toContain("系统信息")
-    expect(container.textContent).not.toContain("Blade Agent 服务地址")
-    expect(container.textContent).not.toContain("Blade Browser Agent")
-    expect(container.textContent).not.toContain("模型服务")
-    expect(container.textContent).not.toContain("联网检索")
-    expect(container.textContent).not.toContain("语音识别")
-    expect(container.textContent).not.toContain("Sentry")
+    expect(document.body.querySelector<HTMLAnchorElement>('a[href="/admin"]')).toBeNull()
+    expect(document.body.textContent).toContain("LLM 观测面板")
+    expect(document.body.textContent).toContain("系统信息")
+    expect(document.body.textContent).not.toContain("Blade Agent 服务地址")
+    expect(document.body.textContent).not.toContain("Blade Browser Agent")
+    expect(document.body.textContent).not.toContain("模型服务")
+    expect(document.body.textContent).not.toContain("联网检索")
+    expect(document.body.textContent).not.toContain("语音识别")
+    expect(document.body.textContent).not.toContain("Sentry")
   })
 
   it("保存服务地址时不改写隐藏的个人偏好", async () => {
     clickTab("设备与连接")
-    const saveButton = Array.from(container.querySelectorAll("button")).find(
+    const saveButton = Array.from(document.body.querySelectorAll("button")).find(
       (button) => button.textContent?.trim() === "保存",
     )
     if (!saveButton) throw new Error("save button not found")
@@ -177,7 +177,7 @@ describe("普通设置的配置归属", () => {
     })
     clickTab("关于")
 
-    expect(container.querySelector('a[href="/admin"]')).toBeNull()
-    expect(container.textContent).not.toContain("仅管理员可见")
+    expect(document.body.querySelector('a[href="/admin"]')).toBeNull()
+    expect(document.body.textContent).not.toContain("仅管理员可见")
   })
 })

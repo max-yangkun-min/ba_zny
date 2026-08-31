@@ -38,9 +38,9 @@ export function MobileFilePreview({ onClose }: MobileFilePreviewProps = {}) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => !next && handleClose()}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
         <DialogPrimitive.Content
-          className="fixed inset-0 z-50 flex flex-col bg-[hsl(var(--background))]"
+          className="fixed inset-0 z-50 flex flex-col bg-[hsl(var(--background))] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0"
           style={{
             paddingTop: "env(safe-area-inset-top)",
             paddingBottom: "env(safe-area-inset-bottom)",

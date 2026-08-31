@@ -3,6 +3,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, RefreshCw, Trash2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import {
   createUserProfileFormValue,
   serializeUserProfileForm,
   UserProfileForm,
@@ -173,15 +180,14 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
         </button>
       </div>
 
-      {clearConfirmOpen ? (
-        <ProfileClearConfirmDialog
-          clearing={clearMutation.isPending}
-          onCancel={() => {
-            if (!clearMutation.isPending) setClearConfirmOpen(false)
-          }}
-          onConfirm={() => clearMutation.mutate()}
-        />
-      ) : null}
+      <ProfileClearConfirmDialog
+        open={clearConfirmOpen}
+        clearing={clearMutation.isPending}
+        onOpenChange={(open) => {
+          if (!open && !clearMutation.isPending) setClearConfirmOpen(false)
+        }}
+        onConfirm={() => clearMutation.mutate()}
+      />
     </>
   )
 }
@@ -194,46 +200,39 @@ function formatUpdatedAt(value: string | null): string {
 }
 
 function ProfileClearConfirmDialog({
+  open,
   clearing,
-  onCancel,
+  onOpenChange,
   onConfirm,
 }: {
+  open: boolean
   clearing: boolean
-  onCancel: () => void
+  onOpenChange: (open: boolean) => void
   onConfirm: () => void
 }) {
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4"
-      onClick={onCancel}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onCancel()
-      }}
-    >
-      <div
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
         role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="clear-profile-title"
         aria-describedby="clear-profile-description"
-        className="w-full max-w-md rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
+        showCloseButton={false}
+        className="max-w-md gap-0 p-0"
       >
-        <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <h3 id="clear-profile-title" className="text-sm font-semibold text-[hsl(var(--foreground))]">
+        <DialogHeader className="border-b border-[hsl(var(--border))] px-5 py-4">
+          <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">
             清除全部资料
-          </h3>
-        </div>
+          </DialogTitle>
+        </DialogHeader>
         <p
           id="clear-profile-description"
           className="px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]"
         >
           工作类型、主要工作、代码经验和结果偏好会被清空，回答速度与质量会恢复为 5。首次引导状态不会重置，确定清除吗？
         </p>
-        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+        <DialogFooter className="border-t border-[hsl(var(--border))] px-5 py-4 sm:justify-end">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => onOpenChange(false)}
             disabled={clearing}
             className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
           >
@@ -248,8 +247,8 @@ function ProfileClearConfirmDialog({
             {clearing ? <Loader2 size={13} className="animate-spin" /> : null}
             确认清除
           </button>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

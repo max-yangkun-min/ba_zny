@@ -1,4 +1,5 @@
 import { sessionsApi, useAuthStore } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import type {
   GlobalSearchFileResult,
   GlobalSearchResultItem,
@@ -31,20 +32,13 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
     if (!open) return
     setQuery("")
     inputRef.current?.focus()
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose()
-    }
-    window.addEventListener("keydown", closeOnEscape)
-    return () => window.removeEventListener("keydown", closeOnEscape)
-  }, [open, onClose])
+  }, [open])
 
   const { data, isPending, isError } = useQuery({
     queryKey: ["global-search", user?.id ?? "anonymous", trimmedQuery],
     queryFn: () => sessionsApi.searchOwnedContent({ q: trimmedQuery, limit: SEARCH_PAGE_SIZE }),
     enabled: open && Boolean(user) && Boolean(trimmedQuery),
   })
-
-  if (!open) return null
 
   const items = data?.items ?? []
   const conversations = items.filter(
@@ -65,20 +59,17 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
   }
 
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: 遮罩层点击关闭，Escape 由全局监听处理
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/5 px-4 pt-[12vh]"
-      onClick={onClose}
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose()
+      }}
     >
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: 阻止面板内点击冒泡到遮罩 */}
-      {/* biome-ignore lint/a11y/useSemanticElements: 原生 <dialog> 的 open/backdrop 语义与受控浮层冲突，沿用项目内 div 弹层模式 */}
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="搜索对话和文件"
-        className="flex max-h-[68vh] w-full max-w-[620px] flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-[0_24px_60px_-24px_rgba(20,30,60,0.4)]"
-        onClick={(event) => event.stopPropagation()}
+      <DialogContent
+        showCloseButton={false}
+        className="top-[12vh] flex max-h-[68vh] w-full max-w-[620px] translate-y-0 flex-col gap-0 overflow-hidden rounded-2xl bg-[hsl(var(--popover))] p-0 shadow-[0_24px_60px_-24px_rgba(20,30,60,0.4)]"
       >
+        <DialogTitle className="sr-only">搜索对话和文件</DialogTitle>
         <div className="flex shrink-0 items-center gap-3 border-b border-[hsl(var(--border))] px-5 py-4">
           <Search size={18} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
           <input
@@ -210,8 +201,8 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

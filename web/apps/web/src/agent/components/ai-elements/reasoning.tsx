@@ -22,11 +22,11 @@ import {
   useRef,
   useState,
 } from "react"
-import { createPortal } from "react-dom"
 import { Streamdown } from "streamdown"
 
 import { Shimmer } from "./shimmer"
 import { CardCodeBlock } from "../card/CardCodeBlock"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../ui/dialog"
 
 interface ReasoningContextValue {
   isStreaming: boolean
@@ -238,50 +238,29 @@ export function ThinkingBadge({ reasoning, variant = "inline", onClick }: Thinki
       >
         思考详情
       </button>
-      {open
-        ? createPortal(
-            <div
-              className="fixed inset-0 z-[70] flex items-center justify-center bg-black/10 p-6"
-              role="presentation"
-              tabIndex={-1}
-              onClick={(event) => {
-                if (event.target === event.currentTarget) {
-                  setOpen(false)
-                }
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  setOpen(false)
-                }
-              }}
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent
+          showCloseButton={false}
+          className="m-0 flex max-h-[min(520px,calc(100vh-48px))] w-[min(760px,calc(100vw-48px))] flex-col gap-0 overflow-hidden p-0 text-left text-[13px] leading-6"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-2">
+            <DialogTitle className="text-xs font-medium text-[hsl(var(--muted-foreground))]">
+              思考详情
+            </DialogTitle>
+            <DialogClose
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+              aria-label="关闭思考详情"
             >
-              <div
-                className="m-0 flex max-h-[min(520px,calc(100vh-48px))] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-left text-[13px] leading-6 text-[hsl(var(--popover-foreground))] shadow-xl"
-                aria-label="思考详情"
-              >
-                <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-2">
-                  <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">
-                    思考详情
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setOpen(false)}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
-                    aria-label="关闭思考详情"
-                  >
-                    <XIcon size={14} aria-hidden="true" />
-                  </button>
-                </div>
-                <div className="overflow-auto px-4 py-3 whitespace-normal [&_*]:whitespace-normal [&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-1.5 [&_ol]:my-1.5">
-                  <Streamdown components={streamdownComponents} plugins={streamdownPlugins}>
-                    {compactReasoning}
-                  </Streamdown>
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+              <XIcon size={14} aria-hidden="true" />
+            </DialogClose>
+          </div>
+          <div className="overflow-auto px-4 py-3 whitespace-normal [&_*]:whitespace-normal [&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-1.5 [&_ol]:my-1.5">
+            <Streamdown components={streamdownComponents} plugins={streamdownPlugins}>
+              {compactReasoning}
+            </Streamdown>
+          </div>
+        </DialogContent>
+      </Dialog>
     </span>
   )
 }

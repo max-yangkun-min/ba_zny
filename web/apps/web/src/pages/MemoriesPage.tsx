@@ -733,12 +733,12 @@ export function MemoriesPage() {
           }}
         >
           <AlertDialog.Portal>
-            <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px]" />
+            <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
             <AlertDialog.Content
               onEscapeKeyDown={(event) => {
                 if (deletePending) event.preventDefault()
               }}
-              className="fixed left-1/2 top-1/2 z-[71] max-h-[calc(100vh-2rem)] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[12px] border border-border bg-background p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
+              className="fixed left-1/2 top-1/2 z-[71] max-h-[calc(100vh-2rem)] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[12px] border border-border bg-background p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
             >
               <AlertDialog.Title className="text-lg font-semibold text-foreground">
                 {pendingDelete?.kind === "batch"

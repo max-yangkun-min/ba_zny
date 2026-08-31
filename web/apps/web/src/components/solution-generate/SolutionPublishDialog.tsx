@@ -2,6 +2,7 @@ import { Upload, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { apiFetchResponse, listSkillOrgs, solutionsApi } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 type SolutionPublishDialogProps = {
   sessionId: string
@@ -66,18 +67,22 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(e) => { if (e.key === "Escape") onClose() }}
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose()
+      }}
     >
-      <div
-        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
+      <DialogContent
+        showCloseButton={false}
+        className="w-full max-w-md gap-0 p-0"
+        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
+        // 组织/名称不该被意外关闭丢掉。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
       >
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
-          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">发布到商店</h3>
+          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">发布到商店</DialogTitle>
           <button
             type="button"
             onClick={onClose}
@@ -161,7 +166,7 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
             {publishing ? "发布中..." : "确认发布"}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

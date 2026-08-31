@@ -1,5 +1,5 @@
 import type { BizRole } from "@/agent"
-import { X } from "lucide-react"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 type BizRoleSelectDialogProps = {
   roles: BizRole[]
@@ -9,26 +9,17 @@ type BizRoleSelectDialogProps = {
 
 export function BizRoleSelectDialog({ roles, onSelect, onClose }: BizRoleSelectDialogProps) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
-      <div
-        // biome-ignore lint/a11y/useSemanticElements: use an app-styled modal surface instead of native dialog for consistent shell behavior.
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="biz-role-dialog-title"
-        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-[var(--swf-shadow-overlay)]"
-      >
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose()
+      }}
+    >
+      <DialogContent className="w-full max-w-md gap-0 p-0">
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
-          <h2 id="biz-role-dialog-title" className="text-sm font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">
             选择业务角色
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-            title="关闭"
-          >
-            <X size={16} />
-          </button>
+          </DialogTitle>
         </div>
         <div className="space-y-2 p-3">
           {roles.map((role) => (
@@ -49,7 +40,7 @@ export function BizRoleSelectDialog({ roles, onSelect, onClose }: BizRoleSelectD
             </button>
           ))}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

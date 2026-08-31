@@ -3,8 +3,14 @@ import {
   type PublishedApp,
   type PublishedAppStatus,
 } from "@/agent"
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, BarChart3, ExternalLink, Loader2, RefreshCw, Rocket, Trash2, X } from "lucide-react"
+import { ArrowLeft, BarChart3, ExternalLink, Loader2, RefreshCw, Rocket, Trash2 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
@@ -269,21 +275,16 @@ function UnpublishDialog({
   onConfirm: () => void
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
-      <div className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
-          <h2 className="text-base font-semibold">下线应用</h2>
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={busy}
-            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
-            aria-label="关闭"
-            title="关闭"
-          >
-            <X size={16} />
-          </button>
-        </div>
+    <Dialog
+      open={true}
+      onOpenChange={(open) => {
+        if (!open && !busy) onCancel()
+      }}
+    >
+      <DialogContent className="w-full max-w-md gap-0 p-0">
+        <DialogHeader className="border-b border-[hsl(var(--border))] px-5 py-4">
+          <DialogTitle className="text-base font-semibold">下线应用</DialogTitle>
+        </DialogHeader>
         <div className="px-5 py-4 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
           确认下线「<span className="font-medium text-[hsl(var(--foreground))]">{app.name}</span>」？
           下线后访问地址将不可用。
@@ -307,8 +308,8 @@ function UnpublishDialog({
             下线
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -324,12 +325,17 @@ function AnalyticsDialog({ app, onClose }: { app: PublishedApp; onClose: () => v
     enabled: Boolean(app.analytics_app_id),
   })
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
-      <div className="w-full max-w-2xl rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
-          <div><h2 className="text-base font-semibold">访问数据</h2><p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">{app.name}</p></div>
-          <button type="button" onClick={onClose} className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]" aria-label="关闭"><X size={16} /></button>
-        </div>
+    <Dialog
+      open={true}
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <DialogContent className="w-full max-w-2xl gap-0 p-0">
+        <DialogHeader className="border-b border-[hsl(var(--border))] px-5 py-4">
+          <DialogTitle className="text-base font-semibold">访问数据</DialogTitle>
+          <p className="text-xs text-[hsl(var(--muted-foreground))]">{app.name}</p>
+        </DialogHeader>
         {!app.analytics_app_id ? <EmptyState title="该应用暂未启用访问统计" /> : summaryPending ? <LoadingState /> : summary ? (
           <div className="p-5">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -350,8 +356,8 @@ function AnalyticsDialog({ app, onClose }: { app: PublishedApp; onClose: () => v
             </div>
           </div>
         ) : <EmptyState title="访问数据暂不可用" />}
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

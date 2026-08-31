@@ -53,14 +53,14 @@ async function settle() {
 
 async function waitForText(text: string) {
   for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (container.textContent?.includes(text)) return
+    if (document.body.textContent?.includes(text)) return
     await settle()
   }
   throw new Error(`text not found: ${text}`)
 }
 
 function clickButton(text: string) {
-  const button = Array.from(container.querySelectorAll("button")).find(
+  const button = Array.from(document.body.querySelectorAll("button")).find(
     (item) => item.textContent?.trim() === text,
   )
   if (!button) throw new Error(`button not found: ${text}`)
@@ -91,17 +91,28 @@ describe("首次认证后的资料引导", () => {
 
     await renderGate()
 
-    expect(container.textContent).toContain("普通 Web 主应用")
-    const background = Array.from(container.querySelectorAll<HTMLElement>("div")).find(
-      (element) => element.textContent === "普通 Web 主应用",
-    )
+    expect(document.body.textContent).toContain("普通 Web 主应用")
+    // 用 [inert] 直接定位背景包裹层，而不是按文本内容找第一个匹配的 div——
+    // 弹窗迁移到 Portal 后，document.body 里 container 自身也是一个 div，
+    // 且它唯一的内容就是这段文本，会在按文本查找时抢在真正的背景包裹层前面
+    // 被 Array.prototype.find 命中（container 在文档顺序上更靠前）。
+    const background = container.querySelector<HTMLElement>("[inert]")
+    expect(background?.textContent).toBe("普通 Web 主应用")
     expect(background?.hasAttribute("inert")).toBe(true)
     expect(background?.getAttribute("aria-hidden")).toBe("true")
-    const dialog = container.querySelector<HTMLElement>('form[aria-label="完善我的资料"]')
+    // 定高样式现在挂在 Dialog 组件的 DialogContent 外壳上（data-slot="dialog-content"），
+    // 不再是 form 自己——form 只是 h-full 撑满外壳，样式责任分层更清楚了。
+    const dialogContent = document.body.querySelector<HTMLElement>('[data-slot="dialog-content"]')
+    expect(dialogContent).not.toBeNull()
+    expect(dialogContent?.className).toContain("h-[min(620px,calc(100dvh-1rem))]")
+    const dialog = document.body.querySelector<HTMLElement>('form[aria-label="完善我的资料"]')
     expect(dialog).not.toBeNull()
-    expect(dialog?.className).toContain("h-[min(620px,calc(100dvh-1rem))]")
     expect(dialog?.querySelector(".overflow-y-auto")).not.toBeNull()
-    expect(document.body.style.overflow).toBe("hidden")
+    // Radix Dialog 的滚动锁定不是直接写 body.style.overflow，是靠
+    // react-remove-scroll-bar 给 body 打 data-scroll-locked 属性、配合它自己注入
+    // 的 <style> 规则（body[data-scroll-locked]{overflow:hidden!important}）生效——
+    // jsdom 不跑真实的 CSS 计算，只能断言属性本身存在。
+    expect(document.body.hasAttribute("data-scroll-locked")).toBe(true)
   })
 
   it("资料查询失败时进入普通 Web，并提供重试入口", async () => {
@@ -109,9 +120,9 @@ describe("首次认证后的资料引导", () => {
 
     await renderGate()
 
-    expect(container.textContent).toContain("普通 Web 主应用")
-    expect(container.textContent).toContain("不影响继续使用")
-    expect(container.textContent).toContain("重试")
+    expect(document.body.textContent).toContain("普通 Web 主应用")
+    expect(document.body.textContent).toContain("不影响继续使用")
+    expect(document.body.textContent).toContain("重试")
   })
 
   it("四项全空也可以保存并进入主应用", async () => {
@@ -133,7 +144,7 @@ describe("首次认证后的资料引导", () => {
       result_preference: null,
       response_effort: 5,
     })
-    expect(container.textContent).toContain("普通 Web 主应用")
+    expect(document.body.textContent).toContain("普通 Web 主应用")
   })
 
   it("稍后再说只调用 skip，不保存表单", async () => {
@@ -150,7 +161,7 @@ describe("首次认证后的资料引导", () => {
 
     expect(profileApi.skipUserProfile).toHaveBeenCalledTimes(1)
     expect(profileApi.saveUserProfile).not.toHaveBeenCalled()
-    expect(container.textContent).toContain("普通 Web 主应用")
+    expect(document.body.textContent).toContain("普通 Web 主应用")
   })
 
   it("StrictMode 下只发起一次资料查询", async () => {
@@ -159,6 +170,6 @@ describe("首次认证后的资料引导", () => {
     await renderGate(true)
 
     expect(profileApi.getUserProfile).toHaveBeenCalledTimes(1)
-    expect(container.textContent).toContain("先让 Blade AI 更懂你")
+    expect(document.body.textContent).toContain("先让 Blade AI 更懂你")
   })
 })

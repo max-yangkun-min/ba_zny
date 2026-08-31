@@ -5,6 +5,7 @@ import { ChevronRight, Folder, FolderOpen, Pencil, Trash2, X } from "lucide-reac
 import { useCallback, useMemo, useState } from "react"
 import { useLocation } from "wouter"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 const API = "/api/agent-board"
 
@@ -387,10 +388,23 @@ function DialogShell({
   children: React.ReactNode
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-[var(--swf-shadow-overlay)]">
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <DialogContent
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto p-5"
+        showCloseButton={false}
+        // 这个壳被新建/编辑项目这类表单复用，字段是本地草稿，只有显式关闭才
+        // 提交/丢弃；之前手写的遮罩本来就没接点击外部/Esc 关闭，不能让 Radix
+        // 默认接管——删除确认这个用法也一并保持这个限制，行为不变。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
+      >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{title}</h2>
+          <DialogTitle className="text-lg font-semibold">{title}</DialogTitle>
           <button
             type="button"
             className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
@@ -400,8 +414,8 @@ function DialogShell({
           </button>
         </div>
         <div className="mt-4">{children}</div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

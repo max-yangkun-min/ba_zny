@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils"
 import type { sessionsApi } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { FileText, Layout, Loader2, PenTool, Search, Wrench } from "lucide-react"
 import { useState } from "react"
 
@@ -29,22 +30,17 @@ export function ImportPreviewDialog({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onCancel}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onCancel()
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onCancel()
       }}
     >
-      <div
-        className="w-full max-w-lg rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
-      >
+      <DialogContent className="max-w-lg gap-0 p-0">
         <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">
             导入会话预览
-          </h3>
+          </DialogTitle>
           <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
             {fileName} · {preview.turn_count} 轮对话
           </p>
@@ -220,7 +216,7 @@ export function ImportPreviewDialog({
             确认导入
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

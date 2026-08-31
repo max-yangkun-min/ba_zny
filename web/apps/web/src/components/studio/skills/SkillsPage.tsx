@@ -6,6 +6,7 @@ import {
   useSessionStore,
 } from "@/agent"
 import { SceneBrand } from "@/components/layout/SceneBrand"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { SKILL_EDITOR_SCENE } from "@/lib/app-scene"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -474,30 +475,35 @@ export function SkillEditorLanding() {
         </div>
       ) : null}
 
-      {importError ? (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-6">
-          <section className="w-full max-w-md rounded-[16px] border border-border bg-card px-7 py-7 text-center shadow-2xl">
-            <h2 className="text-lg font-semibold text-foreground">载入技能失败</h2>
-            <p className="mt-2 text-sm text-muted-foreground">
-              无法载入「{importError.skillId}」。{importError.message}
-            </p>
-            <button
-              type="button"
-              onClick={() => setImportError(null)}
-              className="mt-6 inline-flex h-10 items-center justify-center rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:opacity-90"
-            >
-              返回技能编辑器
-            </button>
-          </section>
-        </div>
-      ) : null}
+      <Dialog
+        open={importError !== null}
+        onOpenChange={(open) => {
+          if (!open) setImportError(null)
+        }}
+      >
+        <DialogContent className="max-w-md text-center" showCloseButton={false}>
+          <DialogTitle className="text-lg font-semibold text-foreground">载入技能失败</DialogTitle>
+          <p className="mt-2 text-sm text-muted-foreground">
+            无法载入「{importError?.skillId}」。{importError?.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => setImportError(null)}
+            className="mt-6 inline-flex h-10 items-center justify-center rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:opacity-90"
+          >
+            返回技能编辑器
+          </button>
+        </DialogContent>
+      </Dialog>
 
-      {showCreatePanel ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6">
-          <section className="max-h-[calc(100vh-3rem)] w-full max-w-[980px] overflow-y-auto rounded-[20px] border border-border bg-card px-7 py-7 shadow-2xl">
+      <Dialog open={showCreatePanel} onOpenChange={setShowCreatePanel}>
+        <DialogContent
+          className="max-h-[calc(100vh-3rem)] max-w-[980px] gap-0 overflow-y-auto rounded-[20px] px-7 py-7 shadow-2xl"
+          showCloseButton={false}
+        >
             <div className="mb-6 flex items-start justify-between gap-4">
               <div>
-                <h2 className="text-xl font-semibold text-foreground">创建新技能</h2>
+                <DialogTitle className="text-xl font-semibold text-foreground">创建新技能</DialogTitle>
                 <p className="mt-1 text-sm text-muted-foreground">
                   准备好相关资料，可以让 AI 更快地完成创建。
                 </p>
@@ -637,9 +643,8 @@ export function SkillEditorLanding() {
                 )}
               </button>
             </div>
-          </section>
-        </div>
-      ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

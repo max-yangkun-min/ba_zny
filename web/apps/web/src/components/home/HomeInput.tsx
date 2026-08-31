@@ -54,6 +54,7 @@ import {
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
+import { Popover as PopoverPrimitive } from "radix-ui"
 import {
   type SuggestionKeyDownProps,
   type SuggestionProps,
@@ -239,7 +240,7 @@ export function HomeInput({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const placeholderRef = useRef(BASE_PLACEHOLDER)
-  const actionMenuRef = useRef<HTMLDetailsElement>(null)
+  const [actionMenuOpen, setActionMenuOpen] = useState(false)
   const editorRef = useRef<TiptapEditor | null>(null)
   const isControlled = value !== undefined
   const draft = value ?? uncontrolledValue
@@ -702,29 +703,6 @@ export function HomeInput({
       .run()
   }, [editor, kbParam, knowledgeBases, knowledgeBasesLoading, refetchKnowledgeBases])
 
-  useEffect(() => {
-    const closeActionMenu = (event: PointerEvent) => {
-      const menu = actionMenuRef.current
-      if (!menu?.open || !event.target || menu.contains(event.target as Node)) {
-        return
-      }
-      menu.removeAttribute("open")
-    }
-
-    const closeActionMenuOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        actionMenuRef.current?.removeAttribute("open")
-      }
-    }
-
-    document.addEventListener("pointerdown", closeActionMenu)
-    document.addEventListener("keydown", closeActionMenuOnEscape)
-    return () => {
-      document.removeEventListener("pointerdown", closeActionMenu)
-      document.removeEventListener("keydown", closeActionMenuOnEscape)
-    }
-  }, [])
-
   // ASR 语音输入
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
@@ -897,72 +875,82 @@ export function HomeInput({
               // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
               {...({ webkitdirectory: "" } as any)}
             />
-            <details ref={actionMenuRef} className="group relative">
-              <summary
-                aria-label="添加内容"
-                title="添加内容"
-                className="flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
-              >
-                <Plus size={18} aria-hidden="true" />
-              </summary>
-              <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(380px,calc(100vw-2rem))] overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
+            <PopoverPrimitive.Root open={actionMenuOpen} onOpenChange={setActionMenuOpen}>
+              <PopoverPrimitive.Trigger asChild>
                 <button
                   type="button"
-                  onClick={() => {
-                    actionMenuRef.current?.removeAttribute("open")
-                    fileInputRef.current?.click()
-                  }}
-                  disabled={isSubmitting}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                  aria-label="添加内容"
+                  title="添加内容"
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
                 >
-                  <Paperclip size={14} aria-hidden="true" />
-                  上传文件
+                  <Plus size={18} aria-hidden="true" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    actionMenuRef.current?.removeAttribute("open")
-                    folderInputRef.current?.click()
-                  }}
-                  disabled={isSubmitting}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+              </PopoverPrimitive.Trigger>
+              <PopoverPrimitive.Portal>
+                <PopoverPrimitive.Content
+                  side="top"
+                  align="start"
+                  sideOffset={8}
+                  className="z-30 w-[min(380px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
                 >
-                  <FolderUp size={14} aria-hidden="true" />
-                  上传文件夹
-                </button>
-                {!lite ? (
-                  <>
-                    <PlanningToggle
-                      enabled={isPlanningMode}
-                      onChange={(next) => setIsPlanningMode(next)}
-                      disabled={isSubmitting}
-                    />
-                    {thinkingAvailable && reasoningLevels.length > 0 ? (
-                      <ReasoningModeSelect
-                        level={selectedReasoningLevel}
-                        levels={reasoningLevels}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionMenuOpen(false)
+                      fileInputRef.current?.click()
+                    }}
+                    disabled={isSubmitting}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Paperclip size={14} aria-hidden="true" />
+                    上传文件
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionMenuOpen(false)
+                      folderInputRef.current?.click()
+                    }}
+                    disabled={isSubmitting}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <FolderUp size={14} aria-hidden="true" />
+                    上传文件夹
+                  </button>
+                  {!lite ? (
+                    <>
+                      <PlanningToggle
+                        enabled={isPlanningMode}
+                        onChange={(next) => setIsPlanningMode(next)}
                         disabled={isSubmitting}
-                        onChange={setReasoningLevelPreference}
                       />
-                    ) : null}
-                    <div className="flex items-center gap-2 px-3 py-2">
-                      {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
-                      <Sparkles size={14} className="shrink-0" aria-hidden="true" />
-                      <span className="shrink-0">模型</span>
-                      <ModelSelector
-                        value={selectedModel}
-                        onValueChange={(model) => {
-                          setPreferredModel(model)
-                        }}
-                        disabled={isSubmitting}
-                        compact
-                        placement="top"
-                      />
-                    </div>
-                  </>
-                ) : null}
-              </div>
-            </details>
+                      {thinkingAvailable && reasoningLevels.length > 0 ? (
+                        <ReasoningModeSelect
+                          level={selectedReasoningLevel}
+                          levels={reasoningLevels}
+                          disabled={isSubmitting}
+                          onChange={setReasoningLevelPreference}
+                        />
+                      ) : null}
+                      <div className="flex items-center gap-2 px-3 py-2">
+                        {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
+                        <Sparkles size={14} className="shrink-0" aria-hidden="true" />
+                        <span className="shrink-0">模型</span>
+                        <ModelSelector
+                          value={selectedModel}
+                          onValueChange={(model) => {
+                            setPreferredModel(model)
+                          }}
+                          disabled={isSubmitting}
+                          compact
+                          placement="top"
+                        />
+                      </div>
+                    </>
+                  ) : null}
+                </PopoverPrimitive.Content>
+              </PopoverPrimitive.Portal>
+            </PopoverPrimitive.Root>
 
             {!lite && isPlanningMode && (
               <div className="home-input-status-chip home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">

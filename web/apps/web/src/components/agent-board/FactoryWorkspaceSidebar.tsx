@@ -8,6 +8,7 @@ import { IconButton } from "@/components/common/IconButton"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import { cn } from "@/lib/utils"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -482,11 +483,6 @@ export function FactoryWorkspaceSidebar({
   useEffect(() => {
     if (!searchOpen) return
     setSearchQuery("")
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSearchOpen(false)
-    }
-    window.addEventListener("keydown", closeOnEscape)
-    return () => window.removeEventListener("keydown", closeOnEscape)
   }, [searchOpen])
 
   useEffect(
@@ -1354,12 +1350,12 @@ export function FactoryWorkspaceSidebar({
         }}
       >
         <AlertDialog.Portal>
-          <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px]" />
+          <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
           <AlertDialog.Content
             onEscapeKeyDown={(event) => {
               if (deleteDraftMutation.isPending) event.preventDefault()
             }}
-            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
+            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
           >
             <AlertDialog.Title className="text-lg font-semibold text-[hsl(var(--foreground))]">
               删除草稿“{deletingDraft ? getSessionTitle(deletingDraft) : ""}”？
@@ -1404,12 +1400,12 @@ export function FactoryWorkspaceSidebar({
         }}
       >
         <AlertDialog.Portal>
-          <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px]" />
+          <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
           <AlertDialog.Content
             onEscapeKeyDown={(event) => {
               if (deleteProjectMutation.isPending) event.preventDefault()
             }}
-            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none"
+            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
           >
             <AlertDialog.Title className="text-lg font-semibold text-[hsl(var(--foreground))]">
               删除项目“{deletingProject?.name}”？
@@ -1453,32 +1449,27 @@ export function FactoryWorkspaceSidebar({
         </AlertDialog.Portal>
       </AlertDialog.Root>
 
-      {searchOpen ? (
-        // biome-ignore lint/a11y/useKeyWithClickEvents: 遮罩点击关闭，关闭按钮提供键盘操作
-        <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/10 px-4 pt-[12vh]"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setSearchOpen(false)
-          }}
+      <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+        <DialogContent
+          showCloseButton={false}
+          className="top-[12vh] flex max-h-[68vh] w-full max-w-[620px] translate-y-0 flex-col gap-0 overflow-hidden p-0"
         >
-          <div
-            className="flex max-h-[68vh] w-full max-w-[620px] flex-col overflow-hidden rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-[var(--swf-shadow-overlay)]"
-          >
-            <div className="flex items-center gap-3 border-b border-[hsl(var(--border))] px-5 py-4">
-              <Search size={18} className="text-[hsl(var(--muted-foreground))]" />
-              <input
-                // biome-ignore lint/a11y/noAutofocus: search dialog should be ready for typing
-                autoFocus
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="搜索项目、对话和模板…"
-                className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
-              />
-              <button type="button" onClick={() => setSearchOpen(false)} className="grid h-7 w-7 place-items-center rounded-[8px] hover:bg-[hsl(var(--accent))]">
-                <X size={16} />
-              </button>
-            </div>
-            <div className="min-h-0 overflow-y-auto p-3">
+          <DialogTitle className="sr-only">搜索项目、对话和模板</DialogTitle>
+          <div className="flex items-center gap-3 border-b border-[hsl(var(--border))] px-5 py-4">
+            <Search size={18} className="text-[hsl(var(--muted-foreground))]" />
+            <input
+              // biome-ignore lint/a11y/noAutofocus: search dialog should be ready for typing
+              autoFocus
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="搜索项目、对话和模板…"
+              className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
+            />
+            <button type="button" onClick={() => setSearchOpen(false)} className="grid h-7 w-7 place-items-center rounded-[8px] hover:bg-[hsl(var(--accent))]">
+              <X size={16} />
+            </button>
+          </div>
+          <div className="min-h-0 overflow-y-auto p-3">
               {searchResultsLoading ? (
                 <FactorySearchResultsLoading />
               ) : null}
@@ -1557,9 +1548,8 @@ export function FactoryWorkspaceSidebar({
                 </div>
               ) : null}
             </div>
-          </div>
-        </div>
-      ) : null}
+        </DialogContent>
+      </Dialog>
     </aside>
   )
 }

@@ -5,6 +5,7 @@ import {
   type SuggestionProps,
   exitSuggestion,
 } from "@tiptap/suggestion"
+import { Popover as PopoverPrimitive } from "radix-ui"
 import {
   Archive,
   ChevronDown,
@@ -1092,8 +1093,14 @@ export function ChatInput({
   const { setPreferredModel } = usePreferredModel()
   const { models: modelCatalog } = useModelConfig()
   const queryClient = useQueryClient()
-  const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
+  // TipTap 的 keydown 处理器挂在 editorProps 里，编辑器实例只创建一次，闭包不会
+  // 随每次渲染刷新——用这个 ref 而不是直接读 actionMenuOpen state，确保那里读到
+  // 的永远是最新值，不是创建编辑器那一刻的旧值。
+  const actionMenuOpenRef = useRef(false)
+  useEffect(() => {
+    actionMenuOpenRef.current = actionMenuOpen
+  }, [actionMenuOpen])
   const [connectMenuOpen, setConnectMenuOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -1190,28 +1197,6 @@ export function ChatInput({
     applyLateKbs: (kbs: KbSuggestionItem[]) => void
   } | null>(null)
   const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({})
-
-  useEffect(() => {
-    const closeActionMenu = (event: PointerEvent) => {
-      const menu = actionMenuRef.current
-      if (!menu?.open || menu.contains(event.target as Node)) {
-        return
-      }
-      menu.removeAttribute("open")
-    }
-    const closeActionMenuOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        actionMenuRef.current?.removeAttribute("open")
-      }
-    }
-
-    window.addEventListener("pointerdown", closeActionMenu)
-    window.addEventListener("keydown", closeActionMenuOnEscape)
-    return () => {
-      window.removeEventListener("pointerdown", closeActionMenu)
-      window.removeEventListener("keydown", closeActionMenuOnEscape)
-    }
-  }, [])
 
   const getMentionSuggestionItems = useEffectEvent(
     async (query: string): Promise<SkillSuggestionItem[]> => {
@@ -1575,7 +1560,7 @@ export function ChatInput({
             return false
           }
 
-          const actionMenuOpen = actionMenuRef.current?.open === true
+          const actionMenuOpen = actionMenuOpenRef.current
           if (shouldHandleHistoryKey(event, actionMenuOpen) && event.key === "ArrowUp" && (state.input.trim().length === 0 || state.isNavigatingHistory)) {
             const previousEntry = state.navigateUp(state.input)
             if (!previousEntry) {
@@ -2418,27 +2403,33 @@ export function ChatInput({
                   // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
                   {...({ webkitdirectory: "" } as any)}
                 />
-                <details
-                  ref={actionMenuRef}
-                  className="relative"
-                  onToggle={(event) => {
-                    const open = event.currentTarget.open
+                <PopoverPrimitive.Root
+                  open={actionMenuOpen}
+                  onOpenChange={(open) => {
                     setActionMenuOpen(open)
                     if (open) setConnectMenuOpen(false)
                   }}
                 >
-                  <summary
-                    aria-label="添加内容"
-                    title="添加内容"
-                    className="flex h-9 w-9 shrink-0 cursor-pointer list-none items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
-                  >
-                    <Plus size={14} />
-                  </summary>
-                  <div className="absolute bottom-full left-0 z-30 mb-2 w-[min(380px,calc(100vw-2rem))] overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
+                  <PopoverPrimitive.Trigger asChild>
+                    <button
+                      type="button"
+                      aria-label="添加内容"
+                      title="添加内容"
+                      className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                    >
+                      <Plus size={14} />
+                    </button>
+                  </PopoverPrimitive.Trigger>
+                  <PopoverPrimitive.Portal>
+                  <PopoverPrimitive.Content
+                    side="top"
+                    align="start"
+                    sideOffset={8}
+                    className="z-30 w-[min(380px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
                     <button
                       type="button"
                       onClick={() => {
-                        actionMenuRef.current?.removeAttribute("open")
+                        setActionMenuOpen(false)
                         fileInputRef.current?.click()
                       }}
                       className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
@@ -2449,7 +2440,7 @@ export function ChatInput({
                     <button
                       type="button"
                       onClick={() => {
-                        actionMenuRef.current?.removeAttribute("open")
+                        setActionMenuOpen(false)
                         folderInputRef.current?.click()
                       }}
                       className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
@@ -2461,7 +2452,7 @@ export function ChatInput({
                       <button
                         type="button"
                         onClick={() => {
-                          actionMenuRef.current?.removeAttribute("open")
+                          setActionMenuOpen(false)
                           onDoubleEscape(
                             editorRef.current?.view.dom.getBoundingClientRect() ?? null,
                           )
@@ -2477,7 +2468,7 @@ export function ChatInput({
                         <button
                           type="button"
                           onClick={() => {
-                            actionMenuRef.current?.removeAttribute("open")
+                            setActionMenuOpen(false)
                             void onCommand("compact")
                           }}
                           disabled={isBusy}
@@ -2493,7 +2484,7 @@ export function ChatInput({
                         <button
                           type="button"
                           onClick={() => {
-                            actionMenuRef.current?.removeAttribute("open")
+                            setActionMenuOpen(false)
                             void onCommand("download_session")
                           }}
                           className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
@@ -2504,7 +2495,7 @@ export function ChatInput({
                         <button
                           type="button"
                           onClick={() => {
-                            actionMenuRef.current?.removeAttribute("open")
+                            setActionMenuOpen(false)
                             void onCommand("replay_session")
                           }}
                           className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
@@ -2516,7 +2507,7 @@ export function ChatInput({
                           <button
                             type="button"
                             onClick={() => {
-                              actionMenuRef.current?.removeAttribute("open")
+                              setActionMenuOpen(false)
                               void onCommand("share_session")
                             }}
                             className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
@@ -2528,7 +2519,7 @@ export function ChatInput({
                         <button
                           type="button"
                           onClick={() => {
-                            actionMenuRef.current?.removeAttribute("open")
+                            setActionMenuOpen(false)
                             void onCommand("extract_skill")
                           }}
                           className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
@@ -2539,7 +2530,7 @@ export function ChatInput({
                         <button
                           type="button"
                           onClick={() => {
-                            actionMenuRef.current?.removeAttribute("open")
+                            setActionMenuOpen(false)
                             void onCommand("generate_app")
                           }}
                           className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
@@ -2553,7 +2544,7 @@ export function ChatInput({
                       <PlanningToggle
                         enabled={isPlanning}
                         onChange={() => {
-                          actionMenuRef.current?.removeAttribute("open")
+                          setActionMenuOpen(false)
                           onToggleMode()
                         }}
                         disabled={isBusy}
@@ -2606,15 +2597,15 @@ export function ChatInput({
                         ) : null}
                       </div>
                     ) : null}
-                  </div>
-                </details>
+                  </PopoverPrimitive.Content>
+                  </PopoverPrimitive.Portal>
+                </PopoverPrimitive.Root>
                 <ConnectButton
                   sessionId={activeSessionId}
                   open={connectMenuOpen}
                   onOpenChange={(open) => {
                     setConnectMenuOpen(open)
                     if (open) {
-                      actionMenuRef.current?.removeAttribute("open")
                       setActionMenuOpen(false)
                     }
                   }}

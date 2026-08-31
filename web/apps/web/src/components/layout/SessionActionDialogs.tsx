@@ -10,6 +10,7 @@ import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
 import { Check, Copy, Link2, Loader2, Play, Rocket, Star } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { createSkillExtractionSession } from "./session-action-requests"
 
 const CONTEXT_INLINE_THRESHOLD = 200
@@ -122,22 +123,17 @@ function ExtractSkillDialog({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onClose()
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
       }}
     >
-      <div
-        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
-      >
+      <DialogContent className="max-w-md gap-0 p-0">
         <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">
             基于当前对话提取技能
-          </h3>
+          </DialogTitle>
           <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
             将当前对话内容作为参考，创建一个新的技能
           </p>
@@ -179,8 +175,8 @@ function ExtractSkillDialog({
             {loading ? "提取中..." : "确认提取"}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -231,22 +227,17 @@ function GenerateAppDialog({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onClose()
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
       }}
     >
-      <div
-        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
-      >
+      <DialogContent className="max-w-md gap-0 p-0">
         <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">
             基于当前对话生成应用
-          </h3>
+          </DialogTitle>
           <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
             将当前对话内容作为参考，创建新的应用开发会话
           </p>
@@ -290,8 +281,8 @@ function GenerateAppDialog({
             {loading ? "创建中..." : "确认创建"}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -357,20 +348,15 @@ function ReplaySessionDialog({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onClose()
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
       }}
     >
-      <div
-        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
-      >
+      <DialogContent className="max-w-md gap-0 p-0">
         <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">回放这个对话</h3>
+          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">回放这个对话</DialogTitle>
           <p className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
             新开一个对话，把这次的过程原样重现一遍——用的是当时已经生成好的内容，
             不会重新生成，所以每次结果都一样。适合演示和彩排。原对话不受影响。
@@ -440,8 +426,8 @@ function ReplaySessionDialog({
             {starting ? "创建中..." : "开始回放"}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -509,22 +495,17 @@ function PublicShareDialog({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onClose()
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
       }}
     >
-      <div
-        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
-      >
+      <DialogContent className="max-w-md gap-0 p-0">
         <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">
             生成分享链接
-          </h3>
+          </DialogTitle>
         </div>
 
         <div className="space-y-3 px-5 py-4">
@@ -575,8 +556,8 @@ function PublicShareDialog({
             撤销链接
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

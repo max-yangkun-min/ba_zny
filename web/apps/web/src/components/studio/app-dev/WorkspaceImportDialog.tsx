@@ -1,4 +1,5 @@
 import { apiFetchResponse } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronRight, Folder, FolderOpen, GitBranch, Loader2, Upload, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -214,18 +215,22 @@ export function WorkspaceImportDialog({
   }
 
   return (
-    <div
-      className={`factory-import-dialog fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 ${
-        compact ? "factory-import-dialog-compact" : ""
-      }`}
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (nextOpen || submitting) return
+        onClose()
+      }}
     >
-      <button
-        type="button"
-        aria-label="关闭"
-        className="absolute inset-0"
-        onClick={submitting ? undefined : onClose}
-      />
-      <div className="factory-import-dialog-card relative w-full max-w-[620px] rounded-[12px] border border-border bg-card p-6 shadow-[var(--swf-shadow-overlay)]">
+      <DialogContent
+        showCloseButton={false}
+        className={`w-full max-w-[620px] ${compact ? "factory-import-dialog-compact" : ""}`}
+        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
+        // 文件夹选择/Git 地址/上传内容不该被意外关闭丢掉，onOpenChange 上那层守卫
+        // 只挡了 submitting 期间，这里补上填表阶段的保护。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
+      >
         <button
           type="button"
           aria-label="关闭"
@@ -235,7 +240,7 @@ export function WorkspaceImportDialog({
         >
           <X size={18} />
         </button>
-        <h2 className="text-xl font-semibold text-foreground">导入已有项目</h2>
+        <DialogTitle className="text-xl font-semibold text-foreground">导入已有项目</DialogTitle>
         <p className="mt-1 text-sm text-muted-foreground">
           选择云电脑中的文件夹、上传当前设备中的文件夹，或从 Git 地址导入。
         </p>
@@ -441,7 +446,7 @@ export function WorkspaceImportDialog({
             {mode === "cloud" ? "使用此文件夹" : mode === "upload" ? "上传并导入" : "开始导入"}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

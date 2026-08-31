@@ -1734,8 +1734,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
         </div>
         <AlertDialog.Root open={confirmTakeoverOpen} onOpenChange={setConfirmTakeoverOpen}>
           <AlertDialog.Portal>
-            <AlertDialog.Overlay className="fixed inset-0 z-[80] bg-black/35 backdrop-blur-[1px]" />
-            <AlertDialog.Content className="fixed left-1/2 top-1/2 z-[81] w-[calc(100%_-_2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none">
+            <AlertDialog.Overlay className="fixed inset-0 z-[80] bg-black/35 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
+            <AlertDialog.Content className="fixed left-1/2 top-1/2 z-[81] w-[calc(100%_-_2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
               <AlertDialog.Title className="text-lg font-semibold text-[hsl(var(--foreground))]">
                 Blade AI 正在操作浏览器
               </AlertDialog.Title>

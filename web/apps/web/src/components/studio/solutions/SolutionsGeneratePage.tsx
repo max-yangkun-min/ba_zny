@@ -16,6 +16,7 @@ import {
 } from "lucide-react"
 import { type ChangeEvent, type DragEvent, useMemo, useRef, useState } from "react"
 import { useLocation } from "wouter"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 interface MaterialCard {
   title: string
@@ -389,12 +390,18 @@ export function SkillEditorLanding() {
         </section>
       </div>
 
-      {showCreatePanel ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6">
-          <section className="max-h-[calc(100vh-3rem)] w-full max-w-[980px] overflow-y-auto rounded-[20px] border border-border bg-card px-7 py-7 shadow-2xl">
+      <Dialog open={showCreatePanel} onOpenChange={setShowCreatePanel}>
+        <DialogContent
+          showCloseButton={false}
+          className="max-h-[calc(100vh-3rem)] w-full max-w-[980px] overflow-y-auto rounded-[20px] p-7"
+          // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
+          // Solution 信息不该被意外关闭丢掉。
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => event.preventDefault()}
+        >
             <div className="mb-6 flex items-start justify-between gap-4">
               <div>
-                <h2 className="text-xl font-semibold text-foreground">创建新Solution</h2>
+                <DialogTitle className="text-xl font-semibold text-foreground">创建新Solution</DialogTitle>
                 <p className="mt-1 text-sm text-muted-foreground">
                   准备好相关资料，可以让 AI 更快地完成创建。
                 </p>
@@ -534,9 +541,8 @@ export function SkillEditorLanding() {
                 )}
               </button>
             </div>
-          </section>
-        </div>
-      ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

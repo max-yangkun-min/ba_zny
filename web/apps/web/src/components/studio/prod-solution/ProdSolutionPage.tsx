@@ -9,6 +9,7 @@ import {
   prodSolutionApi,
   sessionsApi,
 } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CheckCheck, Clock3, GitBranch, Pencil, Play, Plus, Rows3, Trash2, Undo2, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -367,20 +368,26 @@ function SolutionListPanel({
         )}
       </div>
 
-      {showDialog ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
-          <div className="w-full max-w-lg rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-medium">新建方案</h2>
-              <button
-                type="button"
-                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                onClick={() => setShowDialog(false)}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="mt-4 space-y-3">
+      <Dialog open={showDialog} onOpenChange={setShowDialog}>
+        <DialogContent
+          showCloseButton={false}
+          className="w-full max-w-lg p-5"
+          // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
+          // 方案信息不该被意外关闭丢掉。
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => event.preventDefault()}
+        >
+          <div className="flex items-center justify-between">
+            <DialogTitle className="text-lg font-medium">新建方案</DialogTitle>
+            <button
+              type="button"
+              className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+              onClick={() => setShowDialog(false)}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div className="mt-4 space-y-3">
               <div>
                 <span className="mb-1 block text-sm">方案名称</span>
                 <input
@@ -470,9 +477,8 @@ function SolutionListPanel({
                 {creating ? "创建中..." : "确认创建"}
               </button>
             </div>
-          </div>
-        </div>
-      ) : null}
+        </DialogContent>
+      </Dialog>
     </section>
   )
 }
@@ -1174,58 +1180,63 @@ function ProdSolutionEditor({
           </div>
         </div>
       ) : null}
-      {showMetaDialog ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
-          <div className="w-full max-w-lg rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-medium">编辑方案信息</h2>
-              <button
-                type="button"
-                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                onClick={() => setShowMetaDialog(false)}
-              >
-                <X size={16} />
-              </button>
+      <Dialog open={showMetaDialog} onOpenChange={setShowMetaDialog}>
+        <DialogContent
+          showCloseButton={false}
+          className="w-full max-w-lg p-5"
+          // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
+          // 方案信息不该被意外关闭丢掉。
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => event.preventDefault()}
+        >
+          <div className="flex items-center justify-between">
+            <DialogTitle className="text-lg font-medium">编辑方案信息</DialogTitle>
+            <button
+              type="button"
+              className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+              onClick={() => setShowMetaDialog(false)}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div className="mt-4 space-y-3">
+            <div>
+              <span className="mb-1 block text-sm">方案名称</span>
+              <input
+                className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                value={metaName}
+                onChange={(e) => setMetaName(e.target.value)}
+              />
             </div>
-            <div className="mt-4 space-y-3">
-              <div>
-                <span className="mb-1 block text-sm">方案名称</span>
-                <input
-                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-                  value={metaName}
-                  onChange={(e) => setMetaName(e.target.value)}
-                />
-              </div>
-              <div>
-                <span className="mb-1 block text-sm">业务描述</span>
-                <textarea
-                  rows={3}
-                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-                  value={metaDescription}
-                  onChange={(e) => setMetaDescription(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                className="rounded-md border border-[hsl(var(--border))] px-4 py-2 text-sm"
-                onClick={() => setShowMetaDialog(false)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] disabled:opacity-50"
-                disabled={!metaName.trim() || updateMetaMutation.isPending}
-                onClick={() => updateMetaMutation.mutate()}
-              >
-                {updateMetaMutation.isPending ? "保存中..." : "保存"}
-              </button>
+            <div>
+              <span className="mb-1 block text-sm">业务描述</span>
+              <textarea
+                rows={3}
+                className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                value={metaDescription}
+                onChange={(e) => setMetaDescription(e.target.value)}
+              />
             </div>
           </div>
-        </div>
-      ) : null}
+          <div className="mt-5 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              className="rounded-md border border-[hsl(var(--border))] px-4 py-2 text-sm"
+              onClick={() => setShowMetaDialog(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] disabled:opacity-50"
+              disabled={!metaName.trim() || updateMetaMutation.isPending}
+              onClick={() => updateMetaMutation.mutate()}
+            >
+              {updateMetaMutation.isPending ? "保存中..." : "保存"}
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

@@ -1,7 +1,8 @@
 import { Check, ChevronDown, Copy, MoreHorizontal, X } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useState } from "react"
 import { createPortal } from "react-dom"
 import { copyToClipboard } from "@/agent/lib/utils"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { detectCurrentWeChatEnvironment, shouldShowWeChatGuide } from "@/lib/wechat-browser"
 
 const DISMISSED_KEY = "blade:wechat-browser-guide-dismissed"
@@ -59,16 +60,6 @@ function WeChatBrowserGuideDialog({ onDismiss }: { onDismiss: () => void }) {
     onDismiss()
   }, [onDismiss])
 
-  useEffect(() => {
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        dismiss()
-      }
-    }
-    window.addEventListener("keydown", handleKey)
-    return () => window.removeEventListener("keydown", handleKey)
-  }, [dismiss])
-
   const handleCopy = async () => {
     const ok = await copyToClipboard(window.location.href)
     if (ok) {
@@ -77,28 +68,27 @@ function WeChatBrowserGuideDialog({ onDismiss }: { onDismiss: () => void }) {
     }
   }
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
-      // biome-ignore lint/a11y/useSemanticElements: 需要盖住整页的 backdrop,<dialog> 不便控制层级
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="wechat-browser-guide-title"
-    >
-      {/* 指向窗口右上角的「···」，微信在各平台都把这个菜单放在右上角 */}
-      <div className="pointer-events-none absolute top-3 right-4 flex items-center gap-2 text-white">
-        <span className="text-sm font-medium">从这里打开</span>
-        <MoreHorizontal size={28} className="animate-bounce" />
-      </div>
-
-      <div className="w-full max-w-md overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl">
+  return (
+    <>
+      {/* 指向窗口右上角的「···」，微信在各平台都把这个菜单放在右上角；固定在视口角落，不属于弹窗卡片本身 */}
+      {createPortal(
+        <div className="pointer-events-none fixed top-3 right-4 z-[100] flex items-center gap-2 text-white">
+          <span className="text-sm font-medium">从这里打开</span>
+          <MoreHorizontal size={28} className="animate-bounce" />
+        </div>,
+        document.body,
+      )}
+      <Dialog
+        open
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) dismiss()
+        }}
+      >
+        <DialogContent showCloseButton={false} className="w-full max-w-md gap-0 overflow-hidden p-0">
         <div className="flex items-start justify-between gap-3 px-5 pt-5">
-          <h3
-            id="wechat-browser-guide-title"
-            className="text-lg font-semibold text-[hsl(var(--foreground))]"
-          >
+          <DialogTitle className="text-lg font-semibold text-[hsl(var(--foreground))]">
             请用 Chrome 或 Edge 浏览器打开
-          </h3>
+          </DialogTitle>
           <button
             type="button"
             onClick={dismiss}
@@ -183,8 +173,8 @@ function WeChatBrowserGuideDialog({ onDismiss }: { onDismiss: () => void }) {
             仍在{appName}中继续
           </button>
         </div>
-      </div>
-    </div>,
-    document.body,
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }

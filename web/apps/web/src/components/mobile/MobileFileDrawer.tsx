@@ -28,7 +28,7 @@ export function MobileFileDrawer({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 transition-opacity duration-(--motion-duration-slow) data-[state=closed]:opacity-0 data-[state=open]:opacity-100" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm transition-opacity duration-(--motion-duration-slow) data-[state=closed]:opacity-0 data-[state=open]:opacity-100" />
         <DialogPrimitive.Content
           className="fixed inset-y-0 right-0 z-50 flex w-[84vw] max-w-[360px] flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)] transition-transform duration-(--motion-duration-slow) data-[state=closed]:translate-x-full data-[state=open]:translate-x-0"
           style={{

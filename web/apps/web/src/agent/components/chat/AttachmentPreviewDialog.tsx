@@ -1,7 +1,6 @@
 import { Download, X } from "lucide-react"
-import { useEffect } from "react"
-import { createPortal } from "react-dom"
 import { useQuery } from "@tanstack/react-query"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../ui/dialog"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 
 /**
@@ -31,15 +30,6 @@ interface Props {
 }
 
 export function AttachmentPreviewDialog({ open, onOpenChange, filename, url, mode }: Props) {
-  useEffect(() => {
-    if (!open) return
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onOpenChange(false)
-    }
-    window.addEventListener("keydown", handleKey)
-    return () => window.removeEventListener("keydown", handleKey)
-  }, [open, onOpenChange])
-
   const { data: content, error } = useQuery({
     queryKey: ["attachment-preview", url, mode],
     queryFn: async ({ signal }) => {
@@ -60,27 +50,16 @@ export function AttachmentPreviewDialog({ open, onOpenChange, filename, url, mod
 
   if (!open) return null
 
-  const body = (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={() => onOpenChange(false)}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onOpenChange(false)
-      }}
-      // biome-ignore lint/a11y/useSemanticElements: 原生 <dialog> 需要 showModal() + 内置 backdrop，本组件用外层 div 充当点击关闭的 backdrop，不走 modal API。
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="attachment-preview-title"
-    >
-      <div
-        className="max-h-[90vh] w-full max-w-3xl overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-[var(--swf-shadow-overlay)]"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        showCloseButton={false}
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col gap-0 overflow-hidden p-0"
       >
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
-          <h3 id="attachment-preview-title" className="truncate text-sm font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="truncate text-sm font-semibold text-[hsl(var(--foreground))]">
             {filename}
-          </h3>
+          </DialogTitle>
           <div className="flex items-center gap-1">
             {url && (
               <a
@@ -94,24 +73,20 @@ export function AttachmentPreviewDialog({ open, onOpenChange, filename, url, mod
                 <Download size={14} />
               </a>
             )}
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
+            <DialogClose
               title="关闭"
               className="flex h-7 w-7 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
             >
               <X size={14} />
-            </button>
+            </DialogClose>
           </div>
         </div>
         <div className="max-h-[calc(90vh-56px)] overflow-auto px-4 py-3 text-sm text-[hsl(var(--foreground))]">
           {renderContent({ mode, url, content, error })}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
-
-  return createPortal(body, document.body)
 }
 
 function renderContent({

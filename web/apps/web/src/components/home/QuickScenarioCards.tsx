@@ -43,6 +43,7 @@ import {
 } from "lucide-react"
 import type { CSSProperties } from "react"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 interface QuickScenarioCardsProps {
   onSelectScenarioPrompt: (prompt: string) => void
@@ -364,22 +365,33 @@ function CustomScenarioModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)]">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <h2 className="text-base font-semibold text-[hsl(var(--foreground))]">
-            {isEditMode ? "编辑自定义场景" : "新增自定义场景"}
-          </h2>
-          <button
-            type="button"
-            onClick={openHubDialog}
-            className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
-          >
-            <Download size={12} aria-hidden="true" />
-            从BladeHub导入
-          </button>
-        </div>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+    <>
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) onClose()
+        }}
+      >
+        <DialogContent
+          className="max-w-xl"
+          showCloseButton={false}
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => event.preventDefault()}
+        >
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">
+              {isEditMode ? "编辑自定义场景" : "新增自定义场景"}
+            </DialogTitle>
+            <button
+              type="button"
+              onClick={openHubDialog}
+              className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+            >
+              <Download size={12} aria-hidden="true" />
+              从BladeHub导入
+            </button>
+          </div>
+          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="grid gap-1 md:grid-cols-[180px_1fr]">
             <div className="flex flex-col gap-1.5" ref={iconMenuRef}>
               <span className="text-sm text-[hsl(var(--muted-foreground))]">图标</span>
@@ -618,69 +630,68 @@ function CustomScenarioModal({
             </button>
           </div>
         </form>
-      </div>
+        </DialogContent>
+      </Dialog>
 
-      {hubDialogOpen && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-4">
-          <div className="w-full max-w-2xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4 shadow-[var(--swf-shadow-overlay)]">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">从 BladeHub 导入场景</h3>
-              <button
-                type="button"
-                onClick={() => setHubDialogOpen(false)}
-                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
-                aria-label="关闭导入弹窗"
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-
-            <input
-              className="mb-3 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
-              value={hubSearch}
-              onChange={(event) => setHubSearch(event.target.value)}
-              placeholder="前端过滤：输入名称、描述或 skill 关键词"
-            />
-
-            <div className="max-h-[360px] overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.45]">
-              {hubLoading ? (
-                <p className="px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">加载 BladeHub 场景中...</p>
-              ) : hubError ? (
-                <p className="px-3 py-3 text-sm text-[hsl(var(--swf-danger))]">{hubError}</p>
-              ) : filteredHubResources.length === 0 ? (
-                <p className="px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">暂无可导入场景</p>
-              ) : (
-                filteredHubResources.map((item) => (
-                  <div
-                    key={`${item.resource_id}-${item.name}`}
-                    className="flex items-start justify-between gap-3 border-b border-[hsl(var(--border))] px-3 py-2 last:border-b-0"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-[hsl(var(--foreground))]">{item.name}</p>
-                      {item.description ? (
-                        <p className="mt-0.5 line-clamp-2 text-xs text-[hsl(var(--muted-foreground))]">
-                          {item.description}
-                        </p>
-                      ) : null}
-                      <p className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">
-                        skills: {item.skills.length > 0 ? item.skills.join(", ") : "无"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => importFromBladeHub(item)}
-                      className="shrink-0 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
-                    >
-                      导入
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
+      <Dialog open={hubDialogOpen} onOpenChange={setHubDialogOpen}>
+        <DialogContent className="max-w-2xl p-4" showCloseButton={false}>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">从 BladeHub 导入场景</DialogTitle>
+            <button
+              type="button"
+              onClick={() => setHubDialogOpen(false)}
+              className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+              aria-label="关闭导入弹窗"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
           </div>
-        </div>
-      )}
-    </div>
+
+          <input
+            className="mb-3 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+            value={hubSearch}
+            onChange={(event) => setHubSearch(event.target.value)}
+            placeholder="前端过滤：输入名称、描述或 skill 关键词"
+          />
+
+          <div className="max-h-[360px] overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.45]">
+            {hubLoading ? (
+              <p className="px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">加载 BladeHub 场景中...</p>
+            ) : hubError ? (
+              <p className="px-3 py-3 text-sm text-[hsl(var(--swf-danger))]">{hubError}</p>
+            ) : filteredHubResources.length === 0 ? (
+              <p className="px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">暂无可导入场景</p>
+            ) : (
+              filteredHubResources.map((item) => (
+                <div
+                  key={`${item.resource_id}-${item.name}`}
+                  className="flex items-start justify-between gap-3 border-b border-[hsl(var(--border))] px-3 py-2 last:border-b-0"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-[hsl(var(--foreground))]">{item.name}</p>
+                    {item.description ? (
+                      <p className="mt-0.5 line-clamp-2 text-xs text-[hsl(var(--muted-foreground))]">
+                        {item.description}
+                      </p>
+                    ) : null}
+                    <p className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+                      skills: {item.skills.length > 0 ? item.skills.join(", ") : "无"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => importFromBladeHub(item)}
+                    className="shrink-0 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+                  >
+                    导入
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 

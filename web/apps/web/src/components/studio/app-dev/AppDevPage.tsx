@@ -15,6 +15,7 @@ import {
   type ComposerAttachment,
 } from "@/agent/components/chat"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
@@ -2934,20 +2935,19 @@ function CreateProjectDialog({
     }
   }
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose()
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [onClose])
-
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-3 sm:items-center">
-      <button type="button" aria-label="关闭新建项目" className="absolute inset-0 cursor-default" onClick={onClose} />
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent
+        showCloseButton={false}
+        className="w-full max-w-[760px] gap-0 border-0 bg-transparent p-0 shadow-none"
+        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
+        // 项目信息不该被意外关闭丢掉。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
+      >
       <form
         onSubmit={handleSubmit}
-        className="relative my-3 flex max-h-[calc(100vh-1.5rem)] w-full max-w-[760px] flex-col overflow-hidden rounded-[12px] bg-card shadow-[var(--swf-shadow-overlay)]"
+        className="relative flex max-h-[calc(100vh-1.5rem)] w-full flex-col overflow-hidden rounded-[12px] bg-card shadow-[var(--swf-shadow-overlay)]"
       >
         <button
           type="button"
@@ -2959,7 +2959,7 @@ function CreateProjectDialog({
         </button>
         <div className="min-h-0 overflow-y-auto px-7 pb-5 pt-6">
           <div>
-            <h2 className="text-2xl font-semibold tracking-normal text-foreground">新建项目</h2>
+            <DialogTitle className="text-2xl font-semibold tracking-normal text-foreground">新建项目</DialogTitle>
             <p className="mt-2 text-[15px] leading-6 text-muted-foreground">填写信息，系统会建立本地 Git 代码源并初始化卡片。</p>
           </div>
 
@@ -3162,7 +3162,8 @@ function CreateProjectDialog({
           </div>
         </div>
       </form>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -3189,21 +3190,17 @@ function EditProjectDialog({
     onSubmit()
   }
 
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") onClose()
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [onClose])
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <button type="button" aria-label="关闭重命名项目" className="absolute inset-0 cursor-default" onClick={onClose} />
-      <form
-        onSubmit={handleSubmit}
-        className="relative w-full max-w-[560px] rounded-[12px] bg-card p-8 shadow-[var(--swf-shadow-overlay)]"
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent
+        showCloseButton={false}
+        className="w-full max-w-[560px] p-8"
+        // 之前手写的遮罩本来就没接点击外部/Esc 关闭，只能靠显式按钮——填到一半的
+        // 项目信息不该被意外关闭丢掉。
+        onEscapeKeyDown={(event) => event.preventDefault()}
+        onPointerDownOutside={(event) => event.preventDefault()}
       >
+      <form onSubmit={handleSubmit}>
         <button
           type="button"
           onClick={onClose}
@@ -3212,7 +3209,7 @@ function EditProjectDialog({
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-foreground">重命名项目</h2>
+        <DialogTitle className="text-2xl font-semibold tracking-normal text-foreground">重命名项目</DialogTitle>
 
         <div className="mt-7 grid gap-5">
           <label className="grid gap-2.5">
@@ -3251,7 +3248,8 @@ function EditProjectDialog({
           </button>
         </div>
       </form>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -3266,18 +3264,9 @@ function DeleteProjectDialog({
   onClose: () => void
   onConfirm: () => void
 }) {
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") onClose()
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [onClose])
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <button type="button" aria-label="关闭删除项目" className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div className="relative w-full max-w-[500px] rounded-[12px] bg-card p-8 shadow-[var(--swf-shadow-overlay)]">
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent showCloseButton={false} className="w-full max-w-[500px] p-8">
         <button
           type="button"
           onClick={onClose}
@@ -3286,7 +3275,7 @@ function DeleteProjectDialog({
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-foreground">删除项目</h2>
+        <DialogTitle className="text-2xl font-semibold tracking-normal text-foreground">删除项目</DialogTitle>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
           删除后会移除「{project.name}」的项目记录、会话和看板任务。
           工作目录中的文件会原样保留。
@@ -3313,8 +3302,8 @@ function DeleteProjectDialog({
             删除项目
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -3383,9 +3372,8 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
 
   return (
     <>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-        <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={onClose} />
-        <div className="relative max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-[12px] bg-card p-6 shadow-[var(--swf-shadow-overlay)]">
+      <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+        <DialogContent showCloseButton={false} className="max-h-[80vh] w-full max-w-lg overflow-y-auto">
           <button
             type="button"
             onClick={onClose}
@@ -3395,7 +3383,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
             <X size={16} />
           </button>
 
-          <h2 className="text-lg font-semibold text-foreground">{project.name}</h2>
+          <DialogTitle className="text-lg font-semibold text-foreground">{project.name}</DialogTitle>
           {project.description ? (
             <p className="mt-1 text-sm text-muted-foreground">{project.description}</p>
           ) : null}
@@ -3463,8 +3451,8 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
               导出完整项目
             </button>
           </div>
-        </div>
-      </div>
+        </DialogContent>
+      </Dialog>
 
       {exporting ? (
         <ExportProjectDialog project={project} onClose={() => setExporting(false)} />

@@ -9,13 +9,13 @@ import {
   useRef,
   useState,
 } from "react"
-import { createPortal } from "react-dom"
 import { type ExtraProps, Streamdown, defaultRehypePlugins } from "streamdown"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
 import { getAuthedUrl } from "../../api/client"
 import type { CitationEntry } from "../../lib/citations"
 import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../ui/dialog"
 
 export { normalizeAdjacentUrlFormatting }
 
@@ -151,48 +151,27 @@ function InlineToolCallBlock({
       >
         折叠的内容
       </button>
-      {open
-        ? createPortal(
-            <div
-              className="fixed inset-0 z-[70] flex items-center justify-center bg-black/10 p-6"
-              role="presentation"
-              tabIndex={-1}
-              onClick={(event) => {
-                if (event.target === event.currentTarget) {
-                  setOpen(false)
-                }
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  setOpen(false)
-                }
-              }}
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent
+          showCloseButton={false}
+          className="m-0 flex max-h-[min(520px,calc(100vh-48px))] w-[min(760px,calc(100vw-48px))] flex-col gap-0 overflow-hidden p-0 text-left text-[13px] leading-6"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-2">
+            <DialogTitle className="text-xs font-medium text-[hsl(var(--muted-foreground))]">
+              折叠的内容
+            </DialogTitle>
+            <DialogClose
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+              aria-label="关闭折叠的内容"
             >
-              <div
-                className="m-0 flex max-h-[min(520px,calc(100vh-48px))] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-left text-[13px] leading-6 text-[hsl(var(--popover-foreground))] shadow-xl"
-                aria-label="折叠的内容"
-              >
-                <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-2">
-                  <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">
-                    折叠的内容
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setOpen(false)}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
-                    aria-label="关闭折叠的内容"
-                  >
-                    <X size={14} aria-hidden="true" />
-                  </button>
-                </div>
-                <pre className="m-0 overflow-auto px-4 py-3 font-mono text-[12px] leading-5 whitespace-pre-wrap text-[hsl(var(--popover-foreground))]">
-                  {rawText || children}
-                </pre>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+              <X size={14} aria-hidden="true" />
+            </DialogClose>
+          </div>
+          <pre className="m-0 overflow-auto px-4 py-3 font-mono text-[12px] leading-5 whitespace-pre-wrap text-[hsl(var(--popover-foreground))]">
+            {rawText || children}
+          </pre>
+        </DialogContent>
+      </Dialog>
     </span>
   )
 }

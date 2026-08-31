@@ -4,6 +4,7 @@ import {
   userPreferencesApi,
   useAuthStore,
 } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Check,
@@ -163,26 +164,24 @@ export function SettingsDialog({
     },
   })
 
-  if (!open) return null
-
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4"
-      onClick={() => {
-        if (!isSavingConfig) onOpenChange(false)
+    <>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen || isSavingConfig) return
+        onOpenChange(false)
       }}
     >
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
-      <div
-        className="flex h-[min(640px,calc(100vh-2rem))] w-[min(880px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
+      <DialogContent
+        showCloseButton={false}
+        className="flex h-[min(640px,calc(100vh-2rem))] w-[min(880px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden p-0"
       >
         {/* Title bar */}
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-[hsl(var(--border))] px-4">
-          <div className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
             设置
-          </div>
+          </DialogTitle>
           <button
             type="button"
             onClick={() => onOpenChange(false)}
@@ -291,7 +290,8 @@ export function SettingsDialog({
             )}
           </div>
         </div>
-      </div>
+      </DialogContent>
+    </Dialog>
       {resetConfirmOpen ? (
         <ResetComputerConfirmDialog
           resetting={resettingComputer}
@@ -320,7 +320,7 @@ export function SettingsDialog({
           onConfirm={() => upgradeMutation.mutate()}
         />
       ) : null}
-    </div>
+    </>
   )
 }
 
@@ -360,23 +360,18 @@ function ResetComputerConfirmDialog({
   onConfirm: () => void
 }) {
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4"
-      onClick={onCancel}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onCancel()
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onCancel()
       }}
     >
-      <div
-        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
+      <DialogContent showCloseButton={false} className="w-full max-w-md gap-0 p-0">
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
           <MonitorX size={16} className="text-[hsl(var(--destructive))]" />
-          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">
             重置持久环境
-          </h3>
+          </DialogTitle>
         </div>
         <div className="px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
           重置后，所有装过的工具、登录状态、个人文件都会清空，无法恢复。确定重置吗？
@@ -400,8 +395,8 @@ function ResetComputerConfirmDialog({
             确认重置
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -417,23 +412,18 @@ function UpgradeComputerConfirmDialog({
   onConfirm: () => void
 }) {
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4"
-      onClick={onCancel}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onCancel()
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onCancel()
       }}
     >
-      <div
-        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
+      <DialogContent showCloseButton={false} className="w-full max-w-md gap-0 p-0">
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
           <Settings size={16} className="text-[hsl(var(--primary))]" />
-          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
+          <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">
             升级系统
-          </h3>
+          </DialogTitle>
         </div>
         <div className="space-y-2 px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
           <p>
@@ -462,8 +452,8 @@ function UpgradeComputerConfirmDialog({
             确认升级
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -477,21 +467,16 @@ function RestartSandboxConfirmDialog({
   onConfirm: () => void
 }) {
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4"
-      onClick={onCancel}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onCancel()
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onCancel()
       }}
     >
-      <div
-        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
+      <DialogContent showCloseButton={false} className="w-full max-w-md gap-0 p-0">
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
           <RotateCcw size={16} className="text-[hsl(var(--primary))]" />
-          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">重启云电脑</h3>
+          <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">重启云电脑</DialogTitle>
         </div>
         <div className="space-y-2 px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
           <p>重启会中断正在运行的进程；如果有可用的系统更新，会自动使用新版本。</p>
@@ -507,8 +492,8 @@ function RestartSandboxConfirmDialog({
             确认重启
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

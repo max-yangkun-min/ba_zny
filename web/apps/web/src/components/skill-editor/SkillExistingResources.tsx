@@ -2,6 +2,7 @@ import { apiFetch } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { BookOpen, ChevronDown, ChevronUp, Database, Send, Trash2, Wrench, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 type SkillInfoResourceItem = {
   id?: string | number
@@ -408,18 +409,8 @@ function DeleteResourceConfirmModal({
   const styles = resourceGroupStyles[groupKey]
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose()
-      }}
-    >
-      <div
-        className="w-full max-w-lg rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent showCloseButton={false} className="w-full max-w-lg gap-0 rounded-2xl p-0">
         <div className="flex items-start justify-between gap-4 border-b border-[hsl(var(--border))] px-5 py-4">
           <div className="flex min-w-0 items-start gap-3">
             <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${styles.iconBgClass} ${styles.iconTextClass}`}>
@@ -427,9 +418,9 @@ function DeleteResourceConfirmModal({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h3 className="truncate text-base font-semibold text-[hsl(var(--foreground))]">
+                <DialogTitle className="truncate text-base font-semibold text-[hsl(var(--foreground))]">
                   删除资源
-                </h3>
+                </DialogTitle>
                 <span className="rounded-full bg-[hsl(var(--secondary))] px-2 py-0.5 text-[10px] text-[hsl(var(--secondary-foreground))]">
                   {label}
                 </span>
@@ -488,8 +479,8 @@ function DeleteResourceConfirmModal({
             {deleting ? "删除中..." : "确认删除"}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -511,18 +502,8 @@ function ResourceDetailModal({
   const config = getResourceConfig(resource)
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose()
-      }}
-    >
-      <div
-        className="max-h-[80vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent showCloseButton={false} className="max-h-[80vh] w-full max-w-2xl gap-0 overflow-hidden rounded-2xl p-0">
         <div className="flex items-start justify-between gap-4 border-b border-[hsl(var(--border))] px-5 py-4">
           <div className="flex min-w-0 items-start gap-3">
             <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${styles.iconBgClass} ${styles.iconTextClass}`}>
@@ -530,9 +511,9 @@ function ResourceDetailModal({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h3 className="truncate text-base font-semibold text-[hsl(var(--foreground))]">
+                <DialogTitle className="truncate text-base font-semibold text-[hsl(var(--foreground))]">
                   {resource.name || String(resource.id || "未命名资源")}
-                </h3>
+                </DialogTitle>
                 <span className="rounded-full bg-[hsl(var(--secondary))] px-2 py-0.5 text-[10px] text-[hsl(var(--secondary-foreground))]">
                   {label}
                 </span>
@@ -595,8 +576,8 @@ function ResourceDetailModal({
             </section>
           </div>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
