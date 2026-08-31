@@ -62,12 +62,15 @@ function OpenInPreviewButton({ card }: { card: Card }) {
     <button
       type="button"
       onClick={() =>
-        pushArtifact({
-          type: "card",
-          content: JSON.stringify(card, null, 2),
-          title: card.title || card.type,
-          key: `card-${card.id}`,
-        })
+        pushArtifact(
+          {
+            type: "card",
+            content: JSON.stringify(card, null, 2),
+            title: card.title || card.type,
+            key: `card-${card.id}`,
+          },
+          "user",
+        )
       }
       className="absolute right-2 top-2 rounded bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity group-hover/card:opacity-100 hover:text-[hsl(var(--foreground))]"
     >

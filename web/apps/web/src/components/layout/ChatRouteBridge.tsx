@@ -223,7 +223,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
               title: item.name,
               key: `scenario-preview:${item.url}`,
             },
-            { reveal: true, activate: index === 0 },
+            { reveal: true, activate: index === 0, source: "system" },
           )
         }
       } catch {

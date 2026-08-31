@@ -50,7 +50,7 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
         filePath,
         fileName,
       )
-      pushArtifact(target)
+      pushArtifact(target, "user")
     } catch {
       // Silently fail -- file may not exist in sandbox
     }
@@ -153,13 +153,16 @@ export function ToolPreviewAction({
           uiStore.setActiveRightTab("elite-design")
           return
         }
-        pushArtifact({
-          type,
-          content,
-          title: label,
-          key: buildToolPreviewKey(content, type, toolCall.id),
-          bridgeSessionId: resolvedSessionId,
-        })
+        pushArtifact(
+          {
+            type,
+            content,
+            title: label,
+            key: buildToolPreviewKey(content, type, toolCall.id),
+            bridgeSessionId: resolvedSessionId,
+          },
+          "user",
+        )
       }}
       className={cn(
         "inline-flex shrink-0 cursor-pointer items-center gap-1 text-[hsl(var(--swf-link-text))] hover:underline",

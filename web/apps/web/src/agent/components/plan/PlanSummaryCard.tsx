@@ -23,8 +23,7 @@ export function PlanSummaryCard({
   onConfirmPlan,
 }: Props) {
   const data = useMemo(() => parsePlanMessages(messages), [messages])
-  const rightPanelCollapsed = useUiStore((state) => state.rightPanelCollapsed)
-  const toggleRightPanel = useUiStore((state) => state.toggleRightPanel)
+  const revealRightPanelFromUser = useUiStore((state) => state.revealRightPanelFromUser)
   const setActiveRightTab = useUiStore((state) => state.setActiveRightTab)
   const summaryState = useMemo(() => getSummaryState(data, sessionStatus), [data, sessionStatus])
   const stepCount = useMemo(() => countPlanSteps(data.plan), [data.plan])
@@ -35,9 +34,7 @@ export function PlanSummaryCard({
     data.lastPauseTool === "ExitPlanMode"
 
   const openPlanPanel = () => {
-    if (rightPanelCollapsed) {
-      toggleRightPanel()
-    }
+    revealRightPanelFromUser()
     setActiveRightTab("situation")
   }
 

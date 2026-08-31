@@ -1484,13 +1484,16 @@ export class AgentSocket {
         }
         continue
       }
-      useUiStore.getState().pushArtifact({
-        type: previewType,
-        content: previewContent,
-        title: ui.title ?? "工具预览",
-        key: previewKey,
-        bridgeSessionId: sessionId,
-      })
+      useUiStore.getState().pushArtifact(
+        {
+          type: previewType,
+          content: previewContent,
+          title: ui.title ?? "工具预览",
+          key: previewKey,
+          bridgeSessionId: sessionId,
+        },
+        "system",
+      )
     }
 
     for (const block of turn.blocks) {
@@ -1553,14 +1556,17 @@ export class AgentSocket {
     const payload = parseCaptureResult(result)
     if (!payload?.stream_id) return
     const streamId = payload.stream_id
-    useUiStore.getState().pushArtifact({
-      type: "capture",
-      content: streamId,
-      title: payload.title ?? `运行窗口捕获 ${streamId.slice(-6)}`,
-      key: `capture:${streamId}`,
-      revision: Date.now(),
-      bridgeSessionId: sessionId,
-    })
+    useUiStore.getState().pushArtifact(
+      {
+        type: "capture",
+        content: streamId,
+        title: payload.title ?? `运行窗口捕获 ${streamId.slice(-6)}`,
+        key: `capture:${streamId}`,
+        revision: Date.now(),
+        bridgeSessionId: sessionId,
+      },
+      "system",
+    )
   }
 
   /** agent 一旦在沙盒里跑 `chrome ...`（操作内置浏览器）就自动把右侧面板切到

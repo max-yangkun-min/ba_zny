@@ -50,7 +50,7 @@ export function revealWorkspaceArtifact(
     uiStore.clearRightPanelTabUnread("files")
     uiStore.clearPreviewArtifactUnread(artifactKey)
     uiStore.setActiveRightTab("preview")
-    uiStore.pushArtifact(target)
+    uiStore.pushArtifact(target, "system")
   } else {
     uiStore.upsertArtifact(target, { reveal: false, activate: false })
     uiStore.markRightPanelTabUnread("files")

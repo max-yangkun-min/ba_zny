@@ -20,14 +20,13 @@ import {
   Search,
   ShieldCheck,
 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { SidebarBrandMark } from "../layout/SidebarBrandMark"
 import {
   filterSessionsBySelectedSolution,
   groupSessionsByTime,
-  type SessionGroupView,
 } from "../session/session-list-utils"
 import { SessionSearchDialog } from "../session/SessionSearchDialog"
 import { useSessionImport } from "../session/useSessionImport"
@@ -145,38 +144,21 @@ export function UnifiedSidebar({
   // "更早"默认收起成一行（数量 + 展开按钮），不是把每个月份都摊平常驻在列表里——
   // 摊平的话历史久的账号一进来光是"更早"那部分就能占满整个侧栏。
   const [olderExpanded, setOlderExpanded] = useState(false)
-  // "当前"：正在看的这个会话摘到最上面单独一组，不管它本来落在置顶/今天/昨天
-  // 哪个桶里——跟时间分组、置顶是两个维度，"我现在在哪"应该始终最先看到。
-  const activeSession = useMemo(
-    () => allLoadedSessions.find((item) => location === `/chat/${item.id}`) ?? null,
-    [allLoadedSessions, location],
-  )
-  // 直接从 URL 进来的会话如果还没被分页加载到（比如老到超出首页大小、又不巧落
-  // 在某个已归档月份里），在 activeSession 靠 allLoadedSessions 找到它之前，
-  // 下面的懒加载挡板不能拦——否则它会一直缺席"当前"分组，直到用户手动展开
-  // "更早"并滚动到底。一旦找到就交还给正常的懒加载节奏，不是无条件拉全部历史。
+  // 直接从 URL 进来的会话如果老到超出首页大小、又落在某个已归档月份里，在它
+  // 出现在 allLoadedSessions 之前，下面的懒加载挡板不能拦——否则它会一直不在
+  // 侧栏里任何一个分组下，直到用户手动展开"更早"并滚动到底。一旦加载到就交还
+  // 给正常的懒加载节奏，不是无条件拉全部历史；这个会话只会正常出现在它自己
+  // 所属的时间分组里，不做任何摘取/置顶。
   const routedSessionId = location.startsWith("/chat/") ? location.slice("/chat/".length) : null
   const routedSessionMissing =
     routedSessionId !== null && !allLoadedSessions.some((item) => item.id === routedSessionId)
-  const excludeActiveSession = useCallback(
-    (groups: SessionGroupView[]) => {
-      if (!activeSession) return groups
-      return groups
-        .map((group) => ({
-          ...group,
-          sessions: group.sessions.filter((item) => item.id !== activeSession.id),
-        }))
-        .filter((group) => group.sessions.length > 0)
-    },
-    [activeSession],
-  )
   const regularGroups = useMemo(
-    () => excludeActiveSession(groupedSessions.filter((group) => !group.isArchive)),
-    [groupedSessions, excludeActiveSession],
+    () => groupedSessions.filter((group) => !group.isArchive),
+    [groupedSessions],
   )
   const archiveGroups = useMemo(
-    () => excludeActiveSession(groupedSessions.filter((group) => group.isArchive)),
-    [groupedSessions, excludeActiveSession],
+    () => groupedSessions.filter((group) => group.isArchive),
+    [groupedSessions],
   )
   const archiveSessionCount = archiveGroups.reduce((sum, group) => sum + group.sessions.length, 0)
   // "更早"折叠时其内容靠 motion-reveal 压成 0 高度，不是真的从流式布局里移走——
@@ -184,13 +166,12 @@ export function UnifiedSidebar({
   // 挡板的话，折叠状态下也会把还没打开的归档历史一次性拉到底,失去懒加载的意义。
   const archiveCollapsedGuardOpen = archiveGroups.length === 0 || olderExpanded
   useEffect(() => {
-    // 拉页失败后 isFetchingNextPage 会回落到 false，hasNextPage/routedSessionMissing
-    // 通常还是 true——不挡住的话，失败一次就立刻重试，一直失败就一直重试，
-    // 尤其 routedSessionMissing 这条不看 inView，用户不用停在底部也会被打成请求风暴。
+    // 拉页失败后 isFetchingNextPage 会回落到 false，hasNextPage 通常还是 true——
+    // 不挡住的话，失败一次就立刻重试，一直失败就一直重试。
     if (!hasNextPage || isFetchingNextPage || isError) return
-    // 直接从 URL 进来的会话还没加载到时不受 inView/归档折叠挡板限制——
-    // 用户不是在滚动翻历史，是被链接直接带到这个会话，sentinel 有没有进入
-    // 视口跟这次要不要继续拉页无关，找到之前都得继续拉。
+    // 直接从 URL 进来的会话还没加载到时不受 inView/归档折叠挡板限制——用户不是
+    // 在滚动翻历史，是被链接直接带到这个会话，sentinel 有没有进视口跟这次要不要
+    // 继续拉页无关，找到之前都得继续拉。
     if (routedSessionMissing) {
       void fetchNextPage()
       return
@@ -557,36 +538,6 @@ export function UnifiedSidebar({
                 </div>
               ) : (
                 <>
-                  {activeSession ? (
-                    <div>
-                      <div
-                        className={cn(
-                          "flex items-center gap-1 px-2 pb-1 font-semibold text-[hsl(var(--muted-foreground))]",
-                          SIDEBAR_SECONDARY_TEXT_CLASS,
-                        )}
-                      >
-                        当前
-                      </div>
-                      <div className="space-y-0.5">
-                        <HomeSessionItem
-                          session={activeSession}
-                          isActive
-                          isEditing={editingSessionId === activeSession.id}
-                          titleDraft={titleDraft}
-                          titleSaving={titleSaving}
-                          onNavigate={() => void navigate(`/chat/${activeSession.id}`)}
-                          onBeginEdit={() => beginEditTitle(activeSession)}
-                          onCancelEdit={cancelEditTitle}
-                          onDraftChange={setTitleDraft}
-                          onSaveTitle={() => saveTitle(activeSession)}
-                          onTogglePin={() => handleTogglePin(activeSession)}
-                          onConfirmDelete={(deleteWorkspace) =>
-                            handleConfirmDelete(activeSession, deleteWorkspace)
-                          }
-                        />
-                      </div>
-                    </div>
-                  ) : null}
                   {regularGroups.map((group) => (
                     <div key={group.key}>
                       <div

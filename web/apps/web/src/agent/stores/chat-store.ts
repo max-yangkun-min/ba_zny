@@ -439,9 +439,7 @@ function applyPlanningSideEffects(sessionId: string, turns: TurnProjection[]) {
   if (_getActiveSessionId?.() !== sessionId) return
   const ui = useUiStore.getState()
   ui.setActiveRightTab("situation")
-  if (ui.rightPanelCollapsed) {
-    ui.toggleRightPanel()
-  }
+  ui.setRightPanelCollapsed(false)
 }
 
 function materialize(turns: TurnProjection[]) {

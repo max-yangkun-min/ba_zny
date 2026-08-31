@@ -72,7 +72,7 @@ function FixedBrowserPreviewSync() {
       return
     }
 
-    upsertArtifact(fixedBrowserPreview, { reveal: true, activate: false })
+    upsertArtifact(fixedBrowserPreview, { reveal: true, activate: false, source: "system" })
   }, [
     activeSessionId,
     currentFixedBrowserArtifact,
@@ -100,7 +100,10 @@ export function AppShell() {
   const isSyncingRightPanelRef = useRef(false)
   const {
     sidebarMode,
+    desktopSidebarMode,
+    desktopSidebarExpandedSize,
     handleSidebarModeChange,
+    handleSidebarExpandedSizeChange,
     handleRightPanelCollapsedChange,
   } = useSessionLayoutController(activeSessionId)
 
@@ -137,7 +140,10 @@ export function AppShell() {
       variant="inner"
       showHeader={false}
       sidebarMode={sidebarMode}
+      desktopSidebarMode={desktopSidebarMode}
+      desktopSidebarExpandedSize={desktopSidebarExpandedSize}
       onSidebarModeChange={handleSidebarModeChange}
+      onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
       onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
     >
       <FixedBrowserPreviewSync />

@@ -336,7 +336,7 @@ export function WorkspaceFilesPanel({
               <button
                 key={item.key}
                 type="button"
-                onClick={() => pushArtifact(item.target)}
+                onClick={() => pushArtifact(item.target, "user")}
                 className="group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-[hsl(var(--muted))]"
                 title={item.title}
               >

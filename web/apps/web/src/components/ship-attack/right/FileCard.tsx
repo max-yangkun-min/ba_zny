@@ -454,7 +454,7 @@ function GenericFileCard({
         file.path,
         file.fileName,
       )
-      pushArtifact(target)
+      pushArtifact(target, "user")
     } catch {
       /* file may not exist */
     }
