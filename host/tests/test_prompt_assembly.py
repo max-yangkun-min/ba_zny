@@ -219,7 +219,6 @@ def test_prompt_assembly_matches_stage7_golden(
         "platform:base",
         "agent:identity",
         "solution:legacy-template",
-        "solution:multica-safety",
         "solution:night-build-safety",
         "mode:current",
         "tools:guidance",
@@ -527,8 +526,9 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     rendered = [section.render(context) for section in sections]
 
     assert registry.frozen is True
-    assert len(sections) == 12
-    assert len(rendered) == 12
+    # 12 → 11：multica solution 下线，solution:multica-safety 随之移除。
+    assert len(sections) == 11
+    assert len(rendered) == 11
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
     # 前三个是拆分前身份的墓碑：老会话据此撤回混合快照，新会话下它们恒为
