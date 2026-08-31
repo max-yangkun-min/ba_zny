@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/daemon"
 	"github.com/spf13/cobra"
 )
@@ -43,6 +44,9 @@ func newDaemonCmd() *cobra.Command {
 	cmd.AddCommand(newDaemonConnectCmd())
 	cmd.AddCommand(newDaemonListCmd())
 	cmd.AddCommand(newDaemonKillCmd())
+	cmd.AddCommand(newDaemonStartCmd())
+	cmd.AddCommand(newDaemonRestartCmd())
+	cmd.AddCommand(newDaemonUpgradeCmd())
 	cmd.AddCommand(newDaemonPruneCmd())
 	return cmd
 }
@@ -98,27 +102,24 @@ func newDaemonListCmd() *cobra.Command {
 				return nil
 			}
 			// 中文按两格显示宽度算，%-8s 数的是字节，直接用会把列排歪。
-			fmt.Printf("%-8s  %s  %-40s  %-16s  %-18s  %s\n",
-				"PID", padRight("状态", 6), "BACKEND", "KEY", "VERSION", "MACHINE_ID")
+			// machine_id 放倒数第二：它定宽，让变长的 workspace 收尾，不撑歪前面的列。
+			// 它是和设置页 / /api/daemon/instances 对上号的唯一依据，不能省。
+			fmt.Printf("%-10s  %-8s  %s  %-30s  %-22s  %-38s  %s\n",
+				"ID", "PID", padRight("状态", 6), "BACKEND", "VERSION",
+				"MACHINE_ID", "WORKSPACE")
 			dead := 0
 			for _, c := range clients {
-				keyDisplay := c.Key
-				if len(keyDisplay) > 12 {
-					keyDisplay = keyDisplay[:12] + "..."
-				}
-				version := c.Version
-				if version == "" {
-					version = "legacy"
-				}
 				if c.State == daemon.StateDead {
 					dead++
 				}
-				fmt.Printf("%-8d  %s  %-40s  %-16s  %-18s  %s\n",
-					c.PID, padRight(daemonStateLabel(c.State), 6),
-					c.Backend, keyDisplay, version, c.MachineID)
+				fmt.Printf("%-10s  %-8d  %s  %-30s  %-22s  %-38s  %s\n",
+					c.ID, c.PID, padRight(daemonStateLabel(c.State), 6),
+					terminalSafe(c.Backend), daemon.VersionLabel(c.Version, c.Commit),
+					terminalSafe(c.MachineID), terminalSafe(c.Workspace))
 			}
 			if dead > 0 {
-				fmt.Printf("\n有 %d 个已经死掉了。用 blade daemon prune 清掉记录。\n", dead)
+				fmt.Printf("\n有 %d 个已经死掉了。"+
+					"用 blade daemon start <ID> 重新拉起，或 blade daemon prune 清掉记录。\n", dead)
 			}
 			return nil
 		},
@@ -136,6 +137,184 @@ func daemonStateLabel(state string) string {
 		// 连不上后端就是连接中——它一直在重试。
 		return "连接中"
 	}
+}
+
+func newDaemonStartCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "start <ID>",
+		Short: "按原配置重新拉起一个已停止的 daemon",
+		Long: `用 blade daemon list 里的 ID 指定一个 daemon，按它记录的后端、密钥、
+工作区重新拉起。
+
+启动用的是**当前**的 blade 二进制，所以更新过 blade 之后 start 起来的就是新版本。`,
+		Args:          cobra.ExactArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			bh := bladeHome()
+			record, ok := daemon.FindRecord(bh, args[0])
+			if !ok {
+				return client.NewInputError(
+					"找不到 %s，用 blade daemon list 看 ID", args[0])
+			}
+			if record.State != daemon.StateDead {
+				return client.NewInputError(
+					"%s 还在运行（%s）。要换二进制请用 blade daemon restart",
+					record.ID, daemonStateLabel(record.State))
+			}
+			pid, err := daemon.RelaunchClient(bh, record)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("已启动 %s：pid=%d\n", record.ID, pid)
+			return nil
+		},
+	}
+}
+
+func newDaemonRestartCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "restart <ID>",
+		Short: "按原配置重启一个 daemon",
+		Long: `停掉再按记录的配置重新拉起，配置不变。
+
+重启用的是**当前**的 blade 二进制——更新过 blade 之后重启一次就换到新版本了。`,
+		Args:          cobra.ExactArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			bh := bladeHome()
+			record, ok := daemon.FindRecord(bh, args[0])
+			if !ok {
+				return client.NewInputError(
+					"找不到 %s，用 blade daemon list 看 ID", args[0])
+			}
+			if daemon.StopRecord(bh, record) {
+				fmt.Printf("已停止 %s（pid=%d）\n", record.ID, record.PID)
+			}
+			pid, err := daemon.RelaunchClient(bh, record)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("已重启 %s：pid=%d\n", record.ID, pid)
+			return nil
+		},
+	}
+}
+
+type upgradeCheck struct {
+	CurrentVersion string `json:"current_version"`
+	Outdated       bool   `json:"outdated"`
+	Available      bool   `json:"available"`
+	Busy           bool   `json:"busy"`
+	BusyReason     string `json:"busy_reason"`
+	Writable       bool   `json:"writable"`
+	Reason         string `json:"reason"`
+}
+
+type upgradeApply struct {
+	Started    bool   `json:"started"`
+	OldVersion string `json:"old_version"`
+	Message    string `json:"message"`
+}
+
+func newDaemonUpgradeCmd() *cobra.Command {
+	var force bool
+	var checkOnly bool
+	c := &cobra.Command{
+		Use:   "upgrade <machine-id>",
+		Short: "把某台电脑的连接程序升级到服务端提供的版本",
+		Long: `下载服务端提供的连接程序并替换，然后交接：新版本先连上后端，确认之后
+老版本才退出。任何一步失败都会换回原来的二进制，继续用旧版本。
+
+用 blade daemon list 里的 MACHINE_ID 指定电脑——升级走服务端下发，指的是服务端
+认得的那台电脑，不是本地的 pid 记录。
+
+手头有命令、终端或智能体会话在跑时默认拒绝：升级要重启连接程序，那些都会被中断。
+确实要打断的话加 --force。`,
+		Args:          cobra.ExactArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			api, err := newClient()
+			if err != nil {
+				return err
+			}
+			instanceID, err := resolveInstanceID(api, args[0])
+			if err != nil {
+				return err
+			}
+
+			var check upgradeCheck
+			if err := api.Get("/api/daemon/instances/"+instanceID+"/upgrade", nil, &check); err != nil {
+				return err
+			}
+			renderUpgradeCheck(cmd, check)
+			if checkOnly {
+				return nil
+			}
+			if !check.Available {
+				return client.NewInputError("%s", check.Reason)
+			}
+			if !check.Outdated {
+				return nil
+			}
+			if !check.Writable {
+				return client.NewInputError("%s", check.Reason)
+			}
+			if check.Busy && !force {
+				return client.NewInputError("%s\n确实要现在升级请加 --force", check.BusyReason)
+			}
+
+			var applied upgradeApply
+			if err := api.Post("/api/daemon/instances/"+instanceID+"/upgrade",
+				map[string]any{"force": force}, &applied); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", terminalSafe(applied.Message))
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&force, "force", false, "有活在跑时也强制升级")
+	c.Flags().BoolVar(&checkOnly, "check", false, "只检测，不升级")
+	return c
+}
+
+func renderUpgradeCheck(cmd *cobra.Command, check upgradeCheck) {
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "当前版本：%s\n", terminalSafe(check.CurrentVersion))
+	switch {
+	case !check.Available:
+		fmt.Fprintf(out, "%s\n", terminalSafe(check.Reason))
+	case check.Outdated:
+		fmt.Fprintln(out, "与服务端提供的版本不一致，可以升级")
+	default:
+		fmt.Fprintln(out, "已经是服务端提供的版本")
+	}
+	if check.BusyReason != "" {
+		fmt.Fprintf(out, "注意：%s\n", terminalSafe(check.BusyReason))
+	}
+}
+
+// resolveInstanceID 把 machine-id 或实例 id 解析成服务端认得的实例 id。
+func resolveInstanceID(api *client.Client, ref string) (string, error) {
+	var listed struct {
+		Instances []struct {
+			ID        string `json:"id"`
+			MachineID string `json:"machine_id"`
+			Label     string `json:"label"`
+		} `json:"instances"`
+	}
+	if err := api.Get("/api/daemon/instances", nil, &listed); err != nil {
+		return "", err
+	}
+	for _, inst := range listed.Instances {
+		if inst.ID == ref || inst.MachineID == ref {
+			return inst.ID, nil
+		}
+	}
+	return "", client.NewInputError(
+		"服务端没有这台电脑：%s（用 blade daemon list 看 MACHINE_ID）", ref)
 }
 
 func newDaemonPruneCmd() *cobra.Command {

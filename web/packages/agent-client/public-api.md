@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 170 个公开声明。
+共 174 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -341,6 +341,30 @@ summary_preview: string | null | undefined
 tokens_after: number | null | undefined
 tokens_before: number | null | undefined
 trigger: "auto" | "manual" | "forced_retry" | null | undefined
+```
+
+## `computerDaemonVersion` (function)
+
+```ts
+computerDaemonVersion: (computer: SessionComputer) => string
+```
+
+## `computerOS` (function)
+
+```ts
+computerOS: (computer: SessionComputer) => ComputerOS
+```
+
+## `ComputerOS` (type)
+
+```ts
+export type ComputerOS = "macos" | "windows" | "linux" | "unknown"
+```
+
+## `computerPlatformLabel` (function)
+
+```ts
+computerPlatformLabel: (computer: SessionComputer) => string
 ```
 
 ## `ComputersResource` (class)

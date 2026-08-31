@@ -1,11 +1,15 @@
 import {
   canToggleComputer,
+  computerDaemonVersion,
+  computerOS,
+  computerPlatformLabel,
   computerState,
   sortComputers,
   type SessionComputer,
 } from "@blade-hq/agent-client"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Loader2, Monitor } from "lucide-react"
+import { Loader2 } from "lucide-react"
+import { OSIcon } from "./OSIcon"
 import { apiFetch } from "../../api/client"
 
 /**
@@ -87,6 +91,7 @@ export function ComputerPickerPanel({ sessionId }: { sessionId: string | null })
         const state = computerState(computer)
         const editable = canToggleComputer(computer) && !toggle.isPending
         const hint = STATE_HINT[state]
+        const version = computerDaemonVersion(computer)
         return (
           <label
             key={computer.id}
@@ -103,10 +108,21 @@ export function ComputerPickerPanel({ sessionId }: { sessionId: string | null })
               }
               className="size-3 shrink-0 accent-[hsl(var(--primary))]"
             />
-            <Monitor size={14} className="shrink-0" />
-            <span className="flex-1 truncate" title={computer.label}>
+            <OSIcon
+              kind={computerOS(computer)}
+              title={computerPlatformLabel(computer)}
+            />
+            <span className="min-w-0 flex-1 truncate" title={computer.label}>
               {computer.label}
             </span>
+            {version ? (
+              <span
+                className="shrink-0 rounded border border-[hsl(var(--border))] px-1 py-px text-[10px] text-[hsl(var(--muted-foreground))]"
+                title={`连接程序版本 ${version}`}
+              >
+                {version}
+              </span>
+            ) : null}
             <span
               aria-hidden
               className={`size-1.5 shrink-0 rounded-full ${

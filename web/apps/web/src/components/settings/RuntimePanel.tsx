@@ -135,9 +135,12 @@ export function RuntimePanel({
     : defaultRuntime === "sandbox"
   const [selectedComputerId, setSelectedComputerId] = useState("sandbox")
 
+  // 只在「默认电脑换了」时切换选中项，**不跟随在线状态**。
+  // 原来把 online 也放进依赖里：那台电脑一掉线，选中项就被弹回沙盒，
+  // 用户正在看的那一栏会自己跳走。离线本身在界面上已经标出来了。
   useEffect(() => {
-    setSelectedComputerId(currentDaemon?.online ? currentDaemon.id : "sandbox")
-  }, [currentDaemon?.id, currentDaemon?.online])
+    setSelectedComputerId(currentDaemon?.id ?? "sandbox")
+  }, [currentDaemon?.id])
 
   useEffect(() => {
     const incomingIds = instances.map((instance) => instance.id)
@@ -312,13 +315,9 @@ export function RuntimePanel({
                 selected={daemonIsSelected}
                 selectedAgentName={selectedAgentName}
                 embedded
-                onSelect={() => {
-                  if (!inst.online) {
-                    toast.error("该电脑当前离线")
-                    return
-                  }
-                  setDefaultMutation.mutate(inst.id)
-                }}
+                // 点电脑卡片只是展开它，**不改运行时**。下方那行 BladeAgent
+                // 运行时卡片才是选择器（和这里原来做的事完全一样），点一下就
+                // 把默认运行时换掉太容易误触——查看和切换是两件事。
                 onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
                 onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
               />
@@ -417,7 +416,10 @@ export function RuntimePanel({
           {listQuery.isLoading ? (
             <InlineLoading label="加载连接信息" />
           ) : daemonKey ? (
-            <code className="block rounded bg-[hsl(var(--muted))] px-2 py-1 font-mono text-xs text-[hsl(var(--foreground))]">
+            <code
+              className="block rounded px-2 py-1 font-mono text-xs"
+              style={CODE_BLOCK_STYLE}
+            >
               {daemonKey}
             </code>
           ) : (
@@ -617,6 +619,108 @@ function RuntimeListLoading() {
   )
 }
 
+type UpgradeCheck = {
+  current_version?: string | null
+  outdated: boolean
+  available: boolean
+  busy: boolean
+  busy_reason: string
+  writable: boolean
+  reason: string
+}
+
+/**
+ * 「检测升级」。
+ *
+ * 分两步：先检测再升级，不做成一键。升级会重启连接程序、打断那台电脑上正在跑的
+ * 命令和会话，用户有权先知道会付出什么代价再决定。
+ *
+ * 判断依据是二进制的 sha256 而不是版本号——dev 构建的版本号全是 "dev"，比不出来。
+ * 所以文案是「与服务端版本不一致」而不是「有新版本」：哈希判断不了新旧，
+ * 开发机上的连接程序完全可能比服务端还新。
+ */
+function DaemonUpgradeButton({
+  instance,
+  onDone,
+}: {
+  instance: DaemonInstance
+  onDone: () => void
+}) {
+  const [check, setCheck] = useState<UpgradeCheck | null>(null)
+
+  const checkMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<UpgradeCheck>(`/api/daemon/instances/${instance.id}/upgrade`),
+    onSuccess: (data) => setCheck(data),
+    onError: (error: Error) => toast.error(error.message || "检测失败"),
+  })
+
+  const applyMutation = useMutation({
+    mutationFn: (force: boolean) =>
+      apiFetch<{ message?: string }>(`/api/daemon/instances/${instance.id}/upgrade`, {
+        method: "POST",
+        body: JSON.stringify({ force }),
+      }),
+    onSuccess: (data) => {
+      toast.success(data.message || "已升级")
+      setCheck(null)
+      onDone()
+    },
+    onError: (error: Error) => toast.error(error.message || "升级失败"),
+  })
+
+  if (!instance.online) return null
+
+  const pending = checkMutation.isPending || applyMutation.isPending
+
+  if (!check) {
+    return (
+      <button
+        type="button"
+        disabled={pending}
+        onClick={(event) => {
+          event.stopPropagation()
+          checkMutation.mutate()
+        }}
+        className="shrink-0 rounded border border-[hsl(var(--border))] px-1.5 py-px text-[10px] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+      >
+        {checkMutation.isPending ? "检测中…" : "检测升级"}
+      </button>
+    )
+  }
+
+  if (!check.available || !check.outdated || !check.writable) {
+    return (
+      <span className="shrink-0 text-[10px]" title={check.reason}>
+        {check.reason || "已是最新"}
+      </span>
+    )
+  }
+
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-[10px]">
+      <span className="text-[hsl(var(--foreground))]">与服务端版本不一致</span>
+      {check.busy ? (
+        // 有活在跑时说清会打断什么，让用户自己决定要不要现在做
+        <span className="text-[hsl(var(--destructive))]" title={check.busy_reason}>
+          {check.busy_reason}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        disabled={pending}
+        onClick={(event) => {
+          event.stopPropagation()
+          applyMutation.mutate(check.busy)
+        }}
+        className="rounded border border-[hsl(var(--border))] px-1.5 py-px transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+      >
+        {applyMutation.isPending ? "升级中…" : check.busy ? "仍然升级" : "升级"}
+      </button>
+    </span>
+  )
+}
+
 function DaemonCard({
   instance,
   selected,
@@ -630,7 +734,8 @@ function DaemonCard({
   selected: boolean
   selectedAgentName: string | null
   embedded?: boolean
-  onSelect: () => void
+  /** 不传就是纯展示：卡片不可点，运行时由下方的运行时卡片选。 */
+  onSelect?: () => void
   onRefresh: () => void
   onOpenCli?: () => void
 }) {
@@ -660,13 +765,18 @@ function DaemonCard({
     },
   })
 
+  // 不可点时不要挂 role="button" / tabIndex：那会让读屏软件报出一个按不动的按钮。
+  const clickable = Boolean(onSelect)
+
   return (
-    // biome-ignore lint/a11y/useSemanticElements: 整行可点，行内还嵌了重命名输入框和操作按钮，外层用原生 button 会造成非法嵌套
+    // 用 div 而不是原生 button：行内嵌了重命名输入框和操作按钮，
+    // 套在 button 里是非法嵌套。
     <div
-      role="button"
-      tabIndex={0}
+      role={clickable ? "button" : undefined}
+      tabIndex={clickable ? 0 : undefined}
       onClick={onSelect}
       onKeyDown={(event) => {
+        if (!onSelect) return
         if (event.target !== event.currentTarget) return
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault()
@@ -761,6 +871,7 @@ function DaemonCard({
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
           <span className="shrink-0">连接程序版本：{instance.daemon_version || "legacy"}</span>
+          <DaemonUpgradeButton instance={instance} onDone={onRefresh} />
           {instance.blade_home ? <span className="min-w-0 truncate">目录：{instance.blade_home}</span> : null}
         </div>
       </div>
@@ -1168,7 +1279,22 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = de
   }
 }
 
-type InstallMethod = "curl" | "wget" | "manual"
+type InstallMethod = "curl" | "wget" | "manual" | "download"
+
+/**
+ * 代码块统一黑底白字。
+ *
+ * 写死颜色而不是用主题变量：终端里就是这个样子，深浅色主题下都该保持一致——
+ * 命令块跟着主题变浅会让人分不清哪些是要照抄的内容。
+ */
+/**
+ * 终端配色写成内联 style，不走 Tailwind 类。
+ *
+ * Tailwind v4 按静态字符串扫模板，颜色类藏在常量里能不能被扫到不该由我们赌；
+ * 而且这个配色本来就该写死——终端里就是这个样子，跟着主题变浅会让人分不清
+ * 哪些是要照抄的内容。
+ */
+const CODE_BLOCK_STYLE = { backgroundColor: "#18181b", color: "#f4f4f5" } as const
 
 function installScriptUrl(serverOrigin: string, platform: string, fetch: "curl" | "wget") {
   return `${serverOrigin}/api/daemon/install-script/${platform}?fetch=${fetch}`
@@ -1198,17 +1324,26 @@ function InstallCommandTabs({
   daemonKey,
   platform,
   manual,
+  run,
 }: {
   os: OsTab
   serverOrigin: string
   daemonKey: string
   platform: string
   manual: string
+  /** 装好之后的启动命令。手动下载那栏要用它收尾。 */
+  run: string
 }) {
   const [method, setMethod] = useState<InstallMethod>("curl")
-  const content = method === "manual"
-    ? manual
-    : onlineInstallCommand(os, serverOrigin, daemonKey, platform, method)
+  const isDownload = method === "download"
+  // download 这一栏给的是文件不是命令，下面的命令框对它没有意义。
+  const content = isDownload
+    ? ""
+    : method === "manual"
+      ? manual
+      // 注释说清这一条做了什么：命令很长，光看看不出它会一路装到启动。
+      // sh 和 PowerShell 的行注释都是 #，两个平台通用。
+      : `# 一键下载安装启动\n${onlineInstallCommand(os, serverOrigin, daemonKey, platform, method)}`
   const [copied, setCopied] = useState(false)
 
   const handleCopy = async () => {
@@ -1219,8 +1354,12 @@ function InstallCommandTabs({
 
   return (
     <div className="space-y-2">
+      {/* 平台在上面的下拉里选，这里再报一次：命令是长的，复制之前得能确认装的是哪个 */}
+      <div className="text-[11px] text-[hsl(var(--muted-foreground))]">
+        安装电脑连接程序（{platform}）
+      </div>
       <div className="flex items-center gap-1">
-        {(["curl", "wget", "manual"] as InstallMethod[]).map((item) => (
+        {(["curl", "wget", "manual", "download"] as InstallMethod[]).map((item) => (
           <button
             key={item}
             type="button"
@@ -1230,71 +1369,136 @@ function InstallCommandTabs({
               : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
             }`}
           >
-            {item === "manual" ? "手动执行" : `via ${item}`}
+            {item === "manual"
+              ? "手动执行"
+              : item === "download"
+                ? "手动下载"
+                : `via ${item}`}
           </button>
         ))}
       </div>
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-lg bg-[hsl(var(--muted))] px-3 py-2 font-mono text-[11px] leading-5 text-[hsl(var(--foreground))]">
-          {content}
+      {isDownload ? (
+        <div className="space-y-1.5 rounded-lg bg-[hsl(var(--muted))] px-3 py-2">
+          <a
+            href={`/api/daemon/download/${platform}`}
+            download
+            className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-[11px] font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
+          >
+            <Download size={12} />
+            下载电脑连接程序（{platform}）
+          </a>
+          <div className="text-[11px] text-[hsl(var(--muted-foreground))]">
+            {/* 安装脚本会自己解隔离；手动下载的没人做这件事，不说用户会卡在这里 */}
+            {os === "macOS"
+              ? "下载后放进 PATH 并加可执行权限；macOS 首次运行会拦截，需要执行 xattr -d com.apple.quarantine <文件>。"
+              : os === "Windows"
+                ? "下载后放进 PATH 即可；首次运行 SmartScreen 可能拦截，选择「仍要运行」。"
+                : "下载后放进 PATH 并执行 chmod +x。"}
+          </div>
+          {/* 光下载下来还不算装好，最后这条才是让它连上后端的那一步。
+              复用 getInstructions 里的 run，别在这儿另写一份。 */}
+          <div
+            className="whitespace-pre-wrap break-all rounded-lg px-3 py-2 font-mono text-[11px] leading-5"
+            style={CODE_BLOCK_STYLE}
+          >
+            <div className="opacity-60"># 启动</div>
+            <div>{run}</div>
+          </div>
         </div>
+      ) : (
+        <div className="flex items-start gap-2">
+          <div
+            className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-lg px-3 py-2 font-mono text-[11px] leading-5"
+            style={CODE_BLOCK_STYLE}
+          >
+            {content}
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          >
+            {copied ? <Check size={11} /> : <Copy size={11} />}
+            {copied ? "已复制" : "复制"}
+          </button>
+        </div>
+      )}
+      <CommonCommands serverOrigin={serverOrigin} daemonKey={daemonKey} />
+    </div>
+  )
+}
+
+/**
+ * 装完之后常用的几条命令。
+ *
+ * 只列真实存在的命令与参数——照着这里敲不通比不写更糟。connect 用当前的后端地址
+ * 和密钥填好，其余的参数写成占位符，因为 ID 要先 list 出来才知道。
+ */
+function CommonCommands({
+  serverOrigin,
+  daemonKey,
+}: {
+  serverOrigin: string
+  daemonKey: string
+}) {
+  // 默认只露最常用的两条：连上、看状态。装完当下就需要这两个，其余的等出问题
+  // 或者要换版本时才用得上，一次全铺开反而看不清重点。
+  const [expanded, setExpanded] = useState(false)
+
+  const commands: Array<{ command: string; description: string }> = [
+    {
+      command: `blade daemon connect --backend ${serverOrigin} --key ${daemonKey} -d`,
+      description: "连上后端并后台运行，这台电脑就能被智能体使用",
+    },
+    { command: "blade daemon list", description: "看有哪些连接程序、各自什么状态和版本" },
+    { command: "blade daemon restart <ID>", description: "按原配置重启，更新过就换到新版本" },
+    { command: "blade daemon start <ID>", description: "重新拉起一个已经停掉的" },
+    { command: "blade daemon kill <PID>", description: "停掉某一个；--all 停掉全部" },
+    {
+      command: "blade daemon upgrade <MACHINE_ID>",
+      description: "升级到服务端提供的版本，--check 只看不升",
+    },
+    { command: "blade daemon prune", description: "清掉已经死掉的记录" },
+  ]
+  const visible = expanded ? commands : commands.slice(0, 2)
+
+  return (
+    <div className="space-y-2">
+      <div className="text-[11px] text-[hsl(var(--muted-foreground))]">常用命令</div>
+      {/* 所有命令放一个框：它们是一份速查表，逐条分块反而看不出这是同一组东西。
+          注释在上、命令在下，跟在终端里写脚本的样子一致。 */}
+      <div
+        className="whitespace-pre-wrap break-all rounded-lg px-3 py-2 font-mono text-[11px] leading-5"
+        style={CODE_BLOCK_STYLE}
+      >
+        {visible.map((item, index) => (
+          <div key={item.command} className={index > 0 ? "mt-2" : undefined}>
+            <div className="opacity-60"># {item.description}</div>
+            <div>{item.command}</div>
+          </div>
+        ))}
+        {expanded ? (
+          // 占位符说明也是注释，跟在最后一条命令后面，不另起一块浅色文字。
+          // 三个占位符各不相同，照着 list 抄对应的那一列就行。
+          <div className="mt-2 opacity-60">
+            # &lt;ID&gt; 是 blade daemon list 的第一列，&lt;PID&gt; 和
+            &lt;MACHINE_ID&gt; 各是同名的那一列
+          </div>
+        ) : null}
+        {/* 展开按钮也放框里：它管的是这个框的内容，挪到外面会显得像跟整段有关 */}
         <button
           type="button"
-          onClick={() => void handleCopy()}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          onClick={() => setExpanded(!expanded)}
+          className="mt-2 block opacity-60 hover:opacity-100"
         >
-          {copied ? <Check size={11} /> : <Copy size={11} />}
-          {copied ? "已复制" : "复制"}
+          {expanded ? "# 收起" : `# 更多（${commands.length - visible.length}）`}
         </button>
       </div>
     </div>
   )
 }
 
-
-function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: string; daemonKey: string }) {
-  const currentOs = detectPlatform().startsWith("darwin") ? "macOS"
-    : detectPlatform().startsWith("windows") ? "Windows" : "Linux"
-  const currentPlatform = platformForOs(currentOs)
-
-  const { setup, run } = getInstructions(currentOs, serverOrigin, daemonKey)
-
-  return (
-    <div className="space-y-2">
-      {/* 当前系统 */}
-      <div className="flex items-center justify-between">
-        <div className="text-[11px] text-[hsl(var(--muted-foreground))]">
-          当前系统（{platformLabel(currentOs)}）
-        </div>
-        <div className="flex items-center gap-2">
-          <a
-            href={`/api/daemon/download/${currentPlatform}`}
-            download
-            className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-          >
-            <Download size={10} />
-            下载电脑连接程序
-          </a>
-        </div>
-      </div>
-      <InstallCommandTabs
-        os={currentOs}
-        serverOrigin={serverOrigin}
-        daemonKey={daemonKey}
-        platform={currentPlatform}
-        manual={[...setup, "# 启动", run].join("\n")}
-      />
-
-      {/* 其他版本 */}
-      <OtherPlatformSection
-        serverOrigin={serverOrigin}
-        daemonKey={daemonKey}
-      />
-    </div>
-  )
-}
-
-const OTHER_OS_OPTIONS = [
+const OS_OPTIONS = [
   { value: "macOS" as OsTab, label: "macOS" },
   { value: "Linux" as OsTab, label: "Linux" },
   { value: "Windows" as OsTab, label: "Windows" },
@@ -1305,75 +1509,76 @@ const ARCH_OPTIONS = [
   { value: "amd64", label: "x86_64" },
 ]
 
-function OtherPlatformSection({
-  serverOrigin,
-  daemonKey,
-}: {
-  serverOrigin: string
-  daemonKey: string
-}) {
-  const [open, setOpen] = useState(true)
-  const [selectedOs, setSelectedOs] = useState<OsTab>("Linux")
-  const [selectedArch, setSelectedArch] = useState("amd64")
+/**
+ * 安装说明：一个选择器，默认停在当前系统。
+ *
+ * 原来分成「当前系统」和「其他版本」两块，同样的内容写了两遍——两边都要改、
+ * 容易只改一边。而且给别人装的时候，用户得先意识到"我要的不是当前系统"才会
+ * 去展开另一块。合成一个之后，切换系统就是换个下拉。
+ */
+function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: string; daemonKey: string }) {
+  const detected = detectPlatform()
+  const currentOs: OsTab = detected.startsWith("darwin")
+    ? "macOS"
+    : detected.startsWith("windows")
+      ? "Windows"
+      : "Linux"
+  const currentArch = detectArch()
 
-  const targetPlatformKey = `${selectedOs === "macOS" ? "darwin" : selectedOs === "Windows" ? "windows" : "linux"}-${selectedArch}`
+  const [selectedOs, setSelectedOs] = useState<OsTab>(currentOs)
+  const [selectedArch, setSelectedArch] = useState(currentArch)
+
+  const isCurrent = selectedOs === currentOs && selectedArch === currentArch
+  const platform = platformForOs(selectedOs, selectedArch)
   const { setup, run } = getInstructions(selectedOs, serverOrigin, daemonKey, selectedArch)
 
   return (
     <div className="space-y-2">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-      >
-        {open ? "收起其他版本 ▴" : "其他版本 ▾"}
-      </button>
-      {open ? (
-        <div className="space-y-2 rounded-lg border border-[hsl(var(--border))] p-3">
-          <div className="flex items-center gap-2">
-            <select
-              value={selectedOs}
-              onChange={(e) => setSelectedOs(e.target.value as OsTab)}
-              className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-[11px] text-[hsl(var(--foreground))] outline-none"
-            >
-              {OTHER_OS_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>{o.label}</option>
-              ))}
-            </select>
-            <select
-              value={selectedArch}
-              onChange={(e) => setSelectedArch(e.target.value)}
-              className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-[11px] text-[hsl(var(--foreground))] outline-none"
-            >
-              {ARCH_OPTIONS.map((a) => (
-                <option key={a.value} value={a.value}>{a.label}</option>
-              ))}
-            </select>
-            <a
-              href={`/api/daemon/download/${targetPlatformKey}`}
-              download
-              className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-            >
-              <Download size={10} />
-              下载电脑连接程序
-            </a>
-          </div>
-          <InstallCommandTabs
-            os={selectedOs}
-            serverOrigin={serverOrigin}
-            daemonKey={daemonKey}
-            platform={targetPlatformKey}
-            manual={[...setup, "# 启动", run].join("\n")}
-          />
-        </div>
-      ) : null}
+      {/* 下载链接已经移进「手动下载」那一栏，这里只剩平台选择 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          value={selectedOs}
+          onChange={(event) => setSelectedOs(event.target.value as OsTab)}
+          className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-[11px] text-[hsl(var(--foreground))] outline-none"
+        >
+          {OS_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <select
+          value={selectedArch}
+          onChange={(event) => setSelectedArch(event.target.value)}
+          className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-[11px] text-[hsl(var(--foreground))] outline-none"
+        >
+          {ARCH_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        {/* 只在停在本机平台时标一下。切走之后不提示："安装电脑连接程序（linux-amd64）"
+            那一行已经说清了装的是哪个平台，再补一句反而是噪音。 */}
+        {isCurrent ? (
+          <span className="text-[11px] text-[hsl(var(--muted-foreground))]">
+            适配当前系统（{platformLabel(currentOs, currentArch)}）
+          </span>
+        ) : null}
+      </div>
+      <InstallCommandTabs
+        os={selectedOs}
+        serverOrigin={serverOrigin}
+        daemonKey={daemonKey}
+        platform={platform}
+        manual={[...setup, "# 启动", run].join("\n")}
+        run={run}
+      />
     </div>
   )
 }
 
-function platformLabel(os: OsTab): string {
-  const p = platformForOs(os)
-  const arch = p.split("-")[1]
+function platformLabel(os: OsTab, arch = detectArch()): string {
   switch (os) {
     case "macOS": return `mac/${arch}`
     case "Linux": return `linux/${arch}`

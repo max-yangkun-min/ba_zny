@@ -48,19 +48,59 @@ export function computerState(computer: SessionComputer): ComputerState {
   return computer.online ? "idle" : "offline"
 }
 
+/**
+ * 这台电脑跑的是哪一类系统。
+ *
+ * 判定放这里、图标映射留给界面：`os` 是 daemon 上报的 `runtime.GOOS`，
+ * 各处自己 `startsWith` 一遍必然会分叉。
+ */
+export type ComputerOS = "macos" | "windows" | "linux" | "unknown"
+
+export function computerOS(computer: SessionComputer): ComputerOS {
+  const os = (computer.os ?? "").toLowerCase()
+  if (os.startsWith("darwin") || os.startsWith("mac")) return "macos"
+  if (os.startsWith("windows")) return "windows"
+  if (os.startsWith("linux")) return "linux"
+  return "unknown"
+}
+
+/** 系统与架构，例如 `darwin/arm64`。信息不全时尽量给出已知的那部分。 */
+export function computerPlatformLabel(computer: SessionComputer): string {
+  const os = (computer.os ?? "").trim()
+  const arch = (computer.arch ?? "").trim()
+  if (os && arch) return `${os}/${arch}`
+  return os || arch || ""
+}
+
+/**
+ * 那台电脑上 blade daemon 的版本。
+ *
+ * 服务端存的就是 daemon 上报的完整串（dev 构建带 commit），这里原样用，
+ * 不在前端另拼一套格式——拼两份迟早对不上。
+ */
+export function computerDaemonVersion(computer: SessionComputer): string {
+  return (computer.daemon_version ?? "").trim()
+}
+
 /** 这台电脑的勾选框能不能动。主运行时不能停用——那是会话自己的工作目录所在。 */
 export function canToggleComputer(computer: SessionComputer): boolean {
   return !computer.is_primary
 }
 
 /**
- * 列表顺序：可用的在前，其次在线的，最后按名字。
- * 让人一眼先看到手边有什么，而不是从一堆离线机器里找。
+ * 列表顺序：按接入时间，稳定不变。
+ *
+ * **刻意不按在线/可用排序。** 那样排看着"手边的在前面"，代价是电脑上下线、
+ * 勾选状态一变，整个列表就重排——用户正要点的那一项会在手指底下跑掉。
+ * 一个会自己动的列表比一个排序不那么聪明的列表难用得多。
+ *
+ * 用 `created_at` 而不是名字：改名不会让位置变，新接入的稳定排在末尾。
  */
 export function sortComputers(computers: SessionComputer[]): SessionComputer[] {
   return [...computers].sort((a, b) => {
-    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
-    if (a.online !== b.online) return a.online ? -1 : 1
+    const byCreated = (a.created_at ?? "").localeCompare(b.created_at ?? "")
+    if (byCreated !== 0) return byCreated
+    // created_at 相同时才用名字兜底，保证顺序确定
     return a.label.localeCompare(b.label)
   })
 }

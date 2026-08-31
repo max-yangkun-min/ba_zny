@@ -54,6 +54,34 @@ class UpdateInstanceRequest(BaseModel):
     allowed_paths: list[str] | None = None
 
 
+class UpgradeCheckResponse(BaseModel):
+    """这台电脑的连接程序和服务端提供的那份是不是同一个。"""
+
+    current_version: str | None = None
+    current_checksum: str | None = None
+    available_checksum: str | None = None
+    #: 只表示"不一致"，不表示"更旧"——哈希比不出新旧，开发机上的可能比服务端还新。
+    outdated: bool = False
+    #: 有没有可升级的二进制。没构建过时为 False。
+    available: bool = False
+    platform: str | None = None
+    #: 手头正在跑的活，升级会打断它们。
+    busy: bool = False
+    busy_reason: str = ""
+    writable: bool = True
+    reason: str = ""
+
+
+class UpgradeApplyRequest(BaseModel):
+    force: bool = False
+
+
+class UpgradeApplyResponse(BaseModel):
+    started: bool = False
+    old_version: str = ""
+    message: str = ""
+
+
 class TerminalSessionCreateRequest(BaseModel):
     runtime_id: str
     cwd: str | None = None
@@ -501,6 +529,142 @@ async def _send_terminal_stream_command(
         "type": method,
         "params": {"session_id": session_id, **params},
     })
+
+
+# --------------- 升级 ---------------
+
+
+def _binary_checksum(path: Path) -> str | None:
+    """服务端那份二进制的 sha256。
+
+    比哈希而不是比版本号：dev 构建的版本号全是 "dev"，比不出来；真正要回答的是
+    "这台电脑跑的和我这儿要发的是不是同一个"——这是相等判断，不是大小判断。
+    """
+    import hashlib
+
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _platform_binary(platform: str) -> Path | None:
+    entry = _PLATFORM_MAP.get(platform)
+    if entry is None:
+        return None
+    return _cli_dist_dir() / entry[0]
+
+
+def _busy_reason(probe: dict) -> str:
+    parts: list[str] = []
+    if probe.get("running_commands"):
+        parts.append(f"{probe['running_commands']} 条命令正在执行")
+    if probe.get("terminal_sessions"):
+        parts.append(f"{probe['terminal_sessions']} 个终端会话")
+    if probe.get("native_sessions"):
+        parts.append(f"{probe['native_sessions']} 个智能体会话")
+    if not parts:
+        return ""
+    return "、".join(parts) + "；升级会重启连接程序，这些都会被中断"
+
+
+@router.get("/instances/{instance_id}/upgrade")
+async def check_upgrade(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> UpgradeCheckResponse:
+    """问那台电脑现在跑的是什么，和服务端提供的比一比。"""
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        probe = _rpc_result(
+            await registry.send_request(instance_id, "upgrade_probe", {}, timeout=20)
+        )
+    except DaemonVersionError:
+        return UpgradeCheckResponse(
+            reason="这台电脑的连接程序太旧，不支持自我升级，请手动重装"
+        )
+    except DaemonDisconnected as exc:
+        raise HTTPException(409, f"电脑已断开：{exc}") from exc
+
+    platform = str(probe.get("platform") or "")
+    binary = _platform_binary(platform)
+    available_checksum = _binary_checksum(binary) if binary else None
+    current_checksum = str(probe.get("checksum") or "") or None
+
+    response = UpgradeCheckResponse(
+        current_version=str(probe.get("version") or "") or None,
+        current_checksum=current_checksum,
+        available_checksum=available_checksum,
+        available=available_checksum is not None,
+        platform=platform or None,
+        busy=bool(_busy_reason(probe)),
+        busy_reason=_busy_reason(probe),
+        writable=bool(probe.get("writable", True)),
+    )
+    if available_checksum is None:
+        response.reason = f"服务端没有为 {platform or '这个平台'} 构建连接程序"
+        return response
+    if not current_checksum:
+        response.reason = "读不到这台电脑上连接程序的校验和"
+        return response
+
+    response.outdated = current_checksum != available_checksum
+    if not response.outdated:
+        response.reason = "已经是服务端提供的版本"
+    elif not response.writable:
+        response.reason = "连接程序所在目录不可写，需要用有权限的账号重装"
+    return response
+
+
+@router.post("/instances/{instance_id}/upgrade")
+async def apply_upgrade(
+    instance_id: str,
+    body: UpgradeApplyRequest,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> UpgradeApplyResponse:
+    """让那台电脑升级。
+
+    新版本先连上、老版本再退出，所以 RPC 返回时交接已经完成，不必等它重连。
+    """
+    _owned_online_instance(instance_id, user_id, store, registry)
+    probe = _rpc_result(
+        await registry.send_request(instance_id, "upgrade_probe", {}, timeout=20)
+    )
+    platform = str(probe.get("platform") or "")
+    binary = _platform_binary(platform)
+    checksum = _binary_checksum(binary) if binary else None
+    if checksum is None:
+        raise HTTPException(404, f"服务端没有为 {platform or '这个平台'} 构建连接程序")
+
+    try:
+        result = _rpc_result(
+            await registry.send_request(
+                instance_id,
+                "upgrade_apply",
+                {"checksum": checksum, "force": body.force},
+                # 下载加交接握手要一会儿，给足时间。
+                timeout=300,
+            )
+        )
+    except DaemonVersionError:
+        raise HTTPException(
+            409, "这台电脑的连接程序太旧，不支持自我升级，请手动重装"
+        ) from None
+    except DaemonDisconnected as exc:
+        raise HTTPException(409, f"电脑已断开：{exc}") from exc
+
+    return UpgradeApplyResponse(
+        started=bool(result.get("started")),
+        old_version=str(result.get("old_version") or ""),
+        message=str(result.get("message") or ""),
+    )
 
 
 # --------------- 下载 ---------------

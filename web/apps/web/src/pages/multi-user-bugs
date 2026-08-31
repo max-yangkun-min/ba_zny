@@ -1,0 +1,172 @@
+server/src/blade_agent/server/routes/agent_board.py
+Comment on lines +2132 to +2137
+    updated = store.update_task(
+        task_id,
+        project_id,
+        session_id=session_id,
+        status=AgentBoardTaskStatus.RUNNING,
+    )
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+12 minutes ago
+P2 Badge Reject starts for finished user tasks
+
+When /start is called for a user task that is already review, done, or archive, execution reaches this update and rewrites the task to running with a new session; a stale client or direct API call can therefore reopen completed/archived work. Please guard the endpoint to allow only startable/takeover states before creating the session.
+
+Useful? React with 👍 / 👎.
+
+###
+
+server/src/blade_agent/server/routes/agent_board.py
+Comment on lines +790 to +792
+    project = store.get_by_session(session_id)
+    if project is not None and store.is_member(project.id, user_id):
+        return project
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+1 hour ago
+P2 Badge Allow members to resolve another member's board project
+
+This member-aware lookup is unreachable when a collaborator opens a project session owned by someone else, because the owner-only guard just above returns 404 before this code runs. In that read-only collaboration scenario, fetchAppDevBoardProject() treats the 404 as no project, so the chat page loses its board/right-panel project context even though REST history and socket subscribe were relaxed for project members.
+
+Useful? React with 👍 / 👎.
+
+
+###
+
+
+server/src/blade_agent/server/routes/agent_board.py
+Comment on lines +790 to +792
+    project = store.get_by_session(session_id)
+    if project is not None and store.is_member(project.id, user_id):
+        return project
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+1 hour ago
+P2 Badge Allow members to resolve another member's board project
+
+This member-aware lookup is unreachable when a collaborator opens a project session owned by someone else, because the owner-only guard just above returns 404 before this code runs. In that read-only collaboration scenario, fetchAppDevBoardProject() treats the 404 as no project, so the chat page loses its board/right-panel project context even though REST history and socket subscribe were relaxed for project members.
+
+###
+
+server/src/blade_agent/server/routes/agent_board.py
+    solution_id, biz_role_id = _task_execution_solution(task)
+    solution_id = solution_id or APP_DEV_SOLUTION_ID
+    biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
+    runtime = project_runtime(project_id, user_id)
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+1 hour ago
+P2 Badge Start member-owned tasks on the member runtime
+
+When a non-owner member starts or takes over a user task in a project created on the owner's daemon, project_runtime(project_id, user_id) follows the project's persisted daemon binding and _daemon_runtime validates that daemon against the caller's user_id, so the member gets a 404 instead of a task session. This new collaboration path should bind the member-owned session to the caller's own default runtime rather than the creator's daemon/runtime boundary.
+
+AGENTS.md reference: AGENTS.md:L19-L20
+
+Useful? React with 👍 / 👎.
+
+###
+
+Comment thread
+server/src/blade_agent/server/routes/agent_board.py
+Comment on lines +1253 to +1255
+        pending_members = _valid_member_ids(
+            store.take_pending_members(req.session_id), user_id
+        )
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+1 hour ago
+P2 Badge Consume pending members only after project creation succeeds
+
+If store.create() fails after this take_pending_members() call (for example a workspace uniqueness IntegrityError or another DB error), the selected collaborators are deleted from the stash even though the project was not created. A later retry of the same hero-created session will silently create an owner-only project, so pending members should be read/restored transactionally or deleted only after the project and session mapping have committed.
+
+Useful? React with 👍 / 👎.
+
+
+###
+
+
+server/src/blade_agent/server/routes/sessions_helpers.py
+Comment on lines +369 to +370
+    if _is_session_project_member(session_id, user_id):
+        return session
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+38 minutes ago
+P1 Badge Keep project-member session access read-only
+
+Allowing project members through _get_readable_session() makes every caller of _require_session_sandbox() treat them like authorized readers; several of those callers are mutating file routes (PUT/DELETE /api/sessions/{id}/files, upload, rename). In the case where Bob is a member of Alice's project and opens Alice's session, Bob can now overwrite or delete Alice's workspace files even though this feature is meant to be read-only and write paths are still supposed to be owner-only. Keep this helper read-only-specific or add an owner check before file mutations.
+
+AGENTS.md reference: AGENTS.md:L18-L20
+
+Useful? React with 👍 / 👎.
+
+
+###
+
+Comment thread
+server/src/blade_agent/server/routes/agent_board.py
+    updated = store.update_task(
+        task_id,
+        project_id,
+        session_id=session_id,
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+38 minutes ago
+P2 Badge Preserve prior task sessions when taking over tasks
+
+When a second member starts a user task that already has session_id, this update overwrites the only task-to-session pointer. There is no agent_board_task_binding/bind_task_session implementation in the repo, so the old active session is no longer associated with the task and the task tree/history cannot show prior handoffs, despite the new takeover flow requiring old bindings to be retained. Record/unbind a binding row instead of only replacing task.session_id.
+
+Useful? React with 👍 / 👎.
+
+###
+
+web/apps/web/src/components/agent-board/AgentBoardPanel.tsx
+Comment on lines +1673 to +1675
+                          ) : item.assignee_type === "user" &&
+                            item.assignee_user_id === currentUserId &&
+                            item.status === "todo" ? (
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+38 minutes ago
+P2 Badge Allow any member to start user tasks from the board
+
+This render gate only shows the Start button when the task is assigned to the current user. For a todo user task assigned to Alice, Bob can be a project member but has no UI path from the board card to call /start, even though the backend endpoint and the new requirements make user assignment a weak hint and allow any member to start or take over. Gate on user-task/todo state rather than assignee_user_id === currentUserId.
+
+Useful? React with 👍 / 👎.
+
+###
+
+server/src/blade_agent/server/socketio_handlers.py
+Comment on lines +434 to +435
+    if _is_session_project_member(session_id, user_id):
+        return "viewer"
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+16 minutes ago
+P2 Badge Emit live events to project-member viewers
+
+For a project member subscribing to another member's private session, this new branch returns viewer, so session:subscribe joins shared_viewer_room(...); however SocketBridge only emits to that room when session.shared is true, and project membership does not set shared. The result is that REST history loads but live turn:events/chat:end never arrive for normal project-member viewers of a running session, breaking the intended streaming/history parity; either make the bridge treat project membership as a viewer audience or subscribe members to a room that is actually emitted to.
+
+AGENTS.md reference: AGENTS.md:L139-L139
+
+Useful? React with 👍 / 👎.
+
+###
+
+server/src/blade_agent/server/routes/agent_board.py
+Comment on lines +2132 to +2137
+    updated = store.update_task(
+        task_id,
+        project_id,
+        session_id=session_id,
+        status=AgentBoardTaskStatus.RUNNING,
+    )
+@chatgpt-codex-connector
+chatgpt-codex-connector Bot
+16 minutes ago
+P2 Badge Reject starts for finished user tasks
+
+When /start is called for a user task that is already review, done, or archive, execution reaches this update and rewrites the task to running with a new session; a stale client or direct API call can therefore reopen completed/archived work. Please guard the endpoint to allow only startable/takeover states before creating the session.
+
+Useful? React with 👍 / 👎.

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,13 @@ type daemonPIDInfo struct {
 	Key       string `json:"key,omitempty"`
 	MachineID string `json:"machine_id,omitempty"`
 	Version   string `json:"version,omitempty"`
+	// Commit 与 Version 一起显示，dev 构建光看版本号分不出是哪次构建。
+	Commit string `json:"commit,omitempty"`
+	// Workspace 是重启时要还原的配置。不记的话 start/restart 只能猜。
+	Workspace string `json:"workspace,omitempty"`
+	// Exe 是这个进程当初从哪个二进制起来的。重启一律用当前二进制（这样更新过
+	// 就自动生效），记下来是为了能看出"现在跑的还是不是那一个"。
+	Exe string `json:"exe,omitempty"`
 	// 进程自己记的连接状态，以及最后一次确认还连着的时间。
 	Linked   string `json:"linked,omitempty"`
 	LinkedAt int64  `json:"linked_at,omitempty"`
@@ -79,13 +87,40 @@ const (
 )
 
 type ClientStatus struct {
+	// ID 是这条记录的稳定短句柄：由 machine_id 与 key 派生，重启不变。
+	//
+	// PID 每次重启都变，machine_id 又是整机唯一的（同一台机器上连不同后端的
+	// 多个 daemon 会共用它），两者都不能用来指代"某一个 daemon"。
+	ID string
+	// Path 是这条记录所在的 pid 文件。start/restart 一律写回同一个文件——
+	// 重新推导身份会写出第二条记录，同一个 daemon 就有了两个 ID。
+	Path      string
 	PID       int
 	Backend   string
 	Key       string
 	MachineID string
 	Version   string
+	Commit    string
+	Workspace string
+	Exe       string
 	// State 是 StateConnecting / StateRunning / StateDead 之一。
 	State string
+}
+
+// currentExecutable 返回当前二进制路径，解析不出来时返回空串而不是报错——
+// 它只用于展示和诊断，不该让它挡住 daemon 启动。
+func currentExecutable() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return exe
+}
+
+// recordID 由 machine_id 与 key 派生出稳定短 id。
+func recordID(machineID, key string) string {
+	sum := sha256.Sum256([]byte(machineID + "\x00" + key))
+	return hex.EncodeToString(sum[:4])
 }
 
 func RunClient(ctx context.Context, cfg ClientConfig) error {
@@ -101,6 +136,10 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 	if err != nil {
 		return fmt.Errorf("abs workspace: %w", err)
 	}
+	// 回填解析后的绝对路径：记录里存的必须是真正在用的工作区，不是命令行原样。
+	// 不回填的话，没传 --workspace 的 daemon 记录里是空的，restart 时就不带这个
+	// 参数，子进程改用 os.Getwd()——工作区会被悄悄挪到执行 restart 时所在的目录。
+	cfg.Workspace = workspace
 
 	hostname, _ := os.Hostname()
 	cfg.Hostname = hostname
@@ -138,6 +177,8 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 		return fmt.Errorf("resolve transfer base URL: %w", err)
 	}
 	server.transferBaseURL = transferBase
+	// 升级要用它拼下载地址、按原配置拉接班进程。
+	server.clientCfg = cfg
 
 	client := &Client{
 		server:       server,
@@ -205,7 +246,8 @@ func resolveUserHome() (string, error) {
 }
 
 func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
-	wsURL, err := buildWSURL(cfg.Backend, cfg.Key, cfg.Workspace, cfg.Hostname, cfg.BladeHome, cfg.MachineID, Version)
+	// 上报带 commit 的完整版本：设置页和 computers 接口显示的都是这个值。
+	wsURL, err := buildWSURL(cfg.Backend, cfg.Key, cfg.Workspace, cfg.Hostname, cfg.BladeHome, cfg.MachineID, VersionLabel(Version, Commit))
 	if err != nil {
 		return err
 	}
@@ -512,7 +554,13 @@ func unquote(raw json.RawMessage) (string, bool) {
 
 const (
 	daemonMachineIDFile = "daemon-machine-id"
+	daemonMachineIDEnv  = "BLADE_DAEMON_MACHINE_ID"
 	daemonChildEnv      = "BLADE_DAEMON_CHILD"
+	// daemonHandoverEnv 标记这个进程是升级时接班的那一个。
+	//
+	// 平时新进程启动会按单例逻辑把已有的那个杀掉；交接升级里那正是我们要留着的
+	// 后路——新的连上之前，老的必须一直活着。
+	daemonHandoverEnv = "BLADE_DAEMON_HANDOVER"
 )
 
 func startDetachedClient(cfg ClientConfig) error {
@@ -549,6 +597,140 @@ func startDetachedClient(cfg ClientConfig) error {
 	return nil
 }
 
+// FindRecord 按稳定 id 或 PID 找一条 daemon 记录。
+//
+// 两种都收：id 是重启后仍然有效的句柄，PID 只对正在跑的有效但用户从 list 里
+// 一眼就能抄到。
+func FindRecord(bladeHome, ref string) (ClientStatus, bool) {
+	needle := strings.TrimSpace(ref)
+	if needle == "" {
+		return ClientStatus{}, false
+	}
+	for _, c := range ListClients(bladeHome) {
+		if c.ID == needle {
+			return c, true
+		}
+		if pid, err := strconv.Atoi(needle); err == nil && pid == c.PID && pid > 0 {
+			return c, true
+		}
+	}
+	return ClientStatus{}, false
+}
+
+// RelaunchClient 按记录里的配置重新拉起一个 daemon。
+//
+// **一律用当前二进制**（os.Executable），不是记录里的 Exe：更新过 blade 之后
+// restart 就应该换成新的那一个，这正是自动更新要的行为。记录里的 Exe 只用来
+// 让人看出"现在跑的还是不是原来那个"。
+func RelaunchClient(bladeHome string, record ClientStatus) (int, error) {
+	if strings.TrimSpace(record.Backend) == "" || strings.TrimSpace(record.Key) == "" {
+		return 0, fmt.Errorf("这条记录缺少 backend 或 key，没法按原配置重启")
+	}
+	cfg := ClientConfig{
+		Backend:   record.Backend,
+		Key:       record.Key,
+		Workspace: record.Workspace,
+		BladeHome: bladeHome,
+		MachineID: record.MachineID,
+	}
+
+	logPath := daemonLogPath(cfg)
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		return 0, fmt.Errorf("create log dir: %w", err)
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 0, fmt.Errorf("open daemon log: %w", err)
+	}
+	defer logFile.Close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		return 0, fmt.Errorf("resolve executable: %w", err)
+	}
+	args := []string{"daemon", "connect", "--backend", cfg.Backend, "--key", cfg.Key}
+	if strings.TrimSpace(cfg.Workspace) != "" {
+		args = append(args, "--workspace", cfg.Workspace)
+	}
+	cmd := exec.Command(exe, args...)
+	// 子进程标记：不让它再走一次 detach 分支，否则会无限套娃。
+	// 同时钉住身份，让它写回同一条记录。
+	cmd.Env = append(os.Environ(),
+		daemonChildEnv+"=1",
+		daemonMachineIDEnv+"="+record.MachineID,
+	)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("start daemon: %w", err)
+	}
+	// 写回原来那个文件，别按 cfg 重新推导路径：子进程起来后也会写它自己的
+	// 记录，两边算出不同路径的话，一次启动会留下两条记录、两个 ID。
+	if err := writeRecordAt(record.Path, cmd.Process.Pid, record); err != nil {
+		_ = cmd.Process.Kill()
+		return 0, err
+	}
+	return cmd.Process.Pid, nil
+}
+
+// writeRecordAt 按已有记录的配置写一条新状态：换 PID、版本换成当前二进制的。
+//
+// 不去读原文件：restart 时旧进程退出会把它自己的记录删掉（releaseClientSingleton），
+// 要求文件必须存在的话，restart 会变成"停掉了、记录没了、也没起来"——最糟的结果。
+// 配置我们手里就有，直接写。
+func writeRecordAt(path string, pid int, record ClientStatus) error {
+	info := daemonPIDInfo{
+		PID:       pid,
+		Backend:   record.Backend,
+		Key:       record.Key,
+		MachineID: record.MachineID,
+		Workspace: record.Workspace,
+		Version:   Version,
+		Commit:    Commit,
+		Exe:       currentExecutable(),
+		Linked:    StateConnecting,
+		LinkedAt:  time.Now().Unix(),
+		AliveAt:   time.Now().Unix(),
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+// waitForExit 等一个进程真的退出，最多等 timeout。
+//
+// restart 要先停再起：不等的话新旧两个进程会短暂同时活着抢同一条记录，
+// 谁最后写谁赢，结果不确定。
+func waitForExit(pid int, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if !processAlive(pid) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// StopRecord 停掉一条记录对应的进程，记录本身保留（重启要用它的配置）。
+func StopRecord(bladeHome string, record ClientStatus) bool {
+	info, ok := readPIDInfo(record.Path)
+	if !ok {
+		return false
+	}
+	if target, safe := signalTarget(info, time.Now()); safe {
+		terminateProcess(target)
+		waitForExit(target, 5*time.Second)
+		return true
+	}
+	return false
+}
+
+func daemonPIDPathFor(bladeHome, machineID, key string) string {
+	return filepath.Join(bladeHome, "daemon-"+safeFileToken(machineID)+"-"+safeFileToken(key)+".pid")
+}
+
 func claimClientSingleton(cfg ClientConfig) error {
 	if err := stopExistingClient(cfg); err != nil {
 		return err
@@ -564,6 +746,11 @@ func releaseClientSingleton(cfg ClientConfig) {
 }
 
 func stopExistingClient(cfg ClientConfig) error {
+	if os.Getenv(daemonHandoverEnv) == "1" {
+		// 接班进程不许杀前任：升级失败时要靠它继续顶着。
+		// 前任会在确认我们连上之后自己退出。
+		return nil
+	}
 	path := daemonPIDPath(cfg)
 	pid := readPIDFile(path)
 	if pid <= 0 || pid == os.Getpid() {
@@ -643,7 +830,10 @@ func writePIDFile(cfg ClientConfig, pid int) error {
 	}
 	info := daemonPIDInfo{
 		PID: pid, Backend: cfg.Backend, Key: cfg.Key, MachineID: cfg.MachineID,
-		Version: Version,
+		Version:   Version,
+		Commit:    Commit,
+		Workspace: cfg.Workspace,
+		Exe:       currentExecutable(),
 		// 刚落地时还没连上，先记连接中；连上之后再翻成运行中。
 		Linked: StateConnecting, LinkedAt: time.Now().Unix(),
 		AliveAt: time.Now().Unix(),
@@ -681,7 +871,7 @@ func readPIDInfo(path string) (daemonPIDInfo, bool) {
 }
 
 func daemonPIDPath(cfg ClientConfig) string {
-	return filepath.Join(cfg.BladeHome, "daemon-"+safeFileToken(cfg.MachineID)+"-"+safeFileToken(cfg.Key)+".pid")
+	return daemonPIDPathFor(cfg.BladeHome, cfg.MachineID, cfg.Key)
 }
 
 func daemonLogPath(cfg ClientConfig) string {
@@ -714,11 +904,16 @@ func ListClients(bladeHome string) []ClientStatus {
 			continue
 		}
 		result = append(result, ClientStatus{
+			ID:        recordID(info.MachineID, info.Key),
+			Path:      path,
 			PID:       info.PID,
 			Backend:   info.Backend,
 			Key:       info.Key,
 			MachineID: info.MachineID,
 			Version:   info.Version,
+			Commit:    info.Commit,
+			Workspace: info.Workspace,
+			Exe:       info.Exe,
 			State:     deriveClientState(info, processAlive(info.PID), time.Now()),
 		})
 	}
@@ -841,6 +1036,12 @@ func safeFileToken(s string) string {
 }
 
 func loadOrCreateMachineID(bladeHome string) (string, error) {
+	// 重启拉起的子进程带着父进程指定的身份：pid 文件名由 machine id 和 key 拼成，
+	// 子进程要是自己重新推导，就会写出第二份记录、同一个 daemon 出现两个 ID。
+	// 让父子按构造对齐，而不是靠两边算出来碰巧一样。
+	if pinned := strings.TrimSpace(os.Getenv(daemonMachineIDEnv)); pinned != "" {
+		return pinned, nil
+	}
 	path := filepath.Join(bladeHome, daemonMachineIDFile)
 	if data, err := os.ReadFile(path); err == nil {
 		if id := strings.TrimSpace(string(data)); id != "" {

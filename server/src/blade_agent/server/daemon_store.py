@@ -312,7 +312,9 @@ class DaemonStore:
             rows = s.execute(
                 sa.select(*_COLUMNS)
                 .where(DaemonInstanceRow.user_id == user_id)
-                .order_by(DaemonInstanceRow.last_seen_at.desc())
+                # 按接入时间排，不按最后在线时间：后者会让列表随着谁上下线不断
+                # 重排，用户刷新一次页面顺序就变了。
+                .order_by(DaemonInstanceRow.created_at.asc(), DaemonInstanceRow.id.asc())
             ).all()
         return [_row_to_instance(r) for r in rows]
 

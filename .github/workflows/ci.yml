@@ -120,7 +120,7 @@ jobs:
         working-directory: builtin/clis/blade-cli
         run: |
           cli_version="ci-${GITHUB_SHA}"
-          cli_ldflags="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${cli_version} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${cli_version}"
+          cli_ldflags="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version=${cli_version} -X github.com/so2liu/blade-agent/cli/internal/daemon.Version=${cli_version} -X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=${GITHUB_SHA} -X github.com/so2liu/blade-agent/cli/internal/daemon.Commit=${GITHUB_SHA}"
           for target in \
             linux/amd64 linux/arm64 \
             darwin/amd64 darwin/arm64 \

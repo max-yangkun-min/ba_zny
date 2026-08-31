@@ -22,7 +22,7 @@ func computerFixture(label string, online, enabled, primary bool) map[string]any
 		"home":           "/Users/kim",
 		"workspace":      "/Users/kim/work",
 		"allowed_paths":  []string{"~/"},
-		"daemon_version": "1.2.3",
+		"daemon_version": "dev (bc3ad71d1)",
 		"created_at":     time.Now().Format(time.RFC3339),
 		"last_seen_at":   lastSeen.Format(time.RFC3339),
 		"online":         online,
@@ -363,4 +363,34 @@ func runRootWithStdin(t *testing.T, apiURL, input string, args ...string) (strin
 	root.SetErr(&out)
 	err := root.Execute()
 	return out.String(), err
+}
+
+// 电脑列表要能看出那台机器上的 daemon 是哪个版本——切版本和排查问题都靠它。
+func TestRemoteComputerListShowsDaemonVersion(t *testing.T) {
+	t.Setenv("BLADE_SESSION_ID", "s1")
+	server := computerServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, map[string]any{"computers": []map[string]any{
+			computerFixture("mac-studio", true, true, false),
+		}})
+	})
+
+	out, err := runRootForTest(t, server.URL, "remote-computer", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "连接程序") {
+		t.Fatalf("缺少版本列：\n%s", out)
+	}
+	if !strings.Contains(out, "dev (bc3ad71d1)") {
+		t.Fatalf("版本没显示出来：\n%s", out)
+	}
+}
+
+func TestDaemonVersionOfFallsBackWhenUnknown(t *testing.T) {
+	if got := daemonVersionOf(computer{}); got != "未知" {
+		t.Fatalf("got %q", got)
+	}
+	if got := daemonVersionOf(computer{DaemonVersion: "dev (abc)"}); got != "dev (abc)" {
+		t.Fatalf("got %q", got)
+	}
 }
