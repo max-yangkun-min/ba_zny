@@ -59,7 +59,10 @@
             s.addEventListener('load', function () { done(true); });
             s.addEventListener('error', function () { done(false); });
             document.head.appendChild(s);
-            // 超时后必须把这个半死的元素摘掉再重来,否则它迟到的 load 会和新的一份打架。
+            // 超时后摘掉这个半死的元素再重来。注意 remove() 只是尽力而为:script 一旦
+            // 开始加载,浏览器并不保证因此取消下载和执行,"慢但最终返回"的那份仍可能跑
+            // 起来。真正的正确性来自 t.js 自己幂等(blade-os 的 tracker.js 开头守门),
+            // 重复执行无害;这里摘掉只是不让 DOM 里堆死元素。
             return function () { s.remove(); };
           });
         }
