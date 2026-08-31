@@ -5,15 +5,13 @@ export function StudioSharedSidebar({
   onGoSolution,
   onGoAgent,
   onGoUser,
-  onGoWork,
   onGoSkill,
   onGoDesign,
 }: {
-  activeKey: "solution" | "agent" | "user" | "work" | "skill" | "design"
+  activeKey: "solution" | "agent" | "user" | "skill" | "design"
   onGoSolution: () => void
   onGoAgent: () => void
   onGoUser?: () => void
-  onGoWork?: () => void
   onGoSkill?: () => void
   onGoDesign?: () => void
 }) {
@@ -54,19 +52,6 @@ export function StudioSharedSidebar({
             type="button"
           >
             用户
-          </button>
-        ) : null}
-        {onGoWork ? (
-          <button
-            className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
-              activeKey === "work"
-                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
-            }`}
-            onClick={onGoWork}
-            type="button"
-          >
-            工作
           </button>
         ) : null}
         {onGoSkill ? (

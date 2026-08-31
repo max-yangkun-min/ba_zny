@@ -133,7 +133,7 @@ export function ProdAgentPage() {
   const [previewRows, setPreviewRows] = useState<Array<{ name: string; url: string }>>([{ name: "", url: "" }])
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null)
-  const [activePanel, setActivePanel] = useState<"agent" | "user" | "work" | "skill" | "design">("agent")
+  const [activePanel, setActivePanel] = useState<"agent" | "user" | "skill" | "design">("agent")
   const [activeDetailTab, setActiveDetailTab] = useState<AgentDetailTab>("info")
   const [showSolutionOptions, setShowSolutionOptions] = useState(false)
   const basicSectionRef = useRef<HTMLDivElement | null>(null)
@@ -233,10 +233,6 @@ export function ProdAgentPage() {
     }
     if (routeAgentId === "users") {
       setActivePanel("user")
-      return
-    }
-    if (routeAgentId === "workspaces") {
-      setActivePanel("work")
       return
     }
     if (routeAgentId === "design") {
@@ -504,10 +500,6 @@ export function ProdAgentPage() {
         onGoUser={() => {
           setActivePanel("user")
           setLocation("/studio/prod_users")
-        }}
-        onGoWork={() => {
-          setActivePanel("work")
-          setLocation("/studio/prod_workspaces")
         }}
         onGoDesign={() => {
           setActivePanel("design")
