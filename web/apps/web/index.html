@@ -24,11 +24,20 @@
         var RETRY_DELAYS_MS = [500, 1500];
         var ATTEMPT_TIMEOUT_MS = 5000;
 
-        function load(origin) {
+        // 同一套退避也用在 t.js 自己身上:config.json 由本服务提供,t.js 由 blade-os
+        // 提供——OS 滚动重启时前者好好的、后者 502。只重试前者,等于"扛过一次重启"
+        // 这个目标只做了一半:script 标签失败只会静静发一个 error 事件,没人接就没了。
+        function load(origin, i) {
           var s = document.createElement('script');
           s.defer = true;
           s.src = String(origin).replace(/\/+$/, '') + '/t.js';
           s.setAttribute('data-service', SERVICE);
+          s.addEventListener('error', function () {
+            s.remove();
+            if (i < RETRY_DELAYS_MS.length) {
+              setTimeout(function () { load(origin, i + 1); }, RETRY_DELAYS_MS[i]);
+            }
+          });
           document.head.appendChild(s);
         }
 
@@ -46,7 +55,7 @@
             .then(function (c) {
               var os = c && c.services && c.services.os;
               // 表取到了但没有 os = 这个部署没开埋点,不是故障,不重试。
-              if (os) load(os);
+              if (os) load(os, 0);
             })
             .catch(function () {
               if (i < RETRY_DELAYS_MS.length) {
