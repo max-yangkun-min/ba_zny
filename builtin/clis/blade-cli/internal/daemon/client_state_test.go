@@ -371,3 +371,29 @@ func TestRunClientBackfillsWorkspaceIntoConfig(t *testing.T) {
 		t.Fatal("RunClient 里缺少 cfg.Workspace 回填；记录会存成空工作区")
 	}
 }
+
+// kill 之后记录要留着，否则 start <ID> 找不到主动停掉的 daemon——
+// 而"停了再起来"恰恰是 start 最常见的用途。
+func TestKillKeepsTheRecordForStart(t *testing.T) {
+	home := t.TempDir()
+	path := writeTestPID(t, home, daemonPIDInfo{
+		PID: os.Getpid(), MachineID: "m1", Key: "dk_a",
+		Backend: "http://x", Workspace: "/tmp/ws",
+		Linked: StateRunning, LinkedAt: time.Now().Unix(), AliveAt: time.Now().Unix(),
+	})
+	// 这里不真的杀自己，直接验证 markStopped 的效果
+	info, _ := readPIDInfo(path)
+	markStopped(path, info)
+
+	after, ok := readPIDInfo(path)
+	if !ok {
+		t.Fatal("记录必须留着")
+	}
+	if after.Backend != "http://x" || after.Workspace != "/tmp/ws" {
+		t.Fatalf("配置要保留下来供 start 还原：%+v", after)
+	}
+	// 清掉存活戳之后不该再被当成可发信号的目标
+	if _, safe := signalTarget(after, time.Now()); safe {
+		t.Fatal("已停止的记录不该再授权发信号")
+	}
+}

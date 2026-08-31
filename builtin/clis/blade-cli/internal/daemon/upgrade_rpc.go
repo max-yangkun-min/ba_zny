@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -19,14 +20,42 @@ type upgradeApplyParams struct {
 type upgradeApplyResult struct {
 	Started    bool   `json:"started"`
 	OldVersion string `json:"old_version"`
+	NewVersion string `json:"new_version"`
 	Message    string `json:"message"`
 }
 
+// upgradeMu 让同一个 daemon 上的升级串行。
+//
+// 两个升级请求同时到达（设置页和 CLI、或两个浏览器标签）时，两个 RPC 在各自的
+// goroutine 里跑，却共用同一个 .blade-upgrade 暂存路径和 .old 备份：下载会互相
+// 截断，换文件时一方可能删掉另一方唯一的回滚副本，还会拉起两个竞争的接班进程。
+// 最坏结果是这台机器上没有可用的可执行文件。
+var upgradeMu sync.Mutex
+
 // applyUpgrade 执行一次交接式升级。
 //
-// 交接成功之后这个进程要退出，所以**先把应答发回去再退**——不然服务端只会看到
-// 连接断开，拿不到结果。真正的退出放在后台，给应答留出送达的时间。
+// 分两段：**所有可能失败的准备工作在应答之前做完**，真正的交接放到后台。
+//
+// 这样安排是必须的，不是为了好看：交接会让接班进程连上服务端，而服务端的
+// DaemonRegistry.register() 会 reject 掉老连接上所有挂起的请求——包括这个
+// upgrade_apply 自己。等交接完再应答的话，二进制明明换好了、新进程也跑起来了，
+// 界面和 CLI 却收到 409 失败。
 func (s *Server) applyUpgrade(params upgradeApplyParams) (upgradeApplyResult, error) {
+	if !upgradeMu.TryLock() {
+		return upgradeApplyResult{}, fmt.Errorf("这台电脑已经在升级中了，请等它完成")
+	}
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			upgradeMu.Unlock()
+		}
+	}
+	defer func() {
+		// 只有走到后台交接那一步才把锁交给后台协程释放；中途返回都在这里解开。
+		unlock()
+	}()
+
 	probe := s.Probe()
 	if !probe.Writable {
 		return upgradeApplyResult{}, fmt.Errorf(
@@ -38,27 +67,39 @@ func (s *Server) applyUpgrade(params upgradeApplyParams) (upgradeApplyResult, er
 
 	cfg := s.clientCfg
 	if cfg.Backend == "" || cfg.Key == "" {
-		return upgradeApplyResult{}, fmt.Errorf("这个 daemon 不是通过 connect 启动的，不能自我升级")
+		return upgradeApplyResult{}, fmt.Errorf(
+			"这个 daemon 不是通过 connect 启动的，不能自我升级")
 	}
 
-	result, err := PerformHandoverUpgrade(cfg, params.Checksum)
+	// 下载、校验、确认新二进制能执行。这些都可能失败，必须在应答之前做完——
+	// 一旦进入交接阶段，我们就没有可靠的渠道把失败报回去了。
+	staged, newVersion, err := prepareUpgrade(cfg, params.Checksum)
 	if err != nil {
 		return upgradeApplyResult{}, err
 	}
 
-	// 接班进程已经连上并接管了这条 daemon 通道，这个进程功成身退。
-	// 延后一点退出，让上面的应答先送出去。
+	// 交接放到后台，锁跟着交过去。
+	unlocked = true
 	go func() {
-		time.Sleep(2 * time.Second)
+		defer upgradeMu.Unlock()
+		defer os.Remove(staged)
+		if err := finishHandover(cfg, staged); err != nil {
+			// 交接失败已经在内部还原了二进制，这个进程继续顶着。
+			fmt.Fprintf(os.Stderr, "upgrade handover failed: %v\n", err)
+			return
+		}
+		// 接班进程已经连上并接管了这条 daemon 通道，功成身退。
+		time.Sleep(time.Second)
 		releaseIfOurs(cfg)
 		os.Exit(0)
 	}()
 
 	return upgradeApplyResult{
 		Started:    true,
-		OldVersion: result.OldVersion,
-		Message: fmt.Sprintf("已升级到 %s（新进程 pid=%d），原进程即将退出",
-			result.NewVersion, result.NewPID),
+		OldVersion: VersionLabel(Version, Commit),
+		NewVersion: newVersion,
+		Message: fmt.Sprintf(
+			"已下载 %s 并校验通过，正在切换；新版本连上后原进程会自动退出", newVersion),
 	}, nil
 }
 

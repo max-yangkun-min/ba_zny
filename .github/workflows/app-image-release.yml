@@ -456,6 +456,9 @@ jobs:
           build-args: |
             ENCRYPT=true
             BLADE_AGENT_VERSION=${{ needs.prepare.outputs.release_tag }}
+            # 不传的话镜像里的 CLI commit 是空的，blade daemon list 显示不出
+            # commit——那正是这个字段存在的理由。复用已经解析好的 source sha。
+            BLADE_AGENT_COMMIT=${{ steps.source.outputs.sha }}
             APT_MIRROR=${{ matrix.apt_mirror }}
             UV_INDEX_URL=${{ matrix.uv_index_url }}
             PYTHON_INDEX_TRUSTED_HOST=${{ matrix.python_index_trusted_host }}

@@ -321,7 +321,7 @@ import {
   computerOS, computerPlatformLabel, computerDaemonVersion,
 } from "@blade-hq/agent-client"
 
-sortComputers(computers)         // 可用的在前，其次在线的，最后按名字
+sortComputers(computers)         // 按接入时间，顺序稳定不随状态变化
 computerState(computer)          // ComputerState: "primary" | "enabled" | "offline" | "idle"
 canToggleComputer(computer)      // 主运行时返回 false
 
@@ -329,6 +329,10 @@ computerOS(computer)             // ComputerOS: "macos" | "windows" | "linux" | 
 computerPlatformLabel(computer)  // "darwin/arm64"
 computerDaemonVersion(computer)  // "dev (bc3ad71d1)"，未知时是空串
 ```
+
+`sortComputers` **刻意不按在线/可用排序**：那样排看着"手边的在前面"，代价是电脑
+上下线、勾选状态一变整个列表就重排，用户正要点的那一项会在手指底下跑掉。改名也
+不会挪位置，新接入的稳定排在末尾。
 
 `computerOS` 判定的是 daemon 上报的 `runtime.GOOS`，各处自己 `startsWith` 一遍必然会分叉；
 图标怎么画交给界面，这里只回答"是哪一类系统"。

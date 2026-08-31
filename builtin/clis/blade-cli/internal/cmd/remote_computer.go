@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -293,17 +292,12 @@ func renderComputerList(data any) string {
 	if !ok || len(list.Computers) == 0 {
 		return "还没有连接任何电脑。在 Blade 设置页的「设备与连接」里下载并连接一台，再回来运行本命令。\n"
 	}
-	rows := append([]computer(nil), list.Computers...)
-	// 能用的排前面，其次在线的，最后按名字——一眼先看到手边有什么。
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].Enabled != rows[j].Enabled {
-			return rows[i].Enabled
-		}
-		if rows[i].Online != rows[j].Online {
-			return rows[i].Online
-		}
-		return rows[i].Label < rows[j].Label
-	})
+	// 顺序照服务端给的来，不在客户端重排。
+	//
+	// 服务端和 SDK 都已经改成按接入时间排：会自己动的列表比排序不聪明的更难用，
+	// 电脑一上下线、一勾选，用户正要点的那行就在手指底下跑掉了。这里再按
+	// 状态排一遍等于把那个改动废掉。
+	rows := list.Computers
 
 	headers := []string{"名字", "在线", "本会话可用", "系统", "连接程序", "最后在线"}
 	cells := make([][]string, 0, len(rows))
