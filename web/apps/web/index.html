@@ -24,28 +24,50 @@
         var RETRY_DELAYS_MS = [500, 1500];
         var ATTEMPT_TIMEOUT_MS = 5000;
 
-        // 同一套退避也用在 t.js 自己身上:config.json 由本服务提供,t.js 由 blade-os
-        // 提供——OS 滚动重启时前者好好的、后者 502。只重试前者,等于"扛过一次重启"
-        // 这个目标只做了一半:script 标签失败只会静静发一个 error 事件,没人接就没了。
-        function load(origin, i) {
-          var s = document.createElement('script');
-          s.defer = true;
-          s.src = String(origin).replace(/\/+$/, '') + '/t.js';
-          s.setAttribute('data-service', SERVICE);
-          s.addEventListener('error', function () {
-            s.remove();
-            if (i < RETRY_DELAYS_MS.length) {
-              setTimeout(function () { load(origin, i + 1); }, RETRY_DELAYS_MS[i]);
+        // 不变量:每一步都必须在有限时间内 settle(成功 / 失败 / 超时),永不悬停。
+        //
+        // 这个引导有两步——取服务表、装 t.js——而两步都能"连得上但不返回":
+        // 半开连接下 fetch 永远不 reject,script 元素既不发 load 也不发 error。
+        // 任何一步悬住,重试就推进不了,等于没重试,这个 SPA 会话的事件全丢。
+        // 所以两步都从这一个驱动过,而不是各写各的,免得将来再漏掉第三处。
+        //
+        // start(done) 发起一次尝试,通过 done(ok) 汇报;可返回一个清理函数,失败时调用。
+        function withRetry(start) {
+          function attempt(i) {
+            var settled = false;
+            var cleanup = null;
+            function finish(ok) {
+              if (settled) return;   // 迟到的 load/error 不能再翻盘
+              settled = true;
+              clearTimeout(timer);
+              if (!ok && cleanup) cleanup();
+              if (ok || i >= RETRY_DELAYS_MS.length) return;
+              setTimeout(function () { attempt(i + 1); }, RETRY_DELAYS_MS[i]);
             }
-          });
-          document.head.appendChild(s);
+            var timer = setTimeout(function () { finish(false); }, ATTEMPT_TIMEOUT_MS);
+            cleanup = start(finish) || null;
+          }
+          attempt(0);
         }
 
-        function attempt(i) {
+        function loadTracker(origin) {
+          withRetry(function (done) {
+            var s = document.createElement('script');
+            s.defer = true;
+            s.src = String(origin).replace(/\/+$/, '') + '/t.js';
+            s.setAttribute('data-service', SERVICE);
+            s.addEventListener('load', function () { done(true); });
+            s.addEventListener('error', function () { done(false); });
+            document.head.appendChild(s);
+            // 超时后必须把这个半死的元素摘掉再重来,否则它迟到的 load 会和新的一份打架。
+            return function () { s.remove(); };
+          });
+        }
+
+        withRetry(function (done) {
           // AbortController + setTimeout 而不是 AbortSignal.timeout():后者要 Chrome 103+,
           // 正好卡在构建目标线上。
           var ctrl = new AbortController();
-          var timer = setTimeout(function () { ctrl.abort(); }, ATTEMPT_TIMEOUT_MS);
           fetch('%BASE_URL%config.json', { credentials: 'omit', signal: ctrl.signal })
             .then(function (r) {
               // 非 2xx 必须当失败,否则 503 会被当成"表是空的"直接放弃。
@@ -54,19 +76,13 @@
             })
             .then(function (c) {
               var os = c && c.services && c.services.os;
-              // 表取到了但没有 os = 这个部署没开埋点,不是故障,不重试。
-              if (os) load(os, 0);
+              // 表取到了但没有 os = 这个部署没开埋点,是正常状态,不是故障,不重试。
+              if (os) loadTracker(os);
+              done(true);
             })
-            .catch(function () {
-              if (i < RETRY_DELAYS_MS.length) {
-                setTimeout(function () { attempt(i + 1); }, RETRY_DELAYS_MS[i]);
-              }
-              // 重试用尽:不埋点,不报错。
-            })
-            .finally(function () { clearTimeout(timer); });
-        }
-
-        attempt(0);
+            .catch(function () { done(false); });
+          return function () { ctrl.abort(); };
+        });
       })();
     </script>
   </head>
