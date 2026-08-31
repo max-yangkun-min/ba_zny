@@ -108,6 +108,50 @@ func TestDispatchFileOps(t *testing.T) {
 	}
 }
 
+func TestMergeEnvironmentOverridesWithoutDuplicateKeys(t *testing.T) {
+	base := []string{"PATH=/old", "KEEP=value", "PATH=/stale"}
+	got := mergeEnvironment(base, map[string]string{"PATH": "/new", "ADDED": "完整值"})
+
+	counts := map[string]int{}
+	values := map[string]string{}
+	for _, item := range got {
+		key, value, found := strings.Cut(item, "=")
+		if !found {
+			continue
+		}
+		counts[key]++
+		values[key] = value
+	}
+	if counts["PATH"] != 1 {
+		t.Fatalf("PATH entries = %d, want 1: %v", counts["PATH"], got)
+	}
+	if values["PATH"] != "/new" {
+		t.Fatalf("PATH = %q, want request override", values["PATH"])
+	}
+	if values["ADDED"] != "完整值" {
+		t.Fatalf("ADDED = %q, want complete request value", values["ADDED"])
+	}
+}
+
+func TestMergeEnvironmentPreservesWindowsDriveEntries(t *testing.T) {
+	base := []string{"=C:=C:\\work", "=D:=D:\\tmp", "PATH=C:\\Windows"}
+	got := mergeEnvironment(base, map[string]string{"PATH": "C:\\Custom"})
+
+	values := map[string]string{}
+	for _, item := range got {
+		key, value, found := environmentEntry(item)
+		if found {
+			values[key] = value
+		}
+	}
+	if values["=C:"] != `C:\work` || values["=D:"] != `D:\tmp` {
+		t.Fatalf("drive entries were not preserved: %v", got)
+	}
+	if values["PATH"] != `C:\Custom` {
+		t.Fatalf("PATH = %q, want override", values["PATH"])
+	}
+}
+
 func TestCancelExecutionStopsProcessGroup(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix process-group assertion")

@@ -934,10 +934,7 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	}
 	cmd := shellCommand(command)
 	cmd.Dir = dir
-	cmd.Env = os.Environ()
-	for k, v := range params.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = mergeEnvironment(os.Environ(), params.Env)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
@@ -1010,6 +1007,54 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 		"exit_code": exitCode,
 		"timed_out": timedOut,
 	}, nil
+}
+
+// mergeEnvironment applies request-scoped values as overrides.  exec.Cmd.Env
+// is passed verbatim to execve; appending an existing key creates duplicate
+// entries and needlessly counts the old value and the new value against
+// ARG_MAX.  Keep one entry per key while preserving the inherited order.
+func mergeEnvironment(base []string, overrides map[string]string) []string {
+	env := make([]string, 0, len(base)+len(overrides))
+	indexes := make(map[string]int, len(env)+len(overrides))
+	for _, item := range base {
+		key, _, found := environmentEntry(item)
+		if !found {
+			env = append(env, item)
+			continue
+		}
+		if i, ok := indexes[key]; ok {
+			env[i] = item
+		} else {
+			indexes[key] = len(env)
+			env = append(env, item)
+		}
+	}
+	for key, value := range overrides {
+		item := key + "=" + value
+		if i, ok := indexes[key]; ok {
+			env[i] = item
+			continue
+		}
+		indexes[key] = len(env)
+		env = append(env, item)
+	}
+	return env
+}
+
+// environmentEntry parses the environment key, including Windows' drive
+// current-directory entries (for example, "=C:=C:\\work").
+func environmentEntry(item string) (key, value string, found bool) {
+	separator := strings.IndexByte(item, '=')
+	if separator == 0 {
+		separator = strings.IndexByte(item[1:], '=')
+		if separator >= 0 {
+			separator++
+		}
+	}
+	if separator < 0 {
+		return "", "", false
+	}
+	return item[:separator], item[separator+1:], true
 }
 
 func (s *Server) prepareExecution(id string) error {
