@@ -75,6 +75,11 @@ const (
 	StateRunning = "running"
 	// StateDead 进程没了。pid 文件还在，说明它不是被正常停掉的。
 	StateDead = "dead"
+	// StateStopped 被 kill 主动停掉。记录留着供 start 还原配置。
+	//
+	// 和 dead 分开：dead 是"它自己没的"，stopped 是"我们停的"，前者值得提醒
+	// 用户清理，后者是正常状态。
+	StateStopped = "stopped"
 )
 
 // 心跳多久没刷新就不再认为它在正常运行。服务端每 30 秒 ping 一次，漏 3 拍。
@@ -752,14 +757,19 @@ func stopExistingClient(cfg ClientConfig) error {
 		return nil
 	}
 	path := daemonPIDPath(cfg)
-	pid := readPIDFile(path)
-	if pid <= 0 || pid == os.Getpid() {
-		if pid > 0 {
+	info, ok := readPIDInfo(path)
+	if !ok || info.PID <= 0 || info.PID == os.Getpid() {
+		if ok && info.PID > 0 {
 			_ = os.Remove(path)
 		}
 		return nil
 	}
-	terminateProcess(pid)
+	// 和 kill 走同一道守卫：PID 存在不等于它还是我们的 daemon。进程异常退出后
+	// PID 会被系统回收给别的程序，无条件 terminate 会打死无关进程（SIGTERM 还会
+	// 升级到 SIGKILL）。上一轮只加固了 kill，漏了这条路径。
+	if target, safe := signalTarget(info, time.Now()); safe {
+		terminateProcess(target)
+	}
 	_ = os.Remove(path)
 	return nil
 }
@@ -925,6 +935,9 @@ func ListClients(bladeHome string) []ClientStatus {
 // 连不上后端就是连接中——它一直在重试。心跳过期也算连接中而不是运行中：
 // 进程可能卡死或者悄悄掉线了，这时候说"运行中"是在骗人。
 func deriveClientState(info daemonPIDInfo, alive bool, now time.Time) string {
+	if info.Linked == StateStopped {
+		return StateStopped
+	}
 	if !alive || !recordIsOurs(info, now) {
 		return StateDead
 	}
@@ -961,6 +974,10 @@ func PruneDeadClients(bladeHome string) int {
 // 老版本写的记录没有存活戳，只能退回"PID 还在就算数"——那是升级前的既有行为，
 // 不因为升级把用户正在跑的 daemon 变成不可管理。新记录一律按存活戳判。
 func recordIsOurs(info daemonPIDInfo, now time.Time) bool {
+	if info.Linked == StateStopped {
+		// 我们自己停的，进程已经不在了。那个 PID 可能已经归别人。
+		return false
+	}
 	if info.AliveAt == 0 {
 		return true
 	}
@@ -993,7 +1010,10 @@ func KillClient(bladeHome string, pid int) error {
 		}
 		if target, safe := signalTarget(info, now); safe {
 			terminateProcess(target)
-			_ = os.Remove(path)
+			// 记录留着：blade daemon start <ID> 要靠它还原配置。删掉的话
+			// start 只对崩溃的 daemon 有效，对主动停掉的反而找不到——
+			// 而"停了再起来"恰恰是 start 最常见的用途。用 prune 显式清理。
+			markStopped(path, info)
 			return nil
 		}
 		// 记录的主人已经不在了，PID 可能被系统回收给了别的程序。
@@ -1004,6 +1024,24 @@ func KillClient(bladeHome string, pid int) error {
 	return fmt.Errorf("daemon client (PID %d) not found", pid)
 }
 
+// markStopped 把记录标成"已停止"，保留配置供 start 还原。
+//
+// 状态字段清空后 deriveClientState 会判成 dead（进程确实没了），列表里显示
+// "死掉了"，但配置还在，start <ID> 能按它拉起来。
+func markStopped(path string, info daemonPIDInfo) {
+	info.Linked = StateStopped
+	info.LinkedAt = 0
+	// 存活戳清零并不足以收回发信号的资格：老记录没有这个字段，recordIsOurs
+	// 对 0 会返回 true。所以用显式的 stopped 状态来判定。
+	info.AliveAt = 0
+	data, err := json.Marshal(info)
+	if err != nil {
+		_ = os.Remove(path)
+		return
+	}
+	_ = os.WriteFile(path, data, 0o600)
+}
+
 func KillAllClients(bladeHome string) int {
 	pattern := filepath.Join(bladeHome, "daemon-*.pid")
 	matches, _ := filepath.Glob(pattern)
@@ -1011,12 +1049,17 @@ func KillAllClients(bladeHome string) int {
 	killed := 0
 	for _, path := range matches {
 		info, ok := readPIDInfo(path)
-		if ok {
-			if target, safe := signalTarget(info, now); safe {
-				terminateProcess(target)
-				killed++
-			}
+		if !ok {
+			_ = os.Remove(path)
+			continue
 		}
+		if target, safe := signalTarget(info, now); safe {
+			terminateProcess(target)
+			markStopped(path, info)
+			killed++
+			continue
+		}
+		// 主人已经不在的记录直接清掉，不发信号。
 		_ = os.Remove(path)
 	}
 	return killed

@@ -133,6 +133,8 @@ func daemonStateLabel(state string) string {
 		return "运行中"
 	case daemon.StateDead:
 		return "死掉了"
+	case daemon.StateStopped:
+		return "已停止"
 	default:
 		// 连不上后端就是连接中——它一直在重试。
 		return "连接中"
@@ -157,7 +159,9 @@ func newDaemonStartCmd() *cobra.Command {
 				return client.NewInputError(
 					"找不到 %s，用 blade daemon list 看 ID", args[0])
 			}
-			if record.State != daemon.StateDead {
+			// stopped 和 dead 都是"没在跑"，都可以 start。区别只在前者是我们
+			// 主动停的、后者是它自己没的。
+			if record.State != daemon.StateDead && record.State != daemon.StateStopped {
 				return client.NewInputError(
 					"%s 还在运行（%s）。要换二进制请用 blade daemon restart",
 					record.ID, daemonStateLabel(record.State))

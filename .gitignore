@@ -79,3 +79,6 @@ browserd/browserd
 
 # 本地构建脚本：输出路径按各人机器写死（如 ~/.local/bin），入库只会互相覆盖
 build_cli_all.sh
+
+# 本地 review 草稿，不入库（曾两次被 git add <目录> 误扫进来）
+web/apps/web/src/pages/multi-user-bugs
