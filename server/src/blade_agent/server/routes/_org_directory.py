@@ -63,11 +63,6 @@ def same_org_users(user_db: UserDB, my_org: str) -> list[dict[str, Any]]:
     ]
 
 
-def all_users_view(user_db: UserDB) -> list[dict[str, Any]]:
-    """全量用户（回落路径用：可信单组织环境 + 开关开启时）。含调用者自己。"""
-    return [_view(u) for u in user_db.list_users()]
-
-
 async def fetch_bo_roster(auth: Any, token: str) -> Any | None:
     """真实模式：用调用者令牌查 bo「我同组织的人」。失败/未归属返回 None。"""
     if not token:

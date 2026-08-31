@@ -98,7 +98,6 @@ from ._project_import_export import (
 
 from ..auth_setup import get_auth
 from ._org_directory import (
-    all_users_view,
     fetch_bo_roster,
     same_org_users,
     sync_mock_org_ids,
@@ -139,11 +138,17 @@ def _parse_member_ids_form(raw: object) -> list[str]:
 
 
 def _member_org_allowed(actor_org: str, candidate_org: str) -> bool:
+    """只有同一个非空组织的人才能互相邀请。
+
+    未归属组织的人**谁也邀请不了**：没有组织边界就没有"这些人是一伙的"这个依据，
+    放行等于让任何人邀请系统里的任何人。这是守卫不是展示——列表那边过滤了、
+    这里不拦的话，直接构造请求照样能把人拉进来。
+    """
     actor_org = actor_org.strip()
     candidate_org = candidate_org.strip()
-    if actor_org:
-        return candidate_org == actor_org
-    return _assignable_users_enabled()
+    if not actor_org:
+        return False
+    return candidate_org == actor_org
 
 
 def _valid_member_ids(candidate_ids: list[str], exclude_user_id: str) -> list[str]:
@@ -678,22 +683,6 @@ async def list_projects(user_id: str = Depends(get_current_user_id)):
     return result
 
 
-def _assignable_users_enabled() -> bool:
-    """当前用户体系未分组织，列出全量用户存在越权邀请风险，默认关闭。
-
-    等未来有组织/团队边界后再放开。部署方可通过环境变量
-    ``BLADE_ASSIGNABLE_USERS_ENABLED=true`` 在可信单组织环境临时开启。
-    """
-    import os
-
-    return os.environ.get("BLADE_ASSIGNABLE_USERS_ENABLED", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-
 @router.get("/assignable-users")
 async def list_assignable_users(
     scope: str = "all",
@@ -705,8 +694,8 @@ async def list_assignable_users(
     组织来源：mock 模式读 ``mock_users[].properties.org_id``，真实模式用调用者令牌查
     bo 的 ``/me/org/members``；两者都把 org 落到本地 ``users.org_id``。
 
-    回落：当前用户未归属组织（或真实模式取不到 bo 组织）时，退回旧的
-    ``BLADE_ASSIGNABLE_USERS_ENABLED`` 开关——可信单组织环境可开启返回全量，否则返回空。
+    未归属组织（或真实模式取不到 bo 组织）时返回空：没有组织边界就没有"可以邀请谁"
+    的依据，返回全量等于让任何人邀请系统里的任何人。
     """
     del scope
     user_db = get_user_db()
@@ -720,7 +709,8 @@ async def list_assignable_users(
         my_org = (me.org_id if me else "") or ""
         if my_org.strip():
             return same_org_users(user_db, my_org)
-        return all_users_view(user_db) if _assignable_users_enabled() else []
+        # 未归属组织：谁也看不见。没有组织边界就没有"可以邀请谁"的依据。
+        return []
 
     # 真实：用调用者令牌查 bo「我同组织的人」，顺手把 org 落库。
     roster = await fetch_bo_roster(auth, auth_user.token)
@@ -737,7 +727,8 @@ async def list_assignable_users(
             }
             for m in roster.items
         ]
-    return all_users_view(user_db) if _assignable_users_enabled() else []
+    # 取不到 bo 组织时同样返回空，不回落成全量。
+    return []
 
 
 @router.get("/projects/{project_id}")
