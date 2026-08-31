@@ -38,13 +38,12 @@ def _auth(user_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_assignable_users_lists_registered_users(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("BLADE_ASSIGNABLE_USERS_ENABLED", "true")
+def test_assignable_users_lists_same_org_members(tmp_path: Path) -> None:
+    """看得见的只有同组织的人，字段齐全。"""
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol"):
         _ensure_user(uid)
+    get_user_db().set_org_ids({"alice": "pla", "bob": "pla", "carol": "pla"})
     resp = client.get("/api/agent-board/assignable-users", headers=_auth("alice"))
     assert resp.status_code == 200
     ids = {u["id"] for u in resp.json()}
@@ -53,7 +52,6 @@ def test_assignable_users_lists_registered_users(
 
 
 def test_assignable_users_filters_to_same_org(tmp_path: Path) -> None:
-    # 有组织时按同组织过滤（无需 BLADE_ASSIGNABLE_USERS_ENABLED）：
     # alice/bob 在 pla，carol 在 other-army，dave 未归属 → alice 只看到 pla 的人。
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol", "dave"):
@@ -67,11 +65,12 @@ def test_assignable_users_filters_to_same_org(tmp_path: Path) -> None:
     assert ids == {"alice", "bob"}  # 含自己；别的组织与未归属的不可见
 
 
-def test_assignable_users_empty_when_unassigned_and_flag_off(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # 未归属组织 + 开关关闭 → 空（未归属者互不可见，也不回落成全量）。
-    monkeypatch.setenv("BLADE_ASSIGNABLE_USERS_ENABLED", "false")
+def test_assignable_users_empty_when_unassigned(tmp_path: Path) -> None:
+    """未归属组织 → 空。
+
+    没有组织边界就没有"可以邀请谁"的依据，返回全量等于让任何人邀请任何人。
+    这条不再受任何环境变量影响。
+    """
     client = _make_client(tmp_path)
     for uid in ("alice", "bob"):
         _ensure_user(uid)
@@ -122,14 +121,12 @@ def test_member_writes_reject_users_outside_actor_org(tmp_path: Path) -> None:
     assert get_agent_board_store().list_pending_members(session_id) == ["bob"]
 
 
-def test_project_members_and_visibility(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("BLADE_ASSIGNABLE_USERS_ENABLED", "true")
+def test_project_members_and_visibility(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     for uid in ("alice", "bob", "carol", "dave"):
         _ensure_user(uid)
+    # 同组织才邀请得动——未归属组织的人现在谁也邀请不了。
+    get_user_db().set_org_ids({uid: "pla" for uid in ("alice", "bob", "carol", "dave")})
     project = get_agent_board_store().create(
         user_id="alice",
         name="协作项目",
