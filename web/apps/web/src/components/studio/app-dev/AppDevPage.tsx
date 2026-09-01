@@ -498,14 +498,10 @@ function hubTemplateToFactoryTemplate(template: HubTemplateSummary): FactoryTemp
     descLead: tagline,
     descBody: tagline,
     included: included.length > 0 ? Array.from(new Set(included)) : ["模板代码", "项目说明", "初始化资料"],
-    coverUrl: template.cover ? appDevTemplatesApi.getMediaUrl(template.slug, template.cover) : undefined,
+    coverUrl: template.cover ? appDevTemplatesApi.getMediaUrl(template.id, template.cover) : undefined,
     difficulty: template.meta.difficulty,
     estimatedMinutes: template.meta.estimated_minutes,
   }
-}
-
-function encodeTemplatePath(slug: string): string {
-  return encodeURIComponent(slug)
 }
 
 const DIFFICULTY_LABELS: Record<string, string> = {
@@ -646,13 +642,15 @@ export function AppDevPage() {
   const [isNewRoute] = useRoute("/projects/new")
   const [isProjectListRoute] = useRoute("/projects/list")
   const [isTemplateCenterRoute] = useRoute("/projects/templates")
-  const [, templateDetailParams] = useRoute("/projects/templates/:slug")
+  const [, templateDetailParams] = useRoute("/projects/templates/:owner/:slug")
   const queryClient = useQueryClient()
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const [query, setQuery] = useState("")
   const [sortBy, setSortBy] = useState<"created" | "name">("created")
   const [selectedTemplateId, setSelectedTemplateId] = useState("")
-  const detailTemplateId = templateDetailParams ? templateDetailParams.slug : null
+  const detailTemplateId = templateDetailParams
+    ? `${templateDetailParams.owner}/${templateDetailParams.slug}`
+    : null
   const factoryActiveSection: "home" | "projects" | "templates" = isProjectListRoute
     ? "projects"
     : isTemplateCenterRoute || detailTemplateId
@@ -1014,7 +1012,7 @@ export function AppDevPage() {
       originalRequirement: string
     }) => {
       const response = await apiFetchResponse(
-        `/api/app-dev/templates/${encodeTemplatePath(template.slug)}/download`,
+        `/api/app-dev/templates/${appDevTemplatesApi.encodePathSegments(template.id)}/download`,
       )
       if (!response.ok) {
         const body = await response.json().catch(() => ({ detail: "模板下载失败" }))
@@ -1074,7 +1072,7 @@ export function AppDevPage() {
     [selectedTemplateId, templates],
   )
   const detailTemplate = useMemo(
-    () => templates.find((template) => template.slug === detailTemplateId) ?? null,
+    () => templates.find((template) => template.id === detailTemplateId) ?? null,
     [detailTemplateId, templates],
   )
 
@@ -1248,7 +1246,7 @@ export function AppDevPage() {
               onOpenProjects={openProjectsPage}
               onSelectTemplate={setSelectedTemplateId}
               onOpenTemplateDetail={(template) => {
-                navigate(`/projects/templates/${encodeTemplatePath(template.slug)}`)
+                navigate(`/projects/templates/${appDevTemplatesApi.encodePathSegments(template.id)}`)
               }}
               draftRequirement={projectRequirement}
               onDraftRequirementChange={setProjectRequirement}
@@ -1954,8 +1952,8 @@ function SoftwareFactoryTemplateDetail({
   onUseTemplate: (template: FactoryTemplate) => void
 }) {
   const detailQuery = useQuery({
-    queryKey: ["app-dev", "template-detail", template.slug],
-    queryFn: () => appDevTemplatesApi.get(template.slug),
+    queryKey: ["app-dev", "template-detail", template.id],
+    queryFn: () => appDevTemplatesApi.get(template.id),
     staleTime: 5 * 60 * 1000,
   })
   const detail = detailQuery.data
@@ -1965,7 +1963,7 @@ function SoftwareFactoryTemplateDetail({
   const mediaItems = useMemo<TemplateMediaItem[]>(() => {
     const items: TemplateMediaItem[] = []
     const seen = new Set<string>()
-    const toUrl = (path: string) => appDevTemplatesApi.getMediaUrl(template.slug, path)
+    const toUrl = (path: string) => appDevTemplatesApi.getMediaUrl(template.id, path)
     const pushImage = (path: string | null | undefined, title?: string | null) => {
       if (!path || seen.has(path)) return
       seen.add(path)
@@ -1990,7 +1988,7 @@ function SoftwareFactoryTemplateDetail({
       items.push({ kind: "image", key: "summary-cover", url: template.coverUrl })
     }
     return items
-  }, [demoVideo, detail, template.coverUrl, template.slug])
+  }, [demoVideo, detail, template.coverUrl, template.id])
   const [activeMediaKey, setActiveMediaKey] = useState<string | null>(null)
   const activeMedia = mediaItems.find((item) => item.key === activeMediaKey) ?? mediaItems[0]
   const included = detail?.included.length ? detail.included : template.included

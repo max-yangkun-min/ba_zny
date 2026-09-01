@@ -67,9 +67,10 @@ export interface AppDevTemplateOutput {
 }
 
 export interface AppDevTemplateSummary {
-  /** manifest 自己声明的展示用标识（可以不等于 slug），不能拿去拼路由/接口路径。 */
+  /** BH 返回的路由键（当前形如 "owner/slug"）。详情/下载/素材接口原样用它，不要拆解或重组。 */
   id: string
-  /** BH 侧单段 slug，详情/下载/素材接口都按这个取。 */
+  /** 展示字段：owner 是归属空间，slug 只用于文件名、标题兜底。 */
+  owner: string
   slug: string
   title: string
   summary: string
@@ -98,8 +99,10 @@ export interface AppDevTemplateListResponse {
   limit: number
 }
 
-/** 素材路径可能是多段（如 `assets/screenshots/x.png`），逐段 encode 保留斜杠分隔。 */
-function encodeMediaPath(path: string): string {
+/** id 和素材路径都可能是多段（如 `owner/slug`、`assets/screenshots/x.png`）：
+ * 逐段 encode、保留斜杠分隔——斜杠是路由结构的一部分，整体 encodeURIComponent 会把它
+ * 变成 %2F，服务端按段路由就对不上了。 */
+export function encodePathSegments(path: string): string {
   return path
     .split("/")
     .map((part) => encodeURIComponent(part))
@@ -117,13 +120,13 @@ export class AppDevTemplatesResource {
     return this.client.json("GET", `/api/app-dev/templates${suffix}`)
   }
 
-  get(slug: string): Promise<AppDevTemplateDetail> {
-    return this.client.json("GET", `/api/app-dev/templates/${encodeURIComponent(slug)}`)
+  get(id: string): Promise<AppDevTemplateDetail> {
+    return this.client.json("GET", `/api/app-dev/templates/${encodePathSegments(id)}`)
   }
 
-  getMediaUrl(slug: string, path: string): string {
+  getMediaUrl(id: string, path: string): string {
     return this.client.buildAuthedUrl(
-      `/api/app-dev/templates/${encodeURIComponent(slug)}/media/${encodeMediaPath(path)}`,
+      `/api/app-dev/templates/${encodePathSegments(id)}/media/${encodePathSegments(path)}`,
     )
   }
 }

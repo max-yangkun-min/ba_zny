@@ -140,9 +140,11 @@ class SoftwareFactoryTemplateOutput(_LiftStr):
 
 
 class SoftwareFactoryTemplateSummary(BaseModel):
-    # BH 现在是单段 slug，见 app_dev_templates.py 模块文档字符串。id 是 manifest
-    # 自己声明的展示用标识（可以不等于 slug，比如 "app-dev.<slug>"），不能拿去拼路由。
+    # id 是 BH 返回的路由键（当前形如 "<owner>/<slug>"），BA/前端原样转发，
+    # 不推导、不重组——形状真值见 app_dev_templates.py 模块文档字符串。
+    # owner/slug 是 BH 顺带给的展示字段，slug 只用于文件名、标题兜底之类。
     id: str = ""
+    owner: str = ""
     slug: str
     title: str
     summary: str = ""
@@ -186,9 +188,12 @@ def _hub_api_url(path: str) -> str:
     return f"{_hub_base_url()}/api/software-factory{path}"
 
 
-def _quote_id(slug: str) -> str:
-    """quote 单段 slug 成 URL 片段。"""
-    return quote(slug, safe="")
+def _quote_id(template_id: str) -> str:
+    """把 BH 的模板 id 逐段 quote 成 URL 片段——id 可能含 "/"（如 owner/slug），
+    斜杠是 BH 路由结构的一部分，要保留，不能整体 quote。"""
+    return "/".join(
+        quote(part, safe="") for part in template_id.split("/") if part
+    )
 
 
 def _raise_hub_error(exc: httpx.HTTPStatusError) -> None:

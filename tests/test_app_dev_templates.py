@@ -131,7 +131,7 @@ def test_app_dev_template_routes_proxy_list_and_download(
     assert observed == [(0, 100)]
 
     download_response = client.get(
-        "/api/app-dev/templates/demo/download",
+        "/api/app-dev/templates/software-factory/demo/download",
         headers=_auth(),
     )
     assert download_response.status_code == 200
@@ -172,15 +172,16 @@ def test_download_hub_template_stops_streaming_at_size_limit(
     assert stream.read_count == 2
 
 
-def test_media_route_forwards_single_segment_slug_to_hub(
+def test_media_route_forwards_template_id_verbatim_to_hub(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """BH 的模板 id 是单段 slug（PR #228 两段式用户空间已关闭、不会合入，见
-    app_dev_templates.py 模块文档字符串），素材转发原样带一段 slug 即可。
+    """模板 id 是 BH 列表给的（当前形如 owner/slug），BA 原样转发、不推导段数。
 
-    误当成两段转发时，BH 会把 slug 段当 owner、把 "media" 当 slug，整站
-    封面 404（真实复现过）。
+    形状真值是 BH 的 blade_hub/software_factory/router.py；改这条测试之前先
+    `curl $BLADE_HUB_URL/api/software-factory?limit=1` 看 items[0].id 是什么。
+    这个形状在 #1716/#1829/#1952/#1993 来回翻了四次，每次翻错的表现都是线上
+    模板封面全量 404（BH 把段数对不上的路径直接 404）。
     """
     observed: list[str] = []
 
@@ -196,15 +197,21 @@ def test_media_route_forwards_single_segment_slug_to_hub(
     client = _make_client(tmp_path)
 
     response = client.get(
-        "/api/app-dev/templates/demo/media/assets/screenshots/x.png",
+        "/api/app-dev/templates/software-factory/demo/media/assets/screenshots/x.png",
         headers=_auth(),
     )
 
     assert response.status_code == 200
     assert observed == [
-        "https://hub.test/api/software-factory/demo"
+        "https://hub.test/api/software-factory/software-factory/demo"
         "/media/assets/screenshots/x.png"
     ]
+
+
+def test_quote_id_keeps_slash_and_quotes_segments() -> None:
+    assert templates._quote_id("software-factory/demo") == "software-factory/demo"
+    assert templates._quote_id("org/a b") == "org/a%20b"
+    assert templates._quote_id("plain") == "plain"
 
 
 def test_starter_template_download_serves_bundled_zip_without_hub(

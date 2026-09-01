@@ -1,14 +1,15 @@
 """App Dev template routes backed by Blade Hub.
 
-模板在 BH 侧是单段 slug（无 org 段，模板都在专用 org 下，内部映射到
-``template--<slug>`` repo，见 blade_hub/software_factory/router.py 的文档字符串）。
+模板的路由键是 BH 列表返回的 ``id``（当前形如 ``<owner>/<slug>``）。**这里和前端都把它
+当不透明字符串原样转发，不推导、不重组、不猜段数**——形状的唯一真值是 BH 的
+``blade_hub/software_factory/router.py``，要确认就直接查线上：
 
-这个形状来回翻过两次，这次是最终结论，别再改：#1716 先按两段 ``<owner>/<slug>``
-实现（提前对齐一个还在 review 的 BH 分支 feat/software-factory-template-user-space，
-PR #228），当时线上 BH 还是单段，结果所有模板的详情/下载/素材请求全部 404；#1829
-改回单段修复；后来又有一次误判 PR #228 已经落地、改回两段，导致同样的 404 再次
-复现（agent.bladeai.com.cn 复现过）。PR #228 已经关闭，不会合入——BH 不会支持
-按用户体系返回真实 owner，两段式路由永远不会是正确形状，不要再改。
+    curl -s $BLADE_HUB_URL/api/software-factory?limit=1 | python3 -m json.tool
+    # 看 items[0].id 是什么，BA 原样拼进 /{id}/media 等路径即可
+
+历史教训（#1716 → #1829 → #1952 → #1993 四次来回翻，每次都是有人按"自己环境里的
+BH"单方面改形状、两边 CI 又互相 mock 拦不住）：不要在这里写"BH 是几段"的结论——写了
+就会过期；BA 侧唯一的知识应该是"id 从列表来、原样用"。
 
 可见性由 BH 按调用者身份判定（预置精选 + 自己的 + 所在组织的 + 分享给我的），
 所以这里的每次转发都要带上当前用户的凭证——不带就是匿名，BH 只会回预置那一批。
@@ -32,6 +33,7 @@ from ..deps import (
     get_user_db,
 )
 from ._app_dev_templates import (
+    BUNDLED_STARTER_TEMPLATE_OWNER,
     BUNDLED_STARTER_TEMPLATE_SLUG,
     SoftwareFactoryTemplateDetail,
     SoftwareFactoryTemplateListResponse,
@@ -79,17 +81,38 @@ async def list_app_dev_templates(
     return await asyncio.to_thread(list_hub_templates, safe_offset, safe_limit, headers)
 
 
-@router.get("/{slug}", response_model=SoftwareFactoryTemplateDetail)
+# 起步骨架的单段下载路由：project-management SKILL.md 写死了这个 URL，且它是本地
+# 打包资产、不走 Hub。字面路由，必须声明在 /{owner}/{slug} 动态路由之前。
+@router.get(f"/{BUNDLED_STARTER_TEMPLATE_SLUG}/download")
+async def download_bundled_starter_template(
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
+):
+    del auth_user
+    zip_content = await asyncio.to_thread(bundled_starter_template_zip)
+    return Response(
+        content=zip_content,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{BUNDLED_STARTER_TEMPLATE_SLUG}.zip"'
+            )
+        },
+    )
+
+
+@router.get("/{owner}/{slug}", response_model=SoftwareFactoryTemplateDetail)
 async def get_app_dev_template(
+    owner: str,
     slug: str,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     headers = await _hub_headers_for(auth_user)
-    return await asyncio.to_thread(get_hub_template, slug, headers)
+    return await asyncio.to_thread(get_hub_template, f"{owner}/{slug}", headers)
 
 
-@router.get("/{slug}/media/{media_path:path}")
+@router.get("/{owner}/{slug}/media/{media_path:path}")
 async def get_app_dev_template_media(
+    owner: str,
     slug: str,
     media_path: str,
     request: Request,
@@ -116,7 +139,7 @@ async def get_app_dev_template_media(
         )
     content, status_code, media_type, headers = await asyncio.to_thread(
         fetch_hub_template_media,
-        slug,
+        f"{owner}/{slug}",
         media_path,
         request.headers.get("range"),
         auth_headers,
@@ -129,18 +152,25 @@ async def get_app_dev_template_media(
     )
 
 
-@router.get("/{slug}/download")
+@router.get("/{owner}/{slug}/download")
 async def download_app_dev_template(
+    owner: str,
     slug: str,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
-    # 软件工厂默认起步骨架随代码打包在本地，不转发 Blade Hub——它是每个新项目都会
-    # 走的核心路径，不能因为 Hub 不在线/拉不到（离线部署下永远拉不到）就跟着不可用。
-    if slug == BUNDLED_STARTER_TEMPLATE_SLUG:
+    # 起步骨架随代码打包在本地，不转发 Blade Hub——它是每个新项目都会走的核心路径，
+    # 不能因为 Hub 不在线/拉不到（尤其离线部署）就跟着不可用。Hub 列表里同 id 的
+    # 卡片走到这里时也用本地包。
+    if (
+        owner == BUNDLED_STARTER_TEMPLATE_OWNER
+        and slug == BUNDLED_STARTER_TEMPLATE_SLUG
+    ):
         zip_content = await asyncio.to_thread(bundled_starter_template_zip)
     else:
         headers = await _hub_headers_for(auth_user)
-        zip_content = await asyncio.to_thread(download_hub_template, slug, headers)
+        zip_content = await asyncio.to_thread(
+            download_hub_template, f"{owner}/{slug}", headers
+        )
     safe_slug = slug.replace('"', "").replace("\r", "").replace("\n", "")
     return Response(
         content=zip_content,

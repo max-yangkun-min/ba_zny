@@ -2,6 +2,7 @@ import { AppDevTemplatesResource } from "./resources/app-dev-templates"
 import { getClient } from "./client"
 
 export type * from "./resources/app-dev-templates"
+export { encodePathSegments } from "./resources/app-dev-templates"
 
 let inst: AppDevTemplatesResource | null = null
 const resource = (): AppDevTemplatesResource => {
