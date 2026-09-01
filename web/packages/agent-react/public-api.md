@@ -1614,6 +1614,7 @@ solution: SolutionDefinition | undefined
 
 ```ts
 agent_runtime_id: string | null | undefined
+ba_version: string | null | undefined
 biz_role_id: string | null | undefined
 bound_skill_id: string | null | undefined
 created_at: string
@@ -1638,6 +1639,7 @@ primary_skill_id: string | null | undefined
 primary_skill_snapshot: PrimarySkillSnapshot | null | undefined
 replay_state: ReplayState | null | undefined
 runtime_type: string | null | undefined
+sandbox_version: string | null | undefined
 shared: boolean | undefined
 solution: Solution | null | undefined
 solution_id: string | null | undefined
@@ -1708,6 +1710,8 @@ SessionInfo = type({
   "daemon_id?": "string | null",
   "agent_runtime_id?": "string | null",
   "workspace_path?": "string | null",
+  "ba_version?": "string | null",
+  "sandbox_version?": "string | null",
   "match?": "unknown",
 })
 ```

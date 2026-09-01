@@ -56,6 +56,8 @@ class SessionRow(Base):
     workspace_path = sa.Column(sa.Text, nullable=True)
     disable_tools_json = sa.Column(sa.Text, nullable=False, server_default="[]")
     feedback_eligible_entry_id = sa.Column(sa.Text, nullable=True)
+    ba_version = sa.Column(sa.Text, nullable=True)
+    sandbox_version = sa.Column(sa.Text, nullable=True)
 
 
 class SessionSearchDocumentRow(Base):

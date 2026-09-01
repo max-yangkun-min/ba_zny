@@ -87,6 +87,8 @@ _SELECT_COLUMNS = (
     SessionRow.workspace_id,
     SessionRow.workspace_path,
     SessionRow.disable_tools_json,
+    SessionRow.ba_version,
+    SessionRow.sandbox_version,
 )
 
 # 序号块大小：见 next_sequence 落库预留策略（02 §3）。
@@ -195,6 +197,8 @@ class SessionIndex:
         workspace_id: str | None = None,
         workspace_path: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
+        ba_version: str | None = None,
+        sandbox_version: str | None = None,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -280,6 +284,8 @@ class SessionIndex:
                     workspace_id=workspace_id,
                     workspace_path=workspace_path,
                     disable_tools_json=disable_tools_json,
+                    ba_version=_clean_optional(ba_version),
+                    sandbox_version=_clean_optional(sandbox_version),
                 )
             )
             s.commit()
@@ -305,6 +311,8 @@ class SessionIndex:
             disable_tools=tuple(
                 str(item).strip() for item in (disable_tools or []) if str(item).strip()
             ),
+            ba_version=_clean_optional(ba_version),
+            sandbox_version=_clean_optional(sandbox_version),
         )
 
     def update_session_env(
@@ -323,6 +331,22 @@ class SessionIndex:
         if db.rowcount(result) == 0:
             return None
         return self.get(session_id)
+
+    def update_sandbox_version(self, session_id: str, sandbox_version: str) -> None:
+        """Refresh the recorded tag after Docker selects or reuses a container."""
+        value = _clean_optional(sandbox_version)
+        if value is None:
+            return
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(SessionRow)
+                .where(
+                    SessionRow.id == session_id,
+                    SessionRow.sandbox_version.is_(None),
+                )
+                .values(sandbox_version=value)
+            )
+            s.commit()
 
     def update_user_tool_disabled(
         self, user_id: str, tool_name: str, disabled: bool

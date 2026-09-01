@@ -41,9 +41,37 @@ from .solutions import (
 )
 
 _SESSION_ID_CREATE_RETRIES = 5
+_SANDBOX_VERSION_UNSET = object()
+
+
+def _sandbox_image_tag(image: object) -> str | None:
+    """Return the configured image tag without making session creation depend on Docker."""
+    value = str(image or "").strip()
+    if not value:
+        return None
+    tail = value.rsplit("/", 1)[-1]
+    if ":" not in tail:
+        return None
+    return tail.rsplit(":", 1)[-1] or None
 
 
 class EngineSessionCreateMixin:
+    def set_ba_version_resolver(self, resolver: Callable[[], str | None]) -> None:
+        self._ba_version_resolver = resolver
+
+    def resolve_ba_version(self) -> str | None:
+        resolver = getattr(self, "_ba_version_resolver", None)
+        if not callable(resolver):
+            return None
+        try:
+            value = resolver()
+        except Exception:
+            # Version metadata is observational only and must never block a session.
+            return None
+        if value is None:
+            return None
+        return str(value).strip() or None
+
     def set_todo_preference_resolver(self, resolver: Callable[[str], bool]) -> None:
         self._todo_preference_resolver = resolver
 
@@ -98,6 +126,7 @@ class EngineSessionCreateMixin:
         session_solution: Any | None = None,
         solution_input: SessionSolutionInput | None = None,
         defer_solution_init: bool = False,
+        sandbox_version: str | None | object = _SANDBOX_VERSION_UNSET,
     ) -> str:
         legacy_solution_inputs = sum(
             value is not None for value in (solution_ref, solution_id, session_solution)
@@ -255,6 +284,12 @@ class EngineSessionCreateMixin:
         created_session_id: str | None = None
         attempts = 1 if session_id is not None else _SESSION_ID_CREATE_RETRIES
         try:
+            ba_version = self.resolve_ba_version()
+            recorded_sandbox_version = (
+                _sandbox_image_tag(getattr(self._config, "sandbox_image", None))
+                if sandbox_version is _SANDBOX_VERSION_UNSET
+                else sandbox_version
+            )
             for attempt in range(attempts):
                 candidate_session_id = session_id or short_session_id()
                 try:
@@ -275,6 +310,12 @@ class EngineSessionCreateMixin:
                         disable_tools=disable_tools,
                         workspace_path=workspace_path,
                         materialize_workspace=materialize_workspace,
+                        ba_version=ba_version,
+                        sandbox_version=(
+                            None
+                            if recorded_sandbox_version is None
+                            else str(recorded_sandbox_version)
+                        ),
                     )
                 except IntegrityError as exc:
                     # sessions 表除 id 主键外无其它约束，这里的 IntegrityError

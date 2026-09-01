@@ -652,6 +652,8 @@ class SessionManager:
         disable_tools: tuple[str, ...] | list[str] | None = None,
         workspace_path: str | None = None,
         materialize_workspace: bool = True,
+        ba_version: str | None = None,
+        sandbox_version: str | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         # SessionIndex needs the two top-level directories to exist when it
         # computes the legacy flag. Runtime state, however, depends on the
@@ -681,6 +683,8 @@ class SessionManager:
                 else str(self.user_workspace(session_id).resolve())
             ),
             disable_tools=disable_tools,
+            ba_version=ba_version,
+            sandbox_version=sandbox_version,
         )
         self.heal_session_layout(session_id)
         if materialize_workspace:

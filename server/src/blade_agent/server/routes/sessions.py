@@ -1092,6 +1092,7 @@ async def create_session(
                     raise HTTPException(409, "所选智能体当前不可用，请刷新运行时列表")
 
         if is_daemon_backed(runtime_type) and runtime_daemon_id:
+            create_kwargs["sandbox_version"] = None
             session_id = short_session_id()
             registry = get_daemon_registry()
             workspace_path: str | None = None

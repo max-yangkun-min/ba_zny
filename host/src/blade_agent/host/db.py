@@ -162,6 +162,17 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
                     f"ALTER TABLE agent_board_project_market_version "
                     f"ADD COLUMN {column} {declaration}"
                 )
+    # Session runtime versions are also added after the original sessions table
+    # was created. SQLite's create_all does not alter an existing table, so
+    # explicitly add the nullable columns for existing deployments.
+    with engine.begin() as conn:
+        session_columns = {
+            str(row[1])
+            for row in conn.exec_driver_sql("PRAGMA table_info(sessions)").fetchall()
+        }
+        for column in ("ba_version", "sandbox_version"):
+            if column not in session_columns:
+                conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN {column} TEXT")
     _cleanup_sqlite_fk_orphans(engine)
     _SQLITE_SCHEMA_READY.add(url)
 

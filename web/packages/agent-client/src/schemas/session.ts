@@ -98,6 +98,8 @@ export const SessionInfo = type({
   "daemon_id?": "string | null",
   "agent_runtime_id?": "string | null",
   "workspace_path?": "string | null",
+  "ba_version?": "string | null",
+  "sandbox_version?": "string | null",
   "match?": "unknown",
 })
 export type SessionInfo = Omit<
@@ -128,6 +130,8 @@ export type SessionInfo = Omit<
   daemon_id?: string | null
   agent_runtime_id?: string | null
   workspace_path?: string | null
+  ba_version?: string | null
+  sandbox_version?: string | null
   /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
   match?: SessionSearchMatch | null
 }

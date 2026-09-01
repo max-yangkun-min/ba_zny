@@ -61,6 +61,7 @@ from .runtime_sandbox_limits import RuntimeSandboxLimitsStore
 from .sdk_authorization import SdkAuthorizationStore
 from .sentry_config import SentrySettingsStore
 from .web_access_config import WebAccessSettingsStore
+from .sdk_version import server_version
 
 if TYPE_CHECKING:
     import socketio
@@ -409,6 +410,7 @@ def init_deps(
         memory_client=memory_client,
         user_profile_provider=user_profile_provider,
     )
+    engine.set_ba_version_resolver(server_version)
     from .model_runtime import apply_runtime_model_settings
 
     apply_runtime_model_settings(engine, model_settings, catalog)

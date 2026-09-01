@@ -254,6 +254,11 @@ async def _dispatch_task_run(run_id: int) -> None:
         workspace_path=project.workspace_path,
         materialize_workspace=not is_daemon_backed(runtime.runtime_type),
         defer_solution_init=True,
+        **(
+            {"sandbox_version": None}
+            if is_daemon_backed(runtime.runtime_type)
+            else {}
+        ),
     )
     bound = store.bind_task_run_session(run.id, session_id=session_id)
     if bound is None:

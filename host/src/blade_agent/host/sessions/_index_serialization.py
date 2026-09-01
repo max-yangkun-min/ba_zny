@@ -137,6 +137,8 @@ def row_to_info(
         workspace_id,
         workspace_path,
         disable_tools_json,
+        ba_version,
+        sandbox_version,
     ) = row
     session_id = str(sid)
     solution_identity = None
@@ -236,4 +238,6 @@ def row_to_info(
         disable_tools=tuple(
             item for item in load_string_list_json(disable_tools_json) if item.strip()
         ),
+        ba_version=None if ba_version is None else str(ba_version),
+        sandbox_version=None if sandbox_version is None else str(sandbox_version),
     )

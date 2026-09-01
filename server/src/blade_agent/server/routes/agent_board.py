@@ -2267,6 +2267,11 @@ async def start_board_task(
             pre_workspace_hook=_bind_runtime,
             workspace_path=project.workspace_path,
             materialize_workspace=not is_daemon_backed(runtime.runtime_type),
+            **(
+                {"sandbox_version": None}
+                if is_daemon_backed(runtime.runtime_type)
+                else {}
+            ),
         )
     except SandboxPortPoolExhausted as exc:
         raise HTTPException(409, str(exc)) from exc

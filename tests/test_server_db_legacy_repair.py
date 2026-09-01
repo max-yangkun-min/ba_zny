@@ -361,3 +361,35 @@ def test_payload_annotations_not_null_anchor_columns_relaxed(tmp_path: Path) -> 
         ).fetchone()
     assert old_row == ("old text", 0)  # 旧数据整表重建后原样保留
     _reset_db_cache()
+
+
+def test_sessions_repairs_missing_runtime_version_columns(tmp_path: Path) -> None:
+    _reset_db_cache()
+    db_path = tmp_path / "old-sessions.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, intent TEXT NOT NULL,"
+        " status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    from blade_agent.host import db as db_module
+
+    db_module.get_sessionmaker(db_path)
+    with sqlite3.connect(str(db_path)) as raw:
+        columns = {
+            row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()
+        }
+        assert {"ba_version", "sandbox_version"} <= columns
+        raw.execute(
+            "INSERT INTO sessions "
+            "(id, intent, status, created_at, updated_at, ba_version, sandbox_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("s1", "test", "created", "t0", "t0", "ba-1", "sandbox-1"),
+        )
+        row = raw.execute(
+            "SELECT ba_version, sandbox_version FROM sessions WHERE id = ?", ("s1",)
+        ).fetchone()
+    assert row == ("ba-1", "sandbox-1")
+    _reset_db_cache()

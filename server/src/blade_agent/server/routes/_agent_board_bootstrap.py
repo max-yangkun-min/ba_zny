@@ -87,6 +87,7 @@ async def start_project_bootstrap(
             else None
         ),
         defer_solution_init=prepare_runtime_assets is not None,
+        **({"sandbox_version": None} if not materialize_workspace else {}),
     )
     try:
         if prepare_runtime_assets is not None:

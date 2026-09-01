@@ -602,6 +602,9 @@ class EngineRuntimeMixin:
             user_home_host_path=user_home_host_path,
             browser_auth_resolver=lambda: self._browser_auth_for_session(session_id),
             extra_app_mounts=_dev_extra_app_mounts(),
+            session_version_recorder=lambda version: self._session_manager.index.update_sandbox_version(
+                session_id, version
+            ),
         )
 
     def _try_create_daemon_provider(self, session: Any, session_id: str) -> SandboxProvider | None:

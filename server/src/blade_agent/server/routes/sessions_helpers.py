@@ -269,6 +269,8 @@ def _session_to_dict(
         "pinned_at": getattr(session, "pinned_at", None),
         "is_example": bool(getattr(session, "is_example", False)),
         "disable_tools": list(getattr(session, "disable_tools", ()) or ()),
+        "ba_version": getattr(session, "ba_version", None),
+        "sandbox_version": getattr(session, "sandbox_version", None),
     }
     try:
         runtime_binding = get_session_runtime_index().get(session.id)

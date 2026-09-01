@@ -35,6 +35,7 @@ from ._docker_persistent import (
     persistent_container_lock,
     read_persistent_container_version,
     read_persistent_container_image,
+    _image_tag,
     resolve_newest_local_sandbox_image,
     reset_user_computer,
     restart_user_computer,
@@ -272,6 +273,7 @@ class DockerSandboxProvider(
         user_home_host_path: Path | None = None,
         browser_auth_resolver: Callable[[], Mapping[str, Any]] | None = None,
         extra_app_mounts: Sequence[tuple[str, str]] | None = None,
+        session_version_recorder: Callable[[str], None] | None = None,
     ) -> None:
         self._root = root.resolve()
         self._user_home_host_path = user_home_host_path
@@ -322,6 +324,7 @@ class DockerSandboxProvider(
         self._is_persistent = True
         self._port_bindings = normalize_port_bindings(port_bindings)
         self._browser_auth_resolver = browser_auth_resolver
+        self._session_version_recorder = session_version_recorder
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
         # 容器池
@@ -595,6 +598,7 @@ class DockerSandboxProvider(
                 # appmirrord 无条件注入，同样需要缓存命中快路径的存活确认 + self-heal
                 # （见 _docker_appmirrord.py 的 _ensure_appmirrord_alive 头注释）。
                 await self._ensure_appmirrord_alive(container, sandbox_type)
+                self._record_session_container_version(container)
                 return container
 
             client = self._get_client()
@@ -780,7 +784,22 @@ class DockerSandboxProvider(
                 sandbox_type=sandbox_type,
                 image=self._image,
             )
+            self._record_session_container_version(container)
             return container
+
+    def _record_session_container_version(self, container: Any) -> None:
+        recorder = self._session_version_recorder
+        if recorder is None:
+            return
+        try:
+            image = ((getattr(container, "attrs", {}) or {}).get("Config") or {}).get(
+                "Image"
+            )
+            tag = _image_tag(str(image)) if image else None
+            if tag:
+                recorder(tag)
+        except Exception:
+            logger.debug("记录沙盒镜像版本失败", exc_info=True)
 
     def _clear_persistent_container_state(
         self, sandbox_type: str, container_id: str

@@ -53,6 +53,8 @@ class SessionInfo:
     workspace_id: str | None = None
     workspace_path: str | None = None
     disable_tools: tuple[str, ...] = ()
+    ba_version: str | None = None
+    sandbox_version: str | None = None
 
     @property
     def solution_id(self) -> str | None:
