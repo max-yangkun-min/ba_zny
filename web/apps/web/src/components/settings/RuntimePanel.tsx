@@ -838,8 +838,12 @@ function DaemonCard({
           <span className="shrink-0">连接程序版本：{instance.daemon_version || "legacy"}</span>
           <DaemonUpgradeButton instance={instance} onDone={onRefresh} />
           {instance.blade_home ? <span className="min-w-0 truncate">目录：{instance.blade_home}</span> : null}
+        </div>
+        {/* 设备签名单独占一行：它是整机指纹，长度接近一个 UUID，
+            挤在版本和目录那行里只会把目录压成截断。 */}
+        <div className="mt-0.5 flex min-w-0">
           <span
-            className="ml-auto max-w-[45%] shrink-0 truncate font-mono text-[10px] opacity-50"
+            className="truncate font-mono text-[10px] text-[hsl(var(--muted-foreground))] opacity-50"
             title={`设备签名:${instance.machine_id}`}
           >
             设备签名:{instance.machine_id}
