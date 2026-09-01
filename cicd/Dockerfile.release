@@ -149,6 +149,7 @@ RUN rm -rf builtin/clis/blade-cli
 COPY core ./core
 COPY host ./host
 COPY server ./server
+COPY docs/specs/260901-operations-analytics/analyst-prompt.txt ./docs/specs/260901-operations-analytics/analyst-prompt.txt
 COPY scripts/build_native_extensions.py ./scripts/build_native_extensions.py
 # license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
 # 剔除，终态另有 import 断言兜底（见最后自校验 RUN）。
@@ -287,6 +288,15 @@ COPY docker/runtime/nginx.conf.template /app/docker/runtime/nginx.conf.template
 COPY docker/runtime/blade-agent-proxy.conf /etc/nginx/blade-agent-proxy.conf
 
 RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
+
+# 提示词属于 python-build 的源码之外的交付资源。和上面的稳定层一样用
+# RUN --mount，避免 COPY --from 为隐式父目录写入构建时间戳，破坏跨版本缓存复用。
+RUN --mount=from=python-final,source=/app/docs/specs/260901-operations-analytics/analyst-prompt.txt,target=/mnt/analyst-prompt.txt,readonly \
+    mkdir -p /app/docs/specs/260901-operations-analytics && \
+    cp -a /mnt/analyst-prompt.txt /app/docs/specs/260901-operations-analytics/analyst-prompt.txt && \
+    touch -d "@${SOURCE_DATE_EPOCH}" \
+        /app/docs /app/docs/specs /app/docs/specs/260901-operations-analytics \
+        /app/docs/specs/260901-operations-analytics/analyst-prompt.txt /mnt
 
 # 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
 # 模块既无源文件也不可导入。剔除逻辑回归（漏 rm / 改名换路径）= 构建直接失败。

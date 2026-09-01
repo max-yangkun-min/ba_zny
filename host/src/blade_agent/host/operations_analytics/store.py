@@ -194,6 +194,10 @@ class OperationsAnalyticsStore:
             session.execute(sa.update(OpsBatch).where(OpsBatch.id == batch_id).values(session_count=max(0, count)))
             session.commit()
 
+    def get_batch(self, batch_id: str) -> OpsBatch | None:
+        with self._sessionmaker() as session:
+            return session.get(OpsBatch, batch_id)
+
     def select_session_ids(self, *, trigger_type: str = "manual", since: datetime | None = None,
                            now: datetime | None = None) -> list[str]:
         """Select stable (>5 minute) sessions; daily runs use the prior batch start."""
@@ -229,6 +233,15 @@ class OperationsAnalyticsStore:
     def latest_successful_batch(self) -> OpsBatch | None:
         with self._sessionmaker() as session:
             return session.scalar(sa.select(OpsBatch).where(OpsBatch.status == "completed").order_by(OpsBatch.started_at.desc()).limit(1))
+
+    def existing_tags(self) -> list[dict[str, str]]:
+        """Return the current tag vocabulary for the analyst workspace."""
+        with self._sessionmaker() as session:
+            rows = session.scalars(sa.select(OpsTag).order_by(OpsTag.name.asc())).all()
+            return [
+                {"名称": str(row.name), "类型": str(row.type), "描述": str(row.description)}
+                for row in rows
+            ]
 
     def record_failure_events(self, batch_id: str, events: list[dict[str, Any]]) -> int:
         """Persist heuristic facts without assigning a semantic failure category."""

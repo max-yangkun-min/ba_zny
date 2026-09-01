@@ -113,6 +113,11 @@ async def cleanup_legacy_containers() -> int:
             )
             if expected is not None and container.name == expected:
                 continue
+            if labels.get(LABEL_PERSISTENT) != "true" and getattr(container, "status", None) == "running":
+                # A rolling/multi-instance startup may see a live temporary
+                # analytics sandbox owned by another replica. Leave active
+                # containers to their owner; orphan reaping handles stale ones.
+                continue
             await asyncio.to_thread(container.remove, force=True)
             removed += 1
         if removed:
@@ -191,8 +196,9 @@ async def _reap_containers(
                 skipped += 1
                 continue
 
-            # 非持久容器只可能来自升级前版本，由启动清扫统一删除。
-            skipped += 1
+            # 临时分析沙盒没有持久心跳语义，超出宽限期后直接删除。
+            await asyncio.to_thread(container.remove, force=True)
+            reaped += 1
         except Exception as exc:
             logger.warning(
                 "回收容器 %s 失败: %s", container.short_id, exc,

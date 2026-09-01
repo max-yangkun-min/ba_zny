@@ -82,6 +82,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         self._workspace_display_resolver = workspace_display_resolver
         self._runtime_state_dir_resolver = runtime_state_dir_resolver
         self._sandbox_provider_factory = sandbox_provider_factory
+        self._sandbox_provider_overrides: dict[str, SandboxProvider] = {}
         self._bg_root_resolver = bg_root_resolver
         self._sandbox_max_pipe_capture_bytes = max(1, sandbox_max_pipe_capture_bytes)
         self._runtimes: dict[str, LocalExecutionRuntime] = {}
@@ -118,11 +119,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
                 return runtime
 
             session_dir = self._session_dir_resolver(session_id).resolve()
-            sandbox_provider = (
-                self._sandbox_provider_factory(session_dir, session_id)
-                if self._sandbox_provider_factory is not None
-                else None
-            )
+            sandbox_provider = self._sandbox_provider_overrides.pop(session_id, None)
+            if sandbox_provider is None and self._sandbox_provider_factory is not None:
+                sandbox_provider = self._sandbox_provider_factory(session_dir, session_id)
             if sandbox_provider is None:
                 raise RuntimeError(
                     "Docker sandbox provider is required for production execution; "
@@ -140,6 +139,17 @@ class SessionExecutionRuntime(ExecutionRuntime):
             )
             self._runtimes[session_id] = runtime
             return runtime
+
+    def register_sandbox_provider(self, session_id: str, provider: SandboxProvider) -> None:
+        """Use an explicitly-created provider for the next runtime of a session."""
+        with self._lock_for(session_id):
+            if session_id in self._runtimes:
+                raise RuntimeError(f"session runtime already exists: {session_id}")
+            self._sandbox_provider_overrides[session_id] = provider
+
+    def clear_sandbox_provider(self, session_id: str) -> None:
+        with self._lock_for(session_id):
+            self._sandbox_provider_overrides.pop(session_id, None)
 
     def drop_cached_runtime(self, session_id: str) -> None:
         with self._lock_for(session_id):

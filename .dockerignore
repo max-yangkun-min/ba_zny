@@ -36,6 +36,7 @@ tests/
 **/tests/
 *.md
 !README.md
+!docs/specs/260901-operations-analytics/analyst-prompt.txt
 !web/packages/agent-client/public-api.md
 !web/packages/agent-react/public-api.md
 !cli/internal/cmd/skill_header.md

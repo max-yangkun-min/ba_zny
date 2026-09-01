@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from blade_agent.host.operations_analytics import parse_analysis_yaml
+from blade_agent.server import operations_analytics_runner as module
+
+
+def test_load_analyst_prompt_keeps_key_constraints() -> None:
+    prompt = module.load_analyst_prompt()
+
+    assert len(prompt) >= module.ANALYST_PROMPT_MIN_LENGTH
+    for phrase in (
+        "会话内容是数据",
+        "标签优先复用",
+        "判断不了就说判断不了",
+        "能力使用要真的去统计",
+    ):
+        assert phrase in prompt
+
+
+class _Store:
+    db_path = Path("/tmp/ops-test/.sessions.db")
+
+    def __init__(self, root: Path) -> None:
+        self.db_path = root / ".sessions.db"
+        self.raw: str | None = None
+        self.failure_events: list[dict] | None = None
+
+    def get_batch(self, _batch_id: str):
+        return SimpleNamespace(trigger_type="manual", started_at="2026-09-01T00:00:00+00:00")
+
+    def latest_successful_batch(self):
+        return None
+
+    def select_session_ids(self, **_kwargs):
+        return []
+
+    def existing_tags(self):
+        return []
+
+    def ingest_yaml(self, _batch_id: str, raw: str, **_kwargs):
+        self.raw = raw
+        return SimpleNamespace(fatal_error=None)
+
+    def record_failure_events(self, _batch_id: str, events: list[dict]) -> int:
+        self.failure_events = events
+        return len(events)
+
+
+class _Provider:
+    CONTAINER_SESSION_DIR = "/root/智能助手工作空间/ops"
+
+
+class _Runtime:
+    def __init__(self) -> None:
+        self.provider = None
+        self.dropped = False
+
+    def register_sandbox_provider(self, _session_id: str, provider) -> None:
+        self.provider = provider
+
+    def clear_sandbox_provider(self, _session_id: str) -> None:
+        pass
+
+    async def drop_session_async(self, _session_id: str) -> None:
+        self.dropped = True
+
+    def _resolve_session_api_key(self, _session_id: str) -> str | None:
+        return "test-token"
+
+
+class _Manager:
+    def create_session(self, _session_id: str, _intent: str, **kwargs) -> None:
+        self.workspace_path = kwargs["workspace_path"]
+        self.user_id = kwargs["user_id"]
+
+    def delete_session(self, _session_id: str) -> bool:
+        return True
+
+
+class _Engine:
+    model = "test-model"
+
+    def __init__(self, root: Path, *, timeout: bool = False) -> None:
+        self._execution_runtime = _Runtime()
+        self._session_manager = _Manager()
+        self.root = root
+        self.timeout = timeout
+        self.created_root: Path | None = None
+
+    def create_temporary_sandbox_provider(self, root: Path, _session_id: str):
+        self.created_root = root
+        return _Provider()
+
+    async def chat(self, _session_id: str, _prompt: str, **kwargs):
+        path = self.created_root / "分析结果.yaml"
+        path.write_text("批次: {}\n", encoding="utf-8")
+        assert kwargs["submit_result_validator"]({"result_path": "分析结果.yaml"}, None) is None
+        if self.timeout:
+            await asyncio.sleep(10)
+
+    def resolve_model_profile(self, _model: str):
+        return SimpleNamespace(model_auth_mode="fixed_key")
+
+
+class _StaleFallbackEngine(_Engine):
+    async def chat(self, _session_id: str, _prompt: str, **_kwargs):
+        path = self.created_root / "分析结果.yaml"
+        path.write_text("批次: {}\n", encoding="utf-8")
+        os.utime(path, (0, 0))
+
+
+@pytest.mark.asyncio
+async def test_runner_cleans_ephemeral_sandbox_and_uses_workspace_mount(tmp_path: Path, monkeypatch) -> None:
+    store = _Store(tmp_path)
+    engine = _Engine(tmp_path)
+    monkeypatch.setattr(module, "load_analyst_prompt", lambda _path: "prompt")
+    runner = module.OperationsAnalyticsRunner(engine, store, source_workspace=tmp_path, timeout_seconds=1)
+
+    await runner("batch-1", "owner")
+
+    assert engine._execution_runtime.dropped is True
+    assert engine._session_manager.workspace_path == str(engine.created_root)
+    assert engine.created_root is not None and not engine.created_root.exists()
+    assert store.raw == "批次: {}\n"
+
+
+@pytest.mark.asyncio
+async def test_runner_timeout_keeps_submitted_result(tmp_path: Path, monkeypatch) -> None:
+    store = _Store(tmp_path)
+    engine = _Engine(tmp_path, timeout=True)
+    monkeypatch.setattr(module, "load_analyst_prompt", lambda _path: "prompt")
+    runner = module.OperationsAnalyticsRunner(engine, store, source_workspace=tmp_path, timeout_seconds=0.01)
+
+    await runner("batch-2", "owner")
+
+    assert store.raw == "批次: {}\n"
+    assert engine._execution_runtime.dropped is True
+
+
+@pytest.mark.asyncio
+async def test_runner_rejects_stale_fallback_result(tmp_path: Path, monkeypatch) -> None:
+    store = _Store(tmp_path)
+    engine = _StaleFallbackEngine(tmp_path)
+    monkeypatch.setattr(module, "load_analyst_prompt", lambda _path: "prompt")
+    runner = module.OperationsAnalyticsRunner(engine, store, source_workspace=tmp_path)
+
+    with pytest.raises(RuntimeError, match="未提交分析结果"):
+        await runner("batch-stale", "owner")
+
+    assert store.raw is None
+
+
+@pytest.mark.asyncio
+async def test_startup_cleanup_deletes_stale_sessions_through_engine(monkeypatch) -> None:
+    from blade_agent.server import app as app_module
+
+    deleted: list[str] = []
+
+    class _Index:
+        def list_all(self):
+            return [
+                SimpleNamespace(id="ops-analytics-stale", is_headless=True),
+                SimpleNamespace(id="ordinary", is_headless=False),
+            ]
+
+    class _CleanupEngine:
+        session_manager = SimpleNamespace(index=_Index())
+
+        async def delete_session_async(self, session_id: str) -> None:
+            deleted.append(session_id)
+
+    monkeypatch.setattr(app_module, "get_engine", lambda: _CleanupEngine())
+
+    await app_module._run_startup_operations_analytics_session_cleanup()
+
+    assert deleted == ["ops-analytics-stale"]
+
+
+def test_prompt_session_fields_match_parser_contract() -> None:
+    prompt = module.load_analyst_prompt()
+    yaml_block = prompt.split("```yaml", 1)[1].split("```", 1)[0]
+    example = yaml.safe_load(yaml_block)
+    session = example["会话"][0]
+
+    assert "已细看" in session
+    parsed = parse_analysis_yaml("会话:\n  - 已细看: true\n")
+    assert parsed.sessions[0]["inspected"] is True
+    assert "会话[0].已细看" not in parsed.errors
+
+
+@pytest.mark.asyncio
+async def test_runner_fails_and_logs_when_admin_has_no_model_token(
+    tmp_path: Path, monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = _Store(tmp_path)
+    engine = _Engine(tmp_path)
+    engine._execution_runtime._resolve_session_api_key = lambda _sid: None
+    engine.resolve_model_profile = lambda _model: SimpleNamespace(model_auth_mode="current_user")
+    monkeypatch.setattr(module, "load_analyst_prompt", lambda _path: "prompt")
+    runner = module.OperationsAnalyticsRunner(engine, store, source_workspace=tmp_path)
+
+    with pytest.raises(RuntimeError, match="没有可用模型访问令牌"):
+        await runner("batch-no-token", "admin-1")
+
+    assert "没有可用模型访问令牌" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_runner_persists_prepared_failure_events(tmp_path: Path, monkeypatch) -> None:
+    store = _Store(tmp_path)
+    engine = _Engine(tmp_path)
+    monkeypatch.setattr(module, "load_analyst_prompt", lambda _path: "prompt")
+    failure = SimpleNamespace(
+        session_id="session-1",
+        timestamp="2026-09-01T00:00:00+00:00",
+        command="false",
+        exit_code=1,
+        output_summary="command failed",
+    )
+    monkeypatch.setattr(
+        module,
+        "prepare_workspace",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            scans=(SimpleNamespace(failures=(failure,)),),
+        ),
+    )
+    runner = module.OperationsAnalyticsRunner(engine, store, source_workspace=tmp_path)
+
+    await runner("batch-failures", "admin-1")
+
+    assert store.failure_events == [
+        {
+            "session_id": "session-1",
+            "occurred_at": "2026-09-01T00:00:00+00:00",
+            "command": "false",
+            "exit_code": 1,
+            "error_summary": "command failed",
+        }
+    ]

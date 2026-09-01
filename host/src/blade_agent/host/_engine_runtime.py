@@ -607,6 +607,27 @@ class EngineRuntimeMixin:
             ),
         )
 
+    def create_temporary_sandbox_provider(self, root: Path, session_id: str) -> DockerSandboxProvider:
+        """Create a clean, non-persistent provider for one bounded background run."""
+        return DockerSandboxProvider(
+            Path(root),
+            skills_root=self._sandbox_skills_root,
+            builtin_skills_source_root=self._sandbox_builtin_skills_root,
+            image=self._config.sandbox_image,
+            event_handler=self._event_handler,
+            session_id=session_id,
+            config=build_sandbox_config(
+                self._config,
+                limits=self._sandbox_limits,
+                network_env=getattr(self._network_monitor, "startup", self._network_monitor.current),
+            ),
+            is_persistent=False,
+            # The provider's normal workspace mount exposes the prepared batch;
+            # do not add an extra mount here because fallback deployments mount
+            # the workspace parent and Docker rejects overlapping sources.
+            extra_app_mounts=None,
+        )
+
     def _try_create_daemon_provider(self, session: Any, session_id: str) -> SandboxProvider | None:
         """按 session_runtime 表的绑定记录创建 DaemonSandboxProvider。"""
         daemon_registry = getattr(self, "_daemon_registry", None)

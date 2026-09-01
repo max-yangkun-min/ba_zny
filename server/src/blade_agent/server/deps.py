@@ -50,6 +50,7 @@ from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
 from .operations_analytics_scheduler import OperationsAnalyticsScheduler
+from .operations_analytics_runner import OperationsAnalyticsRunner
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
 from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
@@ -550,6 +551,10 @@ def init_deps(
     operations_store = OperationsAnalyticsStore(workspace / ".sessions.db")
     _operations_analytics_scheduler = OperationsAnalyticsScheduler(
         operations_store,
+        runner=OperationsAnalyticsRunner(engine, operations_store),
+        analyst_user_id_resolver=lambda _trigger_type: (
+            str(admins[0]["user_id"]) if (admins := user_db.list_admins()) else None
+        ),
         ba_version=server_version(),
         sandbox_version=_sandbox_image_tag(config.sandbox_image),
         session_selector=lambda trigger, since: operations_store.select_session_ids(

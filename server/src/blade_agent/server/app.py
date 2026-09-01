@@ -393,6 +393,37 @@ async def _run_startup_agent_board_recovery() -> None:
         logger.warning("agent board recovery failed (non-fatal)", exc_info=True)
 
 
+async def _run_startup_operations_analytics_session_cleanup() -> None:
+    """Remove headless analysis sessions left by a process interruption."""
+    try:
+        engine = get_engine()
+        manager = engine.session_manager
+        stale = [
+            info
+            for info in manager.index.list_all()
+            if info.is_headless and info.id.startswith("ops-analytics-")
+        ]
+        for info in stale:
+            try:
+                await engine.delete_session_async(info.id)
+            except Exception:  # noqa: BLE001 — one stale row must not block startup
+                logger.warning(
+                    "startup operations analytics session cleanup failed: %s",
+                    info.id,
+                    exc_info=True,
+                )
+        if stale:
+            logger.info(
+                "startup operations analytics session cleanup finished: removed=%d",
+                len(stale),
+            )
+    except Exception:
+        logger.warning(
+            "startup operations analytics session cleanup failed (non-fatal)",
+            exc_info=True,
+        )
+
+
 async def _run_analytics_cleanup(interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS) -> None:
     import asyncio
 
@@ -723,6 +754,9 @@ def create_app(
         startup_agent_board_recovery_task = asyncio.create_task(
             _run_startup_agent_board_recovery()
         )
+        startup_operations_analytics_session_cleanup_task = asyncio.create_task(
+            _run_startup_operations_analytics_session_cleanup()
+        )
         scheduler = get_scheduler()
         scheduler_task = asyncio.create_task(scheduler.run())
         operations_analytics_scheduler = get_operations_analytics_scheduler()
@@ -766,6 +800,7 @@ def create_app(
             # Prevent startup recovery from registering a new chat while the
             # ordinary chat registry is being drained.
             await _cancel_and_await(startup_agent_board_recovery_task)
+            await _cancel_and_await(startup_operations_analytics_session_cleanup_task)
             await _shutdown_active_chats(engine)
             await _cancel_and_await(startup_search_reconciliation_task)
             await search_index_runtime.stop()

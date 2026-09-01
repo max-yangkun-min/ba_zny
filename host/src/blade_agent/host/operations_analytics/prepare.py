@@ -568,7 +568,13 @@ def _write_overview(
     (output / "整体情况.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def prepare_workspace(source_workspace: Path, output_workspace: Path, *, labels: Iterable[Mapping[str, Any]] = ()) -> PreparationResult:
+def prepare_workspace(
+    source_workspace: Path,
+    output_workspace: Path,
+    *,
+    labels: Iterable[Mapping[str, Any]] = (),
+    session_ids: Iterable[str] | None = None,
+) -> PreparationResult:
     """Filter sessions and write a complete, human-readable analysis workspace."""
     source_workspace = Path(source_workspace).resolve()
     output_workspace = Path(output_workspace).resolve()
@@ -582,12 +588,14 @@ def prepare_workspace(source_workspace: Path, output_workspace: Path, *, labels:
     stats_dir.mkdir(exist_ok=True)
     label_payload = list(labels)
     (output_workspace / "已有标签.yaml").write_text(yaml.safe_dump(label_payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    allowed = {str(item) for item in session_ids} if session_ids is not None else None
     candidates = [
         path
         for path in source_workspace.iterdir()
         if path.is_dir()
         and not path.name.startswith(".")
         and path.resolve() != output_workspace
+        and (allowed is None or path.name in allowed)
     ]
     scans: list[SessionScan] = []
     skipped_legacy: list[str] = []

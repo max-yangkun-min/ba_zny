@@ -307,7 +307,7 @@ class DockerContainerCreateMixin:
             "labels": {
                 LABEL_TYPE: sandbox_type,
                 LABEL_LAST_ACTIVE: str(time.time()),
-                LABEL_PERSISTENT: "true",
+                LABEL_PERSISTENT: "true" if self._is_persistent else "false",
                 LABEL_USER_ID: self._user_id or "",
             },
             "command": "sleep infinity",

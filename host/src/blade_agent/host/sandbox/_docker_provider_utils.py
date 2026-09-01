@@ -63,9 +63,11 @@ def build_provider_container_name(
     session_id: str,
     sandbox_type: str,
 ) -> str:
-    del is_persistent, session_id
-    assert user_id is not None
-    return _build_persistent_container_name(user_id, sandbox_type)
+    if is_persistent:
+        assert user_id is not None
+        return _build_persistent_container_name(user_id, sandbox_type)
+    token = hashlib.sha256((session_id or "temporary").encode("utf-8")).hexdigest()[:20]
+    return f"blade-temp-{token}-{sandbox_type}"
 
 
 def collect_provider_env(config: Any) -> dict[str, str]:

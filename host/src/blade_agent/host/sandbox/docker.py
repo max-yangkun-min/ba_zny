@@ -318,10 +318,11 @@ class DockerSandboxProvider(
         # construct the provider directly.
         self._user_id = user_id or f"session-{self._session_id}"
         self._git_user_name = git_user_name
-        # ``is_persistent`` is retained as a temporary internal compatibility
-        # attribute while callers migrate; all containers now use one durable
-        # per-user lifecycle.
-        self._is_persistent = True
+        # Temporary callers (for example operations analytics) explicitly opt
+        # out of the durable per-user container lifecycle.  Keep the flag on
+        # the provider so the normal create/stop paths apply the matching
+        # resource limits, names and cleanup semantics.
+        self._is_persistent = bool(is_persistent)
         self._port_bindings = normalize_port_bindings(port_bindings)
         self._browser_auth_resolver = browser_auth_resolver
         self._session_version_recorder = session_version_recorder

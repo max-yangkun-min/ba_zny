@@ -68,6 +68,7 @@ appmirrord/dist/**
 **/tests/**
 *.md
 !README.md
+!docs/specs/260901-operations-analytics/analyst-prompt.txt
 !mess_mode/README.md
 !builtin/clis/blade-cli/internal/cmd/skill_header.md
 !builtin/**/*.md

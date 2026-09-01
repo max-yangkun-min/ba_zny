@@ -32,6 +32,7 @@ class OperationsAnalyticsScheduler:
         owner: str | None = None,
         runner: Callable[[str, str], Awaitable[None] | None] | None = None,
         session_selector: Callable[[str, datetime | None], list[str]] | None = None,
+        analyst_user_id_resolver: Callable[[str], str | None] | None = None,
         ba_version: str | None = None,
         sandbox_version: str | None = None,
         tick_seconds: float = TICK_SECONDS,
@@ -40,13 +41,21 @@ class OperationsAnalyticsScheduler:
         self.owner = owner or f"{socket.gethostname()}:{id(self)}"
         self.runner = runner
         self.session_selector = session_selector
+        self.analyst_user_id_resolver = analyst_user_id_resolver
         self.ba_version = ba_version
         self.sandbox_version = sandbox_version
         self.tick_seconds = tick_seconds
         self._stop = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
+        self._analyst_user_ids: dict[str, str] = {}
 
-    async def trigger(self, trigger_type: str = "manual", *, now: datetime | None = None) -> str | None:
+    async def trigger(
+        self,
+        trigger_type: str = "manual",
+        *,
+        now: datetime | None = None,
+        actor_user_id: str | None = None,
+    ) -> str | None:
         batch = self.store.acquire_batch(
             trigger_type,
             self.owner,
@@ -57,6 +66,13 @@ class OperationsAnalyticsScheduler:
         if batch is None:
             return None
         batch_id = str(batch.id)
+        analyst_user_id = actor_user_id
+        if analyst_user_id is None and self.analyst_user_id_resolver is not None:
+            analyst_user_id = self.analyst_user_id_resolver(trigger_type)
+        if analyst_user_id is not None or self.analyst_user_id_resolver is not None:
+            # Preserve an explicit empty value so the runner can fail closed
+            # instead of accidentally using the lease owner as a user id.
+            self._analyst_user_ids[batch_id] = analyst_user_id or ""
         # Daily selection is based on the previous successful batch's start,
         # then applies the five-minute stability window. Manual runs pass None.
         since = None
@@ -85,7 +101,9 @@ class OperationsAnalyticsScheduler:
         heartbeat = asyncio.create_task(self._heartbeat_loop(batch_id, parent), name=f"ops-analytics-heartbeat:{batch_id}")
         try:
             if self.runner is not None:
-                result = self.runner(batch_id, self.owner)
+                # The runner's second argument is the authenticated identity
+                # for the analyst session, not the scheduler lease owner.
+                result = self.runner(batch_id, self._analyst_user_ids.get(batch_id, self.owner))
                 if inspect.isawaitable(result):
                     await result
                 self.store.release_lease(batch_id, self.owner, status="completed")
@@ -98,6 +116,7 @@ class OperationsAnalyticsScheduler:
             logger.exception("operations analytics batch failed: %s", batch_id)
             self.store.release_lease(batch_id, self.owner, status="failed", error=str(exc))
         finally:
+            self._analyst_user_ids.pop(batch_id, None)
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
 
