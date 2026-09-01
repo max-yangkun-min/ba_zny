@@ -157,7 +157,7 @@ function toProject(raw: unknown): AppDevProject | null {
   const status = toText(item.status)
   return {
     id,
-    name: toText(item.name) || `项目 ${id}`,
+    name: toText(item.name) || "未命名项目",
     description: toText(item.description),
     workspace_path: toText(item.workspace_path),
     status: status === "running" || status === "stopped" ? status : "pending",

@@ -23,6 +23,10 @@ interface CreateSessionResponse {
   session_id: string
 }
 
+interface CreateProjectResponse {
+  initialization_session_id: string
+}
+
 export interface CreateSessionParams {
   text: string
   attachments: HomeAttachment[]
@@ -107,15 +111,26 @@ export function useCreateSession() {
       try {
         let sessionId: string
         let sessionPath: string
+        let bootstrapStarted = false
 
         if (isAppDevMode) {
-          const result = await sessionsApi.createSessionWithRequest({
-            intent,
-            solution_id: "app-dev",
-            model,
-            enable_thinking: thinkingEnabled,
+          const finalText = renderScenarioPrompt(selectedScenario, text)
+          const form = new FormData()
+          form.set("description", "")
+          form.set("original_requirement", finalText)
+          form.set("initial_mode", mode)
+          if (reasoningLevel) form.set("reasoning_level", reasoningLevel)
+          form.set("model", model || "")
+          if (thinkingEnabled !== undefined) form.set("enable_thinking", String(thinkingEnabled))
+          for (const kbId of kbIds ?? []) form.append("knowledge_base_ids", String(kbId))
+          for (const attachment of attachments) form.append("files", attachment.file, attachment.name)
+          const response = await apiFetch<CreateProjectResponse>("/api/agent-board/projects", {
+            method: "POST",
+            body: form,
           })
-          sessionId = result.session_id
+          if (attachments.length > 0) onUploadProgress?.(100)
+          sessionId = response.initialization_session_id
+          bootstrapStarted = true
           sessionPath = `/sol/app-dev/sess/${sessionId}`
           const now = new Date().toISOString()
           registerCreatedSession(
@@ -157,7 +172,7 @@ export function useCreateSession() {
 
         let uploadedFilePaths = new Map<string, string>()
 
-        if (attachments.length > 0) {
+        if (!bootstrapStarted && attachments.length > 0) {
           const result = await uploadFiles(
             sessionId,
             ".",
@@ -206,6 +221,7 @@ export function useCreateSession() {
         setMode(sessionId, mode)
         await destinationRouteReady
         navigate(sessionPath)
+        if (bootstrapStarted) return
         getSocket().send(sessionId, message, mode, undefined, {
           model: model || undefined,
           thinkingOverride: thinkingEnabled,

@@ -312,11 +312,11 @@ async def test_early_session_title_failure_is_isolated(
 
 
 @pytest.mark.asyncio
-async def test_ai_session_title_renames_linked_unnamed_project(
+async def test_ai_session_title_does_not_rename_linked_project(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     emitted: list[tuple[str, dict[str, object], str | None]] = []
-    project = SimpleNamespace(id=42, user_id="user-1", name="未命名")
+    project = SimpleNamespace(id=42, user_id="user-1", name="")
 
     class Store:
         def get_by_session(self, session_id: str):
@@ -331,9 +331,7 @@ async def test_ai_session_title_renames_linked_unnamed_project(
             expected_name: str,
             name: str,
         ):
-            assert (project_id, user_id, name) == (42, "user-1", "合同审核系统")
-            assert expected_name == "未命名"
-            return SimpleNamespace(**{**vars(project), "name": name})
+            raise AssertionError("session title must not rename project")
 
     class Engine(_FakeEngine):
         async def finalize_pending_session_title(self, session_id: str, pending):
@@ -367,8 +365,6 @@ async def test_ai_session_title_renames_linked_unnamed_project(
     expected = {
         "session_id": "session01",
         "intent": "合同审核系统",
-        "project_id": 42,
-        "project_name": "合同审核系统",
     }
     assert emitted == [
         ("session:updated", expected, "session01"),

@@ -26,9 +26,9 @@ from blade_agent.server.bridge import (
     status_room,
 )
 from blade_agent.server.deps import (
-    get_agent_board_store_optional,
     get_runtime_env_store,
     get_daemon_registry,
+    get_agent_board_store_optional,
     get_session_runtime_index,
     resolve_session_model,
     validate_model_selection,
@@ -48,7 +48,6 @@ from blade_agent.server.routes.app_cli import (
     take_app_cli_generation,
     write_app_context,
 )
-from blade_agent.server.routes._agent_board_bootstrap import rename_unnamed_project
 from blade_agent.server.knowledge_context import build_knowledge_turn_note
 from blade_agent.server.socket_schemas import ChatSend
 from blade_agent.server import socketio_handlers
@@ -111,17 +110,9 @@ async def _broadcast_session_intent_updated(
         "intent": new_intent,
     }
     store = get_agent_board_store_optional()
-    if store is not None:
-        project = store.get_by_session(session_id)
-        if project is not None:
-            renamed_project = rename_unnamed_project(store, project, new_intent)
-            if renamed_project is not None:
-                intent_payload.update(
-                    {
-                        "project_id": project.id,
-                        "project_name": renamed_project.name,
-                    }
-                )
+    project = store.get_by_session(session_id) if store else None
+    if project is not None and project.name:
+        intent_payload.update({"project_id": project.id, "project_name": project.name})
     await sio.emit("session:updated", intent_payload, room=session_id)
     await sio.emit(
         "session:updated",
@@ -146,6 +137,10 @@ async def _finalize_post_chat_followup(
     try:
         new_intent = await engine.finalize_pending_session_title(session_id, pending)
         if not isinstance(new_intent, str) or not new_intent.strip():
+            store = get_agent_board_store_optional()
+            project = store.get_by_session(session_id) if store else None
+            if project is not None and project.name:
+                await sio.emit("session:updated", {"session_id": session_id, "project_id": project.id, "project_name": project.name}, room=session_id)
             return
         await _broadcast_session_intent_updated(sio, engine, session_id, new_intent)
     except Exception:

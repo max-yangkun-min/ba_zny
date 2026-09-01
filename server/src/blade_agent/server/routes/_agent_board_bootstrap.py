@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -23,6 +24,7 @@ from ..deps import (
     get_socketio_server,
 )
 from ._agent_board_messages import ProjectBootstrapOrigin, build_project_initial_message
+from ..knowledge_context import build_knowledge_turn_note
 
 logger = logging.getLogger(__name__)
 UNNAMED_TITLE = "未命名"
@@ -37,7 +39,7 @@ def rename_unnamed_project(
     return store.update_name_if_matches(
         project.id,
         project.user_id,
-        expected_name=UNNAMED_TITLE,
+        expected_name="",
         name=generated_title,
     )
 
@@ -68,6 +70,10 @@ async def start_project_bootstrap(
     git_url: str = "",
     template_name: str = "",
     original_requirement: str = "",
+    initial_mode: str = "executing",
+    knowledge_base_ids: list[int] | None = None,
+    reasoning_level: str | None = None,
+    registry_token: str | None = None,
 ) -> str:
     engine = get_engine()
     store = get_agent_board_store()
@@ -126,12 +132,22 @@ async def start_project_bootstrap(
     bridge = create_socket_bridge(sio, engine, session_id)
     async def _run_bootstrap() -> None:
         try:
-            await engine.chat(
-                session_id,
-                message,
-                headless=False,
-                event_handler=bridge,
-            )
+            if initial_mode != "executing":
+                await engine.switch_mode(session_id, initial_mode, event_handler=bridge)
+            bootstrap_message = message
+            if knowledge_base_ids:
+                bootstrap_message = await build_knowledge_turn_note(
+                    kb_ids=knowledge_base_ids, message=message, registry_token=registry_token
+                ) + "\n" + message
+            kb_scope = engine.scoped_knowledge_bases(session_id, knowledge_base_ids) if knowledge_base_ids else contextlib.nullcontext()
+            token_scope = engine._scoped_registry_token(session_id, registry_token) if registry_token else contextlib.nullcontext()
+            with kb_scope, token_scope:
+                await engine.chat(
+                    session_id, bootstrap_message, display_message=message,
+                    headless=False, event_handler=bridge,
+                    reasoning_level_override=reasoning_level,
+                    registry_token=registry_token,
+                )
             try:
                 pending_title = engine.take_pending_session_title(session_id)
                 generated_title = await engine.finalize_pending_session_title(
@@ -142,16 +158,12 @@ async def start_project_bootstrap(
                         "session_id": session_id,
                         "intent": generated_title,
                     }
-                    renamed_project = rename_unnamed_project(
-                        store,
-                        project,
-                        generated_title,
-                    )
-                    if renamed_project is not None:
+                    current_project = store.get_by_session(session_id)
+                    if current_project is not None and current_project.name:
                         intent_payload.update(
                             {
-                                "project_id": project.id,
-                                "project_name": renamed_project.name,
+                                "project_id": current_project.id,
+                                "project_name": current_project.name,
                             }
                         )
                     await sio.emit(

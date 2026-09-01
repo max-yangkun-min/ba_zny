@@ -95,7 +95,7 @@ def test_project_creation_upload_rejects_reserved_directory() -> None:
 
 
 def test_ai_title_does_not_overwrite_manual_project_rename() -> None:
-    project = _project(name="未命名")
+    project = _project(name="")
 
     class Store:
         def update_name_if_matches(
@@ -106,7 +106,7 @@ def test_ai_title_does_not_overwrite_manual_project_rename() -> None:
             expected_name: str,
             name: str,
         ) -> None:
-            assert expected_name == "未命名"
+            assert expected_name == ""
             assert name == "AI 生成名称"
             return None
 
@@ -244,6 +244,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
         origin: ProjectBootstrapOrigin = ProjectBootstrapOrigin.NEW,
         template_name: str = "",
         original_requirement: str = "",
+        **_kwargs: object,
     ) -> str:
         del (
             has_include,
@@ -286,7 +287,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
     ).read_text() == "# 需求\n"
     assert bootstrap_uploads == ["docs/需求说明.md"]
     assert bootstrap_origins == [ProjectBootstrapOrigin.NEW]
-    assert response.json()["name"] == "未命名"
+    assert response.json()["name"] == ""
     assert response.json()["workspace_path"] == "/root/projects/project-internal-id"
 
 
@@ -416,7 +417,7 @@ def test_create_project_route_passes_composer_model_to_bootstrap(
     )
 
     assert response.status_code == 200
-    assert response.json()["name"] == "未命名"
+    assert response.json()["name"] == ""
     assert response.json()["initialization_session_id"] == "bootstrap-session"
     assert bootstrap_options == [("factory-model", True)]
 
@@ -703,7 +704,6 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
 
         async def chat(self, _session_id: str, message: str, **_kwargs: object) -> None:
             assert (project_root / "docs" / "需求说明.md").read_text() == "# 需求\n"
-            assert "display_message" not in _kwargs
             chat_messages.append(message)
 
         def take_pending_session_title(self, session_id: str) -> dict[str, str]:
@@ -718,6 +718,8 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
             return "上传资料管理应用"
 
     class FakeStore:
+        def get_by_session(self, _session_id: str):
+            return _project(name="")
         def add_session(self, **_kwargs: object) -> None:
             return None
 
@@ -729,9 +731,7 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
             expected_name: str,
             name: str,
         ) -> AgentBoardProject:
-            assert expected_name == "未命名"
-            renamed_projects.append((project_id, user_id, name))
-            return _project(name=name)
+            raise AssertionError("session title must not rename project")
 
     class FakeSocket:
         async def emit(self, event: str, payload: object, **_kwargs: object) -> None:
@@ -758,7 +758,7 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
     )
 
     session_id = await agent_board_routes._start_project_bootstrap(
-        _project(name="未命名"),
+        _project(name=""),
         "u1",
         uploaded_files=["docs/需求说明.md"],
         runtime=ProjectRuntime(
@@ -770,19 +770,15 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
     await background_sessions[session_id]
     assert "./docs/需求说明.md" in chat_messages[0]
     assert created_intents == [""]
-    assert renamed_projects == [(42, "u1", "上传资料管理应用")]
+    assert renamed_projects == []
     assert emitted_updates == [
         {
             "session_id": "bootstrap-session",
             "intent": "上传资料管理应用",
-            "project_id": 42,
-            "project_name": "上传资料管理应用",
         },
         {
             "session_id": "bootstrap-session",
             "intent": "上传资料管理应用",
-            "project_id": 42,
-            "project_name": "上传资料管理应用",
         },
     ]
 
