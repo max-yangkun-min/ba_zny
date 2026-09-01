@@ -1,4 +1,4 @@
-"""运营分析第一层：筛选会话并准备供分析智能体阅读的材料。"""
+"""运营分析能力：准备会话材料并持久化分析结果。"""
 
 from .prepare import (
     CommandStat,
@@ -9,6 +9,7 @@ from .prepare import (
     prepare_workspace,
     scan_session,
 )
+from .store import OperationsAnalyticsStore, ParsedAnalysis, parse_analysis_yaml
 
 __all__ = [
     "CommandStat",
@@ -18,4 +19,7 @@ __all__ = [
     "extract_command_names",
     "prepare_workspace",
     "scan_session",
+    "OperationsAnalyticsStore",
+    "ParsedAnalysis",
+    "parse_analysis_yaml",
 ]

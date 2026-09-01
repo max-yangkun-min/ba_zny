@@ -333,17 +333,14 @@ class SessionIndex:
         return self.get(session_id)
 
     def update_sandbox_version(self, session_id: str, sandbox_version: str) -> None:
-        """Refresh the recorded tag after Docker selects or reuses a container."""
+        """Record the tag selected by the session's first ready container."""
         value = _clean_optional(sandbox_version)
         if value is None:
             return
         with self._lock, self._sessionmaker() as s:
             s.execute(
                 sa.update(SessionRow)
-                .where(
-                    SessionRow.id == session_id,
-                    SessionRow.sandbox_version.is_(None),
-                )
+                .where(SessionRow.id == session_id)
                 .values(sandbox_version=value)
             )
             s.commit()

@@ -325,6 +325,10 @@ class DockerSandboxProvider(
         self._port_bindings = normalize_port_bindings(port_bindings)
         self._browser_auth_resolver = browser_auth_resolver
         self._session_version_recorder = session_version_recorder
+        # Record the image selected for this session's first container-ready
+        # event only. Later ensure/rebuild calls belong to the runtime-version
+        # lifecycle and must not rewrite the creation-time session snapshot.
+        self._session_version_recorded = False
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
         # 容器池
@@ -789,7 +793,7 @@ class DockerSandboxProvider(
 
     def _record_session_container_version(self, container: Any) -> None:
         recorder = self._session_version_recorder
-        if recorder is None:
+        if recorder is None or self._session_version_recorded:
             return
         try:
             image = ((getattr(container, "attrs", {}) or {}).get("Config") or {}).get(
@@ -798,6 +802,7 @@ class DockerSandboxProvider(
             tag = _image_tag(str(image)) if image else None
             if tag:
                 recorder(tag)
+                self._session_version_recorded = True
         except Exception:
             logger.debug("记录沙盒镜像版本失败", exc_info=True)
 

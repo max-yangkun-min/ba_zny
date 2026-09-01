@@ -17,6 +17,7 @@ import httpx
 from fastapi import HTTPException, Request
 
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host._engine_session_create import _sandbox_image_tag
 from blade_agent.host._engine_helpers import build_sandbox_config
 from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.db import get_host_id
@@ -48,6 +49,8 @@ from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
+from .operations_analytics_scheduler import OperationsAnalyticsScheduler
+from blade_agent.host.operations_analytics import OperationsAnalyticsStore
 from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
 from .session_service_routes import (
@@ -86,6 +89,7 @@ _session_runtime_index: SessionRuntimeIndex | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
 _scheduler: SchedulerService | None = None
+_operations_analytics_scheduler: OperationsAnalyticsScheduler | None = None
 _sandbox_port_pool: SandboxPortPool | None = None
 _publish_service: PublishService | None = None
 _analytics_store: AnalyticsStore | None = None
@@ -334,7 +338,7 @@ def init_deps(
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
     global _daemon_store, _daemon_registry, _session_runtime_index
     global _session_computer_store, _computer_transfer_store
-    global _scheduled_task_store, _scheduler
+    global _scheduled_task_store, _scheduler, _operations_analytics_scheduler
     global _sandbox_port_pool, _publish_service, _analytics_store
     global _agent_biz_role_store
     global _agent_platform_service
@@ -543,6 +547,15 @@ def init_deps(
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
     _sandbox_port_pool = SandboxPortPool(workspace / ".sessions.db")
     _analytics_store = AnalyticsStore(workspace / ".sessions.db")
+    operations_store = OperationsAnalyticsStore(workspace / ".sessions.db")
+    _operations_analytics_scheduler = OperationsAnalyticsScheduler(
+        operations_store,
+        ba_version=server_version(),
+        sandbox_version=_sandbox_image_tag(config.sandbox_image),
+        session_selector=lambda trigger, since: operations_store.select_session_ids(
+            trigger_type=trigger, since=since
+        ),
+    )
     try:
         removed_analytics_events = _analytics_store.cleanup_expired()
         if removed_analytics_events:
@@ -1287,6 +1300,11 @@ def get_scheduled_task_store() -> ScheduledTaskStore:
 def get_scheduler() -> SchedulerService:
     assert _scheduler is not None, "SchedulerService not initialized"
     return _scheduler
+
+
+def get_operations_analytics_scheduler() -> OperationsAnalyticsScheduler:
+    assert _operations_analytics_scheduler is not None, "OperationsAnalyticsScheduler not initialized"
+    return _operations_analytics_scheduler
 
 
 def get_payload_log_store() -> PayloadLogStore:

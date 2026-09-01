@@ -823,3 +823,108 @@ class AppAnalyticsEvent(Base):
     visitor_hash = sa.Column(sa.Text, nullable=False)
     occurred_at = sa.Column(sa.Text, nullable=False)
     received_at = sa.Column(sa.Text, nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# Operations analytics (rebuildable projection)
+# ---------------------------------------------------------------------------
+
+
+class OpsBatch(Base):
+    __tablename__ = "ops_batch"
+    __table_args__ = (
+        sa.UniqueConstraint("lease_key", name="uq_ops_batch_lease_key"),
+        sa.Index("idx_ops_batch_status_started", "status", "started_at"),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    trigger_type = sa.Column(sa.Text, nullable=False)
+    started_at = sa.Column(sa.Text, nullable=False)
+    finished_at = sa.Column(sa.Text, nullable=True)
+    session_count = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    status = sa.Column(sa.Text, nullable=False, server_default="running")
+    error = sa.Column(sa.Text, nullable=True)
+    ba_version = sa.Column(sa.Text, nullable=True)
+    sandbox_version = sa.Column(sa.Text, nullable=True)
+    owner = sa.Column(sa.Text, nullable=False)
+    heartbeat_at = sa.Column(sa.Text, nullable=False)
+    lease_expires_at = sa.Column(sa.Text, nullable=False)
+    # A single non-null value is the database-enforced active lease.
+    lease_key = sa.Column(sa.Text, nullable=True)
+    result_yaml = sa.Column(sa.Text, nullable=True)
+    parse_error = sa.Column(sa.Text, nullable=True)
+
+
+class OpsSessionAnalysis(Base):
+    __tablename__ = "ops_session_analysis"
+    __table_args__ = (sa.PrimaryKeyConstraint("batch_id", "session_id"),)
+
+    batch_id = sa.Column(sa.Text, sa.ForeignKey("ops_batch.id", ondelete="CASCADE"), nullable=False)
+    session_id = sa.Column(sa.Text, nullable=False)
+    task_labels_json = sa.Column(sa.Text, nullable=False, server_default="[]")
+    capabilities_json = sa.Column(sa.Text, nullable=False, server_default="[]")
+    detour = sa.Column(sa.Boolean, nullable=True)
+    stuck_at = sa.Column(sa.Text, nullable=True)
+    inspected = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    issue_fields_json = sa.Column(sa.Text, nullable=False, server_default="{}")
+
+
+class OpsTag(Base):
+    __tablename__ = "ops_tag"
+    __table_args__ = (sa.UniqueConstraint("name", name="uq_ops_tag_name"),)
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    name = sa.Column(sa.Text, nullable=False)
+    type = sa.Column(sa.Text, nullable=False)
+    description = sa.Column(sa.Text, nullable=False, server_default="")
+    source = sa.Column(sa.Text, nullable=False, server_default="agent")
+
+
+class OpsSessionTag(Base):
+    __tablename__ = "ops_session_tag"
+    __table_args__ = (sa.PrimaryKeyConstraint("batch_id", "session_id", "tag_id"),)
+
+    batch_id = sa.Column(sa.Text, sa.ForeignKey("ops_batch.id", ondelete="CASCADE"), nullable=False)
+    session_id = sa.Column(sa.Text, nullable=False)
+    tag_id = sa.Column(sa.Integer, sa.ForeignKey("ops_tag.id", ondelete="CASCADE"), nullable=False)
+
+
+class OpsIssue(Base):
+    __tablename__ = "ops_issue"
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    batch_id = sa.Column(sa.Text, sa.ForeignKey("ops_batch.id", ondelete="CASCADE"), nullable=False)
+    tag_id = sa.Column(sa.Integer, sa.ForeignKey("ops_tag.id", ondelete="SET NULL"), nullable=True)
+    description = sa.Column(sa.Text, nullable=False, server_default="")
+    root_cause = sa.Column(sa.Text, nullable=False, server_default="")
+    verification = sa.Column(sa.Text, nullable=False, server_default="")
+    impact_count = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+
+
+class OpsIssueSession(Base):
+    __tablename__ = "ops_issue_session"
+    __table_args__ = (sa.PrimaryKeyConstraint("issue_id", "session_id"),)
+
+    issue_id = sa.Column(sa.Integer, sa.ForeignKey("ops_issue.id", ondelete="CASCADE"), nullable=False)
+    session_id = sa.Column(sa.Text, nullable=False)
+
+
+class OpsFailureEvent(Base):
+    __tablename__ = "ops_failure_event"
+    __table_args__ = (sa.Index("idx_ops_failure_event_batch_session", "batch_id", "session_id"),)
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    batch_id = sa.Column(sa.Text, sa.ForeignKey("ops_batch.id", ondelete="CASCADE"), nullable=False)
+    session_id = sa.Column(sa.Text, nullable=False)
+    occurred_at = sa.Column(sa.Text, nullable=True)
+    command = sa.Column(sa.Text, nullable=False, server_default="")
+    exit_code = sa.Column(sa.Integer, nullable=True)
+    error_summary = sa.Column(sa.Text, nullable=False, server_default="")
+
+
+class OpsSettings(Base):
+    __tablename__ = "ops_settings"
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    auto_enabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    run_at_utc = sa.Column(sa.Text, nullable=False, server_default="19:00")

@@ -56,6 +56,7 @@ from .deps import (
     get_publish_service,
     get_analytics_store,
     get_scheduler,
+    get_operations_analytics_scheduler,
     get_search_index_runtime,
     get_session_service_route_store,
     set_socketio_server,
@@ -724,6 +725,10 @@ def create_app(
         )
         scheduler = get_scheduler()
         scheduler_task = asyncio.create_task(scheduler.run())
+        operations_analytics_scheduler = get_operations_analytics_scheduler()
+        operations_analytics_task = asyncio.create_task(
+            operations_analytics_scheduler.run(), name="operations-analytics-scheduler"
+        )
         payload_cleanup_task = asyncio.create_task(
             cleanup_loop(
                 get_payload_log_store(),
@@ -833,6 +838,12 @@ def create_app(
             scheduler_task.cancel()
             try:
                 await scheduler_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            await operations_analytics_scheduler.shutdown()
+            operations_analytics_task.cancel()
+            try:
+                await operations_analytics_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             flush_task.cancel()
