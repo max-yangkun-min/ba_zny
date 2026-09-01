@@ -7,6 +7,87 @@
     <link rel="icon" type="image/png" href="/images/scenes/assistant.png" />
     <link rel="preload" href="%BASE_URL%config.json" as="fetch" crossorigin="anonymous" />
     <title>Blade Agent</title>
+    <!-- 埋点引导。tracker 全平台只有 blade-os 一份(GET /t.js),这段只负责找到它:
+         地址取自本服务 config.json 的服务表,**只认部署下发的表,不认 URL 参数**——
+         让参数决定往页面里插哪个 <script src>,等于把任意代码执行权交给一条链接。
+         查不到 services.os = 这个部署没开埋点,于是什么都不发生。
+
+         两个坑,都跟本仓库既有的 endpoints 加载器保持一致:
+         · 必须从部署根解析(%BASE_URL%)。用 document.baseURI 的话,直接打开多段路由时
+           会解析成 /当前路径/config.json,被 SPA fallback 吃掉,埋点静默失效。
+         · 必须重试。滚动重启 / 代理抖动期间 config.json 会短暂 502/503,一次失败就
+           放弃的话,这个 SPA 会话剩下的事件全丢。退避 0.5s/1.5s,覆盖一次容器重启。
+           每次尝试单独设超时:半开连接下 fetch 永远不 reject,重试推进不了,等于没重试。 -->
+    <script>
+      (function () {
+        var SERVICE = 'ba';
+        var RETRY_DELAYS_MS = [500, 1500];
+        var ATTEMPT_TIMEOUT_MS = 5000;
+
+        // 不变量:每一步都必须在有限时间内 settle(成功 / 失败 / 超时),永不悬停。
+        //
+        // 这个引导有两步——取服务表、装 t.js——而两步都能"连得上但不返回":
+        // 半开连接下 fetch 永远不 reject,script 元素既不发 load 也不发 error。
+        // 任何一步悬住,重试就推进不了,等于没重试,这个 SPA 会话的事件全丢。
+        // 所以两步都从这一个驱动过,而不是各写各的,免得将来再漏掉第三处。
+        //
+        // start(done) 发起一次尝试,通过 done(ok) 汇报;可返回一个清理函数,失败时调用。
+        function withRetry(start) {
+          function attempt(i) {
+            var settled = false;
+            var cleanup = null;
+            function finish(ok) {
+              if (settled) return;   // 迟到的 load/error 不能再翻盘
+              settled = true;
+              clearTimeout(timer);
+              if (!ok && cleanup) cleanup();
+              if (ok || i >= RETRY_DELAYS_MS.length) return;
+              setTimeout(function () { attempt(i + 1); }, RETRY_DELAYS_MS[i]);
+            }
+            var timer = setTimeout(function () { finish(false); }, ATTEMPT_TIMEOUT_MS);
+            cleanup = start(finish) || null;
+          }
+          attempt(0);
+        }
+
+        function loadTracker(origin) {
+          withRetry(function (done) {
+            var s = document.createElement('script');
+            s.defer = true;
+            s.src = String(origin).replace(/\/+$/, '') + '/t.js';
+            s.setAttribute('data-service', SERVICE);
+            s.addEventListener('load', function () { done(true); });
+            s.addEventListener('error', function () { done(false); });
+            document.head.appendChild(s);
+            // 超时后摘掉这个半死的元素再重来。注意 remove() 只是尽力而为:script 一旦
+            // 开始加载,浏览器并不保证因此取消下载和执行,"慢但最终返回"的那份仍可能跑
+            // 起来。真正的正确性来自 t.js 自己幂等(blade-os 的 tracker.js 开头守门),
+            // 重复执行无害;这里摘掉只是不让 DOM 里堆死元素。
+            return function () { s.remove(); };
+          });
+        }
+
+        withRetry(function (done) {
+          // AbortController + setTimeout 而不是 AbortSignal.timeout():后者要 Chrome 103+,
+          // 正好卡在构建目标线上。
+          var ctrl = new AbortController();
+          fetch('%BASE_URL%config.json', { credentials: 'omit', signal: ctrl.signal })
+            .then(function (r) {
+              // 非 2xx 必须当失败,否则 503 会被当成"表是空的"直接放弃。
+              if (!r.ok) throw new Error('config.json: HTTP ' + r.status);
+              return r.json();
+            })
+            .then(function (c) {
+              var os = c && c.services && c.services.os;
+              // 表取到了但没有 os = 这个部署没开埋点,是正常状态,不是故障,不重试。
+              if (os) loadTracker(os);
+              done(true);
+            })
+            .catch(function () { done(false); });
+          return function () { ctrl.abort(); };
+        });
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
