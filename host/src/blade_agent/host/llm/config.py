@@ -379,6 +379,20 @@ class EngineConfig(BaseSettings):
             "sandbox_daemon_enabled",
         ),
     )
+    sandbox_browser_seccomp: str = Field(
+        default="unconfined",
+        description=(
+            "浏览器镜像开启时给沙盒应用的 seccomp 设置（security_opt: seccomp=<值>）。"
+            "空串=用 daemon 默认。默认 unconfined 是老 Docker+新内核代际错配下的必要绕行，"
+            "根治办法是升级宿主 Docker≥23 后改为正规 profile 路径。安全边界配置，保留可配置，"
+            "不能像登录态持久化那类产品偏好一样直接固定默认值——已经收紧过 seccomp 的部署"
+            "升级后不能被静默改回 unconfined。"
+        ),
+        validation_alias=AliasChoices(
+            "BLADE_SANDBOX_BROWSER_SECCOMP",
+            "sandbox_browser_seccomp",
+        ),
+    )
     memory_config_path: str = Field(
         default="",
         validation_alias=AliasChoices("BLADE_MEMORY_CONFIG", "memory_config_path"),
