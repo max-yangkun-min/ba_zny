@@ -60,6 +60,21 @@ def test_deployed_nginx_serves_public_config_and_disables_html_cache() -> None:
         )
 
 
+def test_deployed_nginx_preserves_engineio_transport_and_streaming() -> None:
+    for path in (CLUSTER_NGINX_CONFIG, MESS_NGINX_CONFIG):
+        config = path.read_text(encoding="utf-8")
+        assert 'map $http_upgrade $connection_upgrade {' in config
+        assert '        "" close;' in config
+
+        location_start = config.index("location ^~ /socket.io/")
+        location_end = config.index("\n        }", location_start)
+        location_block = config[location_start:location_end]
+        assert "proxy_set_header Upgrade $http_upgrade;" in location_block
+        assert "proxy_set_header Connection $connection_upgrade;" in location_block
+        assert "proxy_request_buffering off;" in location_block
+        assert "proxy_buffering off;" in location_block
+
+
 def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() -> None:
     template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
     proxy = RUNTIME_PROXY_CONFIG.read_text(encoding="utf-8")
