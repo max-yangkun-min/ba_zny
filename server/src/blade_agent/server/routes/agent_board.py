@@ -99,6 +99,7 @@ from ._project_import_export import (
 from ..auth_setup import get_auth
 from ._org_directory import (
     fetch_bo_roster,
+    provision_roster_users,
     same_org_users,
     sync_mock_org_ids,
 )
@@ -715,9 +716,8 @@ async def list_assignable_users(
     # 真实：用调用者令牌查 bo「我同组织的人」，顺手把 org 落库。
     roster = await fetch_bo_roster(auth, auth_user.token)
     if roster is not None and roster.org_id:
-        user_db.set_org_ids(
-            {**{m.id: roster.org_id for m in roster.items}, user_id: roster.org_id}
-        )
+        # 补建本地身份，否则这里列得出来的人，加成员时会因为本地无行报「用户不存在」。
+        provision_roster_users(user_db, roster, caller_id=user_id)
         return [
             {
                 "id": m.id,
@@ -767,12 +767,21 @@ async def list_members(
 async def add_member(
     project_id: int,
     req: AddMemberRequest,
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
+    user_id = auth_user.user_id
     _get_project_or_404(project_id, user_id)  # any member may add (全员平权)
     user_db = get_user_db()
     if user_db.get_by_id(req.user_id) is None:
-        raise HTTPException(404, "用户不存在")
+        # 本地没有这个人：真实模式下多半是同事在 bo 组织里、但还没登录过 blade-agent。
+        # 这时候不能直接判「用户不存在」——assignable-users 正是按 bo 花名册列的人。
+        # 重新拉一次花名册补建，让这个入口不依赖前端先调过 assignable-users。
+        auth = get_auth()
+        if not auth.config.oauth.mock:
+            roster = await fetch_bo_roster(auth, auth_user.token)
+            provision_roster_users(user_db, roster, caller_id=user_id)
+        if user_db.get_by_id(req.user_id) is None:
+            raise HTTPException(404, "用户不存在")
     if req.user_id not in _valid_member_ids([req.user_id], user_id):
         raise HTTPException(403, "只能添加同组织成员")
     store = get_agent_board_store()
