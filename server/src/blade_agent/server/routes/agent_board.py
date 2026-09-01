@@ -708,20 +708,15 @@ class UpdateProjectRequest(BaseModel):
 async def list_projects(user_id: str = Depends(get_current_user_id)):
     store = get_agent_board_store()
     user_db = get_user_db()
-    name_cache: dict[str, tuple[str | None, str | None]] = {}
-
-    def names(uid: str) -> tuple[str | None, str | None]:
-        if uid not in name_cache:
-            u = user_db.get_by_id(uid)
-            name_cache[uid] = (u.username, u.display_name) if u else (None, None)
-        return name_cache[uid]
+    projects = store.list_for_member(user_id)
+    users_by_id = user_db.get_by_ids({project.user_id for project in projects})
 
     result = []
-    for project in store.list_for_member(user_id):
+    for project in projects:
         data = asdict(project)
-        username, display_name = names(project.user_id)
-        data["owner_username"] = username
-        data["owner_display_name"] = display_name
+        owner = users_by_id.get(project.user_id)
+        data["owner_username"] = owner.username if owner else None
+        data["owner_display_name"] = owner.display_name if owner else None
         result.append(data)
     return result
 

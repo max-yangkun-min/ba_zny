@@ -735,6 +735,34 @@ class UserDB:
         with self._session() as s:
             return self._get_by_id(s, user_id)
 
+    def get_by_ids(self, user_ids: set[str] | list[str]) -> dict[str, User]:
+        """Load several users with one query, keyed by their stable IDs."""
+        ids = list(dict.fromkeys(user_ids))
+        if not ids:
+            return {}
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(
+                    AuthUser.id,
+                    AuthUser.username,
+                    AuthUser.avatar_url,
+                    AuthUser.created_at,
+                    AuthUser.display_name,
+                    AuthUser.org_id,
+                ).where(AuthUser.id.in_(ids))
+            ).all()
+        return {
+            str(row[0]): User(
+                id=row[0],
+                username=row[1],
+                avatar_url=row[2],
+                created_at=datetime.fromisoformat(row[3]),
+                display_name=row[4],
+                org_id=row[5] or "",
+            )
+            for row in rows
+        }
+
     def list_user_ids(self) -> list[str]:
         with self._session() as s:
             rows = s.execute(sa.select(AuthUser.id).order_by(AuthUser.created_at.asc())).all()
