@@ -482,7 +482,7 @@ export function SandboxLimitsPanel() {
               hint="用户电脑，跨会话保留"
               value={draft.persistent_mem_limit}
               onChange={(v) => update({ persistent_mem_limit: v })}
-              placeholder="4g"
+              placeholder="8g"
             />
             <LimitField
               label="常驻沙盒磁盘上限"

@@ -182,9 +182,9 @@ def test_persistent_create_uses_stable_name_labels_volume_and_limits(
     assert container.name == "blade-user-user-1-default"
     run_kwargs = client.containers.run_calls[0]
     assert run_kwargs["name"] == "blade-user-user-1-default"
-    assert run_kwargs["mem_limit"] == "4g"
+    assert run_kwargs["mem_limit"] == "8g"
     # 与 mem_limit 相等 = 禁用 swap，不然沙盒吃满内存会转去吃宿主 swap 把整机拖垮。
-    assert run_kwargs["memswap_limit"] == "4g"
+    assert run_kwargs["memswap_limit"] == "8g"
     assert run_kwargs["cpu_shares"] == 1024
     # 宿主 16 核 × 0.5 = 8，按封顶 4 核取 4。
     assert run_kwargs["nano_cpus"] == 4_000_000_000

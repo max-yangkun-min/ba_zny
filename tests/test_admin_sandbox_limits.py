@@ -15,7 +15,7 @@ from blade_agent.server.routes import admin_sandbox_limits
 from blade_agent.server.runtime_sandbox_limits import RuntimeSandboxLimitsStore
 
 DEFAULT_BODY = {
-    "persistent_mem_limit": "4g",
+    "persistent_mem_limit": "8g",
     "persistent_storage_size": "8G",
     "temp_mem_limit": "768m",
     "temp_storage_size": "5G",

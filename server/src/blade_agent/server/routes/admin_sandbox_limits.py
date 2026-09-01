@@ -29,7 +29,7 @@ router = APIRouter(prefix="/api/admin/sandbox-limits", tags=["admin-sandbox-limi
 
 
 class SandboxLimitsBody(BaseModel):
-    persistent_mem_limit: str = Field(description="单个持久沙盒的内存上限，如 4g")
+    persistent_mem_limit: str = Field(description="单个持久沙盒的内存上限，如 8g")
     persistent_storage_size: str = Field(description="单个持久沙盒的磁盘上限，如 8G")
     temp_mem_limit: str = Field(description="单个临时沙盒的内存上限，如 768m")
     temp_storage_size: str = Field(description="单个临时沙盒的磁盘上限，如 5G")

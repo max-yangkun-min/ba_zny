@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 RUNTIME_SANDBOX_LIMITS_KEY = "sandbox.resource_limits"
 
-# Docker 的内存/磁盘写法：一个正数加可选单位，如 4g / 768m / 8G。
+# Docker 的内存/磁盘写法：一个正数加可选单位，如 8g / 768m / 8G。
 _SIZE_PATTERN = re.compile(r"^\d+(\.\d+)?\s*[bkmgt]?$", re.IGNORECASE)
 
 #: 单沙盒 CPU 上限的可配区间。低于 1 核会让沙盒里的构建慢到不可用；高于 64 核
@@ -40,7 +40,7 @@ class SandboxLimitsError(ValueError):
 def validate_size(value: str, field_label: str) -> str:
     text = str(value).strip()
     if not _SIZE_PATTERN.match(text):
-        raise SandboxLimitsError(f"{field_label}格式不对，应形如 4g、768m、8G")
+        raise SandboxLimitsError(f"{field_label}格式不对，应形如 8g、768m、8G")
     return text
 
 

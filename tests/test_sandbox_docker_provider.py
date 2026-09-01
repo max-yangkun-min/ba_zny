@@ -2581,7 +2581,7 @@ def _limits_provider(
     tmp_path: Path,
     *,
     pids_limit: int = 2048,
-    mem_limit: str = "4g",
+    mem_limit: str = "8g",
     host_cores: int = 24,
 ) -> DockerSandboxProvider:
     provider = DockerSandboxProvider(tmp_path, session_id="s-pids", user_id="u-pids")
@@ -2605,8 +2605,8 @@ def test_persistent_limits_go_through_engine_api(tmp_path: Path) -> None:
     assert container.update_payloads == [
         {
             "url": "/containers/cid-1/update",
-            "Memory": 4 * 1024**3,
-            "MemorySwap": 4 * 1024**3,
+            "Memory": 8 * 1024**3,
+            "MemorySwap": 8 * 1024**3,
             "PidsLimit": 2048,
             "NanoCpus": 4_000_000_000,
         }
@@ -2630,7 +2630,7 @@ def test_persistent_reuse_disables_swap_on_containers_that_predate_the_limit(
     asyncio.run(provider._ensure_persistent_resource_limits(container))
 
     host_config = container.attrs["HostConfig"]
-    assert host_config["Memory"] == host_config["MemorySwap"] == 4 * 1024**3
+    assert host_config["Memory"] == host_config["MemorySwap"] == 8 * 1024**3
     assert host_config["NanoCpus"] == 4_000_000_000
 
 
@@ -2639,8 +2639,8 @@ def test_persistent_limits_skip_when_already_matching(tmp_path: Path) -> None:
     container = _FakeContainer()
     container.attrs["HostConfig"] = {
         "PidsLimit": 512,
-        "Memory": 4 * 1024**3,
-        "MemorySwap": 4 * 1024**3,
+            "Memory": 8 * 1024**3,
+            "MemorySwap": 8 * 1024**3,
         "NanoCpus": 4_000_000_000,
     }
 
