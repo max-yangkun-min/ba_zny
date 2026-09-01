@@ -415,22 +415,26 @@ class DockerBrowserdMixin:
         供 _start_browserd_process 判断这次注入的二进制是不是跟容器里已经在
         跑的那份不一样（后端镜像升级、旧持久沙盒还活着这个场景）。
         """
-        data = source.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        archive = io.BytesIO()
-        info = tarfile.TarInfo("blade-browserd")
-        info.size = len(data)
-        info.mode = 0o755
-        digest_bytes = digest.encode()
-        digest_info = tarfile.TarInfo(".blade-browserd.sha256")
-        digest_info.size = len(digest_bytes)
-        digest_info.mode = 0o644
-        with tarfile.open(fileobj=archive, mode="w") as tar:
-            tar.addfile(info, io.BytesIO(data))
-            tar.addfile(digest_info, io.BytesIO(digest_bytes))
-        archive.seek(0)
+        def build_archive() -> tuple[str, bytes]:
+            data = source.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            archive = io.BytesIO()
+            info = tarfile.TarInfo("blade-browserd")
+            info.size = len(data)
+            info.mode = 0o755
+            digest_bytes = digest.encode()
+            digest_info = tarfile.TarInfo(".blade-browserd.sha256")
+            digest_info.size = len(digest_bytes)
+            digest_info.mode = 0o644
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                tar.addfile(info, io.BytesIO(data))
+                tar.addfile(digest_info, io.BytesIO(digest_bytes))
+            archive.seek(0)
+            return digest, archive.getvalue()
+
+        digest, archive_data = await to_thread(build_archive)
         with docker_operation_source("containers.put_archive", "install_browserd"):
-            await to_thread(container.put_archive, "/usr/local/bin", archive.getvalue())
+            await to_thread(container.put_archive, "/usr/local/bin", archive_data)
         logger.info("已安装 browserd 到沙盒: source=%s", source)
         return digest
 
@@ -447,16 +451,21 @@ class DockerBrowserdMixin:
         if source is None or not source.is_file():
             logger.warning("未找到 chrome CLI 脚本，跳过注入（LLM 浏览器操作不可用）")
             return
-        data = source.read_bytes()
-        archive = io.BytesIO()
-        info = tarfile.TarInfo("chrome")
-        info.size = len(data)
-        info.mode = 0o755
-        with tarfile.open(fileobj=archive, mode="w") as tar:
-            tar.addfile(info, io.BytesIO(data))
-        archive.seek(0)
+
+        def build_archive() -> bytes:
+            data = source.read_bytes()
+            archive = io.BytesIO()
+            info = tarfile.TarInfo("chrome")
+            info.size = len(data)
+            info.mode = 0o755
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                tar.addfile(info, io.BytesIO(data))
+            archive.seek(0)
+            return archive.getvalue()
+
+        archive_data = await to_thread(build_archive)
         with docker_operation_source("containers.put_archive", "install_chrome_cli"):
-            await to_thread(container.put_archive, "/usr/local/bin", archive.getvalue())
+            await to_thread(container.put_archive, "/usr/local/bin", archive_data)
         logger.info("已安装 chrome CLI 到沙盒: source=%s", source)
 
     def _browserd_env(self) -> dict[str, str] | None:

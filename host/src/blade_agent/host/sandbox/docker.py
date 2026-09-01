@@ -1012,30 +1012,36 @@ class DockerSandboxProvider(
         from ..skills import legacy_mcp_adapter
 
         langchain2cli = self._resolve_builtin_cli_asset("langchain2cli.py")
-        files = [
-            (
-                "lib/blade/legacy_skill_mcp.py",
-                Path(legacy_mcp_adapter.__file__).read_bytes(),
-                0o555,
-            ),
-            ("bin/langchain2cli", langchain2cli.read_bytes(), 0o555),
-        ]
         blade_source = self._resolve_blade_cli_binary()
         if blade_source is None:
             raise SandboxCreateError(
                 "blade CLI 二进制不存在：请先执行 "
                 "make -C builtin/clis/blade-cli build-all 构建 dist/blade"
             )
-        files.insert(0, ("bin/blade", blade_source.read_bytes(), 0o755))
 
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode="w") as tar:
-            for name, data, mode in files:
-                info = tarfile.TarInfo(name)
-                info.size = len(data)
-                info.mode = mode
-                tar.addfile(info, io.BytesIO(data))
-        archive.seek(0)
+        legacy_mcp_source = Path(legacy_mcp_adapter.__file__)
+
+        def build_archive() -> bytes:
+            files = [
+                (
+                    "lib/blade/legacy_skill_mcp.py",
+                    legacy_mcp_source.read_bytes(),
+                    0o555,
+                ),
+                ("bin/langchain2cli", langchain2cli.read_bytes(), 0o555),
+            ]
+            files.insert(0, ("bin/blade", blade_source.read_bytes(), 0o755))
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                for name, data, mode in files:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    info.mode = mode
+                    tar.addfile(info, io.BytesIO(data))
+            archive.seek(0)
+            return archive.getvalue()
+
+        archive_data = await _to_thread(build_archive)
         try:
             with docker_operation_source(
                 "containers.put_archive", "install_sandbox_cli_assets"
@@ -1043,7 +1049,7 @@ class DockerSandboxProvider(
                 await _to_thread(
                     container.put_archive,
                     "/usr/local",
-                    archive.getvalue(),
+                    archive_data,
                 )
         except Exception as exc:
             raise SandboxCreateError(f"安装沙盒内置 CLI 失败: {exc}") from exc
