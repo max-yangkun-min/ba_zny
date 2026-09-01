@@ -4,11 +4,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import {
   Check,
+  ChevronsUpDown,
   CircleCheck,
   CircleX,
   Copy,
   Download,
   Bot,
+  HelpCircle,
   Loader2,
   Monitor,
   Pencil,
@@ -16,8 +18,24 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react"
-import { useEffect, useState } from "react"
+import { Fragment, useEffect, useState } from "react"
 import { toast } from "sonner"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 
 interface DaemonInstance {
   id: string
@@ -196,10 +214,22 @@ export function RuntimePanel({
 
   return (
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-      <div className="rounded-xl border-2 border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3">
+      <div className="relative rounded-xl border-2 border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3">
         <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
-          当前默认电脑
+          当前默认电脑及运行
         </div>
+        {/* 电脑和智能体的切换入口。绝对定位浮在卡片右上角：平时几乎看不见，
+            也不占布局宽度，不会把上面那行标题挤出截断。 */}
+        <DefaultRuntimePicker
+          instances={orderedInstances}
+          platformVersion={platformVersion}
+          value={typeof defaultRuntime === "string" ? defaultRuntime : ""}
+          onChange={(value) => setDefaultMutation.mutate(value)}
+          onDetectAgents={(daemonId) => detectAgentsMutation.mutate(daemonId)}
+          detectingDaemonId={
+            detectAgentsMutation.isPending ? detectAgentsMutation.variables ?? null : null
+          }
+        />
         {defaultQuery.isLoading && defaultRuntime === undefined ? (
           <div className="mt-2 flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
             <Loader2 size={15} className="animate-spin" />
@@ -222,14 +252,19 @@ export function RuntimePanel({
             </div>
             <div className="mt-0.5 truncate text-xs text-[hsl(var(--muted-foreground))]">
               {currentDaemon?.machine_id
-                ? `设备 ID：${currentDaemon.machine_id}`
+                ? `设备签名:${currentDaemon.machine_id}`
                 : currentComputerDescription}
             </div>
             {currentDaemonVersion ? (
               <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
                 <span className="shrink-0">连接程序版本：{currentDaemonVersion}</span>
                 {currentDaemon?.blade_home ? (
-                  <span className="min-w-0 truncate">目录：{currentDaemon.blade_home}</span>
+                  <span className="flex min-w-0 items-center gap-1">
+                    <span className="min-w-0 truncate" title={currentDaemon.blade_home}>
+                      目录：{currentDaemon.blade_home}
+                    </span>
+                    <BladeHomeHint />
+                  </span>
                 ) : null}
               </div>
             ) : null}
@@ -244,14 +279,26 @@ export function RuntimePanel({
           <AvailabilityBadge available={currentAgentAvailable} loading={currentComputerLoading}>
             {currentAgentAvailable ? "智能体可用" : "智能体不可用"}
           </AvailabilityBadge>
+          {currentDaemon && currentNativeRuntime ? (
+            <button
+              type="button"
+              onClick={() => openAgentCliSession(currentDaemon.id, currentNativeRuntime.id)}
+              disabled={!currentAgentAvailable}
+              title={currentAgentAvailable ? "打开 CLI 会话" : "该智能体当前不可用"}
+              aria-label={`打开 ${currentAgentName} 的 CLI 会话`}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Terminal size={13} />
+            </button>
+          ) : null}
         </div>
         </>
         )}
       </div>
 
-      {/* 选择默认电脑 */}
+      {/* 我的电脑 */}
       <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
-        选择默认电脑
+        我的电脑
       </div>
 
       {listQuery.isLoading ? (
@@ -275,111 +322,34 @@ export function RuntimePanel({
           </div>
 
           {selectedComputerId === "sandbox" ? (
-            <>
-              <RuntimeCard
-                icon={<Monitor size={16} />}
-                name="云电脑沙盒"
-                description="默认的云端 Blade Agent 沙盒运行环境"
-                embedded
-                selected={defaultRuntime === "sandbox"}
-                currentAgent={defaultRuntime === "sandbox" ? "BladeAgent" : null}
-                showSelectionIndicator={false}
-                onSelect={() => setDefaultMutation.mutate("sandbox")}
-              />
-              <div className="relative ml-4 pl-4 before:absolute before:bottom-0 before:left-1 before:top-0 before:w-px before:bg-[hsl(var(--border))]">
-                <RuntimeCard
-                  icon={<Bot size={15} />}
-                  name="BladeAgent"
-                  description=""
-                  version={platformVersion}
-                  nested
-                  selected={defaultRuntime === "sandbox"}
-                  badge={null}
-                  onSelect={() => setDefaultMutation.mutate("sandbox")}
-                />
-              </div>
-            </>
+            <SandboxCard
+              description="默认的云端 Blade Agent 沙盒运行环境"
+              selected={defaultRuntime === "sandbox"}
+              currentAgent={defaultRuntime === "sandbox" ? "BladeAgent" : null}
+            />
           ) : null}
 
           {orderedInstances.filter((instance) => instance.id === selectedComputerId).map((inst) => {
-          const daemonSelected = defaultRuntime === inst.id
           const selectedNativeRuntime = (inst.agent_runtimes ?? []).find(
             (runtime) => defaultRuntime === `native:${inst.id}:${runtime.id}`,
           )
-          const selectedAgentName = daemonSelected
+          const selectedAgentName = defaultRuntime === inst.id
             ? "BladeAgent"
             : selectedNativeRuntime?.display_name || null
           const daemonIsSelected = Boolean(selectedAgentName)
           return (
-            <div key={inst.id} className="space-y-0">
-              <DaemonCard
-                instance={inst}
-                selected={daemonIsSelected}
-                selectedAgentName={selectedAgentName}
-                embedded
-                // 点电脑卡片只是展开它，**不改运行时**。下方那行 BladeAgent
-                // 运行时卡片才是选择器（和这里原来做的事完全一样），点一下就
-                // 把默认运行时换掉太容易误触——查看和切换是两件事。
-                onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
-                onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
-              />
-              <div className="flex items-center justify-end border-t border-[hsl(var(--border))] px-4 py-1.5">
-                <button
-                  type="button"
-                  onClick={() => detectAgentsMutation.mutate(inst.id)}
-                  disabled={!inst.online || detectAgentsMutation.isPending}
-                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-40"
-                  title={inst.online ? "重新加载用户 shell 环境并检测智能体" : "电脑离线时无法检测"}
-                >
-                  {detectAgentsMutation.isPending ? (
-                    <Loader2 size={12} className="animate-spin" />
-                  ) : (
-                    <RefreshCw size={12} />
-                  )}
-                  检测智能体
-                </button>
-              </div>
-              {inst.online ? <div className="relative ml-4 pl-4 before:absolute before:bottom-0 before:left-1 before:top-0 before:w-px before:bg-[hsl(var(--border))]">
-                <AgentRuntimeCard
-                  daemon={inst}
-                  runtime={{
-                    id: "blade-agent",
-                    provider: "blade-agent",
-                    protocol: "blade-agent",
-                    display_name: "BladeAgent",
-                    version: platformVersion,
-                    status: "ready",
-                  }}
-                  selected={daemonSelected}
-                  onSelect={() => {
-                    if (!inst.online) {
-                      toast.error("该电脑当前离线")
-                      return
-                    }
-                    setDefaultMutation.mutate(inst.id)
-                  }}
-                />
-                {(inst.agent_runtimes ?? []).map((runtime) => {
-                  const runtimeKey = `native:${inst.id}:${runtime.id}`
-                  return (
-                    <AgentRuntimeCard
-                      key={runtimeKey}
-                      daemon={inst}
-                      runtime={runtime}
-                      selected={defaultRuntime === runtimeKey}
-                      onSelect={() => {
-                        if (!inst.online || runtime.status !== "ready") {
-                          toast.error("该智能体当前不可用")
-                          return
-                        }
-                        setDefaultMutation.mutate(runtimeKey)
-                      }}
-                      onOpenCli={() => openAgentCliSession(inst.id, runtime.id)}
-                    />
-                  )
-                })}
-              </div> : null}
-            </div>
+            <DaemonCard
+              key={inst.id}
+              instance={inst}
+              selected={daemonIsSelected}
+              selectedAgentName={selectedAgentName}
+              embedded
+              // 点电脑卡片只是展开它，**不改运行时**。切换默认电脑和智能体、
+              // 检测智能体都只在上面那张卡片右上角的入口里做——点一下就把默认
+              // 运行时换掉太容易误触，查看和切换是两件事。
+              onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
+              onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
+            />
           )
           })}
         </div>
@@ -869,12 +839,31 @@ function DaemonCard({
           <span className="truncate">
             {instance.workspace || instance.hostname || ""}
           </span>
-          <span className="shrink-0 font-mono text-[10px] opacity-50">{instance.machine_id}</span>
+          {/* 这里是这台电脑在后端的记录号（dmi_ 开头），排查问题时和日志、
+              /api/daemon/instances 对得上。整机指纹放右下角的「设备签名」。 */}
+          <span className="shrink-0 font-mono text-[10px] opacity-50">{instance.id}</span>
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
           <span className="shrink-0">连接程序版本：{instance.daemon_version || "legacy"}</span>
           <DaemonUpgradeButton instance={instance} onDone={onRefresh} />
-          {instance.blade_home ? <span className="min-w-0 truncate">目录：{instance.blade_home}</span> : null}
+          {instance.blade_home ? (
+            <span className="flex min-w-0 items-center gap-1">
+              <span className="min-w-0 truncate" title={instance.blade_home}>
+                目录：{instance.blade_home}
+              </span>
+              <BladeHomeHint />
+            </span>
+          ) : null}
+        </div>
+        {/* 设备签名单独占一行：它是整机指纹，长度接近一个 UUID，
+            跟别的信息挤在同一行只会把那些信息压成截断。 */}
+        <div className="mt-0.5 flex min-w-0">
+          <span
+            className="truncate font-mono text-[10px] text-[hsl(var(--muted-foreground))] opacity-50"
+            title={`设备签名:${instance.machine_id}`}
+          >
+            设备签名:{instance.machine_id}
+          </span>
         </div>
       </div>
       {onOpenCli ? (
@@ -907,6 +896,28 @@ function DaemonCard({
         </button>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * 「目录」旁边那个问号。两张卡片共用：同一个字段的解释只写一份，
+ * 不会改了一处漏另一处。
+ */
+function BladeHomeHint() {
+  return (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <HelpCircle
+            size={12}
+            className="shrink-0 cursor-help text-[hsl(var(--muted-foreground))]"
+          />
+        </TooltipTrigger>
+        <TooltipContent side="top" className="max-w-xs text-xs">
+          连接程序启动的pid,日志,临时文件存放位置
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 
@@ -963,51 +974,27 @@ function ComputerTab({
   )
 }
 
-function RuntimeCard({
-  icon,
-  name,
-  description,
-  version,
+/**
+ * 云沙盒那一栏的详情卡片，纯展示。
+ *
+ * 原来点它就把默认运行时切成沙盒——现在切换只在上面那张卡片右上角的入口里做，
+ * 这里再留一个点了就改默认的卡片，用户只是想看看沙盒长什么样就把默认换掉了。
+ * `nested` / `version` / 选中圈这些分支跟着智能体卡片一起没了调用方，一并删掉，
+ * 免得留着一堆没人用的形态等下一个人照着抄。
+ */
+function SandboxCard({
   selected,
   currentAgent,
-  badge = "默认",
-  nested = false,
-  embedded = false,
-  showSelectionIndicator = true,
-  onSelect,
+  description,
 }: {
-  icon: React.ReactNode
-  name: string
-  description: string
-  version?: string
   selected: boolean
-  currentAgent?: string | null
-  badge?: string | null
-  nested?: boolean
-  embedded?: boolean
-  showSelectionIndicator?: boolean
-  onSelect: () => void
+  currentAgent: string | null
+  description: string
 }) {
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      className={`${
-        nested
-          ? "relative flex w-full items-center gap-3 rounded-none border-0 px-3 py-1.5 text-left transition-colors before:absolute before:-left-3 before:top-1/2 before:h-px before:w-3 before:bg-[hsl(var(--border))]"
-          : embedded
-            ? "flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
-            : "flex w-full items-center gap-3 rounded-xl border-2 px-4 py-2.5 text-left transition-colors"
-      } ${
-        selected
-          ? nested
-            ? "bg-[hsl(var(--primary))/0.05] before:bg-[hsl(var(--primary))]"
-            : embedded
-              ? "bg-[hsl(var(--primary))/0.05]"
-              : "border-[hsl(var(--primary))] bg-[hsl(var(--primary))/0.05]"
-          : nested
-            ? "bg-[hsl(var(--muted))/0.22] hover:bg-[hsl(var(--primary))/0.03]"
-            : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))/0.4]"
+    <div
+      className={`flex w-full items-center gap-3 px-4 py-3 text-left ${
+        selected ? "bg-[hsl(var(--primary))/0.05]" : ""
       }`}
     >
       <div
@@ -1017,44 +1004,24 @@ function RuntimeCard({
             : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
         }`}
       >
-        {icon}
+        <Monitor size={16} />
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-medium text-[hsl(var(--foreground))]">{name}</span>
-          {version ? (
-            <span className="min-w-0 truncate text-[11px] text-[hsl(var(--muted-foreground))]">
-              {version}
-            </span>
-          ) : null}
-          {badge ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-success))]">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
-              {badge}
-            </span>
-          ) : null}
+          <span className="text-sm font-medium text-[hsl(var(--foreground))]">云电脑沙盒</span>
+          <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-success))]">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
+            默认
+          </span>
           {currentAgent ? (
             <span className="rounded bg-[hsl(var(--primary))/0.1] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--primary))]">
               当前：{currentAgent}
             </span>
           ) : null}
         </div>
-        {description ? (
-          <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{description}</div>
-        ) : null}
+        <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{description}</div>
       </div>
-      {showSelectionIndicator ? (
-        <div
-          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
-            selected
-              ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))]"
-              : "border-[hsl(var(--border))]"
-          }`}
-        >
-          {selected ? <Check size={12} className="text-[hsl(var(--primary-foreground))]" /> : null}
-        </div>
-      ) : null}
-    </button>
+    </div>
   )
 }
 
@@ -1084,95 +1051,111 @@ function getDefaultShellRuntime(os: string | null | undefined) {
   return /^windows/i.test(os?.trim() || "") ? "powershell" : "bash"
 }
 
-function AgentRuntimeCard({
-  daemon,
-  runtime,
-  selected,
-  onSelect,
-  onOpenCli,
+/**
+ * 「当前默认电脑及运行」卡片右上角的切换入口。
+ *
+ * 电脑和智能体是一次选择的两个层级：选中的是「哪台电脑上的哪个智能体」，
+ * 所以放同一个菜单里，用电脑名分组，选项直接是可用的智能体。这也是为什么
+ * 下方的电脑列表不再重复列一遍智能体——同一件事只在一个地方做。
+ *
+ * 「检测智能体」也在这里，按电脑一台一条：检测的结果就是这张列表本身，
+ * 放在别处等于让用户先去另一个地方刷新、再回来选。
+ *
+ * 按钮刻意做得很轻：绝对定位在卡片角上，平时半透明，悬停、聚焦或菜单展开时才实。
+ */
+function DefaultRuntimePicker({
+  instances,
+  platformVersion,
+  value,
+  onChange,
+  onDetectAgents,
+  detectingDaemonId,
 }: {
-  daemon?: DaemonInstance
-  runtime: AgentRuntime
-  selected: boolean
-  onSelect: () => void
-  onOpenCli?: () => void
+  instances: DaemonInstance[]
+  platformVersion: string
+  value: string
+  onChange: (value: string) => void
+  onDetectAgents: (daemonId: string) => void
+  detectingDaemonId: string | null
 }) {
-  const unavailable = Boolean(daemon && !daemon.online) || runtime.status !== "ready"
-  const cliUnavailable = unavailable || !onOpenCli
   return (
-    <div
-      className={`relative flex w-full items-center gap-2 rounded-none border-0 py-1.5 pl-3 pr-2 text-left transition-colors before:absolute before:-left-3 before:top-1/2 before:h-px before:w-3 before:bg-[hsl(var(--border))] ${
-        selected
-          ? "bg-[hsl(var(--primary))/0.05] before:bg-[hsl(var(--primary))]"
-          : unavailable
-            ? "bg-[hsl(var(--muted))/0.22] opacity-50"
-            : "bg-[hsl(var(--muted))/0.22] hover:bg-[hsl(var(--primary))/0.03]"
-      }`}
-    >
-      <button
-        type="button"
-        onClick={onSelect}
-        disabled={unavailable}
-        className="flex min-w-0 items-center gap-3 text-left disabled:cursor-not-allowed"
-      >
-        <div
-          className={`shrink-0 rounded-lg p-1.5 ${
-            selected
-              ? "bg-[hsl(var(--primary))/0.1] text-[hsl(var(--primary))]"
-              : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
-          }`}
-        >
-          <Bot size={15} />
-        </div>
-      </button>
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
         <button
           type="button"
-          onClick={onSelect}
-          disabled={unavailable}
-          className="truncate text-sm font-medium text-[hsl(var(--foreground))] disabled:cursor-not-allowed"
+          title="切换电脑和智能体"
+          aria-label="切换电脑和智能体"
+          className="absolute right-1.5 top-1.5 rounded-md p-1 text-[hsl(var(--muted-foreground))] opacity-25 transition-opacity hover:bg-[hsl(var(--accent))] hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
         >
-          {runtime.display_name || runtime.provider}
+          <ChevronsUpDown size={12} />
         </button>
-        {runtime.version ? (
-          <span className="min-w-0 truncate text-[11px] text-[hsl(var(--muted-foreground))]">
-            {runtime.version}
-          </span>
-        ) : null}
-        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-          runtime.status === "ready"
-            ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-            : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
-        }`}>
-          {runtime.status === "ready" ? "可用" : "不可用"}
-        </span>
-        {onOpenCli ? (
-          <button
-            type="button"
-            onClick={onOpenCli}
-            disabled={cliUnavailable}
-            aria-label={`打开 ${runtime.display_name || runtime.provider} 的 CLI 会话`}
-            title={cliUnavailable ? "该智能体当前不可用" : "打开 CLI 会话"}
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Terminal size={14} />
-          </button>
-        ) : null}
-      </div>
-      <button
-        type="button"
-        onClick={onSelect}
-        disabled={unavailable}
-        aria-label={`选择 ${runtime.display_name || runtime.provider}`}
-        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 disabled:cursor-not-allowed ${
-          selected
-            ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))]"
-            : "border-[hsl(var(--border))]"
-        }`}
-      >
-        {selected ? <Check size={12} className="text-[hsl(var(--primary-foreground))]" /> : null}
-      </button>
-    </div>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-72">
+        <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
+          <DropdownMenuLabel className="flex items-center gap-1.5">
+            <Monitor size={12} className="shrink-0" />
+            <span className="truncate">云电脑沙盒</span>
+          </DropdownMenuLabel>
+          <DropdownMenuRadioItem value="sandbox">
+            <Bot size={14} className="shrink-0" />
+            <span className="truncate">BladeAgent</span>
+            <span className="ml-auto shrink-0 truncate text-[10px] text-[hsl(var(--muted-foreground))]">
+              {platformVersion}
+            </span>
+          </DropdownMenuRadioItem>
+          {instances.map((instance) => (
+            <Fragment key={instance.id}>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel className="flex items-center gap-1.5">
+                <Monitor size={12} className="shrink-0" />
+                <span className="truncate">{instance.label}</span>
+                {!instance.online ? (
+                  <span className="ml-auto shrink-0 text-[10px]">离线</span>
+                ) : null}
+              </DropdownMenuLabel>
+              <DropdownMenuRadioItem value={instance.id} disabled={!instance.online}>
+                <Bot size={14} className="shrink-0" />
+                <span className="truncate">BladeAgent</span>
+                <span className="ml-auto shrink-0 truncate text-[10px] text-[hsl(var(--muted-foreground))]">
+                  {platformVersion}
+                </span>
+              </DropdownMenuRadioItem>
+              {(instance.agent_runtimes ?? []).map((runtime) => (
+                <DropdownMenuRadioItem
+                  key={`native:${instance.id}:${runtime.id}`}
+                  value={`native:${instance.id}:${runtime.id}`}
+                  disabled={!instance.online || runtime.status !== "ready"}
+                >
+                  <Bot size={14} className="shrink-0" />
+                  <span className="truncate">{runtime.display_name || runtime.provider}</span>
+                  <span className="ml-auto shrink-0 truncate text-[10px] text-[hsl(var(--muted-foreground))]">
+                    {runtime.status === "ready" ? runtime.version || "" : "不可用"}
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+              <DropdownMenuItem
+                disabled={!instance.online || detectingDaemonId !== null}
+                // preventDefault 让菜单留在原地：检测完这一组就地多出几条，
+                // 关掉再打开一次才看得见结果的话，这个按钮就白放在这里了。
+                onSelect={(event) => {
+                  event.preventDefault()
+                  onDetectAgents(instance.id)
+                }}
+                title={instance.online ? "重新加载用户 shell 环境并检测智能体" : "电脑离线时无法检测"}
+                className="text-xs text-[hsl(var(--muted-foreground))]"
+              >
+                {detectingDaemonId === instance.id ? (
+                  <Loader2 size={13} className="shrink-0 animate-spin" />
+                ) : (
+                  <RefreshCw size={13} className="shrink-0" />
+                )}
+                检测智能体
+              </DropdownMenuItem>
+            </Fragment>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
