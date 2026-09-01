@@ -6,7 +6,6 @@ import {
   getTextContent,
   normalizeMessageContent,
 } from "../../lib/chat"
-import { trackSessionEvent, trackSessionEventOnce } from "../../lib/analytics"
 import { buildCitationsFromToolCalls, type CitationEntry } from "../../lib/citations"
 import { useBladeClient } from "../../provider"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
@@ -667,49 +666,12 @@ function LiteFollowup({
   const client = useBladeClient()
   const [downloadingPath, setDownloadingPath] = useState<string | null>(null)
   const artifacts = followup.final_artifacts ?? []
-  useEffect(() => {
-    if (followup.suggestions.length > 0) {
-      trackSessionEventOnce(
-        `followup-shown:${sessionId}:${followup.assistant_entry_id}`,
-        "followup_suggestions_shown",
-        sessionId,
-        {
-          assistant_entry_id: followup.assistant_entry_id,
-          count: followup.suggestions.length,
-        },
-      )
-    }
-    for (let artifactIndex = 0; artifactIndex < artifacts.length; artifactIndex += 1) {
-      const artifact = artifacts[artifactIndex]
-      if (!artifact) continue
-      trackSessionEventOnce(
-        `final-artifact-shown:${sessionId}:${followup.assistant_entry_id}:${artifactIndex}`,
-        "final_artifacts_shown",
-        sessionId,
-        {
-          assistant_entry_id: followup.assistant_entry_id,
-          artifact_index: artifactIndex,
-          artifact_kind: artifact.kind,
-        },
-      )
-    }
-  }, [artifacts, followup.assistant_entry_id, followup.suggestions.length, sessionId])
 
-  const downloadArtifact = async (target: string, label: string, artifactIndex: number) => {
+  const downloadArtifact = async (target: string, label: string) => {
     if (downloadingPath) return
     setDownloadingPath(target)
-    trackSessionEvent("artifact_download_started", sessionId, {
-      assistant_entry_id: followup.assistant_entry_id,
-      artifact_index: artifactIndex,
-      artifact_kind: "file",
-    })
     try {
       await client.sessions.downloadFile(sessionId, target, label)
-      trackSessionEvent("artifact_download_succeeded", sessionId, {
-        assistant_entry_id: followup.assistant_entry_id,
-        artifact_index: artifactIndex,
-        artifact_kind: "file",
-      })
     } catch {
       // 下载失败由浏览器交互自然暴露，不影响消息和其他产物。
     } finally {
@@ -729,18 +691,6 @@ function LiteFollowup({
                 href={artifact.target}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={() =>
-                  trackSessionEventOnce(
-                    `artifact-opened:${sessionId}:${followup.assistant_entry_id}:${artifactIndex}`,
-                    "artifact_opened",
-                    sessionId,
-                    {
-                      assistant_entry_id: followup.assistant_entry_id,
-                      artifact_index: artifactIndex,
-                      artifact_kind: "link",
-                    },
-                  )
-                }
                 className="flex w-[320px] max-w-full items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 text-sm hover:bg-[hsl(var(--muted)/0.5)]"
               >
                 <ExternalLink size={16} className="shrink-0" />
@@ -755,7 +705,6 @@ function LiteFollowup({
                   void downloadArtifact(
                     artifact.target,
                     artifact.label || artifact.target.split("/").pop() || "download",
-                    artifactIndex,
                   )
                 }
                 className="flex w-[320px] max-w-full items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 text-sm hover:bg-[hsl(var(--muted)/0.5)]"
@@ -771,21 +720,12 @@ function LiteFollowup({
       {followup.suggestions.length > 0 ? (
         <div className="flex max-w-full flex-col items-start gap-1.5">
           <div className="text-xs text-[hsl(var(--muted-foreground))]">下一步可以</div>
-          {followup.suggestions.map((suggestion, suggestionIndex) => (
+          {followup.suggestions.map((suggestion) => (
             <button
               key={suggestion}
               type="button"
               disabled={isViewer}
               onClick={() => {
-                trackSessionEventOnce(
-                  `followup-adopted:${sessionId}:${followup.assistant_entry_id}:${suggestionIndex}`,
-                  "followup_suggestion_adopted",
-                  sessionId,
-                  {
-                    assistant_entry_id: followup.assistant_entry_id,
-                    suggestion_index: suggestionIndex,
-                  },
-                )
                 useUiBridgeStore.getState().addDraftAppend(sessionId, suggestion, true)
               }}
               className="flex max-w-full items-center gap-2 rounded-xl bg-[hsl(var(--muted)/0.62)] px-3 py-2 text-left text-sm disabled:opacity-60"

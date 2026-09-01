@@ -72,7 +72,6 @@ from .routes import (
     admin_web_access,
     admin_sentry,
     app_analytics,
-    admin_analytics,
     authoring_validation,
     api_keys,
     blade_os_deploy,
@@ -1020,7 +1019,6 @@ def create_app(
     app.include_router(admin_web_access.router)
     app.include_router(admin_sentry.router)
     app.include_router(admin_model_probe.router)
-    app.include_router(admin_analytics.router)
     app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)
     app.include_router(daemon.router)

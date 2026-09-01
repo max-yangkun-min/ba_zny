@@ -5,7 +5,6 @@ import type {
 } from "@blade-hq/agent-client"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useBladeClient } from "../../provider"
-import { trackEvent, trackSessionEventOnce } from "../../lib/analytics"
 
 const REASONS: Array<{ value: ResultFeedbackReason; label: string }> = [
   { value: "not_solved", label: "没解决问题" },
@@ -63,16 +62,6 @@ export function ResultFeedback({
   const eligible = followup.feedback_eligible === true
 
   useEffect(() => {
-    if (!eligible || isViewer) return
-    trackSessionEventOnce(
-      `result-feedback-shown:${sessionId}:${followup.assistant_entry_id}`,
-      "result_feedback_shown",
-      sessionId,
-      { assistant_entry_id: followup.assistant_entry_id },
-    )
-  }, [eligible, followup.assistant_entry_id, isViewer, sessionId])
-
-  useEffect(() => {
     if (!savedFeedback || latestChoice.current) return
     setSaved(savedFeedback)
     setSelectedHelpful(savedFeedback.helpful)
@@ -96,17 +85,6 @@ export function ResultFeedback({
         if (latestChoice.current !== choice) return
         setSaved(result)
         onSaved?.(result)
-        // Every successful upsert is an event whose value is the Server's current
-        // record. Consumers can select the latest feedback_updated_at per result.
-        trackEvent("result_feedback_submitted", {
-          surface: result.surface,
-          session_id: result.session_id,
-          ...(result.project_id == null ? {} : { project_id: result.project_id }),
-          assistant_entry_id: result.assistant_entry_id,
-          helpful: result.helpful,
-          ...(result.reason ? { reason: result.reason } : {}),
-          feedback_updated_at: result.updated_at,
-        })
       } catch {
         if (latestChoice.current === choice) setSaveError(true)
       } finally {

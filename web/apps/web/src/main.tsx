@@ -6,11 +6,7 @@ import {
   attachClientToStores,
   bootstrapBladeClient,
   getSocket,
-  isAnalyticsGenerationCurrent,
   resolveEffectiveTheme,
-  setAnalyticsDisabled,
-  setAnalyticsClient,
-  setAnalyticsLoading,
   useRuntimeFeaturesStore,
   useUiStore,
 } from "@/agent"
@@ -122,16 +118,14 @@ function waitForConfig(): Promise<void> {
   })
 }
 
-async function loadRuntimeConfig(
-  baseUrl: string,
-  analyticsGeneration = setAnalyticsLoading(),
-) {
+let runtimeConfigGeneration = 0
+
+async function loadRuntimeConfig(baseUrl: string) {
+  const generation = ++runtimeConfigGeneration
   try {
     const {
       sentryDsn,
       sentryEnvironment,
-      posthogKey,
-      posthogHost,
       asrEnabled,
       asrProvider,
       publicSharingEnabled,
@@ -140,15 +134,13 @@ async function loadRuntimeConfig(
     } = await client.json<{
       sentryDsn?: string
       sentryEnvironment?: string
-      posthogKey?: string
-      posthogHost?: string
       asrEnabled?: boolean
       asrProvider?: "volcengine" | "qwen"
       publicSharingEnabled?: boolean
       memoryEnabled?: boolean
       checkpointsEnabled?: boolean
     }>("GET", `${baseUrl.replace(/\/$/, "")}/api/config`)
-    if (!isAnalyticsGenerationCurrent(analyticsGeneration)) return
+    if (generation !== runtimeConfigGeneration) return
     if (sentryDsn) {
       Sentry.init({
         dsn: sentryDsn,
@@ -165,70 +157,14 @@ async function loadRuntimeConfig(
       memoryEnabled: !!memoryEnabled,
       checkpointsEnabled: !!checkpointsEnabled,
     })
-    if (!posthogKey) {
-      setAnalyticsDisabled(analyticsGeneration)
-      return
-    }
-    if (posthogKey) {
-      const apiHost = posthogHost || "https://us.i.posthog.com"
-      const isPostHogCloud = /\.i\.posthog\.com$/i.test(new URL(apiHost).hostname)
-      const assetHost = isPostHogCloud
-        ? apiHost.replace(/^(https?:\/\/)([^.]+)/, "$1$2-assets")
-        : apiHost
-      await new Promise<void>((resolve) => {
-        const script = document.createElement("script")
-        script.src = `${assetHost}/static/array.js`
-        script.async = true
-        script.onload = () => {
-          if (!isAnalyticsGenerationCurrent(analyticsGeneration)) {
-            resolve()
-            return
-          }
-          const ph = (
-            window as unknown as {
-              posthog?: {
-                capture: (name: string, props?: Record<string, unknown>) => void
-                init: (key: string, config: object) => void
-              }
-            }
-          ).posthog
-          if (!ph) {
-            setAnalyticsDisabled(analyticsGeneration)
-            resolve()
-            return
-          }
-          try {
-            ph.init(posthogKey, {
-              api_host: apiHost,
-              person_profiles: "identified_only",
-              disable_session_recording: true,
-              capture_pageview: false,
-              capture_pageleave: false,
-              autocapture: false,
-            })
-            setAnalyticsClient(ph, analyticsGeneration)
-          } catch {
-            setAnalyticsDisabled(analyticsGeneration)
-          }
-          resolve()
-        }
-        script.onerror = () => {
-          setAnalyticsDisabled(analyticsGeneration)
-          resolve()
-        }
-        document.head.appendChild(script)
-      })
-    }
   } catch {
-    setAnalyticsDisabled(analyticsGeneration)
     // 配置加载失败不影响主流程
   }
 }
 
-const initialAnalyticsGeneration = setAnalyticsLoading()
 waitForConfig()
   .then(() => {
-    void loadRuntimeConfig(currentBackendUrl, initialAnalyticsGeneration)
+    void loadRuntimeConfig(currentBackendUrl)
   })
   .finally(() => {
     useConfigStore.subscribe((state) => {

@@ -7,13 +7,8 @@ import {
 } from "@/agent"
 import { ChatView } from "@/agent/components/chat"
 import type { ChatViewClassNames } from "@/agent/components/chat/customization"
-import {
-  clearSessionAnalyticsContext,
-  setSessionAnalyticsContext,
-  type ProductSurface,
-} from "@/agent/lib/analytics"
 import { MessageSquare } from "lucide-react"
-import { type ReactNode, useLayoutEffect, useState } from "react"
+import { type ReactNode, useState } from "react"
 import { toast } from "sonner"
 import type { RenderMode } from "@/stores/render-mode-store"
 import { SessionRewindPopover } from "../session/SessionRewindPopover"
@@ -34,8 +29,6 @@ interface CenterPanelProps {
   initialDraft?: string
   initialDraftKey?: string
   renderMode?: RenderMode
-  analyticsSurface?: ProductSurface
-  analyticsProjectId?: string | number
 }
 
 export function CenterPanel({
@@ -53,8 +46,6 @@ export function CenterPanel({
   initialDraft,
   initialDraftKey,
   renderMode,
-  analyticsSurface = "chat",
-  analyticsProjectId,
 }: CenterPanelProps = {}) {
   const storeActiveSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSessionId = sessionIdOverride ?? storeActiveSessionId
@@ -69,17 +60,6 @@ export function CenterPanel({
     activeSessionId ? (s.isStreaming[activeSessionId] ?? false) : false,
   )
   const { isResyncing, resync } = useResyncSessionSkills(activeSessionId)
-
-  useLayoutEffect(() => {
-    if (!activeSessionId) return
-    const context = setSessionAnalyticsContext(activeSessionId, {
-      surface: analyticsSurface,
-      ...(analyticsProjectId == null ? {} : { projectId: analyticsProjectId }),
-    })
-    return () => {
-      clearSessionAnalyticsContext(activeSessionId, context)
-    }
-  }, [activeSessionId, analyticsProjectId, analyticsSurface])
 
   // 历史回溯入口：对话页和软件工厂都是走这条路径拿到入口的。
   // 状态里记住是哪个会话打开的，切换会话时弹层自然消失，不用副作用去关。

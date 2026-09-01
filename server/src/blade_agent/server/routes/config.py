@@ -47,8 +47,6 @@ router = APIRouter(prefix="/api/config", tags=["config"])
 class RuntimeConfig(BaseModel):
     sentryDsn: str = ""
     sentryEnvironment: str = ""
-    posthogKey: str = ""
-    posthogHost: str = ""
     asrEnabled: bool = False
     asrProvider: str = "volcengine"
     gisMapUrl: str = ""
@@ -108,8 +106,6 @@ def get_runtime_config() -> RuntimeConfig:
     return RuntimeConfig(
         sentryDsn=sentry.dsn,
         sentryEnvironment=sentry.resolved_environment(),
-        posthogKey=os.environ.get("POSTHOG_KEY", ""),
-        posthogHost=os.environ.get("POSTHOG_HOST", ""),
         asrEnabled=is_asr_enabled(provider, settings=settings),
         asrProvider=provider,
         gisMapUrl=os.environ.get("BLADE_GIS_MAP_URL", ""),

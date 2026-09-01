@@ -260,7 +260,6 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
               <CenterPanel
                 sessionId={sessionId}
                 chatClassNames={factoryChatClassNames(isMobile)}
-                analyticsSurface="software_factory"
               />
             </div>
           </Panel>

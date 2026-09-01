@@ -7,11 +7,6 @@ import {
 } from "../components/chat/message-list-blocks"
 import { isAppDevApplicationPreview } from "../lib/ui-meta"
 import {
-  resetAnalyticsForTests,
-  setAnalyticsClient,
-  setSessionAnalyticsContext,
-} from "../lib/analytics"
-import {
   latestPostChatFollowup,
   useChatStore,
 } from "../stores/chat-store"
@@ -529,66 +524,6 @@ describe("AgentSocket reconnect recovery", () => {
         useChatStore.getState().turns[sessionId]?.[0]?.tool_calls[0]?.status,
       ).toBe("awaiting_answer")
     })
-  })
-})
-
-describe("AgentSocket product analytics", () => {
-  it("实时与断线补数共用 run/message 去重键和软件工厂上下文", () => {
-    resetAnalyticsForTests()
-    const capture = vi.fn()
-    setAnalyticsClient({ capture })
-    setSessionAnalyticsContext("factory-session", {
-      surface: "software_factory",
-      projectId: 42,
-    })
-    const handlers = new Map<string, (...args: unknown[]) => void>()
-    new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
-
-    handlers.get("chat:start")?.({
-      session_id: "factory-session",
-      chat_run_id: "run-1",
-    })
-    handlers.get("turn:events")?.({
-      session_id: "factory-session",
-      events: [
-        {
-          id: "raw-start",
-          type: "chat:start",
-          payload: { chat_run_id: "run-1" },
-        },
-        {
-          id: "raw-user",
-          type: "user:message",
-          payload: { entry_id: "user-1", chat_run_id: "run-1" },
-        },
-        {
-          id: "raw-end",
-          type: "chat:end",
-          payload: { chat_run_id: "run-1", status: "completed", duration_ms: 15_000 },
-        },
-      ],
-    })
-    handlers.get("chat:end")?.({
-      session_id: "factory-session",
-      chat_run_id: "run-1",
-      status: "completed",
-      duration_ms: 15_000,
-    })
-
-    expect(capture.mock.calls.map(([name]) => name)).toEqual([
-      "chat_run_started",
-      "message_persisted",
-      "chat_run_completed",
-    ])
-    expect(capture).toHaveBeenCalledWith("chat_run_completed", {
-      surface: "software_factory",
-      session_id: "factory-session",
-      project_id: 42,
-      chat_run_id: "run-1",
-      status: "completed",
-      duration_bucket: "10s_to_1m",
-    })
-    resetAnalyticsForTests()
   })
 })
 

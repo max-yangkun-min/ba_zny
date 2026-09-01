@@ -1,11 +1,8 @@
 import {
   buildHtmlElementSelectionContext,
-  clearSessionAnalyticsContext,
   getSocket,
   resolvePageSourceLocation,
   sessionsApi,
-  setSessionAnalyticsContext,
-  trackSessionEventOnce,
   type MessageContent,
   useChatStore,
   useSessionStore,
@@ -25,7 +22,7 @@ import {
   Home,
   X,
 } from "lucide-react"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import {
   prependProjectContextToMessage,
@@ -141,15 +138,6 @@ export function AppDevPreviewPanel({
   sessionId,
   projectContext,
 }: AppDevPreviewPanelProps) {
-  useLayoutEffect(() => {
-    const context = setSessionAnalyticsContext(sessionId, {
-      surface: "software_factory",
-      ...(projectContext?.id == null ? {} : { projectId: projectContext.id }),
-    })
-    return () => {
-      clearSessionAnalyticsContext(sessionId, context)
-    }
-  }, [projectContext?.id, sessionId])
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
   const liveSession = useSessionStore(
     (state) => state.sessions.find((item) => item.id === sessionId),
@@ -185,15 +173,6 @@ export function AppDevPreviewPanel({
     retry: false,
     enabled: Boolean(baseUrl),
   })
-
-  useEffect(() => {
-    if (!baseUrl || !probe?.reachable) return
-    trackSessionEventOnce(
-      `factory-preview-reachable:${sessionId}:${baseUrl}`,
-      "factory_preview_reachable",
-      sessionId,
-    )
-  }, [baseUrl, probe?.reachable, sessionId])
 
   useEffect(() => {
     if (pendingRequestSessionId !== sessionId || isStreaming) return
@@ -347,14 +326,6 @@ function PreviewBrowser({
       ? SELECTION_UNAVAILABLE_HINT
       : "页面加载完成后可选择界面内容"
   const previewOrigin = new URL(iframeUrl).origin
-
-  useEffect(() => {
-    trackSessionEventOnce(
-      `factory-preview-opened:${sessionId}:${baseUrl}`,
-      "factory_preview_opened",
-      sessionId,
-    )
-  }, [baseUrl, sessionId])
 
   const postToIframe = useCallback((action: "start" | "cancel", requestId: string) => {
     iframeRef.current?.contentWindow?.postMessage(

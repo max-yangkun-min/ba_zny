@@ -1,4 +1,4 @@
-import { apiFetch, sessionsApi, trackEvent, trackEventOnce, useSessionStore } from "@/agent"
+import { apiFetch, sessionsApi, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -158,23 +158,7 @@ function AppDevProjectRedirect({
   useEffect(() => {
     if (linkedProjectId === null || !showedDraft.current) return
     showedDraft.current = false
-    // 草稿真的变成项目之后才算一次成功保存。
-    trackEvent("factory_project_saved", {
-      surface: "software_factory",
-      session_id: sessionId,
-      project_id: linkedProjectId,
-      origin: "draft",
-      source: "draft",
-    })
-  }, [linkedProjectId, sessionId])
-
-  useEffect(() => {
-    if (projectQuery.isLoading || projectQuery.isError || projectQuery.data) return
-    trackEventOnce(`factory-draft-resumed:${sessionId}`, "factory_draft_resumed", {
-      surface: "software_factory",
-      session_id: sessionId,
-    })
-  }, [projectQuery.data, projectQuery.isError, projectQuery.isLoading, sessionId])
+  }, [linkedProjectId])
 
   if (projectQuery.isLoading) {
     return <RouteLoading />

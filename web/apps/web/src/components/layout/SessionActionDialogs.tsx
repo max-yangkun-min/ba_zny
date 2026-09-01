@@ -2,7 +2,6 @@ import {
   REPLAY_SPEED_OPTIONS,
   sessionsApi,
   startReplaySessionOnce,
-  trackEvent,
   copyToClipboard,
 } from "@/agent"
 import type { ReplaySpeed } from "@blade-hq/agent-client"
@@ -451,7 +450,6 @@ function PublicShareDialog({
       .then((result) => {
         if (!cancelled) {
           setShare(result)
-          trackEvent("session_shared", { session_id: sessionId })
         }
       })
       .catch((error) => {

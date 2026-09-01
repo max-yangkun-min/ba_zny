@@ -1,8 +1,6 @@
 import { ArrowRight, Sparkles } from "lucide-react"
-import { useEffect } from "react"
 import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import type { PostChatFollowup } from "../../schemas/projection"
-import { trackSessionEventOnce } from "../../lib/analytics"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import { FinalArtifactCards } from "./FinalArtifactCards"
 import { ResultFeedback } from "./ResultFeedback"
@@ -23,20 +21,6 @@ export function PostChatFollowupBlock({
   onFeedbackSaved,
 }: Props) {
   const artifacts = followup?.final_artifacts ?? []
-  useEffect(() => {
-    if (!followup) return
-    if (followup.suggestions.length > 0) {
-      trackSessionEventOnce(
-        `followup-shown:${sessionId}:${followup.assistant_entry_id}`,
-        "followup_suggestions_shown",
-        sessionId,
-        {
-          assistant_entry_id: followup.assistant_entry_id,
-          count: followup.suggestions.length,
-        },
-      )
-    }
-  }, [followup, sessionId])
   if (
     !followup ||
     (!followup.recaption &&
@@ -61,7 +45,6 @@ export function PostChatFollowupBlock({
             <FinalArtifactCards
               artifacts={artifacts}
               sessionId={sessionId}
-              assistantEntryId={followup.assistant_entry_id}
             />
           ) : null}
         </section>
@@ -71,7 +54,6 @@ export function PostChatFollowupBlock({
           <FinalArtifactCards
             artifacts={artifacts}
             sessionId={sessionId}
-            assistantEntryId={followup.assistant_entry_id}
           />
         </section>
       ) : null}
@@ -84,21 +66,12 @@ export function PostChatFollowupBlock({
             仍然不会撑满整个聊天区。
           */}
           <div className="grid w-fit max-w-full gap-1.5 sm:max-w-[680px]">
-            {followup.suggestions.map((suggestion, suggestionIndex) => (
+            {followup.suggestions.map((suggestion) => (
               <button
                 key={suggestion}
                 type="button"
                 disabled={isViewer}
                 onClick={() => {
-                  trackSessionEventOnce(
-                    `followup-adopted:${sessionId}:${followup.assistant_entry_id}:${suggestionIndex}`,
-                    "followup_suggestion_adopted",
-                    sessionId,
-                    {
-                      assistant_entry_id: followup.assistant_entry_id,
-                      suggestion_index: suggestionIndex,
-                    },
-                  )
                   useUiBridgeStore.getState().addDraftAppend(sessionId, suggestion, true)
                 }}
                 className="group flex w-full items-center gap-2.5 rounded-[14px] bg-[hsl(var(--muted)/0.62)] px-3.5 py-2 text-left text-[13px] font-normal leading-5 text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-[hsl(var(--muted)/0.88)] disabled:cursor-default disabled:opacity-60"

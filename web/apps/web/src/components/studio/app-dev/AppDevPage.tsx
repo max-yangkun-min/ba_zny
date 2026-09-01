@@ -2,10 +2,7 @@ import {
   apiFetchResponse,
   appDevTemplatesApi,
   getSocket,
-  setSessionAnalyticsContext,
   sessionsApi,
-  trackEvent,
-  trackEventOnce,
   useSessionStore,
   type MessageContent,
 } from "@/agent"
@@ -75,7 +72,7 @@ import {
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import { toast } from "sonner"
-import { useLocation, useRoute, useSearch } from "wouter"
+import { useLocation, useRoute } from "wouter"
 
 const APP_DEV_SOLUTION_ID = "app-dev"
 const API = "/api/agent-board"
@@ -647,8 +644,6 @@ function summarizeTasks(tasks: AppDevTask[] | undefined, project: AppDevProject)
 export function AppDevPage() {
   const [, navigate] = useLocation()
   const [isNewRoute] = useRoute("/projects/new")
-  const redirectedFromNew = new URLSearchParams(useSearch()).get("entry") === "new"
-  const entryTrackedRef = useRef(false)
   const [isProjectListRoute] = useRoute("/projects/list")
   const [isTemplateCenterRoute] = useRoute("/projects/templates")
   const [, templateDetailParams] = useRoute("/projects/templates/:slug")
@@ -692,29 +687,7 @@ export function AppDevPage() {
 
   useEffect(() => {
     clearActiveSession()
-    // /projects/new 会立刻重定向到 /projects，入口只在重定向之后记一次，
-    // 来源由重定向带上的 entry 参数还原，避免同一次访问被计成两条。
-    if (isNewRoute) return
-    // 页面内切换首页/项目/模板不算新的入口，只在进入软件工厂时记一次。
-    if (entryTrackedRef.current) return
-    entryTrackedRef.current = true
-    trackEvent("factory_entry_opened", {
-      surface: "software_factory",
-      source: redirectedFromNew
-        ? "new"
-        : isProjectListRoute
-          ? "list"
-          : isTemplateCenterRoute
-            ? "template"
-            : "default",
-    })
-  }, [
-    clearActiveSession,
-    isNewRoute,
-    isProjectListRoute,
-    isTemplateCenterRoute,
-    redirectedFromNew,
-  ])
+  }, [clearActiveSession])
 
   useEffect(() => {
     if (isNewRoute) {
@@ -964,12 +937,7 @@ export function AppDevPage() {
     },
     onSuccess: async (project) => {
       const now = new Date().toISOString()
-      const source = uploadedFiles.length > 0 ? "upload" : "blank"
       if (project.initialization_session_id) {
-        setSessionAnalyticsContext(project.initialization_session_id, {
-          surface: "software_factory",
-          projectId: project.id,
-        })
         markFactorySessionInitializing(project.initialization_session_id)
         useSessionStore.getState().registerCreatedSession(
           {
@@ -984,19 +952,6 @@ export function AppDevPage() {
         )
         useSessionStore.getState().setMode(project.initialization_session_id, "executing")
       }
-      trackEvent("factory_work_started", {
-        surface: "software_factory",
-        project_id: project.id,
-        session_id: project.initialization_session_id,
-        source,
-      })
-      trackEvent("factory_project_saved", {
-        surface: "software_factory",
-        project_id: project.id,
-        session_id: project.initialization_session_id,
-        origin: "created",
-        source,
-      })
       resetCreateForm()
       setCreateOpen(false)
       await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
@@ -1082,10 +1037,6 @@ export function AppDevPage() {
     onSuccess: async (project) => {
       const now = new Date().toISOString()
       if (project.initialization_session_id) {
-        setSessionAnalyticsContext(project.initialization_session_id, {
-          surface: "software_factory",
-          projectId: project.id,
-        })
         markFactorySessionInitializing(project.initialization_session_id)
         useSessionStore.getState().registerCreatedSession(
           { id: project.initialization_session_id, intent: project.name, status: "created", created_at: now, updated_at: now, solution_id: APP_DEV_SOLUTION_ID },
@@ -1093,19 +1044,6 @@ export function AppDevPage() {
         )
         useSessionStore.getState().setMode(project.initialization_session_id, "executing")
       }
-      trackEvent("factory_work_started", {
-        surface: "software_factory",
-        project_id: project.id,
-        session_id: project.initialization_session_id,
-        source: "template",
-      })
-      trackEvent("factory_project_saved", {
-        surface: "software_factory",
-        project_id: project.id,
-        session_id: project.initialization_session_id,
-        origin: "created",
-        source: "template",
-      })
       await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
       toast.success("已基于模板创建项目")
       navigate(
@@ -1525,17 +1463,6 @@ export function AppDevPage() {
         <ImportProjectDialog
           onClose={() => setImportOpen(false)}
           onImported={async (projectId) => {
-            trackEvent("factory_work_started", {
-              surface: "software_factory",
-              project_id: projectId,
-              source: "project_archive",
-            })
-            trackEvent("factory_project_saved", {
-              surface: "software_factory",
-              project_id: projectId,
-              origin: "imported",
-              source: "project_archive",
-            })
             setImportOpen(false)
             await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
             navigate(factoryProjectPath(projectId))
@@ -1622,7 +1549,6 @@ function SoftwareFactoryTemplateCenter({
       )
       useSessionStore.getState().setMode(sessionId, "executing")
       preparedTargetRef.current = { sessionId }
-      setSessionAnalyticsContext(sessionId, { surface: "software_factory" })
       return sessionId
     },
     [],
@@ -1647,11 +1573,6 @@ function SoftwareFactoryTemplateCenter({
           reasoningLevel: options?.reasoningLevel,
         })
         if (!accepted) return false
-        trackEventOnce(`factory-work-started:${sessionId}`, "factory_work_started", {
-          surface: "software_factory",
-          session_id: sessionId,
-          source: "prompt",
-        })
         navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
         return true
       } catch (error) {
@@ -1755,25 +1676,7 @@ function SoftwareFactoryTemplateCenter({
             initialMode={workspaceImportMode}
             compact={isMobile}
             onClose={() => setWorkspaceImportMode(null)}
-            onImported={async (project, mode) => {
-              // cloud 沿用历史取值 folder，保持和旧数据可比；upload 是 main 新增的第三种，单独一档
-              trackEvent("factory_work_started", {
-                surface: "software_factory",
-                session_id: project.initialization_session_id,
-                project_id: project.id,
-                source: mode === "cloud" ? "folder" : mode,
-              })
-              trackEvent("factory_project_saved", {
-                surface: "software_factory",
-                session_id: project.initialization_session_id,
-                project_id: project.id,
-                origin: "imported",
-                source: mode === "cloud" ? "folder" : mode,
-              })
-              setSessionAnalyticsContext(project.initialization_session_id, {
-                surface: "software_factory",
-                projectId: project.id,
-              })
+            onImported={async (project) => {
               setWorkspaceImportMode(null)
               await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
               navigate(`/p/${project.id}/chat/${project.initialization_session_id}`)

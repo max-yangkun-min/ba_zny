@@ -2,8 +2,7 @@ import type { BladeClient } from "@blade-hq/agent-client"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
 import { classifyAgentComputerLaunchOutcome, isAgentComputerToolCall } from "../lib/agent-computer-command"
 import { isAppMirrorPopupOpen } from "../../components/app-mirror/popup-registry"
-import { contentPreview, getTextContent } from "../lib/chat"
-import { trackSessionEvent, trackSessionEventOnce } from "../lib/analytics"
+import { contentPreview } from "../lib/chat"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { toSessionRelativeFilePath } from "../lib/session-file-preview"
@@ -139,21 +138,6 @@ type AgentBoardFileOpEvent = {
 }
 
 const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
-
-function extractSkillIdForAnalytics(message: MessageContent): string | undefined {
-  const text = getTextContent(message)
-  const tagMatch = text.match(/<skill>([^<]+)<\/skill>/)
-  if (tagMatch?.[1]?.trim()) {
-    return tagMatch[1].trim()
-  }
-
-  const slashCommandMatch = text.match(/^请使用\s+(.+?)\s+skill\s+完成任务(?:\n|$)/)
-  if (slashCommandMatch?.[1]?.trim()) {
-    return slashCommandMatch[1].trim()
-  }
-
-  return undefined
-}
 
 function invalidateSessionCheckpoints(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
@@ -489,36 +473,6 @@ function sessionStatusFromChatEnd(
   return "completed"
 }
 
-function durationBucket(durationMs: unknown): string | undefined {
-  if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) {
-    return undefined
-  }
-  if (durationMs < 10_000) return "under_10s"
-  if (durationMs < 60_000) return "10s_to_1m"
-  if (durationMs < 300_000) return "1m_to_5m"
-  if (durationMs < 1_800_000) return "5m_to_30m"
-  return "30m_or_more"
-}
-
-function trackPersistedMessages(sessionId: string, events: RawEvent[]) {
-  for (const event of events) {
-    if (event.type !== "user:message") continue
-    const entryId = String(event.payload?.entry_id ?? "").trim()
-    const chatRunId = String(event.payload?.chat_run_id ?? "").trim()
-    if (!entryId) continue
-    trackSessionEventOnce(
-      `message-persisted:${sessionId}:${entryId}`,
-      "message_persisted",
-      sessionId,
-      {
-        entry_id: entryId,
-        ...(chatRunId ? { chat_run_id: chatRunId } : {}),
-        source: "ui",
-      },
-    )
-  }
-}
-
 const WORKFLOW_EVENT_TYPES = new Set([
   "workflow:run:start",
   "workflow:step",
@@ -538,28 +492,10 @@ function applyWorkflowEvents(sessionId: string, events: RawEvent[]) {
   }
 }
 
-function trackStartedRuns(sessionId: string, events: RawEvent[]) {
+function markStartedRuns(sessionId: string, events: RawEvent[]) {
   for (const event of events) {
     if (event.type !== "chat:start") continue
     useChatStore.getState().markBackendRunStarted(sessionId)
-    const chatRunId = String(event.payload?.chat_run_id ?? "").trim()
-    if (!chatRunId) continue
-    trackSessionEventOnce(`chat-run-started:${chatRunId}`, "chat_run_started", sessionId, {
-      chat_run_id: chatRunId,
-    })
-  }
-}
-
-function trackTerminalRuns(sessionId: string, events: RawEvent[]) {
-  for (const event of events) {
-    if (event.type !== "chat:end") continue
-    const chatRunId = String(event.payload?.chat_run_id ?? "").trim()
-    if (!chatRunId) continue
-    trackSessionEventOnce(`chat-run-completed:${chatRunId}`, "chat_run_completed", sessionId, {
-      chat_run_id: chatRunId,
-      status: String(event.payload?.status ?? "completed"),
-      duration_bucket: durationBucket(event.payload?.duration_ms),
-    })
   }
 }
 
@@ -827,9 +763,7 @@ export class AgentSocket {
       if (!sessionId || !data.events?.length) return
       const isReconnectReplay =
         data.replayed === true && this.reconnectingSessions.has(sessionId)
-      trackStartedRuns(sessionId, data.events)
-      trackPersistedMessages(sessionId, data.events)
-      trackTerminalRuns(sessionId, data.events)
+      markStartedRuns(sessionId, data.events)
       applyWorkflowEvents(sessionId, data.events)
       const terminalChatEndStatus = extractTerminalChatEndStatus(data.events)
       const currentSessionStatus = useSessionStore
@@ -912,16 +846,10 @@ export class AgentSocket {
       }
     })
 
-    s.on("chat:start", (data?: { session_id?: string; chat_run_id?: string }) => {
+    s.on("chat:start", (data?: { session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
       useChatStore.getState().markBackendRunStarted(sessionId)
-      const chatRunId = String(data?.chat_run_id ?? "").trim()
-      if (chatRunId) {
-        trackSessionEventOnce(`chat-run-started:${chatRunId}`, "chat_run_started", sessionId, {
-          chat_run_id: chatRunId,
-        })
-      }
       useSessionStore.getState().updateSessionStatus(sessionId, "running")
       useSessionStore.getState().clearErrorMessage(sessionId)
       useChatStore.getState().setStreaming(sessionId, true)
@@ -933,8 +861,6 @@ export class AgentSocket {
       queued?: boolean
       pause_tool_data?: Record<string, unknown>
       cancelled_client_request_ids?: string[]
-      chat_run_id?: string
-      duration_ms?: number
     }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
@@ -963,19 +889,6 @@ export class AgentSocket {
         this.pendingChatRequestIds.delete(sessionId)
         this._flushPendingTurnPatches(sessionId)
         const status = data?.status ?? "completed"
-        const chatRunId = String(data?.chat_run_id ?? "").trim()
-        if (chatRunId) {
-          trackSessionEventOnce(
-            `chat-run-completed:${chatRunId}`,
-            "chat_run_completed",
-            sessionId,
-            {
-              chat_run_id: chatRunId,
-              status,
-              duration_bucket: durationBucket(data?.duration_ms),
-            },
-          )
-        }
         useSessionStore
           .getState()
           .updateSessionStatus(sessionId, sessionStatusFromChatEnd(status))
@@ -2132,15 +2045,6 @@ export class AgentSocket {
           error instanceof Error && error.message ? error.message : "消息发送失败，请重试",
         )
       return false
-    }
-    const skillId = extractSkillIdForAnalytics(message)
-    trackSessionEvent("message_sent", sessionId, {
-      ...(skillId ? { skill_id: skillId } : {}),
-    })
-    if (skillId) {
-      trackSessionEvent("skill_invoked", sessionId, {
-        skill_id: skillId,
-      })
     }
     return true
   }
