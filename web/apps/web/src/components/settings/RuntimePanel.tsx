@@ -243,7 +243,7 @@ export function RuntimePanel({
             </div>
             <div className="mt-0.5 truncate text-xs text-[hsl(var(--muted-foreground))]">
               {currentDaemon?.machine_id
-                ? `设备 ID：${currentDaemon.machine_id}`
+                ? `设备签名:${currentDaemon.machine_id}`
                 : currentComputerDescription}
             </div>
             {currentDaemonVersion ? (
@@ -830,12 +830,20 @@ function DaemonCard({
           <span className="truncate">
             {instance.workspace || instance.hostname || ""}
           </span>
-          <span className="shrink-0 font-mono text-[10px] opacity-50">{instance.machine_id}</span>
+          {/* 这里是这台电脑在后端的记录号（dmi_ 开头），排查问题时和日志、
+              /api/daemon/instances 对得上。整机指纹放右下角的「设备签名」。 */}
+          <span className="shrink-0 font-mono text-[10px] opacity-50">{instance.id}</span>
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
           <span className="shrink-0">连接程序版本：{instance.daemon_version || "legacy"}</span>
           <DaemonUpgradeButton instance={instance} onDone={onRefresh} />
           {instance.blade_home ? <span className="min-w-0 truncate">目录：{instance.blade_home}</span> : null}
+          <span
+            className="ml-auto max-w-[45%] shrink-0 truncate font-mono text-[10px] opacity-50"
+            title={`设备签名:${instance.machine_id}`}
+          >
+            设备签名:{instance.machine_id}
+          </span>
         </div>
       </div>
       {onOpenCli ? (
