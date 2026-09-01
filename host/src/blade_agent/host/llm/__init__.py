@@ -1,7 +1,14 @@
 """Host-side LLM implementations."""
 
 from .client import OpenAICompatLLMClient, RuntimeLLMClient
-from .errors import ContextLengthExceeded, EmptyResponseError, ImageInputUnsupported, LLMError
+from .errors import (
+    ContextLengthExceeded,
+    EmptyResponseError,
+    ImageInputUnsupported,
+    LLMError,
+    ProviderLLMError,
+    normalize_provider_error,
+)
 from .compat import (
     DIALECT_LABELS,
     DIALECTS,
@@ -32,6 +39,8 @@ __all__ = [
     "EngineConfig",
     "get_ssl_verify",
     "LLMError",
+    "ProviderLLMError",
+    "normalize_provider_error",
     "verify_tool_call",
     "LLMProfile",
     "normalize_reasoning_level",

@@ -20,6 +20,7 @@ import socketio
 
 from blade_agent.core.events import Event
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.llm import ProviderLLMError
 from blade_agent.host.sandbox import SandboxError
 from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
@@ -170,6 +171,8 @@ def _extract_error_output(stdout: bytes, stderr: bytes) -> str:
     return text[-_INIT_SCRIPT_OUTPUT_LIMIT:]
 
 def _safe_error_message(error: Exception) -> str:
+    if isinstance(error, ProviderLLMError):
+        return error.user_message
     detail = str(error).strip() or error.__class__.__name__
     detail = _SECRET_VALUE_RE.sub("[redacted]", detail)
     if isinstance(error, SandboxError | SandboxDaemonError) or (

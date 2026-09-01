@@ -20,6 +20,7 @@ from blade_agent.host.llm.client import (
     _chat_completion_stream,
     _profile_supports_image_input,
 )
+from blade_agent.host.llm.errors import normalize_provider_error
 from blade_agent.host.llm.messages import (
     prepare_messages_for_request as _prepare_messages_for_request,
 )
@@ -38,6 +39,36 @@ TOOL_IMAGE_OBSERVATION_REMINDER = (
     "</tool-observation>\n"
     "</system-reminder>"
 )
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "category", "retryable"),
+    [
+        (401, {"error": {"message": "token expired"}}, "authentication", False),
+        (402, {"error": {"message": "Insufficient Balance"}}, "billing", False),
+        (404, {"error": {"code": "model_not_found", "message": "missing"}}, "model_not_found", False),
+        (429, {"error": {"message": "model_cooldown"}}, "rate_limit", True),
+        (503, {"error": {"message": "auth_unavailable"}}, "upstream_unavailable", True),
+    ],
+)
+def test_provider_errors_are_normalized(status, body, category, retryable) -> None:
+    exc = SimpleNamespace(status_code=status, body=body)
+    normalized = normalize_provider_error(exc, model="grok-4.6")
+    assert normalized is not None
+    assert normalized.category == category
+    assert normalized.retryable is retryable
+    assert "grok-4.6" in normalized.user_message
+
+
+def test_fixed_key_auth_error_guides_admin() -> None:
+    normalized = normalize_provider_error(
+        SimpleNamespace(status_code=401, body={"error": {"message": "unauthorized"}}),
+        model="gateway/model",
+        auth_mode="fixed_key",
+    )
+    assert normalized is not None
+    assert "管理员" in normalized.user_message
+    assert "重新生成访问令牌" not in normalized.user_message
 
 
 @pytest.mark.asyncio

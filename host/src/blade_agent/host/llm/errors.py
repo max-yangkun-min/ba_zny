@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
+from openai import APIConnectionError
+
 from .config import LLMProfile
 from .model_capabilities import mark_model_text_only
 
@@ -17,6 +20,86 @@ class EmptyResponseError(RuntimeError):
 
 class LLMError(RuntimeError):
     """Base error for host-side LLM failures."""
+
+
+class ProviderLLMError(LLMError):
+    """Normalized provider failure with a stable category and user guidance."""
+
+    def __init__(
+        self,
+        category: str,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retryable: bool = False,
+        model: str | None = None,
+        auth_mode: str | None = None,
+    ) -> None:
+        self.category = category
+        self.status_code = status_code
+        self.retryable = retryable
+        self.provider_message = message
+        self.model = model
+        self.auth_mode = auth_mode
+        super().__init__(self.user_message)
+
+    @property
+    def user_message(self) -> str:
+        model = f"（模型 {self.model}）" if self.model else ""
+        messages = {
+            "authentication": "当前账号的访问令牌无效或已过期，请在设置页面重新生成访问令牌。",
+            "billing": "当前模型服务余额不足，请联系管理员补充余额或切换其他模型。",
+            "model_not_found": "当前模型未开放或不存在，请重新选择可用模型。",
+            "rate_limit": "当前模型请求过于频繁，请稍后重试。",
+            "upstream_unavailable": "模型服务暂时不可用，请稍后重试或切换其他模型。",
+            "connection": "无法连接模型服务，请检查网络或服务状态后重试。",
+            "invalid_request": "模型服务拒绝了当前请求，请检查模型配置后重试。",
+            "unknown": "模型服务返回了未识别的错误，请稍后重试。",
+        }
+        if self.category == "authentication" and self.auth_mode in {"fixed_key", "none"}:
+            return "模型服务的管理员密钥无效或已过期，请联系管理员检查模型配置。" + model
+        return messages.get(self.category, messages["unknown"]) + model
+
+
+def normalize_provider_error(
+    exc: Exception, *, model: str | None = None, auth_mode: str | None = None
+) -> ProviderLLMError | None:
+    """Convert OpenAI/httpx failures to stable categories; return None if unrelated."""
+    if isinstance(exc, LLMError):
+        return None
+    status_code, error, message = _extract_error_details(exc)
+    lowered = message.lower()
+    code = str(error.get("code") or error.get("type") or "").lower()
+    if status_code != 400 and code == "context_length_exceeded":
+        return None
+    if status_code == 401 or "authentication" in code or "unauthorized" in lowered:
+        category, retryable = "authentication", False
+    elif status_code == 402 or "insufficient balance" in lowered or "quota" in lowered and "exceed" in lowered:
+        category, retryable = "billing", False
+    elif status_code == 404 or "model_not_found" in code or "model not found" in lowered:
+        category, retryable = "model_not_found", False
+    elif status_code == 429 or "rate limit" in lowered or "cooldown" in lowered:
+        category, retryable = "rate_limit", True
+    elif status_code is not None and status_code >= 500:
+        category, retryable = "upstream_unavailable", True
+    elif isinstance(exc, (httpx.RequestError, APIConnectionError)):
+        category, retryable = "connection", True
+    elif status_code == 400:
+        # Keep provider-specific bad-request subclasses and legacy callers intact;
+        # only errors with a recognized category are normalized here.
+        return None
+    elif status_code is None and not isinstance(exc, LLMError):
+        return None
+    else:
+        return None
+    return ProviderLLMError(
+        category,
+        message,
+        status_code=status_code,
+        retryable=retryable,
+        model=model,
+        auth_mode=auth_mode,
+    )
 
 
 class IncompleteStreamError(LLMError):

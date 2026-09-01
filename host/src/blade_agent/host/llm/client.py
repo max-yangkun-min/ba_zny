@@ -36,10 +36,12 @@ from .errors import (
     ImageInputUnsupported,
     IncompleteStreamError,
     LLMError,
+    ProviderLLMError,
     _extract_error_details,
     _raise_if_context_length_exceeded,
     _raise_if_image_input_unsupported,
     probe_hint_for_error,
+    normalize_provider_error,
 )
 from .messages import merge_reasoning_detail_fragments, prepare_messages_for_request
 from .repair import Repair
@@ -57,6 +59,7 @@ __all__ = [
     "ImageInputUnsupported",
     "IncompleteStreamError",
     "LLMError",
+    "ProviderLLMError",
     "OpenAICompatLLMClient",
     "RuntimeLLMClient",
 ]
@@ -662,6 +665,25 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 raise
             except Exception as exc:
                 capture_provider_response(None, str(exc))
+                normalized = normalize_provider_error(
+                    exc, model=profile.model, auth_mode=profile.model_auth_mode
+                )
+                if normalized is not None:
+                    if normalized.retryable and attempt < self._RESPONSE_MAX_RETRIES:
+                        delay = 2 ** attempt
+                        logger.warning(
+                            "Transient LLM provider error (%s), retry %d/%d after %ds. model=%s",
+                            normalized.category,
+                            attempt + 1,
+                            self._RESPONSE_MAX_RETRIES,
+                            delay,
+                            profile.model,
+                        )
+                        if on_delta:
+                            on_delta({"_stream_reset": True})
+                        await asyncio.sleep(delay)
+                        continue
+                    raise normalized from exc
                 raise
             if result is not None:
                 capture_provider_response(result)
