@@ -82,12 +82,14 @@ async def fetch_bo_roster(auth: Any, token: str) -> Any | None:
         return None
 
 
-def provision_roster_users(user_db: UserDB, roster: Any, caller_id: str = "") -> None:
-    """把 bo 花名册里的人补建成本地用户，再落 org_id。
+def provision_roster_users(
+    user_db: UserDB, roster: Any, caller_id: str = ""
+) -> dict[str, str]:
+    """把 bo 花名册里的人补建成本地用户，返回「花名册 id → 本地 id」映射。
 
-    为什么必须补建：``assignable-users`` 在真实模式下直接返回 bo 的花名册，而加成员、
-    建项目带成员这些入口都用本地 ``users`` 表校验。同事只要没登录过 blade-agent，
-    本地就没有行——于是界面上明明列得出来，一点「添加」却报「用户不存在」。
+    为什么必须补建：``assignable-users`` 在真实模式下按 bo 花名册列人，而加成员、
+    建项目带成员这些入口都落到本地 ``users`` 表。同事只要没登录过 blade-agent，
+    本地就没有行——界面上明明列得出来，一点「添加」却报「用户不存在」。
 
     补建走登录同一条路径 ``ensure_casdoor_user``（bo 的 member id 就是 casdoor sub），
     它会连 ``oauth_accounts`` 链接一起写。所以这个人日后真的登录时，
@@ -96,20 +98,33 @@ def provision_roster_users(user_db: UserDB, roster: Any, caller_id: str = "") ->
     **不要改成只插 users 行**：那样登录时 ``preferred_user_id`` 会因为 id 已被占用而
     落空，本人会拿到一个全新 id，先前加进项目的那行就成了孤儿。
 
-    幂等：已存在的人只会被刷新 org_id。
+    **返回的是 ``ensure_casdoor_user`` 给出的本地 id，不是花名册 id。**
+    两者通常相等，但当这个 casdoor sub 早就绑定到另一个本地 id 时（``oauth_accounts``
+    允许这种绑定），返回的是那个既有本地 id。此时若还按花名册 id 去写 org、去暴露给
+    成员接口，那个 id 在本地根本不存在，选中的人依旧加不进来。成员接口一律用本地 id。
+
+    幂等：已存在的人只刷新 org_id。
     """
     if roster is None or not getattr(roster, "org_id", ""):
-        return
+        return {}
+    local_by_roster_id: dict[str, str] = {}
     for m in getattr(roster, "items", None) or []:
         if not m.id:
             continue
-        if user_db.get_by_id(m.id) is None:
-            try:
-                user_db.ensure_casdoor_user(m.id, m.username or m.id, m.avatar_url or None)
-            except Exception as exc:  # noqa: BLE001 — 单个人补建失败不该毁掉整张花名册
-                log.warning("provision roster user %s failed: %s", m.id, exc)
-    org_by_id = {m.id: roster.org_id for m in (roster.items or [])}
+        # 一律走 ensure_casdoor_user 解析，不要用 get_by_id(m.id) 抄近路：
+        # 本地可能存在一行 id 恰好等于这个 sub、却绑着别人的记录，抄近路会把两个人
+        # 认成同一个。权威是 oauth_accounts 上的绑定，不是主键长得像。
+        try:
+            user = user_db.ensure_casdoor_user(
+                m.id, m.username or m.id, m.avatar_url or None
+            )
+        except Exception as exc:  # noqa: BLE001 — 单个人补建失败不该毁掉整张花名册
+            log.warning("provision roster user %s failed: %s", m.id, exc)
+            continue
+        local_by_roster_id[m.id] = user.id
+    org_by_id = {local_id: roster.org_id for local_id in local_by_roster_id.values()}
     if caller_id:
         # 调用者不一定出现在自己的花名册里，但他的 org 同样以这次结果为准。
         org_by_id[caller_id] = roster.org_id
     user_db.set_org_ids(org_by_id)
+    return local_by_roster_id

@@ -462,6 +462,13 @@ def test_member_cannot_delete_project(tmp_path: Path) -> None:
     assert get_agent_board_store().get(project.id) is not None
 
 
+def _fake_session(session_id: str, owner: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """给 pending-members 端点顶一个会话——它只查 index 里的 user_id。"""
+    manager = get_engine().session_manager
+    monkeypatch.setattr(manager, "_index", {session_id: _FakeSession(owner)})
+    return session_id
+
+
 def _blank_project(owner: str) -> int:
     return get_agent_board_store().create(
         user_id=owner,
@@ -598,3 +605,99 @@ def test_provisioned_roster_user_keeps_id_after_real_login(
     # 之后本人走登录那条路径
     logged_in = user_db.ensure_casdoor_user(sub, "later")
     assert logged_in.id == provisioned.id == sub
+
+
+def test_create_project_keeps_never_logged_in_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """建项目带成员这条路也要按花名册解析，不能把没登录过的同事静默丢掉。
+
+    这里是静默丢弃而不是报错，比 404 更难发现：调用方拿到的项目看起来建成了，
+    只是少了人。
+    """
+    client = _make_client(tmp_path)
+    headers = _auth("alice")
+    newcomer = "d0d0d0d0-0000-4000-8000-000000000003"
+    _use_bo_roster(
+        monkeypatch,
+        _Roster("ceshi", [_RosterMember("alice", "alice"), _RosterMember(newcomer, "newbie")]),
+    )
+    sess = _fake_session("sess-pending", "alice", monkeypatch)
+    resp = client.post(
+        "/api/agent-board/projects/pending-members",
+        json={"session_id": sess, "user_ids": [newcomer]},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["pending_member_count"] == 1
+
+
+def test_departed_colleague_is_rejected_even_though_local_org_is_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """离职同事不能再被拉进项目。
+
+    本地 org_id 只增不减：``set_org_ids`` 不会清掉花名册里已经消失的人，所以
+    离开组织的人本地仍挂着旧 org。写成员如果拿本地缓存判定，这个人就一直加得进来。
+    """
+    client = _make_client(tmp_path)
+    headers = _auth("alice")
+    leaver = "e0e0e0e0-0000-4000-8000-000000000004"
+    # 第一天：还在花名册里，被补建、落了 org
+    _use_bo_roster(
+        monkeypatch,
+        _Roster("ceshi", [_RosterMember("alice", "alice"), _RosterMember(leaver, "leaver")]),
+    )
+    client.get("/api/agent-board/assignable-users", headers=headers)
+    assert get_user_db().get_by_id(leaver) is not None
+
+    # 第二天：已离职，花名册里没有了——但本地那份 org 还挂着
+    _use_bo_roster(monkeypatch, _Roster("ceshi", [_RosterMember("alice", "alice")]))
+    assert (get_user_db().get_by_id(leaver).org_id or "") == "ceshi"
+
+    pid = _blank_project("alice")
+    resp = client.post(
+        f"/api/agent-board/projects/{pid}/members",
+        json={"user_id": leaver},
+        headers=headers,
+    )
+    assert resp.status_code == 403, resp.text
+
+
+def test_roster_id_bound_to_different_local_id_is_still_addable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """casdoor sub 早已绑定到别的本地 id 时，列出来的必须是那个本地 id。
+
+    ``oauth_accounts`` 允许 ``user_id != provider_user_id``。这种情况下
+    ``ensure_casdoor_user`` 返回的是既有的本地用户，本地根本不存在以花名册 id
+    为主键的行——若还按花名册 id 暴露给界面，选中的人会一路走到「用户不存在」。
+    """
+    client = _make_client(tmp_path)
+    headers = _auth("alice")
+    user_db = get_user_db()
+    # 造出「本地 id 与 casdoor sub 不一致」的绑定：先占掉 id == sub 这一行（属于别人），
+    # 于是这个 sub 登录时拿不到同名主键，只能另起本地 id，绑定就此分叉。
+    sub = "f0f0f0f0-0000-4000-8000-000000000005"
+    squatter = user_db.create_oauth_user("squatter", user_id=sub)
+    assert squatter.id == sub
+    legacy = user_db.ensure_casdoor_user(sub, "han")
+    assert legacy.id != sub, "这一步没分叉的话，这个用例就没在测它想测的东西"
+
+    _use_bo_roster(
+        monkeypatch,
+        _Roster("ceshi", [_RosterMember("alice", "alice"), _RosterMember(sub, "han")]),
+    )
+    listed = client.get("/api/agent-board/assignable-users", headers=headers)
+    ids = {u["id"] for u in listed.json()}
+    assert legacy.id in ids, "应当暴露本地 id"
+    assert sub not in ids, "不应暴露本地并不存在的花名册 id"
+
+    pid = _blank_project("alice")
+    resp = client.post(
+        f"/api/agent-board/projects/{pid}/members",
+        json={"user_id": legacy.id},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert legacy.id in {m["user_id"] for m in resp.json()}
