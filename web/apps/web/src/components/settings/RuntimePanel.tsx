@@ -250,7 +250,7 @@ export function RuntimePanel({
               <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
                 <span className="shrink-0">连接程序版本：{currentDaemonVersion}</span>
                 {currentDaemon?.blade_home ? (
-                  <span className="min-w-0 truncate">目录：{currentDaemon.blade_home}</span>
+                  <span className="min-w-0 truncate">daemon目录：{currentDaemon.blade_home}</span>
                 ) : null}
               </div>
             ) : null}
@@ -837,10 +837,17 @@ function DaemonCard({
         <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
           <span className="shrink-0">连接程序版本：{instance.daemon_version || "legacy"}</span>
           <DaemonUpgradeButton instance={instance} onDone={onRefresh} />
-          {instance.blade_home ? <span className="min-w-0 truncate">目录：{instance.blade_home}</span> : null}
         </div>
+        {instance.blade_home ? (
+          <div
+            className="mt-0.5 min-w-0 truncate text-[11px] text-[hsl(var(--muted-foreground))]"
+            title={`daemon目录：${instance.blade_home}`}
+          >
+            daemon目录：{instance.blade_home}
+          </div>
+        ) : null}
         {/* 设备签名单独占一行：它是整机指纹，长度接近一个 UUID，
-            挤在版本和目录那行里只会把目录压成截断。 */}
+            跟别的信息挤在同一行只会把那些信息压成截断。 */}
         <div className="mt-0.5 flex min-w-0">
           <span
             className="truncate font-mono text-[10px] text-[hsl(var(--muted-foreground))] opacity-50"
