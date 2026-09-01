@@ -1909,16 +1909,16 @@ def test_model_params_are_platform_wide_not_per_user(
     assert settings.service_config.api_key == ""
 
 
-def test_saving_many_models_probes_the_service_only_once(
+def test_saving_many_models_does_not_probe_the_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """探测会真实调用模型；保存 N 个模型不该产生 N 次计费请求。"""
+    """保存模型配置不应隐式触发真实服务探测。"""
     from blade_agent.host._engine_model_config import EngineModelConfigMixin
 
     probed: list[str] = []
     original = EngineConfig.create_profile
 
-    def _record(self: EngineConfig, *, probe_service: bool = True) -> Any:
+    def _record(self: EngineConfig, *, probe_service: bool = False) -> Any:
         if probe_service:
             probed.append(self.model)
         return original(self, probe_service=False)
@@ -1942,7 +1942,7 @@ def test_saving_many_models_probes_the_service_only_once(
 
     _Engine().apply_model_configs(configs, default_model="model-a")
 
-    assert probed == ["model-a"]
+    assert probed == []
 
 
 def test_engine_routes_same_provider_model_by_config_id(

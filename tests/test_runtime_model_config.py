@@ -2317,7 +2317,7 @@ def test_engine_baseline_refreshes_on_apply_model_configs(
     monkeypatch.setattr(
         EngineConfig,
         "create_profile",
-        lambda _self: LLMProfile(
+        lambda _self, **_kwargs: LLMProfile(
             model=_self.model or "startup-default",
             api_base="https://gateway.example/v1",
             supports_vision=_self.supports_vision,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from contextlib import nullcontext
@@ -9,6 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.host.paths import to_display_cwd
+from blade_agent.core.runtime.types import ToolResult
+
+
+def json_error(message: str, code: str | None = None) -> ToolResult:
+    """Build a normalized JSON error result for tool providers."""
+    payload: dict[str, str] = {"error": message}
+    if code is not None:
+        payload["error_code"] = code
+    return ToolResult(output=json.dumps(payload, ensure_ascii=False), is_error=True)
 
 
 def activation_scope(runtime_like: Any, session_id: str):

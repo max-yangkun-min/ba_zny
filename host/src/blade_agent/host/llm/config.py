@@ -673,7 +673,7 @@ class EngineConfig(BaseSettings):
             raise ValueError("model_auth_mode is invalid")
         return value
 
-    def create_profile(self, *, probe_service: bool = True) -> LLMProfile:
+    def create_profile(self, *, probe_service: bool = False) -> LLMProfile:
         """Build one profile snapshot.
 
         ``probe_service=False`` builds it without touching the network. Callers
@@ -757,7 +757,7 @@ class EngineConfig(BaseSettings):
             "extra_body": dict(self.extra_body),
         }
 
-    def fast_profile(self, *, probe_service: bool = True) -> LLMProfile:
+    def fast_profile(self, *, probe_service: bool = False) -> LLMProfile:
         if not self.fast_model:
             return self.create_profile(probe_service=probe_service)
 
@@ -815,7 +815,7 @@ class EngineConfig(BaseSettings):
         model: str,
         base_url: str,
         api_key: str,
-        probe_service: bool = True,
+        probe_service: bool = False,
     ) -> int:
         if self.context_window > 0:
             return self.context_window

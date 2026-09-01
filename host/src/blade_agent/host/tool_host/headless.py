@@ -10,6 +10,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from ._util import json_error
 SUBMIT_RESULT_RUNTIME_NAME = "headless:submit_result"
 SUBMIT_RESULT_LLM_NAME = "submit_result"
 SUBMIT_RESULT_LOCAL_NAME = "submit_result"
@@ -96,15 +97,15 @@ class SubmitResultToolProvider:
         context: ToolCallContext,
     ) -> ToolResult:
         if tool_name != SUBMIT_RESULT_LOCAL_NAME:
-            return _json_error(f"未知工具: {tool_name}")
+            return json_error(f"未知工具: {tool_name}")
         error = _validate_arguments(arguments, self._spec.parameters)
         if error is not None:
-            return _json_error(error)
+            return json_error(error)
         if self._validator is not None and not arguments["err_msg"].strip():
             validation = self._validator(arguments, context)
             error = await validation if inspect.isawaitable(validation) else validation
             if error:
-                return _json_error(error)
+                return json_error(error)
         return ToolResult(output=json.dumps({"status": "submitted"}, ensure_ascii=False))
 
 
@@ -123,6 +124,3 @@ def _validate_arguments(arguments: dict[str, Any], schema: dict[str, Any]) -> st
     location = f" {path}" if path else ""
     return f"submit_result 字段{location} 不符合要求: {error.message}"
 
-
-def _json_error(message: str) -> ToolResult:
-    return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)

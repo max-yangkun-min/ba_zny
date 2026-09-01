@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
@@ -16,13 +15,10 @@ from .web import (
     WebAccessError,
 )
 from .web.exa_client import FetchedPage
+from ._util import json_error
 
 # 一次读取返回的正文上限。再长的页面截断并告诉智能体要什么再问。
 _MAX_CHARACTERS = 20000
-
-
-def _json_error(message: str) -> ToolResult:
-    return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
 
 
 class WebFetchProvider:
@@ -74,15 +70,15 @@ class WebFetchProvider:
         del context
         local_name = tool_name.removeprefix(f"{self.name}:")
         if local_name != "WebFetch":
-            return _json_error(f"未知工具: {tool_name}")
+            return json_error(f"未知工具: {tool_name}")
 
         url = str(arguments.get("url", "")).strip()
         if not url:
-            return _json_error("url 参数必填")
+            return json_error("url 参数必填")
 
         config = self._config_provider()
         if not config.enabled:
-            return _json_error(WEB_ACCESS_DISABLED_MESSAGE)
+            return json_error(WEB_ACCESS_DISABLED_MESSAGE)
 
         live = bool(arguments.get("fresh"))
         try:
@@ -90,17 +86,17 @@ class WebFetchProvider:
                 [url], max_characters=_MAX_CHARACTERS, live=live
             )
         except WebAccessError as exc:
-            return _json_error(f"网页读取失败: {exc.describe()}")
+            return json_error(f"网页读取失败: {exc.describe()}")
 
         if not outcome.pages:
-            return _json_error("网页读取失败: 没有返回内容")
+            return json_error("网页读取失败: 没有返回内容")
 
         page = outcome.pages[0]
         if not page.ok:
             hint = "" if live else "；可以把 fresh 设为 true 再试一次"
-            return _json_error(f"网页读取失败: {page.error}{hint}")
+            return json_error(f"网页读取失败: {page.error}{hint}")
         if not page.text.strip():
-            return _json_error(
+            return json_error(
                 "网页读取失败: 这个页面没有可读的正文，可能需要登录或由脚本动态生成"
             )
 

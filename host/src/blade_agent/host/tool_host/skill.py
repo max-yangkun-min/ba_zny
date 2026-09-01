@@ -28,6 +28,7 @@ from ._skill_sandbox_tools import (
     scrub_sandbox_error,
 )
 from .langchain import LangChainToolAdapter
+from ._util import json_error
 
 if TYPE_CHECKING:
     from ..execution.local import LocalExecutionRuntime
@@ -39,12 +40,6 @@ PathResolver = Callable[[str], Path]
 
 _SKILL_NAME_WHITESPACE_RE = re.compile(r"\s+")
 _REGISTRY_TOKEN_UNSET = object()
-
-
-def _json_error(message: str) -> ToolResult:
-    return ToolResult(
-        output=json.dumps({"error": message}, ensure_ascii=False), is_error=True
-    )
 
 
 def _is_validation_error(parsed_output: Any) -> bool:
@@ -506,7 +501,7 @@ class SkillKernel:
                                    _event_handler=context.event_handler)
             start = await hook_runner.check_skill_start(hook_ctx, skill_name, dict(tool_args))
             if start.decision == "deny":
-                return _json_error(start.reason or f"技能 {skill_name} 被 hook 拦截")
+                return json_error(start.reason or f"技能 {skill_name} 被 hook 拦截")
             if isinstance(start.tool_input, dict):
                 tool_args = start.tool_input
 
@@ -545,7 +540,7 @@ class SkillKernel:
                 )
                 if await _balance_skill_end():
                     raise asyncio.CancelledError
-                return _json_error(
+                return json_error(
                     f"技能依赖安装失败: "
                     f"{scrub_sandbox_error(str(exc), session_workspace, rt)}"
                 )

@@ -15,14 +15,11 @@ from .web import (
     WebAccessConfig,
     WebAccessError,
 )
+from ._util import json_error
 
 # 每条结果附带的正文片段长度。带上它，多数问题一次搜索就够答，
 # 不用再为每个链接跑一轮网页读取。
 _SNIPPET_CHARACTERS = 1200
-
-
-def _json_error(message: str) -> ToolResult:
-    return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
 
 
 def _coerce_count(value: Any, *, default: int = 5) -> int:
@@ -120,22 +117,22 @@ class SearchToolProvider:
         del context
         local_name = tool_name.removeprefix(f"{self.name}:")
         if local_name != "WebSearch":
-            return _json_error(f"未知工具: {tool_name}")
+            return json_error(f"未知工具: {tool_name}")
 
         query = str(arguments.get("query", "")).strip()
         if not query:
-            return _json_error("query 参数必填")
+            return json_error("query 参数必填")
 
         try:
             count = _coerce_count(arguments.get("count"))
             domains = _coerce_domains(arguments.get("domains"))
             published_after = _coerce_published_after(arguments.get("published_after"))
         except ValueError as exc:
-            return _json_error(str(exc))
+            return json_error(str(exc))
 
         config = self._config_provider()
         if not config.enabled:
-            return _json_error(WEB_ACCESS_DISABLED_MESSAGE)
+            return json_error(WEB_ACCESS_DISABLED_MESSAGE)
 
         try:
             outcome = await ExaClient(config).search(
@@ -146,7 +143,7 @@ class SearchToolProvider:
                 text_characters=_SNIPPET_CHARACTERS,
             )
         except WebAccessError as exc:
-            return _json_error(f"搜索失败: {exc.describe()}")
+            return json_error(f"搜索失败: {exc.describe()}")
 
         results = [
             {

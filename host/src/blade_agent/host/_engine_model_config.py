@@ -9,9 +9,11 @@ from typing import Any
 
 from ._engine_compaction import build_compactor_factory
 from .llm import EngineConfig, RuntimeLLMClient
+from .llm.config import detect_backend
 from .llm.model_capabilities import (
     ExtractedModels,
     clear_model_text_only_override,
+    fetch_model_capabilities,
 )
 
 
@@ -33,6 +35,29 @@ _MODEL_SCOPED_FIELDS: dict[str, Any] = {
 }
 
 
+def _runtime_profile(profile: Any) -> Any:
+    """Add runtime-only backend and context metadata to a profile."""
+    updates: dict[str, Any] = {}
+    if not profile.backend:
+        backend = detect_backend(profile.api_base, profile.api_key)
+        if backend:
+            updates["backend"] = backend
+    if profile.context_window <= 0:
+        try:
+            capabilities = fetch_model_capabilities(
+                base_url=profile.api_base, api_key=profile.api_key, timeout=3
+            )
+            context_window = (
+                capabilities.context_window(profile.model) if capabilities else None
+            )
+            if context_window:
+                updates["context_window"] = context_window
+                updates["context_window_source"] = "discovered"
+        except Exception:
+            pass
+    return replace(profile, **updates) if updates else profile
+
+
 def _service_baseline(profile: Any, service_config: EngineConfig | None) -> Any:
     """Strip one model's own parameters, keeping only service-level settings.
 
@@ -50,7 +75,14 @@ def _service_baseline(profile: Any, service_config: EngineConfig | None) -> Any:
 
 class EngineModelConfigMixin:
     def _initialize_model_config(self, config: EngineConfig) -> Any:
-        profile = config.create_profile()
+        # `auto` is a runtime selector rather than a provider model ID; resolve
+        # it once while initializing the engine. Other profiles stay offline.
+        profile = (
+            config.create_profile(probe_service=True)
+            if config.model.strip().lower() == "auto"
+            else config.create_profile()
+        )
+        profile = _runtime_profile(profile)
         route_id = profile.config_id or profile.model
         self._profile = profile
         self._model_config_lock = threading.RLock()
@@ -253,16 +285,16 @@ class EngineModelConfigMixin:
         """
         if not configs:
             raise ValueError("at least one model config is required")
-        # 只对默认模型做服务探测：那是启动期的健全性检查，会真实调用一次模型。
-        # 每个模型条目都探一遍，会在管理员保存配置时产生 N 次计费请求。
+        # 配置应用只构造本地 profile，不触发真实服务探测；探测由管理员
+        # ModelProbeRunner 或显式健康检查负责。
         profiles = []
         for item in configs:
             route_id = item.model_config_id or item.model
-            profiles.append(
-                item.create_profile()
-                if route_id == default_model
-                else item.create_profile(probe_service=False)
-            )
+            if route_id == default_model and item.model.strip().lower() == "auto":
+                profile = item.create_profile(probe_service=True)
+            else:
+                profile = item.create_profile()
+            profiles.append(_runtime_profile(profile))
         profiles_by_route = {
             profile.config_id or profile.model: profile for profile in profiles
         }
@@ -275,9 +307,17 @@ class EngineModelConfigMixin:
             raise ValueError("default model config is missing")
         config = configs_by_route[default_model]
         profile = profiles_by_route[default_model]
-        # 上一行已经探测过默认模型，这里不必再探一次。
         plan_progress_profile = (
-            config.fast_profile(probe_service=False) if config.fast_model else profile
+            _runtime_profile(
+                config.fast_profile(
+                    probe_service=(
+                        config.model.strip().lower() == "auto"
+                        or config.fast_model.strip().lower() == "auto"
+                    )
+                )
+            )
+            if config.fast_model
+            else profile
         )
         with self._model_config_lock:
             self._config = config

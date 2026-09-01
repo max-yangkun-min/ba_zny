@@ -49,7 +49,7 @@ from ._plan_skill_validators import (
     validate_planning_write_path,
     validate_skill_md,
 )
-from ._util import activation_scope, scrub_host_path
+from ._util import activation_scope, json_error, scrub_host_path
 from .tool_patches import apply_path_patches
 
 
@@ -68,10 +68,6 @@ _validate_skill_md = validate_skill_md
 
 class _EditMatchError(ValueError):
     pass
-
-
-def _json_error(message: str) -> ToolResult:
-    return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
 
 
 def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
@@ -676,7 +672,7 @@ class FileToolProvider:
         if local_name == "Read":
             file_path = _patch_path(_path_argument(arguments))
             if not file_path:
-                return _json_error("file_path 参数必填")
+                return json_error("file_path 参数必填")
             offset = int(arguments.get("offset") or 1)
             limit_raw = arguments.get("limit")
             limit = _READ_DEFAULT_LIMIT if limit_raw is None else max(1, int(limit_raw))
@@ -692,7 +688,7 @@ class FileToolProvider:
                     path_namespace=context.path_namespace,
                 )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd))
+                return json_error(scrub_host_path(str(exc), context.cwd))
             resolved_host_path = resolved_path.as_host_path()
             runtime_path = resolved_path.as_display()
 
@@ -705,7 +701,7 @@ class FileToolProvider:
 
             if document_kind in {"docx", "doc", "pptx", "ppt", "xlsx", "xls", "xlsb"}:
                 if pages is not None:
-                    return _json_error("pages 参数仅支持 PDF 文件。")
+                    return json_error("pages 参数仅支持 PDF 文件。")
                 return _wrap_result(await self._read_office_with_officecli(
                     resolved_path,
                     context=context,
@@ -734,9 +730,9 @@ class FileToolProvider:
                         temp_reader_path = Path(tmp.name)
                         reader_host_path = temp_reader_path
                 except AttributeError:
-                    return _json_error("当前文件系统不支持从沙盒导出二进制文件")
+                    return json_error("当前文件系统不支持从沙盒导出二进制文件")
                 except Exception as exc:
-                    return _json_error(
+                    return json_error(
                         scrub_host_path(str(exc), context.cwd)
                     )
 
@@ -770,7 +766,7 @@ class FileToolProvider:
                 if file_size > _IMAGE_MAX_BYTES:
                     if temp_reader_path is not None:
                         temp_reader_path.unlink(missing_ok=True)
-                    return _json_error(f"图片文件过大（{file_size} 字节，上限 10MB）: {display}")
+                    return json_error(f"图片文件过大（{file_size} 字节，上限 10MB）: {display}")
                 try:
                     raw = (
                         sandbox_file_bytes
@@ -780,7 +776,7 @@ class FileToolProvider:
                 except OSError as exc:
                     if temp_reader_path is not None:
                         temp_reader_path.unlink(missing_ok=True)
-                    return _json_error(scrub_host_path(str(exc), context.cwd))
+                    return json_error(scrub_host_path(str(exc), context.cwd))
                 try:
                     resized_bytes, mime_type, original_size, resized_size = resize_image(
                         raw, str(reader_host_path),
@@ -788,7 +784,7 @@ class FileToolProvider:
                 except Exception as exc:
                     if temp_reader_path is not None:
                         temp_reader_path.unlink(missing_ok=True)
-                    return _json_error(scrub_host_path(str(exc), context.cwd))
+                    return json_error(scrub_host_path(str(exc), context.cwd))
                 encoded = base64.b64encode(resized_bytes).decode("ascii")
                 output = f"已读取图片: {display}"
                 if original_size != resized_size:
@@ -814,7 +810,7 @@ class FileToolProvider:
                 except Exception as exc:
                     if temp_reader_path is not None:
                         temp_reader_path.unlink(missing_ok=True)
-                    return _json_error(
+                    return json_error(
                         scrub_host_path(str(exc), context.cwd)
                     )
                 if (
@@ -831,7 +827,7 @@ class FileToolProvider:
                     except Exception as exc:
                         if temp_reader_path is not None:
                             temp_reader_path.unlink(missing_ok=True)
-                        return _json_error(
+                        return json_error(
                             scrub_host_path(str(exc), context.cwd)
                         )
                     if urls:
@@ -861,7 +857,7 @@ class FileToolProvider:
                         return _wrap_result(result)
                     if temp_reader_path is not None:
                         temp_reader_path.unlink(missing_ok=True)
-                    return _json_error(
+                    return json_error(
                         "所选 PDF 页面图片超过单次读取预算。"
                         "请将 pages 缩小为单个页码后重试。"
                     )
@@ -941,7 +937,7 @@ class FileToolProvider:
                         limit=limit,
                     )
             except Exception as exc:
-                return _json_error(
+                return json_error(
                     scrub_host_path(str(exc), context.cwd)
                 )
             formatted_result = _format_read_output(
@@ -965,9 +961,9 @@ class FileToolProvider:
             content = arguments.get("content")
             file_tags = normalize_file_tags(arguments.get("tags"))
             if not file_path:
-                return _json_error("file_path 参数必填")
+                return json_error("file_path 参数必填")
             if not isinstance(content, str):
-                return _json_error("content 必须是字符串")
+                return json_error("content 必须是字符串")
             if context.mode == "planning":
                 resolved_path_obj, error = validate_planning_write_path(
                     file_path,
@@ -976,7 +972,7 @@ class FileToolProvider:
                     path_namespace=context.path_namespace,
                 )
                 if error is not None:
-                    return _json_error(error)
+                    return json_error(error)
                 assert resolved_path_obj is not None
                 resolved = resolved_path_obj
             else:
@@ -989,7 +985,7 @@ class FileToolProvider:
                         path_namespace=context.path_namespace,
                     )
                 except Exception as exc:
-                    return _json_error(
+                    return json_error(
                         scrub_host_path(str(exc), context.cwd)
                     )
             resolved_host_path = resolved.as_host_path()
@@ -1006,14 +1002,14 @@ class FileToolProvider:
                 if resolved.as_host_path().name == "PLAN.yaml":
                     normalized_content, error = normalize_plan_yaml(content)
                     if error is not None:
-                        return _json_error(error)
+                        return json_error(error)
                     assert normalized_content is not None
                     content = normalized_content
             skill_feedback: str | None = None
             if is_skill_md_path(resolved_host_path):
                 skill_feedback, error = validate_skill_md(content)
                 if error is not None:
-                    return _json_error(error)
+                    return json_error(error)
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await _write_runtime_file(
@@ -1028,7 +1024,7 @@ class FileToolProvider:
                         file_tags if file_tags else ["AI 生成"],
                     )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd))
+                return json_error(scrub_host_path(str(exc), context.cwd))
             artifact_path, artifact_title, artifact_suffix_path = (
                 _write_artifact_path(
                     result.path,
@@ -1078,9 +1074,9 @@ class FileToolProvider:
             file_path, edits, expected_checksum = _normalize_edit_arguments(arguments)
             file_path = _patch_path(file_path)
             if not file_path:
-                return _json_error("file_path 参数必填")
+                return json_error("file_path 参数必填")
             if not edits:
-                return _json_error("edits 参数必填")
+                return json_error("edits 参数必填")
             if context.mode == "planning":
                 resolved_path, error = validate_planning_write_path(
                     file_path,
@@ -1089,7 +1085,7 @@ class FileToolProvider:
                     path_namespace=context.path_namespace,
                 )
                 if error is not None:
-                    return _json_error(error)
+                    return json_error(error)
                 assert resolved_path is not None
             else:
                 try:
@@ -1101,7 +1097,7 @@ class FileToolProvider:
                         path_namespace=context.path_namespace,
                     )
                 except Exception as exc:
-                    return _json_error(scrub_host_path(str(exc), context.cwd))
+                    return json_error(scrub_host_path(str(exc), context.cwd))
             resolved_host_path = resolved_path.as_host_path()
             runtime_path = resolved_path.as_display()
             confined_root = (
@@ -1117,9 +1113,9 @@ class FileToolProvider:
                 with activation_scope(self._file_system, context.session_id):
                     current = await self._file_system.read_file(runtime_path)
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd))
+                return json_error(scrub_host_path(str(exc), context.cwd))
             if expected_checksum and current.checksum != expected_checksum:
-                return _json_error("文件自上次读取后已被修改，请重新调用 Read 获取最新 checksum。")
+                return json_error("文件自上次读取后已被修改，请重新调用 Read 获取最新 checksum。")
 
             normalized = current.content.replace("\r\n", "\n")
             try:
@@ -1129,7 +1125,7 @@ class FileToolProvider:
                     updated_content, count = _replace_one_edit(updated_content, edit)
                     total_replacements += count
             except _EditMatchError as exc:
-                return _json_error(str(exc))
+                return json_error(str(exc))
 
             try:
                 with activation_scope(self._file_system, context.session_id):
@@ -1141,7 +1137,7 @@ class FileToolProvider:
                     )
                     updated = await self._file_system.read_file(runtime_path)
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd))
+                return json_error(scrub_host_path(str(exc), context.cwd))
 
             async def _rollback_edit(message: str) -> ToolResult:
                 try:
@@ -1153,13 +1149,13 @@ class FileToolProvider:
                             confined_root=confined_root,
                         )
                 except Exception as rollback_exc:
-                    return _json_error(
+                    return json_error(
                         scrub_host_path(
                             f"{message}\n回滚失败: {rollback_exc}",
                             context.cwd,
                         )
                     )
-                return _json_error(f"{message}\n已回滚本次编辑。")
+                return json_error(f"{message}\n已回滚本次编辑。")
 
             skill_feedback: str | None = None
             if context.mode == "planning" and resolved_host_path.name == "PLAN.yaml":
@@ -1214,14 +1210,14 @@ class FileToolProvider:
                     path_namespace=context.path_namespace,
                 )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd))
+                return json_error(scrub_host_path(str(exc), context.cwd))
             try:
                 with activation_scope(self._file_system, context.session_id):
                     entries = await self._file_system.list_directory(
                         path.as_display()
                     )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd))
+                return json_error(scrub_host_path(str(exc), context.cwd))
             payload = [
                 {"name": entry.name, "is_dir": entry.is_dir, "size": entry.size}
                 for entry in entries
@@ -1231,7 +1227,7 @@ class FileToolProvider:
         if local_name == "Grep":
             pattern = str(arguments.get("pattern", "")).strip()
             if not pattern:
-                return _json_error("pattern 参数必填")
+                return json_error("pattern 参数必填")
             raw_path = _patch_path(str(arguments.get("path") or "."))
             try:
                 path = _resolve_path(
@@ -1242,7 +1238,7 @@ class FileToolProvider:
                     path_namespace=context.path_namespace,
                 )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd))
+                return json_error(scrub_host_path(str(exc), context.cwd))
             include = arguments.get("include")
             include_value = None if include in (None, "") else str(include)
             try:
@@ -1253,7 +1249,7 @@ class FileToolProvider:
                         include=include_value,
                     )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd))
+                return json_error(scrub_host_path(str(exc), context.cwd))
             payload = [
                 {
                     "path": match.path,
@@ -1266,4 +1262,4 @@ class FileToolProvider:
             result_text = f"搜索路径: {display_path}\n{json.dumps(payload, ensure_ascii=False)}"
             return ToolResult(output=result_text)
 
-        return _json_error(f"未知工具: {tool_name}")
+        return json_error(f"未知工具: {tool_name}")

@@ -104,7 +104,7 @@ def test_engine_config_uses_discovered_context_window(monkeypatch) -> None:
         model="deepseek/deepseek-v4-pro",
         base_url="https://or.yangl.com.cn/api/v1",
         context_window=0,
-    ).create_profile()
+    ).create_profile(probe_service=True)
 
     assert profile.context_window == 1_048_576
     assert profile.context_window_source == "discovered"
@@ -125,7 +125,7 @@ def test_engine_config_explicit_context_window_wins(monkeypatch) -> None:
         model="deepseek/deepseek-v4-pro",
         base_url="https://or.yangl.com.cn/api/v1",
         context_window=128_000,
-    ).create_profile()
+    ).create_profile(probe_service=True)
 
     assert profile.context_window == 128_000
     assert profile.context_window_source == "configured"
@@ -143,7 +143,7 @@ def test_gateway_profile_does_not_probe_chat_without_user_pat(monkeypatch) -> No
         base_url="https://gateway.example/v1",
         api_key="",
         context_window=128_000,
-    ).create_profile()
+    ).create_profile(probe_service=True)
 
     assert profile.api_key == ""
 
@@ -161,6 +161,23 @@ def test_direct_profile_probes_chat_with_configured_api_key(monkeypatch) -> None
         base_url="https://provider.example/v1",
         api_key="provider-key",
         context_window=128_000,
-    ).create_profile()
+    ).create_profile(probe_service=True)
 
     assert captured == [("https://provider.example/v1", "direct-model", "provider-key")]
+
+
+def test_engine_config_profile_does_not_probe_by_default(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "blade_agent.host.llm.config.detect_backend",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("backend probe")),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.llm.config.verify_tool_call",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("tool probe")),
+    )
+    profile = EngineConfig(
+        model="direct-model",
+        base_url="https://provider.example/v1",
+        api_key="provider-key",
+    ).create_profile()
+    assert profile.backend == ""

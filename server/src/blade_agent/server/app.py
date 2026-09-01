@@ -753,104 +753,47 @@ def create_app(
             (time.perf_counter() - app_start) * 1000.0,
         )
 
+        async def _cancel_and_await(task: asyncio.Task[Any]) -> None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+
         try:
             yield
         finally:
             # Prevent startup recovery from registering a new chat while the
             # ordinary chat registry is being drained.
-            startup_agent_board_recovery_task.cancel()
-            try:
-                await startup_agent_board_recovery_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            await _cancel_and_await(startup_agent_board_recovery_task)
             await _shutdown_active_chats(engine)
-            startup_search_reconciliation_task.cancel()
-            try:
-                await startup_search_reconciliation_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            await _cancel_and_await(startup_search_reconciliation_task)
             await search_index_runtime.stop()
-            event_loop_lag_task.cancel()
-            try:
-                await event_loop_lag_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            pat_ensure_task.cancel()
-            try:
-                await pat_ensure_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            payload_cleanup_task.cancel()
-            try:
-                await payload_cleanup_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            await _cancel_and_await(event_loop_lag_task)
+            await _cancel_and_await(pat_ensure_task)
+            await _cancel_and_await(payload_cleanup_task)
             try:
                 await get_payload_log_store().aclose()
             except Exception:
                 logger.debug("payload log store close failed", exc_info=True)
-            sandbox_reap_task.cancel()
-            try:
-                await sandbox_reap_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            published_app_reconcile_task.cancel()
-            try:
-                await published_app_reconcile_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            startup_sandbox_cleanup_task.cancel()
-            try:
-                await startup_sandbox_cleanup_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            startup_archive_tmp_cleanup_task.cancel()
-            try:
-                await startup_archive_tmp_cleanup_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            startup_workflow_snapshot_reap_task.cancel()
-            try:
-                await startup_workflow_snapshot_reap_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            analytics_cleanup_task.cancel()
-            try:
-                await analytics_cleanup_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            asset_cleanup_task.cancel()
-            try:
-                await asset_cleanup_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            transfer_sweeper_task.cancel()
-            try:
-                await transfer_sweeper_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            await _cancel_and_await(sandbox_reap_task)
+            await _cancel_and_await(published_app_reconcile_task)
+            await _cancel_and_await(startup_sandbox_cleanup_task)
+            await _cancel_and_await(startup_archive_tmp_cleanup_task)
+            await _cancel_and_await(startup_workflow_snapshot_reap_task)
+            await _cancel_and_await(analytics_cleanup_task)
+            await _cancel_and_await(asset_cleanup_task)
+            await _cancel_and_await(transfer_sweeper_task)
             # 在途传输的临时文件跟着进程一起走，不留到下次启动。
             try:
                 get_computer_transfer_store().discard_all()
             except (AssertionError, Exception):  # noqa: BLE001
                 pass
             await scheduler.shutdown()
-            scheduler_task.cancel()
-            try:
-                await scheduler_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            await _cancel_and_await(scheduler_task)
             await operations_analytics_scheduler.shutdown()
-            operations_analytics_task.cancel()
-            try:
-                await operations_analytics_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            flush_task.cancel()
-            try:
-                await flush_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            await _cancel_and_await(operations_analytics_task)
+            await _cancel_and_await(flush_task)
             await close_license_client()
             await close_auth()
             engine._network_monitor.stop()

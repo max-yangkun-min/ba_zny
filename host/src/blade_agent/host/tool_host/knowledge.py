@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
@@ -17,14 +16,9 @@ from ..knowledge_base import (
     coerce_top_k,
     search_knowledge_bases,
 )
+from ._util import json_error
 
 KB_SEARCH_TOOL_NAME = "kb_search"
-
-
-def _json_error(message: str) -> ToolResult:
-    return ToolResult(
-        output=json.dumps({"error": message}, ensure_ascii=False), is_error=True
-    )
 
 
 class KnowledgeToolProvider:
@@ -95,16 +89,16 @@ class KnowledgeToolProvider:
     ) -> ToolResult:
         local_name = tool_name.removeprefix(f"{self.name}:")
         if local_name != KB_SEARCH_TOOL_NAME:
-            return _json_error(f"未知工具: {tool_name}")
+            return json_error(f"未知工具: {tool_name}")
 
         query = str(arguments.get("query", "")).strip()
         if not query:
-            return _json_error("query 参数必填")
+            return json_error("query 参数必填")
         try:
             kb_ids = coerce_kb_ids(arguments.get("kb_ids"))
             top_k = coerce_top_k(arguments.get("top_k"))
         except ValueError as exc:
-            return _json_error(str(exc))
+            return json_error(str(exc))
 
         if not kb_ids and self._kb_scope_resolver is not None:
             kb_ids = list(self._kb_scope_resolver(context.session_id) or [])
@@ -121,7 +115,7 @@ class KnowledgeToolProvider:
                 registry_url=registry_url,
             )
         except KnowledgeBaseError as exc:
-            return _json_error(f"知识库检索失败: {exc}")
+            return json_error(f"知识库检索失败: {exc}")
 
         start_index = (
             self._citation_range_allocator(context.session_id, len(result.hits))

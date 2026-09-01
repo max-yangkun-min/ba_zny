@@ -7,6 +7,7 @@ from typing import Any
 
 from blade_agent.core.runtime.types import ToolResult, ToolSpec
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
+from ._util import json_error
 
 HTML_RENDER_TOOL_NAME = "RenderHtml"
 
@@ -75,18 +76,18 @@ def make_html_render_tool_spec() -> ToolSpec:
 def render_html(arguments: dict[str, Any]) -> ToolResult:
     html = arguments.get("html")
     if not isinstance(html, str) or not html.strip():
-        return _json_error("html 参数必填")
+        return json_error("html 参数必填")
     if len(html.encode("utf-8")) > _HTML_RENDER_MAX_BYTES:
-        return _json_error("html 不能超过 200KB")
+        return json_error("html 不能超过 200KB")
 
     target = str(arguments.get("target") or "inline").strip() or "inline"
     if target not in {"inline", "preview"}:
-        return _json_error("target 必须是 inline 或 preview")
+        return json_error("target 必须是 inline 或 preview")
 
     try:
         height = _coerce_html_height(arguments.get("height"))
     except ValueError as exc:
-        return _json_error(str(exc))
+        return json_error(str(exc))
 
     title = arguments.get("title")
     ui: dict[str, Any] = {
@@ -105,11 +106,7 @@ def render_html(arguments: dict[str, Any]) -> ToolResult:
 
 
 def disabled_html_render_tool_result() -> ToolResult:
-    return _json_error("RenderHtml 工具未启用")
-
-
-def _json_error(message: str) -> ToolResult:
-    return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
+    return json_error("RenderHtml 工具未启用")
 
 
 def _coerce_html_height(value: Any) -> int:

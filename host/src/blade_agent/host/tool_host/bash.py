@@ -15,7 +15,7 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.paths import ResolvedWorkspacePath, resolve_tool_path
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
-from ._util import activation_scope
+from ._util import activation_scope, json_error
 from .tool_patches import apply_bash_patches
 
 logger = logging.getLogger(__name__)
@@ -30,10 +30,6 @@ _ENFORCE_NO_SPACE_PATHS = os.getenv("BLADE_ENFORCE_NO_SPACE_PATHS", "1").lower()
 _MKDIR_SPACE_ERROR = "该平台禁止文件目录包含空格。"
 _SHELL_CONTROL_TOKENS = frozenset({";", "&&", "||", "|"})
 _MAX_STREAMED_RESULT_BYTES = 100 * 1024
-
-
-def _json_error(message: str) -> ToolResult:
-    return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
 
 
 def _coerce_timeout_ms(value: Any, *, default: int = 120_000) -> float:
@@ -336,21 +332,21 @@ class BashToolProvider:
         local_name = tool_name.removeprefix(f"{self.name}:")
         command = str(arguments.get("command", "")).strip()
         if not command:
-            return _json_error("command 参数必填")
+            return json_error("command 参数必填")
         description = ""
         if local_name in {"Bash", "BgBash"}:
             try:
                 description = _coerce_description(arguments.get("description"))
             except ValueError as exc:
-                return _json_error(str(exc))
+                return json_error(str(exc))
         if _contains_unquoted_background_operator(command):
             if local_name == "Bash":
-                return _json_error(
+                return json_error(
                     "Bash 不允许使用 shell 后台操作符 `&`。需要后台运行时请改用 BgBash，"
                     "并移除命令末尾的 `&`；这样系统才能追踪状态和日志。"
                 )
             if local_name == "BgBash":
-                return _json_error(
+                return json_error(
                     "BgBash 会自动在后台运行命令，不要在 command 中使用 `&`；" "请移除 `&`，否则状态无法追踪。"
                 )
 
@@ -364,7 +360,7 @@ class BashToolProvider:
             )
             env = _coerce_env(arguments.get("env"))
         except (TypeError, ValueError) as exc:
-            return _json_error(str(exc))
+            return json_error(str(exc))
 
         patched_command = apply_bash_patches(
             command, model=context.model, cwd=str(cwd.as_host_path()),
@@ -374,7 +370,7 @@ class BashToolProvider:
             command = patched_command
 
         if _has_mkdir_path_with_space(command):
-            return _json_error(_MKDIR_SPACE_ERROR)
+            return json_error(_MKDIR_SPACE_ERROR)
 
         # 前后台命令继承同一份会话环境；后台进程启动后持有当轮快照。
         session_env = (
@@ -412,7 +408,7 @@ class BashToolProvider:
                         )
             except Exception as exc:
                 logger.exception("Failed to execute foreground command: %s", command)
-                return _json_error(str(exc))
+                return json_error(str(exc))
             display_cwd = cwd.as_display()
             display_root = root_cwd.as_display()
             if not (result.output or "").strip():
@@ -487,7 +483,7 @@ class BashToolProvider:
                     )
             except Exception as exc:
                 logger.exception("Failed to execute background command: %s", command)
-                return _json_error(str(exc))
+                return json_error(str(exc))
             emit(
                 context.event_handler,
                 "bg:started",
@@ -513,4 +509,4 @@ class BashToolProvider:
                 metadata={"task_id": task_id},
             )
 
-        return _json_error(f"未知工具: {tool_name}")
+        return json_error(f"未知工具: {tool_name}")

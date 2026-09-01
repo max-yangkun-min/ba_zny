@@ -15,13 +15,11 @@ from .html_render import (
     make_html_render_tool_spec,
     render_html,
 )
+from ._util import json_error
 
 
-def _json_error(message: str, *, code: str = "tool_error") -> ToolResult:
-    return ToolResult(
-        output=json.dumps({"error": message, "error_code": code}, ensure_ascii=False),
-        is_error=True,
-    )
+def _builtin_json_error(message: str, *, code: str = "tool_error") -> ToolResult:
+    return json_error(message, code)
 
 
 def _repair_unescaped_string_quotes(value: str) -> str | None:
@@ -310,13 +308,13 @@ class BuiltinToolProvider:
         if local_name == "AskUserQuestion":
             questions = _decode_questions(arguments.get("questions"))
             if questions is None:
-                return _json_error(
+                return _builtin_json_error(
                     "questions 必须直接传 JSON 数组，不能传无法解析的字符串",
                     code="invalid_questions",
                 )
             normalized_questions, error = _normalize_questions(questions)
             if normalized_questions is None:
-                return _json_error(error or "questions 格式不正确", code="invalid_questions")
+                return _builtin_json_error(error or "questions 格式不正确", code="invalid_questions")
 
             normalized_arguments: dict[str, Any] = {"questions": normalized_questions}
             description = arguments.get("description")
@@ -349,10 +347,10 @@ class BuiltinToolProvider:
 
         if local_name == "update_plan":
             if context.mode == "planning":
-                return _json_error("update_plan 是执行期任务清单工具，规划模式不可用")
+                return _builtin_json_error("update_plan 是执行期任务清单工具，规划模式不可用")
             error = _validate_plan_update(arguments)
             if error is not None:
-                return _json_error(error)
+                return _builtin_json_error(error)
             return ToolResult(output="Plan updated")
 
         if local_name == HTML_RENDER_TOOL_NAME:
@@ -360,4 +358,4 @@ class BuiltinToolProvider:
                 return disabled_html_render_tool_result()
             return render_html(arguments)
 
-        return _json_error(f"未知工具: {tool_name}")
+        return _builtin_json_error(f"未知工具: {tool_name}")
