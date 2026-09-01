@@ -51,7 +51,6 @@ export function ProdUserPage() {
         onGoSolution={() => setLocation("/studio/prod_solution")}
         onGoAgent={() => setLocation("/studio/prod_agents")}
         onGoUser={() => setLocation("/studio/prod_users")}
-        onGoWork={() => setLocation("/studio/prod_workspaces")}
         onGoSkill={() => setLocation("/studio/prod_agents/skills")}
         onGoDesign={() => setLocation("/studio/prod_agents/design")}
       />

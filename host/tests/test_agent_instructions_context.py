@@ -1187,12 +1187,6 @@ async def test_main_and_child_agent_instructions_are_context_only(tmp_path: Path
     ("solution_id", "role_id", "system_rule", "business_marker"),
     [
         (
-            "multica",
-            "multica_assistant",
-            "不把 token、API key、cookie 或其他密钥写进命令行参数",
-            "你是 Multica 助手",
-        ),
-        (
             "night_build",
             "default",
             "你只应在明确理解用户意图后才执行破坏性操作",

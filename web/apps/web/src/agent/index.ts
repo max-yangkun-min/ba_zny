@@ -88,15 +88,6 @@ export type {
   ProdAgentPreviewUrl,
   ProdUser,
   ProdUserTokenStatus,
-  UserWorkspace,
-  WorkspaceIssue,
-  WorkspaceIssueTaskRun,
-  WorkspaceIssueTimelineEntry,
-  WorkspaceIssueUsageSummary,
-  WorkspaceMember,
-  IssueAssigneeType,
-  IssuePriority,
-  IssueStatus,
   ProdSolution,
 } from "./api/prod-solution"
 export * as sessionsApi from "./api/sessions"

@@ -42,7 +42,6 @@ _BUILTIN_SOLUTION_IDS = frozenset(
     {
         "app-dev",
         "general_chat",
-        "multica",
         "night_build",
         "skill_editor",
         "smart_bid",

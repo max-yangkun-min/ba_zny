@@ -271,7 +271,6 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
 const builtinSolutionIds = new Set([
   "app-dev",
   "general_chat",
-  "multica",
   "night_build",
   "skill_editor",
   "smart_bid",

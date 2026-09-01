@@ -80,10 +80,6 @@ const ProdUserPage = lazyNamed(
   () => import("./components/studio/prod-user/ProdUserPage"),
   "ProdUserPage",
 )
-const ProdWorkspacePage = lazyNamed(
-  () => import("./components/studio/prod-workspace/ProdWorkspacePage"),
-  "ProdWorkspacePage",
-)
 const AppDevPage = lazyNamed(
   () => import("./components/studio/app-dev/AppDevPage"),
   "AppDevPage",
@@ -220,11 +216,6 @@ function MainApp() {
       <Route path="/studio/solution-generate" component={SolutionsGeneratePage} />
       <Route path="/studio/prod_agents/:agentId" component={ProdAgentPage} />
       <Route path="/studio/prod_agents" component={ProdAgentPage} />
-      <Route
-        path="/studio/prod_workspaces/:workspaceSlug/issue/:issueId"
-        component={ProdWorkspaceIssueRoute}
-      />
-      <Route path="/studio/prod_workspaces">{() => <ProdWorkspacePage />}</Route>
       <Route path="/studio/prod_users" component={ProdUserPage} />
       <Route path="/studio/prod_solution/:prodSolutionId" component={ProdSolutionPage} />
       <Route path="/studio/prod_solution" component={ProdSolutionPage} />
@@ -234,10 +225,10 @@ function MainApp() {
       <Route path="/agent-cli/:daemonId/:runtimeId" component={AgentCliPage} />
       <Route path="/agent-cli/:daemonId" component={AgentCliPage} />
       <Route path="/studio">
-        <Redirect to="/studio/prod_workspaces" />
+        <Redirect to="/studio/prod_solution" />
       </Route>
       <Route path="/studio/*">
-        <Redirect to="/studio/prod_workspaces" />
+        <Redirect to="/studio/prod_solution" />
       </Route>
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
@@ -333,19 +324,6 @@ export function isProfileOnboardingBypassPath(path: string): boolean {
     path.startsWith("/debug/") ||
     path === "/app-mirror" ||
     path.startsWith("/app-mirror/")
-  )
-}
-
-function ProdWorkspaceIssueRoute() {
-  const params = useParams<{ workspaceSlug: string; issueId: string }>()
-  if (!params.workspaceSlug || !params.issueId) {
-    return <Redirect to="/studio/prod_workspaces" />
-  }
-  return (
-    <ProdWorkspacePage
-      workspaceSlug={decodeURIComponent(params.workspaceSlug)}
-      issueId={decodeURIComponent(params.issueId)}
-    />
   )
 }
 

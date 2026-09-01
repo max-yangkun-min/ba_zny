@@ -140,12 +140,6 @@ def _render_legacy_template_prompt(context: AssembleContext) -> str | None:
     return context.template.prompt if context.template is not None else None
 
 
-# System-only rules from builtin/multica/roles/multica_assistant/AGENTS.md.j2,
-# section "工作方式".
-_MULTICA_SYSTEM_RULES = """\
-- 写操作前先说明将要影响的对象和命令意图；涉及删除、归档、停止 daemon、取消任务、更新配置等操作时，需要用户明确确认。
-- 不把 token、API key、cookie 或其他密钥写进命令行参数、文件、评论或任务描述。需要 token 登录时，引导用户使用交互式输入：`multica login --token=`。"""
-
 # System-only rules from builtin/night_build/roles/default/AGENTS.md.j2,
 # sections "重要注意事项" and "你应该怎么做".
 # 原文分别是无序列表项和有序列表第 2 项，抽出来独立成块后统一成无序列表，
@@ -153,12 +147,6 @@ _MULTICA_SYSTEM_RULES = """\
 _NIGHT_BUILD_SYSTEM_RULES = """\
 - **你只应在明确理解用户意图后才执行破坏性操作**（如 deep-clean、重装系统）
 - **确认再操作**：执行前简要说明要做什么、影响范围，获得用户确认"""
-
-
-def _render_multica_system_rules(context: AssembleContext) -> str | None:
-    if context.solution is not None and context.solution.id == "multica":
-        return _MULTICA_SYSTEM_RULES
-    return None
 
 
 def _render_night_build_system_rules(context: AssembleContext) -> str | None:
@@ -186,11 +174,6 @@ def register_prompt_sections(
         name="solution:legacy-template",
         order=300,
         render=_render_legacy_template_prompt,
-    )
-    registry.section(
-        name="solution:multica-safety",
-        order=350,
-        render=_render_multica_system_rules,
     )
     registry.section(
         name="solution:night-build-safety",
