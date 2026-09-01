@@ -26,7 +26,6 @@ type ChatRouteBridgeProps = {
 }
 
 const connectionPromptsInFlight = new Set<string>()
-
 export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, renderShell }: ChatRouteBridgeProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const connectionStatus = useConnectionStore((state) => state.status)

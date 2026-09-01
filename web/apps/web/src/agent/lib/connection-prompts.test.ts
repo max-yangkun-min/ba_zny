@@ -27,9 +27,22 @@ describe("connection prompts", () => {
     expect(prompt).not.toContain("npm install")
   })
 
+  it("guides WeCom link-based login", () => {
+    const prompt = getConnectionPrompt("wecom")
+    expect(prompt).toContain("wecom-cli auth show --status")
+    expect(prompt).toContain("wecom-cli auth init --noninteractive --no-browser")
+    expect(prompt).toContain("完整授权链接")
+    expect(prompt).toContain("BgBash")
+    expect(prompt).toContain("不要展示终端 Unicode/ASCII 二维码")
+    expect(prompt).toContain("只检查消息权限")
+    expect(prompt).toContain("只复检消息权限")
+    expect(prompt).not.toContain("消息、文档、通讯录")
+  })
+
   it("accepts only supported connection providers", () => {
     expect(parseConnectionProvider("github")).toBe("github")
     expect(parseConnectionProvider("feishu")).toBe("feishu")
+    expect(parseConnectionProvider("wecom")).toBe("wecom")
     expect(parseConnectionProvider("gitlab")).toBeNull()
     expect(parseConnectionProvider(null)).toBeNull()
   })

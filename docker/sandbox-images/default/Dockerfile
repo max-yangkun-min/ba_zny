@@ -76,6 +76,7 @@ ARG DUCKDB_VERSION=1.5.4
 ARG OFFICECLI_VERSION=1.0.139
 ARG GH_CLI_VERSION=2.98.0
 ARG LARK_CLI_VERSION=1.0.90
+ARG WECOM_CLI_VERSION=1.2.0
 
 ARG APT_MIRROR
 ARG APT_HTTP_PROXY
@@ -155,7 +156,7 @@ RUN npm install -g pnpm@10.33.0 --registry="${NPM_CONFIG_REGISTRY}" && \
     node --version && \
     pnpm --version
 
-# GitHub 与飞书连接由 Agent 直接调用官方 CLI；固定版本随镜像预装，运行时不下载。
+# GitHub、飞书与企业微信连接由 Agent 直接调用官方 CLI；固定版本随镜像预装，运行时不下载。
 RUN set -e; \
     case "${TARGETARCH}" in amd64|arm64) cli_arch="${TARGETARCH}" ;; *) echo "unsupported CLI architecture: ${TARGETARCH}" >&2; exit 1 ;; esac; \
     gh_archive="gh_${GH_CLI_VERSION}_linux_${cli_arch}.tar.gz"; \
@@ -177,6 +178,10 @@ RUN set -e; \
         "/tmp/${lark_archive}" /tmp/lark-checksums.txt /tmp/lark-cli /tmp/CHANGELOG.md /tmp/LICENSE /tmp/README.md; \
     gh --version; \
     lark-cli --help >/dev/null
+
+# WeCom CLI 通过 npm 分发并携带当前架构的可选原生包；固定版本避免运行时漂移。
+RUN npm install --global "@wecom/cli@${WECOM_CLI_VERSION}" --registry="${NPM_CONFIG_REGISTRY}" \
+    && wecom-cli --help >/dev/null
 
 # pnpm 默认 store 在 $HOME/.local/share/pnpm/store，也就是 /root/... 下——但持久沙盒
 # 启动时会把整个 /root 用宿主机上的用户目录整体 bind-mount 覆盖掉（见

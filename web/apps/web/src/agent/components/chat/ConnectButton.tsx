@@ -36,7 +36,6 @@ export const REPOSITORY_CONNECTORS: Connector[] = [
 
 export const OFFICE_CONNECTORS: Connector[] = [
   { id: "feishu", label: "飞书", shortLabel: "飞", color: "#3370ff", provider: "feishu", iconUrl: "/images/connectors/feishu-official.png" },
-  { id: "dingtalk", label: "钉钉", shortLabel: "钉", color: "#1677ff", iconUrl: "/images/connectors/dingtalk-official.svg" },
   {
     id: "wecom",
     label: "企业微信",
@@ -44,7 +43,9 @@ export const OFFICE_CONNECTORS: Connector[] = [
     color: "#07c160",
     // 企业微信（WeCom）官方品牌图标，不使用普通微信图标
     iconUrl: "/images/connectors/wecom-official.png",
+    provider: "wecom",
   },
+  { id: "dingtalk", label: "钉钉", shortLabel: "钉", color: "#1677ff", iconUrl: "/images/connectors/dingtalk-official.svg" },
 ]
 
 function connectionSessionUrl(sessionId: string, provider: ConnectionProvider): string {

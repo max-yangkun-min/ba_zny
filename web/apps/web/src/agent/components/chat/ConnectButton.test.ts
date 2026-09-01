@@ -8,8 +8,8 @@ describe("ConnectButton connector catalog", () => {
   })
 
   it("shows the requested office connectors with only Feishu enabled", () => {
-    expect(OFFICE_CONNECTORS.map(({ label }) => label)).toEqual(["飞书", "钉钉", "企业微信"])
-    expect(OFFICE_CONNECTORS.map(({ provider }) => provider ?? null)).toEqual(["feishu", null, null])
+    expect(OFFICE_CONNECTORS.map(({ label }) => label)).toEqual(["飞书", "企业微信", "钉钉"])
+    expect(OFFICE_CONNECTORS.map(({ provider }) => provider ?? null)).toEqual(["feishu", "wecom", null])
   })
 
   it("does not depend on remote connector icons", () => {

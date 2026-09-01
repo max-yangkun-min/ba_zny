@@ -952,6 +952,8 @@ export function HomeInput({
               </PopoverPrimitive.Portal>
             </PopoverPrimitive.Root>
 
+            <ConnectButton sessionId={null} />
+
             {!lite && isPlanningMode && (
               <div className="home-input-status-chip home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
                 <Lightbulb size={14} aria-hidden="true" />
@@ -1008,7 +1010,6 @@ export function HomeInput({
           </div>
 
           <div className="flex items-center gap-2">
-            <ConnectButton sessionId={null} />
             <button
               type="button"
               onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
