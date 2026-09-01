@@ -67,7 +67,7 @@ export function setupMonaco() {
   if (configured) return
   configured = true
 
-  ;(self as unknown as { MonacoEnvironment: unknown }).MonacoEnvironment = {
+  ;(globalThis as unknown as { MonacoEnvironment: unknown }).MonacoEnvironment = {
     getWorker: (_moduleId: string, label: string) =>
       createMonacoWorker(label, {
         editor: editorWorker,

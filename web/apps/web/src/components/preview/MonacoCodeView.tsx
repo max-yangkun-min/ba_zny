@@ -1,5 +1,5 @@
 import { Editor } from "@monaco-editor/react"
-import { resolveEffectiveTheme, useUiStore } from "@/agent"
+import { getCodeLanguageFromFilename, resolveEffectiveTheme, useUiStore } from "@/agent"
 import { setupMonaco } from "@/lib/monaco-setup"
 
 setupMonaco()
@@ -52,6 +52,19 @@ export function MonacoCodeView({
 }) {
   const theme = useUiStore((state) => state.theme)
   const effectiveTheme = resolveEffectiveTheme(theme)
+  const detectedLanguage = getCodeLanguageFromFilename(filePath)
+  // Only override IDs backed by a language worker. For other extensions, keep
+  // Monaco's path-based inference (the Shiki language names are not all Monaco IDs).
+  const language =
+    detectedLanguage === "typescript" || detectedLanguage === "tsx"
+      ? "typescript"
+      : detectedLanguage === "javascript" || detectedLanguage === "jsx"
+        ? "javascript"
+        : detectedLanguage === "json" ||
+            (detectedLanguage === "css" && filePath.toLowerCase().endsWith(".css")) ||
+            detectedLanguage === "html"
+          ? detectedLanguage
+          : undefined
 
   if (!content.trim()) {
     return (
@@ -65,6 +78,7 @@ export function MonacoCodeView({
     <div className="h-full min-h-0 bg-[hsl(var(--background))]">
       <Editor
         path={filePath}
+        language={language}
         value={content}
         theme={effectiveTheme === "dark" ? "blade-dark" : "blade-light"}
         options={
