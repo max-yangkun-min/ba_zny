@@ -3,6 +3,7 @@ import { normalizeMessageContent } from "../schemas/message-utils"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import { contextProjectionData } from "../schemas/context"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
+import { isRecord } from "../shared/type-guards"
 
 /** 一次 AskUserQuestion 的用户作答（选项选择 + 自定义输入 + 可选补充）。 */
 export interface AskUserAnswerData {
@@ -145,10 +146,6 @@ function inferLoopStatusFromTurns(
     if (status === "cancelled") return "cancelled"
   }
   return inferLoopStatusFromMessages(messages)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 function toSelectionMap(value: unknown): Record<number, number[]> {

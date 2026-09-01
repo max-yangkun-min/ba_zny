@@ -1,3 +1,5 @@
+import { isRecord } from "./shared/type-guards"
+
 export const PLATFORM_SERVICE_NAMES = [
   "os",
   "hub",
@@ -29,10 +31,6 @@ function defaultDocumentBaseUrl(): string | undefined {
   if (document.querySelector("base[href]")) return document.baseURI
   if (typeof location !== "undefined" && location.origin) return `${location.origin}/`
   return document.baseURI
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 function normalizeServiceUrl(value: unknown): string | null {

@@ -17,6 +17,7 @@ import {
   sourceLoopFor,
   upsertToolCall,
 } from "./helpers"
+import { isRecord } from "../type-guards"
 import { createTurnState, PAUSE_TOOL_NAMES, snapshot, toolStatusFromResult, type TurnState } from "./state"
 import { buildContextTurn } from "./context"
 
@@ -1163,10 +1164,6 @@ export class ClientProjectionBuilder {
 }
 
 // --- Utility functions ---
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 function optStr(value: unknown): string | null {
   if (value == null || value === "") return null

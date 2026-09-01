@@ -5,6 +5,7 @@ import type {
 } from "../../schemas/projection"
 import { inferToolStatus } from "../../schemas/message"
 import { buildContextTurn } from "./context"
+import { isRecord } from "../type-guards"
 import {
   applyAskUserPauseToTurn,
   applyChildPauseToParent,
@@ -473,10 +474,6 @@ function markerTurn(
     usage: null,
     duration_ms: 0,
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 function stringOrNull(value: unknown): string | null {

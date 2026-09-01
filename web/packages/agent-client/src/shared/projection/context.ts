@@ -1,9 +1,6 @@
 import { contextProjectionData } from "../../schemas/context"
 import type { TurnProjection } from "../../schemas/projection"
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
+import { isRecord } from "../type-guards"
 
 /** Build one Context turn from the canonical entry used by live and history paths. */
 export function buildContextTurn(

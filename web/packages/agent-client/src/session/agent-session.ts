@@ -17,6 +17,7 @@ import type {
   SessionTurnsPage,
 } from "../resources/sessions"
 import { prependOlder, replaceWindow } from "./history-page"
+import { isRecord } from "../shared/type-guards"
 import {
   addErrorMessage,
   addUserMessage,
@@ -105,10 +106,6 @@ function createClientRequestId(): string {
 // ASCII 关键词用 \b；中文"退出码"不能依赖 \b（CJK 在 JS 正则里不算 word），
 // 137 两端用 (?<!\d)(?!\d) 锚定，避免 1370 之类误判。
 const OOM_KEYWORDS_RE = /(?:\b(?:exit_code|ExitedWith|exited with)|退出码)\D*(?<!\d)137(?!\d)/i
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 function isOomText(value: unknown): boolean {
   return typeof value === "string" && OOM_KEYWORDS_RE.test(value)

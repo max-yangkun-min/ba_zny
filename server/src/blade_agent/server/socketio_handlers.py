@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -312,6 +313,7 @@ async def _ensure_scenario_init_script(session_id: str, workspace: Path) -> bool
 # sid -> (request_id, 当前语音识别会话)
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
 _active_socket_bridges: dict[str, SocketBridge] = {}
+_warmup_tasks: dict[str, asyncio.Task[Any]] = {}
 _recent_raw_terminal_events: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _RECENT_RAW_TERMINAL_LIMIT = 32
 
@@ -762,16 +764,33 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         get_sandbox_port_pool().ensure_user_block, user_id
                     )
                 with observe_stage("sandbox_warmup_total"):
-                    await engine.warmup_user_sandbox(
+                    await asyncio.shield(engine.warmup_user_sandbox(
                         user_id, source="connect", port_bindings=bindings
-                    )
+                    ))
             except Exception:
                 log.warning("sandbox warmup failed: user=%s source=connect", user_id, exc_info=True)
 
-        asyncio.create_task(_warmup())
+        warmup_task = asyncio.create_task(_warmup())
+        _warmup_tasks[sid] = warmup_task
+
+        def _forget_warmup(task: asyncio.Task[Any]) -> None:
+            if _warmup_tasks.get(sid) is task:
+                _warmup_tasks.pop(sid, None)
+            # Consume cancellation/exception so it does not surface as an
+            # unhandled task warning after a socket disconnects.
+            if not task.cancelled():
+                with contextlib.suppress(Exception):
+                    task.exception()
+
+        warmup_task.add_done_callback(_forget_warmup)
 
     @sio.event
     async def disconnect(sid: str) -> None:
+        warmup_task = _warmup_tasks.pop(sid, None)
+        if warmup_task is not None and not warmup_task.done():
+            warmup_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await warmup_task
         socket_session = await sio.get_session(sid)
         connected_at = (
             socket_session.get("connected_at_monotonic")

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -11,6 +13,7 @@ import httpx
 from .config import get_ssl_verify
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class ExtractedModels:
@@ -64,6 +67,24 @@ class ExtractedModels:
 
 
 _text_only_overrides: set[tuple[str, str]] = set()
+
+# Capability discovery is used by several layers during one completion (model
+# selection, multimodal policy and request preparation).  Keep a short-lived
+# process-local cache so those paths share a single /models request.  Failures
+# are deliberately not cached: a transient provider outage should recover on
+# the next call.
+_CAPABILITIES_CACHE_TTL = 30.0
+_CAPABILITIES_CACHE_MAX_SIZE = 256
+_capabilities_cache: dict[
+    tuple[str, str, tuple[tuple[str, str], ...], int], tuple[ExtractedModels, float]
+] = {}
+_capabilities_cache_lock = threading.RLock()
+
+
+def clear_model_capabilities_cache() -> None:
+    """Clear the process-local /models cache (primarily useful in tests)."""
+    with _capabilities_cache_lock:
+        _capabilities_cache.clear()
 
 
 def clear_model_capability_overrides() -> None:
@@ -269,6 +290,7 @@ def fetch_model_capabilities(
     api_key: str,
     timeout: float = 5,
     extra_headers: dict[str, str] | None = None,
+    force_refresh: bool = False,
 ) -> ExtractedModels | None:
     base = base_url.rstrip("/")
     if not base:
@@ -278,6 +300,18 @@ def fetch_model_capabilities(
     headers = dict(extra_headers or {})
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    # Include the transport function identity so test/mocking transports cannot
+    # accidentally reuse entries populated by a different provider response.
+    # In production ``httpx.get`` is stable and this remains a normal
+    # base/credentials/headers keyed cache.
+    cache_key = (base, api_key, tuple(sorted(headers.items())), id(httpx.get))
+    now = time.monotonic()
+    with _capabilities_cache_lock:
+        cached = None if force_refresh else _capabilities_cache.get(cache_key)
+        if cached is not None:
+            if now - cached[1] < _CAPABILITIES_CACHE_TTL:
+                return cached[0]
+            _capabilities_cache.pop(cache_key, None)
 
     try:
         response = httpx.get(
@@ -288,7 +322,19 @@ def fetch_model_capabilities(
         )
         if response.status_code != 200:
             return None
-        return extract_model_capabilities(response.json())
+        capabilities = extract_model_capabilities(response.json())
+        if capabilities is not None:
+            with _capabilities_cache_lock:
+                if len(_capabilities_cache) >= _CAPABILITIES_CACHE_MAX_SIZE:
+                    oldest = min(
+                        _capabilities_cache,
+                        key=lambda key: _capabilities_cache[key][1],
+                    )
+                    _capabilities_cache.pop(oldest, None)
+                _capabilities_cache[cache_key] = (capabilities, time.monotonic())
+        return capabilities
     except Exception:
-        logger.debug("model capabilities fetch failed: base_url=%s", base, exc_info=True)
+        logger.debug(
+            "model capabilities fetch failed: base_url=%s", base, exc_info=True
+        )
         return None

@@ -146,11 +146,15 @@ def _same_service(left: str, right: str) -> bool:
     return left.rstrip("/") == right.rstrip("/")
 
 
-def _forward_headers(headers: Headers) -> dict[str, str]:
+def _forward_headers(headers: Headers, *, skip_host: bool = True) -> dict[str, str]:
+    """Copy request headers while removing hop-by-hop fields.
+
+    Both session proxy paths use this to keep filtering behavior in sync.
+    """
     out: dict[str, str] = {}
     for key, value in headers.items():
         lower = key.lower()
-        if lower in HOP_BY_HOP_HEADERS or lower == "host":
+        if lower in HOP_BY_HOP_HEADERS or (skip_host and lower == "host"):
             continue
         out[key] = value
     return out

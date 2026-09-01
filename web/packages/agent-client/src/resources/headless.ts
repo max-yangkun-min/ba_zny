@@ -1,5 +1,6 @@
 import type { BladeClient } from "../blade-client"
 import type { ChatEndPayload, ChatSendPayload, ChatStartPayload, SystemErrorPayload } from "../types/socket-events"
+import { isRecord } from "../shared/type-guards"
 
 export type JsonSchemaObject = Record<string, unknown>
 
@@ -231,10 +232,6 @@ function errorMessageFromResult(result: unknown): string | null {
     return result.err_msg
   }
   return null
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 function ensureSocketConnected(

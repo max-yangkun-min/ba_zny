@@ -31,7 +31,7 @@ from blade_agent.server.deps import (
     get_session_runtime_index,
 )
 from blade_agent.server.routes.sessions_helpers import _get_owned_session
-from blade_agent.server.session_route_proxy import HOP_BY_HOP_HEADERS, _response_headers
+from blade_agent.server.session_route_proxy import HOP_BY_HOP_HEADERS, _forward_headers, _response_headers
 
 logger = logging.getLogger(__name__)
 
@@ -292,16 +292,11 @@ async def _proxy_gate(
 def _request_headers(
     request: Request, *, preserve_public_host: bool = False
 ) -> dict[str, str]:
-    headers: dict[str, str] = {}
-    for key, value in request.headers.items():
-        lower = key.lower()
-        if lower in HOP_BY_HOP_HEADERS or lower == "host":
-            continue
-        if lower == "cookie":
-            value = _strip_auth_cookie(value)
-            if not value:
-                continue
-        headers[key] = value
+    headers = _forward_headers(request.headers)
+    if "cookie" in headers:
+        headers["cookie"] = _strip_auth_cookie(headers["cookie"])
+        if not headers["cookie"]:
+            del headers["cookie"]
     public_host = request.headers.get("host", "")
     if preserve_public_host and public_host:
         headers["host"] = public_host

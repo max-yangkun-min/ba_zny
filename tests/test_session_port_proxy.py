@@ -412,6 +412,16 @@ def test_request_headers_preserves_public_host_only_when_requested() -> None:
     assert preserved["x-forwarded-host"] == "smart-terminal-l23g59ev.app.localhost"
 
 
+def test_request_headers_share_hop_by_hop_filter() -> None:
+    request = _make_request(
+        headers={"connection": "keep-alive", "te": "trailers", "x-request-id": "abc"}
+    )
+    forwarded = session_port_proxy._request_headers(request)
+    assert "connection" not in forwarded
+    assert "te" not in forwarded
+    assert forwarded["x-request-id"] == "abc"
+
+
 def test_response_headers_strip_platform_set_cookie(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

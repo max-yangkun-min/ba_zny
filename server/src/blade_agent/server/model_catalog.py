@@ -8,7 +8,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from blade_agent.host.llm.model_capabilities import ExtractedModels, fetch_model_capabilities
+from blade_agent.host.llm.model_capabilities import (
+    ExtractedModels,
+    fetch_model_capabilities,
+)
 
 from .runtime_model_config import (
     ChatAvailability,
@@ -17,6 +20,7 @@ from .runtime_model_config import (
     RuntimeProviderSpec,
     make_model_config_id,
 )
+
 
 def is_batch_only_model_id(model_id: str) -> bool:
     """Return whether a provider model id denotes a Batch-only route."""
@@ -97,9 +101,7 @@ class EffectiveModelCatalog:
                 for item in self.models
                 if item.context_window > 0
             },
-            reasoning_by_id={
-                item.id: item.supports_reasoning for item in self.models
-            },
+            reasoning_by_id={item.id: item.supports_reasoning for item in self.models},
             reasoning_effort_map_by_id={
                 item.id: dict(item.reasoning_effort_map)
                 for item in self.models
@@ -174,6 +176,7 @@ class ModelCatalogService:
                     base_url=config.base_url,
                     api_key=api_key,
                     extra_headers={**provider.headers, **auth_headers},
+                    force_refresh=force_refresh,
                 )
                 if fetched is not None:
                     cached = (fetched, now, False)
@@ -281,9 +284,7 @@ def _build_provider_catalog(
                 current.add("image")
             else:
                 current.discard("image")
-            modalities = tuple(
-                item for item in ("text", "image") if item in current
-            )
+            modalities = tuple(item for item in ("text", "image") if item in current)
         context_window = (
             capabilities.context_window_by_id.get(model_id, 0)
             if capabilities is not None
@@ -326,8 +327,7 @@ def _build_provider_catalog(
         )
         reasoning_effort_map = (
             dict(override.reasoning_effort_map)
-            if override is not None
-            and override.reasoning_effort_map is not None
+            if override is not None and override.reasoning_effort_map is not None
             else upstream_reasoning_map
         )
         batch_only = is_batch_only_model_id(model_id)
@@ -354,7 +354,9 @@ def _build_provider_catalog(
                 context_window=context_window,
                 supports_reasoning=supports_reasoning,
                 reasoning_capability_probed=(
-                    override.reasoning_capability_probed if override is not None else False
+                    override.reasoning_capability_probed
+                    if override is not None
+                    else False
                 ),
                 reasoning_effort_map=reasoning_effort_map,
                 source="gateway" if model_id in gateway_ids else "admin",
@@ -392,7 +394,9 @@ def resolve_platform_default(
     startup_route = make_model_config_id(settings.active_provider_id, startup_default)
     if startup_default.lower() != "auto" and startup_route in ids:
         return startup_route, "startup"
-    if available := next((item for item in catalog.models if item.chat_available), None):
+    if available := next(
+        (item for item in catalog.models if item.chat_available), None
+    ):
         return available.id, "gateway"
     return "", "none"
 

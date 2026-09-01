@@ -499,7 +499,7 @@ def test_models_config_degrades_on_request_error(monkeypatch) -> None:
     }
 
 
-def test_models_config_fetches_remote_models_for_every_request(monkeypatch) -> None:
+def test_models_config_caches_remote_models_for_repeated_request(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_ID", "model-a")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
     calls = 0
@@ -526,17 +526,17 @@ def test_models_config_fetches_remote_models_for_every_request(monkeypatch) -> N
         ],
     }
     assert second == {
-        "default": "model-2",
+        "default": "model-1",
         "models": [
             {
-                "id": "model-2",
-                "label": "model-2",
+                "id": "model-1",
+                "label": "model-1",
                 "inputModalities": ["text"],
                 "supportsImage": False,
             }
         ],
     }
-    assert calls == 2
+    assert calls == 1
 
 
 def test_parse_model_aliases_uses_first_colon() -> None:
