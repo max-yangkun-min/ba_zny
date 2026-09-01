@@ -4,7 +4,9 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
+from blade_agent.core.events import emit
 from ..sessions.compaction import CompactionSkipped
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,7 @@ async def run_manual_compaction(
     running_tasks: dict[str, asyncio.Task[Any]],
     compaction_tasks: dict[str, CompactionTaskState],
     event_handler: Any = None,
+    wait: bool = True,
 ) -> Any:
     if compactor_factory is None:
         return compaction_disabled_response()
@@ -111,22 +114,72 @@ async def run_manual_compaction(
         raise ManualCompactionConflictError(_COMPACTION_RUNNING_MESSAGE)
 
     cancel_event = asyncio.Event()
-    task = asyncio.create_task(
-        compactor.run(
-            session_id=session_id,
-            branch_tip=history_store.active_branch,
-            cancel_event=cancel_event,
-            trigger="manual",
-        ),
-        name=f"compact:{session_id}",
-    )
+    async def _run() -> Any:
+        async def _publish_failure(reason: str) -> None:
+            compaction_id = f"manual-{uuid4().hex}"
+            history_store.append(
+                {
+                    "kind": "compaction",
+                    "loop_name": "root",
+                    "data": {
+                        "compaction_id": compaction_id,
+                        "trigger": "manual",
+                        "status": "failed",
+                        "failure_reason": reason,
+                    },
+                },
+                branch_tip=history_store.active_branch,
+            )
+            emit(
+                event_handler,
+                "compaction:error",
+                session_id=session_id,
+                compaction_id=compaction_id,
+                reason=reason,
+                fallback_applied=False,
+            )
+
+        try:
+            return await compactor.run(
+                session_id=session_id,
+                branch_tip=history_store.active_branch,
+                cancel_event=cancel_event,
+                trigger="manual",
+            )
+        except CompactionSkipped as exc:
+            if wait:
+                raise
+            await _publish_failure(f"无需整理：{exc}")
+            return {"status": "skipped", "message": f"无需整理：{exc}"}
+        except Exception:
+            if wait:
+                raise
+            logger.exception("manual compaction failed before terminal event for session %s", session_id)
+            raise
+
+    task = asyncio.create_task(_run(), name=f"compact:{session_id}")
     state = CompactionTaskState(task=task, cancel_event=cancel_event)
     compaction_tasks[session_id] = state
+
+    def _cleanup(completed: asyncio.Future[Any]) -> None:
+        if compaction_tasks.get(session_id) is state:
+            compaction_tasks.pop(session_id, None)
+        if not completed.cancelled():
+            error = completed.exception()
+            if error is not None:
+                logger.error(
+                    "manual compaction failed for session %s",
+                    session_id,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+
+    task.add_done_callback(_cleanup)
+    if not wait:
+        return {"status": "accepted"}
     try:
         return await task
     finally:
-        if compaction_tasks.get(session_id) is state:
-            compaction_tasks.pop(session_id, None)
+        _cleanup(task)
 
 
 async def run_forced_retry_compaction(

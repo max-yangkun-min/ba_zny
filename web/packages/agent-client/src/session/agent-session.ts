@@ -661,7 +661,11 @@ export class AgentSession {
   stop(): Promise<Record<string, unknown>> {
     return this.runtime
       .emitWithAck("chat:stop", { session_id: this.sessionId }, 35_000)
-      .then((response) => response ?? {})
+      .then((response) => {
+        const result = response ?? {}
+        if (result.status !== "accepted") this.manualCompactionPending = false
+        return result
+      })
   }
 
   /** 手动触发上下文压缩。 */
@@ -685,8 +689,11 @@ export class AgentSession {
     return this.runtime
       .emitWithAck("chat:compact", { session_id: this.sessionId }, 30_000)
       .then((response) => response ?? {})
-      .finally(() => {
+      .catch((error) => {
         this.manualCompactionPending = false
+        throw error
+      })
+      .finally(() => {
         if (this.state.activeCompaction?.compaction_id === "pending-manual-compaction") {
           this.update((state) => ({ ...state, activeCompaction: null }))
         }
@@ -890,6 +897,13 @@ export class AgentSession {
   /** @internal 历史回放通道（event_format: raw）。 */
   _handleTurnEvents(events: RawEvent[], replayed = false): void {
     if (!events.length) return
+    if (events.some((event) =>
+      event.type === "compaction:end" ||
+      event.type === "compaction:error" ||
+      event.type === "compaction:abort"
+    )) {
+      this.manualCompactionPending = false
+    }
     // Commands are transport semantics, not display semantics. Consume the
     // canonical raw delivery before projection so standalone commands (no
     // tool_call_id/display owner) still reach the host page. If a visible

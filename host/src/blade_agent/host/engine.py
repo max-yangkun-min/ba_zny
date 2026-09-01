@@ -747,10 +747,12 @@ class Engine(
         session_id: str,
         *,
         event_handler: EventHandler | None = None,
+        wait: bool = True,
     ) -> Any:
         return await self._chat_orchestrator.run_manual_compaction(
             session_id,
             event_handler=event_handler,
+            wait=wait,
         )
 
     def answer_agent_question(

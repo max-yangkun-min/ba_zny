@@ -351,7 +351,7 @@ def build_turns_from_history(
                     sequence=builder._next_sequence(),
                     compaction_id=compaction_id,
                     loop_id=str(entry.get("loop_name") or "root"),
-                    status="failed" if fallback_applied else "completed",
+                    status="failed" if (fallback_applied or data.get("status") == "failed") else "completed",
                     timestamp=None,
                     content=message.get("content"),
                     archived_files=data.get("archived_files"),

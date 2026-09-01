@@ -320,6 +320,7 @@ class ContextBuilder:
                 index
                 for index in range(len(entries) - 1, -1, -1)
                 if entries[index].get("kind") == "compaction"
+                and not (isinstance(entries[index].get("data"), dict) and entries[index]["data"].get("status") == "failed")
             ),
             -1,
         )

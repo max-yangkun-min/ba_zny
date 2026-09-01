@@ -153,6 +153,23 @@ async def test_run_manual_compaction_happy_path_returns_compaction_result(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_run_manual_compaction_can_trigger_without_waiting(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    compactor = _ManualCompactor(gate=gate)
+    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
+
+    result = await orchestrator.run_manual_compaction("session-1", wait=False)
+
+    assert result == {"status": "accepted"}
+    await compactor.started.wait()
+    assert "session-1" in orchestrator._compaction_tasks
+    task = orchestrator._compaction_tasks["session-1"].task
+    gate.set()
+    await asyncio.gather(task, return_exceptions=True)
+    assert orchestrator._compaction_tasks == {}
+
+
+@pytest.mark.asyncio
 async def test_run_manual_compaction_returns_disabled_when_compaction_is_off(tmp_path: Path) -> None:
     compactor = _DisabledCompactor()
     orchestrator = _build_orchestrator(tmp_path, compactor=compactor)

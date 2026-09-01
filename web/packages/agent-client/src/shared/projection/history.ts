@@ -276,7 +276,8 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         content = `<compaction-summary>\n已归档 ${archivedCount} 个大型工具结果。\n</compaction-summary>`
       }
       turns.push(
-        buildCompactionTurn(++sequence, compactionId, loopId, "completed", {
+        buildCompactionTurn(++sequence, compactionId, loopId,
+          data.status === "failed" ? "failed" : "completed", {
           ...data,
           content,
         }),
