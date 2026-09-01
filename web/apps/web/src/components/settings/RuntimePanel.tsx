@@ -21,6 +21,7 @@ import { toast } from "sonner"
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -206,7 +207,7 @@ export function RuntimePanel({
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
       <div className="relative rounded-xl border-2 border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3">
         <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
-          当前默认电脑
+          当前默认电脑及运行
         </div>
         {/* 电脑和智能体的切换入口。绝对定位浮在卡片右上角：平时几乎看不见，
             也不占布局宽度，不会把上面那行标题挤出截断。 */}
@@ -215,6 +216,10 @@ export function RuntimePanel({
           platformVersion={platformVersion}
           value={typeof defaultRuntime === "string" ? defaultRuntime : ""}
           onChange={(value) => setDefaultMutation.mutate(value)}
+          onDetectAgents={(daemonId) => detectAgentsMutation.mutate(daemonId)}
+          detectingDaemonId={
+            detectAgentsMutation.isPending ? detectAgentsMutation.variables ?? null : null
+          }
         />
         {defaultQuery.isLoading && defaultRuntime === undefined ? (
           <div className="mt-2 flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
@@ -324,35 +329,18 @@ export function RuntimePanel({
             : selectedNativeRuntime?.display_name || null
           const daemonIsSelected = Boolean(selectedAgentName)
           return (
-            <div key={inst.id} className="space-y-0">
-              <DaemonCard
-                instance={inst}
-                selected={daemonIsSelected}
-                selectedAgentName={selectedAgentName}
-                embedded
-                // 点电脑卡片只是展开它，**不改运行时**。切换默认电脑和智能体
-                // 只在上面那张卡片右上角的入口里做——点一下就把默认运行时换掉
-                // 太容易误触，查看和切换是两件事。
-                onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
-                onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
-              />
-              <div className="flex items-center justify-end border-t border-[hsl(var(--border))] px-4 py-1.5">
-                <button
-                  type="button"
-                  onClick={() => detectAgentsMutation.mutate(inst.id)}
-                  disabled={!inst.online || detectAgentsMutation.isPending}
-                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-40"
-                  title={inst.online ? "重新加载用户 shell 环境并检测智能体" : "电脑离线时无法检测"}
-                >
-                  {detectAgentsMutation.isPending ? (
-                    <Loader2 size={12} className="animate-spin" />
-                  ) : (
-                    <RefreshCw size={12} />
-                  )}
-                  检测智能体
-                </button>
-              </div>
-            </div>
+            <DaemonCard
+              key={inst.id}
+              instance={inst}
+              selected={daemonIsSelected}
+              selectedAgentName={selectedAgentName}
+              embedded
+              // 点电脑卡片只是展开它，**不改运行时**。切换默认电脑和智能体、
+              // 检测智能体都只在上面那张卡片右上角的入口里做——点一下就把默认
+              // 运行时换掉太容易误触，查看和切换是两件事。
+              onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
+              onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
+            />
           )
           })}
         </div>
@@ -1058,11 +1046,14 @@ function getDefaultShellRuntime(os: string | null | undefined) {
 }
 
 /**
- * 「当前默认电脑」卡片右上角的切换入口。
+ * 「当前默认电脑及运行」卡片右上角的切换入口。
  *
  * 电脑和智能体是一次选择的两个层级：选中的是「哪台电脑上的哪个智能体」，
  * 所以放同一个菜单里，用电脑名分组，选项直接是可用的智能体。这也是为什么
  * 下方的电脑列表不再重复列一遍智能体——同一件事只在一个地方做。
+ *
+ * 「检测智能体」也在这里，按电脑一台一条：检测的结果就是这张列表本身，
+ * 放在别处等于让用户先去另一个地方刷新、再回来选。
  *
  * 按钮刻意做得很轻：绝对定位在卡片角上，平时半透明，悬停、聚焦或菜单展开时才实。
  */
@@ -1071,11 +1062,15 @@ function DefaultRuntimePicker({
   platformVersion,
   value,
   onChange,
+  onDetectAgents,
+  detectingDaemonId,
 }: {
   instances: DaemonInstance[]
   platformVersion: string
   value: string
   onChange: (value: string) => void
+  onDetectAgents: (daemonId: string) => void
+  detectingDaemonId: string | null
 }) {
   return (
     <DropdownMenu>
@@ -1132,6 +1127,24 @@ function DefaultRuntimePicker({
                   </span>
                 </DropdownMenuRadioItem>
               ))}
+              <DropdownMenuItem
+                disabled={!instance.online || detectingDaemonId !== null}
+                // preventDefault 让菜单留在原地：检测完这一组就地多出几条，
+                // 关掉再打开一次才看得见结果的话，这个按钮就白放在这里了。
+                onSelect={(event) => {
+                  event.preventDefault()
+                  onDetectAgents(instance.id)
+                }}
+                title={instance.online ? "重新加载用户 shell 环境并检测智能体" : "电脑离线时无法检测"}
+                className="text-xs text-[hsl(var(--muted-foreground))]"
+              >
+                {detectingDaemonId === instance.id ? (
+                  <Loader2 size={13} className="shrink-0 animate-spin" />
+                ) : (
+                  <RefreshCw size={13} className="shrink-0" />
+                )}
+                检测智能体
+              </DropdownMenuItem>
             </Fragment>
           ))}
         </DropdownMenuRadioGroup>
