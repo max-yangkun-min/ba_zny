@@ -29,7 +29,7 @@ def test_app_dev_role_registers_skill_driven_application_flow() -> None:
     assert solution["version"] == "0.2.0"
     # 改下面这份 local_skills 时必须同时 bump role 的 version:内置方案靠
     # solution/role 版本号判断会话快照要不要重新同步,版本没变的旧会话拿不到新技能。
-    assert role["version"] == "0.5.0"
+    assert role["version"] == "0.6.0"
     assert role["local_skills"] == [
         "start-app",
         "project-management",
@@ -218,7 +218,7 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "product-design" in start_app
     assert "functional-test" in start_app
     assert "project-management" in start_app
-    assert "不再询问用户是否保存" in start_app
+    assert "平台自动创建空名项目并关联当前会话" in start_app
     product_design = (APP_DEV / "skills/product-design/SKILL.md").read_text(encoding="utf-8")
     assert "简单模式" in product_design
     assert "深度模式" in product_design
@@ -248,7 +248,10 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "`.pb` 和 `pb_data`" in project_management
     assert "`pb_migrations`" in project_management
     assert "不复用原 Workspace 的管理员凭据" in project_management
-    assert "不属于任何项目时直接创建" in project_management
+    assert "新会话的空名项目由平台自动创建" in project_management
+    assert "不负责正常入口的主动创建项目" in project_management
+    assert "历史草稿补救" in project_management
+    assert "正常自动创建入口不要走这条路径" in project_management
     assert "原地登记当前成果" not in start_app
     assert "Kanban CLI" in project_management
     assert "不调用" in project_management
@@ -530,7 +533,7 @@ def test_app_dev_keeps_workflow_out_of_role_prompt() -> None:
     assert "FACTORY_TEMPLATES" not in page
     assert "start-app" in prompt
     assert "functional-test" in prompt
-    assert "当前会话不属于任何项目时" in prompt
+    assert "平台已经自动创建一个空名项目" in prompt
     assert "不再询问用户" in prompt
     assert "blade hub template materialize" not in prompt
     assert "blade task" not in prompt
