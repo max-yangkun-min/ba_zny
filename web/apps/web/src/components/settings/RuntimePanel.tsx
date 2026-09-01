@@ -1,4 +1,5 @@
 import { apiFetch, userPreferencesApi } from "@/agent"
+import { copyToClipboard } from "@/agent/lib/utils"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import {
@@ -168,8 +169,9 @@ export function RuntimePanel({
     mutationFn: () => apiFetch<{ key: string }>("/api/daemon/key", { method: "POST" }),
     onSuccess: (data) => {
       void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })
-      void navigator.clipboard.writeText(data.key)
-      toast.success("密钥已生成并复制到剪贴板")
+      void copyToClipboard(data.key).then((copied) => {
+        toast[copied ? "success" : "error"](copied ? "密钥已生成并复制到剪贴板" : "密钥已生成，请手动复制")
+      })
     },
   })
 
@@ -1347,8 +1349,7 @@ function InstallCommandTabs({
   const [copied, setCopied] = useState(false)
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(content)
-    setCopied(true)
+    if (await copyToClipboard(content)) setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
 

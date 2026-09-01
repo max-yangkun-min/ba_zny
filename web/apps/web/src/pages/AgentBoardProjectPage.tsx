@@ -14,6 +14,7 @@ import {
 import { deleteProjectSession } from "@/lib/project-conversation"
 import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { toast } from "sonner"
+import { copyToClipboard } from "@/agent/lib/utils"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { BranchSwitcher } from "@/components/agent-board/git-graph/BranchSwitcher"
 import { GitGraphSection } from "@/components/agent-board/git-graph/GitGraphSection"
@@ -1476,7 +1477,7 @@ function ProjectOverview({
     const url = gitStatus?.remote_url?.trim()
     if (!url) return
     try {
-      await navigator.clipboard.writeText(url)
+      if (!(await copyToClipboard(url))) throw new Error("clipboard unavailable")
       toast.success("Git 地址已复制")
     } catch {
       toast.error("复制失败，请手动选择地址")

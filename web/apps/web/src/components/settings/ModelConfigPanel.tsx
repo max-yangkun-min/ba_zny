@@ -44,6 +44,7 @@ import {
 import { toast } from "sonner"
 
 import { reasoningLevelLabel } from "@/agent/lib/reasoning-levels"
+import { copyToClipboard } from "@/agent/lib/utils"
 import { filterModelCandidates } from "./model-candidate-search"
 import { diffLines } from "./json-line-diff"
 import {
@@ -1462,7 +1463,7 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
             </div>
 
             {inspectorTab === "config" ? (
-              <JsonInspector value={effectiveConfig} baseline={savedEffectiveConfig ?? undefined} onCopy={() => { void navigator.clipboard.writeText(JSON.stringify(effectiveConfig, null, 2)); toast.success("已复制配置 JSON") }} />
+              <JsonInspector value={effectiveConfig} baseline={savedEffectiveConfig ?? undefined} onCopy={async () => { const copied = await copyToClipboard(JSON.stringify(effectiveConfig, null, 2)); toast[copied ? "success" : "error"](copied ? "已复制配置 JSON" : "复制失败，请手动选择文本") }} />
             ) : (
               <div>
                 <div className="border-b border-[hsl(var(--border))] p-4">
@@ -1473,8 +1474,8 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
                 {previewError ? <p className="p-4 text-xs text-[hsl(var(--destructive))]">{previewError.message || "无法生成请求预览"}</p> : null}
                 {requestPreview ? (
                   <>
-                    <details open className="border-b border-[hsl(var(--border))]"><summary className="cursor-pointer p-4 text-xs font-semibold">请求体</summary><JsonInspector value={requestPreview.request_body} baseline={previewBaseline?.request_body} compact onCopy={() => { void navigator.clipboard.writeText(JSON.stringify(requestPreview.request_body, null, 2)); toast.success("已复制请求体") }} /></details>
-                    <details className="border-b border-[hsl(var(--border))]"><summary className="cursor-pointer p-4 text-xs font-semibold">构造依据</summary><JsonInspector value={requestPreview.decision_trace} baseline={previewBaseline?.decision_trace} compact onCopy={() => { void navigator.clipboard.writeText(JSON.stringify(requestPreview.decision_trace, null, 2)); toast.success("已复制构造依据") }} /></details>
+                    <details open className="border-b border-[hsl(var(--border))]"><summary className="cursor-pointer p-4 text-xs font-semibold">请求体</summary><JsonInspector value={requestPreview.request_body} baseline={previewBaseline?.request_body} compact onCopy={async () => { const copied = await copyToClipboard(JSON.stringify(requestPreview.request_body, null, 2)); toast[copied ? "success" : "error"](copied ? "已复制请求体" : "复制失败，请手动选择文本") }} /></details>
+                    <details className="border-b border-[hsl(var(--border))]"><summary className="cursor-pointer p-4 text-xs font-semibold">构造依据</summary><JsonInspector value={requestPreview.decision_trace} baseline={previewBaseline?.decision_trace} compact onCopy={async () => { const copied = await copyToClipboard(JSON.stringify(requestPreview.decision_trace, null, 2)); toast[copied ? "success" : "error"](copied ? "已复制构造依据" : "复制失败，请手动选择文本") }} /></details>
                     <div className="bg-[hsl(var(--muted))] p-4 text-[10px] leading-4 text-[hsl(var(--muted-foreground))]"><b>构造说明</b><p className="mt-1">应用身份与会话亲和性请求头由运行时加入；真实密钥不会显示在预览中。</p></div>
                   </>
                 ) : null}

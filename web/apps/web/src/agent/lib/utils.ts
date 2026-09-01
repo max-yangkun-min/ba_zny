@@ -5,16 +5,21 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+/** Kept signature-compatible with @blade-hq/agent-react/src/lib/utils.ts; keep implementations in sync. */
 export async function copyToClipboard(text: string): Promise<boolean> {
-  if (navigator.clipboard) {
+  const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined
+  if (clipboard && typeof clipboard.writeText === "function") {
     try {
-      await navigator.clipboard.writeText(text)
+      await clipboard.writeText(text)
       return true
     } catch {
       // fall through to textarea fallback
     }
   }
   // Fallback for insecure contexts (HTTP non-localhost)
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") {
+    return false
+  }
   const textarea = document.createElement("textarea")
   textarea.value = text
   textarea.style.position = "fixed"

@@ -11,6 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown, ChevronRight, Copy, Download, Edit2, Plus, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
+import { copyToClipboard } from "@/agent/lib/utils"
 import { useRoute } from "wouter"
 
 const MESSAGE_TRUNCATE_LIMIT = 32 * 1024
@@ -219,7 +220,7 @@ function PayloadRenderer({
 
   async function copyRequestBody() {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(payload.request_body, null, 2))
+      if (!(await copyToClipboard(JSON.stringify(payload.request_body, null, 2)))) throw new Error("clipboard unavailable")
       setCopied(true)
       toast.success("原始请求 JSON 已复制")
       window.setTimeout(() => setCopied(false), 1500)

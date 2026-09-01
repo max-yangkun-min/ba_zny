@@ -304,12 +304,28 @@ function getFileCardIcon(attachment: FileComposerAttachment) {
 
 async function hashFileContent(file: File): Promise<string> {
   const buffer = await file.arrayBuffer()
-  const hashBuffer = await crypto.subtle.digest("SHA-256", buffer)
-  const hashArray = Array.from(new Uint8Array(hashBuffer))
-  return hashArray
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("")
-    .slice(0, 12)
+  const subtle = typeof crypto !== "undefined" ? crypto.subtle : undefined
+  if (subtle && typeof subtle.digest === "function") {
+    const hashBuffer = await subtle.digest("SHA-256", buffer)
+    return Array.from(new Uint8Array(hashBuffer))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("")
+      .slice(0, 12)
+  }
+  // Web Crypto is unavailable in some HTTP/embedded contexts. Keep pasted-file
+  // names deterministic without making clipboard uploads fail altogether.
+  // Keep the insecure-context fallback bounded: pasted files may be large and
+  // hashing every byte synchronously would freeze the chat main thread.
+  const allBytes = new Uint8Array(buffer)
+  const sampleSize = 32 * 1024
+  const bytes =
+    allBytes.length <= sampleSize * 2
+      ? allBytes
+      : new Uint8Array([...allBytes.slice(0, sampleSize), ...allBytes.slice(-sampleSize)])
+  let hash = 2166136261
+  for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619)
+  hash = Math.imul(hash ^ allBytes.length, 16777619)
+  return (hash >>> 0).toString(16).padStart(8, "0").slice(0, 12)
 }
 
 function getFileExtension(file: File): string {

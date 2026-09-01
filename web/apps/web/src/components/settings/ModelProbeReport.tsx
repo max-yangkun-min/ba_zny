@@ -13,6 +13,7 @@ import { useMutation, useQuery } from "@tanstack/react-query"
 import { AlertTriangle, Check, Copy, Loader2, Minus, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
+import { copyToClipboard } from "@/agent/lib/utils"
 
 const STATUS_STYLES = {
   pass: { icon: Check, className: "text-[hsl(var(--swf-success))]", label: "通过" },
@@ -621,7 +622,7 @@ function EvidenceBlock({
 }) {
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(value)
+      if (!(await copyToClipboard(value))) throw new Error("clipboard unavailable")
       toast.success(`${copyLabel}成功`)
     } catch {
       toast.error("复制失败，请手动选择文本")

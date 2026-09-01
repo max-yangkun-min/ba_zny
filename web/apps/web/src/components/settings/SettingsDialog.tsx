@@ -1,4 +1,5 @@
 import { useConfigStore } from "@/stores/config-store"
+import { copyToClipboard } from "@/agent/lib/utils"
 import {
   apiFetch,
   userPreferencesApi,
@@ -938,7 +939,7 @@ function AdvancedPanel() {
   const handleCopy = useCallback(async () => {
     if (!systemInfo) return
     const text = formatSystemInfoText(systemInfo)
-    await navigator.clipboard.writeText(text)
+    if (!(await copyToClipboard(text))) return
     setCopied(true)
     toast.success("系统信息已复制到剪贴板")
     setTimeout(() => setCopied(false), 2000)
