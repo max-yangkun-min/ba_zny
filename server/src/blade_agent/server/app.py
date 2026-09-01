@@ -72,6 +72,7 @@ from .routes import (
     admin_sandbox_limits,
     admin_web_access,
     admin_sentry,
+    admin_ops,
     app_analytics,
     authoring_validation,
     api_keys,
@@ -1007,6 +1008,7 @@ def create_app(
     app.include_router(admin_sandbox_limits.router)
     app.include_router(admin_web_access.router)
     app.include_router(admin_sentry.router)
+    app.include_router(admin_ops.router)
     app.include_router(admin_model_probe.router)
     app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)
