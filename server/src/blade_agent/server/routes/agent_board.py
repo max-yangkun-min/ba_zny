@@ -153,7 +153,7 @@ def _member_org_allowed(actor_org: str, candidate_org: str) -> bool:
 
 
 def _valid_member_ids(candidate_ids: list[str], exclude_user_id: str) -> list[str]:
-    """Keep inviteable real users, excluding the creator."""
+    """按本地 users 表判定可邀请的人（mock 模式，以及 bo 不可达时的回落）。"""
     user_db = get_user_db()
     auth = get_auth()
     if auth.config.oauth.mock:
@@ -170,6 +170,48 @@ def _valid_member_ids(candidate_ids: list[str], exclude_user_id: str) -> list[st
             (candidate.org_id or ""),
         ):
             result.append(uid)
+    return result
+
+
+async def resolve_member_ids(
+    candidate_ids: list[str], auth_user: AuthenticatedUser
+) -> list[str]:
+    """把请求里的候选人解析成可写入的本地 user_id，**以当前 bo 花名册为准**。
+
+    所有写成员的入口都走这里：加成员、建项目带成员、从会话建项目、暂存待定成员。
+    分散判定是这块反复出问题的根源——只改一个入口，别的入口照旧把没登录过的同事
+    静默丢掉，而调用方看不出区别。
+
+    真实模式下花名册是唯一权威，不看本地缓存的 org_id：本地那份只增不减
+    （``set_org_ids`` 不会清掉花名册里已经消失的人），离职同事的 org 会一直挂着，
+    拿本地判定等于让已经离开组织的人还能被拉进项目。
+
+    花名册取不到时（bo 不可达、没配 endpoint、旧版 client）回落到本地判定。
+    这是有意的可用性取舍：bo 掉线时本地 org 是同一个权威的陈旧副本，用它不比
+    今天的行为更差；直接拒绝会让 bo 一抖动就谁也加不了人。
+    """
+    auth = get_auth()
+    actor_id = auth_user.user_id
+    if auth.config.oauth.mock:
+        return _valid_member_ids(candidate_ids, actor_id)
+
+    roster = await fetch_bo_roster(auth, auth_user.token)
+    if roster is None:
+        return _valid_member_ids(candidate_ids, actor_id)
+    if not roster.org_id:
+        # 调用者未归属组织：没有组织边界就没有"可以邀请谁"的依据。
+        return []
+
+    user_db = get_user_db()
+    local_by_roster_id = provision_roster_users(user_db, roster, caller_id=actor_id)
+    # 候选人可能是花名册 id，也可能是界面早先拿到的本地 id，两种都认。
+    allowed = set(local_by_roster_id.values())
+    result: list[str] = []
+    for uid in dict.fromkeys(candidate_ids):
+        local_id = local_by_roster_id.get(uid, uid)
+        if local_id == actor_id or local_id not in allowed:
+            continue
+        result.append(local_id)
     return result
 
 
@@ -717,15 +759,19 @@ async def list_assignable_users(
     roster = await fetch_bo_roster(auth, auth_user.token)
     if roster is not None and roster.org_id:
         # 补建本地身份，否则这里列得出来的人，加成员时会因为本地无行报「用户不存在」。
-        provision_roster_users(user_db, roster, caller_id=user_id)
+        local_by_roster_id = provision_roster_users(user_db, roster, caller_id=user_id)
+        # 暴露**本地 id**：成员接口存的、比较的都是本地 id。花名册 id 通常与之相等，
+        # 但这个 casdoor sub 若早已绑定到别的本地 id，返回花名册 id 会让界面选得中、
+        # 加不进。补建失败的人直接不列——列出来也加不进去。
         return [
             {
-                "id": m.id,
+                "id": local_by_roster_id[m.id],
                 "username": m.username,
                 "display_name": m.display_name,
                 "avatar_url": m.avatar_url,
             }
             for m in roster.items
+            if m.id in local_by_roster_id
         ]
     # 取不到 bo 组织时同样返回空，不回落成全量。
     return []
@@ -772,20 +818,16 @@ async def add_member(
     user_id = auth_user.user_id
     _get_project_or_404(project_id, user_id)  # any member may add (全员平权)
     user_db = get_user_db()
-    if user_db.get_by_id(req.user_id) is None:
-        # 本地没有这个人：真实模式下多半是同事在 bo 组织里、但还没登录过 blade-agent。
-        # 这时候不能直接判「用户不存在」——assignable-users 正是按 bo 花名册列的人。
-        # 重新拉一次花名册补建，让这个入口不依赖前端先调过 assignable-users。
-        auth = get_auth()
-        if not auth.config.oauth.mock:
-            roster = await fetch_bo_roster(auth, auth_user.token)
-            provision_roster_users(user_db, roster, caller_id=user_id)
+    # 解析按花名册来，顺带把没登录过的同事补建成本地用户，所以这个入口不依赖
+    # 前端先调过 assignable-users。解析结果是本地 id——请求里给的可能是花名册 id。
+    resolved = await resolve_member_ids([req.user_id], auth_user)
+    if not resolved:
         if user_db.get_by_id(req.user_id) is None:
             raise HTTPException(404, "用户不存在")
-    if req.user_id not in _valid_member_ids([req.user_id], user_id):
         raise HTTPException(403, "只能添加同组织成员")
+    member_id = resolved[0]
     store = get_agent_board_store()
-    store.add_member(project_id, req.user_id, added_by=user_id)
+    store.add_member(project_id, member_id, added_by=user_id)
     return [_member_view(m, user_db) for m in store.list_members(project_id)]
 
 
@@ -816,7 +858,7 @@ class PendingMembersRequest(BaseModel):
 @router.post("/projects/pending-members")
 async def set_pending_members(
     req: PendingMembersRequest,
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     """Stash collaborators chosen at hero-create time against the session.
 
@@ -824,11 +866,12 @@ async def set_pending_members(
     ``blade project create``; these collaborators are applied at that moment
     (see ``create_project_from_session``). Only the session owner may set them.
     """
+    user_id = auth_user.user_id
     engine = get_engine()
     session = engine.session_manager.index.get(req.session_id)
     if session is None or session.user_id != user_id:
         raise HTTPException(404, "会话不存在")
-    valid = _valid_member_ids(req.user_ids, user_id)
+    valid = await resolve_member_ids(req.user_ids, auth_user)
     get_agent_board_store().set_pending_members(req.session_id, valid)
     return {"ok": True, "pending_member_count": len(valid)}
 
@@ -974,7 +1017,7 @@ async def create_project(
             create_mode=req.create_mode,
             runtime_type=runtime.runtime_type,
             daemon_id=runtime.daemon_id,
-            member_user_ids=_valid_member_ids(req.member_user_ids, user_id),
+            member_user_ids=await resolve_member_ids(req.member_user_ids, current_auth),
         )
     except Exception as exc:
         if is_daemon_backed(runtime.runtime_type):
@@ -1216,8 +1259,9 @@ async def _notify_workspace_change(session_id: str, data: dict[str, object]) -> 
 @router.post("/projects/from-session")
 async def create_project_from_session(
     req: CreateProjectFromSessionRequest,
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
+    user_id = auth_user.user_id
     engine = get_engine()
     manager = engine.session_manager
     session = manager.index.get(req.session_id)
@@ -1310,8 +1354,8 @@ async def create_project_from_session(
                     current_root,
                     target_root,
                 )
-        pending_members = _valid_member_ids(
-            store.list_pending_members(req.session_id), user_id
+        pending_members = await resolve_member_ids(
+            store.list_pending_members(req.session_id), auth_user
         )
         project_name = req.name.strip() or session.intent.strip() or UNNAMED_TITLE
         project = store.create(
