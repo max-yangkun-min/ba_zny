@@ -1185,6 +1185,9 @@ class ChatOrchestrator:
                         context_builder=context_builder,
                         current_branch_tip_ref=current_branch_tip_ref,
                         current_turn_start_entry_id=current_turn_start_entry_id,
+                        projector=self._context_projector,
+                        assembly=prompt_assembly,
+                        on_projection=_record_request_projection,
                     )
                 )
             context_rehydrator = ForcedCompactionContextRehydrator(

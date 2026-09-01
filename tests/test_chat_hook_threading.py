@@ -8,7 +8,10 @@ import pytest
 
 from blade_agent.core.events import Event, EventHandler, emit
 from blade_agent.core.hooks import HookContext, LlmRequestHookInput
-from blade_agent.host.orchestrator.chat_hooks import CompressLlmRequestHook
+from blade_agent.host.orchestrator.chat_hooks import (
+    CompressLlmRequestHook,
+    _has_compaction_after_turn_start,
+)
 
 
 class _RecordingHandler(EventHandler):
@@ -19,6 +22,15 @@ class _RecordingHandler(EventHandler):
     def on_event(self, event: Event) -> None:
         self.events.append(event)
         self.thread_ids.append(threading.get_ident())
+
+
+def test_compaction_guard_detects_compaction_after_current_turn_start() -> None:
+    entries = [
+        {"id": "user-1", "kind": "message"},
+        {"id": "cmp-1", "kind": "compaction"},
+    ]
+    assert _has_compaction_after_turn_start(entries, "user-1")
+    assert not _has_compaction_after_turn_start(entries, "missing")
 
 
 @pytest.mark.asyncio

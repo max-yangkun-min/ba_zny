@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import logging
-from typing import Any
+from typing import Any, cast
 
 from blade_agent.core.events import EventHandler
 from blade_agent.core.hooks import (
@@ -47,6 +47,9 @@ class CompressLlmRequestHook:
     context_builder: Any
     current_branch_tip_ref: list[str | None]
     current_turn_start_entry_id: str | None
+    projector: ContextProjector | None = None
+    assembly: AssembledPrompt | None = None
+    on_projection: Callable[[ContextProjection], None] | None = None
 
     async def prepare_llm_request(
         self,
@@ -67,6 +70,15 @@ class CompressLlmRequestHook:
         current_turn_entries = entries_since(context_entries, self.current_turn_start_entry_id)
         if not current_turn_entries:
             return None
+        entries_reader = getattr(self.history_store, "entries", None)
+        history_entries = (
+            await asyncio.to_thread(entries_reader, branch_tip=branch_tip)
+            if callable(entries_reader)
+            else []
+        )
+        turn_already_compacted = _has_compaction_after_turn_start(
+            history_entries, self.current_turn_start_entry_id
+        )
         try:
             event_handler = request.context._event_handler
             if event_handler is not None:
@@ -89,11 +101,39 @@ class CompressLlmRequestHook:
                 self.session_id,
             )
             return None
-        if result is None:
+        if result is None and not turn_already_compacted:
+            should_run = getattr(self.compactor, "should_run", None)
+            run = getattr(self.compactor, "run", None)
+            if not all(callable(item) for item in (should_run, run)):
+                return None
+            full_entries = await asyncio.to_thread(cast(Callable[..., Any], self.history_store.entries), branch_tip=branch_tip)
+            full_messages = await asyncio.to_thread(cast(Callable[..., Any], self.context_builder.build_llm_context), branch_tip=branch_tip)
+            if not await asyncio.to_thread(cast(Callable[..., Any], should_run), full_messages, history_entries=full_entries):
+                return None
+            try:
+                result = await cast(Awaitable[Any], cast(Callable[..., Any], run)(session_id=self.session_id, branch_tip=branch_tip, cancel_event=asyncio.Event(), trigger="auto"))
+            except CompactionSkipped:
+                return None
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("full-history compaction failed for session %s", self.session_id)
+                return None
+            self.current_branch_tip_ref[0] = result.new_branch_tip
+        elif result is None:
             return None
-        self.current_branch_tip_ref[0] = result.new_branch_tip
+        else:
+            self.current_branch_tip_ref[0] = result.new_branch_tip
+        if self.projector is not None and self.assembly is not None:
+            return await ForcedCompactionContextRehydrator(
+                session_id=self.session_id, history_store=self.history_store,
+                context_builder=self.context_builder, projector=self.projector,
+                current_branch_tip_ref=self.current_branch_tip_ref,
+                assembly=self.assembly, on_projection=self.on_projection,
+            ).rehydrate_messages(request.messages, event_handler=request.context._event_handler)
         prepared_history = await asyncio.to_thread(
-            self.context_builder.build_llm_context, branch_tip=result.new_branch_tip
+            self.context_builder.build_llm_context,
+            branch_tip=self.current_branch_tip_ref[0],
         )
         system_messages = [
             message for message in request.messages if message.get("role") == "system"
@@ -190,6 +230,17 @@ def entries_since(
         if entry.get("id") == start_entry_id:
             return entries[index:]
     return []
+
+
+def _has_compaction_after_turn_start(
+    entries: list[dict[str, Any]], start_entry_id: str | None
+) -> bool:
+    if start_entry_id is None:
+        return False
+    for index, entry in enumerate(entries):
+        if entry.get("id") == start_entry_id:
+            return any(candidate.get("kind") == "compaction" for candidate in entries[index + 1 :])
+    return False
 
 
 async def compact_history_before_turn(
