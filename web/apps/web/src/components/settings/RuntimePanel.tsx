@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   Bot,
+  HelpCircle,
   Loader2,
   Monitor,
   Pencil,
@@ -18,6 +19,12 @@ import {
 } from "lucide-react"
 import { Fragment, useEffect, useState } from "react"
 import { toast } from "sonner"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -250,7 +257,12 @@ export function RuntimePanel({
               <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
                 <span className="shrink-0">连接程序版本：{currentDaemonVersion}</span>
                 {currentDaemon?.blade_home ? (
-                  <span className="min-w-0 truncate">daemon目录：{currentDaemon.blade_home}</span>
+                  <span className="flex min-w-0 items-center gap-1">
+                    <span className="min-w-0 truncate" title={currentDaemon.blade_home}>
+                      目录：{currentDaemon.blade_home}
+                    </span>
+                    <BladeHomeHint />
+                  </span>
                 ) : null}
               </div>
             ) : null}
@@ -838,8 +850,11 @@ function DaemonCard({
           <span className="shrink-0">连接程序版本：{instance.daemon_version || "legacy"}</span>
           <DaemonUpgradeButton instance={instance} onDone={onRefresh} />
           {instance.blade_home ? (
-            <span className="min-w-0 truncate" title={`daemon目录：${instance.blade_home}`}>
-              daemon目录：{instance.blade_home}
+            <span className="flex min-w-0 items-center gap-1">
+              <span className="min-w-0 truncate" title={instance.blade_home}>
+                目录：{instance.blade_home}
+              </span>
+              <BladeHomeHint />
             </span>
           ) : null}
         </div>
@@ -884,6 +899,28 @@ function DaemonCard({
         </button>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * 「目录」旁边那个问号。两张卡片共用：同一个字段的解释只写一份，
+ * 不会改了一处漏另一处。
+ */
+function BladeHomeHint() {
+  return (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <HelpCircle
+            size={12}
+            className="shrink-0 cursor-help text-[hsl(var(--muted-foreground))]"
+          />
+        </TooltipTrigger>
+        <TooltipContent side="top" className="max-w-xs text-xs">
+          连接程序启动的pid,日志,临时文件存放位置
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 
