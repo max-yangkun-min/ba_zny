@@ -320,15 +320,10 @@ export function RuntimePanel({
           </div>
 
           {selectedComputerId === "sandbox" ? (
-            <RuntimeCard
-              icon={<Monitor size={16} />}
-              name="云电脑沙盒"
+            <SandboxCard
               description="默认的云端 Blade Agent 沙盒运行环境"
-              embedded
               selected={defaultRuntime === "sandbox"}
               currentAgent={defaultRuntime === "sandbox" ? "BladeAgent" : null}
-              showSelectionIndicator={false}
-              onSelect={() => setDefaultMutation.mutate("sandbox")}
             />
           ) : null}
 
@@ -977,51 +972,27 @@ function ComputerTab({
   )
 }
 
-function RuntimeCard({
-  icon,
-  name,
-  description,
-  version,
+/**
+ * 云沙盒那一栏的详情卡片，纯展示。
+ *
+ * 原来点它就把默认运行时切成沙盒——现在切换只在上面那张卡片右上角的入口里做，
+ * 这里再留一个点了就改默认的卡片，用户只是想看看沙盒长什么样就把默认换掉了。
+ * `nested` / `version` / 选中圈这些分支跟着智能体卡片一起没了调用方，一并删掉，
+ * 免得留着一堆没人用的形态等下一个人照着抄。
+ */
+function SandboxCard({
   selected,
   currentAgent,
-  badge = "默认",
-  nested = false,
-  embedded = false,
-  showSelectionIndicator = true,
-  onSelect,
+  description,
 }: {
-  icon: React.ReactNode
-  name: string
-  description: string
-  version?: string
   selected: boolean
-  currentAgent?: string | null
-  badge?: string | null
-  nested?: boolean
-  embedded?: boolean
-  showSelectionIndicator?: boolean
-  onSelect: () => void
+  currentAgent: string | null
+  description: string
 }) {
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      className={`${
-        nested
-          ? "relative flex w-full items-center gap-3 rounded-none border-0 px-3 py-1.5 text-left transition-colors before:absolute before:-left-3 before:top-1/2 before:h-px before:w-3 before:bg-[hsl(var(--border))]"
-          : embedded
-            ? "flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
-            : "flex w-full items-center gap-3 rounded-xl border-2 px-4 py-2.5 text-left transition-colors"
-      } ${
-        selected
-          ? nested
-            ? "bg-[hsl(var(--primary))/0.05] before:bg-[hsl(var(--primary))]"
-            : embedded
-              ? "bg-[hsl(var(--primary))/0.05]"
-              : "border-[hsl(var(--primary))] bg-[hsl(var(--primary))/0.05]"
-          : nested
-            ? "bg-[hsl(var(--muted))/0.22] hover:bg-[hsl(var(--primary))/0.03]"
-            : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))/0.4]"
+    <div
+      className={`flex w-full items-center gap-3 px-4 py-3 text-left ${
+        selected ? "bg-[hsl(var(--primary))/0.05]" : ""
       }`}
     >
       <div
@@ -1031,44 +1002,24 @@ function RuntimeCard({
             : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
         }`}
       >
-        {icon}
+        <Monitor size={16} />
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-medium text-[hsl(var(--foreground))]">{name}</span>
-          {version ? (
-            <span className="min-w-0 truncate text-[11px] text-[hsl(var(--muted-foreground))]">
-              {version}
-            </span>
-          ) : null}
-          {badge ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-success))]">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
-              {badge}
-            </span>
-          ) : null}
+          <span className="text-sm font-medium text-[hsl(var(--foreground))]">云电脑沙盒</span>
+          <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--swf-success-soft))] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--swf-success))]">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
+            默认
+          </span>
           {currentAgent ? (
             <span className="rounded bg-[hsl(var(--primary))/0.1] px-1.5 py-0.5 text-[10px] font-medium text-[hsl(var(--primary))]">
               当前：{currentAgent}
             </span>
           ) : null}
         </div>
-        {description ? (
-          <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{description}</div>
-        ) : null}
+        <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{description}</div>
       </div>
-      {showSelectionIndicator ? (
-        <div
-          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
-            selected
-              ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))]"
-              : "border-[hsl(var(--border))]"
-          }`}
-        >
-          {selected ? <Check size={12} className="text-[hsl(var(--primary-foreground))]" /> : null}
-        </div>
-      ) : null}
-    </button>
+    </div>
   )
 }
 
