@@ -11,8 +11,8 @@ import {
   ChevronRight,
   Clock,
   Code2,
-  ListTodo,
   Import,
+  ListTodo,
   Loader2,
   MessageSquarePlus,
   PanelLeft,
@@ -20,7 +20,7 @@ import {
   Search,
   ShieldCheck,
 } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { SidebarBrandMark } from "../layout/SidebarBrandMark"
@@ -48,11 +48,32 @@ interface UnifiedSidebarProps {
   variant: "home" | "inner"
   mode?: SidebarMode
   onToggleMode?: () => void
+  /** rail 悬浮展开的覆盖层会额外挂一份 mode="expanded" 的实例——它跟真正的
+   * 收窄 rail 同时挂载,两份都装一遍全局快捷键会让按一次 Cmd/Ctrl+K 触发两次
+   * 导航。真正交互的那份（rail 本身、非悬浮场景下唯一的展开态实例）留 true,
+   * 悬浮覆盖层这份纯展示的传 false。 */
+  installGlobalShortcuts?: boolean
+  /** 这份实例是悬浮展开覆盖层（而不是真正受控的展开态）：真实的折叠/展开
+   * 状态其实还是 rail，点顶部那个"收起侧边栏"按钮实际触发的是
+   * `onToggleMode`——对悬浮层来说这个 toggle 会把 rail 真的翻成展开态（等
+   * 于把悬浮"钉"住），跟按钮上写的"收起"正好相反，所以这份实例要把文案换成
+   * 如实描述这个动作的"固定展开"。 */
+  isHoverPeekOverlay?: boolean
+  /** "更早"历史分组的展开状态。不传就组件自己管理（独立使用时的默认行为）；
+   * rail 悬浮展开场景下由 UnifiedShell 从外面传入，跨 rail、悬浮覆盖层两份
+   * 实例共享同一份——不然用户展开过"更早"，悬浮一下又被另一份实例的默认值
+   * 盖掉，点"固定展开"后又用不相关的那份状态覆盖回来。 */
+  olderExpanded?: boolean
+  onOlderExpandedChange?: (value: boolean | ((current: boolean) => boolean)) => void
 }
 
 export function UnifiedSidebar({
   mode = "expanded",
   onToggleMode,
+  installGlobalShortcuts = true,
+  isHoverPeekOverlay = false,
+  olderExpanded: controlledOlderExpanded,
+  onOlderExpandedChange,
 }: UnifiedSidebarProps) {
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
@@ -67,10 +88,9 @@ export function UnifiedSidebar({
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
-  const [historyPreviewOpen, setHistoryPreviewOpen] = useState(false)
-  const [historyPinnedOpen, setHistoryPinnedOpen] = useState(false)
-  const historyCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const historyOpen = historyPreviewOpen || historyPinnedOpen
+  // 只用点击开合（不挂 hover），跟 rail 悬浮展开整条侧栏是两套不冲突的交互——
+  // 之前挂过 onMouseEnter 自动展开，会跟悬浮展开同时触发，两层悬浮内容叠在一起。
+  const [historyOpen, setHistoryOpen] = useState(false)
   const sessionImport = useSessionImport()
   const { ref: loadMoreRef, inView } = useInView({
     root: scrollRoot,
@@ -94,16 +114,10 @@ export function UnifiedSidebar({
       enabled: Boolean(user),
     })
 
-  useEffect(
-    () => () => {
-      if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
-    },
-    [],
-  )
-
   // Cmd/Ctrl+K 新建对话，跟"新建对话"这一行本身绑定的动作一致（导航到 /chat，
   // 由 /chat 路由自己的 effect 清空当前会话），不单独重复一份"新建"逻辑。
   useEffect(() => {
+    if (!installGlobalShortcuts) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return
       event.preventDefault()
@@ -111,22 +125,7 @@ export function UnifiedSidebar({
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [navigate])
-
-  const keepHistoryOpen = () => {
-    if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
-    setHistoryPreviewOpen(true)
-  }
-
-  const scheduleHistoryClose = () => {
-    if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
-    historyCloseTimerRef.current = setTimeout(() => setHistoryPreviewOpen(false), 120)
-  }
-
-  const closeHistory = () => {
-    setHistoryPinnedOpen(false)
-    setHistoryPreviewOpen(false)
-  }
+  }, [navigate, installGlobalShortcuts])
 
   const allLoadedSessions = useMemo(
     () => data?.pages.flatMap((page) => page.items) ?? [],
@@ -143,7 +142,9 @@ export function UnifiedSidebar({
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
   // "更早"默认收起成一行（数量 + 展开按钮），不是把每个月份都摊平常驻在列表里——
   // 摊平的话历史久的账号一进来光是"更早"那部分就能占满整个侧栏。
-  const [olderExpanded, setOlderExpanded] = useState(false)
+  const [internalOlderExpanded, setInternalOlderExpanded] = useState(false)
+  const olderExpanded = controlledOlderExpanded ?? internalOlderExpanded
+  const setOlderExpanded = onOlderExpandedChange ?? setInternalOlderExpanded
   // 直接从 URL 进来的会话如果老到超出首页大小、又落在某个已归档月份里，在它
   // 出现在 allLoadedSessions 之前，下面的懒加载挡板不能拦——否则它会一直不在
   // 侧栏里任何一个分组下，直到用户手动展开"更早"并滚动到底。一旦加载到就交还
@@ -295,27 +296,11 @@ export function UnifiedSidebar({
           ) : null}
         </div>
         <div className="my-3 w-full border-t border-sidebar-border" aria-hidden="true" />
-        <Popover
-          open={historyOpen}
-          onOpenChange={(open) => {
-            if (!open) closeHistory()
-          }}
-        >
+        <Popover open={historyOpen} onOpenChange={setHistoryOpen}>
           <PopoverAnchor asChild>
             <button
               type="button"
-              onMouseEnter={keepHistoryOpen}
-              onMouseLeave={scheduleHistoryClose}
-              onFocus={keepHistoryOpen}
-              onBlur={scheduleHistoryClose}
-              onClick={() => {
-                if (historyPinnedOpen) {
-                  setHistoryPinnedOpen(false)
-                  setHistoryPreviewOpen(false)
-                } else {
-                  setHistoryPinnedOpen(true)
-                }
-              }}
+              onClick={() => setHistoryOpen((open) => !open)}
               className={cn(railButtonClass, historyOpen && "bg-sidebar-item-active")}
               title="历史会话"
               aria-label="历史会话"
@@ -329,8 +314,6 @@ export function UnifiedSidebar({
             align="start"
             sideOffset={2}
             onOpenAutoFocus={(event) => event.preventDefault()}
-            onMouseEnter={keepHistoryOpen}
-            onMouseLeave={scheduleHistoryClose}
             className="max-h-[min(72vh,640px)] w-[336px] gap-0 overflow-hidden p-0"
           >
             <div className="min-h-0 overflow-y-auto p-2">
@@ -365,7 +348,7 @@ export function UnifiedSidebar({
                             titleDraft={titleDraft}
                             titleSaving={titleSaving}
                             onNavigate={() => {
-                              closeHistory()
+                              setHistoryOpen(false)
                               void navigate(`/chat/${session.id}`)
                             }}
                             onBeginEdit={() => beginEditTitle(session)}
@@ -415,8 +398,8 @@ export function UnifiedSidebar({
             type="button"
             onClick={onToggleMode}
             className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-            title="收起侧边栏"
-            aria-label="收起侧边栏"
+            title={isHoverPeekOverlay ? "固定展开侧边栏" : "收起侧边栏"}
+            aria-label={isHoverPeekOverlay ? "固定展开侧边栏" : "收起侧边栏"}
           >
             <PanelLeft size={16} aria-hidden="true" />
           </button>

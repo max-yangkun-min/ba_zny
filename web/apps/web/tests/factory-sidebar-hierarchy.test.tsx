@@ -216,7 +216,7 @@ describe("软件工厂侧栏层级", () => {
     expect(renderSidebar()).not.toContain('aria-label="图书管理系统 项目操作"')
   })
 
-  it("折叠后只保留一个历史项目入口", () => {
+  it("折叠后只保留一个历史项目入口（点击开合，不挂 hover，避免跟悬浮展开层冲突）", () => {
     const html = renderToStaticMarkup(
       <FactoryWorkspaceSidebar
         currentProject={null}
@@ -232,7 +232,13 @@ describe("软件工厂侧栏层级", () => {
       />,
     )
 
+    // 收窄的 rail 本身只有这一个历史项目入口（点击开合，不再挂 onMouseEnter——
+    // 那会跟收起态悬浮展开整个侧栏同时触发，两层悬浮内容叠在一起）。弹层默认
+    // 关闭，不会把内容渲染进服务端 HTML。
     expect(html.match(/aria-label="历史项目"/g)).toHaveLength(1)
-    expect(html).not.toContain("图书管理系统")
+    // 项目名仍会出现一次，但来源是悬浮展开层（FactoryWorkspaceSidebar 导出的
+    // 包装组件用 collapsed=false 预渲染的完整侧栏，样式隐藏、悬浮才滑出），
+    // 不是这个默认关闭的弹层。
+    expect(html).toContain("图书管理系统")
   })
 })

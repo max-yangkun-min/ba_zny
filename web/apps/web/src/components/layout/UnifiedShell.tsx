@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import type { FocusEvent, ReactNode } from "react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
   type ImperativePanelHandle,
@@ -7,9 +7,14 @@ import {
 } from "react-resizable-panels"
 import { ResizeHandle } from "./ResizeHandle"
 import { PanelLeft } from "lucide-react"
+import { cn } from "@/lib/utils"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { PortalContainerProvider } from "@/lib/portal-container"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedSidebar } from "./UnifiedSidebar"
+
+/** 鼠标移开多久后收起悬浮展开的侧栏——留一点余量，避免划过去时手一抖就收了。 */
+const HOVER_PEEK_CLOSE_DELAY_MS = 150
 
 interface UnifiedShellProps {
   variant: "home" | "inner"
@@ -53,6 +58,7 @@ export function UnifiedShell({
   const sidebarMode = controlledSidebarMode ?? internalSidebarMode
   const sidebarCollapsed = sidebarMode === "rail"
   const isCompactScreen = useMediaQuery("(max-width: 767px)")
+  const canHoverPeek = sidebarMode === "rail" && !isCompactScreen
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   const collapsedSidebarSize = isCompactScreen ? 4 : (68 / viewportWidth) * 100
   // Panel 的 defaultSize 只在挂载那一刻生效，之后改这个 prop 不会重新触发布局——
@@ -70,6 +76,89 @@ export function UnifiedShell({
   // 程序化 collapse/expand（模式同步、窄屏适配）期间置位，
   // 让 onCollapse/onExpand 能区分"用户拖拽把手"与"代码驱动"。
   const isSyncingPanelRef = useRef(false)
+  // rail 模式下鼠标移上去悬浮展开完整侧栏（覆盖式，不挤压主内容），移开自动收起。
+  // 这是纯视觉上的临时展开，不碰 sidebarMode/持久化偏好——用户真正的展开/折叠
+  // 选择只通过点击顶部按钮或拖把手到折叠档改变。
+  const [isHoverPeeking, setIsHoverPeeking] = useState(false)
+  const hoverPeekCloseTimeoutRef = useRef<number | null>(null)
+  // rail 和悬浮覆盖层在 DOM 里不相邻（覆盖层排在整个 PanelGroup 之后），判断
+  // "焦点是不是真的离开了 rail+覆盖层这整块区域"不能各自挂在 rail、覆盖层
+  // 自己身上，得在包住两者的外层容器上用这两个 ref 统一判断，见下面
+  // handleShellBlur。
+  const railBoundaryRef = useRef<HTMLDivElement>(null)
+  const hoverPeekOverlayRef = useRef<HTMLDivElement>(null)
+  // 悬浮层里打开的 Popover/DropdownMenu（账号菜单、历史会话里每条会话的
+  // 操作菜单……）默认 Portal 到 document.body，跟悬浮层自己的 DOM 子树完全
+  // 脱钩——鼠标/焦点移进去，在浏览器眼里就是"离开了"悬浮层，会把它自动
+  // 收起，弹层内容却不会跟着收，只能晾在原地。用这份 state（而不是只用
+  // 上面那个 ref）把悬浮层的 DOM 节点喂给 PortalContainerProvider，让
+  // 悬浮层内部触发的弹层落进悬浮层自己的子树里，contains() 判断天然覆盖
+  // 住它们，不需要给每一个用到弹层的地方各自维护一份"菜单开着就不许收起"
+  // 的状态——用 state 是因为 Context 的值要在这个节点真正挂载后才更新
+  // 重渲染，纯 ref 不会触发依赖它的组件重渲染。
+  const [hoverPeekOverlayNode, setHoverPeekOverlayNode] = useState<HTMLDivElement | null>(null)
+  // rail 和悬浮覆盖层各挂一份独立的 UnifiedSidebar 实例，"更早"历史分组的
+  // 展开状态本来是各自的 useState——用户在真正展开过的侧栏里点开"更早"，
+  // 收起再悬浮一下，悬浮层看到的是另一份实例的默认值 false，等于展开进度
+  // 悬浮一下就丢了。提到这里统一持有，两份实例共用同一份。
+  const [olderExpanded, setOlderExpanded] = useState(false)
+
+  const cancelHoverPeekClose = useCallback(() => {
+    if (hoverPeekCloseTimeoutRef.current !== null) {
+      window.clearTimeout(hoverPeekCloseTimeoutRef.current)
+      hoverPeekCloseTimeoutRef.current = null
+    }
+  }, [])
+
+  const openHoverPeek = useCallback(() => {
+    cancelHoverPeekClose()
+    setIsHoverPeeking(true)
+  }, [cancelHoverPeekClose])
+
+  const scheduleHoverPeekClose = useCallback(() => {
+    cancelHoverPeekClose()
+    hoverPeekCloseTimeoutRef.current = window.setTimeout(() => {
+      setIsHoverPeeking(false)
+    }, HOVER_PEEK_CLOSE_DELAY_MS)
+  }, [cancelHoverPeekClose])
+
+  const isWithinHoverPeekBoundary = useCallback((target: EventTarget | null) => {
+    if (!(target instanceof Node)) return false
+    return Boolean(
+      railBoundaryRef.current?.contains(target) || hoverPeekOverlayRef.current?.contains(target),
+    )
+  }, [])
+
+  // 聚焦不再触发展开（见下面 rail Panel 那处的说明）；这里只处理反向的
+  // "焦点离开就收起"——已经用鼠标悬浮展开之后，如果键盘 Tab 把焦点带去了
+  // 别处（哪怕鼠标还停在原地没动），也该跟着收起。用外层容器统一接
+  // onBlur、靠 relatedTarget 判断焦点真正落到了哪，而不是在 rail、覆盖层
+  // 上分别挂——那样会漏掉"焦点从 rail 直接跳进主内容、从没进过覆盖层"
+  // 这种冒泡路径。
+  const handleShellBlur = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      if (!canHoverPeek) return
+      // 失焦的元素在这块区域内、且焦点接下来要去的地方不在这块区域内，才是
+      // 真的"焦点离开了 rail+覆盖层"——relatedTarget 为 null（比如切到别的
+      // 窗口/标签页）时不当成离开处理，避免切窗口回来发现悬浮层已经收起。
+      if (!isWithinHoverPeekBoundary(event.target)) return
+      if (event.relatedTarget === null || isWithinHoverPeekBoundary(event.relatedTarget)) return
+      scheduleHoverPeekClose()
+    },
+    [canHoverPeek, isWithinHoverPeekBoundary, scheduleHoverPeekClose],
+  )
+
+  useEffect(() => cancelHoverPeekClose, [cancelHoverPeekClose])
+
+  // 离开 rail 模式（真正展开了）或进了窄屏（抽屉式侧栏，不适用悬浮展开）时，
+  // 悬浮态跟着失效——不然真正展开之后，之前还没触发关闭定时器的悬浮态会
+  // 残留，鼠标一移开又触发一次多余的收起。
+  useEffect(() => {
+    if (sidebarMode !== "rail" || isCompactScreen) {
+      cancelHoverPeekClose()
+      setIsHoverPeeking(false)
+    }
+  }, [sidebarMode, isCompactScreen, cancelHoverPeekClose])
 
   useEffect(() => {
     const updateViewportWidth = () => setViewportWidth(window.innerWidth)
@@ -151,7 +240,10 @@ export function UnifiedShell({
   }, [controlledSidebarMode, desktopSidebarMode, expandToPersistedSize, isCompactScreen, onSidebarModeChange])
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+    <div
+      className="relative flex h-screen w-full overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
+      onBlur={handleShellBlur}
+    >
       {/* 不用 autoSaveId：侧栏展开/收起已经由 sidebarMode（受控时来自 AppShell 的
           desktopSidebarMode + blade-sidebar-pref 落盘）统一管理，react-resizable-panels
           自带的这份布局快照是另一套互不知情的持久化，两边不一致时首帧会先落在
@@ -203,10 +295,35 @@ export function UnifiedShell({
             if (!panel || panel.isCollapsed()) return
             onSidebarExpandedSizeChange?.(size)
           }}
+          // 只用鼠标触发，不接 onFocus：悬浮覆盖层排在整个 PanelGroup 之后，
+          // 跟 rail 在 DOM 上不相邻，Tab 只会从 rail 直接跳进主内容、永远
+          // 不会经过覆盖层——聚焦 rail 就自动展开的话，键盘用户会看到一份
+          // "看起来展开了但按 Tab 够不到里面任何控件"的悬浮层，比不展开更
+          // 让人困惑。rail 上每个按钮本身不依赖悬浮展开也能直接用 Tab+Enter
+          // 操作（历史会话那个入口也一样，是点击开合的普通按钮，不挂在这层
+          // 悬浮机制上），键盘用户不需要这个纯视觉预览也能拿到同样的功能。
+          onMouseEnter={canHoverPeek ? openHoverPeek : undefined}
         >
-          <UnifiedSidebar variant={variant} mode={sidebarMode} onToggleMode={toggleSidebar} />
+          <div ref={railBoundaryRef} className="h-full">
+            <UnifiedSidebar
+              variant={variant}
+              mode={sidebarMode}
+              onToggleMode={toggleSidebar}
+              olderExpanded={olderExpanded}
+              onOlderExpandedChange={setOlderExpanded}
+            />
+          </div>
         </Panel>
         <ResizeHandle
+          // z-50：悬浮展开时同一屏幕区域会盖着悬浮层（z-40）——不提高层级的话
+          // 悬浮层会整个盖住这条把手，鼠标够不到，没法从 rail 边界手动拖开。
+          // 软件工厂那份收窄侧栏已经是这个层级，这里补上聊天侧栏漏掉的一份。
+          className="z-50"
+          // 层级提高后把手会一直盖在悬浮层内容上方，鼠标划过悬浮展开的宽
+          // 面板经过这条边时，:hover 会把本该只在收窄边缘出现的高亮线点亮，
+          // 凭空贯穿一整块连续的面板——压掉被动划过时的视觉提示，真正按住
+          // 拖拽不受影响（同一个坑，软件工厂那份收窄侧栏已经踩过一次）。
+          data-suppress-hover-line={canHoverPeek ? "true" : undefined}
           onDragging={(dragging) => {
             setIsSidebarResizing(dragging)
             if (dragging || isCompactScreen) return
@@ -229,6 +346,37 @@ export function UnifiedShell({
           </div>
         </Panel>
       </PanelGroup>
+      {canHoverPeek && (
+        <div
+          ref={(node) => {
+            hoverPeekOverlayRef.current = node
+            setHoverPeekOverlayNode(node)
+          }}
+          className={cn(
+            "absolute inset-y-0 left-0 z-40 border-r border-sidebar-border bg-sidebar-bg shadow-[var(--swf-shadow-overlay)] transition-transform duration-(--motion-duration-fast) ease-out",
+            isHoverPeeking ? "translate-x-0" : "pointer-events-none -translate-x-full",
+          )}
+          style={{ width: `${Math.min(34, Math.max(14, expandToPersistedSize))}%` }}
+          onMouseEnter={openHoverPeek}
+          onMouseLeave={scheduleHoverPeekClose}
+          // 收起态才把悬浮覆盖层挂进无障碍树——没在悬浮时它是屏幕外的第二份
+          // 侧栏，pointer-events-none 只挡鼠标，屏幕阅读器的虚拟导航还是会
+          // 遍历到它；inert 才能同时把它从可达性树和 Tab 顺序里摘掉。
+          inert={!isHoverPeeking}
+        >
+          <PortalContainerProvider value={hoverPeekOverlayNode}>
+            <UnifiedSidebar
+              variant={variant}
+              mode="expanded"
+              onToggleMode={toggleSidebar}
+              installGlobalShortcuts={false}
+              isHoverPeekOverlay
+              olderExpanded={olderExpanded}
+              onOlderExpandedChange={setOlderExpanded}
+            />
+          </PortalContainerProvider>
+        </div>
+      )}
       {isCompactScreen && sidebarCollapsed && (
         <button
           type="button"

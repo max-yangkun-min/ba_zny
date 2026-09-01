@@ -16,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
+import { PortalContainerProvider } from "@/lib/portal-container"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { SOFTWARE_FACTORY_SCENE } from "@/lib/app-scene"
 import {
@@ -45,7 +46,8 @@ import {
   Trash2,
   X,
 } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import type { FocusEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 
@@ -172,7 +174,45 @@ interface FactoryWorkspaceSidebarProps {
   onSelectSession: (projectId: number, sessionId: string) => void
   onRenameSession: (projectId: number, sessionId: string, title: string) => Promise<void>
   onRemoveSession: (projectId: number, sessionId: string) => void
+  /** 这份实例是悬浮展开覆盖层（而不是真正受控的展开态）：真实的折叠/展开
+   * 状态其实还是收起，点"折叠侧边栏"按钮实际触发的是 onToggle——对悬浮层
+   * 来说这个 toggle 会把真实状态翻成展开（等于把悬浮"钉"住），跟按钮上写的
+   * "折叠"正好相反，所以这份实例要把文案换成如实描述这个动作的"固定展开"。 */
+  isHoverPeekOverlay?: boolean
+  /** 真正的收窄实例专用：悬浮覆盖层正显示着。真实 resize 把手为了在悬浮态
+   * 也能被点到而层级设得比悬浮层高（见下面 resize-line-edge 的 z-50
+   * 说明），代价是它会一直盖在悬浮层内容上方——悬浮展开的是一整块连续的
+   * 面板，中间凭空多一条可 hover 出高亮的竖线（本该只在收窄边缘出现）会
+   * 很突兀。悬浮层已经在显示、且有"固定展开"按钮可以真的展开，这时候不
+   * 需要把手也能交互，收起来时才重新露出。 */
+  peekOverlayVisible?: boolean
 }
+
+/** "浏览结构"状态：置顶筛选、主列表/看板对话展开、草稿区展开——用户在一份
+ * 展示态里做的这些选择，悬浮预览应该原样反映，不能悬浮一下就重置。真正
+ * 临时的交互态（搜索框内容、正在改名/改标题、正在建/删的确认框）不在这份
+ * 里——那些是某次具体操作的中间状态，两份展示之间没必要共享，也不该共享。
+ * 由外层 FactoryWorkspaceSidebar 统一持有、传给两份 Impl 实例共用，实现
+ * "收起态的 rail 和悬浮展开的覆盖层看到的是同一份浏览进度"。 */
+interface FactoryWorkspaceSidebarBrowseState {
+  pinnedOnly: boolean
+  setPinnedOnly: (updater: boolean | ((current: boolean) => boolean)) => void
+  mainListExpandOverride: Map<number, boolean>
+  setMainListExpandOverride: (
+    updater: Map<number, boolean> | ((current: Map<number, boolean>) => Map<number, boolean>),
+  ) => void
+  expandedSessionIds: Set<string>
+  setExpandedSessionIds: (updater: Set<string> | ((current: Set<string>) => Set<string>)) => void
+  showAllSessionProjectIds: Set<number>
+  setShowAllSessionProjectIds: (
+    updater: Set<number> | ((current: Set<number>) => Set<number>),
+  ) => void
+  draftsExpanded: boolean
+  setDraftsExpanded: (updater: boolean | ((current: boolean) => boolean)) => void
+}
+
+type FactoryWorkspaceSidebarImplProps = FactoryWorkspaceSidebarProps &
+  FactoryWorkspaceSidebarBrowseState
 
 async function fetchProjects(): Promise<SidebarProject[]> {
   const response = await apiFetchResponse(`${API}/projects`)
@@ -241,7 +281,7 @@ export function shouldShowFactoryDrafts(collapsed: boolean, draftCount: number) 
   return !collapsed && draftCount > 0
 }
 
-export function FactoryWorkspaceSidebar({
+function FactoryWorkspaceSidebarImpl({
   currentProject,
   currentSessions,
   currentSessionsLoading = false,
@@ -255,7 +295,19 @@ export function FactoryWorkspaceSidebar({
   onSelectSession,
   onRenameSession,
   onRemoveSession,
-}: FactoryWorkspaceSidebarProps) {
+  isHoverPeekOverlay = false,
+  peekOverlayVisible = false,
+  pinnedOnly,
+  setPinnedOnly,
+  mainListExpandOverride,
+  setMainListExpandOverride,
+  expandedSessionIds,
+  setExpandedSessionIds,
+  showAllSessionProjectIds,
+  setShowAllSessionProjectIds,
+  draftsExpanded,
+  setDraftsExpanded,
+}: FactoryWorkspaceSidebarImplProps) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const isMobile = useMediaQuery("(max-width: 1024px)")
@@ -263,26 +315,19 @@ export function FactoryWorkspaceSidebar({
   const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const currentUserId = useAuthStore((state) => state.user?.id)
-  // 记的是「被折叠的项目」而不是「被展开的」，所以默认状态就是全部展开。
-  // 反过来存的话，项目列表是异步来的，初始集合里没有它们，得再补一个 effect
-  // 在数据到达后把 id 灌进去——那种同步迟早会漏（新建的项目、切换用户后重新
-  // 拉取的列表），漏了的表现就是某个项目莫名其妙是收起的。
-  //
-  // 这份状态现在只喂折叠态收起历史入口那个小悬浮层（visibleProjects 那份），
-  // 保留原语义。主列表（下面 projects.map 那份）改用 mainListExpandOverride：
+  // 折叠态历史项目弹层只用点击开合（不挂 hover）：跟收窄 rail 悬浮展开整个
+  // 侧栏是两套不冲突的交互，之前挂过 onMouseEnter 自动展开会跟悬浮展开同时
+  // 触发，两层悬浮内容叠在一起。
+  const [historyOpen, setHistoryOpen] = useState(false)
+  // 只喂这个弹层里每个项目自己的展开/收起（跟主列表的 mainListExpandOverride
+  // 是两份独立状态，语义不同：这份记「被折叠的」，默认全展开）。
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<number>>(() => new Set())
   // 记「用户手动切换过的项目」，默认展开态不查这份 Set，直接算
   // project.id === currentProject?.id——不依赖任何异步到达的集合，天然绕开了
-  // 上面这段注释担心的那个坑，同时又能做到"默认只展开当前项目"（design.html
-  // 侧边栏双态设计要的效果）。
-  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<number>>(() => new Set())
-  const [mainListExpandOverride, setMainListExpandOverride] = useState<Map<number, boolean>>(
-    () => new Map(),
-  )
+  // 「项目列表异步到达、初始集合里没有新项目」这类同步坑，同时又能做到
+  // "默认只展开当前项目"（design.html 侧边栏双态设计要的效果）。
   const isMainListProjectExpanded = (projectId: number) =>
     mainListExpandOverride.get(projectId) ?? projectId === currentProject?.id
-  // 反过来记「被展开的对话」：看板对话默认藏起来，展开是用户主动做的动作。
-  const [expandedSessionIds, setExpandedSessionIds] = useState<Set<string>>(() => new Set())
-  const [draftsExpanded, setDraftsExpanded] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(readFactorySidebarWidth)
   const [sidebarResizing, setSidebarResizing] = useState(false)
   const resizeStartRef = useRef({
@@ -348,11 +393,6 @@ export function FactoryWorkspaceSidebar({
     setSidebarWidth(finalWidth)
     saveFactorySidebarWidth(finalWidth)
   }
-  const [pinnedOnly, setPinnedOnly] = useState(false)
-  // 每个项目下默认只显示本人会话，其他成员会话折叠；集合内的项目展开全部
-  const [showAllSessionProjectIds, setShowAllSessionProjectIds] = useState<Set<number>>(
-    () => new Set(),
-  )
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
@@ -362,20 +402,6 @@ export function FactoryWorkspaceSidebar({
   const [creatingProjectId, setCreatingProjectId] = useState<number | null>(null)
   const [deletingProject, setDeletingProject] = useState<SidebarProject | null>(null)
   const [deletingDraft, setDeletingDraft] = useState<SidebarSession | null>(null)
-  const [historyPreviewOpen, setHistoryPreviewOpen] = useState(false)
-  const [historyPinnedOpen, setHistoryPinnedOpen] = useState(false)
-  const historyCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const historyOpen = historyPreviewOpen || historyPinnedOpen
-
-  const keepHistoryOpen = () => {
-    if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
-    setHistoryPreviewOpen(true)
-  }
-
-  const scheduleHistoryClose = () => {
-    if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
-    historyCloseTimerRef.current = setTimeout(() => setHistoryPreviewOpen(false), 120)
-  }
 
   const projectsQuery = useQuery({
     queryKey: ["agent-board", "projects"],
@@ -426,7 +452,7 @@ export function FactoryWorkspaceSidebar({
       staleTime: 30_000,
       // 主列表默认只有当前项目展开，其余项目收起时不用拉会话列表——展开了
       // 才拉，跟主列表的默认折叠态保持一致，顺带省掉一堆没人看的请求。
-      // historyOpen 覆盖折叠态收起历史入口那个小悬浮层，跟主列表展开状态无关。
+      // historyOpen 覆盖折叠态历史项目弹层，跟主列表展开状态无关。
       enabled:
         searchOpen ||
         historyOpen ||
@@ -478,19 +504,12 @@ export function FactoryWorkspaceSidebar({
       for (const id of ancestors) next.add(id)
       return next
     })
-  }, [activeSessionId, sessionTreeByProjectId])
+  }, [activeSessionId, sessionTreeByProjectId, setExpandedSessionIds])
 
   useEffect(() => {
     if (!searchOpen) return
     setSearchQuery("")
   }, [searchOpen])
-
-  useEffect(
-    () => () => {
-      if (historyCloseTimerRef.current) clearTimeout(historyCloseTimerRef.current)
-    },
-    [],
-  )
 
   const getSessionTitle = (session: SidebarSession) => {
     const intent = storeSessions.find((item) => item.id === session.session_id)?.intent?.trim()
@@ -777,8 +796,17 @@ export function FactoryWorkspaceSidebar({
         width: isMobile ? "100%" : collapsed ? FACTORY_SIDEBAR_COLLAPSED_WIDTH : sidebarWidth,
       }}
     >
-      {/* 折叠态也保留把手，这样细长条能直接拖开，不用先找到展开按钮 */}
-      {!isMobile ? (
+      {/* 折叠态也保留把手，这样细长条能直接拖开，不用先找到展开按钮；悬浮
+          覆盖层不给把手——它强制 collapsed=false 渲染，拖过阈值/按方向键
+          会走到 onToggle，那个调用触达的是真实状态，会把悬浮"钉"成真的
+          展开，跟点按钮误触发那个问题是同一个根子，这里直接不给交互入口。
+          收窄实例自己这份把手不在悬浮态隐藏（隐藏了又会重新挡不到，见下面
+          z-50 那处说明，Codex 已经指出过一次），只在悬浮态压掉它 hover 才
+          出的那条高亮线（下面 data-suppress-hover-line）：这条线本来只该
+          在收窄边缘出现，悬浮展开时它会凭空贯穿一整块连续的宽面板，很
+          突兀；压掉的只是被动划过时的视觉提示，真正按住拖（data-active）
+          时不受影响，照常拖得动。 */}
+      {!isMobile && !isHoverPeekOverlay ? (
         <hr
           aria-label={collapsed ? "拖动展开软件工厂侧栏" : "调整软件工厂侧栏宽度"}
           aria-orientation="vertical"
@@ -809,7 +837,15 @@ export function FactoryWorkspaceSidebar({
             resizeSidebar(sidebarWidth + (growing ? 16 : -16), true)
           }}
           data-active={sidebarResizing ? "true" : undefined}
-          className="resize-line-edge absolute -right-1 top-0 z-40 h-full w-2 cursor-[ew-resize] border-0 bg-transparent outline-none"
+          // 悬浮层正显示着时压掉 hover 才出的那条高亮线（见上面的说明；对应
+          // CSS 在 app.css 的 resize-line-edge 规则旁边），不影响实际拖拽——
+          // data-active 走的是独立判断，真按住拖的时候这个属性管不到它。
+          data-suppress-hover-line={peekOverlayVisible ? "true" : undefined}
+          // z-50：收起态悬浮展开时，同一屏幕区域会盖着悬浮覆盖层（z-40）——
+          // 覆盖层自己没有把手（见上面 isHoverPeekOverlay 分支的说明），但它
+          // 比这条真实把手宽得多，不提高层级的话覆盖层会整个盖住这条窄边，
+          // 鼠标再也点不到它，没法手动拖开折叠的侧栏。
+          className="resize-line-edge absolute -right-1 top-0 z-50 h-full w-2 cursor-[ew-resize] border-0 bg-transparent outline-none"
           style={{ cursor: "ew-resize" }}
           title={collapsed ? "拖动展开侧栏" : "拖动调整侧栏宽度，双击恢复默认"}
         />
@@ -865,7 +901,7 @@ export function FactoryWorkspaceSidebar({
             type="button"
             onClick={onToggle}
             className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-            title="折叠侧边栏"
+            title={isHoverPeekOverlay ? "固定展开侧边栏" : "折叠侧边栏"}
           >
             <PanelLeft size={16} />
           </button>
@@ -952,30 +988,11 @@ export function FactoryWorkspaceSidebar({
         ) : null}
 
         {collapsed ? (
-          <Popover
-            open={historyOpen}
-            onOpenChange={(open) => {
-              if (!open) {
-                setHistoryPinnedOpen(false)
-                setHistoryPreviewOpen(false)
-              }
-            }}
-          >
+          <Popover open={historyOpen} onOpenChange={setHistoryOpen}>
             <PopoverAnchor asChild>
               <button
                 type="button"
-                onMouseEnter={keepHistoryOpen}
-                onMouseLeave={scheduleHistoryClose}
-                onFocus={keepHistoryOpen}
-                onBlur={scheduleHistoryClose}
-                onClick={() => {
-                  if (historyPinnedOpen) {
-                    setHistoryPinnedOpen(false)
-                    setHistoryPreviewOpen(false)
-                  } else {
-                    setHistoryPinnedOpen(true)
-                  }
-                }}
+                onClick={() => setHistoryOpen((open) => !open)}
                 className={`grid h-10 w-full place-items-center rounded-[8px] transition-colors hover:bg-sidebar-item-hover ${
                   historyOpen ? "bg-sidebar-item-active text-[hsl(var(--foreground))]" : ""
                 }`}
@@ -990,8 +1007,6 @@ export function FactoryWorkspaceSidebar({
               side="right"
               align="start"
               sideOffset={2}
-              onMouseEnter={keepHistoryOpen}
-              onMouseLeave={scheduleHistoryClose}
               className="max-h-[min(72vh,640px)] w-[328px] gap-0 overflow-hidden p-0"
             >
               <div className="min-h-0 overflow-y-auto p-2">
@@ -1039,8 +1054,7 @@ export function FactoryWorkspaceSidebar({
                           <button
                             type="button"
                             onClick={() => {
-                              setHistoryPinnedOpen(false)
-                              setHistoryPreviewOpen(false)
+                              setHistoryOpen(false)
                               navigate(factoryProjectPath(project.id))
                             }}
                             className="flex h-9 min-w-0 flex-1 items-center gap-2 pr-2 text-left"
@@ -1062,8 +1076,7 @@ export function FactoryWorkspaceSidebar({
                                   key={session.session_id}
                                   type="button"
                                   onClick={() => {
-                                    setHistoryPinnedOpen(false)
-                                    setHistoryPreviewOpen(false)
+                                    setHistoryOpen(false)
                                     onSelectSession(project.id, session.session_id)
                                   }}
                                   className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-[8px] px-2 py-1 text-left text-[12px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
@@ -1551,6 +1564,146 @@ export function FactoryWorkspaceSidebar({
         </DialogContent>
       </Dialog>
     </aside>
+  )
+}
+
+/** 折叠态下鼠标悬浮/键盘聚焦到细长条时，用覆盖层展开完整侧栏内容，跟
+ * UnifiedShell（聊天侧栏）rail 悬浮展开是同一套交互，这里独立实现一份是
+ * 因为软件工厂侧栏是自己的宽度拖拽/折叠状态机，不接入 react-resizable-panels。
+ * 悬浮层是收窄的 <aside> 之外新包一层 relative 容器里的 absolute 兄弟节点，
+ * 不影响真实宽度，移开自动收起，不碰 collapsed 这个受控状态本身。 */
+export function FactoryWorkspaceSidebar(props: FactoryWorkspaceSidebarProps) {
+  const isMobile = useMediaQuery("(max-width: 1024px)")
+  const [isHoverPeeking, setIsHoverPeeking] = useState(false)
+  const closeTimeoutRef = useRef<number | null>(null)
+
+  // "浏览结构"状态由这层统一持有、传给下面两份 Impl 实例共用（见
+  // FactoryWorkspaceSidebarBrowseState 的注释）——rail 收起态和悬浮展开的
+  // 覆盖层看到的必须是同一份筛选/展开进度，不能各自独立、悬浮一下就重置。
+  const [pinnedOnly, setPinnedOnly] = useState(false)
+  const [mainListExpandOverride, setMainListExpandOverride] = useState<Map<number, boolean>>(
+    () => new Map(),
+  )
+  const [expandedSessionIds, setExpandedSessionIds] = useState<Set<string>>(() => new Set())
+  const [showAllSessionProjectIds, setShowAllSessionProjectIds] = useState<Set<number>>(
+    () => new Set(),
+  )
+  const [draftsExpanded, setDraftsExpanded] = useState(true)
+  const browseState: FactoryWorkspaceSidebarBrowseState = {
+    pinnedOnly,
+    setPinnedOnly,
+    mainListExpandOverride,
+    setMainListExpandOverride,
+    expandedSessionIds,
+    setExpandedSessionIds,
+    showAllSessionProjectIds,
+    setShowAllSessionProjectIds,
+    draftsExpanded,
+    setDraftsExpanded,
+  }
+
+  const cancelClose = useCallback(() => {
+    if (closeTimeoutRef.current !== null) {
+      window.clearTimeout(closeTimeoutRef.current)
+      closeTimeoutRef.current = null
+    }
+  }, [])
+
+  const openPeek = useCallback(() => {
+    cancelClose()
+    setIsHoverPeeking(true)
+  }, [cancelClose])
+
+  const scheduleClose = useCallback(() => {
+    cancelClose()
+    closeTimeoutRef.current = window.setTimeout(() => setIsHoverPeeking(false), 150)
+  }, [cancelClose])
+
+  useEffect(() => cancelClose, [cancelClose])
+
+  useEffect(() => {
+    if (!props.collapsed || isMobile) {
+      cancelClose()
+      setIsHoverPeeking(false)
+    }
+  }, [props.collapsed, isMobile, cancelClose])
+
+  const canPeek = props.collapsed && !isMobile
+  const wrapperRef = useRef<HTMLDivElement>(null)
+  // 悬浮层里打开的 Popover/DropdownMenu（账号菜单、项目"..."操作菜单、
+  // 历史项目里每个项目/会话的操作菜单……）默认 Portal 到 document.body，
+  // 跟悬浮层自己的 DOM 子树完全脱钩——鼠标/焦点移进去，在浏览器眼里就是
+  // "离开了"悬浮层，会把它自动收起，弹层内容却不会跟着收，只能晾在原地。
+  // 用这份 state 把悬浮层的 DOM 节点喂给 PortalContainerProvider，让悬浮层
+  // 内部触发的弹层落进悬浮层自己的子树里，下面的 contains() 判断天然覆盖
+  // 住它们——用 state 是因为 Context 的值要在这个节点真正挂载后才更新
+  // 重渲染，纯 ref 不会触发依赖它的组件重渲染。
+  const [overlayNode, setOverlayNode] = useState<HTMLDivElement | null>(null)
+
+  // rail 和悬浮覆盖层这里是相邻的兄弟节点（跟 UnifiedShell 那份不一样，那边
+  // 覆盖层排在整个 PanelGroup 之后、跟 rail 不相邻），所以只用一个包住两者的
+  // ref 就够统一判断"焦点是不是真的离开了 rail+覆盖层这整块区域"——不在 rail、
+  // 覆盖层各自身上分别挂 onFocus/onBlur，那样任何一边单独失焦都会误关，即使
+  // 焦点只是移到了另一边。
+  const handleWrapperBlur = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      const related = event.relatedTarget
+      if (related === null) return
+      if (related instanceof Node && wrapperRef.current?.contains(related)) return
+      scheduleClose()
+    },
+    [scheduleClose],
+  )
+
+  // 真正的实例（第一个 FactoryWorkspaceSidebarImpl）不能跟着 canPeek 在
+  // "直接返回它自己" 和 "包一层 div 再返回" 之间切换——那样 React 会把它当成
+  // 树上不同位置的不同组件，收起/展开一次就把 pinnedOnly、展开的项目/对话、
+  // draftsExpanded 这些本地状态整个卸载重建掉。改成外层 div 和真实实例永远
+  // 渲染，只有悬浮覆盖层（第二份实例）跟着 canPeek 有无。
+  return (
+    <div
+      ref={wrapperRef}
+      className="relative h-full shrink-0"
+      onMouseEnter={canPeek ? openPeek : undefined}
+      // 收起判断放在这个外层容器上，不放在悬浮层自己身上：真实把手为了盖过
+      // 悬浮层能被点到（见下面 resize-line-edge 的 z-50 说明）层级比悬浮层
+      // 高，鼠标划过去时悬浮层会被判定成"被挡住了"进而在它自己身上触发
+      // mouseleave——但鼠标其实还在这整块区域里，没有真的离开。mouseenter/
+      // mouseleave 只看有没有跨出这层外层容器自己的边界，不看中间哪个子元素
+      // 盖住了哪个，能天然避开这个问题。
+      onMouseLeave={canPeek ? scheduleClose : undefined}
+      // 不接 onFocus：这里 rail 和悬浮层虽然 DOM 相邻，键盘 Tab 能顺着流入
+      // 悬浮层，但那只解决了"最后一步够不到"——聚焦 rail 上任意一个按钮就
+      // 立刻展开悬浮层的话，展开态的 z-40 层会先盖住 rail 剩下还没 Tab 到的
+      // 那些按钮的焦点环，用户得先摸黑 Tab 完 rail 剩余控件、才会看到焦点
+      // 落在悬浮层的可见控件上，比不展开更让人困惑。rail 上每个按钮本身不
+      // 依赖悬浮展开也能直接 Tab+Enter 操作，跟聊天侧栏那份是同一个道理。
+      onBlur={canPeek ? handleWrapperBlur : undefined}
+    >
+      <FactoryWorkspaceSidebarImpl {...props} {...browseState} peekOverlayVisible={isHoverPeeking} />
+      {canPeek && (
+        <div
+          ref={setOverlayNode}
+          className={cn(
+            "absolute inset-y-0 left-0 z-40 shadow-[var(--swf-shadow-overlay)] transition-transform duration-(--motion-duration-fast) ease-out",
+            isHoverPeeking ? "translate-x-0" : "pointer-events-none -translate-x-full",
+          )}
+          // 收起态才把悬浮覆盖层挂进无障碍树——展开或者还没悬浮时它是屏幕外的
+          // 第二份侧栏，pointer-events-none 只挡鼠标，屏幕阅读器的虚拟导航还是
+          // 会遍历到它；inert 才能同时把它从可达性树和 Tab 顺序里摘掉。
+          inert={!isHoverPeeking}
+        >
+          <PortalContainerProvider value={overlayNode}>
+            <FactoryWorkspaceSidebarImpl
+              {...props}
+              {...browseState}
+              collapsed={false}
+              isHoverPeekOverlay
+            />
+          </PortalContainerProvider>
+        </div>
+      )}
+    </div>
   )
 }
 

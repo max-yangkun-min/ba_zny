@@ -761,6 +761,21 @@ select:not(:disabled) {
   .resize-line-edge[data-active="true"]::after {
     background: var(--resize-line-drag, hsl(var(--foreground) / 0.8));
   }
+
+  /* rail 悬浮展开时用（聊天侧栏的 ResizeHandle、软件工厂侧栏收窄实例的
+     resize-line-edge 都会用到）：真实把手为了能被点到，层级盖在悬浮层内容
+     之上（收窄边缘之外的位置），静止 hover 出的这条高亮线会凭空贯穿一整块
+     连续的宽面板，很突兀——压掉这个被动划过时的视觉提示，两个 `:not()`
+     分别排除库自己上报的拖拽态和手写把手的拖拽态，保证真按住拖的时候不
+     受影响，照常显示。 */
+  .resize-line[data-suppress-hover-line="true"]:hover:not(
+      [data-resize-handle-state="drag"]
+    )::after,
+  .resize-line-edge[data-suppress-hover-line="true"]:hover:not(
+      [data-active="true"]
+    )::after {
+    opacity: 0;
+  }
 }
 
 ::-webkit-scrollbar-track {
