@@ -460,3 +460,141 @@ def test_member_cannot_delete_project(tmp_path: Path) -> None:
     )
     assert resp.status_code == 404
     assert get_agent_board_store().get(project.id) is not None
+
+
+def _blank_project(owner: str) -> int:
+    return get_agent_board_store().create(
+        user_id=owner,
+        name="p",
+        description="",
+        workspace_path=f"/root/{owner}-p",
+        create_mode="blank",
+        member_user_ids=[],
+    ).id
+
+
+class _RosterMember:
+    def __init__(self, uid: str, username: str) -> None:
+        self.id = uid
+        self.username = username
+        self.display_name = username
+        self.avatar_url = ""
+
+
+class _Roster:
+    def __init__(self, org_id: str, items: list[_RosterMember]) -> None:
+        self.org_id = org_id
+        self.items = items
+
+
+def _use_bo_roster(
+    monkeypatch: pytest.MonkeyPatch, roster: _Roster
+) -> None:
+    """切到真实模式，并把 bo 花名册换成给定的假数据。"""
+    from blade_agent.server.auth_setup import get_auth
+    from blade_agent.server.routes import agent_board
+
+    monkeypatch.setattr(get_auth().config.oauth, "mock", False)
+
+    async def fake_roster(_auth: object, _token: str) -> _Roster:
+        return roster
+
+    monkeypatch.setattr(agent_board, "fetch_bo_roster", fake_roster)
+
+
+def test_add_member_accepts_colleague_who_never_logged_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """assignable-users 列得出来的人，就必须加得进项目。
+
+    真实模式下这一串是按 bo 花名册列的，里面的同事可能从没登录过 blade-agent、
+    本地 users 表没有行。加成员如果只认本地表，就会出现「界面上明明能选，
+    一点添加却报用户不存在」。
+    """
+    client = _make_client(tmp_path)
+    headers = _auth("alice")  # 调用者本地已有
+    newcomer = "1e79ed87-f548-43fe-883b-c034c59f06ad"  # 只在 bo 花名册里
+    assert get_user_db().get_by_id(newcomer) is None
+    _use_bo_roster(
+        monkeypatch,
+        _Roster("ceshi", [_RosterMember("alice", "alice"), _RosterMember(newcomer, "wcw")]),
+    )
+
+    listed = client.get("/api/agent-board/assignable-users", headers=headers)
+    assert listed.status_code == 200
+    assert newcomer in {u["id"] for u in listed.json()}
+
+    pid = _blank_project("alice")
+
+    added = client.post(
+        f"/api/agent-board/projects/{pid}/members",
+        json={"user_id": newcomer},
+        headers=headers,
+    )
+    assert added.status_code == 200, added.text
+    members = {m["user_id"]: m for m in added.json()}
+    assert newcomer in members
+    # 名字要来自花名册，不能退化成裸 uuid
+    assert members[newcomer]["username"] != newcomer
+
+
+def test_add_member_provisions_even_without_listing_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """不先调 assignable-users 也要能加：这个入口不该依赖前端的调用顺序。"""
+    client = _make_client(tmp_path)
+    headers = _auth("alice")
+    newcomer = "b0b0b0b0-0000-4000-8000-000000000001"
+    _use_bo_roster(
+        monkeypatch,
+        _Roster("ceshi", [_RosterMember("alice", "alice"), _RosterMember(newcomer, "newbie")]),
+    )
+    pid = _blank_project("alice")
+    added = client.post(
+        f"/api/agent-board/projects/{pid}/members",
+        json={"user_id": newcomer},
+        headers=headers,
+    )
+    assert added.status_code == 200, added.text
+    assert newcomer in {m["user_id"] for m in added.json()}
+
+
+def test_add_member_still_rejects_stranger_outside_roster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补建只对花名册里的人生效，不能变成谁都能加。"""
+    client = _make_client(tmp_path)
+    headers = _auth("alice")
+    _use_bo_roster(monkeypatch, _Roster("ceshi", [_RosterMember("alice", "alice")]))
+    pid = _blank_project("alice")
+    resp = client.post(
+        f"/api/agent-board/projects/{pid}/members",
+        json={"user_id": "nobody-not-in-roster"},
+        headers=headers,
+    )
+    assert resp.status_code == 404
+
+
+def test_provisioned_roster_user_keeps_id_after_real_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补建过的人真的登录时必须复用同一个 user_id。
+
+    补建写了 oauth_accounts 链接，登录会通过链接命中同一行。若改成只插 users 行，
+    登录会因为 id 已被占用而另起一个新身份，先前加进项目的成员关系就成了孤儿——
+    这个用例就是钉住那种改法。
+    """
+    _make_client(tmp_path)
+    sub = "c1c1c1c1-0000-4000-8000-000000000002"
+    _use_bo_roster(monkeypatch, _Roster("ceshi", [_RosterMember(sub, "later")]))
+
+    from blade_agent.server.routes._org_directory import provision_roster_users
+
+    user_db = get_user_db()
+    provision_roster_users(user_db, _Roster("ceshi", [_RosterMember(sub, "later")]))
+    provisioned = user_db.get_by_id(sub)
+    assert provisioned is not None
+
+    # 之后本人走登录那条路径
+    logged_in = user_db.ensure_casdoor_user(sub, "later")
+    assert logged_in.id == provisioned.id == sub
