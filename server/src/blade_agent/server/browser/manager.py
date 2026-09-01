@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
+from starlette.websockets import WebSocketDisconnect
+
 logger = logging.getLogger(__name__)
 
 # 必须小于 blade CLI 的 HTTP 超时（30s），保证超时由 server 以 504 语义返回，
@@ -272,11 +274,32 @@ class BrowserChannelManager:
         try:
             await client.send(message)
             result = await asyncio.wait_for(future, timeout)
+        except asyncio.CancelledError:
+            raise
         except asyncio.TimeoutError:
             raise BrowserChannelError(
                 "command_timeout",
                 f"浏览器插件 {int(timeout)} 秒内未返回结果。页面可能卡住，可用 screenshot 查看状态。",
             ) from None
+        except (OSError, RuntimeError, WebSocketDisconnect) as exc:
+            # WebSocket 断线与 receive loop 的 unregister 不是原子操作：命令
+            # 可能刚选中一个 client，send_json 才发现底层连接已关闭。这个
+            # 竞态属于插件离线，不应冒成未处理异常（REST 500/Sentry），也
+            # 不应让 CLI 等满 25 秒才得到 command_timeout。
+            logger.info(
+                "browser command send failed; treating client as offline user=%s client=%s: %s",
+                client.user_id,
+                client.client_id,
+                exc,
+            )
+            self.unregister_client(client)
+            # unregister_client() fails this command's future together with any
+            # other in-flight commands. Consume that exception before replacing
+            # it with the send-side error, otherwise asyncio reports an
+            # un-retrieved Future exception for every disconnect race.
+            if future.done() and not future.cancelled():
+                future.exception()
+            raise _offline_error() from exc
         finally:
             self._pending.pop(command_id, None)
 

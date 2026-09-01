@@ -115,6 +115,45 @@ async def test_command_timeout() -> None:
 
 
 @pytest.mark.asyncio
+async def test_send_failure_is_reported_as_extension_offline() -> None:
+    """插件在选中后、真正下发前断线时，不能把传输异常冒成 REST 500。"""
+    manager = BrowserChannelManager()
+
+    async def send(_message: dict) -> None:
+        raise RuntimeError("websocket is closed")
+
+    client = manager.register_client("u1", "ext-1", send)
+    await manager.bind(client, tab_id=5, session_id="sess-1")
+
+    with pytest.raises(BrowserChannelError) as exc:
+        await manager.send_command(
+            user_id="u1", session_id="sess-1", action="click", args={}
+        )
+
+    assert exc.value.code == "extension_offline"
+    assert manager.status(user_id="u1", session_id="sess-1")["online"] is False
+    assert manager.status(user_id="u1", session_id="sess-1")["bound_tab"] is None
+
+
+@pytest.mark.asyncio
+async def test_websocket_disconnect_is_reported_as_extension_offline() -> None:
+    manager = BrowserChannelManager()
+
+    async def send(_message: dict) -> None:
+        raise WebSocketDisconnect(code=1006)
+
+    client = manager.register_client("u1", "ext-1", send)
+    await manager.bind(client, tab_id=5, session_id="sess-1")
+
+    with pytest.raises(BrowserChannelError) as exc:
+        await manager.send_command(
+            user_id="u1", session_id="sess-1", action="click", args={}
+        )
+
+    assert exc.value.code == "extension_offline"
+
+
+@pytest.mark.asyncio
 async def test_unbind_fails_inflight_with_stopped_by_user() -> None:
     manager = BrowserChannelManager()
     _, send = _collector()
