@@ -23,6 +23,9 @@ vi.mock("@/components/settings/WebAccessCard", () => ({ WebAccessCard: () => <p>
 vi.mock("@/components/settings/NavConfigPanel", () => ({
   NavConfigPanel: () => <p>导航页签配置</p>,
 }))
+vi.mock("./AdminOverviewPage", () => ({
+  AdminOverviewPage: () => <p>管理员总览内容</p>,
+}))
 vi.mock("./SessionsConsolePage", () => ({ SessionsConsolePage: () => <p>运行会话</p> }))
 vi.mock("wouter", () => ({
   Redirect: ({ to }: { to: string }) => <p>redirect:{to}</p>,
@@ -76,12 +79,12 @@ describe("管理员配置页面", () => {
     expect(renderPage()).not.toContain("导航页签配置")
   })
 
-  it("展示管理员配置名称和权限标识", () => {
+  it("默认展示管理员总览和权限标识", () => {
     const html = renderPage()
 
-    expect(html).toContain("管理员配置")
+    expect(html).toContain("管理员面板")
     expect(html).toContain("仅管理员")
-    expect(html).toContain("模型服务配置")
+    expect(html).toContain("管理员总览内容")
   })
 
   it("不复制普通设置中的个人观测和诊断入口", () => {
@@ -90,6 +93,12 @@ describe("管理员配置页面", () => {
     expect(html).not.toContain("LLM 观测")
     expect(html).not.toContain("系统信息")
     expect(html).toContain("运行会话")
+  })
+
+  it("旧的配置链接继续进入原页面", () => {
+    routeState.search = "tab=models"
+
+    expect(renderPage()).toContain("模型服务配置")
   })
 
 })

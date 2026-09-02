@@ -7,15 +7,17 @@ import { WebAccessCard } from "@/components/settings/WebAccessCard"
 import { useAuthStore } from "@/agent"
 import { apiFetch } from "@/agent/api/client"
 import { NavConfigPanel } from "@/components/settings/NavConfigPanel"
-import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft } from "lucide-react"
+import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft, LayoutDashboard } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { useLocation, useSearch } from "wouter"
 import { SessionsConsolePage } from "./SessionsConsolePage"
 import { OpsDashboard } from "@/components/admin/OpsDashboard"
+import { AdminOverviewPage } from "./AdminOverviewPage"
 
-type Section = "models" | "env" | "runtime" | "capabilities" | "nav" | "sessions" | "admins" | "ops"
+type Section = "overview" | "models" | "env" | "runtime" | "capabilities" | "nav" | "sessions" | "admins" | "ops"
 
 const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
+  { id: "overview", label: "总览", icon: LayoutDashboard },
   { id: "models", label: "模型与服务", icon: Bot },
   { id: "env", label: "平台环境变量", icon: Variable },
   { id: "runtime", label: "运行资源", icon: Server },
@@ -32,14 +34,14 @@ export function AdminPage() {
   const [, navigate] = useLocation()
   const requested = new URLSearchParams(search).get("tab") as Section | null
   const section = isAdmin
-    ? (sections.some((item) => item.id === requested) ? requested! : "models")
+    ? (sections.some((item) => item.id === requested) ? requested! : "overview")
     : "sessions"
   const visibleSections = isAdmin ? sections : sections.filter((item) => item.id === "sessions")
 
   return (
     <div className="flex min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <aside className="hidden w-60 shrink-0 border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 sm:block">
-        <div className="mb-6 flex items-center gap-2 px-2 text-sm font-semibold"><ShieldCheck size={18} />{isAdmin ? "管理员配置" : "运行会话"}</div>
+        <div className="mb-6 flex items-center gap-2 px-2 text-sm font-semibold"><ShieldCheck size={18} />{isAdmin ? "管理员面板" : "运行会话"}</div>
         <nav className="space-y-1">
           {visibleSections.map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" onClick={() => navigate(`/admin?tab=${id}`)} className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm ${section === id ? "bg-[hsl(var(--accent))]" : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent)/0.6)]"}`}>
@@ -62,6 +64,7 @@ export function AdminPage() {
 }
 
 function SectionContent({ section }: { section: Section }) {
+  if (section === "overview") return <AdminOverviewPage />
   if (section === "models") return <ModelConfigPanel compactAtAdmin />
   if (section === "sessions") return <SessionsConsolePage />
   if (section === "env") return <div className="mx-auto max-w-3xl p-4"><PlatformEnvPanel active /></div>
