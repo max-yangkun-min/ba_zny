@@ -38,6 +38,7 @@ from blade_agent.server.runtime_model_config import (
     DEFAULT_PROVIDER_ID,
     startup_model_auth_mode,
 )
+from blade_agent.server.nav_config import NavTabSetting
 from blade_agent.server.sentry_config import SentrySettings
 from blade_agent.server.sentry_filter import sentry_environment
 
@@ -54,6 +55,8 @@ class RuntimeConfig(BaseModel):
     publicSharingEnabled: bool = False
     memoryEnabled: bool = False
     checkpointsEnabled: bool = False
+    # 管理员配置的导航页签（空 = 全用前端默认）。页签语义由前端注册表定义。
+    navTabs: list[NavTabSetting] = Field(default_factory=list)
 
 
 class ModelsConfig(BaseModel):
@@ -85,6 +88,13 @@ def _clear_model_capability_overrides_for_tests() -> None:
     clear_model_capability_overrides()
 
 
+def _public_nav_tabs() -> list[NavTabSetting]:
+    try:
+        return deps.get_nav_store().load()
+    except AssertionError:
+        return []
+
+
 def _public_sentry_settings() -> SentrySettings:
     try:
         return deps.get_sentry_store().load()
@@ -114,6 +124,7 @@ def get_runtime_config() -> RuntimeConfig:
         == "true",
         memoryEnabled=True,
         checkpointsEnabled=is_file_checkpoints_enabled(),
+        navTabs=_public_nav_tabs(),
     )
 
 

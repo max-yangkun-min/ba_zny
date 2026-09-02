@@ -20,6 +20,9 @@ vi.mock("@/components/settings/RuntimePanel", () => ({
 }))
 vi.mock("@/components/settings/SentryCard", () => ({ SentryCard: () => <p>Sentry DSN 配置</p> }))
 vi.mock("@/components/settings/WebAccessCard", () => ({ WebAccessCard: () => <p>联网检索配置</p> }))
+vi.mock("@/components/settings/NavConfigPanel", () => ({
+  NavConfigPanel: () => <p>导航页签配置</p>,
+}))
 vi.mock("./SessionsConsolePage", () => ({ SessionsConsolePage: () => <p>运行会话</p> }))
 vi.mock("wouter", () => ({
   Redirect: ({ to }: { to: string }) => <p>redirect:{to}</p>,
@@ -61,6 +64,16 @@ describe("管理员配置页面", () => {
 
     routeState.search = "tab=runtime"
     expect(renderPage()).toContain("沙盒资源限制配置")
+
+    routeState.search = "tab=nav"
+    expect(renderPage()).toContain("导航页签配置")
+  })
+
+  it("普通用户看不到导航配置", () => {
+    routeState.isAdmin = false
+    routeState.search = "tab=nav"
+
+    expect(renderPage()).not.toContain("导航页签配置")
   })
 
   it("展示管理员配置名称和权限标识", () => {

@@ -6,19 +6,21 @@ import { SentryCard } from "@/components/settings/SentryCard"
 import { WebAccessCard } from "@/components/settings/WebAccessCard"
 import { useAuthStore } from "@/agent"
 import { apiFetch } from "@/agent/api/client"
-import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft } from "lucide-react"
+import { NavConfigPanel } from "@/components/settings/NavConfigPanel"
+import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { useLocation, useSearch } from "wouter"
 import { SessionsConsolePage } from "./SessionsConsolePage"
 import { OpsDashboard } from "@/components/admin/OpsDashboard"
 
-type Section = "models" | "env" | "runtime" | "capabilities" | "sessions" | "admins" | "ops"
+type Section = "models" | "env" | "runtime" | "capabilities" | "nav" | "sessions" | "admins" | "ops"
 
 const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "models", label: "模型与服务", icon: Bot },
   { id: "env", label: "平台环境变量", icon: Variable },
   { id: "runtime", label: "运行资源", icon: Server },
   { id: "capabilities", label: "平台能力", icon: Globe },
+  { id: "nav", label: "导航配置", icon: PanelLeft },
   { id: "sessions", label: "运行会话", icon: Activity },
   { id: "admins", label: "管理员权限", icon: Users },
   { id: "ops", label: "运营分析", icon: Activity },
@@ -65,6 +67,7 @@ function SectionContent({ section }: { section: Section }) {
   if (section === "env") return <div className="mx-auto max-w-3xl p-4"><PlatformEnvPanel active /></div>
   if (section === "runtime") return <div className="mx-auto max-w-3xl p-4"><SandboxLimitsPanel /></div>
   if (section === "capabilities") return <div className="mx-auto max-w-3xl space-y-4 p-4"><WebAccessCard /><AsrCard /><SentryCard /></div>
+  if (section === "nav") return <div className="mx-auto max-w-3xl p-6"><NavConfigPanel /></div>
   if (section === "ops") return <OpsDashboard />
   return <AdminsPanel />
 }

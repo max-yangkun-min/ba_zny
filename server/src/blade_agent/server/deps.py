@@ -63,6 +63,7 @@ from .model_catalog import EffectiveModelCatalog, ModelCatalogService, resolve_n
 from .runtime_model_config import DEFAULT_PROVIDER_ID, RuntimeModelSettings, RuntimeModelSettingsStore, merge_model_config
 from .runtime_sandbox_limits import RuntimeSandboxLimitsStore
 from .sdk_authorization import SdkAuthorizationStore
+from .nav_config import NavSettingsStore
 from .sentry_config import SentrySettingsStore
 from .web_access_config import WebAccessSettingsStore
 from .sdk_version import server_version
@@ -186,6 +187,7 @@ _runtime_model_config_store: RuntimeModelSettingsStore | None = None
 _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
 _web_access_store: WebAccessSettingsStore | None = None
 _sentry_store: SentrySettingsStore | None = None
+_nav_store: NavSettingsStore | None = None
 _search_index_runtime: "SearchIndexRuntime | None" = None
 _model_catalog_service: ModelCatalogService | None = None
 _startup_model_config: EngineConfig | None = None
@@ -346,6 +348,7 @@ def init_deps(
     global _workspace_assistant_session_store
     global _runtime_model_config_store, _model_catalog_service, _startup_model_config
     global _runtime_sandbox_limits_store, _web_access_store, _sentry_store, _search_index_runtime
+    global _nav_store
     _pat_synced_at.clear()
     _pat_synced_tokens.clear()
     init_start = time.perf_counter()
@@ -362,6 +365,7 @@ def init_deps(
         last_stage = now
 
     user_db = UserDB(workspace / ".sessions.db")
+    _nav_store = NavSettingsStore(user_db)
     _sentry_store = SentrySettingsStore(user_db)
     # 管理员保存过的 DSN 覆盖环境变量；没保存过就继续用环境变量。
     # 必须在引擎构造前装好：启动早期的异常也要按当前配置上报或关闭。
@@ -645,6 +649,11 @@ def get_runtime_sandbox_limits_store() -> RuntimeSandboxLimitsStore:
 def get_web_access_store() -> WebAccessSettingsStore:
     assert _web_access_store is not None, "WebAccessSettingsStore not initialized"
     return _web_access_store
+
+
+def get_nav_store() -> NavSettingsStore:
+    assert _nav_store is not None, "NavSettingsStore not initialized"
+    return _nav_store
 
 
 def get_sentry_store() -> SentrySettingsStore:

@@ -16,6 +16,10 @@ from blade_agent.server.routes import config
 @pytest.fixture(autouse=True)
 def configure_models_test_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     config._clear_model_capability_overrides_for_tests()
+    # /models 结果有 30s 的进程级缓存。同 worker 里先跑的其他文件（如
+    # test_multimodal_policy 用同一个 http://model.test/v1）会把结果缓存住，
+    # 不清掉的话本文件对 httpx.get 的 monkeypatch 根本不会被调用。
+    model_capabilities.clear_model_capabilities_cache()
     monkeypatch.setattr(
         config.deps,
         "get_engine",

@@ -3,18 +3,28 @@ import { createClientActions, type ClientAwareState } from "./client-aware"
 
 export type AsrProvider = "volcengine" | "qwen"
 
+/** `/api/config` navTabs 的线格式。页签语义（路由、默认名）在 `@/lib/nav-tabs` 注册表里。 */
+export interface NavTabSetting {
+  id: string
+  visible?: boolean
+  name?: string
+  icon?: string
+}
+
 interface RuntimeFeaturesState extends ClientAwareState {
   asrEnabled: boolean
   asrProvider: AsrProvider
   publicSharingEnabled: boolean
   memoryEnabled: boolean
   checkpointsEnabled: boolean
+  navTabs: NavTabSetting[]
   setFeatures: (features: {
     asrEnabled?: boolean
     asrProvider?: AsrProvider
     publicSharingEnabled?: boolean
     memoryEnabled?: boolean
     checkpointsEnabled?: boolean
+    navTabs?: NavTabSetting[]
   }) => void
 }
 
@@ -28,6 +38,7 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
   publicSharingEnabled: false,
   memoryEnabled: false,
   checkpointsEnabled: false,
+  navTabs: [],
   setFeatures: (features) =>
     set((prev) => ({
       asrEnabled: features.asrEnabled ?? prev.asrEnabled,
@@ -36,5 +47,6 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
         features.publicSharingEnabled ?? prev.publicSharingEnabled,
       memoryEnabled: features.memoryEnabled ?? prev.memoryEnabled,
       checkpointsEnabled: features.checkpointsEnabled ?? prev.checkpointsEnabled,
+      navTabs: features.navTabs ?? prev.navTabs,
     })),
 }))
