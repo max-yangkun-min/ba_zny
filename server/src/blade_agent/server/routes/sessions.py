@@ -91,6 +91,7 @@ from blade_agent.server.deps import (
 )
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.runtime_selection import parse_native_runtime_selection
+from blade_agent.server.session_guards import guard_session_creation, record_sandbox_session
 from blade_agent.server.routes._session_import_export import (
     import_session_zip,
     _resolve_import_target as _session_import_target,
@@ -224,6 +225,7 @@ class CreateSessionRequest(BaseModel):
     runtime_type: str | None = None  # "sandbox" | "daemon"，默认取用户偏好
     daemon_id: str | None = None  # runtime_type=daemon 时的实例 ID
     agent_runtime_id: str | None = None  # runtime_type=native 时的 daemon runtime ID
+    parent_session_id: str | None = None
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -1060,6 +1062,9 @@ async def create_session(
                 )  # type: ignore[misc]
             else:
                 runtime_type = "sandbox"
+        if runtime_type not in {"sandbox", "daemon", "native"}:
+            raise HTTPException(422, "runtime_type 必须是 sandbox、daemon 或 native")
+        session_depth = guard_session_creation(engine, user_id, body, runtime_type)
         if is_daemon_backed(runtime_type):
             if not runtime_daemon_id:
                 raise HTTPException(
@@ -1217,6 +1222,8 @@ async def create_session(
                 )
             except Exception as exc:
                 log.warning("session_runtime bind failed: %s", exc)
+        if runtime_type == "sandbox":
+            record_sandbox_session(engine, session_id, body.parent_session_id, session_depth)
     except RemoteSolutionManifestError as exc:
         log.warning(
             "invalid remote solution manifest while creating session: registry_id=%s",

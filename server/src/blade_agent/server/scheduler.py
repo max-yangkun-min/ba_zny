@@ -16,6 +16,7 @@ from .scheduled_tasks import (
     ScheduledTaskRunNotFound,
     ScheduledTaskStore,
 )
+from .session_guards import reap_runaway_sessions, record_sandbox_session, validate_creation_limits
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,7 @@ class SchedulerService:
 
     async def tick(self, now: datetime | None = None) -> None:
         current = now or _now()
+        await reap_runaway_sessions(self._engine, now=current)
         for candidate in self._store.list_due(current):
             try:
                 claimed = self._store.claim_due(candidate.id, current)
@@ -101,12 +103,22 @@ class SchedulerService:
 
         run: ScheduledTaskRun | None = None
         try:
+            validate_creation_limits(
+                self._engine,
+                task.user_id,
+                parent_session_id=None,
+                runtime_type="sandbox",
+                now=triggered_at,
+            )
             session_id = await asyncio.to_thread(
                 self._engine.create_session,
                 intent=task.prompt,
                 user_id=task.user_id,
                 model=task.model,
             )
+            # Persist classification before publishing a running row; a
+            # metadata failure must not strand an unfinalizable run.
+            record_sandbox_session(self._engine, session_id, None, 0)
             run = self._store.create_run(
                 task.id,
                 task.user_id,
