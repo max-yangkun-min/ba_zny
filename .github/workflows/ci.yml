@@ -25,6 +25,7 @@ jobs:
       cli: ${{ steps.filter.outputs.cli }}
       browserd: ${{ steps.filter.outputs.browserd }}
       appmirrord: ${{ steps.filter.outputs.appmirrord }}
+      ba: ${{ steps.filter.outputs.ba }}
     steps:
       - uses: dorny/paths-filter@v3
         id: filter
@@ -85,18 +86,25 @@ jobs:
               - '.github/workflows/ci.yml'
             cli:
               - 'builtin/clis/blade-cli/**'
+              - 'go.work'
               - 'cicd/Dockerfile'
               - 'cicd/Dockerfile.release'
               - '.github/workflows/ci.yml'
             browserd:
               - 'browserd/**'
+              - 'go.work'
               - 'cicd/Dockerfile'
               - 'cicd/Dockerfile.release'
               - '.github/workflows/ci.yml'
             appmirrord:
               - 'appmirrord/**'
+              - 'go.work'
               - 'cicd/Dockerfile'
               - 'cicd/Dockerfile.release'
+              - '.github/workflows/ci.yml'
+            ba:
+              - 'ba/**'
+              - 'go.work'
               - '.github/workflows/ci.yml'
 
   validate-cli:
@@ -154,6 +162,31 @@ jobs:
           for goarch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
               go build -trimpath -o "/tmp/blade-browserd-${goarch}" .
+          done
+
+  validate-ba:
+    needs: changes
+    if: needs.changes.outputs.ba == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ba/go.mod
+          cache-dependency-path: ba/go.mod
+
+      - name: Test and lint
+        working-directory: ba
+        run: make test lint
+
+      - name: Cross-compile sandbox targets
+        working-directory: ba
+        run: |
+          for goarch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
+              go build -trimpath -o "/tmp/ba-${goarch}" ./cmd/ba
           done
 
   validate-appmirrord:
@@ -413,6 +446,7 @@ jobs:
     needs:
       - changes
       - validate-cli
+      - validate-ba
       - validate-browserd
       - validate-appmirrord
       - validate-python
@@ -428,6 +462,7 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CLI_RESULT: ${{ needs.validate-cli.result }}
+          BA_RESULT: ${{ needs.validate-ba.result }}
           BROWSERD_RESULT: ${{ needs.validate-browserd.result }}
           APPMIRRORD_RESULT: ${{ needs.validate-appmirrord.result }}
           PYTHON_RESULT: ${{ needs.validate-python.result }}
@@ -438,7 +473,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BROWSERD_RESULT}" "${APPMIRRORD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}"; do
+          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BA_RESULT}" "${BROWSERD_RESULT}" "${APPMIRRORD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}"; do
             if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
               echo "CI gate failed because one dependency ended with ${result}."
               exit 1
