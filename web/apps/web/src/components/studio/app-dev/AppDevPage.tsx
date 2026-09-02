@@ -58,6 +58,13 @@ import {
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
 import { MemberPicker } from "./MemberPicker"
 import { useAuthStore } from "@/agent/stores/auth-store"
+import {
+  fetchFactoryProjects,
+  projectSearchText,
+  projectSlug,
+  toFactoryProject,
+  type FactoryProject,
+} from "@/lib/factory-projects"
 import { WorkspaceImportDialog, type WorkspaceImportMode } from "./WorkspaceImportDialog"
 import {
   formatProjectUploadSize,
@@ -77,20 +84,7 @@ import { useLocation, useRoute } from "wouter"
 const APP_DEV_SOLUTION_ID = "app-dev"
 const API = "/api/agent-board"
 
-interface AppDevProject {
-  id: number
-  name: string
-  description: string
-  workspace_path: string
-  status: "running" | "pending" | "stopped"
-  created_at: string
-  updated_at: string
-  is_favorite: boolean
-  initialization_session_id?: string
-  user_id?: string
-  owner_username?: string | null
-  owner_display_name?: string | null
-}
+type AppDevProject = FactoryProject
 
 interface AppDevTask {
   id: number
@@ -149,29 +143,6 @@ function toText(value: unknown): string {
   return typeof value === "string" ? value : value == null ? "" : String(value)
 }
 
-function toProject(raw: unknown): AppDevProject | null {
-  if (!raw || typeof raw !== "object") return null
-  const item = raw as Record<string, unknown>
-  const id = Number(item.id)
-  if (!Number.isFinite(id)) return null
-  const status = toText(item.status)
-  return {
-    id,
-    name: toText(item.name) || "未命名项目",
-    description: toText(item.description),
-    workspace_path: toText(item.workspace_path),
-    status: status === "running" || status === "stopped" ? status : "pending",
-    created_at: toText(item.created_at),
-    updated_at: toText(item.updated_at),
-    is_favorite: item.is_favorite === true || item.is_favorite === 1,
-    initialization_session_id: toText(item.initialization_session_id) || undefined,
-    user_id: toText(item.user_id) || undefined,
-    owner_username: typeof item.owner_username === "string" ? item.owner_username : null,
-    owner_display_name:
-      typeof item.owner_display_name === "string" ? item.owner_display_name : null,
-  }
-}
-
 function toTask(raw: unknown): AppDevTask | null {
   if (!raw || typeof raw !== "object") return null
   const item = raw as Record<string, unknown>
@@ -192,13 +163,6 @@ function toTask(raw: unknown): AppDevTask | null {
       typeof item.origin_owner_user_id === "string" ? item.origin_owner_user_id : null,
     session_id: typeof item.session_id === "string" && item.session_id ? item.session_id : null,
   }
-}
-
-async function fetchProjects(): Promise<AppDevProject[]> {
-  const resp = await apiFetchResponse(`${API}/projects`)
-  if (!resp.ok) throw new Error("项目列表加载失败")
-  const data: unknown = await resp.json()
-  return Array.isArray(data) ? data.map(toProject).filter((item): item is AppDevProject => Boolean(item)) : []
 }
 
 async function fetchProjectTasks(projectId: number): Promise<AppDevTask[]> {
@@ -296,7 +260,7 @@ async function setProjectPinned(id: number, isPinned: boolean): Promise<AppDevPr
     method: isPinned ? "PUT" : "DELETE",
   })
   if (!resp.ok) throw new Error(isPinned ? "置顶失败" : "取消置顶失败")
-  const project = toProject(await resp.json())
+  const project = toFactoryProject(await resp.json())
   if (!project) throw new Error("项目状态读取失败")
   return project
 }
@@ -438,11 +402,6 @@ function buildUploadedFileEntries(files: File[]): UploadedFileEntry[] {
   })
 
   return [...folders.values(), ...standaloneFiles]
-}
-
-function projectSlug(project: AppDevProject) {
-  const folder = project.workspace_path.split("/").filter(Boolean).at(-1)
-  return folder || `project-${project.id}`
 }
 
 interface FactoryTemplate {
@@ -804,7 +763,7 @@ export function AppDevPage() {
 
   const projectsQuery = useQuery({
     queryKey: ["agent-board", "projects"],
-    queryFn: fetchProjects,
+    queryFn: fetchFactoryProjects,
   })
 
   // blade-os 未接入(本地/mock 环境)时 configured 为 false，这项统计和跳转
@@ -1088,10 +1047,7 @@ export function AppDevPage() {
   const visibleProjects = useMemo(() => {
     const keyword = query.trim().toLowerCase()
     const filtered = keyword
-      ? projects.filter((project) => {
-          const haystack = `${project.name} ${project.description} ${projectSlug(project)}`.toLowerCase()
-          return haystack.includes(keyword)
-        })
+      ? projects.filter((project) => projectSearchText(project).includes(keyword))
       : projects
 
     // 置顶的项目永远排在最前，排序方式只决定其余项目之间的次序。

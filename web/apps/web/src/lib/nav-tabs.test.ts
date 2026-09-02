@@ -15,7 +15,7 @@ describe("resolveNavTabs", () => {
       { id: "factory", visible: false },
     ])
 
-    expect(tabs.map((tab) => tab.id)).toEqual(["scheduled", "skills", "knowledge"])
+    expect(tabs.map((tab) => tab.id)).toEqual(["scheduled", "skills", "projects", "knowledge"])
     expect(tabs[0].name).toBe("例行工作")
     expect(tabs[0].Icon).not.toBe(NAV_TABS.find((def) => def.id === "scheduled")!.defaultIcon)
   })

@@ -48,6 +48,13 @@ export const NAV_TABS: NavTabDef[] = [
     matchPaths: ["/skills"],
   },
   {
+    id: "projects",
+    defaultName: "项目",
+    defaultIcon: FolderKanban,
+    href: "/my-projects",
+    matchPaths: ["/my-projects"],
+  },
+  {
     id: "knowledge",
     defaultName: "知识库",
     defaultIcon: BookOpen,

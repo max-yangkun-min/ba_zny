@@ -5,23 +5,14 @@ import { ChevronRight, Folder, FolderOpen, Pencil, Trash2, X } from "lucide-reac
 import { useCallback, useMemo, useState } from "react"
 import { useLocation } from "wouter"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
+import { fetchFactoryProjects, type FactoryProject } from "@/lib/factory-projects"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 const API = "/api/agent-board"
 
 // ── Types & API helpers ────────────────────────────────────────────────────
 
-interface AgentBoardProject {
-  id: number
-  name: string
-  description: string
-  workspace_path: string
-  create_mode: string
-  status: "running" | "pending" | "stopped"
-  created_at: string
-  updated_at: string
-  initialization_session_id?: string
-}
+type AgentBoardProject = FactoryProject
 
 interface DirEntry {
   name: string
@@ -29,11 +20,9 @@ interface DirEntry {
   is_dir: boolean
 }
 
-async function fetchProjects(): Promise<AgentBoardProject[]> {
-  const resp = await apiFetchResponse(`${API}/projects`)
-  if (!resp.ok) throw new Error("Failed to load projects")
-  return resp.json()
-}
+// 与工厂首页/项目页共用 ["agent-board","projects"] 缓存键，必须用同一个规范化
+// fetch，避免裸 json() 把未清洗数据灌进共享缓存。
+const fetchProjects = fetchFactoryProjects
 
 interface CreatePayload {
   description: string

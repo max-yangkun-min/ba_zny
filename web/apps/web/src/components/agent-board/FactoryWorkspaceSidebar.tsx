@@ -8,6 +8,7 @@ import { IconButton } from "@/components/common/IconButton"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import { cn } from "@/lib/utils"
+import { fetchFactoryProjects } from "@/lib/factory-projects"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import {
   DropdownMenu,
@@ -215,9 +216,10 @@ type FactoryWorkspaceSidebarImplProps = FactoryWorkspaceSidebarProps &
   FactoryWorkspaceSidebarBrowseState
 
 async function fetchProjects(): Promise<SidebarProject[]> {
-  const response = await apiFetchResponse(`${API}/projects`)
-  if (!response.ok) return []
-  return response.json()
+  // 与工厂首页/项目页共用 ["agent-board","projects"] 缓存键，必须用同一个规范化
+  // fetch：这里以前 !ok 时把 [] 当成功写进共享缓存，别的页面首帧会误渲染成
+  // "还没有项目"空态。失败改为抛错，消费方都有 `?? []` 兜底。
+  return fetchFactoryProjects()
 }
 
 async function fetchProjectSessions(projectId: number): Promise<SidebarSession[]> {
