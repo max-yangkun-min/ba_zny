@@ -74,6 +74,13 @@ RUN CLI_LDFLAGS="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version
     GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/windows-amd64/blade.exe . && \
     GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/windows-arm64/blade.exe .
 
+FROM ${GOLANG_IMAGE} AS ba-build
+ARG BLADE_AGENT_VERSION=dev
+WORKDIR /app/ba
+COPY ba/go.mod ./
+COPY ba ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba
+
 
 # browserd：沙盒浏览器镜像服务（后端创建沙盒时注入，见 host/sandbox/_docker_browserd.py）。
 # 运行镜像无 Go，缺了这层产物 default_browserd_binary_path 解析不到 → 浏览器功能静默失效。
@@ -225,6 +232,7 @@ WORKDIR /app
 
 COPY --from=python-final /app /app
 COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
+COPY --from=ba-build /out/ba /usr/local/bin/ba
 # 沙盒浏览器两件套：browserd（镜像服务）+ chrome CLI（LLM 操作通道，Python 单文件）。
 # 路径须能被 _docker_helpers 的父目录遍历解析到
 # （/app/browserd/dist、/app/builtin/clis/chrome-cli）。
@@ -242,6 +250,7 @@ COPY --chmod=755 docker/runtime/entrypoint.sh /app/docker/runtime/entrypoint.sh
 COPY --chmod=755 docker/runtime/healthcheck.sh /app/docker/runtime/healthcheck.sh
 COPY docker/runtime/nginx.conf.template /app/docker/runtime/nginx.conf.template
 COPY docker/runtime/blade-agent-proxy.conf /etc/nginx/blade-agent-proxy.conf
+COPY docker/runtime/blade-agent-go-routes.conf /etc/nginx/blade-agent-go-routes.conf
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends nginx gettext-base && \

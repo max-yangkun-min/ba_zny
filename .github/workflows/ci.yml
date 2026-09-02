@@ -104,6 +104,13 @@ jobs:
               - '.github/workflows/ci.yml'
             ba:
               - 'ba/**'
+              - 'docker/runtime/blade-agent-go-routes.conf'
+              - 'docker/runtime/entrypoint.sh'
+              - 'docker/runtime/nginx.conf.template'
+              - 'dev.sh'
+              - 'cicd/Dockerfile'
+              - 'cicd/Dockerfile.release'
+              - 'cicd/Dockerfile.release.dockerignore'
               - 'go.work'
               - '.github/workflows/ci.yml'
 
@@ -180,6 +187,12 @@ jobs:
       - name: Test and lint
         working-directory: ba
         run: make test lint
+
+      - name: Verify generated nginx routes
+        working-directory: ba
+        run: |
+          make routes
+          git diff --exit-code -- ../docker/runtime/blade-agent-go-routes.conf
 
       - name: Cross-compile sandbox targets
         working-directory: ba

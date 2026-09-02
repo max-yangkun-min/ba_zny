@@ -1,7 +1,7 @@
 VERSION ?= dev
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test lint fmt clean
+.PHONY: build test lint fmt routes clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/ba ./cmd/ba
@@ -11,6 +11,9 @@ test:
 
 lint:
 	go vet ./...
+
+routes:
+	go run ./cmd/ba routes --nginx > ../docker/runtime/blade-agent-go-routes.conf
 
 fmt:
 	go fmt ./...

@@ -14,7 +14,7 @@ readonly frontend_dist="${FRONTEND_DIST_DIR:-/app/web/apps/web/dist}"
 validate_port() {
     local name="$1"
     local value="$2"
-    if [[ ! "$value" =~ ^[0-9]+$ ]] || ((value < 1 || value > 65535)); then
+    if [[ ! "$value" =~ ^[1-9][0-9]*$ ]] || ((value < 1 || value > 65535)); then
         echo "blade-agent entrypoint: $name must be an integer between 1 and 65535" >&2
         exit 64
     fi
@@ -24,6 +24,10 @@ validate_port BLADE_AGENT_PORT "$public_port"
 validate_port BLADE_AGENT_INTERNAL_PORT "$internal_port"
 if [[ "$public_port" == "$internal_port" ]]; then
     echo "blade-agent entrypoint: public and internal ports must be different" >&2
+    exit 64
+fi
+if [[ "$public_port" == "18021" ]] || [[ "$internal_port" == "18021" ]]; then
+    echo "blade-agent entrypoint: public and internal ports must differ from Go port 18021" >&2
     exit 64
 fi
 if [[ ! -f "$nginx_template" ]]; then
@@ -49,12 +53,13 @@ envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR}'
 nginx -t -c "$nginx_config"
 
 uvicorn_pid=""
+go_pid=""
 nginx_pid=""
 requested_exit=0
 
 stop_children() {
     local pid
-    for pid in "$uvicorn_pid" "$nginx_pid"; do
+    for pid in "$uvicorn_pid" "$go_pid" "$nginx_pid"; do
         if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
             kill -TERM "$pid" 2>/dev/null || true
         fi
@@ -81,18 +86,23 @@ uvicorn blade_agent.server.app:create_app \
     --no-access-log &
 uvicorn_pid=$!
 
+echo "blade-agent entrypoint: starting Go service on 127.0.0.1:18021" >&2
+ba serve --listen 127.0.0.1:18021 &
+go_pid=$!
+
 echo "blade-agent entrypoint: starting nginx on port $public_port" >&2
 nginx -c "$nginx_config" -g 'daemon off;' &
 nginx_pid=$!
 
 set +e
-wait -n "$uvicorn_pid" "$nginx_pid"
+wait -n "$uvicorn_pid" "$go_pid" "$nginx_pid"
 child_status=$?
 set -e
 
 stop_children
 set +e
 wait "$uvicorn_pid"
+wait "$go_pid"
 wait "$nginx_pid"
 set -e
 

@@ -63,6 +63,11 @@ http {
         keepalive 32;
     }
 
+    upstream blade_agent_go {
+        server 127.0.0.1:18021;
+        keepalive 32;
+    }
+
     server {
         listen ${BLADE_AGENT_PORT};
         server_name _;
@@ -91,7 +96,8 @@ http {
 
         # These prefixes are always dynamic, even if a future frontend build
         # accidentally creates a file with the same path.
-        location ^~ /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        include /etc/nginx/blade-agent-go-routes.conf;
+        location /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /socket.io/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
@@ -104,7 +110,9 @@ http {
         location ^~ /docs/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location = /redoc { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
 
-        location ~ (^|/)\. {
+        # Keep hidden files blocked for static/other paths, but let Python own
+        # API paths (which legitimately contain .agents/.agent segments).
+        location ~ ^/(?!api(?:/|$))(.*/)?\. {
             return 404;
         }
 

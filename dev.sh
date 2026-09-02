@@ -24,7 +24,8 @@ require_port_free() {  # require_port_free <port> <用途>
     exit 1
   fi
 }
-require_port_free 8020 "后端 uvicorn"
+require_port_free 8020 "Go 网关"
+require_port_free 18020 "后端 uvicorn"
 require_port_free 5927 "前端 vite dev server"
 
 # ── 沙盒镜像（同 start_server.sh；否则默认 :latest 镜像不存在会启动失败） ──
@@ -67,11 +68,12 @@ fi
 
 # ── 清理：只杀本脚本启动的进程树（负 PID = 整个进程组） ──
 BACKEND_PID=""
+GO_PID=""
 FRONTEND_PID=""
 cleanup() {
   echo ""
   echo "stopping..."
-  for _pid in ${BACKEND_PID:-} ${FRONTEND_PID:-}; do
+  for _pid in ${BACKEND_PID:-} ${GO_PID:-} ${FRONTEND_PID:-}; do
     kill -- -"$_pid" 2>/dev/null || kill "$_pid" 2>/dev/null || true
   done
   wait 2>/dev/null || true
@@ -96,9 +98,13 @@ echo "==> build @blade-hq/agent-kit"
 (cd web && pnpm --filter @blade-hq/agent-kit build)
 
 # ── 启动后端（后台） ──
-echo "==> starting backend on :8020"
-uv run uvicorn blade_agent.server.app:create_app --factory --host 0.0.0.0 --port 8020 &
+echo "==> starting backend on :18020"
+uv run uvicorn blade_agent.server.app:create_app --factory --host 127.0.0.1 --port 18020 &
 BACKEND_PID=$!
+
+echo "==> starting Go gateway on :8020"
+go run ./ba/cmd/ba serve --listen 0.0.0.0:8020 --dev-fallback http://127.0.0.1:18020 &
+GO_PID=$!
 
 echo "==> waiting for backend to be ready..."
 BACKEND_READY=0
@@ -132,11 +138,13 @@ echo ""
 
 # 任一进程先退出即结束整个脚本（EXIT trap 回收幸存者），不留半残的栈。
 # 不用 `wait -n`：macOS 自带 bash 3.2 不支持；Ctrl-C 由 SIGINT 中断 sleep → trap 清理。
-while kill -0 "$BACKEND_PID" 2>/dev/null && kill -0 "$FRONTEND_PID" 2>/dev/null; do
+while kill -0 "$BACKEND_PID" 2>/dev/null && kill -0 "$GO_PID" 2>/dev/null && kill -0 "$FRONTEND_PID" 2>/dev/null; do
   sleep 2
 done
 if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
-  echo "ERROR: backend 已退出，回收前端后结束"
+    echo "ERROR: backend 已退出，回收前端后结束"
+elif ! kill -0 "$GO_PID" 2>/dev/null; then
+    echo "ERROR: Go 网关已退出，回收其余进程后结束"
 else
   echo "ERROR: frontend 已退出，回收后端后结束"
 fi

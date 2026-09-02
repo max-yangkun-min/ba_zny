@@ -100,7 +100,6 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
     assert "~^1:(https|http)$ $1;" in template
 
     for prefix in (
-        "/api/",
         "/frontend_config/",
         "/socket.io/",
         "/proxy/",
@@ -109,6 +108,7 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
         "/static/",
     ):
         assert f"location ^~ {prefix}" in template
+    assert "location /api/" in template
 
     assert "proxy_set_header Host $http_host;" in proxy
     assert "proxy_set_header X-Forwarded-Proto $blade_agent_forwarded_proto;" in proxy
@@ -133,7 +133,7 @@ def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:
     entrypoint = RUNTIME_ENTRYPOINT.read_text(encoding="utf-8")
     assert 'if (($# > 0)); then\n    exec "$@"' in entrypoint
     assert "trap 'handle_signal 143' TERM" in entrypoint
-    assert 'wait -n "$uvicorn_pid" "$nginx_pid"' in entrypoint
+    assert 'wait -n "$uvicorn_pid" "$go_pid" "$nginx_pid"' in entrypoint
     assert "--host 127.0.0.1" in entrypoint
 
     healthcheck = RUNTIME_HEALTHCHECK.read_text(encoding="utf-8")
@@ -215,6 +215,14 @@ echo ready >"$FAKE_STATE/uvicorn.ready"
 while :; do sleep 0.05; done
 """,
     )
+    _write_executable(
+        bin_dir / "ba",
+        """#!/usr/bin/env bash
+trap 'echo term >\"$FAKE_STATE/ba.term\"; exit 0' TERM INT QUIT
+echo ready >\"$FAKE_STATE/ba.ready\"
+while :; do sleep 0.05; done
+""",
+    )
 
     env = os.environ.copy()
     env.update(
@@ -272,6 +280,26 @@ echo "$url" >>"$FAKE_CURL_CALLS"
     assert calls.read_text(encoding="utf-8").splitlines() == [
         "http://127.0.0.1:8020/api/health",
     ]
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("port_name", ["BLADE_AGENT_PORT", "BLADE_AGENT_INTERNAL_PORT"])
+@pytest.mark.parametrize("reserved_port", ["18021", "018021"])
+def test_runtime_entrypoint_rejects_reserved_go_port(
+    tmp_path: Path, port_name: str, reserved_port: str
+) -> None:
+    env, _ = _fake_runtime_env(tmp_path)
+    env[port_name] = reserved_port
+
+    completed = subprocess.run(
+        [str(RUNTIME_ENTRYPOINT)], env=env, text=True, capture_output=True, timeout=5
+    )
+
+    assert completed.returncode == 64
+    assert (
+        "must differ from Go port 18021" in completed.stderr
+        or "must be an integer between 1 and 65535" in completed.stderr
+    )
 
 
 @pytest.mark.process

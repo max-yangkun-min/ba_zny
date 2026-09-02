@@ -45,6 +45,9 @@ appmirrord/dist/**
 !cicd/third-party/
 !cicd/third-party/pyproject.toml
 
+!ba/
+!ba/**
+
 !web/
 !web/apps/
 !web/apps/web/
