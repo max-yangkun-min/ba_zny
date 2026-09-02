@@ -184,7 +184,10 @@ def test_chrome_cli_warm_browser_surfaces_browserd_health_error_reason() -> None
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(_json.dumps({"alive": False, "error": reason_text}).encode())
+            # browserd 的 writeData()（browserd/tabs.go）永远把响应包一层
+            # {"data": ...}，这里照实模拟这个信封，不能简化成扁平结构，
+            # 否则测试跟真实响应形状对不上。
+            self.wfile.write(_json.dumps({"data": {"alive": False, "error": reason_text}}).encode())
 
         def log_message(self, *args: object) -> None:  # 静音，别污染 pytest 输出
             pass
