@@ -143,6 +143,7 @@ class OperationsAnalyticsStore:
     def acquire_batch(
         self, trigger_type: str, owner: str, *, now: datetime | None = None,
         ba_version: str | None = None, sandbox_version: str | None = None,
+        analysis_start: datetime | None = None, analysis_end: datetime | None = None,
     ) -> OpsBatch | None:
         current = now or _now()
         started = _iso(current)
@@ -159,6 +160,8 @@ class OperationsAnalyticsStore:
                 active.lease_key = None
             batch = OpsBatch(
                 id=str(uuid.uuid4()), trigger_type=trigger_type, started_at=started,
+                analysis_start=_iso(analysis_start) if analysis_start else None,
+                analysis_end=_iso(analysis_end) if analysis_end else None,
                 status="running", owner=owner, heartbeat_at=started,
                 lease_expires_at=_iso(current + timedelta(seconds=self.lease_seconds)),
                 lease_key=LEASE_KEY, ba_version=ba_version, sandbox_version=sandbox_version,
@@ -199,7 +202,8 @@ class OperationsAnalyticsStore:
             return session.get(OpsBatch, batch_id)
 
     def select_session_ids(self, *, trigger_type: str = "manual", since: datetime | None = None,
-                           now: datetime | None = None) -> list[str]:
+                           now: datetime | None = None, start: datetime | None = None,
+                           end: datetime | None = None) -> list[str]:
         """Select stable (>5 minute) sessions; daily runs use the prior batch start."""
         current = now or _now()
         stable_before = _iso(current - timedelta(minutes=5))
@@ -207,13 +211,17 @@ class OperationsAnalyticsStore:
             rows = session.scalars(sa.select(SessionRow).where(SessionRow.created_at <= stable_before)).all()
             selected: list[str] = []
             for row in rows:
+                try:
+                    created = datetime.fromisoformat(str(row.created_at).replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                if start and created < start:
+                    continue
+                if end and created > end:
+                    continue
                 if trigger_type == "daily" and since is not None:
-                    try:
-                        created = datetime.fromisoformat(str(row.created_at).replace("Z", "+00:00"))
-                    except ValueError:
-                        continue
-                    if created.tzinfo is None:
-                        created = created.replace(tzinfo=timezone.utc)
                     if created <= since:
                         continue
                 try:

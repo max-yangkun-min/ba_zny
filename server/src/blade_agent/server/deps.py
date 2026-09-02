@@ -561,8 +561,8 @@ def init_deps(
         ),
         ba_version=server_version(),
         sandbox_version=_sandbox_image_tag(config.sandbox_image),
-        session_selector=lambda trigger, since: operations_store.select_session_ids(
-            trigger_type=trigger, since=since
+        session_selector=lambda trigger, since, start=None, end=None: operations_store.select_session_ids(
+            trigger_type=trigger, since=since, start=start, end=end
         ),
     )
     try:

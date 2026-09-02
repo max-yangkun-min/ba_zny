@@ -103,6 +103,8 @@ class OperationsAnalyticsRunner:
                 trigger_type=str(batch.trigger_type),
                 since=since,
                 now=batch_started_at,
+                start=datetime.fromisoformat(str(getattr(batch, "analysis_start", None))) if getattr(batch, "analysis_start", None) else None,
+                end=datetime.fromisoformat(str(getattr(batch, "analysis_end", None))) if getattr(batch, "analysis_end", None) else None,
             )
             preparation = await asyncio.to_thread(
                 prepare_workspace,

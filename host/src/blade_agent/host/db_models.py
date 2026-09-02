@@ -840,6 +840,8 @@ class OpsBatch(Base):
     id = sa.Column(sa.Text, primary_key=True)
     trigger_type = sa.Column(sa.Text, nullable=False)
     started_at = sa.Column(sa.Text, nullable=False)
+    analysis_start = sa.Column(sa.Text, nullable=True)
+    analysis_end = sa.Column(sa.Text, nullable=True)
     finished_at = sa.Column(sa.Text, nullable=True)
     session_count = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
     status = sa.Column(sa.Text, nullable=False, server_default="running")

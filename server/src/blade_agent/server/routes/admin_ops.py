@@ -30,6 +30,14 @@ from .admin_env import _require_admin
 
 router = APIRouter(prefix="/api/admin/ops", tags=["admin-ops"])
 
+@router.get("/batches")
+def batches(_: AuthenticatedUser = Depends(_require_admin)):
+    with _store()._sessionmaker() as db:
+        rows = db.scalars(sa.select(OpsBatch).order_by(OpsBatch.started_at.desc()).limit(20)).all()
+        return {"items": [{"id": b.id, "trigger_type": b.trigger_type, "started_at": b.started_at,
+            "finished_at": b.finished_at, "status": b.status, "session_count": b.session_count,
+            "error": b.error, "analysis_start": b.analysis_start, "analysis_end": b.analysis_end} for b in rows]}
+
 
 def _store():
     return deps.get_operations_analytics_scheduler().store
@@ -61,11 +69,34 @@ def _json(value: str | None, default: Any) -> Any:
 def _session_dict(row: SessionRow) -> dict[str, Any]:
     return {
         "id": row.id,
-        "title": row.intent,
-        "user_id": row.user_id,
+        "title": (row.intent or "").strip()[:120],
+        "user_id": "用户" if row.user_id else "未知用户",
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
+
+def _session_in_range(db, session_id: str, lo: datetime | None, hi: datetime | None) -> bool:
+    if lo is None and hi is None:
+        return True
+    row = db.get(SessionRow, session_id)
+    if row is None:
+        return False
+    try:
+        value = datetime.fromisoformat(str(row.created_at).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return (lo is None or value >= lo) and (hi is None or value <= hi)
+
+def _batch_matches_range(batch: OpsBatch, lo: datetime | None, hi: datetime | None) -> bool:
+    if lo is None and hi is None:
+        return True
+    start = datetime.fromisoformat(str(batch.analysis_start).replace("Z", "+00:00")) if batch.analysis_start else None
+    end = datetime.fromisoformat(str(batch.analysis_end).replace("Z", "+00:00")) if batch.analysis_end else None
+    if start is None and end is None:
+        start = end = datetime.fromisoformat(str(batch.started_at).replace("Z", "+00:00"))
+    return (hi is None or start is None or start <= hi) and (lo is None or end is None or end >= lo)
 
 
 @router.get("/overview")
@@ -84,8 +115,7 @@ def overview(
             batches = [
                 b
                 for b in batches
-                if (not lo or datetime.fromisoformat(b.started_at) >= lo)
-                and (not hi or datetime.fromisoformat(b.started_at) <= hi)
+                if _batch_matches_range(b, lo, hi)
             ]
         latest_run = batches[0] if batches else None
         latest = next((batch for batch in batches if batch.status == "completed"), None)
@@ -98,6 +128,7 @@ def overview(
                     OpsSessionAnalysis.batch_id == latest.id
                 )
             ).all()
+            rows = [r for r in rows if _session_in_range(db, r.session_id, lo, hi)]
             total, inspected = len(rows), sum(bool(r.inspected) for r in rows)
         return {
             "analyzed": bool(latest),
@@ -158,13 +189,6 @@ def capabilities(
             sa.select(OpsBatch).where(OpsBatch.status == "completed")
         ).all()
         for batch in batches:
-            if (
-                lo
-                and datetime.fromisoformat(batch.started_at) < lo
-                or hi
-                and datetime.fromisoformat(batch.started_at) > hi
-            ):
-                continue
             for row in db.scalars(
                 sa.select(OpsSessionAnalysis).where(
                     OpsSessionAnalysis.batch_id == batch.id
@@ -173,7 +197,7 @@ def capabilities(
                 for capability in _json(row.capabilities_json, []):
                     name = str(capability)
                     session_set = sessions.setdefault(name, set())
-                    if row.session_id not in session_set:
+                    if _session_in_range(db, row.session_id, lo, hi) and row.session_id not in session_set:
                         counter[name] += 1
                         session_set.add(row.session_id)
     # Keep known low/zero-use platform capabilities visible.
@@ -213,9 +237,8 @@ def _drilldown(kind: str, name: str, start: str | None, end: str | None):
             ids = {
                 link.session_id
                 for link, batch in links
-                if batch.status == "completed"
-                and (not lo or datetime.fromisoformat(batch.started_at) >= lo)
-                and (not hi or datetime.fromisoformat(batch.started_at) <= hi)
+                if batch.status == "completed" and _session_in_range(db, link.session_id, lo, hi)
+
             }
         else:
             rows = db.execute(
@@ -225,10 +248,8 @@ def _drilldown(kind: str, name: str, start: str | None, end: str | None):
             ).all()
             for row, batch in rows:
                 if (
-                    lo
-                    and datetime.fromisoformat(batch.started_at) < lo
-                    or hi
-                    and datetime.fromisoformat(batch.started_at) > hi
+                    not _session_in_range(db, row.session_id, lo, hi)
+                    or batch.status != "completed"
                 ):
                     continue
                 if name in [str(value) for value in _json(row.capabilities_json, [])]:
@@ -274,10 +295,7 @@ def _aggregate_labels(tag_type: str, start: str | None, end: str | None):
             assoc, batch = link
             if (
                 batch.status != "completed"
-                or lo
-                and datetime.fromisoformat(batch.started_at) < lo
-                or hi
-                and datetime.fromisoformat(batch.started_at) > hi
+                or not _session_in_range(db, assoc.session_id, lo, hi)
             ):
                 continue
             tag = tags.get(assoc.tag_id)
@@ -311,10 +329,6 @@ def issues(
             if (
                 not batch
                 or batch.status != "completed"
-                or lo
-                and datetime.fromisoformat(batch.started_at) < lo
-                or hi
-                and datetime.fromisoformat(batch.started_at) > hi
             ):
                 continue
             tag = db.get(OpsTag, issue.tag_id) if issue.tag_id else None
@@ -326,6 +340,9 @@ def issues(
                     )
                 ).all()
             ]
+            ids = [sid for sid in ids if _session_in_range(db, sid, lo, hi)]
+            if not ids and (lo or hi):
+                continue
             items.append(
                 {
                     "id": issue.id,
@@ -357,9 +374,7 @@ def detours(
         ).all()
         for row, batch in rows:
             if (
-                batch.status == "completed"
-                and (not lo or datetime.fromisoformat(batch.started_at) >= lo)
-                and (not hi or datetime.fromisoformat(batch.started_at) <= hi)
+                batch.status == "completed" and _session_in_range(db, row.session_id, lo, hi)
             ):
                 session = db.get(SessionRow, row.session_id)
                 if session:
@@ -428,44 +443,42 @@ def compare(
         ).all()
         result = []
         for batch in batches:
-            if (
-                lo
-                and datetime.fromisoformat(batch.started_at) < lo
-                or hi
-                and datetime.fromisoformat(batch.started_at) > hi
-            ):
-                continue
             rows = db.scalars(
                 sa.select(OpsSessionAnalysis).where(
                     OpsSessionAnalysis.batch_id == batch.id
                 )
             ).all()
+            rows = [r for r in rows if _session_in_range(db, r.session_id, lo, hi)]
+            if not rows and (lo or hi):
+                continue
             failure_count = (
-                db.scalar(
-                    sa.select(sa.func.count(OpsFailureEvent.id)).where(
-                        OpsFailureEvent.batch_id == batch.id
-                    )
-                )
+                db.scalar(sa.select(sa.func.count(OpsFailureEvent.id)).where(
+                    OpsFailureEvent.batch_id == batch.id,
+                    OpsFailureEvent.session_id.in_([r.session_id for r in rows]),
+                ))
                 or 0
             )
             failed_session_count = db.scalar(
                 sa.select(sa.func.count(sa.distinct(OpsFailureEvent.session_id))).where(
-                    OpsFailureEvent.batch_id == batch.id
+                    OpsFailureEvent.batch_id == batch.id,
+                    OpsFailureEvent.session_id.in_([r.session_id for r in rows]),
                 )
             ) or 0
             result.append(
                 {
                     "batch_id": batch.id,
                     "started_at": batch.started_at,
+                    "analysis_start": batch.analysis_start,
+                    "analysis_end": batch.analysis_end,
                     "ba_version": batch.ba_version,
                     "sandbox_version": batch.sandbox_version,
-                    "session_count": batch.session_count,
+                    "session_count": len(rows),
                     "inspected": sum(bool(r.inspected) for r in rows),
                     "detours": sum(bool(r.detour) for r in rows),
                     "failure_count": int(failure_count),
                     "failed_session_count": int(failed_session_count),
                     "failure_rate": (
-                        int(failed_session_count) / max(1, int(batch.session_count or 0))
+                        int(failed_session_count) / max(1, len(rows))
                     ),
                 }
             )
@@ -590,9 +603,15 @@ def _beijing_time(value: str) -> str:
 
 
 @router.post("/trigger", status_code=202)
-async def trigger(auth: AuthenticatedUser = Depends(_require_admin)):
+async def trigger(
+    start: str | None = Query(None), end: str | None = Query(None),
+    auth: AuthenticatedUser = Depends(_require_admin),
+):
+    lo, hi = _range(start, end)
+    if lo is not None and hi is not None and lo > hi:
+        raise HTTPException(400, "开始时间不能晚于结束时间")
     batch_id = await deps.get_operations_analytics_scheduler().trigger(
-        "manual", actor_user_id=auth.user_id
+        "manual", actor_user_id=auth.user_id, analysis_start=lo, analysis_end=hi
     )
     if batch_id is None:
         raise HTTPException(409, "已有分析批次正在运行")

@@ -31,7 +31,7 @@ class OperationsAnalyticsScheduler:
         *,
         owner: str | None = None,
         runner: Callable[[str, str], Awaitable[None] | None] | None = None,
-        session_selector: Callable[[str, datetime | None], list[str]] | None = None,
+        session_selector: Callable[..., list[str]] | None = None,
         analyst_user_id_resolver: Callable[[str], str | None] | None = None,
         ba_version: str | None = None,
         sandbox_version: str | None = None,
@@ -55,6 +55,8 @@ class OperationsAnalyticsScheduler:
         *,
         now: datetime | None = None,
         actor_user_id: str | None = None,
+        analysis_start: datetime | None = None,
+        analysis_end: datetime | None = None,
     ) -> str | None:
         batch = self.store.acquire_batch(
             trigger_type,
@@ -62,6 +64,7 @@ class OperationsAnalyticsScheduler:
             now=now,
             ba_version=self.ba_version,
             sandbox_version=self.sandbox_version,
+            analysis_start=analysis_start, analysis_end=analysis_end,
         )
         if batch is None:
             return None
@@ -82,14 +85,17 @@ class OperationsAnalyticsScheduler:
                 since = datetime.fromisoformat(str(prior.started_at))
         if self.session_selector is not None:
             try:
-                selected = self.session_selector(trigger_type, since)
+                try:
+                    selected = self.session_selector(trigger_type, since, analysis_start, analysis_end)
+                except TypeError:
+                    selected = self.session_selector(trigger_type, since)
                 self.store.set_session_count(batch_id, len(selected))
             except Exception:
                 logger.exception("operations analytics session selection failed")
         else:
             self.store.set_session_count(
                 batch_id,
-                len(self.store.select_session_ids(trigger_type=trigger_type, since=since, now=now)),
+                len(self.store.select_session_ids(trigger_type=trigger_type, since=since, now=now, start=analysis_start, end=analysis_end)),
             )
         task = asyncio.create_task(self._run_batch(batch_id), name=f"ops-analytics:{batch_id}")
         self._tasks.add(task)

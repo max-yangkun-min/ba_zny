@@ -52,7 +52,9 @@ function SessionList({ sessions }: { sessions: Session[] }) {
             className="text-primary underline"
             href={`/history/${encodeURIComponent(session.id)}`}
           >
-            {session.title || session.id}
+            <span className="inline-block max-w-[24rem] truncate align-bottom" title="会话标题已隐藏详情">
+              {session.title || "未命名会话"}
+            </span>
           </a>
           <a
             className="text-xs text-[hsl(var(--muted-foreground))] underline"
@@ -126,7 +128,11 @@ function Table({
                         }
                       />
                     ) : (
-                      String(item[key] ?? "—")
+                      key === "failure_rate"
+                        ? `${(Number(item[key] ?? 0) * 100).toFixed(1)}%`
+                        : ["started_at", "finished_at", "updated_at", "created_at"].includes(key) && item[key]
+                          ? new Date(String(item[key])).toLocaleString()
+                          : String(item[key] ?? "—")
                     )}
                   </td>
                 ))}
@@ -151,6 +157,8 @@ function Table({
 
 export function OpsDashboard() {
   const [range, setRange] = useState<Range>({})
+  const [startInput, setStartInput] = useState("")
+  const [endInput, setEndInput] = useState("")
   const [auto, setAuto] = useState(false)
   const [time, setTime] = useState("19:00")
   const suffix = queryString(range)
@@ -191,6 +199,12 @@ export function OpsDashboard() {
     queryKey: ["ops-settings"],
     queryFn: () => apiFetch<Settings>("/api/admin/ops/settings"),
   })
+  const batches = useQuery({
+    queryKey: ["ops-batches"],
+    queryFn: () => apiFetch<ListResponse>("/api/admin/ops/batches"),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: true,
+  })
   useEffect(() => {
     if (settings.data) {
       setAuto(settings.data.auto_enabled)
@@ -206,15 +220,19 @@ export function OpsDashboard() {
       "ops-detours",
       "ops-compare",
       "ops-tags",
+      "ops-batches",
     ],
     [],
   )
   const trigger = useMutation({
     mutationFn: () =>
-      apiFetch<{ batch_id: string }>("/api/admin/ops/trigger", {
+      apiFetch<{ batch_id: string }>(`/api/admin/ops/trigger${suffix}`, {
         method: "POST",
       }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["ops-overview"] }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["ops-overview"] })
+      void client.invalidateQueries({ queryKey: ["ops-batches"] })
+    },
   })
   const save = useMutation({
     mutationFn: () =>
@@ -270,6 +288,11 @@ export function OpsDashboard() {
       },
     ],
   }))
+  const formatValue = (value: unknown) => {
+    if (typeof value !== "string") return value
+    const timestamp = Date.parse(value)
+    return Number.isNaN(timestamp) ? value : new Date(timestamp).toLocaleString()
+  }
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -285,14 +308,16 @@ export function OpsDashboard() {
             <input
               type="datetime-local"
               className="ml-1 rounded border bg-transparent px-2 py-1"
-              onChange={(e) =>
+              value={startInput}
+              onChange={(e) => {
+                setStartInput(e.target.value)
                 setRange((r) => ({
                   ...r,
                   start: e.target.value
                     ? new Date(e.target.value).toISOString()
                     : undefined,
                 }))
-              }
+              }}
             />
           </label>
           <label className="text-sm">
@@ -300,14 +325,16 @@ export function OpsDashboard() {
             <input
               type="datetime-local"
               className="ml-1 rounded border bg-transparent px-2 py-1"
-              onChange={(e) =>
+              value={endInput}
+              onChange={(e) => {
+                setEndInput(e.target.value)
                 setRange((r) => ({
                   ...r,
                   end: e.target.value
                     ? new Date(e.target.value).toISOString()
                     : undefined,
                 }))
-              }
+              }}
             />
           </label>
           <button
@@ -326,11 +353,26 @@ export function OpsDashboard() {
           分析正在进行，完成后会自动刷新所有结果。
         </p>
       ) : null}
+      <section className="rounded-lg border border-[hsl(var(--border))] p-4">
+        <h3 className="mb-2 font-semibold">分析任务</h3>
+        {batches.isError ? <p className="text-sm text-destructive">任务列表加载失败，请稍后重试。</p> : (
+          <div className="space-y-1 text-sm">
+            {(batches.data?.items ?? []).map((batch) => (
+              <div key={String(batch.id)} className="flex flex-wrap gap-x-4 gap-y-1 border-t py-2 first:border-t-0">
+                <span>{String(formatValue(batch.started_at))}</span><span>{String(batch.trigger_type) === "daily" ? "自动" : "手动"}</span>
+                <span>{{running: "分析中", completed: "已完成", failed: "失败", interrupted: "已中断"}[String(batch.status)] ?? String(batch.status)}</span><span>{String(batch.session_count ?? 0)} 个会话</span>
+                {batch.error ? <span className="text-destructive">{String(batch.error)}</span> : null}
+              </div>
+            ))}
+            {!batches.data?.items?.length ? <span className="text-muted-foreground">暂无任务记录</span> : null}
+          </div>
+        )}
+      </section>
       {!data?.analyzed ? (
         <div className="rounded-lg border border-dashed border-[hsl(var(--border))] p-8 text-center">
           <p className="font-medium">尚未分析</p>
           <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
-            还没有可展示的运营结论，请手动触发一次全量分析。
+            当前筛选范围还没有分析结果。可在确认范围后手动发起分析。
           </p>
         </div>
       ) : (
@@ -362,7 +404,6 @@ export function OpsDashboard() {
               items={taskItems}
               columns={[
                 ["name", "类型"],
-                ["count", "次数"],
                 ["session_count", "会话数"],
                 ["__link", "下钻"],
               ]}
@@ -374,8 +415,6 @@ export function OpsDashboard() {
               items={capabilityItems}
               columns={[
                 ["name", "能力（别名保持原样）"],
-                ["name_status", "名称状态"],
-                ["count", "次数"],
                 ["session_count", "会话数"],
                 ["__link", "下钻"],
               ]}
