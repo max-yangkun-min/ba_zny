@@ -41,6 +41,13 @@ export interface NavTabDef {
 
 export const NAV_TABS: NavTabDef[] = [
   {
+    id: "skills",
+    defaultName: "技能",
+    defaultIcon: Sparkles,
+    href: "/skills",
+    matchPaths: ["/skills"],
+  },
+  {
     id: "knowledge",
     defaultName: "知识库",
     defaultIcon: BookOpen,
