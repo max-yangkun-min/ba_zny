@@ -1369,7 +1369,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             ),
         )
         try:
-            result = await engine.run_manual_compaction(session_id, event_handler=bridge)
+            result = await engine.run_manual_compaction(
+                session_id, event_handler=bridge, wait=False
+            )
             # is_dataclass narrow 到 instance|type，asdict 只接受 instance
             if is_dataclass(result) and not isinstance(result, type):
                 return asdict(result)

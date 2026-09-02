@@ -5,7 +5,7 @@ import {
   decideSessionLayout,
   shouldHandleWorkspaceChange,
 } from "../src/components/layout/session-layout-policy"
-import { SIDEBAR_RAIL_ACTIONS } from "../src/components/layout/sidebar-rail-actions"
+import { resolveNavTabs } from "../src/lib/nav-tabs"
 
 const MANY_FILES = FILE_PANEL_AUTO_OPEN_THRESHOLD + 1
 
@@ -180,14 +180,16 @@ describe("shouldHandleWorkspaceChange", () => {
   })
 })
 
-describe("SIDEBAR_RAIL_ACTIONS", () => {
-  it("keeps every high-frequency destination available in rail mode", () => {
-    expect(SIDEBAR_RAIL_ACTIONS.map((action) => action.id)).toEqual([
-      "new-chat",
-      "search-history",
+describe("默认导航页签", () => {
+  it("无配置时高频入口保持可用且有名称", () => {
+    const tabs = resolveNavTabs([])
+    expect(tabs.map((tab) => tab.id)).toEqual([
+      "skills",
       "projects",
+      "knowledge",
+      "factory",
       "scheduled",
     ])
-    expect(SIDEBAR_RAIL_ACTIONS.every((action) => action.label.length > 0)).toBe(true)
+    expect(tabs.every((tab) => tab.name.length > 0)).toBe(true)
   })
 })

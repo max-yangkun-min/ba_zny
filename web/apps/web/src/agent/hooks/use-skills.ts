@@ -9,9 +9,10 @@ export function useSkills() {
     data = EMPTY_SKILLS,
     isLoading: loading,
     error,
+    refetch,
   } = useQuery({
     queryKey: ["skills"],
     queryFn: ({ signal }) => listSkills({ signal }),
   })
-  return { data, loading, error }
+  return { data, loading, error, refetch }
 }

@@ -436,6 +436,7 @@ async def generate_conversation_followup(
     conversation: list[dict[str, Any]],
     *,
     needs_title: bool,
+    needs_project_title: bool = False,
     llm_config: LLMRequestConfig,
     trace_context: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -502,6 +503,14 @@ async def generate_conversation_followup(
             "maxLength": 28,
         }
         required.append("title")
+    if needs_project_title:
+        properties["project_title"] = {
+            "type": "string",
+            "description": "正式、简短的业务项目名称，不要带开发/制作等动作描述",
+            "minLength": 1,
+            "maxLength": 40,
+        }
+        required.append("project_title")
     tool = {
         "type": "function",
         "function": {
@@ -632,6 +641,11 @@ async def generate_conversation_followup(
         title = " ".join(raw_title.split())[:28].strip()
         if title:
             result["title"] = title
+    raw_project_title = submitted.get("project_title")
+    if needs_project_title and isinstance(raw_project_title, str):
+        project_title = " ".join(raw_project_title.split())[:40].strip()
+        if project_title:
+            result["project_title"] = project_title
     raw_recaption = submitted.get("recaption")
     result["recaption"] = (
         " ".join(raw_recaption.split())[:240].strip()

@@ -748,10 +748,12 @@ class Engine(
         session_id: str,
         *,
         event_handler: EventHandler | None = None,
+        wait: bool = True,
     ) -> Any:
         return await self._chat_orchestrator.run_manual_compaction(
             session_id,
             event_handler=event_handler,
+            wait=wait,
         )
 
     def answer_agent_question(
@@ -1279,16 +1281,31 @@ class Engine(
         needs_title = bool(pending.get("needs_title")) and not (
             session.intent or ""
         ).strip()
+        needs_project_title = False
+        try:
+            from blade_agent.server.deps import get_agent_board_store_optional
+            board_store = get_agent_board_store_optional()
+            needs_project_title = (
+                session.solution_id == "app-dev"
+                and board_store is not None
+                and bool((project := board_store.get_by_session(session_id)) is not None and not project.name)
+            )
+        except Exception:
+            needs_project_title = False
+        followup_kwargs: dict[str, Any] = {
+            "needs_title": needs_title,
+            "llm_config": llm_config,
+            "trace_context": pending.get("trace_context"),
+        }
+        if needs_project_title:
+            followup_kwargs["needs_project_title"] = True
         result = await generate_conversation_followup(
-            self._get_session_llm(session_id, llm_config.model),
-            conversation,
-            needs_title=needs_title,
-            llm_config=llm_config,
-            trace_context=pending.get("trace_context"),
+            self._get_session_llm(session_id, llm_config.model), conversation, **followup_kwargs
         )
         if self.get_session(session_id) is None:
             return None
         generated_title = result.get("title")
+        generated_project_title = result.get("project_title")
         title_updated: str | None = None
         history_store = self._session_manager.history_store(session_id)
         if (
@@ -1301,6 +1318,19 @@ class Engine(
             )
         ):
             title_updated = generated_title
+        if isinstance(generated_project_title, str) and generated_project_title:
+            try:
+                board_store = get_agent_board_store_optional()
+                project = board_store.get_by_session(session_id) if board_store else None
+                if project is not None:
+                    renamed = board_store.update_name_if_matches(
+                        project.id, project.user_id, expected_name="", name=generated_project_title
+                    )
+                    if renamed is not None:
+                        result["project_id"] = project.id
+                        result["project_name"] = renamed.name
+            except Exception:
+                logger.exception("project title update failed for session %s", session_id)
 
         raw_suggestions = result.get("suggestions")
         suggestions = list(raw_suggestions) if isinstance(raw_suggestions, list) else []
@@ -1341,6 +1371,9 @@ class Engine(
                 event_data["final_artifacts"] = final_artifacts
         if title_updated:
             event_data["auto_title_generated"] = True
+        if result.get("project_id") is not None:
+            event_data["project_id"] = result["project_id"]
+            event_data["project_name"] = result.get("project_name", "")
         if not event_data:
             return title_updated
 

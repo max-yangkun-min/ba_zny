@@ -7,10 +7,8 @@ import {
 } from "@/agent"
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  CalendarClock,
   ChevronRight,
   Clock,
-  Code2,
   Import,
   ListTodo,
   Loader2,
@@ -20,6 +18,7 @@ import {
   Search,
   ShieldCheck,
 } from "lucide-react"
+import { useNavTabs } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
@@ -35,7 +34,6 @@ import { SidebarUserFooter } from "./SidebarUserFooter"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
-import { useRenderModeStore } from "@/stores/render-mode-store"
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
@@ -77,7 +75,7 @@ export function UnifiedSidebar({
 }: UnifiedSidebarProps) {
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
-  const lite = useRenderModeStore((state) => state.renderMode === "lite")
+  const navTabs = useNavTabs()
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
@@ -279,16 +277,11 @@ export function UnifiedSidebar({
           >
             <Search size={16} aria-hidden="true" />
           </button>
-          {!lite ? (
-            <>
-              <Link href="/projects" className={railButtonClass} title="软件工厂" aria-label="软件工厂">
-                <Code2 size={16} aria-hidden="true" />
-              </Link>
-              <Link href="/scheduled" className={railButtonClass} title="定时任务" aria-label="定时任务">
-                <CalendarClock size={16} aria-hidden="true" />
-              </Link>
-            </>
-          ) : null}
+          {navTabs.map(({ id, name, Icon, href }) => (
+            <Link key={id} href={href} className={railButtonClass} title={name} aria-label={name}>
+              <Icon size={16} aria-hidden="true" />
+            </Link>
+          ))}
           {isAdmin ? (
             <a href="/admin" target="_blank" rel="noreferrer" className={railButtonClass} title="管理员配置（仅管理员可见）" aria-label="管理员配置（仅管理员可见）">
               <ShieldCheck size={16} aria-hidden="true" />
@@ -438,38 +431,22 @@ export function UnifiedSidebar({
             </button>
           </div>
         </div>
-        {!lite ? (
-          <>
-            <Link
-              href="/projects"
-              className={cn(
-                SIDEBAR_NAV_ITEM_CLASS,
-                "font-medium",
-                location === "/projects" ||
-                  location === "/projects/new" ||
-                  location === "/studio/app-dev"
-                  ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-                  : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
-              )}
-            >
-              <Code2 size={18} aria-hidden="true" />
-              <span>软件工厂</span>
-            </Link>
-            <Link
-              href="/scheduled"
-              className={cn(
-                SIDEBAR_NAV_ITEM_CLASS,
-                "font-medium",
-                location === "/scheduled"
-                  ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-                  : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
-              )}
-            >
-              <CalendarClock size={18} aria-hidden="true" />
-              <span>定时任务</span>
-            </Link>
-          </>
-        ) : null}
+        {navTabs.map(({ id, name, Icon, href, matchPaths }) => (
+          <Link
+            key={id}
+            href={href}
+            className={cn(
+              SIDEBAR_NAV_ITEM_CLASS,
+              "font-medium",
+              matchPaths.includes(location)
+                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
+                : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+            )}
+          >
+            <Icon size={18} aria-hidden="true" />
+            <span>{name}</span>
+          </Link>
+        ))}
         {isAdmin ? (
           <a
             href="/admin"

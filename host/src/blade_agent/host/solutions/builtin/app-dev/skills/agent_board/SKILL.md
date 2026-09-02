@@ -14,8 +14,9 @@ description: >-
 
 满足以下条件后再使用：
 
-- 当前 Session 已经关联 Project。若 `blade kanban project current` 表明没有项目，把
-  “需要先建立项目”交还主智能体，由主智能体读取 `project-management`；不要在这里兼任项目创建。
+- 当前 Session 已经关联 Project。若 `blade kanban project current` 表明没有项目，先交还主智能体
+  核对入口和平台的自动项目关联；只有确认是未关联的旧/直连入口且存在历史草稿时，才由主智能体读取
+  `project-management` 执行补救。不要在这里兼任项目创建。
 - 当前 Workspace 已经有与用户目标相关的模板、交互 HTML、现有应用或其他可检查成果。
 - 用户已经看过成果，或明确要求基于现有内容继续完整开发。
 - 工作能独立完成并验收，而且主智能体需要继续处理其他事项或并行明显有价值。

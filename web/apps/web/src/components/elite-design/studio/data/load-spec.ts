@@ -44,11 +44,15 @@ async function readSessionFile(
   sessionId: string,
   path: string,
   cache: Map<string, Promise<string | null>>,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const normalized = path.replace(/^\/+/, '')
   const cached = cache.get(normalized)
   if (cached) return cached
-  const promise = apiFetchResponse(`/api/sessions/${sessionId}/files/${normalized}`, { expectOk: false })
+  const promise = apiFetchResponse(`/api/sessions/${sessionId}/files/${normalized}`, {
+    expectOk: false,
+    signal,
+  })
     .then((res) => (res.ok ? res.text() : null))
     .catch(() => null)
   cache.set(normalized, promise)
@@ -72,6 +76,7 @@ async function hydrateHtmlAssets(
   sessionId: string,
   html: string,
   cache: Map<string, Promise<string | null>>,
+  signal?: AbortSignal,
 ): Promise<string> {
   let next = html
 
@@ -79,13 +84,18 @@ async function hydrateHtmlAssets(
   for (const match of stylesheetMatches) {
     const href = getAttr(match[1], 'href')
     if (!href?.startsWith('../assets/')) continue
-    const css = await readSessionFile(sessionId, `${SPEC_DIR}/assets/${href.slice('../assets/'.length)}`, cache)
+    const css = await readSessionFile(
+      sessionId,
+      `${SPEC_DIR}/assets/${href.slice('../assets/'.length)}`,
+      cache,
+      signal,
+    )
     if (css != null) next = next.replace(match[0], `<style>\n${css}\n</style>`)
   }
 
   const scriptMatches = Array.from(next.matchAll(SCRIPT_RE))
   for (const match of scriptMatches) {
-    const js = await readSessionFile(sessionId, `${SPEC_DIR}/assets/${match[3]}`, cache)
+    const js = await readSessionFile(sessionId, `${SPEC_DIR}/assets/${match[3]}`, cache, signal)
     if (js != null) next = next.replace(match[0], `<script>\n${escapeScriptBody(js)}\n</script>`)
   }
 
@@ -93,7 +103,7 @@ async function hydrateHtmlAssets(
   for (const match of assetRefs) {
     const filename = match[2]
     if (!filename.toLowerCase().endsWith('.svg')) continue
-    const svg = await readSessionFile(sessionId, `${SPEC_DIR}/assets/${filename}`, cache)
+    const svg = await readSessionFile(sessionId, `${SPEC_DIR}/assets/${filename}`, cache, signal)
     if (svg != null) next = next.replace(match[0], `${match[1]}${svgDataUri(svg)}${match[1]}`)
   }
 
@@ -102,10 +112,16 @@ async function hydrateHtmlAssets(
 
 // 从会话工作区读取 product-spec/spec.json（若已生成），并把每屏独立的 html 文件内容拉回来填入。
 // 所有后端请求都走带 bearer token 的 apiFetchResponse（不能用裸 fetch，否则会丢 token）。
-export async function loadSpecFromSession(sessionId: string): Promise<ProductSpec | null> {
+export async function loadSpecFromSession(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<ProductSpec | null> {
   try {
     const sid = encodeURIComponent(sessionId)
-    const res = await apiFetchResponse(`/api/sessions/${sid}/files/${SPEC_PATH}`, { expectOk: false })
+    const res = await apiFetchResponse(`/api/sessions/${sid}/files/${SPEC_PATH}`, {
+      expectOk: false,
+      signal,
+    })
     if (!res.ok) return null
     const json = JSON.parse(await res.text()) as unknown
     const spec = normalizeSpec(json)
@@ -117,10 +133,15 @@ export async function loadSpecFromSession(sessionId: string): Promise<ProductSpe
         if (!s.file || s.html) return
         const r = await apiFetchResponse(`/api/sessions/${sid}/files/${SPEC_DIR}/${s.file}`, {
           expectOk: false,
+          signal,
         }).catch(() => null)
-        if (r?.ok) s.html = await hydrateHtmlAssets(sid, await r.text(), assetCache)
+        if (r?.ok) s.html = await hydrateHtmlAssets(sid, await r.text(), assetCache, signal)
       }),
     )
+    // 屏幕/资源请求的 catch 会把中止当成“内容缺失”返回，导致这里拿到的是一个
+    // 非空但残缺的 spec。中止后必须整体判为失败轮返回 null，否则调用方会把残缺
+    // 快照当成一次成功更新去渲染、甚至判为稳定（issue #2151 review）。
+    if (signal?.aborted) return null
     return spec
   } catch {
     return null

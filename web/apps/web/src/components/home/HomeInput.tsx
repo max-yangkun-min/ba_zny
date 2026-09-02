@@ -703,6 +703,40 @@ export function HomeInput({
       .run()
   }, [editor, kbParam, knowledgeBases, knowledgeBasesLoading, refetchKnowledgeBases])
 
+  // `?skill=<id>` 预填：技能页点"去使用"跳过来，开门就摆好「/技能名」药丸。
+  // 展示名和 local 从 URL 带过来（列表页已经有，再发请求反而拿不到远程技能的
+  // display_name）。药丸必须插在位置 0——发送时只认开头的技能药丸。
+  // 同样必须放在「受控 value 同步」effect 之后，理由同上面 ?kb=。
+  const skillParam = new URLSearchParams(search).get("skill")
+  const skillPrefillStateRef = useRef<{ param: string; done: boolean } | null>(null)
+  useEffect(() => {
+    if (!editor || !skillParam) return
+    if (skillPrefillStateRef.current?.param !== skillParam) {
+      skillPrefillStateRef.current = { param: skillParam, done: false }
+    }
+    const state = skillPrefillStateRef.current
+    if (state.done) return
+    state.done = true
+    const params = new URLSearchParams(search)
+    editor
+      .chain()
+      .insertContentAt(0, [
+        {
+          type: "skillMention",
+          attrs: {
+            skillId: skillParam,
+            displayName: params.get("skill_name") || skillParam,
+            description: "",
+            local: params.get("local") === "1",
+            installed: true,
+          },
+        },
+        { type: "text", text: " " },
+      ])
+      .focus("end")
+      .run()
+  }, [editor, skillParam, search])
+
   // ASR 语音输入
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)

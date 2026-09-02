@@ -480,21 +480,30 @@ class ChatOrchestrator:
         """取消并等聊天任务真正结束——会话删除必须等到它落地,否则一个正要
         起工作流的 chat 会在资源清理之后才把工作流跑起来。"""
         task = self._running_tasks.get(session_id)
+        compaction = self._compaction_tasks.get(session_id)
         self.stop(session_id)
         if task is not None:
             while not task.done():
                 with contextlib.suppress(asyncio.CancelledError):
                     await asyncio.wait({task})
+        if compaction is not None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await compaction.task
 
     async def stop_all_and_wait(self) -> None:
         """Cancel every chat owned by this process and wait for terminal state writes."""
-        tasks = list(self._running_tasks.items())
-        if not tasks:
+        chat_tasks = list(self._running_tasks.items())
+        compaction_tasks = list(self._compaction_tasks.items())
+        if not chat_tasks and not compaction_tasks:
             return
-        for session_id, _task in tasks:
+        for session_id, _task in chat_tasks:
             self.stop(session_id)
+        for session_id, _state in compaction_tasks:
+            cancel_compaction_task(session_id, self._compaction_tasks)
         await asyncio.gather(
-            *(task for _session_id, task in tasks), return_exceptions=True
+            *(task for _session_id, task in chat_tasks),
+            *(state.task for _session_id, state in compaction_tasks),
+            return_exceptions=True,
         )
 
     def cleanup_session(self, session_id: str) -> None:
@@ -513,6 +522,7 @@ class ChatOrchestrator:
         session_id: str,
         *,
         event_handler: EventHandler | None = None,
+        wait: bool = True,
     ) -> Any:
         if session_id in self._file_checkpoint_operations:
             raise ManualCompactionConflictError("会话正在执行回溯，请等待操作完成")
@@ -536,6 +546,7 @@ class ChatOrchestrator:
             running_tasks=self._running_tasks,
             compaction_tasks=self._compaction_tasks,
             event_handler=event_handler or self._event_handler,
+            wait=wait,
         )
 
     def _build_tracker_llm(

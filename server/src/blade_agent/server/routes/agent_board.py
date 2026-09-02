@@ -114,6 +114,7 @@ from ..deps import (
     get_session_runtime_index,
     get_socketio_server,
     get_user_db,
+    get_registry_pat_for_user,
     validate_model_selection,
 )
 
@@ -359,6 +360,10 @@ async def _start_project_bootstrap(
     git_url: str = "",
     template_name: str = "",
     original_requirement: str = "",
+    initial_mode: str = "executing",
+    knowledge_base_ids: list[int] | None = None,
+    reasoning_level: str | None = None,
+    registry_token: str | None = None,
 ) -> str:
     selected_runtime = runtime or await default_project_runtime(user_id)
 
@@ -396,6 +401,10 @@ async def _start_project_bootstrap(
         git_url=git_url,
         template_name=template_name,
         original_requirement=original_requirement,
+        initial_mode=initial_mode,
+        knowledge_base_ids=knowledge_base_ids or [],
+        reasoning_level=reasoning_level,
+        registry_token=registry_token,
     )
 
 
@@ -680,6 +689,9 @@ class CreateProjectRequest(BaseModel):
     member_user_ids: list[str] = []  # 创建时邀请的协作成员（不含创建者本人）
     template_name: str = ""
     original_requirement: str = ""
+    initial_mode: str = "executing"
+    knowledge_base_ids: list[int] = []
+    reasoning_level: str = ""
 
 
 class CreateProjectFromSessionRequest(BaseModel):
@@ -930,9 +942,14 @@ async def create_project(
             member_user_ids=_parse_member_ids_form(form.get("member_user_ids")),
             template_name=str(form.get("template_name") or ""),
             original_requirement=str(form.get("original_requirement") or ""),
+            initial_mode=str(form.get("initial_mode") or "executing"),
+            knowledge_base_ids=[int(v) for v in form.getlist("knowledge_base_ids") if isinstance(v, str) and v.isdigit()],
+            reasoning_level=str(form.get("reasoning_level") or ""),
         )
     else:
         req = CreateProjectRequest.model_validate(await request.json())
+    if req.initial_mode not in {"planning", "executing"}:
+        raise HTTPException(422, "initial_mode 必须是 planning 或 executing")
     selected_model = None
     if req.model.strip():
         try:
@@ -1006,7 +1023,7 @@ async def create_project(
     try:
         project = store.create(
             user_id=user_id,
-            name=UNNAMED_TITLE,
+            name="",
             description=req.description,
             workspace_path=workspace_path,
             create_mode=req.create_mode,
@@ -1149,6 +1166,10 @@ async def create_project(
             ),
             template_name=req.template_name,
             original_requirement=req.original_requirement,
+            initial_mode=req.initial_mode,
+            knowledge_base_ids=req.knowledge_base_ids,
+            reasoning_level=req.reasoning_level or None,
+            registry_token=get_registry_pat_for_user(user_id, bearer_token=current_auth.token),
         )
     except Exception as exc:
         store.delete_for_user(project.id, user_id)
@@ -1232,7 +1253,12 @@ async def _notify_workspace_change(session_id: str, data: dict[str, object]) -> 
     )
     await sio.emit(
         "session:updated",
-        {"session_id": session_id, "workspace_path": str(data["to"])},
+        {
+            "session_id": session_id,
+            "workspace_path": str(data["to"]),
+            "project_id": data.get("project_id"),
+            "project_name": data.get("project_name", ""),
+        },
         room=session_id,
     )
     runtime_binding = get_session_runtime_index().get(session_id)
@@ -1352,7 +1378,7 @@ async def create_project_from_session(
         pending_members = await resolve_member_ids(
             store.list_pending_members(req.session_id), auth_user
         )
-        project_name = req.name.strip() or session.intent.strip() or UNNAMED_TITLE
+        project_name = req.name.strip() or session.intent.strip()
         project = store.create(
             user_id=user_id,
             name=project_name,
@@ -1439,7 +1465,7 @@ async def _create_imported_project(
     try:
         project = store.create(
             user_id=user_id,
-            name=UNNAMED_TITLE,
+            name="",
             description=description,
             workspace_path=workspace_path,
             create_mode="local",

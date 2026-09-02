@@ -761,6 +761,13 @@ export class AgentSocket {
       acknowledgeTurnEvents(acknowledge)
       const sessionId = this._resolveSessionId(data)
       if (!sessionId || !data.events?.length) return
+      if (data.events.some((event) =>
+        event.type === "compaction:end" ||
+        event.type === "compaction:error" ||
+        event.type === "compaction:abort"
+      )) {
+        useChatStore.getState().setCompactionPending(sessionId, false)
+      }
       const isReconnectReplay =
         data.replayed === true && this.reconnectingSessions.has(sessionId)
       markStartedRuns(sessionId, data.events)
@@ -2091,7 +2098,11 @@ export class AgentSocket {
             reject(err)
             return
           }
-          resolve(response ?? {})
+          const result = response ?? {}
+          if (result.status !== "accepted") {
+            useChatStore.getState().setCompactionPending(sessionId, false)
+          }
+          resolve(result)
         },
       )
     })
@@ -2120,7 +2131,6 @@ export class AgentSocket {
             reject(err)
             return
           }
-          useChatStore.getState().setCompactionPending(sessionId, false)
           resolve(response ?? {})
         },
       )

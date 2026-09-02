@@ -131,6 +131,8 @@ async function loadRuntimeConfig(baseUrl: string) {
       publicSharingEnabled,
       memoryEnabled,
       checkpointsEnabled,
+      navTabs,
+      hubEnabled,
     } = await client.json<{
       sentryDsn?: string
       sentryEnvironment?: string
@@ -139,6 +141,8 @@ async function loadRuntimeConfig(baseUrl: string) {
       publicSharingEnabled?: boolean
       memoryEnabled?: boolean
       checkpointsEnabled?: boolean
+      navTabs?: Array<{ id: string; visible?: boolean; name?: string; icon?: string }>
+      hubEnabled?: boolean
     }>("GET", `${baseUrl.replace(/\/$/, "")}/api/config`)
     if (generation !== runtimeConfigGeneration) return
     if (sentryDsn) {
@@ -156,6 +160,8 @@ async function loadRuntimeConfig(baseUrl: string) {
       publicSharingEnabled: !!publicSharingEnabled,
       memoryEnabled: !!memoryEnabled,
       checkpointsEnabled: !!checkpointsEnabled,
+      navTabs: Array.isArray(navTabs) ? navTabs : [],
+      hubEnabled: !!hubEnabled,
     })
   } catch {
     // 配置加载失败不影响主流程

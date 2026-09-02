@@ -63,7 +63,7 @@ def build_project_initial_message(
             "请先查看工作区中的现有代码，并在此基础上继续开发。",
         ]
     else:
-        parts = [description or project.name.strip()]
+        parts = [original_requirement or description or project.name.strip()]
     if not template_name and origin != ProjectBootstrapOrigin.NEW and description:
         parts.append(description)
     if formatted_uploads:

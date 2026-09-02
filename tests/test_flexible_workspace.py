@@ -643,6 +643,13 @@ async def test_cli_project_creation_streams_workspace_change_projection(
         }
     ]
     assert all(name != "system:notification" for name, _payload, _room in emitted)
+    updated = next(payload for name, payload, _room in emitted if name == "session:updated")
+    assert updated == {
+        "session_id": "s1",
+        "workspace_path": "/root/projects/portal",
+        "project_id": 7,
+        "project_name": "Portal",
+    }
 
 
 @pytest.mark.asyncio
@@ -2594,7 +2601,7 @@ def test_local_and_git_import_create_project_with_first_session(
         },
     )
     assert local_response.status_code == 200, local_response.text
-    assert local_response.json()["name"] == "未命名"
+    assert local_response.json()["name"] == ""
     assert local_response.json()["initialization_session_id"] == "import-session-1"
     assert local_response.json()["workspace_path"] == "/root/projects/existing"
     assert bootstrap_calls[0]["origin"] == ProjectBootstrapOrigin.LOCAL
@@ -2632,7 +2639,7 @@ def test_local_and_git_import_create_project_with_first_session(
         },
     )
     assert git_response.status_code == 200, git_response.text
-    assert git_response.json()["name"] == "未命名"
+    assert git_response.json()["name"] == ""
     assert git_response.json()["initialization_session_id"] == "import-session-2"
     assert git_response.json()["workspace_path"] == "/root/imports/source-repo"
     assert (git_parent / "source-repo" / ".git").is_dir()

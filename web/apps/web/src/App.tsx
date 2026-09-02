@@ -103,6 +103,18 @@ const ScheduledTasksPage = lazyNamed(
   () => import("./pages/ScheduledTasksPage"),
   "ScheduledTasksPage",
 )
+const KnowledgeBasesPage = lazyNamed(
+  () => import("./pages/KnowledgeBasesPage"),
+  "KnowledgeBasesPage",
+)
+const SkillsCatalogPage = lazyNamed(
+  () => import("./pages/SkillsCatalogPage"),
+  "SkillsCatalogPage",
+)
+const ProjectsCatalogPage = lazyNamed(
+  () => import("./pages/ProjectsCatalogPage"),
+  "ProjectsCatalogPage",
+)
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
 const isSharePath = location.pathname.startsWith("/share/")
@@ -234,9 +246,9 @@ function MainApp() {
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />
       <Route path="/projects/new" component={AppDevPage} />
-      {/* BH 模板是单段 slug，PR #228（两段式用户空间分享）已关闭不会合入，
-          见 server/.../routes/app_dev_templates.py 模块文档字符串 */}
-      <Route path="/projects/templates/:slug" component={AppDevPage} />
+      {/* 模板 id 是 BH 下发的不透明键（当前形如 owner/slug），路由只做转运，
+          形状真值与验证方法见 server/.../routes/app_dev_templates.py 模块文档字符串 */}
+      <Route path="/projects/templates/:owner/:slug" component={AppDevPage} />
       <Route path="/projects/templates" component={AppDevPage} />
       <Route path="/projects/list" component={AppDevPage} />
       <Route path="/projects" component={AppDevPage} />
@@ -282,6 +294,9 @@ function MainApp() {
       <Route path="/history/:sessionId" component={HistoryPage} />
       <Route path="/solutions" component={SolutionsPage} />
       <Route path="/scheduled" component={ScheduledTasksPage} />
+      <Route path="/knowledge" component={KnowledgeBasesPage} />
+      <Route path="/skills" component={SkillsCatalogPage} />
+      <Route path="/my-projects" component={ProjectsCatalogPage} />
       <Route path="/debug/:sessionId" component={DebugLogPage} />
       {/* 「电脑镜像」独立窗口：从 RightPanel 标签页里"拿出来"单独开一个浏览器
           窗口/标签页，可以拖到另一块显示器全屏看，不受聊天侧边栏宽度限制——

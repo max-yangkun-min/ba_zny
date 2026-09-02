@@ -11,5 +11,7 @@ export const KnowledgeBase = type({
   "visibility?": "'private' | 'shared' | 'public' | string",
   "owner_user_id?": "string | number | null",
   "doc_count?": "number | null",
+  // bh CollectionOut 一直返回的字段，之前前端没消费所以没声明：已完成索引的文档数。
+  "ready_count?": "number | null",
 })
 export type KnowledgeBase = typeof KnowledgeBase.infer

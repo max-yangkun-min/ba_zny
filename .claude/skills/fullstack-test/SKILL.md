@@ -295,3 +295,20 @@ Mock 模式下点登出会跳转到 `localhost:19000/logout`（不存在）。�
 | 30030 | Gitea |
 | 21000-21008 | 沙盒端口 |
 | 25001-25010 | 部署应用端口 |
+
+
+## 哨兵断言:软件工厂模板封面(BA↔BH 形状契约)
+
+模板路由形状(BA 转发 BH 的 /api/software-factory)历史上翻车四次(#1716/#1829/#1952/#1993),
+每次表现都是封面全量 404 且无任何报错。全家桶起好、完成上文的 mock 登录(cookie 在
+/tmp/ba-cookie.txt)之后必须跑:
+
+```bash
+# 1. 模板列表第一条的 id 和 cover(id 是 BH 下发的路由键,原样使用,不要拆解)
+curl -s -b /tmp/ba-cookie.txt "http://localhost:8020/api/app-dev/templates?limit=1"   | python3 -c 'import json,sys; t=json.load(sys.stdin)["items"][0]; print(t["id"], t["cover"])'
+# 2. 用上面输出的 <id> <cover> 原样拼素材 URL,必须 200:
+curl -s -b /tmp/ba-cookie.txt -o /dev/null -w "%{http_code}\n"   "http://localhost:8020/api/app-dev/templates/<id>/media/<cover>"
+```
+
+404 即 BA/BH 形状不一致,按 tests/test_app_dev_templates.py 里
+test_media_route_forwards_template_id_verbatim_to_hub 的注释排查。
