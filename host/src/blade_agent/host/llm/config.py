@@ -384,34 +384,13 @@ class EngineConfig(BaseSettings):
         description=(
             "浏览器镜像开启时给沙盒应用的 seccomp 设置（security_opt: seccomp=<值>）。"
             "空串=用 daemon 默认。默认 unconfined 是老 Docker+新内核代际错配下的必要绕行，"
-            "根治办法是升级宿主 Docker≥23 后改为正规 profile 路径。"
+            "根治办法是升级宿主 Docker≥23 后改为正规 profile 路径。安全边界配置，保留可配置，"
+            "不能像登录态持久化那类产品偏好一样直接固定默认值——已经收紧过 seccomp 的部署"
+            "升级后不能被静默改回 unconfined。"
         ),
         validation_alias=AliasChoices(
             "BLADE_SANDBOX_BROWSER_SECCOMP",
             "sandbox_browser_seccomp",
-        ),
-    )
-    sandbox_browser_persist_profile: bool = Field(
-        default=False,
-        description=(
-            "浏览器登录态持久化：开启后沙盒内 Chrome profile 指向用户持久家目录"
-            "（~/.blade/browser-profile），持久沙盒跨会话/重建保留登录态，受 TTL 硬上限约束。"
-            "默认关闭（临时 profile，容器销毁即丢）。"
-        ),
-        validation_alias=AliasChoices(
-            "BLADE_SANDBOX_BROWSER_PERSIST_PROFILE",
-            "sandbox_browser_persist_profile",
-        ),
-    )
-    sandbox_browser_profile_ttl: str = Field(
-        default="168h",
-        description=(
-            "持久 profile 有效期（Go duration 格式，如 168h）。从首次创建时刻起算的硬上限，"
-            "超龄整目录清除重建——登录态第二天在、明年不在。0 或空 = 永不过期（不推荐）。"
-        ),
-        validation_alias=AliasChoices(
-            "BLADE_SANDBOX_BROWSER_PROFILE_TTL",
-            "sandbox_browser_profile_ttl",
         ),
     )
     memory_config_path: str = Field(

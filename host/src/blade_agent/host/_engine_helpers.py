@@ -147,12 +147,6 @@ def build_sandbox_config(
         pids_limit=limits.pids_limit,
         cpu_limit_max_cores=limits.cpu_limit_max_cores,
         browser_seccomp=getattr(host_config, "sandbox_browser_seccomp", "unconfined"),
-        browser_persist_profile=getattr(
-            host_config, "sandbox_browser_persist_profile", False
-        ),
-        browser_profile_ttl=getattr(
-            host_config, "sandbox_browser_profile_ttl", "168h"
-        ),
     )
 
 
