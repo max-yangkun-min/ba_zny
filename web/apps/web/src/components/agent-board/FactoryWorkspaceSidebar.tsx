@@ -5,6 +5,7 @@ import {
   useSessionStore,
 } from "@/agent"
 import { IconButton } from "@/components/common/IconButton"
+import { setPanelResizeDragging } from "@/components/layout/ResizeHandle"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import { cn } from "@/lib/utils"
@@ -332,6 +333,16 @@ function FactoryWorkspaceSidebarImpl({
     mainListExpandOverride.get(projectId) ?? projectId === currentProject?.id
   const [sidebarWidth, setSidebarWidth] = useState(readFactorySidebarWidth)
   const [sidebarResizing, setSidebarResizing] = useState(false)
+  // 拖拽中途被卸载（路由切走）时兜底释放全站遮罩计数，否则整个页面再也点不动
+  // （同 ResizeHandle.tsx 的 releaseIfDragging）。用 ref 读最新值、依赖数组留空：
+  // 放进依赖的话每次正常松手都会让 cleanup 多减一次。
+  const sidebarResizingRef = useRef(sidebarResizing)
+  sidebarResizingRef.current = sidebarResizing
+  useEffect(() => {
+    return () => {
+      if (sidebarResizingRef.current) setPanelResizeDragging(false)
+    }
+  }, [])
   const resizeStartRef = useRef({
     pointerX: 0,
     width: FACTORY_SIDEBAR_DEFAULT_WIDTH,
@@ -368,6 +379,8 @@ function FactoryWorkspaceSidebarImpl({
     }
     event.currentTarget.setPointerCapture(event.pointerId)
     setSidebarResizing(true)
+    // 手写把手不经过 ResizeHandle.tsx，要自己成对调用，接入全站拖拽遮罩（app.css）。
+    setPanelResizeDragging(true)
   }
 
   function handleResizePointerMove(event: import("react").PointerEvent<HTMLDivElement>) {
@@ -385,6 +398,7 @@ function FactoryWorkspaceSidebarImpl({
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
     setSidebarResizing(false)
+    setPanelResizeDragging(false)
     // 收回折叠态时把展开宽度还原成拖动前的值：跨过阈值之前的那几帧
     // 已经把它一路钳到了下限 240，不还原的话下次展开就丢了用户调好的宽度。
     if (draggingCollapsedRef.current) {
@@ -843,11 +857,13 @@ function FactoryWorkspaceSidebarImpl({
           // CSS 在 app.css 的 resize-line-edge 规则旁边），不影响实际拖拽——
           // data-active 走的是独立判断，真按住拖的时候这个属性管不到它。
           data-suppress-hover-line={peekOverlayVisible ? "true" : undefined}
-          // z-50：收起态悬浮展开时，同一屏幕区域会盖着悬浮覆盖层（z-40）——
-          // 覆盖层自己没有把手（见上面 isHoverPeekOverlay 分支的说明），但它
-          // 比这条真实把手宽得多，不提高层级的话覆盖层会整个盖住这条窄边，
-          // 鼠标再也点不到它，没法手动拖开折叠的侧栏。
-          className="resize-line-edge absolute -right-1 top-0 z-50 h-full w-2 cursor-[ew-resize] border-0 bg-transparent outline-none"
+          // 悬浮展开时压到悬浮覆盖层（z-40）之下，覆盖层内容优先能被点到；
+          // 代价是折叠态不能靠拖拽展开，只能双击或点展开按钮。之前固定 z-50
+          // 高于覆盖层，悬浮层里贴着这条窄边的内容会被误点成把手（用户反馈）。
+          className={cn(
+            "resize-line-edge absolute -right-1 top-0 h-full w-2 cursor-[ew-resize] border-0 bg-transparent outline-none",
+            peekOverlayVisible ? "z-30" : "z-50",
+          )}
           style={{ cursor: "ew-resize" }}
           title={collapsed ? "拖动展开侧栏" : "拖动调整侧栏宽度，双击恢复默认"}
         />

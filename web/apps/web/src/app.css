@@ -767,15 +767,42 @@ select:not(:disabled) {
      之上（收窄边缘之外的位置），静止 hover 出的这条高亮线会凭空贯穿一整块
      连续的宽面板，很突兀——压掉这个被动划过时的视觉提示，两个 `:not()`
      分别排除库自己上报的拖拽态和手写把手的拖拽态，保证真按住拖的时候不
-     受影响，照常显示。 */
-  .resize-line[data-suppress-hover-line="true"]:hover:not(
-      [data-resize-handle-state="drag"]
+     受影响，照常显示。
+     库的把手不能靠 `:hover` 判断：react-resizable-panels 的命中区是线两侧
+     各 5px，指针落在这个带子里但没压到 1px 线本身时，状态已经是 hover、线
+     已经亮了，`:hover` 却不匹配——划过悬浮层必经这条带子，线照样贯穿面板
+     （真实踩过）。所以只要 suppress 打开、又不在拖拽/键盘聚焦，一律压掉。
+     手写把手的命中区就是它自己 8px 宽的元素，`:hover` 够用。 */
+  .resize-line[data-suppress-hover-line="true"]:not(
+      [data-resize-handle-state="drag"],
+      :focus-visible
     )::after,
   .resize-line-edge[data-suppress-hover-line="true"]:hover:not(
       [data-active="true"]
     )::after {
     opacity: 0;
   }
+}
+
+/* 拖拽任意 resize handle 期间（ResizeHandle.tsx 的 setPanelResizeDragging 打的
+   标记）铺一层铺满视口的透明遮罩吃掉所有指针事件：鼠标划过的 iframe、悬浮
+   展开热区、列表项都不会被命中。iframe 那条是 react-resizable-panels 的已知
+   边界情况（库源码 "Edge case (see #340)"：在 iframe 上松手，pointerup 不冒泡
+   到父文档，把手永远卡在拖拽态）；其它元素则是划过就意外触发 hover/展开。
+
+   两个不能动的点：
+   - 必须挂在 body::before，不能是 html::before。伪元素上的指针事件派发给宿主
+     元素，而库的 pointermove 监听器挂在 document.body 上——挂 html 的话事件
+     路径 window→document→html 不经过 body，遮罩一出现库就收不到任何移动，
+     面板拖不动（真实踩过）。
+   - z-index 要高过全站已知最高的 z-[9999]（调试用悬浮球）。 */
+html[data-panel-resize-active] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 999999;
+  pointer-events: auto;
+  cursor: grabbing;
 }
 
 ::-webkit-scrollbar-track {

@@ -10,6 +10,7 @@ import {
   type UpdateRuntimeProvider,
   type UpdateRuntimeModelService,
 } from "@/agent"
+import { setPanelResizeDragging } from "@/components/layout/ResizeHandle"
 import * as AlertDialog from "@radix-ui/react-alert-dialog"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -329,6 +330,8 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
     document.body.style.cursor = "ew-resize"
     document.body.style.userSelect = "none"
     setResizingPanel(panel)
+    // 手写把手不经过 ResizeHandle.tsx，要自己成对调用，接入全站拖拽遮罩（app.css）。
+    setPanelResizeDragging(true)
 
     const handlePointerMove = (pointerEvent: PointerEvent) => {
       setPanelWidth(panel, startWidth + (pointerEvent.clientX - startX) * direction)
@@ -341,6 +344,7 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
       document.body.style.userSelect = previousUserSelect
       setResizingPanel(null)
       panelResizeCleanupRef.current = null
+      setPanelResizeDragging(false)
     }
     panelResizeCleanupRef.current = cleanup
     window.addEventListener("pointermove", handlePointerMove)

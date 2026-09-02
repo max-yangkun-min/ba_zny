@@ -1,6 +1,7 @@
 import { GripVertical, X } from "lucide-react"
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ResourceBase } from "@/agent"
+import { setPanelResizeDragging } from "@/components/layout/ResizeHandle"
 
 type DetailPanelResource = ResourceBase & {
   type?: string
@@ -78,14 +79,12 @@ export function DetailPanel({
     dragging.current = false
     window.removeEventListener("pointermove", handlePointerMove)
     window.removeEventListener("pointerup", stopDragging)
+    window.removeEventListener("pointercancel", stopDragging)
+    setPanelResizeDragging(false)
   }, [handlePointerMove])
 
-  useEffect(() => {
-    return () => {
-      window.removeEventListener("pointermove", handlePointerMove)
-      window.removeEventListener("pointerup", stopDragging)
-    }
-  }, [handlePointerMove, stopDragging])
+  // 拖拽中途卸载也要走 stopDragging：除了解绑监听器，还得释放全站拖拽遮罩计数。
+  useEffect(() => stopDragging, [stopDragging])
 
   const startDragging = useCallback(
     (event: { clientY: number }) => {
@@ -94,6 +93,11 @@ export function DetailPanel({
       startHeight.current = height
       window.addEventListener("pointermove", handlePointerMove)
       window.addEventListener("pointerup", stopDragging)
+      // 触屏/触控笔被系统手势打断时只发 pointercancel，收不到 pointerup；
+      // 不接的话遮罩计数会一直挂着，整个页面点不动。
+      window.addEventListener("pointercancel", stopDragging)
+      // 手写把手不经过 ResizeHandle.tsx，要自己成对调用，接入全站拖拽遮罩（app.css）。
+      setPanelResizeDragging(true)
     },
     [height, handlePointerMove, stopDragging],
   )

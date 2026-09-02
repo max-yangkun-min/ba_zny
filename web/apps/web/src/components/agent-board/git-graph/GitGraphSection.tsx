@@ -2,6 +2,7 @@
 // 点击版本懒加载文件清单，再点文件懒加载单文件 diff；恢复版本走会话指令预填。
 
 import { apiFetchResponse } from "@/agent"
+import { setPanelResizeDragging } from "@/components/layout/ResizeHandle"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { ArrowLeft, Loader2, Undo2, X } from "lucide-react"
@@ -420,6 +421,8 @@ export function GitGraphSection({
     // 两侧的标题和提交说明会一路被刷成选中态
     event.preventDefault()
     setResizing(true)
+    // 手写把手不经过 ResizeHandle.tsx，要自己成对调用，接入全站拖拽遮罩（app.css）。
+    setPanelResizeDragging(true)
     const onMove = (moveEvent: PointerEvent) => {
       const rect = container.getBoundingClientRect()
       if (rect.width <= 0) return
@@ -433,6 +436,7 @@ export function GitGraphSection({
       window.removeEventListener("pointercancel", stop)
       stopResizeRef.current = null
       setResizing(false)
+      setPanelResizeDragging(false)
     }
     const onUp = (upEvent: PointerEvent) => {
       const rect = container.getBoundingClientRect()
