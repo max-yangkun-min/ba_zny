@@ -541,7 +541,7 @@ def test_resolve_newest_local_sandbox_image_scans_semver_for_latest_tag() -> Non
 
 
 @pytest.mark.asyncio
-async def test_disconnect_closes_docker_client_without_stopping_containers(
+async def test_disconnect_keeps_shared_docker_client_without_stopping_containers(
     tmp_path: Path,
 ) -> None:
     provider = DockerSandboxProvider(
@@ -556,8 +556,8 @@ async def test_disconnect_closes_docker_client_without_stopping_containers(
 
     await provider.disconnect()
 
-    assert fake_client.closed is True
-    assert provider._docker_client is None
+    assert fake_client.closed is False
+    assert provider._docker_client is fake_client
     assert provider._containers["default"] is fake_container
     assert fake_container.removed is False
 

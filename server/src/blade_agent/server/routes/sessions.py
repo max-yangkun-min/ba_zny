@@ -996,6 +996,15 @@ async def create_session(
     body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
+    async def _create_off_loop(*args: Any, **kwargs: Any) -> Any:
+        """Finish a worker-thread create even if request cancellation arrives."""
+        task = asyncio.create_task(asyncio.to_thread(engine.create_session, *args, **kwargs))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Cancelling to_thread leaves its worker running. Await it before cleanup so
+            # staged solutions are not released while the worker still uses them.
+            return await asyncio.shield(task)
     staged_solution: Solution | None = None
     try:
         default_resolver = getattr(engine, "resolve_default_model", None)
@@ -1153,7 +1162,7 @@ async def create_session(
                         blade_home=workspace_path,
                     )
 
-                session_id = engine.create_session(
+                session_id = await _create_off_loop(
                     body.intent,
                     **create_kwargs,
                     session_id=session_id,
@@ -1214,7 +1223,7 @@ async def create_session(
                 raise HTTPException(502, f"daemon 初始化会话失败: {exc}") from exc
         else:
             await engine.ensure_user_home_async(user_id)
-            session_id = engine.create_session(body.intent, **create_kwargs)
+            session_id = await _create_off_loop(body.intent, **create_kwargs)
             try:
                 get_session_runtime_index().bind(
                     session_id=session_id,
@@ -1436,32 +1445,34 @@ async def stop_session_rest(
 
 
 @router.get("/{session_id}")
-def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
-    engine = get_engine()
-    session = _get_readable_session(engine, session_id, user_id)
-    detail = _session_to_dict(session, user_id, include_env=True)
-    detail["solution"] = _session_solution_subset(engine, session, user_id)
-    # v2：单个 session detail 带上主 skill 快照，供 ship-attack 页面渲染骨架使用
-    detail["primary_skill_snapshot"] = (
-        engine.session_manager.read_primary_skill_snapshot(
+async def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
+    # Session detail performs filesystem reads (snapshots/preview metadata). Keep all
+    # synchronous work off the event-loop so a slow disk cannot stall other sessions.
+    def _read_detail() -> dict[str, Any]:
+        engine = get_engine()
+        session = _get_readable_session(engine, session_id, user_id)
+        detail = _session_to_dict(session, user_id, include_env=True)
+        detail["solution"] = _session_solution_subset(engine, session, user_id)
+        detail["primary_skill_snapshot"] = engine.session_manager.read_primary_skill_snapshot(
             session_id,
         )
-    )
-    if detail["viewer_role"] == "owner":
-        detail["session_setup"] = engine.session_manager.read_session_setup_snapshot(
-            session_id
-        )
-    else:
-        detail["session_setup"] = None
-    if session.solution_id == "app-dev":
-        detail["preview_url"] = _registered_app_dev_preview_url(
-            session_id, session.user_id
-        )
-    elif detail["viewer_role"] == "owner":
-        detail["preview_url"] = engine.session_manager.read_preview_url(session_id)
-    else:
-        detail["preview_url"] = None
-    return detail
+        if detail["viewer_role"] == "owner":
+            detail["session_setup"] = engine.session_manager.read_session_setup_snapshot(
+                session_id
+            )
+        else:
+            detail["session_setup"] = None
+        if session.solution_id == "app-dev":
+            detail["preview_url"] = _registered_app_dev_preview_url(
+                session_id, session.user_id
+            )
+        elif detail["viewer_role"] == "owner":
+            detail["preview_url"] = engine.session_manager.read_preview_url(session_id)
+        else:
+            detail["preview_url"] = None
+        return detail
+
+    return await asyncio.to_thread(_read_detail)
 
 
 @router.get("/{session_id}/ports")

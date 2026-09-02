@@ -289,7 +289,7 @@ class SessionIndex:
                 )
             )
             s.commit()
-        return SessionInfo(
+        info = SessionInfo(
             id=session_id,
             intent=intent,
             status=SessionStatus.CREATED,
@@ -314,6 +314,7 @@ class SessionIndex:
             ba_version=_clean_optional(ba_version),
             sandbox_version=_clean_optional(sandbox_version),
         )
+        return info
 
     def update_session_env(
         self, session_id: str, session_env: dict[str, str]
@@ -632,11 +633,11 @@ class SessionIndex:
     def run_select(self, stmt: sa.Select[Any]) -> list[Any]:
         """受控查询入口，供包内 ``_session_search.py`` 等兄弟模块复用连接/锁，
         取代直接摸 ``_conn``/``_lock`` 私有句柄（ORM 化前的旧模式）。"""
-        with self._lock, self._sessionmaker() as s:
+        with self._sessionmaker() as s:
             return list(s.execute(stmt).all())
 
     def get(self, session_id: str) -> SessionInfo | None:
-        with self._lock, self._sessionmaker() as s:
+        with self._sessionmaker() as s:
             row = s.execute(
                 sa.select(*_SELECT_COLUMNS).where(SessionRow.id == session_id)
             ).first()
@@ -736,7 +737,7 @@ class SessionIndex:
         )
         if limit is not None:
             stmt = stmt.limit(limit).offset(offset)
-        with self._lock, self._sessionmaker() as s:
+        with self._sessionmaker() as s:
             rows = s.execute(stmt).all()
         return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
 
@@ -752,7 +753,7 @@ class SessionIndex:
         stmt = sa.select(sa.func.count()).select_from(SessionRow)
         if conditions:
             stmt = stmt.where(sa.and_(*conditions))
-        with self._lock, self._sessionmaker() as s:
+        with self._sessionmaker() as s:
             value = s.execute(stmt).scalar_one()
         return int(value)
 
@@ -769,7 +770,7 @@ class SessionIndex:
         )
 
     def list_resumable(self) -> list[SessionInfo]:
-        with self._lock, self._sessionmaker() as s:
+        with self._sessionmaker() as s:
             rows = s.execute(
                 sa.select(*_SELECT_COLUMNS)
                 .where(
@@ -782,7 +783,7 @@ class SessionIndex:
         return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
 
     def list_active_persistent(self, user_id: str) -> list[SessionInfo]:
-        with self._lock, self._sessionmaker() as s:
+        with self._sessionmaker() as s:
             rows = s.execute(
                 sa.select(*_SELECT_COLUMNS)
                 .where(

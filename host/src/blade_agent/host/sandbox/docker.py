@@ -9,6 +9,7 @@ import os
 import tarfile
 import tempfile
 import time  # noqa: F401 - compatibility surface for tests monkeypatching docker.time
+import threading
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -82,6 +83,9 @@ from .docker_runtime import (
 )
 from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
 from ..skills.builtin_source import builtin_skills_root
+
+_PROCESS_DOCKER_CLIENT: Any = None
+_PROCESS_DOCKER_CLIENT_LOCK = threading.Lock()
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -346,6 +350,8 @@ class DockerSandboxProvider(
         self._max_bg_output_lines: int = 500
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._docker_client: Any = None
+        self._docker_info_cache: tuple[float, Mapping[str, Any] | None] | None = None
+        self._health_cache: dict[str, tuple[float, bool]] = {}
         self._cached_agents_md: str | None = None
         self._agents_md_lock = asyncio.Lock()
         self._agents_md_missing = False
@@ -401,6 +407,7 @@ class DockerSandboxProvider(
     # ------------------------------------------------------------------
 
     def _get_client(self) -> Any:
+        global _PROCESS_DOCKER_CLIENT
         if self._docker_client is None:
             try:
                 import docker
@@ -410,10 +417,13 @@ class DockerSandboxProvider(
                     "Blade Agent 需要 docker 包。请安装: pip install blade-agent-host[sandbox]"
                 ) from exc
 
-            try:
-                self._docker_client = instrument_docker_client(docker.from_env())
-            except docker.errors.DockerException as exc:
-                raise SandboxCommError(f"无法连接 Docker daemon: {exc}") from exc
+            with _PROCESS_DOCKER_CLIENT_LOCK:
+                if _PROCESS_DOCKER_CLIENT is None:
+                    try:
+                        _PROCESS_DOCKER_CLIENT = instrument_docker_client(docker.from_env())
+                    except docker.errors.DockerException as exc:
+                        raise SandboxCommError(f"无法连接 Docker daemon: {exc}") from exc
+                self._docker_client = _PROCESS_DOCKER_CLIENT
         return self._docker_client
 
     # ------------------------------------------------------------------
@@ -491,22 +501,11 @@ class DockerSandboxProvider(
                     )
         finally:
             await self._close_daemon_clients()
-            if self._docker_client is not None:
-                try:
-                    await _to_thread(self._docker_client.close)
-                except Exception:
-                    pass
-                self._docker_client = None
+            # Docker client is process-shared; do not close it per provider.
 
     async def disconnect(self) -> None:
-        """Close the Docker client without stopping or removing containers."""
+        """Release provider resources without closing the process-shared client."""
         await self._close_daemon_clients()
-        if self._docker_client is None:
-            return
-        try:
-            await _to_thread(self._docker_client.close)
-        finally:
-            self._docker_client = None
 
     # ------------------------------------------------------------------
     # 容器生命周期
@@ -1104,8 +1103,13 @@ class DockerSandboxProvider(
         info 是一次阻塞 HTTP 调用，放线程里跑，且每次创建容器只读一次——沙盒创建本来就
         发生在事件循环上，多一次同步调用就多卡整个后端一次。
         """
+        cached = self._docker_info_cache
+        if cached is not None and time.monotonic() - cached[0] < 60:
+            return cached[1]
         try:
-            return await _to_thread(client.info)
+            value = await _to_thread(client.info)
+            self._docker_info_cache = (time.monotonic(), value)
+            return value
         except Exception:
             logger.warning("无法读取 Docker info，跳过按宿主能力设置的资源限制")
             return None
@@ -1177,22 +1181,32 @@ class DockerSandboxProvider(
         """
         import docker.errors
 
+        key = str(getattr(container, "id", None) or getattr(container, "short_id", ""))
+        cached = self._health_cache.get(key)
+        if cached is not None and time.monotonic() - cached[0] < 2:
+            return cached[1]
+
         try:
             await asyncio.wait_for(_to_thread(container.reload), timeout=10)
-            return container.status == "running"
+            result = container.status == "running"
+            self._health_cache[key] = (time.monotonic(), result)
+            return result
         except docker.errors.NotFound:
+            self._health_cache[key] = (time.monotonic(), False)
             return False
         except asyncio.TimeoutError:
             logger.warning(
                 "reload 容器 %s 超时 (10s)，保守保持旧容器",
                 container.short_id,
             )
+            self._health_cache[key] = (time.monotonic(), True)
             return True
         except Exception:
             logger.debug(
                 "reload 容器 %s 瞬态失败，保守保持旧容器",
                 container.short_id,
             )
+            self._health_cache[key] = (time.monotonic(), True)
             return True
 
     def _sandbox_error(self, message: str) -> SandboxError:
