@@ -22,6 +22,10 @@ dependencies = [
     "sentry-sdk[fastapi]>=2.0.0",
     "docker>=7.0.0",
     "python-on-whales>=0.70.0",
+    # 部署流程的 Dockerfile FROM/COPY--from/RUN--mount=from 校验用它解析
+    # Dockerfile（续行、# escape=/# syntax= parser directive、ARG 替换与
+    # 作用域都交给这个成熟库处理，不再手写正则复刻 Docker 语法规范）。
+    "dockerfile-parse>=2.0.1",
     "sqlalchemy>=2.0",
     "alembic>=1.13",
     # PG 驱动(同步)。server store 是同步调用,psycopg v3 即可;SQLite 仍是默认。

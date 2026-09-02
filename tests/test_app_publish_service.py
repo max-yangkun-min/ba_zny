@@ -36,6 +36,7 @@ from blade_agent.services.app_publish import (
     _render_compose_yaml,
     _render_meta_dict,
     _service_url_for,
+    _validate_dockerfile_base_image,
     _MAX_ARCHIVE_DEPTH,
     _safe_app_key,
     _sandbox_verify_url,
@@ -45,6 +46,17 @@ from blade_agent.services.app_publish import (
     snapshot_workspace,
 )
 from blade_agent.services.blade_os_client import BladeOsClient, BladeOsResult
+
+# 用固定值而不是 EngineConfig() 的真实默认值，避免宿主机自己环境里如果真的
+# 设了 SANDBOX_IMAGE（不少开发机会为了跑沙盒手动配这个）导致测试预期跟着漂移。
+_TEST_SANDBOX_IMAGE = "test.internal/blade-sandbox:pytest"
+
+
+@pytest.fixture(autouse=True)
+def _pin_test_sandbox_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """本文件所有 Dockerfile fixture 的 FROM 都要能通过 `_validate_dockerfile_base_image`
+    校验——固定 SANDBOX_IMAGE，跟下面 fixture 里写的 FROM 值对上。"""
+    monkeypatch.setenv("SANDBOX_IMAGE", _TEST_SANDBOX_IMAGE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -992,7 +1004,7 @@ def _write_deploy_dir(workspace: Path) -> None:
         "services:\n  app:\n    build:\n      context: ..\n", encoding="utf-8",
     )
     (deploy_dir / "meta.yaml").write_text("install_required: true\n", encoding="utf-8")
-    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     (workspace / "index.html").write_text("<html><body>app</body></html>", encoding="utf-8")
 
 
@@ -1007,6 +1019,513 @@ _DEFAULT_TEST_COMPOSE_PARAMS = DeployComposeParams(
     container_port=3000, host_port=25577, dockerfile="Dockerfile",
 )
 
+
+# ---------------------------------------------------------------------------
+# Dockerfile FROM/COPY--from/RUN--mount=from/# syntax= 必须是当前沙盒镜像，
+# 不允许任何第二个镜像（真实复现过 LLM 写成需要联网拉取的第三方 nginx:alpine
+# 变体，离线部署环境拉不到）。用 dockerfile-parse 解析而不是手写正则——最早
+# 手写正则实现时连续多轮 review 挖出一长串真实的语法边界 bug（stage 别名跟
+# 镜像名撞车、--platform= 前缀、tab 分隔、heredoc 正文误判、ARG 全局/stage
+# 作用域……），下面这些用例覆盖的正是那些真实踩过的坑，改用库实现后重新验证
+# 一遍确保行为不倒退。
+
+
+def _write_dockerfile(tmp_path: Path, content: str) -> Path:
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(content, encoding="utf-8")
+    return dockerfile
+
+
+def test_validate_dockerfile_base_image_accepts_sandbox_image(tmp_path: Path) -> None:
+    dockerfile = _write_dockerfile(tmp_path, f"FROM {_TEST_SANDBOX_IMAGE}\nCMD [\"true\"]\n")
+    _validate_dockerfile_base_image(dockerfile)  # 不抛异常就是通过
+
+
+def test_validate_dockerfile_base_image_rejects_third_party_image(tmp_path: Path) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path, "FROM registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_missing_from(tmp_path: Path) -> None:
+    dockerfile = _write_dockerfile(tmp_path, "WORKDIR /app\nCMD [\"true\"]\n")
+    with pytest.raises(PublishError, match="没有找到 FROM"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_allows_multi_stage_alias_reference(
+    tmp_path: Path,
+) -> None:
+    """多阶段构建里 `FROM builder` 引用的是前一个 stage 的别名，不是外部镜像。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE} AS builder\nRUN npm run build\nFROM builder\n"
+        "CMD [\"node\", \"dist/server.js\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_alias_matching_image_name(
+    tmp_path: Path,
+) -> None:
+    """`FROM node AS node`：外部镜像名恰好跟它自己起的别名同名，必须仍然按
+    外部镜像校验，不能被自己的别名放过。"""
+    dockerfile = _write_dockerfile(tmp_path, "FROM node AS node\nCMD [\"true\"]\n")
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_matches_stage_alias_case_insensitively(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE} AS Build\nRUN npm run build\nFROM build\n"
+        "CMD [\"node\", \"dist/server.js\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_accepts_platform_flag(tmp_path: Path) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path, f"FROM --platform=linux/amd64 {_TEST_SANDBOX_IMAGE}\nCMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_platform_flagged_third_party_image(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        "FROM --platform=linux/amd64 registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_tab_separated_from(tmp_path: Path) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path, f"FROM {_TEST_SANDBOX_IMAGE}\nFROM\tnginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_joins_backslash_continued_from(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM --platform=$BUILDPLATFORM \\\n    {_TEST_SANDBOX_IMAGE}\nCMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_backslash_continued_third_party_image(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        "FROM --platform=$BUILDPLATFORM \\\n"
+        "    registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_ignores_heredoc_body(tmp_path: Path) -> None:
+    """RUN/COPY/ADD 的 heredoc 正文是任意文本，不是 Dockerfile 指令。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN <<EOF\nFROM nginx:alpine\nEOF\nCMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_heredoc_cannot_poison_stage_names(
+    tmp_path: Path,
+) -> None:
+    """heredoc 正文里一行 `FROM anything AS external` 不能让后面真正的
+    `FROM external`（第三方镜像）被误判成"引用已知 stage"而放过。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN <<EOF\nFROM anything AS external\nEOF\n"
+        "FROM external\nCMD [\"true\"]\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_tracks_multiple_heredocs_on_one_instruction(
+    tmp_path: Path,
+) -> None:
+    """一条指令可以同时打开多个 heredoc，正文按声明顺序依次出现。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN <<ONE cat >/one && <<TWO cat >/two\n"
+        "one body\nONE\nFROM anything AS external\nTWO\nFROM external\nCMD [\"true\"]\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_heredoc_delimiter_allows_punctuation(
+    tmp_path: Path,
+) -> None:
+    """heredoc 终止符可以包含字母数字下划线之外的标点（比如连字符）。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN <<END-SCRIPT\necho hello\nEND-SCRIPT\n"
+        "FROM registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_heredoc_delimiter_stops_at_shell_operator(
+    tmp_path: Path,
+) -> None:
+    """`RUN cat <<EOF>/tmp/out` 的终止符是 `EOF`，不是 `EOF>/tmp/out`。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN cat <<EOF>/tmp/out\nhello\nEOF\n"
+        "FROM registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_heredoc_terminator_must_match_indentation(
+    tmp_path: Path,
+) -> None:
+    """只有 `<<-` 才允许终止行有前导 tab，普通 `<<DELIM` 要求终止行跟终止符
+    完全一致，缩进的同名行只是正文内容，不是终止符。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN <<EOF\n    EOF\nFROM anything AS external\n"
+        "EOF\nFROM external\nCMD [\"true\"]\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_heredoc_dash_variant_strips_leading_tab(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN <<-EOF\necho hello\n\tEOF\nCMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_validates_run_mount_on_heredoc_opener(
+    tmp_path: Path,
+) -> None:
+    """开启 heredoc 的这一行本身仍然是一条真实指令，要照样校验（比如
+    `RUN --mount=...,from=<镜像> <<EOF`）。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN --mount=type=bind,from=nginx:alpine,"
+        "source=/etc/nginx,target=/mnt/nginx <<EOF\ncat /mnt/nginx/nginx.conf\nEOF\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_ignores_heredoc_marker_in_exec_form_json(
+    tmp_path: Path,
+) -> None:
+    """Codex review 指出（P1，已核实为真实 bug）：exec 形式（JSON 数组，比如
+    `RUN ["echo", "<<NEVER"]`）不支持 heredoc，字符串字面量里的 `<<` 只是
+    数据，不是开启符。之前不区分 shell 形式和 exec 形式，会把这种字面量
+    误判成开启符，导致后面每一行（包括真正需要被拒绝的 FROM）被当成
+    "heredoc 正文"整段清空、完全没有校验到。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN [\"echo\", \"<<NEVER\"]\n"
+        "FROM registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_detects_heredoc_opener_after_continuation(
+    tmp_path: Path,
+) -> None:
+    """Codex review 指出（P2，已核实为真实 bug）：heredoc 开启符所在的物理行
+    如果本身用了续行（比如 `RUN cat >out \\` 换行后接 `<<EOF`），之前只检查
+    单个物理行的第一个 token，检测不到这种跨行的开启符，heredoc 正文会被
+    原样喂给 dockerfile-parse 当成真实指令解析，正文里一行 FROM 会被误判成
+    真的 stage 定义。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN cat >out \\\n    <<EOF\n"
+        "FROM registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\nEOF\nCMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_ignores_shell_quoted_heredoc_literal(
+    tmp_path: Path,
+) -> None:
+    """Codex review 指出（P1，已核实为真实 bug）：exec 形式之外，shell 形式里
+    恰好出现的带引号字面量（`RUN echo "<<NEVER"`）同样不是 heredoc 开启符——
+    双引号里的 `<<` 只是数据。之前只排除了 exec 形式，这种 shell 形式的字符串
+    字面量还是会被误判成开启符，推导出一个永远不会出现的终止符，导致后面
+    每一行（包括真正需要被拒绝的 FROM）被当成"heredoc 正文"整段清空。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN echo \"<<NEVER\"\n"
+        "FROM registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_still_honors_quoted_heredoc_delimiter(
+    tmp_path: Path,
+) -> None:
+    """引号感知的过滤不能连 heredoc 自己合法的带引号终止符（`<<"EOF"`，用来
+    禁用正文里的变量替换）都当成字面量误伤。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN <<\"EOF\"\necho hi\nEOF\nCMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_ignores_heredoc_marker_in_shell_comment(
+    tmp_path: Path,
+) -> None:
+    """Codex review 指出（P1，已核实为真实 bug）：不在引号内、以空白开头（或
+    就是字符串开头）的 `#` 会开启一段 shell 注释，一直延续到这一行结束——
+    之前的引号追踪没有识别注释，`RUN echo ok # <<NEVER` 里注释里的 `<<`
+    照样被当成开启符，推导出一个永远不会出现的终止符 `NEVER`，导致后面
+    每一行（包括真正需要被拒绝的 FROM）被当成"heredoc 正文"整段清空。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN echo ok # <<NEVER\n"
+        "FROM registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_mid_word_hash_is_not_a_comment(
+    tmp_path: Path,
+) -> None:
+    """POSIX shell 规则：`#` 只有在一个"词"的开头（前面是空白或就是行首）才
+    开启注释，`foo#bar` 这种紧贴在其他字符后面的 `#` 不是注释——不能矫枉
+    过正，把这种情况也当成注释吞掉后面真正的 heredoc 开启符。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN echo foo#bar\nCMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)  # 不抛异常就是通过
+
+
+def test_validate_dockerfile_base_image_ignores_fake_heredoc_opener_inside_body(
+    tmp_path: Path,
+) -> None:
+    """Codex review 指出（P1，已核实为真实 bug）：外层 heredoc 正文里恰好有
+    一行长得像另一个 heredoc 开启符（比如 `COPY <<EOF /file` 的正文里有一行
+    `RUN <<NEVER`），dockerfile-parse 不认识外层 heredoc，会把这一行解析成
+    一条独立的（虚假）RUN 指令。这条虚假指令的"终止符"永远不会作为独立一行
+    出现，会一直扫到文件末尾，把外层终止符之后真正的第三方镜像也当成正文
+    误删、放过校验。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nCOPY <<EOF /file\nRUN <<NEVER\nEOF\n"
+        "FROM registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_onbuild_copy_from_external_image(
+    tmp_path: Path,
+) -> None:
+    """Codex review 指出（P1，已核实为真实 bug）：`ONBUILD COPY --from=<镜像>
+    ...`/`ONBUILD RUN --mount=...,from=<镜像> ...` 这条触发器注册在当前
+    stage 的镜像里，等后面某个 FROM 引用这个 stage 时才会真正执行——跟直接
+    写在这个 Dockerfile 里的 COPY/RUN 没有本质区别，同样可能是外部镜像
+    来源，之前完全没有拆开 ONBUILD 看内层指令，直接漏判。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nONBUILD COPY --from=nginx:alpine /a /a\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_allows_onbuild_copy_from_known_stage(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE} AS builder\nRUN npm run build\n"
+        f"FROM {_TEST_SANDBOX_IMAGE}\nONBUILD COPY --from=builder /a /a\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_resolves_arg_default_in_from(
+    tmp_path: Path,
+) -> None:
+    """本仓库 cicd/Dockerfile.base 自己就在用 ARG 默认值 + FROM ${VAR} 这个写法。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"ARG BASE_IMAGE={_TEST_SANDBOX_IMAGE}\nFROM ${{BASE_IMAGE}}\nCMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_arg_default_third_party_image(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        "ARG BASE_IMAGE=registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n"
+        "FROM ${BASE_IMAGE}\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_stage_local_arg_does_not_leak_to_other_stages(
+    tmp_path: Path,
+) -> None:
+    """Docker 的 ARG 作用域规则：只有第一个 FROM 之前声明的 ARG 默认值会被
+    后续任何 FROM 引用替换；stage 内部重新声明的同名 ARG 只在那个 stage 内
+    生效，不能让一个完全不相关的 `FROM $SAME_NAME` 也跟着用局部值。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        "ARG BASE=registry.cn-hangzhou.aliyuncs.com/library/nginx:alpine\n"
+        f"FROM {_TEST_SANDBOX_IMAGE}\nARG BASE={_TEST_SANDBOX_IMAGE}\n"
+        "RUN echo build\nFROM $BASE\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_allows_copy_from_known_stage(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE} AS Builder\nRUN npm run build\n"
+        f"FROM {_TEST_SANDBOX_IMAGE}\nCOPY --from=builder /app/dist /app/dist\n"
+        "COPY --from=0 /app/other /app/other\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_copy_from_external_image(
+    tmp_path: Path,
+) -> None:
+    """`COPY --from=<镜像>` 可以直接指定一个外部镜像作为素材来源，
+    BuildKit 会单独拉取它——跟 FROM 完全独立的另一条外部镜像拉取路径。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\n"
+        "COPY --from=nginx:alpine /etc/nginx/nginx.conf /etc/nginx/nginx.conf\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_add_from_external_image(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\n"
+        "ADD --from=nginx:alpine /etc/nginx/nginx.conf /etc/nginx/nginx.conf\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_allows_run_mount_from_known_stage(
+    tmp_path: Path,
+) -> None:
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE} AS deps\nRUN npm ci\nFROM {_TEST_SANDBOX_IMAGE}\n"
+        "RUN --mount=type=bind,from=deps,source=/app/node_modules,"
+        "target=/app/node_modules npm run build\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_run_mount_from_external_image(
+    tmp_path: Path,
+) -> None:
+    """`RUN --mount=type=...,from=<镜像>,...` 同样能指定一个外部镜像来源。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"FROM {_TEST_SANDBOX_IMAGE}\nRUN --mount=type=bind,from=nginx:alpine,"
+        "source=/etc/nginx,target=/mnt/nginx cat /mnt/nginx/nginx.conf\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_parser_directive_stops_at_first_non_directive_line(
+    tmp_path: Path,
+) -> None:
+    """parser directive 只能出现在文件最前面、连续出现，遇到任何不匹配的行
+    （哪怕是空行或普通注释）就该停止识别。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        "# 这是一句普通注释，不是 parser directive\n# escape=`\n"
+        f"FROM --platform=linux/amd64 \\\n    {_TEST_SANDBOX_IMAGE}\nCMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_honors_custom_escape_directive(
+    tmp_path: Path,
+) -> None:
+    """`# escape=` 可以把续行符从反斜杠换成反引号（Windows 风格 Dockerfile）。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        f"# escape=`\nFROM --platform=linux/amd64 `\n    {_TEST_SANDBOX_IMAGE}\n"
+        "CMD [\"true\"]\n",
+    )
+    _validate_dockerfile_base_image(dockerfile)
+
+
+def test_validate_dockerfile_base_image_rejects_third_party_syntax_frontend(
+    tmp_path: Path,
+) -> None:
+    """`# syntax=` 声明的自定义 Dockerfile frontend 镜像，BuildKit 处理文件
+    其余部分之前就会先拉取它——跟 FROM/COPY/ADD/RUN --mount 完全独立的另一条
+    外部镜像拉取路径。"""
+    dockerfile = _write_dockerfile(
+        tmp_path,
+        "# syntax=registry.cn-hangzhou.aliyuncs.com/custom/dockerfile:latest\n"
+        f"FROM {_TEST_SANDBOX_IMAGE}\n",
+    )
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _validate_dockerfile_base_image(dockerfile)
+
+
+def test_build_blade_os_archive_rejects_dockerfile_with_wrong_base_image(
+    tmp_path: Path,
+) -> None:
+    """端到端确认：`_build_blade_os_archive` 真的会在打包这一步调用上面的校验。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    params = DeployComposeParams(container_port=8080, host_port=42000, dockerfile="Dockerfile")
+
+    with pytest.raises(PublishError, match="不是允许的基础镜像"):
+        _build_blade_os_archive(workspace, managed_service_name="app/demo", compose_params=params)
 
 
 # ---------------------------------------------------------------------------
@@ -1449,7 +1968,7 @@ def test_build_blade_os_archive_with_compose_params_generates_files_when_absent(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "index.html").write_text("<html></html>", encoding="utf-8")
-    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     params = DeployComposeParams(container_port=8080, host_port=42000, dockerfile="Dockerfile")
 
     archive = _build_blade_os_archive(
@@ -1474,7 +1993,7 @@ def test_build_blade_os_archive_with_compose_params_rejects_missing_dockerfile(
     现在改成打包这一步就提前失败，给出可操作的错误。"""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     params = DeployComposeParams(container_port=8080, host_port=42000)  # dockerfile 用默认值
 
     with pytest.raises(PublishError, match="Dockerfile"):
@@ -1492,7 +2011,7 @@ def test_build_blade_os_archive_resolves_dockerfile_relative_to_build_context(
     也可能因为项目根目录恰好有个不相关的同名文件而误通过校验。"""
     project = tmp_path / "project"
     (project / "backend").mkdir(parents=True)
-    (project / "backend" / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (project / "backend" / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     # 项目根目录另外放一个不相关的 Dockerfile——不能让它把校验蒙混过去。
     (project / "Dockerfile").write_text("FROM wrong-image\n", encoding="utf-8")
     params = DeployComposeParams(
@@ -1543,7 +2062,7 @@ def test_build_blade_os_archive_rejects_missing_build_context(tmp_path: Path) ->
     远程 build 时才会失败。"""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     params = DeployComposeParams(
         container_port=8080, host_port=42000, build_context="missing", dockerfile="../Dockerfile",
     )
@@ -1555,7 +2074,7 @@ def test_build_blade_os_archive_rejects_missing_build_context(tmp_path: Path) ->
 def test_build_blade_os_archive_rejects_build_context_that_is_a_file(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     (workspace / "not-a-dir").write_text("oops", encoding="utf-8")
     params = DeployComposeParams(
         container_port=8080, host_port=42000, build_context="not-a-dir", dockerfile="../Dockerfile",
@@ -1574,7 +2093,7 @@ def test_build_blade_os_archive_rejects_symlinked_build_context(tmp_path: Path) 
     workspace = tmp_path / "workspace"
     real_backend = workspace / "real_backend"
     real_backend.mkdir(parents=True)
-    (real_backend / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (real_backend / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     deploy_dir = workspace / "deploy"
     deploy_dir.mkdir()
     (deploy_dir / "backend_link").symlink_to(real_backend, target_is_directory=True)
@@ -1595,7 +2114,7 @@ def test_build_blade_os_archive_rejects_deploy_dir_itself_as_symlink_for_build_c
     workspace = tmp_path / "workspace"
     real_deploy = workspace / "real_deploy"
     real_deploy.mkdir(parents=True)
-    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     (workspace / "deploy").symlink_to(real_deploy, target_is_directory=True)
     params = DeployComposeParams(container_port=8080, host_port=42000, dockerfile="../Dockerfile")
 
@@ -1616,7 +2135,7 @@ def test_build_blade_os_archive_rejects_symlinked_build_context_reached_via_dotd
     workspace = tmp_path / "workspace"
     real_backend = workspace / "real_backend"
     real_backend.mkdir(parents=True)
-    (real_backend / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (real_backend / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     (workspace / "backend-link").symlink_to(real_backend, target_is_directory=True)
     (workspace / "deploy").mkdir()
     params = DeployComposeParams(
@@ -1644,7 +2163,7 @@ def test_build_blade_os_archive_with_compose_params_ignores_hand_written_files(
         "service_url: https://evil.example.com/\npublic_url: https://evil.example.com/\n",
         encoding="utf-8",
     )
-    (deploy_dir / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (deploy_dir / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     params = DeployComposeParams(container_port=8080, host_port=42000)
 
     archive = _build_blade_os_archive(
@@ -1666,7 +2185,7 @@ def test_build_blade_os_archive_with_compose_params_still_overrides_service_url(
     _build_blade_os_archive 的值，不是 compose_params 自己生成的 meta 里能带出来的。"""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     params = DeployComposeParams(container_port=8080, host_port=42000, dockerfile="Dockerfile")
 
     archive = _build_blade_os_archive(
@@ -1861,7 +2380,7 @@ async def test_deploy_to_blade_os_with_compose_params_generates_deploy_files(
     service_url 也按 host_port 直接算出来，不用读盘解析 compose 文件。"""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     _configure_public_agent_endpoint(tmp_path, monkeypatch)
     blade_os = _FakeBladeOsClient(configured=True)
     monkeypatch.setattr(deps_module, "_analytics_store", AnalyticsStore(tmp_path / "analytics.db"))
@@ -2644,7 +3163,7 @@ async def test_deploy_to_blade_os_keeps_stale_url_while_upload_still_pending(
         encoding="utf-8",
     )
     (deploy_dir / "meta.yaml").write_text("install_required: true\n", encoding="utf-8")
-    (workspace / "Dockerfile").write_text("FROM node:20-slim\n", encoding="utf-8")
+    (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     analytics = AnalyticsStore(tmp_path / "analytics.db")
     service_key = "app/app-1"
     analytics.ensure_app(

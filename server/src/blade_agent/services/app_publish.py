@@ -22,11 +22,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
+from dockerfile_parse import DockerfileParser
 
 from blade_agent.host import app_domain
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
 from blade_agent.host.deploy import DeployManager, DeployRecord
 from blade_agent.host.deploy.manager import DeployStatus
+from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.service_endpoints import public_service_url
 
 from .blade_os_client import BladeOsClient, BladeOsResult
@@ -789,6 +791,342 @@ def _service_url_update_kwargs(
     return {"service_url": None}
 
 
+# 只有这三个指令支持 heredoc（https://docs.docker.com/reference/dockerfile/#here-documents）。
+_HEREDOC_CAPABLE_INSTRUCTIONS = {"RUN", "COPY", "ADD"}
+
+
+def _unquoted_positions(text: str) -> set[int]:
+    """标出字符串里每个字符是否处于 shell 单/双引号之外、且不在 shell 注释里——
+    双引号里的反斜杠转义（``\\"``）按 shell 规则跳过被转义的引号本身，不当成
+    结束引号；不在引号内、以空白开头（或就是字符串开头）的一个 ``#`` 开始
+    shell 注释，注释一直延续到这一行结束，之后的字符都不算"真代码"。用来
+    区分"确实是 heredoc 开启符的 ``<<``"和以下两种只是碰巧出现 ``<<`` 的情况：
+    - 字符串字面量里的数据，比如 ``RUN echo "<<NEVER"``；
+    - shell 注释里的文本，比如 ``RUN echo ok # <<NEVER``——Codex review
+      指出的真实 bug：之前的引号追踪没有识别注释，注释里的 `<<` 照样被
+      当成开启符，推导出一个永远不会出现的终止符，导致后面每一行（包括
+      真正需要被拒绝的 FROM）被当成"heredoc 正文"整段清空。
+    """
+    positions: set[int] = set()
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or text[i - 1].isspace()):
+            break
+        positions.add(i)
+        if ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        i += 1
+    return positions
+
+
+def _dockerfile_heredoc_terminators(instruction_line: str) -> list[tuple[str, bool]]:
+    """按声明顺序取出一条指令里全部 heredoc 终止符，以及每个终止符是否允许
+    终止行带前导 tab（对应 ``<<-`` 的这个 ``-``；普通 ``<<DELIM`` 要求终止行
+    跟终止符完全一致，缩进的同名行只是正文内容，不是终止符）。终止符本身
+    可以带引号、可以包含字母数字下划线之外的标点，但不带引号时不能跨过
+    shell 的重定向/管道等操作符（比如 ``RUN cat <<EOF>/tmp/out`` 的终止符是
+    ``EOF`` 不是 ``EOF>/tmp/out``）。一条指令可以同时打开多个 heredoc（比如
+    ``RUN <<ONE cat >/one && <<TWO cat >/two``），正文按声明顺序依次出现。
+
+    只认"真正处于 shell 引号之外"的 ``<<``——Codex review 指出的真实 bug：
+    exec 形式（`` RUN ["echo", "<<NEVER"] ``）之外，shell 形式里恰好出现的
+    带引号字面量（``RUN echo "<<NEVER"``）同样不是 heredoc 开启符，之前只
+    排除了 exec 形式，这种 shell 形式的字符串字面量还是会被误判成开启符，
+    推导出一个永远不会出现的终止符，导致后面每一行（包括真正需要被拒绝的
+    FROM）被当成"heredoc 正文"整段清空。
+    """
+    unquoted = _unquoted_positions(instruction_line)
+    terminators = []
+    for match in re.finditer(
+        r"<<(-)?\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s<>|&;]+))", instruction_line
+    ):
+        if match.start() not in unquoted:
+            continue
+        dash, quoted_double, quoted_single, bare = match.groups()
+        terminators.append((quoted_double or quoted_single or bare, bool(dash)))
+    return terminators
+
+
+def _dockerfile_heredoc_ranges(text: str) -> list[tuple[int, int]]:
+    """找出 Dockerfile 里每一段 heredoc 正文覆盖的物理行范围（0-based，左闭
+    右开，含终止符那一行）。
+
+    用 ``dockerfile-parse`` 自己解析出的指令边界（``structure`` 的
+    ``startline``/``endline``/``value``）来定位 RUN/COPY/ADD 的开启行——这一遍
+    解析虽然会因为这个库不认识 heredoc 而把正文里的内容也解析成（错误的）
+    独立指令，但不影响这里：只用得上 RUN/COPY/ADD 各自的边界和 value，跟
+    紧接着解析出什么完全无关，续行拼接/`# escape=` 转义符这些交给库处理，
+    不用自己重新实现一遍。
+
+    三处真实 bug（Codex review 指出）：
+    - exec 形式（JSON 数组，比如 ``RUN ["echo", "<<NEVER"]``）不支持
+      heredoc，字符串字面量里的 ``<<`` 只是数据，不是开启符——之前不区分
+      shell 形式和 exec 形式，会把这种字面量误判成开启符，导致后面每一行
+      （包括真正需要被拒绝的 FROM）被当成"heredoc 正文"整段清空。shell
+      形式里带引号的字面量（``RUN echo "<<NEVER"``）是同一类问题，交给
+      ``_dockerfile_heredoc_terminators`` 内部的引号感知处理。
+    - 开启符所在的物理行如果本身用了续行（比如 ``RUN cat >out \\`` 换行后
+      接 ``<<EOF``），之前只检查单个物理行的第一个 token，检测不到这种
+      跨行的开启符，heredoc 正文会被原样喂给 dockerfile-parse 当成真实
+      指令解析。这里直接用 dockerfile-parse 已经拼好的 value 判断，两个
+      问题一起解决。
+    - 一个 heredoc 的正文里恰好有一行长得像另一个 heredoc 开启符（比如外层
+      ``COPY <<EOF /file`` 的正文里有一行 ``RUN <<NEVER``），dockerfile-parse
+      不认识外层 heredoc，会把这一行解析成一条独立的（虚假）RUN 指令。这条
+      虚假指令的"终止符"``NEVER`` 永远不会作为独立一行出现（它只是外层正文
+      的一部分），会一直扫到文件末尾，把外层终止符之后真正的指令（包括真正
+      需要被拒绝的 FROM）也当成正文误删。用 ``covered_until`` 跳过已经落在
+      前一个 heredoc 范围内的虚假指令，不让它们再产生新的范围。
+    """
+    dfp = DockerfileParser(fileobj=io.StringIO(text))
+    raw_lines = text.splitlines()
+    ranges: list[tuple[int, int]] = []
+    covered_until = 0
+    for entry in dfp.structure:
+        if entry["instruction"] not in _HEREDOC_CAPABLE_INSTRUCTIONS:
+            continue
+        if entry["startline"] < covered_until:
+            continue  # 落在前一个 heredoc 正文范围内，是 dockerfile-parse
+            # 因为不认识 heredoc 而误判出的虚假指令，不是真的开启符。
+        value = entry["value"] or ""
+        if value.lstrip().startswith("["):
+            continue  # exec 形式，<< 只是字符串数据，不是 heredoc 开启符
+        terminators = _dockerfile_heredoc_terminators(value)
+        if not terminators:
+            continue
+        i = entry["endline"] + 1
+        for delimiter, allow_tab_strip in terminators:
+            start = i
+            while i < len(raw_lines):
+                candidate = raw_lines[i].lstrip("\t") if allow_tab_strip else raw_lines[i]
+                if candidate == delimiter:
+                    i += 1
+                    break
+                i += 1
+            ranges.append((start, i))
+            covered_until = max(covered_until, i)
+    return ranges
+
+
+def _strip_dockerfile_heredocs(text: str) -> str:
+    """``dockerfile-parse`` 不理解 BuildKit 的 heredoc 语法
+    （https://docs.docker.com/reference/dockerfile/#here-documents），会把
+    正文里的每一行都当成独立的 Dockerfile 指令解析——正文里恰好有一行 FROM
+    会被当成真的 stage 定义。喂给 ``dockerfile-parse`` 权威解析之前先把
+    ``_dockerfile_heredoc_ranges`` 找到的 heredoc 正文替换成空行去掉（保留
+    行号对齐，方便报错定位），只留下开启这个 heredoc 的那一行指令本身
+    （比如 ``RUN --mount=...,from=<镜像> <<EOF`` 仍然要正常校验）——这也是
+    这一整块校验从手写正则改成用这个库的原因：Dockerfile 的完整语法
+    （续行、多种 parser directive、ARG 作用域规则……）远比看起来复杂，手写
+    正则复刻这些规则连续多轮 review 都还在挖出新的边界情况，heredoc 是
+    目前已知这个库唯一不支持、必须自己单独处理的部分。
+    """
+    raw_lines = text.splitlines()
+    for start, end in _dockerfile_heredoc_ranges(text):
+        for i in range(start, min(end, len(raw_lines))):
+            raw_lines[i] = ""
+    return "\n".join(raw_lines) + ("\n" if text.endswith("\n") else "")
+
+
+def _dockerfile_syntax_frontend(text: str) -> str | None:
+    """取出 ``# syntax=`` parser directive 声明的自定义 Dockerfile frontend
+    镜像——BuildKit 在处理文件其余部分之前就会先拉取它，是跟
+    FROM/COPY/ADD/RUN --mount 完全独立的另一条外部镜像拉取路径。
+    ``dockerfile-parse`` 只识别这个 directive 的"存在"（用来判断后面还能不能
+    出现 ``# escape=``），不对外暴露它的值，这里单独扫一遍。parser directive
+    只能出现在文件最前面、连续出现，任何一行不是已识别的 directive（哪怕只是
+    空行或一句普通注释）就立刻停止识别，不管后面隔多远又出现一行形似
+    directive 的注释都不算数。
+    """
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if re.match(r"^#\s*escape\s*=\s*(\\|`)\s*$", line, re.IGNORECASE):
+            continue
+        syntax_match = re.match(r"^#\s*syntax\s*=\s*(\S+)\s*$", line, re.IGNORECASE)
+        if syntax_match:
+            return syntax_match.group(1)
+        break
+    return None
+
+
+def _dockerfile_stage_alias(from_instruction_value: str) -> str | None:
+    """从 ``dockerfile-parse`` 给的 FROM 指令原始 value（未做 ARG 替换，可能
+    带 ``--platform=`` 前缀）里取出 ``AS <name>`` 声明的 stage 别名。"""
+    match = re.search(r"\bAS\s+(\S+)\s*$", from_instruction_value, re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def _substitute_dockerfile_args(value: str, arg_defaults: dict[str, str]) -> str:
+    """把 ``${NAME}``/``$NAME`` 替换成 ``ARG NAME=value`` 声明的默认值，
+    替换不到的原样保留（比如引用了没有默认值、只能靠 ``--build-arg`` 传入
+    的 ARG）。只给 ``COPY``/``ADD``/``RUN`` 用——``dockerfile-parse`` 已经
+    对 ``FROM`` 自己的 ARG 替换按 Docker 的作用域规则处理好了（见
+    ``DockerfileParser.parent_images``），不需要在这里重复实现。
+    """
+    return re.sub(
+        r"\$\{(\w+)\}|\$(\w+)",
+        lambda m: arg_defaults.get(m.group(1) or m.group(2), m.group(0)),
+        value,
+    )
+
+
+def _check_external_image_source(
+    reject: Any,
+    lineno: int,
+    directive: str,
+    raw_source: str,
+    arg_defaults: dict[str, str],
+    stage_names: set[str],
+    sandbox_image: str,
+) -> None:
+    """``COPY --from=``/``ADD --from=``/``RUN --mount=...,from=`` 共用的外部
+    镜像来源校验：引用同一个 Dockerfile 里已定义的 stage（按名字，不区分
+    大小写；或者按 0 起始的数字下标）不算外部镜像，其余必须精确等于沙盒
+    镜像。"""
+    source = _substitute_dockerfile_args(raw_source, arg_defaults)
+    if source.isdigit() or source.lower() in stage_names:
+        return
+    if source != sandbox_image:
+        reject(lineno, f"{directive}={source}")
+
+
+def _validate_dockerfile_base_image(dockerfile_path: Path) -> None:
+    """Dockerfile 里每一个真正会让 Blade OS 联网拉取的镜像来源——``FROM`` 的
+    基础镜像、``# syntax=`` 声明的 frontend 镜像、``COPY``/``ADD`` 的
+    ``--from=``，以及 ``RUN --mount=...,from=`` 的外部镜像来源（引用同一个
+    Dockerfile 里已定义的 stage 除外）——都必须精确等于当前会话沙盒同一个
+    镜像（``/api/deploy-to-os/sandbox-image`` 返回的那个值）。
+
+    真实复现过：LLM 偶尔跑偏，写出 ``FROM registry.cn-hangzhou.aliyuncs.com/
+    library/nginx:alpine`` 这类需要联网拉取的第三方镜像，离线部署环境的宿主机
+    上根本没有缓存，build 到这一步才失败。这台宿主机上确定缓存了的镜像只有
+    当前沙盒自己这一个（`docker ps` 能看到跑会话用的就是它），不支持任何
+    "看起来更小/更标准"的第二个镜像——deploy SKILL.md 原先"用户明确要求用
+    官方精简镜像可以例外"那条口子已经去掉：服务端没有信号能分辨"模型自己
+    选的"和"用户真这么要求的"，只能整体拒绝。sandbox_image 是按部署环境各自
+    配置的（`SANDBOX_IMAGE` 环境变量），不能写成任何写死的字符串比较。
+
+    用 ``dockerfile-parse`` 解析而不是手写正则复刻续行/heredoc/ARG 替换与
+    作用域/parser directive 这些 Dockerfile 语法规则——这条校验最早是手写
+    正则实现的，连续多轮 review 挖出一长串真实的语法边界 bug（`FROM node
+    AS node` 这种别名跟镜像名撞车、`--platform=` 前缀、tab 分隔、heredoc
+    正文误判、ARG 全局/stage 作用域……），意见数远超本仓库"超过 20 条就该
+    停下来重新审视架构"的阈值，改用这个库把这些真正复杂的部分交给经过
+    充分测试的实现处理，自己只保留库不支持的 heredoc 剥离和 `--from=`/
+    `--mount=from=` 这两个库本身也没有的语义。
+    """
+    text = dockerfile_path.read_text(encoding="utf-8", errors="replace")
+    sandbox_image = EngineConfig().sandbox_image
+
+    def reject(lineno: int, directive: str) -> None:
+        raise PublishError(
+            f"Dockerfile 第 {lineno} 行 `{directive}` 不是允许的基础镜像。"
+            f"当前只允许引用这个 Dockerfile 里已经定义好的 stage，或者 "
+            f"`{sandbox_image}`（跟 `blade app deploy sandbox-image` 返回的"
+            "一致）——不支持任何第二个镜像，离线部署环境的宿主机上缓存的只有"
+            "这一个，改成这个值后重新部署。"
+        )
+
+    syntax_frontend = _dockerfile_syntax_frontend(text)
+    if syntax_frontend and syntax_frontend != sandbox_image:
+        reject(1, f"# syntax={syntax_frontend}")
+
+    dfp = DockerfileParser(fileobj=io.StringIO(_strip_dockerfile_heredocs(text)))
+    parent_images = dfp.parent_images
+    from_index = 0
+    stage_names: set[str] = set()
+    arg_defaults: dict[str, str] = {}
+    found_from = False
+
+    for entry in dfp.structure:
+        instruction = entry["instruction"]
+        lineno = entry["startline"] + 1
+        value = entry["value"] or ""
+        if instruction == "ONBUILD":
+            # `ONBUILD COPY --from=<镜像> ...`/`ONBUILD RUN --mount=...,
+            # from=<镜像> ...`：这条触发器注册在当前 stage 的镜像里，等后面
+            # 某个 FROM 引用这个 stage 时才会真正执行——跟直接写在这个
+            # Dockerfile 里的 COPY/RUN 没有本质区别，同样可能是外部镜像
+            # 来源，之前完全没有拆开 ONBUILD 看内层指令，直接漏判。
+            inner = value.split(None, 1)
+            instruction = inner[0].upper() if inner else ""
+            value = inner[1] if len(inner) > 1 else ""
+        if instruction == "ARG":
+            # `ARG NAME=value` 声明的默认值——给 COPY/ADD/RUN 用；FROM 自己
+            # 的 ARG 替换与作用域已经由 dockerfile-parse 处理（见上面
+            # parent_images 的说明），不在这里重复。
+            arg_match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:=(\S*))?$", value)
+            if arg_match and arg_match.group(2) is not None:
+                arg_value = arg_match.group(2)
+                if (
+                    len(arg_value) >= 2
+                    and arg_value[0] == arg_value[-1]
+                    and arg_value[0] in "\"'"
+                ):
+                    arg_value = arg_value[1:-1]
+                arg_defaults[arg_match.group(1)] = arg_value
+            continue
+        if instruction in ("COPY", "ADD"):
+            # `COPY --from=<镜像>`/`ADD --from=<镜像>` 可以直接指定一个外部
+            # 镜像作为素材来源，BuildKit 会单独拉取它——这是跟 FROM 完全独立
+            # 的另一条外部镜像拉取路径。
+            from_match = re.search(r"--from=(\S+)", value)
+            if from_match:
+                _check_external_image_source(
+                    reject, lineno, f"{instruction} --from",
+                    from_match.group(1), arg_defaults, stage_names, sandbox_image,
+                )
+            continue
+        if instruction == "RUN":
+            # `RUN --mount=type=...,from=<镜像>,...` 同样可以指定一个外部
+            # 镜像作为挂载来源——一条 RUN 可以有多个 --mount，每个里面用
+            # 逗号分隔的 key=value 对，from= 是其中之一。
+            for mount_spec in re.findall(r"--mount=(\S+)", value):
+                from_match = re.search(r"(?:^|,)from=([^,]+)", mount_spec)
+                if from_match:
+                    _check_external_image_source(
+                        reject, lineno, "RUN --mount=...,from",
+                        from_match.group(1), arg_defaults, stage_names, sandbox_image,
+                    )
+            continue
+        if instruction != "FROM":
+            continue
+        found_from = True
+        # parent_images 跟 dfp.structure 里的 FROM 指令按出现顺序一一对应，
+        # 已经处理好 ARG 替换（按 Docker 的作用域规则：只认第一个 FROM 之前
+        # 声明的全局默认值）、--platform= 前缀剥离、AS 别名后缀剥离，只剩
+        # 镜像本身——不需要在这里重新实现这些规则。
+        image = parent_images[from_index]
+        from_index += 1
+        alias = _dockerfile_stage_alias(value)
+        if image.lower() not in stage_names:
+            if image != sandbox_image:
+                reject(lineno, f"FROM {value}")
+        if alias:
+            stage_names.add(alias.lower())
+    if not found_from:
+        raise PublishError(f"Dockerfile 里没有找到 FROM 指令：{dockerfile_path.name}")
+
+
 def _build_blade_os_archive(
     source_dir: Path,
     *,
@@ -923,6 +1261,7 @@ def _build_blade_os_archive(
         raise PublishError(
             f"dockerfile 路径经过了一个不会被打包的目录符号链接：{compose_params.dockerfile}",
         )
+    _validate_dockerfile_base_image(dockerfile_path)
     meta_written = False
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for path, relative in _iter_archive_entries(root, "", root=root):

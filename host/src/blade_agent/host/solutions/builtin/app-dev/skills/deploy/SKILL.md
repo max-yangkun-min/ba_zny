@@ -110,7 +110,10 @@ blade app deploy sandbox-image
 Node/Python 等常见运行时。Blade OS 和沙盒本来就共享同一台宿主机的 docker socket，这个
 镜像启动会话就必须已经缓存在本地，`FROM` 它不需要额外联网拉取，离线/内网隔离环境下
 也能正常构建——这是比 `FROM node:xx`/`FROM python:xx`(需要另外联网拉取、且离线环境
-完全不可控)更稳妥的默认选择。除非用户明确要求用官方精简镜像，否则都按这个来。
+完全不可控)更稳妥的默认选择。**`FROM` 必须精确等于这个返回值，不支持任何第二个
+镜像**——`blade app deploy up` 会硬校验这一点，写成别的镜像（哪怕是官方精简镜像、
+哪怕只是标签不一样）一律直接拒绝：离线部署环境的宿主机上确定缓存了的镜像只有当前
+沙盒自己这一个。
 
 **Node 项目不用重新装依赖，`node_modules` 直接跟着归档一起打包、Dockerfile 里直接
 `COPY` 复用，不要再写 `RUN npm ci`/`npm install`**：Dockerfile 现在 `FROM` 的是跟当前
@@ -150,20 +153,22 @@ CMD ["node", "dist/server.js"]
 （`npm run build` 用的是已经拷进来的 `node_modules` 里现成的构建工具，不需要额外
 `npm install`，也不需要联网。）
 
-Node（纯前端静态产物，构建后用 nginx 托管）：**直接在沙盒里把静态产物构建出来，
-Dockerfile 只管拷贝产物，不要在 Blade OS 那边重新装依赖、重新构建**——沙盒里本来就
-已经装好 Node、配好网络/镜像源，构建这一步在沙盒里跑最快；这样 Blade OS 那边的
-Dockerfile 完全不需要出现 `FROM node`，只依赖体积小、几乎所有环境都已缓存的
-`nginx:alpine`，彻底避开"每次重新部署都要在 Blade OS 里重新装一遍前端依赖"：
+Node（纯前端静态产物，构建后托管静态文件）：**直接在沙盒里把静态产物构建出来，
+Dockerfile 只管拷贝产物**——沙盒里本来就已经装好 Node、配好网络/镜像源，构建这一步
+在沙盒里跑最快。`FROM` 仍然必须是上面 `sandbox-image` 拿到的那个值，**不要换成
+`nginx:alpine` 这类"体积更小"的第二个镜像**——离线部署环境的宿主机上缓存的只有
+沙盒这一个，托管静态文件改用沙盒里已经装好的 Python：
 
 ```bash
 npm run build   # 在沙盒里执行，产出 dist/ 目录，把它一起打进部署归档
 ```
 
 ```dockerfile
-FROM nginx:alpine
-COPY dist/ /usr/share/nginx/html
-EXPOSE 80
+FROM <沙盒镜像>
+WORKDIR /app
+COPY dist/ .
+EXPOSE 8080
+CMD ["python3", "-m", "http.server", "8080", "--bind", "0.0.0.0"]
 ```
 
 这里的 `dist/` 就是要拷进镜像的东西，`.dockerignore` 不要把它排除掉，否则 `COPY`
