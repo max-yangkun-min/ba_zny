@@ -7,6 +7,7 @@ from typing import Any
 
 from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.runtime.types import LLMRequestConfig
+from blade_agent.host.knowledge_base import KnowledgePresearch
 from blade_agent.host.workspace_context import WorkspaceRuntimeContext  # noqa: F401
 
 
@@ -26,6 +27,10 @@ class ChatRequest:
     output_schema: dict[str, Any] | None = None
     submit_result_validator: Any | None = None
     compaction_ratio: float | None = None
+    # 用户 @ 了知识库时服务端预检索的结果；本轮会被注入成一次真实的 kb_search
+    # 工具调用记录（见 `orchestrator/kb_presearch.py`）。续跑（AskUser 作答）不
+    # 重发消息、也不重新预检索，这里就是 None，因此不会重复注入。
+    kb_presearch: KnowledgePresearch | None = None
 
 
 @dataclass(frozen=True, slots=True)

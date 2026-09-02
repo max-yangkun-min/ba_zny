@@ -114,6 +114,7 @@ from .headless_setup import (
     inject_submit_result_tool,
     make_no_tool_call_retry,
 )
+from .kb_presearch import inject_presearch_tool_call
 from .multimodal_policy import build_multimodal_policy_async
 from .open_step import open_step
 from .plan_progress import PlanProgressTracker
@@ -247,6 +248,7 @@ class ChatOrchestrator:
         connected_computers_resolver: Callable[[str], str | None] | None = None,
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         environment_context_commit: Callable[[str], None] | None = None,
+        kb_citation_range_allocator: Callable[[str, int], int] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
@@ -267,6 +269,10 @@ class ChatOrchestrator:
         self._environment_context_resolver = environment_context_resolver
         self._environment_context_commit = environment_context_commit
         self._environment_context_reset: Callable[[str], None] | None = None
+        # 预检索命中要用的起始引用编号（`EngineSkillMixin.allocate_kb_citation_range`）。
+        # 计数器在 `Engine._chat` 进入 `scoped_knowledge_bases` 时清零，预检索是本轮
+        # 第一次分配，因此拿到最靠前的编号段；模型后续自己调 kb_search 接着往下排。
+        self._kb_citation_range_allocator = kb_citation_range_allocator
 
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
@@ -1390,6 +1396,26 @@ class ChatOrchestrator:
                     )
                 except Exception:
                     pass
+
+            if request.kb_presearch is not None:
+                # 用户 @ 了知识库：把服务端已经做完的预检索补成一次真实的
+                # kb_search 工具调用记录。必须排在 chat:start 之后（前端要先建
+                # 起本轮）、进 agent loop 之前（模型这一轮就得看到检索结果），
+                # 而且编号计数器已在 `Engine._chat` 进入 kb 作用域时清零。
+                inject_presearch_tool_call(
+                    request.kb_presearch,
+                    session_id=request.session_id,
+                    llm_history=llm_history,
+                    persist_entry=_persist_shared_entry,
+                    allocate_citation_range=self._kb_citation_range_allocator,
+                    event_handler=handler,
+                    model=llm_config.model if llm_config is not None else None,
+                    context_window=(
+                        llm_config.context_window if llm_config is not None else 0
+                    ),
+                    tracing_provider=self._tracing_provider,
+                    chat_run_id=chat_run_id,
+                )
 
             lease_context = self._workspace_context(request.session_id)
             async with self._workspace_leases.hold_movable(

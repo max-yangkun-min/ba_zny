@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import time
 import weakref
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import socketio
 
@@ -49,7 +48,7 @@ from blade_agent.server.routes.app_cli import (
     write_app_context,
 )
 from blade_agent.server.routes._agent_board_bootstrap import rename_unnamed_project
-from blade_agent.server.knowledge_context import build_knowledge_turn_note
+from blade_agent.server.knowledge_context import run_knowledge_presearch
 from blade_agent.server.socket_schemas import ChatSend
 from blade_agent.server import socketio_handlers
 from blade_agent.server.socketio_handlers import (
@@ -1069,11 +1068,14 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     else:
                         message = f"{runtime_prefix}{message}"
                     chat_kwargs["display_message"] = display_message
+                chat_kwargs["kb_ids"] = kb_ids
                 if kb_ids and not has_resume_payload:
-                    # 用户 @ 了知识库：先用原话预检索，结果连同使用说明前置在消息前；
-                    # 用户看到的仍是原话（display_message）。
+                    # 用户 @ 了知识库：先用原话预检索。使用说明前置在消息前（用户
+                    # 看到的仍是原话 display_message），命中本身由 host 侧注入成一
+                    # 次真实的 kb_search 工具调用记录，所以这里不把正文再抄一遍。
+                    # 续跑（AskUser 作答）不重发消息也不重新预检索，因此不会重复注入。
                     kb_started = time.monotonic()
-                    kb_note = await build_knowledge_turn_note(
+                    kb_note, chat_kwargs["kb_presearch"] = await run_knowledge_presearch(
                         kb_ids=kb_ids,
                         message=display_message,
                         registry_token=chat_kwargs["registry_token"],
@@ -1110,25 +1112,15 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         store.set(session_id, cleaned_runtime_env)
                     else:
                         store.clear(session_id)
-                # 本轮 kb_search 的默认范围：新消息按 kb_ids 设置（空则清掉），
-                # 续跑（AskUser 作答）沿用上一条消息的范围。
-                scoped_kb = getattr(engine, "scoped_knowledge_bases", None)
-                kb_scope: contextlib.AbstractContextManager[None] = (
-                    cast(
-                        "contextlib.AbstractContextManager[None]",
-                        scoped_kb(session_id, kb_ids, resume=has_resume_payload),
-                    )
-                    if callable(scoped_kb)
-                    else contextlib.nullcontext()
-                )
+                # kb 作用域（含引用编号计数器清零）现在开在 `Engine._chat` 内部：
+                # 预检索注入要在计数器清零之后分配编号，作用域留在这里就晚了。
                 try:
-                    with kb_scope:
-                        await engine._chat(
-                            session_id,
-                            message,
-                            _operation_reserved=True,
-                            **chat_kwargs,
-                        )
+                    await engine._chat(
+                        session_id,
+                        message,
+                        _operation_reserved=True,
+                        **chat_kwargs,
+                    )
                 finally:
                     if store is not None:
                         store.clear(session_id)

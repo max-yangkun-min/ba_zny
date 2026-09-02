@@ -144,8 +144,12 @@ class _FakeEngine:
         output_schema: dict[str, Any] | None = None,
         display_message: object | None = None,
         client_request_id: str | None = None,
+        kb_ids: list[int] | None = None,
+        kb_presearch: object | None = None,
     ) -> None:
         del event_handler, registry_token, model_override
+        # kb 范围每轮都会传下来（空列表表示这一轮没 @ 知识库，要清掉记住的范围），
+        # 只有非空才记进断言用的调用记录，免得每条既有用例都要写一遍 kb_ids: []。
         self.call_order.append("chat")
         call: dict[str, object] = {
             "session_id": session_id,
@@ -163,6 +167,10 @@ class _FakeEngine:
             call["reasoning_level_override"] = reasoning_level_override
         if client_request_id is not None:
             call["client_request_id"] = client_request_id
+        if kb_ids:
+            call["kb_ids"] = kb_ids
+        if kb_presearch is not None:
+            call["kb_presearch"] = kb_presearch
         self.chat_calls.append(call)
 
     def _chat_operation(self, session_id: str):
@@ -1692,6 +1700,7 @@ async def test_headless_chat_end_result_matches_submit_result_history(
             model_override: str | None = None,
             headless: bool = False,
             output_schema: dict[str, Any] | None = None,
+            **_kb_kwargs: object,
         ) -> None:
             del message, askuser_answer, registry_token, model_override, output_schema
             assert headless is True
@@ -1921,6 +1930,7 @@ async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
             model_override: str | None = None,
             headless: bool = False,
             output_schema: dict[str, Any] | None = None,
+            **_kb_kwargs: object,
         ) -> None:
             del message, askuser_answer, registry_token, model_override, headless, output_schema
             llm = _FakeLLM(
@@ -3097,3 +3107,148 @@ async def test_subscribe_batch_rechecks_running_state_after_replay_slot_wait(
     assert result is not None
     assert replayed == ["session01"]
     assert result["results"][1]["is_running"] is False
+
+
+class _KbEngine(_FakeEngine):
+    """记录 `_chat` 收到的 kb 相关入参——预检索走的就是这条 kwargs 通道。"""
+
+    def __init__(self) -> None:
+        super().__init__(mode="executing")
+        self.kb_calls: list[dict[str, Any]] = []
+
+    async def _chat(
+        self,
+        session_id: str,
+        message: object,
+        *,
+        _operation_reserved: bool = False,
+        **kwargs: object,
+    ) -> None:
+        assert _operation_reserved is True
+        self.kb_calls.append(
+            {
+                "message": message,
+                "kb_ids": kwargs.get("kb_ids"),
+                "kb_presearch": kwargs.get("kb_presearch"),
+                "askuser_answer": kwargs.get("askuser_answer"),
+            }
+        )
+
+    def scoped_knowledge_bases(self, *_args: object, **_kwargs: object):
+        raise AssertionError(
+            "kb 作用域必须开在 Engine._chat 内部（编号计数器要在预检索分配之前清零），"
+            "不能再由 server 层来开"
+        )
+
+
+async def _run_kb_chat_send(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: _KbEngine,
+    data: dict[str, object],
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    background_sessions: dict[str, object] = {}
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers, "get_background_sessions", lambda: background_sessions
+    )
+    monkeypatch.setattr(
+        socketio_chat_handlers, "get_runtime_env_store", lambda: RuntimeEnvStore()
+    )
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "get_app_cli_runtime",
+        lambda _engine, _session_id, *, context_snapshot_id: {},
+    )
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "clear_app_context",
+        lambda _engine, _session_id, _retained: None,
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"]("sid-kb", data)
+    task = background_sessions.get("session01")
+    if task is not None:
+        await task
+
+
+@pytest.mark.asyncio
+async def test_chat_send_presearches_knowledge_bases_for_a_new_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """新消息带 kb_ids：预检索一次，结果作为 kb_presearch 交给 `_chat` 去注入；
+    说明前置进发给模型的消息，用户看到的仍是原话。"""
+    engine = _KbEngine()
+    presearch = SimpleNamespace(query="毛利率", kb_ids=[3], hits=[], error=None)
+    calls: list[dict[str, object]] = []
+
+    async def fake_presearch(*, kb_ids, message, registry_token):
+        calls.append({"kb_ids": kb_ids, "message": message, "token": registry_token})
+        return "<knowledge_base_context>说明</knowledge_base_context>", presearch
+
+    monkeypatch.setattr(
+        socketio_chat_handlers, "run_knowledge_presearch", fake_presearch
+    )
+
+    await _run_kb_chat_send(
+        monkeypatch,
+        engine,
+        {"session_id": "session01", "message": "毛利率", "kb_ids": [3]},
+    )
+
+    assert [call["kb_ids"] for call in calls] == [[3]]
+    (chat_call,) = engine.kb_calls
+    assert chat_call["kb_presearch"] is presearch
+    assert chat_call["kb_ids"] == [3]
+    assert "<knowledge_base_context>" in str(chat_call["message"])
+
+
+@pytest.mark.asyncio
+async def test_chat_send_does_not_presearch_again_when_resuming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """续跑（AskUser 作答）不重发消息，也不能再预检索一次——否则同一轮里会多出
+    一条重复的 kb_search 记录，编号也会白白往后跳一段。
+
+    kb 范围（kb_ids）仍要照常传下去：`Engine._chat` 里的 `scoped_knowledge_bases`
+    会用 resume 语义沿用上一条消息的范围。
+    """
+    engine = _KbEngine()
+
+    async def fail_presearch(**_kwargs: object):
+        raise AssertionError("resume 路径不该再发起预检索")
+
+    monkeypatch.setattr(
+        socketio_chat_handlers, "run_knowledge_presearch", fail_presearch
+    )
+
+    await _run_kb_chat_send(
+        monkeypatch,
+        engine,
+        {
+            "session_id": "session01",
+            "message": "选 A",
+            "kb_ids": [3],
+            "askuser_answer": {"tool_call_id": "ask-1", "selections": {"0": [0]}},
+        },
+    )
+
+    (chat_call,) = engine.kb_calls
+    assert chat_call["kb_presearch"] is None
+    assert chat_call["kb_ids"] == [3]
+    assert chat_call["askuser_answer"] == {
+        "tool_call_id": "ask-1",
+        "selections": {"0": [0]},
+    }
+    # 说明也不该再前置一次：resume 的消息就是用户的答案原文。
+    assert "<knowledge_base_context>" not in str(chat_call["message"])

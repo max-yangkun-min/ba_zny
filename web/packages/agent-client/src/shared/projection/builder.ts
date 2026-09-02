@@ -387,8 +387,14 @@ export class ClientProjectionBuilder {
     let turnId = String(payload.turn_id ?? this.nextTurnId(`turn:${loopId}`))
     let memoryRefs: MemoryRef[] | null = null
 
+    // 记忆锚点只认它自己那一轮（和后端 `ProjectionBuilder._consume_memory_inject`
+    // 同一套规则）：memory:inject:done 带的 turn_id 就是本次 chat 首个模型回合的 id。
+    // 无条件让「下一个 loop:turn」领走的话，首个模型回合之前插入的 turn（例如
+    // @知识库 时系统发起的那次 kb_search 预检索）会被改写成同一个 id，随后真正的
+    // 首轮回合按 id 替换，检索卡片就被回答覆盖了。老事件里 turn_id 可能为空，那时
+    // 保留「下一个回合领走」的旧行为。
     const pending = this.pendingMemoryRefs.get(loopId)
-    if (pending) {
+    if (pending && (!pending.turnId || pending.turnId === turnId)) {
       this.pendingMemoryRefs.delete(loopId)
       if (pending.turnId) turnId = pending.turnId
       memoryRefs = pending.refs

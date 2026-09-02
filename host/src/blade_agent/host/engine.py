@@ -415,6 +415,7 @@ class Engine(
             display_name_resolver=self.display_name_for_tool,
             hook_runner_factory=self._resources.hook_runner_for,
             pre_chat_hook=self._pre_chat_resource_sync,
+            kb_citation_range_allocator=self.allocate_kb_citation_range,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)

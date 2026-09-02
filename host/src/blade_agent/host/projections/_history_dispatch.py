@@ -462,13 +462,20 @@ def build_turns_from_history(
                 latest_root_message = projection
             continue
 
-        pending = pending_memory_inject.pop(loop_id, None)
+        # 记忆锚点只认它自己那一轮（和实时投影 `ProjectionBuilder._consume_memory_inject`
+        # 同一套规则）：`memory_inject` 里记的 turn_id 就是本次 chat 首个模型回合的
+        # entry id。无条件让「下一条 assistant 记录」领走的话，首个模型回合之前插入的
+        # 记录（例如 @知识库 时系统发起的那次 kb_search 预检索）会被改写成同一个 id，
+        # 重建出两条同 id 的 turn。老记录里 turn_id 可能为空，那时保留旧行为。
+        pending = pending_memory_inject.get(loop_id)
+        refs = None
         if pending is not None:
-            inject_turn_id, refs = pending
-            if inject_turn_id:
-                entry_id = inject_turn_id
-        else:
-            refs = None
+            inject_turn_id, pending_refs = pending
+            if not inject_turn_id or inject_turn_id == entry_id:
+                pending_memory_inject.pop(loop_id, None)
+                refs = pending_refs
+                if inject_turn_id:
+                    entry_id = inject_turn_id
         projection = builder._projection_from_assistant_message(
             entry_id=entry_id,
             loop_id=loop_id,
