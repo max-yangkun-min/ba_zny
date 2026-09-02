@@ -56,9 +56,9 @@ export function ChatInput({
   queueKey,
 }: Props) {
   const trimmed = value.trim()
-  const [sendMode, setSendMode] = useState<"direct" | "queue">("direct")
+  const [sendMode, setSendMode] = useState<"direct" | "queue">("queue")
   void queueKey
-  const canSend = trimmed.length > 0 && (!isStreaming || sendMode === "queue")
+  const canSend = trimmed.length > 0 && (!isStreaming || (!isStopping && sendMode === "queue" && !!onAppend))
 
   const handleSend = async () => {
     if (!canSend) return

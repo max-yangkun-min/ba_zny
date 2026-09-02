@@ -1667,7 +1667,9 @@ export function ChatInput({
 
   const submittingRef = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [sendMode, setSendMode] = useState<"direct" | "queue">("direct")
+  // Queueing is the safe default while a response is in flight. Direct
+  // insertion remains available as an explicit opt-in.
+  const [sendMode, setSendMode] = useState<"direct" | "queue">("queue")
   // Queue ownership lives on the server; this composer only submits prompts.
 
   useEffect(() => {
@@ -1808,6 +1810,7 @@ export function ChatInput({
       const text = serializeEditorContent(json)
       if (!text.trim() && composerAttachments.length === 0) return
       if (sendMode === "queue") {
+        if (!onAppend || isStopping) return
         if (composerAttachments.length > 0 || collectKbMentions(json).length > 0) {
           toast.info("排队发送暂不支持附件或知识库引用，请等待本轮结束后再发送")
           return
@@ -1816,7 +1819,7 @@ export function ChatInput({
         const queuedText = skill
           ? transformSlashCommand(skill.skillId, text.trim(), { local: skill.local, installed: skill.installed })
           : text.trim()
-        if (onAppend) onAppend(queuedText)
+        onAppend(queuedText)
         resetComposer()
         return
       }
@@ -2200,11 +2203,12 @@ export function ChatInput({
   const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
   const hasUnsupportedImageAttachments =
     supportsImage === false && composerAttachments.some(isImageAttachment)
+  const canQueueWhileStreaming = isStreaming && !isStopping && sendMode === "queue" && !!onAppend
   const isSendDisabled =
     connectionStatus !== "connected" ||
     isCompacting ||
-    isModelLoading ||
-    !hasAvailableModel ||
+    (!canQueueWhileStreaming && isModelLoading) ||
+    (!canQueueWhileStreaming && !hasAvailableModel) ||
     isSubmitting ||
     hasUploadingFiles ||
     hasUnsupportedImageAttachments ||
@@ -2658,6 +2662,19 @@ export function ChatInput({
                 </button>
                 {slotBeforeSend}
                 {isStreaming ? (
+                  <>
+                    {canQueueWhileStreaming ? (
+                      <button
+                        type="button"
+                        onClick={handleSubmit}
+                        disabled={isSendDisabled || isRecording}
+                        aria-label="加入排队"
+                        title="加入排队"
+                        className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-25"
+                      >
+                        {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
+                      </button>
+                    ) : null}
                   <button
                     type="button"
                     onClick={() => void onStop()}
@@ -2672,6 +2689,7 @@ export function ChatInput({
                       <Square size={16} />
                     )}
                   </button>
+                  </>
                 ) : isCompacting ? (
                   <button
                     type="button"
