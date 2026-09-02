@@ -102,6 +102,14 @@ def _sqlite_pragmas_listener(dbapi_connection, _connection_record) -> None:  # n
         # payload_annotations 等）依赖它；SQLite 默认关闭外键约束。存量库首次开启
         # 后可能暴露孤儿行，由各 store 的 legacy 补列逻辑一次性清理（见 01 §6）。
         cur.execute("PRAGMA foreign_keys=ON")
+        # SQLite's built-in LIKE/LOWER only folds ASCII. The session console
+        # needs Python-compatible Unicode-insensitive title matching.
+        dbapi_connection.create_function(
+            "unicode_lower",
+            1,
+            lambda value: None if value is None else str(value).lower(),
+            deterministic=True,
+        )
     finally:
         cur.close()
 
@@ -173,6 +181,19 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
         for column in ("ba_version", "sandbox_version"):
             if column not in session_columns:
                 conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN {column} TEXT")
+        # Keep the console query indexes present on existing SQLite deployments.
+        # ``create_all`` does not reliably add indexes when only the table already
+        # exists, while CREATE INDEX IF NOT EXISTS is cheap and idempotent.
+        if {"user_id", "updated_at"}.issubset(session_columns):
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_user_updated "
+                "ON sessions (user_id, updated_at)"
+            )
+        if {"status", "updated_at"}.issubset(session_columns):
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_status_updated "
+                "ON sessions (status, updated_at)"
+            )
     _cleanup_sqlite_fk_orphans(engine)
     _SQLITE_SCHEMA_READY.add(url)
 

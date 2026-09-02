@@ -40,18 +40,17 @@ def test_console_route_reuses_count_and_list_and_derives_fields(monkeypatch: pyt
     ]
     calls: list[tuple[str, dict[str, object]]] = []
     engine = SimpleNamespace(
-        count_sessions=lambda **kwargs: calls.append(("count", kwargs)) or len(sessions),
-        list_sessions=lambda **kwargs: calls.append(("list", kwargs)) or sessions,
-        has_running_chat=lambda session_id: session_id == "live",
+        count_console_sessions=lambda **kwargs: calls.append(("count", kwargs)) or len(sessions),
+        list_console_sessions=lambda **kwargs: calls.append(("list", kwargs)) or sessions,
+        running_chat_session_ids=lambda: {"live"},
     )
     link = SimpleNamespace(session_id="live", session_type="coding", board_task_id=7)
     board_store = SimpleNamespace(
-        list_all_projects=lambda: [SimpleNamespace(id=1)],
-        list_sessions=lambda _project_id: [link],
+        list_session_links=lambda _session_ids: [link],
     )
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions_routes, "get_agent_board_store_optional", lambda: board_store)
-    monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _id: None))
+    monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(list_by_session_ids=lambda _ids: []))
     monkeypatch.setattr(sessions_routes, "_console_is_admin", lambda _auth: False)
 
     payload = sessions_routes.list_console_sessions(
@@ -63,20 +62,24 @@ def test_console_route_reuses_count_and_list_and_derives_fields(monkeypatch: pyt
     assert payload["items"][1]["source"] == "chat"
     assert payload["items"][0]["elapsed_seconds"] >= 0
     assert payload["total"] == 3
-    assert calls == [("count", {"user_id": "u1"}), ("list", {"user_id": "u1", "limit": None, "offset": 0})]
+    assert calls[0][0] == "count"
+    assert calls[1][0] == "list"
+    assert calls[0][1]["user_id"] == calls[1][1]["user_id"] == "u1"
+    assert calls[1][1]["limit"] == 10
+    assert calls[1][1]["offset"] == 0
 
 
 def test_console_route_filters_derived_state_and_rejects_cross_user(monkeypatch: pytest.MonkeyPatch) -> None:
     now = datetime.now(timezone.utc)
     sessions = [_session("one", user_id="u1", status=SessionStatus.RUNNING, updated_at=now)]
     engine = SimpleNamespace(
-        count_sessions=lambda **_kwargs: 1,
-        list_sessions=lambda **_kwargs: sessions,
-        has_running_chat=lambda _session_id: False,
+        count_console_sessions=lambda **_kwargs: 1,
+        list_console_sessions=lambda **_kwargs: sessions,
+        running_chat_session_ids=lambda: set(),
     )
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions_routes, "get_agent_board_store_optional", lambda: None)
-    monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _id: None))
+    monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(list_by_session_ids=lambda _ids: []))
     monkeypatch.setattr(sessions_routes, "_console_is_admin", lambda _auth: False)
 
     payload = sessions_routes.list_console_sessions(
@@ -99,16 +102,16 @@ def test_console_admin_includes_display_name_and_searches_user_fields(
     now = datetime.now(timezone.utc)
     sessions = [_session("one", user_id="u1", status=SessionStatus.COMPLETED, updated_at=now)]
     engine = SimpleNamespace(
-        count_sessions=lambda **_kwargs: 1,
-        list_sessions=lambda **_kwargs: sessions,
-        has_running_chat=lambda _session_id: False,
+        count_console_sessions=lambda **_kwargs: 1,
+        list_console_sessions=lambda **_kwargs: sessions,
+        running_chat_session_ids=lambda: set(),
     )
     user = SimpleNamespace(id="u1", username="handle-1", display_name="张三")
     user_db = SimpleNamespace(list_users=lambda: [user])
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions_routes, "get_user_db", lambda: user_db)
     monkeypatch.setattr(sessions_routes, "get_agent_board_store_optional", lambda: None)
-    monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _id: None))
+    monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(list_by_session_ids=lambda _ids: []))
     monkeypatch.setattr(sessions_routes, "_console_is_admin", lambda _auth: True)
 
     payload = sessions_routes.list_console_sessions(

@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -664,6 +665,18 @@ class AgentBoardStore(
                 sa.select(*_SESSION_COLUMNS)
                 .where(AgentBoardSessionRow.project_id == project_id)
                 .order_by(AgentBoardSessionRow.created_at.asc())
+            ).all()
+        return [_row_to_session(r) for r in rows]
+
+    def list_session_links(self, session_ids: Collection[str]) -> list[AgentBoardSession]:
+        ids = tuple(session_ids)
+        if not ids:
+            return []
+        with self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_SESSION_COLUMNS).where(
+                    AgentBoardSessionRow.session_id.in_(ids)
+                )
             ).all()
         return [_row_to_session(r) for r in rows]
 

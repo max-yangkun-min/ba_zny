@@ -359,6 +359,21 @@ def test_app_localhost_nginx_routes_published_apps_to_app_proxy() -> None:
     assert sandbox_idx < published_idx
 
 
+def _location_block(config: str, opener: str) -> str:
+    """截出以 opener 开头、到配对的 `}` 为止的一个 location 块。"""
+    start = config.index(opener)
+    depth = 0
+    for idx in range(start, len(config)):
+        char = config[idx]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return config[start : idx + 1]
+    raise AssertionError(f"location 块没有闭合: {opener}")
+
+
 def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
 
@@ -369,16 +384,45 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     sandbox_block = config[sandbox_idx:published_idx]
     published_block = config[published_idx:]
 
+    # 不带 next 的登录页回落到应用代理:目标必须跟该 server 的 location / 完全一致,
+    # 沙盒走 /proxy/<session>/<port>,已发布应用走 /app-proxy/<label>。
+    expected_fallback = {
+        id(sandbox_block): (
+            "proxy_pass http://blade_agent_backend/proxy/$session_id/$app_port$request_uri;"
+        ),
+        id(published_block): (
+            "proxy_pass http://blade_agent_backend/app-proxy/$app_label$request_uri;"
+        ),
+    }
     for block in (sandbox_block, published_block):
-        assert "location ^~ /api/auth/ {" in block
-        assert "proxy_pass http://blade_agent_backend;" in block
-        assert "proxy_set_header Host $http_host;" in block
+        # 带 next 的登录请求和 Casdoor 回调直达 BA 真路由(proxy_pass 不带 URI)。
+        # 断言落在各自的 location 块内部:整个 server 块里找的话,回调块的指令会
+        # 替登录块"顶数",登录块被改成转发给应用也发现不了。
+        login = _location_block(block, "location = /api/auth/login {")
+        assert "proxy_pass http://blade_agent_backend;" in login
+        assert "proxy_set_header Host $http_host;" in login
+        # 不带 next 的 /api/auth/login 是应用自己的登录页,要回到应用代理
+        assert 'if ($arg_next = "") { return 418; }' in login
+        assert "error_page 418 = @app_proxy_login;" in login
+
+        callback = _location_block(block, "location = /api/auth/oauth/casdoor/callback {")
+        assert "proxy_pass http://blade_agent_backend;" in callback
+        assert "proxy_set_header Host $http_host;" in callback
+
+        fallback = _location_block(block, "location @app_proxy_login {")
+        assert expected_fallback[id(block)] in fallback
+        assert expected_fallback[id(block)] in _location_block(block, "location / {")
 
 
 def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
-    """子域自己的 Casdoor 登录:/api/auth/* 直接转 BA 真路由(两个 server 各一条),
-    不进 /proxy、/app-proxy,好让 BA 按子域 Host 拼 redirect_uri、种该子域 cookie。"""
+    """子域自己的 Casdoor 登录:只有带 next 的 /api/auth/login 和 Casdoor 回调直接转
+    BA 真路由(两个 server 各一套),不进 /proxy、/app-proxy,好让 BA 按子域 Host 拼
+    redirect_uri、种该子域 cookie;其余 /api/auth/* 仍然属于应用自己,回到应用代理。"""
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
-    assert config.count("location ^~ /api/auth/ {") == 2
+    assert config.count("location = /api/auth/login {") == 2
+    assert config.count("location = /api/auth/oauth/casdoor/callback {") == 2
+    assert config.count("location @app_proxy_login {") == 2
+    # 整个 /api/auth/ 前缀不再整体劫持,不带 next 的登录页要留给应用
+    assert "location ^~ /api/auth/ {" not in config
     # 认证路径整体透传给 BA(proxy_pass 不带 URI,原样带上 /api/auth/...)
     assert "proxy_pass http://blade_agent_backend;" in config

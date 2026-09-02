@@ -729,6 +729,44 @@ class EngineSessionStateMixin:
             solution_filter=solution_filter,
         )
 
+    def list_console_sessions(
+        self,
+        *,
+        user_id: str | None,
+        q: str | None,
+        owner_user_ids: set[str] | None,
+        run_state: str | None,
+        live_session_ids: set[str],
+        limit: int,
+        offset: int,
+    ) -> list[SessionInfo]:
+        return self._session_manager.index.list_console(
+            user_id=user_id,
+            q=q,
+            owner_user_ids=owner_user_ids,
+            run_state=run_state,
+            live_session_ids=live_session_ids,
+            limit=limit,
+            offset=offset,
+        )
+
+    def count_console_sessions(
+        self,
+        *,
+        user_id: str | None,
+        q: str | None,
+        owner_user_ids: set[str] | None,
+        run_state: str | None,
+        live_session_ids: set[str],
+    ) -> int:
+        return self._session_manager.index.count_console(
+            user_id=user_id,
+            q=q,
+            owner_user_ids=owner_user_ids,
+            run_state=run_state,
+            live_session_ids=live_session_ids,
+        )
+
     def set_session_pinned(
         self,
         session_id: str,

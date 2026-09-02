@@ -724,6 +724,10 @@ class EngineRuntimeMixin:
         task = self._chat_orchestrator.running_tasks.get(session_id)
         return task is not None and not task.done()
 
+    def running_chat_session_ids(self) -> set[str]:
+        """Return active chat owners without touching the session index."""
+        return self._chat_orchestrator.running_session_ids()
+
     def _has_running_chat(self, session_id: str) -> bool:
         return self.has_running_chat(session_id)
 

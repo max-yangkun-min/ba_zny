@@ -146,6 +146,14 @@ class SessionIndex:
         engine = db.get_engine(self._db_path)
         with engine.begin() as conn:
             ensure_sqlite_legacy_columns(conn)
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_user_updated "
+                "ON sessions (user_id, updated_at)"
+            )
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_status_updated "
+                "ON sessions (status, updated_at)"
+            )
             self._backfill_extra_task_index(conn)
 
     def _backfill_extra_task_index(self, conn: sa.Connection) -> None:
@@ -756,6 +764,128 @@ class SessionIndex:
         with self._sessionmaker() as s:
             value = s.execute(stmt).scalar_one()
         return int(value)
+
+    @staticmethod
+    def _console_like(value: str) -> str:
+        return f"%{_escape_like_prefix(value)}%"
+
+    def _build_console_filters(
+        self,
+        *,
+        user_id: str | None,
+        q: str | None,
+        owner_user_ids: set[str] | None,
+        run_state: str | None,
+        live_session_ids: set[str],
+    ) -> tuple[list[Any], Any]:
+        conditions = self._build_filters(user_id=user_id)
+        if q:
+            pattern = self._console_like(q)
+            def _search(column: Any) -> Any:
+                if db.is_sqlite(self._db_path):
+                    return sa.func.unicode_lower(column).like(
+                        sa.func.unicode_lower(pattern), escape="\\"
+                    )
+                return column.ilike(pattern, escape="\\")
+
+            search_terms: list[Any] = [
+                _search(SessionRow.id),
+                _search(SessionRow.intent),
+            ]
+            if owner_user_ids:
+                search_terms.append(SessionRow.user_id.in_(owner_user_ids))
+            conditions.append(sa.or_(*search_terms))
+
+        live_states = (SessionStatus.CREATED.value, SessionStatus.RUNNING.value)
+        live_clause = sa.and_(
+            SessionRow.status.in_(live_states),
+            (
+                SessionRow.id.in_(live_session_ids)
+                if live_session_ids
+                else sa.false()
+            ),
+        )
+        if run_state == "live":
+            conditions.append(live_clause)
+        elif run_state == "stale":
+            conditions.extend(
+                [
+                    SessionRow.status.in_(live_states),
+                    (
+                        ~SessionRow.id.in_(live_session_ids)
+                        if live_session_ids
+                        else sa.true()
+                    ),
+                ]
+            )
+        elif run_state == "waiting":
+            conditions.append(SessionRow.status == SessionStatus.WAITING_FOR_INPUT.value)
+        elif run_state in {
+            SessionStatus.INTERRUPTED.value,
+            SessionStatus.COMPLETED.value,
+            SessionStatus.FAILED.value,
+        }:
+            conditions.append(SessionRow.status == run_state)
+        elif run_state is not None:
+            raise ValueError(f"invalid console run_state: {run_state}")
+        return conditions, live_clause
+
+    def list_console(
+        self,
+        *,
+        user_id: str | None,
+        q: str | None,
+        owner_user_ids: set[str] | None,
+        run_state: str | None,
+        live_session_ids: set[str],
+        limit: int,
+        offset: int,
+    ) -> list[SessionInfo]:
+        conditions, live_clause = self._build_console_filters(
+            user_id=user_id,
+            q=q,
+            owner_user_ids=owner_user_ids,
+            run_state=run_state,
+            live_session_ids=live_session_ids,
+        )
+        stmt = sa.select(*_SELECT_COLUMNS).order_by(
+            sa.case((live_clause, 0), else_=1),
+            SessionRow.updated_at.desc(),
+            SessionRow.is_pinned.desc(),
+            SessionRow.pinned_at.desc(),
+            SessionRow.created_at.desc(),
+        )
+        if conditions:
+            stmt = stmt.where(sa.and_(*conditions))
+        stmt = stmt.limit(limit).offset(offset)
+        with self._sessionmaker() as s:
+            rows = s.execute(stmt).all()
+        # The console does not expose the legacy layout flag. Avoid touching
+        # session.jsonl for every returned row, even when the session manager has
+        # a filesystem-backed legacy checker installed.
+        return [_row_to_info(row, legacy_checker=None) for row in rows]
+
+    def count_console(
+        self,
+        *,
+        user_id: str | None,
+        q: str | None,
+        owner_user_ids: set[str] | None,
+        run_state: str | None,
+        live_session_ids: set[str],
+    ) -> int:
+        conditions, _live_clause = self._build_console_filters(
+            user_id=user_id,
+            q=q,
+            owner_user_ids=owner_user_ids,
+            run_state=run_state,
+            live_session_ids=live_session_ids,
+        )
+        stmt = sa.select(sa.func.count()).select_from(SessionRow)
+        if conditions:
+            stmt = stmt.where(sa.and_(*conditions))
+        with self._sessionmaker() as s:
+            return int(s.execute(stmt).scalar_one())
 
     def list_all(
         self,

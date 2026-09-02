@@ -25,6 +25,10 @@ class Base(DeclarativeBase):
 
 class SessionRow(Base):
     __tablename__ = "sessions"
+    __table_args__ = (
+        sa.Index("idx_sessions_user_updated", "user_id", "updated_at"),
+        sa.Index("idx_sessions_status_updated", "status", "updated_at"),
+    )
 
     id = sa.Column(sa.Text, primary_key=True)
     intent = sa.Column(sa.Text, nullable=False)

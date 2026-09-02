@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -115,6 +116,35 @@ class SessionRuntimeIndex:
             blade_home=row[5],
             bound_at=str(row[6]),
         )
+
+    def list_by_session_ids(self, session_ids: Collection[str]) -> list[SessionRuntime]:
+        ids = tuple(session_ids)
+        if not ids:
+            return []
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(
+                    SessionRuntimeRow.session_id,
+                    SessionRuntimeRow.runtime_type,
+                    SessionRuntimeRow.daemon_id,
+                    SessionRuntimeRow.agent_runtime_id,
+                    SessionRuntimeRow.provider_thread_id,
+                    SessionRuntimeRow.blade_home,
+                    SessionRuntimeRow.bound_at,
+                ).where(SessionRuntimeRow.session_id.in_(ids))
+            ).all()
+        return [
+            SessionRuntime(
+                session_id=str(row[0]),
+                runtime_type=str(row[1]),
+                daemon_id=row[2],
+                agent_runtime_id=row[3],
+                provider_thread_id=row[4],
+                blade_home=row[5],
+                bound_at=str(row[6]),
+            )
+            for row in rows
+        ]
 
     def delete(self, session_id: str) -> bool:
         """Remove the runtime binding owned by a deleted or rolled-back session."""

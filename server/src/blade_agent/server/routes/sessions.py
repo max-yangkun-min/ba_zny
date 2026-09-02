@@ -660,36 +660,60 @@ def list_console_sessions(
     )
     engine = get_engine()
     users_by_id = {user.id: user for user in get_user_db().list_users()} if is_admin else {}
-    _db_total = engine.count_sessions(user_id=scope_user_id)
-    sessions = engine.list_sessions(user_id=scope_user_id, limit=None, offset=0)
-    board_links: dict[str, Any] = {}
+    matching_owner_ids: set[str] = set()
+    if search_query:
+        if is_admin:
+            matching_owner_ids = {
+                user.id
+                for user in users_by_id.values()
+                if search_query in " ".join(
+                    value
+                    for value in (
+                        getattr(user, "username", None),
+                        getattr(user, "display_name", None),
+                    )
+                    if isinstance(value, str)
+                ).lower()
+            }
+        elif search_query in auth.username.lower():
+            matching_owner_ids.add(auth.user_id)
+
+    live_session_ids = engine.running_chat_session_ids()
+    query_kwargs = {
+        "user_id": scope_user_id,
+        "q": search_query,
+        "owner_user_ids": matching_owner_ids,
+        "run_state": requested_state,
+        "live_session_ids": live_session_ids,
+    }
+    total = engine.count_console_sessions(**query_kwargs)
+    sessions = engine.list_console_sessions(
+        **query_kwargs,
+        limit=limit,
+        offset=offset,
+    )
+    session_ids = [session.id for session in sessions]
     board_store = get_agent_board_store_optional()
-    if board_store is not None:
-        for project in board_store.list_all_projects():
-            for linked in board_store.list_sessions(project.id):
-                board_links[linked.session_id] = linked
+    board_links = (
+        {
+            linked.session_id: linked
+            for linked in board_store.list_session_links(session_ids)
+        }
+        if board_store is not None
+        else {}
+    )
+    runtime_by_id = {
+        binding.session_id: binding
+        for binding in get_session_runtime_index().list_by_session_ids(session_ids)
+    }
 
     items: list[dict[str, Any]] = []
     for session in sessions:
-        is_live = engine.has_running_chat(session.id)
+        is_live = session.id in live_session_ids
         state = derive_run_state(session.status, is_live=is_live)
-        if requested_state is not None and state != requested_state:
-            continue
         owner = users_by_id.get(session.user_id or "")
-        searchable_owner = " ".join(
-            value for value in (
-                getattr(owner, "username", None),
-                getattr(owner, "display_name", None),
-            ) if isinstance(value, str)
-        ).lower()
-        if (
-            search_query
-            and search_query not in session.id.lower()
-            and search_query not in (session.intent or "").lower()
-            and search_query not in searchable_owner
-        ):
-            continue
         linked = board_links.get(session.id)
+        runtime = runtime_by_id.get(session.id)
         item: dict[str, Any] = {
             "id": session.id,
             "intent": session.intent,
@@ -701,12 +725,8 @@ def list_console_sessions(
             "status": session.status.value,
             "created_at": session.created_at,
             "updated_at": session.updated_at,
-            "runtime_type": getattr(
-                get_session_runtime_index().get(session.id), "runtime_type", None
-            ),
-            "daemon_id": getattr(
-                get_session_runtime_index().get(session.id), "daemon_id", None
-            ),
+            "runtime_type": getattr(runtime, "runtime_type", None),
+            "daemon_id": getattr(runtime, "daemon_id", None),
         }
         if is_admin:
             item["user_id"] = session.user_id
@@ -723,17 +743,8 @@ def list_console_sessions(
                 ).total_seconds(),
             )
         items.append(item)
-    items.sort(
-        key=lambda item: (
-            item["run_state"] != "live",
-            -item["updated_at"].timestamp(),
-        )
-    )
-    # run_state 与 q 都是响应期派生值，按富化结果统计准确总数。
-    # 后必须以富化结果计数，避免把 running/created 的粗粒度总数误报给调用方。
-    total = len(items)
     return {
-        "items": items[offset : offset + limit],
+        "items": items,
         "total": total,
         "limit": limit,
         "offset": offset,

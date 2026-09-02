@@ -311,6 +311,7 @@ class ChatOrchestrator:
         self._session_access_host_resolver = session_access_host_resolver
         self._port_allocator: Callable[[str], Any] | None = None
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
+        self._running_tasks_lock = threading.Lock()
         self._chat_entry_operations: set[str] = set()
         self._file_checkpoint_operations: set[str] = set()
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
@@ -378,6 +379,12 @@ class ChatOrchestrator:
     @property
     def running_tasks(self) -> dict[str, asyncio.Task[ChatResult]]:
         return self._running_tasks
+
+    def running_session_ids(self) -> set[str]:
+        """Return a stable active-task snapshot for synchronous callers."""
+        with self._running_tasks_lock:
+            tasks = tuple(self._running_tasks.items())
+        return {session_id for session_id, task in tasks if not task.done()}
 
     async def cancel_pending_compaction(self, session_id: str) -> None:
         """Cancel and await any in-flight compaction for the session — both the
@@ -461,12 +468,14 @@ class ChatOrchestrator:
             self._run_chat(request, event_handler=event_handler),
             name=f"chat:{request.session_id}",
         )
-        self._running_tasks[request.session_id] = task
+        with self._running_tasks_lock:
+            self._running_tasks[request.session_id] = task
         try:
             return await task
         finally:
-            if self._running_tasks.get(request.session_id) is task:
-                self._running_tasks.pop(request.session_id, None)
+            with self._running_tasks_lock:
+                if self._running_tasks.get(request.session_id) is task:
+                    self._running_tasks.pop(request.session_id, None)
 
     def stop(self, session_id: str) -> bool:
         stopped = False
