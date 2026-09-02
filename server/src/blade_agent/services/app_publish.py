@@ -1209,6 +1209,33 @@ def _iter_archive_entries(
             raise
 
 
+# 市场条目对外只暴露白名单字段。service token 在 blade-os 侧视同 admin，
+# 上游会返回 removed_reason（治理信息）和恒为 false 的 installed/is_owner
+# （服务身份没有"我"），这些透传出去要么泄露要么误导，一律裁掉。
+_MARKET_LISTING_FIELDS = (
+    "id",
+    "name",
+    "summary",
+    "icon",
+    "category",
+    "tags",
+    "owner",
+    "featured",
+    "available",
+    "install_count",
+    "install_total",
+    "version",
+    "rating_avg",
+    "rating_count",
+    "published_at",
+    "updated_at",
+)
+
+
+def _trim_market_listing(item: dict[str, Any]) -> dict[str, Any]:
+    return {key: item.get(key) for key in _MARKET_LISTING_FIELDS}
+
+
 def cleanup_release_versions(session_release_root: Path, keep_dir: Path) -> None:
     if not session_release_root.is_dir():
         return
@@ -2001,6 +2028,40 @@ class PublishService:
         if not result.ok:
             raise PublishError(f"获取市场分类失败：{result.reason}")
         return result.data if isinstance(result.data, dict) else {"categories": []}
+
+    async def list_market_listings(
+        self, *, q: str = "", category: str = "", sort: str = "recent", limit: int = 60
+    ) -> dict[str, Any]:
+        """市场目录的只读浏览（导航「应用市场」页签用）。上游无分页、全量返回，
+        这里截断；字段按白名单裁剪，见 `_trim_market_listing`。"""
+        result = await self._blade_os_client.list_market_listings(
+            q=q, category=category, sort=sort
+        )
+        if not result.ok:
+            raise PublishError(f"获取市场应用失败：{result.reason}")
+        raw = result.data if isinstance(result.data, list) else []
+        items = [
+            _trim_market_listing(item) for item in raw[: max(1, limit)] if isinstance(item, dict)
+        ]
+        return {"items": items}
+
+    async def get_market_listing_access(self, listing_id: str) -> dict[str, Any]:
+        """「打开」一个市场应用所需的最小信息。"""
+        result = await self._blade_os_client.get_market_listing(listing_id)
+        if not result.ok:
+            raise PublishError(f"获取应用地址失败：{result.reason}")
+        data = result.data if isinstance(result.data, dict) else {}
+        # service token 在 blade-os 侧视同 admin，详情接口对任何状态的条目都放行。
+        # 列表侧只给 published，这里必须补同样的闸——否则治理下架的应用仍能被
+        # 记住 id 的用户打开。
+        if data.get("status") != "published":
+            raise PublishError("应用不存在或已下架")
+        return {
+            "name": data.get("name") or "",
+            "service_url": data.get("service_url") or "",
+            "public_url": data.get("public_url") or "",
+            "service_status": data.get("service_status") or "",
+        }
 
     async def publish_to_market(
         self,

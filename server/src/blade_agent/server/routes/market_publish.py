@@ -69,6 +69,41 @@ def _unexpected_error(action: str, exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=f"{action}失败：{message}")
 
 
+@router.get("/listings")
+async def list_market_listings(
+    q: str = "",
+    category: str = "",
+    sort: str = "recent",
+    limit: int = 60,
+    _auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+):
+    """市场目录只读浏览（导航「应用市场」页签）。必须写在 ``/{session_id}``
+    之前，理由同 ``/categories``。"""
+    try:
+        return await service.list_market_listings(
+            q=q[:64], category=category[:32], sort=sort, limit=min(max(limit, 1), 200)
+        )
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("获取市场应用", exc) from exc
+
+
+@router.get("/listings/{listing_id}/access")
+async def get_market_listing_access(
+    listing_id: str,
+    _auth: AuthenticatedUser = Depends(get_current_auth),
+    service: PublishService = Depends(get_publish_service),
+):
+    try:
+        return await service.get_market_listing_access(listing_id)
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("获取应用地址", exc) from exc
+
+
 @router.get("/categories")
 async def get_market_categories(
     _auth: AuthenticatedUser = Depends(get_current_auth),

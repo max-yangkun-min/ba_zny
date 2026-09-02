@@ -40,6 +40,7 @@ from blade_agent.server.runtime_model_config import (
 )
 from blade_agent.host.skills.registry_url import registry_enabled
 from blade_agent.server.nav_config import NavTabSetting
+from blade_agent.host.service_endpoints import optional_service_url
 from blade_agent.server.sentry_config import SentrySettings
 from blade_agent.server.sentry_filter import sentry_environment
 
@@ -61,6 +62,9 @@ class RuntimeConfig(BaseModel):
     # 是否接入了能力中心（blade_hub）。没接入的部署里，依赖它的导航页签
     # （知识库等）不渲染，避免用户看到一个永远打不开的页面。
     hubEnabled: bool = False
+    # 是否接入了 blade-os。应用市场页签的"市场应用"选项卡只在接入时展示；
+    # "自有应用"不依赖它（本地台账），所以页签本身不整体隐藏。
+    osEnabled: bool = False
 
 
 class ModelsConfig(BaseModel):
@@ -130,6 +134,7 @@ def get_runtime_config() -> RuntimeConfig:
         checkpointsEnabled=is_file_checkpoints_enabled(),
         navTabs=_public_nav_tabs(),
         hubEnabled=registry_enabled(),
+        osEnabled=bool(optional_service_url("os")),
     )
 
 

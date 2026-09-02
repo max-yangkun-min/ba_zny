@@ -307,6 +307,27 @@ class BladeOsClient:
             return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
         return await self._request("GET", "/api/v1/market/categories")
 
+    async def list_market_listings(
+        self, *, q: str = "", category: str = "", sort: str = "recent"
+    ) -> BladeOsResult:
+        """只读浏览市场目录。service token 在 blade-os 侧视同 admin，所以这里
+        绝不能透传 all_statuses/status/mine/owner 这几个治理参数——不传时
+        上游只返回 published 条目，这正是普通浏览该看到的。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        params: dict[str, Any] = {"sort": sort if sort in {"recent", "installs"} else "recent"}
+        if q:
+            params["q"] = q[:64]
+        if category:
+            params["category"] = category[:32]
+        return await self._request("GET", "/api/v1/market/listings", params=params)
+
+    async def get_market_listing(self, listing_id: str) -> BladeOsResult:
+        """条目详情——市场页签"打开"时取 service_url/public_url 用。"""
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        return await self._request("GET", f"/api/v1/market/listings/{listing_id}")
+
     async def publish_to_market(
         self,
         *,

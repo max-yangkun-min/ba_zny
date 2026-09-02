@@ -115,6 +115,7 @@ const ProjectsCatalogPage = lazyNamed(
   () => import("./pages/ProjectsCatalogPage"),
   "ProjectsCatalogPage",
 )
+const AppsMarketPage = lazyNamed(() => import("./pages/AppsMarketPage"), "AppsMarketPage")
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
 const isSharePath = location.pathname.startsWith("/share/")
@@ -297,6 +298,7 @@ function MainApp() {
       <Route path="/knowledge" component={KnowledgeBasesPage} />
       <Route path="/skills" component={SkillsCatalogPage} />
       <Route path="/my-projects" component={ProjectsCatalogPage} />
+      <Route path="/app-market" component={AppsMarketPage} />
       <Route path="/debug/:sessionId" component={DebugLogPage} />
       {/* 「电脑镜像」独立窗口：从 RightPanel 标签页里"拿出来"单独开一个浏览器
           窗口/标签页，可以拖到另一块显示器全屏看，不受聊天侧边栏宽度限制——

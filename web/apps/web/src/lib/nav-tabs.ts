@@ -63,6 +63,13 @@ export const NAV_TABS: NavTabDef[] = [
     requires: "hub",
   },
   {
+    id: "apps",
+    defaultName: "应用市场",
+    defaultIcon: LayoutGrid,
+    href: "/app-market",
+    matchPaths: ["/app-market"],
+  },
+  {
     id: "factory",
     defaultName: "软件工厂",
     defaultIcon: Code2,

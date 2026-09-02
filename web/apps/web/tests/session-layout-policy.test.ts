@@ -187,6 +187,7 @@ describe("默认导航页签", () => {
       "skills",
       "projects",
       "knowledge",
+      "apps",
       "factory",
       "scheduled",
     ])

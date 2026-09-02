@@ -14,18 +14,11 @@ import { ArrowLeft, BarChart3, ExternalLink, Loader2, RefreshCw, Rocket, Trash2 
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
-
-const STATUS_LABELS: Record<PublishedAppStatus, string> = {
-  running: "运行中",
-  restarting: "重启中",
-  exited: "已停止",
-}
-
-const STATUS_CLASS: Record<PublishedAppStatus, string> = {
-  running: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))] ring-[hsl(var(--swf-success)/0.3)]",
-  restarting: "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))] ring-[hsl(var(--swf-warning)/0.3)]",
-  exited: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] ring-[hsl(var(--border))]",
-}
+import {
+  PUBLISHED_APP_STATUS_CLASS as STATUS_CLASS,
+  PUBLISHED_APP_STATUS_LABELS as STATUS_LABELS,
+  resolveAppUrl,
+} from "@/lib/published-apps"
 
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
@@ -34,11 +27,6 @@ const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
   minute: "2-digit",
 })
-
-function resolveAppUrl(url: string): string {
-  if (typeof window === "undefined") return url
-  return url.replace("{HOST}", window.location.hostname)
-}
 
 function formatCreatedAt(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "-"

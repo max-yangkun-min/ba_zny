@@ -19,6 +19,7 @@ interface RuntimeFeaturesState extends ClientAwareState {
   checkpointsEnabled: boolean
   navTabs: NavTabSetting[]
   hubEnabled: boolean
+  osEnabled: boolean
   setFeatures: (features: {
     asrEnabled?: boolean
     asrProvider?: AsrProvider
@@ -27,6 +28,7 @@ interface RuntimeFeaturesState extends ClientAwareState {
     checkpointsEnabled?: boolean
     navTabs?: NavTabSetting[]
     hubEnabled?: boolean
+    osEnabled?: boolean
   }) => void
 }
 
@@ -42,6 +44,7 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
   checkpointsEnabled: false,
   navTabs: [],
   hubEnabled: false,
+  osEnabled: false,
   setFeatures: (features) =>
     set((prev) => ({
       asrEnabled: features.asrEnabled ?? prev.asrEnabled,
@@ -52,5 +55,6 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
       checkpointsEnabled: features.checkpointsEnabled ?? prev.checkpointsEnabled,
       navTabs: features.navTabs ?? prev.navTabs,
       hubEnabled: features.hubEnabled ?? prev.hubEnabled,
+      osEnabled: features.osEnabled ?? prev.osEnabled,
     })),
 }))
