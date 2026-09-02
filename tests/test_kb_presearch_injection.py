@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import logging
 from pathlib import Path
@@ -24,6 +25,7 @@ import respx
 
 from blade_agent.core.events import Event
 from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.host._chat_service import ChatService
 from blade_agent.host._engine_skills import EngineSkillMixin
 from blade_agent.host.fork_resume import ForkResumeMixin
 from blade_agent.host.knowledge_base import KnowledgePresearch, parse_search_response
@@ -693,3 +695,48 @@ async def test_presearch_is_discarded_when_the_message_answers_a_paused_child(
     ), caplog.text
     # kb 范围本身仍然生效：子智能体调无参 kb_search 时还搜这些库。
     assert stub._last_kb_scopes["s1"] == [3]
+
+
+@pytest.mark.asyncio
+async def test_chat_facade_forwards_kb_arguments_to_chat() -> None:
+    """`engine.chat` 门面必须把 kb_ids / kb_presearch 转发给 `Engine._chat`。
+
+    两个入口带知识库的方式不一样：chat:send 直接调 `engine._chat`（为了自己
+    管 `_operation_reserved`），Agent Board 建项目走的是 `engine.chat` 门面
+    （`server/routes/_agent_board_bootstrap.py`）。门面是手写的转发层、不是
+    `*args/**kwargs` 透传，所以给 `_chat` 加参数时漏掉门面不会有任何静态报错，
+    只会在「带知识库建项目」的后台任务里抛 TypeError，智能体循环压根起不来。
+    """
+    captured: dict[str, Any] = {}
+
+    class _FakeEngine:
+        async def _chat(self, session_id: str, message: Any, **kwargs: Any) -> str:
+            captured["session_id"] = session_id
+            captured["message"] = message
+            captured.update(kwargs)
+            return "done"
+
+    presearch = _presearch(kb_ids=[3, 5])
+    service = ChatService(_FakeEngine())  # type: ignore[arg-type]
+
+    result = await service("s1", "帮我看看 Q2", kb_ids=[3, 5], kb_presearch=presearch)
+
+    assert result == "done"
+    assert captured["kb_ids"] == [3, 5]
+    assert captured["kb_presearch"] is presearch
+
+
+def test_chat_facade_exposes_every_kb_keyword_of_chat() -> None:
+    """门面的形参必须覆盖 `Engine._chat` 上所有 kb 相关关键字。
+
+    上面那条用例只钉住当前这两个参数；这条兜住「以后又给 `_chat` 加了个 kb_*
+    参数、又忘了同步门面」——那同样只会在 Agent Board 那条路上炸。
+    """
+    chat_params = inspect.signature(ForkResumeMixin._chat).parameters
+    facade_params = inspect.signature(ChatService.__call__).parameters
+    kb_keywords = {name for name in chat_params if name.startswith("kb_")}
+
+    assert kb_keywords, "ForkResumeMixin._chat 上没有 kb_* 参数，用例的前提变了"
+    assert kb_keywords <= set(facade_params), (
+        f"engine.chat 门面缺少 kb 参数：{sorted(kb_keywords - set(facade_params))}"
+    )
