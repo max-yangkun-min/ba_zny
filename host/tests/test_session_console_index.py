@@ -41,6 +41,31 @@ def test_console_query_filters_paginates_in_sql_and_keeps_live_first(tmp_path) -
     ) == 1
 
 
+def test_console_running_state_includes_persisted_stale_rows(tmp_path) -> None:
+    index = SessionIndex(tmp_path)
+    _create(index, "live", status=SessionStatus.RUNNING, user_id="u1")
+    _create(index, "stale", status=SessionStatus.CREATED, user_id="u1")
+    _create(index, "done", status=SessionStatus.COMPLETED, user_id="u1")
+
+    page = index.list_console(
+        user_id="u1",
+        q=None,
+        owner_user_ids=set(),
+        run_state="running",
+        live_session_ids={"live"},
+        limit=20,
+        offset=0,
+    )
+    assert {session.id for session in page} == {"live", "stale"}
+    assert index.count_console(
+        user_id="u1",
+        q=None,
+        owner_user_ids=set(),
+        run_state="running",
+        live_session_ids={"live"},
+    ) == 2
+
+
 def test_console_query_indexes_are_created_for_existing_sqlite_tables(tmp_path) -> None:
     index = SessionIndex(tmp_path)
     del index

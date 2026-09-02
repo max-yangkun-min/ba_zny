@@ -807,6 +807,8 @@ class SessionIndex:
         )
         if run_state == "live":
             conditions.append(live_clause)
+        elif run_state == "running":
+            conditions.append(SessionRow.status.in_(live_states))
         elif run_state == "stale":
             conditions.extend(
                 [

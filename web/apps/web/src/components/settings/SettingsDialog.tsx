@@ -276,7 +276,7 @@ export function SettingsDialog({
                     setUpgradeConfirmOpen(true)
                   }}
                 />
-                <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2"><div><div className="text-sm">会话控制台</div><div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">查看和停止当前账号的运行会话</div></div><button type="button" onClick={() => { onOpenChange(false); navigate("/sessions") }} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs"><ExternalLink size={13} />打开</button></div>
+                <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2"><div><div className="text-sm">会话控制台</div><div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">查看当前账号的运行会话</div></div><button type="button" onClick={() => { onOpenChange(false); navigate("/sessions") }} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs"><ExternalLink size={13} />打开</button></div>
                 <ConnectionPanel
                   backendUrlDraft={backendUrlDraft}
                   setBackendUrlDraft={setBackendUrlDraft}

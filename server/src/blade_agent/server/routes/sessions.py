@@ -646,7 +646,7 @@ def list_console_sessions(
         run_state.strip().lower() or None if isinstance(run_state, str) else None
     )
     search_query = q.strip().lower() or None if isinstance(q, str) else None
-    allowed_states = {"live", "stale", "interrupted", "waiting", "completed", "failed"}
+    allowed_states = {"running", "live", "stale", "interrupted", "waiting", "completed", "failed"}
     if requested_state is not None and requested_state not in allowed_states:
         raise HTTPException(422, "invalid run_state")
     is_admin = _console_is_admin(auth)
@@ -725,6 +725,8 @@ def list_console_sessions(
             "status": session.status.value,
             "created_at": session.created_at,
             "updated_at": session.updated_at,
+            "model": getattr(session, "model", None),
+            "solution_id": getattr(session, "solution_id", None),
             "runtime_type": getattr(runtime, "runtime_type", None),
             "daemon_id": getattr(runtime, "daemon_id", None),
         }

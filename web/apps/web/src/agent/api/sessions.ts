@@ -158,7 +158,7 @@ export function getSessionExtraInfoByTask(taskId: string): Promise<SessionExtraI
   )
 }
 
-export type ConsoleRunState = "live" | "stale" | "interrupted" | "waiting" | "completed" | "failed"
+export type ConsoleRunState = "running" | "live" | "stale" | "interrupted" | "waiting" | "completed" | "failed"
 
 export interface ConsoleSessionItem {
   id: string
@@ -174,6 +174,8 @@ export interface ConsoleSessionItem {
   user_id?: string | null
   username?: string | null
   display_name?: string | null
+  model?: string | null
+  solution_id?: string | null
 }
 
 export interface ConsoleUser {

@@ -1,15 +1,21 @@
-import { listConsoleSessions, listConsoleUsers, stopConsoleSession, type ConsoleRunState } from "@/agent/api/sessions"
+import { listConsoleSessions, listConsoleUsers, type ConsoleRunState } from "@/agent/api/sessions"
 import { useAuthStore } from "@/agent"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Ban, CheckCircle2, Clock3, Loader2, RefreshCw, Server, Square, WifiOff } from "lucide-react"
+import { useQuery } from "@tanstack/react-query"
+import { CheckCircle2, Clock3, Loader2, RefreshCw, Server, WifiOff } from "lucide-react"
 import { useMemo, useState } from "react"
 import { useLocation } from "wouter"
 
-type Filter = ConsoleRunState | "all"
+type Filter = "running" | "live" | "stale"
 
-const STATE_LABELS: Record<Filter, string> = {
-  all: "全部会话",
-  live: "运行中",
+const FILTER_OPTIONS: Array<{ value: Filter; label: string }> = [
+  { value: "running", label: "运行中" },
+  { value: "live", label: "实时运行" },
+  { value: "stale", label: "已失联" },
+]
+
+const STATE_LABELS: Record<ConsoleRunState, string> = {
+  running: "运行中",
+  live: "实时运行",
   stale: "已失联",
   interrupted: "已中断",
   waiting: "等待输入",
@@ -18,6 +24,7 @@ const STATE_LABELS: Record<Filter, string> = {
 }
 
 const STATE_STYLES: Record<ConsoleRunState, string> = {
+  running: "bg-muted text-foreground ring-border",
   live: "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))] ring-[hsl(var(--swf-success)/0.28)]",
   stale: "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))] ring-[hsl(var(--swf-warning)/0.3)]",
   interrupted: "bg-muted text-muted-foreground ring-border",
@@ -46,7 +53,7 @@ function sessionPath(item: { id: string; source: string }) {
 }
 
 export function SessionsConsolePage() {
-  const [filter, setFilter] = useState<Filter>("all")
+  const [filter, setFilter] = useState<Filter>("running")
   const [targetUserId, setTargetUserId] = useState("all")
   const [search, setSearch] = useState("")
   const [page, setPage] = useState(0)
@@ -54,7 +61,6 @@ export function SessionsConsolePage() {
   const pageSize = 20
   const currentUserId = useAuthStore((state) => state.user?.id)
   const isAdmin = useAuthStore((state) => Boolean(state.user?.is_admin))
-  const queryClient = useQueryClient()
   const usersQuery = useQuery({
     queryKey: ["session-console-users"],
     queryFn: listConsoleUsers,
@@ -63,13 +69,9 @@ export function SessionsConsolePage() {
   })
   const query = useQuery({
     queryKey: ["session-console", filter, targetUserId, search, page],
-    queryFn: () => listConsoleSessions({ limit: pageSize, offset: page * pageSize, q: search, run_state: filter === "all" ? undefined : filter, target_user_id: isAdmin ? targetUserId || "all" : undefined }),
+    queryFn: () => listConsoleSessions({ limit: pageSize, offset: page * pageSize, q: search, run_state: filter, target_user_id: isAdmin ? targetUserId || "all" : undefined }),
     refetchInterval: 4000,
     refetchIntervalInBackground: false,
-  })
-  const stop = useMutation({
-    mutationFn: stopConsoleSession,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["session-console"] }),
   })
   const totalPages = Math.max(1, Math.ceil((query.data?.total ?? 0) / pageSize))
   const liveCount = useMemo(() => query.data?.items.filter((item) => item.run_state === "live").length ?? 0, [query.data])
@@ -83,10 +85,10 @@ export function SessionsConsolePage() {
               <Server className="size-4" /> Session control
             </div>
             <h1 className="text-3xl font-semibold tracking-[-0.03em]">会话控制台</h1>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">不进入聊天页面，也能看见正在运行的 agent-loop，并在系统变慢时快速停止。</p>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">不进入聊天页面，也能查看正在处理任务的会话，定位需要关注的运行状态。</p>
           </div>
           <div className="flex items-center gap-3 text-sm text-muted-foreground">
-            <span className="rounded-full bg-card px-3 py-2 shadow-sm ring-1 ring-border">运行中 <strong className="text-[hsl(var(--swf-success))]">{liveCount}</strong></span>
+            <span className="rounded-full bg-card px-3 py-2 shadow-sm ring-1 ring-border">实时运行 <strong className="text-[hsl(var(--swf-success))]">{liveCount}</strong></span>
             <button type="button" className="rounded-full bg-card p-2.5 shadow-sm ring-1 ring-border transition hover:bg-muted" onClick={() => query.refetch()} aria-label="刷新">
               <RefreshCw className={`size-4 ${query.isFetching ? "animate-spin" : ""}`} />
             </button>
@@ -114,9 +116,9 @@ export function SessionsConsolePage() {
                 ))}
               </select>
             )}
-            {(Object.keys(STATE_LABELS) as Filter[]).map((state) => (
-              <button type="button" key={state} onClick={() => setFilter(state)} className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${filter === state ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}>
-                {STATE_LABELS[state]}
+            {FILTER_OPTIONS.map((option) => (
+              <button type="button" key={option.value} onClick={() => setFilter(option.value)} className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${filter === option.value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}>
+                {option.label}
               </button>
             ))}
           </div>
@@ -131,9 +133,9 @@ export function SessionsConsolePage() {
               {query.data?.items.map((item) => (
                 <div key={item.id} className="group grid gap-4 px-5 py-5 transition hover:bg-muted/60 sm:grid-cols-[minmax(0,1fr)_130px_150px_110px] sm:items-center">
                   <div className="min-w-0"><div className="truncate font-medium text-foreground">{item.intent || "未命名会话"}</div><div className="mt-1 truncate font-mono text-[11px] text-muted-foreground">{item.id}</div><div className="mt-1 text-xs text-muted-foreground">启动：{formatDate(item.created_at)}</div></div>
-                  <div className="min-w-0 text-xs text-secondary-foreground"><div className="mb-1 text-[10px] text-muted-foreground sm:hidden">用户</div><div className="truncate">{item.display_name || item.username || "未知用户"}</div>{item.user_id && <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground">{item.user_id}</div>}</div>
+                  <div className="min-w-0 text-xs text-secondary-foreground"><div className="mb-1 text-[10px] text-muted-foreground sm:hidden">用户</div><div className="truncate">{item.display_name || item.username || "未知用户"}</div>{item.user_id && <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground">{item.user_id}</div>}<div className="mt-1 truncate text-[10px] text-muted-foreground">模型：{item.model || "默认模型"}</div><div className="truncate text-[10px] text-muted-foreground">方案：{item.solution_id || "默认方案"}</div></div>
                   <div className="flex items-center gap-2 text-sm text-muted-foreground"><span className={`inline-flex shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium leading-5 ring-1 ${STATE_STYLES[item.run_state]}`}>{STATE_LABELS[item.run_state]}</span><Clock3 className="size-3.5" /><span>{item.run_state === "live" ? formatElapsed(item.elapsed_seconds) : formatElapsed((Date.now() - new Date(item.created_at).getTime()) / 1000)}</span></div>
-                  <div className="flex shrink-0 justify-end gap-1 whitespace-nowrap">{(!isAdmin || item.user_id === currentUserId) && <button type="button" onClick={() => navigate(sessionPath(item))} className="rounded-lg px-3 py-2 text-xs font-medium text-secondary-foreground transition hover:bg-muted">进入</button>}<button type="button" disabled={item.run_state !== "live" || stop.isPending} onClick={() => stop.mutate(item.id)} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-[hsl(var(--swf-danger))] opacity-70 transition hover:bg-[hsl(var(--swf-danger-soft))] hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"><Square className="size-3.5 fill-current" />停止</button></div>
+                  <div className="flex shrink-0 justify-end gap-1 whitespace-nowrap">{(!isAdmin || item.user_id === currentUserId) && <button type="button" onClick={() => navigate(sessionPath(item))} className="rounded-lg px-3 py-2 text-xs font-medium text-secondary-foreground transition hover:bg-muted">进入</button>}</div>
                 </div>
               ))}
             </div>
@@ -146,7 +148,7 @@ export function SessionsConsolePage() {
             <div className="flex gap-2"><button type="button" disabled={page === 0} onClick={() => setPage((value) => value - 1)} className="rounded-md border border-border px-3 py-1.5 disabled:opacity-40">上一页</button><button type="button" disabled={page + 1 >= totalPages} onClick={() => setPage((value) => value + 1)} className="rounded-md border border-border px-3 py-1.5 disabled:opacity-40">下一页</button></div>
           </div>
         </section>
-        <p className="mt-4 flex items-center gap-2 text-xs text-muted-foreground"><Ban className="size-3.5" />页面只做轻量 REST 轮询，不建立聊天消息流连接。</p>
+        <p className="mt-4 text-xs text-muted-foreground">页面只做轻量 REST 轮询，不建立聊天消息流连接。</p>
       </div>
     </main>
   )
