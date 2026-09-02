@@ -125,6 +125,30 @@ class ProjectionBuilder:
     ) -> None:
         _bootstrap_builder_state(self, store, branch_tip)
 
+    def _consume_memory_inject(
+        self, loop_id: str, turn_id: str
+    ) -> list[MemoryRef] | None:
+        """记忆锚点只认它自己那一轮。
+
+        `memory:inject:done` 带的 `turn_id` 就是本次 chat 首个模型回合的 id
+        （`orchestrator/chat.py` 的 `first_turn_id`，agent loop 的 turn_id_factory
+        对第 1 轮产出的也是它）。原先是「下一个 loop:turn 无条件领走」，在首个模型
+        回合之前还插了别的 turn（例如 @知识库 时系统发起的那次 kb_search 预检索）
+        时，锚点会被前面那个 turn 领走、连带把它的 id 改写成 first_turn_id——随后
+        真正的首轮回合用同一个 id 上来，前端按 id 替换，检索卡片就被回答覆盖了。
+
+        按 id 认领之后，锚点只会落到本来就该拿它的那一轮。老记录里 `turn_id` 可能
+        为空，那时退回「下一个回合领走」的旧行为。
+        """
+        pending = self._pending_memory_inject.get(loop_id)
+        if pending is None:
+            return None
+        inject_turn_id, refs = pending
+        if inject_turn_id and inject_turn_id != turn_id:
+            return None
+        self._pending_memory_inject.pop(loop_id, None)
+        return refs
+
     def on_event(self, event: Event) -> ProjectionEventResult:
         event_type = event.type
         payload = event.payload
@@ -169,14 +193,7 @@ class ProjectionBuilder:
             turn_id = str(
                 payload.get("turn_id") or self._next_turn_id(f"turn:{loop_id}")
             )
-            pending = self._pending_memory_inject.pop(loop_id, None)
-            if pending is not None:
-                inject_turn_id, refs = pending
-                if inject_turn_id:
-                    turn_id = inject_turn_id
-                memory_refs = refs
-            else:
-                memory_refs = None
+            memory_refs = self._consume_memory_inject(loop_id, turn_id)
             raw_cw = payload.get("context_window")
             context_window = (
                 int(raw_cw) if isinstance(raw_cw, (int, float)) and raw_cw > 0 else 0

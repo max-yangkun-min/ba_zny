@@ -9,6 +9,7 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
 from ..knowledge_base import (
     DEFAULT_TOP_K,
+    KB_SEARCH_TOOL_NAME,
     MAX_TOP_K,
     KnowledgeBaseError,
     build_search_tool_output,
@@ -18,7 +19,7 @@ from ..knowledge_base import (
 )
 from ._util import json_error
 
-KB_SEARCH_TOOL_NAME = "kb_search"
+__all__ = ["KB_SEARCH_TOOL_NAME", "KnowledgeToolProvider"]
 
 
 class KnowledgeToolProvider:

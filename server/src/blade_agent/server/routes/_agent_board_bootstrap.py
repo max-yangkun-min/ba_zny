@@ -24,7 +24,7 @@ from ..deps import (
     get_socketio_server,
 )
 from ._agent_board_messages import ProjectBootstrapOrigin, build_project_initial_message
-from ..knowledge_context import build_knowledge_turn_note
+from ..knowledge_context import run_knowledge_presearch
 
 logger = logging.getLogger(__name__)
 UNNAMED_TITLE = "未命名"
@@ -135,18 +135,25 @@ async def start_project_bootstrap(
             if initial_mode != "executing":
                 await engine.switch_mode(session_id, initial_mode, event_handler=bridge)
             bootstrap_message = message
+            kb_presearch = None
             if knowledge_base_ids:
-                bootstrap_message = await build_knowledge_turn_note(
+                # 和 chat:send 同一套：说明前置在消息前，命中本身由 host 注入成一次
+                # 真实的 kb_search 工具调用记录（前端据此渲染证据卡片和可点角标），
+                # 所以这里不把正文再抄一遍。知识库作用域也不在这里开——
+                # Engine._chat 内部会开，且引用编号计数器的清零必须排在注入之前。
+                kb_note, kb_presearch = await run_knowledge_presearch(
                     kb_ids=knowledge_base_ids, message=message, registry_token=registry_token
-                ) + "\n" + message
-            kb_scope = engine.scoped_knowledge_bases(session_id, knowledge_base_ids) if knowledge_base_ids else contextlib.nullcontext()
+                )
+                bootstrap_message = kb_note + "\n" + message
             token_scope = engine._scoped_registry_token(session_id, registry_token) if registry_token else contextlib.nullcontext()
-            with kb_scope, token_scope:
+            with token_scope:
                 await engine.chat(
                     session_id, bootstrap_message, display_message=message,
                     headless=False, event_handler=bridge,
                     reasoning_level_override=reasoning_level,
                     registry_token=registry_token,
+                    kb_ids=knowledge_base_ids or None,
+                    kb_presearch=kb_presearch,
                 )
             try:
                 pending_title = engine.take_pending_session_title(session_id)
