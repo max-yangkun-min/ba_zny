@@ -163,6 +163,85 @@ def test_chrome_cli_mark_creation_lease_fails_loud_on_error() -> None:
     assert out.startswith("ChromeError:"), f"占位租约失败时应该抛 ChromeError，got: {out}"
 
 
+def test_chrome_cli_warm_browser_surfaces_browserd_health_error_reason() -> None:
+    """browserd 的 /health?ensure=1 预热失败时,响应体里已经带着 ensureChrome()
+    算出的具体原因（见 browserd/browser.go 的 setLastErr——OOM 冷却剩余秒数、
+    profile 启动失败详情、找不到 Chrome 可执行文件等）。之前 warm_browser()
+    只 close() 响应不读 body，这个原因被原地丢弃，调用方只能报一句模板化的
+    "预热失败"，模型判断不出该等一等重试还是该找人处理。
+    用一个假 HTTP server 模拟 browserd 返回带 error 字段的 /health 响应，
+    CDP 端口（--cdp 指向必然连不上的端口 1）永远起不来，验证 warm_browser()
+    把这个原因原样带出来，而不是吞掉。
+    """
+    import http.server
+    import json as _json
+    import threading
+
+    reason_text = "Chrome 疑似刚因内存不足被系统杀死，8s 后再试（避免立刻重启又被杀）"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server 接口签名固定
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(_json.dumps({"alive": False, "error": reason_text}).encode())
+
+        def log_message(self, *args: object) -> None:  # 静音，别污染 pytest 输出
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        out = _run_snippet(
+            "\n"
+            # 50 次轮询 * 0.1s 的重试间隔跟本测试要验证的行为无关，patch 掉
+            # 让测试不用真等 5 秒。
+            "import time as _t; _t.sleep = lambda *_: None\n"
+            "ok, reason = m.warm_browser('http://127.0.0.1:1')\n"
+            "print(repr((ok, reason)))\n",
+            "test-sess",
+            extra_env={"BLADE_BROWSERD": f"http://127.0.0.1:{port}"},
+        )
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+    assert out == repr((False, reason_text)), (
+        f"warm_browser() 应该把 browserd /health 报告的具体失败原因带出来，got: {out}"
+    )
+
+
+def test_chrome_cli_browser_for_includes_warm_browser_reason_in_chrome_error() -> None:
+    """browser_for() 连不上 Chrome 又预热失败时抛出的 ChromeError，必须带上
+    warm_browser() 从 browserd /health 拿到的具体原因——这条消息是直接给模型
+    看的 stderr（见 ChromeError 类注释），只报模板化的"预热失败"模型完全无法
+    判断是该等一等重试还是该找人处理。
+    """
+    out = _run_snippet(
+        "\n"
+        "from types import SimpleNamespace\n"
+        "class FakePW:\n"
+        "    def __init__(self):\n"
+        "        self.chromium = SimpleNamespace(\n"
+        "            connect_over_cdp=lambda *a, **k: (_ for _ in ()).throw(RuntimeError('boom'))\n"
+        "        )\n"
+        "s = m.Session()\n"
+        "s._pw = FakePW()\n"
+        "m.warm_browser = lambda cdp: (False, '找不到 Chrome 可执行文件（设 CHROME_BIN）')\n"
+        "try:\n"
+        "    s.browser_for('http://127.0.0.1:1')\n"
+        "    print('no-error')\n"
+        "except m.ChromeError as e:\n"
+        "    print('ChromeError:' + str(e))\n",
+        "test-sess",
+        extra_env={},
+    )
+    assert "找不到 Chrome 可执行文件" in out, (
+        f"ChromeError 消息应该包含 warm_browser() 报告的具体原因，got: {out}"
+    )
+
+
 def test_chrome_cli_browser_for_restarts_heartbeat_only_on_default_reconnect() -> None:
     """复现了 Codex review 在旧的基于 TTL 猜测的租约机制上来回抓到的 5 轮真实
     bug（基准值不对、跨进程环境不同步、连接断了还续约、进程被看门狗/OOM 硬杀
