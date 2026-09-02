@@ -183,7 +183,7 @@ describe("shouldHandleWorkspaceChange", () => {
 describe("默认导航页签", () => {
   it("无配置时高频入口保持可用且有名称", () => {
     const tabs = resolveNavTabs([])
-    expect(tabs.map((tab) => tab.id)).toEqual(["factory", "scheduled"])
+    expect(tabs.map((tab) => tab.id)).toEqual(["knowledge", "factory", "scheduled"])
     expect(tabs.every((tab) => tab.name.length > 0)).toBe(true)
   })
 })

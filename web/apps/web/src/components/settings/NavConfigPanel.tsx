@@ -46,6 +46,7 @@ export function NavConfigPanel() {
     queryKey: ["admin-nav"],
     queryFn: () => apiFetch<NavConfigResponse>("/api/admin/nav"),
   })
+  const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
   const [draft, setDraft] = useState<DraftTab[] | null>(null)
   useEffect(() => {
     // 只在首次加载（或错误重试后）初始化 draft。保存成功后的 setQueryData 不能
@@ -133,6 +134,11 @@ export function NavConfigPanel() {
           <NavTabRow
             key={row.def.id}
             row={row}
+            note={
+              row.def.requires === "hub" && !hubEnabled
+                ? "本环境未接入能力中心，此页签不会展示"
+                : undefined
+            }
             isFirst={index === 0}
             isLast={index === draft.length - 1}
             onPatch={(patch) => patchRow(index, patch)}
@@ -182,12 +188,14 @@ function rowKey(row: DraftTab) {
 
 function NavTabRow({
   row,
+  note,
   isFirst,
   isLast,
   onPatch,
   onMove,
 }: {
   row: DraftTab
+  note?: string
   isFirst: boolean
   isLast: boolean
   onPatch: (patch: Partial<Omit<DraftTab, "def">>) => void
@@ -242,6 +250,7 @@ function NavTabRow({
         maxLength={12}
         className="w-40 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--input))] px-2.5 py-1.5 text-sm"
       />
+      {note ? <span className="text-[11px] text-[hsl(var(--muted-foreground))]">{note}</span> : null}
       <div className="flex-1" />
       <span className="text-xs text-[hsl(var(--muted-foreground))]">{row.visible ? "展示" : "隐藏"}</span>
       <button

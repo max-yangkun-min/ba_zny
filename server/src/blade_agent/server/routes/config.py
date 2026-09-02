@@ -38,6 +38,7 @@ from blade_agent.server.runtime_model_config import (
     DEFAULT_PROVIDER_ID,
     startup_model_auth_mode,
 )
+from blade_agent.host.skills.registry_url import registry_enabled
 from blade_agent.server.nav_config import NavTabSetting
 from blade_agent.server.sentry_config import SentrySettings
 from blade_agent.server.sentry_filter import sentry_environment
@@ -57,6 +58,9 @@ class RuntimeConfig(BaseModel):
     checkpointsEnabled: bool = False
     # 管理员配置的导航页签（空 = 全用前端默认）。页签语义由前端注册表定义。
     navTabs: list[NavTabSetting] = Field(default_factory=list)
+    # 是否接入了能力中心（blade_hub）。没接入的部署里，依赖它的导航页签
+    # （知识库等）不渲染，避免用户看到一个永远打不开的页面。
+    hubEnabled: bool = False
 
 
 class ModelsConfig(BaseModel):
@@ -125,6 +129,7 @@ def get_runtime_config() -> RuntimeConfig:
         memoryEnabled=True,
         checkpointsEnabled=is_file_checkpoints_enabled(),
         navTabs=_public_nav_tabs(),
+        hubEnabled=registry_enabled(),
     )
 
 

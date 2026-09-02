@@ -15,9 +15,16 @@ describe("resolveNavTabs", () => {
       { id: "factory", visible: false },
     ])
 
-    expect(tabs.map((tab) => tab.id)).toEqual(["scheduled"])
+    expect(tabs.map((tab) => tab.id)).toEqual(["scheduled", "knowledge"])
     expect(tabs[0].name).toBe("例行工作")
     expect(tabs[0].Icon).not.toBe(NAV_TABS.find((def) => def.id === "scheduled")!.defaultIcon)
+  })
+
+  it("未接入能力中心时隐藏依赖它的页签，配置也压不过能力缺失", () => {
+    const tabs = resolveNavTabs([{ id: "knowledge", visible: true }], { hubEnabled: false })
+
+    expect(tabs.some((tab) => tab.id === "knowledge")).toBe(false)
+    expect(tabs.some((tab) => tab.id === "factory")).toBe(true)
   })
 
   it("忽略未知 id 和未知图标，配置里缺的页签默认展示", () => {

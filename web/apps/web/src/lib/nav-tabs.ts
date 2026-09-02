@@ -35,9 +35,19 @@ export interface NavTabDef {
   href: string
   /** 精确匹配的高亮路径（wouter location）。 */
   matchPaths: string[]
+  /** 页签依赖的平台能力。所在部署没接入时页签不渲染（管理员配置里会标注）。 */
+  requires?: "hub"
 }
 
 export const NAV_TABS: NavTabDef[] = [
+  {
+    id: "knowledge",
+    defaultName: "知识库",
+    defaultIcon: BookOpen,
+    href: "/knowledge",
+    matchPaths: ["/knowledge"],
+    requires: "hub",
+  },
   {
     id: "factory",
     defaultName: "软件工厂",
@@ -91,11 +101,24 @@ function resolveOne(def: NavTabDef, setting: NavTabSetting | undefined): Resolve
   }
 }
 
+export interface NavCapabilities {
+  hubEnabled?: boolean
+}
+
+function capabilityMet(def: NavTabDef, capabilities: NavCapabilities): boolean {
+  if (def.requires === "hub") return Boolean(capabilities.hubEnabled)
+  return true
+}
+
 /**
  * 把管理员配置合并到注册表：顺序以配置为准，配置里没有的页签
- * （升级后新增的）按注册表顺序补在后面、默认展示。
+ * （升级后新增的）按注册表顺序补在后面、默认展示。依赖未接入平台能力
+ * （如能力中心）的页签整体不渲染——展示一个必然打不开的页面更糟。
  */
-export function resolveNavTabs(configured: NavTabSetting[]): ResolvedNavTab[] {
+export function resolveNavTabs(
+  configured: NavTabSetting[],
+  capabilities: NavCapabilities = { hubEnabled: true },
+): ResolvedNavTab[] {
   const defs = new Map(NAV_TABS.map((def) => [def.id, def]))
   const result: ResolvedNavTab[] = []
   const seen = new Set<string>()
@@ -103,11 +126,11 @@ export function resolveNavTabs(configured: NavTabSetting[]): ResolvedNavTab[] {
     const def = defs.get(setting.id)
     if (!def || seen.has(def.id)) continue
     seen.add(def.id)
-    if (setting.visible === false) continue
+    if (setting.visible === false || !capabilityMet(def, capabilities)) continue
     result.push(resolveOne(def, setting))
   }
   for (const def of NAV_TABS) {
-    if (seen.has(def.id)) continue
+    if (seen.has(def.id) || !capabilityMet(def, capabilities)) continue
     result.push(resolveOne(def, undefined))
   }
   return result
@@ -116,6 +139,10 @@ export function resolveNavTabs(configured: NavTabSetting[]): ResolvedNavTab[] {
 /** 当前应展示的导航页签。lite 模式下只保留对话，跟改动前的桌面行为一致。 */
 export function useNavTabs(): ResolvedNavTab[] {
   const configured = useRuntimeFeaturesStore((state) => state.navTabs)
+  const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
   const lite = useRenderModeStore((state) => state.renderMode === "lite")
-  return useMemo(() => (lite ? [] : resolveNavTabs(configured)), [configured, lite])
+  return useMemo(
+    () => (lite ? [] : resolveNavTabs(configured, { hubEnabled })),
+    [configured, hubEnabled, lite],
+  )
 }
