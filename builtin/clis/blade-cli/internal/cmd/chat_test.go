@@ -17,12 +17,16 @@ import (
 )
 
 type fakeChatSocket struct {
-	events chan bladesocket.Event
-	errors chan error
+	events      chan bladesocket.Event
+	errors      chan error
+	callEvent   string
+	callPayload any
 }
 
 func (socket *fakeChatSocket) Connect(context.Context) error { return nil }
-func (socket *fakeChatSocket) Call(context.Context, string, any) (map[string]any, error) {
+func (socket *fakeChatSocket) Call(_ context.Context, event string, payload any) (map[string]any, error) {
+	socket.callEvent = event
+	socket.callPayload = payload
 	return map[string]any{"ok": true}, nil
 }
 func (socket *fakeChatSocket) Emit(string, any) error           { return nil }
@@ -153,6 +157,20 @@ func TestWaitForStartAcceptsFastTerminalEvent(t *testing.T) {
 	}
 	if status != "completed" {
 		t.Fatalf("status = %q", status)
+	}
+}
+
+func TestSubscribeSessionDisablesInternalTokenStream(t *testing.T) {
+	socket := &fakeChatSocket{events: make(chan bladesocket.Event), errors: make(chan error)}
+	if err := subscribeSession(context.Background(), socket, "session-1", false); err != nil {
+		t.Fatal(err)
+	}
+	if socket.callEvent != "session:subscribe" {
+		t.Fatalf("event = %q", socket.callEvent)
+	}
+	payload, ok := socket.callPayload.(map[string]any)
+	if !ok || payload["internal_stream_tokens"] != false {
+		t.Fatalf("payload = %#v, want internal_stream_tokens=false", socket.callPayload)
 	}
 }
 

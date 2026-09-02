@@ -477,9 +477,10 @@ func chatCommandContext(parent context.Context, timeout time.Duration) (context.
 
 func subscribeSession(ctx context.Context, socket bladeChatSocket, sessionID string, resume bool) error {
 	ack, err := socket.Call(ctx, "session:subscribe", map[string]any{
-		"session_id":   sessionID,
-		"event_format": "raw",
-		"resume":       resume,
+		"session_id":             sessionID,
+		"event_format":           "raw",
+		"resume":                 resume,
+		"internal_stream_tokens": false,
 	})
 	if err != nil {
 		return classifyContextOrNetwork(ctx, err)
@@ -502,8 +503,14 @@ func waitForStart(
 	sessionID string,
 	baseline int,
 ) (string, error) {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
+	var pollTicker *time.Ticker
+	var pollC <-chan time.Time
+	var socketErrors <-chan error = socket.Errors()
+	defer func() {
+		if pollTicker != nil {
+			pollTicker.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -520,9 +527,19 @@ func waitForStart(
 			case "chat:error", "system:error":
 				return "", client.NewServerError("%s", event.Message)
 			}
-		case <-socket.Errors():
-			// REST 状态轮询继续确认服务端是否已经接收本轮。
-		case <-ticker.C:
+		case _, ok := <-socketErrors:
+			if !ok {
+				socketErrors = nil
+				continue
+			}
+			if pollTicker == nil {
+				pollTicker = time.NewTicker(5 * time.Second)
+				pollC = pollTicker.C
+			}
+		case <-pollC:
+			if api == nil {
+				continue
+			}
 			detail, err := getSessionDetail(api, sessionID)
 			if err != nil {
 				return "", err
@@ -550,8 +567,14 @@ func waitForNewTurnTerminal(
 	sessionID string,
 	baseline int,
 ) (string, error) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	var pollTicker *time.Ticker
+	var pollC <-chan time.Time
+	var socketErrors <-chan error = socket.Errors()
+	defer func() {
+		if pollTicker != nil {
+			pollTicker.Stop()
+		}
+	}()
 	sawRunning := false
 	for {
 		select {
@@ -569,9 +592,19 @@ func waitForNewTurnTerminal(
 			case "chat:error", "system:error":
 				return "", client.NewServerError("%s", event.Message)
 			}
-		case <-socket.Errors():
-			// Socket 断开时继续通过 REST 状态和本轮历史收敛。
-		case <-ticker.C:
+		case _, ok := <-socketErrors:
+			if !ok {
+				socketErrors = nil
+				continue
+			}
+			if pollTicker == nil {
+				pollTicker = time.NewTicker(5 * time.Second)
+				pollC = pollTicker.C
+			}
+		case <-pollC:
+			if api == nil {
+				continue
+			}
 			detail, err := getSessionDetail(api, sessionID)
 			if err != nil {
 				return "", err
@@ -603,8 +636,14 @@ func waitForTerminal(
 	socket bladeChatSocket,
 	sessionID string,
 ) (string, error) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	var pollTicker *time.Ticker
+	var pollC <-chan time.Time
+	var socketErrors <-chan error = socket.Errors()
+	defer func() {
+		if pollTicker != nil {
+			pollTicker.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -619,9 +658,19 @@ func waitForTerminal(
 			case "chat:error", "system:error":
 				return "", client.NewServerError("%s", event.Message)
 			}
-		case <-socket.Errors():
-			// Socket 断开时继续通过 REST 状态收敛。
-		case <-ticker.C:
+		case _, ok := <-socketErrors:
+			if !ok {
+				socketErrors = nil
+				continue
+			}
+			if pollTicker == nil {
+				pollTicker = time.NewTicker(5 * time.Second)
+				pollC = pollTicker.C
+			}
+		case <-pollC:
+			if api == nil {
+				continue
+			}
 			detail, err := getSessionDetail(api, sessionID)
 			if err != nil {
 				return "", err
@@ -638,7 +687,12 @@ func waitForTerminalREST(
 	api *client.Client,
 	sessionID string,
 ) (string, error) {
-	ticker := time.NewTicker(time.Second)
+	if detail, err := getSessionDetail(api, sessionID); err != nil {
+		return "", err
+	} else if isTerminalSessionStatus(detail.Status) {
+		return detail.Status, nil
+	}
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
