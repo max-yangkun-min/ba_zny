@@ -685,8 +685,8 @@ def test_runtime_model_uses_explicit_dialect_for_thinking_levels() -> None:
 
     assert option.thinkingAvailable is True
     assert option.reasoningLevels == ["xhigh", "max"]
-    # 管理员未设默认档位时不发明最低档：空串表示开启思考但不发送档位。
-    assert option.defaultReasoningLevel == ""
+    # 未配置时选择距离 medium 最近的可用档位，避免 fallback 到不支持的 minimal。
+    assert option.defaultReasoningLevel == "xhigh"
 
 
 def test_explicit_reasoning_map_overrides_disabled_effort_capability() -> None:

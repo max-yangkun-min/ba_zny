@@ -342,6 +342,20 @@ def _thinking_available(config: EngineConfig, backend: str = "") -> bool:
     )
 
 
+def _default_reasoning_level(levels: list[str]) -> str:
+    """Pick a supported middle reasoning level when no model default is set."""
+    if not levels:
+        return ""
+    target = REASONING_LEVELS.index("medium")
+    return min(
+        levels,
+        key=lambda level: (
+            abs(REASONING_LEVELS.index(level) - target),
+            -REASONING_LEVELS.index(level),
+        ),
+    )
+
+
 def _build_runtime_models_config(
     default_model: str,
     catalog: EffectiveModelCatalog,
@@ -403,10 +417,11 @@ def _build_runtime_models_config(
                     for level in REASONING_LEVELS
                     if profile.reasoning_effort_map.get(level) is not None
                 ]
-            # 管理员没设默认档位时保持为空：开启思考但不发送档位，
-            # 由服务端按自身默认深度处理，而不是替用户选一个最低档。
             if profile.reasoning_level in reasoning_levels:
                 default_reasoning_level = profile.reasoning_level
+            elif reasoning_levels:
+                # 未配置时使用中间档（medium）；模型不支持时取最近的可用档位。
+                default_reasoning_level = _default_reasoning_level(reasoning_levels)
             # 思考档位只决定思考下拉框里的选项，不能决定模型是否能聊天。
             # 管理员关闭思考能力，或把全部档位设为不可用时，模型仍应保留
             # 在文本聊天目录中，只是不向用户展示思考档位。
