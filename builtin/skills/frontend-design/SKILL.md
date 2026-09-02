@@ -11,13 +11,13 @@ metadata:
 
 # Frontend Design
 
-## 运行环境：离线交付（本仓库补充，以下英文正文为上游原文）
+## 交付环境约束（本仓库补充，以下英文正文为上游原文）
 
-做出来的界面最终跑在断网环境里，所以下面所有视觉建议都受这条约束：
+交付环境可能是断网、内网或可访问公网的部署；不要根据这段文字推断当前环境的网络状态。先以用户明确的部署目标和运行时提供的网络能力为准。**如果目标部署不能访问公网**，再遵守下面的离线资源约束：
 
-- **不能引任何在线字体、CDN 或外部 URL。** 开发沙盒是联网的，引了当场看着一切正常，交付到断网环境才失效——页面照样渲染，只是字体和样式悄悄没了，不会有任何报错。
-- **字体从 `/opt/blade/fonts/MANIFEST.md` 里挑**，按那份说明把家族目录整个拷进项目、随应用一起打包。中文 5 套、西文 6 套，每套都写了调性、适合什么业务、什么时候别用。
-- 沙盒里的系统字体只服务于出图和文档转换，不会随网页发到最终用户的浏览器，网页里别指望它们。
+- **不要引在线字体、CDN 或外部 URL。** 开发沙盒可能可以联网，但目标为断网部署时必须把所需资源随应用打包，否则页面可能在开发时正常、交付后悄悄缺少字体或样式。
+- **断网交付时字体从 `/opt/blade/fonts/MANIFEST.md` 里挑**，按那份说明把家族目录整个拷进项目、随应用一起打包。中文 5 套、西文 6 套，每套都写了调性、适合什么业务、什么时候别用。
+- 沙盒里的系统字体只服务于出图和文档转换；网页是否能使用它们取决于目标浏览器和部署环境，不能把它们当作随应用交付的字体。
 
 Approach this as the design lead at a small studio known for giving every client a visual identity that could not be mistaken for anyone else's. This client has already rejected proposals that felt templated, and is paying for a distinctive point of view: make deliberate, opinionated choices about palette, typography, and layout that are specific to this brief, and take one real aesthetic risk you can justify.
 
