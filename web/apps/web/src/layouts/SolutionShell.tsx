@@ -1,4 +1,4 @@
-import { apiFetch, sessionsApi, useSessionStore } from "@/agent"
+import { apiFetch, getSocket, sessionsApi, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -134,9 +134,20 @@ function AppDevProjectRedirect({
     // 而不是停在「尚未保存为长期项目」。
     refetchInterval: (query) => (query.state.data ? false : 15_000),
   })
+  const { refetch: refetchProject } = projectQuery
   const showedDraft = useRef(false)
   const linkedProjectId = projectQuery.data?.id ?? null
   const [projectRouteReady, setProjectRouteReady] = useState(false)
+
+  useEffect(() => {
+    return getSocket().onSessionUpdated((event) => {
+      if (event.session_id !== sessionId || event.project_id == null) return
+      // The event can race the initial 404 request. Query deduplication would
+      // otherwise let that stale response win; force a second read after the
+      // in-flight request settles.
+      void refetchProject().then(() => refetchProject())
+    })
+  }, [refetchProject, sessionId])
 
   useEffect(() => {
     if (!projectQuery.data) return

@@ -1253,7 +1253,12 @@ async def _notify_workspace_change(session_id: str, data: dict[str, object]) -> 
     )
     await sio.emit(
         "session:updated",
-        {"session_id": session_id, "workspace_path": str(data["to"])},
+        {
+            "session_id": session_id,
+            "workspace_path": str(data["to"]),
+            "project_id": data.get("project_id"),
+            "project_name": data.get("project_name", ""),
+        },
         room=session_id,
     )
     runtime_binding = get_session_runtime_index().get(session_id)

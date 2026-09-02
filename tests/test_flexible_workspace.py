@@ -643,6 +643,13 @@ async def test_cli_project_creation_streams_workspace_change_projection(
         }
     ]
     assert all(name != "system:notification" for name, _payload, _room in emitted)
+    updated = next(payload for name, payload, _room in emitted if name == "session:updated")
+    assert updated == {
+        "session_id": "s1",
+        "workspace_path": "/root/projects/portal",
+        "project_id": 7,
+        "project_name": "Portal",
+    }
 
 
 @pytest.mark.asyncio
