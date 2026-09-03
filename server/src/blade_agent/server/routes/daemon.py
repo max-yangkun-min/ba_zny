@@ -329,6 +329,22 @@ async def list_cli_sessions(
     )
 
 
+@router.get("/instances/{instance_id}/roam/status")
+async def roam_status(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    """Discover a native Roam binary on the selected daemon host."""
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        result = _rpc_result(await registry.send_request(instance_id, "roam_status", {}, timeout=10))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return result if isinstance(result, dict) else {"installed": False}
+
+
 @router.post("/instances/{instance_id}/cli-sessions")
 async def create_cli_session(
     instance_id: str,

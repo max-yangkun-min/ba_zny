@@ -251,6 +251,8 @@ func writeResponse(w io.Writer, resp response) error {
 
 func (s *Server) dispatch(req request) response {
 	switch req.Method {
+	case "roam_status":
+		return response{OK: true, Result: s.roamStatus()}
 	case "report":
 		return response{OK: true, Result: s.collectReport()}
 	case "runtime_inventory_refresh":
@@ -571,6 +573,25 @@ func (s *Server) dispatch(req request) response {
 	default:
 		return response{OK: false, Error: "unknown method", Code: "unknown_method"}
 	}
+}
+
+// roamStatus is deliberately discovery-only. Installation and upgrades are
+// orchestrated by the server after it has selected and verified an asset; the
+// daemon never downloads arbitrary URLs and never falls back to WSL.
+func (s *Server) roamStatus() map[string]any {
+	name := "roam"
+	if runtime.GOOS == "windows" {
+		name = "roam.exe"
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return map[string]any{"installed": false, "running": false, "platform": runtime.GOOS, "arch": runtime.GOARCH}
+	}
+	version := ""
+	if out, vErr := exec.Command(path, "--version").Output(); vErr == nil {
+		version = strings.TrimSpace(string(out))
+	}
+	return map[string]any{"installed": true, "running": false, "platform": runtime.GOOS, "arch": runtime.GOARCH, "path": path, "version": version}
 }
 
 const agentWorkspaceDirName = "智能助手工作空间"
