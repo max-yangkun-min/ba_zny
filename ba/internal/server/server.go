@@ -13,6 +13,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/config"
 )
 
 type notFound struct {
@@ -83,6 +85,9 @@ func Run(args []string) error {
 	}
 	if *listen == "" {
 		return errors.New("--listen must not be empty")
+	}
+	if _, err := config.Load(); err != nil {
+		return fmt.Errorf("load configuration: %w", err)
 	}
 	var fallback *httputil.ReverseProxy
 	if *fallbackURL != "" {
