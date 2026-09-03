@@ -11,6 +11,10 @@ var Version = "dev"
 // 自动更新和切版本都要靠它认人。
 var Commit = "unknown"
 
+// BuildTime is injected by the release build (RFC3339 UTC). It is empty for
+// local/legacy binaries, so they retain the existing version label.
+var BuildTime = ""
+
 // VersionLabel 把版本与 commit 拼成给人看的一行，例如 "dev (bc3ad71d1)"。
 //
 // dev 构建的版本号全是 "dev"，光看它分不出是哪次构建的二进制——上报给服务端的

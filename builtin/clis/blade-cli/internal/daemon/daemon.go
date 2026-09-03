@@ -84,6 +84,11 @@ type readFileParams struct {
 	MaxBytes    int64  `json:"max_bytes,omitempty"`
 }
 
+type roamStartParams struct {
+	Path string `json:"path,omitempty"`
+	Port int    `json:"port,omitempty"`
+}
+
 type listDirParams struct {
 	Path        string `json:"path"`
 	Root        string `json:"root,omitempty"`
@@ -251,6 +256,16 @@ func writeResponse(w io.Writer, resp response) error {
 
 func (s *Server) dispatch(req request) response {
 	switch req.Method {
+	case "roam_status":
+		return response{OK: true, Result: s.roamStatus()}
+	case "roam_start":
+		var params roamStartParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		return s.startRoam(params)
+	case "roam_install":
+		return s.installRoam()
 	case "report":
 		return response{OK: true, Result: s.collectReport()}
 	case "runtime_inventory_refresh":
@@ -571,6 +586,97 @@ func (s *Server) dispatch(req request) response {
 	default:
 		return response{OK: false, Error: "unknown method", Code: "unknown_method"}
 	}
+}
+
+// roamStatus is deliberately discovery-only. Installation and upgrades are
+// orchestrated by the server after it has selected and verified an asset; the
+// daemon never downloads arbitrary URLs and never falls back to WSL.
+func (s *Server) roamStatus() map[string]any {
+	name := "roam"
+	if runtime.GOOS == "windows" {
+		name = "roam.exe"
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		for _, candidate := range []string{filepath.Join(s.home, ".blade", "bin", name), filepath.Join(s.home, ".local", "bin", name)} {
+			if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+				path, err = candidate, nil
+				break
+			}
+		}
+	}
+	if err != nil {
+		return map[string]any{"installed": false, "running": false, "platform": runtime.GOOS, "arch": runtime.GOARCH}
+	}
+	version := ""
+	if out, vErr := exec.Command(path, "--version").Output(); vErr == nil {
+		version = strings.TrimSpace(string(out))
+	}
+	running := false
+	if conn, dialErr := net.DialTimeout("tcp", "127.0.0.1:13579", 300*time.Millisecond); dialErr == nil {
+		running = true
+		_ = conn.Close()
+	}
+	return map[string]any{"installed": true, "running": running, "platform": runtime.GOOS, "arch": runtime.GOARCH, "path": path, "version": version, "url": "http://127.0.0.1:13579"}
+}
+
+func (s *Server) startRoam(params roamStartParams) response {
+	path := params.Path
+	if path == "" {
+		name := "roam"
+		if runtime.GOOS == "windows" {
+			name = "roam.exe"
+		}
+		var err error
+		path, err = exec.LookPath(name)
+		if err != nil {
+			for _, candidate := range []string{filepath.Join(s.home, ".blade", "bin", name), filepath.Join(s.home, ".local", "bin", name)} {
+				if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+					path, err = candidate, nil
+					break
+				}
+			}
+		}
+		if err != nil {
+			return response{OK: false, Error: "未找到 Roam 原生程序", Code: "not_installed"}
+		}
+	}
+	if !filepath.IsAbs(path) {
+		return response{OK: false, Error: "Roam 程序路径必须是绝对路径", Code: "invalid_path"}
+	}
+	port := params.Port
+	if port == 0 {
+		port = 13579
+	}
+	if port < 1024 || port > 65535 {
+		return response{OK: false, Error: "Roam 端口无效", Code: "invalid_port"}
+	}
+	cmd := exec.Command(path, "-addr", fmt.Sprintf("127.0.0.1:%d", port))
+	cmd.Dir = s.workspace
+	if err := cmd.Start(); err != nil {
+		return errorResponse(err)
+	}
+	return response{OK: true, Result: map[string]any{"started": true, "pid": cmd.Process.Pid, "port": port, "path": path}}
+}
+
+func (s *Server) installRoam() response {
+	if runtime.GOOS == "windows" {
+		return response{OK: false, Error: "Roam 安装脚本当前不支持 Windows 原生环境", Code: "unsupported_platform"}
+	}
+	path := filepath.Join(s.home, ".blade", "bin", "roam-install.sh")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return errorResponse(err)
+	}
+	if out, err := exec.Command("curl", "-fL", "--silent", "--show-error", "https://raw.githubusercontent.com/ybz21/Roam/main/install.sh", "-o", path).CombinedOutput(); err != nil {
+		return response{OK: false, Error: strings.TrimSpace(string(out)), Code: "download_failed"}
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		return errorResponse(err)
+	}
+	if out, err := exec.Command("bash", path).CombinedOutput(); err != nil {
+		return response{OK: false, Error: strings.TrimSpace(string(out)), Code: "install_failed"}
+	}
+	return response{OK: true, Result: map[string]any{"installed": true, "path": filepath.Join(s.home, ".local", "bin", "roam")}}
 }
 
 const agentWorkspaceDirName = "智能助手工作空间"

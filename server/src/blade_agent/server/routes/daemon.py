@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -327,6 +328,73 @@ async def list_cli_sessions(
         sessions=sessions if isinstance(sessions, list) else [],
         default_runtime_id=_default_terminal_runtime(inst),
     )
+
+
+@router.get("/instances/{instance_id}/roam/status")
+async def roam_status(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    """Discover a native Roam binary on the selected daemon host."""
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        execution_id = uuid.uuid4().hex
+        await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
+        result = _rpc_result(await registry.send_request(instance_id, "execute_command", {"execution_id": execution_id, "command": "ROAM_BIN=$(command -v roam || printf %s ~/.local/bin/roam); if [ -x \"$ROAM_BIN\" ]; then printf __ROAM_INSTALLED__; printf '__ROAM_VERSION__'; \"$ROAM_BIN\" --version 2>/dev/null; printf '__ROAM_VERSION_END__'; if (curl -kfsS https://127.0.0.1:13579/api/version >/dev/null 2>&1 || curl -fsS http://127.0.0.1:13579/api/version >/dev/null 2>&1 || nc -z 127.0.0.1 13579 >/dev/null 2>&1); then printf __ROAM_READY__; fi; fi", "cwd": "", "timeout_sec": 10}, timeout=15))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    output = str(result.get("output") or "") if isinstance(result, dict) else ""
+    version = output.split("__ROAM_VERSION__", 1)[1].split("__ROAM_VERSION_END__", 1)[0].strip() if "__ROAM_VERSION__" in output else ""
+    return {"installed": "__ROAM_INSTALLED__" in output, "running": "__ROAM_READY__" in output, "version": version, "url": "http://127.0.0.1:13579" if "__ROAM_READY__" in output else None}
+
+
+@router.post("/instances/{instance_id}/roam/start")
+async def roam_start(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        execution_id = uuid.uuid4().hex
+        await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
+        result = _rpc_result(await registry.send_request(instance_id, "execute_command", {"execution_id": execution_id, "command": "ROAM_BIN=$(command -v roam || printf %s ~/.local/bin/roam); if [ ! -x \"$ROAM_BIN\" ]; then exit 127; fi; TTMUX_WEB_TLS=0 ROAM_WEB_TLS=0 nohup \"$ROAM_BIN\" >/tmp/blade-roam.log 2>&1 &", "cwd": "", "timeout_sec": 15}, timeout=20))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return result if isinstance(result, dict) else {"started": False}
+
+
+@router.post("/instances/{instance_id}/roam/install")
+async def roam_install(instance_id: str, user_id: str = Depends(deps.get_current_user_id), store: DaemonStore = Depends(deps.get_daemon_store), registry: DaemonRegistry = Depends(deps.get_daemon_registry)) -> dict:
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        execution_id = uuid.uuid4().hex
+        await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
+        result = _rpc_result(await registry.send_request(instance_id, "execute_command", {"execution_id": execution_id, "command": "tmp=$(mktemp); curl -fL --silent --show-error https://raw.githubusercontent.com/ybz21/Roam/main/install.sh -o \"$tmp\" && sed -i.bak 's/set -euo pipefail/set -uo pipefail/' \"$tmp\" && ROAM_VERSION=v0.1.0-rc.2 ROAM_NO_SERVICE=1 ROAM_NO_CHROME=1 ROAM_NO_ADB=1 bash \"$tmp\"; rc=$?; rm -f \"$tmp\" \"$tmp.bak\"; exit $rc", "cwd": "", "timeout_sec": 300}, timeout=315))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return result if isinstance(result, dict) else {"installed": True}
+
+
+async def _roam_command(instance_id: str, user_id: str, store: DaemonStore, registry: DaemonRegistry, command: str, timeout: int = 30) -> dict:
+    _owned_online_instance(instance_id, user_id, store, registry)
+    execution_id = uuid.uuid4().hex
+    await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
+    result = _rpc_result(await registry.send_request(instance_id, "execute_command", {"execution_id": execution_id, "command": command, "cwd": "", "timeout_sec": timeout}, timeout=timeout + 10))
+    return result if isinstance(result, dict) else {}
+
+
+@router.post("/instances/{instance_id}/roam/stop")
+async def roam_stop(instance_id: str, user_id: str = Depends(deps.get_current_user_id), store: DaemonStore = Depends(deps.get_daemon_store), registry: DaemonRegistry = Depends(deps.get_daemon_registry)) -> dict:
+    return await _roam_command(instance_id, user_id, store, registry, "pkill -f '(^|/)roam($| )' 2>/dev/null || true")
+
+
+@router.post("/instances/{instance_id}/roam/uninstall")
+async def roam_uninstall(instance_id: str, user_id: str = Depends(deps.get_current_user_id), store: DaemonStore = Depends(deps.get_daemon_store), registry: DaemonRegistry = Depends(deps.get_daemon_registry)) -> dict:
+    return await _roam_command(instance_id, user_id, store, registry, "pkill -f '(^|/)roam($| )' 2>/dev/null || true; rm -f ~/.local/bin/roam ~/.blade/bin/roam-install.sh; rm -rf ~/.roam")
 
 
 @router.post("/instances/{instance_id}/cli-sessions")
@@ -671,6 +739,17 @@ async def apply_upgrade(
 
 def _cli_dist_dir() -> Path:
     return Path(__file__).resolve().parents[5] / "builtin" / "clis" / "blade-cli" / "dist"
+
+
+@router.get("/install-script/version")
+async def daemon_install_version() -> dict:
+    """Return metadata generated alongside the downloadable daemon binaries."""
+    manifest = _cli_dist_dir() / "manifest.json"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"name": "blade-daemon", "version": "development"}
+    return data if isinstance(data, dict) else {"name": "blade-daemon", "version": "development"}
 
 
 _PLATFORM_MAP = {

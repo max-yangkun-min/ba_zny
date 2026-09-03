@@ -2,15 +2,7 @@ import {
   ArrowUpRight,
   BookOpen,
   Bot,
-  CircleAlert,
   ChevronRight,
-  FilePenLine,
-  Globe2,
-  Loader2,
-  Search,
-  Terminal,
-  Wrench,
-  X,
 } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
@@ -377,130 +369,6 @@ function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
   }
 
   return items
-}
-
-
-// 与 packages/agent-react 的同名同签名函数保持一致。
-function businessToolDisplayName(toolCall: ToolCallInfo) {
-  const displayName = toolCall.display_name?.trim() ?? ""
-  if (!displayName) return ""
-  const rawName = toolCall.name.trim()
-  return displayName !== rawName && formatToolName(displayName) !== formatToolName(rawName)
-    ? displayName
-    : ""
-}
-
-function executionToolTypeLabel(toolCall: ToolCallInfo) {
-  switch (formatToolName(toolCall.name)) {
-    case "WebSearch":
-    case "WebFetch":
-      return "网络检索"
-    case "Bash":
-    case "BgBash":
-      return "命令执行"
-    case "Read":
-    case "ReadSkill":
-      return "内容读取"
-    case "Write":
-    case "Edit":
-    case "MultiEdit":
-      return "文件处理"
-    case "Grep":
-    case "Glob":
-      return "内容搜索"
-    case "Agent":
-      return "子任务"
-    case "search_skills":
-      return "技能检索"
-    case "get_skill_content":
-      return "读取技能"
-    case "run_skill_tool":
-      return "执行技能"
-    default:
-      return businessToolDisplayName(toolCall) || "执行步骤"
-  }
-}
-function executionToolIntent(toolCall: ToolCallInfo) {
-  const normalizedName = formatToolName(toolCall.name)
-  let args: Record<string, unknown> | null = null
-  try {
-    const parsed = JSON.parse(toolCall.arguments)
-    args = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
-  } catch {
-    args = null
-  }
-  const getString = (key: string) => {
-    const value = args?.[key]
-    return typeof value === "string" ? value.trim() : ""
-  }
-  const explicitIntent =
-    getString("description") ||
-    getString("_meta_display_name") ||
-    getString("display_name") ||
-    ""
-  if (explicitIntent) return explicitIntent
-  if (normalizedName === "search_skills") return getString("query")
-  if (normalizedName === "get_skill_content" || normalizedName === "ReadSkill") {
-    return getString("skill_name") || getString("skill")
-  }
-  if (normalizedName === "FinishTask") return getString("title")
-  return ""
-}
-
-function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
-  const normalizedName = formatToolName(toolCall.name)
-  const typeLabel = executionToolTypeLabel(toolCall)
-  const intent = executionToolIntent(toolCall)
-  const label = intent ? `${typeLabel}：${intent}` : typeLabel
-  const failed = toolCall.status === "error" || toolCall.status === "cancelled"
-  const iconClass = cn(
-    "size-3.5 shrink-0",
-    failed ? "text-[hsl(var(--destructive))]" : "text-[hsl(var(--muted-foreground))]",
-  )
-  const icon = toolCall.status === "pending"
-    ? <Loader2 className={cn(iconClass, "animate-spin")} aria-hidden="true" />
-    : toolCall.status === "error"
-      ? <CircleAlert className={iconClass} aria-hidden="true" />
-      : toolCall.status === "cancelled"
-        ? <X className={iconClass} aria-hidden="true" />
-        : normalizedName === "WebSearch" || normalizedName === "WebFetch"
-          ? <Globe2 className={iconClass} aria-hidden="true" />
-          : normalizedName === "Bash" || normalizedName === "BgBash"
-            ? <Terminal className={iconClass} aria-hidden="true" />
-            : normalizedName === "Write" || normalizedName === "Edit" || normalizedName === "MultiEdit"
-              ? <FilePenLine className={iconClass} aria-hidden="true" />
-              : normalizedName === "Read" || normalizedName === "ReadSkill"
-                ? <BookOpen className={iconClass} aria-hidden="true" />
-                : normalizedName === "Grep" || normalizedName === "Glob" || normalizedName === "search_skills"
-                  ? <Search className={iconClass} aria-hidden="true" />
-                  : normalizedName === "get_skill_content"
-                    ? <BookOpen className={iconClass} aria-hidden="true" />
-                    : normalizedName === "Agent"
-                      ? <Bot className={iconClass} aria-hidden="true" />
-                      : <Wrench className={iconClass} aria-hidden="true" />
-  return (
-    <details className="group border-b border-[hsl(var(--border)/0.35)] py-1.5 last:border-b-0">
-      <summary className="flex cursor-pointer list-none items-center gap-1 text-xs leading-[22px] text-[hsl(var(--muted-foreground))] [&::-webkit-details-marker]:hidden">
-        {icon}
-        <span className="min-w-0 truncate">{label}</span>
-      </summary>
-      <div className="mt-1 pl-5 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
-        <div className="font-medium text-[hsl(var(--foreground))]">参数</div>
-        <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono">{formatArgs(toolCall.arguments)}</pre>
-        {toolCall.result != null ? <>
-          <div className="mt-2 font-medium text-[hsl(var(--foreground))]">结果</div>
-          <pre className="mt-1 max-h-96 overflow-auto whitespace-pre-wrap break-words font-mono">{typeof toolCall.result === "string" ? toolCall.result : JSON.stringify(toolCall.result, null, 2)}</pre>
-        </> : null}
-      </div>
-    </details>
-  )
-}
-function formatArgs(args: string): string {
-  try {
-    return JSON.stringify(JSON.parse(args), null, 2)
-  } catch {
-    return args
-  }
 }
 
 function AssistantTurnBlockBase({

@@ -12,6 +12,7 @@ import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 import { solutionIdFromRoute } from "./lib/solution-route"
 import { HomePageRoute } from "./pages/HomePageRoute"
+import { RoamPage } from "./pages/RoamPage"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -239,6 +240,7 @@ function MainApp() {
       <Route path="/admin" component={AdminPage} />
       <Route path="/agent-cli/:daemonId/:runtimeId" component={AgentCliPage} />
       <Route path="/agent-cli/:daemonId" component={AgentCliPage} />
+      <Route path="/roam/:daemonId" component={RoamPage} />
       <Route path="/studio">
         <Redirect to="/studio/prod_solution" />
       </Route>

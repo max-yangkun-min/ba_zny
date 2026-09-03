@@ -14,7 +14,7 @@ import {
   useReactFlow,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { ArrowUpRight, Bot, Kanban, Loader2, MessageSquare, Minus, Plus, User } from "lucide-react"
+import { ArrowUpRight, Bot, Kanban, ListPlus, Loader2, MessageSquare, Minus, Plus, User } from "lucide-react"
 import type { CSSProperties } from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
@@ -97,6 +97,12 @@ interface CollapseData {
   hasChildren?: boolean
   collapsed?: boolean
   onToggleCollapse?: () => void
+  onCreateTask?: () => void
+}
+
+function NodeCreateButton({ onCreateTask }: { onCreateTask?: () => void }) {
+  if (!onCreateTask) return null
+  return <button type="button" title="新建任务" onClick={(e) => { e.stopPropagation(); onCreateTask() }} className="group absolute -right-[124px] top-1/2 z-[100] flex -translate-y-1/2 items-center opacity-0 transition-opacity hover:opacity-100 [div:hover>&]:opacity-100"><span className="h-px w-4 bg-border" /><span className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground shadow-md hover:bg-muted"><ListPlus size={16} />新建任务</span></button>
 }
 
 function NodeHandles({ hasChildren, collapsed, onToggleCollapse }: CollapseData) {
@@ -132,10 +138,11 @@ function NodeHandles({ hasChildren, collapsed, onToggleCollapse }: CollapseData)
 function RootNode({ data }: { data: { label: string } & CollapseData }) {
   return (
     <div
-      className="relative flex h-full items-center justify-center rounded-[12px] border border-border bg-muted px-4 text-center text-base font-semibold text-foreground"
+      className="relative z-30 flex h-full items-center justify-center overflow-visible rounded-[12px] border border-border bg-muted px-4 text-center text-base font-semibold text-foreground"
       style={{ width: DIM.root.w, height: DIM.root.h }}
     >
       <span className="line-clamp-3">{data.label}</span>
+      <NodeCreateButton onCreateTask={data.onCreateTask} />
       <NodeHandles
         hasChildren={data.hasChildren}
         collapsed={data.collapsed}
@@ -153,11 +160,12 @@ function SessionNode({
     title: string
     owner?: string | null
     boardTaskId?: number | null
+    onCreateTask?: () => void
   } & CollapseData
 }) {
   return (
     <div
-      className="relative flex h-full items-center gap-2.5 rounded-[16px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3"
+      className="relative z-30 flex h-full items-center gap-2.5 overflow-visible rounded-[16px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3"
       style={{ width: DIM.session.w, height: DIM.session.h }}
     >
       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))]">
@@ -172,6 +180,7 @@ function SessionNode({
           {data.owner || "对话"}
         </span>
       </div>
+      <NodeCreateButton onCreateTask={data.onCreateTask} />
       <NodeHandles
         hasChildren={data.hasChildren}
         collapsed={data.collapsed}
@@ -302,6 +311,7 @@ function buildGraph(
   sessions: TreeSession[],
   currentUserId: string | null | undefined,
   onStartTask: (task: { taskId: number; title: string; description: string }) => void | Promise<void>,
+  onCreateTask: () => void,
   collapsedIds: Set<string>,
   onToggleCollapse: (nodeId: string) => void,
   lastExpandedId: string | null,
@@ -329,7 +339,7 @@ function buildGraph(
     id: ROOT,
     type: "root",
     position: { x: 0, y: 0 },
-    data: { label: project?.name ?? "项目" },
+    data: { label: project?.name ?? "项目", onCreateTask },
   })
 
   for (const s of sessions) {
@@ -344,6 +354,7 @@ function buildGraph(
         title: s.label?.trim() || "对话",
         owner: s.owner_display_name?.trim() || s.owner_username,
         boardTaskId: s.board_task_id ?? null,
+        onCreateTask,
       },
     })
     if (!taskBoundSessions.has(s.session_id)) {
@@ -639,6 +650,7 @@ function TaskTreeInner({
   const { setViewport, getViewport } = useReactFlow()
   const currentUserId = useAuthStore((s) => s.user?.id)
   const [dialogTaskId, setDialogTaskId] = useState<number | null>(null)
+  const [createTaskOpen, setCreateTaskOpen] = useState(false)
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   // 首帧后再开启节点位移过渡，避免初次加载时节点从 (0,0) 飞入。
   const [animOn, setAnimOn] = useState(false)
@@ -751,6 +763,7 @@ function TaskTreeInner({
         sessionsQuery.data ?? [],
         currentUserId,
         startTask,
+        () => setCreateTaskOpen(true),
         collapsedIds,
         toggleCollapse,
         lastExpandedId,
@@ -761,6 +774,7 @@ function TaskTreeInner({
       sessionsQuery.data,
       currentUserId,
       startTask,
+      createTaskOpen,
       collapsedIds,
       toggleCollapse,
       lastExpandedId,
@@ -851,6 +865,7 @@ function TaskTreeInner({
         </header>
       )}
       <div ref={flowWrapperRef} className={`tree-flow min-h-0 flex-1${animOn ? " tree-flow-anim" : ""}`}>
+        <style>{".tree-flow .react-flow__node:hover { z-index: 1000 !important; } .tree-flow .react-flow__node { overflow: visible !important; }"}</style>
         {/*
           整体入场：展开某节点时，其后代作为一组从该节点的连接点长出来——每个后代内容层
           以 (--dx,--dy) 起步（都指向同一连接点），淡入 + 缩放 + 平移回到各自槽位，
@@ -884,13 +899,14 @@ function TaskTreeInner({
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
-      {!onTaskClick && dialogTaskId != null ? (
+      {((!onTaskClick && dialogTaskId != null) || createTaskOpen) ? (
         <AgentBoardPanel
           projectId={projectId}
           project={null}
           variant="compact"
           externalDialogTaskId={dialogTaskId}
-          onExternalDialogClose={() => setDialogTaskId(null)}
+          externalCreate={createTaskOpen}
+          onExternalDialogClose={() => { setDialogTaskId(null); setCreateTaskOpen(false) }}
         />
       ) : null}
     </div>

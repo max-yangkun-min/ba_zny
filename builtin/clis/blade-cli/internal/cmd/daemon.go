@@ -3,9 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"strconv"
+	"time"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/daemon"
@@ -48,7 +49,37 @@ func newDaemonCmd() *cobra.Command {
 	cmd.AddCommand(newDaemonRestartCmd())
 	cmd.AddCommand(newDaemonUpgradeCmd())
 	cmd.AddCommand(newDaemonPruneCmd())
+	cmd.AddCommand(newDaemonLogCmd())
 	return cmd
+}
+
+func newDaemonLogCmd() *cobra.Command {
+	var follow bool
+	return &cobra.Command{Use: "log <ID|PID>", Short: "查看 daemon client 日志", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		record, ok := daemon.FindRecord(bladeHome(), args[0])
+		if !ok {
+			return fmt.Errorf("找不到 %s，用 blade daemon list 看 ID", args[0])
+		}
+		path := filepath.Join(bladeHome(), "logs", "daemon-"+record.MachineID+"-"+record.Key+".log")
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if _, err = io.Copy(os.Stdout, f); err != nil {
+			return err
+		}
+		if !follow {
+			return nil
+		}
+		for {
+			_, err = io.Copy(os.Stdout, f)
+			if err != nil && err != io.EOF {
+				return err
+			}
+			time.Sleep(time.Second)
+		}
+	}}
 }
 
 func newDaemonConnectCmd() *cobra.Command {
@@ -341,7 +372,7 @@ func newDaemonPruneCmd() *cobra.Command {
 func newDaemonKillCmd() *cobra.Command {
 	var all bool
 	cmd := &cobra.Command{
-		Use:   "kill [pid]",
+		Use:   "kill [ID]",
 		Short: "停止 daemon client",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -352,13 +383,13 @@ func newDaemonKillCmd() *cobra.Command {
 				return nil
 			}
 			if len(args) == 0 {
-				return fmt.Errorf("请指定 PID 或使用 --all")
+				return fmt.Errorf("请指定 ID 或使用 --all")
 			}
-			pid, err := strconv.Atoi(args[0])
-			if err != nil {
-				return fmt.Errorf("invalid PID: %s", args[0])
+			record, ok := daemon.FindRecord(bh, args[0])
+			if !ok {
+				return fmt.Errorf("找不到 %s，用 blade daemon list 看 ID", args[0])
 			}
-			return daemon.KillClient(bh, pid)
+			return daemon.KillClient(bh, record.PID)
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "停止所有 daemon client")

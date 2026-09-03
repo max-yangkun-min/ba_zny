@@ -563,9 +563,9 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   // 低频后台探测顶上：休眠期间隔一段时间探一次 /health，探到非 410（不管是 200
   // 还是启动期的 502/503，只要不是"明确仍休眠"）就自动带用户走出休眠状态，
   // 交给下面几个 effect 的正常重连/轮询逻辑接手。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reconnectBrowser 每次渲染重建，
-  // 加进依赖数组只会让 interval 跟着每次渲染重置；探测触发时读到的是当次渲染最新闭包，
-  // 不存在过期引用的问题。
+  // reconnectBrowser 每次渲染重建，加进依赖数组只会让 interval 跟着每次渲染重置；
+  // 探测触发时读到的是当次渲染最新闭包，不存在过期引用的问题。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 见上面注释，reconnectBrowser 不进依赖数组
   useEffect(() => {
     if (!browserDormant) return
     let cancelled = false
