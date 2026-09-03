@@ -28,6 +28,8 @@ import { useRenderModeStore } from "@/stores/render-mode-store"
  * 三个渲染入口（UnifiedSidebar 的 rail 与展开态、移动端抽屉）和管理员
  * 面板都必须从这里取页签，不要再各自写死导航项。
  */
+export type NavTabOpenMode = "panel" | "window"
+
 export interface NavTabDef {
   id: string
   defaultName: string
@@ -35,6 +37,11 @@ export interface NavTabDef {
   href: string
   /** 精确匹配的高亮路径（wouter location）。 */
   matchPaths: string[]
+  /** 管理员配置里展示的一句话介绍，说明这个页签是干什么的。 */
+  description: string
+  /** 默认打开方式：panel=右侧切换（同页路由），window=新开浏览器标签。
+   * 全屏形态、会离开聊天布局的页面默认 window。管理员可改。 */
+  defaultOpenMode?: NavTabOpenMode
   /** 页签依赖的平台能力。所在部署没接入时页签不渲染（管理员配置里会标注）。 */
   requires?: "hub"
 }
@@ -46,13 +53,7 @@ export const NAV_TABS: NavTabDef[] = [
     defaultIcon: Sparkles,
     href: "/skills",
     matchPaths: ["/skills"],
-  },
-  {
-    id: "projects",
-    defaultName: "项目",
-    defaultIcon: FolderKanban,
-    href: "/my-projects",
-    matchPaths: ["/my-projects"],
+    description: "团队沉淀的工作方法目录，点一个直接在对话中使用",
   },
   {
     id: "knowledge",
@@ -60,6 +61,7 @@ export const NAV_TABS: NavTabDef[] = [
     defaultIcon: BookOpen,
     href: "/knowledge",
     matchPaths: ["/knowledge"],
+    description: "团队的知识库，看到有哪些、点一个直接提问",
     requires: "hub",
   },
   {
@@ -68,6 +70,7 @@ export const NAV_TABS: NavTabDef[] = [
     defaultIcon: LayoutGrid,
     href: "/app-market",
     matchPaths: ["/app-market"],
+    description: "同事发布的应用和我发布的应用，点击即可打开",
   },
   {
     id: "factory",
@@ -75,6 +78,8 @@ export const NAV_TABS: NavTabDef[] = [
     defaultIcon: Code2,
     href: "/projects",
     matchPaths: ["/projects", "/projects/new", "/studio/app-dev"],
+    description: "让智能体帮你把想法做成软件的工作台（全屏页面）",
+    defaultOpenMode: "window",
   },
   {
     id: "scheduled",
@@ -82,6 +87,8 @@ export const NAV_TABS: NavTabDef[] = [
     defaultIcon: CalendarClock,
     href: "/scheduled",
     matchPaths: ["/scheduled"],
+    description: "定时让智能体自动执行的任务（全屏页面）",
+    defaultOpenMode: "window",
   },
 ]
 
@@ -110,6 +117,13 @@ export interface ResolvedNavTab {
   Icon: LucideIcon
   href: string
   matchPaths: string[]
+  /** panel=右侧切换（前端路由），window=新开浏览器标签。 */
+  openMode: NavTabOpenMode
+}
+
+function resolveOpenMode(def: NavTabDef, setting: NavTabSetting | undefined): NavTabOpenMode {
+  if (setting?.open_mode === "panel" || setting?.open_mode === "window") return setting.open_mode
+  return def.defaultOpenMode ?? "panel"
 }
 
 function resolveOne(def: NavTabDef, setting: NavTabSetting | undefined): ResolvedNavTab {
@@ -119,6 +133,7 @@ function resolveOne(def: NavTabDef, setting: NavTabSetting | undefined): Resolve
     Icon: (setting?.icon && NAV_TAB_ICONS[setting.icon]) || def.defaultIcon,
     href: def.href,
     matchPaths: def.matchPaths,
+    openMode: resolveOpenMode(def, setting),
   }
 }
 

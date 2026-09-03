@@ -15,9 +15,24 @@ describe("resolveNavTabs", () => {
       { id: "factory", visible: false },
     ])
 
-    expect(tabs.map((tab) => tab.id)).toEqual(["scheduled", "skills", "projects", "knowledge", "apps"])
+    expect(tabs.map((tab) => tab.id)).toEqual(["scheduled", "skills", "knowledge", "apps"])
     expect(tabs[0].name).toBe("例行工作")
     expect(tabs[0].Icon).not.toBe(NAV_TABS.find((def) => def.id === "scheduled")!.defaultIcon)
+  })
+
+  it("打开方式：全屏页默认新开标签，右侧页默认切换，配置可覆盖", () => {
+    const defaults = resolveNavTabs([])
+    expect(defaults.find((tab) => tab.id === "factory")!.openMode).toBe("window")
+    expect(defaults.find((tab) => tab.id === "skills")!.openMode).toBe("panel")
+
+    const overridden = resolveNavTabs([
+      { id: "factory", visible: true, open_mode: "panel" },
+      { id: "skills", visible: true, open_mode: "window" },
+      { id: "scheduled", visible: true, open_mode: "not-a-mode" },
+    ])
+    expect(overridden.find((tab) => tab.id === "factory")!.openMode).toBe("panel")
+    expect(overridden.find((tab) => tab.id === "skills")!.openMode).toBe("window")
+    expect(overridden.find((tab) => tab.id === "scheduled")!.openMode).toBe("window")
   })
 
   it("未接入能力中心时隐藏依赖它的页签，配置也压不过能力缺失", () => {

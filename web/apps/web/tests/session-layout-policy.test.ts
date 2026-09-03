@@ -185,7 +185,6 @@ describe("默认导航页签", () => {
     const tabs = resolveNavTabs([])
     expect(tabs.map((tab) => tab.id)).toEqual([
       "skills",
-      "projects",
       "knowledge",
       "apps",
       "factory",

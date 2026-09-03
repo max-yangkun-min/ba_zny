@@ -27,6 +27,8 @@ class NavTabSetting(BaseModel):
     visible: bool = True
     name: str = Field(default="", max_length=32)
     icon: str = Field(default="", max_length=64)
+    # "panel"（右侧切换）/"window"（新开浏览器标签）；空串 = 用前端默认。
+    open_mode: str = Field(default="", max_length=16)
 
 
 class NavSettingsStore:

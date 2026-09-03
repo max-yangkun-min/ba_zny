@@ -110,11 +110,18 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             新建对话
           </button>
 
-          {navTabs.map(({ id, name, Icon, href }) => (
+          {navTabs.map(({ id, name, Icon, href, openMode }) => (
             <button
               key={id}
               type="button"
-              onClick={() => go(href)}
+              onClick={() => {
+                if (openMode === "window") {
+                  window.open(href, "_blank", "noopener,noreferrer")
+                  onOpenChange(false)
+                } else {
+                  go(href)
+                }
+              }}
               className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
             >
               <Icon size={14} />

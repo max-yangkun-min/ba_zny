@@ -9,6 +9,8 @@ export interface NavTabSetting {
   visible?: boolean
   name?: string
   icon?: string
+  /** "panel" | "window"，空/缺省用注册表默认。 */
+  open_mode?: string
 }
 
 interface RuntimeFeaturesState extends ClientAwareState {

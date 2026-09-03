@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowDown, ArrowUp, Info, Lock, MessageSquarePlus } from "lucide-react"
 import { apiFetch } from "@/agent/api/client"
 import { useRuntimeFeaturesStore, type NavTabSetting } from "@/agent"
-import { NAV_TABS, NAV_TAB_ICONS, type NavTabDef } from "@/lib/nav-tabs"
+import { NAV_TABS, NAV_TAB_ICONS, type NavTabDef, type NavTabOpenMode } from "@/lib/nav-tabs"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 
@@ -17,6 +17,12 @@ interface DraftTab {
   visible: boolean
   name: string
   icon: string
+  openMode: NavTabOpenMode
+}
+
+function normalizeOpenMode(def: NavTabDef, raw: string | undefined): NavTabOpenMode {
+  if (raw === "panel" || raw === "window") return raw
+  return def.defaultOpenMode ?? "panel"
 }
 
 function buildDraft(configured: NavTabSetting[]): DraftTab[] {
@@ -32,10 +38,18 @@ function buildDraft(configured: NavTabSetting[]): DraftTab[] {
       visible: setting.visible !== false,
       name: setting.name ?? "",
       icon: setting.icon && NAV_TAB_ICONS[setting.icon] ? setting.icon : "",
+      openMode: normalizeOpenMode(def, setting.open_mode),
     })
   }
   for (const def of NAV_TABS) {
-    if (!seen.has(def.id)) draft.push({ def, visible: true, name: "", icon: "" })
+    if (!seen.has(def.id))
+      draft.push({
+        def,
+        visible: true,
+        name: "",
+        icon: "",
+        openMode: def.defaultOpenMode ?? "panel",
+      })
   }
   return draft
 }
@@ -159,6 +173,7 @@ export function NavConfigPanel() {
                 visible: row.visible,
                 name: row.name.trim(),
                 icon: row.icon,
+                open_mode: row.openMode,
               })),
             )
           }
@@ -183,7 +198,7 @@ export function NavConfigPanel() {
 }
 
 function rowKey(row: DraftTab) {
-  return [row.def.id, row.visible, row.name.trim(), row.icon]
+  return [row.def.id, row.visible, row.name.trim(), row.icon, row.openMode]
 }
 
 function NavTabRow({
@@ -204,8 +219,10 @@ function NavTabRow({
   const Icon = (row.icon && NAV_TAB_ICONS[row.icon]) || row.def.defaultIcon
   const arrowClass =
     "grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-30"
+  const renamed = row.name.trim() && row.name.trim() !== row.def.defaultName
   return (
-    <div className="flex items-center gap-3 border-b border-[hsl(var(--border))] px-4 py-3 last:border-b-0">
+    <div className="border-b border-[hsl(var(--border))] px-4 py-3 last:border-b-0">
+    <div className="flex items-center gap-3">
       <div className="flex flex-col">
         <button type="button" aria-label="上移" disabled={isFirst} onClick={() => onMove(-1)} className={arrowClass}>
           <ArrowUp size={12} />
@@ -250,8 +267,29 @@ function NavTabRow({
         maxLength={12}
         className="w-40 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--input))] px-2.5 py-1.5 text-sm"
       />
-      {note ? <span className="text-[11px] text-[hsl(var(--muted-foreground))]">{note}</span> : null}
       <div className="flex-1" />
+      <div className="flex items-center rounded-md bg-[hsl(var(--muted))] p-0.5">
+        {(
+          [
+            { id: "panel", label: "右侧打开" },
+            { id: "window", label: "新开标签" },
+          ] as const
+        ).map((mode) => (
+          <button
+            key={mode.id}
+            type="button"
+            onClick={() => onPatch({ openMode: mode.id })}
+            className={cn(
+              "rounded px-2 py-1 text-[11px] transition-colors",
+              row.openMode === mode.id
+                ? "bg-[hsl(var(--card))] font-medium text-[hsl(var(--foreground))] shadow-[var(--swf-shadow-raised)]"
+                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+            )}
+          >
+            {mode.label}
+          </button>
+        ))}
+      </div>
       <span className="text-xs text-[hsl(var(--muted-foreground))]">{row.visible ? "展示" : "隐藏"}</span>
       <button
         type="button"
@@ -271,6 +309,12 @@ function NavTabRow({
           )}
         />
       </button>
+    </div>
+    <p className="mt-1.5 pl-[52px] text-[11.5px] text-[hsl(var(--muted-foreground))]">
+      {renamed ? `原名「${row.def.defaultName}」 · ` : ""}
+      {row.def.description}
+      {note ? <span className="text-[hsl(var(--swf-warning))]"> · {note}</span> : null}
+    </p>
     </div>
   )
 }

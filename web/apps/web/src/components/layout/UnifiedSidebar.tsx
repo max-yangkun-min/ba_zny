@@ -277,11 +277,17 @@ export function UnifiedSidebar({
           >
             <Search size={16} aria-hidden="true" />
           </button>
-          {navTabs.map(({ id, name, Icon, href }) => (
-            <Link key={id} href={href} className={railButtonClass} title={name} aria-label={name}>
-              <Icon size={16} aria-hidden="true" />
-            </Link>
-          ))}
+          {navTabs.map(({ id, name, Icon, href, openMode }) =>
+            openMode === "window" ? (
+              <a key={id} href={href} target="_blank" rel="noreferrer" className={railButtonClass} title={name} aria-label={name}>
+                <Icon size={16} aria-hidden="true" />
+              </a>
+            ) : (
+              <Link key={id} href={href} className={railButtonClass} title={name} aria-label={name}>
+                <Icon size={16} aria-hidden="true" />
+              </Link>
+            ),
+          )}
           {isAdmin ? (
             <a href="/admin" target="_blank" rel="noreferrer" className={railButtonClass} title="管理员配置（仅管理员可见）" aria-label="管理员配置（仅管理员可见）">
               <ShieldCheck size={16} aria-hidden="true" />
@@ -431,22 +437,38 @@ export function UnifiedSidebar({
             </button>
           </div>
         </div>
-        {navTabs.map(({ id, name, Icon, href, matchPaths }) => (
-          <Link
-            key={id}
-            href={href}
-            className={cn(
-              SIDEBAR_NAV_ITEM_CLASS,
-              "font-medium",
-              matchPaths.includes(location)
-                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-                : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
-            )}
-          >
-            <Icon size={18} aria-hidden="true" />
-            <span>{name}</span>
-          </Link>
-        ))}
+        {navTabs.map(({ id, name, Icon, href, matchPaths, openMode }) =>
+          openMode === "window" ? (
+            <a
+              key={id}
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              className={cn(
+                SIDEBAR_NAV_ITEM_CLASS,
+                "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+              )}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span>{name}</span>
+            </a>
+          ) : (
+            <Link
+              key={id}
+              href={href}
+              className={cn(
+                SIDEBAR_NAV_ITEM_CLASS,
+                "font-medium",
+                matchPaths.includes(location)
+                  ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
+                  : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+              )}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span>{name}</span>
+            </Link>
+          ),
+        )}
         {isAdmin ? (
           <a
             href="/admin"

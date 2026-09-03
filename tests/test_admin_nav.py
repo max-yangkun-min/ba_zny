@@ -38,8 +38,8 @@ def test_saved_tabs_round_trip(user_db: UserDB) -> None:
     client = _client(user_db=user_db, store=store, user_id="admin")
 
     tabs = [
-        {"id": "factory", "visible": False, "name": "应用开发", "icon": "hammer"},
-        {"id": "scheduled", "visible": True, "name": "", "icon": ""},
+        {"id": "factory", "visible": False, "name": "应用开发", "icon": "hammer", "open_mode": "panel"},
+        {"id": "scheduled", "visible": True, "name": "", "icon": "", "open_mode": ""},
     ]
     response = client.put("/api/admin/nav", json={"tabs": tabs})
 
@@ -103,5 +103,5 @@ def test_runtime_config_exposes_saved_tabs(user_db: UserDB, monkeypatch) -> None
     body = TestClient(app).get("/api/config").json()
 
     assert body["navTabs"] == [
-        {"id": "scheduled", "visible": False, "name": "", "icon": ""}
+        {"id": "scheduled", "visible": False, "name": "", "icon": "", "open_mode": ""}
     ]
