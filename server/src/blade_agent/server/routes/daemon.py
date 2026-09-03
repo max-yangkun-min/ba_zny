@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -343,6 +344,21 @@ async def roam_status(
     except DaemonVersionError as exc:
         raise HTTPException(409, str(exc)) from exc
     return result if isinstance(result, dict) else {"installed": False}
+
+
+@router.post("/instances/{instance_id}/roam/start")
+async def roam_start(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        result = _rpc_result(await registry.send_request(instance_id, "roam_start", {}, timeout=15))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return result if isinstance(result, dict) else {"started": False}
 
 
 @router.post("/instances/{instance_id}/cli-sessions")
@@ -687,6 +703,17 @@ async def apply_upgrade(
 
 def _cli_dist_dir() -> Path:
     return Path(__file__).resolve().parents[5] / "builtin" / "clis" / "blade-cli" / "dist"
+
+
+@router.get("/install-script/version")
+async def daemon_install_version() -> dict:
+    """Return metadata generated alongside the downloadable daemon binaries."""
+    manifest = _cli_dist_dir() / "manifest.json"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"name": "blade-daemon", "version": "development"}
+    return data if isinstance(data, dict) else {"name": "blade-daemon", "version": "development"}
 
 
 _PLATFORM_MAP = {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/daemon"
@@ -341,7 +340,7 @@ func newDaemonPruneCmd() *cobra.Command {
 func newDaemonKillCmd() *cobra.Command {
 	var all bool
 	cmd := &cobra.Command{
-		Use:   "kill [pid]",
+		Use:   "kill [ID]",
 		Short: "停止 daemon client",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -352,13 +351,13 @@ func newDaemonKillCmd() *cobra.Command {
 				return nil
 			}
 			if len(args) == 0 {
-				return fmt.Errorf("请指定 PID 或使用 --all")
+				return fmt.Errorf("请指定 ID 或使用 --all")
 			}
-			pid, err := strconv.Atoi(args[0])
-			if err != nil {
-				return fmt.Errorf("invalid PID: %s", args[0])
+			record, ok := daemon.FindRecord(bh, args[0])
+			if !ok {
+				return fmt.Errorf("找不到 %s，用 blade daemon list 看 ID", args[0])
 			}
-			return daemon.KillClient(bh, pid)
+			return daemon.KillClient(bh, record.PID)
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "停止所有 daemon client")

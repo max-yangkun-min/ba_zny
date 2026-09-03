@@ -16,6 +16,7 @@ import {
   Pencil,
   RefreshCw,
   Terminal,
+  Waves,
   Trash2,
 } from "lucide-react"
 import { Fragment, useEffect, useState } from "react"
@@ -349,6 +350,7 @@ export function RuntimePanel({
               // 运行时换掉太容易误触，查看和切换是两件事。
               onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
               onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
+              onOpenRoam={() => openRoam(inst.id)}
             />
           )
           })}
@@ -601,6 +603,9 @@ type UpgradeCheck = {
   reason: string
 }
 
+type CliSessionSummary = { session_id: string; done: boolean }
+type CliSessionList = { sessions: CliSessionSummary[] }
+
 /**
  * 「检测升级」。
  *
@@ -619,6 +624,15 @@ function DaemonUpgradeButton({
   onDone: () => void
 }) {
   const [check, setCheck] = useState<UpgradeCheck | null>(null)
+  const serverVersionQuery = useQuery({
+    queryKey: ["platform-version", "daemon-upgrade"],
+    queryFn: () => apiFetch<{ version: string; commit?: string }>("/api/daemon/install-script/version"),
+    staleTime: 5 * 60 * 1000,
+  })
+  const serverVersion = serverVersionQuery.data
+  const serverVersionLabel = serverVersion?.version === "dev" && serverVersion.commit
+    ? `dev (${serverVersion.commit})`
+    : (serverVersion?.version || "development")
 
   const checkMutation = useMutation({
     mutationFn: () =>
@@ -639,6 +653,24 @@ function DaemonUpgradeButton({
       onDone()
     },
     onError: (error: Error) => toast.error(error.message || "升级失败"),
+  })
+
+  const closeTerminalsMutation = useMutation({
+    mutationFn: async () => {
+      const data = await apiFetch<CliSessionList>(
+        `/api/daemon/instances/${encodeURIComponent(instance.id)}/cli-sessions`,
+      )
+      const active = (data.sessions || []).filter((session) => !session.done)
+      await Promise.all(active.map((session) => apiFetch(
+        `/api/daemon/instances/${encodeURIComponent(instance.id)}/cli-sessions/${encodeURIComponent(session.session_id)}`,
+        { method: "DELETE" },
+      )))
+    },
+    onSuccess: async () => {
+      toast.success("已关闭终端会话")
+      await checkMutation.mutateAsync()
+    },
+    onError: (error: Error) => toast.error(error.message || "关闭终端失败"),
   })
 
   if (!instance.online) return null
@@ -669,26 +701,55 @@ function DaemonUpgradeButton({
     )
   }
 
+  const hasTerminalBusy = check.busy_reason.includes("终端会话")
   return (
-    <span className="flex shrink-0 items-center gap-1.5 text-[10px]">
-      <span className="text-[hsl(var(--foreground))]">与服务端版本不一致</span>
-      {check.busy ? (
-        // 有活在跑时说清会打断什么，让用户自己决定要不要现在做
-        <span className="text-[hsl(var(--destructive))]" title={check.busy_reason}>
-          {check.busy_reason}
-        </span>
-      ) : null}
-      <button
+    <span className="flex shrink-0 flex-col items-start gap-1.5 text-[10px]">
+      <span className="flex items-center gap-1.5">
+        <span className="text-[hsl(var(--foreground))]">服务端提供可用版本 {serverVersionLabel}</span>
+        <button
         type="button"
-        disabled={pending}
+        disabled={pending || closeTerminalsMutation.isPending}
         onClick={(event) => {
           event.stopPropagation()
           applyMutation.mutate(check.busy)
         }}
-        className="rounded border border-[hsl(var(--border))] px-1.5 py-px transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+          className="rounded border border-[hsl(var(--border))] px-1.5 py-px transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
       >
-        {applyMutation.isPending ? "升级中…" : check.busy ? "仍然升级" : "升级"}
-      </button>
+        {applyMutation.isPending ? "升级中…" : check.busy ? `仍然升级到 ${serverVersionLabel}` : `升级到 ${serverVersionLabel}`}
+        </button>
+      </span>
+      {check.busy ? (
+        <span className="flex items-center gap-2 rounded border border-[hsl(var(--destructive))/0.35] bg-[hsl(var(--destructive))/0.06] px-2 py-1 text-[hsl(var(--destructive))]">
+          <span>{check.busy_reason}</span>
+          {hasTerminalBusy ? (
+            <span className="flex shrink-0 items-center gap-1.5">
+              <a
+                href={`/agent-cli/${encodeURIComponent(instance.id)}`}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(event) => event.stopPropagation()}
+                className="rounded border border-current px-1.5 py-px font-medium hover:bg-[hsl(var(--destructive))/0.1]"
+              >
+                去终端页面
+              </a>
+              <button type="button" disabled={closeTerminalsMutation.isPending} onClick={(event) => { event.stopPropagation(); closeTerminalsMutation.mutate() }} className="rounded border border-current px-1.5 py-px font-medium hover:bg-[hsl(var(--destructive))/0.1] disabled:opacity-50">
+                {closeTerminalsMutation.isPending ? "关闭中…" : "关闭终端"}
+              </button>
+            </span>
+          ) : null}
+          {check.busy_reason.includes("智能体会话") ? (
+            <a
+              href="/sessions"
+              target="_blank"
+              rel="noreferrer"
+              onClick={(event) => event.stopPropagation()}
+              className="shrink-0 rounded border border-current px-1.5 py-px font-medium hover:bg-[hsl(var(--destructive))/0.1]"
+            >
+              去会话目录
+            </a>
+          ) : null}
+        </span>
+      ) : null}
     </span>
   )
 }
@@ -701,6 +762,7 @@ function DaemonCard({
   onSelect,
   onRefresh,
   onOpenCli,
+  onOpenRoam,
 }: {
   instance: DaemonInstance
   selected: boolean
@@ -710,6 +772,7 @@ function DaemonCard({
   onSelect?: () => void
   onRefresh: () => void
   onOpenCli?: () => void
+  onOpenRoam?: () => void
 }) {
   const [editing, setEditing] = useState(false)
   const [labelDraft, setLabelDraft] = useState(instance.label)
@@ -881,6 +944,13 @@ function DaemonCard({
           <Terminal size={15} />
         </button>
       ) : null}
+      {onOpenRoam ? (
+        <button type="button" onClick={(event) => { event.stopPropagation(); onOpenRoam() }} disabled={!instance.online}
+          className="shrink-0 rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--primary))/0.1] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-35"
+          title={instance.online ? "打开 Roam" : "电脑离线，无法打开 Roam"} aria-label="打开 Roam">
+          <Waves size={15} />
+        </button>
+      ) : null}
       {!instance.online ? (
         <button
           type="button"
@@ -1045,6 +1115,10 @@ function openAgentCliSession(daemonId: string, runtimeId: string) {
   for (const delay of [80, 200, 500, 1000]) {
     window.setTimeout(() => target?.postMessage(message, window.location.origin), delay)
   }
+}
+
+function openRoam(daemonId: string) {
+  window.open(`/roam/${encodeURIComponent(daemonId)}`, `blade-roam-${daemonId}`)
 }
 
 function getDefaultShellRuntime(os: string | null | undefined) {
