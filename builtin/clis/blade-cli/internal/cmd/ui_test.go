@@ -123,6 +123,23 @@ func TestUiRejectsLargeHTML(t *testing.T) {
 	}
 }
 
+func TestUiRejectsLargePreviewHTML(t *testing.T) {
+	dir := t.TempDir()
+	chdirForTest(t, dir)
+	path := "large.html"
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", maxUIPreviewHTMLBytes+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := runRootForTest(t, "", "ui", "--html", path, "--preview")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "10KB") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestUiRejectsIncompleteURL(t *testing.T) {
 	_, err := runRootForTest(t, "", "ui", "--url", "localhost:5000")
 	if err == nil {

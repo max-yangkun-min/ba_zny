@@ -142,6 +142,17 @@ def sandbox_port_url(port: int, session_id: str) -> str | None:
     return f"{scheme}://{port}-{session_id}-test.{domain}"
 
 
+def sandbox_port_preview_url(
+    port: int, session_id: str, preview_path: str
+) -> str:
+    """Return the browser URL for a registered sandbox preview path."""
+    path = preview_path or "/"
+    base = sandbox_port_url(port, session_id)
+    if base is not None:
+        return f"{base}{path}"
+    return f"http://{{HOST}}:{port}{path}"
+
+
 def sandbox_port_from_host(hostname: str) -> int | None:
     """sandbox_port_url 的逆:从对外域名主机名 ``{port}-{session_id}-test.<域名>`` 里
     解析出沙盒宿主端口。未配置域名、或主机名不是这个形态时返回 None——用来识别

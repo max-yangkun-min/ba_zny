@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from fastapi import HTTPException, Request
 
-from blade_agent.host import Engine, EngineConfig
+from blade_agent.host import Engine, EngineConfig, app_domain
 from blade_agent.host._engine_session_create import _sandbox_image_tag
 from blade_agent.host._engine_helpers import build_sandbox_config
 from blade_agent.host.container_paths import container_workspace_path
@@ -488,6 +488,13 @@ def init_deps(
                 "state": "assigned" if current else "occupied",
                 # 只说自己端口上跑的是什么；其他应用的运行细节不进提示词。
                 "command": (lease.last_command or "") if current else "",
+                "preview_url": (
+                    app_domain.sandbox_port_preview_url(
+                        lease.host_port, session_id, lease.preview_path
+                    )
+                    if current and lease.preview_path is not None
+                    else ""
+                ),
             }
         return inventory
 

@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from blade_agent.host import app_domain
 from blade_agent.host.orchestrator.port_context import (
     build_access_origin,
     build_sandbox_port_mappings,
@@ -21,7 +22,10 @@ class _SessionManager:
         }
 
 
-def test_sandbox_port_url_uses_current_browser_hostname() -> None:
+def test_sandbox_port_url_uses_current_browser_hostname(
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
     manager = _SessionManager()
 
     first = build_sandbox_port_mappings(
@@ -53,6 +57,66 @@ def test_daemon_runtime_hides_sandbox_port_block() -> None:
     ports = build_sandbox_port_mappings(manager, "session-1", None)
 
     assert ports == ()
+
+
+def test_sandbox_port_mapping_uses_domain_access_url(monkeypatch) -> None:
+    manager = _SessionManager()
+    monkeypatch.setattr(
+        app_domain,
+        "sandbox_port_url",
+        lambda port, session_id: f"https://{port}-{session_id}-test.example.com",
+    )
+
+    ports = build_sandbox_port_mappings(
+        manager,
+        "session-1",
+        lambda _session_id: SimpleNamespace(
+            scheme="https", host="blade.example.com"
+        ),
+    )
+
+    assert ports[0].access_url == "https://21000-session-1-test.example.com"
+
+
+def test_sandbox_port_mapping_preserves_registered_preview_path() -> None:
+    manager = _SessionManager()
+    manager.port_inventory_for_session = lambda _session_id: {
+        21000: {
+            "state": "assigned",
+            "preview_url": "http://{HOST}:21000/docs/需求文档.html?view=compact",
+        }
+    }
+
+    ports = build_sandbox_port_mappings(
+        manager,
+        "session-1",
+        lambda _session_id: SimpleNamespace(scheme="http", host="browser.example.com"),
+    )
+
+    assert (
+        ports[0].access_url
+        == "http://browser.example.com:21000/docs/需求文档.html?view=compact"
+    )
+
+
+def test_sandbox_port_mapping_uses_current_scheme_for_registered_preview() -> None:
+    manager = _SessionManager()
+    manager.port_inventory_for_session = lambda _session_id: {
+        21000: {
+            "state": "assigned",
+            "preview_url": "http://{HOST}:21000/docs/index.html",
+        }
+    }
+
+    ports = build_sandbox_port_mappings(
+        manager,
+        "session-1",
+        lambda _session_id: SimpleNamespace(
+            scheme="https", host="browser.example.com"
+        ),
+    )
+
+    assert ports[0].access_url == "https://browser.example.com:21000/docs/index.html"
 
 
 def test_access_origin_preserves_request_port() -> None:

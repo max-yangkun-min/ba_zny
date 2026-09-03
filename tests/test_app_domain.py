@@ -42,6 +42,20 @@ def test_sandbox_port_url_uses_test_label(monkeypatch: pytest.MonkeyPatch) -> No
         app_domain.sandbox_port_url(3000, "0312-0747-2vfg")
         == "http://3000-0312-0747-2vfg-test.app.localhost"
     )
+    assert (
+        app_domain.sandbox_port_preview_url(3000, "0312-0747-2vfg", "/docs/index.html?compact=1#top")
+        == "http://3000-0312-0747-2vfg-test.app.localhost/docs/index.html?compact=1#top"
+    )
+
+
+def test_sandbox_port_preview_url_without_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("BLADE_APP_DOMAIN", raising=False)
+    assert (
+        app_domain.sandbox_port_preview_url(3000, "s1", "/docs/index.html")
+        == "http://{HOST}:3000/docs/index.html"
+    )
 
 
 def test_published_app_url_slugs_decorative_name(

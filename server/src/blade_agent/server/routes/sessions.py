@@ -459,13 +459,7 @@ async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
 def _port_lease_url(port: int, preview_path: str | None, session_id: str) -> str | None:
     if preview_path is None:
         return None
-    # 配了对外域名:预览地址走域名代理(宿主端口已不对外开放,{HOST}:port 连不上)。
-    # 没配域名:维持原样 {HOST}:port,前端把 {HOST} 换成 window.location.hostname——
-    # 老部署无感,这条向前兼容路径不能动。
-    base = app_domain.sandbox_port_url(port, session_id)
-    if base is not None:
-        return f"{base}{preview_path}"
-    return f"http://{{HOST}}:{port}{preview_path}"
+    return app_domain.sandbox_port_preview_url(port, session_id, preview_path)
 
 
 def _registered_app_dev_preview_url(

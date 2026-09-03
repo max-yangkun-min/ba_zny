@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
+from .. import app_domain
 from ..solutions import PortMapping
 
 
@@ -29,6 +31,29 @@ def build_access_url(access_host: Any | None, host_port: int) -> str:
     return f"{scheme}://{host}:{host_port}"
 
 
+def build_port_access_url(
+    access_host: Any | None,
+    session_id: str,
+    host_port: int,
+    inventory_entry: dict[str, str],
+) -> str:
+    registered_url = str(inventory_entry.get("preview_url") or "")
+    if registered_url:
+        host = str(getattr(access_host, "host", "") or "")
+        if "{HOST}" not in registered_url:
+            return registered_url
+        if host:
+            parsed = urlsplit(registered_url)
+            scheme = getattr(access_host, "scheme", None)
+            if scheme in {"http", "https"}:
+                parsed = parsed._replace(scheme=scheme)
+            parsed = parsed._replace(netloc=parsed.netloc.replace("{HOST}", host))
+            return urlunsplit(parsed)
+    return app_domain.sandbox_port_url(host_port, session_id) or build_access_url(
+        access_host, host_port
+    )
+
+
 def build_sandbox_port_mappings(
     session_manager: Any,
     session_id: str,
@@ -49,7 +74,12 @@ def build_sandbox_port_mappings(
         PortMapping(
             container_port=int(port["container_port"]),
             host_port=int(port["host_port"]),
-            access_url=build_access_url(access_host, int(port["host_port"])),
+            access_url=build_port_access_url(
+                access_host,
+                session_id,
+                int(port["host_port"]),
+                inventory.get(int(port["host_port"]), {}),
+            ),
             access_scheme=access_scheme,
             access_host=access_hostname,
             state=str(
