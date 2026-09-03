@@ -72,8 +72,8 @@ func isSecretKey(k string) bool { return secretKeyRegex.MatchString(k) }
 func newResourceCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "resource",
-		Short: "用户资源：列举、获取（datasource / tool / knowledgebase / agent）",
-		Long: `查询用户在 skill_registry 上配置好的资源（数据源、工具、知识库、agent 等）。
+		Short: "用户资源：列举、获取（datasource / tool / agent）",
+		Long: `查询用户在 skill_registry 上配置好的资源（数据源、工具、agent 等）。知识库见 blade kb 命令组。
 
 典型用法：
   blade resource list --owner me                  # 自己的所有资源
@@ -138,7 +138,7 @@ func newResourceListCmd() *cobra.Command {
 			return format.Render(os.Stdout, opts, resp, renderResourceList)
 		},
 	}
-	c.Flags().StringVar(&typ, "type", "", "type 过滤：datasource / tool / knowledgebase / agent")
+	c.Flags().StringVar(&typ, "type", "", "type 过滤：datasource / tool / agent")
 	c.Flags().StringVar(&subtype, "subtype", "", "subtype 过滤")
 	c.Flags().StringVar(&owner, "owner", "", `owner 过滤；目前只接受 "me"`)
 	c.Flags().IntVar(&limit, "limit", 50, "返回条数上限")
