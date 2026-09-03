@@ -311,7 +311,7 @@ def test_persistent_cached_container_updates_pid_limit(
     assert container is existing
     assert existing.client.api.pids_limit_calls == [2048]
     assert existing.attrs["HostConfig"]["PidsLimit"] == 2048
-    p._ensure_browserd_alive.assert_awaited_once_with(existing, "default")
+    p._ensure_browserd_alive.assert_awaited_once_with(existing, "default", force=False)
 
 
 def test_persistent_rebuilds_stopped_container_with_deleted_workdir(

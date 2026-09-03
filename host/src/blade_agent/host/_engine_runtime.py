@@ -321,8 +321,24 @@ class EngineRuntimeMixin:
         sandbox_type: str = "default",
         source: str = "unknown",
         port_bindings: Sequence[Any] | None = None,
+        force: bool = False,
     ) -> None:
-        """Best-effort, singleflight user sandbox warmup with a short ready cache."""
+        """Best-effort, singleflight user sandbox warmup with a short ready cache.
+
+        ``force=True`` 跳过 ready-cache——调用方已经实测到当前状态是坏的（比如
+        browserd 拒绝了现有 token），此时"10 分钟内 warmup 过就跳过"这个乐观
+        假设不成立，必须真跑一次 ``_ensure_container`` 才能触发下游的 alive-check
+        重新发布端口/token；singleflight 仍然生效，并发的 force 调用只跑一次。
+
+        force 触发时立刻清掉旧的 ready-cache 条目，不等这次强制 warmup 跑完
+        再决定：如果只在成功时刷新缓存、失败时保持原样，一次强制 warmup 失败
+        后，条目还留着之前那次成功 warmup 算出的到期时间——同一个 key 上，
+        其它非 force 的普通调用方（socket connect、chat 发送各自的 warmup）
+        会在这段剩余时间里一直命中这条已经被证明过时的缓存直接返回、不重新
+        触发探活，即使已经有证据证明现在的状态是坏的（Codex review 指出的
+        真实问题）。提前清掉，成功了会在下面重新写回一个新的到期时间，失败
+        了就保持"没有有效缓存"，让其它调用方能正常重试。
+        """
         if not user_id:
             return
         now = time.monotonic()
@@ -330,11 +346,14 @@ class EngineRuntimeMixin:
         if ready_until is None:
             ready_until = self._sandbox_warmup_ready_until = {}
         key = (user_id, sandbox_type)
-        if ready_until.get(key, 0.0) > now:
+        if not force and ready_until.get(key, 0.0) > now:
             logger.debug(
                 "sandbox warmup ready-cache hit: user=%s source=%s", user_id, source
             )
             return
+        if force:
+            ready_until.pop(key, None)
+
 
         tasks = getattr(self, "_sandbox_warmup_tasks", None)
         if tasks is None:
@@ -367,7 +386,7 @@ class EngineRuntimeMixin:
                     port_bindings=port_bindings,
                 )
                 try:
-                    await provider._ensure_container(sandbox_type)
+                    await provider._ensure_container(sandbox_type, force=force)
                     # Connection warmup must remain valid through the normal
                     # pre-chat idle window. Tool execution still performs its
                     # own strong ensure, so this only suppresses duplicate

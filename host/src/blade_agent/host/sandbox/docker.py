@@ -514,9 +514,17 @@ class DockerSandboxProvider(
     async def _ensure_container(
         self,
         sandbox_type: str = "default",
+        *,
+        force: bool = False,
     ) -> docker.models.containers.Container:
-        """获取或创建指定类型的容器。per-type asyncio.Lock 保护。"""
-        return await self._ensure_persistent_container(sandbox_type)
+        """获取或创建指定类型的容器。per-type asyncio.Lock 保护。
+
+        ``force=True`` 透传给缓存命中快路径里的 browserd 存活确认，绕开它自己
+        的 TTL 缓存（见 ``_ensure_browserd_alive``）——调用方（如浏览器自愈）
+        已经实测到 browserd 拒绝了现有 token，此时"最近探活过就跳过"这个假设
+        对 browserd 不成立，即使容器本身健康也要强制重新发布端口/token。
+        """
+        return await self._ensure_persistent_container(sandbox_type, force=force)
 
     async def validate_persistent_home_mount(
         self,
@@ -584,6 +592,8 @@ class DockerSandboxProvider(
     async def _ensure_persistent_container(
         self,
         sandbox_type: str,
+        *,
+        force: bool = False,
     ) -> docker.models.containers.Container:
         assert self._user_id is not None
         import docker.errors
@@ -598,7 +608,9 @@ class DockerSandboxProvider(
                 # 缓存命中快路径原本完全跳过 _ensure_browserd：功能开关后打开的
                 # 存量沙盒拿不到注入、browserd 被 OOM 杀掉后也无人自愈。这里做
                 # 带 TTL 的轻量存活确认，掉了才走一次幂等的 _ensure_browserd。
-                await self._ensure_browserd_alive(container, sandbox_type)
+                # force=True（浏览器自愈）时绕开这层 TTL——已经实测到 token 被拒，
+                # "刚探活过"不代表 token 还有效，见 _ensure_browserd_alive 的 force 说明。
+                await self._ensure_browserd_alive(container, sandbox_type, force=force)
                 # appmirrord 无条件注入，同样需要缓存命中快路径的存活确认 + self-heal
                 # （见 _docker_appmirrord.py 的 _ensure_appmirrord_alive 头注释）。
                 await self._ensure_appmirrord_alive(container, sandbox_type)

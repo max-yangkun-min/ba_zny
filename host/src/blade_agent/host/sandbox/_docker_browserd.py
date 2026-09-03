@@ -186,6 +186,8 @@ class DockerBrowserdMixin:
         self,
         container: docker.models.containers.Container,
         sandbox_type: str = "default",
+        *,
+        force: bool = False,
     ) -> None:
         """持久容器缓存命中的快路径上确认 browserd 存活，掉了就重新注入/启动。
 
@@ -193,6 +195,13 @@ class DockerBrowserdMixin:
         成本控制：探测只是一次容器内 curl，结果按容器 id 缓存 BROWSERD_ALIVE_TTL_SEC，
         TTL 内直接返回；探测未通过才走一次完整的 _ensure_browserd（幂等，已在监听
         则跳过启动）。修复失败同样记 TTL，避免 browserd 不可用时每个请求都重试注入。
+
+        ``force=True``（浏览器自愈路径）绕开这层 TTL，直接当作缓存未命中处理：
+        容器本身健康、探活也可能通过（browserd 进程仍在跑），但已经实测到宿主
+        侧 token 被拒——这层 TTL 只保护"探活"这个判断本身，不保护"端口/token
+        文件是不是最新"，而后者才是自愈真正要修的东西（Codex review 指出的真实
+        问题：没有这个旁路，60 秒 TTL 内的自愈请求会直接看到缓存命中提前返回，
+        探活通过分支的端口/token republish 根本不会执行，重试拿到同一个坏 token）。
         """
         if sandbox_type != "default":
             return
@@ -207,7 +216,7 @@ class DockerBrowserdMixin:
             self._browserd_alive_until = cache
         key = getattr(container, "id", None) or getattr(container, "short_id", "") or ""
         now = time.monotonic()
-        if now < cache.get(key, 0.0):
+        if not force and now < cache.get(key, 0.0):
             return
         alive = False
         try:

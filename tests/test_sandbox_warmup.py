@@ -54,7 +54,8 @@ async def test_user_warmup_is_singleflight_and_ready_cached(
         def __init__(self, *_args, **kwargs) -> None:
             provider_kwargs.update(kwargs)
 
-        async def _ensure_container(self, sandbox_type: str) -> None:
+        async def _ensure_container(self, sandbox_type: str, *, force: bool = False) -> None:
+            del force
             nonlocal calls
             assert sandbox_type == "default"
             calls += 1
@@ -108,7 +109,8 @@ async def test_warmup_failure_is_not_ready_cached(
         def __init__(self, *_args, **_kwargs) -> None:
             pass
 
-        async def _ensure_container(self, sandbox_type: str) -> None:
+        async def _ensure_container(self, sandbox_type: str, *, force: bool = False) -> None:
+            del force
             nonlocal calls
             del sandbox_type
             calls += 1
@@ -129,6 +131,99 @@ async def test_warmup_failure_is_not_ready_cached(
 
 
 @pytest.mark.asyncio
+async def test_warmup_force_bypasses_ready_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """force=True 跳过 ready-cache 短路——调用方（浏览器代理自愈）已经实测到
+    当前 token 被拒，"10 分钟内 warmup 过" 这个乐观假设不成立，必须真跑一次
+    _ensure_container 才能触发下游 alive-check 重新发布端口/token。
+
+    force 还必须原样透传进 _ensure_container：只跳过这层 ready-cache 不够——
+    _ensure_container 缓存命中快路径里还有一层 browserd 自己的 60 秒存活探测
+    TTL 缓存（_ensure_browserd_alive），force 不往下传的话，60 秒内的自愈请求
+    会在那一层被短路，端口/token republish 根本不会执行（Codex review 指出的
+    真实问题，见 _docker_browserd.py::_ensure_browserd_alive 的 force 说明）。
+    """
+    calls = 0
+    force_values: list[bool] = []
+
+    class _Provider:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def _ensure_container(self, sandbox_type: str, *, force: bool = False) -> None:
+            nonlocal calls
+            del sandbox_type
+            calls += 1
+            force_values.append(force)
+
+        async def disconnect(self) -> None:
+            pass
+
+    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
+    monkeypatch.setattr(runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None)
+    engine = _WarmupEngine(tmp_path)
+
+    await engine.warmup_user_sandbox("u1", source="connect")
+    assert calls == 1
+
+    # 未强制：命中 ready-cache，不重新跑。
+    await engine.warmup_user_sandbox("u1", source="chat:send")
+    assert calls == 1
+
+    # 强制：跳过 ready-cache，真跑一次，且 force=True 必须原样传到 _ensure_container。
+    await engine.warmup_user_sandbox("u1", source="browser:self-heal", force=True)
+    assert calls == 2
+    assert force_values == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_warmup_failed_force_invalidates_stale_ready_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复现 Codex review 抓到的真实问题：force=True 只在这次调用本身跳过了
+    ready-cache 短路，但如果这次强制 warmup 最终失败，旧的 ready_until[key]
+    （之前一次成功的普通 warmup 留下的、还没到期的缓存）会原样保留——之后
+    其它非 force 的普通调用方（socket connect、chat 发送各自的 warmup）会在
+    这段剩余时间里一直命中这条已经被证明过时的缓存直接返回、不重新触发
+    探活，即使强制 warmup 已经证明了现在的状态是坏的。force 触发时必须
+    立刻清掉旧缓存条目，让其它调用方能正常重试。"""
+    calls = 0
+
+    class _Provider:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def _ensure_container(self, sandbox_type: str, *, force: bool = False) -> None:
+            nonlocal calls
+            del sandbox_type
+            calls += 1
+            if force:
+                raise RuntimeError("docker unavailable")
+
+        async def disconnect(self) -> None:
+            pass
+
+    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
+    monkeypatch.setattr(runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None)
+    engine = _WarmupEngine(tmp_path)
+
+    # 先来一次成功的普通 warmup，留下一条还没到期的 ready-cache。
+    await engine.warmup_user_sandbox("u1", source="connect")
+    assert calls == 1
+
+    # 自愈触发的强制 warmup 失败——这次调用本身照旧不受旧缓存影响（真跑了）。
+    with pytest.raises(RuntimeError, match="docker unavailable"):
+        await engine.warmup_user_sandbox("u1", source="browser:self-heal", force=True)
+    assert calls == 2
+
+    # 关键断言：强制失败之后，普通调用方不该继续命中那条已经被证明过时的
+    # 缓存——必须重新真跑一次，而不是直接短路返回。
+    await engine.warmup_user_sandbox("u1", source="chat:send")
+    assert calls == 3
+
+
+@pytest.mark.asyncio
 async def test_warmup_limits_concurrent_docker_initialization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -141,7 +236,8 @@ async def test_warmup_limits_concurrent_docker_initialization(
         def __init__(self, *_args, **_kwargs) -> None:
             pass
 
-        async def _ensure_container(self, sandbox_type: str) -> None:
+        async def _ensure_container(self, sandbox_type: str, *, force: bool = False) -> None:
+            del force
             nonlocal active, max_active
             del sandbox_type
             active += 1

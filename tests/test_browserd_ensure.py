@@ -199,6 +199,46 @@ async def test_alive_check_result_cached_within_ttl() -> None:
 
 
 @pytest.mark.asyncio
+async def test_alive_check_force_bypasses_ttl_cache() -> None:
+    """复现 Codex review 抓到的真实 bug：浏览器自愈的 force=True 只跳过了
+    warmup_user_sandbox 那层 10 分钟 ready-cache，_ensure_container 缓存命中
+    快路径下面还有一层 browserd 自己的 60 秒存活探测 TTL 缓存——force 不往下
+    传的话，60 秒内发生的自愈请求会在这一层被短路，探活通过分支的端口/token
+    republish 根本不会执行，重试拿到的还是同一个已经被拒绝的 token。这里验证
+    TTL 未过期时，force=True 仍然会重新 exec 探测、重新发布端口/token；
+    force=False（默认）时维持原有的 TTL 命中不重复探测的行为。"""
+    m = _mixin()
+    _spy_ensure_browserd(m)
+    m._user_id = "u-browserd-alive-force"
+    port_file = browserd_port_file(m._session_id)
+    user_port_file = browserd_port_file(user_port_key(m._user_id))
+    token_file = browserd_token_file(m._session_id)
+    port_file.unlink(missing_ok=True)
+    user_port_file.unlink(missing_ok=True)
+    token_file.unlink(missing_ok=True)
+    try:
+        container = _container(exec_exit_code=0, host_port=45678)
+        await m._ensure_browserd_alive(container)
+        calls_after_first = len(container.calls)
+
+        # TTL 未过期，默认不强制：命中缓存，不重复探测。
+        await m._ensure_browserd_alive(container)
+        assert len(container.calls) == calls_after_first
+
+        # TTL 未过期，force=True：绕开缓存，重新探测并重新发布端口/token。
+        port_file.unlink()
+        user_port_file.unlink()
+        await m._ensure_browserd_alive(container, force=True)
+        assert len(container.calls) > calls_after_first
+        assert port_file.read_text() == "45678"
+        assert user_port_file.read_text() == "45678"
+    finally:
+        port_file.unlink(missing_ok=True)
+        user_port_file.unlink(missing_ok=True)
+        token_file.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
 async def test_alive_check_failure_also_cached_within_ttl() -> None:
     """修复失败同样记 TTL：browserd 二进制缺失等场景不应每个请求都重试注入。"""
     m = _mixin()
@@ -263,15 +303,17 @@ async def test_persistent_cache_hit_runs_alive_check(tmp_path: Any) -> None:
     async def fake_is_healthy(container: Any) -> bool:
         return True
 
-    async def fake_alive(container: Any, sandbox_type: str = "default") -> None:
-        checked.append((container, sandbox_type))
+    async def fake_alive(
+        container: Any, sandbox_type: str = "default", *, force: bool = False
+    ) -> None:
+        checked.append((container, sandbox_type, force))
 
     provider._is_healthy = fake_is_healthy  # type: ignore[method-assign]
     provider._ensure_browserd_alive = fake_alive  # type: ignore[method-assign]
 
     result = await provider._ensure_persistent_container("default")
     assert result is cached
-    assert checked == [(cached, "default")]
+    assert checked == [(cached, "default", False)]
 
 
 @pytest.mark.asyncio

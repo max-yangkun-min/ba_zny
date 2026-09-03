@@ -868,7 +868,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       // review 抓到的真实 bug，见 PR #1755）。
       if (followPausedRef.current) notifyManualControl("start")
     }
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       // close() 触发的是异步关闭握手：切换 target 时旧连接的 onclose 可能在
       // 新连接已经 open 之后才触发，不加这个判断会把刚建好的健康连接误标成
       // 断开。只处理"当前仍是这条连接"的关闭事件——target/sessionId 没变化时
@@ -891,13 +891,23 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             setHealthMsg((error as Error).message || "浏览器暂时连不上")
           }
         })
+      if (browserDormantRef.current) return
+      // 后端自愈超时但仍在后台跑（不是真失败）时用 1013（Try Again Later）关闭
+      // 这条连接——browserd 二进制变化且旧进程正在录屏这条自愈可达的路径最长
+      // 要等 10 分钟，远超下面 8 次指数退避约 55 秒的封顶，不特殊处理的话会在
+      // 修复真正完成前就用光重连预算、彻底放弃（Codex review 指出的真实问题）。
+      // 用封顶间隔持续重试，不计入下面的 8 次预算。
+      if (event.code === 1013) {
+        reconnectTimerRef.current = setTimeout(() => setReconnectGen((g) => g + 1), 10_000)
+        return
+      }
       // 指数退避重连（1s/2s/4s/8s/封顶10s），最多试 8 次——面板允许在 browserd
       // 还没就绪时就挂载（RightPanel 对 503 也放行显示标签），第一次连接常常直接
       // 失败；browserd 起来通常在数秒内，不重连的话面板会一直卡在断开状态，
       // 用户得自己切走再切回来才能重新触发 effect。
       // /tabs 轮询有自己的失败计数，这里不要共用：启动期 /health 和 /tabs
       // 各打一枪就会把限额打满，把还在起的 browserd 误判成永久失败。
-      if (!browserDormantRef.current && reconnectAttemptsRef.current < 8) {
+      if (reconnectAttemptsRef.current < 8) {
         const attempt = reconnectAttemptsRef.current
         reconnectAttemptsRef.current += 1
         const delay = Math.min(1000 * 2 ** attempt, 10_000)
