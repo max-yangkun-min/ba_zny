@@ -804,6 +804,29 @@ class SessionRuntimeRow(Base):
     bound_at = sa.Column(sa.Text, nullable=False)
 
 
+class SessionActivityLeaseRow(Base):
+    """Shared, expiring lease proving a session is currently running."""
+
+    __tablename__ = "session_activity_lease"
+    __table_args__ = (
+        sa.Index("idx_session_activity_lease_expiry", "status", "expires_at"),
+    )
+
+    session_id = sa.Column(
+        sa.Text,
+        sa.ForeignKey("sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    owner_id = sa.Column(sa.Text, nullable=False)
+    lease_token = sa.Column(sa.Text, nullable=False)
+    generation = sa.Column(sa.Integer, nullable=False, server_default=sa.text("1"))
+    status = sa.Column(sa.Text, nullable=False, server_default="running")
+    heartbeat_at = sa.Column(sa.Text, nullable=False)
+    expires_at = sa.Column(sa.Text, nullable=False)
+    started_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
 # ---------------------------------------------------------------------------
 # Platform-managed analytics for published applications
 # ---------------------------------------------------------------------------

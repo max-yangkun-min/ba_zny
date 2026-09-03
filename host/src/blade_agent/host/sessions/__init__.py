@@ -21,6 +21,7 @@ _EXPORTS = {
     "PayloadLogStore": (".payload_log_store", "PayloadLogStore"),
     "PayloadRecord": (".payload_log_store", "PayloadRecord"),
     "PayloadResponseSummary": (".payload_log_store", "PayloadResponseSummary"),
+    "SessionActivityLeaseStore": (".activity_lease", "SessionActivityLeaseStore"),
     "ResultFeedback": ("._index_models", "ResultFeedback"),
     "SessionTemplate": (".templates", "SessionTemplate"),
     "TEMPLATES": (".templates", "TEMPLATES"),

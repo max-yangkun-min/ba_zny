@@ -55,6 +55,7 @@ _ALL_TABLES = (
     "multica_user_token_map",
     # host 侧表（docs/specs/260710-host-pg-migration/）
     "sessions",
+    "session_activity_lease",
     "session_search_documents",
     "session_search_file_indexes",
     "session_search_files",
@@ -1031,8 +1032,30 @@ def test_all_expected_tables_present_in_pg() -> None:
                 sa.text("select tablename from pg_tables where schemaname='public'")
             )
         }
-    assert len(_ALL_TABLES) == 36
+    assert len(_ALL_TABLES) == 37
     assert set(_ALL_TABLES) <= tables
+
+
+def test_session_activity_lease_round_trip_on_pg() -> None:
+    from blade_agent.server import db as db_module
+    from blade_agent.host.db_models import SessionRow
+    from blade_agent.host.sessions.activity_lease import SessionActivityLeaseStore
+
+    now = datetime(2026, 9, 3, tzinfo=timezone.utc)
+    sessionmaker = db_module.get_sessionmaker(Path("/tmp/unused-lease-pg.db"))
+    with sessionmaker() as session:
+        session.add(SessionRow(
+            id="lease-pg-session", intent="lease", status="running",
+            created_at=now.isoformat(), updated_at=now.isoformat(), user_id="pg-user",
+        ))
+        session.commit()
+    store = SessionActivityLeaseStore(
+        Path("/tmp/unused-lease-pg.db"), owner_id="pg-worker", lease_seconds=10
+    )
+    token = store.acquire("lease-pg-session", now=now)
+    assert token is not None
+    assert store.heartbeat("lease-pg-session", token, now=now + timedelta(seconds=1))
+    assert store.list_active_session_ids(now=now + timedelta(seconds=1)) == {"lease-pg-session"}
 
 
 def test_alembic_autogenerate_is_empty_after_upgrade() -> None:
