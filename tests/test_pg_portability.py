@@ -1077,3 +1077,27 @@ def test_old_sqlite_sessions_db_triggers_warning_when_pg_configured(
         str(sessions_db) in record.getMessage() and "PostgreSQL" in record.getMessage()
         for record in caplog.records
     )
+
+
+def test_pg_trends_timezone_and_cross_year_boundaries() -> None:
+    import blade_agent.host.db as db_module
+    from blade_agent.host.db_models import SessionRow
+    from blade_agent.server.admin_dashboard.trends import collect_trends
+
+    sessionmaker = db_module.get_sessionmaker(Path("/tmp/unused-trends.db"))
+    with sessionmaker() as db:
+        db.add_all([
+            SessionRow(id="trend-before-midnight", intent="x", status="completed", created_at="2026-09-01T15:59:00+00:00", updated_at="2026-09-01T15:59:00+00:00"),
+            SessionRow(id="trend-after-midnight", intent="x", status="completed", created_at="2026-09-01T16:00:00+00:00", updated_at="2026-09-01T16:00:00+00:00"),
+            SessionRow(id="trend-new-year", intent="x", status="completed", created_at="2027-01-01T00:00:00+00:00", updated_at="2027-01-01T00:00:00+00:00"),
+        ])
+        db.commit()
+
+    day = collect_trends(sessionmaker, "7d", "day", ["sessions_created"], now=datetime(2026, 9, 3, tzinfo=timezone.utc))["series"][0]["points"]
+    counts = {point["t"]: point["v"] for point in day}
+    assert counts["2026-09-01"] == 1
+    assert counts["2026-09-02"] == 1
+    week = collect_trends(sessionmaker, "7d", "week", ["sessions_created"], now=datetime(2027, 1, 2, tzinfo=timezone.utc))["series"][0]["points"]
+    assert next(point for point in week if point["t"] == "2026-12-28")["v"] == 1
+    month = collect_trends(sessionmaker, "7d", "month", ["sessions_created"], now=datetime(2027, 1, 2, tzinfo=timezone.utc))["series"][0]["points"]
+    assert next(point for point in month if point["t"] == "2027-01")["v"] == 1
