@@ -142,7 +142,14 @@ async function loadRuntimeConfig(baseUrl: string) {
       publicSharingEnabled?: boolean
       memoryEnabled?: boolean
       checkpointsEnabled?: boolean
-      navTabs?: Array<{ id: string; visible?: boolean; name?: string; icon?: string }>
+      navTabs?: Array<{
+        id: string
+        visible?: boolean
+        name?: string
+        icon?: string
+        open_mode?: string
+        url?: string
+      }>
       hubEnabled?: boolean
       osEnabled?: boolean
     }>("GET", `${baseUrl.replace(/\/$/, "")}/api/config`)

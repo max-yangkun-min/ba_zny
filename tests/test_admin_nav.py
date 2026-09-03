@@ -38,8 +38,8 @@ def test_saved_tabs_round_trip(user_db: UserDB) -> None:
     client = _client(user_db=user_db, store=store, user_id="admin")
 
     tabs = [
-        {"id": "factory", "visible": False, "name": "应用开发", "icon": "hammer", "open_mode": "panel"},
-        {"id": "scheduled", "visible": True, "name": "", "icon": "", "open_mode": ""},
+        {"id": "factory", "visible": False, "name": "应用开发", "icon": "hammer", "open_mode": "panel", "url": ""},
+        {"id": "scheduled", "visible": True, "name": "", "icon": "", "open_mode": "", "url": ""},
     ]
     response = client.put("/api/admin/nav", json={"tabs": tabs})
 
@@ -83,6 +83,39 @@ def test_non_admin_cannot_read_or_write(user_db: UserDB) -> None:
     assert store.load() == []
 
 
+def test_link_tab_url_round_trip_and_scheme_guard(user_db: UserDB) -> None:
+    user_db.grant_admin("admin")
+    store = NavSettingsStore(user_db)
+    client = _client(user_db=user_db, store=store, user_id="admin")
+
+    good = {
+        "id": "link-a",
+        "visible": True,
+        "name": "考勤",
+        "icon": "link",
+        "open_mode": "panel",
+        "url": "http://{HOST}:30500/",
+    }
+    response = client.put("/api/admin/nav", json={"tabs": [good]})
+    assert response.status_code == 200
+    assert response.json()["tabs"][0]["url"] == "http://{HOST}:30500/"
+
+    # url 会原样进所有用户的 href/iframe src，伪协议必须在存储前挡掉；
+    # 残缺地址（http://、https://?x、含空格）保存成功后只会静默失效，同样拒绝。
+    for bad_url in (
+        "javascript:alert(1)",
+        "http://",
+        "https://?x",
+        "https:// example.com",
+        "http://{HOST}:notaport/",
+        "https://exa%mple.com/",
+        "https://256.256.256.256/",
+    ):
+        response = client.put("/api/admin/nav", json={"tabs": [dict(good, url=bad_url)]})
+        assert response.status_code == 422, bad_url
+    assert store.load()[0].url == "http://{HOST}:30500/"
+
+
 def test_blank_tab_id_rejected(user_db: UserDB) -> None:
     user_db.grant_admin("admin")
     store = NavSettingsStore(user_db)
@@ -103,5 +136,5 @@ def test_runtime_config_exposes_saved_tabs(user_db: UserDB, monkeypatch) -> None
     body = TestClient(app).get("/api/config").json()
 
     assert body["navTabs"] == [
-        {"id": "scheduled", "visible": False, "name": "", "icon": "", "open_mode": ""}
+        {"id": "scheduled", "visible": False, "name": "", "icon": "", "open_mode": "", "url": ""}
     ]

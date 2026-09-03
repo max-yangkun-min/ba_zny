@@ -10,7 +10,9 @@ import type { PublishedAppStatus } from "@/agent"
  */
 export function resolveAppUrl(url: string): string {
   if (typeof window === "undefined") return url
-  return url.replace("{HOST}", window.location.hostname)
+  // 替换全部占位符：链接页签可能在 query 里再带一次 {HOST}（如 return 参数），
+  // 只换第一处会把字面占位符发给目标站。
+  return url.replaceAll("{HOST}", window.location.hostname)
 }
 
 export const PUBLISHED_APP_STATUS_LABELS: Record<PublishedAppStatus, string> = {

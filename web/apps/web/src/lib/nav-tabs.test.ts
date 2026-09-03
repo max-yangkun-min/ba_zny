@@ -35,6 +35,36 @@ describe("resolveNavTabs", () => {
     expect(overridden.find((tab) => tab.id === "scheduled")!.openMode).toBe("window")
   })
 
+  it("链接页签一律新开标签直指目标；伪协议和隐藏项被拒", () => {
+    const tabs = resolveNavTabs([
+      { id: "link-a", name: "考勤", icon: "link", url: "http://{HOST}:30500/", open_mode: "panel", visible: true },
+      { id: "link-b", name: "官网", url: "https://x.bladeai.site/", open_mode: "window", visible: true },
+      { id: "link-bad", name: "坏", url: "javascript:alert(1)", visible: true },
+      { id: "link-hidden", name: "藏", url: "https://y.example.com/", visible: false },
+    ])
+
+    const a = tabs.find((tab) => tab.id === "link-a")!
+    expect(a.kind).toBe("link")
+    // 即使旧配置存过 open_mode: "panel"，内嵌已砍掉，一律按新开标签解析。
+    expect(a.openMode).toBe("window")
+    expect(a.href).toBe("http://{HOST}:30500/")
+    const b = tabs.find((tab) => tab.id === "link-b")!
+    expect(b.openMode).toBe("window")
+    expect(b.href).toBe("https://x.bladeai.site/")
+    expect(tabs.some((tab) => tab.id === "link-bad")).toBe(false)
+    expect(tabs.some((tab) => tab.id === "link-hidden")).toBe(false)
+  })
+
+  it("残缺地址不构成链接页签", () => {
+    const tabs = resolveNavTabs([
+      { id: "l1", name: "a", url: "http://", visible: true },
+      { id: "l2", name: "b", url: "https://?x", visible: true },
+      { id: "l3", name: "c", url: "http://{HOST}:30500/", visible: true },
+    ])
+
+    expect(tabs.filter((tab) => tab.kind === "link").map((tab) => tab.id)).toEqual(["l3"])
+  })
+
   it("未接入能力中心时隐藏依赖它的页签，配置也压不过能力缺失", () => {
     const tabs = resolveNavTabs([{ id: "knowledge", visible: true }], { hubEnabled: false })
 

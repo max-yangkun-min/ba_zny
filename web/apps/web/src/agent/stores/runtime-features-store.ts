@@ -11,6 +11,8 @@ export interface NavTabSetting {
   icon?: string
   /** "panel" | "window"，空/缺省用注册表默认。 */
   open_mode?: string
+  /** 非空 = 管理员自定义的链接页签，http(s) 地址，可含 {HOST} 占位符。 */
+  url?: string
 }
 
 interface RuntimeFeaturesState extends ClientAwareState {

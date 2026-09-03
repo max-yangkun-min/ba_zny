@@ -16,8 +16,10 @@ import {
   Store,
   Users,
   Wrench,
+  Link2,
 } from "lucide-react"
 import { useRuntimeFeaturesStore, type NavTabSetting } from "@/agent"
+import { resolveAppUrl } from "@/lib/published-apps"
 import { useRenderModeStore } from "@/stores/render-mode-store"
 
 /**
@@ -109,6 +111,7 @@ export const NAV_TAB_ICONS: Record<string, LucideIcon> = {
   globe: Globe,
   rocket: Rocket,
   briefcase: Briefcase,
+  link: Link2,
 }
 
 export interface ResolvedNavTab {
@@ -119,6 +122,57 @@ export interface ResolvedNavTab {
   matchPaths: string[]
   /** panel=右侧切换（前端路由），window=新开浏览器标签。 */
   openMode: NavTabOpenMode
+  /** link = 管理员自定义的链接页签。 */
+  kind: "builtin" | "link"
+  /** 链接页签的原始地址（可含 {HOST}）。 */
+  url?: string
+}
+
+/** 产品层面的页签总数上限（管理面板执行）。服务端硬上限（nav_config.MAX_NAV_TABS=64）
+ * 故意更宽：面板保存总会带上全部内置行，两端同值会让满配配置永远保存不进去。 */
+export const MAX_NAV_TABS = 32
+
+/** 该地址解析后是否与当前站点同源。同源地址不允许做链接页签：内嵌时 sandbox
+ * 失效、新窗口打开时不可信内容（如智能体产出的工作区 HTML）会带着 ba 的
+ * 登录态执行。只能在浏览器侧判——服务端不可靠知道自己的对外 origin。 */
+export function isSameOriginLinkUrl(url: string): boolean {
+  if (typeof window === "undefined") return false
+  try {
+    return new URL(resolveAppUrl(url.trim()), window.location.href).origin === window.location.origin
+  } catch {
+    return false
+  }
+}
+
+/** 链接页签地址只认 http(s) 且必须是完整可解析的 URL（含主机名）。
+ * javascript: 等伪协议和 http://、"https:// x" 这类残缺地址都拒绝，
+ * 与服务端校验语义一致。{HOST} 占位符按合法主机名代入解析。 */
+export function isValidLinkTabUrl(url: string): boolean {
+  const trimmed = url.trim()
+  if (!/^https?:\/\//i.test(trimmed) || /\s/.test(trimmed)) return false
+  try {
+    return Boolean(new URL(trimmed.replace(/\{HOST\}/g, "host.invalid")).hostname)
+  } catch {
+    return false
+  }
+}
+
+function resolveLink(setting: NavTabSetting): ResolvedNavTab | null {
+  const url = setting.url?.trim() ?? ""
+  if (!isValidLinkTabUrl(url)) return null
+  // 链接页签一律新开标签。内嵌（右侧打开）已明确砍掉：iframe 的
+  // allow-scripts+allow-same-origin 挡不住内嵌应用加载后自行跳转回 ba
+  // 同源地址执行不可信内容，收益配不上这个面。
+  return {
+    id: setting.id,
+    name: setting.name?.trim() || "链接",
+    Icon: (setting.icon && NAV_TAB_ICONS[setting.icon]) || Link2,
+    href: resolveAppUrl(url),
+    matchPaths: [],
+    openMode: "window",
+    kind: "link",
+    url,
+  }
 }
 
 function resolveOpenMode(def: NavTabDef, setting: NavTabSetting | undefined): NavTabOpenMode {
@@ -134,6 +188,7 @@ function resolveOne(def: NavTabDef, setting: NavTabSetting | undefined): Resolve
     href: def.href,
     matchPaths: def.matchPaths,
     openMode: resolveOpenMode(def, setting),
+    kind: "builtin",
   }
 }
 
@@ -159,8 +214,17 @@ export function resolveNavTabs(
   const result: ResolvedNavTab[] = []
   const seen = new Set<string>()
   for (const setting of configured) {
+    if (seen.has(setting.id)) continue
     const def = defs.get(setting.id)
-    if (!def || seen.has(def.id)) continue
+    if (!def) {
+      // 注册表里没有的 id：带合法 url 的是管理员自定义链接页签，其余忽略。
+      const link = resolveLink(setting)
+      if (link) {
+        seen.add(setting.id)
+        if (setting.visible !== false) result.push(link)
+      }
+      continue
+    }
     seen.add(def.id)
     if (setting.visible === false || !capabilityMet(def, capabilities)) continue
     result.push(resolveOne(def, setting))

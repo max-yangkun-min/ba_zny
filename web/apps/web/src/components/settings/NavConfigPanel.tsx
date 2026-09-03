@@ -1,9 +1,17 @@
 import { useEffect, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDown, ArrowUp, Info, Lock, MessageSquarePlus } from "lucide-react"
+import { ArrowDown, ArrowUp, Info, Link2, Lock, MessageSquarePlus, Plus, Trash2 } from "lucide-react"
 import { apiFetch } from "@/agent/api/client"
 import { useRuntimeFeaturesStore, type NavTabSetting } from "@/agent"
-import { NAV_TABS, NAV_TAB_ICONS, type NavTabDef, type NavTabOpenMode } from "@/lib/nav-tabs"
+import {
+  MAX_NAV_TABS,
+  NAV_TABS,
+  NAV_TAB_ICONS,
+  isSameOriginLinkUrl,
+  isValidLinkTabUrl,
+  type NavTabDef,
+  type NavTabOpenMode,
+} from "@/lib/nav-tabs"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 
@@ -11,16 +19,21 @@ interface NavConfigResponse {
   tabs: NavTabSetting[]
 }
 
-/** 面板的一行：注册表定义 + 当前编辑值。 */
+/** 面板的一行。def 为 null 时是管理员自定义的链接页签。 */
 interface DraftTab {
-  def: NavTabDef
+  def: NavTabDef | null
+  id: string
   visible: boolean
   name: string
   icon: string
   openMode: NavTabOpenMode
+  url: string
 }
 
-function normalizeOpenMode(def: NavTabDef, raw: string | undefined): NavTabOpenMode {
+function normalizeOpenMode(def: NavTabDef | null, raw: string | undefined): NavTabOpenMode {
+  // 链接页签（def 为 null）只有新开标签一种模式，历史存过 panel 的也归一到
+  // window——否则 draft 与保存序列化的值不一致，保存后 dirty 永远为真。
+  if (!def) return "window"
   if (raw === "panel" || raw === "window") return raw
   return def.defaultOpenMode ?? "panel"
 }
@@ -30,25 +43,30 @@ function buildDraft(configured: NavTabSetting[]): DraftTab[] {
   const draft: DraftTab[] = []
   const seen = new Set<string>()
   for (const setting of configured) {
+    if (seen.has(setting.id)) continue
     const def = defs.get(setting.id)
-    if (!def || seen.has(def.id)) continue
-    seen.add(def.id)
+    if (!def && !setting.url?.trim()) continue
+    seen.add(setting.id)
     draft.push({
-      def,
+      def: def ?? null,
+      id: setting.id,
       visible: setting.visible !== false,
       name: setting.name ?? "",
       icon: setting.icon && NAV_TAB_ICONS[setting.icon] ? setting.icon : "",
-      openMode: normalizeOpenMode(def, setting.open_mode),
+      openMode: normalizeOpenMode(def ?? null, setting.open_mode),
+      url: setting.url ?? "",
     })
   }
   for (const def of NAV_TABS) {
     if (!seen.has(def.id))
       draft.push({
         def,
+        id: def.id,
         visible: true,
         name: "",
         icon: "",
         openMode: def.defaultOpenMode ?? "panel",
+        url: "",
       })
   }
   return draft
@@ -89,6 +107,18 @@ export function NavConfigPanel() {
     const saved = buildDraft(query.data.tabs)
     return JSON.stringify(saved.map(rowKey)) !== JSON.stringify(draft.map(rowKey))
   }, [draft, query.data])
+  // 链接页签必须有名称和合法 http(s) 地址、且不与本站同源，才允许保存
+  // （协议服务端也会校验；同源判定只能在浏览器侧做）。
+  const invalidLink = useMemo(
+    () =>
+      (draft ?? []).some(
+        (row) =>
+          !row.def &&
+          (!row.name.trim() || !isValidLinkTabUrl(row.url) || isSameOriginLinkUrl(row.url)),
+      ),
+    [draft],
+  )
+  const atTabLimit = (draft?.length ?? 0) >= MAX_NAV_TABS
 
   if (query.isError) {
     return (
@@ -146,10 +176,10 @@ export function NavConfigPanel() {
         </div>
         {draft.map((row, index) => (
           <NavTabRow
-            key={row.def.id}
+            key={row.id}
             row={row}
             note={
-              row.def.requires === "hub" && !hubEnabled
+              row.def?.requires === "hub" && !hubEnabled
                 ? "本环境未接入能力中心，此页签不会展示"
                 : undefined
             }
@@ -157,23 +187,57 @@ export function NavConfigPanel() {
             isLast={index === draft.length - 1}
             onPatch={(patch) => patchRow(index, patch)}
             onMove={(delta) => moveRow(index, delta)}
+            onDelete={
+              row.def
+                ? undefined
+                : () => setDraft((rows) => (rows ? rows.filter((_, i) => i !== index) : rows))
+            }
           />
         ))}
+        <button
+          type="button"
+          disabled={atTabLimit}
+          onClick={() =>
+            setDraft((rows) =>
+              rows
+                ? [
+                    ...rows,
+                    {
+                      def: null,
+                      id: `link-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                      visible: true,
+                      name: "",
+                      icon: "link",
+                      openMode: "window",
+                      url: "",
+                    },
+                  ]
+                : rows,
+            )
+          }
+          className="flex w-full items-center gap-2 px-4 py-3 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent)/0.5)] hover:text-[hsl(var(--foreground))] disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
+        >
+          <Plus size={14} aria-hidden="true" />
+          {atTabLimit
+            ? `页签数已达上限（${MAX_NAV_TABS} 个），删除一些后再添加`
+            : "添加链接页签（把一个网址挂进导航，比如已上线的应用）"}
+        </button>
       </div>
 
       <div className="flex items-center gap-3">
         <button
           type="button"
-          disabled={!dirty || saveMutation.isPending}
+          disabled={!dirty || invalidLink || saveMutation.isPending}
           onClick={() =>
             draft &&
             saveMutation.mutate(
               draft.map((row) => ({
-                id: row.def.id,
+                id: row.id,
                 visible: row.visible,
                 name: row.name.trim(),
                 icon: row.icon,
-                open_mode: row.openMode,
+                open_mode: row.def ? row.openMode : "window",
+                url: row.def ? "" : row.url.trim(),
               })),
             )
           }
@@ -181,7 +245,11 @@ export function NavConfigPanel() {
         >
           {saveMutation.isPending ? "保存中…" : "保存"}
         </button>
-        {saveMutation.isError ? (
+        {invalidLink ? (
+          <span className="text-sm text-[hsl(var(--swf-warning))]">
+            链接页签需要名称和合法的 http(s) 地址，且不能与本站同源
+          </span>
+        ) : saveMutation.isError ? (
           <span className="text-sm text-[hsl(var(--destructive))]">保存失败，请重试</span>
         ) : null}
         {!dirty && saveMutation.isSuccess ? (
@@ -191,14 +259,15 @@ export function NavConfigPanel() {
 
       <p className="flex items-center gap-2 rounded-md bg-[hsl(var(--muted))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
         <Info size={13} className="shrink-0" />
-        全部隐藏后，导航只保留对话。用户刷新页面后看到新配置。
+        全部隐藏后，导航只保留对话。用户刷新页面后看到新配置。链接页签总是新开标签打开，
+        地址支持 {"{HOST}"} 占位符（替换为访问者的地址，内网部署推荐写 http://{"{HOST}"}:端口/）。
       </p>
     </div>
   )
 }
 
 function rowKey(row: DraftTab) {
-  return [row.def.id, row.visible, row.name.trim(), row.icon, row.openMode]
+  return [row.id, row.visible, row.name.trim(), row.icon, row.openMode, row.url.trim()]
 }
 
 function NavTabRow({
@@ -208,6 +277,7 @@ function NavTabRow({
   isLast,
   onPatch,
   onMove,
+  onDelete,
 }: {
   row: DraftTab
   note?: string
@@ -215,11 +285,12 @@ function NavTabRow({
   isLast: boolean
   onPatch: (patch: Partial<Omit<DraftTab, "def">>) => void
   onMove: (delta: -1 | 1) => void
+  onDelete?: () => void
 }) {
-  const Icon = (row.icon && NAV_TAB_ICONS[row.icon]) || row.def.defaultIcon
+  const Icon = (row.icon && NAV_TAB_ICONS[row.icon]) || row.def?.defaultIcon || Link2
   const arrowClass =
     "grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-30"
-  const renamed = row.name.trim() && row.name.trim() !== row.def.defaultName
+  const renamed = Boolean(row.def && row.name.trim() && row.name.trim() !== row.def.defaultName)
   return (
     <div className="border-b border-[hsl(var(--border))] px-4 py-3 last:border-b-0">
     <div className="flex items-center gap-3">
@@ -263,12 +334,27 @@ function NavTabRow({
       <input
         value={row.name}
         onChange={(event) => onPatch({ name: event.target.value })}
-        placeholder={row.def.defaultName}
+        placeholder={row.def ? row.def.defaultName : "名称（必填）"}
         maxLength={12}
         className="w-40 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--input))] px-2.5 py-1.5 text-sm"
       />
-      <div className="flex-1" />
-      <div className="flex items-center rounded-md bg-[hsl(var(--muted))] p-0.5">
+      {!row.def ? (
+        <input
+          value={row.url}
+          onChange={(event) => onPatch({ url: event.target.value })}
+          placeholder="https://… 或 http://{HOST}:端口/"
+          maxLength={2048}
+          className={cn(
+            "min-w-0 flex-1 rounded-md border bg-[hsl(var(--input))] px-2.5 py-1.5 font-mono text-xs",
+            row.url.trim() && (!isValidLinkTabUrl(row.url) || isSameOriginLinkUrl(row.url))
+              ? "border-[hsl(var(--destructive))]"
+              : "border-[hsl(var(--border))]",
+          )}
+        />
+      ) : null}
+      {row.def ? <div className="flex-1" /> : null}
+      {row.def ? (
+      <div className="flex shrink-0 items-center rounded-md bg-[hsl(var(--muted))] p-0.5">
         {(
           [
             { id: "panel", label: "右侧打开" },
@@ -290,12 +376,17 @@ function NavTabRow({
           </button>
         ))}
       </div>
+      ) : (
+        <span className="shrink-0 rounded bg-[hsl(var(--muted))] px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+          新开标签
+        </span>
+      )}
       <span className="text-xs text-[hsl(var(--muted-foreground))]">{row.visible ? "展示" : "隐藏"}</span>
       <button
         type="button"
         role="switch"
         aria-checked={row.visible}
-        aria-label={`${row.name.trim() || row.def.defaultName}显隐`}
+        aria-label={`${row.name.trim() || row.def?.defaultName || "链接页签"}显隐`}
         onClick={() => onPatch({ visible: !row.visible })}
         className={cn(
           "relative h-5 w-9 rounded-full transition-colors",
@@ -309,10 +400,27 @@ function NavTabRow({
           )}
         />
       </button>
+      {onDelete ? (
+        <button
+          type="button"
+          aria-label="删除链接页签"
+          title="删除链接页签"
+          onClick={onDelete}
+          className="grid h-7 w-7 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--swf-danger-soft))] hover:text-[hsl(var(--swf-danger))]"
+        >
+          <Trash2 size={13} />
+        </button>
+      ) : null}
     </div>
     <p className="mt-1.5 pl-[52px] text-[11.5px] text-[hsl(var(--muted-foreground))]">
-      {renamed ? `原名「${row.def.defaultName}」 · ` : ""}
-      {row.def.description}
+      {row.def ? (
+        <>
+          {renamed ? `原名「${row.def.defaultName}」 · ` : ""}
+          {row.def.description}
+        </>
+      ) : (
+        "管理员添加的链接页签（新开标签打开）"
+      )}
       {note ? <span className="text-[hsl(var(--swf-warning))]"> · {note}</span> : null}
     </p>
     </div>
