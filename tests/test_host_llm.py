@@ -19,6 +19,9 @@ from blade_agent.host.llm.client import (
     _capture_provider_http_response,
     _chat_completion_stream,
     _profile_supports_image_input,
+    ReasoningDecision,
+    _reasoning_fallback,
+    _reasoning_decision,
 )
 from blade_agent.host.llm.errors import normalize_provider_error
 from blade_agent.host.llm.messages import (
@@ -39,6 +42,93 @@ TOOL_IMAGE_OBSERVATION_REMINDER = (
     "</tool-observation>\n"
     "</system-reminder>"
 )
+
+
+def test_reasoning_fallback_ignores_metadata_after_advertised_levels() -> None:
+    profile = LLMProfile(
+        model="model-delimited-levels",
+        api_base="https://openrouter.ai/api/v1",
+        dialect="openrouter",
+        enable_thinking=True,
+        reasoning_level="max",
+        reasoning_effort_map={},
+    )
+    fallback = _reasoning_fallback(
+        profile,
+        Exception('Valid levels: "low", "medium", "high"; received: "max"'),
+    )
+    assert fallback == ReasoningDecision("high", "high")
+
+
+def test_reasoning_fallback_accepts_list_conjunctions() -> None:
+    profile = LLMProfile(
+        model="model-conjunction-levels", api_base="https://example.test", reasoning_level="max"
+    )
+    assert _reasoning_fallback(profile, Exception("Valid levels: low, medium, or high")) == ReasoningDecision("high", "high")
+
+
+def test_reasoning_fallback_stops_at_sentence_metadata() -> None:
+    profile = LLMProfile(
+        model="model-sentence-levels", api_base="https://example.test", reasoning_level="max"
+    )
+    assert _reasoning_fallback(
+        profile,
+        Exception("Valid levels: low, medium, high. Received: max"),
+    ) == ReasoningDecision("high", "high")
+
+
+def test_reasoning_fallback_handles_case_insensitive_metadata_and_keys() -> None:
+    profile = LLMProfile(
+        model="model-case-levels",
+        api_base="https://example.test",
+        reasoning_level="MAX",
+        reasoning_effort_map={"HIGH": "advanced", "max": "maximum"},
+    )
+    assert _reasoning_fallback(
+        profile,
+        Exception("Valid levels: advanced. received: maximum"),
+    ) == ReasoningDecision("high", "advanced")
+
+
+def test_reasoning_fallback_uses_implicit_medium_request() -> None:
+    profile = LLMProfile(
+        model="model-implicit-level", api_base="https://example.test", enable_thinking=True
+    )
+    assert _reasoning_fallback(
+        profile, Exception("Valid levels: low, high. received: medium")
+    ) == ReasoningDecision("high", "high")
+
+
+def test_reasoning_decision_keeps_minimal_for_dialects_with_native_mapping() -> None:
+    profile = LLMProfile(
+        model="deepseek-chat", api_base="https://api.deepseek.com", reasoning_level="minimal"
+    )
+    compat = resolve_compat(profile.model, profile.api_base, profile.backend)
+    assert _reasoning_decision(profile, compat) == ReasoningDecision("minimal")
+
+
+def test_reasoning_fallback_does_not_retry_rejected_custom_wire_value() -> None:
+    profile = LLMProfile(
+        model="model-custom-wire",
+        api_base="https://example.test",
+        reasoning_level="max",
+        reasoning_effort_map={"high": "advanced", "max": "maximum"},
+    )
+    assert _reasoning_fallback(
+        profile, Exception("Valid levels: advanced, maximum. received: maximum")
+    ) == ReasoningDecision("high", "advanced")
+
+
+def test_reasoning_fallback_excludes_all_rejected_wire_aliases() -> None:
+    profile = LLMProfile(
+        model="model-wire-aliases",
+        api_base="https://example.test",
+        reasoning_level="xhigh",
+        reasoning_effort_map={"high": "high", "xhigh": "max", "max": "max"},
+    )
+    assert _reasoning_fallback(
+        profile, Exception("Valid levels: high, max. received: max")
+    ) == ReasoningDecision("high", "high")
 
 
 @pytest.mark.parametrize(

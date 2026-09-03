@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any
+from dataclasses import dataclass
 
 import httpx
 from openai import APIError, AsyncOpenAI, AsyncStream
@@ -26,6 +28,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig
 from .compat import (
     DialectResolution,
     OpenAICompat,
+    REASONING_LEVELS,
     normalize_reasoning_level,
     resolve_dialect,
 )
@@ -51,6 +54,30 @@ from .model_capabilities import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ReasoningDecision:
+    level: str | None
+    wire_value: str | None = None
+
+
+def _reasoning_decision(profile: LLMProfile, compat: OpenAICompat | None = None) -> ReasoningDecision:
+    level = normalize_reasoning_level(profile.reasoning_level)
+    if level == "minimal" and not profile.reasoning_effort_map:
+        # Keep the portable request when this dialect can translate it to its
+        # nearest native effort (for example DeepSeek/Z.AI ``high``).  Only
+        # suppress it when no compatibility projection exists or the dialect
+        # has no expressible effort at all.
+        if compat is None or compat.effort_for(level) is None:
+            return ReasoningDecision(None)
+    if level is None or not profile.reasoning_effort_map:
+        return ReasoningDecision(level)
+    if level not in profile.reasoning_effort_map or profile.reasoning_effort_map[level] is None:
+        raise LLMError(
+            f"模型 {profile.model} 当前不支持思考档位 {level}，请重新选择可用档位。"
+        )
+    return ReasoningDecision(level, profile.reasoning_effort_map[level])
 
 # 错误类型在 errors.py 定义，这里保留导出，调用方无需关心内部拆分。
 __all__ = [
@@ -441,6 +468,7 @@ def _build_request_kwargs(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None,
     compat: OpenAICompat,
+    reasoning: ReasoningDecision | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     kwargs: dict[str, Any] = {
         "model": profile.model,
@@ -471,25 +499,17 @@ def _build_request_kwargs(
     if profile.top_p is not None:
         kwargs["top_p"] = profile.top_p
 
-    reasoning_level = normalize_reasoning_level(profile.reasoning_level)
-    if reasoning_level is not None and profile.reasoning_effort_map:
-        if (
-            reasoning_level not in profile.reasoning_effort_map
-            or profile.reasoning_effort_map[reasoning_level] is None
-        ):
-            raise LLMError(
-                f"模型 {profile.model} 当前不支持思考档位 {reasoning_level}，"
-                "请重新选择可用档位。"
-            )
+    decision = reasoning or _reasoning_decision(profile)
+    if decision.level is not None and decision.wire_value is not None:
         extra_body, thinking_kwargs = compat.build_thinking_params(
             profile.enable_thinking,
-            reasoning_level,
-            profile.reasoning_effort_map[reasoning_level],
+            decision.level,
+            decision.wire_value,
         )
     else:
         extra_body, thinking_kwargs = compat.build_thinking_params(
             profile.enable_thinking,
-            reasoning_level,
+            decision.level,
         )
     kwargs.update(thinking_kwargs)
     if profile.provider_order and "openrouter.ai" in profile.api_base.lower():
@@ -499,6 +519,76 @@ def _build_request_kwargs(
         extra_body.update(profile.extra_body)
     request_options = {"extra_body": extra_body} if extra_body else {}
     return kwargs, request_options
+
+
+_UNSUPPORTED_REASONING_LEVEL_RE = re.compile(
+    r"valid levels?\s*:\s*(\[[^\]]*\]|[^\n]+)", re.IGNORECASE
+)
+
+
+def _reasoning_fallback(profile: LLMProfile, exc: Exception) -> ReasoningDecision | None:
+    if not profile.enable_thinking:
+        return None
+    body = getattr(exc, "body", "")
+    if isinstance(body, dict):
+        body = body.get("error", body)
+        if isinstance(body, dict):
+            body = body.get("message", body)
+    match = _UNSUPPORTED_REASONING_LEVEL_RE.search(str(body or exc))
+    # OpenAI-compatible builders default an enabled, otherwise unconfigured
+    # reasoning request to ``medium``.  Use that same projected level as the
+    # fallback target instead of losing the retry when the profile is empty.
+    requested = normalize_reasoning_level(profile.reasoning_level) or (
+        "medium" if profile.enable_thinking else None
+    )
+    if not match or requested in (None, "off"):
+        return None
+    raw_list = match.group(1).split(";", 1)[0].strip(" []")
+    # Providers commonly terminate the advertised list with a sentence and
+    # append request metadata (for example ``high. Received: max``).  Keep
+    # that metadata out of the last advertised value even when no semicolon
+    # separates the two sentences.
+    raw_list = re.split(r"(?<=[.!?])\s+(?=[A-Za-z])", raw_list, maxsplit=1)[0]
+    advertised: list[str] = []
+    entries = [part for entry in raw_list.split(",") for part in re.split(r"\s+(?:and|or)\s+", entry, flags=re.IGNORECASE)]
+    for entry in entries:
+        value = entry.strip().strip("'\"").strip(".!?")
+        value = re.sub(r"^(?:and|or)\s+", "", value, flags=re.IGNORECASE)
+        if value.lower() in {"", "and", "or"}:
+            continue
+        if normalize_reasoning_level(value) is None and value not in profile.reasoning_effort_map.values():
+            continue
+        advertised.append(value)
+    reverse_map = {
+        value: normalized_level
+        for level, value in profile.reasoning_effort_map.items()
+        if value and (normalized_level := normalize_reasoning_level(level)) is not None
+    }
+    levels = [reverse_map.get(item) or normalize_reasoning_level(item) for item in advertised]
+    allowed = [
+        (level, value)
+        for level, value in zip(levels, advertised)
+        if level and level != "off"
+    ]
+    if not allowed:
+        return None
+    rejected_wire = _reasoning_decision(profile).wire_value
+    candidates = [
+        (level, value)
+        for level, value in allowed
+        if value != rejected_wire
+    ]
+    if not candidates:
+        return None
+    target = REASONING_LEVELS.index(requested)
+    level, value = min(
+        candidates,
+        key=lambda item: (
+            abs(REASONING_LEVELS.index(item[0]) - target),
+            -REASONING_LEVELS.index(item[0]),
+        ),
+    )
+    return ReasoningDecision(level, value)
 
 
 def _session_affinity_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -616,11 +706,13 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         repairs: list[Repair] = []
         request_decision_trace = _internal_decision_trace(messages)
         prepared_messages = prepare_messages_for_request(messages, compat, repairs)
+        reasoning = _reasoning_decision(profile, compat)
         kwargs, request_options = _build_request_kwargs(
             profile,
             prepared_messages,
             tools,
             compat,
+            reasoning,
         )
 
         from .payload_log import capture_decision_trace, capture_provider_response
@@ -635,6 +727,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             }
         )
 
+        reasoning_fallback_used = False
         for attempt in range(1 + self._RESPONSE_MAX_RETRIES):
             try:
                 result = await self._do_stream(
@@ -665,6 +758,16 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 raise
             except Exception as exc:
                 capture_provider_response(None, str(exc))
+                if not reasoning_fallback_used and attempt < self._RESPONSE_MAX_RETRIES:
+                    fallback = _reasoning_fallback(profile, exc)
+                    if fallback is not None:
+                        kwargs, request_options = _build_request_kwargs(
+                            profile, prepared_messages, tools, compat, fallback
+                        )
+                        reasoning_fallback_used = True
+                        if on_delta:
+                            on_delta({"_stream_reset": True})
+                        continue
                 normalized = normalize_provider_error(
                     exc, model=profile.model, auth_mode=profile.model_auth_mode
                 )

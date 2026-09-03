@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, field_validator
 from pydantic import ValidationError as PydanticValidationError
 
 from blade_agent.host import Engine
-from blade_agent.host.llm.client import _build_request_kwargs, _resolve_dialect_for
+from blade_agent.host.llm.client import _build_request_kwargs, _resolve_dialect_for, _reasoning_decision
 from blade_agent.host.llm.messages import prepare_messages_for_request
 from blade_agent.host.llm.probes import ModelProbeRunner
 from blade_agent.host.llm.repair import Repair
@@ -342,7 +342,10 @@ def dry_run_model_request(
         resolution.compat,
         repairs,
     )
-    kwargs, options = _build_request_kwargs(profile, messages, None, resolution.compat)
+    kwargs, options = _build_request_kwargs(
+        profile, messages, None, resolution.compat,
+        _reasoning_decision(profile, resolution.compat),
+    )
     request_body = {**kwargs, **(options.get("extra_body") or {})}
     return DryRunResponse(
         request_body=request_body,
