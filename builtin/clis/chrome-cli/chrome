@@ -967,21 +967,35 @@ def _load_current() -> str | None:
     return _current_tid
 
 
-def warm_browser(cdp: str) -> bool:
-    """请求 browserd 预热 Chrome（生命周期唯 browserd 拥有），等端口就绪。"""
+def warm_browser(cdp: str) -> tuple[bool, str]:
+    """请求 browserd 预热 Chrome（生命周期唯 browserd 拥有），等端口就绪。
+
+    返回 (是否就绪, 失败原因)。原因取自 /health 响应体的 error 字段——那是
+    ensureChrome() 里 setLastErr() 写入的具体原因（OOM 冷却剩余秒数、
+    profile 启动失败详情、找不到 Chrome 可执行文件等，见 browserd/browser.go）。
+    之前这里只 close() 不读 body，预热失败时调用方只能报一句模板化的
+    "预热失败"，browserd 明明已经算出的具体原因被原地丢弃，模型拿到的
+    错误信息判断不出该等一等重试、还是该找人处理。
+    """
+    import json
     import urllib.request
 
+    reason = ""
     try:
-        urllib.request.urlopen(f"{BROWSERD}/health?ensure=1", timeout=10).close()
-    except OSError:
-        return False
+        with urllib.request.urlopen(f"{BROWSERD}/health?ensure=1", timeout=10) as resp:
+            try:
+                reason = ((json.loads(resp.read()) or {}).get("data") or {}).get("error") or ""
+            except Exception:
+                pass
+    except OSError as e:
+        return False, f"browserd（{BROWSERD}）本身连不上：{e}"
     for _ in range(50):
         try:
             urllib.request.urlopen(f"{cdp}/json/version", timeout=1).close()
-            return True
+            return True, ""
         except OSError:
             time.sleep(0.1)
-    return False
+    return False, reason
 
 
 # ── 动词执行（direct 与 daemon 共用）──────────────────────────────────────
@@ -2136,9 +2150,11 @@ class Session:
             try:
                 self._browser = self._pw.chromium.connect_over_cdp(cdp, timeout=10_000)
             except Exception:
-                if not warm_browser(cdp):
+                warmed, reason = warm_browser(cdp)
+                if not warmed:
+                    hint = f"（browserd 报告的原因：{reason}）" if reason else ""
                     raise ChromeError(
-                        f"连不上 Chrome ({cdp})，且 browserd ({BROWSERD}) 预热失败。"
+                        f"连不上 Chrome ({cdp})，且 browserd ({BROWSERD}) 预热失败{hint}。"
                         "浏览器由 browserd 统一管理，请勿自行拉起；"
                         "确认沙盒浏览器功能已开启（browserd 在跑）后重试。"
                     ) from None
