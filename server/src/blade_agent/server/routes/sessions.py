@@ -225,6 +225,7 @@ class CreateSessionRequest(BaseModel):
     runtime_type: str | None = None  # "sandbox" | "daemon"，默认取用户偏好
     daemon_id: str | None = None  # runtime_type=daemon 时的实例 ID
     agent_runtime_id: str | None = None  # runtime_type=native 时的 daemon runtime ID
+    chat_project_id: str | None = None
     parent_session_id: str | None = None
 
     @model_validator(mode="after")
@@ -755,6 +756,7 @@ def list_sessions(
     q: str | None = Query(None),
     limit: int = Query(20, ge=1),
     offset: int = Query(0, ge=0),
+    chat_project_id: str | None = Query(None),
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
@@ -765,6 +767,8 @@ def list_sessions(
         import_session_zip=import_session_zip,
     )
     normalized_q = (q or "").strip()
+    if normalized_q and chat_project_id is not None:
+        raise HTTPException(422, "q and chat_project_id cannot be combined")
     hub_solution_id = (solution_registry_id or "").strip()
     if normalized_q and hub_solution_id:
         raise HTTPException(422, "q and solution_registry_id cannot be combined")
@@ -785,6 +789,7 @@ def list_sessions(
             user_id=user_id,
             template_id_prefix=template_id_prefix or None,
             solution_filter=source_filter,
+            chat_project_id=chat_project_id,
         )
         page = engine.list_sessions(
             user_id=user_id,
@@ -792,6 +797,7 @@ def list_sessions(
             limit=limit,
             offset=offset,
             solution_filter=source_filter,
+            chat_project_id=chat_project_id,
         )
         return {
             "items": [_session_to_dict(session, user_id) for session in page],
@@ -821,6 +827,7 @@ def list_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix or None,
         solution_filter=snapshot_filter,
+        chat_project_id=chat_project_id,
     )
     sessions = engine.list_sessions(
         user_id=user_id,
@@ -828,6 +835,7 @@ def list_sessions(
         limit=limit,
         offset=offset,
         solution_filter=snapshot_filter,
+        chat_project_id=chat_project_id,
     )
     return {
         "items": [_session_to_dict(session, user_id) for session in sessions],
@@ -1003,6 +1011,11 @@ async def create_session(
     body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
+    if body.chat_project_id is not None:
+        project_store = getattr(engine, "_chat_project_store", None)
+        if project_store is None or project_store.get(body.chat_project_id, user_id) is None:
+            raise HTTPException(404, "聊天项目不存在")
+
     async def _create_off_loop(*args: Any, **kwargs: Any) -> Any:
         """Finish a worker-thread create even if request cancellation arrives."""
         task = asyncio.create_task(asyncio.to_thread(engine.create_session, *args, **kwargs))
@@ -1042,6 +1055,7 @@ async def create_session(
             else None,
             "disable_tools": body.disable_tools,
             "compaction_ratio": body.compaction_ratio,
+            "chat_project_id": body.chat_project_id,
         }
         if resolved_solution.session_input is not None:
             create_kwargs["solution_input"] = resolved_solution.session_input

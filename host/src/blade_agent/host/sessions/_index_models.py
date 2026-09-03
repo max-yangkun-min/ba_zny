@@ -55,6 +55,7 @@ class SessionInfo:
     disable_tools: tuple[str, ...] = ()
     ba_version: str | None = None
     sandbox_version: str | None = None
+    chat_project_id: str | None = None
 
     @property
     def solution_id(self) -> str | None:
@@ -65,6 +66,17 @@ class SessionInfo:
     def solution_ref(self) -> SolutionRef | None:
         """Formal source projection for built-in and Hub Solutions."""
         return self.solution_identity.source_ref if self.solution_identity else None
+
+
+@dataclass(frozen=True, slots=True)
+class ChatProject:
+    id: str
+    user_id: str
+    name: str
+    instructions: str
+    created_at: datetime
+    updated_at: datetime
+    session_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)

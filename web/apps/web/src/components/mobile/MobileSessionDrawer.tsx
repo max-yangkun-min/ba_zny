@@ -1,6 +1,6 @@
-import { sessionsApi, useAuthStore } from "@/agent"
-import { useInfiniteQuery } from "@tanstack/react-query"
-import { MessageSquarePlus, Settings, ShieldCheck, X } from "lucide-react"
+import { chatProjectsApi, sessionsApi, useAuthStore } from "@/agent"
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
+import { Folder, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
 import { useNavTabs } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
@@ -12,6 +12,7 @@ import {
   groupSessionsByTime,
 } from "../session/session-list-utils"
 import { SettingsDialog } from "../settings/SettingsDialog"
+import { promptCreateChatProject } from "../chat-projects/create-chat-project"
 
 const DRAWER_SESSION_PAGE_SIZE = 30
 
@@ -26,6 +27,11 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const [, navigate] = useLocation()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const { data: chatProjects = [], isPending: projectsPending, isError: projectsError, refetch: refetchProjects } = useQuery({
+    queryKey: ["chat-projects"],
+    queryFn: chatProjectsApi.listChatProjects,
+    enabled: Boolean(user) && open,
+  })
   const { ref: loadMoreRef, inView } = useInView({ root: scrollRoot, rootMargin: "120px 0px" })
 
   const { data, isPending, isError, refetch, hasNextPage, isFetchingNextPage, fetchNextPage } =
@@ -36,6 +42,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
         limit: DRAWER_SESSION_PAGE_SIZE,
         offset: pageParam,
         template_id_prefix: "default",
+        chat_project_id: "none",
       }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => {
@@ -142,6 +149,17 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
               </span>
             </button>
           ) : null}
+
+          <div className="mt-3 max-h-48 overflow-y-auto px-3">
+            <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-[hsl(var(--muted-foreground))]"><span>项目</span><button type="button" aria-label="新建项目" title="新建项目" className="rounded p-1" onClick={() => void promptCreateChatProject(refetchProjects)}><Plus size={14} /></button></div>
+            {projectsPending ? <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">加载项目中…</p> : projectsError ? (
+              <div className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]"><p>项目加载失败</p><button type="button" onClick={() => void refetchProjects()} className="mt-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[hsl(var(--foreground))]">重试</button></div>
+            ) : chatProjects.length ? chatProjects.map((project) => (
+              <button key={project.id} type="button" onClick={() => go(`/chat/projects/${project.id}`)} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[hsl(var(--foreground))] active:bg-[hsl(var(--accent))]">
+                <Folder size={14} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{project.name}</span><span className="text-[11px] text-[hsl(var(--muted-foreground))]">{project.session_count}</span>
+              </button>
+            )) : <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">暂无项目</p>}
+          </div>
 
           <div ref={setScrollRoot} className="mt-3 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
             {isPending && (

@@ -16,7 +16,12 @@ from sqlalchemy.exc import IntegrityError
 from .. import db
 from ..db_models import LlmCallMetric, LlmPayload, ResultFeedbackRow
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
-from ..db_models import SessionExtraTaskIndex, SessionRow, SessionShare
+from ..db_models import (
+    ChatProjectRow,
+    SessionExtraTaskIndex,
+    SessionRow,
+    SessionShare,
+)
 from ..solutions.constants import BUILTIN_SOLUTION_IDS, GENERAL_CHAT_SOLUTION_ID
 from ..solutions import (
     BuiltinSolutionRef,
@@ -89,6 +94,7 @@ _SELECT_COLUMNS = (
     SessionRow.disable_tools_json,
     SessionRow.ba_version,
     SessionRow.sandbox_version,
+    SessionRow.chat_project_id,
 )
 
 # 序号块大小：见 next_sequence 落库预留策略（02 §3）。
@@ -205,6 +211,7 @@ class SessionIndex:
         workspace_id: str | None = None,
         workspace_path: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
+        chat_project_id: str | None = None,
         ba_version: str | None = None,
         sandbox_version: str | None = None,
     ) -> SessionInfo:
@@ -266,6 +273,17 @@ class SessionIndex:
         )
         serialized_session_env = _dump_session_env(session_env)
         with self._lock, self._sessionmaker() as s:
+            chat_project_value: str | None = _clean_optional(chat_project_id)
+            if chat_project_value is not None:
+                project = s.execute(
+                    sa.select(ChatProjectRow.id).where(
+                        ChatProjectRow.id == chat_project_value,
+                        ChatProjectRow.user_id == user_id,
+                    )
+                ).scalar_one_or_none()
+                if project is None:
+                    raise ValueError("聊天项目不存在或正在删除")
+                chat_project_value = str(project)
             s.execute(
                 sa.insert(SessionRow).values(
                     id=session_id,
@@ -294,6 +312,7 @@ class SessionIndex:
                     disable_tools_json=disable_tools_json,
                     ba_version=_clean_optional(ba_version),
                     sandbox_version=_clean_optional(sandbox_version),
+                    chat_project_id=chat_project_value,
                 )
             )
             s.commit()
@@ -321,6 +340,7 @@ class SessionIndex:
             ),
             ba_version=_clean_optional(ba_version),
             sandbox_version=_clean_optional(sandbox_version),
+            chat_project_id=chat_project_value,
         )
         return info
 
@@ -660,10 +680,17 @@ class SessionIndex:
         user_id: str | None = None,
         template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
+        chat_project_id: str | None = None,
     ) -> list[Any]:
         conditions: list[Any] = []
         if user_id is not None:
             conditions.append(SessionRow.user_id == user_id)
+        if chat_project_id is not None:
+            conditions.append(
+                SessionRow.chat_project_id.is_(None)
+                if chat_project_id == "none"
+                else SessionRow.chat_project_id == chat_project_id
+            )
         if isinstance(solution_filter, SolutionSourceFilter):
             source_identity = SessionSolutionIdentity.from_source_ref(
                 solution_filter.source_ref
@@ -731,9 +758,11 @@ class SessionIndex:
         limit: int | None = None,
         offset: int = 0,
         solution_filter: SessionSolutionFilter | None = None,
+        chat_project_id: str | None = None,
     ) -> list[SessionInfo]:
         conditions = self._build_filters(
-            user_id, template_id_prefix, solution_filter=solution_filter
+            user_id, template_id_prefix, solution_filter=solution_filter,
+            chat_project_id=chat_project_id,
         )
         stmt = sa.select(*_SELECT_COLUMNS)
         if conditions:
@@ -754,9 +783,11 @@ class SessionIndex:
         user_id: str | None = None,
         template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
+        chat_project_id: str | None = None,
     ) -> int:
         conditions = self._build_filters(
-            user_id, template_id_prefix, solution_filter=solution_filter
+            user_id, template_id_prefix, solution_filter=solution_filter,
+            chat_project_id=chat_project_id,
         )
         stmt = sa.select(sa.func.count()).select_from(SessionRow)
         if conditions:
@@ -894,11 +925,13 @@ class SessionIndex:
         user_id: str | None = None,
         template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
+        chat_project_id: str | None = None,
     ) -> list[SessionInfo]:
         return self.list(
             user_id=user_id,
             template_id_prefix=template_id_prefix,
             solution_filter=solution_filter,
+            chat_project_id=chat_project_id,
         )
 
     def list_resumable(self) -> list[SessionInfo]:

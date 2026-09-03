@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 174 个公开声明。
+共 176 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -229,6 +229,7 @@ statusText: string
 auth: AuthResource
 blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
+chatProjects: ChatProjectsResource
 computers: ComputersResource
 fetch: (method: HttpMethod, path: string, init?: BladeFetchInit, isRetry?: boolean) => Promise<Response>
 formData: (method: HttpMethod, path: string, form: FormData, options?: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void; }) => Promise<Response>
@@ -300,6 +301,25 @@ role: "error" | "user" | "assistant" | "tool"
 status: "streaming" | "completed" | "paused" | "failed" | "interrupted" | undefined
 timestamp: string | undefined
 tool_calls: ToolCallInfo[] | undefined
+```
+
+## `ChatProject` (interface)
+
+```ts
+created_at: string
+id: string
+instructions: string
+name: string
+session_count: number
+updated_at: string
+```
+
+## `ChatProjectsResource` (class)
+
+```ts
+create: (payload: { name: string; instructions?: string; }) => Promise<ChatProject>
+list: () => Promise<ChatProject[]>
+update: (projectId: string, payload: { name?: string; instructions?: string; }) => Promise<ChatProject>
 ```
 
 ## `ClientProjectionBuilder` (class)
@@ -489,6 +509,7 @@ createInitialSessionState: (sessionId: string) => SessionState
 ```ts
 agent_runtime_id: string | null | undefined
 biz_role_id: string | null | undefined
+chat_project_id: string | null | undefined
 compaction_ratio: number | null | undefined
 daemon_id: string | null | undefined
 disable_tools: string[] | null | undefined
@@ -1204,6 +1225,7 @@ agent_runtime_id: string | null | undefined
 ba_version: string | null | undefined
 biz_role_id: string | null | undefined
 bound_skill_id: string | null | undefined
+chat_project_id: string | null | undefined
 created_at: string
 daemon_id: string | null | undefined
 disable_tools: (string[] & string[]) | undefined
@@ -1299,6 +1321,7 @@ SessionInfo = type({
   "workspace_path?": "string | null",
   "ba_version?": "string | null",
   "sandbox_version?": "string | null",
+  "chat_project_id?": "string | null",
   "match?": "unknown",
 })
 ```
@@ -1373,7 +1396,7 @@ listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<Backgrou
 listDir: (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>
 listSessions: (template_id_prefix?: string, solution_id?: string) => Promise<SessionInfo[]>
-listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; }) => Promise<PaginatedSessionsResult>
+listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; chat_project_id?: string; }) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
 pinSession: (sessionId: string, pinned: boolean) => Promise<SessionInfo>
 previewImport: (file: File) => Promise<ImportPreview>

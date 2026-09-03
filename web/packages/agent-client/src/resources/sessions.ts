@@ -43,6 +43,7 @@ export interface CreateSessionRequest {
   daemon_id?: string | null
   /** runtime_type 为 "native" 时必填：daemon 上要用哪个原生智能体（如 rt_codex）。 */
   agent_runtime_id?: string | null
+  chat_project_id?: string | null
 }
 
 export interface CheckpointNode {
@@ -133,6 +134,7 @@ interface ListSessionsPageParams {
   solution_id?: string
   solution_registry_id?: string
   q?: string
+  chat_project_id?: string
 }
 
 export interface SkillDevSession {
@@ -265,6 +267,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     ...(request.runtime_type ? { runtime_type: request.runtime_type } : {}),
     ...(request.daemon_id ? { daemon_id: request.daemon_id } : {}),
     ...(request.agent_runtime_id ? { agent_runtime_id: request.agent_runtime_id } : {}),
+    ...(request.chat_project_id ? { chat_project_id: request.chat_project_id } : {}),
   }
 }
 
@@ -417,6 +420,7 @@ export class SessionsResource {
     solution_id,
     solution_registry_id,
     q,
+    chat_project_id,
   }: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
     const searchParams = new URLSearchParams()
     searchParams.set("limit", String(limit))
@@ -429,6 +433,7 @@ export class SessionsResource {
     }
     const trimmedQuery = q?.trim()
     if (trimmedQuery) searchParams.set("q", trimmedQuery)
+    if (chat_project_id) searchParams.set("chat_project_id", chat_project_id)
     return this.client.json("GET", `/api/sessions?${searchParams.toString()}`)
   }
 
@@ -451,6 +456,7 @@ export class SessionsResource {
     solution_id?: string
     solution_registry_id?: string
     q?: string
+    chat_project_id?: string
   }): Promise<PaginatedSessionsResult> {
     return this.fetchSessionsPage(params)
   }

@@ -26,6 +26,7 @@ class Base(DeclarativeBase):
 class SessionRow(Base):
     __tablename__ = "sessions"
     __table_args__ = (
+        sa.Index("idx_sessions_chat_project", "chat_project_id"),
         sa.Index("idx_sessions_user_updated", "user_id", "updated_at"),
         sa.Index("idx_sessions_status_updated", "status", "updated_at"),
     )
@@ -62,6 +63,24 @@ class SessionRow(Base):
     feedback_eligible_entry_id = sa.Column(sa.Text, nullable=True)
     ba_version = sa.Column(sa.Text, nullable=True)
     sandbox_version = sa.Column(sa.Text, nullable=True)
+    chat_project_id = sa.Column(
+        sa.Text,
+        nullable=True,
+    )
+
+
+class ChatProjectRow(Base):
+    """Owner-scoped projects used by ordinary chat sessions."""
+
+    __tablename__ = "chat_projects"
+    __table_args__ = (sa.Index("idx_chat_projects_user_updated", "user_id", "updated_at"),)
+
+    id = sa.Column(sa.Text, primary_key=True)
+    user_id = sa.Column(sa.Text, nullable=False)
+    name = sa.Column(sa.Text, nullable=False)
+    instructions = sa.Column(sa.Text, nullable=False, server_default="")
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
 
 
 class SessionSearchDocumentRow(Base):

@@ -2,10 +2,11 @@ import { cn, isMacPlatform } from "@/lib/utils"
 import {
   type SessionInfo,
   sessionsApi,
+  chatProjectsApi,
   useAuthStore,
   useSessionStore,
 } from "@/agent"
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronRight,
   Clock,
@@ -17,6 +18,8 @@ import {
   Pin,
   Search,
   ShieldCheck,
+  Folder,
+  Plus,
 } from "lucide-react"
 import { useNavTabs } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState } from "react"
@@ -34,6 +37,7 @@ import { SidebarUserFooter } from "./SidebarUserFooter"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
+import { promptCreateChatProject } from "../chat-projects/create-chat-project"
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
@@ -79,6 +83,7 @@ export function UnifiedSidebar({
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
+  const sessionStoreSessions = useSessionStore((state) => state.sessions)
   const pinSessionAction = useSessionStore((state) => state.pinSession)
   const deleteSessionAction = useSessionStore((state) => state.deleteSession)
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
@@ -89,6 +94,12 @@ export function UnifiedSidebar({
   // 只用点击开合（不挂 hover），跟 rail 悬浮展开整条侧栏是两套不冲突的交互——
   // 之前挂过 onMouseEnter 自动展开，会跟悬浮展开同时触发，两层悬浮内容叠在一起。
   const [historyOpen, setHistoryOpen] = useState(false)
+  const { data: chatProjectsData, isPending: chatProjectsPending, isError: chatProjectsError, refetch: refetchChatProjects } = useQuery({
+    queryKey: ["chat-projects"],
+    queryFn: chatProjectsApi.listChatProjects,
+    enabled: Boolean(user),
+  })
+  const chatProjects = chatProjectsData ?? []
   const sessionImport = useSessionImport()
   const { ref: loadMoreRef, inView } = useInView({
     root: scrollRoot,
@@ -103,6 +114,7 @@ export function UnifiedSidebar({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
           template_id_prefix: "default",
+          chat_project_id: "none",
         }),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
@@ -148,7 +160,10 @@ export function UnifiedSidebar({
   // 侧栏里任何一个分组下，直到用户手动展开"更早"并滚动到底。一旦加载到就交还
   // 给正常的懒加载节奏，不是无条件拉全部历史；这个会话只会正常出现在它自己
   // 所属的时间分组里，不做任何摘取/置顶。
-  const routedSessionId = location.startsWith("/chat/") ? location.slice("/chat/".length) : null
+  const routedSessionId =
+    location.startsWith("/chat/") && !location.startsWith("/chat/projects/")
+      ? location.slice("/chat/".length)
+      : null
   const routedSessionMissing =
     routedSessionId !== null && !allLoadedSessions.some((item) => item.id === routedSessionId)
   const regularGroups = useMemo(
@@ -171,7 +186,8 @@ export function UnifiedSidebar({
     // 直接从 URL 进来的会话还没加载到时不受 inView/归档折叠挡板限制——用户不是
     // 在滚动翻历史，是被链接直接带到这个会话，sentinel 有没有进视口跟这次要不要
     // 继续拉页无关，找到之前都得继续拉。
-    if (routedSessionMissing) {
+    const routedSessionHasProject = routedSessionId !== null && sessionStoreSessions.some((item) => item.id === routedSessionId && (item as SessionInfo & { chat_project_id?: string | null }).chat_project_id != null)
+    if (routedSessionMissing && !routedSessionHasProject) {
       void fetchNextPage()
       return
     }
@@ -484,6 +500,23 @@ export function UnifiedSidebar({
           </a>
         ) : null}
       </nav>
+
+      <section className="mb-2 px-1">
+        <div className="flex h-8 items-center justify-between px-2 text-[12px] font-semibold text-[hsl(var(--muted-foreground))]">
+          <span>项目</span>
+          <button
+            type="button"
+            className="rounded p-1 hover:bg-sidebar-item-hover"
+            title="新建项目"
+            onClick={() => void promptCreateChatProject(() => queryClient.invalidateQueries({ queryKey: ["chat-projects"] }))}
+          ><Plus size={14} /></button>
+        </div>
+        {chatProjectsPending ? <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">加载项目中…</p> : chatProjectsError ? <div className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]"><p>项目加载失败</p><button type="button" onClick={() => void refetchChatProjects()} className="mt-1 rounded border border-[hsl(var(--border))] px-2 py-1">重试</button></div> : chatProjects.length ? <div className="max-h-48 space-y-0.5 overflow-y-auto">
+          {chatProjects.map((project) => <Link key={project.id} href={`/chat/projects/${project.id}`} className={cn("flex items-center gap-2 rounded-[9px] px-2 py-2 text-[13px] hover:bg-sidebar-item-hover", location === `/chat/projects/${project.id}` && "bg-sidebar-item-active")}>
+            <Folder size={15} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{project.name}</span><span className="text-[11px] text-[hsl(var(--muted-foreground))]">{project.session_count}</span>
+          </Link>)}
+        </div> : <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">暂无项目</p>}
+      </section>
 
       <section className="group/history flex min-h-0 flex-1 flex-col">
         {allLoadedSessions.length > 0 ? (

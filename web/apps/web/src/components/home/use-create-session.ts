@@ -7,6 +7,7 @@ import {
   uploadFiles,
   useSessionStore,
 } from "@/agent"
+import { invalidateChatProjectQueries } from "../../agent/stores/session-store"
 import { useCallback } from "react"
 import { useLocation } from "wouter"
 import { GENERAL_CHAT_SOLUTION_ID } from "../session/session-list-utils"
@@ -17,6 +18,7 @@ interface InternalCreateSessionRequest {
   model: string | null
   enable_thinking?: boolean
   solution_id: string
+  chat_project_id?: string
 }
 
 interface CreateSessionResponse {
@@ -39,6 +41,7 @@ export interface CreateSessionParams {
   onUploadProgress?: (progress: number) => void
   /** 输入框里 @ 的知识库 id，随首条消息发给后端做预检索。 */
   kbIds?: number[]
+  chatProjectId?: string
 }
 
 function createBladeFrontendSession(request: InternalCreateSessionRequest) {
@@ -96,6 +99,7 @@ export function useCreateSession() {
       reasoningLevel,
       onUploadProgress,
       kbIds,
+      chatProjectId,
     }: CreateSessionParams) => {
       // Prepare the destination route while the session and attachments are being
       // created. Otherwise the first navigation loads a lazy route under the
@@ -150,9 +154,11 @@ export function useCreateSession() {
             intent,
             model,
             enable_thinking: thinkingEnabled,
-            solution_id: GENERAL_CHAT_SOLUTION_ID,
+          solution_id: GENERAL_CHAT_SOLUTION_ID,
+          chat_project_id: chatProjectId,
           })
           sessionId = result.session_id
+          invalidateChatProjectQueries(chatProjectId)
           sessionPath = `/chat/${sessionId}`
           const now = new Date().toISOString()
           registerCreatedSession(
@@ -164,6 +170,7 @@ export function useCreateSession() {
               updated_at: now,
               is_persistent: true,
               solution_id: GENERAL_CHAT_SOLUTION_ID,
+              chat_project_id: chatProjectId,
               enable_thinking: thinkingEnabled,
             },
             mode,

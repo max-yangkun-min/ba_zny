@@ -18,6 +18,7 @@ import { HeadlessResource } from "./resources/headless"
 import { ComputersResource } from "./resources/computers"
 import { ModelsResource } from "./resources/models"
 import { SessionsResource } from "./resources/sessions"
+import { ChatProjectsResource } from "./resources/chat-projects"
 import { SessionHub } from "./session/hub"
 import { createSocket, type TypedSocket } from "./socket"
 
@@ -54,6 +55,7 @@ export class BladeClient {
   readonly computers: ComputersResource
   readonly models: ModelsResource
   readonly sessions: SessionsResource
+  readonly chatProjects: ChatProjectsResource
   /** 实时会话中枢：client.sessions.connect() 内部使用，一般不直接访问。 */
   readonly hub: SessionHub
 
@@ -67,6 +69,7 @@ export class BladeClient {
     this.computers = new ComputersResource(this)
     this.models = new ModelsResource(this)
     this.sessions = new SessionsResource(this)
+    this.chatProjects = new ChatProjectsResource(this)
     this.hub = new SessionHub(this)
     if (this.options.token === undefined) {
       this.runtimeToken = readStoredToken(this.options.baseUrl)

@@ -80,6 +80,7 @@ from .routes import (
     api_keys,
     blade_os_deploy,
     config,
+    chat_projects,
     daemon,
     env,
     endpoints,
@@ -993,6 +994,7 @@ def create_app(
     app.include_router(skill_data.router)
     app.include_router(solution_name.router)
     app.include_router(sessions.router)
+    app.include_router(chat_projects.router)
     app.include_router(sessions_files.router)
     app.include_router(app_cli.router)
     app.include_router(authoring_validation.router)

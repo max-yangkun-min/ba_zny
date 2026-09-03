@@ -1288,6 +1288,8 @@ async def create_project_from_session(
     session = manager.index.get(req.session_id)
     if session is None or session.user_id != user_id:
         raise HTTPException(404, "会话不存在")
+    if session.chat_project_id is not None:
+        raise HTTPException(409, "聊天项目中的会话不能加入软件工厂项目")
     store = get_agent_board_store()
     if store.get_by_session(req.session_id) is not None:
         raise HTTPException(409, "当前会话已经属于项目")
@@ -1787,6 +1789,8 @@ async def register_project_session(
         raise HTTPException(404, "会话不存在")
     if linked_session.user_id != user_id:
         raise HTTPException(403, "会话不属于当前用户")
+    if linked_session.chat_project_id is not None:
+        raise HTTPException(409, "聊天项目中的会话不能加入软件工厂项目")
     if linked_session.status.value in {"running", "streaming"}:
         raise HTTPException(409, "会话正在运行，暂时不能加入软件工厂项目")
     project_execution = await project_runtime(project.id, user_id)
@@ -1812,6 +1816,8 @@ async def register_project_session(
             req.solution_id,
             req.biz_role_id,
         )
+    except ValueError as exc:
+        raise HTTPException(409, "会话已经属于聊天项目或不存在") from exc
     except IntegrityError as exc:
         raise HTTPException(409, "会话已经加入其他软件工厂项目") from exc
     except Exception as exc:

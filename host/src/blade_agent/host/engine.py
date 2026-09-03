@@ -85,6 +85,7 @@ from .projections import ProjectionBuilder
 from .session_asset_store import SessionAssetStore
 from .session_skill_mutation import SessionSkillMutationCoordinator
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager, is_daemon_backed
+from .sessions.chat_projects import ChatProjectStore
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
 from .skills.builtin_source import builtin_skill_metas
@@ -181,6 +182,7 @@ class Engine(
         self._session_manager = session_manager or SessionManager(
             self._workspace, default_model=profile.config_id or profile.model
         )
+        self._chat_project_store = ChatProjectStore(self._workspace)
         self._payload_log_store = PayloadLogStore.for_workspace(self._workspace)
         mark_stage("session_and_payload_stores")
         self._llm = llm_client or self._build_runtime_llm()

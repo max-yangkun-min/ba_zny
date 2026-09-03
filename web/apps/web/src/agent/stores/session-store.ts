@@ -85,6 +85,17 @@ export function invalidateHomeSidebarSessions() {
   void queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
 }
 
+/** 项目会话发生变化时，同时刷新项目列表、详情和成员列表。 */
+export function invalidateChatProjectQueries(projectId?: string) {
+  const queryClient = getQueryClient()
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["chat-projects"], exact: true })
+  if (projectId) {
+    void queryClient.invalidateQueries({ queryKey: ["chat-projects", projectId] })
+    void queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions", projectId] })
+  }
+}
+
 /**
  * 会话历史加载的 query key 前缀；每次加载在后面追加一个世代号。
  * UI 侧用 `useIsSessionHistoryLoading` 按这个前缀读加载态。
@@ -615,7 +626,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         .filter(
           (session) =>
             session.viewer_role === "viewer" &&
-            !mergedSessions.some((candidate) => candidate.id === session.id),
+            !mergedSessions.some((candidate) => candidate.id === session.id) &&
+            sessionsBeforeRefresh.some((before) => before.id === session.id),
         )
         .map((session) => session.id)
       const activeSessionId = currentState.activeSessionId

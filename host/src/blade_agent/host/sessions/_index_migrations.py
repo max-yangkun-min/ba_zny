@@ -30,6 +30,15 @@ _SOLUTION_IDENTITY_MIGRATION_VERSION = 1
 
 def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
     """Add columns missing from old SQLite databases without deleting data."""
+    conn.exec_driver_sql(
+        "CREATE TABLE IF NOT EXISTS chat_projects ("
+        "id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, "
+        "instructions TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS idx_chat_projects_user_updated "
+        "ON chat_projects (user_id, updated_at)"
+    )
     columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sessions)")}
     needs_workspace_path_backfill = "workspace_path" not in columns
     for name, declaration in (
@@ -59,11 +68,15 @@ def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
         ("feedback_eligible_entry_id", "TEXT"),
         ("ba_version", "TEXT"),
         ("sandbox_version", "TEXT"),
+        ("chat_project_id", "TEXT"),
     ):
         if name not in columns:
             conn.exec_driver_sql(
                 f"ALTER TABLE sessions ADD COLUMN {name} {declaration}"
             )
+    conn.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_chat_project ON sessions (chat_project_id)"
+    )
 
     if needs_workspace_path_backfill:
         conn.exec_driver_sql(

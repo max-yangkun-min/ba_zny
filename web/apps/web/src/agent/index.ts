@@ -91,6 +91,7 @@ export type {
   ProdSolution,
 } from "./api/prod-solution"
 export * as sessionsApi from "./api/sessions"
+export * as chatProjectsApi from "./api/chat-projects"
 export type { SessionExtraInfo } from "./api/sessions"
 export * as userPreferencesApi from "./api/user-preferences"
 export * as userProfileApi from "./api/user-profile"
@@ -381,7 +382,11 @@ export { useChatStore } from "./stores/chat-store"
 export { type ConnectionStatus, useConnectionStore } from "./stores/connection-store"
 export { useRuntimeFeaturesStore, type NavTabSetting } from "./stores/runtime-features-store"
 export { type RuntimeEvent, useRuntimeStore } from "./stores/runtime-store"
-export { invalidateHomeSidebarSessions, useSessionStore } from "./stores/session-store"
+export {
+  invalidateChatProjectQueries,
+  invalidateHomeSidebarSessions,
+  useSessionStore,
+} from "./stores/session-store"
 export { useGisStore } from "./stores/gis-store"
 export { useTaskStore } from "./stores/task-store"
 export { useUiBridgeStore } from "./stores/ui-bridge-store"

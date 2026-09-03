@@ -139,6 +139,7 @@ def row_to_info(
         disable_tools_json,
         ba_version,
         sandbox_version,
+        chat_project_id,
     ) = row
     session_id = str(sid)
     solution_identity = None
@@ -240,4 +241,5 @@ def row_to_info(
         ),
         ba_version=None if ba_version is None else str(ba_version),
         sandbox_version=None if sandbox_version is None else str(sandbox_version),
+        chat_project_id=None if chat_project_id is None else str(chat_project_id),
     )
