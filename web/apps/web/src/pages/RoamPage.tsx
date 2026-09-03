@@ -26,9 +26,11 @@ export function RoamPage() {
   const action = (name: string) => apiFetch(`/api/daemon/instances/${daemonId}/roam/${name}`, { method: "POST" })
   const stop = useMutation({ mutationFn: () => action("stop"), onSuccess: () => void status.refetch() })
   const uninstall = useMutation({ mutationFn: () => action("uninstall"), onSuccess: () => void status.refetch() })
-  // The proxy endpoint is not enabled until a Roam process is registered for
-  // this daemon. Do not iframe `/roam/:id` itself: that would load Blade's SPA
-  // recursively and appear as an empty Roam page.
+  // Roam 跑在被选中的那台电脑上，监听 0.0.0.0，浏览器直接连它的局域网地址——
+  // 中间没有 Blade 的代理，所以两台电脑必须在同一个局域网里。地址由状态接口给出，
+  // 前端不要自己拼 127.0.0.1：那是"当前这台电脑"，多数时候并不是跑 Roam 的那台。
+  const roamUrl = typeof roamState?.url === "string" ? roamState.url : ""
+  const actionError = [stop.error, uninstall.error].find((error) => error instanceof Error) as Error | undefined
   return (
     <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3 text-xs">
@@ -43,10 +45,12 @@ export function RoamPage() {
           <CircleAlert className="mx-auto" size={28} />
           <p>{running ? "Roam 已启动。" : installed ? "Roam 尚未启动。" : "这台电脑尚未安装 Roam。"}</p>
           {installed && roamState?.version ? <p className="text-xs text-muted-foreground">版本：{String(roamState.version)}</p> : null}
-          {running ? <div className="flex items-center gap-2"><button type="button" className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90" onClick={() => window.open(String(roamState?.url), "roam-local")}>进入 Roam</button><button type="button" className="rounded-lg border px-3 py-1.5 text-xs hover:bg-muted" onClick={() => stop.mutate()}>停止</button></div> : null}
+          {running && roamUrl ? <p className="font-mono text-[10px] text-muted-foreground">地址：{roamUrl}</p> : null}
+          {running ? <div className="flex items-center gap-2"><button type="button" className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90" onClick={() => window.open(roamUrl, "roam-local")}>进入 Roam</button><button type="button" className="rounded-lg border px-3 py-1.5 text-xs hover:bg-muted" onClick={() => stop.mutate()}>停止</button></div> : null}
           {!running ? <button type="button" className="rounded border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={() => start.mutate()} disabled={start.isPending}>{start.isPending ? (step || "正在准备…") : installed ? "启动 Roam" : "安装并启动"}</button> : null}
           {installed ? <button type="button" className="mt-2 rounded-lg px-3 py-1.5 text-xs text-destructive hover:bg-destructive/10" onClick={() => { if (window.confirm("确定卸载 Roam 并删除其数据吗？")) uninstall.mutate() }}>卸载 Roam</button> : null}
           {start.error instanceof Error ? <p className="text-xs text-destructive">{start.error.message}</p> : null}
+          {actionError ? <p className="text-xs text-destructive">{actionError.message}</p> : null}
           <p className="font-mono text-[10px] opacity-60">设备：{daemonId}</p>
         </div>
       </div>
