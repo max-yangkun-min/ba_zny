@@ -1,7 +1,8 @@
 """在沙盒内注入并启动 blade-browserd（浏览器镜像服务）。
 
 与 blade CLI 同机制：产物随后端注入沙盒；仅在浏览器镜像功能开启时执行。
-browserd 监听容器内 :9223（不映射宿主、不占端口池），由后端 WS 代理经容器 IP 访问。
+browserd 监听容器内 :9223，docker 把它映射到宿主随机端口；后端代理每次直接从
+容器推导 (宿主端口, token) 去连（见 BrowserdEndpoint），不落盘。
 """
 
 from __future__ import annotations
@@ -11,15 +12,16 @@ import io
 import json
 import logging
 import tarfile
-import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._docker_persistent import LABEL_USER_ID, _build_persistent_container_name, _container_labels
 from ._docker_provider_utils import (
+    build_provider_container_name,
     resolve_browserd_binary,
     resolve_chrome_cli_script,
-    safe_endpoint_file_key,
 )
 from ._docker_stats import docker_operation_source
 
@@ -49,88 +51,140 @@ BROWSERD_ALIVE_TTL_SEC = 60.0
 _browser_auth_payloads: dict[str, bytes] = {}
 
 
-def browserd_port_file(session_id: str) -> Path:
-    """browserd 宿主端口的落盘路径——**宿主侧** /tmp，不挂进沙盒（沙盒无法篡改）。
+@dataclass(frozen=True)
+class BrowserdEndpoint:
+    """后端代理连某个沙盒 browserd 需要的一对值——**从正在跑的容器按需推导，不落盘**。
 
-    安全：不能存到会话 workspace（那目录 RW 挂进沙盒，沙盒内代码可改，把后端代理
-    骗到别的端口/会话）。provider 写、后端代理读，两者同进程共享宿主文件系统。
+    端口/token 以前复制到宿主 `/tmp` 的文件里（provider 写、代理读），于是必须在
+    容器生命周期的每条路径上手动同步这份副本：发布要原子、失效要及时、六条删
+    容器的路径一个不能漏，review 意见无穷无尽（#2183）。现在真相只有一个：容器。
+    端口问 docker 的端口映射，token 从容器里读并按容器 ID 记忆；容器 ID 每代不同，
+    旧条目永远匹配不到活容器，所以不需要任何失效逻辑，"休眠"也从"容器存在但没
+    在跑"推导，不写标记文件。
     """
-    safe = safe_endpoint_file_key(session_id)
-    base = Path(tempfile.gettempdir()) / "blade-browserd-ports"
-    base.mkdir(parents=True, exist_ok=True)
-    return base / f"{safe}.port"
+
+    container_id: str
+    host_port: int
+    #: browserd 刚启动、token 文件还没写出来时为 None——代理照样能连，只是会被
+    #: browserd 拒绝，由自愈路径重试。
+    token: str | None
 
 
-def browserd_token_file(session_id: str) -> Path:
-    """browserd 鉴权 token 的宿主侧落盘路径（与端口文件同目录、同键名规则）。
+class BrowserdDormant(Exception):
+    """用户的 default 容器存在但没在跑（空闲回收 / 手动停止）——浏览器已休眠。"""
 
-    token 由 browserd 在沙盒内首次启动时生成（见 browserd/auth.go），provider
-    启动后 exec 读出并落到这里；后端代理请求 browserd 时带上（X-Browserd-Token），
-    否则非 loopback 来源会被 browserd 拒绝——这是堵「同 bridge 网络跨沙盒直连」的锁。
+
+#: token 按容器 ID 记忆：browserd 首次启动时在容器内生成 token、之后复用，同一
+#: 容器生命周期内不变，读一次要一次容器内 exec，不能每个代理请求都读。容器换代
+#: ID 就换，旧条目自然失效；browserd 进程在容器内被重新拉起（可能换 token）的
+#: 路径由 forget_browserd_token 显式清掉。
+_browserd_token_memo: dict[str, str] = {}
+
+
+def forget_browserd_token(container_id: str | None = None) -> None:
+    """清掉记住的 token：传容器 ID 清一个，不传全清（自愈路径：拿到 401/403 时
+    不知道是哪个容器的 token 不对，全清代价只是各读一次）。"""
+    if container_id is None:
+        _browserd_token_memo.clear()
+    else:
+        _browserd_token_memo.pop(container_id, None)
+
+
+def browserd_container_names(session_id: str, user_id: str | None) -> list[str]:
+    """按优先级列出可能承载这个会话 browserd 的 default 容器名。
+
+    持久沙盒按用户共享一个容器（用户键权威）；没有 user_id 的嵌入/临时 provider
+    才用会话键命名的临时容器。容器名是确定性的（跟 provider 建容器时同一套规则），
+    所以不用列表扫描，按名 get 即可。
     """
-    return browserd_port_file(session_id).with_suffix(".token")
+    names: list[str] = []
+    if user_id:
+        names.append(_build_persistent_container_name(user_id, "default"))
+    names.append(
+        build_provider_container_name(
+            is_persistent=False, user_id=None, session_id=session_id, sandbox_type="default"
+        )
+    )
+    return names
 
 
-def browserd_dormant_file(user_id: str) -> Path:
-    """Marker written when the user's persistent default sandbox is reaped."""
-    return browserd_port_file(user_port_key(user_id)).with_suffix(".dormant")
+def _is_not_found(exc: Exception) -> bool:
+    return exc.__class__.__name__ == "NotFound"
 
 
-def mark_browserd_dormant(user_id: str) -> None:
-    """Publish the intentional browser shutdown and remove stale endpoints."""
-    key = user_port_key(user_id)
-    browserd_port_file(key).unlink(missing_ok=True)
-    browserd_token_file(key).unlink(missing_ok=True)
-    browserd_dormant_file(user_id).write_text("1")
+def find_browserd_container(client: Any, session_id: str, user_id: str | None) -> Any | None:
+    for name in browserd_container_names(session_id, user_id):
+        try:
+            container = client.containers.get(name)
+        except Exception as exc:  # docker.errors.NotFound；其它异常原样抛
+            if _is_not_found(exc):
+                continue
+            raise
+        if container is None:
+            continue
+        # 容器名是 user_id 清洗后的产物，不同 user_id 有可能撞出同一个名字
+        # （`a/b` 与 `a-b`）；按名取到的容器必须再核对 provider 建容器时打的
+        # 属主标签，跟 provider 生命周期操作按 blade.user_id 精确过滤同一条规则。
+        # 标签为空只出现在没有 user_id 的会话级临时容器上，会话归属由路由鉴权保证。
+        owner = _container_labels(container).get(LABEL_USER_ID, "")
+        if user_id and owner and owner != user_id:
+            logger.warning("容器 %s 属主标签 %r 与请求用户不符，忽略", name, owner)
+            continue
+        return container
+    return None
 
 
-def is_browserd_dormant(user_id: str) -> bool:
-    return browserd_dormant_file(user_id).is_file()
-
-
-def user_port_key(user_id: str) -> str:
-    """按用户命名的端口文件键（"user-" 前缀避免与 sid 撞）。持久沙盒按用户复用、
-    多会话共享同一个 browserd，端口文件须按用户可寻址，否则新会话拿不到端口。"""
-    return f"user-{user_id}"
-
-
-def _read_port_file(key: str) -> int | None:
+def browserd_host_port_of(container: Any) -> int | None:
+    """从容器属性里读 9223 映射到宿主的端口；未发布返回 None。"""
+    attrs = getattr(container, "attrs", None) or {}
+    ports = (attrs.get("NetworkSettings", {}) or {}).get("Ports", {}) or {}
+    mapping = ports.get(f"{BROWSERD_PORT}/tcp") or []
+    raw = next((m.get("HostPort") for m in mapping if m and m.get("HostPort")), None)
     try:
-        port = int(browserd_port_file(key).read_text().strip())
-        return port if port > 0 else None
-    except (OSError, ValueError):
+        port = int(raw) if raw is not None else 0
+    except (TypeError, ValueError):
         return None
+    return port if port > 0 else None
 
 
-def _read_token_file(key: str) -> str | None:
+def read_browserd_token_from_container(container: Any) -> str | None:
+    """容器内 exec 读 browserd 生成的 token 文件；还没写出来或读失败返回 None。"""
     try:
-        token = browserd_token_file(key).read_text().strip()
-        return token or None
-    except OSError:
+        with docker_operation_source("containers.exec_run", "read_browserd_token"):
+            result = container.exec_run(cmd=["cat", BROWSERD_TOKEN_CONTAINER_PATH], detach=False)
+    except Exception:
+        logger.debug("读取 browserd token 失败", exc_info=True)
         return None
+    if getattr(result, "exit_code", None) != 0:
+        return None
+    token = (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
+    return token or None
 
 
-def read_browserd_token(session_id: str, user_id: str | None = None) -> str | None:
-    """读取 browserd 鉴权 token（后端代理用），读取优先级与端口一致（用户键优先）。"""
-    token = _read_token_file(user_port_key(user_id)) if user_id else None
+def resolve_browserd_endpoint(
+    client: Any, session_id: str, user_id: str | None
+) -> BrowserdEndpoint | None:
+    """推导这个会话 browserd 的代理端点。**阻塞调用**（docker API + 可能一次 exec），
+    在事件循环里要用 asyncio.to_thread。
+
+    返回 None：没有对应容器，或容器还没发布 9223 的映射（未就绪）。
+    抛 BrowserdDormant：容器存在但没在跑。
+    """
+    container = find_browserd_container(client, session_id, user_id)
+    if container is None:
+        return None
+    if getattr(container, "status", None) != "running":
+        raise BrowserdDormant()
+    host_port = browserd_host_port_of(container)
+    if host_port is None:
+        return None
+    container_id = str(getattr(container, "id", "") or "")
+    token = _browserd_token_memo.get(container_id)
     if token is None:
-        token = _read_token_file(session_id)
-    return token
-
-
-def read_browserd_host_port(session_id: str, user_id: str | None = None) -> int | None:
-    """读取 browserd 的宿主端口（后端代理用）。
-
-    **优先按用户读**：持久沙盒按用户共享一个容器/browserd，用户键在每次
-    _publish_browserd_host_port 都会刷新，是唯一保证指向当前容器的一份。
-    会话键只在「触发容器（重）建的那个会话」里刷新——容器重建后，其它更早
-    会话的文件仍指向旧宿主端口（Connection refused，端口被 Docker 复用给
-    别的容器时更会连错对象），所以只作无 user_id 时的兜底（直连 provider
-    的嵌入场景/测试）。未启用/未就绪时返回 None。"""
-    port = _read_port_file(user_port_key(user_id)) if user_id else None
-    if port is None:
-        port = _read_port_file(session_id)
-    return port
+        token = read_browserd_token_from_container(container)
+        if token and container_id:
+            _browserd_token_memo[container_id] = token
+    return BrowserdEndpoint(container_id=container_id, host_port=host_port, token=token)
 
 
 class DockerBrowserdMixin:
@@ -150,10 +204,8 @@ class DockerBrowserdMixin:
         幂等：browserd 已在监听则跳过启动 —— 兼顾持久沙盒复用与 self-heal
         （进程被 OOM/重启丢失时，下次调用重新拉起）。
 
-        只为 default 沙盒发布：镜像面板与 chrome 命令都在 default 沙盒里跑。同一用户的
-        非 default 沙盒（带自己 sandbox.type 的 skill 容器）若也发布，会覆盖掉 default
-        的 user 级端口/token 文件，面板就连到了最后创建的 skill 容器的 browserd 上，
-        显示空白或错误页面（见 PR review）。
+        只在 default 沙盒里跑：镜像面板与 chrome 命令都在 default 沙盒里，代理
+        推导端点时也只按 default 容器名找（browserd_container_names）。
         """
         if sandbox_type != "default":
             return
@@ -165,7 +217,6 @@ class DockerBrowserdMixin:
             if source is None:
                 logger.warning("未找到 browserd 二进制，跳过注入（浏览器镜像不可用）")
                 return
-            await self._publish_browserd_host_port(container, to_thread)
             # 必须在覆盖二进制之前读旧摘要——注入会把摘要标记文件也一起覆盖成
             # 新值，晚读就永远读到"新==新"，判断不出二进制到底有没有变。
             previous_digest = await self._read_browserd_binary_digest(
@@ -177,7 +228,9 @@ class DockerBrowserdMixin:
             await self._start_browserd_process(
                 container, to_thread, digest, previous_digest
             )
-            await self._publish_browserd_token(container, to_thread)
+            # browserd 可能刚被重新拉起（token 文件若不在了会重新生成）：忘掉记住
+            # 的旧 token，代理下次按需从容器里重读。
+            forget_browserd_token(str(getattr(container, "id", "") or "") or None)
         except Exception:
             # browserd 是增值功能，注入/启动失败不应阻断会话创建
             logger.warning("browserd 注入或启动失败，浏览器镜像本次不可用", exc_info=True)
@@ -196,12 +249,9 @@ class DockerBrowserdMixin:
         TTL 内直接返回；探测未通过才走一次完整的 _ensure_browserd（幂等，已在监听
         则跳过启动）。修复失败同样记 TTL，避免 browserd 不可用时每个请求都重试注入。
 
-        ``force=True``（浏览器自愈路径）绕开这层 TTL，直接当作缓存未命中处理：
-        容器本身健康、探活也可能通过（browserd 进程仍在跑），但已经实测到宿主
-        侧 token 被拒——这层 TTL 只保护"探活"这个判断本身，不保护"端口/token
-        文件是不是最新"，而后者才是自愈真正要修的东西（Codex review 指出的真实
-        问题：没有这个旁路，60 秒 TTL 内的自愈请求会直接看到缓存命中提前返回，
-        探活通过分支的端口/token republish 根本不会执行，重试拿到同一个坏 token）。
+        ``force=True``（浏览器自愈路径）绕开这层 TTL 重新探活，并忘掉记住的
+        token——调用方已经实测到 browserd 拒绝了当前 token，让代理下次从容器里
+        重读，而不是在 TTL 内继续用同一个坏值。
         """
         if sandbox_type != "default":
             return
@@ -216,7 +266,9 @@ class DockerBrowserdMixin:
             self._browserd_alive_until = cache
         key = getattr(container, "id", None) or getattr(container, "short_id", "") or ""
         now = time.monotonic()
-        if not force and now < cache.get(key, 0.0):
+        if force:
+            forget_browserd_token(key or None)
+        elif now < cache.get(key, 0.0):
             return
         alive = False
         try:
@@ -238,17 +290,6 @@ class DockerBrowserdMixin:
         if not alive:
             logger.info("browserd 存活探测未通过，触发 self-heal 重新注入/启动")
             await self._ensure_browserd(container, sandbox_type)
-        else:
-            # 探活通过不代表宿主侧的端口/token 文件还在——tmpfiles 清理或运维
-            # 手动删除会让它们消失，之前只有 _ensure_browserd（真正重新拉起/
-            # 注入二进制时）才会重新发布，这条健康探针快路径完全不碰它们：
-            # 容器里的 browserd 其实一直正常运行，后端代理却因为读不到这两个
-            # 文件永远返回 503 或者带着空 token 鉴权失败（appmirrord 那边
-            # Codex review 指出的同款问题，见 _docker_appmirrord.py 同名函数）。
-            # 这条路径本来就要做一次容器内 exec_run，顺手把发布也做一遍，成本
-            # 可忽略（跟 ALIVE_TTL_SEC 一样低频）。
-            await self._publish_browserd_host_port(container, to_thread)
-            await self._publish_browserd_token(container, to_thread)
         cache[key] = now + BROWSERD_ALIVE_TTL_SEC
 
     async def _refresh_browser_auth_best_effort(
@@ -316,68 +357,6 @@ class DockerBrowserdMixin:
         with docker_operation_source("containers.put_archive", "write_browser_auth"):
             await to_thread(container.put_archive, "/root", archive.getvalue())
         _browser_auth_payloads[cache_key] = payload
-
-    async def _publish_browserd_host_port(
-        self,
-        container: docker.models.containers.Container,
-        to_thread: Any,
-    ) -> None:
-        """从 docker 探测 9223 的宿主端口并落盘到**宿主侧**文件（沙盒不可达），供后端代理读取。"""
-        await to_thread(container.reload)
-        ports = (container.attrs.get("NetworkSettings", {}) or {}).get("Ports", {}) or {}
-        mapping = ports.get(f"{BROWSERD_PORT}/tcp") or []
-        host_port = next((m.get("HostPort") for m in mapping if m.get("HostPort")), None)
-        if not host_port:
-            logger.warning("未能探测到 browserd 宿主端口映射（9223/tcp 未发布）")
-            return
-        browserd_port_file(self._session_id).write_text(str(int(host_port)))
-        # 用户键才是权威的一份（read_browserd_host_port 优先读它）：持久沙盒按
-        # 用户共享，容器重建后所有会话都靠它拿到新端口；会话键仅留给无 user_id
-        # 的兜底路径。
-        user_id = getattr(self, "_user_id", "") or ""
-        if user_id:
-            browserd_port_file(user_port_key(user_id)).write_text(str(int(host_port)))
-            browserd_dormant_file(user_id).unlink(missing_ok=True)
-        logger.info("browserd 宿主端口: %s -> 沙盒 9223", host_port)
-
-    async def _publish_browserd_token(
-        self,
-        container: docker.models.containers.Container,
-        to_thread: Any,
-    ) -> None:
-        """从沙盒内读出 browserd 生成的鉴权 token，落盘宿主侧供后端代理使用。
-
-        token 文件由 browserd 启动时生成（已在运行则复用既有文件），刚启动时
-        可能还没写完，带几次短重试。读不到只降级告警——browserd 会拒绝无 token
-        的非 loopback 请求，镜像面板将不可用，但不阻断会话。
-        """
-        import asyncio
-
-        token = ""
-        for _ in range(5):
-            with docker_operation_source("containers.exec_run", "read_browserd_token"):
-                result = await to_thread(
-                    container.exec_run,
-                    cmd=["cat", BROWSERD_TOKEN_CONTAINER_PATH],
-                    detach=False,
-                    workdir=self.CONTAINER_SESSION_DIR,
-                )
-            if getattr(result, "exit_code", None) == 0:
-                token = (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
-                if token:
-                    break
-            await asyncio.sleep(0.2)
-        if not token:
-            logger.warning("未能读到 browserd 鉴权 token，镜像代理将被 browserd 拒绝")
-            return
-        for key in filter(None, (self._session_id, self._token_user_key())):
-            path = browserd_token_file(key)
-            path.write_text(token)
-            path.chmod(0o600)
-
-    def _token_user_key(self) -> str | None:
-        user_id = getattr(self, "_user_id", "") or ""
-        return user_port_key(user_id) if user_id else None
 
     def _resolve_browserd_binary(self) -> Path | None:
         default_path = resolve_browserd_binary()

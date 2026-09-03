@@ -147,7 +147,7 @@ def test_read_appmirrord_token_prefers_user_key() -> None:
         appmirrord_token_file,
         read_appmirrord_token,
     )
-    from blade_agent.host.sandbox._docker_browserd import user_port_key
+    from blade_agent.host.sandbox._docker_appmirrord import user_port_key
 
     sid = "test-appmirror-token-2026-0809"
     uid = "tok-user-appmirror-2026-0809"

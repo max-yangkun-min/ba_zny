@@ -1,6 +1,6 @@
 """沙盒浏览器镜像后端代理（WP2b）的针对性测试。
 
-重点守：① browserd 宿主端口的落盘/读取往返；② browserd 未就绪时返回 503。
+重点守：① 端点从容器推导后 _browserd_base 的 503/410/token 头行为；② 代理自愈路径。
 真实帧流/注入在 130.22 沙盒镜像端到端验证，不在单测覆盖。
 """
 
@@ -13,118 +13,59 @@ import pytest
 
 
 from blade_agent.host.sandbox._docker_browserd import (
-    browserd_dormant_file,
-    browserd_port_file,
-    browserd_token_file,
-    is_browserd_dormant,
-    mark_browserd_dormant,
-    read_browserd_host_port,
-    user_port_key,
+    BrowserdDormant,
+    BrowserdEndpoint,
 )
 
 
-def test_read_browserd_host_port_roundtrip() -> None:
-    sid = "test-roundtrip-2026-0715"
-    pf = browserd_port_file(sid)
-    pf.unlink(missing_ok=True)
-    assert read_browserd_host_port(sid) is None  # 未落盘
-    pf.write_text("49153")
-    try:
-        assert read_browserd_host_port(sid) == 49153
-    finally:
-        pf.unlink(missing_ok=True)
-
-
-def test_read_browserd_host_port_rejects_garbage() -> None:
-    sid = "test-garbage-2026-0715"
-    pf = browserd_port_file(sid)
-    try:
-        pf.write_text("not-a-port")
-        assert read_browserd_host_port(sid) is None
-        pf.write_text("0")
-        assert read_browserd_host_port(sid) is None
-    finally:
-        pf.unlink(missing_ok=True)
-
-
-def test_browserd_port_file_does_not_collide_across_similar_keys() -> None:
-    """跟 test_session_app_mirror.py 同款回归：旧的"非法字符替换成 `_` 再截断到
-    128 字符"编码不是单射，会让不同用户的端口/token 文件互相覆盖，见 appmirrord
-    那边的同款测试注释。browserd_port_file 用的是同一套编码方案，同样要验证。"""
-    key_a = "alice/example"
-    key_b = "alice_example"
-    assert browserd_port_file(key_a) != browserd_port_file(key_b)
-
-    long_a = "a" * 200 + "-user-a"
-    long_b = "a" * 200 + "-user-b"
-    assert browserd_port_file(long_a) != browserd_port_file(long_b)
-
-
-def test_browserd_base_not_ready_returns_503() -> None:
-    """browserd 端口未落盘（沙盒未就绪）时走探测错误，不抛 HTTPException。"""
-    from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
-
-    class _Engine:
-        pass
-
-    sid = "test-not-ready-2026-0715"
-    browserd_port_file(sid).unlink(missing_ok=True)  # 确保无端口文件
-
-    # _get_owned_session 需要一个存在且归属正确的会话；此处直接打桩绕过
+def _stub_resolver(monkeypatch, outcome):
+    """把 _browserd_base 里的端点推导换成固定结果：outcome 是 BrowserdEndpoint /
+    None（未就绪）/ 异常类（BrowserdDormant 等）。同时短路 docker client 和会话归属校验。"""
     import blade_agent.server.routes.session_browser as mod
 
-    original = mod._get_owned_session
-    mod._get_owned_session = lambda engine, sid, uid: object()
-    try:
-        _browserd_base(_Engine(), sid, "user-1")
-    except ProbeError as exc:
-        assert exc.status_code == 503
-    else:
-        raise AssertionError("browserd 未就绪时应抛 ProbeError")
-    finally:
-        mod._get_owned_session = original
+    def fake_resolve(client, session_id, user_id):
+        del client, session_id, user_id
+        if isinstance(outcome, type) and issubclass(outcome, Exception):
+            raise outcome()
+        return outcome
+
+    monkeypatch.setattr(mod, "get_process_docker_client", lambda: object())
+    monkeypatch.setattr(mod, "resolve_browserd_endpoint", fake_resolve)
+    monkeypatch.setattr(mod, "_get_owned_session", lambda engine, sid, uid: object())
+    return mod
 
 
-def test_browserd_base_reports_reaped_persistent_sandbox_as_dormant(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    """空闲回收是明确状态，不能继续代理到旧端口制造 502。"""
-    import blade_agent.host.sandbox._docker_browserd as browserd_module
+def test_browserd_base_not_ready_returns_503(monkeypatch) -> None:
+    """没有容器 / 端口还没映射（沙盒未就绪）时走探测错误，不抛 HTTPException。"""
     from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
 
-    monkeypatch.setattr(browserd_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    mod = _stub_resolver(monkeypatch, None)
+    with pytest.raises(ProbeError) as caught:
+        asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
+    assert caught.value.status_code == 503
+    del mod
 
-    class _Engine:
-        browser_mirror_enabled = True
 
-    sid = "test-dormant-browser-2026-0810"
-    uid = "test-dormant-user-2026-0810"
-    user_key = user_port_key(uid)
-    port_file = browserd_port_file(user_key)
-    token_file = browserd_token_file(user_key)
-    marker = browserd_dormant_file(uid)
-    import blade_agent.server.routes.session_browser as mod
+def test_browserd_base_reports_stopped_container_as_dormant(monkeypatch) -> None:
+    """空闲回收把持久容器 stop 了：推导时容器存在但没在跑 → 410 休眠，不能继续
+    代理到旧端口制造 502。休眠不再靠任何标记文件。"""
+    from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
 
-    original = mod._get_owned_session
-    mod._get_owned_session = lambda engine, session_id, user_id: object()
-    try:
-        port_file.write_text("49157")
-        token_file.write_text("stale-token")
-        mark_browserd_dormant(uid)
+    _stub_resolver(monkeypatch, BrowserdDormant)
+    with pytest.raises(ProbeError) as caught:
+        asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
+    assert caught.value.status_code == 410
+    assert caught.value.detail == "浏览器已休眠"
 
-        assert is_browserd_dormant(uid)
-        assert not port_file.exists()
-        assert not token_file.exists()
-        with pytest.raises(ProbeError) as caught:
-            _browserd_base(_Engine(), sid, uid)
-        assert caught.value.status_code == 410
-        assert caught.value.detail == "浏览器已休眠"
-    finally:
-        mod._get_owned_session = original
-        port_file.unlink(missing_ok=True)
-        token_file.unlink(missing_ok=True)
-        marker.unlink(missing_ok=True)
+
+def test_browserd_base_reports_docker_failure_as_503(monkeypatch) -> None:
+    """docker daemon 连不上 / 查询抛异常：按未就绪 503 报，不进 Sentry 也不 500。"""
+    from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
+
+    _stub_resolver(monkeypatch, RuntimeError)
+    with pytest.raises(ProbeError) as caught:
+        asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
+    assert caught.value.status_code == 503
 
 
 @pytest.mark.asyncio
@@ -182,17 +123,10 @@ async def test_manual_control_op_omits_controller_param_when_absent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reaper_marks_default_persistent_browser_as_dormant(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    import blade_agent.host.sandbox._docker_browserd as browserd_module
+async def test_reaper_stops_idle_default_persistent_container_without_side_files() -> None:
+    """空闲回收只 stop 容器，不再写任何休眠标记文件——休眠由代理从"容器存在但
+    没在跑"推导（见 test_browserd_base_reports_stopped_container_as_dormant）。"""
     from blade_agent.host.sandbox._docker_reaper import _reap_containers
-
-    monkeypatch.setattr(browserd_module.tempfile, "gettempdir", lambda: str(tmp_path))
-
-    uid = "test-reaper-dormant-user-2026-0810"
-    marker = browserd_dormant_file(uid)
 
     class _Container:
         short_id = "dormant-container"
@@ -201,32 +135,30 @@ async def test_reaper_marks_default_persistent_browser_as_dormant(
             "blade.session_id": "session-1",
             "blade.sandbox_type": "default",
             "blade.persistent": "true",
-            "blade.user_id": uid,
+            "blade.user_id": "test-reaper-user",
         }
+        stopped: list[int] = []
 
         def reload(self) -> None:
             return None
 
         def stop(self, timeout: int) -> None:
-            assert timeout == 10
+            self.stopped.append(timeout)
             self.status = "exited"
 
     async def old_heartbeat(container, *, grace_period_sec: int) -> float:
         del container, grace_period_sec
         return 0.0
 
-    marker.unlink(missing_ok=True)
-    try:
-        await _reap_containers(
-            [_Container()],
-            timeout_sec=1,
-            grace_period_sec=0,
-            read_last_active_func=old_heartbeat,
-            on_reap=None,
-        )
-        assert is_browserd_dormant(uid)
-    finally:
-        marker.unlink(missing_ok=True)
+    container = _Container()
+    await _reap_containers(
+        [container],
+        timeout_sec=1,
+        grace_period_sec=0,
+        read_last_active_func=old_heartbeat,
+        on_reap=None,
+    )
+    assert container.stopped == [10] and container.status == "exited"
 
 
 @pytest.mark.asyncio
@@ -376,61 +308,18 @@ def test_strip_session_param_drops_token() -> None:
     )
 
 
-def test_read_browserd_token_prefers_user_key() -> None:
-    """token 读取优先级与端口一致：用户键（持久沙盒权威份）优先于会话键。"""
-    from blade_agent.host.sandbox._docker_browserd import (
-        browserd_token_file,
-        read_browserd_token,
-        user_port_key,
-    )
-
-    sid = "test-token-2026-0716"
-    uid = "tok-user-2026-0716"
-    sf, uf = browserd_token_file(sid), browserd_token_file(user_port_key(uid))
-    try:
-        assert read_browserd_token(sid, uid) is None  # 未落盘
-        sf.write_text("stale-session-token\n")
-        assert read_browserd_token(sid, uid) == "stale-session-token"  # 无用户份时兜底
-        uf.write_text("fresh-user-token\n")
-        assert read_browserd_token(sid, uid) == "fresh-user-token"  # 用户份优先
-        assert read_browserd_token(sid) == "stale-session-token"  # 无 user_id 走会话键
-    finally:
-        sf.unlink(missing_ok=True)
-        uf.unlink(missing_ok=True)
-
-
-def test_browserd_base_attaches_token_header() -> None:
-    """token 已落盘时 _browserd_base 返回 X-Browserd-Token 头；未落盘返回空头。"""
-    from blade_agent.host.sandbox._docker_browserd import (
-        browserd_port_file,
-        browserd_token_file,
-    )
+def test_browserd_base_attaches_token_header(monkeypatch) -> None:
+    """推导出 token 时 _browserd_base 返回 X-Browserd-Token 头；browserd 刚启动
+    token 还没写出来（None）时不带头（browserd 会拒，代理如实透传其 403，随后
+    走自愈路径重读）。"""
     from blade_agent.server.routes.session_browser import _browserd_base
 
-    class _Engine:
-        def __getattr__(self, name):  # _get_owned_session 走 engine 内部结构，直接短路
-            raise AssertionError(f"unexpected attr {name}")
-
-    sid = "test-base-token-2026-0716"
-    pf, tf = browserd_port_file(sid), browserd_token_file(sid)
-    import blade_agent.server.routes.session_browser as sb
-
-    orig = sb._get_owned_session
-    sb._get_owned_session = lambda *a, **k: None
-    try:
-        pf.write_text("49155")
-        base, headers = _browserd_base(_Engine(), sid, None)
-        assert base.endswith(":49155")
-        assert headers == {}  # 无 token 文件 → 不带头（browserd 会拒，代理如实透传其 403）
-        tf.write_text("sekret\n")
-        _, headers = _browserd_base(_Engine(), sid, None)
-        assert headers == {"X-Browserd-Token": "sekret"}
-    finally:
-        sb._get_owned_session = orig
-        pf.unlink(missing_ok=True)
-        tf.unlink(missing_ok=True)
-
-
+    _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, None))
+    base, headers = asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
+    assert base.endswith(":49155") and headers == {}
+    _stub_resolver(monkeypatch, BrowserdEndpoint("cid-1", 49155, "sekret"))
+    _, headers = asyncio.run(_browserd_base(object(), "sid-1", "user-1"))
+    assert headers == {"X-Browserd-Token": "sekret"}
 @pytest.mark.asyncio
 async def test_proxy_browser_self_heals_on_token_rejected(monkeypatch) -> None:
     """browserd 拒绝当前 token（401/403，宿主侧文件与 browserd 进程内存不同步）
@@ -440,7 +329,7 @@ async def test_proxy_browser_self_heals_on_token_rejected(monkeypatch) -> None:
 
     calls: list[str] = []
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         return "http://127.0.0.1:1234", {"X-Browserd-Token": "maybe-stale"}
 
@@ -476,7 +365,7 @@ async def test_proxy_browser_returns_original_error_when_self_heal_fails(monkeyp
 
     passthrough_calls = 0
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         return "http://127.0.0.1:1234", {"X-Browserd-Token": "stale"}
 
@@ -516,7 +405,7 @@ async def test_proxy_browser_returns_retryable_status_when_self_heal_times_out(
 
     passthrough_calls = 0
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         return "http://127.0.0.1:1234", {"X-Browserd-Token": "stale"}
 
@@ -555,7 +444,7 @@ async def test_proxy_browser_heals_dormant_session_when_requested(monkeypatch) -
     base_calls = 0
     passthrough_calls = 0
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         nonlocal base_calls
         base_calls += 1
@@ -596,7 +485,7 @@ async def test_proxy_browser_does_not_heal_dormant_without_opt_in(monkeypatch) -
 
     self_heal_calls = 0
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         raise mod.ProbeError(410, "浏览器已休眠")
 
@@ -683,7 +572,7 @@ async def test_proxy_browser_does_not_self_heal_on_application_level_rejection(
     passthrough_calls = 0
     self_heal_calls = 0
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         return "http://127.0.0.1:1234", {"X-Browserd-Token": "fine"}
 
@@ -990,7 +879,7 @@ async def test_browser_stream_self_heals_dormant_session(monkeypatch) -> None:
     calls: list[str] = []
     base_calls = 0
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         nonlocal base_calls
         base_calls += 1
@@ -1035,7 +924,7 @@ async def test_browser_stream_closes_with_original_reason_when_self_heal_fails(
     close(1008, 原始 detail)。"""
     import blade_agent.server.routes.session_browser as mod
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         raise mod.ProbeError(410, "浏览器已休眠")
 
@@ -1074,7 +963,7 @@ async def test_browser_stream_uses_retryable_close_code_when_self_heal_times_out
     这里验证：确实先 accept() 了（真正建立 WS 连接），随后才用 1013 关闭。"""
     import blade_agent.server.routes.session_browser as mod
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         raise mod.ProbeError(410, "浏览器已休眠")
 
@@ -1118,7 +1007,7 @@ async def test_browser_stream_self_heals_after_upstream_connect_failure(
             return _FakeUpstream(fail=OSError("connection refused"))
         return _FakeUpstream()
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         return "http://127.0.0.1:1234", {"X-Browserd-Token": "maybe-stale"}
 
@@ -1160,7 +1049,7 @@ async def test_browser_stream_gives_up_after_failed_reconnect(monkeypatch) -> No
     def fake_connect(*_args, **_kwargs):
         return _FakeUpstream(fail=OSError("still refused"))
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         return "http://127.0.0.1:1234", {"X-Browserd-Token": "stale"}
 
@@ -1205,7 +1094,7 @@ async def test_browser_stream_uses_retryable_close_code_when_reconnect_heal_time
     def fake_connect(*_args, **_kwargs):
         return _FakeUpstream(fail=OSError("still refused"))
 
-    def fake_browserd_base(engine, session_id, user_id):
+    async def fake_browserd_base(engine, session_id, user_id):
         del engine, session_id, user_id
         return "http://127.0.0.1:1234", {"X-Browserd-Token": "stale"}
 

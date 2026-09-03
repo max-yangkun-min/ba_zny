@@ -39,10 +39,12 @@ import websockets
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
 
 from blade_agent.host.sandbox._docker_browserd import (
-    is_browserd_dormant,
-    read_browserd_host_port,
-    read_browserd_token,
+    BrowserdDormant,
+    BrowserdEndpoint,
+    forget_browserd_token,
+    resolve_browserd_endpoint,
 )
+from blade_agent.host.sandbox._docker_client import get_process_docker_client
 from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.deps import (
@@ -105,9 +107,16 @@ def _is_daemon_session(session_id: str) -> bool:
 _PROXY_HOST = os.environ.get("BLADE_BROWSERD_PROXY_HOST", "127.0.0.1")
 
 
-def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str, str]]:
+def _resolve_endpoint_sync(session_id: str, user_id: str | None) -> BrowserdEndpoint | None:
+    """docker client 首次创建会同步跟 daemon 协商 API 版本，连同端点推导一起放到工作线程里。"""
+    return resolve_browserd_endpoint(get_process_docker_client(), session_id, user_id)
+
+
+async def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str, str]]:
     """校验会话归属，返回该会话 browserd 的 (基址, 鉴权头)。
 
+    端点直接从正在跑的容器推导（resolve_browserd_endpoint），不读任何宿主文件：
+    docker API 是阻塞调用，放到线程里。
     会话权限失败仍走 HTTPException（真正的 4xx）。
     探测类状态（未就绪 / 已休眠）走 ProbeError，避免进 Sentry。
     """
@@ -117,16 +126,16 @@ def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str
     if _is_daemon_session(session_id):
         raise HTTPException(404, "浏览器镜像不适用于 daemon 运行时会话")
     _get_owned_session(engine, session_id, user_id)
-    if user_id and is_browserd_dormant(user_id):
-        raise ProbeError(410, "浏览器已休眠")
-    # 端口/token 从宿主侧文件读取（provider 落盘，沙盒不可达，防篡改）。传 user_id 以便
-    # 持久沙盒被新会话复用时 fallback 到用户键——新会话 sid 没有自己的端口文件。
-    host_port = read_browserd_host_port(session_id, user_id)
-    if host_port is None:
+    try:
+        endpoint = await asyncio.to_thread(_resolve_endpoint_sync, session_id, user_id or None)
+    except BrowserdDormant:
+        raise ProbeError(410, "浏览器已休眠") from None
+    except Exception as exc:
+        raise ProbeError(503, f"无法查询沙盒容器：{exc}") from None
+    if endpoint is None:
         raise ProbeError(503, "浏览器镜像尚未就绪（沙盒未创建或 browserd 未启动）")
-    token = read_browserd_token(session_id, user_id)
-    headers = {"X-Browserd-Token": token} if token else {}
-    return f"http://{_PROXY_HOST}:{host_port}", headers
+    headers = {"X-Browserd-Token": endpoint.token} if endpoint.token else {}
+    return f"http://{_PROXY_HOST}:{endpoint.host_port}", headers
 
 
 async def _passthrough(
@@ -180,9 +189,9 @@ class _HealOutcome(NamedTuple):
 
 
 async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
-    """browserd 拒绝了当前 token（宿主侧文件与 browserd 进程内存不同步，常见于
-    容器重建/发版/长时间空闲后），触发一次跟"重新连接"按钮相同的强制 warmup，
-    让 provider 走一遍 ``_ensure_container`` 重新探活并republish端口/token。
+    """browserd 拒绝了当前 token（记住的 token 已过期，常见于容器内 browserd 被
+    重新拉起/长时间空闲后），触发一次跟"重新连接"按钮相同的强制 warmup，让
+    provider 走一遍 ``_ensure_container`` 重新探活，并忘掉记住的 token。
 
     force=True 跳过 warmup 的 10 分钟 ready-cache——刚拿到 401/403 就是现成的
     证据，说明"最近 warmup 过"这个乐观假设在这次已经不成立。自愈失败（含
@@ -193,6 +202,9 @@ async def _self_heal_browserd(session_id: str, user_id: str) -> _HealOutcome:
     try:
         async def _heal() -> None:
             from blade_agent.server.deps import get_sandbox_port_pool
+
+            # browserd 拒绝了记住的 token：先忘掉，warmup 之后代理按需从容器重读。
+            forget_browserd_token()
 
             bindings = await asyncio.to_thread(
                 get_sandbox_port_pool().ensure_user_block, user_id
@@ -275,7 +287,7 @@ async def _proxy_browser(
     heal_dormant: bool = False,
 ) -> Response:
     try:
-        base, headers = _browserd_base(get_engine(), session_id, user_id)
+        base, headers = await _browserd_base(get_engine(), session_id, user_id)
     except ProbeError as exc:
         if heal_dormant and exc.status_code == 410:
             # 面板打开时 WS（/stream 握手）和 REST（/tabs 首次轮询）几乎同时
@@ -292,7 +304,7 @@ async def _proxy_browser(
             heal = await _self_heal_browserd(session_id, user_id)
             if heal.healed:
                 try:
-                    base, headers = _browserd_base(get_engine(), session_id, user_id)
+                    base, headers = await _browserd_base(get_engine(), session_id, user_id)
                 except ProbeError as retry_exc:
                     return retry_exc.to_response()
             elif heal.timed_out:
@@ -306,7 +318,7 @@ async def _proxy_browser(
         heal = await _self_heal_browserd(session_id, user_id)
         if heal.healed:
             try:
-                base, headers = _browserd_base(get_engine(), session_id, user_id)
+                base, headers = await _browserd_base(get_engine(), session_id, user_id)
             except ProbeError as exc:
                 return exc.to_response()
             resp = await _passthrough(method, f"{base}{path}", request, headers)
@@ -451,7 +463,7 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
     try:
         auth = await authenticate_request(websocket, allow_query_token=True)  # type: ignore[arg-type]
         user_id = auth.user_id
-        base, headers = _browserd_base(engine, session_id, user_id)
+        base, headers = await _browserd_base(engine, session_id, user_id)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
         return
@@ -483,7 +495,7 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
                 await websocket.close(code=1008, reason=exc.detail)
             return
         try:
-            base, headers = _browserd_base(engine, session_id, user_id)
+            base, headers = await _browserd_base(engine, session_id, user_id)
         except HTTPException as retry_exc:
             await websocket.close(code=1008, reason=str(retry_exc.detail))
             return
@@ -512,7 +524,7 @@ async def browser_stream(websocket: WebSocket, session_id: str) -> None:
     heal = await _self_heal_browserd(session_id, user_id)
     if heal.healed:
         try:
-            base, headers = _browserd_base(engine, session_id, user_id)
+            base, headers = await _browserd_base(engine, session_id, user_id)
             retry_url = _browserd_ws_url(base, session_id, raw_query)
             async with websockets.connect(
                 retry_url, max_size=None, open_timeout=10, additional_headers=headers

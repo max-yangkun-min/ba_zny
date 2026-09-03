@@ -9,7 +9,6 @@ import os
 import tarfile
 import tempfile
 import time  # noqa: F401 - compatibility surface for tests monkeypatching docker.time
-import threading
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -55,6 +54,7 @@ from ._docker_agent_home import install_agent_home
 from ._daemon_client import SandboxDaemonClient
 from ._docker_appmirrord import APPMIRRORD_PORT, DockerAppmirrordMixin
 from ._docker_browserd import BROWSERD_PORT, DockerBrowserdMixin
+from ._docker_client import get_process_docker_client
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
     CONTAINER_HOME,
@@ -84,8 +84,6 @@ from .docker_runtime import (
 from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
 from ..skills.builtin_source import builtin_skills_root
 
-_PROCESS_DOCKER_CLIENT: Any = None
-_PROCESS_DOCKER_CLIENT_LOCK = threading.Lock()
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -407,23 +405,17 @@ class DockerSandboxProvider(
     # ------------------------------------------------------------------
 
     def _get_client(self) -> Any:
-        global _PROCESS_DOCKER_CLIENT
         if self._docker_client is None:
             try:
-                import docker
                 import docker.errors
             except ImportError as exc:
                 raise SandboxCreateError(
                     "Blade Agent 需要 docker 包。请安装: pip install blade-agent-host[sandbox]"
                 ) from exc
-
-            with _PROCESS_DOCKER_CLIENT_LOCK:
-                if _PROCESS_DOCKER_CLIENT is None:
-                    try:
-                        _PROCESS_DOCKER_CLIENT = instrument_docker_client(docker.from_env())
-                    except docker.errors.DockerException as exc:
-                        raise SandboxCommError(f"无法连接 Docker daemon: {exc}") from exc
-                self._docker_client = _PROCESS_DOCKER_CLIENT
+            try:
+                self._docker_client = get_process_docker_client()
+            except docker.errors.DockerException as exc:
+                raise SandboxCommError(f"无法连接 Docker daemon: {exc}") from exc
         return self._docker_client
 
     # ------------------------------------------------------------------

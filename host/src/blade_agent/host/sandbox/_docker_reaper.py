@@ -15,7 +15,6 @@ from ._docker_persistent import (
     _build_persistent_container_name,
 )
 from ._docker_stats import instrument_docker_client
-from ._docker_browserd import mark_browserd_dormant
 from .docker_bg import read_last_active
 
 logger = logging.getLogger(__name__)
@@ -181,9 +180,9 @@ async def _reap_containers(
                             skipped += 1
                             continue
                         if container.status == "running":
+                            # 停掉即"休眠"：代理推导端点时看到容器存在但没在跑
+                            # 就报 410，不需要额外写标记文件。
                             await asyncio.to_thread(container.stop, timeout=10)
-                            if stype == "default":
-                                mark_browserd_dormant(user_id)
                             reaped += 1
                             logger.info(
                                 "已停止空闲持久容器: id=%s, session=%s, type=%s, idle=%.0fs",

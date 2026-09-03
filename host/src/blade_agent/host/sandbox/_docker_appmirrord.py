@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from ._docker_browserd import user_port_key
 from ._docker_provider_utils import (
     resolve_appmirrord_binary,
     resolve_computer_cli_binary,
@@ -66,6 +65,12 @@ APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC = 15.0
 #: 沙盒内落盘的二进制内容摘要，供 _start_appmirrord_process 判断"这次要注入的
 #: 二进制跟容器里已经在跑的是不是同一份"——见该函数头注释。
 APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH = "/usr/local/bin/.blade-appmirrord.sha256"
+
+
+def user_port_key(user_id: str) -> str:
+    """按用户命名的端口文件键（"user-" 前缀避免与 sid 撞）。持久沙盒按用户复用、
+    多会话共享同一个 appmirrord，端口文件须按用户可寻址。"""
+    return f"user-{user_id}"
 
 
 def appmirrord_port_file(session_id: str) -> Path:

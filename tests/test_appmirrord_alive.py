@@ -23,7 +23,7 @@ from blade_agent.host.sandbox._docker_appmirrord import (
     DockerAppmirrordMixin,
     appmirrord_port_file,
 )
-from blade_agent.host.sandbox._docker_browserd import user_port_key
+from blade_agent.host.sandbox._docker_appmirrord import user_port_key
 
 
 def _mixin(**config: Any) -> DockerAppmirrordMixin:
