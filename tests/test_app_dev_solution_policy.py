@@ -236,6 +236,7 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
         encoding="utf-8"
     )
     assert "快速路径必须从第一份可操作成果开始接入 PocketBase" in pocketbase
+    assert "--dir=/app/pb_data --migrationsDir=/app/pb_migrations" in pocketbase
 
     assert "blade project create" in project_management
     assert '--name "<业务名称>"' in project_management

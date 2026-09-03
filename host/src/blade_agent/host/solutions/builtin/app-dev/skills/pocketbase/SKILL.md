@@ -138,7 +138,7 @@ metadata:
    ### ⚠️ 默认单容器，不要为了拦截管理端另起反代容器（务必遵守）
 
    **PocketBase 自己同时对外提供前端静态文件和业务 API，一个容器、一个进程就够**：容器内启动命令用
-   `pocketbase serve --http=0.0.0.0:<容器内端口> --publicDir=/app/pb_public --indexFallback --dir=/app/pb_data`，
+   `pocketbase serve --http=0.0.0.0:<容器内端口> --publicDir=/app/pb_public --indexFallback --dir=/app/pb_data --migrationsDir=/app/pb_migrations`，
    这个容器内端口就是上面「发布」第 5 步传给 `--container-port` 的那个值，由参数化流程直接映射
    对外，不用手写 `docker-compose.yaml` 的 `ports`。`--publicDir` 托管前端产物，`--indexFallback`
    保证 SPA 路由可用，前端和 API 天然同源同端口。

@@ -482,6 +482,7 @@ def test_login_challenge_shows_page_with_login_button_for_browser() -> None:
     assert "授权一次后即可访问该应用。" in body
     # 按钮指向 SDK 登录端点,next 被 URL 编码
     assert 'id="login-link" href="/api/auth/login?next=' in body
+    assert "&blade_login=1" in body
     assert "window.location.replace" not in body
     assert "%3A" in body and "%2F" in body
     assert ">授权</a>" in body

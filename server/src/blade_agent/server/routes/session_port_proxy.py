@@ -167,6 +167,8 @@ async def _resolve_published_target(label: str) -> tuple[str, int]:
 # SDK 认证路由前缀(app.py: include_router(auth.router, prefix="/api/auth"))。登录端点
 # 是 /api/auth/login,接受 ?next= 决定登录后回跳到哪。
 _SDK_LOGIN_PATH = "/api/auth/login"
+# 应用自己的登录也可能接受 next;这个标记只由平台生成,供 app 子域 nginx 区分平台登录。
+_PLATFORM_LOGIN_MARKER = "blade_login=1"
 
 
 def _auth_cookie_name() -> str:
@@ -213,7 +215,7 @@ def _login_challenge(request: Request, next_url: str) -> Response:
     if not _wants_html(request):
         raise HTTPException(401, "Unauthorized")
     encoded_next = quote(next_url, safe="")
-    login_url = f"{_SDK_LOGIN_PATH}?next={encoded_next}"
+    login_url = f"{_SDK_LOGIN_PATH}?next={encoded_next}&{_PLATFORM_LOGIN_MARKER}"
     auto_login_script = ""
     if _is_app_subdomain_request(request):
         auto_key = quote(f"blade-app-login-auto:{next_url}", safe="")

@@ -8,4 +8,4 @@ set -e
 PASSWORD="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
 pocketbase superuser upsert admin@example.com "$PASSWORD" --dir=/app/pb_data
 
-exec pocketbase serve --http=0.0.0.0:8090 --publicDir=/app/pb_public --indexFallback --dir=/app/pb_data
+exec pocketbase serve --http=0.0.0.0:8090 --publicDir=/app/pb_public --indexFallback --dir=/app/pb_data --migrationsDir=/app/pb_migrations

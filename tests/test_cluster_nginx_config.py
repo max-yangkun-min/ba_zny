@@ -415,6 +415,10 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     # 不带 next 的登录页回落到应用代理:目标必须跟该 server 的 location / 完全一致,
     # 沙盒走 /proxy/<session>/<port>,已发布应用走 /app-proxy/<label>。
     expected_fallback = {
+        id(sandbox_block): "rewrite ^ /proxy/$session_id/$app_port/api/auth/login break;",
+        id(published_block): "rewrite ^ /app-proxy/$app_label/api/auth/login break;",
+    }
+    expected_proxy = {
         id(sandbox_block): (
             "proxy_pass http://blade_agent_backend/proxy/$session_id/$app_port$request_uri;"
         ),
@@ -429,17 +433,22 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
         login = _location_block(block, "location = /api/auth/login {")
         assert "proxy_pass http://blade_agent_backend;" in login
         assert "proxy_set_header Host $http_host;" in login
-        # 不带 next 的 /api/auth/login 是应用自己的登录页,要回到应用代理
-        assert 'if ($arg_next = "") { return 418; }' in login
+        # 没有平台标记的 /api/auth/login 是应用自己的登录页,要回到应用代理
+        assert 'if ($arg_blade_login != "1") { return 418; }' in login
         assert "error_page 418 = @app_proxy_login;" in login
 
         callback = _location_block(block, "location = /api/auth/oauth/casdoor/callback {")
         assert "proxy_pass http://blade_agent_backend;" in callback
         assert "proxy_set_header Host $http_host;" in callback
 
+        logout = _location_block(block, "location = /api/auth/logout {")
+        assert "proxy_pass http://blade_agent_backend;" in logout
+        assert "proxy_set_header Host $http_host;" in logout
+
         fallback = _location_block(block, "location @app_proxy_login {")
         assert expected_fallback[id(block)] in fallback
-        assert expected_fallback[id(block)] in _location_block(block, "location / {")
+        assert "proxy_pass http://blade_agent_backend;" in fallback
+        assert expected_proxy[id(block)] in _location_block(block, "location / {")
 
 
 def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
@@ -449,6 +458,7 @@ def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
     config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
     assert config.count("location = /api/auth/login {") == 2
     assert config.count("location = /api/auth/oauth/casdoor/callback {") == 2
+    assert config.count("location = /api/auth/logout {") == 2
     assert config.count("location @app_proxy_login {") == 2
     # 整个 /api/auth/ 前缀不再整体劫持,不带 next 的登录页要留给应用
     assert "location ^~ /api/auth/ {" not in config
