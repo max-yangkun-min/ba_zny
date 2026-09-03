@@ -116,8 +116,10 @@ interface AgentBoardTaskEvent {
 interface AssigneeOption {
   id: string
   name: string
+  label?: string
   type: AssigneeType
   agentConfigId?: number
+  userId?: string
 }
 
 const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
@@ -579,6 +581,7 @@ export function AgentBoardPanel({
   currentSessionId = null,
   mineOnly = false,
   externalDialogTaskId = null,
+  externalCreate = false,
   onExternalDialogClose,
   hideViewToggle = false,
   hideHeader = false,
@@ -604,6 +607,7 @@ export function AgentBoardPanel({
    * ``onExternalDialogClose`` so the caller can unmount / clear its state.
    */
   externalDialogTaskId?: number | null
+  externalCreate?: boolean
   onExternalDialogClose?: () => void
   /**
    * When set (compact variant), the panel only shows tasks derived from this
@@ -629,6 +633,8 @@ export function AgentBoardPanel({
   const [statusInput, setStatusInput] = useState<ProgressLaneKey>("todo")
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
   const [actionError, setActionError] = useState("")
+  const [titleError, setTitleError] = useState(false)
+  const [assigneeError, setAssigneeError] = useState(false)
   const [startingTaskId, setStartingTaskId] = useState<number | null>(null)
   const [myTasksOnly, setMyTasksOnly] = useState(false)
   const currentUserId = useAuthStore((s) => s.user?.id)
@@ -650,8 +656,18 @@ export function AgentBoardPanel({
     queryFn: () => fetchAgentConfigs(projectId),
     enabled: !!projectId,
   })
+  const assignableUsersQuery = useQuery({
+    queryKey: ["agent-board", "assignable-users"],
+    queryFn: async () => {
+      const resp = await apiFetchResponse(`${API}/assignable-users`)
+      if (!resp.ok) return [] as Array<{ id: string; username: string; display_name?: string | null }>
+      const data: unknown = await resp.json()
+      return Array.isArray(data) ? (data as Array<{ id: string; username: string; display_name?: string | null }>) : []
+    },
+  })
   const tasks = tasksQuery.data ?? []
   const agentConfigs = agentConfigsQuery.data ?? []
+  const assignableUsers = assignableUsersQuery.data ?? []
   const storeSessions = useSessionStore((s) => s.sessions)
   const chatMessagesBySession = useChatStore((s) => s.messages)
   const sessionStatusById = useMemo(() => {
@@ -757,6 +773,13 @@ export function AgentBoardPanel({
   const activeProcessEvents = activeTaskEvents.filter((event) => event.actor !== "user" && event.kind !== "user_comment")
   const assigneeOptions = useMemo<AssigneeOption[]>(
     () => [
+      ...assignableUsers.map((item) => ({
+        id: `user:${item.id}`,
+        name: item.username,
+        label: item.display_name?.trim() || item.username,
+        type: "user" as const,
+        userId: item.id,
+      })),
       ...agentConfigs.map((item) => ({
         id: `agent:${item.id}`,
         name: displayAssigneeName(item.alias),
@@ -764,7 +787,7 @@ export function AgentBoardPanel({
         agentConfigId: item.id,
       })),
     ],
-    [agentConfigs],
+    [agentConfigs, assignableUsers],
   )
   const selectedAssigneeOption = useMemo(() => {
     if (assigneeType === "agent" && typeof selectedAgentId === "number") {
@@ -952,6 +975,8 @@ export function AgentBoardPanel({
     setStatusInput("todo")
     setAssigneeMenuOpen(false)
     setActionError("")
+    setTitleError(false)
+    setAssigneeError(false)
     setCommentInput("")
   }, [])
 
@@ -1016,6 +1041,9 @@ export function AgentBoardPanel({
     if (dialogState?.mode === "edit" && dialogState.task?.id === task.id) return
     hydrateEditForm(task)
   }, [externalDialogTaskId, tasks, dialogState, hydrateEditForm])
+  useEffect(() => {
+    if (externalCreate && !dialogState) openCreateDialog("todo")
+  }, [externalCreate, dialogState, openCreateDialog])
 
   const closeTaskDetail = useCallback(() => {
     setDialogState(null)
@@ -1077,8 +1105,21 @@ export function AgentBoardPanel({
     const trimmedTitle = titleInput.trim()
     if (!trimmedTitle) {
       setActionError("请输入任务标题")
+      setTitleError(true)
       return
     }
+    setTitleError(false)
+    if (assigneeType === "user" && !selectedHuman.trim()) {
+      setActionError("请选择负责人")
+      setAssigneeError(true)
+      return
+    }
+    if (assigneeType === "agent" && typeof selectedAgentId !== "number") {
+      setActionError("请选择负责人")
+      setAssigneeError(true)
+      return
+    }
+    setAssigneeError(false)
     setActionError("")
 
     if (dialogState?.mode === "create") {
@@ -1143,7 +1184,7 @@ export function AgentBoardPanel({
   const activeRuntime = activeTaskCurrent ? taskRuntimeByTaskId[activeTaskCurrent.id] : null
   const activeScopeLabel = activeTaskCurrent ? taskScopeLabel(activeTaskCurrent) : ""
   const activeAssigneeName = assigneeType === "user"
-    ? selectedHuman
+    ? (selectedAssigneeOption?.label || selectedHuman || "未分配")
     : displayAssigneeName(selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "开发智能体")
   const activeStatus = assigneeType === "user" ? "todo" : statusInput
   const activeAgentTaskLocked =
@@ -1776,10 +1817,13 @@ export function AgentBoardPanel({
                   {dialogState.mode === "create" ? (
                     <textarea
                       value={titleInput}
-                      onChange={(event) => setTitleInput(event.target.value)}
+                      onChange={(event) => {
+                        setTitleInput(event.target.value)
+                        if (event.target.value.trim()) setTitleError(false)
+                      }}
                       placeholder="任务标题"
                       rows={2}
-                      className="agent-board-task-title mt-4 min-h-[58px] w-full resize-none border-0 bg-transparent px-0 py-0 text-[22px] font-semibold leading-[1.3] tracking-[-0.01em] text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+                      className={`agent-board-task-title mt-4 min-h-[58px] w-full resize-none border-0 bg-transparent px-0 py-0 text-[22px] font-semibold leading-[1.3] tracking-[-0.01em] text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))] ${titleError ? "rounded-md ring-1 ring-[hsl(var(--primary))] ring-offset-1 ring-offset-card" : ""}`}
                     />
                   ) : (
                     <div className="agent-board-task-title mt-4 text-[22px] font-semibold leading-[1.3] tracking-[-0.01em] text-[hsl(var(--foreground))]">
@@ -1971,7 +2015,7 @@ export function AgentBoardPanel({
                       <button
                         type="button"
                         disabled={activeAgentTaskLocked}
-                        className="flex h-[62px] w-full items-center gap-3 rounded-[8px] border border-border bg-muted px-3 text-left disabled:cursor-not-allowed disabled:opacity-65"
+                        className={`flex h-[62px] w-full items-center gap-3 rounded-[8px] border bg-muted px-3 text-left disabled:cursor-not-allowed disabled:opacity-65 ${assigneeError ? "border-[hsl(var(--primary))] ring-1 ring-[hsl(var(--primary))] ring-offset-1 ring-offset-card" : "border-border"}`}
                       >
                         <AssigneeAvatar name={activeAssigneeName} type={assigneeType} />
                         <span className="min-w-0 flex-1 truncate text-sm font-medium text-[hsl(var(--foreground))]">{activeAssigneeName}</span>
@@ -1994,13 +2038,14 @@ export function AgentBoardPanel({
                             onClick={() => {
                               setAssigneeType("user")
                               setSelectedHuman(option.name)
+                              setAssigneeError(false)
                               setSelectedAgentId("")
                               setStatusInput("todo")
                               setAssigneeMenuOpen(false)
                             }}
                           >
-                            <AssigneeAvatar name={option.name} type={option.type} />
-                            <span>{option.name}</span>
+                            <AssigneeAvatar name={option.label || option.name} type={option.type} />
+                            <span>{option.label || option.name}</span>
                           </button>
                         ))}
                       <div className="mt-1 px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">智能体</div>
@@ -2013,6 +2058,7 @@ export function AgentBoardPanel({
                             className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-[hsl(var(--muted))]"
                             onClick={() => {
                               setAssigneeType("agent")
+                              setAssigneeError(false)
                               setSelectedHuman("")
                               setSelectedAgentId(option.agentConfigId ?? "")
                               if (statusInput === "todo") setStatusInput("todo")
