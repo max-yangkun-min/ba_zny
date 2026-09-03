@@ -97,6 +97,8 @@ http {
         # These prefixes are always dynamic, even if a future frontend build
         # accidentally creates a file with the same path.
         include /etc/nginx/blade-agent-go-routes.conf;
+        # Go's auth bridge is private to the container network.
+        location ^~ /api/internal/ { return 404; }
         location /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /socket.io/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
