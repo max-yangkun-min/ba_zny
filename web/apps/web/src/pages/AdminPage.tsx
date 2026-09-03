@@ -7,17 +7,19 @@ import { WebAccessCard } from "@/components/settings/WebAccessCard"
 import { useAuthStore } from "@/agent"
 import { apiFetch } from "@/agent/api/client"
 import { NavConfigPanel } from "@/components/settings/NavConfigPanel"
-import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft, LayoutDashboard } from "lucide-react"
+import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft, LayoutDashboard, TrendingUp } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { useLocation, useSearch } from "wouter"
 import { SessionsConsolePage } from "./SessionsConsolePage"
 import { OpsDashboard } from "@/components/admin/OpsDashboard"
 import { AdminOverviewPage } from "./AdminOverviewPage"
+import { AdminTrendsPage } from "./AdminTrendsPage"
 
-type Section = "overview" | "models" | "env" | "runtime" | "capabilities" | "nav" | "sessions" | "admins" | "ops"
+type Section = "overview" | "trends" | "models" | "env" | "runtime" | "capabilities" | "nav" | "sessions" | "admins" | "ops" | "insights"
 
 const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "overview", label: "总览", icon: LayoutDashboard },
+  { id: "trends", label: "趋势", icon: TrendingUp },
   { id: "models", label: "模型与服务", icon: Bot },
   { id: "env", label: "平台环境变量", icon: Variable },
   { id: "runtime", label: "运行资源", icon: Server },
@@ -25,14 +27,15 @@ const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "nav", label: "导航配置", icon: PanelLeft },
   { id: "sessions", label: "运行会话", icon: Activity },
   { id: "admins", label: "管理员权限", icon: Users },
-  { id: "ops", label: "运营分析", icon: Activity },
+  { id: "insights", label: "会话洞察", icon: Activity },
 ]
 
 export function AdminPage() {
   const isAdmin = useAuthStore((state) => Boolean(state.user?.is_admin))
   const search = useSearch()
   const [, navigate] = useLocation()
-  const requested = new URLSearchParams(search).get("tab") as Section | null
+  const requestedTab = new URLSearchParams(search).get("tab")
+  const requested = requestedTab === "ops" ? "insights" : requestedTab as Section | null
   const section = isAdmin
     ? (sections.some((item) => item.id === requested) ? requested! : "overview")
     : "sessions"
@@ -71,7 +74,8 @@ function SectionContent({ section }: { section: Section }) {
   if (section === "runtime") return <div className="mx-auto max-w-3xl p-4"><SandboxLimitsPanel /></div>
   if (section === "capabilities") return <div className="mx-auto max-w-3xl space-y-4 p-4"><WebAccessCard /><AsrCard /><SentryCard /></div>
   if (section === "nav") return <div className="mx-auto max-w-3xl p-6"><NavConfigPanel /></div>
-  if (section === "ops") return <OpsDashboard />
+  if (section === "trends") return <AdminTrendsPage />
+  if (section === "insights") return <OpsDashboard />
   return <AdminsPanel />
 }
 

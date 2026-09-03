@@ -297,9 +297,9 @@ export function OpsDashboard() {
     <div className="mx-auto max-w-6xl space-y-6 p-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">运营分析</h2>
+          <h2 className="text-lg font-semibold">会话洞察</h2>
           <p className="text-sm text-[hsl(var(--muted-foreground))]">
-            批量分析已完成的会话，帮助定位使用趋势和问题。
+            由智能体抽样分析已完成的会话，覆盖率见批次信息。
           </p>
         </div>
         <div className="flex items-center gap-2">
