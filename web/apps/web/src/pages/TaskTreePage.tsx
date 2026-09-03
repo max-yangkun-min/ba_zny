@@ -899,7 +899,7 @@ function TaskTreeInner({
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
-      {!onTaskClick && (dialogTaskId != null || createTaskOpen) ? (
+      {((!onTaskClick && dialogTaskId != null) || createTaskOpen) ? (
         <AgentBoardPanel
           projectId={projectId}
           project={null}
