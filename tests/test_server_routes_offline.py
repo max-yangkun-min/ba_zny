@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import io
+import os
 import shutil
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,9 +21,20 @@ from blade_agent.host.instructions.types import InstructionDiscoveryConfig
 from blade_agent.server import deps
 from blade_agent.server.routes import registry, skill_data
 from blade_agent.server.routes.skill_data import (
+    _build_skill_zip,
     _sync_skill_data_to_test_session,
     _validate_publishable_skill_metadata,
 )
+
+
+def test_skill_zip_publish_builder_accepts_pre_1980_mtime(tmp_path: Path) -> None:
+    skill_data = tmp_path / "skill_data"
+    skill_data.mkdir()
+    item = skill_data / "SKILL.md"
+    item.write_text("content", encoding="utf-8")
+    os.utime(item, (1, 1))
+    with zipfile.ZipFile(io.BytesIO(_build_skill_zip(skill_data))) as archive:
+        assert archive.read("SKILL.md") == b"content"
 
 
 def _build_client() -> TestClient:
@@ -118,6 +132,24 @@ def test_publish_validation_accepts_real_skill_content() -> None:
         },
         content,
     )
+
+
+def test_skill_zip_entry_clamps_pre_1980_mtime(tmp_path: Path) -> None:
+    source = tmp_path / "SKILL.md"
+    source.write_text("content", encoding="utf-8")
+    # ZIP's DOS timestamp cannot represent dates before 1980.
+    os.utime(source, (0, 0))
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(
+        archive, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False
+    ) as zip_file:
+        zip_file.write(source, "SKILL.md")
+
+    with zipfile.ZipFile(io.BytesIO(archive.getvalue())) as zip_file:
+        info = zip_file.getinfo("SKILL.md")
+        assert info.date_time >= (1980, 1, 1, 0, 0, 0)
+        assert zip_file.read("SKILL.md") == b"content"
 
 
 def test_sync_skill_data_to_test_session_writes_test_agents_md(tmp_path: Path) -> None:

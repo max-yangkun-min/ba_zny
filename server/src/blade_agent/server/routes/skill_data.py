@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import io
 import re
 import shutil
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -460,6 +462,21 @@ def _validate_publishable_skill_metadata(metadata: dict[str, Any], content: str)
         raise HTTPException(400, "技能内容仍包含占位文本，请先完善后再发布")
 
 
+def _build_skill_zip(skill_data: Path) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as zf:
+        for file_path in sorted(skill_data.rglob("*")):
+            if not file_path.is_file():
+                continue
+            rel = file_path.relative_to(skill_data)
+            if any(part in {"__pycache__", ".git", ".agent"} for part in rel.parts):
+                continue
+            if rel.name in {".skill_id", ".env"}:
+                continue
+            zf.write(file_path, str(rel))
+    return buf.getvalue()
+
+
 @router.post("/{session_id}/skill-publish")
 async def skill_publish(
     session_id: str,
@@ -468,7 +485,6 @@ async def skill_publish(
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict:
     import io
-    import zipfile
 
     import httpx
 
@@ -500,21 +516,7 @@ async def skill_publish(
     content = skill_md.read_text(encoding="utf-8")
     _validate_publishable_skill_metadata(metadata, content)
 
-    exclude_dirs = {"__pycache__", ".git", ".agent"}
-    exclude_files = {".skill_id", ".env"}
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for file_path in sorted(skill_data.rglob("*")):
-            if not file_path.is_file():
-                continue
-            rel = file_path.relative_to(skill_data)
-            if any(part in exclude_dirs for part in rel.parts):
-                continue
-            if rel.name in exclude_files:
-                continue
-            zf.write(file_path, str(rel))
-    buf.seek(0)
+    buf = io.BytesIO(_build_skill_zip(skill_data))
 
     # main-only 发布模型：发布 = 把内容同步到 skill repo 的 main 分支（检索/下载/展示
     # 都读 main），不打版本 tag、不建 release。bh 两个接口：
