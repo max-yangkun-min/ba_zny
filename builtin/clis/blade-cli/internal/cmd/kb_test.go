@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -144,6 +145,15 @@ func TestKbRmWholeLibraryNeedsYes(t *testing.T) {
 	if path != "" {
 		t.Fatalf("server called without --yes: %s", path)
 	}
+	// --doc 显式给了但不合法：必须拒绝，绝不能退化成删整库
+	for _, bad := range []string{"0", "-1"} {
+		if _, err := runRootForTest(t, server.URL, "kb", "rm", "3", "--doc", bad, "--yes"); err == nil || !strings.Contains(err.Error(), "--doc") {
+			t.Fatalf("expected --doc validation error for %q, got %v", bad, err)
+		}
+	}
+	if path != "" {
+		t.Fatalf("server called with invalid --doc: %s", path)
+	}
 	if _, err := runRootForTest(t, server.URL, "kb", "rm", "3", "--doc", "12"); err != nil {
 		t.Fatalf("rm --doc: %v", err)
 	}
@@ -184,5 +194,32 @@ func TestKbPublishInstallRefreshPaths(t *testing.T) {
 	}
 	if strings.Join(paths, "|") != strings.Join(want, "|") {
 		t.Fatalf("paths = %v", paths)
+	}
+}
+
+func TestKbMutationsHonorJSONOutput(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv(envSessionID, "session-1")
+
+	for _, args := range [][]string{
+		{"kb", "publish", "3", "--json"},
+		{"kb", "install", "3", "--json"},
+		{"kb", "rm", "3", "--doc", "12", "--json"},
+		{"kb", "rm", "3", "--yes", "--json"},
+	} {
+		out, err := runRootForTest(t, server.URL, args...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &parsed); err != nil {
+			t.Fatalf("%v: output is not JSON: %q (%v)", args, out, err)
+		}
+		if parsed["kb_id"] != float64(3) {
+			t.Fatalf("%v: unexpected payload %v", args, parsed)
+		}
 	}
 }

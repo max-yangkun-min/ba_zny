@@ -250,12 +250,17 @@ func newKbRmCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if docID > 0 {
+			// 按 --doc 有没有显式给出选模式，而不是看值：`--doc 0` 是打错了，不能悄悄变成删整库。
+			if cmd.Flags().Changed("doc") {
+				if docID <= 0 {
+					return client.NewInputError("--doc 必须是正整数（doc-id 见 blade kb docs）")
+				}
 				if err := cli.Delete(kbBase(sessionID)+"/"+strconv.Itoa(id)+"/documents/"+strconv.Itoa(docID), nil); err != nil {
 					return err
 				}
-				fmt.Fprintf(os.Stdout, "已删除知识库 #%d 的文档 #%d\n", id, docID)
-				return nil
+				return format.Render(os.Stdout, currentFormatOptions(), map[string]any{"kb_id": id, "doc_id": docID, "deleted": "document"}, func(any) string {
+					return fmt.Sprintf("已删除知识库 #%d 的文档 #%d\n", id, docID)
+				})
 			}
 			if !yes {
 				return client.NewInputError("删除整个知识库会连同全部文档和索引一起删掉，且不可恢复；确认请加 --yes，只删一份文档请用 --doc")
@@ -263,8 +268,9 @@ func newKbRmCmd() *cobra.Command {
 			if err := cli.Delete(kbBase(sessionID)+"/"+strconv.Itoa(id), nil); err != nil {
 				return err
 			}
-			fmt.Fprintf(os.Stdout, "已删除知识库 #%d\n", id)
-			return nil
+			return format.Render(os.Stdout, currentFormatOptions(), map[string]any{"kb_id": id, "deleted": "collection"}, func(any) string {
+				return fmt.Sprintf("已删除知识库 #%d\n", id)
+			})
 		},
 	}
 	c.Flags().IntVar(&docID, "doc", 0, "只删这一份文档（doc-id 见 blade kb docs）")
@@ -292,7 +298,10 @@ func newKbRefreshCmd() *cobra.Command {
 				return err
 			}
 			path := kbBase(sessionID) + "/" + strconv.Itoa(id) + "/refresh"
-			if docID > 0 {
+			if cmd.Flags().Changed("doc") {
+				if docID <= 0 {
+					return client.NewInputError("--doc 必须是正整数（doc-id 见 blade kb docs）")
+				}
 				path = kbBase(sessionID) + "/" + strconv.Itoa(id) + "/documents/" + strconv.Itoa(docID) + "/refresh"
 			}
 			var resp map[string]any
@@ -392,8 +401,9 @@ func kbSimplePost(rawID, action, done string) error {
 	if err := cli.Post(kbBase(sessionID)+"/"+strconv.Itoa(id)+"/"+action, nil, nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stdout, "知识库 #%d：%s\n", id, done)
-	return nil
+	return format.Render(os.Stdout, currentFormatOptions(), map[string]any{"kb_id": id, "action": action, "ok": true}, func(any) string {
+		return fmt.Sprintf("知识库 #%d：%s\n", id, done)
+	})
 }
 
 var kbVisibilityLabel = map[string]string{"private": "私有", "pending": "审核中", "public": "已上架"}
