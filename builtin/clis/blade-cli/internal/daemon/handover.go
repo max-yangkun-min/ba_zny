@@ -189,6 +189,7 @@ func spawnSuccessor(cfg ClientConfig, exe string) (int, error) {
 	)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	configureDetachedProcess(cmd)
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}

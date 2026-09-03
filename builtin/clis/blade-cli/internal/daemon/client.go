@@ -591,6 +591,7 @@ func startDetachedClient(cfg ClientConfig) error {
 	cmd.Env = append(os.Environ(), daemonChildEnv+"=1")
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	configureDetachedProcess(cmd)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start daemon: %w", err)
 	}
@@ -666,6 +667,7 @@ func RelaunchClient(bladeHome string, record ClientStatus) (int, error) {
 	)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	configureDetachedProcess(cmd)
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("start daemon: %w", err)
 	}
