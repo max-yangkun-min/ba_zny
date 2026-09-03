@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/config"
+	"github.com/blade-hq/blade-agent/ba/internal/db"
 )
 
 type notFound struct {
@@ -86,9 +87,17 @@ func Run(args []string) error {
 	if *listen == "" {
 		return errors.New("--listen must not be empty")
 	}
-	if _, err := config.Load(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+	defer stop()
+	configuration, err := config.Load()
+	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
+	database, err := db.Open(ctx, db.Options{Workspace: configuration.Workspace, DatabaseURL: configuration.DatabaseURL})
+	if err != nil {
+		return fmt.Errorf("open database %s: %w", db.RedactURL(configuration.DatabaseURL), err)
+	}
+	defer database.Close()
 	var fallback *httputil.ReverseProxy
 	if *fallbackURL != "" {
 		u, err := url.Parse(*fallbackURL)
@@ -98,8 +107,6 @@ func Run(args []string) error {
 		fallback = httputil.NewSingleHostReverseProxy(u)
 	}
 	srv := &http.Server{Addr: *listen, Handler: router(fallback), ReadHeaderTimeout: 10 * time.Second}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
-	defer stop()
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	select {
