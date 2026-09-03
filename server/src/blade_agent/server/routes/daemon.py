@@ -940,17 +940,32 @@ def install_script(platform: str, fetch: str = "curl") -> PlainTextResponse:
         # Keep statement separators explicit.  The documented one-line PowerShell
         # installer uses ScriptBlock::Create((curl.exe ...)); some Windows curl/
         # PowerShell combinations flatten the downloaded newlines before parsing.
+        #
+        # 装到一半的路径是重装：Windows 不允许写正在运行的 exe，直接 -OutFile 到
+        # 目标会报「文件被另一个程序占用」，用户只能先自己找到并杀掉 blade.exe。
+        # 所以先下到 .new，再把正在跑的那个改名挪到 .old（改名是允许的，进程照跑），
+        # 最后把 .new 移到位。这和 blade 自升级时 upgrade_windows.go 的 swapBinary()
+        # 是同一套动作，改一处要想到另一处。
+        #
+        # .old 删两次：动手前删上一轮的残留，装完再删这一轮的——后一次此时旧进程
+        # 已经被 connect 停掉，通常能删掉；删不掉也不影响使用，下次安装会清。
         script = f'''param([Parameter(Mandatory=$true)][string]$Backend, [Parameter(Mandatory=$true)][string]$Key);
 $ErrorActionPreference = "Stop";
 $dir = Join-Path $HOME ".local\\bin";
 New-Item -ItemType Directory -Force $dir | Out-Null;
 $target = Join-Path $dir "{filename}";
-Invoke-WebRequest -UseBasicParsing -Uri "{download_url}" -OutFile $target;
+$staged = "$target.new";
+$backup = "$target.old";
+Remove-Item $backup -Force -ErrorAction SilentlyContinue;
+Invoke-WebRequest -UseBasicParsing -Uri "{download_url}" -OutFile $staged;
+if (Test-Path $target) {{ try {{ Move-Item $target $backup -Force -ErrorAction Stop; }} catch {{ Remove-Item $staged -Force -ErrorAction SilentlyContinue; throw "{filename} 正在使用中且无法挪开，请先停止连接程序再重装"; }}; }};
+Move-Item $staged $target -Force;
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User");
 if (-not (($userPath -split ';') -contains $dir)) {{ [Environment]::SetEnvironmentVariable("Path", (($dir, $userPath) -join ';'), "User"); }};
 $env:Path = "$dir;$env:Path";
 Write-Host "blade installed to $target";
 & $target daemon connect --backend $Backend --key $Key -d;
+Remove-Item $backup -Force -ErrorAction SilentlyContinue;
 '''
         return PlainTextResponse(script)
 
