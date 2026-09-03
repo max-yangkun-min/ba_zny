@@ -30,17 +30,10 @@ func VersionLabel(version, commit string) string {
 	}
 	commit = strings.TrimSpace(commit)
 	if commit == "" || commit == "unknown" {
-		if strings.TrimSpace(BuildTime) != "" {
-			return version + " (built " + strings.TrimSpace(BuildTime) + ")"
-		}
 		return version
 	}
 	if len(commit) > 9 {
 		commit = commit[:9]
 	}
-	label := version + " (" + commit + ")"
-	if strings.TrimSpace(BuildTime) != "" {
-		label += " (built " + strings.TrimSpace(BuildTime) + ")"
-	}
-	return label
+	return version + " (" + commit + ")"
 }

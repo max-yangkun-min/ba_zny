@@ -16,7 +16,7 @@ import {
   Pencil,
   RefreshCw,
   Terminal,
-  Waves,
+  Orbit,
   Trash2,
 } from "lucide-react"
 import { Fragment, useEffect, useState } from "react"
@@ -907,17 +907,17 @@ function DaemonCard({
           <span className="shrink-0 font-mono text-[10px] opacity-50">{instance.id}</span>
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
-          <span className="shrink-0">连接程序版本：{instance.daemon_version || "legacy"}</span>
+          <span className="shrink-0">连接程序版本：{(instance.daemon_version || "legacy").replace(/\s*\(built\s+[^)]*\)/i, "")}</span>
           <DaemonUpgradeButton instance={instance} onDone={onRefresh} />
-          {instance.blade_home ? (
-            <span className="flex min-w-0 items-center gap-1">
+        </div>
+        {instance.blade_home ? (
+          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
               <span className="min-w-0 truncate" title={instance.blade_home}>
                 目录：{instance.blade_home}
               </span>
               <BladeHomeHint />
-            </span>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
         {/* 设备签名单独占一行：它是整机指纹，长度接近一个 UUID，
             跟别的信息挤在同一行只会把那些信息压成截断。 */}
         <div className="mt-0.5 flex min-w-0">
@@ -948,7 +948,7 @@ function DaemonCard({
         <button type="button" onClick={(event) => { event.stopPropagation(); onOpenRoam() }} disabled={!instance.online}
           className="shrink-0 rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--primary))/0.1] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-35"
           title={instance.online ? "打开 Roam" : "电脑离线，无法打开 Roam"} aria-label="打开 Roam">
-          <Waves size={15} />
+          <Orbit size={15} />
         </button>
       ) : null}
       {!instance.online ? (

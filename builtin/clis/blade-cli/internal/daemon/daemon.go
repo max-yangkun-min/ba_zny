@@ -84,6 +84,11 @@ type readFileParams struct {
 	MaxBytes    int64  `json:"max_bytes,omitempty"`
 }
 
+type roamStartParams struct {
+	Path string `json:"path,omitempty"`
+	Port int    `json:"port,omitempty"`
+}
+
 type listDirParams struct {
 	Path        string `json:"path"`
 	Root        string `json:"root,omitempty"`
@@ -253,6 +258,12 @@ func (s *Server) dispatch(req request) response {
 	switch req.Method {
 	case "roam_status":
 		return response{OK: true, Result: s.roamStatus()}
+	case "roam_start":
+		var params roamStartParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		return s.startRoam(params)
 	case "report":
 		return response{OK: true, Result: s.collectReport()}
 	case "runtime_inventory_refresh":
@@ -592,6 +603,37 @@ func (s *Server) roamStatus() map[string]any {
 		version = strings.TrimSpace(string(out))
 	}
 	return map[string]any{"installed": true, "running": false, "platform": runtime.GOOS, "arch": runtime.GOARCH, "path": path, "version": version}
+}
+
+func (s *Server) startRoam(params roamStartParams) response {
+	path := params.Path
+	if path == "" {
+		name := "roam"
+		if runtime.GOOS == "windows" {
+			name = "roam.exe"
+		}
+		var err error
+		path, err = exec.LookPath(name)
+		if err != nil {
+			return response{OK: false, Error: "未找到 Roam 原生程序", Code: "not_installed"}
+		}
+	}
+	if !filepath.IsAbs(path) {
+		return response{OK: false, Error: "Roam 程序路径必须是绝对路径", Code: "invalid_path"}
+	}
+	port := params.Port
+	if port == 0 {
+		port = 13579
+	}
+	if port < 1024 || port > 65535 {
+		return response{OK: false, Error: "Roam 端口无效", Code: "invalid_port"}
+	}
+	cmd := exec.Command(path, "-addr", fmt.Sprintf("127.0.0.1:%d", port))
+	cmd.Dir = s.workspace
+	if err := cmd.Start(); err != nil {
+		return errorResponse(err)
+	}
+	return response{OK: true, Result: map[string]any{"started": true, "pid": cmd.Process.Pid, "port": port, "path": path}}
 }
 
 const agentWorkspaceDirName = "智能助手工作空间"
