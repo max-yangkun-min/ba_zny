@@ -67,3 +67,18 @@ cookie:
 
 jwks_cache_ttl_seconds: 300
 callback_base_url: null   # 一般不用，仅在 request 完全没 Host 时才兜底
+
+# ── 在线吊销校验（blade-auth-client 0.4.18+）────────────────────────
+# 默认就是开的，这段留空即可，写在这里只为让运维知道有这么个开关。
+#
+# 为什么需要：JWKS 离线验签只答「是不是 bo 签的、过没过期」，答不了「此刻还算不算
+# 数」。用户在 blade-os 点了退出之后，blade-agent 手里这枚 JWT 在 exp 之前一直验得
+# 过（默认 24h）。开着它，验签之后回 bo 打一次 /oauth/introspect，失效即 401 并清掉
+# 会话 cookie，前端下一跳落到登录页。
+#
+# 代价：每个活跃 token 每 5s 多一跳 bo（命中缓存不发请求）。bo 不可达 / 客户端凭据
+# 配错时放行并打日志（fail-open），退化后等同关掉本开关。
+#
+# verify:
+#   revocation_check: online              # online（默认）| off
+#   revocation_cache_ttl_seconds: 5       # 「在别处登出 → 本服务失效」的最大延迟
