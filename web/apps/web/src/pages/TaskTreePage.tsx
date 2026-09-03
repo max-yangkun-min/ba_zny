@@ -43,6 +43,7 @@ interface TreeSession {
   session_type: string
   is_headless?: boolean
   board_task_id?: number | null
+  owner_user_id?: string | null
   owner_username?: string | null
   owner_display_name?: string | null
 }
@@ -311,7 +312,7 @@ function buildGraph(
   sessions: TreeSession[],
   currentUserId: string | null | undefined,
   onStartTask: (task: { taskId: number; title: string; description: string }) => void | Promise<void>,
-  onCreateTask: () => void,
+  onCreateTask: (originSessionId: string | null) => void,
   collapsedIds: Set<string>,
   onToggleCollapse: (nodeId: string) => void,
   lastExpandedId: string | null,
@@ -339,7 +340,7 @@ function buildGraph(
     id: ROOT,
     type: "root",
     position: { x: 0, y: 0 },
-    data: { label: project?.name ?? "项目", onCreateTask },
+    data: { label: project?.name ?? "项目", onCreateTask: () => onCreateTask(null) },
   })
 
   for (const s of sessions) {
@@ -354,7 +355,12 @@ function buildGraph(
         title: s.label?.trim() || "对话",
         owner: s.owner_display_name?.trim() || s.owner_username,
         boardTaskId: s.board_task_id ?? null,
-        onCreateTask,
+        // 只有自己的对话能挂新任务：服务端要求 origin 会话属于调用者，别人的
+        // 对话上给了按钮，点下去只会拿到一个 403。
+        onCreateTask:
+          currentUserId && s.owner_user_id === currentUserId
+            ? () => onCreateTask(s.session_id)
+            : undefined,
       },
     })
     if (!taskBoundSessions.has(s.session_id)) {
@@ -651,6 +657,12 @@ function TaskTreeInner({
   const currentUserId = useAuthStore((s) => s.user?.id)
   const [dialogTaskId, setDialogTaskId] = useState<number | null>(null)
   const [createTaskOpen, setCreateTaskOpen] = useState(false)
+  // 从对话节点点「新建任务」时带上那次对话：新任务要挂在它下面，而不是项目根。
+  const [createTaskOrigin, setCreateTaskOrigin] = useState<string | null>(null)
+  const openCreateTask = useCallback((originSessionId: string | null) => {
+    setCreateTaskOrigin(originSessionId)
+    setCreateTaskOpen(true)
+  }, [])
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   // 首帧后再开启节点位移过渡，避免初次加载时节点从 (0,0) 飞入。
   const [animOn, setAnimOn] = useState(false)
@@ -763,7 +775,7 @@ function TaskTreeInner({
         sessionsQuery.data ?? [],
         currentUserId,
         startTask,
-        () => setCreateTaskOpen(true),
+        openCreateTask,
         collapsedIds,
         toggleCollapse,
         lastExpandedId,
@@ -774,7 +786,7 @@ function TaskTreeInner({
       sessionsQuery.data,
       currentUserId,
       startTask,
-      createTaskOpen,
+      openCreateTask,
       collapsedIds,
       toggleCollapse,
       lastExpandedId,
@@ -906,7 +918,8 @@ function TaskTreeInner({
           variant="compact"
           externalDialogTaskId={dialogTaskId}
           externalCreate={createTaskOpen}
-          onExternalDialogClose={() => { setDialogTaskId(null); setCreateTaskOpen(false) }}
+          externalCreateOriginSessionId={createTaskOrigin}
+          onExternalDialogClose={() => { setDialogTaskId(null); setCreateTaskOpen(false); setCreateTaskOrigin(null) }}
         />
       ) : null}
     </div>

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -330,6 +331,131 @@ async def list_cli_sessions(
     )
 
 
+# --------------- Roam ---------------
+#
+# Roam 监听 0.0.0.0：A 电脑跑 Roam，B 电脑的浏览器要能打开它，两台机器之间没有
+# 反向代理，只能让 B 直连 A 的局域网地址。所以状态查询要把 A 自己看到的局域网 IP
+# 一起带回来——daemon 的注册信息里只有 hostname，没有可路由的地址。
+# 代价是同一局域网内谁都能访问这个端口，Roam 自己的登录是唯一的门。
+
+ROAM_PORT = 13579
+
+_ROAM_LOCATE = (
+    'ROAM_BIN=$(command -v roam || printf %s ~/.local/bin/roam)\n'
+)
+
+_ROAM_READY_PROBE = (
+    f'curl -kfsS https://127.0.0.1:{ROAM_PORT}/api/version >/dev/null 2>&1 '
+    f'|| curl -fsS http://127.0.0.1:{ROAM_PORT}/api/version >/dev/null 2>&1 '
+    f'|| nc -z 127.0.0.1 {ROAM_PORT} >/dev/null 2>&1'
+)
+
+# 局域网地址按平台探三次：Linux 的 ip route（查路由表，不发包，断网也能出结果）、
+# macOS 的默认网卡、最后 hostname -I。三个都空就退回 127.0.0.1，本机场景仍可用。
+_ROAM_LAN_IP = (
+    'LAN_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n \'s/.* src \\([0-9.]*\\).*/\\1/p\')\n'
+    '[ -n "$LAN_IP" ] || LAN_IP=$(ipconfig getifaddr "$(route -n get default 2>/dev/null '
+    '| sed -n \'s/.*interface: *//p\')" 2>/dev/null)\n'
+    '[ -n "$LAN_IP" ] || LAN_IP=$(hostname -I 2>/dev/null | awk \'{print $1}\')\n'
+)
+
+_ROAM_STATUS_COMMAND = (
+    _ROAM_LOCATE
+    + '[ -x "$ROAM_BIN" ] || exit 0\n'
+    + 'printf __ROAM_INSTALLED__\n'
+    + 'printf __ROAM_VERSION__; "$ROAM_BIN" --version 2>/dev/null; printf __ROAM_VERSION_END__\n'
+    + f'if {_ROAM_READY_PROBE}; then printf __ROAM_READY__; fi\n'
+    + _ROAM_LAN_IP
+    + 'printf __ROAM_IP__; printf %s "$LAN_IP"; printf __ROAM_IP_END__\n'
+)
+
+# 启动后必须等到端口真的能连上才算成功：nohup 后台启动本身总是 exit 0，只看它的
+# 退出码等于永远返回"启动成功"。
+_ROAM_START_COMMAND = (
+    _ROAM_LOCATE
+    + '[ -x "$ROAM_BIN" ] || exit 127\n'
+    + 'TTMUX_WEB_TLS=0 ROAM_WEB_TLS=0 nohup "$ROAM_BIN" -addr '
+    + f'0.0.0.0:{ROAM_PORT} >/tmp/blade-roam.log 2>&1 &\n'
+    + 'i=0\n'
+    + 'while [ "$i" -lt 15 ]; do\n'
+    + f'  if {_ROAM_READY_PROBE}; then exit 0; fi\n'
+    + '  sleep 1\n'
+    + '  i=$((i+1))\n'
+    + 'done\n'
+    + 'tail -n 20 /tmp/blade-roam.log 2>/dev/null\n'
+    + 'exit 1\n'
+)
+
+_ROAM_INSTALL_COMMAND = (
+    'tmp=$(mktemp); curl -fL --silent --show-error '
+    'https://raw.githubusercontent.com/ybz21/Roam/main/install.sh -o "$tmp" '
+    '&& sed -i.bak \'s/set -euo pipefail/set -uo pipefail/\' "$tmp" '
+    '&& ROAM_VERSION=v0.1.0-rc.2 ROAM_NO_SERVICE=1 ROAM_NO_CHROME=1 ROAM_NO_ADB=1 bash "$tmp"; '
+    'rc=$?; rm -f "$tmp" "$tmp.bak"; exit $rc'
+)
+
+_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+
+
+def _between(output: str, start: str, end: str) -> str:
+    """Read the text a Roam command printed between two markers."""
+    if start not in output or end not in output:
+        return ""
+    return output.split(start, 1)[1].split(end, 1)[0].strip()
+
+
+def _roam_lan_host(output: str) -> str:
+    """Pick the daemon host address B 的浏览器可以直接访问的那个。"""
+    candidate = _between(output, "__ROAM_IP__", "__ROAM_IP_END__")
+    if not _IPV4_RE.match(candidate):
+        return "127.0.0.1"
+    if candidate.startswith("127.") or candidate == "0.0.0.0":
+        return "127.0.0.1"
+    return candidate
+
+
+def _roam_checked(result: dict, action: str) -> dict:
+    """Turn a failed Roam command into an API error.
+
+    ``execute_command`` 的外层 RPC 只要送达就是 ok，命令自己失败体现在 exit_code 上。
+    不看这个字段的话，安装/启动失败在前端会走成功分支，用户看不到任何提示。
+    """
+    if result.get("timed_out"):
+        raise HTTPException(504, f"{action}超时，请稍后重试")
+    exit_code = result.get("exit_code")
+    if not isinstance(exit_code, int) or exit_code == 0:
+        return result
+    if exit_code == 127:
+        raise HTTPException(400, "这台电脑上没有找到 Roam，请先安装")
+    detail = " ".join(str(result.get("output") or "").strip().split())[-300:]
+    raise HTTPException(400, f"{action}失败：{detail}" if detail else f"{action}失败")
+
+
+async def _roam_exec(
+    instance_id: str,
+    user_id: str,
+    store: DaemonStore,
+    registry: DaemonRegistry,
+    command: str,
+    action: str,
+    timeout: int = 30,
+    check: bool = True,
+) -> dict:
+    _owned_online_instance(instance_id, user_id, store, registry)
+    try:
+        execution_id = uuid.uuid4().hex
+        await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
+        result = _rpc_result(await registry.send_request(
+            instance_id,
+            "execute_command",
+            {"execution_id": execution_id, "command": command, "cwd": "", "timeout_sec": timeout},
+            timeout=timeout + 15,
+        ))
+    except DaemonVersionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return _roam_checked(result, action) if check else result
+
+
 @router.get("/instances/{instance_id}/roam/status")
 async def roam_status(
     instance_id: str,
@@ -338,16 +464,19 @@ async def roam_status(
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> dict:
     """Discover a native Roam binary on the selected daemon host."""
-    _owned_online_instance(instance_id, user_id, store, registry)
-    try:
-        execution_id = uuid.uuid4().hex
-        await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
-        result = _rpc_result(await registry.send_request(instance_id, "execute_command", {"execution_id": execution_id, "command": "ROAM_BIN=$(command -v roam || printf %s ~/.local/bin/roam); if [ -x \"$ROAM_BIN\" ]; then printf __ROAM_INSTALLED__; printf '__ROAM_VERSION__'; \"$ROAM_BIN\" --version 2>/dev/null; printf '__ROAM_VERSION_END__'; if (curl -kfsS https://127.0.0.1:13579/api/version >/dev/null 2>&1 || curl -fsS http://127.0.0.1:13579/api/version >/dev/null 2>&1 || nc -z 127.0.0.1 13579 >/dev/null 2>&1); then printf __ROAM_READY__; fi; fi", "cwd": "", "timeout_sec": 10}, timeout=15))
-    except DaemonVersionError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    output = str(result.get("output") or "") if isinstance(result, dict) else ""
-    version = output.split("__ROAM_VERSION__", 1)[1].split("__ROAM_VERSION_END__", 1)[0].strip() if "__ROAM_VERSION__" in output else ""
-    return {"installed": "__ROAM_INSTALLED__" in output, "running": "__ROAM_READY__" in output, "version": version, "url": "http://127.0.0.1:13579" if "__ROAM_READY__" in output else None}
+    # 状态查询本身不该因为"没装 Roam"报错：没装也是一种状态，交给前端展示。
+    result = await _roam_exec(
+        instance_id, user_id, store, registry, _ROAM_STATUS_COMMAND, "查询 Roam 状态",
+        timeout=15, check=False,
+    )
+    output = str(result.get("output") or "")
+    running = "__ROAM_READY__" in output
+    return {
+        "installed": "__ROAM_INSTALLED__" in output,
+        "running": running,
+        "version": _between(output, "__ROAM_VERSION__", "__ROAM_VERSION_END__"),
+        "url": f"http://{_roam_lan_host(output)}:{ROAM_PORT}" if running else None,
+    }
 
 
 @router.post("/instances/{instance_id}/roam/start")
@@ -357,44 +486,54 @@ async def roam_start(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> dict:
-    _owned_online_instance(instance_id, user_id, store, registry)
-    try:
-        execution_id = uuid.uuid4().hex
-        await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
-        result = _rpc_result(await registry.send_request(instance_id, "execute_command", {"execution_id": execution_id, "command": "ROAM_BIN=$(command -v roam || printf %s ~/.local/bin/roam); if [ ! -x \"$ROAM_BIN\" ]; then exit 127; fi; TTMUX_WEB_TLS=0 ROAM_WEB_TLS=0 nohup \"$ROAM_BIN\" >/tmp/blade-roam.log 2>&1 &", "cwd": "", "timeout_sec": 15}, timeout=20))
-    except DaemonVersionError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return result if isinstance(result, dict) else {"started": False}
+    await _roam_exec(
+        instance_id, user_id, store, registry, _ROAM_START_COMMAND, "启动 Roam", timeout=30,
+    )
+    return {"started": True}
 
 
 @router.post("/instances/{instance_id}/roam/install")
-async def roam_install(instance_id: str, user_id: str = Depends(deps.get_current_user_id), store: DaemonStore = Depends(deps.get_daemon_store), registry: DaemonRegistry = Depends(deps.get_daemon_registry)) -> dict:
-    _owned_online_instance(instance_id, user_id, store, registry)
-    try:
-        execution_id = uuid.uuid4().hex
-        await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
-        result = _rpc_result(await registry.send_request(instance_id, "execute_command", {"execution_id": execution_id, "command": "tmp=$(mktemp); curl -fL --silent --show-error https://raw.githubusercontent.com/ybz21/Roam/main/install.sh -o \"$tmp\" && sed -i.bak 's/set -euo pipefail/set -uo pipefail/' \"$tmp\" && ROAM_VERSION=v0.1.0-rc.2 ROAM_NO_SERVICE=1 ROAM_NO_CHROME=1 ROAM_NO_ADB=1 bash \"$tmp\"; rc=$?; rm -f \"$tmp\" \"$tmp.bak\"; exit $rc", "cwd": "", "timeout_sec": 300}, timeout=315))
-    except DaemonVersionError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return result if isinstance(result, dict) else {"installed": True}
-
-
-async def _roam_command(instance_id: str, user_id: str, store: DaemonStore, registry: DaemonRegistry, command: str, timeout: int = 30) -> dict:
-    _owned_online_instance(instance_id, user_id, store, registry)
-    execution_id = uuid.uuid4().hex
-    await registry.send_request(instance_id, "prepare_execution", {"execution_id": execution_id}, timeout=10)
-    result = _rpc_result(await registry.send_request(instance_id, "execute_command", {"execution_id": execution_id, "command": command, "cwd": "", "timeout_sec": timeout}, timeout=timeout + 10))
-    return result if isinstance(result, dict) else {}
+async def roam_install(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    await _roam_exec(
+        instance_id, user_id, store, registry, _ROAM_INSTALL_COMMAND, "安装 Roam", timeout=300,
+    )
+    return {"installed": True}
 
 
 @router.post("/instances/{instance_id}/roam/stop")
-async def roam_stop(instance_id: str, user_id: str = Depends(deps.get_current_user_id), store: DaemonStore = Depends(deps.get_daemon_store), registry: DaemonRegistry = Depends(deps.get_daemon_registry)) -> dict:
-    return await _roam_command(instance_id, user_id, store, registry, "pkill -f '(^|/)roam($| )' 2>/dev/null || true")
+async def roam_stop(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    await _roam_exec(
+        instance_id, user_id, store, registry,
+        "pkill -f '(^|/)roam($| )' 2>/dev/null || true", "停止 Roam",
+    )
+    return {"stopped": True}
 
 
 @router.post("/instances/{instance_id}/roam/uninstall")
-async def roam_uninstall(instance_id: str, user_id: str = Depends(deps.get_current_user_id), store: DaemonStore = Depends(deps.get_daemon_store), registry: DaemonRegistry = Depends(deps.get_daemon_registry)) -> dict:
-    return await _roam_command(instance_id, user_id, store, registry, "pkill -f '(^|/)roam($| )' 2>/dev/null || true; rm -f ~/.local/bin/roam ~/.blade/bin/roam-install.sh; rm -rf ~/.roam")
+async def roam_uninstall(
+    instance_id: str,
+    user_id: str = Depends(deps.get_current_user_id),
+    store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
+) -> dict:
+    await _roam_exec(
+        instance_id, user_id, store, registry,
+        "pkill -f '(^|/)roam($| )' 2>/dev/null || true; "
+        "rm -f ~/.local/bin/roam ~/.blade/bin/roam-install.sh; rm -rf ~/.roam",
+        "卸载 Roam",
+    )
+    return {"uninstalled": True}
+
 
 
 @router.post("/instances/{instance_id}/cli-sessions")

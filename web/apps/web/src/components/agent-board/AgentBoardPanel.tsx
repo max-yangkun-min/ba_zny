@@ -113,6 +113,12 @@ interface AgentBoardTaskEvent {
 }
 
 
+interface ProjectMemberOption {
+  user_id: string
+  username: string
+  display_name?: string | null
+}
+
 interface AssigneeOption {
   id: string
   name: string
@@ -405,6 +411,13 @@ function sessionStatusFromChatEnd(status: string | undefined) {
   return "completed"
 }
 
+async function fetchProjectMembers(projectId: string): Promise<ProjectMemberOption[]> {
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/members`)
+  if (!resp.ok) return []
+  const data: unknown = await resp.json()
+  return Array.isArray(data) ? (data as ProjectMemberOption[]) : []
+}
+
 async function createBoardTask(
   projectId: string,
   payload: {
@@ -412,6 +425,8 @@ async function createBoardTask(
     description: string
     assignee_type: AssigneeType
     assignee_name: string
+    assignee_user_id?: string | null
+    origin_session_id?: string | null
     agent_config_id?: number | null
   },
 ): Promise<AgentBoardBoardTask> {
@@ -582,6 +597,7 @@ export function AgentBoardPanel({
   mineOnly = false,
   externalDialogTaskId = null,
   externalCreate = false,
+  externalCreateOriginSessionId = null,
   onExternalDialogClose,
   hideViewToggle = false,
   hideHeader = false,
@@ -608,6 +624,12 @@ export function AgentBoardPanel({
    */
   externalDialogTaskId?: number | null
   externalCreate?: boolean
+  /**
+   * Origin session for a task created through ``externalCreate``. The task tree
+   * opens this form from a session node; without the session the new task is
+   * filed under the project root instead of the conversation it came from.
+   */
+  externalCreateOriginSessionId?: string | null
   onExternalDialogClose?: () => void
   /**
    * When set (compact variant), the panel only shows tasks derived from this
@@ -656,18 +678,16 @@ export function AgentBoardPanel({
     queryFn: () => fetchAgentConfigs(projectId),
     enabled: !!projectId,
   })
-  const assignableUsersQuery = useQuery({
-    queryKey: ["agent-board", "assignable-users"],
-    queryFn: async () => {
-      const resp = await apiFetchResponse(`${API}/assignable-users`)
-      if (!resp.ok) return [] as Array<{ id: string; username: string; display_name?: string | null }>
-      const data: unknown = await resp.json()
-      return Array.isArray(data) ? (data as Array<{ id: string; username: string; display_name?: string | null }>) : []
-    },
+  // 指派人只能从项目成员里选：``/assignable-users`` 列的是同组织全量花名册，
+  // 而服务端对非项目成员的指派直接 400——列出来的人必须是真的能指派的人。
+  const projectMembersQuery = useQuery({
+    queryKey: ["agent-board", "project-members", projectId],
+    queryFn: () => fetchProjectMembers(projectId),
+    enabled: !!projectId,
   })
   const tasks = tasksQuery.data ?? []
   const agentConfigs = agentConfigsQuery.data ?? []
-  const assignableUsers = assignableUsersQuery.data ?? []
+  const projectMembers = projectMembersQuery.data ?? []
   const storeSessions = useSessionStore((s) => s.sessions)
   const chatMessagesBySession = useChatStore((s) => s.messages)
   const sessionStatusById = useMemo(() => {
@@ -773,12 +793,12 @@ export function AgentBoardPanel({
   const activeProcessEvents = activeTaskEvents.filter((event) => event.actor !== "user" && event.kind !== "user_comment")
   const assigneeOptions = useMemo<AssigneeOption[]>(
     () => [
-      ...assignableUsers.map((item) => ({
-        id: `user:${item.id}`,
+      ...projectMembers.map((item) => ({
+        id: `user:${item.user_id}`,
         name: item.username,
         label: item.display_name?.trim() || item.username,
         type: "user" as const,
-        userId: item.id,
+        userId: item.user_id,
       })),
       ...agentConfigs.map((item) => ({
         id: `agent:${item.id}`,
@@ -787,7 +807,7 @@ export function AgentBoardPanel({
         agentConfigId: item.id,
       })),
     ],
-    [agentConfigs, assignableUsers],
+    [agentConfigs, projectMembers],
   )
   const selectedAssigneeOption = useMemo(() => {
     if (assigneeType === "agent" && typeof selectedAgentId === "number") {
@@ -868,6 +888,8 @@ export function AgentBoardPanel({
       description: string
       assignee_type: AssigneeType
       assignee_name: string
+      assignee_user_id?: string | null
+      origin_session_id?: string | null
       agent_config_id?: number | null
     }) => createBoardTask(projectId, payload),
     onSuccess: () => {
@@ -1131,6 +1153,9 @@ export function AgentBoardPanel({
           assigneeType === "user"
             ? selectedHuman
             : (agentConfigs.find((item) => item.id === selectedAgentId)?.alias ?? ""),
+        // 用户名可能重名或改名，结构化 id 才是服务端认的那把钥匙。
+        assignee_user_id: assigneeType === "user" ? (selectedAssigneeOption?.userId ?? null) : null,
+        origin_session_id: externalCreate ? externalCreateOriginSessionId : currentSessionId,
         agent_config_id: assigneeType === "agent" && typeof selectedAgentId === "number" ? selectedAgentId : null,
       })
       closeTaskDetail()
@@ -1153,6 +1178,7 @@ export function AgentBoardPanel({
           assigneeType === "user"
             ? selectedHuman
             : (agentConfigs.find((item) => item.id === selectedAgentId)?.alias ?? ""),
+        assignee_user_id: assigneeType === "user" ? (selectedAssigneeOption?.userId ?? null) : null,
         agent_config_id: assigneeType === "agent" && typeof selectedAgentId === "number" ? selectedAgentId : null,
         clear_agent_config_id: assigneeType === "user",
       },
@@ -1165,10 +1191,14 @@ export function AgentBoardPanel({
     assigneeType,
     createTaskMutation,
     closeTaskDetail,
+    currentSessionId,
     dialogState,
+    externalCreate,
+    externalCreateOriginSessionId,
     projectId,
     queryClient,
     selectedAgentId,
+    selectedAssigneeOption,
     descriptionInput,
     selectedHuman,
     statusInput,

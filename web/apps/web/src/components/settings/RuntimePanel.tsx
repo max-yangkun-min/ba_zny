@@ -349,7 +349,7 @@ export function RuntimePanel({
               // 运行时换掉太容易误触，查看和切换是两件事。
               onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
               onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
-              onOpenRoam={() => openRoam(inst.id)}
+              onOpenRoam={supportsRoam(inst.os) ? () => openRoam(inst.id) : undefined}
             />
           )
           })}
@@ -1121,7 +1121,17 @@ function openRoam(daemonId: string) {
 }
 
 function getDefaultShellRuntime(os: string | null | undefined) {
-  return /^windows/i.test(os?.trim() || "") ? "powershell" : "bash"
+  return isWindows(os) ? "powershell" : "bash"
+}
+
+function isWindows(os: string | null | undefined) {
+  return /^windows/i.test(os?.trim() || "")
+}
+
+// Roam 的安装、启动和状态探测都是 POSIX shell 命令，在 Windows 电脑上跑的是
+// PowerShell，三个操作都会失败。做出来之前不在界面上给入口，别让用户点了才发现。
+function supportsRoam(os: string | null | undefined) {
+  return !isWindows(os)
 }
 
 /**
