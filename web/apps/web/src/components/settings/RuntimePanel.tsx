@@ -16,7 +16,6 @@ import {
   Pencil,
   RefreshCw,
   Terminal,
-  Orbit,
   Trash2,
 } from "lucide-react"
 import { Fragment, useEffect, useState } from "react"
@@ -948,7 +947,7 @@ function DaemonCard({
         <button type="button" onClick={(event) => { event.stopPropagation(); onOpenRoam() }} disabled={!instance.online}
           className="shrink-0 rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--primary))/0.1] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-35"
           title={instance.online ? "打开 Roam" : "电脑离线，无法打开 Roam"} aria-label="打开 Roam">
-          <Orbit size={15} />
+          <img src="/images/roam-logo.svg" alt="Roam" className="h-[15px] w-[15px]" />
         </button>
       ) : null}
       {!instance.online ? (
