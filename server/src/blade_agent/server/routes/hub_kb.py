@@ -68,7 +68,9 @@ async def _auth_token(
     return {"Authorization": f"Bearer {token}"}
 
 
-def _passthrough(resp: httpx.Response) -> Any:
+def _passthrough(resp: httpx.Response) -> Response:
+    """Hub 的状态码原样透传——成功的也是：202（已排队）和 200（已完成）对调用方语义不同，
+    不能被路由默认的 status_code 盖掉，所以永远返回带 Hub 状态码的 Response。"""
     if resp.status_code >= 400:
         detail: Any = resp.text[:500]
         try:
@@ -79,8 +81,12 @@ def _passthrough(resp: httpx.Response) -> Any:
             pass
         raise HTTPException(resp.status_code, detail)
     if resp.status_code == 204 or not resp.content:
-        return Response(status_code=204)
-    return resp.json()
+        return Response(status_code=resp.status_code)
+    return Response(
+        status_code=resp.status_code,
+        content=resp.content,
+        media_type=resp.headers.get("content-type", "application/json"),
+    )
 
 
 async def _forward(
@@ -103,6 +109,22 @@ async def _forward(
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"连接 Blade Hub 失败：{exc}") from exc
     return _passthrough(resp)
+
+
+class _UploadTooLarge(Exception):
+    pass
+
+
+async def _capped(stream, limit: int):
+    """边转发边计数：CLI 的 multipart 是 io.Pipe 打出来的 chunked 请求，没有 Content-Length，
+    只靠请求头判不住；超了就在这里断掉，httpx 会中止对 Hub 的请求（Hub 侧 multipart 解析
+    失败、不会落任何文档）。"""
+    total = 0
+    async for chunk in stream:
+        total += len(chunk)
+        if total > limit:
+            raise _UploadTooLarge()
+        yield chunk
 
 
 @hub_kb_router.get("/{session_id}/hub/kb")
@@ -172,7 +194,17 @@ async def upload_documents(
     headers = {**headers, "Content-Type": content_type}
     if length:
         headers["Content-Length"] = length
-    return await _forward("POST", f"/{kb_id}/upload", headers, content=request.stream())
+    try:
+        return await _forward(
+            "POST",
+            f"/{kb_id}/upload",
+            headers,
+            content=_capped(request.stream(), _MAX_UPLOAD_BYTES),
+        )
+    except _UploadTooLarge:
+        raise HTTPException(
+            413, f"整批超过 {_MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限"
+        ) from None
 
 
 @hub_kb_router.delete("/{session_id}/hub/kb/{kb_id}", status_code=204)
@@ -200,7 +232,7 @@ async def delete_document(
     return await _forward("DELETE", f"/{kb_id}/documents/{doc_id}", headers)
 
 
-def _simple_post(suffix_fmt: str, status_code: int):
+def _simple_post(suffix_fmt: str):
     async def handler(
         session_id: str,
         kb_id: int,
@@ -213,22 +245,13 @@ def _simple_post(suffix_fmt: str, status_code: int):
     return handler
 
 
-# refresh：bh PR 7 的「从网盘刷新」；publish / install：市场（bh PR 6）。都是无 body 的 POST。
-hub_kb_router.add_api_route(
-    "/{session_id}/hub/kb/{kb_id}/refresh",
-    _simple_post("/{kb_id}/refresh", 202),
-    methods=["POST"],
-)
-hub_kb_router.add_api_route(
-    "/{session_id}/hub/kb/{kb_id}/publish",
-    _simple_post("/{kb_id}/publish", 204),
-    methods=["POST"],
-)
-hub_kb_router.add_api_route(
-    "/{session_id}/hub/kb/{kb_id}/install",
-    _simple_post("/{kb_id}/install", 204),
-    methods=["POST"],
-)
+# refresh：bh 的「从网盘刷新」；publish / install：市场。都是无 body 的 POST，状态码跟 Hub 走。
+for _suffix in ("refresh", "publish", "install"):
+    hub_kb_router.add_api_route(
+        f"/{{session_id}}/hub/kb/{{kb_id}}/{_suffix}",
+        _simple_post(f"/{{kb_id}}/{_suffix}"),
+        methods=["POST"],
+    )
 
 
 @hub_kb_router.post("/{session_id}/hub/kb/{kb_id}/documents/{doc_id}/refresh")

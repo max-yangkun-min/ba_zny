@@ -116,6 +116,35 @@ def test_upload_rejects_non_multipart_and_oversize(hub) -> None:
     assert hub["seen"] == []
 
 
+def test_upload_chunked_oversize_is_cut_off_while_streaming(hub) -> None:
+    """CLI 的 multipart 是 chunked（没有 Content-Length），上限只能边转发边数。"""
+    hub["handler"] = lambda req: httpx.Response(202, json=[])
+
+    def body():
+        for _ in range(3):
+            yield b"x" * (100 * 1024 * 1024)
+
+    with _client(_FakeEngine()) as c:
+        r = c.post(
+            "/api/sessions/s1/hub/kb/3/upload",
+            headers={"content-type": "multipart/form-data; boundary=x"},
+            content=body(),
+        )
+    assert r.status_code == 413
+
+
+def test_successful_hub_status_codes_are_preserved(hub) -> None:
+    """Hub 说 202（已排队）就得是 202，200（已完成、带 JSON）就得是 200，不能被路由默认值盖掉。"""
+    hub["handler"] = lambda req: httpx.Response(202, json={"queued": 1})
+    with _client(_FakeEngine()) as c:
+        r = c.post("/api/sessions/s1/hub/kb/3/refresh")
+        assert r.status_code == 202 and r.json() == {"queued": 1}
+    hub["handler"] = lambda req: httpx.Response(200, json={"status": "unchanged"})
+    with _client(_FakeEngine()) as c:
+        r = c.post("/api/sessions/s1/hub/kb/3/documents/5/refresh")
+        assert r.status_code == 200 and r.json() == {"status": "unchanged"}
+
+
 def test_hub_errors_pass_through_with_detail(hub) -> None:
     hub["handler"] = lambda req: httpx.Response(
         409, json={"detail": "只能安装已上架的知识库"}
