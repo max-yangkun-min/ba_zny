@@ -1,4 +1,4 @@
-import { apiFetch, getClient } from "./client"
+import { apiFetch } from "./client"
 
 export interface ProdSolution {
   id: string

@@ -13,7 +13,6 @@ export function RoamPage() {
     return state?.running === true ? false : 3000
   } })
   const start = useMutation({ mutationFn: () => apiFetch(`/api/daemon/instances/${daemonId}/roam/${status.data?.installed ? "start" : "install"}`, { method: "POST" }), onSuccess: () => void status.refetch() })
-  const errorText = status.error instanceof Error ? status.error.message : ""
   const roamState = (status.data?.data && typeof status.data.data === "object" ? status.data.data : status.data) as Record<string, unknown> | undefined
   const installed = roamState?.installed === true
   const running = roamState?.running === true

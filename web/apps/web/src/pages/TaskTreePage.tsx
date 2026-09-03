@@ -865,7 +865,7 @@ function TaskTreeInner({
         </header>
       )}
       <div ref={flowWrapperRef} className={`tree-flow min-h-0 flex-1${animOn ? " tree-flow-anim" : ""}`}>
-        <style>{`.tree-flow .react-flow__node:hover { z-index: 1000 !important; } .tree-flow .react-flow__node { overflow: visible !important; }`}</style>
+        <style>{".tree-flow .react-flow__node:hover { z-index: 1000 !important; } .tree-flow .react-flow__node { overflow: visible !important; }"}</style>
         {/*
           整体入场：展开某节点时，其后代作为一组从该节点的连接点长出来——每个后代内容层
           以 (--dx,--dy) 起步（都指向同一连接点），淡入 + 缩放 + 平移回到各自槽位，
