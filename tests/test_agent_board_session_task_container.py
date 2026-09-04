@@ -401,3 +401,26 @@ def test_probe_does_not_create_a_board(tmp_path: Path) -> None:
         ).json()["id"]
         == created.json()["id"]
     )
+
+
+def test_container_refuses_new_members(tmp_path: Path) -> None:
+    """容器借的是这个对话自己的工作区，放人进来等于把私人对话暴露出去。
+
+    成员位是跨用户隔离的门禁——文件、Git、任务历史、会话历史、导出、Socket.IO 全
+    按它放行，所以不能从这个入口绕过去。
+    """
+    client = _make_client(tmp_path)
+    _new_session("chat-15")
+    container = client.get(
+        "/api/agent-board/sessions/chat-15/task-container", headers=_auth()
+    ).json()
+
+    response = client.post(
+        f"/api/agent-board/projects/{container['id']}/members",
+        headers=_auth(),
+        json={"user_id": "u2"},
+    )
+
+    assert response.status_code == 400
+    assert "不能添加成员" in response.json()["detail"]
+    assert [m.user_id for m in get_agent_board_store().list_members(container["id"])] == ["u1"]

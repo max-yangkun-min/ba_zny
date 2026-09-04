@@ -120,7 +120,15 @@ func newKanbanCreateCmd() *cobra.Command {
 		Short: "创建看板卡片",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := resolveProjectID(projectID)
+			// 对话自己的看板只有主人一个成员，服务端对它的"指派给人"一律 400。
+			// 与其把请求发出去等一个必然的失败，不如在这里说清楚。
+			if usesImplicitBoard(projectID) && cmd.Flags().Changed("human") {
+				return client.NewInputError(
+					"当前对话的任务看板只能派给智能体；要指派给人请用 --project-id 指定一个项目看板",
+				)
+			}
+			// 只有真的要建卡片时才允许顺带把看板建出来。
+			projectID, err := resolveBoardID(projectID, true)
 			if err != nil {
 				return err
 			}

@@ -970,6 +970,7 @@ export function RightPanel({
       // 写回 URL 的 right_panel，刷新和分享都回到同一个页签。
       onManualTabChange?.(next)
       if (next === "board") {
+        clearRightPanelTabUnread("vibe-board")
         // 看板由 storeTab 决定选中态（同浏览器/镜像那几个），否则 activePlainTab
         // 会被 filePreviewMode 拉回预览。
         // store 里统一用 vibe-board（`knownTabs` 里的那个名字），普通对话页签
@@ -1107,6 +1108,9 @@ export function RightPanel({
             ...(unreadTabs.includes("browser") ? (["browser"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("app-mirror") ? (["app-mirror"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("elite-design") ? (["elite-design"] as FileAreaTab[]) : []),
+            // 自动跳转关掉时，看板事件把 vibe-board 标成未读；普通对话这套页签栏
+            // 用的是 board 这个名字，不映射的话这个红点永远出不来、也永远消不掉。
+            ...(unreadTabs.includes("vibe-board") ? (["board"] as FileAreaTab[]) : []),
           ]}
           runningTabs={eliteDesignRunning ? ["elite-design"] : []}
           actions={actions}

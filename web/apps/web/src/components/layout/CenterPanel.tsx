@@ -143,6 +143,7 @@ export function CenterPanel({
           && activeSession?.viewer_role !== "viewer"
           && !activeSession?.is_persistent
         }
+        canCreateBoardTask
         onCommand={(commandId) => {
           if (commandId === "resync") {
             void resync()

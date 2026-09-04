@@ -43,6 +43,8 @@ export interface ChatViewProps extends ChatViewCustomization {
   renderAttachments?: () => ReactNode
   onBeforeSend?: (content: MessageContent) => MessageContent | Promise<MessageContent>
   onCommand?: (commandId: string) => void | Promise<void>
+  /** 宿主是否接住了「创建后台任务」；见 ChatInput 上的说明。 */
+  canCreateBoardTask?: boolean
   canShareSession?: boolean
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
@@ -62,6 +64,7 @@ export function ChatView({
   renderAttachments,
   onBeforeSend,
   onCommand,
+  canCreateBoardTask,
   canShareSession = false,
   onResyncSkills,
   isResyncingSkills = false,
@@ -325,6 +328,7 @@ export function ChatView({
           renderAttachments={renderAttachments}
           onBeforeSend={onBeforeSend}
           onCommand={onCommand}
+          canCreateBoardTask={canCreateBoardTask}
           canShareSession={canShareSession}
           planPanel={
             sessionId && !lite ? (

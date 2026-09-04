@@ -823,7 +823,12 @@ async def add_member(
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     user_id = auth_user.user_id
-    _get_project_or_404(project_id, user_id)  # any member may add (全员平权)
+    project = _get_project_or_404(project_id, user_id)  # any member may add (全员平权)
+    if project.owner_session_id:
+        # 对话的任务容器不是共享项目，它借的是这个对话自己的工作区。放人进来等于
+        # 把一段私人对话的工作区暴露给别人——成员位是跨用户隔离的门禁，不能从这
+        # 里绕过去。要协作就正经建项目。
+        raise HTTPException(400, "对话的任务看板不能添加成员")
     user_db = get_user_db()
     # 解析按花名册来，顺带把没登录过的同事补建成本地用户，所以这个入口不依赖
     # 前端先调过 assignable-users。解析结果是本地 id——请求里给的可能是花名册 id。

@@ -202,19 +202,20 @@ const PROGRESS_STATUS_DISPLAY: Record<ProgressLaneKey, string> = {
   archive: "已归档",
 }
 
-function displayAssigneeName(name: string): string {
-  if (name === "default") return "开发智能体"
-  if (name === "默认智能体") return "开发智能体"
+function displayAssigneeName(name: string, neutral = false): string {
+  // 「开发智能体」是软件工厂的说法。合同审阅、公文撰写这些对话里派出去的是同一个
+  // 智能体，叫它"开发"会让人以为选错了东西。
+  if (name === "default" || name === "默认智能体") return neutral ? "智能体" : "开发智能体"
   return name
 }
 
 // 卡片上展示 assignee：用户任务优先显示 display_name（可中文），否则回退到
 // assignee_name(username)；智能体任务走 displayAssigneeName 的角色名映射。
-function taskAssigneeLabel(task: AgentBoardBoardTask): string {
+function taskAssigneeLabel(task: AgentBoardBoardTask, neutral = false): string {
   if (task.assignee_type === "user" && task.assignee_display_name?.trim()) {
     return task.assignee_display_name.trim()
   }
-  return displayAssigneeName(task.assignee_name)
+  return displayAssigneeName(task.assignee_name, neutral)
 }
 
 // 卡片标题优先展示智能体意图（session:updated 推送 + 列表接口的 session_intent），
@@ -253,19 +254,31 @@ function displayTaskText(text: string) {
     .replace(/\bapp-dev\/default\b/g, "默认开发智能体")
 }
 
-function EmptyTaskGuidance({ compact = false }: { compact?: boolean }) {
+function EmptyTaskGuidance({
+  compact = false,
+  neutral = false,
+}: {
+  compact?: boolean
+  // 普通对话不是软件项目，"看板开发""提交变更"这些引导在合同审阅、公文撰写里
+  // 是无关指令。
+  neutral?: boolean
+}) {
   return (
     <div
       className={`rounded-[8px] border border-dashed border-border bg-muted px-4 text-left text-[13px] leading-6 text-foreground ${
         compact ? "py-7" : "py-5"
       }`}
     >
-      <div className="text-[15px] font-semibold text-foreground">当前没有看板任务</div>
+      <div className="text-[15px] font-semibold text-foreground">当前没有后台任务</div>
       <div className="mt-2">
-        可以在对话里告诉智能体进行看板开发，智能体会根据项目需求拆分任务并在这里跟踪进度。
+        {neutral
+          ? "可以把能独立做完的事交给后台智能体，进度会显示在这里，你继续聊别的。"
+          : "可以在对话里告诉智能体进行看板开发，智能体会根据项目需求拆分任务并在这里跟踪进度。"}
       </div>
       <div className="mt-3 rounded-[8px] border border-border bg-[hsl(var(--card)/0.7)] px-3 py-2.5 text-[13px] font-medium leading-6 text-foreground">
-        示例：请根据当前项目需求进行看板开发，先拆分任务，再安排智能体并行实现、修复问题并提交变更。
+        {neutral
+          ? "示例：把这份合同的付款条款逐条核对一遍，产出一份要点清单，做完告诉我。"
+          : "示例：请根据当前项目需求进行看板开发，先拆分任务，再安排智能体并行实现、修复问题并提交变更。"}
       </div>
     </div>
   )
@@ -828,12 +841,12 @@ export function AgentBoardPanel({
       })),
       ...agentConfigs.map((item) => ({
         id: `agent:${item.id}`,
-        name: displayAssigneeName(item.alias),
+        name: displayAssigneeName(item.alias, isConversationBoard),
         type: "agent" as const,
         agentConfigId: item.id,
       })),
     ],
-    [agentConfigs, projectMembers],
+    [agentConfigs, projectMembers, isConversationBoard],
   )
   const selectedAssigneeOption = useMemo(() => {
     if (assigneeType === "agent" && typeof selectedAgentId === "number") {
@@ -1104,8 +1117,19 @@ export function AgentBoardPanel({
     hydrateEditForm(task)
   }, [externalDialogTaskId, tasks, dialogState, hydrateEditForm])
   useEffect(() => {
-    if (externalCreate && !dialogState) openCreateDialog("todo")
-  }, [externalCreate, dialogState, openCreateDialog])
+    if (!externalCreate || dialogState) return
+    // 等花名册到位再开表单。容器的默认负责人来自它自己的 default 配置，配置还没
+    // 到就开，selectedAgentId 会存成空字符串，而弹层已经开着不会再 reset，用户
+    // 只能自己去下拉里选那个唯一选项才能提交。
+    if (isConversationBoard && assigneeOptions.every((item) => item.type !== "agent")) return
+    openCreateDialog("todo")
+  }, [
+    assigneeOptions,
+    externalCreate,
+    dialogState,
+    isConversationBoard,
+    openCreateDialog,
+  ])
 
   const closeTaskDetail = useCallback(() => {
     setDialogState(null)
@@ -1257,7 +1281,10 @@ export function AgentBoardPanel({
   const activeScopeLabel = activeTaskCurrent ? taskScopeLabel(activeTaskCurrent) : ""
   const activeAssigneeName = assigneeType === "user"
     ? (selectedAssigneeOption?.label || selectedHuman || "未分配")
-    : displayAssigneeName(selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "开发智能体")
+    : displayAssigneeName(
+        selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "default",
+        isConversationBoard,
+      )
   const activeStatus = assigneeType === "user" ? "todo" : statusInput
   const activeAgentTaskLocked =
     dialogState?.mode === "edit" &&
@@ -1275,9 +1302,14 @@ export function AgentBoardPanel({
     ...column,
     items: mineActive
       ? column.items.filter((item) => item.assignee_user_id === currentUserId)
-      : currentSessionId
-        ? column.items.filter((item) => item.origin_session_id === currentSessionId)
-        : column.items,
+      : // 对话自己的看板整块就属于这个对话，不再按来源会话过滤：任务派出去的
+        // 任务，origin 是那个子任务会话而不是对话本身，按来源筛会把它藏起来，
+        // 而容器又没有「全部任务」可去，用户就再也看不到那条嵌套任务了。
+        isConversationBoard
+        ? column.items
+        : currentSessionId
+          ? column.items.filter((item) => item.origin_session_id === currentSessionId)
+          : column.items,
   }))
   const compactTasks = compactColumns
     .filter((column) => compactStatusFilter === null || column.key === compactStatusFilter)
@@ -1378,7 +1410,7 @@ export function AgentBoardPanel({
           <div className="min-h-0 flex-1 overflow-auto p-3">
             {compactTasks.length === 0 ? (
               compactStatusFilter === null ? (
-                <EmptyTaskGuidance compact />
+                <EmptyTaskGuidance compact neutral={isConversationBoard} />
               ) : (
                 // 筛出来是空的，不能拿"还没有任务"的引导糊弄——这里有任务，只是不在
                 // 这个状态下。
@@ -1421,9 +1453,9 @@ export function AgentBoardPanel({
                       </div>
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <AssigneeAvatar name={taskAssigneeLabel(item) || "未"} type={item.assignee_type} />
+                          <AssigneeAvatar name={taskAssigneeLabel(item, isConversationBoard) || "未"} type={item.assignee_type} />
                           <span className="max-w-[120px] truncate text-[11px] text-[hsl(var(--muted-foreground))]">
-                            {taskAssigneeLabel(item) || "未分配"}
+                            {taskAssigneeLabel(item, isConversationBoard) || "未分配"}
                           </span>
                         </div>
                         {runtime ? (
@@ -1677,9 +1709,9 @@ export function AgentBoardPanel({
                           </td>
                           <td className="border-b border-[hsl(var(--border))] px-3 py-3.5 align-top">
                             <div className="flex min-w-0 items-center gap-2">
-                              <AssigneeAvatar name={taskAssigneeLabel(item) || "未"} type={item.assignee_type} />
+                              <AssigneeAvatar name={taskAssigneeLabel(item, isConversationBoard) || "未"} type={item.assignee_type} />
                               <span className="truncate text-[12px] text-[hsl(var(--muted-foreground))]">
-                                {taskAssigneeLabel(item) || "未分配"}
+                                {taskAssigneeLabel(item, isConversationBoard) || "未分配"}
                               </span>
                             </div>
                           </td>
@@ -1801,9 +1833,9 @@ export function AgentBoardPanel({
                           </span>
                         </div>
                         <div className="mt-2.5 flex items-center gap-1.5">
-                          <AssigneeAvatar name={taskAssigneeLabel(item) || "未"} type={item.assignee_type} />
+                          <AssigneeAvatar name={taskAssigneeLabel(item, isConversationBoard) || "未"} type={item.assignee_type} />
                           <span className="min-w-0 truncate text-[11.5px] text-[hsl(var(--muted-foreground))]">
-                            {taskAssigneeLabel(item) || "未分配"}
+                            {taskAssigneeLabel(item, isConversationBoard) || "未分配"}
                           </span>
                         </div>
                         {runtime ? (

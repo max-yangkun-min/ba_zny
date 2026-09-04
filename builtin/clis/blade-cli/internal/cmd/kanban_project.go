@@ -46,6 +46,13 @@ func newKanbanProjectCmd() *cobra.Command {
 // A conversation inside a project resolves to that project; a plain chat gets
 // its own board, created on first use.
 func resolveProjectID(projectID string) (string, error) {
+	return resolveBoardID(projectID, false)
+}
+
+// resolveBoardID 的 create 只在真的要建卡片时为 true。读命令（list/get/update/stop）
+// 不能顺手把看板建出来——`blade kanban list` 一跑就留下一块空看板，界面那个只读探
+// 测随后就会显示出任务页签，而这个对话其实一个任务都没派过。
+func resolveBoardID(projectID string, create bool) (string, error) {
 	if strings.TrimSpace(projectID) != "" {
 		return requireProjectID(projectID)
 	}
@@ -57,11 +64,20 @@ func resolveProjectID(projectID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	query := map[string]string{}
+	if !create {
+		query["create"] = "false"
+	}
 	var project kanbanProject
-	if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/task-container", nil, &project); err != nil {
+	if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/task-container", query, &project); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%d", project.ID), nil
+}
+
+// usesImplicitBoard 表示这条命令落在对话自己的看板上（没给 --project-id）。
+func usesImplicitBoard(projectID string) bool {
+	return strings.TrimSpace(projectID) == ""
 }
 
 func newKanbanProjectMembersCmd() *cobra.Command {
