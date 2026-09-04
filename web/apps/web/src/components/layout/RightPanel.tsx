@@ -496,6 +496,10 @@ export function RightPanel({
     queryFn: () => fetchAppDevBoardProject(activeSessionId!),
     enabled: Boolean(activeSessionId && appDevBoardTabId),
     staleTime: 60_000,
+    // 还没有看板时要接着探：智能体是在对话进行中用 `blade kanban` 建的第一张卡，
+    // 那一刻前端还没订阅这块看板，没有任何东西会让这个 key 失效；全局 query
+    // client 又关了 focus refetch，光靠 staleTime 不会再发请求，页签就一直不出现。
+    refetchInterval: (query) => (query.state.data ? false : 15_000),
   })
 
   // 浏览器镜像是否对本会话可用：探测 /browser/health。

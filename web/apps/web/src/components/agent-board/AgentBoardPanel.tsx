@@ -42,6 +42,8 @@ interface AgentBoardProjectBoardProject {
   name: string
   description: string
   workspace_path: string
+  /** 非空表示这是某个对话自己的任务看板：只有主人一个成员，只能派给智能体。 */
+  owner_session_id?: string | null
 }
 
 interface AgentBoardAgentConfig {
@@ -322,20 +324,26 @@ const CARD_BORDER_CLASS: Record<ProgressLaneKey, string> = {
   archive: "border-border bg-muted text-[hsl(var(--swf-disabled-foreground))]",
 }
 
+// 这三个读取必须走 apiFetchResponse（BladeClient 带 bearer token）。原来的裸 fetch
+// 只靠浏览器 cookie，token 用户和 cookie 用户不是同一个人时后端按错的 user_id 处理
+// 返回 403/404，而这里又把非 2xx 一律吞成空数组——用户看到的是一块空看板，没有任何
+// 报错。
 async function fetchAgentConfigs(projectId: string): Promise<AgentBoardAgentConfig[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/agent-configs`)
   if (!resp.ok) return []
   return resp.json()
 }
 
 async function fetchBoardTasks(projectId: string): Promise<AgentBoardBoardTask[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks`)
   if (!resp.ok) return []
   return resp.json()
 }
 
 async function fetchTaskEvents(projectId: string, taskId: number): Promise<AgentBoardTaskEvent[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks/${taskId}/events`)
+  const resp = await apiFetchResponse(
+    `${API}/projects/${projectId}/board-tasks/${taskId}/events`,
+  )
   if (!resp.ok) return []
   return resp.json()
 }
@@ -649,7 +657,11 @@ export function AgentBoardPanel({
   const [dialogState, setDialogState] = useState<TaskDialogState | null>(null)
   const [titleInput, setTitleInput] = useState("")
   const [descriptionInput, setDescriptionInput] = useState("")
-  const [assigneeType, setAssigneeType] = useState<AssigneeType>("user")
+  // 对话自己的看板只有主人一个成员，服务端直接拒绝指派给人（400）。这里不能还
+  // 摆着一套走不通的成员选择——默认就是智能体，成员那一组也不列出来。
+  const isConversationBoard = Boolean(project?.owner_session_id)
+  const defaultAssigneeType: AssigneeType = isConversationBoard ? "agent" : "user"
+  const [assigneeType, setAssigneeType] = useState<AssigneeType>(defaultAssigneeType)
   const [selectedHuman, setSelectedHuman] = useState("")
   const [selectedAgentId, setSelectedAgentId] = useState<number | "">("")
   const [statusInput, setStatusInput] = useState<ProgressLaneKey>("todo")
@@ -991,16 +1003,20 @@ export function AgentBoardPanel({
   const resetDialogForm = useCallback(() => {
     setTitleInput("")
     setDescriptionInput("")
-    setAssigneeType("user")
+    setAssigneeType(defaultAssigneeType)
     setSelectedHuman("")
-    setSelectedAgentId("")
+    setSelectedAgentId(
+      isConversationBoard
+        ? (assigneeOptions.find((item) => item.type === "agent")?.agentConfigId ?? "")
+        : "",
+    )
     setStatusInput("todo")
     setAssigneeMenuOpen(false)
     setActionError("")
     setTitleError(false)
     setAssigneeError(false)
     setCommentInput("")
-  }, [])
+  }, [assigneeOptions, defaultAssigneeType, isConversationBoard])
 
   const openCreateDialog = useCallback(
     (lane: ProgressLaneKey) => {
@@ -2057,8 +2073,10 @@ export function AgentBoardPanel({
                       </button>
                     </PopoverTrigger>
                     <PopoverContent align="start" className="max-h-[320px] w-64 overflow-y-auto p-1">
-                      <div className="px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">成员</div>
-                      {assigneeOptions
+                      {isConversationBoard ? null : (
+                        <div className="px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">成员</div>
+                      )}
+                      {(isConversationBoard ? [] : assigneeOptions)
                         .filter((item) => item.type === "user")
                         .map((option) => (
                           <button
