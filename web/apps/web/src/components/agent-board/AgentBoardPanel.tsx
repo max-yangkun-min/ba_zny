@@ -1855,15 +1855,17 @@ export function AgentBoardPanel({
                             {item.session_id || (item.assignee_type === "agent" ? "智能体任务准备中" : "待人工处理")}
                           </span>
                           {item.session_id ? (
-                            <Link
+                            <a
                               href={getTaskConversationUrl(item, projectId, isConversationBoard)!}
+                              target="_blank"
+                              rel="noreferrer"
                               className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
                               onClick={(event) => event.stopPropagation()}
                               title="这是任务卡片上的后台对话，会在对话页中展示"
                             >
                               <ArrowUpRight size={10} />
                               <span>卡片后台对话</span>
-                            </Link>
+                            </a>
                           ) : startingTaskId === item.id ? (
                             <span className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
                               <Loader2 size={12} className="animate-spin" />
@@ -2095,15 +2097,17 @@ export function AgentBoardPanel({
                         ) : null}
                         <div className="mt-3 flex flex-wrap gap-2">
                           {activeTaskConversationUrl ? (
-                            <Link
+                            <a
                               href={activeTaskConversationUrl}
+                              target="_blank"
+                              rel="noreferrer"
                               onClick={dismissDialogForConversation}
                               className="inline-flex items-center gap-1.5 rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-card px-3 py-1.5 text-xs font-medium text-[hsl(var(--swf-success))]"
                               title="这是任务卡片上的后台对话，会在对话页中展示"
                             >
                               <ArrowUpRight size={12} />
                               卡片后台对话
-                            </Link>
+                            </a>
                           ) : null}
                         </div>
                       </div>

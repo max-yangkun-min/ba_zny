@@ -658,7 +658,11 @@ function ChatPanel({
     if (!urlSessionId || !sessionsQuery.data || !projectId) return
     const requested = sessionsQuery.data.find((session) => session.session_id === urlSessionId)
     if (!requested || requested.session_type !== "agent_board_task" || requested.is_headless !== true) return
-    navigate(`/chat/${encodeURIComponent(urlSessionId)}`, { replace: true })
+    const target = `/chat/${encodeURIComponent(urlSessionId)}`
+    // 这是从项目地址误进入的后台会话：优先在新标签页打开，项目页仍保留在原窗口。
+    // 若浏览器拦截了非用户手势触发的新窗口，则在当前页打开作为可靠兜底。
+    const opened = window.open(target, "_blank", "noopener,noreferrer")
+    if (!opened) navigate(target, { replace: true })
   }, [navigate, projectId, sessionsQuery.data, urlSessionId])
   const boardTasksQuery = useQuery({
     queryKey: ["agent-board", "board-tasks", projectId],
