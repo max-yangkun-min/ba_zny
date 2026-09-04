@@ -199,6 +199,7 @@ export function HomeSessionItem({
               />
             ) : null}
             <span
+              title={label}
               className={`min-w-0 flex-1 truncate font-medium leading-snug ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
             >
               <HighlightedText text={label} query={highlightQuery} />
@@ -218,8 +219,11 @@ export function HomeSessionItem({
               </span>
             ) : null}
           </div>
+          {/* 置顶/重命名/删除三个图标比标题占的空间大，侧栏拖到很窄时会把标题整个
+              盖住——跟 UnifiedSidebar 的导航项用同一个 @container 阈值，宽度不够
+              就不显示这一排，把空间还给标题文字。 */}
           <div
-            className="hover-row-actions gap-0.5 rounded-md"
+            className="hover-row-actions @max-[220px]:hidden gap-0.5 rounded-md"
             data-visible={pinning || deleteOpen ? "true" : undefined}
           >
             <button
