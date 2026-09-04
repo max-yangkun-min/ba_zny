@@ -785,6 +785,38 @@ async def stop_task_run(
     return current
 
 
+async def stop_session_container_runs(
+    container_id: int,
+    owner_session_id: str,
+) -> int:
+    """Stop agent runs still executing on a conversation's private board.
+
+    Called when that conversation is deleted. The task rows stay — they are the
+    record of what was asked for — but nothing should keep running against a
+    workspace whose owner is gone, least of all when the user also asked for the
+    working folder to be deleted.
+    """
+    store = get_agent_board_store()
+    stopped = 0
+    for task in store.list_tasks(container_id):
+        if task.assignee_type != "agent":
+            continue
+        run = store.get_active_task_run(task.id, container_id)
+        if run is None or run.state.is_terminal:
+            continue
+        try:
+            await stop_task_run(task, requester_session_id=owner_session_id)
+        except Exception:
+            logger.exception(
+                "[agent-board] failed to stop task=%d on deleted conversation %s",
+                task.id,
+                owner_session_id,
+            )
+            continue
+        stopped += 1
+    return stopped
+
+
 def request_task_session_stop(session_id: str) -> bool:
     """Fence a board run before its linked chat is cancelled.
 

@@ -1942,6 +1942,18 @@ async def delete_session(
                     "默认工作文件夹不是可直接删除的普通文件夹",
                 )
     workspace_deleted = False
+    # 这个对话如果有自己的任务看板，先把还在跑的智能体任务停掉。任务记录保留，
+    # 但不能让它继续往一个主人已经没了、甚至马上要被删掉的工作目录里写。
+    board_store = get_agent_board_store_optional()
+    container = (
+        board_store.get_by_owner_session(session_id)
+        if board_store is not None
+        else None
+    )
+    if container is not None:
+        from ._agent_board_task_runs import stop_session_container_runs
+
+        await stop_session_container_runs(container.id, session_id)
     # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
     get_runtime_env_store().clear(session_id)
     # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清

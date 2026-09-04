@@ -20,6 +20,8 @@ from ..db_models import AgentBoardProjectMember as AgentBoardProjectMemberRow
 from ..db_models import AgentBoardProjectRuntime as AgentBoardProjectRuntimeRow
 from ..db_models import AgentBoardSession as AgentBoardSessionRow
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
+from ..db_models import AgentBoardTaskEvent as AgentBoardTaskEventRow
+from ..db_models import AgentBoardTaskRun as AgentBoardTaskRunRow
 from ..db_models import AppDevPortLeaseRow
 from ..db_models import Base
 from ..db_models import SessionRuntimeRow
@@ -466,6 +468,96 @@ class AgentBoardStore(
                     )
                     break
             return container
+
+    def sync_session_container(
+        self,
+        container_id: int,
+        *,
+        workspace_path: str,
+        runtime_type: str,
+        daemon_id: str | None,
+    ) -> AgentBoardProject | None:
+        """Follow the owning conversation when it moves or rebinds.
+
+        A plain chat can still switch its own working directory (``cd``), and
+        the container is only a holder for that conversation's tasks — so the
+        next task must run where the user is now, not where the container was
+        created.
+        """
+        current = self.get(container_id)
+        if current is None or not current.owner_session_id:
+            return current
+        binding = self.get_runtime(container_id)
+        workspace_moved = current.workspace_path != workspace_path
+        runtime_rebound = binding is None or (
+            binding.runtime_type,
+            binding.daemon_id,
+        ) != (runtime_type, daemon_id)
+        if not workspace_moved and not runtime_rebound:
+            return current
+        now = _now_iso()
+        with self._lock, self._sessionmaker() as s:
+            if workspace_moved:
+                s.execute(
+                    sa.update(AgentBoardProjectRow)
+                    .where(AgentBoardProjectRow.id == container_id)
+                    .values(workspace_path=workspace_path, updated_at=now)
+                )
+            if runtime_rebound:
+                s.execute(
+                    sa.update(AgentBoardProjectRuntimeRow)
+                    .where(AgentBoardProjectRuntimeRow.project_id == container_id)
+                    .values(
+                        runtime_type=runtime_type,
+                        daemon_id=daemon_id,
+                        bound_at=now,
+                    )
+                )
+            s.commit()
+        return self.get(container_id)
+
+    def merge_session_container_into(
+        self,
+        target_project_id: int,
+        session_id: str,
+    ) -> int:
+        """Move a conversation's container tasks onto the project it became.
+
+        Saving a conversation as a project changes which board that
+        conversation resolves to, so leaving the tasks behind would hide work
+        the user already delegated — reachable only by an id nobody wrote down.
+        The now-empty container row goes away with them.
+        """
+        with self._lock, self._sessionmaker() as s:
+            container_id = s.execute(
+                sa.select(AgentBoardProjectRow.id).where(
+                    AgentBoardProjectRow.owner_session_id == session_id
+                )
+            ).scalar_one_or_none()
+            if container_id is None or container_id == target_project_id:
+                s.commit()
+                return 0
+            moved = s.execute(
+                sa.update(AgentBoardTaskRow)
+                .where(AgentBoardTaskRow.project_id == container_id)
+                .values(project_id=target_project_id)
+            ).rowcount
+            for row in (AgentBoardTaskRunRow, AgentBoardTaskEventRow):
+                s.execute(
+                    sa.update(row)
+                    .where(row.project_id == container_id)
+                    .values(project_id=target_project_id)
+                )
+            # 任务已经改挂新项目，这里删掉的只剩容器自己的成员、运行时绑定和
+            # 智能体配置（都是 CASCADE）。任务上的 agent_config_id 是 SET NULL，
+            # 卡片自带 solution_id / biz_role_id，不受影响。
+            s.execute(
+                sa.delete(AgentBoardProjectRow).where(
+                    AgentBoardProjectRow.id == container_id
+                )
+            )
+            s.commit()
+        return int(moved or 0)
 
     def get_by_owner_session(self, session_id: str) -> AgentBoardProject | None:
         """Return the task container this session owns, if it has one.

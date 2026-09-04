@@ -933,10 +933,7 @@ async def get_session_task_container(
         raise HTTPException(403, "无权访问该会话的任务")
 
     existing = store.get_by_owner_session(session_id)
-    if existing is not None:
-        return asdict(existing)
-
-    if (session.solution_id or "").strip() == APP_DEV_SOLUTION_ID:
+    if existing is None and (session.solution_id or "").strip() == APP_DEV_SOLUTION_ID:
         # 软件工厂的对话必须先有真正的项目（工作区保存、Git、发布都挂在项目上）。
         # 给它建一个私有容器会绕过那条流程，所以这里维持原来的 404。
         raise HTTPException(404, "当前会话尚未创建项目")
@@ -944,6 +941,18 @@ async def get_session_task_container(
     runtime = await session_runtime(session_id, user_id)
     workspace_path = engine.session_manager.workspace_display_path(session_id)
     _reject_platform_state_workspace(runtime, workspace_path)
+    if existing is not None:
+        # 对话可以自己换工作目录（cd），容器只是它任务的容身之处，必须跟着走；
+        # 否则之后派的任务会悄悄跑在换目录之前的那个文件夹里。
+        return asdict(
+            store.sync_session_container(
+                existing.id,
+                workspace_path=workspace_path,
+                runtime_type=runtime.runtime_type,
+                daemon_id=runtime.daemon_id,
+            )
+            or existing
+        )
     container = store.get_or_create_session_container(
         session_id,
         user_id=user_id,
@@ -1343,6 +1352,11 @@ async def create_project_from_session(
     store = get_agent_board_store()
     if store.get_by_session(req.session_id) is not None:
         raise HTTPException(409, "当前会话已经属于项目")
+    # 对话自己的任务会一起并进新项目（见下面的 merge），所以不能有任务正在跑：
+    # 它的 worktree 挂在旧看板号下面，改挂之后那条路径就对不上了。
+    container = store.get_by_owner_session(req.session_id)
+    if container is not None and _has_running_board_task(container.id):
+        raise HTTPException(409, "还有任务正在执行，等它结束或停止后再保存为项目")
 
     runtime = await session_runtime(req.session_id, user_id)
     from_path = manager.workspace_display_path(req.session_id)
@@ -1449,6 +1463,9 @@ async def create_project_from_session(
             solution_id=session.solution_id or "",
             biz_role_id=session.biz_role_id or "",
         )
+        # 对话已经是项目了，看板身份跟着变。把容器里的任务并过来，否则用户之前
+        # 派出去的任务会留在一个再也访问不到的看板上。
+        store.merge_session_container_into(project.id, req.session_id)
         store.clear_pending_members(req.session_id)
         manager.clear_standalone_workspace_path(req.session_id)
         change = _workspace_change_entry(
@@ -2027,6 +2044,17 @@ def _is_session_running(session_id: str) -> bool:
         return True
     session = get_engine().session_manager.index.get(session_id)
     return bool(session and session.status.value in {"running", "streaming"})
+
+
+def _has_running_board_task(project_id: int) -> bool:
+    store = get_agent_board_store()
+    for task in store.list_tasks(project_id):
+        if task.assignee_type != "agent":
+            continue
+        run = store.get_active_task_run(task.id, project_id)
+        if run is not None and not run.state.is_terminal:
+            return True
+    return False
 
 
 def _session_owns_board(session_id: str, project_id: int) -> bool:

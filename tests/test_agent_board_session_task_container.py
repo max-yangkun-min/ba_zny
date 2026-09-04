@@ -155,3 +155,92 @@ def test_container_board_lists_its_tasks(tmp_path: Path) -> None:
     )
     assert tasks.status_code == 200
     assert [t["title"] for t in tasks.json()] == ["核对付款条款"]
+
+
+def test_container_follows_the_conversation_when_it_changes_directory(
+    tmp_path: Path,
+) -> None:
+    """对话可以自己 cd，容器必须跟着走。
+
+    否则之后派的任务会悄悄跑在换目录之前的那个文件夹里——用户看不到任何报错，
+    只会觉得任务"什么都没做"。
+    """
+    client = _make_client(tmp_path)
+    _new_session("chat-7")
+
+    before = client.get(
+        "/api/agent-board/sessions/chat-7/task-container", headers=_auth()
+    ).json()
+
+    get_engine().session_manager.index.update_workspace_path(
+        "chat-7", "/root/合同审阅-二季度"
+    )
+
+    after = client.get(
+        "/api/agent-board/sessions/chat-7/task-container", headers=_auth()
+    )
+    assert after.status_code == 200
+    assert after.json()["id"] == before["id"]
+    assert after.json()["workspace_path"] == "/root/合同审阅-二季度"
+
+
+def test_deleting_the_conversation_keeps_its_tasks(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    _new_session("chat-8")
+    container = client.get(
+        "/api/agent-board/sessions/chat-8/task-container", headers=_auth()
+    ).json()
+    store = get_agent_board_store()
+    store.create_task(
+        container["id"],
+        title="核对付款条款",
+        description="",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="agent",
+        assignee_name="default",
+        origin_session_id="chat-8",
+    )
+
+    deleted = client.delete("/api/sessions/chat-8", headers=_auth())
+    assert deleted.status_code == 200
+
+    assert store.get_by_owner_session("chat-8") is not None
+    assert [t.title for t in store.list_tasks(container["id"])] == ["核对付款条款"]
+
+
+def test_saving_the_conversation_as_a_project_brings_its_tasks_along(
+    tmp_path: Path,
+) -> None:
+    """存成项目后看板身份会变，任务必须跟着并过去。
+
+    否则用户之前派出去的任务会留在一个再也访问不到的看板上。
+    """
+    client = _make_client(tmp_path)
+    _new_session("chat-9")
+    container = client.get(
+        "/api/agent-board/sessions/chat-9/task-container", headers=_auth()
+    ).json()
+    store = get_agent_board_store()
+    task = store.create_task(
+        container["id"],
+        title="核对付款条款",
+        description="",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="agent",
+        assignee_name="default",
+        origin_session_id="chat-9",
+    )
+    project = store.create(
+        user_id="u1",
+        name="合同审阅",
+        description="",
+        workspace_path="/root/合同审阅",
+        create_mode="local",
+    )
+
+    moved = store.merge_session_container_into(project.id, "chat-9")
+
+    assert moved == 1
+    assert store.get_by_owner_session("chat-9") is None
+    assert store.get(container["id"]) is None
+    assert [t.id for t in store.list_tasks(project.id)] == [task.id]
