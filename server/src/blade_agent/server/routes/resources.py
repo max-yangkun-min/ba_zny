@@ -32,6 +32,19 @@ async def list_session_workflows(session_id: str, auth: AuthenticatedUser = Depe
     return {"workflows": resources.list_workflows(session_id), "sync_version": resources.sync.version(session_id)}
 
 
+@router.get("/api/sessions/{session_id}/plugins")
+async def list_session_plugins(session_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    resources = engine.resources
+    resources.sync.ensure(session_id)
+    return {
+        "plugins": [{"name": item.name, "status": item.status, "reason": item.reason}
+                    for item in resources.store_for(session_id).plugin_statuses()],
+        "sync_version": resources.sync.version(session_id),
+    }
+
+
 class AgentRunRequest(BaseModel):
     # prompt 来自已安装工作流的编译产物(外部内容):必须封顶,否则一个坏包能让
     # 服务端缓冲接近代理体限的请求再灌进子智能体上下文

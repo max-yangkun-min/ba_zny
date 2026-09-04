@@ -23,6 +23,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from jsonschema import Draft202012Validator, FormatChecker
+
 from .fetch import PackageError, extract_package, read_manifest_bytes
 from .limits import LIMITS
 
@@ -50,6 +52,13 @@ class Installed:
     path: Path
 
 
+@dataclass(frozen=True, slots=True)
+class PluginStatus:
+    name: str
+    status: str
+    reason: str | None = None
+
+
 class ResourceStore:
     """``root`` 挂载进沙盒(包内容必须对沙盒可见);``meta_root`` 是 host 侧独立目录,
     **绝不挂载**——digest/source/属主/事务哨兵这些生命周期账本若放进可写树,
@@ -69,6 +78,9 @@ class ResourceStore:
 
     def _txn_path(self, plugin: str) -> Path:
         return self.meta_root / "skills" / f"{plugin}.txn"
+
+    def _plugin_status_path(self, plugin: str) -> Path:
+        return self.meta_root / "plugins" / f"{_safe_segment(plugin, what='插件名')}.status.json"
 
     # ------------------------------------------------------------ 查询
 
@@ -117,6 +129,44 @@ class ResourceStore:
         except (OSError, ValueError, RecursionError):
             pass
         return {}
+
+    def plugin_statuses(self) -> list[PluginStatus]:
+        base = self.meta_root / "plugins"
+        if not base.is_dir():
+            return []
+        out = []
+        for path in sorted(base.glob("*.status.json")):
+            try:
+                data = json.loads(path.read_text("utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("name"), str):
+                    out.append(PluginStatus(data["name"], str(data.get("status") or "invalid"), data.get("reason")))
+            except (OSError, ValueError, RecursionError):
+                pass
+        return out
+
+    def _set_plugin_status(self, name: str, status: str, reason: str | None = None) -> bool:
+        if not _SAFE_SEGMENT_RE.fullmatch(name) or ".." in name:
+            return False
+        path = self._plugin_status_path(name)
+        payload = {"name": name, "status": status, "reason": reason}
+        try:
+            if path.is_file() and json.loads(path.read_text("utf-8")) == payload:
+                return False
+        except (OSError, ValueError, RecursionError):
+            pass
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False), "utf-8")
+        return True
+
+    def set_plugin_status(self, name: str, status: str, reason: str | None = None) -> bool:
+        return self._set_plugin_status(name, status, reason)
+
+    def clear_plugin_status(self, name: str) -> bool:
+        path = self._plugin_status_path(name)
+        if not path.exists():
+            return False
+        path.unlink()
+        return True
 
     def quarantine(self, kind: str, name: str) -> None:
         """内容被篡改:清账本 digest,下轮对账重装干净副本。"""
@@ -175,6 +225,8 @@ class ResourceStore:
             )
         try:
             shutil.copytree(package, tmp, symlinks=False)
+            if kind == "plugins":
+                validate_plugin_manifest(tmp, expected_name=name)
             # 插件投影必须在包目录交换之前完成:投影若失败(如包里同时带
             # skills/mcp-x 目录和名为 x 的 MCP server 导致 mkdir 冲突),
             # 旧版本的包目录和技能投影都还原封不动,下轮对账 digest 不命中会重试;
@@ -184,7 +236,10 @@ class ResourceStore:
             proj_old: Path | None = None
             projected = False
             if kind == "plugins":
-                proj_old = self._project_plugin(name, tmp)
+                try:
+                    proj_old = self._project_plugin(name, tmp)
+                except FileExistsError as exc:
+                    raise PackageError(f"插件投影发生目录冲突: {exc}") from exc
                 projected = True
             try:
                 self._swap_in(tmp, target)
@@ -215,6 +270,9 @@ class ResourceStore:
                 record["sha256"] = hashlib.sha256(hook_file.read_bytes()).hexdigest()
         meta = self._meta_path(kind, name)
         meta.write_text(json.dumps(record), "utf-8")
+        if kind == "plugins":
+            with contextlib.suppress(OSError):
+                self._set_plugin_status(name, "valid")
         return Installed(kind, name, digest, source, target)
 
     def uninstall(self, kind: str, name: str) -> None:
@@ -222,6 +280,9 @@ class ResourceStore:
             self._unproject_plugin(name)
         shutil.rmtree(self.dir(kind, name), ignore_errors=True)
         self._meta_path(kind, name).unlink(missing_ok=True)
+        if kind == "plugins":
+            with contextlib.suppress(OSError):
+                self._set_plugin_status(name, "missing", "插件未安装或已从账号安装集合移除")
         # 账号级缓存一并驱逐:每类只装 12 个,但装了又卸的名字各留 200MiB 缓存
         # 会无界累积;重装同 digest 的代价只是再下载一次
         self.cache_evict(kind, name)
@@ -419,4 +480,23 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
     return out
 
 
-__all__ = ["Installed", "KINDS", "PackageError", "ResourceStore"]
+def validate_plugin_manifest(package: Path, *, expected_name: str | None = None) -> None:
+    raw = read_manifest_bytes(package / "plugin.json", LIMITS.workflow_manifest_bytes)
+    if raw is None:
+        raise PackageError("插件缺少 plugin.json 或文件不可读")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise PackageError(f"plugin.json 不是合法 JSON: {exc}") from exc
+    import importlib.resources as resources
+    schema = json.loads(resources.files(__package__).joinpath("plugin.schema.json").read_text("utf-8"))
+    err = next(Draft202012Validator(schema, format_checker=FormatChecker()).iter_errors(data), None)
+    if err is not None:
+        location = ".".join(str(p) for p in err.path) or "根对象"
+        label = {"additionalProperties": "additional properties", "required": "required property"}.get(err.validator, err.validator)
+        raise PackageError(f"插件 manifest 校验失败({location}): {label}: {err.message}")
+    if expected_name is not None and data.get("name") != expected_name:
+        raise PackageError(f"插件 manifest 校验失败(name): 与 Hub 包名 {expected_name!r} 不一致")
+
+
+__all__ = ["Installed", "KINDS", "PackageError", "PluginStatus", "ResourceStore", "validate_plugin_manifest"]

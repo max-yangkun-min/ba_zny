@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 from .hub import HubClient, HubError, InstalledItem
 from .limits import LIMITS
-from .store import KINDS, PackageError, ResourceStore
+from .store import KINDS, PackageError, ResourceStore, validate_plugin_manifest
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +173,12 @@ class AccountSync:
 
         for kind in KINDS:
             want = by_kind[kind]
+            if kind == "plugins":
+                statuses = {status.name: status for status in store.plugin_statuses()}
+                for status in statuses.values():
+                    if status.name not in want:
+                        with contextlib.suppress(OSError):
+                            changed = store.clear_plugin_status(status.name) or changed
             have = {i.name: i for i in store.list(kind)}
             for name, cur in have.items():
                 if cur.source == "account" and name not in want:
@@ -184,7 +190,23 @@ class AccountSync:
                 if cur is not None and cur.source == "manual":
                     continue  # 手装的不动
                 if cur is not None and cur.digest == item.digest and item.digest:
-                    continue  # 脏通知的补发在 _reconcile 开头统一做(不依赖 Hub 可达)
+                    if kind == "plugins":
+                        try:
+                            validate_plugin_manifest(cur.path, expected_name=name)
+                        except PackageError as exc:
+                            with contextlib.suppress(OSError):
+                                changed = store.set_plugin_status(name, "invalid", str(exc)) or changed
+                        except OSError as exc:
+                            with contextlib.suppress(OSError):
+                                changed = store.set_plugin_status(name, "error", str(exc)) or changed
+                            continue
+                        else:
+                            if name not in statuses or statuses[name].status != "valid":
+                                with contextlib.suppress(OSError):
+                                    changed = store.set_plugin_status(name, "valid") or changed
+                            continue  # 脏通知的补发在 _reconcile 开头统一做(不依赖 Hub 可达)
+                    else:
+                        continue
                 try:
                     package = store.cached(kind, name, item.digest)
                     if package is None:
@@ -198,7 +220,15 @@ class AccountSync:
                     await self._store_io(st, store.install, kind, name, item.digest, package)
                     changed = True
                     await self._notify(session_id, kind, name, "installed", st)
-                except (HubError, PackageError, OSError) as exc:
+                except PackageError as exc:
+                    if kind == "plugins":
+                        with contextlib.suppress(OSError):
+                            changed = store.set_plugin_status(name, "invalid", str(exc)) or changed
+                    logger.warning("资源 %s/%s 安装失败,下轮重试: %s", kind, name, exc)
+                except (HubError, OSError) as exc:
+                    if kind == "plugins":
+                        with contextlib.suppress(OSError):
+                            changed = store.set_plugin_status(name, "error", str(exc)) or changed
                     logger.warning("资源 %s/%s 安装失败,下轮重试: %s", kind, name, exc)
         if changed:
             self.state(session_id).version += 1

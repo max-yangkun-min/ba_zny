@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
 import zipfile
@@ -19,7 +20,7 @@ from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.resources.fetch import PackageError, extract_package
 from blade_agent.host.resources.hooks import SandboxHookExecutor, bounded_payload, discover_hook_files
-from blade_agent.host.resources.hub import InstalledItem
+from blade_agent.host.resources.hub import HubError, InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.resources.store import ResourceStore
 from blade_agent.host.resources.sync import AccountSync
@@ -79,7 +80,7 @@ def _zip(files: dict[str, str]) -> bytes:
 
 
 PLUGIN = {
-    "plugin.json": json.dumps({"name": "demo"}),
+    "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
     "skills/greet/SKILL.md": "---\nname: greet\n---\nhi",
     "mcp.json": json.dumps({"mcpServers": {"time": {"command": "uvx", "args": ["mcp-server-time"]}}}),
 }
@@ -130,6 +131,25 @@ def test_read_manifest_bytes_refuses_symlinks_and_caps(tmp_path: Path):
     assert read_manifest_bytes(tmp_path / "nope.json", 1024) is None
 
 
+def test_read_manifest_bytes_preserves_infrastructure_errors(tmp_path: Path, monkeypatch):
+    from blade_agent.host.resources import fetch
+
+    monkeypatch.setattr(fetch.os, "open", lambda *args, **kwargs: (_ for _ in ()).throw(OSError(errno.EIO, "I/O error")))
+    with pytest.raises(OSError, match="I/O error"):
+        fetch.read_manifest_bytes(tmp_path / "manifest.json", 1024)
+
+
+def test_read_flow_inputs_degrades_on_io_error(tmp_path: Path, monkeypatch):
+    import blade_agent.host.resources.workflow as workflow_module
+
+    monkeypatch.setattr(
+        workflow_module,
+        "read_manifest_bytes",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError(errno.EIO, "I/O error")),
+    )
+    assert workflow_module.read_flow_inputs(tmp_path) == []
+
+
 def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
     pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
     item = store.install("plugins", "demo", "d1", pkg)
@@ -140,7 +160,7 @@ def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
     assert json.loads((ns / "mcp-time" / "mcp.json").read_text())["command"] == "uvx"
     assert store._owner_path("demo").read_text() == "demo"  # 属主记录在 host-only meta 树
     # 重装换内容:整命名空间替换,旧 skill 消失
-    pkg2 = store.cache_put("plugins", "demo", "d2", _zip({"plugin.json": json.dumps({"name": "demo"}), "skills/other/SKILL.md": "x"}))
+    pkg2 = store.cache_put("plugins", "demo", "d2", _zip({"plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}), "skills/other/SKILL.md": "x"}))
     store.install("plugins", "demo", "d2", pkg2)
     assert not (ns / "greet").exists() and (ns / "other").is_dir()
     assert store.get("plugins", "demo").digest == "d2"
@@ -149,6 +169,50 @@ def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
     store.uninstall("plugins", "demo")
     assert not ns.exists() and (store.skill_root() / "manual").is_dir()
     assert store.get("plugins", "demo") is None
+
+
+def test_plugin_manifest_schema_rejects_missing_required_and_unknown_fields(store: ResourceStore):
+    for manifest, message in (
+        ({"name": "demo"}, "required property"),
+        ({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json?compat=1.0.0", "name": "demo"}, "const"),
+        ({"$schema": "https://agent-plugins.org/schemas/2.0.0/plugin.schema.json", "name": "demo"}, "const"),
+        ({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "bad name"}, "does not match"),
+        ({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo", "unknown": True}, "additional properties"),
+        ({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo", "extensions": {"com.example!": {}}}, "does not match"),
+    ):
+        pkg = store.cache_put("plugins", "candidate", str(abs(hash(repr(manifest)))), _zip({"plugin.json": json.dumps(manifest)}))
+        with pytest.raises(PackageError, match=message):
+            store.install("plugins", "candidate", "d", pkg)
+
+
+def test_plugin_manifest_name_must_match_hub_package(store: ResourceStore):
+    pkg = store.cache_put("plugins", "foo", "name-mismatch", _zip({
+        "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "bar"})
+    }))
+    with pytest.raises(PackageError, match="Hub 包名"):
+        store.install("plugins", "foo", "d", pkg)
+
+
+def test_plugin_valid_status_write_is_best_effort(store: ResourceStore, monkeypatch):
+    pkg = store.cache_put("plugins", "demo", "status-write", _zip(PLUGIN))
+    monkeypatch.setattr(store, "_set_plugin_status", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    item = store.install("plugins", "demo", "d", pkg)
+    assert item.path.is_dir() and store.get("plugins", "demo") is not None
+
+
+def test_plugin_missing_status_write_is_best_effort(store: ResourceStore, monkeypatch):
+    pkg = store.cache_put("plugins", "demo", "missing-write", _zip(PLUGIN))
+    store.install("plugins", "demo", "d", pkg)
+    monkeypatch.setattr(store, "_set_plugin_status", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    store.uninstall("plugins", "demo")
+    assert store.get("plugins", "demo") is None
+
+
+def test_plugin_status_is_host_only_and_records_missing(store: ResourceStore):
+    store.set_plugin_status("gone", "missing", "插件消失")
+    assert store.plugin_statuses() == [store.plugin_statuses()[0]]
+    assert store.plugin_statuses()[0].status == "missing"
+    assert not (store.root / "plugins" / "gone.status.json").exists()
 
 
 def test_store_skips_url_only_mcp_servers(store: ResourceStore):
@@ -160,7 +224,7 @@ def test_store_skips_url_only_mcp_servers(store: ResourceStore):
         "d1",
         _zip(
             {
-                "plugin.json": json.dumps({"name": "demo"}),
+                "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
                 "mcp.json": json.dumps(
                     {
                         "mcpServers": {
@@ -200,7 +264,7 @@ def test_store_skips_malformed_mcp_args_env_and_survives(store: ResourceStore):
         "d1",
         _zip(
             {
-                "plugin.json": json.dumps({"name": "demo"}),
+                "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
                 "mcp.json": json.dumps(
                     {
                         "mcpServers": {
@@ -382,6 +446,142 @@ async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: Resourc
     # ensure() 在退避期内不起任务
     sync.ensure("s1")
     assert sync.state("s1").task is None or sync.state("s1").task.done()
+
+
+@pytest.mark.asyncio
+async def test_account_sync_distinguishes_infrastructure_from_invalid_plugin(store: ResourceStore):
+    item = InstalledItem("plugins", "demo", "d1", {})
+
+    class DownloadDown(FakeHub):
+        async def download(self, kind, name):
+            raise HubError("temporary Hub outage")
+
+    sync = AccountSync(lambda sid: store, _token_tok,
+                       client_factory=lambda tok: DownloadDown([item], {}))
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses()[0].status == "error"
+    assert "Hub" in (store.plugin_statuses()[0].reason or "")
+
+    class InvalidPackage(FakeHub):
+        async def download(self, kind, name):
+            return _zip({"plugin.json": json.dumps({"name": "demo"})})
+
+    sync = AccountSync(lambda sid: store, _token_tok,
+                       client_factory=lambda tok: InvalidPackage([item], {}))
+    assert await sync.run_now("s2")
+    assert store.plugin_statuses()[0].status == "invalid"
+    assert sync.version("s2") == 1
+    assert await sync.run_now("s2")
+    assert sync.version("s2") == 1
+
+
+@pytest.mark.asyncio
+async def test_account_sync_repairs_valid_status_after_install_status_write_failure(store: ResourceStore, monkeypatch):
+    item = InstalledItem("plugins", "demo", "d1", {})
+    hub = FakeHub([item], {("plugins", "demo"): _zip(PLUGIN)})
+    writes = 0
+    original_set = store._set_plugin_status
+
+    def flaky_status(name, status, reason=None):
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            raise OSError("transient ledger failure")
+        return original_set(name, status, reason)
+
+    monkeypatch.setattr(store, "_set_plugin_status", flaky_status)
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses() == []
+    assert sync.version("s1") == 1
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses()[0].status == "valid"
+    assert sync.version("s1") == 2
+
+
+@pytest.mark.asyncio
+async def test_account_sync_marks_manifest_read_io_as_error(store: ResourceStore, monkeypatch):
+    item = InstalledItem("plugins", "demo", "d1", {})
+    hub = FakeHub([item], {("plugins", "demo"): _zip(PLUGIN)})
+
+    def fail_read(*args, **kwargs):
+        raise OSError(errno.EIO, "I/O error")
+
+    import blade_agent.host.resources.store as store_module
+
+    monkeypatch.setattr(store_module, "read_manifest_bytes", fail_read)
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses()[0].status == "error"
+    assert "I/O error" in (store.plugin_statuses()[0].reason or "")
+
+
+@pytest.mark.asyncio
+async def test_account_sync_retries_missing_status_cleanup_after_write_failure(store: ResourceStore, monkeypatch):
+    item = InstalledItem("plugins", "demo", "d1", {})
+    hub = FakeHub([item], {("plugins", "demo"): _zip(PLUGIN)})
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses()[0].status == "valid"
+
+    hub.items = []
+    original_set = store._set_plugin_status
+    original_clear = store.clear_plugin_status
+    monkeypatch.setattr(store, "_set_plugin_status", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setattr(store, "clear_plugin_status", lambda name: False)
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses()[0].status == "valid"
+    monkeypatch.setattr(store, "clear_plugin_status", original_clear)
+    monkeypatch.setattr(store, "_set_plugin_status", original_set)
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses() == []
+
+
+@pytest.mark.asyncio
+async def test_account_sync_revalidates_digest_matched_plugin(store: ResourceStore):
+    item = InstalledItem("plugins", "demo", "d1", {})
+    hub = FakeHub([item], {("plugins", "demo"): _zip(PLUGIN)})
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
+    assert await sync.run_now("s1")
+    (store.dir("plugins", "demo") / "plugin.json").write_text(json.dumps({"name": "demo"}))
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses()[0].status == "valid"
+    assert sync.version("s1") == 2
+
+
+@pytest.mark.asyncio
+async def test_account_sync_status_write_failure_does_not_escape(store: ResourceStore, monkeypatch):
+    item = InstalledItem("plugins", "demo", "d1", {})
+
+    class DownloadDown(FakeHub):
+        async def download(self, kind, name):
+            raise HubError("temporary Hub outage")
+
+    monkeypatch.setattr(store, "set_plugin_status", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    sync = AccountSync(lambda sid: store, _token_tok,
+                       client_factory=lambda tok: DownloadDown([item], {}))
+    assert await sync.run_now("s1")
+    assert sync.state("s1").failures == 0
+
+
+@pytest.mark.asyncio
+async def test_account_sync_clears_failed_plugin_status_when_hub_removes_plugin(store: ResourceStore):
+    item = InstalledItem("plugins", "demo", "d1", {})
+
+    class InvalidHub(FakeHub):
+        async def download(self, kind, name):
+            return _zip({"plugin.json": json.dumps({"name": "demo"})})
+
+    hub = InvalidHub([item], {})
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses()[0].status == "invalid"
+    hub.items = []
+    assert await sync.run_now("s1")
+    assert store.plugin_statuses() == []
+    assert sync.version("s1") == 2
+    assert await sync.run_now("s1")
+    assert sync.version("s1") == 2
 
 
 @pytest.mark.asyncio
@@ -784,13 +984,13 @@ def test_store_keeps_old_plugin_when_projection_fails(store: ResourceStore):
         "v2",
         _zip(
             {
-                "plugin.json": json.dumps({"name": "demo"}),
+                "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
                 "skills/mcp-time/SKILL.md": "---\nname: mcp-time\n---\nx",
                 "mcp.json": json.dumps({"mcpServers": {"time": {"command": "uvx"}}}),
             }
         ),
     )
-    with pytest.raises(OSError):
+    with pytest.raises(PackageError, match="目录冲突"):
         store.install("plugins", "demo", "v2", bad_pkg)
     # 旧版本完整存活:digest 还是 v1(下轮对账会重试),投影没被打烂
     assert store.get("plugins", "demo").digest == "v1"
