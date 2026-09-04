@@ -82,7 +82,7 @@ def _zip(files: dict[str, str]) -> bytes:
 PLUGIN = {
     "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
     "skills/greet/SKILL.md": "---\nname: greet\n---\nhi",
-    "mcp.json": json.dumps({"mcpServers": {"time": {"command": "uvx", "args": ["mcp-server-time"]}}}),
+    "mcp.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"time": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time"]}}}),
 }
 HOOK = {"hook.json": json.dumps({"name": "guard", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "exit 2"}]}]}})}
 WORKFLOW = {"workflow.json": json.dumps({"name": "flow", "display_name": "演示"}), "main.py": "print('x')"}
@@ -215,9 +215,7 @@ def test_plugin_status_is_host_only_and_records_missing(store: ResourceStore):
     assert not (store.root / "plugins" / "gone.status.json").exists()
 
 
-def test_store_skips_url_only_mcp_servers(store: ResourceStore):
-    # mcp_runtime._native_runtime 只支持 stdio(非空 command);url/SSE server 若被投影出来
-    # 会合成一个每次调用都确定性报错的技能——直接不投影,比造一个用不了的技能更诚实。
+def test_store_projects_stdio_and_streamable_http_servers(store: ResourceStore):
     pkg = store.cache_put(
         "plugins",
         "demo",
@@ -227,9 +225,10 @@ def test_store_skips_url_only_mcp_servers(store: ResourceStore):
                 "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
                 "mcp.json": json.dumps(
                     {
+                        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
                         "mcpServers": {
-                            "time": {"command": "uvx", "args": ["mcp-server-time"]},
-                            "remote": {"url": "https://example.com/mcp"},
+                            "time": {"type": "stdio", "command": "uvx", "args": ["mcp-server-time"]},
+                            "remote": {"type": "streamable-http", "url": "https://example.com/mcp"},
                         }
                     }
                 ),
@@ -240,6 +239,31 @@ def test_store_skips_url_only_mcp_servers(store: ResourceStore):
     ns = store.skill_root() / "demo"
     assert (ns / "mcp-time").is_dir()
     assert not (ns / "mcp-remote").exists()
+
+
+def test_store_does_not_project_streamable_http_until_runtime_support(store: ResourceStore):
+    pkg = store.cache_put("plugins", "demo", "http", _zip({
+        "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
+        "mcp.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
+            "remote": {"type": "streamable-http", "url": "https://example.com/mcp", "headers": {
+                "X-Tenant": "public", "Authorization": "Bearer secret", "Cookie": "session=secret"
+            }}
+        }}),
+    }))
+    store.install("plugins", "demo", "http", pkg)
+    assert not (store.skill_root() / "demo/mcp-remote").exists()
+
+
+def test_store_skips_invalid_mcp_entries_but_keeps_valid_ones(store: ResourceStore):
+    pkg = store.cache_put("plugins", "demo", "invalid", _zip({
+        "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
+        "mcp.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
+            "good": {"type": "stdio", "command": "uvx"}, "bad": {"type": "unknown", "command": "x"}
+        }}),
+    }))
+    store.install("plugins", "demo", "invalid", pkg)
+    ns = store.skill_root() / "demo"
+    assert (ns / "mcp-good").is_dir() and not (ns / "mcp-bad").exists()
 
 
 def test_store_rejects_unsafe_hub_names_and_digests(store: ResourceStore):
@@ -267,10 +291,11 @@ def test_store_skips_malformed_mcp_args_env_and_survives(store: ResourceStore):
                 "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
                 "mcp.json": json.dumps(
                     {
+                        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
                         "mcpServers": {
-                            "good": {"command": "uvx"},
-                            "badenv": {"command": "uvx", "env": ["not-a-map"]},
-                            "badargs": {"command": "uvx", "args": {"not": "a-list"}},
+                            "good": {"type": "stdio", "command": "uvx"},
+                            "badenv": {"type": "stdio", "command": "uvx", "env": ["not-a-map"]},
+                            "badargs": {"type": "stdio", "command": "uvx", "args": {"not": "a-list"}},
                         }
                     }
                 ),
@@ -986,7 +1011,7 @@ def test_store_keeps_old_plugin_when_projection_fails(store: ResourceStore):
             {
                 "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
                 "skills/mcp-time/SKILL.md": "---\nname: mcp-time\n---\nx",
-                "mcp.json": json.dumps({"mcpServers": {"time": {"command": "uvx"}}}),
+                "mcp.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"time": {"type": "stdio", "command": "uvx"}}}),
             }
         ),
     )

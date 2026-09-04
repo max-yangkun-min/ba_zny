@@ -22,6 +22,7 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator, FormatChecker
 
@@ -450,33 +451,53 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
         return {}
     try:
         data = json.loads(payload.decode("utf-8"))
-    except (ValueError, RecursionError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     if not isinstance(servers, dict):
         return {}
+    import importlib.resources as resources
+    schema = json.loads(resources.files(__package__).joinpath("mcp.schema.json").read_text("utf-8"))
+    # Validate the document envelope once, then validate each entry independently
+    # so one bad server cannot hide otherwise usable descriptors.
+    if not isinstance(data, dict) or set(data) - {"$schema", "mcpServers"} or data.get("$schema") != schema["$id"] or not isinstance(servers, dict):
+        logger.warning("插件 mcp.json 顶层配置无效,跳过投影")
+        return {}
+    from jsonschema import RefResolver
+    validator = Draft202012Validator(schema["$defs"]["server"], resolver=RefResolver.from_schema(schema))
     out: dict[str, dict] = {}
     for name, spec in list(servers.items())[: LIMITS.mcp_servers_per_plugin]:
         if not isinstance(spec, dict) or not isinstance(name, str) or not name.replace("-", "").replace("_", "").isalnum():
             continue
-        command = str(spec.get("command") or "")
-        if not command:
-            # mcp_runtime._native_runtime 只认 stdio(非空 command),url/SSE 服务器投影出来
-            # 也会在每次调用时确定性报错——不合成一个用不了的技能,直接跳过并留痕。
-            logger.warning("插件 mcp.json 的 server %r 没有 command(仅支持 stdio),跳过投影", name)
+        errors = list(validator.iter_errors(data.get("mcpServers", {}).get(name)))
+        if errors:
+            logger.warning("插件 mcp.json 的 server %r 配置无效,跳过投影: %s", name, errors[0].message)
             continue
-        args = spec.get("args") or []
-        env = spec.get("env") or {}
-        if not isinstance(args, list) or not isinstance(env, dict):
-            # args/env 也是外部数据:形状不对不能在投影中途抛异常(那会留下
-            # marker 已写、投影残缺、digest 又命中导致下轮对账永久跳过的状态)
-            logger.warning("插件 mcp.json 的 server %r args/env 形状非法,跳过投影", name)
+        if spec["type"] == "stdio":
+            if "cwd" in spec:
+                logger.warning("插件 mcp.json 的 server %r 使用暂不支持的 cwd,跳过投影", name)
+                continue
+            out[name] = {"type": "stdio", "command": spec["command"]}
+            for key in ("args", "env"):
+                if key in spec:
+                    out[name][key] = spec[key]
             continue
-        out[name] = {
-            "command": command,
-            "args": [str(a) for a in args],
-            "env": {str(k): str(v) for k, v in env.items()},
-        }
+        try:
+            parsed = urlsplit(spec["url"])
+        except ValueError:
+            logger.warning("插件 mcp.json 的 server %r URL 无法解析,跳过投影", name)
+            continue
+        if parsed.scheme not in {"http", "https"} or parsed.username or parsed.password or parsed.fragment:
+            logger.warning("插件 mcp.json 的 server %r URL 不安全,跳过投影", name)
+            continue
+        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            logger.warning("插件 mcp.json 的 server %r 非回环 HTTP 必须使用 HTTPS,跳过投影", name)
+            continue
+        # HTTP descriptors are retained in the package for the next runtime slice,
+        # but are not projected until mcp_runtime can invoke them safely.
+        logger.info("插件 mcp.json 的 HTTP server %r 已校验,等待运行时支持", name)
+        continue
+
     return out
 
 
