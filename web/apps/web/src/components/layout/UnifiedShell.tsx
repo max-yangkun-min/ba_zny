@@ -65,18 +65,24 @@ export function UnifiedShell({
   // 分屏）14% 换算出的像素可能不够放下"新建对话"这类导航项的图标+文字+
   // 徽标，逐字挤裂比整行截断还难看（见 UnifiedSidebar 的 @container 截断）。
   // 换算成"至少 220px"的百分比，宽屏时 14% 本来就比这个宽，取两者较大值。
-  const sidebarMinSize = isCompactScreen
-    ? 72
-    : Math.max(14, (220 / viewportWidth) * 100)
+  const desktopSidebarMinSize = Math.max(14, (220 / viewportWidth) * 100)
   // 展开态的默认宽度和拖拽上限本来是纯百分比（18% / 34%）——在很宽的显示器上
   // 18% 能换算出五六百像素，比实际需要的宽得多，反而不像素级最小值那样"刚好
   // 够放下文字"。default 换算成"280px 对应的百分比"；max 在窄屏上保留原来
   // 34% 的比例上限（不吃掉太多窄屏空间），宽屏上换算成"最多 420px"，两者取
   // 更小值——宽屏不会再被拖到/落到一个夸张的绝对宽度。
   const sidebarDefaultFallback = (280 / viewportWidth) * 100
+  const desktopSidebarMaxSize = Math.min(34, (420 / viewportWidth) * 100)
+  // 两条公式各自在极端视口下会算出 min > max 的无解区间：桌面公式本身在
+  // 小于 ~650px 的窄视口上（min 的 220px 基准超过 max 的 420px 基准折半点）
+  // 会交叉；isCompactScreen 又是 useMediaQuery 的异步结果，移动端首帧渲染
+  // 时它还没变成 true，会先落进桌面这两条公式里。用 Math.max 兜底 max，
+  // 保证任何视口宽度、任何时序下这对约束都不会无解——Panel 拿到无解区间
+  // 会报 constraint 警告，还可能在断点纠正前先画出一版错误宽度。
+  const sidebarMinSize = isCompactScreen ? 72 : desktopSidebarMinSize
   const sidebarMaxSize = isCompactScreen
     ? 90
-    : Math.min(34, (420 / viewportWidth) * 100)
+    : Math.max(desktopSidebarMinSize, desktopSidebarMaxSize)
   // Panel 的 defaultSize 只在挂载那一刻生效，之后改这个 prop 不会重新触发布局——
   // 所以只需要挂载时那一次的 sidebarMode，不需要跟着后续变化更新。用它算出
   // 挂载时该用哪个初始宽度，让首帧直接落在正确状态，不需要再靠下面的同步
@@ -382,7 +388,14 @@ export function UnifiedShell({
             "absolute inset-y-0 left-0 z-40 border-r border-sidebar-border bg-sidebar-bg shadow-[var(--swf-shadow-overlay)] transition-transform duration-(--motion-duration-fast) ease-out",
             isHoverPeeking ? "translate-x-0" : "pointer-events-none -translate-x-full",
           )}
-          style={{ width: `${Math.min(34, Math.max(14, expandToPersistedSize))}%` }}
+          // 跟真实展开态 Panel 用同一对像素锚定的上下限（sidebarMinSize/
+          // sidebarMaxSize），不要在这里另起一份纯百分比的 14~34%——否则宽屏
+          // 上真实撑开会被 420px 上限收住，悬浮预览却还能到 34%（比如
+          // 3840px 视口下能到 691px），悬浮态和真正展开态之间会有一次明显
+          // 的跳变。
+          style={{
+            width: `${Math.min(sidebarMaxSize, Math.max(sidebarMinSize, expandToPersistedSize))}%`,
+          }}
           onMouseEnter={openHoverPeek}
           onMouseLeave={scheduleHoverPeekClose}
           // 收起态才把悬浮覆盖层挂进无障碍树——没在悬浮时它是屏幕外的第二份

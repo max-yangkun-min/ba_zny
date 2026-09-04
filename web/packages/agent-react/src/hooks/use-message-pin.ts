@@ -33,6 +33,10 @@ export function useMessagePin({
   getSpacerHeight,
   setSpacerHeight,
   stopAutoScroll,
+  // 不再内部调用（见下面 reposition 里的说明），但这是公开的 SDK hook 参数，
+  // 删掉会让已经传这个 prop 的调用方在 TS 严格类型下编译不过——留着接口
+  // 不动，只是这里不再用它。
+  // biome-ignore lint/correctness/noUnusedVariables: 保留公开 API 形状
   scrollToBottom,
   margin = DEFAULT_MARGIN_PX,
 }: UseMessagePinOptions) {
@@ -93,9 +97,15 @@ export function useMessagePin({
       // fill the viewport, and releasing here would immediately scroll its
       // beginning away. Hand over only after an existing positive spacer has
       // been consumed by response growth.
+      //
+      // Handing over used to call scrollToBottom() here, but that forced jump
+      // is exactly the "pins to top then snaps back down" glitch: it fires
+      // mid-stream, whenever growth happens to consume the spacer in one
+      // frame, not only once the response is actually done. Release control
+      // in place instead and let the caller's own scroll-follow behavior (or
+      // the user) decide whether to continue tracking new content.
       if (nextSpacerHeight === 0 && previousSpacerHeight > 0) {
         pinActiveRef.current = false
-        scrollToBottom()
       }
     },
     [
@@ -104,7 +114,6 @@ export function useMessagePin({
       getTargetElement,
       getTargetScrollTop,
       margin,
-      scrollToBottom,
       stopAutoScroll,
     ],
   )
