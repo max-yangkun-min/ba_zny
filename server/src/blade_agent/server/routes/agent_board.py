@@ -943,6 +943,11 @@ async def get_session_task_container(
     runtime = await session_runtime(session_id, user_id)
     workspace_path = engine.session_manager.workspace_display_path(session_id)
     _reject_platform_state_workspace(runtime, workspace_path)
+    if runtime.agent_runtime_id and store.get_by_owner_session(session_id) is None:
+        # 看板的运行时绑定只存 (runtime_type, daemon_id)，装不下原生运行时的
+        # agent_runtime_id / provider_thread_id。派出去的任务会被当成普通 daemon
+        # 会话起来、走不进原生执行路径——与其安静地降级，不如明说不支持。
+        raise HTTPException(409, "当前对话的运行环境暂不支持后台任务")
     # 建好之后每次也要对一遍：对话可以自己换工作目录（cd），容器必须跟着走，
     # 否则之后派的任务会悄悄跑在换目录之前的那个文件夹里。
     container = store.get_or_create_session_container(

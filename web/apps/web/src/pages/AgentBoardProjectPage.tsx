@@ -749,6 +749,13 @@ function ChatPanel({
     // 看板任务会话也是项目协作动态，包含智能体自动执行的 headless 会话。
     return sessionsQuery.data ?? []
   }, [sessionsQuery.data])
+  // 项目首页说的「对话」是人聊出来的那些。智能体自己跑的看板任务会话进协作树，
+  // 但不能算进对话数，更不能被「继续最近一次对话」选中——那些会话挂在项目创建者
+  // 名下，创建者一看就会跳进一个后台任务的执行现场。
+  const conversationSessions = useMemo(
+    () => sessions.filter((session) => !isWorkerTaskSession(session)),
+    [sessions],
+  )
   // 项目首页与任务/成员/我的待办等项目级视图都不默认选中任何对话（避免选到
   // 别人的会话显示奇怪）；只有真正的对话视图才在无指定会话时回落到第一个。
   const activeSession =
@@ -1190,7 +1197,7 @@ function ChatPanel({
         <ProjectOverview
           project={project}
           currentUserId={currentUserId}
-          sessions={sessions}
+          sessions={conversationSessions}
           sessionsLoading={sessionsQuery.isLoading}
           sessionsError={sessionsQuery.isError}
           tasks={boardTasks}

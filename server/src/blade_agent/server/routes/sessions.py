@@ -1956,12 +1956,12 @@ async def delete_session(
         _stopped, stop_failures = await stop_container_board_work(
             container.id, session_id
         )
-        if stop_failures and delete_workspace:
-            # 停不下来就不能删它脚下的目录——宁可让用户看到一条明确的拒绝，
-            # 也不要在还有任务在写的时候把工作文件夹 rmtree 掉。
+        if stop_failures:
+            # 停不下来就整个拒绝，不只是不删目录：对话一旦没了，这个 run 的来源
+            # 会话也就没了，看板上那条正常的停止入口再也授权不了它，只能一直跑。
             raise HTTPException(
                 409,
-                "还有任务没能停下来，请先在看板上停止它再删除工作文件夹",
+                "还有任务没能停下来，请先在看板上停止它再删除这个对话",
             )
     # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
     get_runtime_env_store().clear(session_id)
