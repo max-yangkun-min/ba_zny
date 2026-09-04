@@ -12,7 +12,7 @@ from alembic import op
 
 
 revision: str = "b7c8d9e0f1a2"
-down_revision: str | None = "3d4e5f6a7b8c"
+down_revision: str | None = "fa0b1c2d3e4f"
 branch_labels: str | None = None
 depends_on: str | None = None
 
