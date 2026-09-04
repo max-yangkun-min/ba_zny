@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -20,8 +21,6 @@ from ..db_models import AgentBoardProjectMember as AgentBoardProjectMemberRow
 from ..db_models import AgentBoardProjectRuntime as AgentBoardProjectRuntimeRow
 from ..db_models import AgentBoardSession as AgentBoardSessionRow
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
-from ..db_models import AgentBoardTaskEvent as AgentBoardTaskEventRow
-from ..db_models import AgentBoardTaskRun as AgentBoardTaskRunRow
 from ..db_models import AppDevPortLeaseRow
 from ..db_models import Base
 from ..db_models import SessionRuntimeRow
@@ -446,16 +445,25 @@ class AgentBoardStore(
             existing = self.get_by_owner_session(session_id)
             if existing is not None:
                 return existing
-            container = self.create(
-                user_id=user_id,
-                name=name,
-                description="",
-                workspace_path=workspace_path,
-                create_mode="session",
-                runtime_type=runtime_type,
-                daemon_id=daemon_id,
-                owner_session_id=session_id,
-            )
+            try:
+                container = self.create(
+                    user_id=user_id,
+                    name=name,
+                    description="",
+                    workspace_path=workspace_path,
+                    create_mode="session",
+                    runtime_type=runtime_type,
+                    daemon_id=daemon_id,
+                    owner_session_id=session_id,
+                )
+            except IntegrityError:
+                # 这把锁只在本进程内有效。多 worker 部署里两个首次请求可能同时
+                # 看到"还没有容器"，输的那个撞上 owner_session_id 唯一索引——
+                # 首次使用仍应是幂等的，读回赢家建好的那条即可。
+                existing = self.get_by_owner_session(session_id)
+                if existing is None:
+                    raise
+                return existing
             if solution_id:
                 for config in self.list_agent_configs(container.id):
                     if config.agent_key != "default":
@@ -515,49 +523,6 @@ class AgentBoardStore(
                 )
             s.commit()
         return self.get(container_id)
-
-    def merge_session_container_into(
-        self,
-        target_project_id: int,
-        session_id: str,
-    ) -> int:
-        """Move a conversation's container tasks onto the project it became.
-
-        Saving a conversation as a project changes which board that
-        conversation resolves to, so leaving the tasks behind would hide work
-        the user already delegated — reachable only by an id nobody wrote down.
-        The now-empty container row goes away with them.
-        """
-        with self._lock, self._sessionmaker() as s:
-            container_id = s.execute(
-                sa.select(AgentBoardProjectRow.id).where(
-                    AgentBoardProjectRow.owner_session_id == session_id
-                )
-            ).scalar_one_or_none()
-            if container_id is None or container_id == target_project_id:
-                s.commit()
-                return 0
-            moved = s.execute(
-                sa.update(AgentBoardTaskRow)
-                .where(AgentBoardTaskRow.project_id == container_id)
-                .values(project_id=target_project_id)
-            ).rowcount
-            for row in (AgentBoardTaskRunRow, AgentBoardTaskEventRow):
-                s.execute(
-                    sa.update(row)
-                    .where(row.project_id == container_id)
-                    .values(project_id=target_project_id)
-                )
-            # 任务已经改挂新项目，这里删掉的只剩容器自己的成员、运行时绑定和
-            # 智能体配置（都是 CASCADE）。任务上的 agent_config_id 是 SET NULL，
-            # 卡片自带 solution_id / biz_role_id，不受影响。
-            s.execute(
-                sa.delete(AgentBoardProjectRow).where(
-                    AgentBoardProjectRow.id == container_id
-                )
-            )
-            s.commit()
-        return int(moved or 0)
 
     def get_by_owner_session(self, session_id: str) -> AgentBoardProject | None:
         """Return the task container this session owns, if it has one.

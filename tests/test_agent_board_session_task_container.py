@@ -208,20 +208,22 @@ def test_deleting_the_conversation_keeps_its_tasks(tmp_path: Path) -> None:
     assert [t.title for t in store.list_tasks(container["id"])] == ["核对付款条款"]
 
 
-def test_saving_the_conversation_as_a_project_brings_its_tasks_along(
+def test_saving_a_conversation_that_already_has_tasks_is_refused(
     tmp_path: Path,
 ) -> None:
-    """存成项目后看板身份会变，任务必须跟着并过去。
+    """任务不能跟着搬进项目，所以派过任务的对话不给存成项目。
 
-    否则用户之前派出去的任务会留在一个再也访问不到的看板上。
+    任务的现场是按看板号定的——worktree 在 `~/.blade/worktrees/{看板号}/` 下面，
+    execution_json 里记着当时的工作区和 repo_root，任务会话还挂着自己的
+    agent_board_session 行。只改 project_id 会让这些指向全对不上，返工时打开的
+    还是旧目录。与其搬一半留一半，不如直接拒绝。
     """
     client = _make_client(tmp_path)
     _new_session("chat-9")
     container = client.get(
         "/api/agent-board/sessions/chat-9/task-container", headers=_auth()
     ).json()
-    store = get_agent_board_store()
-    task = store.create_task(
+    get_agent_board_store().create_task(
         container["id"],
         title="核对付款条款",
         description="",
@@ -230,17 +232,42 @@ def test_saving_the_conversation_as_a_project_brings_its_tasks_along(
         assignee_name="default",
         origin_session_id="chat-9",
     )
-    project = store.create(
-        user_id="u1",
-        name="合同审阅",
-        description="",
-        workspace_path="/root/合同审阅",
-        create_mode="local",
+
+    response = client.post(
+        "/api/agent-board/projects/from-session",
+        headers=_auth(),
+        json={"session_id": "chat-9", "path": "合同审阅", "name": "合同审阅"},
     )
 
-    moved = store.merge_session_container_into(project.id, "chat-9")
+    assert response.status_code == 409
+    assert "删掉" in response.json()["detail"]
 
-    assert moved == 1
-    assert store.get_by_owner_session("chat-9") is None
-    assert store.get(container["id"]) is None
-    assert [t.id for t in store.list_tasks(project.id)] == [task.id]
+
+def test_container_agent_task_runs_as_the_conversation_solution(
+    tmp_path: Path,
+) -> None:
+    """`--agent default` 排出来的 run 要用对话自己的 Solution。
+
+    容器的 default 智能体配置继承了对话的 Solution，但 create_board_task 过去只在
+    显式传了 agent_config_id 时才查花名册，于是一个合同审阅对话派出去的任务会变成
+    app-dev 智能体。
+    """
+    client = _make_client(tmp_path)
+    _new_session("chat-10", solution_id="general_chat")
+    container = client.get(
+        "/api/agent-board/sessions/chat-10/task-container", headers=_auth()
+    ).json()
+
+    created = client.post(
+        f"/api/agent-board/projects/{container['id']}/board-tasks",
+        headers=_auth(),
+        json={
+            "title": "核对付款条款",
+            "assignee_type": "agent",
+            "assignee_name": "default",
+            "origin_session_id": "chat-10",
+        },
+    )
+
+    assert created.status_code == 200, created.text
+    assert created.json()["solution_id"] == "general_chat"

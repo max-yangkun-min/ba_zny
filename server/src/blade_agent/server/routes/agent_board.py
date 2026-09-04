@@ -1352,11 +1352,17 @@ async def create_project_from_session(
     store = get_agent_board_store()
     if store.get_by_session(req.session_id) is not None:
         raise HTTPException(409, "当前会话已经属于项目")
-    # 对话自己的任务会一起并进新项目（见下面的 merge），所以不能有任务正在跑：
-    # 它的 worktree 挂在旧看板号下面，改挂之后那条路径就对不上了。
+    # 任务不能跟着搬进项目。任务的现场是按看板号定的——worktree 在
+    # ~/.blade/worktrees/{看板号}/ 下面，execution_json 里记着当时的工作区和
+    # repo_root，任务会话还挂着自己的 agent_board_session 行——改个 project_id
+    # 只会让这些指向都对不上，返工时打开的还是旧目录。所以这里直接拒绝，让用户
+    # 先把任务清掉，而不是搬一半留一半。
     container = store.get_by_owner_session(req.session_id)
-    if container is not None and _has_running_board_task(container.id):
-        raise HTTPException(409, "还有任务正在执行，等它结束或停止后再保存为项目")
+    if container is not None and store.list_tasks(container.id):
+        raise HTTPException(
+            409,
+            "当前对话已经派过任务，任务不能跟着搬进项目；请先在看板上删掉它们再保存为项目",
+        )
 
     runtime = await session_runtime(req.session_id, user_id)
     from_path = manager.workspace_display_path(req.session_id)
@@ -1463,9 +1469,6 @@ async def create_project_from_session(
             solution_id=session.solution_id or "",
             biz_role_id=session.biz_role_id or "",
         )
-        # 对话已经是项目了，看板身份跟着变。把容器里的任务并过来，否则用户之前
-        # 派出去的任务会留在一个再也访问不到的看板上。
-        store.merge_session_container_into(project.id, req.session_id)
         store.clear_pending_members(req.session_id)
         manager.clear_standalone_workspace_path(req.session_id)
         change = _workspace_change_entry(
@@ -2046,17 +2049,6 @@ def _is_session_running(session_id: str) -> bool:
     return bool(session and session.status.value in {"running", "streaming"})
 
 
-def _has_running_board_task(project_id: int) -> bool:
-    store = get_agent_board_store()
-    for task in store.list_tasks(project_id):
-        if task.assignee_type != "agent":
-            continue
-        run = store.get_active_task_run(task.id, project_id)
-        if run is not None and not run.state.is_terminal:
-            return True
-    return False
-
-
 def _session_owns_board(session_id: str, project_id: int) -> bool:
     """Is this session entitled to raise and manage tasks on this board?
 
@@ -2491,6 +2483,19 @@ async def create_board_task(
         )
         if agent_config_id is not None and config is None:
             raise HTTPException(404, "智能体配置不存在")
+        if config is None:
+            # 没点名配置时按名字查这个看板自己的智能体花名册。会话任务容器的
+            # default 配置继承了对话的 Solution，靠这一步才真正用上——否则
+            # `blade kanban create --agent default` 排进去的 run 仍然写死
+            # app-dev，一个合同审阅对话会派出个软件开发智能体。
+            config = next(
+                (
+                    item
+                    for item in store.list_agent_configs(project_id)
+                    if item.agent_key == assignee_name
+                ),
+                None,
+            )
         if config is not None:
             assignee_name = assignee_name or config.agent_key
         config_solution_id, config_biz_role_id = _agent_config_solution(
