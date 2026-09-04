@@ -3,6 +3,7 @@
 package sessions
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,9 @@ func openHistoryNoFollow(root, relative string) (*os.File, error) {
 		next, openErr := unix.Openat(fd, part, flags, 0)
 		_ = unix.Close(fd)
 		if openErr != nil {
+			if errors.Is(openErr, unix.ELOOP) {
+				return nil, ErrSymlink
+			}
 			return nil, openErr
 		}
 		fd = next

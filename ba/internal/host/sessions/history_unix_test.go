@@ -24,3 +24,16 @@ func TestReadSafeRejectsFIFO(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestReadHistoryRejectsSubagentsFIFO(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "session.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(root, "subagents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadHistory(root); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err=%v", err)
+	}
+}

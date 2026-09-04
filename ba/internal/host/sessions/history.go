@@ -21,6 +21,20 @@ var ErrPathChanged = errors.New("history path changed while opening")
 var ErrNotRegular = errors.New("history target is not a regular file")
 var ErrNonFinite = errors.New("history contains non-finite JSON number")
 
+const (
+	fileRefPrefix = "__FILE__:"
+	toolResultDir = "tool-results"
+	subagentsDir  = "subagents"
+)
+
+// History is the read-only session history and its directly-owned child logs.
+// Subagent histories intentionally do not contain another Subagents field:
+// Python only enumerates children from the root ConversationLog.
+type History struct {
+	Entries   []Entry
+	Subagents map[string][]Entry
+}
+
 // Entry is a session.jsonl object. Known fields are exposed for readers; all
 // other fields are retained as JSON and survive a marshal round trip.
 type Entry struct {
@@ -322,6 +336,116 @@ func Read(path string) ([]Entry, error) {
 	return ReadFrom(f)
 }
 
+// ReadHistory reads session.jsonl below historyRoot and directly-associated
+// subagent logs below subagents/agent-<id>.jsonl. Externalized message content
+// is materialized from tool-results when the referenced file is present.
+// Missing results remain the original __FILE__ placeholder, matching Python.
+func ReadHistory(historyRoot string) (History, error) {
+	entries, err := ReadSafe(historyRoot, "session.jsonl")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return History{Subagents: map[string][]Entry{}}, nil
+		}
+		return History{}, err
+	}
+	if err := materializeExternalEntries(historyRoot, entries); err != nil {
+		return History{}, err
+	}
+	h := History{Entries: entries, Subagents: make(map[string][]Entry)}
+	dir, err := openHistoryDirectory(historyRoot, subagentsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return h, nil
+	}
+	if err != nil {
+		return History{}, err
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return History{}, err
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")
+		if id == "" {
+			continue
+		}
+		child, err := ReadSafe(historyRoot, filepath.Join(subagentsDir, name))
+		if err != nil {
+			return History{}, err
+		}
+		// A child ConversationLog must not recursively scan subagents.
+		if err := materializeExternalEntries(historyRoot, child); err != nil {
+			return History{}, err
+		}
+		h.Subagents[id] = child
+	}
+	return h, nil
+}
+
+func materializeExternalEntries(historyRoot string, entries []Entry) error {
+	for i := range entries {
+		if !externalizedKind(entries[i].Kind) || len(entries[i].Message) == 0 {
+			continue
+		}
+		var content string
+		contentStart, contentEnd, ok := objectFieldRange(entries[i].Message, "content")
+		if !ok || json.Unmarshal(entries[i].Message[contentStart:contentEnd], &content) != nil || !strings.HasPrefix(content, fileRefPrefix) {
+			continue
+		}
+		name := strings.TrimPrefix(content, fileRefPrefix)
+		if name == "" || strings.ContainsAny(name, `/\\`) || filepath.Base(name) != name {
+			continue
+		}
+		f, err := openHistoryNoFollow(historyRoot, filepath.Join(toolResultDir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		data, readErr := io.ReadAll(f)
+		closeErr := f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if !utf8.Valid(data) {
+			return errors.New("tool result is not valid UTF-8")
+		}
+		text := strings.ReplaceAll(string(data), "\r\n", "\n")
+		text = strings.ReplaceAll(text, "\r", "\n")
+		b, err := json.Marshal(text)
+		if err != nil {
+			return err
+		}
+		updated := make([]byte, 0, len(entries[i].Message)-contentEnd+contentStart+len(b))
+		updated = append(updated, entries[i].Message[:contentStart]...)
+		updated = append(updated, b...)
+		updated = append(updated, entries[i].Message[contentEnd:]...)
+		entries[i].Message = updated
+		if entries[i].rawKnown == nil {
+			entries[i].rawKnown = make(map[string]json.RawMessage)
+		}
+		entries[i].rawKnown["message"] = append(json.RawMessage(nil), updated...)
+	}
+	return nil
+}
+
+func externalizedKind(kind string) bool {
+	switch kind {
+	case "message", "context", "planning_summary", "compaction":
+		return true
+	default:
+		return false
+	}
+}
+
 // ReadSafe validates and opens a relative path as one operation. The opened
 // descriptor is checked against the pre-open inode, so a concurrent rename to
 // a symlink cannot silently redirect the read outside root.
@@ -585,6 +709,103 @@ func objectFieldsRaw(data []byte) map[string]json.RawMessage {
 		result[key] = append(json.RawMessage(nil), data[valueStart:valueEnd]...)
 	}
 	return result
+}
+
+// objectFieldRange returns the byte range of a top-level object value. It
+// accepts Python's non-finite value tokens because it only needs structural
+// boundaries, and lets callers replace one field without rewriting siblings.
+func objectFieldRange(data []byte, wanted string) (int, int, bool) {
+	i := 0
+	lastStart, lastEnd := 0, 0
+	lastOK := false
+	for i < len(data) && bytes.Contains([]byte{' ', '\t', '\r', '\n'}, []byte{data[i]}) {
+		i++
+	}
+	if i >= len(data) || data[i] != '{' {
+		return 0, 0, false
+	}
+	i++
+	for i < len(data) {
+		for i < len(data) && bytes.Contains([]byte{' ', '\t', '\r', '\n', ','}, []byte{data[i]}) {
+			i++
+		}
+		if i >= len(data) || data[i] == '}' || data[i] != '"' {
+			return 0, 0, false
+		}
+		keyStart := i
+		i++
+		for i < len(data) {
+			if data[i] == '\\' {
+				i += 2
+				continue
+			}
+			if data[i] == '"' {
+				i++
+				break
+			}
+			i++
+		}
+		var key string
+		if json.Unmarshal(data[keyStart:i], &key) != nil {
+			return 0, 0, false
+		}
+		for i < len(data) && bytes.Contains([]byte{' ', '\t', '\r', '\n'}, []byte{data[i]}) {
+			i++
+		}
+		if i >= len(data) || data[i] != ':' {
+			return 0, 0, false
+		}
+		i++
+		for i < len(data) && bytes.Contains([]byte{' ', '\t', '\r', '\n'}, []byte{data[i]}) {
+			i++
+		}
+		start := i
+		depth, inString, escaped := 0, false, false
+		for i < len(data) {
+			c := data[i]
+			if inString {
+				if escaped {
+					escaped = false
+				} else if c == '\\' {
+					escaped = true
+				} else if c == '"' {
+					inString = false
+				}
+				i++
+				continue
+			}
+			switch c {
+			case '"':
+				inString = true
+			case '{', '[':
+				depth++
+			case '}', ']':
+				if depth == 0 {
+					if key == wanted {
+						lastStart, lastEnd, lastOK = start, i, true
+					}
+					return lastStart, lastEnd, lastOK
+				}
+				depth--
+			case ',':
+				if depth == 0 {
+					if key == wanted {
+						end := i
+						for end > start && bytes.Contains([]byte{' ', '\t', '\r', '\n'}, []byte{data[end-1]}) {
+							end--
+						}
+						lastStart, lastEnd, lastOK = start, end, true
+					}
+					i++
+					goto nextField
+				}
+			}
+			i++
+		}
+		return lastStart, lastEnd, lastOK
+	nextField:
+	}
+	return 0, 0, false
 }
 
 func normalizeNonFinite(data []byte) []byte {

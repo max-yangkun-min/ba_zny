@@ -288,6 +288,91 @@ func TestReadSafe(t *testing.T) {
 	}
 }
 
+func TestReadHistoryMaterializesToolResultsAndSubagents(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "tool-results", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "subagents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "tool-results", "r.txt"), []byte("large output"), 0o600)
+	os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(`{"kind":"message","id":"m","message":{"role":"tool","content":"__FILE__:r.txt"}}
+`), 0o600)
+	os.WriteFile(filepath.Join(root, "subagents", "agent-child.jsonl"), []byte(`{"kind":"message","id":"c","message":{"role":"user","content":"child"}}
+`), 0o600)
+	h, err := ReadHistory(root)
+	if err != nil || len(h.Entries) != 1 || len(h.Subagents["child"]) != 1 {
+		t.Fatalf("history=%+v err=%v", h, err)
+	}
+	var msg map[string]any
+	if err := json.Unmarshal(h.Entries[0].Message, &msg); err != nil || msg["content"] != "large output" {
+		t.Fatalf("message=%s err=%v", h.Entries[0].Message, err)
+	}
+}
+
+func TestReadHistoryMissingToolResultKeepsPlaceholder(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(`{"kind":"message","id":"m","message":{"content":"__FILE__:missing.txt"}}
+`), 0o600)
+	h, err := ReadHistory(root)
+	if err != nil || string(h.Entries[0].Message) != `{"content":"__FILE__:missing.txt"}` {
+		t.Fatalf("entries=%s err=%v", h.Entries[0].Message, err)
+	}
+}
+
+func TestReadHistoryRejectsToolResultSymlink(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "tool-results"), 0o755)
+	os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(`{"kind":"message","id":"m","message":{"content":"__FILE__:r.txt"}}
+`), 0o600)
+	if err := os.Symlink("/etc/passwd", filepath.Join(root, "tool-results", "r.txt")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := ReadHistory(root); !errors.Is(err, ErrSymlink) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestReadHistoryNormalizesToolResultNewlines(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "tool-results"), 0o755)
+	os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(`{"kind":"message","id":"m","message":{"content":"__FILE__:r.txt"}}
+`), 0o600)
+	os.WriteFile(filepath.Join(root, "tool-results", "r.txt"), []byte("a\r\nb\rc"), 0o600)
+	h, err := ReadHistory(root)
+	if err != nil || !bytes.Contains(h.Entries[0].Message, []byte(`"a\nb\nc"`)) {
+		t.Fatalf("message=%s err=%v", h.Entries[0].Message, err)
+	}
+}
+
+func TestReadHistoryResolvesRefWithNonFiniteMessageField(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "tool-results"), 0o755)
+	os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(`{"kind":"message","id":"m","message":{"content":"__FILE__:r.txt","future":NaN}}
+`), 0o600)
+	os.WriteFile(filepath.Join(root, "tool-results", "r.txt"), []byte("resolved"), 0o600)
+	h, err := ReadHistory(root)
+	if err != nil || !bytes.Contains(h.Entries[0].Message, []byte(`"content":"resolved"`)) || !bytes.Contains(h.Entries[0].Message, []byte(`"future":NaN`)) {
+		t.Fatalf("message=%s err=%v", h.Entries[0].Message, err)
+	}
+	if _, err := json.Marshal(h.Entries[0]); err != nil {
+		t.Fatalf("marshal materialized entry: %v", err)
+	}
+}
+
+func TestReadHistoryUsesLastDuplicateContentField(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "tool-results"), 0o755)
+	os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(`{"kind":"message","id":"m","message":{"content":"old","content":"__FILE__:r.txt"}}
+`), 0o600)
+	os.WriteFile(filepath.Join(root, "tool-results", "r.txt"), []byte("resolved"), 0o600)
+	h, err := ReadHistory(root)
+	if err != nil || !bytes.Contains(h.Entries[0].Message, []byte(`"content":"resolved"`)) {
+		t.Fatalf("message=%s err=%v", h.Entries[0].Message, err)
+	}
+}
+
 func TestHistoryStatSignature(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	if got, err := HistoryStatSignature(path); err != nil || got != "missing" {
