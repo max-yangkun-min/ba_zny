@@ -29,7 +29,6 @@ import { ContextGroupCard } from "./ContextCard"
 import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { HistoricalResultFeedback } from "./ResultFeedback"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
-import { StickyStatusBar } from "./StickyStatusBar"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
 import {
   ErrorMessageBlock,
@@ -51,7 +50,6 @@ import {
   SETTLE_CREEP_PX,
   SETTLE_STEP_MS,
   shouldAnimateNewTurnScroll,
-  shouldHandOverToFollow,
 } from "./scroll-anchor"
 import {
   type AssistantTurnRenderBlock,
@@ -766,17 +764,11 @@ export function MessageList({
       if (stick?.state.isAtBottom) stick.stopScroll()
       heldStickToBottomRef.current = true
     } else if (heldStickToBottomRef.current) {
-      // 空白收完说明回复已经填满屏幕，顶置使命结束，把跟随到底交还回去。
-      // 交还要主动唤醒：按住期间页面一直没滚动过，滚动库等不到唤醒它的滚动事件。
+      // 空白收完说明回复已经填满屏幕，顶置这轮的空白维护结束——但不再主动把
+      // 页面弹去底部：那一下跳动就是"顶到最上面又弹下来"的来源。就地交还
+      // 控制权，用户停在哪就停在哪，之后新增内容要不要跟着滚交给用户自己
+      // 滚动/或者 use-stick-to-bottom 原生的贴底判定决定。
       heldStickToBottomRef.current = false
-      if (
-        shouldHandOverToFollow({
-          currentScrollTop: container.scrollTop,
-          targetScrollTop,
-        })
-      ) {
-        stick?.scrollToBottom()
-      }
     }
     return { container, targetScrollTop }
   })
@@ -1065,7 +1057,12 @@ export function MessageList({
         latestUserAnchorId != null &&
         observedLatestUserAnchorRef.current === latestUserAnchorId
       observedLatestUserAnchorRef.current = latestUserAnchorId
-      if (!acknowledgedSameTarget) releaseNewTurnPin()
+      // 用户发言被服务端确认/替换的时机跟"回复是不是还在生成"是两条独立的时间线——
+      // 之前只看前者，回复其实还在流式往下写的时候就把顶置释放掉了：spacer 被
+      // 一下子清零，use-stick-to-bottom 发现自己"在底部"，对接下来还在涌入的
+      // 内容直接跟着往下弹，就是"顶到最上面又弹下去"这个 bug。回复没生成完之前
+      // 不释放，交给下面这条依赖 sessionIsStreaming 的分支在真正生成完之后再放手。
+      if (!acknowledgedSameTarget && !sessionIsStreaming) releaseNewTurnPin()
       return
     }
     if (appliedNewUserMessageKeyRef.current === effectiveNewUserMessageKey) {
@@ -1092,6 +1089,7 @@ export function MessageList({
     effectiveNewUserMessageKey,
     latestUserAnchorId,
     releaseNewTurnPin,
+    sessionIsStreaming,
   ])
 
   // 回复增长时逐步收回多余空白，但不改变用户当前的手动阅读位置。
@@ -1380,8 +1378,6 @@ function MessageListContent({
   renderBlocks,
   sessionId,
   sessionStatus,
-  stickyTurn,
-  stickyPrompt,
   customization,
   followupTurnId,
   postChatFollowup,
@@ -1428,23 +1424,6 @@ function MessageListContent({
   ) => (element: HTMLDivElement | null) => void
   getTurnElementRef: (turnId: string) => (element: HTMLDivElement | null) => void
 }) {
-  const { scrollToBottom } = useStickToBottomContext()
-
-  const handleJumpToLatest = useCallback(() => {
-    if (stickyTurn?.userEntryId) {
-      const prompt = document.getElementById(`chat-entry-${stickyTurn.userEntryId}`)
-      if (prompt) {
-        prompt.scrollIntoView({ behavior: "smooth", block: "start" })
-        return
-      }
-    }
-    if (lastTurnId) {
-      document.getElementById(lastTurnId)?.scrollIntoView({ behavior: "smooth", block: "end" })
-      return
-    }
-    scrollToBottom()
-  }, [lastTurnId, scrollToBottom, stickyTurn?.userEntryId])
-
   const RenderBlockView = (block: RenderBlock, globalBlockIndex: number) => {
     if (block.type === "message") {
       return (
@@ -1642,17 +1621,6 @@ function MessageListContent({
   return (
     <div className={`mx-auto max-w-[748px] ${customization?.classNames?.messageListContent ?? ""}`}>
       <div className={`min-w-0 flex flex-col gap-9 ${customization?.classNames?.messageListInner ?? ""}`}>
-        {stickyTurn ? (
-          <StickyStatusBar
-            sessionId={sessionId}
-            messages={stickyTurn.messages}
-            isLastTurn={stickyTurn.anchorId === lastTurnId}
-            isStreaming={stickyTurn.isStreaming}
-            onJumpToLatest={handleJumpToLatest}
-            promptPreview={stickyPrompt}
-          />
-        ) : null}
-
         {renderBlocks.length === 0 && isLoadingHistory ? (
           <HistoryLoadingPlaceholder />
         ) : renderBlocks.length === 0 ? (
