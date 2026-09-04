@@ -1951,9 +1951,9 @@ async def delete_session(
         else None
     )
     if container is not None:
-        from ._agent_board_task_runs import stop_session_container_runs
+        from ._agent_board_task_runs import stop_container_board_work
 
-        await stop_session_container_runs(container.id, session_id)
+        await stop_container_board_work(container.id, session_id)
     # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
     get_runtime_env_store().clear(session_id)
     # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清

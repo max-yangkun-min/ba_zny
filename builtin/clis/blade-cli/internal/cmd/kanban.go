@@ -52,6 +52,37 @@ func newKanbanCmd() *cobra.Command {
 	c.AddCommand(newKanbanProjectCmd())
 	c.AddCommand(newKanbanStopCmd())
 	c.AddCommand(newKanbanUpdateCmd())
+	c.AddCommand(newKanbanDeleteCmd())
+	return c
+}
+
+func newKanbanDeleteCmd() *cobra.Command {
+	var projectID string
+	c := &cobra.Command{
+		Use:   "delete <task-id> [--project-id <id>]",
+		Short: "从看板上删除一张卡片",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			projectID, err := resolveProjectID(projectID)
+			if err != nil {
+				return err
+			}
+			taskID, err := requireTaskID(args[0])
+			if err != nil {
+				return err
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			if err := cli.Delete(kanbanTaskPath(projectID, taskID), nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stdout, "已删除看板卡片 #%s\n", taskID)
+			return nil
+		},
+	}
+	addProjectIDFlag(c, &projectID)
 	return c
 }
 

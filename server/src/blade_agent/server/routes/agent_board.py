@@ -1991,6 +1991,34 @@ async def _proxy_to_session_owner(request: Request, session_id: str):
     return await route_proxy.proxy_if_remote(request, session_id)
 
 
+def _resolve_board_agent_config(project_id: int, agent_config_id: int | None, assignee_name: str):
+    """Find the agent config a task should execute as.
+
+    An explicit ``agent_config_id`` wins; otherwise the name is looked up in
+    this board's own agent roster. Creation and reassignment both go through
+    here on purpose — a conversation's task container carries its own
+    ``default`` config pointing at that conversation's Solution, and resolving
+    it in only one of the two paths is exactly how the same card ends up
+    running as a different agent depending on how it was assigned.
+    """
+    store = get_agent_board_store()
+    if agent_config_id is not None:
+        config = store.get_agent_config(agent_config_id, project_id)
+        if config is None:
+            raise HTTPException(404, "智能体配置不存在")
+        return config
+    if not assignee_name:
+        return None
+    return next(
+        (
+            item
+            for item in store.list_agent_configs(project_id)
+            if item.agent_key == assignee_name
+        ),
+        None,
+    )
+
+
 def _agent_config_solution(
     config: object | None,
     assignee_name: str,
@@ -2476,26 +2504,9 @@ async def create_board_task(
     if req.assignee_type == "agent":
         assignee_name = assignee_name or "default"
         agent_config_id = req.agent_config_id
-        config = (
-            store.get_agent_config(agent_config_id, project_id)
-            if agent_config_id is not None
-            else None
+        config = _resolve_board_agent_config(
+            project_id, agent_config_id, assignee_name
         )
-        if agent_config_id is not None and config is None:
-            raise HTTPException(404, "智能体配置不存在")
-        if config is None:
-            # 没点名配置时按名字查这个看板自己的智能体花名册。会话任务容器的
-            # default 配置继承了对话的 Solution，靠这一步才真正用上——否则
-            # `blade kanban create --agent default` 排进去的 run 仍然写死
-            # app-dev，一个合同审阅对话会派出个软件开发智能体。
-            config = next(
-                (
-                    item
-                    for item in store.list_agent_configs(project_id)
-                    if item.agent_key == assignee_name
-                ),
-                None,
-            )
         if config is not None:
             assignee_name = assignee_name or config.agent_key
         config_solution_id, config_biz_role_id = _agent_config_solution(
@@ -2696,13 +2707,9 @@ async def update_board_task(
     elif assignee_type == "agent":
         assignee_name = requested_assignee_name
         agent_config_id = target_agent_config_id
-        config = (
-            store.get_agent_config(agent_config_id, project_id)
-            if agent_config_id is not None
-            else None
+        config = _resolve_board_agent_config(
+            project_id, agent_config_id, assignee_name
         )
-        if agent_config_id is not None and config is None:
-            raise HTTPException(404, "智能体配置不存在")
         new_agent_assignment = current_task.assignee_type != "agent"
         if (
             config is not None
@@ -2804,6 +2811,33 @@ class UpdateAgentConfigRequest(BaseModel):
     solution_id: str | None = None
     biz_role_id: str | None = None
     sort_order: int | None = None
+
+
+@router.delete("/projects/{project_id}/board-tasks/{task_id}")
+async def delete_board_task(
+    project_id: int,
+    task_id: int,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Remove a card from the board.
+
+    The store and the web panel have always been able to do this — only the
+    route was missing, so a card could be archived but never taken off the
+    board. It is also the way out of "这个对话已经派过任务，不能存成项目".
+    """
+    _get_project_or_404(project_id, user_id)
+    store = get_agent_board_store()
+    task = store.get_task(task_id, project_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    if task.assignee_type == "agent":
+        run = store.get_active_task_run(task.id, project_id)
+        if run is not None and not run.state.is_terminal:
+            raise HTTPException(409, "任务正在执行，先停止它再删除")
+    if not store.delete_task(task_id, project_id):
+        raise HTTPException(404, "任务不存在")
+    await emit_board_task_changed(project_id, task, "deleted")
+    return {"deleted": True, "task_id": task_id}
 
 
 @router.get("/projects/{project_id}/agent-configs")

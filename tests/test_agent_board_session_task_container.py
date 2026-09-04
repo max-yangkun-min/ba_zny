@@ -223,7 +223,7 @@ def test_saving_a_conversation_that_already_has_tasks_is_refused(
     container = client.get(
         "/api/agent-board/sessions/chat-9/task-container", headers=_auth()
     ).json()
-    get_agent_board_store().create_task(
+    task = get_agent_board_store().create_task(
         container["id"],
         title="核对付款条款",
         description="",
@@ -241,6 +241,18 @@ def test_saving_a_conversation_that_already_has_tasks_is_refused(
 
     assert response.status_code == 409
     assert "删掉" in response.json()["detail"]
+
+    # 拒绝里让用户去做的事必须真的做得到。
+    deleted = client.delete(
+        f"/api/agent-board/projects/{container['id']}/board-tasks/{task.id}",
+        headers=_auth(),
+    )
+    assert deleted.status_code == 200
+    assert client.post(
+        "/api/agent-board/projects/from-session",
+        headers=_auth(),
+        json={"session_id": "chat-9", "path": "合同审阅", "name": "合同审阅"},
+    ).status_code != 409
 
 
 def test_container_agent_task_runs_as_the_conversation_solution(
@@ -271,3 +283,41 @@ def test_container_agent_task_runs_as_the_conversation_solution(
 
     assert created.status_code == 200, created.text
     assert created.json()["solution_id"] == "general_chat"
+
+
+def test_reassigning_to_an_agent_also_uses_the_conversation_solution(
+    tmp_path: Path,
+) -> None:
+    """改派入口不能和创建入口各写一份解析。
+
+    容器的 default 智能体配置继承了对话的 Solution，创建时用上了、改派时没用上的
+    话，同一张卡片会因为"当初怎么指派的"跑成两种不同的智能体。
+    """
+    client = _make_client(tmp_path)
+    _new_session("chat-11", solution_id="general_chat")
+    container = client.get(
+        "/api/agent-board/sessions/chat-11/task-container", headers=_auth()
+    ).json()
+    store = get_agent_board_store()
+    task = store.create_task(
+        container["id"],
+        title="核对付款条款",
+        description="",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="user",
+        assignee_name="我自己",
+        origin_session_id="chat-11",
+    )
+
+    updated = client.patch(
+        f"/api/agent-board/projects/{container['id']}/board-tasks/{task.id}",
+        headers=_auth(),
+        json={
+            "assignee_type": "agent",
+            "assignee_name": "default",
+            "origin_session_id": "chat-11",
+        },
+    )
+
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["solution_id"] == "general_chat"
