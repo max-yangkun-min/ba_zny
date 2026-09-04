@@ -44,7 +44,7 @@ var kanbanTaskStatuses = map[string]struct{}{
 func newKanbanCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "kanban",
-		Short: "看板：列出、读取、创建、更新和停止项目任务",
+		Short: "看板：列出、读取、创建、更新和停止任务",
 	}
 	c.AddCommand(newKanbanListCmd())
 	c.AddCommand(newKanbanGetCmd())
@@ -58,11 +58,11 @@ func newKanbanCmd() *cobra.Command {
 func newKanbanListCmd() *cobra.Command {
 	var projectID string
 	c := &cobra.Command{
-		Use:   "list --project-id <id>",
-		Short: "列出项目所有看板卡片",
+		Use:   "list [--project-id <id>]",
+		Short: "列出看板上的所有卡片",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			projectID, err := resolveProjectID(projectID)
 			if err != nil {
 				return err
 			}
@@ -85,11 +85,11 @@ func newKanbanListCmd() *cobra.Command {
 func newKanbanGetCmd() *cobra.Command {
 	var projectID string
 	c := &cobra.Command{
-		Use:   "get <task-id> --project-id <id>",
+		Use:   "get <task-id> [--project-id <id>]",
 		Short: "获取单个看板卡片详情",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			projectID, err := resolveProjectID(projectID)
 			if err != nil {
 				return err
 			}
@@ -116,11 +116,11 @@ func newKanbanCreateCmd() *cobra.Command {
 	var projectID, title, description string
 	var agent, human, solutionID, roleID string
 	c := &cobra.Command{
-		Use:   "create --project-id <id> --title <title>",
+		Use:   "create --title <title> [--project-id <id>]",
 		Short: "创建看板卡片",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			projectID, err := resolveProjectID(projectID)
 			if err != nil {
 				return err
 			}
@@ -197,11 +197,11 @@ func newKanbanCreateCmd() *cobra.Command {
 func newKanbanStopCmd() *cobra.Command {
 	var projectID string
 	c := &cobra.Command{
-		Use:   "stop <task-id> --project-id <id>",
+		Use:   "stop <task-id> [--project-id <id>]",
 		Short: "停止当前会话派发的智能体任务",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			projectID, err := resolveProjectID(projectID)
 			if err != nil {
 				return err
 			}
@@ -232,11 +232,11 @@ func newKanbanStopCmd() *cobra.Command {
 func newKanbanUpdateCmd() *cobra.Command {
 	var projectID, title, description, status, assigneeType, assigneeName, agent, human, solutionID, roleID string
 	c := &cobra.Command{
-		Use:   "update <task-id> --project-id <id> [flags]",
+		Use:   "update <task-id> [--project-id <id>] [flags]",
 		Short: "更新看板卡片",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			projectID, err := resolveProjectID(projectID)
 			if err != nil {
 				return err
 			}
@@ -330,7 +330,7 @@ func newKanbanUpdateCmd() *cobra.Command {
 }
 
 func addProjectIDFlag(c *cobra.Command, target *string) {
-	c.Flags().StringVar(target, "project-id", "", "项目 ID（必填）")
+	c.Flags().StringVar(target, "project-id", "", "项目 ID（不填则用当前对话自己的看板）")
 }
 
 func requireProjectID(projectID string) (string, error) {

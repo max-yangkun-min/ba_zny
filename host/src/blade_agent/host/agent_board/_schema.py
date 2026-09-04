@@ -99,6 +99,16 @@ def ensure_sqlite_legacy_columns(db_path: Path) -> None:
                 "ALTER TABLE agent_board_project "
                 "ADD COLUMN workspace_key TEXT NOT NULL DEFAULT ''"
             )
+        if "owner_session_id" not in project_columns:
+            conn.exec_driver_sql(
+                "ALTER TABLE agent_board_project "
+                "ADD COLUMN owner_session_id TEXT DEFAULT NULL"
+            )
+        conn.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "uq_agent_board_project_owner_session "
+            "ON agent_board_project (owner_session_id)"
+        )
 
         port_lease_columns = {
             row[1]

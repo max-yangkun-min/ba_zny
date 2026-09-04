@@ -905,6 +905,58 @@ async def get_session_board_project(
     return asdict(project)
 
 
+@router.get("/sessions/{session_id}/task-container")
+async def get_session_task_container(
+    session_id: str, user_id: str = Depends(get_current_user_id)
+):
+    """Where this conversation's board tasks live, creating it on first use.
+
+    A conversation inside a software-factory project keeps using that project.
+    Everything else — a plain chat with no project at all — gets a private task
+    container so it can dispatch and track sub-tasks the same way. The container
+    shares the conversation's own workspace, so whatever a task produces shows
+    up in the chat's files.
+    """
+    engine = get_engine()
+    session = engine.session_manager.index.get(session_id)
+    if session is None:
+        raise HTTPException(404, "会话不存在")
+
+    store = get_agent_board_store()
+    project = store.get_by_session(session_id)
+    if project is not None:
+        if not store.is_member(project.id, user_id):
+            raise HTTPException(403, "无权访问该会话的任务")
+        return asdict(project)
+
+    if session.user_id != user_id:
+        raise HTTPException(403, "无权访问该会话的任务")
+
+    existing = store.get_by_owner_session(session_id)
+    if existing is not None:
+        return asdict(existing)
+
+    if (session.solution_id or "").strip() == APP_DEV_SOLUTION_ID:
+        # 软件工厂的对话必须先有真正的项目（工作区保存、Git、发布都挂在项目上）。
+        # 给它建一个私有容器会绕过那条流程，所以这里维持原来的 404。
+        raise HTTPException(404, "当前会话尚未创建项目")
+
+    runtime = await session_runtime(session_id, user_id)
+    workspace_path = engine.session_manager.workspace_display_path(session_id)
+    _reject_platform_state_workspace(runtime, workspace_path)
+    container = store.get_or_create_session_container(
+        session_id,
+        user_id=user_id,
+        name=(session.intent or "").strip() or "当前对话",
+        workspace_path=workspace_path,
+        runtime_type=runtime.runtime_type,
+        daemon_id=runtime.daemon_id,
+        solution_id=(session.solution_id or "").strip(),
+        biz_role_id=(session.biz_role_id or "").strip(),
+    )
+    return asdict(container)
+
+
 @router.post("/projects")
 async def create_project(
     request: Request,
@@ -1977,19 +2029,31 @@ def _is_session_running(session_id: str) -> bool:
     return bool(session and session.status.value in {"running", "streaming"})
 
 
+def _session_owns_board(session_id: str, project_id: int) -> bool:
+    """Is this session entitled to raise and manage tasks on this board?
+
+    Either it is a session of a software-factory project, or the board is the
+    task container it owns.
+    """
+    store = get_agent_board_store()
+    linked_project = store.get_by_session(session_id)
+    if linked_project is not None and linked_project.id == project_id:
+        return True
+    container = store.get_by_owner_session(session_id)
+    return container is not None and container.id == project_id
+
+
 def _require_project_session(session_id: str, project_id: int, user_id: str) -> None:
     session = get_engine().session_manager.index.get(session_id)
     if session is None or session.user_id != user_id:
         raise HTTPException(403, "session 不属于当前用户")
-    linked_project = get_agent_board_store().get_by_session(session_id)
-    if linked_project is None or linked_project.id != project_id:
-        raise HTTPException(409, "session 不属于当前软件工厂项目")
+    if not _session_owns_board(session_id, project_id):
+        raise HTTPException(409, "session 不属于当前任务看板")
 
 
 def _require_linked_project_session(session_id: str, project_id: int) -> None:
-    linked_project = get_agent_board_store().get_by_session(session_id)
-    if linked_project is None or linked_project.id != project_id:
-        raise HTTPException(409, "session 不属于当前软件工厂项目")
+    if not _session_owns_board(session_id, project_id):
+        raise HTTPException(409, "session 不属于当前任务看板")
 
 
 def _task_origin_user_id(task: AgentBoardTask) -> str | None:
@@ -2235,6 +2299,23 @@ async def get_board_task(
     return _task_payload(task)
 
 
+def _project_default_solution(project: AgentBoardProject) -> tuple[str, str]:
+    """What a task falls back to when it carries no solution of its own.
+
+    A task container inherits the conversation that owns it, so a task raised
+    from a contract-review chat does not silently run as an app-dev agent.
+    """
+    owner_session_id = (project.owner_session_id or "").strip()
+    if owner_session_id:
+        session = get_engine().session_manager.index.get(owner_session_id)
+        if session is not None and (session.solution_id or "").strip():
+            return (
+                session.solution_id.strip(),
+                (session.biz_role_id or "").strip() or APP_DEV_DEFAULT_ROLE_ID,
+            )
+    return APP_DEV_SOLUTION_ID, APP_DEV_DEFAULT_ROLE_ID
+
+
 def _task_execution_solution(task: AgentBoardTask) -> tuple[str | None, str | None]:
     solution_id = (task.solution_id or "").strip() or None
     if solution_id is None:
@@ -2268,8 +2349,9 @@ async def start_board_task(
 
     engine = get_engine()
     solution_id, biz_role_id = _task_execution_solution(task)
-    solution_id = solution_id or APP_DEV_SOLUTION_ID
-    biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
+    fallback_solution_id, fallback_biz_role_id = _project_default_solution(project)
+    solution_id = solution_id or fallback_solution_id
+    biz_role_id = biz_role_id or fallback_biz_role_id
     binding = store.get_runtime(project_id)
     if binding is None or not is_daemon_backed(binding.runtime_type):
         await engine.ensure_user_home_async(user_id)

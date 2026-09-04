@@ -51,7 +51,18 @@ def _project_workspace_key(
     runtime_type: str,
     daemon_id: str | None,
     workspace_path: str,
+    owner_session_id: str | None = None,
 ) -> str:
+    """Key behind "one project per workspace directory".
+
+    Task containers are keyed by their owning session instead: they share the
+    conversation's workspace on purpose, so the per-directory rule that stops a
+    user from creating two factory projects on one folder must not apply.
+    """
+    if owner_session_id:
+        return json.dumps(
+            ["session", owner_session_id], ensure_ascii=False, separators=(",", ":")
+        )
     scope = f"daemon:{daemon_id or ''}" if is_daemon_backed(runtime_type) else "sandbox"
     return json.dumps([scope, workspace_path], ensure_ascii=False, separators=(",", ":"))
 
@@ -67,6 +78,7 @@ _PROJECT_COLUMNS = (
     AgentBoardProjectRow.created_at,
     AgentBoardProjectRow.updated_at,
     AgentBoardProjectRow.is_favorite,
+    AgentBoardProjectRow.owner_session_id,
 )
 
 _SESSION_COLUMNS = (
@@ -87,6 +99,7 @@ _SESSION_COLUMNS = (
 _PROJECT_COLUMNS_MEMBER_FAV = (
     *_PROJECT_COLUMNS[:9],
     AgentBoardProjectMemberRow.is_favorite,
+    *_PROJECT_COLUMNS[10:],
 )
 
 
@@ -102,6 +115,7 @@ def _row_to_project(row) -> AgentBoardProject:  # noqa: ANN001
         created_at=row[7],
         updated_at=row[8],
         is_favorite=bool(row[9]),
+        owner_session_id=row[10],
     )
 
 
@@ -255,11 +269,13 @@ class AgentBoardStore(
                     AgentBoardProjectRow.workspace_path,
                     AgentBoardProjectRuntimeRow.runtime_type,
                     AgentBoardProjectRuntimeRow.daemon_id,
-                ).join(
+                )
+                .join(
                     AgentBoardProjectRuntimeRow,
                     AgentBoardProjectRuntimeRow.project_id
                     == AgentBoardProjectRow.id,
                 )
+                .where(AgentBoardProjectRow.owner_session_id.is_(None))
             ).all()
             for project_id, workspace_path, runtime_type, daemon_id in rows:
                 s.execute(
@@ -330,7 +346,10 @@ class AgentBoardStore(
         with self._sessionmaker() as s:
             rows = s.execute(
                 sa.select(*_PROJECT_COLUMNS)
-                .where(AgentBoardProjectRow.user_id == user_id)
+                .where(
+                    AgentBoardProjectRow.user_id == user_id,
+                    AgentBoardProjectRow.owner_session_id.is_(None),
+                )
                 .order_by(AgentBoardProjectRow.created_at.desc())
             ).all()
         return [_row_to_project(r) for r in rows]
@@ -355,6 +374,7 @@ class AgentBoardStore(
                 .where(
                     AgentBoardProjectMemberRow.user_id == user_id,
                     AgentBoardProjectMemberRow.is_favorite.is_(True),
+                    AgentBoardProjectRow.owner_session_id.is_(None),
                 )
                 .order_by(
                     AgentBoardProjectRow.updated_at.desc(),
@@ -402,6 +422,68 @@ class AgentBoardStore(
             ).first()
         return _row_to_project(row) if row else None
 
+    def get_or_create_session_container(
+        self,
+        session_id: str,
+        *,
+        user_id: str,
+        name: str,
+        workspace_path: str,
+        runtime_type: str = "sandbox",
+        daemon_id: str | None = None,
+        solution_id: str = "",
+        biz_role_id: str = "",
+    ) -> AgentBoardProject:
+        """Get (or lazily create) the task container owned by ``session_id``.
+
+        ``solution_id`` / ``biz_role_id`` come from the owning conversation, so
+        the tasks it dispatches run as the same kind of agent the user is
+        already talking to rather than the software-factory default.
+        """
+        with self._lock:
+            existing = self.get_by_owner_session(session_id)
+            if existing is not None:
+                return existing
+            container = self.create(
+                user_id=user_id,
+                name=name,
+                description="",
+                workspace_path=workspace_path,
+                create_mode="session",
+                runtime_type=runtime_type,
+                daemon_id=daemon_id,
+                owner_session_id=session_id,
+            )
+            if solution_id:
+                for config in self.list_agent_configs(container.id):
+                    if config.agent_key != "default":
+                        continue
+                    self.update_agent_config(
+                        config.id,
+                        container.id,
+                        solution_id=solution_id,
+                        biz_role_id=biz_role_id or "default",
+                    )
+                    break
+            return container
+
+    def get_by_owner_session(self, session_id: str) -> AgentBoardProject | None:
+        """Return the task container this session owns, if it has one.
+
+        Deliberately separate from :meth:`get_by_session`: a container carries
+        no ``agent_board_session`` row, so plain conversations keep behaving
+        like plain conversations everywhere that branches on project membership.
+        """
+        if not session_id:
+            return None
+        with self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_PROJECT_COLUMNS).where(
+                    AgentBoardProjectRow.owner_session_id == session_id
+                )
+            ).first()
+        return _row_to_project(row) if row else None
+
     def get_by_session(self, session_id: str) -> AgentBoardProject | None:
         with self._sessionmaker() as s:
             row = s.execute(
@@ -428,7 +510,11 @@ class AgentBoardStore(
                     AgentBoardProjectMemberRow,
                     AgentBoardProjectMemberRow.project_id == AgentBoardProjectRow.id,
                 )
-                .where(AgentBoardProjectMemberRow.user_id == user_id)
+                .where(
+                    AgentBoardProjectMemberRow.user_id == user_id,
+                    # 任务容器不是软件工厂项目，不进项目列表。
+                    AgentBoardProjectRow.owner_session_id.is_(None),
+                )
                 .order_by(AgentBoardProjectRow.created_at.desc())
             ).all()
         return [_row_to_project(r) for r in rows]
@@ -464,6 +550,7 @@ class AgentBoardStore(
         runtime_type: str = "sandbox",
         daemon_id: str | None = None,
         member_user_ids: list[str] | None = None,
+        owner_session_id: str | None = None,
     ) -> AgentBoardProject:
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
@@ -474,10 +561,12 @@ class AgentBoardStore(
                     name=name,
                     description=description,
                     workspace_path=workspace_path,
+                    owner_session_id=owner_session_id,
                     workspace_key=_project_workspace_key(
                         runtime_type,
                         daemon_id,
                         workspace_path,
+                        owner_session_id,
                     ),
                     create_mode=create_mode,
                     status="pending",

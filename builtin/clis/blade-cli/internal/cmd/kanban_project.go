@@ -41,9 +41,10 @@ func newKanbanProjectCmd() *cobra.Command {
 	return c
 }
 
-// resolveProjectID returns the flag value when set, otherwise derives the
-// project from the current session so the agent can just ask "who is on this
-// project" without threading an id.
+// resolveProjectID returns the flag value when set, otherwise derives the board
+// from the current conversation so the agent never has to thread an id around.
+// A conversation inside a project resolves to that project; a plain chat gets
+// its own board, created on first use.
 func resolveProjectID(projectID string) (string, error) {
 	if strings.TrimSpace(projectID) != "" {
 		return requireProjectID(projectID)
@@ -57,7 +58,7 @@ func resolveProjectID(projectID string) (string, error) {
 		return "", err
 	}
 	var project kanbanProject
-	if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/board-project", nil, &project); err != nil {
+	if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/task-container", nil, &project); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%d", project.ID), nil
@@ -143,7 +144,7 @@ func newKanbanProjectGetCmd() *cobra.Command {
 func newKanbanProjectCurrentCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "current",
-		Short: "获取当前会话关联的看板项目",
+		Short: "获取当前对话的看板（对话在项目里就是项目本身）",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sessionID, err := currentSessionID()
@@ -155,7 +156,7 @@ func newKanbanProjectCurrentCmd() *cobra.Command {
 				return err
 			}
 			var project kanbanProject
-			if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/board-project", nil, &project); err != nil {
+			if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/task-container", nil, &project); err != nil {
 				return err
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), project, renderKanbanProjectCurrent)
