@@ -272,11 +272,14 @@ export function buildPlainFileAreaTabs({
   hasBrowserMirror,
   hasComputerMirror,
   hasEliteDesignPreview,
+  hasTaskBoard = false,
 }: {
   hasPlan: boolean
   hasBrowserMirror: boolean
   hasComputerMirror: boolean
   hasEliteDesignPreview: boolean
+  /** 这个对话真的派过后台任务才有看板，没派过不挂一个点开永远空着的页签。 */
+  hasTaskBoard?: boolean
 }): FileAreaTab[] {
   return [
     // 规划不属于文件区页签，但普通聊天进过规划模式后仍需要入口，否则是功能回退。
@@ -289,6 +292,8 @@ export function buildPlainFileAreaTabs({
     ...(hasBrowserMirror ? (["browser"] as FileAreaTab[]) : []),
     // 电脑镜像：同浏览器，普通聊天会话也要能围观 agent 操作沙盒里的通用应用。
     ...(hasComputerMirror ? (["app-mirror"] as FileAreaTab[]) : []),
+    // 这个对话派出去的后台任务和它们的进度。
+    ...(hasTaskBoard ? (["board"] as FileAreaTab[]) : []),
     // 仪表盘/数据库/文件存储/设置 尚未实现，先隐藏；实现后再加回（FileAreaTabBar 已支持）。
   ]
 }
@@ -301,6 +306,7 @@ export function resolveActivePlainFileAreaTab({
   planTabActive,
   filePreviewMode,
   hasEliteDesignPreview,
+  hasTaskBoard = false,
 }: {
   storeTab: string
   hasBrowserMirror: boolean
@@ -309,7 +315,9 @@ export function resolveActivePlainFileAreaTab({
   planTabActive: boolean
   filePreviewMode: "preview" | "source"
   hasEliteDesignPreview: boolean
+  hasTaskBoard?: boolean
 }): FileAreaTab {
+  if ((storeTab === "board" || storeTab === "vibe-board") && hasTaskBoard) return "board"
   if (storeTab === "elite-design" && hasEliteDesignPreview) return "elite-design"
   if (storeTab === "browser" && hasBrowserMirror) return "browser"
   if (storeTab === "app-mirror" && hasComputerMirror) return "app-mirror"
@@ -930,8 +938,15 @@ export function RightPanel({
         hasBrowserMirror,
         hasComputerMirror: agentUsedComputerMirror,
         hasEliteDesignPreview: Boolean(eliteDesignPreviewUri),
+        hasTaskBoard: Boolean(appDevBoardProject),
       }),
-    [hasPlan, hasBrowserMirror, agentUsedComputerMirror, eliteDesignPreviewUri],
+    [
+      hasPlan,
+      hasBrowserMirror,
+      agentUsedComputerMirror,
+      eliteDesignPreviewUri,
+      appDevBoardProject,
+    ],
   )
   // 「浏览器」「电脑镜像」「专业设计」页签选中态直接由 store 的 activeRightTab 驱动：
   // event-bridge 检测到 agent 操作浏览器/应用镜像/触发专业设计会 setActiveRightTab
@@ -942,6 +957,7 @@ export function RightPanel({
     hasBrowserMirror,
     hasComputerMirror: agentUsedComputerMirror,
     hasPlan,
+    hasTaskBoard: Boolean(appDevBoardProject),
     planTabActive,
     filePreviewMode,
     hasEliteDesignPreview: Boolean(eliteDesignPreviewUri),
@@ -949,6 +965,16 @@ export function RightPanel({
   const handlePlainTabSelect = useCallback(
     (next: FileAreaTab) => {
       setPlanTabActive(next === "plan")
+      // 写回 URL 的 right_panel，刷新和分享都回到同一个页签。
+      onManualTabChange?.(next)
+      if (next === "board") {
+        // 看板由 storeTab 决定选中态（同浏览器/镜像那几个），否则 activePlainTab
+        // 会被 filePreviewMode 拉回预览。
+        // store 里统一用 vibe-board（`knownTabs` 里的那个名字），普通对话页签
+        // 内部叫 board，两边在 resolveActivePlainFileAreaTab 里对齐。
+        setStoreTab("vibe-board")
+        return
+      }
       if (next === "browser" || next === "app-mirror" || next === "elite-design") {
         // 手动点浏览器/电脑镜像/专业设计 = 想查看对应实时面板，与 store 同步；清掉未读徽标。
         clearRightPanelTabUnread(next)
@@ -959,7 +985,8 @@ export function RightPanel({
       } else if (
         useUiStore.getState().activeRightTab === "browser" ||
         useUiStore.getState().activeRightTab === "app-mirror" ||
-        useUiStore.getState().activeRightTab === "elite-design"
+        useUiStore.getState().activeRightTab === "elite-design" ||
+        useUiStore.getState().activeRightTab === "vibe-board"
       ) {
         if (activeSessionId) {
           setActiveEliteDesignPreviewUri(activeSessionId, null)
@@ -980,7 +1007,15 @@ export function RightPanel({
         }
       }
     },
-    [activateLatestUnreadArtifact, activeSessionId, clearRightPanelTabUnread, setActiveEliteDesignPreviewUri, setFilePreviewMode, setStoreTab],
+    [
+      activateLatestUnreadArtifact,
+      activeSessionId,
+      clearRightPanelTabUnread,
+      onManualTabChange,
+      setActiveEliteDesignPreviewUri,
+      setFilePreviewMode,
+      setStoreTab,
+    ],
   )
   // 切换会话：回到预览页签，清掉上个会话残留的 源码/规划 选择。
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 是触发源而非读取值
@@ -1077,6 +1112,10 @@ export function RightPanel({
         <div className="min-h-0 flex-1">
           {activePlainTab === "plan" ? (
             <PlanPanel sessionId={activeSessionId} />
+          ) : activePlainTab === "board" ? (
+            <Suspense fallback={<PanelLoading label="加载看板中..." />}>
+              <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
+            </Suspense>
           ) : activePlainTab === "elite-design" && eliteDesignPreviewUri ? (
             <iframe
               key={eliteDesignPreviewUri}
