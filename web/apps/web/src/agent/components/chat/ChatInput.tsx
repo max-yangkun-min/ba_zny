@@ -2479,7 +2479,7 @@ export function ChatInput({
                         className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                       >
                         <ListPlus size={14} />
-                        后台创建衍生任务
+                        创建后台任务
                       </button>
                     ) : null}
                     {onDoubleEscape ? (
