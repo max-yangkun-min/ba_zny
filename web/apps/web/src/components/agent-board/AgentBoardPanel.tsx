@@ -1291,15 +1291,19 @@ export function AgentBoardPanel({
                       : `${compactTasks.length} 个任务`}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => navigate(`/p/${projectId}/tasks`)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                title="查看项目全部任务"
-              >
-                <Maximize2 size={12} />
-                全部任务
-              </button>
+              {/* 对话自己的看板没有「全部任务」可去：`/p/{id}` 是软件工厂的全屏页，
+                  不认这块看板，跳过去只会 404。这里本来就已经是它的全部任务。 */}
+              {isConversationBoard ? null : (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/p/${projectId}/tasks`)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                  title="查看项目全部任务"
+                >
+                  <Maximize2 size={12} />
+                  全部任务
+                </button>
+              )}
             </div>
             <div className="mt-3 flex min-h-7 gap-1.5 overflow-x-auto pt-px pb-1">
               {compactColumns.map((column) => (
