@@ -516,7 +516,7 @@ export class SessionsResource {
     return this.client.jsonFromInit(`/api/sessions/${sessionId}`, init)
   }
 
-  updateSession(sessionId: string, payload: { intent?: string }): Promise<SessionDetail> {
+  updateSession(sessionId: string, payload: { intent?: string; chat_project_id?: string | null }): Promise<SessionDetail> {
     return this.client.json("PATCH", `/api/sessions/${sessionId}`, payload)
   }
 

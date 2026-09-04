@@ -8,6 +8,7 @@ import {
   Pin,
   PinOff,
   Trash2,
+  FolderInput,
 } from "lucide-react"
 import { useState, type MouseEvent as ReactMouseEvent } from "react"
 import {
@@ -47,6 +48,9 @@ export interface HomeSessionItemProps {
   onSaveTitle: () => Promise<void> | void
   onTogglePin: () => Promise<void> | void
   onConfirmDelete: (deleteWorkspace: boolean) => Promise<void>
+  moveOptions?: { id: string; name: string }[]
+  currentProjectId?: string | null
+  onMove?: (projectId: string | null) => Promise<void>
 }
 
 export function HomeSessionItem({
@@ -63,12 +67,15 @@ export function HomeSessionItem({
   onSaveTitle,
   onTogglePin,
   onConfirmDelete,
+  moveOptions = [], currentProjectId = null, onMove,
 }: HomeSessionItemProps) {
   const [pinning, setPinning] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleteWorkspace, setDeleteWorkspace] = useState(false)
+  const [moveOpen, setMoveOpen] = useState(false)
+  const [moving, setMoving] = useState(false)
 
   const label = getSessionLabel(session)
   const statusMeta = getStatusMeta(session.status)
@@ -219,9 +226,10 @@ export function HomeSessionItem({
             ) : null}
           </div>
           <div
-            className="hover-row-actions gap-0.5 rounded-md"
-            data-visible={pinning || deleteOpen ? "true" : undefined}
+            className={cn("hover-row-actions gap-0.5 rounded-md", currentProjectId && "pointer-events-auto opacity-100")}
+            data-visible={currentProjectId || pinning || deleteOpen ? "true" : undefined}
           >
+            {onMove ? <Popover open={moveOpen} onOpenChange={setMoveOpen}><PopoverTrigger asChild><button type="button" onClick={(event) => event.stopPropagation()} disabled={moving} className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]" aria-label="移动对话" title="移动对话"><FolderInput size={14} /></button></PopoverTrigger><PopoverContent align="end" sideOffset={6} className="w-48 p-1"><p className="px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">移动到项目</p>{currentProjectId ? <button type="button" className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-[hsl(var(--accent))]" onClick={async () => { setMoving(true); try { await onMove(null); setMoveOpen(false) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>移出项目</button> : null}{moveOptions.filter((item) => item.id !== currentProjectId).map((item) => <button key={item.id} type="button" className="w-full truncate rounded px-2 py-1.5 text-left text-sm hover:bg-[hsl(var(--accent))]" onClick={async () => { setMoving(true); try { await onMove(item.id); setMoveOpen(false) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>{item.name}</button>)}</PopoverContent></Popover> : null}
             <button
               type="button"
               onClick={(event) => void handleTogglePin(event)}

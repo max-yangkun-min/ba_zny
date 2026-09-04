@@ -179,6 +179,13 @@ export function ChatProjectPage() {
       setTitleSavingId(null);
     }
   }
+  async function moveSession(session: SessionInfo, targetProjectId: string | null) {
+    await sessionsApi.updateSession(session.id, { chat_project_id: targetProjectId });
+    useSessionStore.getState().patchSession(session.id, { chat_project_id: targetProjectId });
+    await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions", projectId] });
+    await queryClient.invalidateQueries({ queryKey: ["chat-projects"] });
+    await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+  }
   if (projectQuery.isPending)
     return (
       <div className="flex h-screen items-center justify-center">
@@ -312,6 +319,8 @@ export function ChatProjectPage() {
                         queryKey: ["chat-projects"],
                       });
                     }}
+                    currentProjectId={projectId}
+                    onMove={(target) => moveSession(session, target)}
                   />
                 ))}
                 {sessionsQuery.hasNextPage ? (

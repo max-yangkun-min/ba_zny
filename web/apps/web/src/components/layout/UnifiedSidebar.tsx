@@ -239,6 +239,13 @@ export function UnifiedSidebar({
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
   }
 
+  async function handleMoveSession(session: SessionInfo, projectId: string | null) {
+    const updated = await sessionsApi.updateSession(session.id, { chat_project_id: projectId })
+    patchSession(session.id, { chat_project_id: updated.chat_project_id })
+    await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-projects"] })
+  }
+
   async function handleConfirmDelete(
     session: SessionInfo,
     deleteWorkspace: boolean,
@@ -374,6 +381,9 @@ export function UnifiedSidebar({
                             onConfirmDelete={(deleteWorkspace) =>
                               handleConfirmDelete(session, deleteWorkspace)
                             }
+                            moveOptions={chatProjects}
+                            currentProjectId={session.chat_project_id}
+                            onMove={(projectId) => handleMoveSession(session, projectId)}
                           />
                         ))}
                       </div>
@@ -582,6 +592,9 @@ export function UnifiedSidebar({
                             onConfirmDelete={(deleteWorkspace) =>
                               handleConfirmDelete(session, deleteWorkspace)
                             }
+                            moveOptions={chatProjects}
+                            currentProjectId={session.chat_project_id}
+                            onMove={(projectId) => handleMoveSession(session, projectId)}
                           />
                         ))}
                       </div>
@@ -642,9 +655,12 @@ export function UnifiedSidebar({
                                       onDraftChange={setTitleDraft}
                                       onSaveTitle={() => saveTitle(session)}
                                       onTogglePin={() => handleTogglePin(session)}
-                                      onConfirmDelete={(deleteWorkspace) =>
-                                        handleConfirmDelete(session, deleteWorkspace)
-                                      }
+                                    onConfirmDelete={(deleteWorkspace) =>
+                                      handleConfirmDelete(session, deleteWorkspace)
+                                    }
+                                    moveOptions={chatProjects}
+                                    currentProjectId={session.chat_project_id}
+                                    onMove={(projectId) => handleMoveSession(session, projectId)}
                                     />
                                   ))}
                                 </div>

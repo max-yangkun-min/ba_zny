@@ -338,6 +338,7 @@ class ShareFileRequest(BaseModel):
 
 class UpdateSessionRequest(BaseModel):
     intent: str | None = None
+    chat_project_id: str | None = None
 
 
 class UpdateSessionEnvRequest(BaseModel):
@@ -1888,8 +1889,28 @@ def update_session(
 ):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
+    current = engine.get_session(session_id)
+    if current is None:
+        raise HTTPException(404, "Session not found")
+    if "chat_project_id" in body.model_fields_set:
+        if body.chat_project_id is not None and get_agent_board_store().get_by_session(session_id) is not None:
+            raise HTTPException(409, "工厂项目会话不能移动到聊天项目")
+        # Factory/solution sessions have their own project scope and cannot be
+        # mixed with ordinary chat projects.
+        if body.chat_project_id is not None and (current.solution_id not in (None, "", GENERAL_CHAT_SOLUTION_ID) or (
+            current.template_id not in (None, "", "default")
+        )):
+            raise HTTPException(409, "工厂会话不能移动到聊天项目")
+        if body.chat_project_id is not None:
+            project_store = getattr(engine, "_chat_project_store", None)
+            if project_store is None or project_store.get(body.chat_project_id, user_id) is None:
+                raise HTTPException(404, "聊天项目不存在")
     if body.intent is not None:
         engine.session_manager.update_intent(session_id, body.intent.strip())
+    if "chat_project_id" in body.model_fields_set:
+        updated = engine.session_manager.update_chat_project_id(session_id, body.chat_project_id)
+        if updated is None:
+            raise HTTPException(404, "Session not found")
     session = _get_session_or_404(engine, session_id)
     return _session_to_dict(session, user_id)
 
