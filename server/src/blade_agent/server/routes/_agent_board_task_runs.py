@@ -304,6 +304,9 @@ async def _load_run_workspace(
     run: AgentBoardTaskRun,
     *,
     runtime: ProjectRuntime,
+    # 只有"要接着在这个现场干活"的调用方才传它（派活/返工）。事后对账读的是已经
+    # 发生过的那个现场，工作区搬没搬家都不影响那份交接报告。
+    project_workspace_path: str | None = None,
 ) -> TaskWorkspace | None:
     persisted = run.execution_json.strip()
     if not persisted or persisted == "{}":
@@ -311,6 +314,21 @@ async def _load_run_workspace(
     try:
         workspace = TaskWorkspace.from_json(persisted)
     except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if (
+        project_workspace_path is not None
+        and workspace.project_workspace_path
+        and workspace.project_workspace_path != project_workspace_path
+    ):
+        # 返工会复用上一轮的现场（`reuse_execution=True`），但那份记录里钉着当时的
+        # 工作区。容器跟着对话换过目录之后再返工，复用就会改到旧目录去——丢掉这份
+        # 记录，让它按现在的工作区重新开一个。
+        logger.info(
+            "[agent-board] run=%d workspace moved (%s -> %s), starting fresh",
+            run.id,
+            workspace.project_workspace_path,
+            project_workspace_path,
+        )
         return None
     _validate_sandbox_project_workspace(workspace.workspace_path, runtime)
     _validate_sandbox_project_workspace(workspace.project_workspace_path, runtime)
@@ -356,7 +374,11 @@ async def _start_run_background(
             project = store.get(run.project_id)
             if project is None:
                 raise RuntimeError("看板项目不存在")
-            task_workspace = await _load_run_workspace(run, runtime=runtime)
+            task_workspace = await _load_run_workspace(
+                run,
+                runtime=runtime,
+                project_workspace_path=project.workspace_path,
+            )
             if task_workspace is None:
                 if is_daemon_backed(runtime.runtime_type):
                     task_workspace = TaskWorkspace(
