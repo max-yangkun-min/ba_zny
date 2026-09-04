@@ -1,0 +1,693 @@
+// Package sessions contains the read side of the session history format.
+package sessions
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+var ErrPathOutsideRoot = errors.New("history path is outside root")
+var ErrSymlink = errors.New("history path contains a symlink")
+var ErrPathChanged = errors.New("history path changed while opening")
+var ErrNotRegular = errors.New("history target is not a regular file")
+var ErrNonFinite = errors.New("history contains non-finite JSON number")
+
+// Entry is a session.jsonl object. Known fields are exposed for readers; all
+// other fields are retained as JSON and survive a marshal round trip.
+type Entry struct {
+	Kind           string                     `json:"kind,omitempty"`
+	ID             string                     `json:"id,omitempty"`
+	Timestamp      string                     `json:"timestamp,omitempty"`
+	ParentID       string                     `json:"parent_id,omitempty"`
+	LoopName       string                     `json:"loop_name,omitempty"`
+	TargetID       string                     `json:"target_id,omitempty"`
+	Model          string                     `json:"model,omitempty"`
+	Intent         string                     `json:"intent,omitempty"`
+	ActivateBranch *bool                      `json:"activate_branch,omitempty"`
+	EnableThinking *bool                      `json:"enable_thinking,omitempty"`
+	Message        json.RawMessage            `json:"message,omitempty"`
+	EntryIDs       []string                   `json:"entry_ids,omitempty"`
+	Extra          map[string]json.RawMessage `json:"-"`
+	rawKnown       map[string]json.RawMessage
+}
+
+func (e *Entry) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if fields == nil {
+		return errors.New("history entry must be a JSON object")
+	}
+	*e = Entry{Extra: make(map[string]json.RawMessage), rawKnown: make(map[string]json.RawMessage)}
+	known := func(name string, dst any) error {
+		raw, ok := fields[name]
+		if !ok {
+			return nil
+		}
+		// Decode into a temporary value first: encoding/json may partially
+		// mutate slices/pointers before reporting a type error.
+		tmp := reflect.New(reflect.TypeOf(dst).Elem()).Interface()
+		if err := json.Unmarshal(raw, tmp); err != nil {
+			if name == "entry_ids" {
+				var values []any
+				if decodeMixedArray(raw, &values) == nil {
+					for _, value := range values {
+						if s, ok := value.(string); ok {
+							e.EntryIDs = append(e.EntryIDs, s)
+						}
+					}
+					e.Extra[name] = append(json.RawMessage(nil), raw...)
+					delete(fields, name)
+					return nil
+				}
+			}
+			// Python's Entry is deliberately schema-free. Keep a value whose
+			// shape is newer/different instead of rejecting the whole record.
+			e.Extra[name] = append(json.RawMessage(nil), raw...)
+			delete(fields, name)
+			return nil
+		}
+		if name == "entry_ids" && !valueMatchesRaw(reflect.ValueOf(tmp).Elem().Interface(), raw) {
+			var values []any
+			if decodeMixedArray(raw, &values) == nil {
+				for _, value := range values {
+					if s, ok := value.(string); ok {
+						e.EntryIDs = append(e.EntryIDs, s)
+					}
+				}
+			}
+			e.Extra[name] = append(json.RawMessage(nil), raw...)
+			delete(fields, name)
+			return nil
+		}
+		reflect.ValueOf(dst).Elem().Set(reflect.ValueOf(tmp).Elem())
+		e.rawKnown[name] = append(json.RawMessage(nil), raw...)
+		delete(fields, name)
+		return nil
+	}
+	for name, dst := range map[string]any{"kind": &e.Kind, "id": &e.ID, "timestamp": &e.Timestamp, "parent_id": &e.ParentID, "loop_name": &e.LoopName, "target_id": &e.TargetID, "model": &e.Model, "intent": &e.Intent, "activate_branch": &e.ActivateBranch, "enable_thinking": &e.EnableThinking, "message": &e.Message, "entry_ids": &e.EntryIDs} {
+		if err := known(name, dst); err != nil {
+			return err
+		}
+	}
+	for key, raw := range fields {
+		e.Extra[key] = append(json.RawMessage(nil), raw...)
+	}
+	return nil
+}
+
+func decodeMixedArray(raw []byte, out *[]any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(out)
+}
+
+func (e Entry) MarshalJSON() ([]byte, error) {
+	if identifierRawPending(e) {
+		return nil, ErrNonFinite
+	}
+	fields := make(map[string]json.RawMessage, len(e.Extra)+12)
+	if e.Extra != nil {
+		for k, v := range e.Extra {
+			fields[k] = append(json.RawMessage(nil), v...)
+		}
+	}
+	put := func(k string, v any, present bool) error {
+		if !present {
+			return nil
+		}
+		b, err := json.Marshal(v)
+		if err == nil {
+			fields[k] = b
+		}
+		return err
+	}
+	putKnown := func(k string, v any, present bool, zero bool) error {
+		if k == "entry_ids" && e.Extra != nil {
+			if raw, ok := e.Extra[k]; ok {
+				if reflect.DeepEqual(e.EntryIDs, extractStringIDs(raw)) {
+					return nil
+				}
+				delete(fields, k)
+			}
+		}
+		if raw, ok := e.rawKnown[k]; ok && (rawValueMatches(v, raw) || (zero && k != "message" && (bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || bytes.Equal(bytes.TrimSpace(raw), []byte(`""`))))) {
+			fields[k] = append(json.RawMessage(nil), raw...)
+			return nil
+		}
+		return put(k, v, present)
+	}
+	for _, item := range []struct {
+		k string
+		v any
+		p bool
+		z bool
+	}{
+		{"kind", e.Kind, e.Kind != "", e.Kind == ""}, {"id", e.ID, e.ID != "", e.ID == ""}, {"timestamp", e.Timestamp, e.Timestamp != "", e.Timestamp == ""}, {"parent_id", e.ParentID, e.ParentID != "", e.ParentID == ""}, {"loop_name", e.LoopName, e.LoopName != "", e.LoopName == ""}, {"target_id", e.TargetID, e.TargetID != "", e.TargetID == ""}, {"model", e.Model, e.Model != "", e.Model == ""}, {"intent", e.Intent, e.Intent != "", e.Intent == ""}, {"activate_branch", e.ActivateBranch, e.ActivateBranch != nil, e.ActivateBranch == nil}, {"enable_thinking", e.EnableThinking, e.EnableThinking != nil, e.EnableThinking == nil}, {"message", e.Message, e.Message != nil, e.Message == nil}, {"entry_ids", e.EntryIDs, e.EntryIDs != nil, e.EntryIDs == nil},
+	} {
+		if err := putKnown(item.k, item.v, item.p, item.z); err != nil {
+			return nil, err
+		}
+	}
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for i, key := range keys {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		encodedKey, _ := json.Marshal(key)
+		out.Write(encodedKey)
+		out.WriteByte(':')
+		// encoding/json validates Marshaler output; expose original tokens via
+		// RawMessage but emit strict JSON for conventional marshaling.
+		out.Write(normalizeNonFinite(fields[key]))
+	}
+	out.WriteByte('}')
+	return out.Bytes(), nil
+}
+
+func identifierRawPending(e Entry) bool {
+	for _, key := range typedStringFields() {
+		if raw, ok := e.rawKnown[key]; ok && bareNonFinite(raw) && identifierValue(e, key) == "" {
+			return true
+		}
+		if raw, ok := e.Extra[key]; ok && bareNonFinite(raw) && identifierValue(e, key) == "" {
+			return true
+		}
+	}
+	if raw, ok := e.Extra["entry_ids"]; ok && hasDirectNonFiniteArrayElement(raw) && reflect.DeepEqual(e.EntryIDs, extractStringIDs(raw)) {
+		return true
+	}
+	return false
+}
+
+func hasDirectNonFiniteArrayElement(raw []byte) bool {
+	trim := bytes.TrimSpace(raw)
+	if len(trim) < 2 || trim[0] != '[' {
+		return false
+	}
+	depth, i := 0, 0
+	inString, escaped := false, false
+	for i < len(trim) {
+		c := trim[i]
+		if inString {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			i++
+			continue
+		}
+		if c == '"' {
+			inString = true
+			i++
+			continue
+		}
+		if c == '[' || c == '{' {
+			depth++
+		} else if c == ']' || c == '}' {
+			depth--
+		}
+		if depth == 1 {
+			for _, tok := range []string{"NaN", "Infinity", "-Infinity"} {
+				if bytes.HasPrefix(trim[i:], []byte(tok)) {
+					before := i == 0 || bytes.Contains([]byte{'[', ',', ' ', '\t', '\r', '\n'}, []byte{trim[i-1]})
+					end := i + len(tok)
+					after := end >= len(trim) || bytes.Contains([]byte{',', ']', ' ', '\t', '\r', '\n'}, []byte{trim[end]})
+					if before && after {
+						return true
+					}
+				}
+			}
+		}
+		i++
+	}
+	return false
+}
+
+func rawIsArray(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '['
+}
+
+func bareNonFinite(raw []byte) bool {
+	switch strings.TrimSpace(string(raw)) {
+	case "NaN", "Infinity", "-Infinity":
+		return true
+	}
+	return false
+}
+
+func typedStringFields() []string {
+	return []string{"kind", "id", "timestamp", "parent_id", "loop_name", "target_id", "model", "intent"}
+}
+
+func identifierValue(e Entry, key string) string {
+	switch key {
+	case "id":
+		return e.ID
+	case "parent_id":
+		return e.ParentID
+	case "target_id":
+		return e.TargetID
+	case "kind":
+		return e.Kind
+	case "timestamp":
+		return e.Timestamp
+	case "loop_name":
+		return e.LoopName
+	case "model":
+		return e.Model
+	case "intent":
+		return e.Intent
+	}
+	return ""
+}
+
+func rawValueMatches(value any, raw json.RawMessage) bool {
+	if current, ok := value.(json.RawMessage); ok {
+		return bytes.Equal(bytes.TrimSpace(current), bytes.TrimSpace(raw))
+	}
+	if containsNonFinite(raw) {
+		return valueMatchesRaw(value, normalizeNonFinite(raw))
+	}
+	return valueMatchesRaw(value, raw)
+}
+
+func valueMatchesRaw(value any, raw json.RawMessage) bool {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return false
+	}
+	decode := func(data []byte) (any, error) {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		return value, nil
+	}
+	a, errA := decode(encoded)
+	b, errB := decode(raw)
+	return errA == nil && errB == nil && reflect.DeepEqual(a, b)
+}
+
+// Read reads JSONL entries. Empty lines and malformed JSON lines are skipped,
+// matching Python's JsonlHistoryStore; invalid UTF-8 and non-object JSON are errors.
+func Read(path string) ([]Entry, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return ReadFrom(f)
+}
+
+// ReadSafe validates and opens a relative path as one operation. The opened
+// descriptor is checked against the pre-open inode, so a concurrent rename to
+// a symlink cannot silently redirect the read outside root.
+func ReadSafe(root, relative string) ([]Entry, error) {
+	f, err := openHistoryNoFollow(root, relative)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return ReadFrom(f)
+}
+
+func ReadFrom(r io.Reader) ([]Entry, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(b) {
+		return nil, errors.New("session history is not valid UTF-8")
+	}
+	entries := make([]Entry, 0)
+	for line, rawLine := range bytes.Split(b, []byte{'\n'}) {
+		text := strings.TrimSpace(string(rawLine))
+		if text == "" {
+			continue
+		}
+		var entry Entry
+		lineBytes := []byte(text)
+		if err := json.Unmarshal(lineBytes, &entry); err != nil {
+			// Python's json module accepts these non-standard constants. Parse a
+			// normalized copy for typed fields, but retain the original raw value
+			// so round-tripping does not silently turn a number into a string.
+			if normalized := normalizeNonFinite(lineBytes); string(normalized) != text {
+				if json.Unmarshal(normalized, &entry) != nil {
+					if isTopLevelNonFinite(text) {
+						return nil, fmt.Errorf("history line %d: %w", line+1, ErrNonFinite)
+					}
+					if len(bytes.TrimSpace(normalized)) > 0 && bytes.TrimSpace(normalized)[0] == '[' {
+						return nil, fmt.Errorf("history line %d: history entry must be a JSON object", line+1)
+					}
+					continue
+				}
+				for key, raw := range objectFieldsRaw(lineBytes) {
+					if containsNonFinite(raw) {
+						if key == "message" {
+							entry.Message = append(json.RawMessage(nil), raw...)
+						}
+						if isTypedStringField(key) {
+							clearTypedStringField(&entry, key)
+							delete(entry.rawKnown, key)
+							if entry.Extra == nil {
+								entry.Extra = make(map[string]json.RawMessage)
+							}
+							entry.Extra[key] = append(json.RawMessage(nil), raw...)
+							continue
+						}
+						if entry.rawKnown == nil {
+							entry.rawKnown = make(map[string]json.RawMessage)
+						}
+						if key == "entry_ids" {
+							delete(entry.rawKnown, key)
+							entry.EntryIDs = extractStringIDs(raw)
+							if entry.Extra == nil {
+								entry.Extra = make(map[string]json.RawMessage)
+							}
+							entry.Extra[key] = append(json.RawMessage(nil), raw...)
+						} else if _, known := entry.rawKnown[key]; known {
+							entry.rawKnown[key] = append(json.RawMessage(nil), raw...)
+						} else {
+							if entry.Extra == nil {
+								entry.Extra = make(map[string]json.RawMessage)
+							}
+							entry.Extra[key] = append(json.RawMessage(nil), raw...)
+						}
+					}
+				}
+				entries = append(entries, entry)
+				continue
+			}
+			var syntaxErr *json.SyntaxError
+			if errors.As(err, &syntaxErr) {
+				continue
+			}
+			return nil, fmt.Errorf("history line %d: %w", line+1, err)
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func extractStringIDs(raw []byte) []string {
+	if len(bytes.TrimSpace(raw)) == 0 || bytes.TrimSpace(raw)[0] != '[' {
+		return nil
+	}
+	ids := make([]string, 0)
+	inString, escaped := false, false
+	depth := 0
+	stringDepth := 0
+	var token bytes.Buffer
+	for _, c := range raw {
+		if inString {
+			token.WriteByte(c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				var s string
+				if stringDepth == 1 && json.Unmarshal(token.Bytes(), &s) == nil {
+					ids = append(ids, s)
+				}
+				token.Reset()
+				inString = false
+			}
+		} else if c == '"' {
+			inString = true
+			stringDepth = depth
+			token.WriteByte(c)
+		} else if c == '[' || c == '{' {
+			depth++
+		} else if (c == ']' || c == '}') && depth > 0 {
+			depth--
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
+}
+
+func isTopLevelNonFinite(text string) bool {
+	switch strings.TrimSpace(text) {
+	case "NaN", "Infinity", "-Infinity":
+		return true
+	}
+	return false
+}
+
+func isTypedStringField(key string) bool {
+	switch key {
+	case "kind", "id", "timestamp", "parent_id", "loop_name", "target_id", "model", "intent":
+		return true
+	default:
+		return false
+	}
+}
+
+func clearTypedStringField(entry *Entry, key string) {
+	switch key {
+	case "kind":
+		entry.Kind = ""
+	case "id":
+		entry.ID = ""
+	case "timestamp":
+		entry.Timestamp = ""
+	case "parent_id":
+		entry.ParentID = ""
+	case "loop_name":
+		entry.LoopName = ""
+	case "target_id":
+		entry.TargetID = ""
+	case "model":
+		entry.Model = ""
+	case "intent":
+		entry.Intent = ""
+	}
+}
+
+func containsNonFinite(data []byte) bool {
+	return string(normalizeNonFinite(data)) != string(data)
+}
+
+// objectFieldsRaw extracts top-level object values without validating their
+// JSON token syntax, which lets the reader preserve Python's NaN constants.
+func objectFieldsRaw(data []byte) map[string]json.RawMessage {
+	result := make(map[string]json.RawMessage)
+	i := 0
+	if i >= len(data) || data[i] != '{' {
+		return result
+	}
+	i++
+	for i < len(data) {
+		for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n' || data[i] == ',') {
+			i++
+		}
+		if i >= len(data) || data[i] == '}' {
+			break
+		}
+		if data[i] != '"' {
+			return result
+		}
+		start := i
+		i++
+		for i < len(data) {
+			if data[i] == '\\' {
+				i += 2
+				continue
+			}
+			if data[i] == '"' {
+				i++
+				break
+			}
+			i++
+		}
+		var key string
+		if json.Unmarshal(data[start:i], &key) != nil {
+			return result
+		}
+		for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
+			i++
+		}
+		if i >= len(data) || data[i] != ':' {
+			return result
+		}
+		i++
+		for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
+			i++
+		}
+		valueStart := i
+		depth := 0
+		inString := false
+		escaped := false
+		for i < len(data) {
+			c := data[i]
+			if inString {
+				if escaped {
+					escaped = false
+				} else if c == '\\' {
+					escaped = true
+				} else if c == '"' {
+					inString = false
+				}
+				i++
+				continue
+			}
+			if c == '"' {
+				inString = true
+				i++
+				continue
+			}
+			switch c {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				if depth == 0 {
+					goto valueDone
+				}
+				depth--
+			case ',':
+				if depth == 0 {
+					goto valueDone
+				}
+			}
+			i++
+		}
+	valueDone:
+		valueEnd := i
+		for valueEnd > valueStart && (data[valueEnd-1] == ' ' || data[valueEnd-1] == '\t' || data[valueEnd-1] == '\r' || data[valueEnd-1] == '\n') {
+			valueEnd--
+		}
+		result[key] = append(json.RawMessage(nil), data[valueStart:valueEnd]...)
+	}
+	return result
+}
+
+func normalizeNonFinite(data []byte) []byte {
+	var out bytes.Buffer
+	inString, escaped := false, false
+	for i := 0; i < len(data); {
+		if inString {
+			out.WriteByte(data[i])
+			if escaped {
+				escaped = false
+			} else if data[i] == '\\' {
+				escaped = true
+			} else if data[i] == '"' {
+				inString = false
+			}
+			i++
+			continue
+		}
+		if data[i] == '"' {
+			inString = true
+			out.WriteByte(data[i])
+			i++
+			continue
+		}
+		matched := ""
+		for _, token := range []string{"-Infinity", "Infinity", "NaN"} {
+			if bytes.HasPrefix(data[i:], []byte(token)) {
+				if i > 0 && !bytes.Contains([]byte{'{', '[', ',', ':'}, []byte{data[i-1]}) && !bytes.Contains([]byte{' ', '\t', '\r', '\n'}, []byte{data[i-1]}) {
+					continue
+				}
+				// A token followed by ':' is an object key, not a value. Python
+				// rejects that form, so do not make it valid accidentally. Also
+				// require a JSON value delimiter after the token.
+				next := i + len(token)
+				for next < len(data) && (data[next] == ' ' || data[next] == '\t' || data[next] == '\r' || data[next] == '\n') {
+					next++
+				}
+				if next < len(data) && data[next] == ':' {
+					continue
+				}
+				if next >= len(data) || bytes.Contains([]byte{',', '}', ']', ' ', '\t', '\r', '\n'}, []byte{data[next]}) {
+					matched = token
+				}
+				break
+			}
+		}
+		if matched != "" {
+			out.WriteByte('"')
+			out.WriteString(matched)
+			out.WriteByte('"')
+			i += len(matched)
+			continue
+		}
+		out.WriteByte(data[i])
+		i++
+	}
+	return out.Bytes()
+}
+
+func HistoryStatSignature(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "missing", nil
+		}
+		return "", fmt.Errorf("stat history: %w", err)
+	}
+	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano()), nil
+}
+
+// SafePath joins a root and a relative history path, rejecting traversal and
+// symlinks in every existing path component.
+func SafePath(root, relative string) (string, error) {
+	if filepath.IsAbs(relative) {
+		return "", ErrPathOutsideRoot
+	}
+	clean := filepath.Clean(relative)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", ErrPathOutsideRoot
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	rootAbs = filepath.Clean(rootAbs)
+	candidate := filepath.Join(rootAbs, clean)
+	rel, err := filepath.Rel(rootAbs, candidate)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", ErrPathOutsideRoot
+	}
+	current := rootAbs
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, statErr := os.Lstat(current)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				break
+			}
+			return "", statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", ErrSymlink
+		}
+	}
+	return candidate, nil
+}
