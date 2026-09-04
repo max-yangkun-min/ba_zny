@@ -238,10 +238,11 @@ def test_store_projects_stdio_and_streamable_http_servers(store: ResourceStore):
     store.install("plugins", "demo", "d1", pkg)
     ns = store.skill_root() / "demo"
     assert (ns / "mcp-time").is_dir()
-    assert not (ns / "mcp-remote").exists()
+    assert (ns / "mcp-remote").is_dir()
+    assert json.loads((ns / "mcp-remote" / "mcp.json").read_text())["type"] == "streamable-http"
 
 
-def test_store_does_not_project_streamable_http_until_runtime_support(store: ResourceStore):
+def test_store_does_not_project_streamable_http_with_plaintext_auth(store: ResourceStore):
     pkg = store.cache_put("plugins", "demo", "http", _zip({
         "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
         "mcp.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
@@ -996,8 +997,8 @@ async def test_run_workflow_agent_treats_pause_as_error(tmp_path: Path):
     assert result.is_error and "暂停" in result.output
 
 
-def test_store_keeps_old_plugin_when_projection_fails(store: ResourceStore):
-    # 升级包投影失败(skills/mcp-x 目录与同名 MCP server 冲突)时,旧包和旧投影必须原样保留
+def test_store_skips_colliding_plugin_projection(store: ResourceStore):
+    # 内嵌 Skill 与合成 MCP 目录冲突时跳过合成项,不阻断整个插件安装
     ok_pkg = store.cache_put("plugins", "demo", "v1", _zip(PLUGIN))
     store.install("plugins", "demo", "v1", ok_pkg)
     ns = store.skill_root() / "demo"
@@ -1015,8 +1016,6 @@ def test_store_keeps_old_plugin_when_projection_fails(store: ResourceStore):
             }
         ),
     )
-    with pytest.raises(PackageError, match="目录冲突"):
-        store.install("plugins", "demo", "v2", bad_pkg)
-    # 旧版本完整存活:digest 还是 v1(下轮对账会重试),投影没被打烂
-    assert store.get("plugins", "demo").digest == "v1"
-    assert (ns / "greet").is_dir()
+    store.install("plugins", "demo", "v2", bad_pkg)
+    assert store.get("plugins", "demo").digest == "v2"
+    assert (ns / "mcp-time" / "SKILL.md").is_file()
