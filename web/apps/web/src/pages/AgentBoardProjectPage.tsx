@@ -250,10 +250,6 @@ async function registerSession(
   return resp.json()
 }
 
-function isManagerConversationSession(session: AgentBoardSession) {
-  return !isWorkerTaskSession(session)
-}
-
 function isWorkerTaskSession(session: AgentBoardSession) {
   return session.session_type === "agent_board_task"
 }
@@ -750,17 +746,9 @@ function ChatPanel({
     [boardTasks],
   )
   const sessions = useMemo(() => {
-    const allSessions = sessionsQuery.data ?? []
-    // 默认显示所有"人发起"的会话（含人从看板任务发起的交互式会话）；只有智能体
-    // 自动跑的 headless 看板会话不进列表——除非正在查看它。
-    const visible = allSessions.filter(
-      (session) => isManagerConversationSession(session) || session.is_headless !== true,
-    )
-    const activeHidden = allSessions.find(
-      (session) => session.session_id === urlSessionId && !visible.includes(session),
-    )
-    return activeHidden ? [activeHidden, ...visible] : visible
-  }, [sessionsQuery.data, urlSessionId])
+    // 看板任务会话也是项目协作动态，包含智能体自动执行的 headless 会话。
+    return sessionsQuery.data ?? []
+  }, [sessionsQuery.data])
   // 项目首页与任务/成员/我的待办等项目级视图都不默认选中任何对话（避免选到
   // 别人的会话显示奇怪）；只有真正的对话视图才在无指定会话时回落到第一个。
   const activeSession =
