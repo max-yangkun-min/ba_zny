@@ -17,6 +17,8 @@ uv run ruff check conftest.py core/src/ host/src/ server/src/ tests/ \
 uv run pyright core/src/ server/src/
 uv run python scripts/compact_test_durations.py --check
 uv run --no-sync python scripts/check_test_shards.py
+go build -trimpath -o /tmp/blade ./builtin/clis/blade-cli
+export PATH="/tmp:${PATH}"
 # 两个首页 hero 标题的衬线子集只含那几句文案的字形。改了文案不重新生成的话，
 # 浏览器会安静地退回无衬线——没有报错、没有日志，只是标题不再是衬线了。
 uv run --with "fonttools[woff]" --with brotli \

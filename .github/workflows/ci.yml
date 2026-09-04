@@ -32,6 +32,8 @@ jobs:
         with:
           filters: |
             python:
+              - 'builtin/clis/blade-cli/**'
+              - 'go.work'
               - 'agent-kit-python/**'
               - 'conftest.py'
               - 'configs/**'
@@ -239,6 +241,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Go for legacy MCP compatibility test
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: builtin/clis/blade-cli/go.mod
+          cache-dependency-path: builtin/clis/blade-cli/go.sum
+
+      - name: Build Blade CLI for legacy MCP compatibility test
+        working-directory: builtin/clis/blade-cli
+        run: |
+          go build -trimpath -o /tmp/blade .
+          echo /tmp >> "$GITHUB_PATH"
+
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -279,6 +293,18 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Go for legacy MCP compatibility test
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: builtin/clis/blade-cli/go.mod
+          cache-dependency-path: builtin/clis/blade-cli/go.sum
+
+      - name: Build Blade CLI for legacy MCP compatibility test
+        working-directory: builtin/clis/blade-cli
+        run: |
+          go build -trimpath -o /tmp/blade .
+          echo /tmp >> "$GITHUB_PATH"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5

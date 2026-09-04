@@ -35,7 +35,7 @@ def test_legacy_tools_py_builds_standard_mcp2cli_descriptor(tmp_path: Path) -> N
 
     assert runtime is not None
     assert runtime["type"] == "legacy_tools_py"
-    assert "/usr/local/lib/blade/legacy_skill_mcp.py" in runtime["command"]
+    assert runtime["command"] == "blade mcp legacy --skill org/demo"
     assert runtime["invoke"] == f"mcp2cli @{runtime['alias']}"
 
 
@@ -52,10 +52,7 @@ def test_legacy_tools_py_uses_daemon_workspace_adapter(tmp_path: Path) -> None:
     )
 
     assert runtime is not None
-    assert (
-        "/home/user/.blade/workspaces/session/.agent/runner/legacy_skill_mcp.py"
-        in runtime["command"]
-    )
+    assert runtime["command"] == "blade mcp legacy --skill org/demo"
 
 
 def test_native_mcp_manifest_expands_skill_and_session_paths(tmp_path: Path) -> None:

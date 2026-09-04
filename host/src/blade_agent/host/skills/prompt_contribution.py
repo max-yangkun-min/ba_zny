@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
 from collections.abc import Sequence
 from html import escape
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -114,9 +115,14 @@ def build_skills_prompt(
             elif (skill_dir / "tools.py").is_file() or (
                 skill_dir / "tools" / "__init__.py"
             ).is_file():
-                command = (
-                    'mcp2cli --mcp-stdio "python3 /usr/local/lib/blade/'
-                    f'legacy_skill_mcp.py --skill {skill.skill_id}"'
+                command = shlex.join(
+                    [
+                        "mcp2cli",
+                        "--mcp-stdio",
+                        shlex.join(
+                            ["blade", "mcp", "legacy", "--skill", skill.skill_id]
+                        ),
+                    ]
                 )
                 tool_attr = f' tool_command="{escape(command, quote=True)}"'
         lines.append(
