@@ -578,8 +578,15 @@ function AssigneeAvatar({ name, type }: { name: string; type: AssigneeType }) {
   )
 }
 
-function getTaskConversationUrl(task: AgentBoardBoardTask, projectId: string) {
+function getTaskConversationUrl(
+  task: AgentBoardBoardTask,
+  projectId: string,
+  isConversationBoard: boolean,
+) {
   if (!task.session_id) return null
+  // 对话自己的看板没有 `/p/{id}` 这个壳——那个号是任务容器，不是软件工厂项目，
+  // 项目列表里查不到，跳过去是一个不存在的页面。任务会话直接按普通对话打开。
+  if (isConversationBoard) return `/chat/${task.session_id}`
   return `/p/${projectId}/chat/${task.session_id}`
 }
 
@@ -868,14 +875,17 @@ export function AgentBoardPanel({
           focus: "start",
           draft: buildTaskChatDraft(task),
         })
-        window.location.href = `/p/${projectId}/chat/${session_id}?${params.toString()}`
+        const base = isConversationBoard
+          ? `/chat/${session_id}`
+          : `/p/${projectId}/chat/${session_id}`
+        window.location.href = `${base}?${params.toString()}`
       } catch (error) {
         setActionError(error instanceof Error ? error.message : "发起任务失败")
       } finally {
         setStartingTaskId(null)
       }
     },
-    [startingTaskId, projectId],
+    [startingTaskId, projectId, isConversationBoard],
   )
 
   const boardColumns = useMemo(
@@ -1236,7 +1246,9 @@ export function AgentBoardPanel({
     updateTaskMutation,
   ])
 
-  const activeTaskConversationUrl = activeTaskCurrent ? getTaskConversationUrl(activeTaskCurrent, projectId) : null
+  const activeTaskConversationUrl = activeTaskCurrent
+    ? getTaskConversationUrl(activeTaskCurrent, projectId, isConversationBoard)
+    : null
   const activeTaskIsRunning = activeTaskCurrent?.session_id
     ? isRunningSessionStatus(sessionStatusById[activeTaskCurrent.session_id])
     : false
@@ -1812,7 +1824,7 @@ export function AgentBoardPanel({
                           </span>
                           {item.session_id ? (
                             <Link
-                              href={getTaskConversationUrl(item, projectId)!}
+                              href={getTaskConversationUrl(item, projectId, isConversationBoard)!}
                               className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
                               onClick={(event) => event.stopPropagation()}
                               title="这是任务卡片上的后台对话，会在对话页中展示"
