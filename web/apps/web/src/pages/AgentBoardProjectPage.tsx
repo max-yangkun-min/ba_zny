@@ -746,8 +746,11 @@ function ChatPanel({
     [boardTasks],
   )
   const sessions = useMemo(() => {
-    // 看板任务会话也是项目协作动态，包含智能体自动执行的 headless 会话。
-    return sessionsQuery.data ?? []
+    // 智能体自动执行的看板任务是后台运行现场，不放进左侧对话列表；
+    // 人工接管的同类任务（is_headless=false）仍需显示。
+    return (sessionsQuery.data ?? []).filter(
+      (session) => session.session_type !== "agent_board_task" || session.is_headless !== true,
+    )
   }, [sessionsQuery.data])
   // 项目首页说的「对话」是人聊出来的那些。智能体自己跑的看板任务会话进协作树，
   // 但不能算进对话数，更不能被「继续最近一次对话」选中——那些会话挂在项目创建者
