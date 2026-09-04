@@ -84,7 +84,13 @@ from .projections import ProjectionBuilder
 
 from .session_asset_store import SessionAssetStore
 from .session_skill_mutation import SessionSkillMutationCoordinator
-from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager, is_daemon_backed
+from .sessions import (
+    ModeId,
+    PayloadLogStore,
+    SessionInfo,
+    SessionManager,
+    is_daemon_backed,
+)
 from .sessions.chat_projects import ChatProjectStore
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
@@ -418,6 +424,7 @@ class Engine(
             hook_runner_factory=self._resources.hook_runner_for,
             pre_chat_hook=self._pre_chat_resource_sync,
             kb_citation_range_allocator=self.allocate_kb_citation_range,
+            project_instruction_resolver=self._project_instruction_for_session,
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
@@ -449,6 +456,22 @@ class Engine(
             else self._execution_runtime
         )
         return runtime if callable(getattr(runtime, "run_command", None)) else None
+
+    def _project_instruction_for_session(
+        self, session_id: str
+    ) -> tuple[str, str] | None:
+        info = self._session_manager.index.get(session_id)
+        project_id = (
+            getattr(info, "chat_project_id", None) if info is not None else None
+        )
+        if not project_id:
+            return None
+        project = self._chat_project_store.get(
+            str(project_id), getattr(info, "user_id", None)
+        )
+        if project is None:
+            return None
+        return project.id, project.instructions
 
     @property
     def resources(self) -> ResourceRuntime:
@@ -572,7 +595,9 @@ class Engine(
         """Server 组合层注入:按 user_id 解析持久 PAT(Host 不得反向依赖 Server)。"""
         self._account_pat_resolver = resolver
 
-    def set_connected_computers_resolver(self, resolver: Callable[[str], str | None] | None) -> None:
+    def set_connected_computers_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
         self._connected_computers_resolver = resolver
         self._chat_orchestrator.set_connected_computers_resolver(resolver)
 
@@ -603,7 +628,9 @@ class Engine(
         sync = self._resources.sync
         if sync.state(session_id).last_run == 0.0:
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(asyncio.shield(sync.run_now(session_id)), timeout=3)
+                await asyncio.wait_for(
+                    asyncio.shield(sync.run_now(session_id)), timeout=3
+                )
             return
         sync.ensure(session_id)
 
@@ -625,7 +652,11 @@ class Engine(
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
         if binding is not None and is_daemon_backed(binding.runtime_type):
-            return [meta for meta in self._builtin_skills if meta.dir_name != "sandbox-browser"]
+            return [
+                meta
+                for meta in self._builtin_skills
+                if meta.dir_name != "sandbox-browser"
+            ]
         return list(self._builtin_skills)
 
     def _prompt_builtin_skills_for_session(self, session_id: str) -> list[Any]:
@@ -681,8 +712,7 @@ class Engine(
                     "skills",
                 )
         return str(
-            self._session_manager.runtime_state_display_path(session_id)
-            / "skills"
+            self._session_manager.runtime_state_display_path(session_id) / "skills"
         )
 
     def ensure_daemon_session_path(self, session_id: str) -> None:
@@ -714,9 +744,8 @@ class Engine(
                 else None
             )
             runtime_home = (
-                (getattr(connection, "user_home", None) or "").strip()
-                or None
-            )
+                getattr(connection, "user_home", None) or ""
+            ).strip() or None
             return WorkspaceRuntimeContext(
                 host_path=host_path,
                 tool_cwd=self._session_manager.workspace_display_path(session_id),
@@ -1203,7 +1232,9 @@ class Engine(
         return title
 
     async def generate_market_review_summary(
-        self, session_id: str, reviews: list[str],
+        self,
+        session_id: str,
+        reviews: list[str],
     ) -> str | None:
         """给 ``PublishService`` 用:应用发了真正的新版本时,用这个会话自己的
         LLM 把当前评价列表总结成一段话,回写 blade-os 的 ``ai_review_summary``。
@@ -1280,17 +1311,21 @@ class Engine(
             session = self.get_session(session_id)
             if session is None:
                 return None
-        needs_title = bool(pending.get("needs_title")) and not (
-            session.intent or ""
-        ).strip()
+        needs_title = (
+            bool(pending.get("needs_title")) and not (session.intent or "").strip()
+        )
         needs_project_title = False
         try:
             from blade_agent.server.deps import get_agent_board_store_optional
+
             board_store = get_agent_board_store_optional()
             needs_project_title = (
                 session.solution_id == "app-dev"
                 and board_store is not None
-                and bool((project := board_store.get_by_session(session_id)) is not None and not project.name)
+                and bool(
+                    (project := board_store.get_by_session(session_id)) is not None
+                    and not project.name
+                )
             )
         except Exception:
             needs_project_title = False
@@ -1302,7 +1337,9 @@ class Engine(
         if needs_project_title:
             followup_kwargs["needs_project_title"] = True
         result = await generate_conversation_followup(
-            self._get_session_llm(session_id, llm_config.model), conversation, **followup_kwargs
+            self._get_session_llm(session_id, llm_config.model),
+            conversation,
+            **followup_kwargs,
         )
         if self.get_session(session_id) is None:
             return None
@@ -1323,16 +1360,23 @@ class Engine(
         if isinstance(generated_project_title, str) and generated_project_title:
             try:
                 board_store = get_agent_board_store_optional()
-                project = board_store.get_by_session(session_id) if board_store else None
+                project = (
+                    board_store.get_by_session(session_id) if board_store else None
+                )
                 if project is not None:
                     renamed = board_store.update_name_if_matches(
-                        project.id, project.user_id, expected_name="", name=generated_project_title
+                        project.id,
+                        project.user_id,
+                        expected_name="",
+                        name=generated_project_title,
                     )
                     if renamed is not None:
                         result["project_id"] = project.id
                         result["project_name"] = renamed.name
             except Exception:
-                logger.exception("project title update failed for session %s", session_id)
+                logger.exception(
+                    "project title update failed for session %s", session_id
+                )
 
         raw_suggestions = result.get("suggestions")
         suggestions = list(raw_suggestions) if isinstance(raw_suggestions, list) else []

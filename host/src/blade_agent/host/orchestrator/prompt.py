@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING, Any, Sequence, cast
 
 from blade_agent.core.runtime.types import PathNamespace, ToolSpec
 from blade_agent.host.network_env import NetworkEnv, ServiceInfo
-from blade_agent.host.service_endpoints import internal_service_urls, public_service_urls
+from blade_agent.host.service_endpoints import (
+    internal_service_urls,
+    public_service_urls,
+)
 from blade_agent.host.instructions.types import (
     InlineInstructionSource,
     InstructionDiscoveryConfig,
@@ -302,6 +305,7 @@ class PromptBuilder:
         instruction_config: InstructionDiscoveryConfig | None = None,
         instruction_inline_sources: Sequence[InlineInstructionSource] = (),
         connected_computers: str | None = None,
+        project_instruction: tuple[str, str] | None = None,
     ) -> PromptBuildResult:
         from blade_agent.host.solutions.prompt_contribution import (
             normalize_sandbox_ports,
@@ -316,6 +320,17 @@ class PromptBuilder:
             path_namespace=cast(PathNamespace, path_namespace),
         )
         inline_instructions = list(instruction_inline_sources)
+        if project_instruction is not None:
+            project_id, project_text = project_instruction
+            if project_text.strip():
+                inline_instructions.append(
+                    InlineInstructionSource(
+                        source_path=f"chat-project:{project_id}",
+                        agent_visible_path="项目指令",
+                        scope="workspace",
+                        content=project_text,
+                    )
+                )
         context = AssembleContext(
             session_id=session_id or "",
             user_id=user_id,
