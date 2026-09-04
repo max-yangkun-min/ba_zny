@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.head_ref }}
@@ -13,6 +14,51 @@ env:
   NODE_VERSION: "24"
 
 jobs:
+  validate-pr-issue-linkage:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read GitHub closing issue references
+        id: closing-issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          repo_owner="${GITHUB_REPOSITORY%%/*}"
+          repo_name="${GITHUB_REPOSITORY#*/}"
+          numbers="$(gh api graphql \
+            -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}}' \
+            -F owner="${repo_owner}" \
+            -F repo="${repo_name}" \
+            -F number="${PR_NUMBER}" \
+            --jq '.data.repository.pullRequest.closingIssuesReferences.nodes | map(.repository.nameWithOwner + "#" + (.number | tostring)) | join(",")')"
+          echo "GitHub closing issue references: ${numbers:-<none>}"
+          echo "numbers=${numbers}" >> "${GITHUB_OUTPUT}"
+            related="$(python -c 'import os,re; print(",".join(re.findall(r"(?im)^ {0,3}(?:(?:[-+*]|\d+[.)])[ \t]+)?(?:Related to|Refs|Reference|References) (?:blade-hq/blade-agent)?#([0-9]+)", os.environ["PR_BODY"])))')"
+          verified_related=""
+          IFS=',' read -ra related_numbers <<< "${related}"
+          for number in "${related_numbers[@]}"; do
+            [[ -z "${number}" ]] && continue
+            issue_json="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${number}" 2>/dev/null || true)"
+            if [[ -n "${issue_json}" ]] && ! jq -e 'has("pull_request")' <<< "${issue_json}" >/dev/null; then
+              verified_related="${verified_related:+${verified_related},}${number}"
+            fi
+          done
+          echo "verified-related=${verified_related}" >> "${GITHUB_OUTPUT}"
+      - name: Validate PR issue linkage
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_CLOSING_ISSUES: ${{ steps.closing-issues.outputs.numbers }}
+          PR_VERIFIED_RELATED_ISSUES: ${{ steps.closing-issues.outputs.verified-related }}
+        run: python scripts/check_pr_issue_linkage.py
+
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -47,6 +93,7 @@ jobs:
               - 'scripts/build_serif_subset.py'
               - 'scripts/check_test_shards.py'
               - 'scripts/check_native_extensions.sh'
+              - 'scripts/check_pr_issue_linkage.py'
               - 'scripts/compact_test_durations.py'
               - 'server/**'
               - 'tests/**'
@@ -496,6 +543,7 @@ jobs:
     name: ci
     needs:
       - changes
+      - validate-pr-issue-linkage
       - validate-cli
       - validate-ba
       - validate-browserd
@@ -512,6 +560,7 @@ jobs:
         shell: bash
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
+          PR_ISSUE_LINKAGE_RESULT: ${{ needs.validate-pr-issue-linkage.result }}
           CLI_RESULT: ${{ needs.validate-cli.result }}
           BA_RESULT: ${{ needs.validate-ba.result }}
           BROWSERD_RESULT: ${{ needs.validate-browserd.result }}
@@ -524,7 +573,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BA_RESULT}" "${BROWSERD_RESULT}" "${APPMIRRORD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}"; do
+          for result in "${CHANGES_RESULT}" "${PR_ISSUE_LINKAGE_RESULT}" "${CLI_RESULT}" "${BA_RESULT}" "${BROWSERD_RESULT}" "${APPMIRRORD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}"; do
             if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
               echo "CI gate failed because one dependency ended with ${result}."
               exit 1
