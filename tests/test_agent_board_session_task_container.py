@@ -208,51 +208,30 @@ def test_deleting_the_conversation_keeps_its_tasks(tmp_path: Path) -> None:
     assert [t.title for t in store.list_tasks(container["id"])] == ["核对付款条款"]
 
 
-def test_saving_a_conversation_that_already_has_tasks_is_refused(
-    tmp_path: Path,
-) -> None:
-    """任务不能跟着搬进项目，所以派过任务的对话不给存成项目。
+def test_container_refuses_tasks_assigned_to_a_person(tmp_path: Path) -> None:
+    """对话看板只有主人一个成员，派给人无处可派。
 
-    任务的现场是按看板号定的——worktree 在 `~/.blade/worktrees/{看板号}/` 下面，
-    execution_json 里记着当时的工作区和 repo_root，任务会话还挂着自己的
-    agent_board_session 行。只改 project_id 会让这些指向全对不上，返工时打开的
-    还是旧目录。与其搬一半留一半，不如直接拒绝。
+    挡住它也让"删对话时该停什么"只剩一个概念：容器上跑的一定是 task run。
     """
     client = _make_client(tmp_path)
     _new_session("chat-9")
     container = client.get(
         "/api/agent-board/sessions/chat-9/task-container", headers=_auth()
     ).json()
-    task = get_agent_board_store().create_task(
-        container["id"],
-        title="核对付款条款",
-        description="",
-        status=AgentBoardTaskStatus.TODO,
-        assignee_type="agent",
-        assignee_name="default",
-        origin_session_id="chat-9",
-    )
 
     response = client.post(
-        "/api/agent-board/projects/from-session",
+        f"/api/agent-board/projects/{container['id']}/board-tasks",
         headers=_auth(),
-        json={"session_id": "chat-9", "path": "合同审阅", "name": "合同审阅"},
+        json={
+            "title": "核对付款条款",
+            "assignee_type": "user",
+            "assignee_name": "我自己",
+            "origin_session_id": "chat-9",
+        },
     )
 
-    assert response.status_code == 409
-    assert "删掉" in response.json()["detail"]
-
-    # 拒绝里让用户去做的事必须真的做得到。
-    deleted = client.delete(
-        f"/api/agent-board/projects/{container['id']}/board-tasks/{task.id}",
-        headers=_auth(),
-    )
-    assert deleted.status_code == 200
-    assert client.post(
-        "/api/agent-board/projects/from-session",
-        headers=_auth(),
-        json={"session_id": "chat-9", "path": "合同审阅", "name": "合同审阅"},
-    ).status_code != 409
+    assert response.status_code == 400
+    assert "不能指派给人" in response.json()["detail"]
 
 
 def test_container_agent_task_runs_as_the_conversation_solution(
@@ -285,38 +264,44 @@ def test_container_agent_task_runs_as_the_conversation_solution(
     assert created.json()["solution_id"] == "general_chat"
 
 
-def test_reassigning_to_an_agent_also_uses_the_conversation_solution(
+def test_reassigning_to_an_agent_resolves_the_board_agent_roster(
     tmp_path: Path,
 ) -> None:
     """改派入口不能和创建入口各写一份解析。
 
-    容器的 default 智能体配置继承了对话的 Solution，创建时用上了、改派时没用上的
-    话，同一张卡片会因为"当初怎么指派的"跑成两种不同的智能体。
+    两条路径都得按名字查看板自己的智能体花名册，否则同一张卡片会因为"当初怎么指派
+    的"跑成两种不同的智能体。这里用软件工厂项目验证，因为容器上只有智能体任务、
+    没有"人任务改派给智能体"这条路。
     """
     client = _make_client(tmp_path)
-    _new_session("chat-11", solution_id="general_chat")
-    container = client.get(
-        "/api/agent-board/sessions/chat-11/task-container", headers=_auth()
-    ).json()
     store = get_agent_board_store()
+    project = store.create(
+        user_id="u1",
+        name="客户拜访管理系统",
+        description="",
+        workspace_path="/root/customer-visit",
+        create_mode="local",
+    )
+    store.add_agent_config(
+        project.id,
+        agent_key="reviewer",
+        alias="审阅",
+        solution_id="general_chat",
+        biz_role_id="reviewer",
+    )
     task = store.create_task(
-        container["id"],
+        project.id,
         title="核对付款条款",
         description="",
         status=AgentBoardTaskStatus.TODO,
         assignee_type="user",
         assignee_name="我自己",
-        origin_session_id="chat-11",
     )
 
     updated = client.patch(
-        f"/api/agent-board/projects/{container['id']}/board-tasks/{task.id}",
+        f"/api/agent-board/projects/{project.id}/board-tasks/{task.id}",
         headers=_auth(),
-        json={
-            "assignee_type": "agent",
-            "assignee_name": "default",
-            "origin_session_id": "chat-11",
-        },
+        json={"assignee_type": "agent", "assignee_name": "reviewer"},
     )
 
     assert updated.status_code == 200, updated.text

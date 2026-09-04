@@ -24,7 +24,6 @@ from blade_agent.host.agent_board.models import (
     AgentBoardTask,
     AgentBoardTaskRun,
     AgentBoardTaskRunState,
-    AgentBoardTaskStatus,
 )
 from blade_agent.host.agent_board.task_workspace import (
     TaskWorkspace,
@@ -786,46 +785,30 @@ async def stop_task_run(
     return current
 
 
-def _interrupt_task_session(session_id: str) -> None:
-    engine = get_engine()
-    engine.stop(session_id)
-    if engine.session_manager.index.get(session_id) is not None:
-        engine.session_manager.index.update_status(
-            session_id,
-            SessionStatus.INTERRUPTED,
-        )
-
-
 async def stop_container_board_work(
     container_id: int,
     owner_session_id: str,
 ) -> int:
-    """Stop everything still working on a conversation's private board.
+    """Stop everything still running on a conversation's private board.
 
     Called when that conversation is deleted. The task rows stay — they are the
     record of what was asked for — but nothing should keep running against a
     workspace whose owner is gone, least of all when the user also asked for the
     working folder to be deleted.
 
-    Both kinds of task count. A container shares the conversation's own
-    workspace, so a human task claimed through ``/start`` is writing to exactly
-    the same directory a background agent run would.
+    A container only ever delegates to agents, so "everything running" is
+    exactly its non-terminal task runs — one concept, one teardown.
     """
     store = get_agent_board_store()
     stopped = 0
     for task in store.list_tasks(container_id):
+        if task.assignee_type != "agent":
+            continue
+        run = store.get_active_task_run(task.id, container_id)
+        if run is None or run.state.is_terminal:
+            continue
         try:
-            if task.assignee_type == "agent":
-                run = store.get_active_task_run(task.id, container_id)
-                if run is None or run.state.is_terminal:
-                    continue
-                await stop_task_run(task, requester_session_id=owner_session_id)
-            else:
-                session_id = (task.session_id or "").strip()
-                if not session_id or task.status != AgentBoardTaskStatus.RUNNING:
-                    continue
-                _interrupt_task_session(session_id)
-                await get_engine().stop_all_background_tasks(session_id)
+            await stop_task_run(task, requester_session_id=owner_session_id)
         except Exception:
             logger.exception(
                 "[agent-board] failed to stop task=%d on deleted conversation %s",

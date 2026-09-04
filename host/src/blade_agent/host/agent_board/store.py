@@ -435,52 +435,78 @@ class AgentBoardStore(
         solution_id: str = "",
         biz_role_id: str = "",
     ) -> AgentBoardProject:
-        """Get (or lazily create) the task container owned by ``session_id``.
+        """Return the task container owned by ``session_id``, aligned with it.
 
-        ``solution_id`` / ``biz_role_id`` come from the owning conversation, so
-        the tasks it dispatches run as the same kind of agent the user is
-        already talking to rather than the software-factory default.
+        Single entry point on purpose: the container is only a holder for one
+        conversation's tasks, so every fetch creates it if missing and then
+        re-aligns the three things that must follow that conversation — where
+        it works, what runtime it is bound to, and which agent it delegates to.
+        Aligning on the create path alone leaves the other paths stale.
         """
         with self._lock:
-            existing = self.get_by_owner_session(session_id)
-            if existing is not None:
-                return existing
-            try:
-                container = self.create(
-                    user_id=user_id,
-                    name=name,
-                    description="",
-                    workspace_path=workspace_path,
-                    create_mode="session",
-                    runtime_type=runtime_type,
-                    daemon_id=daemon_id,
-                    owner_session_id=session_id,
-                )
-            except IntegrityError:
-                # 这把锁只在本进程内有效。多 worker 部署里两个首次请求可能同时
-                # 看到"还没有容器"，输的那个撞上 owner_session_id 唯一索引——
-                # 首次使用仍应是幂等的，读回赢家建好的那条即可。
-                existing = self.get_by_owner_session(session_id)
-                if existing is None:
-                    raise
-                return existing
-            if solution_id:
-                for config in self.list_agent_configs(container.id):
-                    if config.agent_key != "default":
-                        continue
-                    self.update_agent_config(
-                        config.id,
-                        container.id,
-                        solution_id=solution_id,
-                        biz_role_id=biz_role_id or "default",
+            container = self.get_by_owner_session(session_id)
+            if container is None:
+                try:
+                    container = self.create(
+                        user_id=user_id,
+                        name=name,
+                        description="",
+                        workspace_path=workspace_path,
+                        create_mode="session",
+                        runtime_type=runtime_type,
+                        daemon_id=daemon_id,
+                        owner_session_id=session_id,
                     )
-                    break
+                except IntegrityError:
+                    # 这把锁只在本进程内有效。多 worker 部署里两个首次请求可能
+                    # 同时看到"还没有容器"，输的那个撞上 owner_session_id 唯一
+                    # 索引——首次使用仍应是幂等的，读回赢家建好的那条即可。
+                    container = self.get_by_owner_session(session_id)
+                    if container is None:
+                        raise
+            # 每条返回路径都要对一遍 default 配置，不能只在新建那次对。create()
+            # 自己已经提交了一条 app-dev 的 seed 配置，改成对话的 Solution 是另一
+            # 个事务：中间挂掉、或者撞索引的那个请求先返回，之后 `--agent default`
+            # 排出来的就还是 app-dev 的 run。
+            container = (
+                self._align_container_workspace(
+                    container, workspace_path, runtime_type, daemon_id
+                )
+                or container
+            )
+            self._align_container_default_agent(
+                container.id, solution_id, biz_role_id
+            )
             return container
 
-    def sync_session_container(
+    def _align_container_default_agent(
         self,
         container_id: int,
-        *,
+        solution_id: str,
+        biz_role_id: str,
+    ) -> None:
+        if not solution_id:
+            return
+        target_role = biz_role_id or "default"
+        for config in self.list_agent_configs(container_id):
+            if config.agent_key != "default":
+                continue
+            if (config.solution_id, config.biz_role_id) == (
+                solution_id,
+                target_role,
+            ):
+                return
+            self.update_agent_config(
+                config.id,
+                container_id,
+                solution_id=solution_id,
+                biz_role_id=target_role,
+            )
+            return
+
+    def _align_container_workspace(
+        self,
+        current: AgentBoardProject,
         workspace_path: str,
         runtime_type: str,
         daemon_id: str | None,
@@ -492,9 +518,7 @@ class AgentBoardStore(
         next task must run where the user is now, not where the container was
         created.
         """
-        current = self.get(container_id)
-        if current is None or not current.owner_session_id:
-            return current
+        container_id = current.id
         binding = self.get_runtime(container_id)
         workspace_moved = current.workspace_path != workspace_path
         runtime_rebound = binding is None or (
