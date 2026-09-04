@@ -817,7 +817,9 @@ async def align_container_with_owner(project: AgentBoardProject) -> AgentBoardPr
         return project
     engine = get_engine()
     if engine.session_manager.index.get(owner_session_id) is None:
-        return project
+        # 对话已经没了，容器的工作目录再也没人能对齐——而且它可能刚被
+        # delete_workspace 删掉。这时候排上来的 run 不能再跑，让它失败。
+        raise RuntimeError("任务所属的对话已删除")
     try:
         runtime = await session_runtime(owner_session_id, project.user_id)
     except Exception:

@@ -363,6 +363,7 @@ export function RightPanel({
   workspaceDefaultTab,
   workspaceTabActivationId = 0,
   projectMessageContext,
+  boardTaskId = null,
   onManualTabChange,
 }: {
   extraTabs?: ExtraTab[]
@@ -376,6 +377,8 @@ export function RightPanel({
   workspaceDefaultTab?: string
   workspaceTabActivationId?: number
   projectMessageContext?: ProjectMessageContext | null
+  // URL 里 `right_panel=board/<卡片号>` 指定要展开的看板卡片。
+  boardTaskId?: number | null
   // 用户手动点右侧页签时回调（自动跳转不触发），用于把页签写进 URL 以便刷新恢复。
   onManualTabChange?: (tabId: string) => void
 } = {}) {
@@ -1144,7 +1147,7 @@ export function RightPanel({
           </Suspense>
         ) : effectiveTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载看板中..." />}>
-            <AppDevBoardPanel sessionId={activeSessionId} />
+            <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
           </Suspense>
         ) : effectiveTab === "files" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>

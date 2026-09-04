@@ -6,7 +6,8 @@ import {
   useSessionStore,
   useUiStore,
 } from "@/agent"
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useLocation, useSearch } from "wouter"
 import {
   type ImperativePanelHandle,
   Panel,
@@ -85,8 +86,47 @@ function FixedBrowserPreviewSync() {
   return null
 }
 
+/** URL 里的页签名 → 右侧面板内部的页签 id。
+ *
+ * `/p/` 项目页用的是 `board`，普通对话页的看板页签内部叫 `vibe-board`。两处的
+ * `right_panel=board` 应该是同一个意思，所以在这里对齐，不让用户去记两套名字。 */
+const RIGHT_PANEL_TAB_ALIASES: Record<string, string> = { board: "vibe-board" }
+
+/** `right_panel=board/12` → 页签 `vibe-board` + 看板卡片 12。 */
+function parseRightPanelParam(raw: string | null): {
+  tabId?: string
+  boardTaskId: number | null
+} {
+  const [name, ...rest] = (raw ?? "").split("/").filter(Boolean)
+  if (!name) return { boardTaskId: null }
+  const taskId = Number(rest[rest.length - 1])
+  return {
+    tabId: RIGHT_PANEL_TAB_ALIASES[name] ?? name,
+    boardTaskId: Number.isFinite(taskId) && taskId > 0 ? taskId : null,
+  }
+}
+
 export function AppShell() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const [location, navigate] = useLocation()
+  const search = useSearch()
+  const { tabId: rightPanelTab, boardTaskId: rightPanelBoardTaskId } = useMemo(
+    () => parseRightPanelParam(new URLSearchParams(search).get("right_panel")),
+    [search],
+  )
+  // 用户手动点页签 → 写回 URL（replace，保留其它 query），刷新和分享都能回到同一处。
+  const handleManualTabChange = useCallback(
+    (tabId: string) => {
+      const params = new URLSearchParams(search)
+      const alias = Object.entries(RIGHT_PANEL_TAB_ALIASES).find(
+        ([, internal]) => internal === tabId,
+      )?.[0]
+      params.set("right_panel", alias ?? tabId)
+      const query = params.toString()
+      navigate(query ? `${location}?${query}` : location, { replace: true })
+    },
+    [location, navigate, search],
+  )
   const rightCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
@@ -152,7 +192,16 @@ export function AppShell() {
         <div className="flex h-full min-w-0 flex-col overflow-hidden">
           {chatHeader}
           <div className="min-h-0 flex-1">
-            {rightCollapsed ? <CenterPanel /> : <RightPanel compactLayout />}
+            {rightCollapsed ? (
+              <CenterPanel />
+            ) : (
+              <RightPanel
+                compactLayout
+                workspaceInitialTab={rightPanelTab}
+                boardTaskId={rightPanelBoardTaskId}
+                onManualTabChange={handleManualTabChange}
+              />
+            )}
           </div>
         </div>
       ) : (
@@ -197,7 +246,14 @@ export function AppShell() {
               }
             }}
           >
-            {rightCollapsed ? null : <RightPanel compactLayout />}
+            {rightCollapsed ? null : (
+              <RightPanel
+                compactLayout
+                workspaceInitialTab={rightPanelTab}
+                boardTaskId={rightPanelBoardTaskId}
+                onManualTabChange={handleManualTabChange}
+              />
+            )}
           </Panel>
         </PanelGroup>
       )}

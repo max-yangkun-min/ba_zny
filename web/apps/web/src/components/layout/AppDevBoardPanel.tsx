@@ -6,7 +6,14 @@ import {
   fetchAppDevBoardProject,
 } from "./app-dev-board-project"
 
-export function AppDevBoardPanel({ sessionId }: { sessionId: string }) {
+export function AppDevBoardPanel({
+  sessionId,
+  taskId = null,
+}: {
+  sessionId: string
+  /** URL 里 `right_panel=board/<卡片号>` 指定要展开的卡片。 */
+  taskId?: number | null
+}) {
   const projectQuery = useQuery({
     queryKey: appDevBoardProjectQueryKey(sessionId),
     queryFn: () => fetchAppDevBoardProject(sessionId),
@@ -48,6 +55,7 @@ export function AppDevBoardPanel({ sessionId }: { sessionId: string }) {
         <AgentBoardPanel
           projectId={String(project.id)}
           project={project}
+          initialTaskId={taskId}
           // 对话自己的看板不给 routeBase：容器不是软件工厂项目，`/p/{id}` 那个
           // 全屏页不认它（项目列表里也查不到），点卡片留在面板内展开。
           routeBase={project.owner_session_id ? undefined : `/p/${project.id}/tasks`}

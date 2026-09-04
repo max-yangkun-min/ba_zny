@@ -1043,16 +1043,17 @@ export function AgentBoardPanel({
     [],
   )
 
+  const honoredInitialTaskRef = useRef<number | null>(null)
+
   useEffect(() => {
     setFullView(initialView)
   }, [initialView])
 
   useEffect(() => {
-    // 仅 URL 驱动（有 routeBase）时才按 initialTaskId 同步弹层；无 routeBase
-    // 时弹层由点击手动管理，不能在这里强制关闭，否则点卡片开的弹层会被立刻关掉。
-    if (!routeBase) return
     if (!initialTaskId || tasks.length === 0) {
-      if (!initialTaskId && dialogState?.mode === "edit") {
+      // 只有 URL 驱动（有 routeBase）时才由 URL 决定关闭；否则弹层归点击管，
+      // 在这里强制关会把刚点开的卡片立刻关掉。
+      if (routeBase && !initialTaskId && dialogState?.mode === "edit") {
         setDialogState(null)
       }
       return
@@ -1060,6 +1061,12 @@ export function AgentBoardPanel({
     const task = tasks.find((item) => item.id === initialTaskId)
     if (!task) return
     if (dialogState?.mode === "edit" && dialogState.task?.id === task.id) return
+    if (!routeBase) {
+      // 无 routeBase 时这个卡片号是深链接给的一次性意图：认一次就够，否则用户
+      // 关掉弹层会被立刻重新打开。
+      if (honoredInitialTaskRef.current === initialTaskId) return
+      honoredInitialTaskRef.current = initialTaskId
+    }
     hydrateEditForm(task)
   }, [dialogState, hydrateEditForm, initialTaskId, tasks, routeBase])
 
