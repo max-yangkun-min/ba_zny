@@ -208,6 +208,40 @@ def test_plugin_missing_status_write_is_best_effort(store: ResourceStore, monkey
     assert store.get("plugins", "demo") is None
 
 
+def test_plugin_projection_can_be_toggled_without_uninstalling(store: ResourceStore):
+    pkg = store.cache_put("plugins", "demo", "activation", _zip(PLUGIN))
+    store.install("plugins", "demo", "d", pkg)
+    assert (store.skill_root() / "demo").is_dir()
+    store.unproject_plugin("demo")
+    assert store.get("plugins", "demo") is not None
+    assert not (store.skill_root() / "demo").exists()
+    store.project_plugin("demo")
+    assert (store.skill_root() / "demo" / "greet").is_dir()
+    assert not (store.meta_root / "skills" / "demo.txn").exists()
+
+
+@pytest.mark.asyncio
+async def test_plugin_activation_is_session_scoped(tmp_path: Path):
+    roots = {"s1": tmp_path / "s1", "s2": tmp_path / "s2"}
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: roots[sid],
+        runtime_state_display_path=lambda sid: roots[sid],
+        execution_runtime=None,
+        token_for=lambda sid: asyncio.sleep(0, result=None),
+        env_for=lambda sid: {},
+        spawn_fork=lambda request: asyncio.sleep(0, result=ToolResult(output="")),
+    )
+    for sid in roots:
+        store = runtime.store_for(sid)
+        pkg = store.cache_put("plugins", "demo", sid, _zip(PLUGIN))
+        store.install("plugins", "demo", "d", pkg)
+    runtime.store_for("s2").unproject_plugin("demo")
+    await runtime.set_plugin_active("s1", "demo", False)
+    assert (await runtime.list_plugins("s1"))[0]["active"] is False
+    assert (await runtime.list_plugins("s2"))[0]["active"] is True
+    assert (await runtime.list_plugins("s2"))[0]["projected"] is True
+
+
 def test_plugin_status_is_host_only_and_records_missing(store: ResourceStore):
     store.set_plugin_status("gone", "missing", "插件消失")
     assert store.plugin_statuses() == [store.plugin_statuses()[0]]
@@ -417,7 +451,7 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
     sync = AccountSync(lambda sid: store, _token_tok, on_change=on_change, client_factory=lambda tok: hub)
     assert await sync.run_now("s1")
     assert {(i.kind, i.name) for i in store.list("plugins") + store.list("hooks")} == {("plugins", "demo"), ("hooks", "guard")}
-    assert ("plugins", "demo", "installed") in changes
+    assert ("plugins", "demo", "installed-new") in changes
     # 手装的不动;digest 未变不重装;unstar 的删掉
     manual = store.dir("workflows", "mine")
     manual.mkdir(parents=True)
@@ -432,6 +466,63 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
     hub.packages[("plugins", "demo")] = _zip(PLUGIN)
     assert await sync.run_now("s1")
     assert hub.downloads == [("plugins", "demo")] and store.get("plugins", "demo").digest == "d2"
+
+
+@pytest.mark.asyncio
+async def test_plugin_install_defaults_active_but_update_preserves_deactivation(tmp_path: Path):
+    root = tmp_path / "s1"
+    hub = FakeHub([], {})
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: root,
+        runtime_state_display_path=lambda sid: root,
+        execution_runtime=None,
+        token_for=_token_tok,
+        env_for=lambda sid: {},
+        spawn_fork=lambda request: asyncio.sleep(0, result=ToolResult(output="")),
+    )
+    runtime.sync._client_factory = lambda token: hub
+    item = InstalledItem("plugins", "demo", "d1", {})
+    hub.items = [item]
+    hub.packages[("plugins", "demo")] = _zip(PLUGIN)
+    assert await runtime.sync.run_now("s1")
+    assert (root / "skills" / "demo").is_dir()
+    await runtime.set_plugin_active("s1", "demo", False)
+    assert not (root / "skills" / "demo").exists()
+    hub.items = [InstalledItem("plugins", "demo", "d2", {})]
+    hub.packages[("plugins", "demo")] = _zip(PLUGIN)
+    assert await runtime.sync.run_now("s1")
+    assert not (root / "skills" / "demo").exists()
+    hub.items = []
+    assert await runtime.sync.run_now("s1")
+    hub.items = [item]
+    assert await runtime.sync.run_now("s1")
+    assert (root / "skills" / "demo").is_dir()
+
+
+@pytest.mark.asyncio
+async def test_session_delete_fences_queued_plugin_activation(tmp_path: Path):
+    root = tmp_path / "s1"
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: root,
+        runtime_state_display_path=lambda sid: root,
+        execution_runtime=None,
+        token_for=_token_none,
+        env_for=lambda sid: {},
+        spawn_fork=lambda request: asyncio.sleep(0, result=ToolResult(output="")),
+    )
+    store = runtime.store_for("s1")
+    pkg = store.cache_put("plugins", "demo", "d", _zip(PLUGIN))
+    store.install("plugins", "demo", "d", pkg)
+    store.unproject_plugin("demo")
+    lock = runtime.sync.state("s1").store_lock
+    await lock.acquire()
+    activation = asyncio.create_task(runtime.set_plugin_active("s1", "demo", True))
+    await asyncio.sleep(0)
+    await runtime.cancel_session("s1")
+    lock.release()
+    with pytest.raises(asyncio.CancelledError):
+        await activation
+    assert not (root / "skills" / "demo").exists()
 
 
 @pytest.mark.asyncio
@@ -614,6 +705,27 @@ async def test_account_sync_clears_failed_plugin_status_when_hub_removes_plugin(
 async def test_account_sync_no_token_is_noop(store: ResourceStore):
     sync = AccountSync(lambda sid: store, _token_none, client_factory=lambda tok: FakeHub([], {}))
     assert not await sync.run_now("s1")
+
+
+@pytest.mark.asyncio
+async def test_account_sync_retries_activation_notification(store: ResourceStore):
+    pkg = store.cache_put("plugins", "demo", "d", _zip(PLUGIN))
+    store.install("plugins", "demo", "d", pkg)
+    calls = 0
+
+    async def flaky(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("daemon disconnected")
+
+    sync = AccountSync(lambda sid: store, _token_none, on_change=flaky)
+    st = sync.state("s1")
+    await sync._notify("s1", "plugins", "demo", "activated", st)
+    assert st.dirty_notify == {("plugins", "demo"): "activated"}
+    assert not await sync.run_now("s1")
+    assert calls == 2
+    assert not st.dirty_notify
 
 
 # ------------------------------------------------------------ hooks

@@ -22,7 +22,7 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from .hooks import SandboxHookExecutor, discover_hook_files
 from .limits import LIMITS
-from .store import ResourceStore
+from .store import PackageError, ResourceStore, validate_plugin_manifest
 from .sync import AccountSync
 from .workflow import (
     HARNESS_FILENAME,
@@ -37,6 +37,12 @@ from .workflow import (
 logger = logging.getLogger(__name__)
 
 SpawnFork = Callable[..., Awaitable[ToolResult]]
+
+class _NoopAsyncContext:
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *args):
+        return False
 
 
 async def _drain(fut: "asyncio.Future") -> bool:
@@ -69,28 +75,55 @@ class ResourceRuntime:
         invalidate_skills: Callable[[Path], None] | None = None,
         on_change: Callable[[str, str, str, str], Awaitable[None]] | None = None,
         is_daemon_session: Callable[[str], bool] | None = None,
+        session_skill_mutation: Callable[[str, Callable[[], Any]], Any] | None = None,
     ) -> None:
         self._runtime_state_dir = runtime_state_dir
         self._display_path = runtime_state_display_path
         self._execution_runtime = execution_runtime
         self._is_daemon_session = is_daemon_session or (lambda session_id: False)
+        self._session_skill_mutation = session_skill_mutation
         self._token_for = token_for
         self._env_for = env_for
         self._spawn_fork = spawn_fork
         self._invalidate_skills = invalidate_skills
         self._on_change = on_change
         self.runs = WorkflowRuns()
+        # 激活是会话态，不进入账号安装账本；首次观察会话时保留既有插件的旧行为。
+        self._activated_plugins: dict[str, set[str]] = {}
+        self._closing_sessions: set[str] = set()
+        self._closing_counts: dict[str, int] = {}
+        self._activation_locks: dict[str, asyncio.Lock] = {}
+        self._activation_tasks: dict[str, set[asyncio.Task]] = {}
 
         async def _changed(session_id: str, kind: str, name: str, action: str) -> None:
-            if self._invalidate_skills is not None:
-                self._invalidate_skills(self.store_for(session_id).skill_root())
-            if self._on_change is not None:
-                await self._on_change(session_id, kind, name, action)
+            guard = self._activation_locks.setdefault(session_id, asyncio.Lock()) if action in {"installed", "installed-new", "removed"} else _NoopAsyncContext()
+            async with guard:
+                if kind == "plugins" and action == "installed-new":
+                    self._active_plugins(session_id).add(name)
+                    meta = self._activation_meta(session_id)
+                    meta.parent.mkdir(parents=True, exist_ok=True)
+                    meta.write_text(json.dumps(sorted(self._active_plugins(session_id))), "utf-8")
+                elif kind == "plugins" and action == "installed":
+                    active = self._active_plugins(session_id)
+                    if name not in active:
+                        def unproject() -> None:
+                            self.store_for(session_id).unproject_plugin(name)
+                        def unproject_locked() -> None:
+                            if self._session_skill_mutation is not None:
+                                self._session_skill_mutation(session_id, unproject)
+                            else:
+                                unproject()
+                        await self.sync._store_io(self.sync.state(session_id), unproject_locked)
+                if self._invalidate_skills is not None:
+                    self._invalidate_skills(self.store_for(session_id).skill_root())
+                if self._on_change is not None:
+                    await self._on_change(session_id, kind, name, action)
 
         self.sync = AccountSync(
             self.store_for, token_for, on_change=_changed,
             pre_reconcile=self.reap_orphan_snapshots,
         )
+        self.sync._on_session_ready = self._restore_active_plugins
 
     def set_on_change(self, cb: Callable[[str, str, str, str], Awaitable[None]] | None) -> None:
         """组合层追加变更回调(如 Server 把插件投影同步到 daemon 会话的技能树)。"""
@@ -103,6 +136,170 @@ class ResourceRuntime:
         # 用户会话:<home>/.blade/runtime/<sid> → 缓存放 <home>/.blade/registry-cache
         blade_dir = root.parent.parent if root.parent.name == "runtime" else root.parent
         return ResourceStore(root, blade_dir / "registry-cache")
+
+    def _active_plugins(self, session_id: str) -> set[str]:
+        return self._activated_plugins.setdefault(session_id, set())
+
+    def _activation_meta(self, session_id: str) -> Path:
+        return self.store_for(session_id).meta_root / "session-activation.json"
+
+    async def _restore_active_plugins(self, session_id: str) -> None:
+        if session_id in self._closing_sessions:
+            raise asyncio.CancelledError
+        store = self.store_for(session_id)
+        task = asyncio.current_task()
+        owns_task = task is not None and task not in self._activation_tasks.setdefault(session_id, set())
+        if owns_task:
+            self._activation_tasks.setdefault(session_id, set()).add(task)
+        if session_id in self._activated_plugins:
+            if owns_task:
+                self._activation_tasks[session_id].discard(task)
+            return
+
+        def restore() -> list[tuple[str, str]]:
+            changes: list[tuple[str, str]] = []
+            invalid = {item.name for item in store.plugin_statuses() if item.status in {"invalid", "error", "missing"}}
+            # status 记录可能属于被拒绝的新候选；保留仍可验证的 last-good 安装。
+            for name in list(invalid):
+                installed = store.get("plugins", name)
+                if installed is not None:
+                    try:
+                        validate_plugin_manifest(installed.path, expected_name=name)
+                    except (PackageError, OSError):
+                        continue
+                    invalid.discard(name)
+            active = {item.name for item in store.list("plugins")} - invalid
+            meta = self._activation_meta(session_id)
+            try:
+                saved = json.loads(meta.read_text("utf-8"))
+                if isinstance(saved, list):
+                    active &= {name for name in saved if isinstance(name, str)}
+            except (OSError, ValueError, TypeError):
+                pass
+            for name in invalid:
+                store.unproject_plugin(name)
+                changes.append((name, "deactivated"))
+            for name in active:
+                if not (store.skill_root() / name).is_dir():
+                    store.project_plugin(name)
+                    changes.append((name, "activated"))
+                else:
+                    # 首次恢复也要让 daemon 重建远端技能树；通知失败会持久留在本轮 dirty 队列，后续重试。
+                    changes.append((name, "activated"))
+            self._activated_plugins[session_id] = active
+            return changes
+        def restore_locked() -> list[tuple[str, str]]:
+            if self._session_skill_mutation is not None:
+                return self._session_skill_mutation(session_id, restore)
+            return restore()
+        sync_state = self.sync.state(session_id)
+        changes = await self.sync._store_io(sync_state, restore_locked)
+        if changes or session_id in self._activated_plugins:
+            if sync_state.cancelled or session_id in self._closing_sessions:
+                raise asyncio.CancelledError
+            if asyncio.current_task() in self._activation_tasks.get(session_id, set()):
+                await self.sync._notify(session_id, "plugins", "__session__", "session-reconciled", sync_state)
+            else:
+                async with self._activation_locks.setdefault(session_id, asyncio.Lock()):
+                    await self.sync._notify(session_id, "plugins", "__session__", "session-reconciled", sync_state)
+        if owns_task:
+            self._activation_tasks[session_id].discard(task)
+
+    async def list_plugins(self, session_id: str) -> list[dict[str, Any]]:
+        await self._restore_active_plugins(session_id)
+        store = self.store_for(session_id)
+        active = self._active_plugins(session_id)
+        statuses = {item.name: item for item in store.plugin_statuses()}
+        installed = {item.name: item for item in store.list("plugins")}
+        names = sorted(set(installed) | set(statuses))
+        return [
+            {
+                "name": name,
+                "installed": name in installed,
+                "active": name in active and name in installed,
+                "projected": (store.skill_root() / name).is_dir(),
+                "projection_source": "session_activation"
+                if name in active and name in installed and (store.skill_root() / name).is_dir()
+                else None,
+                "status": statuses.get(name).status if name in statuses else "unknown",
+                "reason": statuses.get(name).reason if name in statuses else None,
+            }
+            for name in names
+        ]
+
+    async def set_plugin_active(self, session_id: str, name: str, active: bool) -> dict[str, Any]:
+        await self._restore_active_plugins(session_id)
+        task = asyncio.current_task()
+        tasks = self._activation_tasks.setdefault(session_id, set())
+        if task is not None:
+            tasks.add(task)
+        try:
+            async with self._activation_locks.setdefault(session_id, asyncio.Lock()):
+                return await self._set_plugin_active_unlocked(session_id, name, active)
+        finally:
+            if task is not None:
+                tasks.discard(task)
+
+    async def _set_plugin_active_unlocked(self, session_id: str, name: str, active: bool) -> dict[str, Any]:
+        if session_id in self._closing_sessions:
+            raise asyncio.CancelledError
+        sync_state = self.sync.state(session_id)
+        store = self.store_for(session_id)
+        def toggle() -> None:
+            plugin = store.get("plugins", name)
+            status = next((item for item in store.plugin_statuses() if item.name == name), None)
+            retained_valid = False
+            if active and plugin is not None and status is not None and status.status in {"invalid", "error"}:
+                with contextlib.suppress(PackageError, OSError):
+                    validate_plugin_manifest(plugin.path, expected_name=name)
+                    retained_valid = True
+            if plugin is None or (active and status is not None and status.status in {"invalid", "error", "missing"} and not retained_valid):
+                raise ValueError("插件未安装或清单无效,无法激活")
+            activated = self._active_plugins(session_id)
+            meta = self._activation_meta(session_id)
+            previous_meta = None
+            with contextlib.suppress(OSError):
+                previous_meta = meta.read_bytes()
+            meta.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(sorted((activated | {name}) if active else (activated - {name})), ensure_ascii=False)
+            tmp_meta = meta.with_name(f".{meta.name}.tmp")
+            try:
+                tmp_meta.write_text(payload, "utf-8")
+                tmp_meta.replace(meta)
+            except BaseException:
+                tmp_meta.unlink(missing_ok=True)
+                raise
+            def mutate() -> None:
+                if active:
+                    store.project_plugin(name)
+                    activated.add(name)
+                else:
+                    store.unproject_plugin(name)
+                    activated.discard(name)
+            try:
+                if self._session_skill_mutation is not None:
+                    self._session_skill_mutation(session_id, mutate)
+                else:
+                    mutate()
+            except BaseException:
+                if previous_meta is None:
+                    meta.unlink(missing_ok=True)
+                else:
+                    meta.write_bytes(previous_meta)
+                raise
+        await self.sync._store_io(sync_state, toggle)
+        if self._invalidate_skills is not None:
+            self._invalidate_skills(store.skill_root())
+        action = "activated" if active else "deactivated"
+        if self._on_change is not None:
+            sync_state.dirty_notify[("plugins", name)] = action
+            try:
+                await self._on_change(session_id, "plugins", name, action)
+            except BaseException:
+                raise
+            else:
+                sync_state.dirty_notify.pop(("plugins", name), None)
+        return next(item for item in await self.list_plugins(session_id) if item["name"] == name)
 
     async def reap_orphan_snapshots(self, session_id: str) -> None:
         """回收崩溃遗留的 .run-* 运行快照(可达 200MiB/个),放过仍在册的 run。
@@ -504,14 +701,45 @@ class ResourceRuntime:
         return result
 
     async def cancel_session(self, session_id: str) -> None:
-        await self.runs.cancel_session(session_id)
-        await self.sync.cancel(session_id)
+        self._closing_sessions.add(session_id)
+        self._closing_counts[session_id] = self._closing_counts.get(session_id, 0) + 1
+        self.sync.block(session_id)
+        try:
+            await self.runs.cancel_session(session_id)
+            await self.sync.cancel(session_id)
+            for task in list(self._activation_tasks.get(session_id, ())):
+                if task is not asyncio.current_task() and not task.done():
+                    task.cancel()
+            await asyncio.gather(*self._activation_tasks.get(session_id, ()), return_exceptions=True)
+        except BaseException:
+            self.uncancel_session(session_id)
+            raise
+        # 保留会话激活选择，删除回滚时可原样恢复；成功删除后会话已不可再访问。
+
+    def uncancel_session(self, session_id: str) -> None:
+        """删除后续步骤失败时恢复仍可用会话的资源屏障。"""
+        count = self._closing_counts.get(session_id, 1) - 1
+        if count <= 0:
+            self._closing_counts.pop(session_id, None)
+            self._closing_sessions.discard(session_id)
+            self.sync.unblock(session_id)
+        else:
+            self._closing_counts[session_id] = count
 
     async def purge_session_meta(self, session_id: str) -> None:
         """会话删除时清掉 host-only 账本目录——它在挂载 root 的兄弟位置,
         SessionManager 只删 root,不清的话账本随会话生灭无界累积。"""
         meta_root = self.store_for(session_id).meta_root
         await asyncio.to_thread(shutil.rmtree, meta_root, True)
+
+    def forget_session(self, session_id: str) -> None:
+        self._closing_sessions.discard(session_id)
+        self._closing_counts.pop(session_id, None)
+        self.sync.forget(session_id)
+        self.sync.unblock(session_id)
+        self._activated_plugins.pop(session_id, None)
+        self._activation_locks.pop(session_id, None)
+        self._activation_tasks.pop(session_id, None)
 
 
 def workflow_dir_display(display_root: Path, name: str) -> str:

@@ -5,7 +5,7 @@ import type {
   SessionSkillUploadResult,
 } from "../../schemas/partner-skill"
 import type { SkillDetail, SkillSearchResult, SkillStats, SkillSummary } from "../../schemas/skill"
-import type { BladeClient } from "@blade-hq/agent-client"
+import type { BladeClient, SessionPlugin } from "@blade-hq/agent-client"
 
 export interface GlobalSkillStats {
   remote_configured: boolean
@@ -56,6 +56,19 @@ export class SkillsResource {
   /** 会话已安装的工作流(本地资源仓,不等 Hub);供 / 菜单。 */
   listSessionWorkflows(sessionId: string, init?: RequestInit): Promise<{ workflows: WorkflowSummary[] }> {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/workflows`, init)
+  }
+
+  listSessionPlugins(sessionId: string, init?: RequestInit): Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean }> {
+    return this.client.sessions.listSessionPlugins(sessionId, init)
+  }
+
+  setSessionPluginActivation(
+    sessionId: string,
+    name: string,
+    active: boolean,
+    init?: RequestInit,
+  ): Promise<{ plugin: SessionPlugin; sync_version: number }> {
+    return this.client.sessions.setSessionPluginActivation(sessionId, name, active, init)
   }
 
   /** 首页(无会话):Hub 上已安装的工作流。 */

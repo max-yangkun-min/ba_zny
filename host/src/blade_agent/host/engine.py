@@ -262,6 +262,7 @@ class Engine(
             spawn_fork=self._spawn_fork_agent,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
             is_daemon_session=self._is_daemon_session,
+            session_skill_mutation=self.run_session_skill_mutation,
         )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}

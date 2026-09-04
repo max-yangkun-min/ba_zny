@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 240 个公开声明。
+共 241 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -54,6 +54,7 @@ onSessionReady: ((session: AgentSession) => void) | undefined
 placeholder: string | undefined
 renderers: ChatViewRenderers | undefined
 sessionId: string | undefined
+sessionPluginControls: ((sessionId: string) => ReactNode) | undefined
 slots: ChatViewSlots | undefined
 theme: "light" | "dark" | undefined
 ```
@@ -400,6 +401,7 @@ onSessionReady: ((session: AgentSession) => void) | undefined
 placeholder: string | undefined
 renderers: ChatViewRenderers | undefined
 sessionId: string | undefined
+sessionPluginControls: ((sessionId: string) => ReactNode) | undefined
 slots: ChatViewSlots | undefined
 theme: "light" | "dark" | undefined
 ```
@@ -1760,6 +1762,18 @@ onSaved: ((sessionId: string, enabled: boolean) => void) | undefined
 sessionId: string
 ```
 
+## `SessionPlugin` (interface)
+
+```ts
+active: boolean
+installed: boolean
+name: string
+projected: boolean
+projection_source: string | null | undefined
+reason: string | null | undefined
+status: string
+```
+
 ## `SessionPortMapping` (interface)
 
 ```ts
@@ -1829,6 +1843,7 @@ importSession: (file: File, name?: string, solutionOverride?: string | null | Im
 listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<BackgroundTask[]>
 listDir: (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>
+listSessionPlugins: (sessionId: string, init?: RequestInit) => Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean; }>
 listSessions: (template_id_prefix?: string, solution_id?: string) => Promise<SessionInfo[]>
 listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; chat_project_id?: string; }) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
@@ -1841,6 +1856,7 @@ revokeShare: (sessionId: string, token: string) => Promise<{ revoked: boolean; }
 rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string; content: string; }>
 searchOwnedContent: (params: { q: string; limit?: number; }) => Promise<GlobalSearchResult>
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
+setSessionPluginActivation: (sessionId: string, name: string, active: boolean, init?: RequestInit) => Promise<{ plugin: SessionPlugin; sync_version: number; }>
 shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolder?: string) => Promise<{ path: string; target: string; }>
 startReplaySession: (sourceSessionId: string, speed?: ReplaySpeed) => Promise<{ session_id: string; }>
 stopBackgroundTask: (sessionId: string, taskId: string) => Promise<BackgroundTaskStopResult>

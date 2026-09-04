@@ -6,7 +6,7 @@ import type {
 } from "@blade-hq/agent-client"
 import { BladeApiError, latestPostChatFollowup } from "@blade-hq/agent-client"
 import { LockKeyhole } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react"
 import { useBladeClient } from "../context"
 import { useAgentSession } from "../hooks/use-agent-session"
 import { useReplay } from "../hooks/use-replay"
@@ -29,6 +29,8 @@ export interface AgentChatProps extends ChatPresentationProps {
   onSessionReady?: (session: AgentSession) => void
   /** 智能体下发给宿主页面的指令处理器（action → handler）。 */
   commands?: Record<string, (data: unknown) => void>
+  /** 会话插件状态与激活控件；由宿主注入以复用共享会话 API。 */
+  sessionPluginControls?: (sessionId: string) => ReactNode
 }
 
 function isUnauthorizedError(error: Error | null): boolean {
@@ -117,6 +119,7 @@ function ChatSessionView({
   placeholder,
   theme,
   onFollowupInteraction,
+  sessionPluginControls,
   onUnauthorized,
 }: AgentChatProps & { onUnauthorized: () => void }) {
   const client = useBladeClient()
@@ -264,6 +267,7 @@ function ChatSessionView({
       connection={state?.connection ?? "connecting"}
       banner={
         <>
+          {resolvedSessionId && !isViewer && sessionPluginControls?.(resolvedSessionId)}
           <ReplayBar
             isReplay={replay.isReplay}
             speed={replay.speed}

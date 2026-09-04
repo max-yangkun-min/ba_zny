@@ -21,6 +21,16 @@ import {
 import type { SessionProfile } from "../types/sdk-profile"
 import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 
+export interface SessionPlugin {
+  name: string
+  installed: boolean
+  active: boolean
+  projected: boolean
+  projection_source?: string | null
+  status: string
+  reason?: string | null
+}
+
 export interface CreateSessionRequest {
   intent?: string
   template_id?: TemplateId
@@ -305,6 +315,14 @@ export class SessionsResource {
    */
   connect(sessionId: string): Promise<AgentSession> {
     return this.client.hub.connect(sessionId)
+  }
+
+  listSessionPlugins(sessionId: string, init?: RequestInit): Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins`, init)
+  }
+
+  setSessionPluginActivation(sessionId: string, name: string, active: boolean, init?: RequestInit): Promise<{ plugin: SessionPlugin; sync_version: number }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}:activation`, { method: "POST", body: JSON.stringify({ active }), ...init })
   }
 
   /** 创建新会话并直接连接，返回可收发消息的 AgentSession。 */

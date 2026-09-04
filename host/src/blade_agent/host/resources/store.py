@@ -394,7 +394,7 @@ class ResourceStore:
             skills_dir = package / "skills"
             if skills_dir.is_dir():
                 for sd in sorted(skills_dir.iterdir()):
-                    if sd.is_dir() and (sd / "SKILL.md").is_file():
+                    if sd.is_dir() and not sd.is_symlink() and (sd / "SKILL.md").is_file():
                         shutil.copytree(sd, tmp / sd.name, symlinks=False)
                         (tmp / sd.name / ".plugin-owner").write_text(plugin, "utf-8")
                         bundled_mcp = tmp / sd.name / "mcp.json"
@@ -467,6 +467,29 @@ class ResourceStore:
         if self._owner_path(plugin).is_file():  # 只删自己投影的命名空间
             shutil.rmtree(self.skill_root() / plugin, ignore_errors=True)
             self._owner_path(plugin).unlink(missing_ok=True)
+
+    def project_plugin(self, plugin: str) -> None:
+        """将已安装插件投影到技能池；激活状态由 ResourceRuntime 持有。"""
+        installed = self.get("plugins", plugin)
+        if installed is None:
+            raise PackageError(f"插件未安装: {plugin}")
+        if installed.path.is_symlink():
+            raise PackageError("插件安装根目录不允许符号链接")
+        # installed.path 可被沙盒写入；先拒绝已存在的符号链接，避免普通路径误跟随。
+        for path in installed.path.rglob("*"):
+            if path.is_symlink():
+                raise PackageError(f"插件包含不安全的符号链接: {path.name}")
+        old = self._project_plugin(plugin, installed.path)
+        # _project_plugin uses the same crash-recovery protocol as install(); a
+        # standalone activation must commit it before discarding the old tree.
+        with contextlib.suppress(OSError):
+            self._txn_path(plugin).write_text("committed", "utf-8")
+        self._txn_path(plugin).unlink(missing_ok=True)
+        if old is not None:
+            shutil.rmtree(old, ignore_errors=True)
+
+    def unproject_plugin(self, plugin: str) -> None:
+        self._unproject_plugin(plugin)
 
 
 def _mcp_servers(package: Path) -> dict[str, dict]:
