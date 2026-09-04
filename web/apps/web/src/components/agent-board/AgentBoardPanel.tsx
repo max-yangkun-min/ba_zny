@@ -1284,7 +1284,9 @@ export function AgentBoardPanel({
 
   return (
     <div className="contents">
-      {externalDialogTaskId != null ? null : isRouteTaskDetail ? (
+      {/* externalCreate / externalDialogTaskId：调用方只要那个弹层，不要看板本体
+          （比如聊天输入框「+」菜单里直接建任务）。 */}
+      {externalDialogTaskId != null || externalCreate ? null : isRouteTaskDetail ? (
         !dialogState ? (
           <div className="grid h-full min-h-0 place-items-center bg-[hsl(var(--card))] text-sm text-[hsl(var(--muted-foreground))]">
             加载任务详情中...

@@ -17,6 +17,7 @@ import {
   Download,
   FlaskConical,
   Import,
+  ListPlus,
   Loader2,
   Mic,
   MicOff,
@@ -2468,6 +2469,19 @@ export function ChatInput({
                       <FolderUp size={14} />
                       上传文件夹
                     </button>
+                    {onCommand && !lite ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionMenuOpen(false)
+                          void onCommand("create_board_task")
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                      >
+                        <ListPlus size={14} />
+                        后台创建衍生任务
+                      </button>
+                    ) : null}
                     {onDoubleEscape ? (
                       <button
                         type="button"
