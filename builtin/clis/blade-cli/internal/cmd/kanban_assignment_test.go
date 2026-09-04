@@ -24,7 +24,12 @@ func TestKanbanUpdateAgentFlagWritesBizRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body["assignee_type"] != "agent" || body["assignee_name"] != "default" || body["biz_role_id"] != "default" {
+	if body["assignee_type"] != "agent" || body["assignee_name"] != "default" {
+		t.Fatalf("body = %#v", body)
+	}
+	// --agent 给的是智能体名字不是 BizRole。不给 --role-id 就不要替服务端编一个，
+	// 否则会盖掉看板花名册里那条配置真正的 role。
+	if _, ok := body["biz_role_id"]; ok {
 		t.Fatalf("body = %#v", body)
 	}
 	if _, ok := body["solution_id"]; ok {
@@ -157,7 +162,7 @@ func TestKanbanUpdateAgentCanWriteExplicitSolution(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := runRootForTest(t, server.URL, "kanban", "update", "22", "--project-id", "5", "--agent", "default", "--solution-id", "app-dev")
+	_, err := runRootForTest(t, server.URL, "kanban", "update", "22", "--project-id", "5", "--agent", "default", "--solution-id", "app-dev", "--role-id", "default")
 	if err != nil {
 		t.Fatal(err)
 	}

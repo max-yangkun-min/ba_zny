@@ -1161,8 +1161,10 @@ function DefaultRuntimePicker({
   onDetectAgents: (daemonId: string) => void
   detectingDaemonId: string | null
 }) {
+  // This menu lives inside the settings Dialog. Keeping it non-modal prevents
+  // Radix from aria-hiding the Dialog content while the portaled menu owns focus.
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"

@@ -41,10 +41,18 @@ func newKanbanProjectCmd() *cobra.Command {
 	return c
 }
 
-// resolveProjectID returns the flag value when set, otherwise derives the
-// project from the current session so the agent can just ask "who is on this
-// project" without threading an id.
+// resolveProjectID returns the flag value when set, otherwise derives the board
+// from the current conversation so the agent never has to thread an id around.
+// A conversation inside a project resolves to that project; a plain chat gets
+// its own board, created on first use.
 func resolveProjectID(projectID string) (string, error) {
+	return resolveBoardID(projectID, false)
+}
+
+// resolveBoardID 的 create 只在真的要建卡片时为 true。读命令（list/get/update/stop）
+// 不能顺手把看板建出来——`blade kanban list` 一跑就留下一块空看板，界面那个只读探
+// 测随后就会显示出任务页签，而这个对话其实一个任务都没派过。
+func resolveBoardID(projectID string, create bool) (string, error) {
 	if strings.TrimSpace(projectID) != "" {
 		return requireProjectID(projectID)
 	}
@@ -56,11 +64,20 @@ func resolveProjectID(projectID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	query := map[string]string{}
+	if !create {
+		query["create"] = "false"
+	}
 	var project kanbanProject
-	if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/board-project", nil, &project); err != nil {
+	if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/task-container", query, &project); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%d", project.ID), nil
+}
+
+// usesImplicitBoard 表示这条命令落在对话自己的看板上（没给 --project-id）。
+func usesImplicitBoard(projectID string) bool {
+	return strings.TrimSpace(projectID) == ""
 }
 
 func newKanbanProjectMembersCmd() *cobra.Command {
@@ -143,7 +160,7 @@ func newKanbanProjectGetCmd() *cobra.Command {
 func newKanbanProjectCurrentCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "current",
-		Short: "获取当前会话关联的看板项目",
+		Short: "获取当前对话的看板（对话在项目里就是项目本身）",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sessionID, err := currentSessionID()
@@ -155,7 +172,7 @@ func newKanbanProjectCurrentCmd() *cobra.Command {
 				return err
 			}
 			var project kanbanProject
-			if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/board-project", nil, &project); err != nil {
+			if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/task-container", nil, &project); err != nil {
 				return err
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), project, renderKanbanProjectCurrent)

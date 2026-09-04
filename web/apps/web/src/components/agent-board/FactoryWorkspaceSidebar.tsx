@@ -275,9 +275,9 @@ function projectInitial(name: string) {
 }
 
 function sessionIsVisible(_session: SidebarSession) {
-  // 多用户协作：看板任务触发的会话也要显示在对话列表里（不再隐藏
-  // agent_board_task），让所有成员看到全部协作动态。
-  return true
+  // 智能体自动执行的看板任务是后台运行现场，不放进左侧对话列表；
+  // 人工接管的同类任务（is_headless=false）仍需显示。
+  return _session.session_type !== "agent_board_task" || _session.is_headless !== true
 }
 
 export function shouldShowFactoryDrafts(collapsed: boolean, draftCount: number) {
