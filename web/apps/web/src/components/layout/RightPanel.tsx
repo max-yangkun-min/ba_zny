@@ -494,7 +494,7 @@ export function RightPanel({
   const { data: appDevBoardProject } = useQuery({
     queryKey: appDevBoardProjectQueryKey(activeSessionId ?? ""),
     queryFn: () => fetchAppDevBoardProject(activeSessionId!),
-    enabled: Boolean(activeSessionId && isAppDev && appDevBoardTabId),
+    enabled: Boolean(activeSessionId && appDevBoardTabId),
     staleTime: 60_000,
   })
 
@@ -861,6 +861,10 @@ export function RightPanel({
       if (showAppDevBoard) {
         result.push(["vibe-board", "看板（任务进度）"])
       }
+    } else if (showAppDevBoard && appDevBoardProject) {
+      // 普通对话只有真的派过任务才有看板。软件工厂那边页签常驻（上面那支），
+      // 这里不能给每个对话都挂一个点开永远空着的页签。
+      result.push(["vibe-board", "看板（任务进度）"])
     }
     if (!workspaceMode) return result
     const byId = new Map(result)
@@ -880,6 +884,7 @@ export function RightPanel({
     agentUsedComputerMirror,
     workspaceMode,
     eliteDesignPreviewUri,
+    appDevBoardProject,
   ])
 
   const effectiveTab = useMemo(

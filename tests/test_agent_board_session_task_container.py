@@ -371,3 +371,33 @@ async def test_teardown_stops_a_task_delegated_by_another_task(
     stopped, failed = await stop_container_board_work(container.id, "chat-13")
 
     assert (stopped, failed) == (1, 0)
+
+
+def test_probe_does_not_create_a_board(tmp_path: Path) -> None:
+    """界面用的只读探测不能顺手给每个对话建一条容器。
+
+    看板页签只该出现在真的派过任务的对话上，不能因为谁打开了一次右侧面板就建。
+    """
+    client = _make_client(tmp_path)
+    _new_session("chat-14")
+
+    probe = client.get(
+        "/api/agent-board/sessions/chat-14/task-container?create=false",
+        headers=_auth(),
+    )
+
+    assert probe.status_code == 404
+    assert get_agent_board_store().get_by_owner_session("chat-14") is None
+
+    # 智能体真的派了任务之后（CLI 走的是会创建的那条），探测就能看到它。
+    created = client.get(
+        "/api/agent-board/sessions/chat-14/task-container", headers=_auth()
+    )
+    assert created.status_code == 200
+    assert (
+        client.get(
+            "/api/agent-board/sessions/chat-14/task-container?create=false",
+            headers=_auth(),
+        ).json()["id"]
+        == created.json()["id"]
+    )

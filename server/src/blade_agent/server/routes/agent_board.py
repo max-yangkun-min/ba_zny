@@ -907,7 +907,9 @@ async def get_session_board_project(
 
 @router.get("/sessions/{session_id}/task-container")
 async def get_session_task_container(
-    session_id: str, user_id: str = Depends(get_current_user_id)
+    session_id: str,
+    create: bool = Query(True),
+    user_id: str = Depends(get_current_user_id),
 ):
     """Where this conversation's board tasks live, creating it on first use.
 
@@ -932,10 +934,12 @@ async def get_session_task_container(
     if session.user_id != user_id:
         raise HTTPException(403, "无权访问该会话的任务")
 
-    if (
-        store.get_by_owner_session(session_id) is None
-        and (session.solution_id or "").strip() == APP_DEV_SOLUTION_ID
-    ):
+    existing = store.get_by_owner_session(session_id)
+    if existing is None and not create:
+        # 界面用的只读探测：看板页签只该出现在真的派过任务的对话上，不能因为谁
+        # 打开了一次右侧面板就给每个对话建一条容器。
+        raise HTTPException(404, "当前对话还没有任务看板")
+    if existing is None and (session.solution_id or "").strip() == APP_DEV_SOLUTION_ID:
         # 软件工厂的对话必须先有真正的项目（工作区保存、Git、发布都挂在项目上）。
         # 给它建一个私有容器会绕过那条流程，所以这里维持原来的 404。
         raise HTTPException(404, "当前会话尚未创建项目")

@@ -48,7 +48,9 @@ export function AppDevBoardPanel({ sessionId }: { sessionId: string }) {
         <AgentBoardPanel
           projectId={String(project.id)}
           project={project}
-          routeBase={`/p/${project.id}/tasks`}
+          // 对话自己的看板不给 routeBase：容器不是软件工厂项目，`/p/{id}` 那个
+          // 全屏页不认它（项目列表里也查不到），点卡片留在面板内展开。
+          routeBase={project.owner_session_id ? undefined : `/p/${project.id}/tasks`}
         />
       </div>
     </div>
