@@ -1953,7 +1953,16 @@ async def delete_session(
     if container is not None:
         from ._agent_board_task_runs import stop_container_board_work
 
-        await stop_container_board_work(container.id, session_id)
+        _stopped, stop_failures = await stop_container_board_work(
+            container.id, session_id
+        )
+        if stop_failures and delete_workspace:
+            # 停不下来就不能删它脚下的目录——宁可让用户看到一条明确的拒绝，
+            # 也不要在还有任务在写的时候把工作文件夹 rmtree 掉。
+            raise HTTPException(
+                409,
+                "还有任务没能停下来，请先在看板上停止它再删除工作文件夹",
+            )
     # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
     get_runtime_env_store().clear(session_id)
     # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清

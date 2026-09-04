@@ -503,6 +503,22 @@ class TaskRunStoreMixin:
             s.commit()
         return result
 
+    def fence_task_run_stop(
+        self,
+        run_id: int,
+    ) -> tuple[AgentBoardTaskRun, AgentBoardTaskRunState] | None:
+        """Fence a run by id, with no per-origin authorization.
+
+        For platform teardown, which acts on its own behalf rather than for any
+        one origin session — including runs still queued, which have no session
+        to fence by yet but must not be allowed to start later.
+        """
+        now = _now_iso()
+        with self._lock, self._sessionmaker() as s:
+            result = _fence_task_run_stop(s, run_id, now=now)
+            s.commit()
+        return result
+
     def request_task_run_stop_by_session(
         self,
         session_id: str,

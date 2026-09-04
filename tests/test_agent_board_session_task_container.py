@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
 from blade_agent.host.agent_board.models import AgentBoardTaskStatus
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
+from blade_agent.server.routes._agent_board_task_runs import (
+    align_container_with_owner,
+    stop_container_board_work,
+)
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -306,3 +311,63 @@ def test_reassigning_to_an_agent_resolves_the_board_agent_roster(
 
     assert updated.status_code == 200, updated.text
     assert updated.json()["solution_id"] == "general_chat"
+
+
+@pytest.mark.asyncio
+async def test_container_workspace_is_derived_at_dispatch(tmp_path: Path) -> None:
+    """派任务时按对话当下的工作目录取，而不是信上一次读留下的值。
+
+    带着记下来的 `--project-id <容器号>` 直接下命令时，CLI 根本不会去调
+    `/task-container`，那条唯一会对齐的路径就被绕过去了。
+    """
+    _make_client(tmp_path)
+    _new_session("chat-12")
+    engine = get_engine()
+    store = get_agent_board_store()
+    container = store.get_or_create_session_container(
+        "chat-12",
+        user_id="u1",
+        name="合同审阅",
+        workspace_path=engine.session_manager.workspace_display_path("chat-12"),
+    )
+
+    engine.session_manager.index.update_workspace_path("chat-12", "/root/合同审阅-二季度")
+    aligned = await align_container_with_owner(container)
+
+    assert aligned.id == container.id
+    assert aligned.workspace_path == "/root/合同审阅-二季度"
+
+
+@pytest.mark.asyncio
+async def test_teardown_stops_a_task_delegated_by_another_task(
+    tmp_path: Path,
+) -> None:
+    """任务派出去的任务，来源会话是那个子任务会话，不是对话本身。
+
+    停止的门禁按 `origin_session_id` 校验调用者——那是"来源会话要停自己的任务"该有
+    的检查，但平台拆台不是替某个来源会话在动手，用它只会必然拒绝、把还在写工作区的
+    run 留在原地。
+    """
+    _make_client(tmp_path)
+    _new_session("chat-13")
+    store = get_agent_board_store()
+    container = store.get_or_create_session_container(
+        "chat-13",
+        user_id="u1",
+        name="合同审阅",
+        workspace_path="/root/合同审阅",
+    )
+    store.create_task(
+        container.id,
+        title="子任务派出来的任务",
+        description="",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="agent",
+        assignee_name="default",
+        origin_session_id="some-child-task-session",
+        queue_run=True,
+    )
+
+    stopped, failed = await stop_container_board_work(container.id, "chat-13")
+
+    assert (stopped, failed) == (1, 0)

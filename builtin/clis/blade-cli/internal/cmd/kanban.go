@@ -169,11 +169,11 @@ func newKanbanCreateCmd() *cobra.Command {
 				if strings.TrimSpace(solutionID) != "" {
 					body["solution_id"] = strings.TrimSpace(solutionID)
 				}
-				role := strings.TrimSpace(roleID)
-				if role == "" && assigneeName != "" {
-					role = assigneeName
-				}
-				if role != "" {
+				// 不给 --role-id 就别替服务端编一个。`--agent` 给的是智能体
+				// 名字，不是 BizRole：拿它当 role 传上去会盖掉看板花名册里那条
+				// 配置真正的 role，Solution 的角色不叫 default 时（比如
+				// elite-design）会话直接建不起来。
+				if role := strings.TrimSpace(roleID); role != "" {
 					body["biz_role_id"] = role
 				}
 			}
@@ -271,11 +271,9 @@ func newKanbanUpdateCmd() *cobra.Command {
 				if strings.TrimSpace(solutionID) != "" {
 					body["solution_id"] = strings.TrimSpace(solutionID)
 				}
-				role := strings.TrimSpace(roleID)
-				if role == "" {
-					role = agent
+				if role := strings.TrimSpace(roleID); role != "" {
+					body["biz_role_id"] = role
 				}
-				body["biz_role_id"] = role
 			}
 			if cmd.Flags().Changed("human") {
 				body["assignee_type"] = "user"
