@@ -61,6 +61,22 @@ export function UnifiedShell({
   const canHoverPeek = sidebarMode === "rail" && !isCompactScreen
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   const collapsedSidebarSize = isCompactScreen ? 4 : (68 / viewportWidth) * 100
+  // minSize 是百分比，14% 在宽屏上够用，但窗口本身很窄时（比如开着 DevTools
+  // 分屏）14% 换算出的像素可能不够放下"新建对话"这类导航项的图标+文字+
+  // 徽标，逐字挤裂比整行截断还难看（见 UnifiedSidebar 的 @container 截断）。
+  // 换算成"至少 220px"的百分比，宽屏时 14% 本来就比这个宽，取两者较大值。
+  const sidebarMinSize = isCompactScreen
+    ? 72
+    : Math.max(14, (220 / viewportWidth) * 100)
+  // 展开态的默认宽度和拖拽上限本来是纯百分比（18% / 34%）——在很宽的显示器上
+  // 18% 能换算出五六百像素，比实际需要的宽得多，反而不像素级最小值那样"刚好
+  // 够放下文字"。default 换算成"280px 对应的百分比"；max 在窄屏上保留原来
+  // 34% 的比例上限（不吃掉太多窄屏空间），宽屏上换算成"最多 420px"，两者取
+  // 更小值——宽屏不会再被拖到/落到一个夸张的绝对宽度。
+  const sidebarDefaultFallback = (280 / viewportWidth) * 100
+  const sidebarMaxSize = isCompactScreen
+    ? 90
+    : Math.min(34, (420 / viewportWidth) * 100)
   // Panel 的 defaultSize 只在挂载那一刻生效，之后改这个 prop 不会重新触发布局——
   // 所以只需要挂载时那一次的 sidebarMode，不需要跟着后续变化更新。用它算出
   // 挂载时该用哪个初始宽度，让首帧直接落在正确状态，不需要再靠下面的同步
@@ -260,10 +276,10 @@ export function UnifiedShell({
               ? 82
               : initialSidebarModeRef.current === "rail"
                 ? collapsedSidebarSize
-                : (initialSidebarExpandedSizeRef.current ?? 18)
+                : (initialSidebarExpandedSizeRef.current ?? sidebarDefaultFallback)
           }
-          minSize={isCompactScreen ? 72 : 14}
-          maxSize={isCompactScreen ? 90 : 34}
+          minSize={sidebarMinSize}
+          maxSize={sidebarMaxSize}
           collapsedSize={collapsedSidebarSize}
           collapsible
           onCollapse={() => {
@@ -351,6 +367,18 @@ export function UnifiedShell({
             setHoverPeekOverlayNode(node)
           }}
           className={cn(
+            // 不加阴影：跟真实展开态侧栏一样只靠边框+背景色深浅分层（判据二），
+            // 阴影会让它读成"浮在主内容上面的另一层"，这正是要避免的观感——
+            // 这里在视觉上应该跟"真的撑开了面板"没有区别，只是实现上仍是覆盖层，
+            // 不触发主内容跟着悬停/移开一起重排版。
+            //
+            // 试过用 width 过渡代替 translateX 滑入（左边缘钉住、右边缘往外长，
+            // 更像"原地撑宽"），但这个覆盖层内部固定是 mode="expanded" 的完整
+            // 会话列表实例——收起态被硬挤进 68px 时，导航项标签有 @container
+            // 阈值兜底会隐藏，会话标题没有同样的兜底，truncate 算出负空间直接
+            // 消失不见，图标後面完全空白，比滑入难看得多。挪走屏幕外（原来的
+            // translateX 方案）能让它在没悬浮时整个不可见，不会露出挤爆的半成品，
+            // 这个问题解决之前先退回原方案。
             "absolute inset-y-0 left-0 z-40 border-r border-sidebar-border bg-sidebar-bg shadow-[var(--swf-shadow-overlay)] transition-transform duration-(--motion-duration-fast) ease-out",
             isHoverPeeking ? "translate-x-0" : "pointer-events-none -translate-x-full",
           )}
