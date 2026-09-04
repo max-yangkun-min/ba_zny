@@ -306,6 +306,11 @@ const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
   archive: "bg-muted text-[hsl(var(--swf-disabled-foreground))] ring-1 ring-border",
 }
 
+// 徽标本身已经带各状态的配色，选中态不能再换色（会和状态语义打架），只用不透明度
+// 和外圈区分：选中实心清晰，未选中压暗。
+const COMPACT_FILTER_SELECTED_CLASS = "opacity-100 ring-offset-1 ring-offset-[hsl(var(--card))]"
+const COMPACT_FILTER_IDLE_CLASS = "opacity-55 hover:opacity-100"
+
 const ARCHIVE_STATUS_PILL_STYLE: CSSProperties = {
   backgroundColor: "color-mix(in oklab, hsl(var(--foreground)) 12%, hsl(var(--card)))",
   boxShadow: "0 0 0 1px color-mix(in oklab, hsl(var(--foreground)) 48%, transparent)",
@@ -662,6 +667,8 @@ export function AgentBoardPanel({
   const isConversationBoard = Boolean(project?.owner_session_id)
   const defaultAssigneeType: AssigneeType = isConversationBoard ? "agent" : "user"
   const [assigneeType, setAssigneeType] = useState<AssigneeType>(defaultAssigneeType)
+  // 「任务进度」顶上那排状态徽标同时是筛选器：null = 全部。
+  const [compactStatusFilter, setCompactStatusFilter] = useState<ProgressLaneKey | null>(null)
   const [selectedHuman, setSelectedHuman] = useState("")
   const [selectedAgentId, setSelectedAgentId] = useState<number | "">("")
   const [statusInput, setStatusInput] = useState<ProgressLaneKey>("todo")
@@ -1260,11 +1267,17 @@ export function AgentBoardPanel({
         ? column.items.filter((item) => item.origin_session_id === currentSessionId)
         : column.items,
   }))
-  const compactTasks = compactColumns.flatMap((column) =>
-    column.items.map((item) => ({
-      item,
-      runtime: taskRuntimeByTaskId[item.id] ?? null,
-    })),
+  const compactTasks = compactColumns
+    .filter((column) => compactStatusFilter === null || column.key === compactStatusFilter)
+    .flatMap((column) =>
+      column.items.map((item) => ({
+        item,
+        runtime: taskRuntimeByTaskId[item.id] ?? null,
+      })),
+    )
+  const compactTotal = compactColumns.reduce(
+    (sum, column) => sum + column.items.length,
+    0,
   )
   const hasVisibleBoardTask = boardColumns.some((column) => column.items.length > 0)
   const isRouteTaskDetail = Boolean(initialTaskId)
@@ -1285,12 +1298,25 @@ export function AgentBoardPanel({
                 <div className="text-sm font-semibold">{mineActive ? "指派给我" : "任务进度"}</div>
                 <div className="mt-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
                   {mineActive
-                    ? `指派给我 ${compactTasks.length} 个`
+                    ? `指派给我 ${compactTotal} 个`
                     : currentSessionId
-                      ? `本对话衍生的 ${compactTasks.length} 个任务`
-                      : `${compactTasks.length} 个任务`}
+                      ? `本对话衍生的 ${compactTotal} 个任务`
+                      : `${compactTotal} 个任务`}
+                  {compactStatusFilter === null
+                    ? null
+                    : ` · 筛选出 ${compactTasks.length} 个`}
                 </div>
               </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => openCreateDialog("todo")}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                  title="新建任务"
+                >
+                  <Plus size={12} />
+                  新建任务
+                </button>
               {/* 对话自己的看板没有「全部任务」可去：`/p/{id}` 是软件工厂的全屏页，
                   不认这块看板，跳过去只会 404。这里本来就已经是它的全部任务。 */}
               {isConversationBoard ? null : (
@@ -1304,23 +1330,48 @@ export function AgentBoardPanel({
                   全部任务
                 </button>
               )}
+              </div>
             </div>
             <div className="mt-3 flex min-h-7 gap-1.5 overflow-x-auto pt-px pb-1">
-              {compactColumns.map((column) => (
-                <span
-                  key={column.key}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold ${PROGRESS_STATUS_PILL_CLASS[column.key]}`}
-                  style={getProgressStatusPillStyle(column.key)}
-                >
-                  <span>{column.title}</span>
-                  <span>{column.items.length}</span>
-                </span>
-              ))}
+              <button
+                type="button"
+                onClick={() => setCompactStatusFilter(null)}
+                aria-pressed={compactStatusFilter === null}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold transition-opacity ${PROGRESS_STATUS_PILL_CLASS.todo} ${compactStatusFilter === null ? COMPACT_FILTER_SELECTED_CLASS : COMPACT_FILTER_IDLE_CLASS}`}
+              >
+                <span>全部</span>
+                <span>{compactTotal}</span>
+              </button>
+              {compactColumns.map((column) => {
+                const selected = compactStatusFilter === column.key
+                return (
+                  <button
+                    key={column.key}
+                    type="button"
+                    // 再点一次取消筛选，不用绕回「全部」。
+                    onClick={() => setCompactStatusFilter(selected ? null : column.key)}
+                    aria-pressed={selected}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold transition-opacity ${PROGRESS_STATUS_PILL_CLASS[column.key]} ${selected ? COMPACT_FILTER_SELECTED_CLASS : COMPACT_FILTER_IDLE_CLASS}`}
+                    style={getProgressStatusPillStyle(column.key)}
+                  >
+                    <span>{column.title}</span>
+                    <span>{column.items.length}</span>
+                  </button>
+                )
+              })}
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-auto p-3">
             {compactTasks.length === 0 ? (
-              <EmptyTaskGuidance compact />
+              compactStatusFilter === null ? (
+                <EmptyTaskGuidance compact />
+              ) : (
+                // 筛出来是空的，不能拿"还没有任务"的引导糊弄——这里有任务，只是不在
+                // 这个状态下。
+                <div className="grid h-full place-items-center px-6 text-center text-[11px] text-[hsl(var(--muted-foreground))]">
+                  这个状态下没有任务
+                </div>
+              )
             ) : (
               <div className="space-y-2">
                 {compactTasks.map(({ item, runtime }) => (
