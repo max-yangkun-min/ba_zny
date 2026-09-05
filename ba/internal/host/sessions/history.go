@@ -34,6 +34,9 @@ const (
 type History struct {
 	Entries   []Entry
 	Subagents map[string][]Entry
+	// ActiveBranch is the latest conversation tip after applying control
+	// records. Detached annotations and session headers never advance it.
+	ActiveBranch string
 }
 
 // Entry is a session.jsonl object. Known fields are exposed for readers; all
@@ -409,6 +412,23 @@ func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc)
 		return History{}, err
 	}
 	history := History{Entries: entries, Subagents: make(map[string][]Entry)}
+	for _, entry := range entries {
+		switch entry.Kind {
+		case "session_header":
+			continue
+		case "rewind_marker":
+			history.ActiveBranch = entry.TargetID
+		case "post_chat_followup", "turn_timing":
+			continue
+		default:
+			if entry.ID != "" && entry.ActivateBranch != nil && !*entry.ActivateBranch {
+				continue
+			}
+			if entry.ID != "" {
+				history.ActiveBranch = entry.ID
+			}
+		}
+	}
 	names, err := listSubagents()
 	if errors.Is(err, os.ErrNotExist) {
 		return history, nil
@@ -443,6 +463,35 @@ func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc)
 		history.Subagents[id] = child
 	}
 	return history, nil
+}
+
+// ReadRootHistory reads and materializes only the root session log. Checkpoint
+// listing does not depend on subagent logs and must not fail because an
+// unrelated child history is large or unreadable.
+func ReadRootHistory(historyRoot string) (History, error) {
+	entries, err := ReadSafe(historyRoot, "session.jsonl")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return History{Subagents: map[string][]Entry{}}, nil
+		}
+		return History{}, err
+	}
+	if err := materializeExternalEntries(historyRoot, entries); err != nil {
+		return History{}, err
+	}
+	h := History{Entries: entries, Subagents: map[string][]Entry{}}
+	for _, entry := range entries {
+		switch entry.Kind {
+		case "session_header", "post_chat_followup", "turn_timing":
+		case "rewind_marker":
+			h.ActiveBranch = entry.TargetID
+		default:
+			if entry.ID != "" && (entry.ActivateBranch == nil || *entry.ActivateBranch) {
+				h.ActiveBranch = entry.ID
+			}
+		}
+	}
+	return h, nil
 }
 
 func materializeExternalEntries(historyRoot string, entries []Entry) error {
