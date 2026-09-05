@@ -20,6 +20,7 @@ var ErrSymlink = errors.New("history path contains a symlink")
 var ErrPathChanged = errors.New("history path changed while opening")
 var ErrNotRegular = errors.New("history target is not a regular file")
 var ErrNonFinite = errors.New("history contains non-finite JSON number")
+var ErrLegacySessionLayout = errors.New("session uses a legacy layout")
 
 const (
 	fileRefPrefix = "__FILE__:"
@@ -341,26 +342,77 @@ func Read(path string) ([]Entry, error) {
 // is materialized from tool-results when the referenced file is present.
 // Missing results remain the original __FILE__ placeholder, matching Python.
 func ReadHistory(historyRoot string) (History, error) {
-	entries, err := ReadSafe(historyRoot, "session.jsonl")
+	return readHistoryWithOpeners(
+		func(relative string) (*os.File, error) {
+			return openHistoryNoFollow(historyRoot, relative)
+		},
+		func() ([]string, error) {
+			dir, err := openHistoryDirectory(historyRoot, subagentsDir)
+			if err != nil {
+				return nil, err
+			}
+			defer dir.Close()
+			return dir.Readdirnames(-1)
+		},
+	)
+}
+
+// ReadHistoryAt reads a modern session below workspace without resolving a
+// user-controlled session path through the process working directory. Unix
+// implementations walk each component with openat(O_NOFOLLOW); Windows uses
+// the platform's handle/path checks. A missing session is os.ErrNotExist,
+// while a present session missing either the workspace or .blade directory is
+// ErrLegacySessionLayout (the HTTP layer maps that to 410).
+func ReadHistoryAt(workspace, sessionID string) (History, error) {
+	if err := validateHistorySessionID(sessionID); err != nil {
+		return History{}, err
+	}
+	return readHistoryAt(workspace, sessionID)
+}
+
+func validateHistorySessionID(sessionID string) error {
+	if sessionID == "" || sessionID == "." || sessionID == ".." ||
+		filepath.Base(sessionID) != sessionID || strings.ContainsAny(sessionID, `/\\`) {
+		return ErrPathOutsideRoot
+	}
+	for _, r := range sessionID {
+		if r < 0x20 || r == 0x7f {
+			return ErrPathOutsideRoot
+		}
+	}
+	return nil
+}
+
+type historyOpenFunc func(string) (*os.File, error)
+type historyListFunc func() ([]string, error)
+
+// readHistoryWithOpeners keeps parsing and external-file materialization
+// identical for path-based and descriptor-relative callers. The opener must
+// reject symlinks and stay rooted at the same history directory.
+func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc) (History, error) {
+	file, err := open("session.jsonl")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return History{Subagents: map[string][]Entry{}}, nil
 		}
 		return History{}, err
 	}
-	if err := materializeExternalEntries(historyRoot, entries); err != nil {
+	entries, readErr := ReadFrom(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return History{}, readErr
+	}
+	if closeErr != nil {
+		return History{}, closeErr
+	}
+	if err := materializeExternalEntriesWithOpener(open, entries); err != nil {
 		return History{}, err
 	}
-	h := History{Entries: entries, Subagents: make(map[string][]Entry)}
-	dir, err := openHistoryDirectory(historyRoot, subagentsDir)
+	history := History{Entries: entries, Subagents: make(map[string][]Entry)}
+	names, err := listSubagents()
 	if errors.Is(err, os.ErrNotExist) {
-		return h, nil
+		return history, nil
 	}
-	if err != nil {
-		return History{}, err
-	}
-	defer dir.Close()
-	names, err := dir.Readdirnames(-1)
 	if err != nil {
 		return History{}, err
 	}
@@ -373,20 +425,33 @@ func ReadHistory(historyRoot string) (History, error) {
 		if id == "" {
 			continue
 		}
-		child, err := ReadSafe(historyRoot, filepath.Join(subagentsDir, name))
+		childFile, err := open(filepath.Join(subagentsDir, name))
 		if err != nil {
 			return History{}, err
 		}
-		// A child ConversationLog must not recursively scan subagents.
-		if err := materializeExternalEntries(historyRoot, child); err != nil {
+		child, readErr := ReadFrom(childFile)
+		closeErr := childFile.Close()
+		if readErr != nil {
+			return History{}, readErr
+		}
+		if closeErr != nil {
+			return History{}, closeErr
+		}
+		if err := materializeExternalEntriesWithOpener(open, child); err != nil {
 			return History{}, err
 		}
-		h.Subagents[id] = child
+		history.Subagents[id] = child
 	}
-	return h, nil
+	return history, nil
 }
 
 func materializeExternalEntries(historyRoot string, entries []Entry) error {
+	return materializeExternalEntriesWithOpener(func(relative string) (*os.File, error) {
+		return openHistoryNoFollow(historyRoot, relative)
+	}, entries)
+}
+
+func materializeExternalEntriesWithOpener(open historyOpenFunc, entries []Entry) error {
 	for i := range entries {
 		if !externalizedKind(entries[i].Kind) || len(entries[i].Message) == 0 {
 			continue
@@ -400,7 +465,7 @@ func materializeExternalEntries(historyRoot string, entries []Entry) error {
 		if name == "" || strings.ContainsAny(name, `/\\`) || filepath.Base(name) != name {
 			continue
 		}
-		f, err := openHistoryNoFollow(historyRoot, filepath.Join(toolResultDir, name))
+		f, err := open(filepath.Join(toolResultDir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

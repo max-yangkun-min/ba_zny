@@ -125,6 +125,33 @@ func TestRequireReadableSessionAllowsPrivateOwnerWithoutProject(t *testing.T) {
 	}
 }
 
+func TestRequireReadableSessionAuthorizesPathSessionNotQuerySession(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"user_id":"owner"}`))
+	}))
+	defer upstream.Close()
+	client, _ := NewClient(upstream.URL, upstream.Client(), time.Minute)
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err = database.Exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, user_id TEXT, shared BOOLEAN); CREATE TABLE agent_board_project(id INTEGER PRIMARY KEY, user_id TEXT); CREATE TABLE agent_board_session(project_id INTEGER, session_id TEXT); CREATE TABLE agent_board_project_member(project_id INTEGER, user_id TEXT); INSERT INTO sessions VALUES ('victim', 'different-user', 0); INSERT INTO sessions VALUES ('owned', 'owner', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/sessions/victim/messages?session_id=owned", nil)
+	w := httptest.NewRecorder()
+	RequireReadableSession(client, database, next).ServeHTTP(w, request)
+	if called || w.Code != http.StatusForbidden {
+		t.Fatalf("query session bypassed path ACL: called=%v status=%d body=%s", called, w.Code, w.Body.String())
+	}
+}
+
 func TestClientMapsAuthFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Set-Cookie", "session=; Max-Age=0")

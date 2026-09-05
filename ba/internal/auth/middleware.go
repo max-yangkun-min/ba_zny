@@ -5,15 +5,27 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
 type contextKey string
 
-const userIDKey contextKey = "blade.user_id"
+const (
+	userIDKey       contextKey = "blade.user_id"
+	sessionOwnerKey contextKey = "blade.session_owner"
+)
 
 func UserIDFromContext(ctx context.Context) (string, bool) {
 	v, ok := ctx.Value(userIDKey).(string)
+	return v, ok
+}
+
+// SessionOwnerFromContext returns the owner captured while the readable-session
+// ACL was evaluated. A nil database owner intentionally has no value: shared
+// sessions with no owner must remain redacted for every viewer.
+func SessionOwnerFromContext(ctx context.Context) (string, bool) {
+	v, ok := ctx.Value(sessionOwnerKey).(string)
 	return v, ok
 }
 
@@ -65,10 +77,12 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 			http.Error(w, message, status)
 			return
 		}
-		sessionID := r.PathValue("session_id")
-		if sessionID == "" {
-			sessionID = r.URL.Query().Get("session_id")
-		}
+		// Authorize the same canonical path segment that route handlers load.
+		// Some tests and adapters call a handler without a ServeMux, so
+		// PathValue can be empty even when the URL contains /api/sessions/{id}.
+		// Falling back to query session_id first would let a caller authorize one
+		// session and have the downstream handler load another one.
+		sessionID := sessionIDForRequest(r)
 		var owner sql.NullString
 		var shared bool
 		err = database.QueryRowContext(r.Context(), `SELECT user_id, shared FROM sessions WHERE id = $1`, sessionID).Scan(&owner, &shared)
@@ -100,8 +114,38 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 			http.Error(w, "Access denied", http.StatusForbidden)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userIDKey, userID)))
+		requestContext := context.WithValue(r.Context(), userIDKey, userID)
+		if owner.Valid {
+			requestContext = context.WithValue(requestContext, sessionOwnerKey, owner.String)
+		}
+		next.ServeHTTP(w, r.WithContext(requestContext))
 	})
+}
+
+func sessionIDForRequest(r *http.Request) string {
+	if id := r.PathValue("session_id"); id != "" {
+		return id
+	}
+	const prefix = "/api/sessions/"
+	escaped := r.URL.EscapedPath()
+	if strings.HasPrefix(escaped, prefix) {
+		rest := strings.TrimPrefix(escaped, prefix)
+		if rest == "" {
+			return ""
+		}
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			rest = rest[:slash]
+		}
+		if rest == "" {
+			return ""
+		}
+		id, err := url.PathUnescape(rest)
+		if err != nil {
+			return ""
+		}
+		return id
+	}
+	return r.URL.Query().Get("session_id")
 }
 
 // applyCORS mirrors the Python CORSMiddleware contract for every Go-owned response,
