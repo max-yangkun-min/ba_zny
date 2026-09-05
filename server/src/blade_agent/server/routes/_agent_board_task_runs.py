@@ -38,6 +38,7 @@ from blade_agent.host.agent_board.task_workspace import (
 )
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
 from blade_agent.server.bridge import create_socket_bridge, status_room
+from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 
 from ..deps import (
     get_agent_board_store,
@@ -507,6 +508,11 @@ async def _start_run_background(
                     {"message": str(exc), "session_id": session_id},
                     room=session_id,
                 )
+                # This path can fail before Engine emits its terminal event,
+                # so the bridge cannot perform the normal invalidation.  Keep
+                # the same durable-index-before-completion ordering as the
+                # regular chat handler before notifying task subscribers.
+                await schedule_search_index_rebuild_async(session_id)
                 await sio.emit(
                     "chat:end",
                     {"session_id": session_id, "status": "failed"},

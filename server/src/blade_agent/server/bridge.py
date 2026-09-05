@@ -6,7 +6,8 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+import weakref
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,39 @@ _TOOL_RESULT_CHUNK_BYTES = 256 * 1024
 # session -> agent-board project 的归属在会话生命周期内基本不变，但存在
 # 会话运行中被挂到项目上的场景，所以缓存带 TTL 而不是永久缓存。
 _AGENT_BOARD_PROJECT_CACHE_TTL_SECONDS = 30.0
+
+
+class _OrderedEmitChain:
+    """FIFO tail shared by every bridge serving one Socket.IO session."""
+
+    __slots__ = ("tail", "__weakref__")
+
+    def __init__(self) -> None:
+        self.tail: asyncio.Task[None] | None = None
+
+
+# A bridge is normally created once per chat run, so keeping the tail on the
+# bridge itself does not serialize a delayed terminal event with the next run's
+# newly-created bridge.  Key the chain by the actual Socket.IO server and
+# session; WeakKeyDictionary lets test/embedded servers be collected without a
+# process-lifetime session leak.
+_ORDERED_EMIT_CHAINS: weakref.WeakKeyDictionary[
+    Any, weakref.WeakValueDictionary[str, _OrderedEmitChain]
+] = weakref.WeakKeyDictionary()
+
+
+def _ordered_emit_chain_for(sio: Any, session_id: str) -> _OrderedEmitChain:
+    try:
+        chains = _ORDERED_EMIT_CHAINS.get(sio)
+        if chains is None:
+            chains = weakref.WeakValueDictionary()
+            _ORDERED_EMIT_CHAINS[sio] = chains
+    except TypeError:
+        # Socket.IO servers are weak-referenceable in production. Keep a
+        # clear failure for an incompatible test double instead of silently
+        # returning to per-bridge ordering, which would reintroduce the race.
+        raise TypeError("Socket.IO server must be weak-referenceable") from None
+    return chains.setdefault(session_id, _OrderedEmitChain())
 
 
 def shared_viewer_room(session_id: str) -> str:
@@ -305,6 +339,11 @@ class SocketBridge(EventHandler):
         self._pending_raw_events: list[dict[str, Any]] = []
         self._raw_event_flush_handle: asyncio.TimerHandle | None = None
         self._raw_emit_lock = asyncio.Lock()
+        # Every event visible to a session room shares one FIFO chain.  The
+        # chain is looked up lazily because a new SocketBridge is created for
+        # each run; the registry then keeps a delayed terminal ordered with
+        # the next run's newly-created bridge.
+        self._ordered_emit_chain = _ordered_emit_chain_for(sio, session_id)
         self._raw_stream_sequence = 0
         self._partial_content_by_loop: dict[str, str] = {}
         self._response_done_loops: set[str] = set()
@@ -317,6 +356,12 @@ class SocketBridge(EventHandler):
         self._delivery_origin_by_sequence: dict[
             int, tuple[str, str, int, int]
         ] = {}
+
+    @property
+    def _ordered_emit_tail(self) -> asyncio.Task[None] | None:
+        """Expose the current shared tail for diagnostics and tests."""
+        chain = self._ordered_emit_chain
+        return chain.tail if chain is not None else None
 
     def update_session_shared(self, shared: bool) -> None:
         """Keep the active bridge in sync with the session sharing setting."""
@@ -385,7 +430,7 @@ class SocketBridge(EventHandler):
             self._mark_chat_ended(event)
             from .search_index_runtime import schedule_search_index_rebuild
 
-            schedule_search_index_rebuild(session_id)
+            durable_index_request = schedule_search_index_rebuild(session_id)
             self.last_chat_end_payload = {
                 **event.payload,
                 "session_id": event.session_id or self.session_id,
@@ -428,26 +473,12 @@ class SocketBridge(EventHandler):
                 else dict(event.payload)
             )
             # raw subscribers must receive the final event batch before the typed
-            # chat:end that closes their iterator.  The raw flush task is created
-            # below, then the terminal task is scheduled immediately afterwards.
+            # chat:end that closes their iterator.  The raw flush/terminal task
+            # is added to the same FIFO chain below.
             if event.type != "chat:end":
-                asyncio.create_task(self.sio.emit(event.type, payload, room=self.session_id))
-            if event.type in _VIEWER_CONTROL_EVENTS and self._session_is_shared():
-                if event.type != "chat:end":
-                    asyncio.create_task(
-                        self.sio.emit(
-                            event.type,
-                            payload,
-                            room=shared_viewer_room(self.session_id),
-                        )
-                    )
-            if event.type in _STATUS_ROOM_EVENTS:
-                asyncio.create_task(
-                    self.sio.emit(
-                        event.type,
-                        payload,
-                        room=status_room(self.session_id),
-                    )
+                self._schedule_ordered_emit(
+                    lambda: self._emit_control_event(event.type, payload),
+                    name=f"control:{event.type}",
                 )
 
         # main room: 转发原始事件，不走 projection builder
@@ -455,7 +486,10 @@ class SocketBridge(EventHandler):
             self._forward_incomplete_content()
         self._forward_raw_event(event)
         if event.type == "chat:end":
-            self._flush_raw_events_then_chat_end(payload)
+            self._flush_raw_events_then_chat_end(
+                payload,
+                durable_index_request=durable_index_request,
+            )
             self._event_buffer.clear()
 
     def _schedule_workspace_watcher_rebind(self, session_id: str) -> None:
@@ -779,7 +813,79 @@ class SocketBridge(EventHandler):
             return
         pending = self._pending_raw_events
         self._pending_raw_events = []
-        asyncio.create_task(self._emit_raw_events(pending))
+        self._schedule_ordered_emit(
+            lambda: self._emit_raw_events(pending),
+            name="raw-events",
+        )
+
+    async def _emit_control_event(
+        self, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        """Emit one typed control event to every applicable session room."""
+        async with self._raw_emit_lock:
+            await self.sio.emit(event_type, payload, room=self.session_id)
+            if event_type in _VIEWER_CONTROL_EVENTS and self._session_is_shared():
+                await self.sio.emit(
+                    event_type,
+                    payload,
+                    room=shared_viewer_room(self.session_id),
+                )
+            if event_type in _STATUS_ROOM_EVENTS:
+                await self.sio.emit(
+                    event_type,
+                    payload,
+                    room=status_room(self.session_id),
+                )
+
+    def _schedule_ordered_emit(
+        self,
+        operation: Callable[[], Awaitable[None]],
+        *,
+        name: str,
+    ) -> asyncio.Task[None]:
+        """Append an emission operation to this bridge's per-session FIFO.
+
+        A failed emission must not poison the chain: later terminal/control
+        events still need to be delivered.  Each operation that touches the
+        socket itself takes ``_raw_emit_lock`` so direct replay remains
+        mutually exclusive with the chain.
+        """
+        chain = self._ordered_emit_chain
+        previous = chain.tail
+
+        async def run() -> None:
+            # Keep the registry entry alive until this operation completes,
+            # even if the run's bridge is removed from the active map first.
+            _ = chain
+            if previous is not None:
+                try:
+                    await previous
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    # The previous operation already logged its own failure;
+                    # preserve FIFO progress for this operation.
+                    pass
+            try:
+                await operation()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("ordered socket emission failed: %s", name, exc_info=True)
+
+        task = asyncio.create_task(run(), name=f"socket-bridge:{name}")
+        chain.tail = task
+
+        def clear_tail(done: asyncio.Task[None]) -> None:
+            if chain.tail is done:
+                chain.tail = None
+                # Keep the chain in the weak registry while this bridge is
+                # still alive: a late event from the old run must share it
+                # with a newly-created bridge. Once all bridges release it,
+                # WeakValueDictionary removes the session entry.
+
+        task.add_done_callback(clear_tail)
+        return task
 
     def _raw_event_frames(
         self, events: list[dict[str, Any]]
@@ -900,8 +1006,19 @@ class SocketBridge(EventHandler):
             )
         return safe_events
 
-    def _flush_raw_events_then_chat_end(self, terminal: dict[str, Any]) -> None:
-        """Emit the final raw batch before the terminal control event."""
+    def _flush_raw_events_then_chat_end(
+        self,
+        terminal: dict[str, Any],
+        *,
+        durable_index_request: Awaitable[None] | None = None,
+    ) -> None:
+        """Emit the final raw batch before the terminal control event.
+
+        ``chat:end`` is the completion boundary consumed by clients. Await the
+        file-index invalidation task before crossing it, otherwise a subsequent
+        Go search can observe stale file rows while the old marker still says
+        the projection is complete.
+        """
         if self._raw_event_flush_handle is not None:
             self._raw_event_flush_handle.cancel()
             self._raw_event_flush_handle = None
@@ -911,6 +1028,19 @@ class SocketBridge(EventHandler):
 
         async def emit_ordered() -> None:
             async with self._raw_emit_lock:
+                if durable_index_request is not None:
+                    try:
+                        await durable_index_request
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        # The scheduling helper is best-effort. If the marker
+                        # could not be persisted, still deliver the terminal
+                        # event; startup reconciliation will retry it.
+                        logger.debug(
+                            "search index invalidation did not complete before chat:end",
+                            exc_info=True,
+                        )
                 await self._emit_routed_events(pending)
                 await self.sio.emit("chat:end", terminal, room=self.session_id)
                 if shared:
@@ -919,8 +1049,13 @@ class SocketBridge(EventHandler):
                         terminal,
                         room=shared_viewer_room(self.session_id),
                     )
+                await self.sio.emit(
+                    "chat:end",
+                    terminal,
+                    room=status_room(self.session_id),
+                )
 
-        asyncio.create_task(emit_ordered())
+        self._schedule_ordered_emit(emit_ordered, name="chat-end")
 
     def _schedule_raw_event_flush(self) -> None:
         if self._raw_event_flush_handle is not None:
@@ -949,6 +1084,16 @@ class SocketBridge(EventHandler):
         # events still pending once we own the lock are covered by the replay
         # snapshot and must not be broadcast again after this socket joins.
         await asyncio.sleep(0)
+        tail = self._ordered_emit_tail
+        if tail is not None:
+            try:
+                await asyncio.shield(tail)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Ordered tasks log failures and continue the chain; replay
+                # should still be allowed to join the live room.
+                pass
         async with self._raw_emit_lock:
             if self._raw_event_flush_handle is not None:
                 self._raw_event_flush_handle.cancel()

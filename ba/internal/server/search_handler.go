@@ -179,6 +179,21 @@ func (h *SearchHandler) searchSessionPayload(ctx context.Context, s sessions.Ses
 		payload["daemon_id"] = nil
 		payload["agent_runtime_id"] = nil
 	}
+	// Python's session serializer includes the owner's allocated sandbox port
+	// block when one exists.  Keep the same host/container mapping on Go search
+	// results; an unavailable optional port table should not make search fail.
+	if h.reader != nil && s.UserID != nil {
+		if ports, err := h.reader.UserPorts(ctx, *s.UserID); err == nil && len(ports) > 0 {
+			items := make([]map[string]int, 0, len(ports))
+			for _, pair := range ports {
+				items = append(items, map[string]int{
+					"container_port": pair[0],
+					"host_port":      pair[1],
+				})
+			}
+			payload["ports"] = items
+		}
+	}
 	return payload
 }
 

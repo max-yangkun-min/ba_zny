@@ -1,13 +1,18 @@
 package server
 
 import (
+	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	_ "modernc.org/sqlite"
 )
 
 func TestSearchHandlerPreservesAuthenticationFailureDetail(t *testing.T) {
@@ -34,5 +39,32 @@ func TestSearchHandlerPreservesAuthenticationFailureDetail(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `"detail":"`+detail+`"`) {
 		t.Fatalf("authentication detail was lost: %q", response.Body.String())
+	}
+}
+
+func TestSearchSessionPayloadIncludesUserSandboxPorts(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE sandbox_port_pool (host_id TEXT NOT NULL,host_port INTEGER NOT NULL,user_id TEXT,PRIMARY KEY(host_id,host_port));`); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BLADE_AGENT_HOST_ID", "host-a")
+	if _, err := db.Exec(`INSERT INTO sandbox_port_pool VALUES ('host-a',21000,'u1'),('host-a',21001,'u1'),('host-b',22000,'u1')`); err != nil {
+		t.Fatal(err)
+	}
+	reader := sessions.NewReader(db, sessions.SQLite)
+	handler := NewSearchHandlerWithReader(reader, nil, "")
+	userID := "u1"
+	payload := handler.searchSessionPayload(context.Background(), sessions.Session{ID: "s1", UserID: &userID}, nil)
+	ports, ok := payload["ports"].([]map[string]int)
+	if !ok {
+		t.Fatalf("ports=%#v, want serialized port mappings", payload["ports"])
+	}
+	want := []map[string]int{{"container_port": 21000, "host_port": 21000}, {"container_port": 21001, "host_port": 21001}}
+	if !reflect.DeepEqual(ports, want) {
+		t.Fatalf("ports=%v want=%v", ports, want)
 	}
 }

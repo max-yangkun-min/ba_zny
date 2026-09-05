@@ -1057,6 +1057,8 @@ def create_app(
     app.include_router(agent_board_file_ops.router)
     app.include_router(agent_board_git.router)
     app.include_router(registry.router)
+    # Production nginx intercepts GET /api/search and sends it to Go. Keep the
+    # Python route for the documented direct-uvicorn development topology.
     app.include_router(search.router)
     app.include_router(swagger.router)
     app.include_router(self_test.router)

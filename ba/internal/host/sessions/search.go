@@ -503,7 +503,19 @@ func (r *Reader) staleSearchSessions(ctx context.Context, userID, workspace stri
 }
 
 func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bool, error) {
-	q := `SELECT s.id FROM sessions s LEFT JOIN session_search_file_indexes i ON i.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND (i.session_id IS NULL OR i.indexed_at='') ORDER BY s.updated_at DESC,s.id`
+	// Python startup reconciliation runs in a different process from this Go
+	// reader.  A durable ready generation is required before marker rows can be
+	// interpreted; otherwise an old ready marker may race the first startup
+	// scan and make stale file rows look complete.
+	startupGeneration, startupReady := readSearchStartupState(workspace)
+	if !startupReady {
+		return true, nil
+	}
+	// An empty marker is used by older writers; current Python writers persist a
+	// ``pending:<generation>`` marker before enqueueing.  A pending generation is
+	// authoritative even if its source disappears; legacy empty/missing markers
+	// still require the historical workspace probe below.
+	q := `SELECT s.id,i.indexed_at FROM sessions s LEFT JOIN session_search_file_indexes i ON i.session_id=s.id WHERE s.user_id=` + r.bind(1) + ` AND (i.session_id IS NULL OR i.indexed_at='' OR i.indexed_at LIKE 'pending:%') ORDER BY s.updated_at DESC,s.id`
 	rows, err := r.db.QueryContext(ctx, q, userID)
 	if err != nil {
 		if isMissingSearchTable(err) {
@@ -511,13 +523,22 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bo
 		}
 		return false, err
 	}
-	var ids []string
+	type fileIndexCandidate struct {
+		id      string
+		pending bool
+	}
+	var ids []fileIndexCandidate
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var indexedAt sql.NullString
+		if err := rows.Scan(&id, &indexedAt); err != nil {
 			return false, err
 		}
-		ids = append(ids, id)
+		if indexedAt.Valid && strings.HasPrefix(indexedAt.String, "pending:") {
+			ids = append(ids, fileIndexCandidate{id: id, pending: true})
+			continue
+		}
+		ids = append(ids, fileIndexCandidate{id: id})
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -526,7 +547,8 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bo
 	if err := rows.Close(); err != nil {
 		return false, err
 	}
-	for _, id := range ids {
+	for _, candidate := range ids {
+		id := candidate.id
 		allowed, err := r.searchSessionAllowed(ctx, id)
 		if err != nil {
 			return false, err
@@ -534,23 +556,28 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bo
 		if !allowed {
 			continue
 		}
-		root := filepath.Join(workspace, id, "workspace")
-		if session, err := r.Get(ctx, id); err == nil && session != nil && session.WorkspacePath != nil {
-			candidate := strings.TrimSpace(*session.WorkspacePath)
-			if candidate != "" {
-				if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
-					root = candidate
-				}
-			}
-		} else if session != nil && session.UserID != nil {
-			// Multi-user local deployments keep session workspaces below the
-			// user-home workspace tree when no explicit runtime path is stored.
-			root = filepath.Join(workspace, "users", *session.UserID, "智能助手工作空间", id)
-		}
-		info, err := os.Lstat(root)
-		if err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		if candidate.pending {
+			// A pending generation is the durable source of truth.  It remains
+			// incomplete even when the workspace disappears or becomes unreadable
+			// after fencing, so do not make the status depend on a filesystem probe.
 			return true, nil
 		}
+		session, err := r.Get(ctx, id)
+		if err != nil || session == nil {
+			continue
+		}
+		if root, ok := resolveSessionWorkspace(workspace, *session); ok {
+			info, statErr := os.Lstat(root)
+			if statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+				if !searchStartupStateStillReady(workspace, startupGeneration) {
+					return true, nil
+				}
+				return true, nil
+			}
+		}
+	}
+	if !searchStartupStateStillReady(workspace, startupGeneration) {
+		return true, nil
 	}
 	return false, nil
 }
@@ -693,31 +720,93 @@ func scanHistoryForQuery(ctx context.Context, workspace, sessionID, q string) (s
 		}
 		entries = append(entries, raw)
 	}
-	if err := scanner.Err(); err != nil { return "", false }
+	if err := scanner.Err(); err != nil {
+		return "", false
+	}
 	byID := make(map[string]map[string]any, len(entries))
 	active, sawRewind := "", false
 	for _, raw := range entries {
 		kind, _ := raw["kind"].(string)
-		if kind == "rewind_marker" { sawRewind = true; if target, ok := raw["target_id"].(string); ok { active = target } else { active = "" }; continue }
-		if kind == "session_header" || kind == "post_chat_followup" || kind == "turn_timing" { continue }
-		id, _ := raw["id"].(string); if id == "" { continue }
+		if kind == "rewind_marker" {
+			sawRewind = true
+			if target, ok := raw["target_id"].(string); ok {
+				active = target
+			} else {
+				active = ""
+			}
+			continue
+		}
+		if kind == "session_header" || kind == "post_chat_followup" || kind == "turn_timing" {
+			continue
+		}
+		id, _ := raw["id"].(string)
+		if id == "" {
+			continue
+		}
 		byID[id] = raw
-		if activate, ok := raw["activate_branch"].(bool); !ok || activate { active = id }
+		if activate, ok := raw["activate_branch"].(bool); !ok || activate {
+			active = id
+		}
 	}
 	chain := make([]map[string]any, 0, len(byID))
-	if active == "" && len(byID) == 0 && !sawRewind { chain = entries }
+	if active == "" && len(byID) == 0 && !sawRewind {
+		chain = entries
+	}
 	visited := map[string]struct{}{}
-	for active != "" { if _, ok := visited[active]; ok { break }; visited[active] = struct{}{}; raw, ok := byID[active]; if !ok { break }; chain = append(chain, raw); active, _ = raw["parent_id"].(string) }
+	for active != "" {
+		if _, ok := visited[active]; ok {
+			break
+		}
+		visited[active] = struct{}{}
+		raw, ok := byID[active]
+		if !ok {
+			break
+		}
+		chain = append(chain, raw)
+		active, _ = raw["parent_id"].(string)
+	}
 	var body strings.Builder
 	bodyRunes := 0
-	for i := len(chain)-1; i >= 0; i-- {
-		raw := chain[i]; if raw["kind"] != "message" { continue }
-		msg, _ := raw["message"].(map[string]any); if msg == nil { continue }
-		role, _ := msg["role"].(string); if role != "user" && role != "assistant" { continue }
-		text := stripSystemReminders(extractSearchText(msg["content"])); if strings.HasPrefix(text, "__FILE__:") { continue }; text = truncateSearchRunes(text, SearchMaxMessageRunes); if text == "" { continue }
-		remaining := SearchMaxBodyRunes-bodyRunes; if remaining <= 0 { break }; if body.Len() > 0 { if remaining <= 2 { break }; body.WriteString("\n\n"); bodyRunes += 2 }; text = truncateSearchRunes(text, remaining); body.WriteString(text); bodyRunes += utf8.RuneCountInString(text)
+	for i := len(chain) - 1; i >= 0; i-- {
+		raw := chain[i]
+		if raw["kind"] != "message" {
+			continue
+		}
+		msg, _ := raw["message"].(map[string]any)
+		if msg == nil {
+			continue
+		}
+		role, _ := msg["role"].(string)
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		text := stripSystemReminders(extractSearchText(msg["content"]))
+		if strings.HasPrefix(text, "__FILE__:") {
+			continue
+		}
+		text = truncateSearchRunes(text, SearchMaxMessageRunes)
+		if text == "" {
+			continue
+		}
+		remaining := SearchMaxBodyRunes - bodyRunes
+		if remaining <= 0 {
+			break
+		}
+		if body.Len() > 0 {
+			if remaining <= 2 {
+				break
+			}
+			body.WriteString("\n\n")
+			bodyRunes += 2
+		}
+		text = truncateSearchRunes(text, remaining)
+		body.WriteString(text)
+		bodyRunes += utf8.RuneCountInString(text)
 	}
-	result := body.String(); if strings.Contains(searchLower(result), searchLower(q)) { return result, true }
+	result := body.String()
+	if strings.Contains(searchLower(result), searchLower(q)) {
+		return result, true
+	}
 	return "", false
 }
 

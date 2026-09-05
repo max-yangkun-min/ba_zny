@@ -2394,7 +2394,7 @@ async def rewind(
     try:
         from ..deps import get_search_index_runtime
 
-        get_search_index_runtime().request(
+        await get_search_index_runtime().request_async(
             session_id,
             conversation=True,
             files=body.mode == "both" or body.mode == "code",
@@ -2435,7 +2435,7 @@ async def checkout(
         try:
             from ..deps import get_search_index_runtime
 
-            get_search_index_runtime().request(
+            await get_search_index_runtime().request_async(
                 session_id,
                 conversation=True,
                 files=body.mode in {"both", "code"},
@@ -2458,7 +2458,7 @@ async def switch_branch(
         try:
             from ..deps import get_search_index_runtime
 
-            get_search_index_runtime().request(
+            await get_search_index_runtime().request_async(
                 session_id, conversation=True, files=True
             )
         except Exception:

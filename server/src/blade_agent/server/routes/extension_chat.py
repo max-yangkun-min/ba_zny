@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.bridge import create_socket_bridge
-from blade_agent.server.search_index_runtime import schedule_search_index_rebuild
+from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 from blade_agent.server.deps import (
     get_background_sessions,
     get_engine,
@@ -215,7 +215,7 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
             )
         except asyncio.CancelledError:
             engine.stop(session_id)
-            schedule_search_index_rebuild(session_id)
+            await schedule_search_index_rebuild_async(session_id)
             await sio.emit("chat:end", {"session_id": session_id, "status": "interrupted"}, room=session_id)
             raise
         except Exception as exc:
@@ -225,7 +225,7 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
                 {"message": str(exc), "session_id": session_id},
                 room=session_id,
             )
-            schedule_search_index_rebuild(session_id)
+            await schedule_search_index_rebuild_async(session_id)
             await sio.emit("chat:end", {"session_id": session_id, "status": "failed"}, room=session_id)
         finally:
             await engine.release_session_runtime_after_chat(session_id)

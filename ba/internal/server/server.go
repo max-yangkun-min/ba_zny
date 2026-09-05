@@ -78,6 +78,7 @@ var routes = []route{
 	{path: "/api/sessions/{session_id}/messages", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/turns", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/history", methods: []string{http.MethodGet}},
+	{path: "/api/search", methods: []string{http.MethodGet}},
 }
 
 func routeMatch(pattern, path string) (map[string]string, bool) {
@@ -329,6 +330,8 @@ func Run(args []string) error {
 			routes[i].handler = historyHandler.TurnsHandler()
 		case "/api/sessions/{session_id}/history":
 			routes[i].handler = historyHandler.HistoryHandler()
+		case "/api/search":
+			routes[i].handler = NewSearchHandler(database, authClient, configuration.Workspace, driver)
 		case sessionListPath:
 			routes[i].handler = sessionListHandler
 		case sessionDetailPath:

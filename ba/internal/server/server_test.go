@@ -476,6 +476,7 @@ func TestHistoryRoutesAreRegisteredAsGetOnly(t *testing.T) {
 		"/api/sessions/{session_id}/history":          false,
 		"/api/sessions":                               false,
 		"/api/sessions/{session_id}":                  false,
+		"/api/search":                                 false,
 	}
 	if len(routes) != len(want) {
 		t.Fatalf("routes=%d want %d", len(routes), len(want))
