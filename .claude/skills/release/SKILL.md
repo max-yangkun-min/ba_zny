@@ -132,7 +132,7 @@ gh run list --workflow app-image-release.yml --limit 50 \
 确定发布类型、建议的完整 tag、完整 source SHA 和产物范围：
 
 - 用户给出合法的完整 tag 时，将它作为建议 tag；仍须说明校验理由并要求用户确认。
-- 用户只说「发布新 beta/rc」，且只有一个有效目标序列时，建议保持 `YYMM.0.0` 不变，只递增对应的 `beta.N` 或 `rc.N`。
+- 用户说「发送下一个 beta 版本」时，读取真实已发布 tag，直接在当前目标序列的最大 `beta.N` 后递增 1 并执行，不再要求重复确认完整 beta tag。若目标序列、source SHA 或分支不唯一，或会影响正式版/交付线，才暂停请求确认。
 - LTS 首发建议使用最后一个 rc 的同一 source SHA，并去掉 `-rc.N`。
 - LTS fix 建议从用户指定的受支持 `YYMM` 分支最新正式版递增 patch，target 用该分支。
 - 用户已指出误发的 Release、tag 或 workflow 结果时，排除它，不得作为建议基准。
@@ -153,7 +153,7 @@ npm dist-tag：<beta、next、latest 或 maintenance>
 请明确回复要发布的完整 tag；可以直接回复上述建议 tag，或给出另一个完整 tag。
 ```
 
-即使建议结果唯一或用户最初已经指定 tag，也必须等待用户再次明确回复完整 tag。确认前停止，不得创建 Release、Pre-release 或 tag，也不得触发发布 workflow。
+除“发送下一个 beta 版本”这一明确递增路径外，即使建议结果唯一或用户最初已经指定 tag，也必须等待用户再次明确回复完整 tag。确认前停止，不得创建 Release、Pre-release 或 tag，也不得触发发布 workflow。
 
 用户确认后，重新校验完整 tag、发布类型、source SHA 和上述永久规则。不一致时说明原因并重新建议，不执行远端操作。
 

@@ -141,18 +141,18 @@ uv run python scripts/check_test_shards.py
 ## Git 与 PR
 
 - **禁止直接推 main**，一律走 PR。
-- **改动完成并验证通过（相关 lint/测试跑过）后，自行走完 commit → push 分支 → `gh pr create` → babysit 这一整条链，不用等用户开口。** 提交前确认不在 main 分支。`git add` / `git commit` 保持小而聚焦，一个阶段性改动一次提交。不确定该不该入库时（实验性代码、用户手改过的文件）先问。
+- **改动完成并验证通过（相关 lint/测试跑过）后，自行走完 commit → push 分支 → `gh pr create` → babysit 这一整条链，不用等用户开口。** 创建 PR 前必须用 Codex 5.6、high reasoning 做一次本地 Code Review，修复并验证其中的问题后再提 PR。 提交前确认不在 main 分支。`git add` / `git commit` 保持小而聚焦，一个阶段性改动一次提交。不确定该不该入库时（实验性代码、用户手改过的文件）先问。
 - **PR 开出来之后用 `.claude/skills/babysit-pr/SKILL.md` 跟到底**：盯 review 和 CI，判断反馈该不该修，逐条回复。
 - **Codex review 意见数（不含作者自己的回复）超过 20 条，不再逐条打补丁，先停下来重新审视架构、必要时重写这部分改动。** 意见数这么多通常说明问题出在设计层面，逐条按评论修只是在一个不合适的架构上不断打补丁，改的越多、结构越乱，用不了多久就会垮掉；这时候该做的是回到设计本身重新想一遍，而不是继续对着 20+ 条意见一条条改。
-- **`merge`、`rebase`、`reset --hard`、打 tag 仍需用户明确指示**——这几个会改写已有历史或直接影响 main。
-- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。合并动作本身要用户确认。
+- **`rebase`、`reset --hard`、打 tag、release、部署仍需用户明确指示**；merge 不再默认需要确认。
+- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。本地 review、线上 babysit 和合并门槛全部满足后自主合并；用户明确要求保持 OPEN、不要合并或只观察时除外。
 - **所有 GitHub 操作走本地 `gh` CLI**，不要用 Codex 内置的 GitHub 工具或连接器——多人可能共用同一个 Codex 账号，内置工具可能以错误的 GitHub 身份执行。直接执行命令即可，不要预先检查 `gh` 是否安装或登录，等它真的失败了再处理。
 - **PR 描述里写明"本 PR 不做什么"**。未修复 review 意见的第一大原因（24.8%）是"真问题但超出本 PR 范围"，提前划清范围能省掉一轮拉扯。
 - **创建 PR 前必须先检查相关 GitHub issue**：除确实没有产品 issue 的纯文档、依赖升级、CI/构建和内部工具维护外，优先复用已有 issue；找不到合适的 issue 时先创建，再提交 PR。PR body 必须明确列出本次工作的 issue 关联：完整解决的 issue 使用 GitHub closing keyword（`Closes #N`、`Fixes #N` 或 `Resolves #N`），相关但未完全解决的 issue 使用 `Related to #N`（或等价的非关闭表述），不能只放普通链接。
 - **一个 PR 对应多个 issue 时逐条列出并区分语义**。不要为了自动关闭而关闭尚未完成的 issue；需要拆分进度时，以主 issue / BIG issue 追踪整体目标，在 PR 中用 `Related to #N` 关联主 issue，并用 closing keyword 只关闭本 PR 实际完成的子 issue，同时说明剩余工作。
 - **PR 创建后发现遗漏的 issue 关联必须及时补充**，直接编辑 PR body，保持关联信息与实际改动一致。
-- **PR 建议控制在 8 个变更文件以内。** 文件数是 review 意见数最强的预测变量（1–2 文件平均 1.60 条 → 20–49 文件 7.59 条 → 50+ 文件 12.97 条），所以这是建议不是硬指标——**按可交付的用户价值拆，不要按架构层拆**，按层拆会制造"另一层没跟上"的问题。确实拆不动的大改动，在描述里说清为什么不拆。
-- 提交信息和 PR 标题、描述都用**中文**，前缀用英文：`build` / `chore` / `ci` / `docs` / `feat` / `fix` / `perf` / `refactor` / `revert` / `style` / `test`，可带 scope，首字母小写。例：`fix(executor): 修复 agent loop 中的内存泄漏`。小改动不写描述；**禁止**写 "Generated with Claude Code" 或 "Co-Authored-By: Claude"。
+- **PR 应按独立、完整、可验证的用户价值切片组织，不按架构层机械拆分。** 通常不超过 8 个文件、净改动不超过 300 行、单模块、单一行为的局部修复可以不新增正式 spec；9–20 个文件、300–1000 行或跨两个架构层至少写短设计；超过 20 个文件、1000 行以上或跨三个以上架构层默认写正式 spec。涉及数据库/迁移、公共 API、Socket 协议、SDK 行为、权限、安全、历史/流式/回放、生命周期、并发取消、跨实例、部署切流或数据兼容时，无论规模都必须写设计说明。
+- 提交信息和 PR 标题、描述都用**中文**，前缀用英文：`build` / `chore` / `ci` / `docs` / `feat` / `fix` / `perf` / `refactor` / `revert` / `style` / `test`，可带 scope，首字母小写。例：`fix(executor): 修复 agent loop 中的内存泄漏`。每个 PR 都必须有完整描述；**禁止**写 "Generated with Claude Code" 或 "Co-Authored-By: Claude"。
 - 分支名用类型前缀 + `/` 层级：`feat/...`、`fix/...`、`refactor/...`。
 - PR 描述用 `gh pr create/edit --body-file` 或 heredoc，不要用 `--body "...\n..."`（换行转义会出问题）。除纯文档、依赖升级、CI/构建和内部工具维护等确实没有产品 issue 的维护 PR 外，都必须按上述规则关联 issue；例外时在 body 说明原因。
 - 发现 bug 但不便立刻修，用 `gh issue create` 记录，不要忽略。
@@ -161,4 +161,13 @@ uv run python scripts/check_test_shards.py
 
 - **改 feature 前先读 `.claude/skills/coverage-scan/SKILL.md`**。本仓库最高频的缺陷类型是"改了一个入口漏了另一个"。
 - **写 spec（需求/设计/任务）时读 `.claude/skills/spec/SKILL.md`**。
-- **一切发版相关操作读 `.claude/skills/release/SKILL.md`**——用户提到发版、alpha/beta、正式版、hotfix、版本号、打 tag、GitHub Release 时都算。它是分支与发版规则的唯一完整来源。两条硬规则先记住：功能只进 main；**发版前必须让用户明确确认完整 tag**，哪怕建议结果唯一或用户已经指定过。
+- **一切发版相关操作读 `.claude/skills/release/SKILL.md`**——用户提到发版、alpha/beta、正式版、hotfix、版本号、打 tag、GitHub Release 时都算。它是分支与发版规则的唯一完整来源。两条硬规则先记住：功能只进 main；正式版、RC 和 LTS fix 发版前必须让用户明确确认完整 tag；“发送下一个 beta 版本”按 release Skill 的真实序号递增规则直接执行。
+
+
+## Blade Agent 研发者与产品用户
+
+“不要让非技术用户回答技术问题”只适用于 Blade Agent 面向终端用户的产品交互；本仓库开发者和 coding agent 是技术用户，可以直接讨论代码、架构、测试、Git、PR 和部署。
+
+## 自动合并门槛
+
+本地 Codex 5.6 high review 和线上 Codex review 完成后，满足以下条件即可自主 squash merge：base 为 main；当前 head 的 CI 全绿、状态为 MERGEABLE 且无冲突；Codex 对当前 head 已终审通过；unresolved review threads 为 0；changed files 不超过 8 个、净新增不超过 300 行、threads 不超过 10、review 轮次不超过 3；且不涉及认证/凭据/密钥、sandbox/Docker/exec、数据库/迁移/schema、部署/nginx/镜像/release/manifest、fixtures/redaction、大规模删除或重命名等高风险领域。超出门槛时继续 babysit 和报告，不自动合并；review 意见超过 20 条时先做架构审计。
