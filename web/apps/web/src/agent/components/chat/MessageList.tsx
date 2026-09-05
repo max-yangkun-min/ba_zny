@@ -257,19 +257,6 @@ export function MessageList({
     [lastTurnId, renderBlocks],
   )
   const stickyTurnAnchorId = stickyTurn?.anchorId ?? null
-  const stickyPrompt = useMemo(() => {
-    if (!stickyTurn?.userEntryId) return null
-    const userBlock = renderBlocks.find(
-      (block) => block.type === "message" && block.message.entry_id === stickyTurn.userEntryId,
-    )
-    if (!userBlock || userBlock.type !== "message") return null
-    const content = userBlock.message.content
-    const text = typeof content === "string"
-      ? content
-      : content.filter((part) => part.type === "text").map((part) => part.text).join("")
-    const normalized = text.replace(/\s+/g, " ").trim()
-    return normalized.length > 80 ? `${normalized.slice(0, 80)}…` : normalized
-  }, [renderBlocks, stickyTurn?.userEntryId])
   const scrollEntryId = useMemo(() => normalizeScrollEntryKey(scrollToEntryKey), [scrollToEntryKey])
   const shouldAnchorEntry = Boolean(scrollEntryId)
   const hasMessages = messages.length > 0
@@ -641,7 +628,7 @@ export function MessageList({
     [virtualizer],
   )
 
-  // StickyStatusBar 位于虚拟前缀之前，虚拟定位必须计入它的真实偏移。
+  // 虚拟前缀之前还有别的内容（如空态提示、加载占位），虚拟定位必须计入它的真实偏移。
   // 思考增量只改变不换行的字数标签，不改变列表高度；不能让每个 delta 都重测整段历史。
   // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature 和 stickyTurnAnchorId 会改变前缀的实际顶部偏移。
   useLayoutEffect(() => {
@@ -1346,8 +1333,6 @@ export function MessageList({
             renderBlocks={renderBlocks}
             sessionId={sessionId}
             sessionStatus={sessionStatus}
-            stickyTurn={stickyTurn}
-            stickyPrompt={stickyPrompt}
             customization={customization}
             followupTurnId={followupTurnId}
             postChatFollowup={postChatFollowup}
@@ -1407,8 +1392,6 @@ function MessageListContent({
   renderBlocks: RenderBlock[]
   sessionId: string
   sessionStatus?: string
-  stickyTurn: AssistantTurnRenderBlock | null
-  stickyPrompt: string | null
   customization?: ChatViewCustomization
   followupTurnId: string | null
   postChatFollowup: PostChatFollowup | null

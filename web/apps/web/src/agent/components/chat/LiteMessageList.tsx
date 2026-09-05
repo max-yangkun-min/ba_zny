@@ -448,6 +448,7 @@ export function LiteMessageList({
   const { isActive: isMessagePinActive } = useMessagePin({
     targetKey: latestUserRow?.row.key ?? null,
     pinTarget: latestUserEntryId?.startsWith("local-user-") ?? false,
+    isStreaming,
     layoutKey: `${isStreaming}:${latestSignature}:${totalSize}`,
     getScrollElement,
     getTargetElement,

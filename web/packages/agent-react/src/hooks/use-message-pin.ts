@@ -6,6 +6,7 @@ const MANUAL_SCROLL_TOLERANCE_PX = 2
 export interface UseMessagePinOptions {
   targetKey: string | null
   pinTarget: boolean
+  isStreaming: boolean
   layoutKey?: string
   getScrollElement: () => HTMLElement | null
   getContentElement?: () => HTMLElement | null
@@ -25,6 +26,7 @@ export interface UseMessagePinOptions {
 export function useMessagePin({
   targetKey,
   pinTarget,
+  isStreaming,
   layoutKey,
   getScrollElement,
   getContentElement,
@@ -141,10 +143,16 @@ export function useMessagePin({
       return
     }
     if (!pinTarget) {
+      // 目标被服务端确认成同一个 key（没有回滚）时，仅凭 key 不变没法判断
+      // "该不该继续顶置"——还要看回复是不是还在流式生成。只在流式期间放宽,
+      // 允许 key 不变时也保持顶置(把交还时机让给下面 reposition 里 spacer
+      // 收完的那一下);一旦不在流式中,哪怕 key 没变也要释放,否则一个在
+      // spacer 消耗完之前就说完的短回复会一直卡着顶置,直到下一轮或用户
+      // 手动滚动才放手,和刷新页面重新加载同一段历史时的效果不一致。
       if (
         pinActiveRef.current &&
         appliedTargetKeyRef.current != null &&
-        appliedTargetKeyRef.current !== targetKey
+        (appliedTargetKeyRef.current !== targetKey || !isStreaming)
       ) {
         release()
       }
@@ -167,7 +175,7 @@ export function useMessagePin({
       retryTimeoutRef.current = null
       scheduleReposition()
     }, 80)
-  }, [pinTarget, release, scheduleReposition, stopAutoScroll, targetKey])
+  }, [isStreaming, pinTarget, release, scheduleReposition, stopAutoScroll, targetKey])
 
   useEffect(() => {
     if (layoutKey !== undefined) scheduleReposition()

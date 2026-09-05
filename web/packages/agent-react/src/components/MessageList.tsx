@@ -127,13 +127,6 @@ export function MessageList({
   })
   const userMessages = visibleRootMessages.filter((message) => isUserMessage(message))
   const latestUserMessage = userMessages.at(-1)
-  const latestPromptText = latestUserMessage
-    ? (typeof latestUserMessage.content === "string"
-      ? latestUserMessage.content
-      : latestUserMessage.content.filter((part) => part.type === "text").map((part) => part.text).join(""))
-        .replace(/\s+/g, " ").trim()
-    : ""
-  const latestPromptPreview = latestPromptText.length > 80 ? `${latestPromptText.slice(0, 80)}…` : latestPromptText
   // AgentSession 的真实发送会先插入 local-user 乐观消息；历史加载是服务端 ID，
   // 仍应落到底部。纯 LLM 消息没有 entry_id，也属于本地即时发送。
   const shouldPinLatestUser =
@@ -238,16 +231,6 @@ export function MessageList({
             {historyPaging && (historyPaging.hasOlder || historyPaging.loading)
               ? <LoadOlderSentinel {...historyPaging} />
               : null}
-            {isStreaming && latestUserMessage && latestPromptPreview ? (
-              <button
-                type="button"
-                className="sticky top-0 z-20 mb-4 w-full truncate rounded-2xl border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--background)/0.92)] px-4 py-3 text-left text-sm font-medium shadow-sm backdrop-blur"
-                onClick={() => Array.from(document.querySelectorAll<HTMLElement>("[data-entry-id]")).find((el) => el.dataset.entryId === latestUserMessage.entry_id)?.scrollIntoView({ behavior: "smooth", block: "start" })}
-                aria-label="跳转到当前提问"
-              >
-                {latestPromptPreview}
-              </button>
-            ) : null}
             <div className="flex min-w-0 flex-col">
               {renderBlocks.length === 0
                 ? (emptyState ?? (
@@ -349,6 +332,7 @@ export function MessageList({
           key={sessionId ?? "no-session"}
           userMessageCount={userMessages.length}
           shouldPinLatestUser={shouldPinLatestUser}
+          isStreaming={isStreaming}
           targetKey={
             latestUserMessage?.render_id ??
             latestUserMessage?.entry_id ??
@@ -464,10 +448,12 @@ function LoadOlderSentinel({
 function PinLatestUserMessage({
   userMessageCount,
   shouldPinLatestUser,
+  isStreaming,
   targetKey,
 }: {
   userMessageCount: number
   shouldPinLatestUser: boolean
+  isStreaming: boolean
   targetKey: string | null
 }) {
   const { contentRef, scrollRef, scrollToBottom, stopScroll } = useStickToBottomContext()
@@ -494,6 +480,7 @@ function PinLatestUserMessage({
   useMessagePin({
     targetKey,
     pinTarget: shouldPinLatestUser,
+    isStreaming,
     getScrollElement,
     getContentElement,
     getTargetElement,
