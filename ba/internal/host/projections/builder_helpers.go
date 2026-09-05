@@ -7,7 +7,9 @@ package projections
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
 	"strconv"
@@ -52,10 +54,10 @@ func BuildContextTurn(entry map[string]any, sequence int, fallbackTurnID func() 
 	if source == nil || data == nil {
 		return nil
 	}
-	contextKind, okKind := nonEmptyString(source["kind"])
-	contextKey, okKey := nonEmptyString(source["key"])
-	contextName, okName := nonEmptyString(data["contribution_name"])
-	contextRevision, okRevision := nonEmptyString(data["revision"])
+	contextKind, okKind := nonEmptyContextString(source["kind"])
+	contextKey, okKey := nonEmptyContextString(source["key"])
+	contextName, okName := nonEmptyContextString(data["contribution_name"])
+	contextRevision, okRevision := nonEmptyContextString(data["revision"])
 	if !okKind || !okKey || !okName || !okRevision {
 		return nil
 	}
@@ -63,7 +65,7 @@ func BuildContextTurn(entry map[string]any, sequence int, fallbackTurnID func() 
 	if !okOrder {
 		return nil
 	}
-	contextAction, okAction := nonEmptyString(data["action"])
+	contextAction, okAction := nonEmptyContextString(data["action"])
 	if !okAction {
 		return nil
 	}
@@ -71,7 +73,7 @@ func BuildContextTurn(entry map[string]any, sequence int, fallbackTurnID func() 
 	if err := ValidateContextAction(action); err != nil {
 		return nil
 	}
-	entryID, _ := nonEmptyString(entry["id"])
+	entryID, _ := nonEmptyContextString(entry["id"])
 	if entryID == "" && fallbackTurnID != nil {
 		entryID = fallbackTurnID()
 	}
@@ -340,6 +342,15 @@ func BlocksFromHistoryMessage(message map[string]any, displayName func(string) s
 // result block.  Repeated done/delta events replace the existing block rather
 // than producing duplicate UI rows.
 func AttachToolResultToProjection(projection *TurnProjection, toolCallID string, result any, durationMS *int, ranInParallel *bool, isError bool) {
+	AttachToolResultToProjectionWithSource(projection, toolCallID, result, durationMS, ranInParallel, isError, nil)
+}
+
+// AttachToolResultToProjectionWithSource is the history-aware form of
+// AttachToolResultToProjection. Child AskUserQuestion results carry a
+// source_loop object in Python; keeping the optional source here lets the
+// history reducer use the same enrichment as the live path without changing
+// the long-standing helper signature used by other slices.
+func AttachToolResultToProjectionWithSource(projection *TurnProjection, toolCallID string, result any, durationMS *int, ranInParallel *bool, isError bool, sourceLoop map[string]string) {
 	if projection == nil {
 		return
 	}
@@ -348,13 +359,17 @@ func AttachToolResultToProjection(projection *TurnProjection, toolCallID string,
 		status = ToolError
 	}
 	toolName, displayName := "", ""
+	enrichedResult := result
 	for i := range projection.ToolCalls {
 		call := &projection.ToolCalls[i]
 		if call.ID != toolCallID {
 			continue
 		}
 		call.Status = status
-		call.Result = result
+		if text, ok := result.(string); ok {
+			enrichedResult = MaybeEnrichAskUserResult(call.ToolName, text, sourceLoop)
+		}
+		call.Result = enrichedResult
 		if durationMS != nil {
 			v := *durationMS
 			call.DurationMS = &v
@@ -365,7 +380,7 @@ func AttachToolResultToProjection(projection *TurnProjection, toolCallID string,
 		toolName, displayName = call.ToolName, call.DisplayName
 		break
 	}
-	upsertToolResultBlock(&projection.Blocks, toolCallID, result, toolName, displayName)
+	upsertToolResultBlock(&projection.Blocks, toolCallID, enrichedResult, toolName, displayName)
 }
 
 // ApplyToolResult is the state equivalent of AttachToolResultToProjection.
@@ -676,15 +691,242 @@ func SourceLoopFor(loopID string, descriptions map[string]string) map[string]str
 }
 
 func MaybeEnrichAskUserResult(toolName, result string, sourceLoop map[string]string) string {
-	if sourceLoop == nil || lastComponent(toolName, ":") != "AskUserQuestion" {
+	if sourceLoop == nil || sourceLoop["loop_name"] == "" || sourceLoop["description"] == "" || lastComponent(toolName, ":") != "AskUserQuestion" {
 		return result
 	}
-	var payload map[string]any
-	if json.Unmarshal([]byte(result), &payload) != nil || payload == nil {
+	payload, err := decodeOrderedJSON([]byte(result))
+	if err != nil || payload.kind != orderedJSONObject {
 		return result
 	}
-	payload["source_loop"] = map[string]any{"loop_name": sourceLoop["loop_name"], "description": sourceLoop["description"]}
-	return marshalJSONCompact(payload)
+	payload.setObjectField("source_loop", orderedJSONValue{
+		kind: orderedJSONObject,
+		object: []orderedJSONField{
+			{key: "loop_name", value: orderedJSONString(sourceLoop["loop_name"])},
+			{key: "description", value: orderedJSONString(sourceLoop["description"])},
+		},
+	})
+	encoded, err := payload.encode()
+	if err != nil {
+		return result
+	}
+	return encoded
+}
+
+// orderedJSONValue is a small JSON DOM used only for synthetic tool-result
+// strings.  Python's json.loads/json.dumps preserve object insertion order,
+// emit spaces after separators, and do not HTML-escape Unicode strings.  A Go
+// map cannot retain those semantics, so this decoder keeps the order (and
+// duplicate-key replacement position) explicitly.
+type orderedJSONKind byte
+
+const (
+	orderedNull orderedJSONKind = iota
+	orderedBool
+	orderedNumber
+	orderedString
+	orderedArray
+	orderedJSONObject
+)
+
+type orderedJSONField struct {
+	key   string
+	value orderedJSONValue
+}
+
+type orderedJSONValue struct {
+	kind   orderedJSONKind
+	scalar any
+	array  []orderedJSONValue
+	object []orderedJSONField
+}
+
+func orderedJSONString(value string) orderedJSONValue {
+	return orderedJSONValue{kind: orderedString, scalar: value}
+}
+
+func decodeOrderedJSON(data []byte) (orderedJSONValue, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	value, err := decodeProjectionOrderedJSONValue(decoder)
+	if err != nil {
+		return orderedJSONValue{}, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return orderedJSONValue{}, fmt.Errorf("trailing JSON value")
+		}
+		return orderedJSONValue{}, err
+	}
+	return value, nil
+}
+
+func decodeProjectionOrderedJSONValue(decoder *json.Decoder) (orderedJSONValue, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return orderedJSONValue{}, err
+	}
+	if delimiter, ok := token.(json.Delim); ok {
+		switch delimiter {
+		case '{':
+			value := orderedJSONValue{kind: orderedJSONObject, object: make([]orderedJSONField, 0)}
+			for decoder.More() {
+				keyToken, err := decoder.Token()
+				if err != nil {
+					return orderedJSONValue{}, err
+				}
+				key, ok := keyToken.(string)
+				if !ok {
+					return orderedJSONValue{}, fmt.Errorf("JSON object key is not a string")
+				}
+				fieldValue, err := decodeProjectionOrderedJSONValue(decoder)
+				if err != nil {
+					return orderedJSONValue{}, err
+				}
+				value.setObjectField(key, fieldValue)
+			}
+			if closing, err := decoder.Token(); err != nil || closing != json.Delim('}') {
+				if err != nil {
+					return orderedJSONValue{}, err
+				}
+				return orderedJSONValue{}, fmt.Errorf("unterminated JSON object")
+			}
+			return value, nil
+		case '[':
+			value := orderedJSONValue{kind: orderedArray, array: make([]orderedJSONValue, 0)}
+			for decoder.More() {
+				item, err := decodeProjectionOrderedJSONValue(decoder)
+				if err != nil {
+					return orderedJSONValue{}, err
+				}
+				value.array = append(value.array, item)
+			}
+			if closing, err := decoder.Token(); err != nil || closing != json.Delim(']') {
+				if err != nil {
+					return orderedJSONValue{}, err
+				}
+				return orderedJSONValue{}, fmt.Errorf("unterminated JSON array")
+			}
+			return value, nil
+		default:
+			return orderedJSONValue{}, fmt.Errorf("unexpected JSON delimiter %q", delimiter)
+		}
+	}
+	switch scalar := token.(type) {
+	case nil:
+		return orderedJSONValue{kind: orderedNull}, nil
+	case bool:
+		return orderedJSONValue{kind: orderedBool, scalar: scalar}, nil
+	case json.Number:
+		return orderedJSONValue{kind: orderedNumber, scalar: scalar}, nil
+	case string:
+		return orderedJSONString(scalar), nil
+	default:
+		return orderedJSONValue{}, fmt.Errorf("unsupported JSON token %T", token)
+	}
+}
+
+func (value *orderedJSONValue) setObjectField(key string, fieldValue orderedJSONValue) {
+	for index := range value.object {
+		if value.object[index].key == key {
+			// Match Python dict assignment: replacing a duplicate key keeps its
+			// original insertion position.
+			value.object[index].value = fieldValue
+			return
+		}
+	}
+	value.object = append(value.object, orderedJSONField{key: key, value: fieldValue})
+}
+
+func (value orderedJSONValue) encode() (string, error) {
+	var out strings.Builder
+	if err := value.encodeTo(&out); err != nil {
+		return "", err
+	}
+	return out.String(), nil
+}
+
+func (value orderedJSONValue) encodeTo(out *strings.Builder) error {
+	switch value.kind {
+	case orderedNull:
+		out.WriteString("null")
+	case orderedBool:
+		if value.scalar.(bool) {
+			out.WriteString("true")
+		} else {
+			out.WriteString("false")
+		}
+	case orderedNumber:
+		number, ok := value.scalar.(json.Number)
+		if !ok {
+			return fmt.Errorf("ordered JSON number has type %T", value.scalar)
+		}
+		out.WriteString(pythonJSONNumber(number.String()))
+	case orderedString:
+		encoded, err := pauseJSONString(value.scalar.(string))
+		if err != nil {
+			return err
+		}
+		out.WriteString(encoded)
+	case orderedArray:
+		out.WriteByte('[')
+		for index, item := range value.array {
+			if index > 0 {
+				out.WriteString(", ")
+			}
+			if err := item.encodeTo(out); err != nil {
+				return err
+			}
+		}
+		out.WriteByte(']')
+	case orderedJSONObject:
+		out.WriteByte('{')
+		for index, field := range value.object {
+			if index > 0 {
+				out.WriteString(", ")
+			}
+			key, err := pauseJSONString(field.key)
+			if err != nil {
+				return err
+			}
+			out.WriteString(key)
+			out.WriteString(": ")
+			if err := field.value.encodeTo(out); err != nil {
+				return err
+			}
+		}
+		out.WriteByte('}')
+	default:
+		return fmt.Errorf("unknown ordered JSON kind %d", value.kind)
+	}
+	return nil
+}
+
+func pythonJSONNumber(token string) string {
+	if !strings.ContainsAny(token, ".eE") {
+		if token == "-0" {
+			return "0"
+		}
+		return token
+	}
+	parsed, err := strconv.ParseFloat(token, 64)
+	// ParseFloat reports ErrRange for valid exponents outside float64. Python's
+	// json.loads accepts those values and json.dumps renders them as Infinity
+	// (or the rounded finite underflow), so preserve the parsed result for that
+	// specific error instead of falling back to the original token.
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return token
+	}
+	if math.IsNaN(parsed) {
+		return "NaN"
+	}
+	if math.IsInf(parsed, 1) {
+		return "Infinity"
+	}
+	if math.IsInf(parsed, -1) {
+		return "-Infinity"
+	}
+	return formatPythonFloat(parsed)
 }
 
 func AskUserResultFromPausePayload(pauseToolData map[string]any, sourceLoop map[string]string) string {
@@ -716,7 +958,7 @@ func optionalStringValue(value any) *string {
 	}
 }
 
-func nonEmptyString(value any) (string, bool) {
+func nonEmptyContextString(value any) (string, bool) {
 	text, ok := value.(string)
 	return text, ok && text != ""
 }

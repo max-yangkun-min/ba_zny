@@ -336,7 +336,15 @@ def build_turns_from_history(
         if kind == "compaction":
             data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
             message = entry.get("message")
-            if not isinstance(message, dict):
+            # A failed manual compaction can be persisted as metadata only.
+            # Keep that failed turn visible so a history rebuild preserves the
+            # same result that the live compaction:error event emitted.  A
+            # successful metadata-only record has no user-visible summary and
+            # remains hidden.
+            failed = (
+                data.get("status") == "failed" or data.get("fallback_applied") is True
+            )
+            if not isinstance(message, dict) and not failed:
                 continue
             compaction_id = str(
                 data.get("compaction_id")
@@ -346,14 +354,23 @@ def build_turns_from_history(
             # 降级截断过的压缩在历史里也必须是 failed，否则刷新页面后这次失败
             # 就凭空消失了，与流式通道的渲染结果不一致
             fallback_applied = data.get("fallback_applied") is True
+            if failed and "fallback_applied" not in data:
+                # ``run_manual_compaction(wait=False)`` records a metadata-only
+                # failure before emitting the live error, whose payload carries
+                # an explicit false value. Keep history serialization aligned.
+                fallback_applied = False
             projections.append(
                 _build_compaction_turn(
                     sequence=builder._next_sequence(),
                     compaction_id=compaction_id,
                     loop_id=str(entry.get("loop_name") or "root"),
-                    status="failed" if (fallback_applied or data.get("status") == "failed") else "completed",
+                    status="failed"
+                    if (fallback_applied or data.get("status") == "failed")
+                    else "completed",
                     timestamp=None,
-                    content=message.get("content"),
+                    content=message.get("content")
+                    if isinstance(message, dict)
+                    else None,
                     archived_files=data.get("archived_files"),
                     archived_tool_calls=data.get("archived_tool_calls"),
                     tokens_before=data.get("tokens_before"),
@@ -361,7 +378,11 @@ def build_turns_from_history(
                     saved_ratio=data.get("saved_ratio"),
                     trigger=data.get("trigger"),
                     failure_reason=_compaction_failure_reason(data),
-                    fallback_applied=data.get("fallback_applied"),
+                    fallback_applied=(
+                        fallback_applied
+                        if failed or "fallback_applied" in data
+                        else data.get("fallback_applied")
+                    ),
                 )
             )
             continue
