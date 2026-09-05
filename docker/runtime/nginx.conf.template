@@ -58,6 +58,10 @@ http {
         ~^1:(https|http)$ $1;
     }
 
+    # Generated Go route maps must remain in the http context; the companion
+    # route include is consumed below inside the server block.
+    include /etc/nginx/blade-agent-go-route-maps.conf;
+
     upstream blade_agent_uvicorn {
         server 127.0.0.1:${BLADE_AGENT_INTERNAL_PORT};
         keepalive 32;

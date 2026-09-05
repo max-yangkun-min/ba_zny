@@ -14,6 +14,7 @@ lint:
 
 routes:
 	go run ./cmd/ba routes --nginx > ../docker/runtime/blade-agent-go-routes.conf
+	go run ./cmd/ba routes --nginx-map > ../docker/runtime/blade-agent-go-route-maps.conf
 
 fmt:
 	go fmt ./...

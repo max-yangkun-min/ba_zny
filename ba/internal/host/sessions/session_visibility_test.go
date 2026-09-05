@@ -144,6 +144,30 @@ func TestReadableAllowsProjectOwnerWithoutMemberBackfill(t *testing.T) {
 	}
 }
 
+func TestBizRoleWhitelistEmptyRowsRestoreDefaultAll(t *testing.T) {
+	db := visibilityDB(t, `
+		CREATE TABLE user_biz_role_whitelist (
+			user_id TEXT NOT NULL, solution_id TEXT NOT NULL,
+			biz_role_id TEXT NOT NULL
+		);
+	`)
+	r := NewReader(db, SQLite)
+	allowed, err := r.BizRoleWhitelist(context.Background(), "user-1", "solution-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed != nil {
+		t.Fatalf("empty whitelist=%#v, want nil default-all marker", allowed)
+	}
+	if _, err := db.Exec(`INSERT INTO user_biz_role_whitelist VALUES ('user-1', 'solution-1', 'role-a')`); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err = r.BizRoleWhitelist(context.Background(), "user-1", "solution-1")
+	if err != nil || len(allowed) != 1 || allowed[0] != "role-a" {
+		t.Fatalf("configured whitelist=%#v err=%v", allowed, err)
+	}
+}
+
 func TestCanonicalJSONMarshalPreservesActualAndLiteralLineSeparators(t *testing.T) {
 	value := map[string]any{
 		"actual":  "before\u2028after",

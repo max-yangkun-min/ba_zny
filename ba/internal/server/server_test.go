@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -19,6 +20,159 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	_ "modernc.org/sqlite"
 )
+
+func routeByName(t *testing.T, name string) route {
+	t.Helper()
+	for _, candidate := range routes {
+		if candidate.name == name {
+			return candidate
+		}
+	}
+	t.Fatalf("route %q is not registered", name)
+	return route{}
+}
+
+func TestSessionRoutesMatchOnlySupportedMethodsAndSegments(t *testing.T) {
+	if !ownsRoute(httptest.NewRequest(http.MethodGet, "/api/sessions", nil)) {
+		t.Fatal("GET /api/sessions should be owned by Go")
+	}
+	for _, request := range []*http.Request{
+		httptest.NewRequest(http.MethodPost, "/api/sessions", nil),
+		httptest.NewRequest(http.MethodDelete, "/api/sessions/s1", nil),
+		httptest.NewRequest(http.MethodGet, "/api/sessions/s1/not-a-registered-subroute", nil),
+		httptest.NewRequest(http.MethodGet, "//api/sessions", nil),
+	} {
+		if ownsRoute(request) {
+			t.Fatalf("unexpected Go-owned route: %s %s", request.Method, request.URL.Path)
+		}
+	}
+	values, ok := routeMatch(sessionDetailPath, "/api/sessions/session-1")
+	if !ok || values["session_id"] != "session-1" {
+		t.Fatalf("detail match=%v values=%v", ok, values)
+	}
+}
+
+func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		want   bool
+	}{
+		{name: "list without query", method: http.MethodGet, path: "/api/sessions", want: true},
+		{name: "list empty query", method: http.MethodGet, path: "/api/sessions?q=", want: true},
+		{name: "list whitespace query", method: http.MethodGet, path: "/api/sessions?q=%20%20", want: true},
+		{name: "list content search", method: http.MethodGet, path: "/api/sessions?q=budget", want: false},
+		{name: "list repeated last empty", method: http.MethodGet, path: "/api/sessions?q=budget&q=", want: true},
+		{name: "list repeated last search", method: http.MethodGet, path: "/api/sessions?q=&q=budget", want: false},
+		{name: "list write", method: http.MethodPost, path: "/api/sessions", want: false},
+		{name: "detail", method: http.MethodGet, path: "/api/sessions/session-1", want: true},
+		{name: "detail delete", method: http.MethodDelete, path: "/api/sessions/session-1", want: false},
+		{name: "console special route", method: http.MethodGet, path: "/api/sessions/console", want: false},
+		{name: "skill data special route", method: http.MethodGet, path: "/api/sessions/with-skill-data", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(test.method, test.path, nil)
+			if got := ownsRoute(request); got != test.want {
+				t.Fatalf("ownsRoute(%s %s)=%v want %v", test.method, test.path, got, test.want)
+			}
+		})
+	}
+}
+
+func TestRouterKeepsSessionWritesOnFallback(t *testing.T) {
+	var calls int
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/sessions" || (r.Method != http.MethodPost && r.Method != http.MethodGet) {
+			t.Errorf("unexpected fallback request: %s %s", r.Method, r.URL.Path)
+		}
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer python.Close()
+	proxy, _, err := fallbackTarget(python.URL, "18020")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := httptest.NewRecorder()
+	router(proxy).ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/api/sessions", nil))
+	if post.Code != http.StatusCreated || calls != 1 {
+		t.Fatalf("post status=%d calls=%d", post.Code, calls)
+	}
+	// A GET with a search query must remain on Python, too.  This catches the
+	// common regression where the new list route shadows the full-text handler.
+	search := httptest.NewRecorder()
+	router(proxy).ServeHTTP(search, httptest.NewRequest(http.MethodGet, "/api/sessions?q=budget", nil))
+	if search.Code != http.StatusNotFound || calls != 2 {
+		t.Fatalf("search status=%d calls=%d body=%s", search.Code, calls, search.Body.String())
+	}
+}
+
+func TestNginxLocationRendersSessionPatterns(t *testing.T) {
+	list := routeByName(t, "sessions_list")
+	got, err := nginxLocationForRoute(list)
+	if err != nil || got != `location ~ ^/api/sessions/?$` {
+		t.Fatalf("list location=%q err=%v", got, err)
+	}
+	detail := routeByName(t, "sessions_detail")
+	got, err = nginxLocationForRoute(detail)
+	want := `location ~ ^/api/sessions/(?!console/?$|with-skill-data/?$)[^/]+/?$`
+	if err != nil || got != want {
+		t.Fatalf("detail location=%q err=%v want %q", got, err, want)
+	}
+	// The generic helper remains useful for unnamed routes and must not inherit
+	// session-specific exclusions.
+	got, err = nginxLocation(sessionDetailPath)
+	if err != nil || got != `location ~ ^/api/sessions/[^/]+/?$` {
+		t.Fatalf("generic location=%q err=%v", got, err)
+	}
+}
+
+func TestGenerateNginxMapsUsesHttpContextAndMethodFallback(t *testing.T) {
+	output := captureStdout(t, generateNginxMaps)
+	for _, want := range []string{
+		"map $request_method $ba_get {",
+		"GET http://blade_agent_go;",
+		"default http://blade_agent_uvicorn;",
+		"map $args $ba_sessions_list {",
+		`    "" $ba_get;`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("generated map missing %q: %s", want, output)
+		}
+	}
+	if strings.Contains(output, " if (") || strings.Contains(output, "proxy_pass http://blade_agent_go") {
+		t.Fatalf("map output contains server-context dispatch: %s", output)
+	}
+}
+
+func captureStdout(t *testing.T, fn func() error) string {
+	t.Helper()
+	old := os.Stdout
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = writer
+	callErr := fn()
+	_ = writer.Close()
+	os.Stdout = old
+	var output bytes.Buffer
+	_, readErr := output.ReadFrom(reader)
+	_ = reader.Close()
+	if callErr != nil {
+		t.Fatal(callErr)
+	}
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	return output.String()
+}
 
 func TestWorkspaceHandlersFailClosedWithoutAuthorizationDependencies(t *testing.T) {
 	h := NewWorkspaceFileHandlers(WorkspaceFileOptions{Root: t.TempDir()})
@@ -320,6 +474,8 @@ func TestHistoryRoutesAreRegisteredAsGetOnly(t *testing.T) {
 		"/api/sessions/{session_id}/messages":         false,
 		"/api/sessions/{session_id}/turns":            false,
 		"/api/sessions/{session_id}/history":          false,
+		"/api/sessions":                               false,
+		"/api/sessions/{session_id}":                  false,
 	}
 	if len(routes) != len(want) {
 		t.Fatalf("routes=%d want %d", len(routes), len(want))

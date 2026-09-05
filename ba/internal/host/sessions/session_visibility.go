@@ -145,8 +145,10 @@ func executionWorkspace(raw string) string {
 	return strings.TrimSpace(execution.WorkspacePath)
 }
 
-// BizRoleWhitelist returns nil when no whitelist has been configured.  An
-// empty, non-nil slice is preserved as an explicit deny-all configuration.
+// BizRoleWhitelist returns nil when no whitelist has been configured.  The
+// Python UserDB uses the same nil value for an empty table (the public update
+// API deletes all rows to restore the default-all behavior), so an empty query
+// result must not become a restrictive empty list in the response projection.
 func (r *Reader) BizRoleWhitelist(ctx context.Context, userID, solutionID string) ([]string, error) {
 	if r == nil || r.db == nil {
 		return nil, nil
@@ -172,6 +174,9 @@ func (r *Reader) BizRoleWhitelist(ctx context.Context, userID, solutionID string
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
 	}
 	return ids, nil
 }

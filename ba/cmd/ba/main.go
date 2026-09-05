@@ -43,6 +43,6 @@ func main() {
 		}
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: ba version | ba serve --listen ADDRESS [--dev-fallback URL] | ba routes --nginx | ba diff --expected FILE --actual FILE")
+	fmt.Fprintln(os.Stderr, "usage: ba version | ba serve --listen ADDRESS [--dev-fallback URL] | ba routes --nginx | ba routes --nginx-map | ba diff --expected FILE --actual FILE")
 	os.Exit(2)
 }

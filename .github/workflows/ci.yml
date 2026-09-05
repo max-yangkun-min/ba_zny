@@ -108,6 +108,7 @@ jobs:
             ba:
               - 'ba/**'
               - 'docker/runtime/blade-agent-go-routes.conf'
+              - 'docker/runtime/blade-agent-go-route-maps.conf'
               - 'docker/runtime/entrypoint.sh'
               - 'docker/runtime/nginx.conf.template'
               - 'dev.sh'
@@ -196,6 +197,7 @@ jobs:
         run: |
           make routes
           git diff --exit-code -- ../docker/runtime/blade-agent-go-routes.conf
+          git diff --exit-code -- ../docker/runtime/blade-agent-go-route-maps.conf
 
       - name: Cross-compile sandbox targets
         working-directory: ba
