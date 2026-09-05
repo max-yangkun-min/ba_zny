@@ -189,7 +189,7 @@ func (r *Reader) List(ctx context.Context, o ListOptions) ([]Session, error) {
 	}
 	if o.Console || len(o.LiveSessionIDs) > 0 {
 		if len(o.LiveSessionIDs) == 0 {
-			q += ` ORDER BY updated_at DESC, is_pinned DESC, pinned_at DESC, created_at DESC`
+			q += ` ORDER BY updated_at DESC, is_pinned DESC, pinned_at DESC, created_at DESC, id ASC`
 			goto pagination
 		}
 		placeholders := make([]string, len(o.LiveSessionIDs))
@@ -197,9 +197,9 @@ func (r *Reader) List(ctx context.Context, o ListOptions) ([]Session, error) {
 			args = append(args, id)
 			placeholders[i] = r.bind(len(args))
 		}
-		q += ` ORDER BY CASE WHEN id IN (` + strings.Join(placeholders, ",") + `) AND status IN ('created','running') THEN 0 ELSE 1 END, updated_at DESC, is_pinned DESC, pinned_at DESC, created_at DESC`
+		q += ` ORDER BY CASE WHEN id IN (` + strings.Join(placeholders, ",") + `) AND status IN ('created','running') THEN 0 ELSE 1 END, updated_at DESC, is_pinned DESC, pinned_at DESC, created_at DESC, id ASC`
 	} else {
-		q += ` ORDER BY is_pinned DESC, pinned_at DESC, created_at DESC`
+		q += ` ORDER BY is_pinned DESC, pinned_at DESC, created_at DESC, id ASC`
 	}
 
 pagination:
@@ -237,7 +237,12 @@ func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 	var args []any
 	var w []string
 	add := func(s string, v any) { args = append(args, v); w = append(w, s+r.bind(len(args))) }
-	if o.UserID != nil {
+	if o.ViewerUserID != nil {
+		// The general session list is owner-scoped. Shared/project-member access
+		// is intentionally reserved for direct detail reads, so list pagination
+		// cannot leak another user's metadata.
+		add("user_id = ", *o.ViewerUserID)
+	} else if o.UserID != nil {
 		add("user_id = ", *o.UserID)
 	}
 	if o.ChatProjectID != nil {
@@ -265,6 +270,9 @@ func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 		prefix := solutionIdentityPrefix(*o.SolutionID)
 		args = append(args, *o.SolutionID, prefix, prefix)
 		w = append(w, "(solution_id = "+r.bind(len(args)-2)+" OR substr(solution_identity_json,1,length("+r.bind(len(args)-1)+")) = "+r.bind(len(args))+")")
+	}
+	if o.SolutionIdentityJSON != nil {
+		add("solution_identity_json = ", *o.SolutionIdentityJSON)
 	}
 	return w, args
 }
@@ -872,6 +880,25 @@ func solutionIdentityPrefix(id string) string {
 	value := strings.TrimSuffix(b.String(), "\n")
 	value = restoreJSONLineSeparators(value)
 	return `{"solution_id":` + value[:len(value)-1] + `",`
+}
+
+// CanonicalJSONMarshal is the persistence codec used for Solution identities.
+// It mirrors Python's json.dumps(..., ensure_ascii=False, sort_keys=True,
+// separators=(",", ":")): encoding/json gives us deterministic map-key
+// ordering and compact separators, while SetEscapeHTML(false) preserves the
+// non-ASCII/user-visible characters that Python stores literally. Go still
+// escapes U+2028/U+2029 for JavaScript safety; restoreJSONLineSeparators only
+// restores those escapes when they represent an actual rune (and leaves a
+// literal backslash-u sequence untouched).
+func CanonicalJSONMarshal(value any) ([]byte, error) {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		return nil, err
+	}
+	encoded := strings.TrimSuffix(b.String(), "\n")
+	return []byte(restoreJSONLineSeparators(encoded)), nil
 }
 
 func restoreJSONLineSeparators(value string) string {

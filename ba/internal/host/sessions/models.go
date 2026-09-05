@@ -54,7 +54,20 @@ type IndexMigration struct {
 
 type ListOptions struct {
 	UserID, ChatProjectID, TemplatePrefix, SolutionID *string
-	Limit, Offset                                     int
+	// SolutionIdentityJSON is an exact source-backed identity filter used by
+	// the ``solution_registry_id`` API parameter.  It is deliberately kept
+	// separate from SolutionID, which is the snapshot/manifest-id filter.
+	SolutionIdentityJSON *string
+	// ViewerUserID applies the server's read visibility rule: a viewer can
+	// see sessions they own, sessions explicitly marked shared, and sessions
+	// belonging to a project where they are a member.  It is intentionally
+	// separate from UserID, which retains the owner-only query used by lower
+	// level callers.
+	ViewerUserID *string
+	// SkipProjectVisibility is an internal retry switch for legacy databases
+	// that predate Agent Board tables.  It is not part of the HTTP contract.
+	SkipProjectVisibility bool
+	Limit, Offset         int
 	// Console ordering puts live rows first; callers provide the live IDs.
 	LiveSessionIDs []string
 	Console        bool
