@@ -376,7 +376,19 @@ func ReadHistoryAt(workspace, sessionID string) (History, error) {
 	if err := validateHistorySessionID(sessionID); err != nil {
 		return History{}, err
 	}
-	return readHistoryAt(workspace, sessionID)
+	return readHistoryAtWithOptions(workspace, sessionID, true)
+}
+
+// ReadRootHistoryAt reads and materializes only the root session log below a
+// workspace.  REST endpoints that return root entries (messages/history) must
+// not fail because an unrelated subagent log is corrupt or inaccessible; the
+// projection and command paths use ReadHistoryAt when child logs are needed.
+// It performs the same descriptor/junction-safe layout walk as ReadHistoryAt.
+func ReadRootHistoryAt(workspace, sessionID string) (History, error) {
+	if err := validateHistorySessionID(sessionID); err != nil {
+		return History{}, err
+	}
+	return readHistoryAtWithOptions(workspace, sessionID, false)
 }
 
 func validateHistorySessionID(sessionID string) error {
@@ -399,6 +411,10 @@ type historyListFunc func() ([]string, error)
 // identical for path-based and descriptor-relative callers. The opener must
 // reject symlinks and stay rooted at the same history directory.
 func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc) (History, error) {
+	return readHistoryWithOpenersWithOptions(open, listSubagents, true)
+}
+
+func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents historyListFunc, includeSubagents bool) (History, error) {
 	file, err := open("session.jsonl")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -434,6 +450,9 @@ func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc)
 				history.ActiveBranch = entry.ID
 			}
 		}
+	}
+	if !includeSubagents {
+		return history, nil
 	}
 	names, err := listSubagents()
 	if errors.Is(err, os.ErrNotExist) {
@@ -475,29 +494,13 @@ func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc)
 // listing does not depend on subagent logs and must not fail because an
 // unrelated child history is large or unreadable.
 func ReadRootHistory(historyRoot string) (History, error) {
-	entries, err := ReadSafe(historyRoot, "session.jsonl")
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return History{Subagents: map[string][]Entry{}}, nil
-		}
-		return History{}, err
-	}
-	if err := materializeExternalEntries(historyRoot, entries); err != nil {
-		return History{}, err
-	}
-	h := History{Entries: entries, Subagents: map[string][]Entry{}}
-	for _, entry := range entries {
-		switch entry.Kind {
-		case "session_header", "post_chat_followup", "turn_timing":
-		case "rewind_marker":
-			h.ActiveBranch = entry.TargetID
-		default:
-			if entry.ID != "" && (entry.ActivateBranch == nil || *entry.ActivateBranch) {
-				h.ActiveBranch = entry.ID
-			}
-		}
-	}
-	return h, nil
+	return readHistoryWithOpenersWithOptions(
+		func(relative string) (*os.File, error) {
+			return openHistoryNoFollow(historyRoot, relative)
+		},
+		func() ([]string, error) { return nil, os.ErrNotExist },
+		false,
+	)
 }
 
 func materializeExternalEntries(historyRoot string, entries []Entry) error {

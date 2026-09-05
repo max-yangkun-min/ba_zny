@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 
 from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.server.routes import sessions
@@ -60,115 +59,6 @@ def message(entry_id: str, role: str = "user", content: str | None = None):
         "loop_name": "root",
         "message": {"role": role, "content": content or entry_id},
     }
-
-
-def test_projected_pages_use_stable_turn_anchor_and_same_branch_mode(
-    monkeypatch,
-) -> None:
-    store = FakeStore([message(f"turn-{index}") for index in range(5)])
-    engine = FakeEngine(store)
-    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-
-    newest = sessions.get_session_turns_page(
-        "s1", limit=2, before=None, user_id="owner"
-    )
-    older = sessions.get_session_turns_page(
-        "s1", limit=2, before=newest.next_before, user_id="owner"
-    )
-
-    assert [turn["turn_id"] for turn in newest.turns] == ["turn-3", "turn-4"]
-    assert newest.next_before == "turn-3"
-    assert [turn["turn_id"] for turn in older.turns] == ["turn-1", "turn-2"]
-    assert older.next_before == "turn-1"
-    assert newest.current_mode == "planning"
-    assert set(store.requested_tips) == {"turn-4"}
-    assert set(engine.mode_tips) == {"turn-4"}
-
-
-def test_missing_turn_anchor_is_cursor_invalid(monkeypatch) -> None:
-    engine = FakeEngine(FakeStore([message("turn-1")]))
-    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-
-    with pytest.raises(HTTPException) as exc:
-        sessions.get_session_turns_page(
-            "s1", limit=2, before="rewound-away", user_id="owner"
-        )
-
-    assert exc.value.status_code == 409
-    assert exc.value.detail["code"] == "cursor_invalid"
-
-
-def test_projected_user_turn_echoes_client_request_identity(monkeypatch) -> None:
-    user = message("turn-1")
-    user["client_request_id"] = "request-1"
-    engine = FakeEngine(FakeStore([user]))
-    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-
-    page = sessions.get_session_turns_page(
-        "s1", limit=2, before=None, user_id="owner"
-    )
-
-    assert page.turns[0]["client_request_id"] == "request-1"
-
-
-def test_projected_ask_answer_echoes_client_request_identity(monkeypatch) -> None:
-    answer = {
-        "id": "answer-1",
-        "kind": "ask_user_answer",
-        "loop_name": "root",
-        "data": {"tool_call_id": "ask-1", "answer": "A"},
-        "client_request_id": "request-answer-1",
-    }
-    engine = FakeEngine(FakeStore([answer]))
-    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-
-    page = sessions.get_session_turns_page(
-        "s1", limit=2, before=None, user_id="owner"
-    )
-
-    assert page.turns[0]["client_request_id"] == "request-answer-1"
-
-
-def test_recent_page_is_bounded_for_long_history(monkeypatch) -> None:
-    engine = FakeEngine(
-        FakeStore(
-            [message(f"turn-{index}", content="x" * 10_000) for index in range(250)]
-        )
-    )
-    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-
-    page = sessions.get_session_turns_page("s1", limit=40, before=None, user_id="owner")
-
-    assert len(page.turns) == 40
-    assert page.turns[0]["turn_id"] == "turn-210"
-    assert page.next_before == "turn-210"
-
-
-def test_shared_viewer_never_receives_private_context_content(monkeypatch) -> None:
-    context = {
-        "id": "context-1",
-        "kind": "context",
-        "loop_name": "root",
-        "source": {"kind": "role", "key": "private-role"},
-        "message": {"role": "user", "content": "owner-only secret"},
-        "data": {
-            "contribution_name": "role",
-            "order": 10,
-            "action": "published",
-            "revision": "sha256:secret",
-            "display": {"title": "Role"},
-        },
-    }
-    engine = FakeEngine(FakeStore([context]), shared=True)
-    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-
-    page = sessions.get_session_turns_page(
-        "s1", limit=40, before=None, user_id="viewer"
-    )
-
-    assert len(page.turns) == 1
-    assert page.turns[0]["context_content"] is None
-    assert "owner-only secret" not in str(page.model_dump(mode="json"))
 
 
 def test_command_log_keeps_raw_order_and_delivery_identity(monkeypatch) -> None:

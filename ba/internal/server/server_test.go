@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -306,5 +309,183 @@ func TestWorkspaceHandlersUseSessionOwnerForSharedDaemonLookup(t *testing.T) {
 	h.ListDirHandler().ServeHTTP(w, r)
 	if w.Code != http.StatusOK || lookedUp != "owner" {
 		t.Fatalf("status=%d daemon lookup user=%q, want owner", w.Code, lookedUp)
+	}
+}
+
+func TestHistoryRoutesAreRegisteredAsGetOnly(t *testing.T) {
+	want := map[string]bool{
+		"/api/sessions/extra_info/by_task/{task_id}":  false,
+		"/api/sessions/{session_id}/upset_extra_info": false,
+		"/api/sessions/{session_id}/extra_info":       false,
+		"/api/sessions/{session_id}/messages":         false,
+		"/api/sessions/{session_id}/turns":            false,
+		"/api/sessions/{session_id}/history":          false,
+	}
+	if len(routes) != len(want) {
+		t.Fatalf("routes=%d want %d", len(routes), len(want))
+	}
+	for _, candidate := range routes {
+		seen, ok := want[candidate.path]
+		if !ok || seen {
+			t.Fatalf("unexpected route %q", candidate.path)
+		}
+		want[candidate.path] = true
+		if len(candidate.methods) != 1 {
+			t.Fatalf("route %q methods=%v want one method", candidate.path, candidate.methods)
+		}
+		if candidate.path == "/api/sessions/{session_id}/upset_extra_info" {
+			if candidate.methods[0] != http.MethodPost {
+				t.Fatalf("route %q methods=%v want POST only", candidate.path, candidate.methods)
+			}
+		} else if candidate.methods[0] != http.MethodGet {
+			t.Fatalf("route %q methods=%v want GET only", candidate.path, candidate.methods)
+		}
+	}
+	for path, seen := range want {
+		if !seen {
+			t.Fatalf("required route %q is missing", path)
+		}
+	}
+}
+
+func TestRouterDispatchesDynamicGetAndFallsBackForOtherMethods(t *testing.T) {
+	oldHandlers := make([]http.Handler, len(routes))
+	for i := range routes {
+		oldHandlers[i] = routes[i].handler
+	}
+	defer func() {
+		for i := range routes {
+			routes[i].handler = oldHandlers[i]
+		}
+	}()
+	for i := range routes {
+		if routes[i].path != "/api/sessions/{session_id}/messages" {
+			continue
+		}
+		routes[i].handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("go:" + r.PathValue("session_id")))
+		})
+	}
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("python:" + r.Method))
+	}))
+	defer python.Close()
+	upstream, err := url.Parse(python.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	getResponse := httptest.NewRecorder()
+	router(proxy).ServeHTTP(getResponse, httptest.NewRequest(http.MethodGet, "/api/sessions/session-1/messages", nil))
+	if getResponse.Code != http.StatusOK || getResponse.Body.String() != "go:session-1" {
+		t.Fatalf("GET status=%d body=%q", getResponse.Code, getResponse.Body.String())
+	}
+	postResponse := httptest.NewRecorder()
+	router(proxy).ServeHTTP(postResponse, httptest.NewRequest(http.MethodPost, "/api/sessions/session-1/messages", nil))
+	if postResponse.Code != http.StatusOK || postResponse.Body.String() != "python:POST" {
+		t.Fatalf("POST status=%d body=%q", postResponse.Code, postResponse.Body.String())
+	}
+	optionsResponse := httptest.NewRecorder()
+	router(proxy).ServeHTTP(optionsResponse, httptest.NewRequest(http.MethodOptions, "/api/sessions/session-1/messages", nil))
+	if optionsResponse.Code != http.StatusOK || optionsResponse.Body.String() != "python:OPTIONS" {
+		t.Fatalf("OPTIONS status=%d body=%q", optionsResponse.Code, optionsResponse.Body.String())
+	}
+}
+
+func TestRouterKeepsUnknownAndWrongMethodRequestsOutOfGoHandler(t *testing.T) {
+	oldHandlers := make([]http.Handler, len(routes))
+	var called atomic.Bool
+	for i := range routes {
+		oldHandlers[i] = routes[i].handler
+		routes[i].handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			called.Store(true)
+			_, _ = w.Write([]byte("unexpected go handler"))
+		})
+	}
+	defer func() {
+		for i := range routes {
+			routes[i].handler = oldHandlers[i]
+		}
+	}()
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"method":"` + r.Method + `","path":"` + r.URL.Path + `"}`))
+	}))
+	defer python.Close()
+	upstream, err := url.Parse(python.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	for _, tc := range []struct {
+		name, method, path string
+	}{
+		{name: "options on Go route", method: http.MethodOptions, path: "/api/sessions/s1/history"},
+		{name: "unknown route", method: http.MethodGet, path: "/api/sessions/s1/not-history"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			router(proxy).ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"path":"`+tc.path+`"`) {
+				t.Fatalf("status=%d body=%q", response.Code, response.Body.String())
+			}
+		})
+	}
+	if called.Load() {
+		t.Fatal("Go handler unexpectedly received request")
+	}
+}
+
+func TestRouterRedirectsHistoryTrailingSlashAndPreservesQuery(t *testing.T) {
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/history/?tab=all", nil)
+	router(nil).ServeHTTP(response, request)
+	if response.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	if got, want := response.Header().Get("Location"), "/api/sessions/s1/history?tab=all"; got != want {
+		t.Fatalf("location=%q want %q", got, want)
+	}
+	unknown := httptest.NewRecorder()
+	router(nil).ServeHTTP(unknown, httptest.NewRequest(http.MethodGet, "/api/sessions/s1/unknown/", nil))
+	if unknown.Code != http.StatusNotFound {
+		t.Fatalf("unknown trailing slash status=%d", unknown.Code)
+	}
+}
+
+func TestHistoryRouteMatchingKeepsUnsafeSessionIDsForHandlerValidation(t *testing.T) {
+	pattern := "/api/sessions/{session_id}/messages"
+	for _, tc := range []struct {
+		raw, wantPath, wantID string
+	}{
+		{raw: "/api/sessions/foo%5Cbar/messages", wantPath: "/api/sessions/foo\\bar/messages", wantID: "foo\\bar"},
+		{raw: "/api/sessions/%2E%2E/messages", wantPath: "/api/sessions/../messages", wantID: ".."},
+	} {
+		request := httptest.NewRequest(http.MethodGet, tc.raw, nil)
+		if request.URL.Path != tc.wantPath {
+			t.Fatalf("raw=%s path=%q want %q", tc.raw, request.URL.Path, tc.wantPath)
+		}
+		values, matched := routeMatch(pattern, request.URL.Path)
+		if !matched || values["session_id"] != tc.wantID {
+			t.Fatalf("raw=%s matched=%v values=%v", tc.raw, matched, values)
+		}
+		if got := validSessionID(values["session_id"]); got != "" {
+			t.Fatalf("unsafe session id %q was accepted as %q", values["session_id"], got)
+		}
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/sessions/foo%2Fbar/messages", nil)
+	if _, matched := routeMatch(pattern, request.URL.Path); matched {
+		t.Fatalf("encoded slash unexpectedly matched path %q", request.URL.Path)
+	}
+}
+
+func TestNginxLocationUsesDynamicSegmentAndOptionalSlash(t *testing.T) {
+	got, err := nginxLocation("/api/sessions/{session_id}/history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `location ~ ^/api/sessions/[^/]+/history/?$`; got != want {
+		t.Fatalf("location=%q want %q", got, want)
 	}
 }

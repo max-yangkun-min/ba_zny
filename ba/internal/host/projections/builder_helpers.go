@@ -235,13 +235,11 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 	}
 	toolCalls := make([]ToolCallProjection, 0)
 	if !truthyValue(message["_error"]) {
+		displayNames := persistedToolDisplayNamesForMessage(message)
 		for _, raw := range mapSlice(message["tool_calls"]) {
 			function := mapValue(raw["function"])
 			name := asString(function["name"])
-			display := asString(raw["display_name"])
-			if display == "" {
-				display = displayName(name)
-			}
+			display := displayNames.forCall(raw, name, displayName)
 			toolCalls = append(toolCalls, ToolCallProjection{
 				ID:            asString(raw["id"]),
 				ToolName:      name,
@@ -308,6 +306,7 @@ func BlocksFromHistoryMessage(message map[string]any, displayName func(string) s
 	}
 	if rawBlocks := anySlice(message["_blocks"]); rawBlocks != nil {
 		blocks := make([]ContentBlock, 0, len(rawBlocks))
+		displayNames := persistedToolDisplayNamesForMessage(message)
 		for _, raw := range rawBlocks {
 			item := mapValue(raw)
 			switch asString(item["type"]) {
@@ -318,7 +317,8 @@ func BlocksFromHistoryMessage(message map[string]any, displayName func(string) s
 			case "tool_call":
 				name := asString(item["name"])
 				id := asString(item["id"])
-				blocks = append(blocks, newToolBlock(ContentToolUse, valueOr(item["arguments"], ""), id, name, displayName(name)))
+				display := displayNames.forBlock(item, name, displayName)
+				blocks = append(blocks, newToolBlock(ContentToolUse, valueOr(item["arguments"], ""), id, name, display))
 			}
 		}
 		return blocks
@@ -330,12 +330,134 @@ func BlocksFromHistoryMessage(message map[string]any, displayName func(string) s
 	if includeHistoryContent(message["content"]) {
 		blocks = append(blocks, ContentBlock{Type: ContentText, Content: message["content"]})
 	}
+	displayNames := persistedToolDisplayNamesForMessage(message)
 	for _, raw := range mapSlice(message["tool_calls"]) {
 		function := mapValue(raw["function"])
 		name := asString(function["name"])
-		blocks = append(blocks, newToolBlock(ContentToolUse, asString(function["arguments"]), asString(raw["id"]), name, displayName(name)))
+		display := displayNames.forCall(raw, name, displayName)
+		blocks = append(blocks, newToolBlock(ContentToolUse, asString(function["arguments"]), asString(raw["id"]), name, display))
 	}
 	return blocks
+}
+
+// persistedToolDisplayNames keeps labels local to one assistant message. A
+// runtime tool can be re-registered with another label later in the session;
+// indexing by name across the whole history would then rewrite earlier calls.
+// IDs are authoritative. Name fallbacks are used only when that name has one
+// unambiguous label in this message, otherwise the stable resolver wins.
+type persistedToolDisplayNames struct {
+	callByID       map[string]string
+	blockByID      map[string]string
+	callByName     map[string]string
+	blockByName    map[string]string
+	ambiguousCalls map[string]bool
+	ambiguousBlock map[string]bool
+}
+
+func persistedToolDisplayNamesForMessage(message map[string]any) persistedToolDisplayNames {
+	labels := persistedToolDisplayNames{
+		callByID:       make(map[string]string),
+		blockByID:      make(map[string]string),
+		callByName:     make(map[string]string),
+		blockByName:    make(map[string]string),
+		ambiguousCalls: make(map[string]bool),
+		ambiguousBlock: make(map[string]bool),
+	}
+	for _, call := range mapSlice(message["tool_calls"]) {
+		name := asString(mapValue(call["function"])["name"])
+		label := asString(call["display_name"])
+		if label == "" {
+			continue
+		}
+		if id := asString(call["id"]); id != "" {
+			labels.callByID[id] = label
+		}
+		addUniqueToolDisplayName(labels.callByName, labels.ambiguousCalls, name, label)
+	}
+	for _, block := range mapSlice(message["_blocks"]) {
+		if asString(block["type"]) != "tool_call" {
+			continue
+		}
+		name := asString(block["name"])
+		label := asString(block["display_name"])
+		if label == "" {
+			continue
+		}
+		if id := asString(block["id"]); id != "" {
+			labels.blockByID[id] = label
+		}
+		addUniqueToolDisplayName(labels.blockByName, labels.ambiguousBlock, name, label)
+	}
+	return labels
+}
+
+func addUniqueToolDisplayName(labels map[string]string, ambiguous map[string]bool, name, label string) {
+	if name == "" || ambiguous[name] {
+		return
+	}
+	if previous, exists := labels[name]; exists && previous != label {
+		delete(labels, name)
+		ambiguous[name] = true
+		return
+	}
+	labels[name] = label
+}
+
+func (labels persistedToolDisplayNames) forCall(call map[string]any, name string, base func(string) string) string {
+	if label := asString(call["display_name"]); label != "" {
+		return label
+	}
+	if id := asString(call["id"]); id != "" {
+		if label := labels.callByID[id]; label != "" {
+			return label
+		}
+		if label := labels.blockByID[id]; label != "" {
+			return label
+		}
+	}
+	if !labels.ambiguousCalls[name] {
+		if label := labels.callByName[name]; label != "" {
+			return label
+		}
+	}
+	if !labels.ambiguousBlock[name] {
+		if label := labels.blockByName[name]; label != "" {
+			return label
+		}
+	}
+	return resolveHistoryDisplayName(base, name)
+}
+
+func (labels persistedToolDisplayNames) forBlock(block map[string]any, name string, base func(string) string) string {
+	if label := asString(block["display_name"]); label != "" {
+		return label
+	}
+	if id := asString(block["id"]); id != "" {
+		if label := labels.blockByID[id]; label != "" {
+			return label
+		}
+		if label := labels.callByID[id]; label != "" {
+			return label
+		}
+	}
+	if !labels.ambiguousBlock[name] {
+		if label := labels.blockByName[name]; label != "" {
+			return label
+		}
+	}
+	if !labels.ambiguousCalls[name] {
+		if label := labels.callByName[name]; label != "" {
+			return label
+		}
+	}
+	return resolveHistoryDisplayName(base, name)
+}
+
+func resolveHistoryDisplayName(base func(string) string, name string) string {
+	if base == nil {
+		return name
+	}
+	return base(name)
 }
 
 // AttachToolResultToProjection updates the matching call and upserts one

@@ -18,6 +18,10 @@ const directoryOpenFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | 
 // so a session-directory replacement cannot redirect a read outside the
 // configured workspace.
 func readHistoryAt(workspace, sessionID string) (History, error) {
+	return readHistoryAtWithOptions(workspace, sessionID, true)
+}
+
+func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool) (History, error) {
 	workspaceFD, err := openDirectoryPathNoFollow(workspace)
 	if err != nil {
 		return History{}, err
@@ -81,7 +85,7 @@ func readHistoryAt(workspace, sessionID string) (History, error) {
 		defer file.Close()
 		return file.Readdirnames(-1)
 	}
-	return readHistoryWithOpeners(open, listSubagents)
+	return readHistoryWithOpenersWithOptions(open, listSubagents, includeSubagents)
 }
 
 func openDirectoryPathNoFollow(path string) (int, error) {

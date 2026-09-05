@@ -311,6 +311,35 @@ func TestReadHistoryMaterializesToolResultsAndSubagents(t *testing.T) {
 	}
 }
 
+func TestReadRootHistoryAtIgnoresUnreadableSubagent(t *testing.T) {
+	workspace := t.TempDir()
+	historyRoot := filepath.Join(workspace, "session-1", ".blade", "history")
+	if err := os.MkdirAll(filepath.Join(workspace, "session-1", "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(historyRoot, "subagents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(historyRoot, "session.jsonl"), []byte(`{"kind":"message","id":"root"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A malformed child must not prevent the root-only read used by messages
+	// and history endpoints from returning the otherwise-valid root log.
+	if err := os.WriteFile(filepath.Join(historyRoot, "subagents", "agent-broken.jsonl"), []byte{0xff}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := ReadRootHistoryAt(workspace, "session-1")
+	if err != nil || len(root.Entries) != 1 || root.Entries[0].ID != "root" {
+		t.Fatalf("root=%+v err=%v", root, err)
+	}
+	if len(root.Subagents) != 0 {
+		t.Fatalf("root read unexpectedly loaded children: %#v", root.Subagents)
+	}
+	if _, err := ReadHistoryAt(workspace, "session-1"); err == nil {
+		t.Fatal("full history read unexpectedly ignored malformed child")
+	}
+}
+
 func TestReadHistoryMissingToolResultKeepsPlaceholder(t *testing.T) {
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(`{"kind":"message","id":"m","message":{"content":"__FILE__:missing.txt"}}

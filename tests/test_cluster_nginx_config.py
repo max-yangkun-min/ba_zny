@@ -153,9 +153,10 @@ def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:
     assert "BLADE_AGENT_HEALTHCHECK_URL: http://127.0.0.1:80/api/health" in mess_compose
 
 
-def test_cluster_python_workers_keep_extra_info_fallback() -> None:
-    """Cluster workers still run Python while the standard image uses Go."""
+def test_direct_python_workers_keep_history_and_extra_info_fallback() -> None:
+    """Direct worker topologies retain Python-only routes behind Go cutovers."""
     compose = CLUSTER_COMPOSE.read_text(encoding="utf-8")
+    mess_compose = MESS_COMPOSE.read_text(encoding="utf-8")
     route_source = (
         REPO_ROOT
         / "server"
@@ -168,11 +169,23 @@ def test_cluster_python_workers_keep_extra_info_fallback() -> None:
     app_source = (
         REPO_ROOT / "server" / "src" / "blade_agent" / "server" / "app.py"
     ).read_text(encoding="utf-8")
+    sessions_source = (
+        REPO_ROOT
+        / "server"
+        / "src"
+        / "blade_agent"
+        / "server"
+        / "routes"
+        / "sessions.py"
+    ).read_text(encoding="utf-8")
 
     assert 'command: ["uvicorn", "blade_agent.server.app:create_app"' in compose
+    assert 'command: ["uvicorn", "blade_agent.server.app:create_app"' in mess_compose
     assert "session_extra_info" in route_source
     assert "session_extra_info," in app_source
     assert "app.include_router(session_extra_info.router)" in app_source
+    for path in ("/{session_id}/messages", "/{session_id}/turns", "/{session_id}/history"):
+        assert f'@router.get("{path}"' in sessions_source
 
 
 def _write_executable(path: Path, content: str) -> None:

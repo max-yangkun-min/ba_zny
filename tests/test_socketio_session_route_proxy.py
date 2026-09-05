@@ -10,7 +10,6 @@ from typing import Any
 
 import pytest
 import socketio
-from fastapi.testclient import TestClient
 
 from blade_agent.core.events import Event
 from blade_agent.host.projections import ProjectionBuilder
@@ -21,7 +20,6 @@ from blade_agent.server import socketio_handlers
 from blade_agent.server import socket_session_route_proxy
 from blade_agent.server.deps import get_engine, get_user_db
 
-from auth_test_utils import get_current_auth_harness
 from tests.projection_fixtures import event
 
 
@@ -106,7 +104,7 @@ async def _return_true(*_args: object, **_kwargs: object) -> bool:
 
 
 def _context_parity_entries() -> list[dict[str, Any]]:
-    """Small input history; the oracle is the TestClient response below."""
+    """Small input history used as the real session-history oracle below."""
     return [
         {
             "id": "context-100",
@@ -300,10 +298,17 @@ async def test_route_proxy_relays_browser_ack_for_first_token_frame() -> None:
 
 @pytest.mark.process
 @pytest.mark.asyncio
-async def test_routed_context_raw_event_matches_real_rest_history_projection(
+async def test_routed_context_raw_event_matches_history_projection(
     tmp_path: Path,
 ) -> None:
-    """REST, local bridge, and routed bridge share one real server oracle."""
+    """Go REST, local bridge, and routed bridge share one real projection oracle.
+
+    The read-only messages endpoint is now owned by the Go service (#2215).
+    The Go test seam opens this same fixture workspace and runs the real
+    ``MessagesHandler`` (including readable-session auth), so this assertion
+    cannot pass while the migrated REST serializer diverges from the socket
+    history. The final artifact is then consumed by the SDK parity test.
+    """
     if shutil.which("pnpm") is None:
         pytest.skip("cross-language parity requires pnpm; CI runs it in validate-web")
 
@@ -341,7 +346,7 @@ async def test_routed_context_raw_event_matches_real_rest_history_projection(
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    app = create_app(workspace=workspace, skills_path=skills)
+    create_app(workspace=workspace, skills_path=skills)
     engine = get_engine()
     user_id = "context-parity-user"
     get_user_db().ensure_casdoor_user(user_id, user_id)
@@ -354,18 +359,39 @@ async def test_routed_context_raw_event_matches_real_rest_history_projection(
     for entry in _context_parity_entries():
         history_store.append(entry)
 
-    token = get_current_auth_harness().issue_token(
-        sub=user_id,
-        preferred_username=user_id,
+    # Keep the Python payload as a compatibility oracle for the generated
+    # fixture, then replace it with the response from the migrated Go handler.
+    expected_history = engine.get_messages(session_id)
+    go_history_path = tmp_path / "go-messages.json"
+    repo_root = Path(__file__).resolve().parents[1]
+    go_result = subprocess.run(
+        [
+            "go",
+            "test",
+            "./internal/server",
+            "-run",
+            "^TestHistoryMessagesFixtureEndpoint$",
+            "-count=1",
+            "-v",
+        ],
+        cwd=repo_root / "ba",
+        env={
+            **os.environ,
+            "GOWORK": "off",
+            "BLADE_HISTORY_PARITY_WORKSPACE": str(workspace),
+            "BLADE_HISTORY_PARITY_SESSION": session_id,
+            "BLADE_HISTORY_PARITY_USER": user_id,
+            "BLADE_HISTORY_PARITY_OUTPUT": str(go_history_path),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )
-    rest_client = TestClient(app)
-    response = rest_client.get(
-        f"/api/sessions/{session_id}/messages",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    assert response.status_code == 200
-    rest_history = response.json()
-    rest_client.close()
+    assert go_result.returncode == 0, go_result.stdout + "\n" + go_result.stderr
+    assert go_history_path.is_file(), go_result.stdout + "\n" + go_result.stderr
+    rest_history = json.loads(go_history_path.read_text(encoding="utf-8"))
+    assert rest_history == expected_history
 
     class BatchSocket:
         def __init__(self) -> None:
@@ -526,7 +552,6 @@ async def test_routed_context_raw_event_matches_real_rest_history_projection(
         context_payload(turn) for turn in historical_contexts
     ]
 
-    repo_root = Path(__file__).resolve().parents[1]
     sdk_result = subprocess.run(
         [
             "pnpm",

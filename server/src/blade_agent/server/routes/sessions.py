@@ -2075,6 +2075,11 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
         log.debug("close session browser tabs failed (non-fatal)", exc_info=True)
 
 
+# The standard image routes these paths through Go's nginx include.  Keep the
+# handlers registered for the cluster/mess worker examples, which intentionally
+# override the image entrypoint with direct uvicorn and therefore do not run
+# that nginx/Go pair.  This makes the cutover safe for both supported topologies:
+# one Go owner behind the standard entrypoint, or a direct Python worker.
 @router.get("/{session_id}/messages")
 def get_session_messages(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()

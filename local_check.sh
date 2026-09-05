@@ -47,10 +47,10 @@ uv run --no-sync pytest -q -n "$pytest_workers" --dist loadfile --timeout=30 --d
   ${pytest_deselect[@]+"${pytest_deselect[@]}"}
 uv run --no-sync pytest -q -n 0 --timeout=30 \
   tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
-# Python TestClient 生成真实 artifact，随后由 agent-client Vitest 消费；该用例
+# Python 会话历史生成真实 artifact，随后由 agent-client Vitest 消费；该用例
 # 标记为 process，不在默认 pytest 集合中执行，因此在双栈本地校验里显式补跑。
 uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
-  tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_real_rest_history_projection
+  tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection
 
 cd web
 # 包名写错会静默跳过（pnpm 只提示 "No projects matched"），SDK 类型漂移就要等 CI 才暴露。

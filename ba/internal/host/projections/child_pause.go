@@ -180,6 +180,11 @@ func ApplyAskUserPauseToTurn(turn any, pauseToolData map[string]any, toolCallID,
 	if displayNameResolver == nil {
 		displayNameResolver = func(name string) string { return name }
 	}
+	// A pause payload can be the only persisted representation of a synthetic
+	// tool call (for example when a child log is compacted).  Prefer its label
+	// for this one call, but keep the resolver untouched so a later call with
+	// the same runtime name cannot overwrite historical labels globally.
+	displayNameResolver = resolverWithPauseDisplayName(displayNameResolver, pauseToolData)
 	toolName, _ := pauseToolData["name"].(string)
 	if toolName == "" {
 		toolName = "AskUserQuestion"
@@ -189,6 +194,26 @@ func ApplyAskUserPauseToTurn(turn any, pauseToolData map[string]any, toolCallID,
 	pauseUpsertToolCall(turn, toolCallID, toolName, arguments, displayNameResolver)
 	pauseSetToolCallStatus(turn, toolCallID, ToolAwaitingAnswer, result, nil)
 	pauseUpsertToolResultBlock(turn, toolCallID, result, toolName, displayNameResolver(toolName))
+}
+
+func resolverWithPauseDisplayName(base func(string) string, payload map[string]any) func(string) string {
+	if base == nil {
+		base = func(name string) string { return name }
+	}
+	if nested := mapValue(payload["pause_tool_data"]); nested != nil {
+		payload = nested
+	}
+	name := asString(payload["name"])
+	label := asString(payload["display_name"])
+	if name == "" || label == "" {
+		return base
+	}
+	return func(candidate string) string {
+		if candidate == name {
+			return label
+		}
+		return base(candidate)
+	}
 }
 
 func ApplyChildPauseToParent(parentTurn any, parentToolCallID, childLoopName, childToolCallID, description string, displayNameResolver func(string) string) {

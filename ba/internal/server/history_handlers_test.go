@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +28,15 @@ type staticHistoryLoader struct {
 
 func (l staticHistoryLoader) Load(context.Context, string) (HistorySnapshot, error) {
 	return l.snapshot, l.err
+}
+
+type staticSessionIndex struct {
+	session *sessions.Session
+	err     error
+}
+
+func (i staticSessionIndex) Get(context.Context, string) (*sessions.Session, error) {
+	return i.session, i.err
 }
 
 type recordingProjector struct {
@@ -167,6 +177,256 @@ func TestTurnsProjectsBeforePaginationAndResolvesModeFromPrimaryBranch(t *testin
 	}
 	if got := decodeResponse(t, recorder).(map[string]any)["current_mode"]; got != "planning" {
 		t.Fatalf("mode=%v", got)
+	}
+}
+
+func TestTurnsUsesStableCursorAndModeAcrossPages(t *testing.T) {
+	entries := make([]sessions.Entry, 0, 5)
+	for index := 0; index < 5; index++ {
+		id := fmt.Sprintf("turn-%d", index)
+		parent := ""
+		if index > 0 {
+			parent = fmt.Sprintf("turn-%d", index-1)
+		}
+		entries = append(entries, historyEntry(id, parent, "message", "root", fmt.Sprintf(`{"role":"user","content":"%s"}`, id)))
+	}
+	projector := &recordingProjector{turns: []projections.TurnProjection{
+		{ID: "turn-0", TurnID: "turn-0"},
+		{ID: "turn-1", TurnID: "turn-1"},
+		{ID: "turn-2", TurnID: "turn-2"},
+		{ID: "turn-3", TurnID: "turn-3"},
+		{ID: "turn-4", TurnID: "turn-4"},
+	}}
+	mode := &recordingMode{mode: "planning"}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{
+		Entries: entries, ActiveBranch: "turn-4",
+	}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.WithModeResolver(mode)
+
+	newest := httptest.NewRecorder()
+	handler.Turns(newest, requestForHistory("/api/sessions/s1/turns?limit=2"))
+	if newest.Code != http.StatusOK {
+		t.Fatalf("newest status=%d body=%s", newest.Code, newest.Body.String())
+	}
+	newestPage := decodeResponse(t, newest).(map[string]any)
+	newestTurns := newestPage["turns"].([]any)
+	if len(newestTurns) != 2 || newestTurns[0].(map[string]any)["turn_id"] != "turn-3" || newestTurns[1].(map[string]any)["turn_id"] != "turn-4" {
+		t.Fatalf("newest turns=%#v", newestTurns)
+	}
+	if newestPage["next_before"] != "turn-3" || newestPage["current_mode"] != "planning" {
+		t.Fatalf("newest page=%#v", newestPage)
+	}
+
+	older := httptest.NewRecorder()
+	handler.Turns(older, requestForHistory("/api/sessions/s1/turns?limit=2&before=turn-3"))
+	if older.Code != http.StatusOK {
+		t.Fatalf("older status=%d body=%s", older.Code, older.Body.String())
+	}
+	olderPage := decodeResponse(t, older).(map[string]any)
+	olderTurns := olderPage["turns"].([]any)
+	if len(olderTurns) != 2 || olderTurns[0].(map[string]any)["turn_id"] != "turn-1" || olderTurns[1].(map[string]any)["turn_id"] != "turn-2" {
+		t.Fatalf("older turns=%#v", olderTurns)
+	}
+	if olderPage["next_before"] != "turn-1" || olderPage["current_mode"] != "planning" {
+		t.Fatalf("older page=%#v", olderPage)
+	}
+	if len(projector.entries) != 2 || len(projector.entries[0]) != 5 || len(projector.entries[1]) != 5 {
+		t.Fatalf("projector did not receive full history: %#v", projector.entries)
+	}
+	if len(mode.entries) != 5 {
+		t.Fatalf("mode resolver entries=%#v", mode.entries)
+	}
+}
+
+func TestTurnsRejectsMissingCursor(t *testing.T) {
+	projector := &recordingProjector{turns: []projections.TurnProjection{{ID: "one", TurnID: "one"}}}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{ActiveBranch: "one"}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns?before=rewound-away"))
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	detail := decodeResponse(t, recorder).(map[string]any)["detail"].(map[string]any)
+	if detail["code"] != "cursor_invalid" {
+		t.Fatalf("detail=%#v", detail)
+	}
+}
+
+func TestTurnsUsesRealBuilderAndPreservesClientRequestID(t *testing.T) {
+	entry := historyEntry("turn-1", "", "message", "root", `{"role":"user","content":"hello"}`)
+	entry.Extra = map[string]json.RawMessage{"client_request_id": json.RawMessage(`"request-1"`)}
+	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		return projections.NewBuilder(projections.BuilderOptions{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{
+		Entries: []sessions.Entry{entry}, ActiveBranch: "turn-1",
+	}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns?limit=2"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	page := decodeResponse(t, recorder).(map[string]any)
+	turns := page["turns"].([]any)
+	if len(turns) != 1 || turns[0].(map[string]any)["client_request_id"] != "request-1" {
+		t.Fatalf("turns=%#v", turns)
+	}
+}
+
+func TestTurnsBuilderKeepsRootlessAssociatedChildFromSubagentLog(t *testing.T) {
+	root := historyEntry("root", "", "message", "root", `{"role":"assistant","tool_calls":[{"id":"fork-1","function":{"name":"Agent","arguments":"{}"}}]}`)
+	// Older subagent files can contain neither a parent_id nor the fork marker;
+	// their ownership is represented only by the Subagents collection.
+	child := historyEntry("child", "", "message", "agent:child", `{"role":"assistant","content":"child result"}`)
+	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		return projections.NewBuilder(projections.BuilderOptions{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{
+		Entries:      []sessions.Entry{root},
+		Subagents:    map[string][]sessions.Entry{"child": {child}},
+		ActiveBranch: "root",
+	}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	turns := decodeResponse(t, recorder).(map[string]any)["turns"].([]any)
+	foundChild := false
+	for _, raw := range turns {
+		if raw.(map[string]any)["loop_id"] == "agent:child" {
+			foundChild = true
+			break
+		}
+	}
+	if !foundChild {
+		t.Fatalf("rootless associated child was dropped: %#v", turns)
+	}
+}
+
+func TestTurnsBuilderDropsRootlessChildFromRewoundBranch(t *testing.T) {
+	root := historyEntry("root", "", "message", "root", `{"role":"user","content":"start"}`)
+	oldFork := historyEntry("old-fork", "root", "message", "root", `{"role":"assistant","tool_calls":[{"id":"fork-old","function":{"name":"Agent","arguments":"{}"}}]}`)
+	rewind := historyEntry("rewind", "", "rewind_marker", "root", "")
+	rewind.TargetID = "root"
+	newFork := historyEntry("new-fork", "root", "message", "root", `{"role":"assistant","tool_calls":[{"id":"fork-new","function":{"name":"Agent","arguments":"{}"}}]}`)
+	oldChild := historyEntry("old-child", "", "message", "agent:old", `{"role":"assistant","_parent_fork_tool_call_id":"fork-old","content":"old result"}`)
+	newChild := historyEntry("new-child", "", "message", "agent:new", `{"role":"assistant","_parent_fork_tool_call_id":"fork-new","content":"new result"}`)
+	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		return projections.NewBuilder(projections.BuilderOptions{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{
+		Entries: []sessions.Entry{root, oldFork, rewind, newFork},
+		Subagents: map[string][]sessions.Entry{
+			"old": {oldChild},
+			"new": {newChild},
+		},
+		ActiveBranch: "new-fork",
+	}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	turns := decodeResponse(t, recorder).(map[string]any)["turns"].([]any)
+	foundNew, foundOld := false, false
+	for _, raw := range turns {
+		loopID, _ := raw.(map[string]any)["loop_id"].(string)
+		foundNew = foundNew || loopID == "agent:new"
+		foundOld = foundOld || loopID == "agent:old"
+	}
+	if !foundNew || foundOld {
+		t.Fatalf("rewound child filtering new=%v old=%v turns=%#v", foundNew, foundOld, turns)
+	}
+}
+
+func TestTurnsBoundsLargeHistory(t *testing.T) {
+	entries := make([]sessions.Entry, 0, 250)
+	for index := 0; index < 250; index++ {
+		id := fmt.Sprintf("turn-%d", index)
+		parent := ""
+		if index > 0 {
+			parent = fmt.Sprintf("turn-%d", index-1)
+		}
+		entries = append(entries, historyEntry(id, parent, "message", "root", `{"role":"user","content":"x"}`))
+	}
+	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		return projections.NewBuilder(projections.BuilderOptions{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{
+		Entries: entries, ActiveBranch: "turn-249",
+	}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns?limit=40"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	page := decodeResponse(t, recorder).(map[string]any)
+	turns := page["turns"].([]any)
+	if len(turns) != 40 || turns[0].(map[string]any)["turn_id"] != "turn-210" || page["next_before"] != "turn-210" {
+		t.Fatalf("page=%#v", page)
+	}
+}
+
+func TestTurnsRedactsContextForUnauthenticatedProjectionCaller(t *testing.T) {
+	entry := historyEntry("context-1", "", "context", "root", `{"role":"user","content":"owner-only secret"}`)
+	entry.Extra = map[string]json.RawMessage{
+		"source": json.RawMessage(`{"kind":"role","key":"private-role"}`),
+		"data":   json.RawMessage(`{"contribution_name":"role","order":10,"action":"published","revision":"sha256:secret","display":{"title":"Role"}}`),
+	}
+	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		return projections.NewBuilder(projections.BuilderOptions{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{
+		Entries: []sessions.Entry{entry}, ActiveBranch: "context-1",
+	}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), "owner-only secret") {
+		t.Fatalf("private context leaked: %s", recorder.Body.String())
+	}
+	turns := decodeResponse(t, recorder).(map[string]any)["turns"].([]any)
+	if len(turns) != 1 || turns[0].(map[string]any)["context_content"] != nil {
+		t.Fatalf("turns=%#v", turns)
 	}
 }
 
@@ -348,6 +608,78 @@ func TestFileHistoryLoaderModernLegacyAndMissingSessions(t *testing.T) {
 	}
 	if _, err := loader.Load(context.Background(), "missing"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing err=%v", err)
+	}
+}
+
+func TestFileHistoryLoaderRootReadIgnoresUnreadableSubagent(t *testing.T) {
+	workspace := t.TempDir()
+	root := filepath.Join(workspace, "modern")
+	historyRoot := filepath.Join(root, ".blade", "history")
+	if err := os.MkdirAll(filepath.Join(root, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(historyRoot, "subagents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(historyRoot, "session.jsonl"), []byte(`{"kind":"message","id":"root"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(historyRoot, "subagents", "agent-broken.jsonl"), []byte{0xff}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loader := NewFileHistoryLoader(workspace)
+	snapshot, err := loader.LoadRoot(context.Background(), "modern")
+	if err != nil || len(snapshot.Entries) != 1 || snapshot.Entries[0].ID != "root" {
+		t.Fatalf("root snapshot=%+v err=%v", snapshot, err)
+	}
+	handler, err := NewHistoryHandler(loader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []struct {
+		name string
+		call func(http.ResponseWriter, *http.Request)
+	}{
+		{name: "messages", call: handler.Messages},
+		{name: "history", call: handler.History},
+	} {
+		t.Run(endpoint.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			endpoint.call(recorder, requestForHistory("/api/sessions/modern/"+endpoint.name))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+	if _, err := loader.Load(context.Background(), "modern"); err == nil {
+		t.Fatal("full history load unexpectedly ignored malformed child")
+	}
+}
+
+func TestFileHistoryLoaderMapsIndexedMissingSessionToGone(t *testing.T) {
+	workspace := t.TempDir()
+	owner := "owner"
+	indexed := &sessions.Session{ID: "legacy", UserID: &owner}
+	loader := NewFileHistoryLoader(workspace).WithSessionIndex(staticSessionIndex{session: indexed})
+	if _, err := loader.LoadRoot(context.Background(), "legacy"); !errors.Is(err, sessions.ErrLegacySessionLayout) {
+		t.Fatalf("indexed missing session err=%v", err)
+	}
+	handler, err := NewHistoryHandler(loader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Messages(recorder, requestForHistory("/api/sessions/legacy/messages"))
+	if recorder.Code != http.StatusGone {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	body := decodeResponse(t, recorder).(map[string]any)
+	if body["session_id"] != "legacy" {
+		t.Fatalf("body=%#v", body)
+	}
+	missing := NewFileHistoryLoader(workspace).WithSessionIndex(staticSessionIndex{})
+	if _, err := missing.LoadRoot(context.Background(), "missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unindexed missing session err=%v", err)
 	}
 }
 

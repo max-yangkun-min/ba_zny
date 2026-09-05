@@ -80,11 +80,20 @@ type HistorySnapshot struct {
 // to mutate its input while reducing history, but that must never alter the
 // snapshot used by another endpoint in the same request.
 type ProjectionStore struct {
-	snapshot HistorySnapshot
+	snapshot       HistorySnapshot
+	includeContext bool
 }
 
 func (s HistorySnapshot) NewProjectionStore() ProjectionStore {
-	return ProjectionStore{snapshot: cloneHistorySnapshot(s)}
+	return ProjectionStore{snapshot: cloneHistorySnapshot(s), includeContext: true}
+}
+
+// WithContextAccess returns a request-scoped view with private Context content
+// either retained (owner) or removed (shared viewer). The underlying snapshot
+// remains immutable and every method still decodes fresh maps.
+func (s ProjectionStore) WithContextAccess(include bool) ProjectionStore {
+	s.includeContext = include
+	return s
 }
 
 func (s ProjectionStore) Entries(branchTip *string) ([]map[string]any, error) {
@@ -96,14 +105,44 @@ func (s ProjectionStore) Entries(branchTip *string) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return entriesToMaps(visibleEntries(s.snapshot.allNodeEntries(), primary))
+	// Keep the primary branch separate from the append-only node set. The Go
+	// projection builder needs both inputs: it performs the child-loop
+	// association itself so a rootless first record in a subagent file is not
+	// discarded before fork/rewind safety can be evaluated.
+	entries, err := entriesToMaps(primary)
+	if err != nil {
+		return nil, err
+	}
+	redactEntryMaps(entries, s.includeContext)
+	return entries, nil
 }
 
 func (s ProjectionStore) AllEntries() ([]map[string]any, error) {
 	// Annotations are metadata, not conversation nodes.  Keep them detached so
 	// a projection builder cannot accidentally fold timing/follow-up records as
 	// ordinary turns.  Consumers that need them use Annotations().
-	return entriesToMaps(s.snapshot.allNodeEntries())
+	entries, err := entriesToMaps(s.snapshot.allNodeEntries())
+	if err != nil {
+		return nil, err
+	}
+	redactEntryMaps(entries, s.includeContext)
+	return entries, nil
+}
+
+// BranchSelectionExplicit lets ProjectionBuilder distinguish an ordinary
+// legacy reload from a persisted rewind/branch boundary. On an ordinary reload
+// unlinked rootless child logs remain visible for compatibility; after a
+// boundary only children associated with the selected root branch are allowed.
+func (s ProjectionStore) BranchSelectionExplicit() bool {
+	for _, entry := range s.snapshot.Entries {
+		if entry.Kind == "rewind_marker" {
+			return true
+		}
+		if entry.ActivateBranch != nil && !*entry.ActivateBranch {
+			return true
+		}
+	}
+	return false
 }
 
 // Annotations returns detached metadata records for projection builders that
@@ -220,6 +259,15 @@ type HistoryLoader interface {
 	Load(context.Context, string) (HistorySnapshot, error)
 }
 
+// RootHistoryLoader is implemented by file-backed loaders that can avoid
+// opening directly-owned child logs.  The raw messages/history endpoints only
+// expose root entries, so an unrelated corrupt child file must not turn those
+// reads into a 500.  Projection consumers continue to use HistoryLoader.Load
+// so child continuation data remains available to turns.
+type RootHistoryLoader interface {
+	LoadRoot(context.Context, string) (HistorySnapshot, error)
+}
+
 type workspaceVersionLoader interface {
 	WorkspaceVersion(context.Context, string) error
 }
@@ -230,6 +278,10 @@ type FileHistoryLoader struct {
 	Workspace           string
 	RuntimeRoot         string
 	VersionPathResolver func(context.Context, string) (string, error)
+	// SessionIndex is optional for fixture callers.  Production supplies the
+	// shared sessions reader so an indexed row whose on-disk directory vanished
+	// can retain the legacy 410 response instead of being reported as 404.
+	SessionIndex sessionOwnerReader
 }
 
 const currentWorkspaceVersion = 1
@@ -252,13 +304,40 @@ func (l FileHistoryLoader) WithVersionPathResolver(resolver func(context.Context
 	return l
 }
 
-func (l FileHistoryLoader) Load(_ context.Context, sessionID string) (HistorySnapshot, error) {
+func (l FileHistoryLoader) WithSessionIndex(index sessionOwnerReader) FileHistoryLoader {
+	l.SessionIndex = index
+	return l
+}
+
+func (l FileHistoryLoader) Load(ctx context.Context, sessionID string) (HistorySnapshot, error) {
+	return l.load(ctx, sessionID, true)
+}
+
+func (l FileHistoryLoader) LoadRoot(ctx context.Context, sessionID string) (HistorySnapshot, error) {
+	return l.load(ctx, sessionID, false)
+}
+
+func (l FileHistoryLoader) load(ctx context.Context, sessionID string, includeSubagents bool) (HistorySnapshot, error) {
 	_, err := historyRoot(l.Workspace, sessionID)
 	if err != nil {
 		return HistorySnapshot{}, err
 	}
-	history, err := sessions.ReadHistoryAt(l.Workspace, sessionID)
+	var history sessions.History
+	if includeSubagents {
+		history, err = sessions.ReadHistoryAt(l.Workspace, sessionID)
+	} else {
+		history, err = sessions.ReadRootHistoryAt(l.Workspace, sessionID)
+	}
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && l.SessionIndex != nil {
+			indexed, indexErr := l.SessionIndex.Get(ctx, sessionID)
+			if indexErr != nil {
+				return HistorySnapshot{}, fmt.Errorf("check indexed session: %w", indexErr)
+			}
+			if indexed != nil {
+				return HistorySnapshot{}, &legacyHistoryError{sessionID: sessionID}
+			}
+		}
 		if errors.Is(err, sessions.ErrPathOutsideRoot) {
 			return HistorySnapshot{}, ErrHistorySessionID
 		}
@@ -321,6 +400,15 @@ func (l FileHistoryLoader) WorkspaceVersion(ctx context.Context, sessionID strin
 // changing the HTTP contract.
 type HistoryProjector interface {
 	ProjectHistory(context.Context, []map[string]any, []map[string]any, string, bool) ([]projections.TurnProjection, error)
+}
+
+// SnapshotHistoryProjector is an optional fast path for projectors that can
+// consume the immutable file snapshot directly. A plain HistoryProjector is
+// intentionally kept as the compatibility contract for fixture/custom
+// projectors; the snapshot form is needed by the production BuilderProjector
+// because flattening to a pre-filtered slice loses rootless subagent entries.
+type SnapshotHistoryProjector interface {
+	ProjectHistorySnapshot(context.Context, HistorySnapshot, bool) ([]projections.TurnProjection, error)
 }
 
 // ProjectorFunc adapts an ordinary function to HistoryProjector.
@@ -454,6 +542,83 @@ func (p BuilderProjector) ProjectHistory(_ context.Context, entries, annotations
 		annotations: cloneEntryMaps(annotations),
 	}
 	return builder.FromHistory(store, &branchTip)
+}
+
+// ProjectHistorySnapshot preserves the distinction between a selected root
+// branch and the complete append-only history. The ordinary ProjectHistory
+// adapter receives one already-visible slice for backwards compatibility;
+// using it for file-backed sessions would drop a rootless child log before the
+// builder can associate it with its fork marker (or reject it after rewind).
+func (p BuilderProjector) ProjectHistorySnapshot(_ context.Context, snapshot HistorySnapshot, includeContext bool) ([]projections.TurnProjection, error) {
+	if p.newBuilder == nil {
+		return nil, errors.New("projection builder factory is required")
+	}
+	builder := p.newBuilder()
+	if builder == nil || isNilReflectValue(reflect.ValueOf(builder)) {
+		return nil, errors.New("projection builder factory returned nil")
+	}
+	store, err := newSnapshotProjectionStore(snapshot, includeContext)
+	if err != nil {
+		return nil, err
+	}
+	// The snapshot's active branch is authoritative; leaving the tip implicit
+	// also lets ProjectionBuilder distinguish an ordinary reload from a rewind
+	// boundary.
+	return builder.FromHistory(store)
+}
+
+// newSnapshotProjectionStore converts an immutable sessions snapshot to the
+// request-scoped map store consumed by ProjectionBuilder. Every map is freshly
+// decoded, which both prevents reducer mutation from affecting another
+// endpoint and gives context redaction the same boundary as the generic HTTP
+// path.
+func newSnapshotProjectionStore(snapshot HistorySnapshot, includeContext bool) (snapshotProjectionInput, error) {
+	raw := snapshot.NewProjectionStore().WithContextAccess(includeContext)
+	primary, err := raw.Entries(&snapshot.ActiveBranch)
+	if err != nil {
+		return snapshotProjectionInput{}, err
+	}
+	all, err := raw.AllEntries()
+	if err != nil {
+		return snapshotProjectionInput{}, err
+	}
+	annotations, err := raw.Annotations()
+	if err != nil {
+		return snapshotProjectionInput{}, err
+	}
+	return snapshotProjectionInput{
+		Entries:      primary,
+		allEntries:   all,
+		Annotations:  annotations,
+		activeBranch: snapshot.ActiveBranch,
+	}, nil
+}
+
+func redactEntryMaps(entries []map[string]any, includeContext bool) {
+	for _, entry := range entries {
+		redactContext(entry, includeContext)
+	}
+}
+
+// snapshotProjectionInput deliberately exposes entries as fields rather than
+// methods. ProjectionBuilder treats this as a legacy immutable snapshot and
+// can therefore derive the active tip while preserving the compatibility rule
+// for rootless child logs on ordinary reloads. The complete AllEntries field
+// remains available for fork association and rewind filtering.
+type snapshotProjectionInput struct {
+	Entries      []map[string]any
+	Annotations  []map[string]any
+	allEntries   []map[string]any
+	activeBranch string
+}
+
+func (s snapshotProjectionInput) ActiveBranchTip() *string {
+	tip := s.activeBranch
+	return &tip
+}
+
+func (s snapshotProjectionInput) AllEntries() []map[string]any {
+	return cloneEntryMaps(s.allEntries)
 }
 
 // mapProjectionStore is deliberately request-scoped.  The builder is free to
@@ -655,7 +820,7 @@ type HistoricalCommand struct {
 
 // TurnCommands serves GET /api/sessions/{session_id}/turn-commands.
 func (h *HistoryHandler) TurnCommands(w http.ResponseWriter, r *http.Request) {
-	snapshot, ok := h.loadAllowLegacy(w, r)
+	snapshot, ok := h.loadAllowLegacyWithChildren(w, r)
 	if !ok {
 		return
 	}
@@ -721,7 +886,7 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		writeHistoryJSON(w, http.StatusUnprocessableEntity, map[string]any{"detail": err.Error()})
 		return
 	}
-	snapshot, ok := h.loadAllowLegacy(w, r)
+	snapshot, ok := h.loadAllowLegacyWithChildren(w, r)
 	if !ok {
 		return
 	}
@@ -731,7 +896,6 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	primaryBranch := branch
-	visibleBranch := visibleEntries(snapshot.allNodeEntries(), primaryBranch)
 	includeContext := ownerMayReadContext(r)
 	primaryEntryMaps := make([]map[string]any, 0, len(primaryBranch))
 	for _, entry := range primaryBranch {
@@ -743,27 +907,37 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		redactContext(value, includeContext)
 		primaryEntryMaps = append(primaryEntryMaps, value)
 	}
-	entryMaps := make([]map[string]any, 0, len(visibleBranch))
-	for _, entry := range visibleBranch {
-		value, mapErr := entryMap(entry)
-		if mapErr != nil {
-			historyError(w, mapErr)
-			return
+	var turns []projections.TurnProjection
+	if snapshotProjector, supportsSnapshot := h.projector.(SnapshotHistoryProjector); supportsSnapshot {
+		// The production Go builder must receive the immutable snapshot rather
+		// than the legacy pre-filtered slice. In particular, a child log can start
+		// with parent_id="" and only become attributable after the builder sees
+		// the root fork marker in AllEntries().
+		turns, err = snapshotProjector.ProjectHistorySnapshot(r.Context(), snapshot, includeContext)
+	} else {
+		visibleBranch := visibleEntries(snapshot.allNodeEntries(), primaryBranch)
+		entryMaps := make([]map[string]any, 0, len(visibleBranch))
+		for _, entry := range visibleBranch {
+			value, mapErr := entryMap(entry)
+			if mapErr != nil {
+				historyError(w, mapErr)
+				return
+			}
+			redactContext(value, includeContext)
+			entryMaps = append(entryMaps, value)
 		}
-		redactContext(value, includeContext)
-		entryMaps = append(entryMaps, value)
-	}
-	annotationMaps := make([]map[string]any, 0, len(snapshot.Annotations))
-	for _, entry := range snapshot.Annotations {
-		value, mapErr := entryMap(entry)
-		if mapErr != nil {
-			historyError(w, mapErr)
-			return
+		annotationMaps := make([]map[string]any, 0, len(snapshot.Annotations))
+		for _, entry := range snapshot.Annotations {
+			value, mapErr := entryMap(entry)
+			if mapErr != nil {
+				historyError(w, mapErr)
+				return
+			}
+			redactContext(value, includeContext)
+			annotationMaps = append(annotationMaps, value)
 		}
-		redactContext(value, includeContext)
-		annotationMaps = append(annotationMaps, value)
+		turns, err = h.projector.ProjectHistory(r.Context(), entryMaps, annotationMaps, snapshot.ActiveBranch, includeContext)
 	}
-	turns, err := h.projector.ProjectHistory(r.Context(), entryMaps, annotationMaps, snapshot.ActiveBranch, includeContext)
 	if err != nil {
 		historyError(w, err)
 		return
@@ -805,7 +979,7 @@ type SessionTurnsPage struct {
 }
 
 func (h *HistoryHandler) load(w http.ResponseWriter, r *http.Request) (HistorySnapshot, bool) {
-	return h.loadWithLegacy(w, r, false)
+	return h.loadWithLegacy(w, r, false, false)
 }
 
 // loadAllowLegacy mirrors the Python endpoint split: /messages requires a
@@ -813,16 +987,30 @@ func (h *HistoryHandler) load(w http.ResponseWriter, r *http.Request) (HistorySn
 // read-only history/turns/turn-commands paths can represent an indexed legacy
 // session as an empty store (their Python history_store access does the same).
 func (h *HistoryHandler) loadAllowLegacy(w http.ResponseWriter, r *http.Request) (HistorySnapshot, bool) {
-	return h.loadWithLegacy(w, r, true)
+	return h.loadWithLegacy(w, r, true, false)
 }
 
-func (h *HistoryHandler) loadWithLegacy(w http.ResponseWriter, r *http.Request, allowLegacy bool) (HistorySnapshot, bool) {
+func (h *HistoryHandler) loadAllowLegacyWithChildren(w http.ResponseWriter, r *http.Request) (HistorySnapshot, bool) {
+	return h.loadWithLegacy(w, r, true, true)
+}
+
+func (h *HistoryHandler) loadWithLegacy(w http.ResponseWriter, r *http.Request, allowLegacy, includeSubagents bool) (HistorySnapshot, bool) {
 	sessionID := sessionIDFromRequest(r)
 	if sessionID == "" {
 		writeHistoryJSON(w, http.StatusBadRequest, map[string]string{"detail": "invalid session id"})
 		return HistorySnapshot{}, false
 	}
-	snapshot, err := h.loader.Load(r.Context(), sessionID)
+	var snapshot HistorySnapshot
+	var err error
+	if !includeSubagents {
+		if rootLoader, ok := h.loader.(RootHistoryLoader); ok {
+			snapshot, err = rootLoader.LoadRoot(r.Context(), sessionID)
+		} else {
+			snapshot, err = h.loader.Load(r.Context(), sessionID)
+		}
+	} else {
+		snapshot, err = h.loader.Load(r.Context(), sessionID)
+	}
 	if err != nil {
 		if allowLegacy && errors.Is(err, sessions.ErrLegacySessionLayout) {
 			return HistorySnapshot{Subagents: map[string][]sessions.Entry{}, Branches: []string{}}, true

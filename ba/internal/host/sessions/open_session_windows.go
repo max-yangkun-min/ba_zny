@@ -181,6 +181,10 @@ func (d *windowsStableDirectory) listSubagents() ([]string, error) {
 // walk. Every directory handle remains open until parsing is complete, and
 // each path-based re-open is checked against the original handle identity.
 func readHistoryAt(workspace, sessionID string) (History, error) {
+	return readHistoryAtWithOptions(workspace, sessionID, true)
+}
+
+func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool) (History, error) {
 	if err := rejectWindowsSymlinkComponents(workspace, sessionID); err != nil {
 		return History{}, err
 	}
@@ -229,7 +233,7 @@ func readHistoryAt(workspace, sessionID string) (History, error) {
 	}
 	defer historyDir.close()
 
-	return readHistoryWithOpeners(historyDir.openFile, historyDir.listSubagents)
+	return readHistoryWithOpenersWithOptions(historyDir.openFile, historyDir.listSubagents, includeSubagents)
 }
 
 func requireWindowsDirectory(root, relative string) error {

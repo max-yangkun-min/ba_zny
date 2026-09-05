@@ -19,6 +19,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/config"
 	"github.com/blade-hq/blade-agent/ba/internal/db"
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
@@ -28,6 +29,9 @@ type notFound struct {
 
 // routes is the single source of truth for Go-owned paths. Each migration adds
 // a route here and gets both dispatch and nginx configuration from this list.
+// Dynamic segments use the {name} spelling understood by routeMatch. The
+// history slice intentionally owns GET only: writes and unrelated methods stay
+// on Python during the incremental cut-over.
 type route struct {
 	path    string // Go ServeMux-style path; segments in braces are variables.
 	methods []string
@@ -38,6 +42,9 @@ var routes = []route{
 	{path: "/api/sessions/extra_info/by_task/{task_id}", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/upset_extra_info", methods: []string{http.MethodPost}},
 	{path: "/api/sessions/{session_id}/extra_info", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/messages", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/turns", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/history", methods: []string{http.MethodGet}},
 }
 
 func routeMatch(pattern, path string) (map[string]string, bool) {
@@ -186,7 +193,6 @@ func Run(args []string) error {
 	if pythonPort == "" {
 		pythonPort = "18020"
 	}
-
 	// In local development the fallback may point at a non-default Python
 	// address.  Authentication must be delegated to that same upstream;
 	// otherwise a request can be proxied to one process while its identity is
@@ -203,10 +209,40 @@ func Run(args []string) error {
 	if strings.HasPrefix(configuration.DatabaseURL, "postgres") {
 		driver = sessions.PostgreSQL
 	}
+	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
+	sessionReader := sessions.NewReader(database, driver)
+	versionResolver, err := newSessionVersionPathResolver(sessionReader, configuration.Workspace)
+	if err != nil {
+		return fmt.Errorf("configure history version resolver: %w", err)
+	}
+	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		return projections.NewBuilder(projections.BuilderOptions{
+			DisplayNameResolver: projections.DefaultToolDisplayName,
+		})
+	})
+	if err != nil {
+		return fmt.Errorf("configure history projection: %w", err)
+	}
+	historyHandler, err := NewHistoryHandler(
+		NewFileHistoryLoader(configuration.Workspace).
+			WithVersionPathResolver(versionResolver.Resolve).
+			WithSessionIndex(sessionReader),
+		projector,
+	)
+	if err != nil {
+		return fmt.Errorf("configure history handler: %w", err)
+	}
+	historyHandler.WithReadableSessionAuth(authClient, database)
 	for i := range routes {
 		switch routes[i].path {
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:
-			routes[i].handler = NewSessionExtraInfoHandler(database, driver, authClient)
+			routes[i].handler = extraInfoHandler
+		case "/api/sessions/{session_id}/messages":
+			routes[i].handler = historyHandler.MessagesHandler()
+		case "/api/sessions/{session_id}/turns":
+			routes[i].handler = historyHandler.TurnsHandler()
+		case "/api/sessions/{session_id}/history":
+			routes[i].handler = historyHandler.HistoryHandler()
 		}
 	}
 	srv := &http.Server{Addr: *listen, Handler: router(fallback), ReadHeaderTimeout: 10 * time.Second}
