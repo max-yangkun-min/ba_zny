@@ -17,6 +17,7 @@ RUNTIME_NGINX_TEMPLATE = REPO_ROOT / "docker" / "runtime" / "nginx.conf.template
 RUNTIME_PROXY_CONFIG = REPO_ROOT / "docker" / "runtime" / "blade-agent-proxy.conf"
 RUNTIME_ENTRYPOINT = REPO_ROOT / "docker" / "runtime" / "entrypoint.sh"
 RUNTIME_HEALTHCHECK = REPO_ROOT / "docker" / "runtime" / "healthcheck.sh"
+START_SERVER = REPO_ROOT / "start_server.sh"
 CLUSTER_COMPOSE = (
     REPO_ROOT / "cluster_mode" / "examples" / "docker-compose.cluster.yaml"
 )
@@ -152,6 +153,28 @@ def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:
     assert "BLADE_AGENT_HEALTHCHECK_URL: http://127.0.0.1:80/api/health" in mess_compose
 
 
+def test_cluster_python_workers_keep_extra_info_fallback() -> None:
+    """Cluster workers still run Python while the standard image uses Go."""
+    compose = CLUSTER_COMPOSE.read_text(encoding="utf-8")
+    route_source = (
+        REPO_ROOT
+        / "server"
+        / "src"
+        / "blade_agent"
+        / "server"
+        / "routes"
+        / "session_extra_info.py"
+    ).read_text(encoding="utf-8")
+    app_source = (
+        REPO_ROOT / "server" / "src" / "blade_agent" / "server" / "app.py"
+    ).read_text(encoding="utf-8")
+
+    assert 'command: ["uvicorn", "blade_agent.server.app:create_app"' in compose
+    assert "session_extra_info" in route_source
+    assert "session_extra_info," in app_source
+    assert "app.include_router(session_extra_info.router)" in app_source
+
+
 def _write_executable(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
@@ -247,6 +270,73 @@ def _wait_for_files(paths: list[Path], timeout: float = 3.0) -> None:
         time.sleep(0.02)
     missing = [str(path) for path in paths if not path.exists()]
     raise AssertionError(f"timed out waiting for files: {missing}")
+
+
+_START_SERVER_SIGNAL_CASES = [
+    (signal.SIGTERM, 143),
+    (signal.SIGINT, 130),
+]
+if (sighup := getattr(signal, "SIGHUP", None)) is not None:
+    _START_SERVER_SIGNAL_CASES.append((sighup, 129))
+
+
+@pytest.mark.process
+@pytest.mark.parametrize(
+    ("shutdown_signal", "expected_status"), _START_SERVER_SIGNAL_CASES
+)
+def test_start_server_forwards_signal_to_wrapper_descendants(
+    tmp_path: Path, shutdown_signal: signal.Signals, expected_status: int
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    _write_executable(bin_dir / "make", "#!/usr/bin/env bash\nexit 0\n")
+    wrapper = """#!/usr/bin/env bash
+name=$(basename "$0")
+(
+    trap 'echo term >"$FAKE_STATE/$name.child.term"; exit 0' TERM INT QUIT
+    echo "$BASHPID" >"$FAKE_STATE/$name.child.pid"
+    echo ready >"$FAKE_STATE/$name.child.ready"
+    while :; do sleep 0.05; done
+) &
+child=$!
+echo "$BASHPID" >"$FAKE_STATE/$name.wrapper.pid"
+wait "$child"
+"""
+    _write_executable(bin_dir / "uv", wrapper)
+    _write_executable(bin_dir / "go", wrapper)
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{bin_dir}:{env['PATH']}",
+            "FAKE_STATE": str(state_dir),
+            "BLADE_AGENT_PORT": "18080",
+            "BLADE_AGENT_INTERNAL_PORT": "18081",
+        }
+    )
+    process = subprocess.Popen(
+        [str(START_SERVER)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_files(
+            [state_dir / "uv.child.ready", state_dir / "go.child.ready"]
+        )
+        process.send_signal(shutdown_signal)
+        process.communicate(timeout=5)
+        _wait_for_files(
+            [state_dir / "uv.child.term", state_dir / "go.child.term"]
+        )
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate(timeout=1)
+
+    assert process.returncode == expected_status
 
 
 @pytest.mark.process

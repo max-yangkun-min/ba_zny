@@ -3,7 +3,9 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -138,5 +140,114 @@ func TestGetExtraInfoPreservesLargeIntegers(t *testing.T) {
 	}
 	if got, want := string(x.Extra), `{"counter":9007199254740993}`; got != want {
 		t.Fatalf("extra=%s want=%s", got, want)
+	}
+}
+
+func TestUpsertExtraInfoReplacesTaskIndexAtomically(t *testing.T) {
+	db := fixture(t)
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE session_extra_info (session_id TEXT PRIMARY KEY,extra_json TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL); CREATE TABLE session_extra_task_index (task_id TEXT NOT NULL,session_id TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(task_id,session_id))`); err != nil {
+		t.Fatal(err)
+	}
+	r := NewReader(db, SQLite)
+	ctx := context.Background()
+	first, err := r.UpsertExtraInfo(ctx, "s1", json.RawMessage(`{"counter":9007199254740993,"tasks":[{"task_id":" old "},{"task_id":42}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(first.Extra), `{"counter":9007199254740993,"tasks":[{"task_id":" old "},{"task_id":42}]}`; got != want {
+		t.Fatalf("extra=%s want=%s", got, want)
+	}
+	rows, err := r.FindExtraInfoByTaskID(ctx, "old")
+	if err != nil || len(rows) != 1 || rows[0].SessionID != "s1" {
+		t.Fatalf("old task rows=%v err=%v", rows, err)
+	}
+	rows, err = r.FindExtraInfoByTaskID(ctx, "42")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("numeric task rows=%v err=%v", rows, err)
+	}
+	second, err := r.UpsertExtraInfo(ctx, "s1", json.RawMessage(`{"tasks":[{"task_id":"new"},{"task_id":"new"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.CreatedAt.Equal(first.CreatedAt) || second.UpdatedAt.Before(first.UpdatedAt) {
+		t.Fatalf("timestamps first=%v second=%v", first, second)
+	}
+	if rows, _ := r.FindExtraInfoByTaskID(ctx, "old"); len(rows) != 0 {
+		t.Fatalf("stale task index retained: %v", rows)
+	}
+	rows, err = r.FindExtraInfoByTaskID(ctx, "new")
+	if err != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0].Extra, second.Extra) {
+		t.Fatalf("new task rows=%v err=%v", rows, err)
+	}
+}
+
+func TestUpsertExtraInfoRejectsNonObject(t *testing.T) {
+	db := fixture(t)
+	defer db.Close()
+	for _, raw := range []string{"null", "[]", `{"extra":null}`} {
+		if _, err := NewReader(db, SQLite).UpsertExtraInfo(context.Background(), "s1", json.RawMessage(raw)); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}
+
+func TestExtractTaskIDsMatchesPythonFalseyValues(t *testing.T) {
+	value, err := decodeJSONObject([]byte(`{
+		"false": {"task_id": false},
+		"zero": {"task_id": 0},
+		"zero_float": {"task_id": 0.0},
+		"empty": {"task_id": ""},
+		"nil": {"task_id": null},
+		"true": {"task_id": true},
+		"one": {"task_id": 1},
+		"nested": {"items": [{"task_id": "  x  "}]}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := extractTaskIDs(value)
+	want := []string{"1", "True", "x"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("extractTaskIDs=%v want=%v", got, want)
+	}
+}
+
+func TestPythonNumberStringMatchesFloatSpelling(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "1e15", want: "1000000000000000.0"},
+		{input: "1e16", want: "1e+16"},
+		{input: "1e-5", want: "1e-05"},
+		{input: "1e-4", want: "0.0001"},
+		{input: "1.0", want: "1.0"},
+		{input: "-0.0", want: "-0.0"},
+		{input: "1e-400", want: "0.0"},
+		{input: "1e4000", want: "inf"},
+	}
+	for _, test := range tests {
+		t.Run(test.input, func(t *testing.T) {
+			got := pythonNumberString(json.Number(test.input))
+			if got != test.want {
+				t.Fatalf("pythonNumberString(%q)=%q want %q", test.input, got, test.want)
+			}
+		})
+	}
+}
+
+func TestGetExtraInfoTreatsNonObjectJSONAsEmptyObject(t *testing.T) {
+	db := fixture(t)
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE session_extra_info (session_id TEXT PRIMARY KEY,extra_json TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL); INSERT INTO session_extra_info VALUES ('s1','[1,2]','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	info, err := NewReader(db, SQLite).GetExtraInfo(context.Background(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info == nil || string(info.Extra) != `{}` {
+		t.Fatalf("info=%+v", info)
 	}
 }

@@ -7,8 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Driver string
@@ -376,17 +381,388 @@ func (r *Reader) GetExtraInfo(ctx context.Context, id string) (*ExtraInfo, error
 	if err != nil {
 		return nil, err
 	}
-	value, decodeErr := decodeJSONPreservingNumbers([]byte(raw))
+	value, decodeErr := decodeJSONObject([]byte(raw))
 	if decodeErr != nil {
 		value = map[string]any{}
 	}
-	x.Extra, _ = json.Marshal(value)
+	x.Extra, _ = marshalJSON(value)
 	x.CreatedAt, err = parseTime(created)
 	if err != nil {
 		return nil, err
 	}
 	x.UpdatedAt, err = parseTime(updated)
 	return &x, err
+}
+
+// UpsertExtraInfo replaces the complete extra object and rebuilds the task
+// lookup rows in the same transaction.  This mirrors SessionIndex's Python
+// semantics: created_at is retained on update, updated_at advances, and task
+// references from the previous value are removed before inserting the new set.
+func (r *Reader) UpsertExtraInfo(ctx context.Context, id string, extra json.RawMessage) (*ExtraInfo, error) {
+	value, err := decodeJSONObject(extra)
+	if err != nil {
+		return nil, err
+	}
+	canonical, err := marshalJSON(value)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	nowText := pythonISOTime(now)
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var createdText string
+	err = tx.QueryRowContext(ctx,
+		`SELECT created_at FROM session_extra_info WHERE session_id=`+r.bind(1), id,
+	).Scan(&createdText)
+	if errors.Is(err, sql.ErrNoRows) {
+		createdText = nowText
+	} else if err != nil {
+		return nil, err
+	}
+	upsert := `INSERT INTO session_extra_info (session_id,extra_json,created_at,updated_at) VALUES (` +
+		r.bind(1) + `,` + r.bind(2) + `,` + r.bind(3) + `,` + r.bind(4) +
+		`) ON CONFLICT (session_id) DO UPDATE SET extra_json=excluded.extra_json, updated_at=excluded.updated_at`
+	if _, err = tx.ExecContext(ctx, upsert, id, string(canonical), createdText, nowText); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`DELETE FROM session_extra_task_index WHERE session_id=`+r.bind(1), id,
+	); err != nil {
+		return nil, err
+	}
+	for _, taskID := range extractTaskIDs(value) {
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO session_extra_task_index (task_id,session_id,created_at,updated_at) VALUES (`+
+				r.bind(1)+`,`+r.bind(2)+`,`+r.bind(3)+`,`+r.bind(4)+`)`,
+			taskID, id, nowText, nowText,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	created, err := parseTime(createdText)
+	if err != nil {
+		return nil, err
+	}
+	return &ExtraInfo{SessionID: id, Extra: canonical, CreatedAt: created, UpdatedAt: now}, nil
+}
+
+// FindExtraInfoByTaskID returns rows in the same newest-first order as the
+// Python task index query.  Filtering by task_id is exact; callers perform the
+// session visibility check before serializing a result.
+func (r *Reader) FindExtraInfoByTaskID(ctx context.Context, taskID string) ([]ExtraInfo, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT i.session_id,i.extra_json,i.created_at,i.updated_at
+		 FROM session_extra_task_index x
+		 JOIN session_extra_info i ON i.session_id=x.session_id
+		 WHERE x.task_id=`+r.bind(1)+` ORDER BY x.updated_at DESC`, taskID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []ExtraInfo
+	for rows.Next() {
+		var item ExtraInfo
+		var raw, createdText, updatedText string
+		if err := rows.Scan(&item.SessionID, &raw, &createdText, &updatedText); err != nil {
+			return nil, err
+		}
+		value, decodeErr := decodeJSONObject([]byte(raw))
+		// The Python index skips a stale/malformed row whose stored JSON is not
+		// an object, even when its task-index row still exists.
+		if decodeErr != nil {
+			continue
+		}
+		item.Extra, err = marshalJSON(value)
+		if err != nil {
+			return nil, err
+		}
+		item.CreatedAt, err = parseTime(createdText)
+		if err != nil {
+			return nil, err
+		}
+		item.UpdatedAt, err = parseTime(updatedText)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func decodeJSONObject(raw []byte) (map[string]any, error) {
+	if !utf8.Valid(raw) {
+		return nil, errors.New("invalid JSON UTF-8")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("extra must contain one JSON object")
+		}
+		return nil, err
+	}
+	object, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("extra must be a JSON object")
+	}
+	return object, nil
+}
+
+func marshalJSON(value any) ([]byte, error) {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte{'\n'}), nil
+}
+
+func pythonISOTime(value time.Time) string {
+	// datetime.isoformat() uses timespec="auto": it omits the fractional
+	// component when microseconds are zero and otherwise emits six digits.
+	format := "2006-01-02T15:04:05-07:00"
+	if value.Nanosecond()/1000 != 0 {
+		format = "2006-01-02T15:04:05.000000-07:00"
+	}
+	return value.Format(format)
+}
+
+func extractTaskIDs(value any) []string {
+	seen := make(map[string]struct{})
+	var visit func(any)
+	visit = func(item any) {
+		switch x := item.(type) {
+		case map[string]any:
+			for key, child := range x {
+				if key == "task_id" {
+					if text := taskIDString(child); text != "" {
+						seen[text] = struct{}{}
+					}
+				}
+				visit(child)
+			}
+		case []any:
+			for _, child := range x {
+				visit(child)
+			}
+		}
+	}
+	visit(value)
+	result := make([]string, 0, len(seen))
+	for id := range seen {
+		result = append(result, id)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func taskIDString(value any) string {
+	// Keep the same two operations as Python's
+	// ``str(item or "").strip()``.  In particular, False, zero and empty
+	// containers do not create an index row, while True is rendered as
+	// ``True`` (not Go's ``true``).
+	if !pythonTruthy(value) {
+		return ""
+	}
+	var text string
+	switch x := value.(type) {
+	case string:
+		text = x
+	case bool:
+		text = strconv.FormatBool(x)
+		if x {
+			text = "True"
+		}
+	case json.Number:
+		text = pythonNumberString(x)
+	default:
+		text = pythonRepr(x)
+	}
+	return strings.TrimSpace(text)
+}
+
+func pythonRepr(value any) string {
+	switch x := value.(type) {
+	case nil:
+		return "None"
+	case bool:
+		if x {
+			return "True"
+		}
+		return "False"
+	case string:
+		return pythonStringRepr(x)
+	case json.Number:
+		return pythonNumberString(x)
+	case []any:
+		parts := make([]string, len(x))
+		for i, item := range x {
+			parts[i] = pythonRepr(item)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for key := range x {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		parts := make([]string, len(keys))
+		for i, key := range keys {
+			parts[i] = pythonStringRepr(key) + ": " + pythonRepr(x[key])
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+func pythonStringRepr(value string) string {
+	// JSON strings are Unicode; Python's repr() keeps printable Unicode and
+	// escapes quotes, backslashes and control characters.  A single-quoted
+	// representation is sufficient for task-id stringification and matches
+	// Python for the common values emitted by the session metadata.
+	var b strings.Builder
+	b.WriteByte('\'')
+	for _, r := range value {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '\'':
+			b.WriteString(`\'`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 {
+				fmt.Fprintf(&b, `\x%02x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
+func pythonTruthy(value any) bool {
+	switch x := value.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case json.Number:
+		f, err := strconv.ParseFloat(x.String(), 64)
+		if err == nil {
+			return f != 0 && !math.IsNaN(f)
+		}
+		// ParseFloat cannot represent very large integers, but they are still
+		// truthy in Python.  A lexical zero check handles those values without
+		// sacrificing arbitrary-precision integer preservation.
+		text := strings.TrimSpace(x.String())
+		text = strings.TrimPrefix(text, "+")
+		text = strings.TrimPrefix(text, "-")
+		text = strings.TrimLeft(text, "0")
+		text = strings.ReplaceAll(text, ".", "")
+		text = strings.ReplaceAll(text, "e", "")
+		text = strings.ReplaceAll(text, "E", "")
+		text = strings.TrimLeft(text, "0")
+		return text != ""
+	case []any:
+		return len(x) != 0
+	case map[string]any:
+		return len(x) != 0
+	default:
+		return true
+	}
+}
+
+func pythonNumberString(value json.Number) string {
+	text := value.String()
+	// JSON integers are decoded as Python ints, so retain their exact decimal
+	// spelling. Decimal/exponent forms are Python floats. Go's default `g`
+	// formatting switches to scientific notation at 1e15, while Python keeps
+	// fixed notation through (but not including) 1e16; use Python's formatting
+	// thresholds explicitly.
+	if !strings.ContainsAny(text, ".eE") {
+		return text
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if math.IsInf(f, 1) {
+		return "inf"
+	}
+	if math.IsInf(f, -1) {
+		return "-inf"
+	}
+	if err != nil {
+		if f == 0 {
+			// Underflow keeps the sign of the Python float and renders with a
+			// fractional zero (for example, json.loads("1e-400") -> 0.0).
+			return strconv.FormatFloat(f, 'f', 1, 64)
+		}
+		// ParseFloat reports range errors together with the correctly signed
+		// infinity above. Any other malformed value cannot come from the JSON
+		// decoder, but retaining the lexical value is safer than panicking.
+		return text
+	}
+	if f == 0 {
+		// Python's float spelling retains the sign and always includes .0.
+		return strconv.FormatFloat(f, 'f', 1, 64)
+	}
+	abs := math.Abs(f)
+	if abs >= 1e-4 && abs < 1e16 {
+		result := strconv.FormatFloat(f, 'f', -1, 64)
+		if !strings.Contains(result, ".") {
+			result += ".0"
+		}
+		return result
+	}
+	result := strconv.FormatFloat(f, 'e', -1, 64)
+	return normalizePythonExponent(result)
+}
+
+func normalizePythonExponent(value string) string {
+	index := strings.IndexByte(value, 'e')
+	if index < 0 {
+		return value
+	}
+	mantissa, exponent := value[:index], value[index+1:]
+	sign := ""
+	if strings.HasPrefix(exponent, "+") || strings.HasPrefix(exponent, "-") {
+		sign, exponent = exponent[:1], exponent[1:]
+	}
+	exponent = strings.TrimLeft(exponent, "0")
+	if exponent == "" {
+		exponent = "0"
+	}
+	// Python uses a two-digit exponent for values below 1e-4, while Go's
+	// formatter already emits that spelling. Preserve it where needed and
+	// otherwise remove only the redundant padding (e.g. e+016 -> e+16).
+	if sign == "-" && len(exponent) == 1 {
+		exponent = "0" + exponent
+	}
+	return mantissa + "e" + sign + exponent
 }
 
 func nullPtr(v sql.NullString) *string {

@@ -90,9 +90,10 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 只列不显然的部分。常规命令（`uv sync`、`pnpm dev`、`ruff check`、`pnpm lint`）按标准用法即可，工具配置查配置文件。
 
 ```bash
-# Server 必须用 uv run 启动，直接 uvicorn 会用系统 Python 导致依赖缺失
-# 禁止 --reload：后端会写 workspace/ 会话文件，reload 监听到写入就重启，导致 WebSocket 断开
-uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
+# 本地后端必须通过启动脚本：它会在 8020 运行 Go 网关，并把尚未迁移的
+# 路由转发到 18020 的 uvicorn。直接在 8020 起 uvicorn 会绕过已切流接口。
+# 脚本禁止 --reload：后端会写 workspace/ 会话文件，reload 会断开 WebSocket
+./start_server.sh
 
 # 清理 8020 端口：先看清进程再精确杀
 #   `lsof -ti tcp:8020 | xargs kill` 会杀掉前端 dev server

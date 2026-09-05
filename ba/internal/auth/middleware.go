@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -27,6 +28,40 @@ func UserIDFromContext(ctx context.Context) (string, bool) {
 func SessionOwnerFromContext(ctx context.Context) (string, bool) {
 	v, ok := ctx.Value(sessionOwnerKey).(string)
 	return v, ok
+}
+
+// RequireAuthenticated validates the request and stores the resulting user id
+// in the request context. It is used for collection endpoints that do not have
+// a session id in their path (for example, lookup by task id).
+func RequireAuthenticated(client *Client, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		applyCORS(w, r)
+		userID, err := client.UserID(r.Context(), r)
+		if err != nil {
+			status := http.StatusUnauthorized
+			var upstreamErr *UpstreamError
+			if errors.As(err, &upstreamErr) {
+				status = upstreamErr.Status
+				for key, values := range upstreamErr.Header {
+					switch http.CanonicalHeaderKey(key) {
+					case "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods":
+						w.Header().Set(key, strings.Join(values, ", "))
+					case "Set-Cookie", "Vary":
+						for _, value := range values {
+							w.Header().Add(key, value)
+						}
+					}
+				}
+			}
+			message := http.StatusText(status)
+			if upstreamErr != nil && upstreamErr.Detail != "" {
+				message = upstreamErr.Detail
+			}
+			writeAuthError(w, status, message)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userIDKey, userID)))
+	})
 }
 
 func RequireReadableSession(client *Client, database *sql.DB, next http.Handler) http.Handler {
@@ -74,7 +109,7 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 			if upstreamErr != nil && upstreamErr.Detail != "" {
 				message = upstreamErr.Detail
 			}
-			http.Error(w, message, status)
+			writeAuthError(w, status, message)
 			return
 		}
 		// Authorize the same canonical path segment that route handlers load.
@@ -87,11 +122,11 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 		var shared bool
 		err = database.QueryRowContext(r.Context(), `SELECT user_id, shared FROM sessions WHERE id = $1`, sessionID).Scan(&owner, &shared)
 		if err == sql.ErrNoRows {
-			http.Error(w, "Not Found", http.StatusNotFound)
+			writeAuthError(w, http.StatusNotFound, "Not Found")
 			return
 		}
 		if err != nil {
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			writeAuthError(w, http.StatusInternalServerError, "Internal Server Error")
 			return
 		}
 		allowed := owner.Valid && owner.String == userID
@@ -104,14 +139,14 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 				var member int
 				err = database.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM agent_board_project_member m JOIN agent_board_session s ON s.project_id = m.project_id WHERE s.session_id = $1 AND m.user_id = $2`, sessionID, userID).Scan(&member)
 				if err != nil {
-					http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+					writeAuthError(w, http.StatusInternalServerError, "Internal Server Error")
 					return
 				}
 				allowed = member > 0
 			}
 		}
 		if !allowed {
-			http.Error(w, "Access denied", http.StatusForbidden)
+			writeAuthError(w, http.StatusForbidden, "Access denied")
 			return
 		}
 		requestContext := context.WithValue(r.Context(), userIDKey, userID)
@@ -146,6 +181,19 @@ func sessionIDForRequest(r *http.Request) string {
 		return id
 	}
 	return r.URL.Query().Get("session_id")
+}
+
+// writeAuthError preserves FastAPI's JSON error envelope.  A number of
+// clients (including the browser extension) decode authentication failures as
+// JSON and use the detail to decide whether to refresh credentials.
+func writeAuthError(w http.ResponseWriter, status int, detail string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(struct {
+		Detail string `json:"detail"`
+	}{Detail: detail})
 }
 
 // applyCORS mirrors the Python CORSMiddleware contract for every Go-owned response,

@@ -1002,6 +1002,8 @@ def create_app(
     app.include_router(session_assets.router)
     app.include_router(session_browser.router)
     app.include_router(session_app_mirror.router)
+    # Legacy cluster workers still run Python directly.  The standard runtime
+    # nginx routes these paths to Go before reaching this fallback.
     app.include_router(session_extra_info.router)
     app.include_router(resources.router)
     app.include_router(session_port_proxy.router)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -184,8 +183,26 @@ func TestRequireSessionForwardsCookieClearingHeader(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/?session_id=s1", nil)
 	RequireReadableSession(client, database, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})).ServeHTTP(w, r)
-	if w.Code != http.StatusUnauthorized || len(w.Header().Values("Access-Control-Allow-Origin")) != 1 || w.Header().Get("Set-Cookie") != "session=; Max-Age=0" || w.Header().Get("Access-Control-Allow-Origin") != "https://app.example" || !strings.Contains(w.Body.String(), "expired") {
+	if w.Code != http.StatusUnauthorized || len(w.Header().Values("Access-Control-Allow-Origin")) != 1 || w.Header().Get("Set-Cookie") != "session=; Max-Age=0" || w.Header().Get("Access-Control-Allow-Origin") != "https://app.example" || w.Header().Get("Content-Type") != "application/json" || w.Body.String() != "{\"detail\":\"expired\"}\n" {
 		t.Fatalf("status=%d cookie=%q cors=%q body=%q", w.Code, w.Header().Get("Set-Cookie"), w.Header().Get("Access-Control-Allow-Origin"), w.Body.String())
+	}
+}
+
+func TestRequireAuthenticatedReturnsJSONAuthError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail":"license invalid"}`))
+	}))
+	defer srv.Close()
+	client, _ := NewClient(srv.URL, srv.Client(), 0)
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	response := httptest.NewRecorder()
+	RequireAuthenticated(client, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("authenticated handler called")
+	})).ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden || response.Header().Get("Content-Type") != "application/json" || response.Body.String() != "{\"detail\":\"license invalid\"}\n" {
+		t.Fatalf("status=%d content-type=%q body=%q", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
 }
 

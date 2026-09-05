@@ -23,6 +23,7 @@ UV workspace monorepo，3 个 Python 包通过 namespace package `blade_agent` �
 - Python >= 3.12
 - [UV](https://docs.astral.sh/uv/) (Python 包管理)
 - Node.js >= 20 + pnpm (前端)
+- Go >= 1.23（启动脚本会编译 CLI 并启动 Go 网关）
 
 ## 快速开始
 
@@ -34,8 +35,8 @@ uv sync
 cp .env.example .env
 # 编辑 .env，至少填写 API_KEY 和 BASE_URL
 
-# 3. 启动后端 (FastAPI + Socket.IO, port 8020)
-uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
+# 3. 启动后端（Go 网关 :8020 + Python 兜底 :18020）
+./start_server.sh
 
 # 4. 启动 Web 前端 (Vite, port 5927, 自动代理后端)
 cd web && pnpm install && pnpm dev
@@ -55,8 +56,8 @@ pnpm --dir web run examples:dev    # 启动 React SDK 集成示例 (port 5930)
 需要同时运行后端和前端：
 
 ```bash
-# 后端 (port 8020)
-uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
+# 后端（Go 网关 :8020 + Python 兜底 :18020）
+./start_server.sh
 
 # 前端 (port 5927，自动代理 /api 和 /socket.io 到后端)
 cd web && pnpm install && pnpm dev
