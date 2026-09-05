@@ -61,28 +61,30 @@ export function UnifiedShell({
   const canHoverPeek = sidebarMode === "rail" && !isCompactScreen
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   const collapsedSidebarSize = isCompactScreen ? 4 : (68 / viewportWidth) * 100
-  // minSize 是百分比，14% 在宽屏上够用，但窗口本身很窄时（比如开着 DevTools
-  // 分屏）14% 换算出的像素可能不够放下"新建对话"这类导航项的图标+文字+
-  // 徽标，逐字挤裂比整行截断还难看（见 UnifiedSidebar 的 @container 截断）。
-  // 换算成"至少 220px"的百分比，宽屏时 14% 本来就比这个宽，取两者较大值。
-  const desktopSidebarMinSize = Math.max(14, (220 / viewportWidth) * 100)
+  // minSize 是百分比，窗口本身很窄时（比如开着 DevTools 分屏）原来固定的 14%
+  // 换算出的像素可能不够放下"新建对话"这类导航项的图标+文字+徽标，逐字挤裂
+  // 比整行截断还难看（见 UnifiedSidebar 的 @container 截断）。换算成"至少
+  // 220px"对应的百分比——注意这里不能再叠一个"至少 14%"的地板：220px 的
+  // 意图就是"至少这么多像素"，宽屏上 220px 换算出的百分比本来就会小于
+  // 14%，硬叠一个 14% 地板会在超宽屏上把 min 顶到比下面 420px 的 max 还大。
+  const desktopSidebarMinSize = (220 / viewportWidth) * 100
   // 展开态的默认宽度和拖拽上限本来是纯百分比（18% / 34%）——在很宽的显示器上
   // 18% 能换算出五六百像素，比实际需要的宽得多，反而不像素级最小值那样"刚好
   // 够放下文字"。default 换算成"280px 对应的百分比"；max 在窄屏上保留原来
   // 34% 的比例上限（不吃掉太多窄屏空间），宽屏上换算成"最多 420px"，两者取
-  // 更小值——宽屏不会再被拖到/落到一个夸张的绝对宽度。
+  // 更小值——宽屏不会再被拖到/落到一个夸张的绝对宽度。这个 max 是唯一authoritative
+  // 的宽屏上限，下面处理 min>max 交叉时不能反过来拿它兜底，否则 420px 这个
+  // 上限本身就被架空了。
   const sidebarDefaultFallback = (280 / viewportWidth) * 100
   const desktopSidebarMaxSize = Math.min(34, (420 / viewportWidth) * 100)
-  // 两条公式各自在极端视口下会算出 min > max 的无解区间：桌面公式本身在
-  // 小于 ~650px 的窄视口上（min 的 220px 基准超过 max 的 420px 基准折半点）
-  // 会交叉；isCompactScreen 又是 useMediaQuery 的异步结果，移动端首帧渲染
-  // 时它还没变成 true，会先落进桌面这两条公式里。用 Math.max 兜底 max，
-  // 保证任何视口宽度、任何时序下这对约束都不会无解——Panel 拿到无解区间
-  // 会报 constraint 警告，还可能在断点纠正前先画出一版错误宽度。
-  const sidebarMinSize = isCompactScreen ? 72 : desktopSidebarMinSize
-  const sidebarMaxSize = isCompactScreen
-    ? 90
-    : Math.max(desktopSidebarMinSize, desktopSidebarMaxSize)
+  // 极窄视口（比如移动端 useMediaQuery 还没把 isCompactScreen 更新成 true 之前
+  // 的首帧渲染，落进了桌面这两条公式）会出现 min > max 的无解区间——用
+  // Math.min 兜底压低 min，让它退让给 max，而不是反过来抬高 max：既避免了
+  // 无解区间，又不会在宽屏场景下悄悄把 420px 上限抬没。
+  const sidebarMinSize = isCompactScreen
+    ? 72
+    : Math.min(desktopSidebarMinSize, desktopSidebarMaxSize)
+  const sidebarMaxSize = isCompactScreen ? 90 : desktopSidebarMaxSize
   // Panel 的 defaultSize 只在挂载那一刻生效，之后改这个 prop 不会重新触发布局——
   // 所以只需要挂载时那一次的 sidebarMode，不需要跟着后续变化更新。用它算出
   // 挂载时该用哪个初始宽度，让首帧直接落在正确状态，不需要再靠下面的同步
@@ -194,7 +196,7 @@ export function UnifiedShell({
   // 丢掉。expand(size) 的参数其实就是给这种情况准备的兜底目标尺寸，之前一直
   // 没传，等于放着不用；这里统一传 desktopSidebarExpandedSize，三处 expand()
   // 调用都要传，不能只补一处。
-  const expandToPersistedSize = desktopSidebarExpandedSize ?? 18
+  const expandToPersistedSize = desktopSidebarExpandedSize ?? sidebarDefaultFallback
 
   const toggleSidebar = useCallback(() => {
     const panel = sidebarRef.current

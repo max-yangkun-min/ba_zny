@@ -1060,9 +1060,13 @@ export function MessageList({
       // 用户发言被服务端确认/替换的时机跟"回复是不是还在生成"是两条独立的时间线——
       // 之前只看前者，回复其实还在流式往下写的时候就把顶置释放掉了：spacer 被
       // 一下子清零，use-stick-to-bottom 发现自己"在底部"，对接下来还在涌入的
-      // 内容直接跟着往下弹，就是"顶到最上面又弹下去"这个 bug。回复没生成完之前
-      // 不释放，交给下面这条依赖 sessionIsStreaming 的分支在真正生成完之后再放手。
-      if (!acknowledgedSameTarget && !sessionIsStreaming) releaseNewTurnPin()
+      // 内容直接跟着往下弹，就是"顶到最上面又弹下去"这个 bug。
+      //
+      // 锚点还没被回滚（acknowledgedSameTarget 为真）且回复仍在流式生成时才继续
+      // 保持顶置；只要锚点真的变了（回滚），或者回复已经生成完，就该释放——写成
+      // && 会让锚点没回滚的正常场景（哪怕回复早就生成完了）永远进不了释放分支，
+      // 顶置泄漏到下一轮，正常结束的短回复反而滚不回底部。
+      if (!acknowledgedSameTarget || !sessionIsStreaming) releaseNewTurnPin()
       return
     }
     if (appliedNewUserMessageKeyRef.current === effectiveNewUserMessageKey) {
