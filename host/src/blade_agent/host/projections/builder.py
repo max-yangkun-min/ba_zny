@@ -507,7 +507,13 @@ class ProjectionBuilder:
                 text_content = str(raw_payload_content)
                 text_content, _ = _extract_tool_ui_payload(text_content)
                 content = _sanitize_tool_bridge_result_content(text_content)
-            status = _tool_status_from_result(content)
+            # Keep streaming projections consistent with history when the
+            # event carries an explicit error bit.
+            status = (
+                "error"
+                if payload.get("is_error") is True
+                else _tool_status_from_result(content)
+            )
             raw_duration = payload.get("duration_ms")
             tool_duration_ms = (
                 round(raw_duration)

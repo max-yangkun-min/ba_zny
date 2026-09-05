@@ -9,10 +9,11 @@ import pytest
 
 from blade_agent.core.hooks import LlmRequestHookOutput, HookRunner
 from blade_agent.core.runtime.loop import (
-    _build_max_turns_summary,
-    _parse_arguments,
-    _summarize_args,
-    agent_loop,
+	_build_max_turns_summary,
+	_parse_arguments,
+	_summarize_args,
+	_synthetic_interrupted_tool_batch_item,
+	agent_loop,
 )
 from blade_agent.core.runtime.types import (
     LLMRequestConfig,
@@ -1091,6 +1092,7 @@ async def test_agent_loop_terminal_tool_error_does_not_stop() -> None:
     caller = _ToolCaller(
         lambda _tool_name, _arguments: ToolResult(output="invalid", is_error=True)
     )
+    entries: list[dict[str, Any]] = []
 
     result = await agent_loop(
         llm=llm,
@@ -1104,12 +1106,24 @@ async def test_agent_loop_terminal_tool_error_does_not_stop() -> None:
         ),
         context=_context(),
         terminal_tools={"headless:submit_result"},
+        on_entry=entries.append,
     )
 
     assert result.finish_reason == "completed"
     assert result.terminal_payload is None
     assert result.output == "修正后完成"
     assert result.turns_used == 2
+    tool_entry = next(entry for entry in entries if entry.get("role") == "tool")
+    assert tool_entry["_error"] is True
+
+
+def test_synthetic_interrupted_tool_message_persists_error_marker() -> None:
+    item = _synthetic_interrupted_tool_batch_item(
+        _tool_call("Write", {"path": "later"}, tool_call_id="skipped-1"),
+        resolve_tool_name=lambda name: name,
+        interrupt_message="skipped",
+    )
+    assert item["tool_message"]["_error"] is True
 
 
 @pytest.mark.asyncio

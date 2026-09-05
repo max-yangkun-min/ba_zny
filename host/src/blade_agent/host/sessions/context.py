@@ -414,9 +414,11 @@ class ContextBuilder:
                 runtime_content = copied.pop("_runtime_content", None)
                 if runtime_content is not None:
                     copied["content"] = runtime_content
-                if copied.get("_error") and not cls._extract_text(
-                    copied.get("content")
-                ).strip():
+                if (
+                    copied.get("role") == "assistant"
+                    and copied.get("_error")
+                    and not cls._extract_text(copied.get("content")).strip()
+                ):
                     continue
                 if entry.get("kind") == "context":
                     copied["_context"] = True

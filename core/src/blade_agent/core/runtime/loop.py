@@ -371,6 +371,11 @@ def _synthetic_interrupted_tool_batch_item(
         "name": resolved_tool_name or llm_tool_name,
         "content": tool_content,
     }
+    # Keep the semantic error bit alongside the serialized tool result. The
+    # live event already carries ``is_error``; persisting it here lets history
+    # projection restore the same tool-call status after a page refresh.
+    if tool_result.is_error:
+        tool_message["_error"] = True
     tool_message["_duration_ms"] = 0
     return {
         "tool_call_id": tool_call_id,
@@ -1376,6 +1381,11 @@ async def agent_loop(
                     "name": resolved_tool_name or llm_tool_name,
                     "content": tool_content,
                 }
+                if tool_result.is_error:
+                    # ``tool:result:done`` exposes this bit on the live path;
+                    # retain it in JSONL so history rebuilds do not downgrade
+                    # a plain-text failure to ``done``.
+                    tool_message["_error"] = True
                 if skill_origin is not None:
                     tool_message["_skill_origin"] = skill_origin
                 if tool_duration_ms is not None:

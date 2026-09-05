@@ -512,6 +512,40 @@ def test_projection_builder_streams_tool_result_delta_then_final_result() -> Non
     assert final.tool_calls[0].status == "done"
 
 
+def test_projection_builder_honors_explicit_tool_result_error() -> None:
+    builder = ProjectionBuilder(delta_flush_interval=0)
+    builder.on_event(event("loop:turn", seconds=0, payload={"loop_name": "root"}))
+    builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "function": {"name": "Bash", "arguments": "{}"},
+                    }
+                ],
+            },
+        )
+    )
+    result = builder.on_event(
+        event(
+            "tool:result:done",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "tool_call_id": "call_1",
+                "content": "command failed",
+                "is_error": True,
+            },
+        )
+    )
+    assert isinstance(result, TurnProjection)
+    assert result.tool_calls[0].status == "error"
+
+
 def test_projection_builder_streams_tool_call_argument_delta() -> None:
     builder = ProjectionBuilder(
         lambda name: {"Write": "写入文件"}.get(name, name),
