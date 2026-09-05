@@ -61,6 +61,30 @@ export function UnifiedShell({
   const canHoverPeek = sidebarMode === "rail" && !isCompactScreen
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   const collapsedSidebarSize = isCompactScreen ? 4 : (68 / viewportWidth) * 100
+  // minSize 是百分比，窗口本身很窄时（比如开着 DevTools 分屏）原来固定的 14%
+  // 换算出的像素可能不够放下"新建对话"这类导航项的图标+文字+徽标，逐字挤裂
+  // 比整行截断还难看（见 UnifiedSidebar 的 @container 截断）。换算成"至少
+  // 220px"对应的百分比——注意这里不能再叠一个"至少 14%"的地板：220px 的
+  // 意图就是"至少这么多像素"，宽屏上 220px 换算出的百分比本来就会小于
+  // 14%，硬叠一个 14% 地板会在超宽屏上把 min 顶到比下面 420px 的 max 还大。
+  const desktopSidebarMinSize = (220 / viewportWidth) * 100
+  // 展开态的默认宽度和拖拽上限本来是纯百分比（18% / 34%）——在很宽的显示器上
+  // 18% 能换算出五六百像素，比实际需要的宽得多，反而不像素级最小值那样"刚好
+  // 够放下文字"。default 换算成"280px 对应的百分比"；max 在窄屏上保留原来
+  // 34% 的比例上限（不吃掉太多窄屏空间），宽屏上换算成"最多 420px"，两者取
+  // 更小值——宽屏不会再被拖到/落到一个夸张的绝对宽度。这个 max 是唯一authoritative
+  // 的宽屏上限，下面处理 min>max 交叉时不能反过来拿它兜底，否则 420px 这个
+  // 上限本身就被架空了。
+  const sidebarDefaultFallback = (280 / viewportWidth) * 100
+  const desktopSidebarMaxSize = Math.min(34, (420 / viewportWidth) * 100)
+  // 极窄视口（比如移动端 useMediaQuery 还没把 isCompactScreen 更新成 true 之前
+  // 的首帧渲染，落进了桌面这两条公式）会出现 min > max 的无解区间——用
+  // Math.min 兜底压低 min，让它退让给 max，而不是反过来抬高 max：既避免了
+  // 无解区间，又不会在宽屏场景下悄悄把 420px 上限抬没。
+  const sidebarMinSize = isCompactScreen
+    ? 72
+    : Math.min(desktopSidebarMinSize, desktopSidebarMaxSize)
+  const sidebarMaxSize = isCompactScreen ? 90 : desktopSidebarMaxSize
   // Panel 的 defaultSize 只在挂载那一刻生效，之后改这个 prop 不会重新触发布局——
   // 所以只需要挂载时那一次的 sidebarMode，不需要跟着后续变化更新。用它算出
   // 挂载时该用哪个初始宽度，让首帧直接落在正确状态，不需要再靠下面的同步
@@ -172,7 +196,7 @@ export function UnifiedShell({
   // 丢掉。expand(size) 的参数其实就是给这种情况准备的兜底目标尺寸，之前一直
   // 没传，等于放着不用；这里统一传 desktopSidebarExpandedSize，三处 expand()
   // 调用都要传，不能只补一处。
-  const expandToPersistedSize = desktopSidebarExpandedSize ?? 18
+  const expandToPersistedSize = desktopSidebarExpandedSize ?? sidebarDefaultFallback
 
   const toggleSidebar = useCallback(() => {
     const panel = sidebarRef.current
@@ -260,10 +284,10 @@ export function UnifiedShell({
               ? 82
               : initialSidebarModeRef.current === "rail"
                 ? collapsedSidebarSize
-                : (initialSidebarExpandedSizeRef.current ?? 18)
+                : (initialSidebarExpandedSizeRef.current ?? sidebarDefaultFallback)
           }
-          minSize={isCompactScreen ? 72 : 14}
-          maxSize={isCompactScreen ? 90 : 34}
+          minSize={sidebarMinSize}
+          maxSize={sidebarMaxSize}
           collapsedSize={collapsedSidebarSize}
           collapsible
           onCollapse={() => {
@@ -351,10 +375,29 @@ export function UnifiedShell({
             setHoverPeekOverlayNode(node)
           }}
           className={cn(
+            // 不加阴影：跟真实展开态侧栏一样只靠边框+背景色深浅分层（判据二），
+            // 阴影会让它读成"浮在主内容上面的另一层"，这正是要避免的观感——
+            // 这里在视觉上应该跟"真的撑开了面板"没有区别，只是实现上仍是覆盖层，
+            // 不触发主内容跟着悬停/移开一起重排版。
+            //
+            // 试过用 width 过渡代替 translateX 滑入（左边缘钉住、右边缘往外长，
+            // 更像"原地撑宽"），但这个覆盖层内部固定是 mode="expanded" 的完整
+            // 会话列表实例——收起态被硬挤进 68px 时，导航项标签有 @container
+            // 阈值兜底会隐藏，会话标题没有同样的兜底，truncate 算出负空间直接
+            // 消失不见，图标後面完全空白，比滑入难看得多。挪走屏幕外（原来的
+            // translateX 方案）能让它在没悬浮时整个不可见，不会露出挤爆的半成品，
+            // 这个问题解决之前先退回原方案。
             "absolute inset-y-0 left-0 z-40 border-r border-sidebar-border bg-sidebar-bg shadow-[var(--swf-shadow-overlay)] transition-transform duration-(--motion-duration-fast) ease-out",
             isHoverPeeking ? "translate-x-0" : "pointer-events-none -translate-x-full",
           )}
-          style={{ width: `${Math.min(34, Math.max(14, expandToPersistedSize))}%` }}
+          // 跟真实展开态 Panel 用同一对像素锚定的上下限（sidebarMinSize/
+          // sidebarMaxSize），不要在这里另起一份纯百分比的 14~34%——否则宽屏
+          // 上真实撑开会被 420px 上限收住，悬浮预览却还能到 34%（比如
+          // 3840px 视口下能到 691px），悬浮态和真正展开态之间会有一次明显
+          // 的跳变。
+          style={{
+            width: `${Math.min(sidebarMaxSize, Math.max(sidebarMinSize, expandToPersistedSize))}%`,
+          }}
           onMouseEnter={openHoverPeek}
           onMouseLeave={scheduleHoverPeekClose}
           // 收起态才把悬浮覆盖层挂进无障碍树——没在悬浮时它是屏幕外的第二份

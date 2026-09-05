@@ -402,7 +402,11 @@ export function UnifiedSidebar({
   }
 
   return (
-    <aside className="flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
+    // @container：面板拖到极窄时，文字截断到只剩一两像素会裂成看不出字形的残片
+    // （比整行换行更难看）。低于阈值直接不渲染文字/徽标，只留图标，跟折叠态的
+    // 纯图标 rail 视觉呼应，而不是硬挤出截断到快消失的文字。挂在整个侧栏根节点，
+    // 下面 nav 的导航项、项目区块的错误态文案都吃同一个容器宽度。
+    <aside className="@container flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
       <div className="flex items-center justify-between gap-2 px-1 pb-3">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <Link href="/chat" className="flex min-w-0 items-center">
@@ -438,8 +442,8 @@ export function UnifiedSidebar({
             className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
           >
             <MessageSquarePlus size={18} aria-hidden="true" />
-            <span className="min-w-0 flex-1">新建对话</span>
-            <kbd className="shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">新建对话</span>
+            <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
               {isMacPlatform() ? "⌘K" : "Ctrl K"}
             </kbd>
           </Link>
@@ -476,7 +480,7 @@ export function UnifiedSidebar({
               )}
             >
               <Icon size={18} aria-hidden="true" />
-              <span>{name}</span>
+              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{name}</span>
             </a>
           ) : (
             <Link
@@ -491,7 +495,7 @@ export function UnifiedSidebar({
               )}
             >
               <Icon size={18} aria-hidden="true" />
-              <span>{name}</span>
+              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{name}</span>
             </Link>
           ),
         )}
@@ -503,15 +507,17 @@ export function UnifiedSidebar({
             className={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]")}
           >
             <ShieldCheck size={18} aria-hidden="true" />
-            <span>管理员配置</span>
-            <span className="ml-auto rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">管理员配置</span>
+            <span className="@max-[176px]:hidden ml-auto shrink-0 whitespace-nowrap rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
               仅管理员可见
             </span>
           </a>
         ) : null}
       </nav>
 
-      <section className="mb-2 px-1">
+      {/* 窄于阈值时整块隐藏，不让"项目加载失败"/"重试"这类错误态文案在极窄宽度下
+          硬挤裂开——跟上面导航项、下面 nav 是同一个 @container 阈值。 */}
+      <section className="@max-[176px]:hidden mb-2 px-1">
         <div className="flex h-8 items-center justify-between px-2 text-[12px] font-semibold text-[hsl(var(--muted-foreground))]">
           <span>项目</span>
           <button

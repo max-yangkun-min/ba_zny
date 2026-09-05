@@ -2219,7 +2219,7 @@ stop: () => void
 ## `useMessagePin` (function)
 
 ```ts
-useMessagePin: ({ targetKey, pinTarget, layoutKey, getScrollElement, getContentElement, getTargetElement, getTargetScrollTop, getSpacerHeight, setSpacerHeight, stopAutoScroll, scrollToBottom, margin, }: UseMessagePinOptions) => { release: () => void; isActive: () => boolean; }
+useMessagePin: ({ targetKey, pinTarget, isStreaming, layoutKey, getScrollElement, getContentElement, getTargetElement, getTargetScrollTop, getSpacerHeight, setSpacerHeight, stopAutoScroll, scrollToBottom, margin, }: UseMessagePinOptions) => { release: () => void; isActive: () => boolean; }
 ```
 
 ## `UseMessagePinOptions` (interface)
@@ -2230,6 +2230,7 @@ getScrollElement: () => HTMLElement | null
 getSpacerHeight: () => number
 getTargetElement: () => HTMLElement | null
 getTargetScrollTop: ((scroll: HTMLElement) => number | null) | undefined
+isStreaming: boolean | undefined
 layoutKey: string | undefined
 margin: number | undefined
 pinTarget: boolean

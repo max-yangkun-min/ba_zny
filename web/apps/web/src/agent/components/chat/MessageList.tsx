@@ -29,7 +29,6 @@ import { ContextGroupCard } from "./ContextCard"
 import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { HistoricalResultFeedback } from "./ResultFeedback"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
-import { StickyStatusBar } from "./StickyStatusBar"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
 import {
   ErrorMessageBlock,
@@ -51,7 +50,6 @@ import {
   SETTLE_CREEP_PX,
   SETTLE_STEP_MS,
   shouldAnimateNewTurnScroll,
-  shouldHandOverToFollow,
 } from "./scroll-anchor"
 import {
   type AssistantTurnRenderBlock,
@@ -259,19 +257,6 @@ export function MessageList({
     [lastTurnId, renderBlocks],
   )
   const stickyTurnAnchorId = stickyTurn?.anchorId ?? null
-  const stickyPrompt = useMemo(() => {
-    if (!stickyTurn?.userEntryId) return null
-    const userBlock = renderBlocks.find(
-      (block) => block.type === "message" && block.message.entry_id === stickyTurn.userEntryId,
-    )
-    if (!userBlock || userBlock.type !== "message") return null
-    const content = userBlock.message.content
-    const text = typeof content === "string"
-      ? content
-      : content.filter((part) => part.type === "text").map((part) => part.text).join("")
-    const normalized = text.replace(/\s+/g, " ").trim()
-    return normalized.length > 80 ? `${normalized.slice(0, 80)}…` : normalized
-  }, [renderBlocks, stickyTurn?.userEntryId])
   const scrollEntryId = useMemo(() => normalizeScrollEntryKey(scrollToEntryKey), [scrollToEntryKey])
   const shouldAnchorEntry = Boolean(scrollEntryId)
   const hasMessages = messages.length > 0
@@ -643,7 +628,7 @@ export function MessageList({
     [virtualizer],
   )
 
-  // StickyStatusBar 位于虚拟前缀之前，虚拟定位必须计入它的真实偏移。
+  // 虚拟前缀之前还有别的内容（如空态提示、加载占位），虚拟定位必须计入它的真实偏移。
   // 思考增量只改变不换行的字数标签，不改变列表高度；不能让每个 delta 都重测整段历史。
   // biome-ignore lint/correctness/useExhaustiveDependencies: layoutSignature 和 stickyTurnAnchorId 会改变前缀的实际顶部偏移。
   useLayoutEffect(() => {
@@ -766,17 +751,11 @@ export function MessageList({
       if (stick?.state.isAtBottom) stick.stopScroll()
       heldStickToBottomRef.current = true
     } else if (heldStickToBottomRef.current) {
-      // 空白收完说明回复已经填满屏幕，顶置使命结束，把跟随到底交还回去。
-      // 交还要主动唤醒：按住期间页面一直没滚动过，滚动库等不到唤醒它的滚动事件。
+      // 空白收完说明回复已经填满屏幕，顶置这轮的空白维护结束——但不再主动把
+      // 页面弹去底部：那一下跳动就是"顶到最上面又弹下来"的来源。就地交还
+      // 控制权，用户停在哪就停在哪，之后新增内容要不要跟着滚交给用户自己
+      // 滚动/或者 use-stick-to-bottom 原生的贴底判定决定。
       heldStickToBottomRef.current = false
-      if (
-        shouldHandOverToFollow({
-          currentScrollTop: container.scrollTop,
-          targetScrollTop,
-        })
-      ) {
-        stick?.scrollToBottom()
-      }
     }
     return { container, targetScrollTop }
   })
@@ -1065,7 +1044,16 @@ export function MessageList({
         latestUserAnchorId != null &&
         observedLatestUserAnchorRef.current === latestUserAnchorId
       observedLatestUserAnchorRef.current = latestUserAnchorId
-      if (!acknowledgedSameTarget) releaseNewTurnPin()
+      // 用户发言被服务端确认/替换的时机跟"回复是不是还在生成"是两条独立的时间线——
+      // 之前只看前者，回复其实还在流式往下写的时候就把顶置释放掉了：spacer 被
+      // 一下子清零，use-stick-to-bottom 发现自己"在底部"，对接下来还在涌入的
+      // 内容直接跟着往下弹，就是"顶到最上面又弹下去"这个 bug。
+      //
+      // 锚点还没被回滚（acknowledgedSameTarget 为真）且回复仍在流式生成时才继续
+      // 保持顶置；只要锚点真的变了（回滚），或者回复已经生成完，就该释放——写成
+      // && 会让锚点没回滚的正常场景（哪怕回复早就生成完了）永远进不了释放分支，
+      // 顶置泄漏到下一轮，正常结束的短回复反而滚不回底部。
+      if (!acknowledgedSameTarget || !sessionIsStreaming) releaseNewTurnPin()
       return
     }
     if (appliedNewUserMessageKeyRef.current === effectiveNewUserMessageKey) {
@@ -1092,6 +1080,7 @@ export function MessageList({
     effectiveNewUserMessageKey,
     latestUserAnchorId,
     releaseNewTurnPin,
+    sessionIsStreaming,
   ])
 
   // 回复增长时逐步收回多余空白，但不改变用户当前的手动阅读位置。
@@ -1344,8 +1333,6 @@ export function MessageList({
             renderBlocks={renderBlocks}
             sessionId={sessionId}
             sessionStatus={sessionStatus}
-            stickyTurn={stickyTurn}
-            stickyPrompt={stickyPrompt}
             customization={customization}
             followupTurnId={followupTurnId}
             postChatFollowup={postChatFollowup}
@@ -1380,8 +1367,6 @@ function MessageListContent({
   renderBlocks,
   sessionId,
   sessionStatus,
-  stickyTurn,
-  stickyPrompt,
   customization,
   followupTurnId,
   postChatFollowup,
@@ -1407,8 +1392,6 @@ function MessageListContent({
   renderBlocks: RenderBlock[]
   sessionId: string
   sessionStatus?: string
-  stickyTurn: AssistantTurnRenderBlock | null
-  stickyPrompt: string | null
   customization?: ChatViewCustomization
   followupTurnId: string | null
   postChatFollowup: PostChatFollowup | null
@@ -1428,23 +1411,6 @@ function MessageListContent({
   ) => (element: HTMLDivElement | null) => void
   getTurnElementRef: (turnId: string) => (element: HTMLDivElement | null) => void
 }) {
-  const { scrollToBottom } = useStickToBottomContext()
-
-  const handleJumpToLatest = useCallback(() => {
-    if (stickyTurn?.userEntryId) {
-      const prompt = document.getElementById(`chat-entry-${stickyTurn.userEntryId}`)
-      if (prompt) {
-        prompt.scrollIntoView({ behavior: "smooth", block: "start" })
-        return
-      }
-    }
-    if (lastTurnId) {
-      document.getElementById(lastTurnId)?.scrollIntoView({ behavior: "smooth", block: "end" })
-      return
-    }
-    scrollToBottom()
-  }, [lastTurnId, scrollToBottom, stickyTurn?.userEntryId])
-
   const RenderBlockView = (block: RenderBlock, globalBlockIndex: number) => {
     if (block.type === "message") {
       return (
@@ -1642,17 +1608,6 @@ function MessageListContent({
   return (
     <div className={`mx-auto max-w-[748px] ${customization?.classNames?.messageListContent ?? ""}`}>
       <div className={`min-w-0 flex flex-col gap-9 ${customization?.classNames?.messageListInner ?? ""}`}>
-        {stickyTurn ? (
-          <StickyStatusBar
-            sessionId={sessionId}
-            messages={stickyTurn.messages}
-            isLastTurn={stickyTurn.anchorId === lastTurnId}
-            isStreaming={stickyTurn.isStreaming}
-            onJumpToLatest={handleJumpToLatest}
-            promptPreview={stickyPrompt}
-          />
-        ) : null}
-
         {renderBlocks.length === 0 && isLoadingHistory ? (
           <HistoryLoadingPlaceholder />
         ) : renderBlocks.length === 0 ? (

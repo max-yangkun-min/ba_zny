@@ -144,7 +144,6 @@ export function TurnNavRail({
   return (
     <nav
       aria-label="回合导航"
-      // z-30 压过流式状态卡（StickyStatusBar z-20），否则发言列表会被它挡住。
       // 垂直居中定位，刻度轨在页面中间开始累积。
       className="absolute right-2 top-1/2 z-30 hidden -translate-y-1/2 md:block"
       onMouseEnter={() => setPanelOpen(true)}
