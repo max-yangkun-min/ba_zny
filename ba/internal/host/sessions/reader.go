@@ -88,58 +88,60 @@ func boolValue(v any) bool {
 
 const sessionColumns = `id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,template_id,model,shared,primary_skill_id,bound_skill_id,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_project_id`
 
-func scanSession(s interface{ Scan(...any) error }) (Session, error) {
-	var x Session
-	var created, updated, tools string
-	var pinned sql.NullString
-	var identity, replay, env sql.NullString
-	var shared, pinnedFlag, example, memory, headless, persistent sql.NullBool
-	var ratio sql.NullFloat64
-	var vals [30]any
-	vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8], vals[9], vals[10], vals[11] = &x.ID, &x.Intent, &x.Status, &created, &updated, &x.PlanSummary, &x.UserID, &x.SolutionID, &identity, &x.BizRoleID, &x.TemplateID, &x.Model
-	vals[12], vals[13], vals[14], vals[15], vals[16], vals[17], vals[18], vals[19], vals[20], vals[21], vals[22], vals[23], vals[24], vals[25], vals[26], vals[27], vals[28], vals[29] = &shared, &x.PrimarySkillID, &x.BoundSkillID, &replay, &pinnedFlag, &pinned, &example, &memory, &persistent, &headless, &env, &ratio, &x.WorkspaceID, &x.WorkspacePath, &tools, &x.BAVersion, &x.SandboxVersion, &x.ChatProjectID
-	if err := s.Scan(vals[:]...); err != nil {
-		return x, err
+type sessionScanDest struct {
+	x                                                         Session
+	created, updated, tools                                   string
+	pinned, identity, replay, env                             sql.NullString
+	shared, pinnedFlag, example, memory, headless, persistent sql.NullBool
+	ratio                                                     sql.NullFloat64
+	values                                                    []any
+}
+
+func newSessionScanDest(extras ...any) *sessionScanDest {
+	d := &sessionScanDest{}
+	d.values = []any{&d.x.ID, &d.x.Intent, &d.x.Status, &d.created, &d.updated, &d.x.PlanSummary, &d.x.UserID, &d.x.SolutionID, &d.identity, &d.x.BizRoleID, &d.x.TemplateID, &d.x.Model, &d.shared, &d.x.PrimarySkillID, &d.x.BoundSkillID, &d.replay, &d.pinnedFlag, &d.pinned, &d.example, &d.memory, &d.persistent, &d.headless, &d.env, &d.ratio, &d.x.WorkspaceID, &d.x.WorkspacePath, &d.tools, &d.x.BAVersion, &d.x.SandboxVersion, &d.x.ChatProjectID}
+	d.values = append(d.values, extras...)
+	return d
+}
+
+func (d *sessionScanDest) finish() (Session, error) {
+	x := d.x
+	if d.identity.Valid {
+		x.SolutionIdentity = json.RawMessage(d.identity.String)
 	}
-	if identity.Valid {
-		x.SolutionIdentity = json.RawMessage(identity.String)
+	if d.replay.Valid {
+		x.ReplayState = json.RawMessage(d.replay.String)
 	}
-	if replay.Valid {
-		x.ReplayState = json.RawMessage(replay.String)
-	}
-	if env.Valid {
-		x.SessionEnv = json.RawMessage(env.String)
+	if d.env.Valid {
+		x.SessionEnv = json.RawMessage(d.env.String)
 	}
 	var err error
-	if x.CreatedAt, err = parseTime(created); err != nil {
+	if x.CreatedAt, err = parseTime(d.created); err != nil {
 		return x, err
 	}
-	if x.UpdatedAt, err = parseTime(updated); err != nil {
+	if x.UpdatedAt, err = parseTime(d.updated); err != nil {
 		return x, err
 	}
-	if pinned.Valid {
-		t, e := parseTime(pinned.String)
+	if d.pinned.Valid {
+		t, e := parseTime(d.pinned.String)
 		if e != nil {
 			return x, e
 		}
 		x.PinnedAt = &t
 	}
-	x.Shared = shared.Valid && shared.Bool
-	x.IsPinned = pinnedFlag.Valid && pinnedFlag.Bool
-	x.IsExample = example.Valid && example.Bool
-	x.MemoryEnabled = !memory.Valid || memory.Bool
-	if persistent.Valid {
-		x.IsPersistent = &persistent.Bool
+	x.Shared = d.shared.Valid && d.shared.Bool
+	x.IsPinned = d.pinnedFlag.Valid && d.pinnedFlag.Bool
+	x.IsExample = d.example.Valid && d.example.Bool
+	x.MemoryEnabled = !d.memory.Valid || d.memory.Bool
+	if d.persistent.Valid {
+		x.IsPersistent = &d.persistent.Bool
 	}
-	x.IsHeadless = headless.Valid && headless.Bool
-	x.CompactionRatio = func() *float64 {
-		if !ratio.Valid {
-			return nil
-		}
-		return &ratio.Float64
-	}()
+	x.IsHeadless = d.headless.Valid && d.headless.Bool
+	if d.ratio.Valid {
+		x.CompactionRatio = &d.ratio.Float64
+	}
 	var list []any
-	if json.Unmarshal([]byte(tools), &list) == nil {
+	if json.Unmarshal([]byte(d.tools), &list) == nil {
 		for _, v := range list {
 			switch z := v.(type) {
 			case string:
@@ -150,6 +152,14 @@ func scanSession(s interface{ Scan(...any) error }) (Session, error) {
 		}
 	}
 	return x, nil
+}
+
+func scanSession(s interface{ Scan(...any) error }) (Session, error) {
+	d := newSessionScanDest()
+	if err := s.Scan(d.values...); err != nil {
+		return d.x, err
+	}
+	return d.finish()
 }
 
 func (r *Reader) Get(ctx context.Context, id string) (*Session, error) {
