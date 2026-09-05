@@ -857,10 +857,19 @@ class EngineSessionStateMixin:
         else:
             self._chat_orchestrator.stop(session_id)
         resources = getattr(self, "_resources", None)
+        deleted = False
+
+        async def guarded(awaitable):
+            try:
+                return await awaitable
+            except BaseException:
+                if resources is not None:
+                    resources.uncancel_session(session_id)
+                raise
         if resources is not None:
             await resources.cancel_session(session_id)  # 停在飞的工作流 fork 与后台同步
         self._cleanup_session_state(session_id)
-        await self._stop_native_provider_session(session_id)
+        await guarded(self._stop_native_provider_session(session_id))
         cleanup_runtime_state = getattr(
             self._execution_runtime,
             "cleanup_runtime_state_async",
@@ -878,13 +887,17 @@ class EngineSessionStateMixin:
                         binding is not None and is_daemon_backed(binding.runtime_type)
                     ),
                 )
+            except asyncio.CancelledError:
+                if resources is not None:
+                    resources.uncancel_session(session_id)
+                raise
             except Exception:
                 logger.warning(
                     "删除 Session 远端 runtime 状态失败，保留残留文件: %s",
                     session_id,
                     exc_info=True,
                 )
-        await self._execution_runtime.drop_session_async(session_id)
+        await guarded(self._execution_runtime.drop_session_async(session_id))
         retain_payload_block = False
         try:
             await self._payload_log_store.block_session(session_id)
@@ -895,11 +908,14 @@ class EngineSessionStateMixin:
                 # 会话留下来再用时那些 account 资源会被 list() 误判成 manual 永不更新
                 if resources is not None:
                     await resources.purge_session_meta(session_id)
+                    resources.forget_session(session_id)
             retain_payload_block = True
             return deleted
         finally:
             if not retain_payload_block:
                 await self._payload_log_store.unblock_session(session_id)
+            if not deleted and resources is not None:
+                resources.uncancel_session(session_id)
 
     def _cleanup_session_state(self, session_id: str) -> None:
         self._chat_orchestrator.stop(session_id)

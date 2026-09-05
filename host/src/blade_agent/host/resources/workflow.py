@@ -141,7 +141,10 @@ def parse_workflow_log_line(line: str) -> dict | None:
 
 def read_flow_inputs(workflow_dir: Path) -> list[dict]:
     """读 flow.json 顶层 inputs 声明(有界、no-follow);缺失/坏文件按无声明处理。"""
-    raw = read_manifest_bytes(workflow_dir / "flow.json", LIMITS.workflow_manifest_bytes)
+    try:
+        raw = read_manifest_bytes(workflow_dir / "flow.json", LIMITS.workflow_manifest_bytes)
+    except OSError:
+        return []
     if raw is None:
         return []
     try:

@@ -17,6 +17,7 @@ import {
   Download,
   FlaskConical,
   Import,
+  ListPlus,
   Loader2,
   Mic,
   MicOff,
@@ -241,6 +242,13 @@ interface Props {
   initialDraftKey?: string
   /** 精简附加控件，但保留语音、上传、@ 和 / 输入能力。 */
   lite?: boolean
+  /**
+   * 宿主是否真的接住了「创建后台任务」这个动作。
+   *
+   * 不能拿"有没有 onCommand"当判据：EmbedView 也传 onCommand，但它只处理
+   * `resync`，其余一律丢掉——菜单项会显示出来，点了什么都不发生。
+   */
+  canCreateBoardTask?: boolean
 }
 
 export type FileComposerAttachment = {
@@ -1016,6 +1024,7 @@ export function ChatInput({
   initialDraft,
   initialDraftKey,
   lite = false,
+  canCreateBoardTask = false,
 }: Props) {
   const isBusy = isStreaming || isCompacting
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
@@ -2478,6 +2487,19 @@ export function ChatInput({
                       <FolderUp size={14} />
                       上传文件夹
                     </button>
+                    {onCommand && canCreateBoardTask && !lite ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionMenuOpen(false)
+                          void onCommand("create_board_task")
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                      >
+                        <ListPlus size={14} />
+                        创建后台任务
+                      </button>
+                    ) : null}
                     {onDoubleEscape ? (
                       <button
                         type="button"

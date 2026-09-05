@@ -17,7 +17,7 @@ Blade 沙盒镜像已预装，直接用 `mcp2cli --help`。不要用 `uvx mcp2cl
 **连接**一个源 → `--list` **列出**命令（或 `--search` 过滤）→ `<命令> --help` **查看**参数 → 带参数**执行**。
 
 ```bash
-# MCP over HTTP
+# MCP over streamable HTTP（默认输出 JSON）
 mcp2cli --mcp https://mcp.example.com/sse --list
 mcp2cli --mcp https://mcp.example.com/sse create-task --help
 mcp2cli --mcp https://mcp.example.com/sse create-task --title "Fix bug"
@@ -53,8 +53,8 @@ mcp2cli [全局选项] <子命令> [子命令选项]
   --fields FIELDS     覆盖 GraphQL 选择集，如 "id name email"
   --pretty            格式化 JSON 输出
   --raw               打印原始响应体
-  --json              强制输出合法 JSON：--list 输出数组，
-                      MCP 调用输出完整信封（structuredContent、isError）
+  --json              强制输出合法 JSON（建议始终使用）：--list 输出数组，
+                      MCP 调用输出完整信封（structuredContent、isError）；meta 与 _meta 等价
   --toon              TOON 编码输出（对 LLM 更省 token）
   --head N            数组结果只取前 N 条
   --version           显示版本
@@ -77,6 +77,8 @@ mcp2cli --spec ./spec.json --auth-header "Authorization:env:API_TOKEN" list-item
 mcp2cli --mcp https://mcp.example.com/sse \
   --auth-header "x-api-key:file:/run/secrets/api_key" search --query "test"
 ```
+
+插件生成的 streamable-http Skill 使用 available_skills 提供的 `tool_command`，默认追加 `--json`；每次调用都是独立进程，stdio 状态不跨调用。
 
 ### OAuth（仅 MCP HTTP）
 

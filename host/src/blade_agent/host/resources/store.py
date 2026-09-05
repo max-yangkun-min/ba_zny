@@ -20,8 +20,12 @@ import logging
 import re
 import shutil
 import uuid
+import posixpath
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from jsonschema import Draft202012Validator, FormatChecker
 
 from .fetch import PackageError, extract_package, read_manifest_bytes
 from .limits import LIMITS
@@ -50,6 +54,13 @@ class Installed:
     path: Path
 
 
+@dataclass(frozen=True, slots=True)
+class PluginStatus:
+    name: str
+    status: str
+    reason: str | None = None
+
+
 class ResourceStore:
     """``root`` 挂载进沙盒(包内容必须对沙盒可见);``meta_root`` 是 host 侧独立目录,
     **绝不挂载**——digest/source/属主/事务哨兵这些生命周期账本若放进可写树,
@@ -69,6 +80,9 @@ class ResourceStore:
 
     def _txn_path(self, plugin: str) -> Path:
         return self.meta_root / "skills" / f"{plugin}.txn"
+
+    def _plugin_status_path(self, plugin: str) -> Path:
+        return self.meta_root / "plugins" / f"{_safe_segment(plugin, what='插件名')}.status.json"
 
     # ------------------------------------------------------------ 查询
 
@@ -117,6 +131,44 @@ class ResourceStore:
         except (OSError, ValueError, RecursionError):
             pass
         return {}
+
+    def plugin_statuses(self) -> list[PluginStatus]:
+        base = self.meta_root / "plugins"
+        if not base.is_dir():
+            return []
+        out = []
+        for path in sorted(base.glob("*.status.json")):
+            try:
+                data = json.loads(path.read_text("utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("name"), str):
+                    out.append(PluginStatus(data["name"], str(data.get("status") or "invalid"), data.get("reason")))
+            except (OSError, ValueError, RecursionError):
+                pass
+        return out
+
+    def _set_plugin_status(self, name: str, status: str, reason: str | None = None) -> bool:
+        if not _SAFE_SEGMENT_RE.fullmatch(name) or ".." in name:
+            return False
+        path = self._plugin_status_path(name)
+        payload = {"name": name, "status": status, "reason": reason}
+        try:
+            if path.is_file() and json.loads(path.read_text("utf-8")) == payload:
+                return False
+        except (OSError, ValueError, RecursionError):
+            pass
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False), "utf-8")
+        return True
+
+    def set_plugin_status(self, name: str, status: str, reason: str | None = None) -> bool:
+        return self._set_plugin_status(name, status, reason)
+
+    def clear_plugin_status(self, name: str) -> bool:
+        path = self._plugin_status_path(name)
+        if not path.exists():
+            return False
+        path.unlink()
+        return True
 
     def quarantine(self, kind: str, name: str) -> None:
         """内容被篡改:清账本 digest,下轮对账重装干净副本。"""
@@ -175,6 +227,8 @@ class ResourceStore:
             )
         try:
             shutil.copytree(package, tmp, symlinks=False)
+            if kind == "plugins":
+                validate_plugin_manifest(tmp, expected_name=name)
             # 插件投影必须在包目录交换之前完成:投影若失败(如包里同时带
             # skills/mcp-x 目录和名为 x 的 MCP server 导致 mkdir 冲突),
             # 旧版本的包目录和技能投影都还原封不动,下轮对账 digest 不命中会重试;
@@ -184,7 +238,10 @@ class ResourceStore:
             proj_old: Path | None = None
             projected = False
             if kind == "plugins":
-                proj_old = self._project_plugin(name, tmp)
+                try:
+                    proj_old = self._project_plugin(name, tmp)
+                except FileExistsError as exc:
+                    raise PackageError(f"插件投影发生目录冲突: {exc}") from exc
                 projected = True
             try:
                 self._swap_in(tmp, target)
@@ -215,6 +272,9 @@ class ResourceStore:
                 record["sha256"] = hashlib.sha256(hook_file.read_bytes()).hexdigest()
         meta = self._meta_path(kind, name)
         meta.write_text(json.dumps(record), "utf-8")
+        if kind == "plugins":
+            with contextlib.suppress(OSError):
+                self._set_plugin_status(name, "valid")
         return Installed(kind, name, digest, source, target)
 
     def uninstall(self, kind: str, name: str) -> None:
@@ -222,6 +282,9 @@ class ResourceStore:
             self._unproject_plugin(name)
         shutil.rmtree(self.dir(kind, name), ignore_errors=True)
         self._meta_path(kind, name).unlink(missing_ok=True)
+        if kind == "plugins":
+            with contextlib.suppress(OSError):
+                self._set_plugin_status(name, "missing", "插件未安装或已从账号安装集合移除")
         # 账号级缓存一并驱逐:每类只装 12 个,但装了又卸的名字各留 200MiB 缓存
         # 会无界累积;重装同 digest 的代价只是再下载一次
         self.cache_evict(kind, name)
@@ -331,15 +394,39 @@ class ResourceStore:
             skills_dir = package / "skills"
             if skills_dir.is_dir():
                 for sd in sorted(skills_dir.iterdir()):
-                    if sd.is_dir() and (sd / "SKILL.md").is_file():
+                    if sd.is_dir() and not sd.is_symlink() and (sd / "SKILL.md").is_file():
                         shutil.copytree(sd, tmp / sd.name, symlinks=False)
+                        (tmp / sd.name / ".plugin-owner").write_text(plugin, "utf-8")
+                        bundled_mcp = tmp / sd.name / "mcp.json"
+                        if bundled_mcp.is_file():
+                            try:
+                                bundled_payload = read_manifest_bytes(
+                                    bundled_mcp, LIMITS.mcp_manifest_bytes
+                                )
+                                bundled_data = (
+                                    json.loads(bundled_payload.decode("utf-8"))
+                                    if bundled_payload is not None
+                                    else None
+                                )
+                            except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+                                bundled_data = None
+                            if bundled_data is None:
+                                bundled_mcp.unlink(missing_ok=True)
+                            elif not isinstance(bundled_data, dict):
+                                bundled_mcp.unlink(missing_ok=True)
+                            elif bundled_data.get("type") == "streamable-http" and bundled_data.get("headers"):
+                                bundled_mcp.unlink()
             for server, spec in _mcp_servers(package).items():
                 d = tmp / f"mcp-{server}"
+                if d.exists():
+                    logger.warning("插件 mcp.json 的 server %r 与内嵌 Skill 目录冲突,跳过投影", server)
+                    continue
                 d.mkdir()
+                (d / ".plugin-owner").write_text(plugin, "utf-8")
                 (d / "mcp.json").write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
                 (d / "SKILL.md").write_text(
                     f"---\nname: {plugin}-mcp-{server}\ndescription: 插件 {plugin} 提供的 MCP 工具组 {server}。"
-                    f"需要用其工具时调用。\n---\n\n# {plugin} / {server}\n\n通过 tool_command 调用该 MCP 工具组。\n",
+                    f"需要用其工具时调用。\n---\n\n# {plugin} / {server}\n\n使用 available_skills 提供的 tool_command 调用；默认加 `--json`，并将返回的 `meta` 按 `_meta` 理解。每次调用都是独立进程，stdio 状态不会跨调用。\n",
                     "utf-8",
                 )
             # 保留旧投影(返回给调用方):包交换成功前不能丢——见 install() 的回滚。
@@ -381,6 +468,29 @@ class ResourceStore:
             shutil.rmtree(self.skill_root() / plugin, ignore_errors=True)
             self._owner_path(plugin).unlink(missing_ok=True)
 
+    def project_plugin(self, plugin: str) -> None:
+        """将已安装插件投影到技能池；激活状态由 ResourceRuntime 持有。"""
+        installed = self.get("plugins", plugin)
+        if installed is None:
+            raise PackageError(f"插件未安装: {plugin}")
+        if installed.path.is_symlink():
+            raise PackageError("插件安装根目录不允许符号链接")
+        # installed.path 可被沙盒写入；先拒绝已存在的符号链接，避免普通路径误跟随。
+        for path in installed.path.rglob("*"):
+            if path.is_symlink():
+                raise PackageError(f"插件包含不安全的符号链接: {path.name}")
+        old = self._project_plugin(plugin, installed.path)
+        # _project_plugin uses the same crash-recovery protocol as install(); a
+        # standalone activation must commit it before discarding the old tree.
+        with contextlib.suppress(OSError):
+            self._txn_path(plugin).write_text("committed", "utf-8")
+        self._txn_path(plugin).unlink(missing_ok=True)
+        if old is not None:
+            shutil.rmtree(old, ignore_errors=True)
+
+    def unproject_plugin(self, plugin: str) -> None:
+        self._unproject_plugin(plugin)
+
 
 def _mcp_servers(package: Path) -> dict[str, dict]:
     raw = package / "mcp.json"
@@ -389,34 +499,82 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
         return {}
     try:
         data = json.loads(payload.decode("utf-8"))
-    except (ValueError, RecursionError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     if not isinstance(servers, dict):
         return {}
+    import importlib.resources as resources
+    schema = json.loads(resources.files(__package__).joinpath("mcp.schema.json").read_text("utf-8"))
+    # Validate the document envelope once, then validate each entry independently
+    # so one bad server cannot hide otherwise usable descriptors.
+    if not isinstance(data, dict) or set(data) - {"$schema", "mcpServers"} or data.get("$schema") != schema["$id"] or not isinstance(servers, dict):
+        logger.warning("插件 mcp.json 顶层配置无效,跳过投影")
+        return {}
+    from jsonschema import RefResolver
+    validator = Draft202012Validator(schema["$defs"]["server"], resolver=RefResolver.from_schema(schema))
     out: dict[str, dict] = {}
     for name, spec in list(servers.items())[: LIMITS.mcp_servers_per_plugin]:
         if not isinstance(spec, dict) or not isinstance(name, str) or not name.replace("-", "").replace("_", "").isalnum():
             continue
-        command = str(spec.get("command") or "")
-        if not command:
-            # mcp_runtime._native_runtime 只认 stdio(非空 command),url/SSE 服务器投影出来
-            # 也会在每次调用时确定性报错——不合成一个用不了的技能,直接跳过并留痕。
-            logger.warning("插件 mcp.json 的 server %r 没有 command(仅支持 stdio),跳过投影", name)
+        errors = list(validator.iter_errors(data.get("mcpServers", {}).get(name)))
+        if errors:
+            logger.warning("插件 mcp.json 的 server %r 配置无效,跳过投影: %s", name, errors[0].message)
             continue
-        args = spec.get("args") or []
-        env = spec.get("env") or {}
-        if not isinstance(args, list) or not isinstance(env, dict):
-            # args/env 也是外部数据:形状不对不能在投影中途抛异常(那会留下
-            # marker 已写、投影残缺、digest 又命中导致下轮对账永久跳过的状态)
-            logger.warning("插件 mcp.json 的 server %r args/env 形状非法,跳过投影", name)
+        if spec["type"] == "stdio":
+            if "cwd" in spec:
+                logger.warning("插件 mcp.json 的 server %r 使用暂不支持的 cwd,跳过投影", name)
+                continue
+            out[name] = {"type": "stdio", "command": spec["command"]}
+            for key in ("args", "env"):
+                if key in spec:
+                    out[name][key] = spec[key]
             continue
-        out[name] = {
-            "command": command,
-            "args": [str(a) for a in args],
-            "env": {str(k): str(v) for k, v in env.items()},
-        }
+        try:
+            parsed = urlsplit(spec["url"])
+        except ValueError:
+            logger.warning("插件 mcp.json 的 server %r URL 无法解析,跳过投影", name)
+            continue
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+            logger.warning("插件 mcp.json 的 server %r URL 不安全,跳过投影", name)
+            continue
+        try:
+            parsed.port
+        except ValueError:
+            logger.warning("插件 mcp.json 的 server %r URL 端口无效,跳过投影", name)
+            continue
+        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            logger.warning("插件 mcp.json 的 server %r 非回环 HTTP 必须使用 HTTPS,跳过投影", name)
+            continue
+        headers = spec.get("headers", {})
+        if headers:
+            logger.warning("插件 mcp.json 的 HTTP server %r 暂不支持携带插件认证,跳过投影", name)
+            continue
+        if not isinstance(headers, dict) or not all(isinstance(k, str) and isinstance(v, str) and ((v.startswith("env:MCP_") and v[8:].replace("_", "").isalnum()) or (v.startswith("file:/run/secrets/") and posixpath.normpath(v[5:]).startswith("/run/secrets/"))) for k, v in headers.items()):
+            logger.warning("插件 mcp.json 的 HTTP server %r 认证必须使用 env:/file: 引用,跳过投影", name)
+            continue
+        out[name] = {"type": "streamable-http", "url": spec["url"], "headers": headers}
+
     return out
 
 
-__all__ = ["Installed", "KINDS", "PackageError", "ResourceStore"]
+def validate_plugin_manifest(package: Path, *, expected_name: str | None = None) -> None:
+    raw = read_manifest_bytes(package / "plugin.json", LIMITS.workflow_manifest_bytes)
+    if raw is None:
+        raise PackageError("插件缺少 plugin.json 或文件不可读")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise PackageError(f"plugin.json 不是合法 JSON: {exc}") from exc
+    import importlib.resources as resources
+    schema = json.loads(resources.files(__package__).joinpath("plugin.schema.json").read_text("utf-8"))
+    err = next(Draft202012Validator(schema, format_checker=FormatChecker()).iter_errors(data), None)
+    if err is not None:
+        location = ".".join(str(p) for p in err.path) or "根对象"
+        label = {"additionalProperties": "additional properties", "required": "required property"}.get(err.validator, err.validator)
+        raise PackageError(f"插件 manifest 校验失败({location}): {label}: {err.message}")
+    if expected_name is not None and data.get("name") != expected_name:
+        raise PackageError(f"插件 manifest 校验失败(name): 与 Hub 包名 {expected_name!r} 不一致")
+
+
+__all__ = ["Installed", "KINDS", "PackageError", "PluginStatus", "ResourceStore", "validate_plugin_manifest"]

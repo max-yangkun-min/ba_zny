@@ -42,6 +42,8 @@ interface AgentBoardProjectBoardProject {
   name: string
   description: string
   workspace_path: string
+  /** 非空表示这是某个对话自己的任务看板：只有主人一个成员，只能派给智能体。 */
+  owner_session_id?: string | null
 }
 
 interface AgentBoardAgentConfig {
@@ -200,19 +202,20 @@ const PROGRESS_STATUS_DISPLAY: Record<ProgressLaneKey, string> = {
   archive: "已归档",
 }
 
-function displayAssigneeName(name: string): string {
-  if (name === "default") return "开发智能体"
-  if (name === "默认智能体") return "开发智能体"
+function displayAssigneeName(name: string, neutral = false): string {
+  // 「开发智能体」是软件工厂的说法。合同审阅、公文撰写这些对话里派出去的是同一个
+  // 智能体，叫它"开发"会让人以为选错了东西。
+  if (name === "default" || name === "默认智能体") return neutral ? "智能体" : "开发智能体"
   return name
 }
 
 // 卡片上展示 assignee：用户任务优先显示 display_name（可中文），否则回退到
 // assignee_name(username)；智能体任务走 displayAssigneeName 的角色名映射。
-function taskAssigneeLabel(task: AgentBoardBoardTask): string {
+function taskAssigneeLabel(task: AgentBoardBoardTask, neutral = false): string {
   if (task.assignee_type === "user" && task.assignee_display_name?.trim()) {
     return task.assignee_display_name.trim()
   }
-  return displayAssigneeName(task.assignee_name)
+  return displayAssigneeName(task.assignee_name, neutral)
 }
 
 // 卡片标题优先展示智能体意图（session:updated 推送 + 列表接口的 session_intent），
@@ -251,19 +254,31 @@ function displayTaskText(text: string) {
     .replace(/\bapp-dev\/default\b/g, "默认开发智能体")
 }
 
-function EmptyTaskGuidance({ compact = false }: { compact?: boolean }) {
+function EmptyTaskGuidance({
+  compact = false,
+  neutral = false,
+}: {
+  compact?: boolean
+  // 普通对话不是软件项目，"看板开发""提交变更"这些引导在合同审阅、公文撰写里
+  // 是无关指令。
+  neutral?: boolean
+}) {
   return (
     <div
       className={`rounded-[8px] border border-dashed border-border bg-muted px-4 text-left text-[13px] leading-6 text-foreground ${
         compact ? "py-7" : "py-5"
       }`}
     >
-      <div className="text-[15px] font-semibold text-foreground">当前没有看板任务</div>
+      <div className="text-[15px] font-semibold text-foreground">当前没有后台任务</div>
       <div className="mt-2">
-        可以在对话里告诉智能体进行看板开发，智能体会根据项目需求拆分任务并在这里跟踪进度。
+        {neutral
+          ? "可以把能独立做完的事交给后台智能体，进度会显示在这里，你继续聊别的。"
+          : "可以在对话里告诉智能体进行看板开发，智能体会根据项目需求拆分任务并在这里跟踪进度。"}
       </div>
       <div className="mt-3 rounded-[8px] border border-border bg-[hsl(var(--card)/0.7)] px-3 py-2.5 text-[13px] font-medium leading-6 text-foreground">
-        示例：请根据当前项目需求进行看板开发，先拆分任务，再安排智能体并行实现、修复问题并提交变更。
+        {neutral
+          ? "示例：把这份合同的付款条款逐条核对一遍，产出一份要点清单，做完告诉我。"
+          : "示例：请根据当前项目需求进行看板开发，先拆分任务，再安排智能体并行实现、修复问题并提交变更。"}
       </div>
     </div>
   )
@@ -304,6 +319,11 @@ const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
   archive: "bg-muted text-[hsl(var(--swf-disabled-foreground))] ring-1 ring-border",
 }
 
+// 徽标本身已经带各状态的配色，选中态不能再换色（会和状态语义打架），只用不透明度
+// 和外圈区分：选中实心清晰，未选中压暗。
+const COMPACT_FILTER_SELECTED_CLASS = "opacity-100 ring-offset-1 ring-offset-[hsl(var(--card))]"
+const COMPACT_FILTER_IDLE_CLASS = "opacity-55 hover:opacity-100"
+
 const ARCHIVE_STATUS_PILL_STYLE: CSSProperties = {
   backgroundColor: "color-mix(in oklab, hsl(var(--foreground)) 12%, hsl(var(--card)))",
   boxShadow: "0 0 0 1px color-mix(in oklab, hsl(var(--foreground)) 48%, transparent)",
@@ -322,20 +342,26 @@ const CARD_BORDER_CLASS: Record<ProgressLaneKey, string> = {
   archive: "border-border bg-muted text-[hsl(var(--swf-disabled-foreground))]",
 }
 
+// 这三个读取必须走 apiFetchResponse（BladeClient 带 bearer token）。原来的裸 fetch
+// 只靠浏览器 cookie，token 用户和 cookie 用户不是同一个人时后端按错的 user_id 处理
+// 返回 403/404，而这里又把非 2xx 一律吞成空数组——用户看到的是一块空看板，没有任何
+// 报错。
 async function fetchAgentConfigs(projectId: string): Promise<AgentBoardAgentConfig[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/agent-configs`)
   if (!resp.ok) return []
   return resp.json()
 }
 
 async function fetchBoardTasks(projectId: string): Promise<AgentBoardBoardTask[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks`)
   if (!resp.ok) return []
   return resp.json()
 }
 
 async function fetchTaskEvents(projectId: string, taskId: number): Promise<AgentBoardTaskEvent[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks/${taskId}/events`)
+  const resp = await apiFetchResponse(
+    `${API}/projects/${projectId}/board-tasks/${taskId}/events`,
+  )
   if (!resp.ok) return []
   return resp.json()
 }
@@ -565,8 +591,15 @@ function AssigneeAvatar({ name, type }: { name: string; type: AssigneeType }) {
   )
 }
 
-function getTaskConversationUrl(task: AgentBoardBoardTask, projectId: string) {
+function getTaskConversationUrl(
+  task: AgentBoardBoardTask,
+  projectId: string,
+  isConversationBoard: boolean,
+) {
   if (!task.session_id) return null
+  // 对话自己的看板没有 `/p/{id}` 这个壳——那个号是任务容器，不是软件工厂项目，
+  // 项目列表里查不到，跳过去是一个不存在的页面。任务会话直接按普通对话打开。
+  if (isConversationBoard) return `/chat/${task.session_id}`
   return `/p/${projectId}/chat/${task.session_id}`
 }
 
@@ -649,7 +682,13 @@ export function AgentBoardPanel({
   const [dialogState, setDialogState] = useState<TaskDialogState | null>(null)
   const [titleInput, setTitleInput] = useState("")
   const [descriptionInput, setDescriptionInput] = useState("")
-  const [assigneeType, setAssigneeType] = useState<AssigneeType>("user")
+  // 对话自己的看板只有主人一个成员，服务端直接拒绝指派给人（400）。这里不能还
+  // 摆着一套走不通的成员选择——默认就是智能体，成员那一组也不列出来。
+  const isConversationBoard = Boolean(project?.owner_session_id)
+  const defaultAssigneeType: AssigneeType = isConversationBoard ? "agent" : "user"
+  const [assigneeType, setAssigneeType] = useState<AssigneeType>(defaultAssigneeType)
+  // 「任务进度」顶上那排状态徽标同时是筛选器：null = 全部。
+  const [compactStatusFilter, setCompactStatusFilter] = useState<ProgressLaneKey | null>(null)
   const [selectedHuman, setSelectedHuman] = useState("")
   const [selectedAgentId, setSelectedAgentId] = useState<number | "">("")
   const [statusInput, setStatusInput] = useState<ProgressLaneKey>("todo")
@@ -802,12 +841,12 @@ export function AgentBoardPanel({
       })),
       ...agentConfigs.map((item) => ({
         id: `agent:${item.id}`,
-        name: displayAssigneeName(item.alias),
+        name: displayAssigneeName(item.alias, isConversationBoard),
         type: "agent" as const,
         agentConfigId: item.id,
       })),
     ],
-    [agentConfigs, projectMembers],
+    [agentConfigs, projectMembers, isConversationBoard],
   )
   const selectedAssigneeOption = useMemo(() => {
     if (assigneeType === "agent" && typeof selectedAgentId === "number") {
@@ -849,14 +888,17 @@ export function AgentBoardPanel({
           focus: "start",
           draft: buildTaskChatDraft(task),
         })
-        window.location.href = `/p/${projectId}/chat/${session_id}?${params.toString()}`
+        const base = isConversationBoard
+          ? `/chat/${session_id}`
+          : `/p/${projectId}/chat/${session_id}`
+        window.location.href = `${base}?${params.toString()}`
       } catch (error) {
         setActionError(error instanceof Error ? error.message : "发起任务失败")
       } finally {
         setStartingTaskId(null)
       }
     },
-    [startingTaskId, projectId],
+    [startingTaskId, projectId, isConversationBoard],
   )
 
   const boardColumns = useMemo(
@@ -991,16 +1033,20 @@ export function AgentBoardPanel({
   const resetDialogForm = useCallback(() => {
     setTitleInput("")
     setDescriptionInput("")
-    setAssigneeType("user")
+    setAssigneeType(defaultAssigneeType)
     setSelectedHuman("")
-    setSelectedAgentId("")
+    setSelectedAgentId(
+      isConversationBoard
+        ? (assigneeOptions.find((item) => item.type === "agent")?.agentConfigId ?? "")
+        : "",
+    )
     setStatusInput("todo")
     setAssigneeMenuOpen(false)
     setActionError("")
     setTitleError(false)
     setAssigneeError(false)
     setCommentInput("")
-  }, [])
+  }, [assigneeOptions, defaultAssigneeType, isConversationBoard])
 
   const openCreateDialog = useCallback(
     (lane: ProgressLaneKey) => {
@@ -1027,16 +1073,17 @@ export function AgentBoardPanel({
     [],
   )
 
+  const honoredInitialTaskRef = useRef<number | null>(null)
+
   useEffect(() => {
     setFullView(initialView)
   }, [initialView])
 
   useEffect(() => {
-    // 仅 URL 驱动（有 routeBase）时才按 initialTaskId 同步弹层；无 routeBase
-    // 时弹层由点击手动管理，不能在这里强制关闭，否则点卡片开的弹层会被立刻关掉。
-    if (!routeBase) return
     if (!initialTaskId || tasks.length === 0) {
-      if (!initialTaskId && dialogState?.mode === "edit") {
+      // 只有 URL 驱动（有 routeBase）时才由 URL 决定关闭；否则弹层归点击管，
+      // 在这里强制关会把刚点开的卡片立刻关掉。
+      if (routeBase && !initialTaskId && dialogState?.mode === "edit") {
         setDialogState(null)
       }
       return
@@ -1044,6 +1091,12 @@ export function AgentBoardPanel({
     const task = tasks.find((item) => item.id === initialTaskId)
     if (!task) return
     if (dialogState?.mode === "edit" && dialogState.task?.id === task.id) return
+    if (!routeBase) {
+      // 无 routeBase 时这个卡片号是深链接给的一次性意图：认一次就够，否则用户
+      // 关掉弹层会被立刻重新打开。
+      if (honoredInitialTaskRef.current === initialTaskId) return
+      honoredInitialTaskRef.current = initialTaskId
+    }
     hydrateEditForm(task)
   }, [dialogState, hydrateEditForm, initialTaskId, tasks, routeBase])
 
@@ -1064,8 +1117,19 @@ export function AgentBoardPanel({
     hydrateEditForm(task)
   }, [externalDialogTaskId, tasks, dialogState, hydrateEditForm])
   useEffect(() => {
-    if (externalCreate && !dialogState) openCreateDialog("todo")
-  }, [externalCreate, dialogState, openCreateDialog])
+    if (!externalCreate || dialogState) return
+    // 等花名册到位再开表单。容器的默认负责人来自它自己的 default 配置，配置还没
+    // 到就开，selectedAgentId 会存成空字符串，而弹层已经开着不会再 reset，用户
+    // 只能自己去下拉里选那个唯一选项才能提交。
+    if (isConversationBoard && assigneeOptions.every((item) => item.type !== "agent")) return
+    openCreateDialog("todo")
+  }, [
+    assigneeOptions,
+    externalCreate,
+    dialogState,
+    isConversationBoard,
+    openCreateDialog,
+  ])
 
   const closeTaskDetail = useCallback(() => {
     setDialogState(null)
@@ -1206,7 +1270,9 @@ export function AgentBoardPanel({
     updateTaskMutation,
   ])
 
-  const activeTaskConversationUrl = activeTaskCurrent ? getTaskConversationUrl(activeTaskCurrent, projectId) : null
+  const activeTaskConversationUrl = activeTaskCurrent
+    ? getTaskConversationUrl(activeTaskCurrent, projectId, isConversationBoard)
+    : null
   const activeTaskIsRunning = activeTaskCurrent?.session_id
     ? isRunningSessionStatus(sessionStatusById[activeTaskCurrent.session_id])
     : false
@@ -1215,7 +1281,10 @@ export function AgentBoardPanel({
   const activeScopeLabel = activeTaskCurrent ? taskScopeLabel(activeTaskCurrent) : ""
   const activeAssigneeName = assigneeType === "user"
     ? (selectedAssigneeOption?.label || selectedHuman || "未分配")
-    : displayAssigneeName(selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "开发智能体")
+    : displayAssigneeName(
+        selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "default",
+        isConversationBoard,
+      )
   const activeStatus = assigneeType === "user" ? "todo" : statusInput
   const activeAgentTaskLocked =
     dialogState?.mode === "edit" &&
@@ -1233,22 +1302,35 @@ export function AgentBoardPanel({
     ...column,
     items: mineActive
       ? column.items.filter((item) => item.assignee_user_id === currentUserId)
-      : currentSessionId
-        ? column.items.filter((item) => item.origin_session_id === currentSessionId)
-        : column.items,
+      : // 对话自己的看板整块就属于这个对话，不再按来源会话过滤：任务派出去的
+        // 任务，origin 是那个子任务会话而不是对话本身，按来源筛会把它藏起来，
+        // 而容器又没有「全部任务」可去，用户就再也看不到那条嵌套任务了。
+        isConversationBoard
+        ? column.items
+        : currentSessionId
+          ? column.items.filter((item) => item.origin_session_id === currentSessionId)
+          : column.items,
   }))
-  const compactTasks = compactColumns.flatMap((column) =>
-    column.items.map((item) => ({
-      item,
-      runtime: taskRuntimeByTaskId[item.id] ?? null,
-    })),
+  const compactTasks = compactColumns
+    .filter((column) => compactStatusFilter === null || column.key === compactStatusFilter)
+    .flatMap((column) =>
+      column.items.map((item) => ({
+        item,
+        runtime: taskRuntimeByTaskId[item.id] ?? null,
+      })),
+    )
+  const compactTotal = compactColumns.reduce(
+    (sum, column) => sum + column.items.length,
+    0,
   )
   const hasVisibleBoardTask = boardColumns.some((column) => column.items.length > 0)
   const isRouteTaskDetail = Boolean(initialTaskId)
 
   return (
     <div className="contents">
-      {externalDialogTaskId != null ? null : isRouteTaskDetail ? (
+      {/* externalCreate / externalDialogTaskId：调用方只要那个弹层，不要看板本体
+          （比如聊天输入框「+」菜单里直接建任务）。 */}
+      {externalDialogTaskId != null || externalCreate ? null : isRouteTaskDetail ? (
         !dialogState ? (
           <div className="grid h-full min-h-0 place-items-center bg-[hsl(var(--card))] text-sm text-[hsl(var(--muted-foreground))]">
             加载任务详情中...
@@ -1262,38 +1344,80 @@ export function AgentBoardPanel({
                 <div className="text-sm font-semibold">{mineActive ? "指派给我" : "任务进度"}</div>
                 <div className="mt-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
                   {mineActive
-                    ? `指派给我 ${compactTasks.length} 个`
+                    ? `指派给我 ${compactTotal} 个`
                     : currentSessionId
-                      ? `本对话衍生的 ${compactTasks.length} 个任务`
-                      : `${compactTasks.length} 个任务`}
+                      ? `本对话衍生的 ${compactTotal} 个任务`
+                      : `${compactTotal} 个任务`}
+                  {compactStatusFilter === null
+                    ? null
+                    : ` · 筛选出 ${compactTasks.length} 个`}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => navigate(`/p/${projectId}/tasks`)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                title="查看项目全部任务"
-              >
-                <Maximize2 size={12} />
-                全部任务
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => openCreateDialog("todo")}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                  title="新建任务"
+                >
+                  <Plus size={12} />
+                  新建任务
+                </button>
+              {/* 对话自己的看板没有「全部任务」可去：`/p/{id}` 是软件工厂的全屏页，
+                  不认这块看板，跳过去只会 404。这里本来就已经是它的全部任务。 */}
+              {isConversationBoard ? null : (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/p/${projectId}/tasks`)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                  title="查看项目全部任务"
+                >
+                  <Maximize2 size={12} />
+                  全部任务
+                </button>
+              )}
+              </div>
             </div>
             <div className="mt-3 flex min-h-7 gap-1.5 overflow-x-auto pt-px pb-1">
-              {compactColumns.map((column) => (
-                <span
-                  key={column.key}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold ${PROGRESS_STATUS_PILL_CLASS[column.key]}`}
-                  style={getProgressStatusPillStyle(column.key)}
-                >
-                  <span>{column.title}</span>
-                  <span>{column.items.length}</span>
-                </span>
-              ))}
+              <button
+                type="button"
+                onClick={() => setCompactStatusFilter(null)}
+                aria-pressed={compactStatusFilter === null}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold transition-opacity ${PROGRESS_STATUS_PILL_CLASS.todo} ${compactStatusFilter === null ? COMPACT_FILTER_SELECTED_CLASS : COMPACT_FILTER_IDLE_CLASS}`}
+              >
+                <span>全部</span>
+                <span>{compactTotal}</span>
+              </button>
+              {compactColumns.map((column) => {
+                const selected = compactStatusFilter === column.key
+                return (
+                  <button
+                    key={column.key}
+                    type="button"
+                    // 再点一次取消筛选，不用绕回「全部」。
+                    onClick={() => setCompactStatusFilter(selected ? null : column.key)}
+                    aria-pressed={selected}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold transition-opacity ${PROGRESS_STATUS_PILL_CLASS[column.key]} ${selected ? COMPACT_FILTER_SELECTED_CLASS : COMPACT_FILTER_IDLE_CLASS}`}
+                    style={getProgressStatusPillStyle(column.key)}
+                  >
+                    <span>{column.title}</span>
+                    <span>{column.items.length}</span>
+                  </button>
+                )
+              })}
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-auto p-3">
             {compactTasks.length === 0 ? (
-              <EmptyTaskGuidance compact />
+              compactStatusFilter === null ? (
+                <EmptyTaskGuidance compact neutral={isConversationBoard} />
+              ) : (
+                // 筛出来是空的，不能拿"还没有任务"的引导糊弄——这里有任务，只是不在
+                // 这个状态下。
+                <div className="grid h-full place-items-center px-6 text-center text-[11px] text-[hsl(var(--muted-foreground))]">
+                  这个状态下没有任务
+                </div>
+              )
             ) : (
               <div className="space-y-2">
                 {compactTasks.map(({ item, runtime }) => (
@@ -1329,9 +1453,9 @@ export function AgentBoardPanel({
                       </div>
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <AssigneeAvatar name={taskAssigneeLabel(item) || "未"} type={item.assignee_type} />
+                          <AssigneeAvatar name={taskAssigneeLabel(item, isConversationBoard) || "未"} type={item.assignee_type} />
                           <span className="max-w-[120px] truncate text-[11px] text-[hsl(var(--muted-foreground))]">
-                            {taskAssigneeLabel(item) || "未分配"}
+                            {taskAssigneeLabel(item, isConversationBoard) || "未分配"}
                           </span>
                         </div>
                         {runtime ? (
@@ -1585,9 +1709,9 @@ export function AgentBoardPanel({
                           </td>
                           <td className="border-b border-[hsl(var(--border))] px-3 py-3.5 align-top">
                             <div className="flex min-w-0 items-center gap-2">
-                              <AssigneeAvatar name={taskAssigneeLabel(item) || "未"} type={item.assignee_type} />
+                              <AssigneeAvatar name={taskAssigneeLabel(item, isConversationBoard) || "未"} type={item.assignee_type} />
                               <span className="truncate text-[12px] text-[hsl(var(--muted-foreground))]">
-                                {taskAssigneeLabel(item) || "未分配"}
+                                {taskAssigneeLabel(item, isConversationBoard) || "未分配"}
                               </span>
                             </div>
                           </td>
@@ -1709,9 +1833,9 @@ export function AgentBoardPanel({
                           </span>
                         </div>
                         <div className="mt-2.5 flex items-center gap-1.5">
-                          <AssigneeAvatar name={taskAssigneeLabel(item) || "未"} type={item.assignee_type} />
+                          <AssigneeAvatar name={taskAssigneeLabel(item, isConversationBoard) || "未"} type={item.assignee_type} />
                           <span className="min-w-0 truncate text-[11.5px] text-[hsl(var(--muted-foreground))]">
-                            {taskAssigneeLabel(item) || "未分配"}
+                            {taskAssigneeLabel(item, isConversationBoard) || "未分配"}
                           </span>
                         </div>
                         {runtime ? (
@@ -1731,15 +1855,17 @@ export function AgentBoardPanel({
                             {item.session_id || (item.assignee_type === "agent" ? "智能体任务准备中" : "待人工处理")}
                           </span>
                           {item.session_id ? (
-                            <Link
-                              href={getTaskConversationUrl(item, projectId)!}
+                            <a
+                              href={getTaskConversationUrl(item, projectId, isConversationBoard)!}
+                              target="_blank"
+                              rel="noreferrer"
                               className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[hsl(var(--border))] px-2 py-1 text-[10.5px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
                               onClick={(event) => event.stopPropagation()}
                               title="这是任务卡片上的后台对话，会在对话页中展示"
                             >
                               <ArrowUpRight size={10} />
                               <span>卡片后台对话</span>
-                            </Link>
+                            </a>
                           ) : startingTaskId === item.id ? (
                             <span className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
                               <Loader2 size={12} className="animate-spin" />
@@ -1971,15 +2097,17 @@ export function AgentBoardPanel({
                         ) : null}
                         <div className="mt-3 flex flex-wrap gap-2">
                           {activeTaskConversationUrl ? (
-                            <Link
+                            <a
                               href={activeTaskConversationUrl}
+                              target="_blank"
+                              rel="noreferrer"
                               onClick={dismissDialogForConversation}
                               className="inline-flex items-center gap-1.5 rounded-[8px] border border-[hsl(var(--swf-success)/0.3)] bg-card px-3 py-1.5 text-xs font-medium text-[hsl(var(--swf-success))]"
                               title="这是任务卡片上的后台对话，会在对话页中展示"
                             >
                               <ArrowUpRight size={12} />
                               卡片后台对话
-                            </Link>
+                            </a>
                           ) : null}
                         </div>
                       </div>
@@ -2057,8 +2185,10 @@ export function AgentBoardPanel({
                       </button>
                     </PopoverTrigger>
                     <PopoverContent align="start" className="max-h-[320px] w-64 overflow-y-auto p-1">
-                      <div className="px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">成员</div>
-                      {assigneeOptions
+                      {isConversationBoard ? null : (
+                        <div className="px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">成员</div>
+                      )}
+                      {(isConversationBoard ? [] : assigneeOptions)
                         .filter((item) => item.type === "user")
                         .map((option) => (
                           <button

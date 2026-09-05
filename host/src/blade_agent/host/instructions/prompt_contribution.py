@@ -90,9 +90,7 @@ def build_instruction_inputs(
         or getattr(workspace, "cwd", None)
         or workspace_root_text
     )
-    runtime_state_display = getattr(
-        session_manager, "runtime_state_display_path", None
-    )
+    runtime_state_display = getattr(session_manager, "runtime_state_display_path", None)
     solution_visible_root = (
         str(runtime_state_display(session_id) / "solution")
         if callable(runtime_state_display)
@@ -101,9 +99,7 @@ def build_instruction_inputs(
     snapshot = blade_meta_dir / "session-solution" if blade_meta_dir else None
     solution_root = snapshot if snapshot is not None and snapshot.is_dir() else None
     setup_role_id = (
-        str(setup.get("biz_role_id") or "default")
-        if isinstance(setup, dict)
-        else None
+        str(setup.get("biz_role_id") or "default") if isinstance(setup, dict) else None
     )
     role_root = (
         solution_root / "roles" / setup_role_id
@@ -111,9 +107,8 @@ def build_instruction_inputs(
         else None
     )
     host_fs = LocalInstructionFileSystem()
-    if (
-        PureWindowsPath(workspace_root_text).drive
-        or not callable(getattr(runtime, "run_command", None))
+    if PureWindowsPath(workspace_root_text).drive or not callable(
+        getattr(runtime, "run_command", None)
     ):
         # Known limitation: the runtime batch currently uses POSIX pathlib/open
         # semantics and cannot safely discover Windows daemon Home/Workspace
@@ -216,9 +211,8 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
     else:
         config = context.instruction_config
         runtime_fs = config.workspace_file_system
-        if (
-            isinstance(runtime_fs, RuntimeInstructionFileSystem)
-            and (config.home_file_system is runtime_fs or config.home_root is None)
+        if isinstance(runtime_fs, RuntimeInstructionFileSystem) and (
+            config.home_file_system is runtime_fs or config.home_root is None
         ):
             try:
                 runtime_read, runtime_errors = await runtime_fs.batch_discover_and_read(
@@ -312,18 +306,17 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
             )
 
     selected_fallbacks = [
-        item for item in inline_sources if item.scope not in primary_scopes
+        item for item in inline_sources
+        if item.scope not in primary_scopes or item.source_path.startswith("chat-project:")
     ]
     fallback_diagnostic_start = len(read_result.diagnostics)
     combined = _without_empty_documents(
-        _render_templates_once(
-            _merge_inline_sources(read_result, selected_fallbacks)
-        )
+        _render_templates_once(_merge_inline_sources(read_result, selected_fallbacks))
     )
     fallback_scopes = {
         item.scope
         for item in combined.diagnostics[fallback_diagnostic_start:]
-        if item.adopted
+        if item.adopted and not str(item.discovered_path).startswith("chat-project:")
     }
     scope_errors = {
         **role_render_errors,
@@ -342,9 +335,7 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
     try:
         blocks, diagnostics = render_instruction_blocks(combined)
     except Exception:
-        return _LoadedInstructions(
-            shared_error="agent-instructions-render-failed"
-        )
+        return _LoadedInstructions(shared_error="agent-instructions-render-failed")
     return _LoadedInstructions(
         blocks=blocks,
         diagnostics=diagnostics,
@@ -390,9 +381,7 @@ async def _render_instruction_group(
     blocks = [block for block in loaded.blocks if block.scope in scopes]
     # 诊断按 scope 全量带上，包括没被采纳的——UI 靠它显示哪个文件被拒绝、为什么。
     sources = [
-        _display_source(item)
-        for item in loaded.diagnostics
-        if item.scope in scopes
+        _display_source(item) for item in loaded.diagnostics if item.scope in scopes
     ]
     content = wrap_instruction_blocks(blocks)
     if not content:
@@ -469,10 +458,7 @@ def _transient_failures_by_scope(
         category = rejection_category(diagnostic.rejection_reason)
         if category not in TRANSIENT_FAILURE_CATEGORIES:
             continue
-        if (
-            index < fallback_diagnostic_start
-            and diagnostic.scope in fallback_scopes
-        ):
+        if index < fallback_diagnostic_start and diagnostic.scope in fallback_scopes:
             continue
         failures.setdefault(
             diagnostic.scope,
@@ -524,7 +510,12 @@ def _merge_inline_sources(
                 diagnostic_index=diagnostic_index,
             )
         )
-    documents.sort(key=lambda item: _SCOPE_ORDER[item.scope])
+    documents.sort(
+        key=lambda item: (
+            0 if str(item.discovered_path).startswith("chat-project:") else 1,
+            _SCOPE_ORDER[item.scope],
+        )
+    )
     return InstructionReadResult(tuple(documents), tuple(diagnostics))
 
 

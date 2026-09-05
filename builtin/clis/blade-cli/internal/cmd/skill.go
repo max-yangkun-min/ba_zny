@@ -51,6 +51,8 @@ type skillMCPRuntime struct {
 	Command string            `json:"command"`
 	Env     map[string]string `json:"env,omitempty"`
 	Invoke  string            `json:"invoke"`
+	URL     string            `json:"url,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 type skillUseResp struct {
@@ -315,13 +317,24 @@ func skillAndSession(raw string) (string, string, error) {
 }
 
 func registerMCPRuntime(runtime skillMCPRuntime) error {
-	if runtime.Alias == "" || runtime.Command == "" {
+	if runtime.Alias == "" || (runtime.Command == "" && runtime.URL == "") {
 		return client.NewInputError("Hub Skill 返回的 MCP 配置不完整")
 	}
-	args := []string{
-		"bake", "create", runtime.Alias,
-		"--mcp-stdio", runtime.Command,
-		"--force",
+	args := []string{"bake", "create", runtime.Alias}
+	if runtime.URL != "" {
+		args = append(args, "--mcp", runtime.URL, "--transport", "streamable")
+		keys := make([]string, 0, len(runtime.Headers))
+		for key := range runtime.Headers {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			args = append(args, "--auth-header", key+":"+runtime.Headers[key])
+		}
+		args = append(args, "--force")
+	} else {
+		args = append(args, "--mcp-stdio", runtime.Command)
+		args = append(args, "--force")
 	}
 	keys := make([]string, 0, len(runtime.Env))
 	for key := range runtime.Env {

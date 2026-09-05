@@ -823,7 +823,12 @@ async def add_member(
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     user_id = auth_user.user_id
-    _get_project_or_404(project_id, user_id)  # any member may add (全员平权)
+    project = _get_project_or_404(project_id, user_id)  # any member may add (全员平权)
+    if project.owner_session_id:
+        # 对话的任务容器不是共享项目，它借的是这个对话自己的工作区。放人进来等于
+        # 把一段私人对话的工作区暴露给别人——成员位是跨用户隔离的门禁，不能从这
+        # 里绕过去。要协作就正经建项目。
+        raise HTTPException(400, "对话的任务看板不能添加成员")
     user_db = get_user_db()
     # 解析按花名册来，顺带把没登录过的同事补建成本地用户，所以这个入口不依赖
     # 前端先调过 assignable-users。解析结果是本地 id——请求里给的可能是花名册 id。
@@ -903,6 +908,68 @@ async def get_session_board_project(
 ):
     project = _ensure_session_board_project(session_id, user_id)
     return asdict(project)
+
+
+@router.get("/sessions/{session_id}/task-container")
+async def get_session_task_container(
+    session_id: str,
+    create: bool = Query(True),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Where this conversation's board tasks live, creating it on first use.
+
+    A conversation inside a software-factory project keeps using that project.
+    Everything else — a plain chat with no project at all — gets a private task
+    container so it can dispatch and track sub-tasks the same way. The container
+    shares the conversation's own workspace, so whatever a task produces shows
+    up in the chat's files.
+    """
+    engine = get_engine()
+    session = engine.session_manager.index.get(session_id)
+    if session is None:
+        raise HTTPException(404, "会话不存在")
+
+    store = get_agent_board_store()
+    project = store.get_by_session(session_id)
+    if project is not None:
+        if not store.is_member(project.id, user_id):
+            raise HTTPException(403, "无权访问该会话的任务")
+        return asdict(project)
+
+    if session.user_id != user_id:
+        raise HTTPException(403, "无权访问该会话的任务")
+
+    existing = store.get_by_owner_session(session_id)
+    if existing is None and not create:
+        # 界面用的只读探测：看板页签只该出现在真的派过任务的对话上，不能因为谁
+        # 打开了一次右侧面板就给每个对话建一条容器。
+        raise HTTPException(404, "当前对话还没有任务看板")
+    if existing is None and (session.solution_id or "").strip() == APP_DEV_SOLUTION_ID:
+        # 软件工厂的对话必须先有真正的项目（工作区保存、Git、发布都挂在项目上）。
+        # 给它建一个私有容器会绕过那条流程，所以这里维持原来的 404。
+        raise HTTPException(404, "当前会话尚未创建项目")
+
+    runtime = await session_runtime(session_id, user_id)
+    workspace_path = engine.session_manager.workspace_display_path(session_id)
+    _reject_platform_state_workspace(runtime, workspace_path)
+    if runtime.agent_runtime_id and store.get_by_owner_session(session_id) is None:
+        # 看板的运行时绑定只存 (runtime_type, daemon_id)，装不下原生运行时的
+        # agent_runtime_id / provider_thread_id。派出去的任务会被当成普通 daemon
+        # 会话起来、走不进原生执行路径——与其安静地降级，不如明说不支持。
+        raise HTTPException(409, "当前对话的运行环境暂不支持后台任务")
+    # 建好之后每次也要对一遍：对话可以自己换工作目录（cd），容器必须跟着走，
+    # 否则之后派的任务会悄悄跑在换目录之前的那个文件夹里。
+    container = store.get_or_create_session_container(
+        session_id,
+        user_id=user_id,
+        name=(session.intent or "").strip() or "当前对话",
+        workspace_path=workspace_path,
+        runtime_type=runtime.runtime_type,
+        daemon_id=runtime.daemon_id,
+        solution_id=(session.solution_id or "").strip(),
+        biz_role_id=(session.biz_role_id or "").strip(),
+    )
+    return asdict(container)
 
 
 @router.post("/projects")
@@ -1293,7 +1360,6 @@ async def create_project_from_session(
     store = get_agent_board_store()
     if store.get_by_session(req.session_id) is not None:
         raise HTTPException(409, "当前会话已经属于项目")
-
     runtime = await session_runtime(req.session_id, user_id)
     from_path = manager.workspace_display_path(req.session_id)
     old_workspace_path = session.workspace_path
@@ -1925,6 +1991,46 @@ async def _proxy_to_session_owner(request: Request, session_id: str):
     return await route_proxy.proxy_if_remote(request, session_id)
 
 
+def _reject_user_assignment_on_container(project: AgentBoardProject) -> None:
+    """A conversation's private board has exactly one member: its owner.
+
+    Delegating to a person needs a shared project — a board to see it on and
+    somebody to hand it to. Keeping user tasks off containers also keeps the
+    live-work story simple: everything a container runs is a task run, so
+    tearing it down is one concept rather than two.
+    """
+    if project.owner_session_id:
+        raise HTTPException(400, "对话的任务看板只用于委派给智能体，不能指派给人")
+
+
+def _resolve_board_agent_config(project_id: int, agent_config_id: int | None, assignee_name: str):
+    """Find the agent config a task should execute as.
+
+    An explicit ``agent_config_id`` wins; otherwise the name is looked up in
+    this board's own agent roster. Creation and reassignment both go through
+    here on purpose — a conversation's task container carries its own
+    ``default`` config pointing at that conversation's Solution, and resolving
+    it in only one of the two paths is exactly how the same card ends up
+    running as a different agent depending on how it was assigned.
+    """
+    store = get_agent_board_store()
+    if agent_config_id is not None:
+        config = store.get_agent_config(agent_config_id, project_id)
+        if config is None:
+            raise HTTPException(404, "智能体配置不存在")
+        return config
+    if not assignee_name:
+        return None
+    return next(
+        (
+            item
+            for item in store.list_agent_configs(project_id)
+            if item.agent_key == assignee_name
+        ),
+        None,
+    )
+
+
 def _agent_config_solution(
     config: object | None,
     assignee_name: str,
@@ -1983,19 +2089,31 @@ def _is_session_running(session_id: str) -> bool:
     return bool(session and session.status.value in {"running", "streaming"})
 
 
+def _session_owns_board(session_id: str, project_id: int) -> bool:
+    """Is this session entitled to raise and manage tasks on this board?
+
+    Either it is a session of a software-factory project, or the board is the
+    task container it owns.
+    """
+    store = get_agent_board_store()
+    linked_project = store.get_by_session(session_id)
+    if linked_project is not None and linked_project.id == project_id:
+        return True
+    container = store.get_by_owner_session(session_id)
+    return container is not None and container.id == project_id
+
+
 def _require_project_session(session_id: str, project_id: int, user_id: str) -> None:
     session = get_engine().session_manager.index.get(session_id)
     if session is None or session.user_id != user_id:
         raise HTTPException(403, "session 不属于当前用户")
-    linked_project = get_agent_board_store().get_by_session(session_id)
-    if linked_project is None or linked_project.id != project_id:
-        raise HTTPException(409, "session 不属于当前软件工厂项目")
+    if not _session_owns_board(session_id, project_id):
+        raise HTTPException(409, "session 不属于当前任务看板")
 
 
 def _require_linked_project_session(session_id: str, project_id: int) -> None:
-    linked_project = get_agent_board_store().get_by_session(session_id)
-    if linked_project is None or linked_project.id != project_id:
-        raise HTTPException(409, "session 不属于当前软件工厂项目")
+    if not _session_owns_board(session_id, project_id):
+        raise HTTPException(409, "session 不属于当前任务看板")
 
 
 def _task_origin_user_id(task: AgentBoardTask) -> str | None:
@@ -2352,7 +2470,7 @@ async def create_board_task(
     request: Request,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    project = _get_project_or_404(project_id, user_id)
     title = req.title.strip()
     if not title:
         raise HTTPException(400, "任务标题不能为空")
@@ -2374,19 +2492,16 @@ async def create_board_task(
     solution_id = ""
     biz_role_id = ""
     if req.assignee_type == "user":
+        _reject_user_assignment_on_container(project)
         assignee_user_id, assignee_name = _resolve_assignee_user(
             project_id, req.assignee_user_id, assignee_name
         )
     if req.assignee_type == "agent":
         assignee_name = assignee_name or "default"
         agent_config_id = req.agent_config_id
-        config = (
-            store.get_agent_config(agent_config_id, project_id)
-            if agent_config_id is not None
-            else None
+        config = _resolve_board_agent_config(
+            project_id, agent_config_id, assignee_name
         )
-        if agent_config_id is not None and config is None:
-            raise HTTPException(404, "智能体配置不存在")
         if config is not None:
             assignee_name = assignee_name or config.agent_key
         config_solution_id, config_biz_role_id = _agent_config_solution(
@@ -2430,7 +2545,7 @@ async def update_board_task(
     request: Request,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    project = _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     current_task = store.get_task(task_id, project_id)
     if not current_task:
@@ -2572,6 +2687,7 @@ async def update_board_task(
             updates["origin_session_id"] = origin_session_id
 
     if assignee_type == "user":
+        _reject_user_assignment_on_container(project)
         resolved_user_id, resolved_name = _resolve_assignee_user(
             project_id, req.assignee_user_id, (req.assignee_name or "").strip()
         )
@@ -2587,13 +2703,9 @@ async def update_board_task(
     elif assignee_type == "agent":
         assignee_name = requested_assignee_name
         agent_config_id = target_agent_config_id
-        config = (
-            store.get_agent_config(agent_config_id, project_id)
-            if agent_config_id is not None
-            else None
+        config = _resolve_board_agent_config(
+            project_id, agent_config_id, assignee_name
         )
-        if agent_config_id is not None and config is None:
-            raise HTTPException(404, "智能体配置不存在")
         new_agent_assignment = current_task.assignee_type != "agent"
         if (
             config is not None

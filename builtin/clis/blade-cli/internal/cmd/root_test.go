@@ -18,6 +18,18 @@ func TestExitCodeForChatTimeoutAndInterrupt(t *testing.T) {
 	}
 }
 
+func TestMCPUsesRootAPIOverrides(t *testing.T) {
+	originalURL, originalToken := flagAPIURL, flagAPITok
+	t.Cleanup(func() { flagAPIURL, flagAPITok = originalURL, originalToken })
+	flagAPIURL, flagAPITok = "http://override", "override-token"
+	t.Setenv("BLADE_API_URL", "http://stale")
+	t.Setenv("BLADE_API_TOKEN", "stale-token")
+	base, token := mcpAPIConfigValues()
+	if base != "http://override" || token != "override-token" {
+		t.Fatalf("MCP API config = %q|%q", base, token)
+	}
+}
+
 func TestRootHelpMarksDaemonAsPlatformInternal(t *testing.T) {
 	var output bytes.Buffer
 	root := NewRoot()

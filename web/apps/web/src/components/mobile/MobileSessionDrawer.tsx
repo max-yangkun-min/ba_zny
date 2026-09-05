@@ -1,4 +1,5 @@
-import { chatProjectsApi, sessionsApi, useAuthStore } from "@/agent"
+import { chatProjectsApi, sessionsApi, useAuthStore, useSessionStore } from "@/agent"
+import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Folder, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
 import { useNavTabs } from "@/lib/nav-tabs"
@@ -25,8 +26,10 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const user = useAuthStore((state) => state.user)
   const navTabs = useNavTabs()
   const [, navigate] = useLocation()
+  const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [movingSessionIds, setMovingSessionIds] = useState<Set<string>>(new Set())
   const { data: chatProjects = [], isPending: projectsPending, isError: projectsError, refetch: refetchProjects } = useQuery({
     queryKey: ["chat-projects"],
     queryFn: chatProjectsApi.listChatProjects,
@@ -190,14 +193,10 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                   {group.label}
                 </h2>
                 {group.sessions.map((session) => (
-                  <button
-                    key={session.id}
-                    type="button"
-                    onClick={() => go(getSessionRoute(session))}
-                    className="flex min-h-11 w-full items-center rounded-lg px-2 text-left text-[13px] text-[hsl(var(--foreground))] active:bg-[hsl(var(--accent))]"
-                  >
-                    <span className="truncate">{session.intent?.trim() || "新会话"}</span>
-                  </button>
+                  <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-[hsl(var(--accent))]">
+                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-[hsl(var(--foreground))]">{session.intent?.trim() || "新会话"}</button>
+                    <select aria-label="移动对话" defaultValue="" disabled={movingSessionIds.has(session.id)} onChange={async (event) => { const target = event.target.value; if (!target || movingSessionIds.has(session.id)) return; setMovingSessionIds((current) => new Set(current).add(session.id)); try { await sessionsApi.updateSession(session.id, { chat_project_id: target }); useSessionStore.getState().patchSession(session.id, { chat_project_id: target }); await queryClient.invalidateQueries({ queryKey: ["sessions"] }); await queryClient.invalidateQueries({ queryKey: ["chat-projects"] }) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { event.target.value = ""; setMovingSessionIds((current) => { const next = new Set(current); next.delete(session.id); return next }) } }} className="max-w-20 bg-transparent text-[11px] text-[hsl(var(--muted-foreground))]"><option value="">移动</option>{chatProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select>
+                  </div>
                 ))}
               </section>
             ))}

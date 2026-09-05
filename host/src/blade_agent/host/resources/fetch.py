@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import errno
 import os
 import posixpath
 import stat as stat_mod
@@ -23,8 +24,10 @@ def read_manifest_bytes(path: Path, cap: int) -> bytes | None:
     None = 不存在/非普通文件/超限/是链接,调用方按缺失处理。"""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
-    except OSError:
-        return None
+    except OSError as exc:
+        if exc.errno in {errno.ENOENT, errno.ELOOP}:
+            return None
+        raise
     try:
         st = os.fstat(fd)
         if not stat_mod.S_ISREG(st.st_mode) or st.st_size > cap:

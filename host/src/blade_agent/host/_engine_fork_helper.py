@@ -168,6 +168,7 @@ async def spawn_fork_agent(
     instruction_runtime_resolver: Callable[[str], Any] | None = None,
     sandbox_agents_md_resolver: Callable[[str], Any] | None = None,
     hook_runner_resolver: Callable[[str, str], Any] | None = None,
+    project_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -319,6 +320,7 @@ async def spawn_fork_agent(
     )
 
     def _build_child_prompt(*, user_profile: str | None = None) -> Any:
+        project_instruction = project_instruction_resolver(session_id) if project_instruction_resolver else None
         return prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -347,6 +349,7 @@ async def spawn_fork_agent(
             sandbox_agents_md=sandbox_agents_md,
             instruction_config=instruction_config,
             instruction_inline_sources=instruction_inline_sources,
+            project_instruction=project_instruction,
         )
 
     def _build_child_prompt_with_current_profile() -> Any:

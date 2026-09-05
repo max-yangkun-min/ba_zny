@@ -930,6 +930,9 @@ class SessionManager:
     def update_intent(self, session_id: str, intent: str) -> None:
         self._index.update_intent(session_id, intent)
 
+    def update_chat_project_id(self, session_id: str, chat_project_id: str | None) -> SessionInfo | None:
+        return self._index.update_chat_project_id(session_id, chat_project_id)
+
     def update_model(self, session_id: str, model: str) -> None:
         self._index.update_model(session_id, model)
 

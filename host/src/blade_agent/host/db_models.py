@@ -431,6 +431,11 @@ class AgentBoardProject(Base):
             "workspace_key",
             unique=True,
         ),
+        sa.Index(
+            "uq_agent_board_project_owner_session",
+            "owner_session_id",
+            unique=True,
+        ),
     )
 
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
@@ -444,6 +449,14 @@ class AgentBoardProject(Base):
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
     is_favorite = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    # 会话任务容器：普通对话没有软件工厂项目，也要能派子任务，于是给它建一条不可见的
+    # 项目行当任务归属。设了这一列就是容器，为空才是真正的软件工厂项目。
+    #
+    # 容器**不写 agent_board_session 行**：`get_by_session()` 是全仓库"这个会话属于
+    # 软件工厂项目"的判定（工作区解析、端口租约 scope、全文索引、导出、共享查看都靠
+    # 它分支），容器要是走那条路，普通对话会被静默当成项目会话——搜索索引不再建、
+    # 工作目录也不让改。所以容器只能从这一列反查。
+    owner_session_id = sa.Column(sa.Text, nullable=True)
 
 
 class AgentBoardProjectMember(Base):

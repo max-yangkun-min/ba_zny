@@ -147,10 +147,13 @@ uv run python scripts/check_test_shards.py
 - **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。合并动作本身要用户确认。
 - **所有 GitHub 操作走本地 `gh` CLI**，不要用 Codex 内置的 GitHub 工具或连接器——多人可能共用同一个 Codex 账号，内置工具可能以错误的 GitHub 身份执行。直接执行命令即可，不要预先检查 `gh` 是否安装或登录，等它真的失败了再处理。
 - **PR 描述里写明"本 PR 不做什么"**。未修复 review 意见的第一大原因（24.8%）是"真问题但超出本 PR 范围"，提前划清范围能省掉一轮拉扯。
+- **创建 PR 前必须先检查相关 GitHub issue**：除确实没有产品 issue 的纯文档、依赖升级、CI/构建和内部工具维护外，优先复用已有 issue；找不到合适的 issue 时先创建，再提交 PR。PR body 必须明确列出本次工作的 issue 关联：完整解决的 issue 使用 GitHub closing keyword（`Closes #N`、`Fixes #N` 或 `Resolves #N`），相关但未完全解决的 issue 使用 `Related to #N`（或等价的非关闭表述），不能只放普通链接。
+- **一个 PR 对应多个 issue 时逐条列出并区分语义**。不要为了自动关闭而关闭尚未完成的 issue；需要拆分进度时，以主 issue / BIG issue 追踪整体目标，在 PR 中用 `Related to #N` 关联主 issue，并用 closing keyword 只关闭本 PR 实际完成的子 issue，同时说明剩余工作。
+- **PR 创建后发现遗漏的 issue 关联必须及时补充**，直接编辑 PR body，保持关联信息与实际改动一致。
 - **PR 建议控制在 8 个变更文件以内。** 文件数是 review 意见数最强的预测变量（1–2 文件平均 1.60 条 → 20–49 文件 7.59 条 → 50+ 文件 12.97 条），所以这是建议不是硬指标——**按可交付的用户价值拆，不要按架构层拆**，按层拆会制造"另一层没跟上"的问题。确实拆不动的大改动，在描述里说清为什么不拆。
 - 提交信息和 PR 标题、描述都用**中文**，前缀用英文：`build` / `chore` / `ci` / `docs` / `feat` / `fix` / `perf` / `refactor` / `revert` / `style` / `test`，可带 scope，首字母小写。例：`fix(executor): 修复 agent loop 中的内存泄漏`。小改动不写描述；**禁止**写 "Generated with Claude Code" 或 "Co-Authored-By: Claude"。
 - 分支名用类型前缀 + `/` 层级：`feat/...`、`fix/...`、`refactor/...`。
-- PR 描述用 `gh pr create/edit --body-file` 或 heredoc，不要用 `--body "...\n..."`（换行转义会出问题）。对应 issue 时描述开头加 `Closes #<issue号>`。
+- PR 描述用 `gh pr create/edit --body-file` 或 heredoc，不要用 `--body "...\n..."`（换行转义会出问题）。除纯文档、依赖升级、CI/构建和内部工具维护等确实没有产品 issue 的维护 PR 外，都必须按上述规则关联 issue；例外时在 body 说明原因。
 - 发现 bug 但不便立刻修，用 `gh issue create` 记录，不要忽略。
 
 ## 工作流

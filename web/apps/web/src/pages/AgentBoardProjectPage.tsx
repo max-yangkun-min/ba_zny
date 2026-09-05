@@ -250,10 +250,6 @@ async function registerSession(
   return resp.json()
 }
 
-function isManagerConversationSession(session: AgentBoardSession) {
-  return !isWorkerTaskSession(session)
-}
-
 function isWorkerTaskSession(session: AgentBoardSession) {
   return session.session_type === "agent_board_task"
 }
@@ -654,6 +650,20 @@ function ChatPanel({
     queryFn: () => fetchProjectSessions(projectId),
     enabled: !!projectId,
   })
+
+  // 后台智能体会话不属于项目里的人工对话。即使有人直接分享了旧的
+  // /p/:projectId/chat/:sessionId 地址，也应落到通用会话页，避免项目页把它
+  // 当成普通对话加载后又从侧栏隐藏，造成“链接打不开”的错觉。
+  useEffect(() => {
+    if (!urlSessionId || !sessionsQuery.data || !projectId) return
+    const requested = sessionsQuery.data.find((session) => session.session_id === urlSessionId)
+    if (!requested || requested.session_type !== "agent_board_task" || requested.is_headless !== true) return
+    const target = `/chat/${encodeURIComponent(urlSessionId)}`
+    // 这是从项目地址误进入的后台会话：优先在新标签页打开，项目页仍保留在原窗口。
+    // 若浏览器拦截了非用户手势触发的新窗口，则在当前页打开作为可靠兜底。
+    const opened = window.open(target, "_blank", "noopener,noreferrer")
+    if (!opened) navigate(target, { replace: true })
+  }, [navigate, projectId, sessionsQuery.data, urlSessionId])
   const boardTasksQuery = useQuery({
     queryKey: ["agent-board", "board-tasks", projectId],
     queryFn: () => fetchBoardTasks(projectId),
@@ -750,17 +760,27 @@ function ChatPanel({
     [boardTasks],
   )
   const sessions = useMemo(() => {
-    const allSessions = sessionsQuery.data ?? []
-    // 默认显示所有"人发起"的会话（含人从看板任务发起的交互式会话）；只有智能体
-    // 自动跑的 headless 看板会话不进列表——除非正在查看它。
-    const visible = allSessions.filter(
-      (session) => isManagerConversationSession(session) || session.is_headless !== true,
+    // 智能体自动执行的看板任务是后台运行现场，不放进左侧对话列表；
+    // 人工接管的同类任务（is_headless=false）仍需显示。
+    const all = sessionsQuery.data ?? []
+    const visible = all.filter(
+      (session) => session.session_type !== "agent_board_task" || session.is_headless !== true,
     )
-    const activeHidden = allSessions.find(
+    // 顺着卡片的「后台会话」链接点进来时，URL 指名的就是那个 headless 会话。它不
+    // 进侧栏，但必须还能被 activeSession 找到，否则页面会静默回落到第一个对话，
+    // 看上去像点了没反应。
+    const requested = all.find(
       (session) => session.session_id === urlSessionId && !visible.includes(session),
     )
-    return activeHidden ? [activeHidden, ...visible] : visible
+    return requested ? [requested, ...visible] : visible
   }, [sessionsQuery.data, urlSessionId])
+  // 项目首页说的「对话」是人聊出来的那些。智能体自己跑的看板任务会话进协作树，
+  // 但不能算进对话数，更不能被「继续最近一次对话」选中——那些会话挂在项目创建者
+  // 名下，创建者一看就会跳进一个后台任务的执行现场。
+  const conversationSessions = useMemo(
+    () => sessions.filter((session) => !isWorkerTaskSession(session)),
+    [sessions],
+  )
   // 项目首页与任务/成员/我的待办等项目级视图都不默认选中任何对话（避免选到
   // 别人的会话显示奇怪）；只有真正的对话视图才在无指定会话时回落到第一个。
   const activeSession =
@@ -1202,7 +1222,7 @@ function ChatPanel({
         <ProjectOverview
           project={project}
           currentUserId={currentUserId}
-          sessions={sessions}
+          sessions={conversationSessions}
           sessionsLoading={sessionsQuery.isLoading}
           sessionsError={sessionsQuery.isError}
           tasks={boardTasks}

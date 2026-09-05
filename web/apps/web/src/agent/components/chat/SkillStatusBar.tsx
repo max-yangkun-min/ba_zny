@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
 import { type ReactNode, useMemo } from "react"
-import { listSessionSkills } from "../../api/skills"
+import { listSessionPlugins, listSessionSkills, setSessionPluginActivation } from "../../api/skills"
 import { useContextStats } from "../../hooks/use-context-stats"
 import { useSkillStats } from "../../hooks/use-skill-stats"
 import { useTokenPressure } from "../../hooks/use-token-pressure"
@@ -104,6 +104,23 @@ export function SkillStatusBar({
     queryKey: ["session-skills", sessionId],
     queryFn: ({ signal }) => listSessionSkills(sessionId, { signal }),
     enabled: Boolean(sessionId),
+  })
+  const queryClient = useQueryClient()
+  const { data: sessionPlugins } = useQuery({
+    queryKey: ["session-plugins", sessionId],
+    queryFn: ({ signal }) => listSessionPlugins(sessionId, { signal }),
+    enabled: Boolean(sessionId),
+    // 对账在后台完成；轮询 sync_version 让首次打开面板也能看到新安装插件。
+    refetchInterval: (query) => (query.state.data?.sync_pending ? 2000 : false),
+  })
+  const pluginMutation = useMutation({
+    mutationFn: ({ name, active }: { name: string; active: boolean }) =>
+      setSessionPluginActivation(sessionId, name, active),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["session-plugins", sessionId] })
+      void queryClient.invalidateQueries({ queryKey: ["session-skills", sessionId] })
+      void queryClient.invalidateQueries({ queryKey: ["skill-stats", sessionId] })
+    },
   })
   const {
     data: contextStats,
@@ -245,19 +262,35 @@ export function SkillStatusBar({
                       <RefreshCw size={12} className={isResyncing ? "animate-spin" : ""} />
                     </button>
                   ) : null}
-                  {statsReady && sessionSkills.length > 0 ? (
-                    <HoverPanel title="已加载技能">
-                      <div className="max-h-40 overflow-y-auto">
+                  {((statsReady && sessionSkills.length > 0) || (sessionPlugins && sessionPlugins.plugins.length > 0)) ? (
+                    <HoverPanel title="已加载技能与会话插件">
+                      {sessionSkills.length > 0 ? <div className="max-h-40 overflow-y-auto">
                         {sessionSkills.map((skill) => (
-                          <div
-                            key={skill.skill_id}
-                            className="flex items-start gap-2 py-1 leading-relaxed"
-                          >
+                          <div key={skill.skill_id} className="flex items-start gap-2 py-1 leading-relaxed">
                             <span className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full border border-[hsl(var(--swf-success))] bg-transparent" />
                             <span className="break-words">{skillDisplayName(skill)}</span>
                           </div>
                         ))}
-                      </div>
+                      </div> : null}
+                      {sessionPlugins && sessionPlugins.plugins.length > 0 ? (
+                        <div className="mt-2 space-y-1 border-t border-[hsl(var(--border))] pt-1">
+                        {sessionPlugins.plugins.map((plugin) => {
+                          const unavailable = plugin.status === "invalid" || plugin.status === "error" || plugin.status === "missing"
+                          return (
+                            <label key={plugin.name} className="flex items-center justify-between gap-2 py-1">
+                              <span className="min-w-0 truncate">{plugin.name}</span>
+                              <input
+                                type="checkbox"
+                                checked={plugin.active}
+                                disabled={(unavailable && plugin.active) || pluginMutation.isPending}
+                                onChange={(event) => pluginMutation.mutate({ name: plugin.name, active: event.target.checked })}
+                                aria-label={`${plugin.name} 会话激活`}
+                              />
+                            </label>
+                          )
+                        })}
+                        </div>
+                      ) : null}
                     </HoverPanel>
                   ) : null}
                 </div>

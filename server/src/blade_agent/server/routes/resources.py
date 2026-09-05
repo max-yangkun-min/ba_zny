@@ -32,6 +32,39 @@ async def list_session_workflows(session_id: str, auth: AuthenticatedUser = Depe
     return {"workflows": resources.list_workflows(session_id), "sync_version": resources.sync.version(session_id)}
 
 
+@router.get("/api/sessions/{session_id}/plugins")
+async def list_session_plugins(session_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    resources = engine.resources
+    resources.sync.ensure(session_id)
+    return {
+        "plugins": await resources.list_plugins(session_id),
+        "sync_version": resources.sync.version(session_id),
+        "sync_pending": bool(resources.sync.state(session_id).task and not resources.sync.state(session_id).task.done()),
+    }
+
+
+class PluginActivationRequest(BaseModel):
+    active: bool
+
+
+@router.post("/api/sessions/{session_id}/plugins/{name}:activation")
+async def set_session_plugin_activation(
+    session_id: str,
+    name: str,
+    body: PluginActivationRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    try:
+        plugin = await engine.resources.set_plugin_active(session_id, name, body.active)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"plugin": plugin, "sync_version": engine.resources.sync.version(session_id)}
+
+
 class AgentRunRequest(BaseModel):
     # prompt 来自已安装工作流的编译产物(外部内容):必须封顶,否则一个坏包能让
     # 服务端缓冲接近代理体限的请求再灌进子智能体上下文

@@ -115,6 +115,12 @@ reaction 通过单次 GraphQL 查询收集，避免按评论逐个请求造成�
 - `3`：存在失败的 CI check
 - `4`：存在合并冲突
 - `5`：存在其他 reviewer 的未处理 thread
+- `6`：轮询期限内未发现当前 head 的新 Codex review（未触发/无新 review）；不会把旧 head 的结果当作当前结果
+
+Codex 的完成信号按当前 head 和 invocation 边界审计：真实的 `👍` reaction、机器生成的
+`codex-pull-request-review-summary`（`Completed` 且记录当前 commit），或 Codex 本身留下的
+明确“没有重大/可操作问题”总结，才可结束等待。普通 `LGTM`、模板说明文字和旧 head 的
+review/reaction 都不算完成证据。
 
 如果已经确认某个失败 check 与代码无关，可在后续轮询中忽略该 check，避免它反复阻断 review 监控：
 

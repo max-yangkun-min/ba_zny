@@ -12,17 +12,36 @@ cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE_CALLS"
+if [[ "${FAKE_SCENARIO:-}" == api-failure && "$*" == api* ]]; then exit 1; fi
+if [[ "${FAKE_SCENARIO:-}" == reaction-failure && "$*" == *reactions* ]]; then exit 1; fi
 if [[ "$*" == "api user"* ]]; then echo '{"login":"reviewer"}'; exit 0; fi
 if [[ "$*" == "pr view"* && "$*" == *"headRefOid"* ]]; then
   n=$(grep -c 'headRefOid' "$FAKE_CALLS" || true)
-  if [[ "${FAKE_SCENARIO:-}" == head-update && $n -gt 1 ]]; then echo 'new-head'; else echo 'head-1'; fi
+  if [[ "${FAKE_SCENARIO:-}" == head-update && $n -gt 1 ]]; then echo 'new-head'; else echo 'abcdef1'; fi
   exit 0
 fi
-if [[ "$*" == "pr view"* && "$*" == *"mergeable"* ]]; then echo '{"mergeable":"MERGEABLE"}'; exit 0; fi
-if [[ "$*" == *"commits/head-1"* || "$*" == *"commits/new-head"* ]]; then echo '2026-08-21T15:30:00Z'; exit 0; fi
+if [[ "$*" == "pr view"* && "$*" == *"mergeable"* ]]; then
+  [[ "${FAKE_SCENARIO:-}" == conflict ]] && echo '{"mergeable":"CONFLICTING"}' || echo '{"mergeable":"MERGEABLE"}'
+  exit 0
+fi
+if [[ "$*" == *"commits/abcdef1"* || "$*" == *"commits/new-head"* ]]; then echo '2026-08-21T15:30:00Z'; exit 0; fi
 if [[ "$*" == *"issues/1831/comments"* ]]; then
-  if [[ "${FAKE_SCENARIO:-}" == invocation ]]; then echo '[ [{"body":"@codex","created_at":"2026-08-23T00:00:00Z","user":{"login":"reviewer"}}] ]';
-  else echo '[ [] ]'; fi
+  wrapper=''
+  [[ "$*" == *"--paginate"* ]] && wrapper='[]'
+  case "${FAKE_SCENARIO:-}" in
+    invocation) payload='[{"body":"@codex","created_at":"2026-08-23T00:00:00Z","user":{"login":"reviewer"}}]';;
+    summary) payload='[{"body":"<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit |\n| --- | --- | --- |\n| Code Review | Completed | `abcdef1` |","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    no-findings) payload='[{"body":"@codex","created_at":"2026-08-22T00:00:00Z","user":{"login":"reviewer"}},{"body":"Review complete: no significant actionable problems found.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    old-no-findings) payload='[{"body":"Review complete: no significant actionable problems found.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    not-completed) payload='[{"body":"<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit |\n| --- | --- | --- |\n| Code Review | Not Completed | `abcdef1` |","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    lgtm) payload='[{"body":"LGTM — this is explanatory template text.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    mixed) payload='[{"body":"No major issues overall. [P1] Address the security vulnerability.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    mixed-race) payload='[{"body":"No major issues overall, but please address the race condition.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    mixed-cn) payload='[{"body":"没有重大问题，但请修复竞态问题。","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    *) payload='[]';;
+  esac
+  [[ -n "$wrapper" ]] && payload="[$payload]"
+  echo "$payload"
   exit 0
 fi
 if [[ "$*" == *"issues/1831/reactions"* ]]; then
@@ -33,9 +52,15 @@ if [[ "$*" == *"issues/1831/reactions"* ]]; then
   esac
   exit 0
 fi
-if [[ "$*" == "pr checks"* ]]; then echo '[]'; exit 0; fi
+if [[ "$*" == "pr checks"* ]]; then
+  [[ "${FAKE_SCENARIO:-}" == ci-failure ]] && echo '[{"name":"ci","state":"FAILURE"}]' || echo '[]'
+  exit 0
+fi
 if [[ "$*" == "api graphql"* ]]; then
   if [[ "$*" == *"comments(last: 100)"* ]]; then echo '{"data":{"repository":{"pullRequest":{"comments":{"nodes":[]},"reviewThreads":{"nodes":[]}}}}}';
+  elif [[ "${FAKE_SCENARIO:-}" == codex-pending ]]; then echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"comments":{"nodes":[{"databaseId":42,"author":{"login":"chatgpt-codex-connector"},"commit":{"oid":"abcdef1"}}]}}]},"reviews":{"nodes":[]}}}}}';
+  elif [[ "${FAKE_SCENARIO:-}" == other-pending ]]; then echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"comments":{"nodes":[{"databaseId":43,"author":{"login":"human-reviewer"},"commit":{"oid":"abcdef1"}}]}}]},"reviews":{"nodes":[]}}}}}';
+  elif [[ "${FAKE_SCENARIO:-}" == old-pending ]]; then echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"comments":{"nodes":[{"databaseId":44,"author":{"login":"human-reviewer"},"commit":{"oid":"olddead"}}]}}]},"reviews":{"nodes":[]}}}}}';
   else echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]},"reviews":{"nodes":[]}}}}}'; fi
   exit 0
 fi
@@ -63,12 +88,31 @@ run_case() {
 
 # A restarted watcher must accept a terminal reaction created on the current head.
 run_case thumb 1
-# A new invocation makes the older terminal reaction invalid.
-run_case invocation 2
-# A head update invalidates the older head's reaction while the watcher is alive.
-run_case head-update 2 2
+# A new invocation makes the older terminal reaction invalid and, once the
+# bounded wait expires, reports that no new review was triggered.
+run_case invocation 6
+# A head update invalidates the older head's reaction while the watcher is alive;
+# the bounded wait reports that the new head was never reviewed.
+run_case head-update 6 2
 # A newer terminal reaction supersedes an earlier 👀 reaction.
 run_case eyes-thumb 1
+run_case summary 1
+run_case no-findings 1
+run_case old-no-findings 6
+run_case not-completed 6
+# A casual LGTM is not an auditable completion signal; it remains actionable.
+run_case lgtm 0
+run_case mixed 0
+run_case mixed-race 0
+run_case mixed-cn 0
+# Existing priority rules remain unchanged.
+run_case ci-failure 3
+run_case conflict 4
+run_case codex-pending 0
+run_case other-pending 5
+run_case old-pending 5
+run_case api-failure 2
+run_case reaction-failure 2
 
 # Keep the bounded query on the newest reactions, so an old busy comment cannot
 # hide a current terminal signal behind the first page.

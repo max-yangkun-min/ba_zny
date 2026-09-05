@@ -18,6 +18,7 @@
 #   3 — Non-ignored CI check failure (stdout: JSON array of failed check names)
 #   4 — Merge conflict detected
 #   5 — Unresolved review thread(s) from other reviewers (stdout: JSON array of comment IDs)
+#   6 — No current-head Codex review was triggered before the polling deadline
 #
 # Notes:
 #   - "Unresolved" uses GitHub's native `reviewThread.isResolved` flag.
@@ -109,6 +110,9 @@ responder_login=$(gh api user --jq '.login' 2>&1) || {
 }
 
 poll_count=0
+codex_has_current_evidence="false"
+boundary_resolved="false"
+review_scan_succeeded="false"
 
 echo "[babysit] Watching PR #${PR} on ${REPO}"
 
@@ -124,7 +128,7 @@ fetch_review_state() {
                   nodes {
                     isResolved
                     comments(first: 1) {
-                      nodes { databaseId author { login } }
+                      nodes { databaseId author { login } commit { oid } }
                     }
                   }
                 }
@@ -155,10 +159,13 @@ while (( poll_count < MAX_POLLS )); do
     # Refresh the head and latest @codex invocation each poll so a push or
     # retrigger starts a fresh reaction scope instead of reusing old signals.
     if ! resolve_head || ! resolve_invocation_boundary; then
+        review_scan_succeeded="false"
+        codex_has_current_evidence="false"
         echo "[babysit] (${poll_count}/${MAX_POLLS}) Current PR review boundary is unavailable, retrying..."
         sleep "$POLL_INTERVAL"
         continue
     fi
+    boundary_resolved="true"
 
     # --- Check 1: CI Actions status ---
     checks=$(gh pr checks "$PR" --repo "$REPO" --json name,state 2>&1)
@@ -201,10 +208,13 @@ while (( poll_count < MAX_POLLS )); do
     fi
 
     # --- Check 3: Unresolved review threads + codex history (single GraphQL call) ---
-    state=$(fetch_review_state 2>&1) || {
+    review_state_ok="false"
+    if state=$(fetch_review_state 2>&1); then
+        review_state_ok="true"
+    else
         echo "[babysit] WARNING: Failed to fetch review threads: $state" >&2
         state='{"has_current_codex_review":false,"codex":[],"others":[]}'
-    }
+    fi
 
     has_current_codex_review=$(echo "$state" | jq -r '.has_current_codex_review // false')
     codex_unresolved=$(echo "$state" | jq -c '.codex // []')
@@ -228,13 +238,14 @@ while (( poll_count < MAX_POLLS )); do
     # /issues/{pr}/reactions misses the latter three and can make babysit stop
     # while Codex is still working.
     fetch_codex_reactions() {
+        local fetch_failed=0
         local pr_reactions='[]'
         local issue_comment_reactions='[]'
         local review_comment_reactions='[]'
         local review_reactions='[]'
         pr_reactions=$(gh api "repos/${REPO}/issues/${PR}/reactions" --paginate --slurp 2>/dev/null \
             | jq --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" \
-              '[.[][] | select((.user.login // "") == $bot and (.created_at // "") >= $after) | {content, created_at}]') || pr_reactions='[]'
+              '[.[][] | select((.user.login // "") == $bot and (.created_at // "") >= $after) | {content, created_at}]') || { pr_reactions='[]'; fetch_failed=1; }
 
         # Fetch comment reactions through one GraphQL traversal. REST comment
         # list responses only contain aggregate reaction counts, while asking
@@ -264,13 +275,13 @@ while (( poll_count < MAX_POLLS )); do
              | select((.body // "") | contains("@codex"))
              | .reactions.nodes[]?
              | select((.user.login // "") == $bot and (.createdAt // "") >= $after)
-             | {content: (.content | if . == "THUMBS_UP" then "+1" elif . == "EYES" then "eyes" else . end), created_at: .createdAt}]' <<<"$comment_reactions") || issue_comment_reactions='[]'
+            | {content: (.content | if . == "THUMBS_UP" then "+1" elif . == "EYES" then "eyes" else . end), created_at: .createdAt}]' <<<"$comment_reactions") || { issue_comment_reactions='[]'; fetch_failed=1; }
         review_comment_reactions=$(jq -c --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" '
             [.data.repository.pullRequest.reviewThreads.nodes[].comments.nodes[]
              | select((.author.login // "") == $bot or ((.body // "") | contains("@codex")))
              | .reactions.nodes[]?
              | select((.user.login // "") == $bot and (.createdAt // "") >= $after)
-             | {content: (.content | if . == "THUMBS_UP" then "+1" elif . == "EYES" then "eyes" else . end), created_at: .createdAt}]' <<<"$comment_reactions") || review_comment_reactions='[]'
+            | {content: (.content | if . == "THUMBS_UP" then "+1" elif . == "EYES" then "eyes" else . end), created_at: .createdAt}]' <<<"$comment_reactions") || { review_comment_reactions='[]'; fetch_failed=1; }
 
         # Pull-request review reactions are exposed through GraphQL, unlike
         # review-comment reactions. Keep this query narrow to avoid traversing
@@ -296,19 +307,23 @@ while (( poll_count < MAX_POLLS )); do
               }' \
             -f owner="$OWNER" -f repo="$NAME" -F pr="$PR" 2>/dev/null \
             | jq --arg bot "$CODEX_BOT" --arg head "$HEAD_SHA" --arg after "$REACTION_STARTED_AT" \
-              '[.data.repository.pullRequest.reviews.nodes[] | select((.commit.oid // "") == $head) | .reactions.nodes[] | select((.user.login // "") == $bot and (.createdAt // "") >= $after) | {content: (.content | if . == "EYES" then "eyes" elif . == "THUMBS_UP" then "+1" else . end), created_at: .createdAt}]' 2>/dev/null) || review_reactions='[]'
+              '[.data.repository.pullRequest.reviews.nodes[] | select((.commit.oid // "") == $head) | .reactions.nodes[] | select((.user.login // "") == $bot and (.createdAt // "") >= $after) | {content: (.content | if . == "EYES" then "eyes" elif . == "THUMBS_UP" then "+1" else . end), created_at: .createdAt}]' 2>/dev/null) || { review_reactions='[]'; fetch_failed=1; }
 
         jq -cn --argjson pr "$pr_reactions" \
             --argjson issue "$issue_comment_reactions" \
             --argjson inline "$review_comment_reactions" \
             --argjson review "$review_reactions" \
-            '($pr + $issue + $inline + $review) | unique_by([.content, .created_at])'
+            '($pr + $issue + $inline + $review) | unique_by([.content, .created_at])' || fetch_failed=1
+        (( fetch_failed == 0 ))
     }
 
-    reactions=$(fetch_codex_reactions 2>&1) || {
+    reactions_ok="false"
+    if reactions=$(fetch_codex_reactions 2>&1); then
+        reactions_ok="true"
+    else
         echo "[babysit] WARNING: Failed to fetch Codex reactions: $reactions" >&2
         reactions="[]"
-    }
+    fi
 
     has_eyes=$(echo "$reactions" | jq 'any(.[]; .content == "eyes")')
     has_thumbsup=$(echo "$reactions" | jq 'any(.[]; .content == "+1")')
@@ -319,6 +334,9 @@ while (( poll_count < MAX_POLLS )); do
     # that same invocation. Codex leaves the earlier reaction in place, so
     # treating any historical 👀 as active would block completion forever.
     if [ "$has_eyes" = "true" ] && { [ "$has_thumbsup" != "true" ] || [[ "$latest_thumbsup_at" < "$latest_eyes_at" ]]; }; then
+        # Seeing a current-head 👀 proves Codex was triggered; if it remains
+        # active until the deadline this is a normal timeout, not "no review".
+        codex_has_current_evidence="true"
         echo "[babysit] (${poll_count}/${MAX_POLLS}) Codex is reviewing (👀)..."
         sleep "$POLL_INTERVAL"
         continue
@@ -326,6 +344,7 @@ while (( poll_count < MAX_POLLS )); do
 
     # --- Stop condition A: Codex 👍 approval ---
     if [ "$has_thumbsup" = "true" ]; then
+        codex_has_current_evidence="true"
         if [ "$ci_pending" = true ]; then
             echo "[babysit] (${poll_count}/${MAX_POLLS}) Codex approved (👍) but CI pending, waiting..."
             sleep "$POLL_INTERVAL"
@@ -338,16 +357,26 @@ while (( poll_count < MAX_POLLS )); do
     # --- Check 5: Unreplied Codex issue comments ---
     # Codex sometimes posts reviews as issue-level comments instead of review threads.
     # Detect Codex issue comments that have no reply from the authenticated babysitter.
-    issue_comments=$(gh api "repos/${REPO}/issues/${PR}/comments" 2>&1) || {
+    issue_comments_ok="false"
+    if issue_comments=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate --slurp 2>&1 | jq -c '[.[][]]' ); then
+        issue_comments_ok="true"
+    else
         echo "[babysit] WARNING: Failed to fetch issue comments: $issue_comments" >&2
         issue_comments="[]"
-    }
+    fi
+    if [ "$review_state_ok" = "true" ] && [ "$reactions_ok" = "true" ] && [ "$issue_comments_ok" = "true" ]; then
+        review_scan_succeeded="true"
+    else
+        review_scan_succeeded="false"
+    fi
     unreplied_issue_comments=$(jq -c --arg bot "${CODEX_BOT}[bot]" --arg responder "$responder_login" '
-            [.[] | {id, login: .user.login}] as $all
+            [.[] | {id, login: .user.login, body: (.body // "")}] as $all
             | ($all | map(select(.login == $responder)) | map(.id)) as $responder_comments
             | [
                 $all[]
                 | select(.login == $bot)
+                | select((.body | contains("codex-pull-request-review-summary")) | not)
+                | select((.body | test("(?is)^\\s*(review\\s+complete\\s*[:\\-]?\\s*)?(no|without)\\s+(major|significant|actionable|blocking)(\\s+(major|significant|actionable|blocking)){0,2}\\s+(issues?|problems?|findings?)(\\s+found)?[.!\\s]*$|^\\s*没有(?:发现)?(?:任何)?(?:重大|可操作|需要处理)?(?:的)?(?:问题|发现)[。.!\\s]*$")) | not)
                 | .id as $cid
                 | select([$responder_comments[] | select(. > $cid)] | length == 0)
               ]
@@ -367,11 +396,35 @@ while (( poll_count < MAX_POLLS )); do
     has_current_codex_issue_comment=$(jq --arg bot "${CODEX_BOT}[bot]" --arg after "$INVOCATION_STARTED_AT" \
         '[.[] | select(.user.login == $bot and (.created_at // "") >= $after)] | length > 0' \
         <<<"$issue_comments" 2>/dev/null) || has_current_codex_issue_comment="false"
+
+    # Codex now also emits a machine-generated summary issue comment.  Its
+    # marker, Completed status, and reviewed commit are the auditable boundary;
+    # never treat an arbitrary "LGTM" or explanatory template text as proof.
+    has_current_codex_summary=$(jq --arg bot "${CODEX_BOT}[bot]" --arg head "$HEAD_SHA" --arg after "$INVOCATION_STARTED_AT" '
+        [.[]
+         | select(.user.login == $bot and (.created_at // "") >= $after)
+         | (.body // "") as $body
+         | select($body | contains("codex-pull-request-review-summary"))
+         | select($body | test("(?im)^\\|[^\\n|]*\\|\\s*status\\s*\\|"))
+         | select($body | test("(?im)^\\|[^\\n|]*\\|\\s*Completed\\s*\\|"))
+         | select($body | test("(?i)\\|[^\\n]*`" + ($head[0:7]) + "[0-9a-f]*`[^\\n]*\\|"))]
+        | length > 0' <<<"$issue_comments" 2>/dev/null) || has_current_codex_summary="false"
+
+    # A human-readable completion note is accepted only when it is authored by
+    # Codex, belongs to the current invocation, and contains a bounded
+    # no-actionable-findings phrase.  Unresolved comments/threads are checked
+    # above, so a positive note cannot hide actionable feedback.
+    has_current_codex_no_findings=$(jq --arg bot "${CODEX_BOT}[bot]" --arg after "$INVOCATION_STARTED_AT" --arg head "$HEAD_SHA" --arg head_at "$HEAD_COMMITTED_AT" '
+        [.[] | select(.user.login == $bot and (.created_at // "") >= $after)
+         | (.body // "")
+         | select((contains($head[0:7]) or ($after > $head_at)))
+         | select(test("(?is)^\\s*(review\\s+complete\\s*[:\\-]?\\s*)?(no|without)\\s+(major|significant|actionable|blocking)(\\s+(major|significant|actionable|blocking)){0,2}\\s+(issues?|problems?|findings?)(\\s+found)?[.!\\s]*$|^\\s*没有(?:发现)?(?:任何)?(?:重大|可操作|需要处理)?(?:的)?(?:问题|发现)[。.!\\s]*$"))]
+        | length > 0' <<<"$issue_comments" 2>/dev/null) || has_current_codex_no_findings="false"
     # A historical thread/comment is not proof that the latest invocation
     # completed. The current run must leave a current-head review, a current
     # invocation issue comment, or a terminal reaction before stop condition B.
     codex_has_current_evidence="false"
-    if [ "$has_current_codex_review" = "true" ] || [ "$has_current_codex_issue_comment" = "true" ] || [ "$has_thumbsup" = "true" ]; then
+    if [ "$has_current_codex_review" = "true" ] || [ "$has_current_codex_summary" = "true" ] || [ "$has_current_codex_no_findings" = "true" ] || [ "$has_thumbsup" = "true" ]; then
         codex_has_current_evidence="true"
     fi
 
@@ -395,5 +448,9 @@ while (( poll_count < MAX_POLLS )); do
     sleep "$POLL_INTERVAL"
 done
 
+if [ "$codex_has_current_evidence" = "false" ] && [ "$boundary_resolved" = "true" ] && [ "$review_scan_succeeded" = "true" ]; then
+    echo "[babysit] No new Codex review was triggered for current head after ${MAX_POLLS} polls."
+    exit 6
+fi
 echo "[babysit] Timeout after ${MAX_POLLS} polls."
 exit 2

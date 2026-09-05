@@ -19,6 +19,17 @@ def test_create_and_read_is_persistent(tmp_path: Path) -> None:
     assert [session.is_persistent for session in index.list()] == [True, False]
 
 
+def test_update_chat_project_id_round_trip(tmp_path: Path) -> None:
+    index = SessionIndex(tmp_path)
+    index.create("session", "chat", user_id="user")
+
+    moved = index.update_chat_project_id("session", "project")
+    assert moved is not None and moved.chat_project_id == "project"
+    removed = index.update_chat_project_id("session", None)
+    assert removed is not None and removed.chat_project_id is None
+    assert index.update_chat_project_id("missing", "project") is None
+
+
 def test_existing_table_is_altered_with_is_persistent(tmp_path: Path) -> None:
     conn = sqlite3.connect(tmp_path / ".sessions.db")
     conn.execute(

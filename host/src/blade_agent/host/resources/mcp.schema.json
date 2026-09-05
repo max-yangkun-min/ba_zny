@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "type": "object",
+  "required": ["$schema", "mcpServers"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"const": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"},
+    "mcpServers": {"type": "object", "additionalProperties": {"$ref": "#/$defs/server"}}
+  },
+  "$defs": {
+    "server": {"oneOf": [{"$ref": "#/$defs/stdio"}, {"$ref": "#/$defs/http"}]},
+    "stdio": {
+      "type": "object", "required": ["type", "command"], "additionalProperties": false,
+      "properties": {
+        "type": {"const": "stdio"}, "command": {"type": "string", "minLength": 1, "pattern": "^\\S+$"},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "env": {"type": "object", "propertyNames": {"not": {"enum": ["PLUGIN_ROOT", "PLUGIN_DATA"]}}, "additionalProperties": {"type": "string"}},
+        "cwd": {"type": "string", "pattern": "^(?:\\./|\\$\\{PLUGIN_ROOT\\}(?:/|$)|\\$\\{PLUGIN_DATA\\}(?:/|$))"}
+      }
+    },
+    "http": {
+      "type": "object", "required": ["type", "url"], "additionalProperties": false,
+      "properties": {
+        "type": {"const": "streamable-http"}, "url": {"type": "string", "minLength": 1},
+        "headers": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    }
+  }
+}

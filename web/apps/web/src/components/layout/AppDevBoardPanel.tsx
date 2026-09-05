@@ -6,7 +6,14 @@ import {
   fetchAppDevBoardProject,
 } from "./app-dev-board-project"
 
-export function AppDevBoardPanel({ sessionId }: { sessionId: string }) {
+export function AppDevBoardPanel({
+  sessionId,
+  taskId = null,
+}: {
+  sessionId: string
+  /** URL 里 `right_panel=board/<卡片号>` 指定要展开的卡片。 */
+  taskId?: number | null
+}) {
   const projectQuery = useQuery({
     queryKey: appDevBoardProjectQueryKey(sessionId),
     queryFn: () => fetchAppDevBoardProject(sessionId),
@@ -43,14 +50,17 @@ export function AppDevBoardPanel({ sessionId }: { sessionId: string }) {
   if (!project) return null
 
   return (
-    <div className="h-full min-h-0 overflow-hidden p-3">
-      <div className="h-full min-h-0 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3">
-        <AgentBoardPanel
-          projectId={String(project.id)}
-          project={project}
-          routeBase={`/p/${project.id}/tasks`}
-        />
-      </div>
-    </div>
+    // 和软件工厂对话里的「任务进度」用同一个形态：本对话衍生的任务按时间排成一列，
+    // 不是分状态的看板列。右侧这块地方窄，列式看板在这里读不出进度。
+    <AgentBoardPanel
+      projectId={String(project.id)}
+      project={project}
+      variant="compact"
+      currentSessionId={sessionId}
+      initialTaskId={taskId}
+      // 对话自己的看板不给 routeBase：容器不是软件工厂项目，`/p/{id}` 那个全屏页
+      // 不认它（项目列表里也查不到），点卡片留在面板内展开。
+      routeBase={project.owner_session_id ? undefined : `/p/${project.id}/tasks`}
+    />
   )
 }
