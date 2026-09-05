@@ -6,7 +6,12 @@ const MANUAL_SCROLL_TOLERANCE_PX = 2
 export interface UseMessagePinOptions {
   targetKey: string | null
   pinTarget: boolean
-  isStreaming: boolean
+  /**
+   * 省略时按旧行为处理（视为一直流式中，只靠 targetKey 变化释放）——
+   * useMessagePin 是导出的公开 hook，加这个字段前如果直接改成必填，
+   * 所有已经在调用这个 hook 的外部使用方都会编译不过。
+   */
+  isStreaming?: boolean
   layoutKey?: string
   getScrollElement: () => HTMLElement | null
   getContentElement?: () => HTMLElement | null
@@ -26,7 +31,7 @@ export interface UseMessagePinOptions {
 export function useMessagePin({
   targetKey,
   pinTarget,
-  isStreaming,
+  isStreaming = true,
   layoutKey,
   getScrollElement,
   getContentElement,
@@ -143,12 +148,15 @@ export function useMessagePin({
       return
     }
     if (!pinTarget) {
-      // 目标被服务端确认成同一个 key（没有回滚）时，仅凭 key 不变没法判断
-      // "该不该继续顶置"——还要看回复是不是还在流式生成。只在流式期间放宽,
-      // 允许 key 不变时也保持顶置(把交还时机让给下面 reposition 里 spacer
-      // 收完的那一下);一旦不在流式中,哪怕 key 没变也要释放,否则一个在
-      // spacer 消耗完之前就说完的短回复会一直卡着顶置,直到下一轮或用户
-      // 手动滚动才放手,和刷新页面重新加载同一段历史时的效果不一致。
+      // 目标被确认成同一个 key（没有回滚）时，仅凭 key 不变没法判断"该不该
+      // 继续顶置"——还要看回复是不是还在流式生成：一旦不在流式中，哪怕 key
+      // 没变也要释放，否则一个在 spacer 消耗完之前就说完的短回复会一直卡着
+      // 顶置，直到下一轮或用户手动滚动才放手，和刷新页面重新加载同一段历史
+      // 时的效果不一致。注意这条只在调用方已经把 pinTarget 判定为 false 时
+      // 才生效——对"目标永远拿不到确认信号"的调用方（比如没有 entry_id 的
+      // 纯 LLM 消息），isStreaming 该由调用方自己并入 pinTarget 的判定里，
+      // 不能在这个分支之外再单独兜底，否则会连"还没开始生成、pinTarget 仍
+      // 应保持"的正常间隙也一并释放掉。
       if (
         pinActiveRef.current &&
         appliedTargetKeyRef.current != null &&

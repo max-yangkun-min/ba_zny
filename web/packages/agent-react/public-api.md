@@ -2230,7 +2230,7 @@ getScrollElement: () => HTMLElement | null
 getSpacerHeight: () => number
 getTargetElement: () => HTMLElement | null
 getTargetScrollTop: ((scroll: HTMLElement) => number | null) | undefined
-isStreaming: boolean
+isStreaming: boolean | undefined
 layoutKey: string | undefined
 margin: number | undefined
 pinTarget: boolean

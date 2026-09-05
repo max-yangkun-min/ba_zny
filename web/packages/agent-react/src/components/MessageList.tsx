@@ -128,10 +128,14 @@ export function MessageList({
   const userMessages = visibleRootMessages.filter((message) => isUserMessage(message))
   const latestUserMessage = userMessages.at(-1)
   // AgentSession 的真实发送会先插入 local-user 乐观消息；历史加载是服务端 ID，
-  // 仍应落到底部。纯 LLM 消息没有 entry_id，也属于本地即时发送。
+  // 仍应落到底部。纯 LLM 消息没有 entry_id，永远等不到"服务端确认"这个释放
+  // 信号，只能靠 isStreaming 自己决定还要不要继续顶置——否则回复一说完，
+  // 顶置和留白会一直挂着到下一轮或用户手动滚动才放手。
   const shouldPinLatestUser =
     latestUserMessage != null &&
-    (latestUserMessage.entry_id == null || latestUserMessage.entry_id.startsWith("local-user-"))
+    (latestUserMessage.entry_id == null
+      ? isStreaming
+      : latestUserMessage.entry_id.startsWith("local-user-"))
   const renderBlocks = useMemo(() => {
     const visible = messages.filter((message) => {
       if ((message.loop_name ?? "root") !== "root") return false
