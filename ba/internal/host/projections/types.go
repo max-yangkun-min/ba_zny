@@ -428,6 +428,20 @@ func pythonizeValueSeen(v any, depth int, seen map[visit]bool) any {
 		seen[key] = true
 		defer delete(seen, key)
 	}
+	// A lone UTF-16 escape is represented by a private marker while parsing
+	// tool metadata.  Keep its raw JSON escape here; routing it through the
+	// generic json.Marshaler branch would decode the escape again and turn it
+	// into U+FFFD.
+	if preserved, ok := v.(preservedJSONString); ok {
+		raw, err := preserved.MarshalJSON()
+		if err != nil {
+			return json.RawMessage("!")
+		}
+		return json.RawMessage(raw)
+	}
+	if preserved, ok := v.(preservedKeyObject); ok {
+		return preserved
+	}
 	if m, ok := v.(json.Marshaler); ok {
 		if raw, err := m.MarshalJSON(); err == nil {
 			var decoded any
@@ -464,8 +478,15 @@ func pythonizeValueSeen(v any, depth int, seen map[visit]bool) any {
 		seen[key] = true
 		defer delete(seen, key)
 		out := make(map[string]any, len(x))
+		preservesKey := false
 		for k, value := range x {
+			if containsGenericSurrogateMarker(k) {
+				preservesKey = true
+			}
 			out[k] = pythonizeValueSeen(value, depth+1, seen)
+		}
+		if preservesKey {
+			return preservedKeyObject(out)
 		}
 		return out
 	case []any:
@@ -630,6 +651,7 @@ func pythonizeValueSeen(v any, depth int, seen map[visit]bool) any {
 				return v
 			}
 			out := make(map[string]any, rv.Len())
+			preservesKey := false
 			iter := rv.MapRange()
 			for iter.Next() {
 				keyValue := iter.Key()
@@ -660,7 +682,13 @@ func pythonizeValueSeen(v any, depth int, seen map[visit]bool) any {
 						}
 					}
 				}
+				if containsGenericSurrogateMarker(keyText) {
+					preservesKey = true
+				}
 				out[keyText] = pythonizeValueSeen(iter.Value().Interface(), depth+1, seen)
+			}
+			if preservesKey {
+				return preservedKeyObject(out)
 			}
 			return out
 		}
