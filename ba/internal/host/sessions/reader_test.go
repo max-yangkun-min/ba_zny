@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -103,6 +104,27 @@ func TestReaderSQLiteQueries(t *testing.T) {
 	rows, err = r.List(ctx, ListOptions{Console: true, LiveSessionIDs: []string{"s2"}})
 	if err != nil || len(rows) != 2 || rows[0].ID != "s2" {
 		t.Fatalf("completed live ordering=%v err=%v", rows, err)
+	}
+}
+
+func TestCreateShareMatchesPythonTokenAndExpirySemantics(t *testing.T) {
+	db := fixture(t)
+	defer db.Close()
+	r := NewReader(db, SQLite)
+	owner := "u1"
+	token, err := r.CreateShare(context.Background(), "s1", &owner, 90*time.Second, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(token) != 43 || strings.ContainsAny(token, "+/=") {
+		t.Fatalf("token=%q is not token_urlsafe(32)", token)
+	}
+	share, err := r.GetShare(context.Background(), token)
+	if err != nil || share == nil || share.CreatedBy == nil || *share.CreatedBy != owner || share.ExpiresAt == nil {
+		t.Fatalf("share=%+v err=%v", share, err)
+	}
+	if delta := share.ExpiresAt.Sub(share.CreatedAt); delta != 90*time.Second {
+		t.Fatalf("expiry delta=%s", delta)
 	}
 }
 

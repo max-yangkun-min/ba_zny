@@ -35,7 +35,7 @@ func SessionOwnerFromContext(ctx context.Context) (string, bool) {
 // a session id in their path (for example, lookup by task id).
 func RequireAuthenticated(client *Client, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		applyCORS(w, r)
+		ApplyCORS(w, r)
 		userID, err := client.UserID(r.Context(), r)
 		if err != nil {
 			status := http.StatusUnauthorized
@@ -87,7 +87,7 @@ func requireSession(client *Client, database *sql.DB, next http.Handler, owned b
 
 func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Handler, owned bool, queryToken bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		applyCORS(w, r)
+		ApplyCORS(w, r)
 		userID, err := client.userID(r.Context(), r, queryToken)
 		if err != nil {
 			status := http.StatusUnauthorized
@@ -196,9 +196,9 @@ func writeAuthError(w http.ResponseWriter, status int, detail string) {
 	}{Detail: detail})
 }
 
-// applyCORS mirrors the Python CORSMiddleware contract for every Go-owned response,
+// ApplyCORS mirrors the Python CORSMiddleware contract for every Go-owned response,
 // including local ACL/database failures and successful handlers.
-func applyCORS(w http.ResponseWriter, r *http.Request) {
+func ApplyCORS(w http.ResponseWriter, r *http.Request) {
 	if origin := r.Header.Get("Origin"); origin != "" {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")

@@ -22,6 +22,12 @@ var ErrNotRegular = errors.New("history target is not a regular file")
 var ErrNonFinite = errors.New("history contains non-finite JSON number")
 var ErrLegacySessionLayout = errors.New("session uses a legacy layout")
 
+// OpenRegularNoFollow opens a regular file beneath root without following
+// symlinks or replacement directories.
+func OpenRegularNoFollow(root, relative string) (*os.File, error) {
+	return openHistoryNoFollow(root, relative)
+}
+
 const (
 	fileRefPrefix = "__FILE__:"
 	toolResultDir = "tool-results"

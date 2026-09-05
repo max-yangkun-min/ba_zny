@@ -3,7 +3,9 @@ package sessions
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -295,6 +297,83 @@ func (r *Reader) GetShare(ctx context.Context, token string) (*Share, error) {
 	}
 	s.Revoked = revoked
 	return &s, nil
+}
+
+// CreateShare creates a URL-safe, 256-bit share token using the same
+// algorithm as Python's secrets.token_urlsafe(32).  The session_shares table
+// is owned by Alembic; this method deliberately only performs an INSERT and
+// never attempts to create or migrate schema.
+func (r *Reader) CreateShare(ctx context.Context, sessionID string, createdBy *string, ttl time.Duration, hasTTL bool) (string, error) {
+	if hasTTL && ttl < 0 {
+		return "", errors.New("share TTL must not be negative")
+	}
+	now := time.Now().UTC()
+	createdAt := pythonTime(now)
+	var expiresAt any
+	if hasTTL {
+		expiresAt = pythonTime(now.Add(ttl))
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			return "", fmt.Errorf("generate share token: %w", err)
+		}
+		token := base64.RawURLEncoding.EncodeToString(raw)
+		var creator any
+		if createdBy != nil {
+			creator = *createdBy
+		}
+		_, err := r.db.ExecContext(ctx,
+			`INSERT INTO session_shares (token,session_id,created_by,created_at,expires_at,revoked) VALUES (`+
+				r.bind(1)+`,`+r.bind(2)+`,`+r.bind(3)+`,`+r.bind(4)+`,`+r.bind(5)+`,`+r.bind(6)+`)`,
+			token, sessionID, creator, createdAt, expiresAt, false,
+		)
+		if err == nil {
+			return token, nil
+		}
+		if !isUniqueConstraint(err) {
+			return "", err
+		}
+	}
+	return "", errors.New("failed to allocate unique share token")
+}
+
+// RevokeShare marks a share as revoked.  If sessionID is non-empty, the
+// update is scoped to that session so a caller cannot revoke another
+// session's token after passing an owner check for its own session.
+func (r *Reader) RevokeShare(ctx context.Context, token, sessionID string) (bool, error) {
+	q := `UPDATE session_shares SET revoked=` + r.bind(1) + ` WHERE token=` + r.bind(2)
+	args := []any{true, token}
+	if sessionID != "" {
+		q += ` AND session_id=` + r.bind(3)
+		args = append(args, sessionID)
+	}
+	result, err := r.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+func isUniqueConstraint(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "unique constraint") ||
+		strings.Contains(s, "duplicate key") ||
+		strings.Contains(s, "duplicate entry")
+}
+
+// pythonTime formats UTC timestamps like datetime.isoformat(): a zero
+// microsecond omits the fractional part and a non-zero value uses six digits.
+func pythonTime(t time.Time) string {
+	t = t.UTC().Truncate(time.Microsecond)
+	if t.Nanosecond() == 0 {
+		return t.Format("2006-01-02T15:04:05+00:00")
+	}
+	return t.Format("2006-01-02T15:04:05.000000+00:00")
 }
 func (r *Reader) ListShares(ctx context.Context, id string) ([]Share, error) {
 	rows, e := r.db.QueryContext(ctx, `SELECT token,session_id,created_by,created_at,expires_at,revoked FROM session_shares WHERE session_id=`+r.bind(1)+` ORDER BY created_at DESC`, id)
