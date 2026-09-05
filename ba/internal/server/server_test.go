@@ -197,6 +197,29 @@ func TestRouterReturnsJSON404(t *testing.T) {
 	}
 }
 
+func TestRouterNeverFallsBackToInternalAuthRoutes(t *testing.T) {
+	var calls atomic.Int32
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer python.Close()
+	proxy, _, err := fallbackTarget(python.URL, "18020")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/internal/whoami", "/api/internal", "/api/internal/"} {
+		response := httptest.NewRecorder()
+		router(proxy).ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("path=%q status=%d body=%s", path, response.Code, response.Body.String())
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("internal route reached fallback %d times", got)
+	}
+}
+
 func TestRouterRedirectsGoRouteTrailingSlash(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/extra_info/?x=1", nil)
 	resp := httptest.NewRecorder()

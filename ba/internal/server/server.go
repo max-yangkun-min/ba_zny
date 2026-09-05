@@ -219,6 +219,15 @@ func sessionListUsesSearch(r *http.Request) bool {
 
 func router(fallback *httputil.ReverseProxy) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /api/internal/* is an in-process authentication/delegation boundary.
+		// nginx hides it from external clients, but the development gateway can
+		// be reached directly; never let its Python fallback expose that route.
+		if r.URL.Path == "/api/internal" || strings.HasPrefix(r.URL.Path, "/api/internal/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(notFound{Error: "route not found"})
+			return
+		}
 		if redirectTrailingSlash(w, r) {
 			return
 		}

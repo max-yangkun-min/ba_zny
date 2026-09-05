@@ -366,6 +366,10 @@ func (r *Reader) searchConversationRows(ctx context.Context, workspace, userID, 
 		}
 		return nil, nil, err
 	}
+	// Keep the connection leased by rows from escaping on any early return.
+	// SQLite production runs with a single connection, so a Scan/finish error
+	// must not strand that connection and make the next search wait forever.
+	defer rows.Close()
 	out := []conversationSearchRow{}
 	seen := map[string]bool{}
 	for rows.Next() {
