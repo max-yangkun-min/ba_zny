@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
+import { SessionProjectBreadcrumb } from "./SessionProjectBreadcrumb"
 
 type RuntimeInstance = {
   id: string
@@ -189,6 +190,7 @@ export function SessionTitleBar() {
 
   return (
     <div className="flex min-w-0 items-center gap-2 px-2 sm:px-4">
+      <SessionProjectBreadcrumb />
       {activeSessionId && mode === "planning" && (
         <span className="hidden h-6 shrink-0 items-center gap-1 rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-2 text-[11px] text-[hsl(var(--swf-warning))] sm:inline-flex">
           <Lightbulb size={12} />

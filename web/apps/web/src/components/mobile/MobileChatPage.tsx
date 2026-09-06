@@ -4,6 +4,7 @@ import { openSessionFileInPreview } from "@/agent/lib/open-session-file"
 import { FolderClosed } from "lucide-react"
 import { useState } from "react"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
+import { SessionProjectBreadcrumb } from "../layout/SessionProjectBreadcrumb"
 import { MobileFileDrawer } from "./MobileFileDrawer"
 import { MobileFilePreview } from "./MobileFilePreview"
 import { MobileShell } from "./MobileShell"
@@ -40,7 +41,12 @@ export function MobileChatPage() {
 
   return (
     <MobileShell
-      title={session?.intent?.trim() || "新会话"}
+      title={
+        <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1">
+          <SessionProjectBreadcrumb />
+          <span className="min-w-0 truncate">{session?.intent?.trim() || "新会话"}</span>
+        </span>
+      }
       actions={
         <>
           {session && session.viewer_role !== "viewer" ? (
