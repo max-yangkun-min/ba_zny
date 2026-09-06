@@ -129,7 +129,10 @@ func dupRootFile(file *os.File) (*os.File, error) {
 	if file == nil {
 		return nil, fs.ErrNotExist
 	}
-	fd, err := unix.Dup(int(file.Fd()))
+	// Dup would share the directory open-file description (and therefore its
+	// Readdir offset) with the pinned root. Reopen `.` relative to the pin so
+	// each operation gets an independent enumeration cursor.
+	fd, err := unix.Openat(int(file.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

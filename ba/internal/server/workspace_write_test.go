@@ -1,0 +1,315 @@
+package server
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
+)
+
+func TestReadUploadMultipartStreamsFilesAndAcceptsTrailingPaths(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, file := range []struct {
+		name string
+		data string
+	}{
+		{name: "one.txt", data: "one"},
+		{name: "two.txt", data: "two"},
+	} {
+		part, err := writer.CreateFormFile("files", file.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(part, file.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.WriteField("paths", `["nested/one.txt","nested/two.txt"]`); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/upload", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	parts, paths, provided, err := readUploadMultipart(request, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !provided || len(parts) != 2 || len(paths) != 2 {
+		t.Fatalf("parts=%d paths=%v provided=%v", len(parts), paths, provided)
+	}
+	for index, want := range []string{"one", "two"} {
+		file, err := parts[index].Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, readErr := io.ReadAll(file)
+		_ = file.Close()
+		if readErr != nil || string(got) != want {
+			t.Fatalf("part %d content=%q err=%v", index, got, readErr)
+		}
+	}
+	spoolPath := parts[0].Path
+	for _, part := range parts {
+		part.closeAndRemove()
+	}
+	if _, err := os.Stat(spoolPath); !os.IsNotExist(err) {
+		t.Fatalf("request spool remains at %q: %v", spoolPath, err)
+	}
+}
+
+func TestReadUploadMultipartBoundsOversizedPart(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("files", "large.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(bytes.Repeat([]byte{'x'}, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/upload", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	tempRoot := t.TempDir()
+	parts, _, _, err := readUploadMultipartWithLimitsInDir(request, 4, 10, 100, tempRoot)
+	if !errors.Is(err, errUploadFileTooLarge) {
+		t.Fatalf("oversized part err=%v, want errUploadFileTooLarge", err)
+	}
+	if parts != nil {
+		t.Fatalf("oversized part returned spooled parts: %+v", parts)
+	}
+	if entries, readErr := os.ReadDir(tempRoot); readErr != nil || len(entries) != 0 {
+		t.Fatalf("oversized part left spool entries=%v err=%v", entries, readErr)
+	}
+}
+
+// blockingUploadBody supplies exactly the bounded prefix needed to prove a
+// multipart part is oversized, then blocks every further read until Close is
+// called. A handler that drains the part after the limit would therefore hang
+// this test; the correct path returns promptly and closes the request body.
+type blockingUploadBody struct {
+	mu          sync.Mutex
+	prefix      []byte
+	blockedRead chan struct{}
+	closed      chan struct{}
+	closeOnce   sync.Once
+}
+
+func (b *blockingUploadBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	if len(b.prefix) != 0 {
+		n := copy(p, b.prefix)
+		b.prefix = b.prefix[n:]
+		b.mu.Unlock()
+		return n, nil
+	}
+	b.mu.Unlock()
+	b.closeOnceRead()
+	<-b.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (b *blockingUploadBody) closeOnceRead() {
+	select {
+	case <-b.blockedRead:
+	default:
+		close(b.blockedRead)
+	}
+}
+
+func (b *blockingUploadBody) Close() error {
+	b.closeOnce.Do(func() {
+		close(b.closed)
+	})
+	return nil
+}
+
+func TestReadUploadMultipartStopsReadingAfterFileLimit(t *testing.T) {
+	var encoded bytes.Buffer
+	writer := multipart.NewWriter(&encoded)
+	part, err := writer.CreateFormFile("files", "large.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(bytes.Repeat([]byte{'x'}, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	headerEnd := bytes.Index(encoded.Bytes(), []byte("\r\n\r\n"))
+	if headerEnd < 0 {
+		t.Fatal("multipart header terminator not found")
+	}
+	const maxPerFile = int64(4)
+	prefixEnd := headerEnd + len("\r\n\r\n") + int(maxPerFile) + 1
+	body := &blockingUploadBody{
+		prefix:      append([]byte(nil), encoded.Bytes()[:prefixEnd]...),
+		blockedRead: make(chan struct{}),
+		closed:      make(chan struct{}),
+	}
+	request := httptest.NewRequest(http.MethodPost, "/upload", body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	tempRoot := t.TempDir()
+	result := make(chan error, 1)
+	go func() {
+		_, _, _, readErr := readUploadMultipartWithLimitsInDir(request, maxPerFile, 10, 100, tempRoot)
+		result <- readErr
+	}()
+	select {
+	case readErr := <-result:
+		if !errors.Is(readErr, errUploadFileTooLarge) {
+			t.Fatalf("oversized body err=%v, want errUploadFileTooLarge", readErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("multipart parser kept reading after the file limit was known")
+	}
+	select {
+	case <-body.closed:
+	default:
+		t.Fatal("oversized multipart request body was not closed")
+	}
+	select {
+	case <-body.blockedRead:
+		t.Fatal("multipart parser performed a body read after the bounded prefix")
+	default:
+	}
+	if entries, readErr := os.ReadDir(tempRoot); readErr != nil || len(entries) != 0 {
+		t.Fatalf("oversized body left spool entries=%v err=%v", entries, readErr)
+	}
+}
+
+func TestReadUploadMultipartRejectsAggregateByteLimit(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, name := range []string{"one.txt", "two.txt"} {
+		part, err := writer.CreateFormFile("files", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(part, "four"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/upload", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	tempRoot := t.TempDir()
+	parts, _, _, err := readUploadMultipartWithLimitsInDir(request, 16, 10, 5, tempRoot)
+	if !errors.Is(err, errUploadMultipartLimit) {
+		t.Fatalf("aggregate limit err=%v, want errUploadMultipartLimit", err)
+	}
+	if parts != nil {
+		t.Fatalf("aggregate limit returned spooled parts: %+v", parts)
+	}
+	if entries, readErr := os.ReadDir(tempRoot); readErr != nil || len(entries) != 0 {
+		t.Fatalf("aggregate limit left spool entries=%v err=%v", entries, readErr)
+	}
+}
+
+func TestReadUploadMultipartRejectsFileCountLimit(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, name := range []string{"one.txt", "two.txt", "three.txt"} {
+		part, err := writer.CreateFormFile("files", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(part, "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/upload", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	tempRoot := t.TempDir()
+	parts, _, _, err := readUploadMultipartWithLimitsInDir(request, 16, 2, 100, tempRoot)
+	if !errors.Is(err, errUploadMultipartLimit) {
+		t.Fatalf("file count limit err=%v, want errUploadMultipartLimit", err)
+	}
+	if parts != nil {
+		t.Fatalf("file count limit returned spooled parts: %+v", parts)
+	}
+	if entries, readErr := os.ReadDir(tempRoot); readErr != nil || len(entries) != 0 {
+		t.Fatalf("file count limit left spool entries=%v err=%v", entries, readErr)
+	}
+}
+
+func TestUploadFilenameKeepsUnixBackslashLiteral(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("backslash is a path separator on Windows")
+	}
+	got, ok := uploadRelativeName(&uploadPart{Filename: `a\b.txt`}, nil, 0)
+	if !ok || got != `a\b.txt` {
+		t.Fatalf("upload filename=%q ok=%v, want literal Unix backslash", got, ok)
+	}
+}
+
+func TestUploadFilenamePreservesWhitespace(t *testing.T) {
+	got, ok := uploadRelativeName(&uploadPart{Filename: " report.txt "}, nil, 0)
+	if !ok || got != " report.txt " {
+		t.Fatalf("upload filename=%q ok=%v, want filename whitespace preserved", got, ok)
+	}
+}
+
+func TestUploadCandidatePreservesDotfileSuffix(t *testing.T) {
+	occupied := map[string]bool{".config.json": true}
+	got, found, err := uploadCandidate(".config.json", func(path string) (bool, error) {
+		return occupied[path], nil
+	})
+	if err != nil || !found || got != ".config_1.json" {
+		t.Fatalf("upload candidate=%q found=%v err=%v, want .config_1.json", got, found, err)
+	}
+}
+
+func TestWriteFileDefaultsMissingContentToEmpty(t *testing.T) {
+	root := t.TempDir()
+	session := "s-empty-content"
+	workspaceRoot := filepath.Join(root, session, "workspace")
+	if err := os.MkdirAll(workspaceRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	handlers := &WorkspaceWriteHandlers{Resolver: workspace.NewResolver(root)}
+	request := httptest.NewRequest(
+		http.MethodPut,
+		"/api/sessions/"+session+"/files/empty.txt",
+		bytes.NewBufferString(`{}`),
+	)
+	recorder := httptest.NewRecorder()
+	handlers.writeFile(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("missing content status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(workspaceRoot, "empty.txt")); err != nil || len(got) != 0 {
+		t.Fatalf("empty file content=%q err=%v", got, err)
+	}
+
+	request = httptest.NewRequest(
+		http.MethodPut,
+		"/api/sessions/"+session+"/files/invalid.txt",
+		bytes.NewBufferString(`{"content":123}`),
+	)
+	recorder = httptest.NewRecorder()
+	handlers.writeFile(recorder, request)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid content status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}

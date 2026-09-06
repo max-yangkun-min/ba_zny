@@ -43,6 +43,7 @@ var (
 	ErrAuthDependenciesUnavailable = errors.New("workspace authorization dependencies are unavailable")
 	ErrDaemonLookupUnavailable     = errors.New("daemon workspace classifier is unavailable")
 	ErrDaemonDelegateUnavailable   = errors.New("daemon workspace file delegate is unavailable")
+	ErrDaemonMutationUnavailable   = errors.New("daemon workspace mutation delegate is unavailable")
 	ErrDaemonDownloadUnsupported   = errors.New("daemon workspace directory download is unsupported")
 )
 
@@ -53,6 +54,32 @@ var (
 type DaemonFileDelegate interface {
 	ListDir(context.Context, string) ([]workspace.ListEntry, error)
 	ReadFile(context.Context, string) (DaemonFile, error)
+}
+
+// DaemonMutationDelegate is the write-side contract for a desktop-backed
+// session. The server passes user-visible paths and streams; the daemon owns
+// native path validation, authorization, and the actual filesystem/RPC work.
+// A classified daemon session without this capability must fail closed rather
+// than falling back to a local path that may not represent the desktop file.
+type DaemonMutationDelegate interface {
+	WriteFile(context.Context, string, io.Reader) error
+	RemovePath(context.Context, string) error
+	RenamePath(context.Context, string, string) (string, error)
+	CopyPath(context.Context, string) (string, error)
+	SharePath(context.Context, string, string, string) (string, string, error)
+	Upload(context.Context, string, []DaemonUpload) (DaemonUploadResult, error)
+}
+
+type DaemonUpload struct {
+	Filename     string
+	RelativePath string
+	Content      io.Reader
+}
+
+type DaemonUploadResult struct {
+	Uploaded []string
+	Failed   []string
+	Oversize bool
 }
 
 type DaemonFile struct {
@@ -72,6 +99,7 @@ type WorkspaceFileOptions struct {
 	UserHome                func(context.Context, string, string) (string, error)
 	TrustedUserHome         func(context.Context, string, string) (*workspace.PinnedRoot, error)
 	DaemonSession           func(context.Context, string, string) (DaemonFileDelegate, bool, error)
+	SyncResourceIndex       func(context.Context, string, []string)
 	Auth                    *auth.Client
 	Database                *sql.DB
 }
@@ -82,6 +110,7 @@ func NewWorkspaceFileHandlers(options WorkspaceFileOptions) *WorkspaceFileHandle
 	resolver.TrustedSessionWorkspace = options.TrustedSessionWorkspace
 	resolver.UserHome = options.UserHome
 	resolver.TrustedUserHome = options.TrustedUserHome
+	resolver.SyncResourceIndex = options.SyncResourceIndex
 	resolver.AllowUserHome = func(ctx context.Context) bool {
 		owner, ownerOK := auth.SessionOwnerFromContext(ctx)
 		userID, userOK := auth.UserIDFromContext(ctx)
@@ -136,7 +165,11 @@ func (h *WorkspaceFileHandlers) readProtection(next http.Handler, queryToken boo
 }
 
 func (h *WorkspaceFileHandlers) daemonDelegate(ctx context.Context, sessionID string) (DaemonFileDelegate, bool, error) {
-	if h.DaemonSession == nil {
+	return resolveDaemonDelegate(ctx, sessionID, h.DaemonSession)
+}
+
+func resolveDaemonDelegate(ctx context.Context, sessionID string, resolver func(context.Context, string, string) (DaemonFileDelegate, bool, error)) (DaemonFileDelegate, bool, error) {
+	if resolver == nil {
 		// A nil classifier is the local-only deployment mode.  Keep the
 		// ordinary resolver usable in that mode; only a classifier that
 		// explicitly identifies a daemon session can require an RPC delegate.
@@ -151,7 +184,7 @@ func (h *WorkspaceFileHandlers) daemonDelegate(ctx context.Context, sessionID st
 	if userID == "" {
 		return nil, false, ErrAuthDependenciesUnavailable
 	}
-	delegate, daemon, err := h.DaemonSession(ctx, sessionID, userID)
+	delegate, daemon, err := resolver(ctx, sessionID, userID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -357,6 +390,13 @@ func routeValues(r *http.Request, valueName string) (sessionID, tail string) {
 		return "", ""
 	}
 	markers := []string{"ls", "download-dir"}
+	if valueName == "workspace_path" {
+		// Upload routes carry the destination directory in the same wildcard
+		// slot as directory listing/archive routes.  Keep the fallback parser
+		// aligned with the production route matcher when handlers are invoked
+		// directly by tests or a custom router without PathValue fields.
+		markers = []string{"ls", "download-dir", "upload"}
+	}
 	if valueName == "file_path" {
 		markers = []string{"files", "serve"}
 	}
@@ -406,6 +446,10 @@ func writeWorkspaceError(w http.ResponseWriter, err error, archive bool) {
 	status := http.StatusInternalServerError
 	message := "Internal Server Error"
 	switch {
+	case errors.Is(err, workspace.ErrInvalidName), errors.Is(err, workspace.ErrInvalidPath), errors.Is(err, workspace.ErrRootOperation):
+		status, message = http.StatusBadRequest, "Invalid workspace path"
+	case errors.Is(err, workspace.ErrTooManyConflictingFiles):
+		status, message = http.StatusConflict, "Too many conflicting files"
 	case errors.Is(err, ErrAuthDependenciesUnavailable):
 		status, message = http.StatusServiceUnavailable, "Workspace authorization is unavailable"
 	case errors.Is(err, workspace.ErrOutsideRoot):
@@ -432,6 +476,8 @@ func writeWorkspaceError(w http.ResponseWriter, err error, archive bool) {
 		status, message = http.StatusServiceUnavailable, "User workspace is unavailable"
 	case errors.Is(err, ErrDaemonDelegateUnavailable):
 		status, message = http.StatusNotImplemented, "Desktop workspace is unavailable"
+	case errors.Is(err, ErrDaemonMutationUnavailable):
+		status, message = http.StatusNotImplemented, "Desktop workspace mutations are unavailable"
 	case errors.Is(err, ErrDaemonLookupUnavailable):
 		status, message = http.StatusServiceUnavailable, "Workspace backend is unavailable"
 	case errors.Is(err, ErrDaemonDownloadUnsupported):

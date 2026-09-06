@@ -91,6 +91,11 @@ type Resolver struct {
 	// AllowUserHome can deny the persistent /root namespace for shared
 	// sessions. Nil preserves standalone resolver behavior.
 	AllowUserHome func(context.Context) bool
+	// SyncResourceIndex is an optional best-effort callback invoked after a
+	// successful mutation. It lets the server refresh the generated
+	// skill_data/resource index without coupling this package to the skills
+	// implementation.
+	SyncResourceIndex func(context.Context, string, []string)
 }
 
 // NewResolver constructs a resolver.  Root descriptors are pinned for the
@@ -1095,6 +1100,11 @@ func normalizeTags(value any) []string {
 		}
 	case []any:
 		values = x
+	case []string:
+		values = make([]any, 0, len(x))
+		for _, tag := range x {
+			values = append(values, tag)
+		}
 	case map[string]any:
 		// Python accepts any iterable JSON value; for an object that means its
 		// keys. This is unusual metadata but preserving the behavior keeps the
