@@ -1,11 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -90,7 +93,86 @@ var (
 	// of that part: a client can otherwise keep a request open indefinitely
 	// after the handler already knows it must reject it.
 	errUploadFileTooLarge = errors.New("uploaded file exceeds its size limit")
+	errMultipartRawLimit  = errors.New("multipart raw part exceeds its limit")
+	errMultipartBodyLimit = errors.New("multipart decoded part exceeds its limit")
 )
+
+const maxInt64 = int64(^uint64(0) >> 1)
+
+// multipartCountingReader counts bytes read from the raw part. The source is
+// already bounded to limit+1, so callers can reject an overflow without ever
+// draining an attacker-controlled remainder.
+type multipartCountingReader struct {
+	source io.Reader
+	read   int64
+}
+
+func (r *multipartCountingReader) Read(p []byte) (int, error) {
+	n, err := r.source.Read(p)
+	r.read += int64(n)
+	return n, err
+}
+
+// copyMultipartPart preserves net/http's quoted-printable behavior while
+// applying limits to both raw wire bytes and decoded bytes. NextRawPart is
+// required for the former; the explicit decoder restores the latter.
+func copyMultipartPart(dst io.Writer, part *multipart.Part, rawLimit, decodedLimit int64) (rawBytes, decodedBytes int64, err error) {
+	rawSource := io.Reader(part)
+	if rawLimit >= 0 {
+		rawSource = io.LimitReader(part, limitPlusOne(rawLimit))
+	}
+	raw := &multipartCountingReader{source: rawSource}
+	var body io.Reader = raw
+	if strings.EqualFold(part.Header.Get("Content-Transfer-Encoding"), "quoted-printable") {
+		body = quotedprintable.NewReader(raw)
+	}
+	if decodedLimit >= 0 {
+		captureLimit := decodedLimit
+		if captureLimit < maxInt64 {
+			captureLimit++
+		}
+		body = io.LimitReader(body, captureLimit)
+	}
+	decodedBytes, err = io.Copy(dst, body)
+	rawBytes = raw.read
+	// A quoted-printable decoder may translate a raw-limit truncation into a
+	// syntax error (for example when the cap cuts through an escape). The raw
+	// counter is authoritative for the request limit, so report that first.
+	if rawLimit >= 0 && rawBytes > rawLimit {
+		return rawBytes, decodedBytes, errMultipartRawLimit
+	}
+	if err != nil {
+		return rawBytes, decodedBytes, err
+	}
+	if decodedLimit >= 0 && decodedBytes > decodedLimit {
+		return rawBytes, decodedBytes, errMultipartBodyLimit
+	}
+	return rawBytes, decodedBytes, nil
+}
+
+func limitPlusOne(limit int64) int64 {
+	if limit < 0 || limit == maxInt64 {
+		return limit
+	}
+	return limit + 1
+}
+
+func multipartRemainingLimit(perFile, aggregate, total int64) int64 {
+	if perFile < 0 {
+		perFile = 0
+	}
+	if aggregate < 0 {
+		return perFile
+	}
+	remaining := aggregate - total
+	if remaining < 0 {
+		return 0
+	}
+	if remaining < perFile {
+		return remaining
+	}
+	return perFile
+}
 
 func abortUploadRequest(r *http.Request) {
 	if r == nil {
@@ -154,7 +236,7 @@ func readUploadMultipartWithLimitsInDir(
 	spool := &uploadSpool{dir: spoolDir}
 	parts := make([]*uploadPart, 0, 4)
 	fileCount := 0
-	var totalBytes int64
+	var totalRawBytes int64
 	var pathsRaw string
 	pathsProvided := false
 	keepSpool := false
@@ -168,7 +250,11 @@ func readUploadMultipartWithLimitsInDir(
 	}()
 	cleanup := spool.cleanup
 	for {
-		part, nextErr := reader.NextPart()
+		// Apply byte limits to the raw wire representation. NextPart silently
+		// decodes quoted-printable bodies before the limit reader sees them, so a
+		// sender could otherwise stream arbitrarily many encoded bytes without
+		// advancing the accounting counters.
+		part, nextErr := reader.NextRawPart()
 		if errors.Is(nextErr, io.EOF) {
 			break
 		}
@@ -180,23 +266,21 @@ func readUploadMultipartWithLimitsInDir(
 		switch field {
 		case "paths":
 			// Keep the first value, matching ParseMultipartForm's existing
-			// pathsRaw[0] behavior, while still consuming duplicate fields.
-			value, readErr := io.ReadAll(io.LimitReader(part, maxUploadMultipartField+1))
-			if readErr != nil || int64(len(value)) > maxUploadMultipartField {
-				// We already know this field is over its bounded capture limit;
-				// do not drain an attacker-controlled remainder.
+			// pathsRaw[0] behavior, while still consuming duplicate fields. The
+			// explicit decoder preserves the old quoted-printable semantics while
+			// copyMultipartPart enforces the raw wire-byte cap.
+			var value bytes.Buffer
+			_, _, readErr := copyMultipartPart(&value, part, maxUploadMultipartField, maxUploadMultipartField)
+			if readErr != nil {
 				abortUploadRequest(r)
 				cleanup()
-				return nil, nil, false, errors.New("paths field too large")
-			}
-			_, drainErr := io.Copy(io.Discard, part)
-			if drainErr != nil {
-				abortUploadRequest(r)
-				cleanup()
-				return nil, nil, false, errors.New("paths field too large")
+				if errors.Is(readErr, errMultipartRawLimit) || errors.Is(readErr, errMultipartBodyLimit) {
+					return nil, nil, false, errors.New("paths field too large")
+				}
+				return nil, nil, false, errors.New("invalid paths field")
 			}
 			if !pathsProvided {
-				pathsRaw = string(value)
+				pathsRaw = value.String()
 				pathsProvided = true
 			}
 		case "files":
@@ -205,70 +289,50 @@ func readUploadMultipartWithLimitsInDir(
 				cleanup()
 				return nil, nil, false, errUploadMultipartLimit
 			}
-			captureLimit := maxPerFile
-			if captureLimit < 0 {
-				captureLimit = 0
-			}
-			if captureLimit < int64(^uint64(0)>>1) {
-				captureLimit++
-			}
-			if maxBytes >= 0 {
-				remaining := maxBytes - totalBytes
-				if remaining < 0 {
-					remaining = 0
-				}
-				// Capture at most one byte over the aggregate limit so the
-				// caller can distinguish an exactly-full batch from an
-				// overflowing one without spooling the rest of the part.
-				if remaining < int64(^uint64(0)>>1) {
-					remaining++
-				}
-				if remaining < captureLimit {
-					captureLimit = remaining
-				}
-			}
+			rawLimit := multipartRemainingLimit(maxPerFile, maxBytes, totalRawBytes)
+			decodedLimit := maxPerFile
 			file, createErr := os.CreateTemp(spoolDir, "part-*")
 			if createErr != nil {
 				cleanup()
 				return nil, nil, false, createErr
 			}
-			written, copyErr := io.Copy(file, io.LimitReader(part, captureLimit))
+			rawWritten, decodedWritten, copyErr := copyMultipartPart(file, part, rawLimit, decodedLimit)
 			fileName := part.FileName()
 			filePath := file.Name()
 			if copyErr != nil {
 				_ = file.Close()
+				abortUploadRequest(r)
 				cleanup()
+				if errors.Is(copyErr, errMultipartRawLimit) {
+					if maxBytes >= 0 && rawLimit < maxPerFile {
+						return nil, nil, false, errUploadMultipartLimit
+					}
+					return nil, nil, false, errUploadFileTooLarge
+				}
+				if errors.Is(copyErr, errMultipartBodyLimit) {
+					return nil, nil, false, errUploadFileTooLarge
+				}
 				return nil, nil, false, errors.New("invalid multipart file")
 			}
-			if maxBytes >= 0 && written > maxBytes-totalBytes {
-				_ = file.Close()
-				abortUploadRequest(r)
-				cleanup()
-				return nil, nil, false, errUploadMultipartLimit
-			}
-			if written > maxPerFile {
-				_ = file.Close()
-				abortUploadRequest(r)
-				cleanup()
-				return nil, nil, false, errUploadFileTooLarge
-			}
-			// Consume the rest of a valid part before advancing the multipart
-			// reader. The bounded checks above have already rejected every part
-			// whose body cannot be accepted.
-			_, drainErr := io.Copy(io.Discard, part)
 			closeErr := file.Close()
-			if drainErr != nil || closeErr != nil {
+			if closeErr != nil {
+				abortUploadRequest(r)
 				cleanup()
 				return nil, nil, false, errors.New("invalid multipart file")
 			}
-			totalBytes += written
+			totalRawBytes += rawWritten
 			fileCount++
-			parts = append(parts, &uploadPart{Filename: fileName, Size: written, Path: filePath, spool: spool})
+			parts = append(parts, &uploadPart{Filename: fileName, Size: decodedWritten, Path: filePath, spool: spool})
 		default:
 			// Unknown fields are ignored after consuming the part, matching
 			// ParseMultipartForm's behavior for fields this endpoint does not use.
-			if _, drainErr := io.Copy(io.Discard, io.LimitReader(part, maxUploadMultipartField+1)); drainErr != nil {
+			_, _, drainErr := copyMultipartPart(io.Discard, part, maxUploadMultipartField, maxUploadMultipartField)
+			if drainErr != nil {
+				abortUploadRequest(r)
 				cleanup()
+				if errors.Is(drainErr, errMultipartRawLimit) || errors.Is(drainErr, errMultipartBodyLimit) {
+					return nil, nil, false, errors.New("multipart field too large")
+				}
 				return nil, nil, false, drainErr
 			}
 		}

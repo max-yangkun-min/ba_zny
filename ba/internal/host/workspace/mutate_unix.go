@@ -171,6 +171,14 @@ func removeMutationStagingEntry(parent *os.File, name string) error {
 		}
 		return err
 	}
+	return removeMutationStagingEntryStat(parent, name, st)
+}
+
+// removeMutationStagingEntryStat removes one staging entry from a caller's
+// already captured snapshot. Keeping this separate makes the stat/open race
+// explicit and lets recursive callers verify the exact object they intended
+// to clean rather than silently re-snapshotting a replacement.
+func removeMutationStagingEntryStat(parent *os.File, name string, st unix.Stat_t) error {
 	if !mutationIsDir(st) {
 		if err := unix.Unlinkat(int(parent.Fd()), name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 			return mapMutationOpenError(err, false)
@@ -180,6 +188,14 @@ func removeMutationStagingEntry(parent *os.File, name string) error {
 	child, err := openMutationDirAt(parent, name)
 	if err != nil {
 		return err
+	}
+	// The initial stat is only a snapshot. Pin the directory descriptor and
+	// compare its identity before walking it; otherwise a same-UID writer could
+	// replace this predictable staging name between the two calls and make
+	// cleanup recursively delete an unrelated tree.
+	if !mutationSameStat(st, child) {
+		_ = child.Close()
+		return unix.ESTALE
 	}
 	// The staging parent owns this tree. Grant temporary owner permissions so
 	// descendants copied from a read-only source can be removed recursively.
@@ -193,17 +209,32 @@ func removeMutationStagingEntry(parent *os.File, name string) error {
 		if childName == "." || childName == ".." || strings.ContainsAny(childName, "/\x00") {
 			continue
 		}
-		if err := removeMutationStagingEntry(child, childName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		childStat, statErr := mutationStatAt(child, childName)
+		if statErr != nil {
+			if errors.Is(statErr, fs.ErrNotExist) {
+				continue
+			}
+			_ = child.Close()
+			return statErr
+		}
+		if err := removeMutationStagingEntryStat(child, childName, childStat); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			_ = child.Close()
 			return err
 		}
 	}
+	// Keep the descriptor open through the final identity check and unlink. If
+	// the pathname now names a replacement, fail closed and leave it untouched.
+	if !mutationSameDirectoryEntry(parent, name, child) {
+		_ = child.Close()
+		return unix.ESTALE
+	}
+	if err := unix.Unlinkat(int(parent.Fd()), name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) {
+		_ = child.Close()
+		return mapMutationOpenError(err, true)
+	}
 	closeErr := child.Close()
 	if closeErr != nil {
 		return closeErr
-	}
-	if err := unix.Unlinkat(int(parent.Fd()), name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) {
-		return mapMutationOpenError(err, true)
 	}
 	return nil
 }

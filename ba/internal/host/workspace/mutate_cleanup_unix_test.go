@@ -59,6 +59,55 @@ func TestMutationStagingCleanupDoesNotDeleteReplacement(t *testing.T) {
 	}
 }
 
+// A staging entry can be replaced after cleanup snapshots it. The recursive
+// cleanup must pin and verify the opened directory before walking it, leaving
+// the replacement tree intact when the identities differ.
+func TestMutationStagingEntryDoesNotDeleteReplacement(t *testing.T) {
+	parentPath := t.TempDir()
+	parent, err := os.Open(parentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+
+	entryPath := filepath.Join(parentPath, "entry")
+	if err := os.Mkdir(entryPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(entryPath, "original.txt"), []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := mutationStatAt(parent, "entry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the original linked so the filesystem cannot reuse its inode for the
+	// replacement and accidentally make the identity check look equal.
+	if err := os.Rename(entryPath, entryPath+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(parentPath, "entry-replacement")
+	if err := os.Mkdir(replacement, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(replacement, "keep.txt")
+	if err := os.WriteFile(marker, []byte("replacement"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, entryPath); err != nil {
+		t.Fatal(err)
+	}
+	marker = filepath.Join(entryPath, "keep.txt")
+
+	err = removeMutationStagingEntryStat(parent, "entry", expected)
+	if !errors.Is(err, unix.ESTALE) {
+		t.Fatalf("staging entry cleanup error=%v, want ESTALE", err)
+	}
+	if got, readErr := os.ReadFile(marker); readErr != nil || string(got) != "replacement" {
+		t.Fatalf("replacement staging tree changed: content=%q err=%v", got, readErr)
+	}
+}
+
 // The directory may be replaced after the initial fstatat snapshot. The
 // recursive remover must pin the opened child and refuse to walk the
 // replacement tree.

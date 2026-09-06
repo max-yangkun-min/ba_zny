@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -190,6 +191,76 @@ func TestReadUploadMultipartStopsReadingAfterFileLimit(t *testing.T) {
 	}
 	if entries, readErr := os.ReadDir(tempRoot); readErr != nil || len(entries) != 0 {
 		t.Fatalf("oversized body left spool entries=%v err=%v", entries, readErr)
+	}
+}
+
+func TestReadUploadMultipartCountsRawQuotedPrintableBytes(t *testing.T) {
+	boundary := "raw-limit-boundary"
+	body := strings.NewReader(
+		"--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=files; filename=file.txt\r\n" +
+			"Content-Transfer-Encoding: quoted-printable\r\n\r\n" +
+			"=" + strings.Repeat("\r\n", 8) + "\r\n" +
+			"--" + boundary + "--\r\n",
+	)
+	request := httptest.NewRequest(http.MethodPost, "/upload", body)
+	request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+	_, _, _, err := readUploadMultipartWithLimitsInDir(request, 4, 10, 100, t.TempDir())
+	if !errors.Is(err, errUploadFileTooLarge) {
+		t.Fatalf("raw quoted-printable body err=%v, want errUploadFileTooLarge", err)
+	}
+}
+
+func TestReadUploadMultipartDecodesQuotedPrintableBodies(t *testing.T) {
+	boundary := "quoted-printable-boundary"
+	body := strings.NewReader(
+		"--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=files; filename=file.txt\r\n" +
+			"Content-Transfer-Encoding: quoted-printable\r\n\r\n" +
+			"hello=20world=21\r\n" +
+			"--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=paths\r\n" +
+			"Content-Transfer-Encoding: quoted-printable\r\n\r\n" +
+			"=5B=22nested/file.txt=22=5D\r\n" +
+			"--" + boundary + "--\r\n",
+	)
+	request := httptest.NewRequest(http.MethodPost, "/upload", body)
+	request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+	parts, paths, provided, err := readUploadMultipartWithLimitsInDir(request, 64, 10, 100, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !provided || len(parts) != 1 || len(paths) != 1 || paths[0] != "nested/file.txt" {
+		t.Fatalf("parts=%d paths=%v provided=%v", len(parts), paths, provided)
+	}
+	file, err := parts[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, readErr := io.ReadAll(file)
+	_ = file.Close()
+	for _, part := range parts {
+		part.closeAndRemove()
+	}
+	if readErr != nil || string(got) != "hello world!" {
+		t.Fatalf("decoded file=%q err=%v", got, readErr)
+	}
+}
+
+func TestReadUploadMultipartRejectsOversizedUnknownField(t *testing.T) {
+	boundary := "unknown-limit-boundary"
+	large := strings.Repeat("x", maxUploadMultipartField+1)
+	body := strings.NewReader(
+		"--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=unexpected\r\n\r\n" +
+			large + "\r\n" +
+			"--" + boundary + "--\r\n",
+	)
+	request := httptest.NewRequest(http.MethodPost, "/upload", body)
+	request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+	_, _, _, err := readUploadMultipartWithLimitsInDir(request, 16, 10, 100, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "multipart field too large") {
+		t.Fatalf("oversized unknown field err=%v, want multipart field too large", err)
 	}
 }
 
