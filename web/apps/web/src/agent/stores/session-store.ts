@@ -85,6 +85,33 @@ export function invalidateHomeSidebarSessions() {
   void queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
 }
 
+/** 移动端抽屉按用户追加分片键，使用前缀覆盖当前用户的分页缓存。 */
+export function invalidateMobileSidebarSessions() {
+  const queryClient = getQueryClient()
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["sessions", "mobile-drawer"] })
+}
+
+/** 项目侧栏子会话使用的 query 前缀；状态事件不能只刷新普通历史。 */
+export function invalidateChatProjectSidebarSessions() {
+  const queryClient = getQueryClient()
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
+}
+
+/** 所有会话侧栏都读独立缓存，统一从共享 mutation/status 路径失效。 */
+function invalidateSessionSidebarQueries() {
+  invalidateHomeSidebarSessions()
+  invalidateMobileSidebarSessions()
+  invalidateChatProjectSidebarSessions()
+}
+
+export function chatProjectSidebarSessionsQueryKey(projectId: string) {
+  // Keep the project ID directly after "sessions" so the project page's
+  // existing prefix invalidation also reaches the sidebar cache.
+  return ["chat-projects", "sessions", projectId, "sidebar"] as const
+}
+
 /** 项目会话发生变化时，同时刷新项目列表、详情和成员列表。 */
 export function invalidateChatProjectQueries(projectId?: string) {
   const queryClient = getQueryClient()
@@ -821,7 +848,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   deleteSession: async (id, options) => {
     await sessionsApi.deleteSession(id, options)
     invalidateSessionHistory(id)
-    invalidateHomeSidebarSessions()
+    invalidateSessionSidebarQueries()
+    // 删除项目会话还会改变项目计数；列表查询没有 session 前缀，单独失效。
+    invalidateChatProjectQueries()
     const wasActive = get().activeSessionId === id
     await get().fetchAllSessions()
     if (!wasActive) {
@@ -846,7 +875,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     // 侧栏读的是独立的 React Query 缓存，不会因为这次 set() 自动刷新——不失效的话
     // running/waiting_for_input/completed 的图标永远要等到别的操作顺带刷新侧栏
     // （或者整页刷新）才会出现，见 #1747 后续反馈。
-    invalidateHomeSidebarSessions()
+    invalidateSessionSidebarQueries()
     // Only reset streaming on terminal statuses to avoid race conditions
     // where a stale status update from a previous run could cancel streaming
     // for a new in-flight run. The primary streaming reset is via chat:end;
@@ -873,6 +902,11 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         s.id === sessionId ? { ...s, ...patch } : s,
       ),
     }))
+    // session:updated 和断线后的状态修复都通过 patchSession 写入状态；
+    // 项目侧栏使用独立的 React Query 缓存，不能只更新 Zustand。
+    if (patch.status !== undefined) {
+      invalidateSessionSidebarQueries()
+    }
   },
 
   pinSession: async (sessionId, pinned) => {
@@ -884,7 +918,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
           : s,
       ),
     }))
-    invalidateHomeSidebarSessions()
+    invalidateSessionSidebarQueries()
   },
 
   setErrorMessage: (sessionId, message) => {

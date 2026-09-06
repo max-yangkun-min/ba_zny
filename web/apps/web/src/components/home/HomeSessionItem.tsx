@@ -25,6 +25,7 @@ import {
 } from "../session/session-utils"
 import { StatusBadge } from "../common/StatusBadge"
 import { HighlightedText } from "./HighlightedText"
+import { SESSION_DRAG_TYPE } from "../layout/sidebar-project-drag"
 
 const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[14px]"
 const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[12px]"
@@ -120,6 +121,17 @@ export function HomeSessionItem({
 
   return (
     <div
+      draggable={!isEditing}
+      onDragStart={(event) => {
+        if (isEditing) return
+        if ((event.target as HTMLElement).closest("button, input, a")) {
+          event.preventDefault()
+          return
+        }
+        event.dataTransfer.effectAllowed = "move"
+        event.dataTransfer.setData(SESSION_DRAG_TYPE, session.id)
+        event.dataTransfer.setData("text/plain", session.id)
+      }}
       role={isEditing ? undefined : "button"}
       tabIndex={isEditing ? undefined : 0}
       onClick={isEditing ? undefined : (event) => {

@@ -12,6 +12,11 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { PortalContainerProvider } from "@/lib/portal-container"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedSidebar } from "./UnifiedSidebar"
+import {
+  getBrowserLocalStorage,
+  readExpandedProjectIds,
+  writeExpandedProjectIds,
+} from "./sidebar-project-drag"
 
 /** 鼠标移开多久后收起悬浮展开的侧栏——留一点余量，避免划过去时手一抖就收了。 */
 const HOVER_PEEK_CLOSE_DELAY_MS = 150
@@ -126,6 +131,12 @@ export function UnifiedShell({
   // 收起再悬浮一下，悬浮层看到的是另一份实例的默认值 false，等于展开进度
   // 悬浮一下就丢了。提到这里统一持有，两份实例共用同一份。
   const [olderExpanded, setOlderExpanded] = useState(false)
+  const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(() =>
+    readExpandedProjectIds(getBrowserLocalStorage()),
+  )
+  useEffect(() => {
+    writeExpandedProjectIds(getBrowserLocalStorage(), expandedProjectIds)
+  }, [expandedProjectIds])
 
   const cancelHoverPeekClose = useCallback(() => {
     if (hoverPeekCloseTimeoutRef.current !== null) {
@@ -335,6 +346,8 @@ export function UnifiedShell({
               onToggleMode={toggleSidebar}
               olderExpanded={olderExpanded}
               onOlderExpandedChange={setOlderExpanded}
+              expandedProjectIds={expandedProjectIds}
+              onExpandedProjectIdsChange={setExpandedProjectIds}
             />
           </div>
         </Panel>
@@ -414,6 +427,8 @@ export function UnifiedShell({
               isHoverPeekOverlay
               olderExpanded={olderExpanded}
               onOlderExpandedChange={setOlderExpanded}
+              expandedProjectIds={expandedProjectIds}
+              onExpandedProjectIdsChange={setExpandedProjectIds}
             />
           </PortalContainerProvider>
         </div>

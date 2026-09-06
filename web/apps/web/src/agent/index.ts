@@ -383,8 +383,11 @@ export { type ConnectionStatus, useConnectionStore } from "./stores/connection-s
 export { useRuntimeFeaturesStore, type NavTabSetting } from "./stores/runtime-features-store"
 export { type RuntimeEvent, useRuntimeStore } from "./stores/runtime-store"
 export {
+  chatProjectSidebarSessionsQueryKey,
   invalidateChatProjectQueries,
+  invalidateChatProjectSidebarSessions,
   invalidateHomeSidebarSessions,
+  invalidateMobileSidebarSessions,
   useSessionStore,
 } from "./stores/session-store"
 export { useGisStore } from "./stores/gis-store"
