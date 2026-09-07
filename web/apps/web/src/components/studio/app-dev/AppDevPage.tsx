@@ -206,6 +206,7 @@ async function createAppDevProject(
     member_user_ids?: string[]
     template_name?: string
     original_requirement?: string
+    reasoning_level?: string
   },
   files?: File[],
   importZip?: File,
@@ -223,6 +224,9 @@ async function createAppDevProject(
   if (payload.template_name) formData.append("template_name", payload.template_name)
   if (payload.original_requirement) {
     formData.append("original_requirement", payload.original_requirement)
+  }
+  if (payload.reasoning_level) {
+    formData.append("reasoning_level", payload.reasoning_level)
   }
   if (files) {
     for (const file of files) {
@@ -1467,6 +1471,7 @@ function SoftwareFactoryTemplateCenter({
   const [workspaceImportMode, setWorkspaceImportMode] = useState<WorkspaceImportMode | null>(null)
   const preparedTargetRef = useRef<{
     sessionId: string
+    projectId: number
   } | null>(null)
   // 置顶的项目排在最前，其余按最近更新排。
   const recentProjects = [...projects].sort((a, b) => {
@@ -1474,19 +1479,39 @@ function SoftwareFactoryTemplateCenter({
     return Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at)
   })
 
-  const ensureFactorySession = useCallback(
+  // 首页输入框的第一句需求直接建项目，和通用首页「应用开发」模式走同一个接口：
+  // 服务端建空名项目、关联会话、起首轮，项目名随后由标题生成补上。只建普通会话的
+  // 老做法会把对话留在草稿态，而 Role Prompt 又告诉智能体「平台已经建好项目」，
+  // 于是建不建项目全看它当轮的自由发挥（#2419）。
+  const ensureFactoryProject = useCallback(
     async (
-      _draftText: string,
+      draftText: string,
       options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
     ) => {
-      if (preparedTargetRef.current) return preparedTargetRef.current.sessionId
-      const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
-        intent: "",
-        solution_id: APP_DEV_SOLUTION_ID,
-        biz_role_id: "default",
-        model: options?.model || undefined,
-        enable_thinking: options?.thinkingOverride,
-      })
+      const prepared = preparedTargetRef.current
+      if (prepared) return prepared
+      const pendingFiles = composerAttachments.flatMap((attachment) =>
+        attachment.status === "pending" && attachment.file ? [attachment.file] : [],
+      )
+      const project = await createAppDevProject(
+        {
+          description: "",
+          create_mode: "blank",
+          model: options?.model || undefined,
+          enable_thinking: options?.thinkingOverride,
+          original_requirement: draftText,
+          reasoning_level: options?.reasoningLevel,
+        },
+        pendingFiles.length > 0 ? pendingFiles : undefined,
+      )
+      const sessionId = project.initialization_session_id
+      if (!sessionId) throw new Error("项目对话创建失败")
+      // 项目和首轮已经在服务端起来了，先记下目标：后面哪一步出错、用户重试时都要
+      // 落回这个项目，不能再建一个空项目。
+      const target = { sessionId, projectId: project.id }
+      preparedTargetRef.current = target
+      // 首轮由服务端起，历史到达前项目页要显示初始化进度而不是空状态。
+      markFactorySessionInitializing(sessionId)
       const now = new Date().toISOString()
       useSessionStore.getState().registerCreatedSession(
         {
@@ -1502,10 +1527,9 @@ function SoftwareFactoryTemplateCenter({
         "executing",
       )
       useSessionStore.getState().setMode(sessionId, "executing")
-      preparedTargetRef.current = { sessionId }
-      return sessionId
+      return target
     },
-    [],
+    [composerAttachments],
   )
 
   const handleComposerSend = useCallback(
@@ -1516,25 +1540,22 @@ function SoftwareFactoryTemplateCenter({
             .flatMap((part) => part.type === "text" ? [part.text] : [])
             .join("\n")
       try {
-        const sessionId = options?.targetSessionId ?? await ensureFactorySession(plainText, options)
-        const target = preparedTargetRef.current
-        if (!target || target.sessionId !== sessionId) {
+        const prepared = preparedTargetRef.current
+        // 上传附件时输入框已经先建好了项目，这里必须发往同一个会话；对不上就停下来，
+        // 不要再建一个项目。
+        if (options?.targetSessionId && options.targetSessionId !== prepared?.sessionId) {
           throw new Error("会话准备失败")
         }
-        const accepted = await getSocket().send(sessionId, message, "executing", undefined, {
-          model: options?.model || undefined,
-          thinkingOverride: options?.thinkingOverride,
-          reasoningLevel: options?.reasoningLevel,
-        })
-        if (!accepted) return false
-        navigate(`/sol/${APP_DEV_SOLUTION_ID}/sess/${sessionId}`)
+        // 首轮需求已经随建项目请求交给服务端 bootstrap，这里不再发一遍。
+        const target = prepared ?? (await ensureFactoryProject(plainText, options))
+        await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+        navigate(`/p/${target.projectId}/chat/${target.sessionId}`)
         return true
       } catch (error) {
-        preparedTargetRef.current = null
         throw error instanceof Error ? error : new Error("创建项目对话失败")
       }
     },
-    [ensureFactorySession, navigate],
+    [ensureFactoryProject, navigate, queryClient],
   )
 
   const ensureFactoryUploadSession = useCallback(
@@ -1542,10 +1563,11 @@ function SoftwareFactoryTemplateCenter({
       draftText: string,
       options?: Pick<ChatSendOptions, "model" | "thinkingOverride" | "reasoningLevel">,
     ) => {
-      const sessionId = await ensureFactorySession(draftText, options)
-      return sessionId
+      const target = await ensureFactoryProject(draftText, options)
+      // 附件已经随建项目请求落进项目工作区，输入框不要再往会话里传一遍。
+      return { sessionId: target.sessionId, pendingFilesHandled: true }
     },
-    [ensureFactorySession],
+    [ensureFactoryProject],
   )
 
   const stopFactorySend = async () => {
