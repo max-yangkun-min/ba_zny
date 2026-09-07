@@ -24,4 +24,8 @@ export class ChatProjectsResource {
     return this.client.json("PATCH", `/api/chat-projects/${encodeURIComponent(projectId)}`, payload)
   }
 
+  delete(projectId: string): Promise<{ deleted: boolean; deleted_sessions: number }> {
+    return this.client.json("DELETE", `/api/chat-projects/${encodeURIComponent(projectId)}`)
+  }
+
 }

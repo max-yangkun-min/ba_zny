@@ -9,7 +9,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Folder, Loader2, Save } from "lucide-react";
+import { Folder, Loader2, Save, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useLocation, useParams } from "wouter";
@@ -105,6 +105,17 @@ export function ChatProjectPage() {
       );
     } finally {
       setInstructionsSaving(false);
+    }
+  }
+  async function deleteProject() {
+    const project = projectQuery.data;
+    if (!project || !window.confirm(`确定永久删除项目“${project.name}”及其中的全部会话和工作文件夹吗？此操作不可恢复。`)) return;
+    try {
+      await chatProjectsApi.deleteChatProject(projectId);
+      await queryClient.invalidateQueries({ queryKey: ["chat-projects"] });
+      navigate("/chat");
+    } catch (error) {
+      toast.error(`删除项目失败：${error instanceof Error ? error.message : "请先停止运行中的对话后重试"}`);
     }
   }
   const send = (
@@ -228,6 +239,7 @@ export function ChatProjectPage() {
             <div className="grid h-11 w-11 place-items-center rounded-xl bg-[hsl(var(--muted))]">
               <Folder size={20} />
             </div>
+            <button type="button" aria-label="永久删除项目" title="永久删除项目" onClick={() => void deleteProject()} className="rounded-md p-2 text-destructive hover:bg-destructive/10"><Trash2 size={18} /></button>
             <input
               aria-label="项目名称"
               value={name}

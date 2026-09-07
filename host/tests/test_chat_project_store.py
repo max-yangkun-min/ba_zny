@@ -20,3 +20,12 @@ def test_chat_project_owner_is_required(tmp_path):
         pass
     else:
         raise AssertionError("cross-owner project assignment should fail")
+
+
+def test_chat_project_delete_is_owner_scoped(tmp_path):
+    store = ChatProjectStore(tmp_path)
+    project = store.create("user-a", "待删除")
+    assert not store.delete(project.id, "user-b")
+    assert store.get(project.id, "user-a") is not None
+    assert store.delete(project.id, "user-a")
+    assert store.get(project.id, "user-a") is None

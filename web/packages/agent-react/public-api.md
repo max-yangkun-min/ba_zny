@@ -367,6 +367,7 @@ updated_at: string
 
 ```ts
 create: (payload: { name: string; instructions?: string; }) => Promise<ChatProject>
+delete: (projectId: string) => Promise<{ deleted: boolean; deleted_sessions: number; }>
 list: () => Promise<ChatProject[]>
 update: (projectId: string, payload: { name?: string; instructions?: string; }) => Promise<ChatProject>
 ```

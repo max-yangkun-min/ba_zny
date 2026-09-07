@@ -52,3 +52,9 @@ class ChatProjectStore:
             result = session.execute(sa.update(ChatProjectRow).where(ChatProjectRow.id == project_id, ChatProjectRow.user_id == user_id).values(**values))
             session.commit()
         return self.get(project_id, user_id) if db.rowcount(result) else None
+
+    def delete(self, project_id: str, user_id: str) -> bool:
+        with self._sessionmaker() as session:
+            result = session.execute(sa.delete(ChatProjectRow).where(ChatProjectRow.id == project_id, ChatProjectRow.user_id == user_id))
+            session.commit()
+        return bool(db.rowcount(result))
