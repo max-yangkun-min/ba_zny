@@ -84,7 +84,8 @@ function designSession(sessionId: string, originSessionId: string): SidebarSessi
     ...session(sessionId, originSessionId),
     solution_id: "elite-design",
     biz_role_id: "elite-design-designer",
-    is_headless: true,
+    // 服务端以前台身份建专业设计任务的会话，用户要点进去干活。
+    is_headless: false,
   }
 }
 

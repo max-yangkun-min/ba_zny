@@ -27,11 +27,7 @@ import {
   ONLINE_SERVICES_QUERY_KEY,
   openBladeOsServiceManager,
 } from "@/lib/blade-os-services"
-import {
-  eliteDesignStudioPath,
-  isEliteDesignSession,
-  isSidebarVisibleSession,
-} from "@/lib/design-sessions"
+import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import * as AlertDialog from "@radix-ui/react-alert-dialog"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -285,8 +281,11 @@ function projectInitial(name: string) {
   return Array.from(name.trim())[0] ?? "项"
 }
 
-// 可见性判据只有 @/lib/design-sessions 那一份，侧栏与项目页共用。
-const sessionIsVisible = isSidebarVisibleSession
+function sessionIsVisible(session: SidebarSession) {
+  // 智能体自动执行的看板任务是后台运行现场，不放进左侧对话列表；人工接管的
+  // 同类任务、以及以前台身份建会话的专业设计任务（is_headless=false）仍需显示。
+  return session.session_type !== "agent_board_task" || session.is_headless !== true
+}
 
 export function shouldShowFactoryDrafts(collapsed: boolean, draftCount: number) {
   return !collapsed && draftCount > 0

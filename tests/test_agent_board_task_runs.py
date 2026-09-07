@@ -8,6 +8,7 @@ import pytest
 
 from blade_agent.host.agent_board import store as agent_board_store_module
 from blade_agent.host.agent_board.models import (
+    AgentBoardTaskRun,
     AgentBoardTaskRunState,
     AgentBoardTaskStatus,
 )
@@ -536,6 +537,40 @@ async def test_elite_design_success_keeps_its_workspace(
 
     # 后台任务照常收尾，只是不删工作区。
     assert events == ["stop-background", "publish-review"]
+
+
+def test_elite_design_run_is_a_foreground_session() -> None:
+    """专业设计任务建的是前台会话，标题不带「看板任务 - 」前缀。
+
+    左侧对话列表按 is_headless 过滤，这条判据只在服务端一处；前端不该再写一条
+    「看板任务但要显示」的特判去盖它。
+    """
+    assert task_run_routes._is_elite_design_run(_fake_run("elite-design")) is True
+    assert task_run_routes._is_elite_design_run(_fake_run(" elite-design ")) is True
+    assert task_run_routes._is_elite_design_run(_fake_run("app-dev")) is False
+    assert task_run_routes._is_elite_design_run(_fake_run("")) is False
+    # 工作区保留与前台身份是同一个判据，不能各写一份。
+    assert task_run_routes._workspace_is_scaffolding(_fake_run("elite-design")) is False
+    assert task_run_routes._workspace_is_scaffolding(_fake_run("app-dev")) is True
+
+
+def _fake_run(solution_id: str) -> AgentBoardTaskRun:
+    return AgentBoardTaskRun(
+        id=1,
+        project_id=1,
+        task_id=1,
+        generation=1,
+        state=AgentBoardTaskRunState.RUNNING,
+        instruction="",
+        session_id="s",
+        solution_id=solution_id,
+        biz_role_id="",
+        origin_session_id=None,
+        execution_json="{}",
+        error="",
+        created_at="",
+        updated_at="",
+    )
 
 
 @pytest.mark.asyncio

@@ -651,12 +651,14 @@ function ChatPanel({
   // 后台智能体会话不属于项目里的人工对话。即使有人直接分享了旧的
   // /p/:projectId/chat/:sessionId 地址，也应落到通用会话页，避免项目页把它
   // 当成普通对话加载后又从侧栏隐藏，造成“链接打不开”的错觉。
-  // 专业设计任务例外：它有自己的工作台整页，落到那里而不是通用会话页。
+  // 专业设计任务例外：它是前台会话，但有自己的工作台整页，落到那里。
   useEffect(() => {
     if (!urlSessionId || !sessionsQuery.data || !projectId) return
     const requested = sessionsQuery.data.find((session) => session.session_id === urlSessionId)
     if (!requested) return
-    if (requested.session_type !== "agent_board_task" || requested.is_headless !== true) return
+    const isBackgroundBoardSession =
+      requested.session_type === "agent_board_task" && requested.is_headless === true
+    if (!isEliteDesignSession(requested) && !isBackgroundBoardSession) return
     const target = isEliteDesignSession(requested)
       ? eliteDesignStudioPath(urlSessionId)
       : `/chat/${encodeURIComponent(urlSessionId)}`
@@ -765,8 +767,8 @@ function ChatPanel({
   const sidebarSessions = useMemo(() => sessionsQuery.data ?? [], [sessionsQuery.data])
   const sessions = useMemo(() => {
     // 智能体自动执行的看板任务是后台运行现场，不进本页的对话模型；人工接管的
-    // 同类任务（is_headless=false）仍需显示。专业设计任务虽然进侧栏，但它走
-    // 自己的工作台整页，不能被本页当成普通对话选中。
+    // 同类任务（is_headless=false）仍需显示。专业设计任务虽然是前台会话、也进
+    // 侧栏，但它走自己的工作台整页，不能被本页当成普通对话选中。
     const all = sessionsQuery.data ?? []
     const visible = all.filter(
       (session) =>

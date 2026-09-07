@@ -58,18 +58,29 @@
 `settle_task_run` 对任何终态的 run 都把卡片置成 `review`，失败和被停也一样，拿 `review`
 当就绪会把残缺原型当成交付物播出去或导出。失败时把 `runtime_err_msg` 一并打出来。
 
-### 可见性与入口
+### 可见性：在服务端解决，不在前端加特判
 
-判据集中在 `web/apps/web/src/lib/design-sessions.ts` 一处，侧栏和项目页共用：
+`_dispatch_agent_task` 给专业设计任务建的是**前台会话**（`is_headless=False`），标题直接用任务
+标题、不加「看板任务 - 」前缀（和 `start_board_task` 的人工接管一致）。左侧对话列表本来就按
+`is_headless` 过滤，所以它按普通会话的规则自然显示——前端不需要、也不应该再写一条「看板任务
+但要显示」的特判去盖上游。
+
+改成前台会话牵出一处连带修正：`interrupt_stale_local_chats` 用 `is_headless` 当"有自己的启动
+恢复路径"的代名词，而这个代名词现在不成立了——专业设计任务也是看板派的智能体执行，有
+`recover_task_runs` 管它。改成按「这条会话是不是某个 `agent_board_task_run` 的会话」来认：人工
+接管的看板会话没有 run，它就是普通交互会话，仍该被结算。
+
+### 入口
+
+`web/apps/web/src/lib/design-sessions.ts` 只放"它跟普通对话不一样"的那部分：
 
 - `isEliteDesignSession`：`solution_id === "elite-design"`。会话链接行本来就带 `solution_id`，
   `GET /api/agent-board/projects/{id}/sessions` 已经返回它，不需要新字段、不动 DB。
-- `isSidebarVisibleSession`：后台看板任务不进对话列表，人工接管的和专业设计任务进。
 - `eliteDesignStudioPath`：`/elite-design/<sessionId>`，同源相对路径。
 
-侧栏行为：专业设计任务用魔法棒图标（原右侧页签那个），点击导航到工作台整页而不是普通聊天页；
-并且**不挂到发起对话下面**——挂上去会被默认收起的「展开看板对话」藏起来，等于没显示。
-`/p/:pid/chat/:sid` 深链接到设计会话时也重定向到工作台。
+侧栏行为：专业设计任务用「专业设计」页签那个魔法棒图标（不是普通会话的对话气泡），点击导航到
+工作台整页而不是普通聊天页；并且**不挂到发起对话下面**——挂上去会被默认收起的「展开看板对话」
+藏起来，等于没显示。`/p/:pid/chat/:sid` 深链接到设计会话时也重定向到工作台。
 
 ### 拆掉推送链路
 

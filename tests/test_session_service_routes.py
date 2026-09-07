@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 from starlette.requests import Request
 
+from blade_agent.host.agent_board.models import AgentBoardTaskStatus
+from blade_agent.host.agent_board.store import AgentBoardStore
 from blade_agent.host.sessions import SessionIndex, SessionStatus
 from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 from blade_agent.server.session_route_proxy import SessionRouteProxy
@@ -176,6 +178,53 @@ def test_interrupt_stale_local_chats_is_owner_safe_and_idempotent(
         service_url="http://ba-1:8020",
         active_session_ids={"local-active"},
     ) == 0
+
+
+def test_interrupt_stale_local_chats_spares_agent_board_task_runs(
+    tmp_path: Path,
+) -> None:
+    """看板派的智能体执行有自己的启动恢复路径，不能被当成残留的普通会话结算。
+
+    专业设计任务以前台身份建会话（要进左侧对话列表），所以 is_headless 不再够用
+    来认这类会话——按「是不是某个 task_run 的会话」认才准。
+    """
+    db_path = tmp_path / ".sessions.db"
+    index = SessionIndex(tmp_path)
+    store = SessionServiceRouteStore(db_path)
+    board = AgentBoardStore(db_path)
+
+    project = board.create(
+        user_id="u1",
+        name="设计",
+        description="",
+        workspace_path="/root/design",
+        create_mode="blank",
+    )
+    task = board.create_task(
+        project.id,
+        title="二手书交易",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="agent",
+        assignee_name="elite-design-designer",
+        solution_id="elite-design",
+        biz_role_id="elite-design-designer",
+        origin_session_id="origin",
+    )
+    run = board.create_task_run(task.id, project.id)
+    assert run is not None
+    run = board.claim_task_run(run.id)
+    assert run is not None
+    assert board.bind_task_run_session(run.id, session_id="design-run") is not None
+
+    for session_id in ("design-run", "plain-stale"):
+        # 两条都是前台 sandbox 会话，唯一区别是前者绑着一个看板 task_run。
+        index.create(session_id, session_id, is_headless=False)
+        index.update_status(session_id, SessionStatus.RUNNING)
+        store.bind(session_id, "http://ba-1:8020")
+
+    assert store.interrupt_stale_local_chats(service_url="http://ba-1:8020") == 1
+    assert index.get("plain-stale").status is SessionStatus.INTERRUPTED  # type: ignore[union-attr]
+    assert index.get("design-run").status is SessionStatus.RUNNING  # type: ignore[union-attr]
 
 
 def test_interrupt_stale_local_chats_without_routing_owns_unbound_chat(
