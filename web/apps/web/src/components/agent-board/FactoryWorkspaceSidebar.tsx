@@ -27,6 +27,11 @@ import {
   ONLINE_SERVICES_QUERY_KEY,
   openBladeOsServiceManager,
 } from "@/lib/blade-os-services"
+import {
+  eliteDesignStudioPath,
+  isEliteDesignSession,
+  isSidebarVisibleSession,
+} from "@/lib/design-sessions"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import * as AlertDialog from "@radix-ui/react-alert-dialog"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -46,6 +51,7 @@ import {
   Search,
   Pin,
   Trash2,
+  WandSparkles,
   X,
 } from "lucide-react"
 import type { FocusEvent } from "react"
@@ -96,6 +102,7 @@ export interface SidebarSession {
   session_id: string
   session_type: string
   label: string
+  solution_id?: string
   biz_role_id: string
   created_at: string
   is_headless?: boolean
@@ -122,6 +129,10 @@ export function buildFactorySessionTree(sessions: SidebarSession[]): FactorySess
   const byId = new Map(sessions.map((session) => [session.session_id, session]))
   const parentOf = new Map<string, string>()
   for (const session of sessions) {
+    // 专业设计任务是用户自己要点进去干活的地方，不是"围观后台执行现场"。挂到
+    // 发起对话下面就会被默认收起的「展开看板对话」藏起来，等于没显示——它按
+    // 根节点直接排在对话列表里。
+    if (isEliteDesignSession(session)) continue
     const parentId = session.board_task_origin_session_id
     if (!parentId || parentId === session.session_id || !byId.has(parentId)) continue
     // 顺着父链往上走一遍：绕回自己说明数据成了环，这时当它没有父节点，
@@ -274,11 +285,8 @@ function projectInitial(name: string) {
   return Array.from(name.trim())[0] ?? "项"
 }
 
-function sessionIsVisible(_session: SidebarSession) {
-  // 智能体自动执行的看板任务是后台运行现场，不放进左侧对话列表；
-  // 人工接管的同类任务（is_headless=false）仍需显示。
-  return _session.session_type !== "agent_board_task" || _session.is_headless !== true
-}
+// 可见性判据只有 @/lib/design-sessions 那一份，侧栏与项目页共用。
+const sessionIsVisible = isSidebarVisibleSession
 
 export function shouldShowFactoryDrafts(collapsed: boolean, draftCount: number) {
   return !collapsed && draftCount > 0
@@ -318,6 +326,18 @@ function FactoryWorkspaceSidebarImpl({
   const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const currentUserId = useAuthStore((state) => state.user?.id)
+  // 专业设计任务点开的是工作台整页（原型 + 演示 + 与设计智能体对话），不是普通
+  // 聊天页——它和别的看板任务会话不一样，用户本来就要进去干活。
+  const openSessionRow = useCallback(
+    (projectId: number, session: SidebarSession) => {
+      if (isEliteDesignSession(session)) {
+        navigate(eliteDesignStudioPath(session.session_id))
+        return
+      }
+      onSelectSession(projectId, session.session_id)
+    },
+    [navigate, onSelectSession],
+  )
   // 折叠态历史项目弹层只用点击开合（不挂 hover）：跟收窄 rail 悬浮展开整个
   // 侧栏是两套不冲突的交互，之前挂过 onMouseEnter 自动展开会跟悬浮展开同时
   // 触发，两层悬浮内容叠在一起。
@@ -735,10 +755,14 @@ function FactoryWorkspaceSidebarImpl({
           ) : (
             <button
               type="button"
-              onClick={() => onSelectSession(project.id, session.session_id)}
+              onClick={() => openSessionRow(project.id, session)}
               className="flex h-9 min-w-0 flex-1 items-center gap-2 pr-2 text-left"
             >
-              <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+              {isEliteDesignSession(session) ? (
+                <WandSparkles size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+              ) : (
+                <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+              )}
               <span
                 className={`min-w-0 flex-1 truncate text-xs ${
                   active ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--secondary-foreground))]"
@@ -1095,12 +1119,16 @@ function FactoryWorkspaceSidebarImpl({
                                   type="button"
                                   onClick={() => {
                                     setHistoryOpen(false)
-                                    onSelectSession(project.id, session.session_id)
+                                    openSessionRow(project.id, session)
                                   }}
                                   className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-[8px] px-2 py-1 text-left text-[12px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
                                   title={getSessionTitle(session)}
                                 >
-                                  <MessageSquare size={12} className="shrink-0" />
+                                  {isEliteDesignSession(session) ? (
+                                    <WandSparkles size={12} className="shrink-0" />
+                                  ) : (
+                                    <MessageSquare size={12} className="shrink-0" />
+                                  )}
                                   <span className="min-w-0 flex-1 truncate">{getSessionTitle(session)}</span>
                                 </button>
                               ))

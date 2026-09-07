@@ -37,6 +37,7 @@ from blade_agent.host.agent_board.task_workspace import (
     validate_task_handoff,
 )
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
+from blade_agent.host.solutions.constants import ELITE_DESIGN_SOLUTION_ID
 from blade_agent.server.bridge import create_socket_bridge, status_room
 from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 
@@ -636,6 +637,17 @@ async def _settle_run(
     return True
 
 
+def _workspace_is_scaffolding(run: AgentBoardTaskRun) -> bool:
+    """Whether this run's worktree is scaffolding we may delete once it succeeds.
+
+    普通任务的工作区只是执行现场：交付内容已经提交到任务分支，删掉目录省盘。
+    专业设计任务不是——它交付的原型就是工作区里的活文件，用户交付之后还要在
+    工作台里打开它、继续跟设计智能体改。删了目录，用户点进去只会看到空工作台，
+    `blade elite-design export` 也拿不到东西。
+    """
+    return (run.solution_id or "").strip() != ELITE_DESIGN_SOLUTION_ID
+
+
 async def _settle_successful_run(
     run: AgentBoardTaskRun,
     *,
@@ -648,11 +660,12 @@ async def _settle_successful_run(
         try:
             if run.session_id:
                 await engine.stop_all_background_tasks(run.session_id)
-            await asyncio.to_thread(
-                cleanup_task_workspace,
-                workspace,
-                user_home=runtime.host_home,
-            )
+            if _workspace_is_scaffolding(run):
+                await asyncio.to_thread(
+                    cleanup_task_workspace,
+                    workspace,
+                    user_home=runtime.host_home,
+                )
         except Exception:
             logger.exception(
                 "[agent-board] cleanup successful task worktree failed: run=%d",

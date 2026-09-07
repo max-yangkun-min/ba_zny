@@ -1,8 +1,6 @@
 package cmd
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	neturl "net/url"
 	"os"
@@ -19,17 +17,21 @@ const (
 	// 内置 solution（host/.../solutions/builtin/elite-design）的 id 与角色。
 	eliteDesignSolutionID = "elite-design"
 	eliteDesignRoleID     = "elite-design-designer"
-	// show 推送到右侧「专业设计」面板的原型页面路由前缀（apps/web 内置路由，同源）。
-	eliteDesignRoutePrefix  = "/elite-design/"
-	eliteDesignPreviewTitle = "专业设计原型"
+	// 专业设计工作台的内置路由（apps/web 同源相对路径）。左侧对话列表里那条
+	// 设计任务点开的就是它，这里只把地址打印出来，不再推送右侧面板。
+	eliteDesignRoutePrefix = "/elite-design/"
 	// 设计会话工作区里存放原型产物的目录（spec.json + screens/*.html）。
 	eliteDesignSpecDir = "product-spec"
+	// 卡片标题的兜底长度：从需求首行截出来的短名，只为看板上一眼能认出来。
+	eliteDesignTitleMaxRunes = 24
+	// 专业设计很慢，补充内容那一轮同样可能跑很久，默认等待放宽到 30 分钟。
+	eliteDesignSendTimeout = 30 * time.Minute
 )
 
 func newEliteDesignCmd() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "elite-design",
-		Short: "专业设计：把需求变成可演示、可独立打开的产品原型",
+		Short: "专业设计：派一张看板任务，把需求变成可演示的产品原型",
 	}
 	command.AddCommand(newEliteDesignCreateCmd())
 	command.AddCommand(newEliteDesignSendCmd())
@@ -41,256 +43,308 @@ func newEliteDesignCmd() *cobra.Command {
 	return command
 }
 
+// eliteDesignTask 是本命令族要用到的看板卡片字段，与 kanban 命令共用同一批 API。
+type eliteDesignTask struct {
+	ID        int    `json:"id"`
+	ProjectID int    `json:"project_id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	SessionID string `json:"session_id,omitempty"`
+}
+
+type eliteDesignCreateOutput struct {
+	ProjectID string `json:"project_id"`
+	TaskID    int    `json:"task_id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+}
+
+type eliteDesignStatusOutput struct {
+	TaskID    int    `json:"task_id"`
+	Status    string `json:"status"`
+	SessionID string `json:"session_id,omitempty"`
+	StudioURL string `json:"studio_url,omitempty"`
+	// Editing 表示原型还在生成/修改中——播放和导出前先看它。
+	Editing bool `json:"editing"`
+	// Ready 表示设计智能体已经交付，可以播放或导出。
+	Ready bool `json:"ready"`
+}
+
+type eliteDesignURLOutput struct {
+	TaskID    int    `json:"task_id"`
+	SessionID string `json:"session_id"`
+	URL       string `json:"url"`
+}
+
+// eliteDesignTitle 从需求里截一个短标题当卡片名：取首个非空行，超长再截断。
+// 显式 --title 永远优先——调用方给的业务名比任何截断都准。
+func eliteDesignTitle(title, prompt string) string {
+	if trimmed := strings.TrimSpace(title); trimmed != "" {
+		return trimmed
+	}
+	for _, line := range strings.Split(prompt, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) > eliteDesignTitleMaxRunes {
+			return string(runes[:eliteDesignTitleMaxRunes]) + "…"
+		}
+		return line
+	}
+	return "专业设计"
+}
+
 func newEliteDesignCreateCmd() *cobra.Command {
-	var options chatSendOptions
+	var projectID, title string
 	command := &cobra.Command{
-		Use:   "create [prompt]",
-		Short: "创建专业设计会话，并可选发送首条需求",
+		Use:   "create <需求>",
+		Short: "派一张专业设计看板任务，交给产品设计智能体做原型",
 		Example: `blade elite-design create "做一个二手书交易 app"
-blade elite-design create              # 只建会话，返回 session_id`,
-		Args: cobra.MaximumNArgs(1),
+blade elite-design create "$(cat 需求.md)" --title "二手书交易"`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			prompt := ""
-			if len(args) == 1 {
-				prompt = strings.TrimSpace(args[0])
+			prompt := strings.TrimSpace(args[0])
+			if prompt == "" {
+				return client.NewInputError("需求不能为空")
 			}
-			if err := validateChatMode(options.mode); err != nil {
+			// 只有真的要派任务时才允许顺带把对话自己的看板建出来（同 kanban create）。
+			board, err := resolveBoardID(projectID, true)
+			if err != nil {
 				return err
 			}
 			api, err := newClient()
 			if err != nil {
 				return err
 			}
-			request := map[string]any{
-				"solution_id": eliteDesignSolutionID,
-				"biz_role_id": eliteDesignRoleID,
+			body := map[string]any{
+				"title":         eliteDesignTitle(title, prompt),
+				"description":   prompt,
+				"assignee_type": "agent",
+				"assignee_name": eliteDesignRoleID,
+				"solution_id":   eliteDesignSolutionID,
+				"biz_role_id":   eliteDesignRoleID,
 			}
-			if prompt != "" {
-				request["intent"] = prompt
+			if originSID := strings.TrimSpace(os.Getenv("BLADE_SESSION_ID")); originSID != "" {
+				body["origin_session_id"] = originSID
 			}
-			if options.model != "" {
-				request["model"] = options.model
-			}
-			var created createSessionResponse
-			if err := api.Post("/api/sessions", request, &created); err != nil {
+			var task eliteDesignTask
+			if err := api.Post(kanbanTasksPath(board), body, &task); err != nil {
 				return err
 			}
-			if created.SessionID == "" {
-				return client.NewServerError("create session returned an empty session_id")
+			out := eliteDesignCreateOutput{
+				ProjectID: board,
+				TaskID:    task.ID,
+				Title:     task.Title,
+				Status:    task.Status,
 			}
-			if len(options.files) > 0 {
-				if _, err := uploadWorkspaceSpecs(api, created.SessionID, options.files); err != nil {
-					return err
-				}
-			}
-			if prompt != "" {
-				// 触发首轮生成但不等它跑完（detached）：原型在后台生成，右侧面板会轮询自动刷新。
-				if err := startEliteChatTurn(
-					command.Context(),
-					api,
-					created.SessionID,
-					prompt,
-					options.model,
-					options.mode,
-					options.timeout,
-				); err != nil {
-					return err
-				}
-			}
-			// 马上返回 session_id 并推送「专业设计」面板；未生成时面板显示空态，生成后自动刷新。
-			return emitEliteDesignShow(created.SessionID)
+			return format.Render(os.Stdout, currentFormatOptions(), out, renderEliteDesignCreate)
 		},
 	}
-	command.Flags().StringArrayVar(&options.files, "file", nil, "上传 workspace 文件 LOCAL[=WORKSPACE_PATH]（可重复）")
-	command.Flags().StringVar(&options.model, "model", "", "本轮使用的模型")
-	command.Flags().StringVar(&options.mode, "mode", "", "本轮模式：planning 或 executing")
-	command.Flags().DurationVar(&options.timeout, "timeout", 30*time.Minute, "确认生成开始的最长等待时间")
+	addProjectIDFlag(command, &projectID)
+	command.Flags().StringVar(&title, "title", "", "看板卡片标题（不填则从需求首行截取）")
 	return command
+}
+
+func renderEliteDesignCreate(data any) string {
+	out, ok := data.(eliteDesignCreateOutput)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "专业设计任务 #%d 已派出（看板 %s）\n", out.TaskID, out.ProjectID)
+	format.PrependLabel(&b, "Title", out.Title)
+	format.PrependLabel(&b, "Status", out.Status)
+	b.WriteString("--\n")
+	b.WriteString("设计智能体会在后台开始做原型。左侧对话列表里会出现这条专业设计任务，\n")
+	b.WriteString("点它进入专业设计工作台，可以看原型、看演示，也可以直接在里面继续聊、细化设计。\n")
+	return b.String()
+}
+
+// loadEliteDesignTask 按任务号读卡片。本命令族对外只暴露"任务号"这一个标识，
+// 设计会话 id 在这里由卡片解析出来——返工和接管会把 session_id 换成最新一次，
+// 让调用方记任务号才不会指向一个已经不干活的旧会话。
+func loadEliteDesignTask(projectID, taskID string) (*client.Client, string, eliteDesignTask, error) {
+	var task eliteDesignTask
+	board, err := resolveProjectID(projectID)
+	if err != nil {
+		return nil, "", task, err
+	}
+	id, err := requireTaskID(taskID)
+	if err != nil {
+		return nil, "", task, err
+	}
+	api, err := newClient()
+	if err != nil {
+		return nil, "", task, err
+	}
+	if err := api.Get(kanbanTaskPath(board, id), nil, &task); err != nil {
+		return nil, "", task, err
+	}
+	return api, board, task, nil
+}
+
+// requireEliteDesignSession 取卡片当前的设计会话；还没开始跑的任务没有会话。
+func requireEliteDesignSession(task eliteDesignTask) (string, error) {
+	sessionID := strings.TrimSpace(task.SessionID)
+	if sessionID == "" {
+		return "", client.NewInputError(
+			"任务 #%d 还没开始，暂时没有设计会话（当前状态 %s）", task.ID, task.Status,
+		)
+	}
+	return sessionID, nil
+}
+
+func eliteDesignStudioURL(sessionID, query string) string {
+	uri := eliteDesignRoutePrefix + pathEscape(sessionID)
+	if query != "" {
+		uri += "?" + query
+	}
+	return uri
 }
 
 func newEliteDesignSendCmd() *cobra.Command {
 	var options chatSendOptions
+	var projectID string
 	command := &cobra.Command{
-		Use:   "send <session_id> <content>",
-		Short: "向已有专业设计会话补充内容并等待本轮完成",
-		Example: `blade elite-design send SESSION_ID "把首页改成面向企业采购"
-blade elite-design send SESSION_ID "补充这个参考图" --file ./ref.png=refs/ref.png`,
+		Use:   "send <task_id> <content>",
+		Short: "向这条专业设计任务补充内容并等待本轮完成",
+		Example: `blade elite-design send 12 "把首页改成面向企业采购"
+blade elite-design send 12 "补充这个参考图" --file ./ref.png=refs/ref.png`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(command *cobra.Command, args []string) error {
-			sessionID := strings.TrimSpace(args[0])
 			content := strings.TrimSpace(args[1])
-			if sessionID == "" || content == "" {
-				return client.NewInputError("session-id and content must not be empty")
+			if content == "" {
+				return client.NewInputError("content must not be empty")
 			}
 			if err := validateChatMode(options.mode); err != nil {
 				return err
 			}
-			api, err := newClient()
+			api, _, task, err := loadEliteDesignTask(projectID, args[0])
+			if err != nil {
+				return err
+			}
+			sessionID, err := requireEliteDesignSession(task)
 			if err != nil {
 				return err
 			}
 			return runChatSend(command.Context(), api, sessionID, content, options)
 		},
 	}
+	addProjectIDFlag(command, &projectID)
 	command.Flags().StringArrayVar(&options.files, "file", nil, "上传 workspace 文件 LOCAL[=WORKSPACE_PATH]（可重复）")
 	command.Flags().StringVar(&options.model, "model", "", "本轮使用的模型")
 	command.Flags().StringVar(&options.mode, "mode", "", "本轮模式：planning 或 executing")
 	command.Flags().BoolVarP(&options.detach, "detach", "d", false, "确认运行开始后退出")
-	command.Flags().DurationVar(&options.timeout, "timeout", 30*time.Minute, "最长等待时间")
+	command.Flags().DurationVar(&options.timeout, "timeout", eliteDesignSendTimeout, "最长等待时间")
 	return command
-}
-
-// startEliteChatTurn 触发专业设计首轮生成并在服务端确认开始后返回（detached：不等这一轮跑完）。
-func startEliteChatTurn(
-	parent context.Context,
-	api *client.Client,
-	sessionID, prompt, model, mode string,
-	timeout time.Duration,
-) error {
-	ctx, cancel := chatCommandContext(parent, timeout)
-	defer cancel()
-	socket, err := dispatchChatTurn(ctx, api, sessionID, prompt, model, mode)
-	if err != nil {
-		return err
-	}
-	defer socket.Close()
-	_, err = waitForStart(ctx, api, socket, sessionID, 0)
-	return err
-}
-
-// emitEliteDesignShow 打印带 _meta.ui(target=preview) 的纯 JSON，让 host 抽取后在右侧
-// 「专业设计」面板以 iframe 渲染该会话的原型。create 与 show 共用。
-func emitEliteDesignShow(sessionID string) error {
-	return emitEliteDesignPreview(sessionID, "")
-}
-
-// emitEliteDesignPreview 同上，但可带查询串驱动面板初始播放状态（tab/play/stories）。
-// show 传空串；play-modules / play-story 传对应的播放参数。
-func emitEliteDesignPreview(sessionID, query string) error {
-	// 同源相对路径：apps/web 的 ResourceIframe 会以 window.location.origin 兜底，
-	// 天然适配离线部署与换机访问，不硬编码 localhost。
-	uri := eliteDesignRoutePrefix + pathEscape(sessionID)
-	if query != "" {
-		uri += "?" + query
-	}
-	out := eliteShowOutput{
-		SessionID: sessionID,
-		URL:       uri,
-		Meta: eliteShowMeta{UI: eliteShowUI{
-			Target:      "preview",
-			ResourceURI: uri,
-			Title:       eliteDesignPreviewTitle,
-			Height:      720,
-		}},
-	}
-	// 整段 stdout 必须是纯 JSON：host 的 _tool_ui_meta 会把命令工具结果的 output 字段
-	// 当 JSON 解析，才能扫描到 _meta.ui。不要在前后加人类可读文本。
-	encoded, err := json.Marshal(out)
-	if err != nil {
-		return client.NewServerError("encode show output: %v", err)
-	}
-	fmt.Fprintln(os.Stdout, string(encoded))
-	return nil
-}
-
-// eliteShowUI 对应 host 端 _meta.ui 契约：target=preview + resourceUri 会被
-// host 抽取并让 apps/web 在右侧「专业设计」面板以 iframe 渲染该原型。
-type eliteShowUI struct {
-	Target      string `json:"target"`
-	ResourceURI string `json:"resourceUri"`
-	Title       string `json:"title"`
-	Height      int    `json:"height"`
-}
-
-type eliteShowMeta struct {
-	UI eliteShowUI `json:"ui"`
-}
-
-type eliteShowOutput struct {
-	SessionID string        `json:"session_id"`
-	URL       string        `json:"url"`
-	Meta      eliteShowMeta `json:"_meta"`
 }
 
 func newEliteDesignShowCmd() *cobra.Command {
+	var projectID string
 	command := &cobra.Command{
-		Use:     "show <session_id>",
-		Short:   "把该会话生成的原型推到右侧「专业设计」面板",
-		Example: `blade elite-design show SESSION_ID`,
+		Use:     "show <task_id>",
+		Short:   "打印这条设计任务的专业设计工作台地址",
+		Example: `blade elite-design show 12`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			sessionID := strings.TrimSpace(args[0])
-			if sessionID == "" {
-				return client.NewInputError("session-id must not be empty")
-			}
-			return emitEliteDesignShow(sessionID)
+			return emitEliteDesignURL(projectID, args[0], "")
 		},
 	}
+	addProjectIDFlag(command, &projectID)
 	return command
 }
 
-type eliteStatusOutput struct {
-	SessionID string `json:"session_id"`
-	Status    string `json:"status"`
-	Editing   bool   `json:"editing"`
-}
-
-func newEliteDesignStatusCmd() *cobra.Command {
-	command := &cobra.Command{
-		Use:     "status <session_id>",
-		Short:   "查询原型当前是否还在编辑（生成/修改）中——播放前先确认",
-		Example: `blade elite-design status SESSION_ID`,
-		Args:    cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			sessionID := strings.TrimSpace(args[0])
-			if sessionID == "" {
-				return client.NewInputError("session-id must not be empty")
-			}
-			api, err := newClient()
-			if err != nil {
-				return err
-			}
-			detail, err := getSessionDetail(api, sessionID)
-			if err != nil {
-				return err
-			}
-			out := eliteStatusOutput{
-				SessionID: sessionID,
-				Status:    detail.Status,
-				// running/created 视为「编辑中」（正在生成或修改原型）。
-				Editing: detail.Status == "running" || detail.Status == "created",
-			}
-			return format.Render(os.Stdout, currentFormatOptions(), out, renderEliteStatus)
-		},
+func emitEliteDesignURL(projectID, taskID, query string) error {
+	_, _, task, err := loadEliteDesignTask(projectID, taskID)
+	if err != nil {
+		return err
 	}
-	return command
+	sessionID, err := requireEliteDesignSession(task)
+	if err != nil {
+		return err
+	}
+	out := eliteDesignURLOutput{
+		TaskID:    task.ID,
+		SessionID: sessionID,
+		URL:       eliteDesignStudioURL(sessionID, query),
+	}
+	return format.Render(os.Stdout, currentFormatOptions(), out, renderEliteDesignURL)
 }
 
-func renderEliteStatus(data any) string {
-	out, ok := data.(eliteStatusOutput)
+func renderEliteDesignURL(data any) string {
+	out, ok := data.(eliteDesignURLOutput)
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
-	if out.Editing {
-		return fmt.Sprintf("session %s：原型正在编辑中（状态 %s）——先别播放，等它完成\n", out.SessionID, out.Status)
+	return fmt.Sprintf("专业设计任务 #%d 的工作台：%s\n", out.TaskID, out.URL)
+}
+
+func newEliteDesignStatusCmd() *cobra.Command {
+	var projectID string
+	command := &cobra.Command{
+		Use:     "status <task_id>",
+		Short:   "查询原型当前是否还在编辑（生成/修改）中——播放或导出前先确认",
+		Example: `blade elite-design status 12`,
+		Args:    cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			_, _, task, err := loadEliteDesignTask(projectID, args[0])
+			if err != nil {
+				return err
+			}
+			sessionID := strings.TrimSpace(task.SessionID)
+			out := eliteDesignStatusOutput{
+				TaskID:    task.ID,
+				Status:    task.Status,
+				SessionID: sessionID,
+				Editing:   task.Status == "todo" || task.Status == "running",
+				Ready:     task.Status == "review" || task.Status == "done",
+			}
+			if sessionID != "" {
+				out.StudioURL = eliteDesignStudioURL(sessionID, "")
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), out, renderEliteDesignStatus)
+		},
 	}
-	return fmt.Sprintf("session %s：原型已就绪（状态 %s）——可以播放\n", out.SessionID, out.Status)
+	addProjectIDFlag(command, &projectID)
+	return command
+}
+
+func renderEliteDesignStatus(data any) string {
+	out, ok := data.(eliteDesignStatusOutput)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	var b strings.Builder
+	switch {
+	case out.Editing:
+		fmt.Fprintf(&b, "任务 #%d：原型正在设计中（状态 %s）——先别播放或导出，等它完成\n", out.TaskID, out.Status)
+	case out.Ready:
+		fmt.Fprintf(&b, "任务 #%d：原型已就绪（状态 %s）——可以播放或导出\n", out.TaskID, out.Status)
+	default:
+		fmt.Fprintf(&b, "任务 #%d：状态 %s，不在设计中也未交付，如实告诉用户，不要播放或导出\n", out.TaskID, out.Status)
+	}
+	if out.StudioURL != "" {
+		format.PrependLabel(&b, "Studio", out.StudioURL)
+	}
+	return b.String()
 }
 
 func newEliteDesignExportCmd() *cobra.Command {
-	var outputPath string
+	var projectID, outputPath string
 	command := &cobra.Command{
-		Use:   "export <session_id>",
-		Short: "把该会话的原型（product-spec）导出成 zip 到本地，供主会话基于它开发",
-		Example: `blade elite-design export SESSION_ID
-blade elite-design export SESSION_ID --out ./prototype.zip`,
+		Use:   "export <task_id>",
+		Short: "把这条设计任务的原型（product-spec）导出成 zip 到本地，供主会话基于它开发",
+		Example: `blade elite-design export 12
+blade elite-design export 12 --out ./prototype.zip`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			sessionID := strings.TrimSpace(args[0])
-			if sessionID == "" {
-				return client.NewInputError("session-id must not be empty")
+			api, _, task, err := loadEliteDesignTask(projectID, args[0])
+			if err != nil {
+				return err
 			}
-			api, err := newClient()
+			sessionID, err := requireEliteDesignSession(task)
 			if err != nil {
 				return err
 			}
@@ -318,47 +372,44 @@ blade elite-design export SESSION_ID --out ./prototype.zip`,
 			)
 		},
 	}
+	addProjectIDFlag(command, &projectID)
 	command.Flags().StringVar(&outputPath, "out", "", "输出 zip 路径（默认当前目录 prototype.zip）")
 	return command
 }
 
 func newEliteDesignPlayModulesCmd() *cobra.Command {
+	var projectID string
 	command := &cobra.Command{
-		Use:     "play-modules <session_id>",
-		Short:   "在「专业设计」面板里播放模块导览",
-		Example: `blade elite-design play-modules SESSION_ID`,
+		Use:     "play-modules <task_id>",
+		Short:   "打印模块导览的播放地址（打开即自动播放）",
+		Example: `blade elite-design play-modules 12`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			sessionID := strings.TrimSpace(args[0])
-			if sessionID == "" {
-				return client.NewInputError("session-id must not be empty")
-			}
-			return emitEliteDesignPreview(sessionID, "mode=demo&tab=module&play=1&chat=0&controls=0")
+			return emitEliteDesignURL(projectID, args[0], "mode=demo&tab=module&play=1&chat=0&controls=0")
 		},
 	}
+	addProjectIDFlag(command, &projectID)
 	return command
 }
 
 func newEliteDesignPlayStoryCmd() *cobra.Command {
+	var projectID string
 	command := &cobra.Command{
-		Use:   "play-story <session_id> [story_id]",
-		Short: "在「专业设计」面板里播放用户故事（可指定某个故事）",
-		Example: `blade elite-design play-story SESSION_ID
-blade elite-design play-story SESSION_ID us-checkout`,
+		Use:   "play-story <task_id> [story_id]",
+		Short: "打印用户故事的播放地址（可指定某个故事）",
+		Example: `blade elite-design play-story 12
+blade elite-design play-story 12 us-checkout`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(command *cobra.Command, args []string) error {
-			sessionID := strings.TrimSpace(args[0])
-			if sessionID == "" {
-				return client.NewInputError("session-id must not be empty")
-			}
 			query := "mode=demo&tab=story&play=1&chat=0&controls=0"
 			if len(args) == 2 {
 				if storyID := strings.TrimSpace(args[1]); storyID != "" {
 					query += "&stories=" + neturl.QueryEscape(storyID)
 				}
 			}
-			return emitEliteDesignPreview(sessionID, query)
+			return emitEliteDesignURL(projectID, args[0], query)
 		},
 	}
+	addProjectIDFlag(command, &projectID)
 	return command
 }

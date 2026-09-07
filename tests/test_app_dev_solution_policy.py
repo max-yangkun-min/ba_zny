@@ -182,10 +182,9 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "高质量高保真原型" in start_app
     assert "高保真标准覆盖" in start_app
     assert "不要先做 PocketBase Demo" in start_app
-    assert "blade elite-design export <session_id>" in start_app
-    assert "`docs/专业设计交接.md` 恢复 session_id" in start_app
-    assert "状态明确为 `completed`" in start_app
-    assert "最终 `product-spec` 产物存在" in start_app
+    assert "blade elite-design export <任务号>" in start_app
+    assert "`docs/专业设计交接.md` 恢复任务号" in start_app
+    assert "blade elite-design status <任务号>` 检查一次" in start_app
     assert "仍必须执行 `functional-test`" in start_app
     assert "AskUserQuestion" in start_app
     assert "只问两项" in start_app
@@ -202,14 +201,15 @@ def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
     assert "高保真原型" in elite_design
     assert "30～60 分钟" in elite_design
     assert "立即创建或更新 `docs/专业设计交接.md`" in elite_design
-    assert "`设计会话 ID` 和 `需求依据`" in elite_design
+    assert "`设计任务号` 和 `需求依据`" in elite_design
     assert "后续会话恢复设计关联的唯一来源" in elite_design
-    assert "先读取 `docs/专业设计交接.md` 恢复 session_id" in elite_design
+    assert "先读取 `docs/专业设计交接.md` 恢复任务号" in elite_design
     assert "播放和导出共享同一就绪条件" in elite_design
-    assert "原始状态必须明确为 `completed`" in elite_design
-    assert "且最终 `product-spec` 产物存在" in elite_design
-    assert "生成中、失败、中断或等待输入时" in elite_design
-    assert "不播放空或不完整原型" in elite_design
+    assert "blade elite-design status" in elite_design
+    assert "设计中、\n   失败、中断或等待输入时" in elite_design
+    assert "不给空或不完整原型的地址" in elite_design
+    # 不再推送右侧「专业设计」面板，提示词里也不该再提它。
+    assert "面板" not in elite_design
     assert "当用户选择轻量原型时，无论需求讨论形式如何" in start_app
     assert "读取 `pocketbase` 的完整说明" in start_app
     assert "不得退回纯 HTML、内存数组或 `localStorage`" in start_app

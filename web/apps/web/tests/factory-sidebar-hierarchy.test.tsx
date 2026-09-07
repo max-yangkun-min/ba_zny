@@ -79,6 +79,15 @@ function session(
   }
 }
 
+function designSession(sessionId: string, originSessionId: string): SidebarSession {
+  return {
+    ...session(sessionId, originSessionId),
+    solution_id: "elite-design",
+    biz_role_id: "elite-design-designer",
+    is_headless: true,
+  }
+}
+
 describe("软件工厂侧栏会话树", () => {
   it("把看板对话挂到发起它的对话下面", () => {
     const tree = buildFactorySessionTree([
@@ -92,6 +101,19 @@ describe("软件工厂侧栏会话树", () => {
     expect(tree.childrenByParent.get("chat-1")?.map((item) => item.session_id)).toEqual([
       "board-1",
       "board-2",
+    ])
+  })
+
+  it("专业设计任务不挂到发起对话下面，直接当根节点", () => {
+    const tree = buildFactorySessionTree([
+      session("chat-1"),
+      session("board-1", "chat-1"),
+      designSession("design-1", "chat-1"),
+    ])
+
+    expect(tree.roots.map((item) => item.session_id)).toEqual(["chat-1", "design-1"])
+    expect(tree.childrenByParent.get("chat-1")?.map((item) => item.session_id)).toEqual([
+      "board-1",
     ])
   })
 
@@ -191,6 +213,36 @@ describe("软件工厂侧栏层级", () => {
     expect(html).toContain("梳理借阅流程")
     expect(html).not.toContain("看板任务 - 建借阅表")
     expect(html).toContain('aria-label="展开看板对话（1）"')
+  })
+
+  it("专业设计任务直接显示在对话列表里，不藏在展开入口后面", () => {
+    const html = renderToStaticMarkup(
+      <FactoryWorkspaceSidebar
+        currentProject={{
+          id: 7,
+          name: "图书管理系统",
+          description: "",
+          user_id: "owner-1",
+          created_at: "2026-07-29T00:00:00Z",
+          updated_at: "2026-07-29T00:00:00Z",
+        }}
+        currentSessions={[
+          { ...session("chat-1"), label: "梳理借阅流程" },
+          { ...designSession("design-1", "chat-1"), label: "借阅体验原型" },
+        ]}
+        activeSessionId={null}
+        collapsed={false}
+        creatingConversation={false}
+        onToggle={() => undefined}
+        onCreateConversation={() => undefined}
+        onSelectSession={() => undefined}
+        onRenameSession={async () => undefined}
+        onRemoveSession={() => undefined}
+      />,
+    )
+
+    expect(html).toContain("借阅体验原型")
+    expect(html).not.toContain("展开看板对话")
   })
 
   it("只向项目创建者显示项目操作入口", () => {

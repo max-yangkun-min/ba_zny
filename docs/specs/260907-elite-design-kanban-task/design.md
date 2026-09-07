@@ -1,0 +1,88 @@
+# 专业设计对齐看板任务机制
+
+## 背景
+
+`blade elite-design create` 原来自己建一条独立会话，然后打印一段带 `_meta.ui(target=preview)`
+的 JSON，把 `/elite-design/<sessionId>` 推到右侧「专业设计」页签里用 iframe 渲染。
+
+这条链路有三个问题：
+
+- 专业设计是一次**独立的、要跑很久的委派工作**，语义上就是一张派给智能体的任务卡，却绕开了
+  仓库已有的看板任务机制，自己走 `POST /api/sessions`，进度、停止、返工都不在看板上。
+- 右侧面板是**当前会话的附属视图**。设计会话本身有完整的工作台页（原型 + 演示 + ChatView），
+  塞进 iframe 只是把整页缩到一个页签里，还带来一整套按会话持久化面板 URL 的状态
+  （localStorage、历史 `tool_ui` 扫描、一次性播放 URL）。
+- 用户找不回它。面板挂在发起对话上，换个对话就没了；设计会话本身又因为不在对话列表里而无从进入。
+
+## 方案
+
+**`blade elite-design create` 派一张看板任务，任务出现在左侧对话列表里，点开是工作台整页。**
+
+### 派任务
+
+`create` 改为 `POST /api/agent-board/projects/{board}/board-tasks`：
+
+- `assignee_type=agent`，`solution_id=elite-design`，`biz_role_id=elite-design-designer`
+- `description` 放原样需求，`title` 放业务短名（`--title`，不给则截需求首行）
+- `origin_session_id` 取 `BLADE_SESSION_ID`
+- 看板按 kanban 的既有规则解析：给了 `--project-id` 用它，否则用当前对话自己的任务看板
+
+看板任务的运行、停止、返工、工作区准备全部复用既有机制。服务端只改一处，见下。
+
+### 服务端唯一的改动：专业设计任务的工作区不清理
+
+看板任务成功后会删掉自己的工作区（`_settle_successful_run` → `cleanup_task_workspace` →
+`shutil.rmtree(worktree_root)`）。默认的 `sandbox` 运行时 + 干净的 git 项目走的正是
+`git_worktree` 这条路，所以**任务一交付，`product-spec/` 就没了**：用户点进工作台只会看到空态，
+`blade elite-design export` 也拿不到东西。
+
+普通任务的工作区只是执行现场——交付内容已经提交到任务分支，删掉目录省盘。专业设计任务不是：
+它交付的原型就是工作区里的活文件，用户交付之后还要打开它、继续跟设计智能体改。所以
+`_workspace_is_scaffolding(run)` 对 `solution_id == elite-design` 的 run 返回 False，跳过
+`cleanup_task_workspace`；后台任务收尾（`stop_all_background_tasks`）照旧。
+
+返工路径不受影响：`_load_run_workspace` 已经先判 `task_workspace_is_registered`，worktree 还在
+就直接复用，只有不在时才走 `reopen_task_workspace`。启动时的孤儿扫描按
+`task.execution_json` 建 `known_roots`，保留下来的工作区在名单里，不会被回收。
+
+### 标识：任务号，不是会话号
+
+`create` 返回时任务还在排队，没有会话。因此本命令族对外只暴露**任务号**：
+`status / send / show / play-* / export` 都收任务号，先读卡片再解析出 `session_id`。
+这同时修掉一个隐患——返工和接管会把 `task.session_id` 换成最新一次，记会话号会指向一个
+已经不干活的旧会话。
+
+### 可见性与入口
+
+判据集中在 `web/apps/web/src/lib/design-sessions.ts` 一处，侧栏和项目页共用：
+
+- `isEliteDesignSession`：`solution_id === "elite-design"`。会话链接行本来就带 `solution_id`，
+  `GET /api/agent-board/projects/{id}/sessions` 已经返回它，不需要新字段、不动 DB。
+- `isSidebarVisibleSession`：后台看板任务不进对话列表，人工接管的和专业设计任务进。
+- `eliteDesignStudioPath`：`/elite-design/<sessionId>`，同源相对路径。
+
+侧栏行为：专业设计任务用魔法棒图标（原右侧页签那个），点击导航到工作台整页而不是普通聊天页；
+并且**不挂到发起对话下面**——挂上去会被默认收起的「展开看板对话」藏起来，等于没显示。
+`/p/:pid/chat/:sid` 深链接到设计会话时也重定向到工作台。
+
+### 拆掉推送链路
+
+删掉右侧「专业设计」页签及其全部状态：`FileAreaTab` 里的条目、`RightPanel` 的页签与 iframe、
+`ui-store` 的 `eliteDesignPreviewUris` / `activeEliteDesignPreviewUris` 与 localStorage 持久化、
+`event-bridge` 与 `ToolCallBlock` 的路由分支、`ui-meta` 的 `isEliteDesignPreview`。
+`show` / `play-modules` / `play-story` 不再发 `_meta.ui`，改成把工作台地址（play-* 带播放参数）
+打印到 stdout，由智能体转达给用户。
+
+## 不做什么
+
+- **不给看板任务加"独立工作区"能力**。设计任务仍按现有机制拿项目工作区或它的 git worktree，
+  只是成功后不再清理。
+- **不改工作区回收策略本身**：保留下来的设计工作区不会自动过期，删项目/删任务时按既有级联走。
+- **不动 `EliteDesignStudioPage` 本身**，也不动 `/elite-design/:sessionId` 与
+  `/sol/elite-design/sess/:sessionId` 两条路由。
+- **`create` 不再收 `--file`**。原来它把参考文件传进新建的设计会话工作区；现在 `create` 返回时
+  任务还在排队、没有会话可传。要补参考材料用 `blade elite-design send <任务号> ... --file`。
+- **不做历史兼容**。已经推送过面板的老会话，刷新后不再有「专业设计」页签；那些设计会话仍可
+  通过工作台路由直接打开。
+- **不解决多人协作下的跨用户访问**：看板任务会话属于项目所有者，其他成员打开工作台读设计会话
+  文件仍受既有权限约束，与其它看板任务会话一致。
