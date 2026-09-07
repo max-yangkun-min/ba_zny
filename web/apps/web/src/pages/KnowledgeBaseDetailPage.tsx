@@ -1,28 +1,42 @@
 import { useMemo, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { BladeApiError } from "@blade-hq/agent-client"
 import {
   ArrowLeft,
   BookOpen,
   FileText,
+  FolderOpen,
   Loader2,
   MessageSquarePlus,
+  MoreHorizontal,
+  Plus,
   RefreshCw,
+  Settings2,
+  Store,
   Trash2,
   Upload,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Link, useLocation, useParams } from "wouter"
 import { knowledgeApi } from "@/agent/api/registry"
-import type { KnowledgeBaseDocument } from "@/agent/schemas/knowledge-base"
+import type { KnowledgeBaseDocument, NetdiskRefreshSummary } from "@/agent/schemas/knowledge-base"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
+import { KbSettingsDialog } from "../components/knowledge/KbSettingsDialog"
+import { NetdiskFilePicker } from "../components/knowledge/NetdiskFilePicker"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
 
 /**
- * 知识库详情页：对齐 bh 详情页的日常管理闭环——文档列表/状态、上传（按钮+
- * 拖拽）、单文档重建索引、删除文档，常驻"去提问"。
- * 注意 bh 的 POST /kb/{id}/refresh 是"从网盘来源刷新"不是全库重建索引——
- * 网盘导入没搬进来之前这里不提供该按钮。切片查看、分享、审核留能力中心。
+ * 知识库详情页：对齐 bh 详情页的管理闭环——文档列表/状态、添加文档（上传/
+ * 网盘导入/网盘刷新）、库设置、上架状态机（申请上架/撤回/下架）、删库，
+ * 常驻"去提问"。切片查看、分享、管理员审核留能力中心。
  */
 export function KnowledgeBaseDetailPage() {
   const {
@@ -83,6 +97,24 @@ const DOC_STATUS: Record<string, { label: string; className: string }> = {
   },
 }
 
+/** 自己库的上架状态徽章（bh 状态机 private→pending→public，标签同 bh）。 */
+const VISIBILITY_BADGES: Record<string, { label: string; className: string }> = {
+  private: {
+    label: "私有",
+    className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] ring-[hsl(var(--border))]",
+  },
+  pending: {
+    label: "审核中",
+    className:
+      "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))] ring-[hsl(var(--swf-warning)/0.3)]",
+  },
+  public: {
+    label: "已上架",
+    className:
+      "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))] ring-[hsl(var(--swf-success)/0.3)]",
+  },
+}
+
 function docStatus(doc: KnowledgeBaseDocument) {
   const status = (doc.status ?? "").toLowerCase()
   return (
@@ -92,6 +124,14 @@ function docStatus(doc: KnowledgeBaseDocument) {
         "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))] ring-[hsl(var(--swf-warning)/0.3)]",
     }
   )
+}
+
+/** 直开别人公开库的链接也会看到管理按钮（installed 判不出所有权），403 时说清楚。 */
+function writeErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof BladeApiError && error.status === 403) {
+    return "这个库由创建者管理，你没有修改权限"
+  }
+  return fallback
 }
 
 export function KnowledgeBaseDetailContent() {
@@ -105,6 +145,9 @@ export function KnowledgeBaseDetailContent() {
   const pollUntilRef = useRef(0)
   const [dragOver, setDragOver] = useState(false)
   const [confirmingDocId, setConfirmingDocId] = useState<number | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [confirmingKbDelete, setConfirmingKbDelete] = useState(false)
 
   const validId = Number.isInteger(kbId) && kbId > 0
   const docsQuery = useQuery({
@@ -147,15 +190,30 @@ export function KnowledgeBaseDetailContent() {
       invalidateAll()
     },
     onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "上传失败，请稍后重试"),
+      toast.error(
+        writeErrorMessage(error, error instanceof Error ? error.message : "上传失败，请稍后重试"),
+      ),
   })
   const refreshDocMutation = useMutation({
-    mutationFn: (docId: number) => knowledgeApi.refreshDocument(kbId, docId),
-    onSuccess: () => {
-      toast.success("已加入重建索引队列")
+    // 网盘导入的文档"重建"=从网盘重新获取；手动上传的走 reindex——
+    // bh 的 documents/{id}/refresh 对上传件直接 409，两条路不能混。
+    mutationFn: (doc: KnowledgeBaseDocument): Promise<{ status?: string } | unknown> =>
+      doc.source_type === "bos"
+        ? knowledgeApi.refreshDocument(kbId, doc.id)
+        : knowledgeApi.reindexDocument(kbId, doc.id),
+    onSuccess: (data, doc) => {
+      if (doc.source_type !== "bos") {
+        toast.success("已加入重建索引队列")
+      } else {
+        // 网盘刷新是同步比对：三种结果分别说清楚，别把"没变化"报成"进行中"。
+        const status = (data as { status?: string } | null)?.status
+        if (status === "unchanged") toast.success("网盘里的版本没有变化")
+        else if (status === "source_missing") toast.warning("源文件已不在网盘，可以删除这个文档或恢复网盘文件")
+        else toast.success("已重新获取网盘版本，索引进行中")
+      }
       invalidateAll()
     },
-    onError: () => toast.error("重建索引失败，请稍后重试"),
+    onError: (error) => toast.error(writeErrorMessage(error, "重建索引失败，请稍后重试")),
   })
   const deleteDocMutation = useMutation({
     mutationFn: (docId: number) => knowledgeApi.deleteDocument(kbId, docId),
@@ -164,7 +222,97 @@ export function KnowledgeBaseDetailContent() {
       toast.success("文档已删除")
       invalidateAll()
     },
-    onError: () => toast.error("删除失败，请稍后重试"),
+    onError: (error) => toast.error(writeErrorMessage(error, "删除失败，请稍后重试")),
+  })
+  const importMutation = useMutation({
+    mutationFn: (paths: string[]) => knowledgeApi.importFromNetdisk(kbId, paths),
+    onSuccess: (result) => {
+      setPickerOpen(false)
+      const okCount = result.documents?.length ?? 0
+      const errors = result.errors ?? []
+      if (errors.length > 0) {
+        // 部分成功也要把失败路径说出来，不能让用户以为都进来了。
+        toast.warning(
+          `已导入 ${okCount} 个文档，${errors.length} 项失败：${errors
+            .slice(0, 3)
+            .map((item) => item.path.split("/").filter(Boolean).at(-1) || item.path)
+            .join("、")}${errors.length > 3 ? " 等" : ""}`,
+        )
+      } else {
+        toast.success(`已从网盘导入 ${okCount} 个文档，索引进行中`)
+      }
+      invalidateAll()
+    },
+    onError: (error) => toast.error(writeErrorMessage(error, "网盘导入失败，请稍后重试")),
+  })
+  const refreshAllMutation = useMutation({
+    mutationFn: () => knowledgeApi.refreshFromNetdisk(kbId),
+    onSuccess: (summary: NetdiskRefreshSummary) => {
+      const queued = summary.queued ?? 0
+      const missing = summary.source_missing ?? 0
+      const skipped = summary.skipped ?? 0
+      const errors = summary.errors ?? []
+      // bh 整体回 200，逐文件失败在 errors、索引中的在 skipped——不能一律报成功。
+      if (errors.length > 0) {
+        toast.warning(
+          `${queued} 个文档已重新获取，${errors.length} 个失败：${errors
+            .slice(0, 3)
+            .map((item) => item.path.split("/").filter(Boolean).at(-1) || item.path)
+            .join("、")}${errors.length > 3 ? " 等" : ""}`,
+        )
+      } else if (queued === 0 && missing === 0 && skipped > 0) {
+        toast.info(`有 ${skipped} 个文档正在索引中，这次先跳过了，稍后再试`)
+      } else if (queued === 0 && missing === 0) {
+        toast.success("网盘来源的文档都没有变化")
+      } else {
+        toast.success(
+          `已重新获取 ${queued} 个有更新的文档${missing > 0 ? `，${missing} 个源文件已不在网盘` : ""}`,
+        )
+      }
+      invalidateAll()
+    },
+    onError: (error) => toast.error(writeErrorMessage(error, "从网盘刷新失败，请稍后重试")),
+  })
+  const publishMutation = useMutation({
+    mutationFn: (action: "publish" | "unpublish") =>
+      action === "publish" ? knowledgeApi.publish(kbId) : knowledgeApi.unpublish(kbId),
+    onSuccess: (_data, action) => {
+      toast.success(action === "publish" ? "已提交上架申请，等管理员审核" : "已撤下")
+      invalidateAll()
+      void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+    },
+    onError: (error) => {
+      // 409=状态已被别处（能力中心/管理员）改掉，把最新状态拉回来。
+      if (error instanceof BladeApiError && error.status === 409) {
+        toast.error("上架状态刚发生了变化，已为你刷新，请再看一眼")
+      } else {
+        toast.error(writeErrorMessage(error, "操作失败，请稍后重试"))
+      }
+      invalidateAll()
+    },
+  })
+  const deleteKbMutation = useMutation({
+    mutationFn: () => knowledgeApi.remove(kbId),
+    onSuccess: () => {
+      toast.success("知识库已删除")
+      // 详情/文档缓存必须清掉，否则后退键会回到一个还长着全套按钮的僵尸页。
+      queryClient.removeQueries({ queryKey: ["registry", "kb-detail", kbId] })
+      queryClient.removeQueries({ queryKey: ["registry", "kb-docs", kbId] })
+      void queryClient.invalidateQueries({ queryKey: ["registry", "knowledge-bases"] })
+      void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+      navigate("/knowledge")
+    },
+    onError: (error) => toast.error(writeErrorMessage(error, "删除失败，请稍后重试")),
+  })
+  const uninstallMutation = useMutation({
+    mutationFn: () => knowledgeApi.uninstall(kbId),
+    onSuccess: () => {
+      toast.success("已取消安装，可随时去市场重新安装")
+      void queryClient.invalidateQueries({ queryKey: ["registry", "knowledge-bases"] })
+      void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+      navigate("/knowledge")
+    },
+    onError: () => toast.error("操作失败，请稍后重试"),
   })
 
   const onPickFiles = (list: FileList | null) => {
@@ -174,7 +322,7 @@ export function KnowledgeBaseDetailContent() {
 
   const kb = kbQuery.data
   const docs = useMemo(() => docsQuery.data ?? [], [docsQuery.data])
-  const busy = uploadMutation.isPending
+  const busy = uploadMutation.isPending || importMutation.isPending
   // installed=true 表示这是别人上架、自己安装的库（bh 语义：自己的库该字段
   // 恒 false）——安装是收藏不是所有权，写操作会被 hub 拒绝，这里直接只读。
   // kb 未加载完按只读处理，避免控件先闪出来再消失。
@@ -220,6 +368,16 @@ export function KnowledgeBaseDetailContent() {
             <h1 className="truncate text-[20px] font-semibold text-[hsl(var(--foreground))]">
               {kb?.name ?? "加载中…"}
             </h1>
+            {canEdit && kb?.visibility && VISIBILITY_BADGES[kb.visibility] ? (
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-2 py-0.5 text-[11px] ring-1",
+                  VISIBILITY_BADGES[kb.visibility].className,
+                )}
+              >
+                {VISIBILITY_BADGES[kb.visibility].label}
+              </span>
+            ) : null}
           </div>
           <p className="text-[13px] text-[hsl(var(--muted-foreground))]">
             {kb?.description?.trim() || "暂无描述"}
@@ -231,22 +389,122 @@ export function KnowledgeBaseDetailContent() {
               </span>
             ) : null}
           </p>
+          {canEdit && kb?.visibility === "private" && kb?.reject_reason?.trim() ? (
+            <p className="text-[12px] text-[hsl(var(--swf-danger))]">
+              上次上架申请被驳回：{kb.reject_reason}
+            </p>
+          ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {canEdit ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1.5 rounded-[10px] border border-[hsl(var(--border))] px-3 py-2 text-[13px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-50"
-          >
-            {busy ? (
-              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-            ) : (
-              <Upload size={13} aria-hidden="true" />
-            )}
-            {busy ? "上传中…" : "上传文档"}
-          </button>
+            <>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="flex items-center gap-1.5 rounded-[10px] border border-[hsl(var(--border))] px-3 py-2 text-[13px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                  >
+                    {busy ? (
+                      <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Plus size={13} aria-hidden="true" />
+                    )}
+                    {busy ? "处理中…" : "添加文档"}
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
+                    <Upload size={13} aria-hidden="true" />
+                    上传文件
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setPickerOpen(true)}>
+                    <FolderOpen size={13} aria-hidden="true" />
+                    从网盘选择
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={refreshAllMutation.isPending}
+                    onSelect={() => refreshAllMutation.mutate()}
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span className="flex flex-col items-start">
+                      从网盘刷新
+                      <span className="text-[11px] text-[hsl(var(--muted-foreground))]">
+                        把网盘来源的文档重新获取一遍
+                      </span>
+                    </span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <DropdownMenu onOpenChange={(next) => (!next ? setConfirmingKbDelete(false) : undefined)}>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="更多操作"
+                    className="grid h-[34px] w-[34px] place-items-center rounded-[10px] border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                  >
+                    <MoreHorizontal size={15} aria-hidden="true" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => setSettingsOpen(true)}>
+                    <Settings2 size={13} aria-hidden="true" />
+                    设置
+                  </DropdownMenuItem>
+                  {kb?.visibility === "private" || kb?.visibility === "pending" || kb?.visibility === "public" ? (
+                    <DropdownMenuItem
+                      disabled={publishMutation.isPending}
+                      onSelect={() =>
+                        publishMutation.mutate(kb.visibility === "private" ? "publish" : "unpublish")
+                      }
+                    >
+                      <Store size={13} aria-hidden="true" />
+                      {kb.visibility === "private"
+                        ? "申请上架到市场"
+                        : kb.visibility === "pending"
+                          ? "撤回上架申请"
+                          : "从市场下架"}
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                  {confirmingKbDelete ? (
+                    <DropdownMenuItem
+                      disabled={deleteKbMutation.isPending}
+                      onSelect={(event) => {
+                        event.preventDefault()
+                        deleteKbMutation.mutate()
+                      }}
+                      className="text-[hsl(var(--swf-danger))] focus:text-[hsl(var(--swf-danger))]"
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      {deleteKbMutation.isPending ? "删除中…" : "确认删除？所有文档将一并删除，无法恢复"}
+                    </DropdownMenuItem>
+                  ) : (
+                    <DropdownMenuItem
+                      onSelect={(event) => {
+                        // 危险操作两步确认：第一次点击只切换文案，菜单保持打开。
+                        event.preventDefault()
+                        setConfirmingKbDelete(true)
+                      }}
+                      className="text-[hsl(var(--swf-danger))] focus:text-[hsl(var(--swf-danger))]"
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      删除知识库
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          ) : null}
+          {kb?.installed === true ? (
+            <button
+              type="button"
+              disabled={uninstallMutation.isPending}
+              onClick={() => uninstallMutation.mutate()}
+              className="rounded-[10px] border border-[hsl(var(--border))] px-3 py-2 text-[13px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+            >
+              {uninstallMutation.isPending ? "取消安装中…" : "取消安装"}
+            </button>
           ) : null}
           <button
             type="button"
@@ -297,7 +555,7 @@ export function KnowledgeBaseDetailContent() {
               {dragOver ? "松开鼠标上传" : "库里还没有文档"}
             </p>
             <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">
-              {canEdit ? '点右上角"上传文档"，或把文件直接拖进这个页面' : "等库的主人上传文档后就能提问了"}
+              {canEdit ? '点右上角"添加文档"上传或从网盘导入，也可以把文件直接拖进这个页面' : "等库的主人上传文档后就能提问了"}
             </p>
           </div>
         ) : (
@@ -338,9 +596,13 @@ export function KnowledgeBaseDetailContent() {
                     <td className="whitespace-nowrap px-4 py-3 text-right">
                       <button
                         type="button"
-                        title="重建索引"
-                        disabled={refreshDocMutation.isPending}
-                        onClick={() => refreshDocMutation.mutate(doc.id)}
+                        title={doc.source_type === "bos" ? "从网盘重新获取" : "重建索引"}
+                        disabled={
+                          refreshDocMutation.isPending ||
+                          // 网盘源已丢失的文档 bh 不允许本地重建（要么源回来刷新，要么删）。
+                          (doc.source_type !== "bos" && doc.reindexable === false)
+                        }
+                        onClick={() => refreshDocMutation.mutate(doc)}
                         className="mr-1 rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
                       >
                         <RefreshCw size={13} aria-hidden="true" />
@@ -374,6 +636,31 @@ export function KnowledgeBaseDetailContent() {
           </table>
         )}
       </div>
+
+      <KbSettingsDialog
+        kb={kb}
+        open={settingsOpen && Boolean(kb)}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={(saved) => {
+          setSettingsOpen(false)
+          // 先用 PATCH 的返回值填缓存：refetch 到达前重开弹窗必须看到新值，
+          // 否则再次保存会把旧字段整包提交回去、撤销上次修改。合并而不是替换，
+          // 保住 PATCH 响应里可能不带的详情字段（如统计数）。
+          queryClient.setQueryData(
+            ["registry", "kb-detail", kbId],
+            (prev: object | undefined) => ({ ...(prev ?? {}), ...saved }),
+          )
+          invalidateAll()
+          // 已上架的库改名/改描述后，市场列表也要跟着新。
+          void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+        }}
+      />
+      <NetdiskFilePicker
+        open={pickerOpen}
+        busy={importMutation.isPending}
+        onClose={() => setPickerOpen(false)}
+        onConfirm={(paths) => importMutation.mutate(paths)}
+      />
     </div>
   )
 }

@@ -1,6 +1,13 @@
 import type { AgentResource } from "../../schemas/studio/agent"
 import type { DatabaseResource } from "../../schemas/studio/database"
-import type { KnowledgeBase, KnowledgeBaseDocument } from "../../schemas/knowledge-base"
+import type {
+  KnowledgeBase,
+  KnowledgeBaseDocument,
+  KnowledgeBaseSettings,
+  NetdiskFileItem,
+  NetdiskImportResult,
+  NetdiskRefreshSummary,
+} from "../../schemas/knowledge-base"
 import type { ToolResource } from "../../schemas/studio/tool"
 import type { BladeClient } from "@blade-hq/agent-client"
 
@@ -59,11 +66,21 @@ export type KnowledgeBaseApi = {
   list(init?: RequestInit): Promise<KnowledgeBase[]>
   listMarket(init?: RequestInit): Promise<KnowledgeBase[]>
   install(id: number, init?: RequestInit): Promise<void>
+  uninstall(id: number, init?: RequestInit): Promise<void>
   get(id: number, init?: RequestInit): Promise<KnowledgeBase>
+  create(settings: KnowledgeBaseSettings): Promise<KnowledgeBase>
+  update(id: number, settings: Partial<KnowledgeBaseSettings>): Promise<KnowledgeBase>
+  remove(id: number): Promise<void>
+  publish(id: number): Promise<void>
+  unpublish(id: number): Promise<void>
   listDocuments(id: number, init?: RequestInit): Promise<KnowledgeBaseDocument[]>
   upload(id: number, files: File[]): Promise<KnowledgeBaseDocument[]>
-  refreshDocument(id: number, docId: number): Promise<unknown>
+  refreshDocument(id: number, docId: number): Promise<{ status?: string }>
+  reindexDocument(id: number, docId: number): Promise<unknown>
   deleteDocument(id: number, docId: number): Promise<void>
+  listNetdiskFiles(path: string, init?: RequestInit): Promise<{ path: string; items: NetdiskFileItem[] }>
+  importFromNetdisk(id: number, paths: string[]): Promise<NetdiskImportResult>
+  refreshFromNetdisk(id: number): Promise<NetdiskRefreshSummary>
 }
 
 export type SkillOrgOption = {
@@ -107,8 +124,40 @@ export class RegistryResource {
             ...init,
           })
           .then(() => undefined),
+      uninstall: (id: number, init?: RequestInit) =>
+        this.client
+          .jsonFromInit<{ ok: boolean }>(`${REGISTRY_PREFIX}/kb/${id}/install`, {
+            method: "DELETE",
+            ...init,
+          })
+          .then(() => undefined),
       get: (id: number, init?: RequestInit) =>
         this.client.jsonFromInit<KnowledgeBase>(`${REGISTRY_PREFIX}/kb/${id}`, init),
+      create: (settings: KnowledgeBaseSettings) =>
+        this.client.jsonFromInit<KnowledgeBase>(`${REGISTRY_PREFIX}/kb`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(settings),
+        }),
+      update: (id: number, settings: Partial<KnowledgeBaseSettings>) =>
+        this.client.jsonFromInit<KnowledgeBase>(`${REGISTRY_PREFIX}/kb/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(settings),
+        }),
+      remove: (id: number) =>
+        // 上游 204 无响应体，不能按 JSON 解析。
+        this.client
+          .textFromInit(`${REGISTRY_PREFIX}/kb/${id}`, { method: "DELETE" })
+          .then(() => undefined),
+      publish: (id: number) =>
+        this.client
+          .textFromInit(`${REGISTRY_PREFIX}/kb/${id}/publish`, { method: "POST" })
+          .then(() => undefined),
+      unpublish: (id: number) =>
+        this.client
+          .textFromInit(`${REGISTRY_PREFIX}/kb/${id}/unpublish`, { method: "POST" })
+          .then(() => undefined),
       listDocuments: (id: number, init?: RequestInit) =>
         this.client.jsonFromInit<KnowledgeBaseDocument[]>(
           `${REGISTRY_PREFIX}/kb/${id}/documents`,
@@ -123,9 +172,14 @@ export class RegistryResource {
         )
       },
       refreshDocument: (id: number, docId: number) =>
-        // 上游可能返回 202/204，正文不保证是 JSON——只关心成功信号。
+        // bh 返回 RefreshOut {status: queued|unchanged|source_missing}，三种结果提示不同。
+        this.client.jsonFromInit<{ status?: string }>(
+          `${REGISTRY_PREFIX}/kb/${id}/documents/${docId}/refresh`,
+          { method: "POST" },
+        ),
+      reindexDocument: (id: number, docId: number) =>
         this.client
-          .textFromInit(`${REGISTRY_PREFIX}/kb/${id}/documents/${docId}/refresh`, {
+          .textFromInit(`${REGISTRY_PREFIX}/kb/${id}/documents/${docId}/reindex`, {
             method: "POST",
           })
           .then(() => undefined),
@@ -135,6 +189,24 @@ export class RegistryResource {
             method: "DELETE",
           })
           .then(() => undefined),
+      listNetdiskFiles: (path: string, init?: RequestInit) =>
+        this.client.jsonFromInit<{ path: string; items: NetdiskFileItem[] }>(
+          `${REGISTRY_PREFIX}/kb/bos/files?path=${encodeURIComponent(path)}`,
+          init,
+        ),
+      importFromNetdisk: (id: number, paths: string[]) =>
+        this.client.jsonFromInit<NetdiskImportResult>(
+          `${REGISTRY_PREFIX}/kb/${id}/documents/from-bos`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ paths }),
+          },
+        ),
+      refreshFromNetdisk: (id: number) =>
+        this.client.jsonFromInit<NetdiskRefreshSummary>(`${REGISTRY_PREFIX}/kb/${id}/refresh`, {
+          method: "POST",
+        }),
     }
     this.agentApi = this.createResourceApi<AgentResource>("agent")
   }

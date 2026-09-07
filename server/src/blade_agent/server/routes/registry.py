@@ -6,7 +6,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from fastapi import File as FormFile
 
@@ -225,11 +225,14 @@ async def refresh_knowledge_base_document(
     doc_id: int,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    """单文档重建索引（bh 返回 RefreshOut JSON）。"""
+    """单文档从网盘重新拉取（bh 返回 RefreshOut JSON，上传件会 409）。
+
+    bh 同步下载完源文件才响应，和整库刷新一样要用上传级超时。"""
     return await _proxy_json_write(
         "POST",
         f"kb/{kb_id}/documents/{doc_id}/refresh",
         registry_token=await _registry_token(auth),
+        timeout=_UPLOAD_TIMEOUT_SECONDS,
     )
 
 
@@ -261,6 +264,165 @@ async def install_knowledge_base(
         registry_token=await _registry_token(auth),
     )
     return {"ok": True}
+
+
+@router.delete("/api-registry/kb/{kb_id}/install")
+@router.delete("/api/registry/kb/{kb_id}/install")
+async def uninstall_knowledge_base(
+    kb_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """卸载（取消收藏）市场知识库——透传 bh DELETE /api/kb/{id}/install。"""
+    await _proxy_write(
+        "DELETE",
+        f"kb/{kb_id}/install",
+        registry_token=await _registry_token(auth),
+    )
+    return {"ok": True}
+
+
+@router.post("/api-registry/kb")
+@router.post("/api/registry/kb")
+async def create_knowledge_base(
+    payload: dict[str, Any] = Body(...),
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """新建知识库——透传 bh POST /api/kb（字段校验交给 bh，409=重名）。"""
+    return await _proxy_json_write(
+        "POST",
+        "kb",
+        registry_token=await _registry_token(auth),
+        json_body=payload,
+    )
+
+
+@router.patch("/api-registry/kb/{kb_id}")
+@router.patch("/api/registry/kb/{kb_id}")
+async def update_knowledge_base(
+    kb_id: int,
+    payload: dict[str, Any] = Body(...),
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """更新库设置——透传 bh PATCH /api/kb/{id}。
+
+    注意 bh 侧改 chunk_mode/user_dict 会静默把全库文档重新排队索引。"""
+    return await _proxy_json_write(
+        "PATCH",
+        f"kb/{kb_id}",
+        registry_token=await _registry_token(auth),
+        json_body=payload,
+    )
+
+
+@router.delete("/api-registry/kb/{kb_id}")
+@router.delete("/api/registry/kb/{kb_id}")
+async def delete_knowledge_base(
+    kb_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """删除整个知识库（级联文档与索引）——透传 bh DELETE /api/kb/{id}，204。"""
+    return await _proxy_json_write(
+        "DELETE",
+        f"kb/{kb_id}",
+        registry_token=await _registry_token(auth),
+    )
+
+
+@router.post("/api-registry/kb/{kb_id}/publish")
+@router.post("/api/registry/kb/{kb_id}/publish")
+async def publish_knowledge_base(
+    kb_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """申请上架到市场（private→pending，审核在能力中心）——bh 状态不符时 409。"""
+    return await _proxy_json_write(
+        "POST",
+        f"kb/{kb_id}/publish",
+        registry_token=await _registry_token(auth),
+    )
+
+
+@router.post("/api-registry/kb/{kb_id}/unpublish")
+@router.post("/api/registry/kb/{kb_id}/unpublish")
+async def unpublish_knowledge_base(
+    kb_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """撤回上架申请或从市场下架（pending|public→private）。"""
+    return await _proxy_json_write(
+        "POST",
+        f"kb/{kb_id}/unpublish",
+        registry_token=await _registry_token(auth),
+    )
+
+
+@router.get("/api-registry/kb/bos/files")
+@router.get("/api/registry/kb/bos/files")
+async def list_kb_netdisk_files(
+    path: str = Query(""),
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """浏览网盘目录（bh 再代理到 Blade OS；未接 OS 时 bh 返回 503）。"""
+    return await _proxy(
+        f"kb/bos/files?path={quote(path, safe='')}",
+        registry_token=await _registry_token(auth),
+    )
+
+
+@router.post("/api-registry/kb/{kb_id}/documents/from-bos")
+@router.post("/api/registry/kb/{kb_id}/documents/from-bos")
+async def import_kb_documents_from_netdisk(
+    kb_id: int,
+    payload: dict[str, Any] = Body(...),
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """从网盘导入文档（一次性拷贝，body={paths:[...]}，≤50 项，目录会递归展开）。
+
+    上游 202 + {documents, errors}，errors 按 path 逐条报错，原样透传。
+    bh 是同步拷贝完才响应（最多 200 文件/200MB），必须用上传级超时。"""
+    return await _proxy_json_write(
+        "POST",
+        f"kb/{kb_id}/documents/from-bos",
+        registry_token=await _registry_token(auth),
+        json_body=payload,
+        timeout=_UPLOAD_TIMEOUT_SECONDS,
+    )
+
+
+@router.post("/api-registry/kb/{kb_id}/refresh")
+@router.post("/api/registry/kb/{kb_id}/refresh")
+async def refresh_knowledge_base_from_netdisk(
+    kb_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """从网盘刷新：把库里所有网盘来源的文档按 mtime+size 重拉一遍。
+
+    只影响 source_type=bos 的文档，返回 {queued, unchanged, ...} 计数。
+    bh 逐个文档同步重拉后才响应，同 from-bos 用上传级超时。"""
+    return await _proxy_json_write(
+        "POST",
+        f"kb/{kb_id}/refresh",
+        registry_token=await _registry_token(auth),
+        timeout=_UPLOAD_TIMEOUT_SECONDS,
+    )
+
+
+@router.post("/api-registry/kb/{kb_id}/documents/{doc_id}/reindex")
+@router.post("/api/registry/kb/{kb_id}/documents/{doc_id}/reindex")
+async def reindex_knowledge_base_document(
+    kb_id: int,
+    doc_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """用本地已有的文件重建单个文档的索引（202）。
+
+    注意 bh 的 documents/{id}/refresh 已改为"从网盘重拉"，对手动上传的
+    文档会 409——上传件的重建索引必须走这条 reindex。"""
+    return await _proxy_json_write(
+        "POST",
+        f"kb/{kb_id}/documents/{doc_id}/reindex",
+        registry_token=await _registry_token(auth),
+    )
 
 
 @router.get("/api-registry/skills/orgs")
@@ -335,8 +497,24 @@ async def _kb_capped(stream, limit: int):
         yield chunk
 
 
+def _upstream_detail(resp: httpx.Response) -> str:
+    """bh 的错误体是 {"detail": "人话"}——把人话拆出来，别把整串 JSON 泄给用户。"""
+    try:
+        detail = resp.json().get("detail")
+        if isinstance(detail, str) and detail.strip():
+            return detail
+    except Exception:
+        pass
+    return resp.text or "Upstream registry error"
+
+
 async def _proxy_json_write(
-    method: str, target: str, *, registry_token: str | None = None
+    method: str,
+    target: str,
+    *,
+    registry_token: str | None = None,
+    json_body: Any | None = None,
+    timeout: float = _TIMEOUT_SECONDS,
 ):
     """写操作透传，原样保留上游状态码与 JSON 响应体。
 
@@ -346,21 +524,21 @@ async def _proxy_json_write(
     if not registry_enabled(registry_url):
         raise HTTPException(503, "skill registry disabled")
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(_TIMEOUT_SECONDS)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
             headers = (
                 {"Authorization": f"Bearer {registry_token}"}
                 if registry_token
                 else None
             )
             resp = await client.request(
-                method, f"{registry_url}/api/{target}", headers=headers
+                method, f"{registry_url}/api/{target}", headers=headers, json=json_body
             )
             try:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 raise HTTPException(
                     exc.response.status_code,
-                    exc.response.text or "Upstream registry error",
+                    _upstream_detail(exc.response),
                 ) from exc
             # 与 hub_kb._forward 同约定：204/空体也是成功，不能当解析失败 502。
             if resp.status_code == 204 or not resp.content:
@@ -396,7 +574,7 @@ async def _proxy_write(
             except httpx.HTTPStatusError as exc:
                 raise HTTPException(
                     exc.response.status_code,
-                    exc.response.text or "Upstream registry error",
+                    _upstream_detail(exc.response),
                 ) from exc
     except httpx.TimeoutException as exc:
         raise HTTPException(504, "Skill registry request timed out") from exc

@@ -1,12 +1,24 @@
 import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen, Download, Globe, Loader2, Lock, MessageSquarePlus, Store, Users } from "lucide-react"
+import {
+  BookOpen,
+  CirclePlus,
+  Clock,
+  Download,
+  Globe,
+  Loader2,
+  Lock,
+  MessageSquarePlus,
+  Store,
+  Users,
+} from "lucide-react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { knowledgeApi } from "@/agent/api/registry"
 import type { KnowledgeBase } from "@/agent/schemas/knowledge-base"
 import { useKnowledgeBases } from "@/agent/hooks/use-registry"
 import { cn } from "@/lib/utils"
+import { KbSettingsDialog } from "../components/knowledge/KbSettingsDialog"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
 
@@ -51,7 +63,8 @@ export function KnowledgeBasesPage() {
 const VISIBILITY_LABELS: Record<string, { label: string; Icon: typeof Lock }> = {
   private: { label: "私有", Icon: Lock },
   shared: { label: "共享", Icon: Users },
-  public: { label: "公开", Icon: Globe },
+  pending: { label: "审核中", Icon: Clock },
+  public: { label: "已上架", Icon: Globe },
 }
 
 function indexSummary(kb: KnowledgeBase): string {
@@ -67,6 +80,7 @@ export function KnowledgeBasesContent() {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const [tab, setTab] = useState<KbTab>("mine")
+  const [creating, setCreating] = useState(false)
   const mine = useKnowledgeBases()
   const marketQuery = useQuery({
     queryKey: ["registry", "kb-market"],
@@ -106,27 +120,39 @@ export function KnowledgeBasesContent() {
         </p>
       </div>
 
-      <div className="flex w-fit items-center gap-1 self-start rounded-[10px] bg-[hsl(var(--muted))] p-1">
-        {(
-          [
-            { id: "mine", label: "我的库" },
-            { id: "market", label: "市场" },
-          ] as const
-        ).map((item) => (
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex w-fit items-center gap-1 rounded-[10px] bg-[hsl(var(--muted))] p-1">
+          {(
+            [
+              { id: "mine", label: "我的库" },
+              { id: "market", label: "市场" },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={cn(
+                "rounded-[8px] px-3.5 py-1.5 text-[13px] transition-colors",
+                tab === item.id
+                  ? "bg-[hsl(var(--card))] font-medium text-[hsl(var(--foreground))] shadow-[var(--swf-shadow-raised)]"
+                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        {tab === "mine" ? (
           <button
-            key={item.id}
             type="button"
-            onClick={() => setTab(item.id)}
-            className={cn(
-              "rounded-[8px] px-3.5 py-1.5 text-[13px] transition-colors",
-              tab === item.id
-                ? "bg-[hsl(var(--card))] font-medium text-[hsl(var(--foreground))] shadow-[var(--swf-shadow-raised)]"
-                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-            )}
+            onClick={() => setCreating(true)}
+            className="flex shrink-0 items-center gap-1.5 rounded-[10px] bg-[hsl(var(--primary))] px-3.5 py-2 text-[13px] text-[hsl(var(--primary-foreground))]"
           >
-            {item.label}
+            <CirclePlus size={13} aria-hidden="true" />
+            新建知识库
           </button>
-        ))}
+        ) : null}
       </div>
 
       {loading ? (
@@ -162,8 +188,8 @@ export function KnowledgeBasesContent() {
           </p>
           <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">
             {tab === "mine"
-              ? "在能力中心创建知识库并上传文档，或去市场安装同事上架的库"
-              : "同事在能力中心上架知识库后，这里就能看到"}
+              ? "点右上角「新建知识库」建一个，或去市场安装同事上架的库"
+              : "同事把知识库上架并通过审核后，这里就能看到"}
           </p>
         </div>
       ) : (
@@ -189,6 +215,17 @@ export function KnowledgeBasesContent() {
           ))}
         </div>
       )}
+
+      <KbSettingsDialog
+        open={creating}
+        onClose={() => setCreating(false)}
+        onSaved={(saved) => {
+          setCreating(false)
+          void queryClient.invalidateQueries({ queryKey: ["registry", "knowledge-bases"] })
+          // 对齐 bh：创建即进详情页开始传文档。
+          navigate(`/knowledge/${saved.id}`)
+        }}
+      />
     </div>
   )
 }
