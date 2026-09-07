@@ -29,6 +29,8 @@ def test_every_dialect_has_a_business_label() -> None:
         ("gpt-5-chat-latest", "https://api.openai.com/v1", "", "openai", "base_url"),
         ("qwen3-max", "https://example.internal/v1", "sglang", "sglang-qwen", "backend"),
         ("z-ai/glm-4.7", "https://proxy.internal/v1", "", "zai-glm", "model"),
+        # llm-gateway 把 DeepSeek 挂成 ds/…，靠前缀认；否则落到通用 openai，思考模式的工具续轮 400
+        ("ds/deepseek-v4-flash", "http://llm-gateway:8000/v1", "", "deepseek-official", "model"),
         ("some-local-model", "https://proxy.internal/v1", "", "default", "fallback"),
     ],
 )

@@ -15,7 +15,6 @@ if TYPE_CHECKING:
     from blade_agent.core.protocols.tool_host import ToolApproval
 
     from .engine import Engine
-    from .knowledge_base import KnowledgePresearch
 
 
 class ChatService:
@@ -44,7 +43,6 @@ class ChatService:
         submit_result_validator: Any | None = None,
         compaction_ratio: float | None = None,
         kb_ids: list[int] | None = None,
-        kb_presearch: "KnowledgePresearch | None" = None,
     ) -> ChatResult:
         return await self._engine._chat(
             session_id,
@@ -63,7 +61,6 @@ class ChatService:
             submit_result_validator=submit_result_validator,
             compaction_ratio=compaction_ratio,
             kb_ids=kb_ids,
-            kb_presearch=kb_presearch,
         )
 
     def emit_partner_skill_installed(

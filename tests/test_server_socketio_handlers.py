@@ -145,7 +145,6 @@ class _FakeEngine:
         display_message: object | None = None,
         client_request_id: str | None = None,
         kb_ids: list[int] | None = None,
-        kb_presearch: object | None = None,
     ) -> None:
         del event_handler, registry_token, model_override
         # kb 范围每轮都会传下来（空列表表示这一轮没 @ 知识库，要清掉记住的范围），
@@ -169,8 +168,6 @@ class _FakeEngine:
             call["client_request_id"] = client_request_id
         if kb_ids:
             call["kb_ids"] = kb_ids
-        if kb_presearch is not None:
-            call["kb_presearch"] = kb_presearch
         self.chat_calls.append(call)
 
     def _chat_operation(self, session_id: str):
@@ -3125,7 +3122,6 @@ class _KbEngine(_FakeEngine):
             {
                 "message": message,
                 "kb_ids": kwargs.get("kb_ids"),
-                "kb_presearch": kwargs.get("kb_presearch"),
                 "askuser_answer": kwargs.get("askuser_answer"),
             }
         )
@@ -3179,22 +3175,19 @@ async def _run_kb_chat_send(
 
 
 @pytest.mark.asyncio
-async def test_chat_send_presearches_knowledge_bases_for_a_new_message(
+async def test_chat_send_prefixes_knowledge_note_for_a_new_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """新消息带 kb_ids：预检索一次，结果作为 kb_presearch 交给 `_chat` 去注入；
-    说明前置进发给模型的消息，用户看到的仍是原话。"""
+    """新消息带 kb_ids：只把说明前置进发给模型的消息（检索由模型自己调 kb_search），
+    用户看到的仍是原话；kb_ids 照常传给 `_chat` 做默认范围。"""
     engine = _KbEngine()
-    presearch = SimpleNamespace(query="毛利率", kb_ids=[3], hits=[], error=None)
     calls: list[dict[str, object]] = []
 
-    async def fake_presearch(*, kb_ids, message, registry_token):
-        calls.append({"kb_ids": kb_ids, "message": message, "token": registry_token})
-        return "<knowledge_base_context>说明</knowledge_base_context>", presearch
+    async def fake_note(*, kb_ids, registry_token):
+        calls.append({"kb_ids": kb_ids, "token": registry_token})
+        return "<knowledge_base_context>说明</knowledge_base_context>"
 
-    monkeypatch.setattr(
-        socketio_chat_handlers, "run_knowledge_presearch", fake_presearch
-    )
+    monkeypatch.setattr(socketio_chat_handlers, "build_knowledge_note", fake_note)
 
     await _run_kb_chat_send(
         monkeypatch,
@@ -3204,29 +3197,23 @@ async def test_chat_send_presearches_knowledge_bases_for_a_new_message(
 
     assert [call["kb_ids"] for call in calls] == [[3]]
     (chat_call,) = engine.kb_calls
-    assert chat_call["kb_presearch"] is presearch
     assert chat_call["kb_ids"] == [3]
-    assert "<knowledge_base_context>" in str(chat_call["message"])
+    assert str(chat_call["message"]).startswith("<knowledge_base_context>")
+    assert str(chat_call["message"]).endswith("毛利率")
 
 
 @pytest.mark.asyncio
-async def test_chat_send_does_not_presearch_again_when_resuming(
+async def test_chat_send_does_not_prefix_knowledge_note_when_resuming(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """续跑（AskUser 作答）不重发消息，也不能再预检索一次——否则同一轮里会多出
-    一条重复的 kb_search 记录，编号也会白白往后跳一段。
-
-    kb 范围（kb_ids）仍要照常传下去：`Engine._chat` 里的 `scoped_knowledge_bases`
-    会用 resume 语义沿用上一条消息的范围。
-    """
+    """续跑（AskUser 作答）不重发消息，也不再挂说明；kb 范围（kb_ids）仍要照常传下去，
+    `Engine._chat` 里的 `scoped_knowledge_bases` 会用 resume 语义沿用上一条消息的范围。"""
     engine = _KbEngine()
 
-    async def fail_presearch(**_kwargs: object):
-        raise AssertionError("resume 路径不该再发起预检索")
+    async def fail_note(**_kwargs: object):
+        raise AssertionError("resume 路径不该再拼说明")
 
-    monkeypatch.setattr(
-        socketio_chat_handlers, "run_knowledge_presearch", fail_presearch
-    )
+    monkeypatch.setattr(socketio_chat_handlers, "build_knowledge_note", fail_note)
 
     await _run_kb_chat_send(
         monkeypatch,
@@ -3240,11 +3227,9 @@ async def test_chat_send_does_not_presearch_again_when_resuming(
     )
 
     (chat_call,) = engine.kb_calls
-    assert chat_call["kb_presearch"] is None
     assert chat_call["kb_ids"] == [3]
     assert chat_call["askuser_answer"] == {
         "tool_call_id": "ask-1",
         "selections": {"0": [0]},
     }
-    # 说明也不该再前置一次：resume 的消息就是用户的答案原文。
     assert "<knowledge_base_context>" not in str(chat_call["message"])
