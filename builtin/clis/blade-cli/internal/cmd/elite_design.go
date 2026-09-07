@@ -50,6 +50,10 @@ type eliteDesignTask struct {
 	Title     string `json:"title"`
 	Status    string `json:"status"`
 	SessionID string `json:"session_id,omitempty"`
+	// 卡片状态不区分成败：任何终态的 run 都会把卡片置成 review。真正的结果只有
+	// runtime_state 说得准（queued / running / success / error / interrupted）。
+	RuntimeState  string `json:"runtime_state,omitempty"`
+	RuntimeErrMsg string `json:"runtime_err_msg,omitempty"`
 }
 
 type eliteDesignCreateOutput struct {
@@ -60,10 +64,12 @@ type eliteDesignCreateOutput struct {
 }
 
 type eliteDesignStatusOutput struct {
-	TaskID    int    `json:"task_id"`
-	Status    string `json:"status"`
-	SessionID string `json:"session_id,omitempty"`
-	StudioURL string `json:"studio_url,omitempty"`
+	TaskID       int    `json:"task_id"`
+	Status       string `json:"status"`
+	RuntimeState string `json:"runtime_state,omitempty"`
+	ErrMsg       string `json:"err_msg,omitempty"`
+	SessionID    string `json:"session_id,omitempty"`
+	StudioURL    string `json:"studio_url,omitempty"`
 	// Editing 表示原型还在生成/修改中——播放和导出前先看它。
 	Editing bool `json:"editing"`
 	// Ready 表示设计智能体已经交付，可以播放或导出。
@@ -294,12 +300,18 @@ func newEliteDesignStatusCmd() *cobra.Command {
 				return err
 			}
 			sessionID := strings.TrimSpace(task.SessionID)
+			runtimeState := strings.TrimSpace(task.RuntimeState)
 			out := eliteDesignStatusOutput{
-				TaskID:    task.ID,
-				Status:    task.Status,
-				SessionID: sessionID,
-				Editing:   task.Status == "todo" || task.Status == "running",
-				Ready:     task.Status == "review" || task.Status == "done",
+				TaskID:       task.ID,
+				Status:       task.Status,
+				RuntimeState: runtimeState,
+				ErrMsg:       strings.TrimSpace(task.RuntimeErrMsg),
+				SessionID:    sessionID,
+				// 只认 success 为就绪。卡片状态 review 只说明这一轮跑完了，
+				// 失败和被停也会落到 review，拿它当就绪会把残缺原型当成交付。
+				Ready: runtimeState == "success",
+				Editing: runtimeState == "queued" || runtimeState == "running" ||
+					(runtimeState == "" && (task.Status == "todo" || task.Status == "running")),
 			}
 			if sessionID != "" {
 				out.StudioURL = eliteDesignStudioURL(sessionID, "")
@@ -317,13 +329,25 @@ func renderEliteDesignStatus(data any) string {
 		return fmt.Sprintf("%v\n", data)
 	}
 	var b strings.Builder
+	detail := out.Status
+	if out.RuntimeState != "" {
+		detail += "/" + out.RuntimeState
+	}
 	switch {
 	case out.Editing:
-		fmt.Fprintf(&b, "任务 #%d：原型正在设计中（状态 %s）——先别播放或导出，等它完成\n", out.TaskID, out.Status)
+		fmt.Fprintf(&b, "任务 #%d：原型正在设计中（%s）——先别播放或导出，等它完成\n", out.TaskID, detail)
 	case out.Ready:
-		fmt.Fprintf(&b, "任务 #%d：原型已就绪（状态 %s）——可以播放或导出\n", out.TaskID, out.Status)
+		fmt.Fprintf(&b, "任务 #%d：原型已就绪（%s）——可以播放或导出\n", out.TaskID, detail)
 	default:
-		fmt.Fprintf(&b, "任务 #%d：状态 %s，不在设计中也未交付，如实告诉用户，不要播放或导出\n", out.TaskID, out.Status)
+		fmt.Fprintf(
+			&b,
+			"任务 #%d：%s，既不在设计中也没有成功交付，如实告诉用户，不要播放或导出\n",
+			out.TaskID,
+			detail,
+		)
+	}
+	if out.ErrMsg != "" {
+		format.PrependLabel(&b, "Error", out.ErrMsg)
 	}
 	if out.StudioURL != "" {
 		format.PrependLabel(&b, "Studio", out.StudioURL)

@@ -41,9 +41,11 @@
 `_workspace_is_scaffolding(run)` 对 `solution_id == elite-design` 的 run 返回 False，跳过
 `cleanup_task_workspace`；后台任务收尾（`stop_all_background_tasks`）照旧。
 
-返工路径不受影响：`_load_run_workspace` 已经先判 `task_workspace_is_registered`，worktree 还在
-就直接复用，只有不在时才走 `reopen_task_workspace`。启动时的孤儿扫描按
-`task.execution_json` 建 `known_roots`，保留下来的工作区在名单里，不会被回收。
+返工路径不受影响，而且更顺：返工用 `reuse_execution=True` 建新一代 run，`_load_run_workspace`
+先判 `task_workspace_is_registered`——worktree 还在就直接复用（原型也还在），不必再从任务分支
+`reopen_task_workspace` 重新拉一份。worktree 路径和任务分支都带随机 `short_id`，即使真的重开
+也不会跟保留下来的那份撞名。启动时的孤儿扫描按 `task.execution_json` 建 `known_roots`，
+保留下来的工作区在名单里，不会被回收。
 
 ### 标识：任务号，不是会话号
 
@@ -51,6 +53,10 @@
 `status / send / show / play-* / export` 都收任务号，先读卡片再解析出 `session_id`。
 这同时修掉一个隐患——返工和接管会把 `task.session_id` 换成最新一次，记会话号会指向一个
 已经不干活的旧会话。
+
+`status` 的就绪判据用卡片 payload 里的 `runtime_state == "success"`，不用卡片状态：
+`settle_task_run` 对任何终态的 run 都把卡片置成 `review`，失败和被停也一样，拿 `review`
+当就绪会把残缺原型当成交付物播出去或导出。失败时把 `runtime_err_msg` 一并打出来。
 
 ### 可见性与入口
 
@@ -77,7 +83,8 @@
 
 - **不给看板任务加"独立工作区"能力**。设计任务仍按现有机制拿项目工作区或它的 git worktree，
   只是成功后不再清理。
-- **不改工作区回收策略本身**：保留下来的设计工作区不会自动过期，删项目/删任务时按既有级联走。
+- **不改工作区回收策略本身**：保留下来的设计工作区不会自动过期，活到项目被删为止
+  （`delete_project` 已经会遍历 `task.execution_json` 逐个 `cleanup_task_workspace`）。
 - **不动 `EliteDesignStudioPage` 本身**，也不动 `/elite-design/:sessionId` 与
   `/sol/elite-design/sess/:sessionId` 两条路由。
 - **`create` 不再收 `--file`**。原来它把参考文件传进新建的设计会话工作区；现在 `create` 返回时

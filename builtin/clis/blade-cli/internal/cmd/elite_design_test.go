@@ -179,25 +179,43 @@ func TestEliteDesignPlayCommandsPrintPlaybackUrl(t *testing.T) {
 }
 
 func TestEliteDesignStatusReportsTaskProgress(t *testing.T) {
+	// 卡片状态不区分成败：run 失败、被停也会把卡片置成 review，所以就绪只能认
+	// runtime_state=success，否则会把残缺原型当成交付物播出去或导出。
 	cases := []struct {
-		status string
-		want   string
+		name         string
+		status       string
+		runtimeState string
+		errMsg       string
+		want         string
 	}{
-		{"running", "设计中"},
-		{"review", "已就绪"},
-		{"archive", "不在设计中也未交付"},
+		{"排队中", "todo", "queued", "", "设计中"},
+		{"生成中", "running", "running", "", "设计中"},
+		{"交付", "review", "success", "", "已就绪"},
+		{"失败但卡片也是 review", "review", "error", "生成原型失败", "没有成功交付"},
+		{"被停但卡片也是 review", "review", "interrupted", "", "没有成功交付"},
+		{"没有运行记录时退回卡片状态", "running", "", "", "设计中"},
 	}
 	for _, tc := range cases {
-		server := eliteDesignTaskServer(t, map[string]any{
+		task := map[string]any{
 			"id": 12, "project_id": 7, "status": tc.status, "session_id": "sid-9",
-		}, nil)
+		}
+		if tc.runtimeState != "" {
+			task["runtime_state"] = tc.runtimeState
+		}
+		if tc.errMsg != "" {
+			task["runtime_err_msg"] = tc.errMsg
+		}
+		server := eliteDesignTaskServer(t, task, nil)
 		out, err := runRootForTest(t, server.URL, "elite-design", "status", "12", "--project-id", "7")
 		server.Close()
 		if err != nil {
-			t.Fatalf("status(%s) failed: %v", tc.status, err)
+			t.Fatalf("status(%s) failed: %v", tc.name, err)
 		}
 		if !strings.Contains(out, tc.want) {
-			t.Fatalf("status(%s) output = %q, want %q", tc.status, out, tc.want)
+			t.Fatalf("status(%s) output = %q, want %q", tc.name, out, tc.want)
+		}
+		if tc.errMsg != "" && !strings.Contains(out, tc.errMsg) {
+			t.Fatalf("status(%s) output should surface the error: %q", tc.name, out)
 		}
 	}
 }
