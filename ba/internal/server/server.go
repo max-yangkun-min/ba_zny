@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -22,10 +23,88 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 )
 
 type notFound struct {
 	Error string `json:"error"`
+}
+
+func daemonBackedRuntime(runtimeType string) bool {
+	switch strings.ToLower(strings.TrimSpace(runtimeType)) {
+	case "daemon", "native":
+		return true
+	default:
+		return false
+	}
+}
+
+// daemonAwareHandler prevents a desktop-backed session from being interpreted
+// as a local filesystem request during the stage-1 cut-over. The daemon RPC
+// adapter belongs to the later daemon migration; the Python handlers that used
+// to provide that adapter are intentionally removed by #2226. Until that
+// adapter exists, return a bounded 501 instead of proxying to a route that no
+// longer exists. A runtime lookup failure is a 503 and never falls through to
+// local disk, because doing so could read or mutate the wrong workspace.
+func daemonAwareHandler(next http.Handler, reader *sessions.Reader) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("session_id")
+		if id == "" {
+			parts := splitPath(r.URL.Path)
+			for i, part := range parts {
+				if part == "sessions" && i+1 < len(parts) {
+					id = parts[i+1]
+					break
+				}
+			}
+		}
+		if id == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if reader == nil {
+			serveRuntimeUnavailable(w, http.StatusServiceUnavailable, "session runtime routing is unavailable")
+			return
+		}
+		runtime, err := reader.GetRuntime(r.Context(), id)
+		if err != nil {
+			serveRuntimeUnavailable(w, http.StatusServiceUnavailable, "session runtime routing is unavailable")
+			return
+		}
+		if runtime != nil && daemonBackedRuntime(runtime.RuntimeType) {
+			// The runtime type is authoritative even if a partially-written or
+			// legacy row has no daemon_id. Never reinterpret a desktop session as
+			// a local filesystem request. A later daemon RPC adapter can replace
+			// this bounded response without changing route ownership.
+			serveRuntimeUnavailable(w, http.StatusNotImplemented, "desktop workspace routes are not available in this migration")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// daemonAwareAfterAuth composes the runtime classifier inside an already
+// configured session ACL.  Runtime type is sensitive routing metadata: an
+// unauthenticated caller must receive the normal auth response before we
+// query session_runtime (otherwise 501/503 differences reveal whether an
+// arbitrary session is desktop-backed or whether its routing row is broken).
+func daemonAwareAfterAuth(
+	next http.Handler,
+	reader *sessions.Reader,
+	protect func(http.Handler) http.Handler,
+) http.Handler {
+	if protect == nil {
+		return daemonAwareHandler(next, reader)
+	}
+	return protect(daemonAwareHandler(next, reader))
+}
+
+func serveRuntimeUnavailable(w http.ResponseWriter, status int, detail string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"detail": detail,
+	})
 }
 
 // routes is the single source of truth for Go-owned paths. Each migration adds
@@ -40,6 +119,15 @@ type route struct {
 	handler        http.Handler
 	excludedValues map[string]map[string]struct{}
 	queryFallback  bool
+	publicSharing  bool
+	// A few Python endpoints deliberately register both slash spellings. Those
+	// routes must not be canonicalized by the generic trailing-slash redirect.
+	acceptTrailingSlash bool
+	// A catch-all action route (for example files/{path...}/rename) overlaps
+	// the generic files route in nginx. Its location must dispatch the generic
+	// route's read/write methods as well, while Go still chooses the precise
+	// handler from methods above.
+	nginxMethods []string
 }
 
 var routes = []route{
@@ -71,6 +159,8 @@ var routes = []route{
 		excludedValues: map[string]map[string]struct{}{
 			"session_id": {
 				"console":         {},
+				"import":          {},
+				"preview-import":  {},
 				"with-skill-data": {},
 			},
 		},
@@ -79,29 +169,112 @@ var routes = []route{
 	{path: "/api/sessions/{session_id}/turns", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/history", methods: []string{http.MethodGet}},
 	{path: "/api/search", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/ls", methods: []string{http.MethodGet}, acceptTrailingSlash: true},
+	{path: "/api/sessions/{session_id}/ls/{workspace_path...}", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/files/{file_path...}/rename", methods: []string{http.MethodPost}, nginxMethods: []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodPost}},
+	{path: "/api/sessions/{session_id}/files/{file_path...}/copy", methods: []string{http.MethodPost}, nginxMethods: []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodPost}},
+	{path: "/api/sessions/{session_id}/files/{file_path...}", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/files/{file_path...}", methods: []string{http.MethodPut}},
+	{path: "/api/sessions/{session_id}/files/{file_path...}", methods: []string{http.MethodDelete}},
+	{path: "/api/sessions/{session_id}/serve/{file_path...}", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/download-dir/{workspace_path...}", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/upload", methods: []string{http.MethodPost}, acceptTrailingSlash: true},
+	{path: "/api/sessions/{session_id}/upload/{workspace_path...}", methods: []string{http.MethodPost}},
+	{path: "/api/sessions/{session_id}/share-file", methods: []string{http.MethodPost}},
+	{path: "/api/sessions/{session_id}/checkpoints", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/export", methods: []string{http.MethodGet}},
+	{name: "session_share_create", path: "/api/sessions/{session_id}/share", methods: []string{http.MethodPost}, publicSharing: true},
+	{name: "session_share_revoke", path: "/api/sessions/{session_id}/share/{token}", methods: []string{http.MethodDelete}, publicSharing: true},
+	{name: "public_share", path: "/api/share/{token}", methods: []string{http.MethodGet}, publicSharing: true},
 }
 
 func routeMatch(pattern, path string) (map[string]string, bool) {
 	patternParts := splitPath(pattern)
 	pathParts := splitPath(path)
-	if len(patternParts) != len(pathParts) {
-		return nil, false
-	}
 	values := make(map[string]string)
+	pathIndex := 0
 	for i, part := range patternParts {
-		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
-			name := strings.TrimSuffix(strings.TrimPrefix(part, "{"), "}")
-			if name == "" || strings.Contains(name, "{") || strings.Contains(name, "}") {
+		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "...}") {
+			name := strings.TrimSuffix(strings.TrimPrefix(part, "{"), "...}")
+			if name == "" || strings.ContainsAny(name, "{}") {
 				return nil, false
 			}
-			values[name] = pathParts[i]
+			remaining := len(patternParts) - i - 1
+			if len(pathParts)-pathIndex < remaining {
+				return nil, false
+			}
+			end := len(pathParts) - remaining
+			wildcard := strings.Join(pathParts[pathIndex:end], "/")
+			// A path converter is introduced by a slash. An empty value is
+			// therefore valid only when that separator is present in the URL;
+			// otherwise /files/rename would incorrectly match the empty path in
+			// /files/{file_path...}/rename. Keep the distinction that splitPath
+			// intentionally removes for ordinary route comparisons.
+			// Starlette's `path` converter retains a trailing slash in a
+			// non-empty value. Preserve it for handlers that normalize paths
+			// themselves instead of silently changing the requested object.
+			// splitPath removes the final delimiter so ordinary route matching
+			// can apply a single slash policy. For a path converter, however,
+			// that delimiter is part of the captured value whenever the
+			// converter already has at least one segment. Thus `/files//`
+			// captures `/`, while `/files/` captures the empty string.
+			if remaining == 0 && end > pathIndex && strings.HasSuffix(path, "/") {
+				wildcard += "/"
+			}
+			if wildcard == "" && !emptyWildcardSeparator(path, pathParts, pathIndex, remaining) {
+				return nil, false
+			}
+			values[name] = wildcard
+			pathIndex = end
 			continue
 		}
-		if part != pathParts[i] {
+		if pathIndex >= len(pathParts) {
 			return nil, false
 		}
+		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
+			name := strings.TrimSuffix(strings.TrimPrefix(part, "{"), "}")
+			if name == "" || strings.ContainsAny(name, "{}.") {
+				return nil, false
+			}
+			// Starlette's string converter is `[^/]+`; an empty segment is
+			// never a valid dynamic value (notably, it must not produce an
+			// owned route for `/api/sessions//...`).
+			if pathParts[pathIndex] == "" {
+				return nil, false
+			}
+			values[name] = pathParts[pathIndex]
+			pathIndex++
+			continue
+		}
+		if part != pathParts[pathIndex] {
+			return nil, false
+		}
+		pathIndex++
+	}
+	if pathIndex != len(pathParts) {
+		return nil, false
 	}
 	return values, true
+}
+
+// emptyWildcardSeparator reports whether an empty path-converter value was
+// explicitly delimited in the request. For a final converter this is the
+// trailing slash (/files/); for a converter followed by a literal it is the
+// empty segment in /files//rename. Without this check, the segment-oriented
+// matcher would collapse /files/rename into the rename route with an empty
+// file path, unlike Starlette's path converter.
+func emptyWildcardSeparator(path string, pathParts []string, pathIndex, remaining int) bool {
+	if remaining == 0 {
+		if !strings.HasSuffix(path, "/") {
+			return false
+		}
+		prefix := "/" + strings.Join(pathParts[:pathIndex], "/")
+		trimmed := strings.TrimSuffix(path, "/")
+		// For a root-level converter (`/{path...}`), the mandatory slash is
+		// the entire request and splitPath has no segment to retain.
+		return trimmed == prefix || (pathIndex == 0 && path == "/")
+	}
+	return pathIndex < len(pathParts) && pathParts[pathIndex] == ""
 }
 
 func splitPath(path string) []string {
@@ -119,7 +292,11 @@ func splitPath(path string) []string {
 }
 
 func ownsRoute(r *http.Request) bool {
-	for _, candidate := range routes {
+	return ownsRouteIn(routes, r)
+}
+
+func ownsRouteIn(table []route, r *http.Request) bool {
+	for _, candidate := range table {
 		if !routeMatches(candidate, r.URL.Path) {
 			continue
 		}
@@ -140,7 +317,11 @@ func ownsRoute(r *http.Request) bool {
 // before method dispatch, so a trailing slash must be canonicalized even for a
 // method that will eventually receive a 405 response.
 func routeForPath(path string) bool {
-	for _, candidate := range routes {
+	return routeForPathIn(routes, path)
+}
+
+func routeForPathIn(table []route, path string) bool {
+	for _, candidate := range table {
 		if routeMatches(candidate, path) {
 			return true
 		}
@@ -149,11 +330,36 @@ func routeForPath(path string) bool {
 }
 
 func redirectTrailingSlash(w http.ResponseWriter, r *http.Request) bool {
+	return redirectTrailingSlashIn(routes, w, r)
+}
+
+func redirectTrailingSlashIn(table []route, w http.ResponseWriter, r *http.Request) bool {
 	if r.URL.Path == "/" || !strings.HasSuffix(r.URL.Path, "/") {
 		return false
 	}
+	// A method that is already accepted by the slash spelling must be served as
+	// requested.  This is important for final path converters: `/files/a/` is a
+	// real file-path request, not an alias for `/files/a`.
+	if ownsRouteIn(table, r) {
+		return false
+	}
 	canonical := strings.TrimSuffix(r.URL.Path, "/")
-	if !routeForPath(canonical) {
+	canonicalRequest := r.Clone(r.Context())
+	canonicalRequest.URL = cloneURL(r.URL)
+	canonicalRequest.URL.Path = canonical
+	canonicalRequest.URL.RawPath = ""
+	if !ownsRouteIn(table, canonicalRequest) {
+		// FastAPI redirects a path whose slash spelling is not registered even
+		// when the eventual method is unsupported (the redirected request then
+		// receives its normal 405).  Preserve that behavior only when the slash
+		// form is not another owned path.  A catch-all generic files route can
+		// overlap an action route, and must not steal an unsupported POST into a
+		// misleading redirect.
+		if routeForPathIn(table, r.URL.Path) || !routeForPathIn(table, canonical) {
+			return false
+		}
+	}
+	if !routeForPathIn(table, canonical) {
 		return false
 	}
 	target := *r.URL
@@ -165,10 +371,22 @@ func redirectTrailingSlash(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+func cloneURL(value *url.URL) *url.URL {
+	if value == nil {
+		return &url.URL{}
+	}
+	copy := *value
+	return &copy
+}
+
 func goHandler(r *http.Request) http.Handler {
-	for _, candidate := range routes {
-		values, ok := routeMatch(candidate.path, r.URL.Path)
-		if !ok || !routeMatchesValues(candidate, values) {
+	return goHandlerIn(routes, r)
+}
+
+func goHandlerIn(table []route, r *http.Request) http.Handler {
+	for _, candidate := range table {
+		values, ok := matchRoute(candidate, r.URL.Path)
+		if !ok {
 			continue
 		}
 		if candidate.queryFallback && sessionListUsesSearch(r) {
@@ -194,8 +412,28 @@ func goHandler(r *http.Request) http.Handler {
 // /api/sessions/console must remain on Python while the generic detail route
 // moves to Go.
 func routeMatches(candidate route, path string) bool {
+	_, ok := matchRoute(candidate, path)
+	return ok
+}
+
+func matchRoute(candidate route, path string) (map[string]string, bool) {
 	values, ok := routeMatch(candidate.path, path)
-	return ok && routeMatchesValues(candidate, values)
+	if !ok || !routeMatchesValues(candidate, values) {
+		return nil, false
+	}
+	if strings.HasSuffix(path, "/") && !candidate.acceptTrailingSlash && !routeHasFinalCatchAll(candidate.path) {
+		return nil, false
+	}
+	return values, true
+}
+
+func routeHasFinalCatchAll(pattern string) bool {
+	parts := splitPath(pattern)
+	if len(parts) == 0 {
+		return false
+	}
+	last := parts[len(parts)-1]
+	return strings.HasPrefix(last, "{") && strings.HasSuffix(last, "...}")
 }
 
 func routeMatchesValues(candidate route, values map[string]string) bool {
@@ -218,7 +456,31 @@ func sessionListUsesSearch(r *http.Request) bool {
 }
 
 func router(fallback *httputil.ReverseProxy) http.Handler {
+	return routerWithRoutes(routes, fallback)
+}
+
+// routerWithRoutes builds a handler against an immutable route snapshot. Run
+// creates one snapshot per process so handler wiring and feature filters do
+// not mutate the package-global route declarations (which are also used by
+// route generation and tests).
+func routerWithRoutes(table []route, fallback *httputil.ReverseProxy) http.Handler {
+	return routerWithRoutesPolicy(table, fallback, false)
+}
+
+// routerWithRoutesPolicy adds process-wide routing policy around a route
+// snapshot.  Public-sharing routes are removed from the active snapshot when
+// the feature is disabled, but a development fallback may still point at an
+// older Python process that exposes those routes.  Keep the disabled decision
+// at the gateway boundary so an upstream cannot re-enable a feature by
+// accident during a rolling or local mixed-version run.
+func routerWithRoutesPolicy(table []route, fallback *httputil.ReverseProxy, publicSharingDisabled bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if publicSharingDisabled && isPublicSharingPath(r.URL.Path) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(notFound{Error: "route not found"})
+			return
+		}
 		// /api/internal/* is an in-process authentication/delegation boundary.
 		// nginx hides it from external clients, but the development gateway can
 		// be reached directly; never let its Python fallback expose that route.
@@ -228,14 +490,14 @@ func router(fallback *httputil.ReverseProxy) http.Handler {
 			_ = json.NewEncoder(w).Encode(notFound{Error: "route not found"})
 			return
 		}
-		if redirectTrailingSlash(w, r) {
+		if redirectTrailingSlashIn(table, w, r) {
 			return
 		}
-		if fallback != nil && !ownsRoute(r) {
+		if fallback != nil && !ownsRouteIn(table, r) {
 			fallback.ServeHTTP(w, r)
 			return
 		}
-		if handler := goHandler(r); handler != nil {
+		if handler := goHandlerIn(table, r); handler != nil {
 			handler.ServeHTTP(w, r)
 			return
 		}
@@ -243,6 +505,82 @@ func router(fallback *httputil.ReverseProxy) http.Handler {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(notFound{Error: "route not found"})
 	})
+}
+
+func gatewayCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth.ApplyCORS(w, r)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// stripUpstreamCORS removes response fields that are owned by the outer Go
+// gateway. ReverseProxy copies upstream headers with Add, so retaining the
+// owner's CORS fields would emit multiple origins/credentials values after a
+// cross-instance hop. Other Vary tokens and preflight capability headers stay
+// intact for the client.
+func stripUpstreamCORS(response *http.Response) error {
+	if response == nil {
+		return nil
+	}
+	response.Header.Del("Access-Control-Allow-Origin")
+	response.Header.Del("Access-Control-Allow-Credentials")
+	vary := response.Header.Values("Vary")
+	if len(vary) == 0 {
+		return nil
+	}
+	response.Header.Del("Vary")
+	for _, value := range vary {
+		kept := make([]string, 0, 1)
+		for _, token := range strings.Split(value, ",") {
+			token = strings.TrimSpace(token)
+			if token == "" || strings.EqualFold(token, "Origin") {
+				continue
+			}
+			kept = append(kept, token)
+		}
+		if len(kept) > 0 {
+			response.Header.Add("Vary", strings.Join(kept, ", "))
+		}
+	}
+	return nil
+}
+
+func newCORSStrippingReverseProxy(target *url.URL) *httputil.ReverseProxy {
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = stripUpstreamCORS
+	return proxy
+}
+
+func isPublicSharingPath(path string) bool {
+	for _, candidate := range routes {
+		if candidate.publicSharing {
+			if _, ok := routeMatch(candidate.path, path); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cloneRoutes(source []route) []route {
+	cloned := make([]route, len(source))
+	for i, candidate := range source {
+		cloned[i] = candidate
+		cloned[i].methods = append([]string(nil), candidate.methods...)
+		cloned[i].nginxMethods = append([]string(nil), candidate.nginxMethods...)
+		if candidate.excludedValues != nil {
+			cloned[i].excludedValues = make(map[string]map[string]struct{}, len(candidate.excludedValues))
+			for name, values := range candidate.excludedValues {
+				copyValues := make(map[string]struct{}, len(values))
+				for value := range values {
+					copyValues[value] = struct{}{}
+				}
+				cloned[i].excludedValues[name] = copyValues
+			}
+		}
+	}
+	return cloned
 }
 
 func Run(args []string) error {
@@ -298,7 +636,7 @@ func Run(args []string) error {
 			sessionListHandler = fallback
 		} else {
 			exampleProxyURL := &url.URL{Scheme: "http", Host: "127.0.0.1:" + pythonPort}
-			sessionListHandler = httputil.NewSingleHostReverseProxy(exampleProxyURL)
+			sessionListHandler = newCORSStrippingReverseProxy(exampleProxyURL)
 		}
 	}
 	driver := sessions.SQLite
@@ -311,6 +649,11 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("configure history version resolver: %w", err)
 	}
+	// All host-side persistent paths must use the same OAuth-subject to Blade
+	// OS user-id mapping as history runtime metadata.  Install it once on the
+	// shared reader so search/indexing and HTTP file/export callbacks cannot
+	// accidentally join /opt/box/files/users with the authentication id.
+	sessionReader.SetUserIDResolver(versionResolver.ResolveUserID, versionResolver.usesBladeOS())
 	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
 		return projections.NewBuilder(projections.BuilderOptions{
 			DisplayNameResolver: projections.DefaultToolDisplayName,
@@ -319,35 +662,248 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("configure history projection: %w", err)
 	}
-	historyHandler, err := NewHistoryHandler(
-		NewFileHistoryLoader(configuration.Workspace).
-			WithVersionPathResolver(versionResolver.Resolve).
-			WithSessionIndex(sessionReader),
-		projector,
-	)
+	fileHistoryLoader := NewFileHistoryLoader(configuration.Workspace).
+		WithVersionPathResolver(versionResolver.Resolve).
+		WithSessionIndex(sessionReader)
+	historyHandler, err := NewHistoryHandler(fileHistoryLoader, projector)
 	if err != nil {
 		return fmt.Errorf("configure history handler: %w", err)
 	}
 	historyHandler.WithReadableSessionAuth(authClient, database)
-	for i := range routes {
-		switch routes[i].path {
+	workspaceOptions := WorkspaceFileOptions{Root: configuration.Workspace, Auth: authClient, Database: database,
+		CheckWorkspaceVersion: fileHistoryLoader.WorkspaceVersion,
+		SessionWorkspace: func(ctx context.Context, id string) (string, error) {
+			return resolveSessionWorkspacePathWithResolver(
+				ctx, configuration.Workspace, sessionReader, id,
+				versionResolver.ResolveUserID, versionResolver.usesBladeOS(),
+			)
+		},
+		OwnedTrustedSessionWorkspace: func(ctx context.Context, id string) (*workspace.PinnedRoot, error) {
+			path, resolveErr := resolveSessionWorkspacePathWithResolver(
+				ctx, configuration.Workspace, sessionReader, id,
+				versionResolver.ResolveUserID, versionResolver.usesBladeOS(),
+			)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			return workspace.OpenTrustedRoot(path)
+		},
+		UserHome: func(ctx context.Context, _ string, id string) (string, error) {
+			s, err := sessionReader.Get(ctx, id)
+			if err != nil || s == nil {
+				return "", workspace.ErrSessionMissing
+			}
+			if !versionResolver.usesBladeOS() {
+				// Local deployments intentionally leave the persistent user home
+				// unregistered. Keep /root scoped to this session's fallback
+				// directory instead of exposing workspace/users/<owner>, which also
+				// contains sibling sessions.
+				mapped, resolveErr := resolveSessionWorkspacePathWithResolver(
+					ctx, configuration.Workspace, sessionReader, id,
+					versionResolver.ResolveUserID, false,
+				)
+				if resolveErr != nil {
+					return "", fmt.Errorf("%w: resolve session-local home: %v", workspace.ErrUserHomeMissing, resolveErr)
+				}
+				if strings.TrimSpace(mapped) == "" {
+					return "", workspace.ErrUserHomeMissing
+				}
+				return filepath.Join(mapped, ".root"), nil
+			}
+			mapped, ok, resolveErr := sessions.ResolveSessionUserHomeWithResolver(
+				ctx, configuration.Workspace, *s, versionResolver.ResolveUserID, true,
+			)
+			if resolveErr != nil {
+				return "", fmt.Errorf("%w: resolve session user home: %v", workspace.ErrUserHomeMissing, resolveErr)
+			}
+			if !ok {
+				return "", workspace.ErrUserHomeMissing
+			}
+			return mapped, nil
+		},
+		// SyncResourceIndex intentionally remains unset in the production
+		// resolver. Its current implementation uses ordinary pathname I/O;
+		// wiring it here would reintroduce a symlink/TOCTOU boundary into an
+		// otherwise descriptor-pinned mutation. A future implementation may
+		// opt in once it accepts the mutation's pinned root descriptor.
+	}
+	// Workspace handlers perform their session ACL before invoking this
+	// classifier.  The stage-1 cut-over has no daemon RPC adapter yet, so a
+	// daemon/native runtime is classified explicitly and the handler returns a
+	// bounded 501; it must never be interpreted as a local filesystem path.
+	workspaceOptions.DaemonSession = func(ctx context.Context, id, _ string) (DaemonFileDelegate, bool, error) {
+		runtime, err := sessionReader.GetRuntime(ctx, id)
+		if err != nil {
+			return nil, false, ErrDaemonLookupUnavailable
+		}
+		if runtime != nil && daemonBackedRuntime(runtime.RuntimeType) {
+			return nil, true, nil
+		}
+		return nil, false, nil
+	}
+	workspaceRead := NewWorkspaceFileHandlers(workspaceOptions)
+	workspaceWrite := NewWorkspaceWriteHandlers(workspaceOptions)
+	if !versionResolver.usesBladeOS() {
+		// Local deployments intentionally have no persistent Blade OS home. Make
+		// both handlers use the descriptor-pinned session-local .root fallback;
+		// pinSessionLocalRoot materializes it safely when needed.
+		allowSessionLocalRoot := func(context.Context) bool { return false }
+		workspaceRead.Resolver.AllowUserHome = allowSessionLocalRoot
+		workspaceWrite.Resolver.AllowUserHome = allowSessionLocalRoot
+	}
+	checkpointHandler, err := NewCheckpointHandler(NewFileCheckpointLoader(configuration.Workspace))
+	if err != nil {
+		return fmt.Errorf("configure checkpoint handler: %w", err)
+	}
+	exportHandler := NewExportShareHandler(ExportShareOptions{Database: database, Auth: authClient, Reader: sessionReader,
+		CheckWorkspaceVersion: fileHistoryLoader.WorkspaceVersion,
+		ResolveSource: func(ctx context.Context, id string) (ExportSource, error) {
+			if validSessionID(id) == "" {
+				return ExportSource{}, errors.New("invalid session id")
+			}
+			s, err := sessionReader.Get(ctx, id)
+			if err != nil || s == nil {
+				return ExportSource{}, errors.New("session not found")
+			}
+			workspaceRoot, resolveErr := resolveSessionWorkspacePathWithResolver(
+				ctx, configuration.Workspace, sessionReader, id,
+				versionResolver.ResolveUserID, versionResolver.usesBladeOS(),
+			)
+			if resolveErr != nil {
+				switch {
+				case errors.Is(resolveErr, workspace.ErrUserHomeMissing):
+					return ExportSource{}, workspace.ErrUserHomeMissing
+				case errors.Is(resolveErr, ErrDaemonLookupUnavailable):
+					return ExportSource{}, ErrDaemonLookupUnavailable
+				case errors.Is(resolveErr, workspace.ErrSessionMissing):
+					return ExportSource{}, workspace.ErrSessionMissing
+				default:
+					return ExportSource{}, errors.New("session workspace is unavailable")
+				}
+			}
+			// Export walks the root by pathname and rejects a symlink root. Pin
+			// the authoritative configured workspace first, then pass its
+			// canonical target to the archive walker just as Python's
+			// Path.resolve() did.
+			workspacePin, pinErr := workspace.OpenTrustedRoot(workspaceRoot)
+			if pinErr != nil {
+				return ExportSource{}, errors.New("session workspace is unavailable")
+			}
+			workspaceRoot = workspacePin.Path()
+			_ = workspacePin.Close()
+			metadataRoot := filepath.Join(configuration.Workspace, id, ".blade")
+			isProjectSession, reqErr := sessionReader.IsProjectSession(ctx, id)
+			if reqErr != nil {
+				return ExportSource{}, fmt.Errorf("%w: %v", errExportProjectLookupUnavailable, reqErr)
+			}
+			// Python only makes a project export strict when the session has a
+			// solution identity (legacy solution_id values are normalized to an
+			// identity by SessionIndex).  Older project rows can legitimately
+			// lack both fields; treating their optional snapshot as required
+			// would turn an otherwise valid export into a misleading 400.
+			requireSnapshot := isProjectSession && sessionHasSolutionIdentity(*s)
+			skillSnapshot, homeErr := resolveSessionSkillSnapshot(
+				ctx, configuration.Workspace, id, *s, versionResolver,
+			)
+			if homeErr != nil {
+				return ExportSource{}, homeErr
+			}
+			return ExportSource{Workspace: workspaceRoot, Metadata: metadataRoot, SkillSnapshot: skillSnapshot, RequireSkillSnapshot: requireSnapshot}, nil
+		},
+		LoadSharedTurns: func(ctx context.Context, id string) (any, error) {
+			snapshot, err := fileHistoryLoader.LoadRoot(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			entries, err := branchEntries(snapshot.Entries, snapshot.ActiveBranch)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, snapshot.Annotations...)
+			mapped, err := entriesToMaps(entries)
+			if err != nil {
+				return nil, err
+			}
+			return redactSharedContext(mapped)
+		},
+	})
+	activeRoutes := cloneRoutes(routes)
+	publicSharingEnabled := strings.ToLower(os.Getenv("BLADE_PUBLIC_SHARING")) == "true"
+	if !publicSharingEnabled {
+		activeRoutes = filterPublicSharingRoutes(activeRoutes)
+	}
+	for i := range activeRoutes {
+		switch activeRoutes[i].path {
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:
-			routes[i].handler = extraInfoHandler
+			activeRoutes[i].handler = extraInfoHandler
 		case "/api/sessions/{session_id}/messages":
-			routes[i].handler = historyHandler.MessagesHandler()
+			activeRoutes[i].handler = historyHandler.MessagesHandler()
 		case "/api/sessions/{session_id}/turns":
-			routes[i].handler = historyHandler.TurnsHandler()
+			activeRoutes[i].handler = historyHandler.TurnsHandler()
 		case "/api/sessions/{session_id}/history":
-			routes[i].handler = historyHandler.HistoryHandler()
+			activeRoutes[i].handler = historyHandler.HistoryHandler()
 		case "/api/search":
-			routes[i].handler = NewSearchHandler(database, authClient, configuration.Workspace, driver)
+			activeRoutes[i].handler = NewSearchHandlerWithReader(sessionReader, authClient, configuration.Workspace)
 		case sessionListPath:
-			routes[i].handler = sessionListHandler
+			activeRoutes[i].handler = sessionListHandler
 		case sessionDetailPath:
-			routes[i].handler = sessionHandler
+			activeRoutes[i].handler = sessionHandler
+		case "/api/sessions/{session_id}/ls", "/api/sessions/{session_id}/ls/{workspace_path...}":
+			activeRoutes[i].handler = workspaceRead.ListDirHandler()
+		case "/api/sessions/{session_id}/files/{file_path...}":
+			switch activeRoutes[i].methods[0] {
+			case http.MethodGet:
+				activeRoutes[i].handler = workspaceRead.ReadFileHandler()
+			case http.MethodPut:
+				activeRoutes[i].handler = workspaceWrite.WriteFileHandler()
+			case http.MethodDelete:
+				activeRoutes[i].handler = workspaceWrite.DeleteHandler()
+			}
+		case "/api/sessions/{session_id}/files/{file_path...}/rename":
+			activeRoutes[i].handler = workspaceWrite.RenameHandler()
+		case "/api/sessions/{session_id}/files/{file_path...}/copy":
+			activeRoutes[i].handler = workspaceWrite.CopyHandler()
+		case "/api/sessions/{session_id}/serve/{file_path...}":
+			activeRoutes[i].handler = workspaceRead.ServeFileHandler()
+		case "/api/sessions/{session_id}/download-dir/{workspace_path...}":
+			activeRoutes[i].handler = workspaceRead.DownloadDirHandler()
+		case "/api/sessions/{session_id}/upload", "/api/sessions/{session_id}/upload/{workspace_path...}":
+			activeRoutes[i].handler = workspaceWrite.UploadHandler()
+		case "/api/sessions/{session_id}/share-file":
+			activeRoutes[i].handler = workspaceWrite.ShareHandler()
+		case "/api/sessions/{session_id}/checkpoints":
+			// Checkpoints are derived from the server-local history log. They do
+			// not require a daemon workspace RPC, so desktop/native sessions use
+			// the same ownership check as local sessions.
+			activeRoutes[i].handler = auth.RequireOwnedSession(
+				authClient, database, http.HandlerFunc(checkpointHandler.Checkpoints),
+			)
+		case "/api/sessions/{session_id}/export":
+			activeRoutes[i].handler = daemonAwareAfterAuth(
+				http.HandlerFunc(exportHandler.export),
+				sessionReader,
+				func(next http.Handler) http.Handler {
+					return auth.RequireReadableSessionWithQueryToken(authClient, database, next)
+				},
+			)
+		case "/api/sessions/{session_id}/share":
+			activeRoutes[i].handler = exportHandler.CreateShareHandler()
+		case "/api/sessions/{session_id}/share/{token}":
+			activeRoutes[i].handler = exportHandler.RevokeShareHandler()
+		case "/api/share/{token}":
+			activeRoutes[i].handler = exportHandler.PublicShareHandler()
 		}
 	}
-	srv := &http.Server{Addr: *listen, Handler: router(fallback), ReadHeaderTimeout: 10 * time.Second}
+	goRouter := routerWithRoutesPolicy(activeRoutes, fallback, !publicSharingEnabled)
+	sessionOwnerProxy, err := newSessionOwnerProxy(database, driver)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Addr:              *listen,
+		Handler:           gatewayCORS(sessionOwnerProxy.Handler(goRouter)),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	select {
@@ -363,6 +919,67 @@ func Run(args []string) error {
 	}
 }
 
+// sessionHasSolutionIdentity mirrors SessionIndex's compatibility projection
+// used by the Python exporter: a current serialized identity wins, while a
+// legacy non-empty solution_id is still a snapshot identity after normalization.
+// Empty and JSON-null values are deliberately treated as absent.
+func sessionHasSolutionIdentity(session sessions.Session) bool {
+	identity := strings.TrimSpace(string(session.SolutionIdentity))
+	if identity != "" && identity != "null" {
+		return true
+	}
+	return session.SolutionID != nil && strings.TrimSpace(*session.SolutionID) != ""
+}
+
+// resolveSessionSkillSnapshot returns the runtime skill snapshot used by
+// session export. Local deployments keep user homes unregistered so /root can
+// remain session-local; the runtime state itself still follows the same local
+// <workspace>/users/<owner> layout as SessionManager. Blade OS deployments use
+// the authoritative resolved home instead.
+func resolveSessionSkillSnapshot(
+	ctx context.Context,
+	workspaceRoot, sessionID string,
+	session sessions.Session,
+	versionResolver *sessionVersionPathResolver,
+) (string, error) {
+	local := filepath.Join(workspaceRoot, sessionID, ".runtime", "skills")
+	if session.UserID == nil || strings.TrimSpace(*session.UserID) == "" {
+		return local, nil
+	}
+	if versionResolver == nil || !versionResolver.usesBladeOS() {
+		return filepath.Join(
+			workspaceRoot,
+			"users",
+			localUserHomeName(strings.TrimSpace(*session.UserID)),
+			".blade",
+			"runtime",
+			sessionID,
+			"skills",
+		), nil
+	}
+	userHome, ok, err := sessions.ResolveSessionUserHomeWithResolver(
+		ctx, workspaceRoot, session, versionResolver.ResolveUserID, true,
+	)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve session user home: %v", workspace.ErrUserHomeMissing, err)
+	}
+	if !ok {
+		return "", workspace.ErrUserHomeMissing
+	}
+	return filepath.Join(userHome, ".blade", "runtime", sessionID, "skills"), nil
+}
+
+func filterPublicSharingRoutes(all []route) []route {
+	active := make([]route, 0, len(all))
+	for _, candidate := range all {
+		if candidate.publicSharing {
+			continue
+		}
+		active = append(active, candidate)
+	}
+	return active
+}
+
 func fallbackTarget(raw, pythonPort string) (*httputil.ReverseProxy, string, error) {
 	defaultURL := "http://127.0.0.1:" + pythonPort
 	if raw == "" {
@@ -375,7 +992,7 @@ func fallbackTarget(raw, pythonPort string) (*httputil.ReverseProxy, string, err
 	// Authentication is exposed at the Python app root, independent of any
 	// path/query/fragment supplied for the reverse-proxy target.
 	authBase := u.Scheme + "://" + u.Host
-	return httputil.NewSingleHostReverseProxy(u), authBase, nil
+	return newCORSStrippingReverseProxy(u), authBase, nil
 }
 
 func GenerateRoutes(args []string) error {
@@ -395,7 +1012,7 @@ func GenerateRoutes(args []string) error {
 }
 
 func generateNginxLocations() error {
-	for _, route := range routes {
+	for _, route := range mergedNginxRoutes() {
 		location, err := nginxLocationForRoute(route)
 		if err != nil {
 			return err
@@ -419,15 +1036,16 @@ func generateNginxLocations() error {
 // validate the same layout that the runtime image consumes.
 func generateNginxMaps() error {
 	methodVariables := make(map[string][]string)
-	for _, candidate := range routes {
+	for _, candidate := range mergedNginxRoutes() {
 		methodVariable := nginxMethodVariable(candidate)
+		dispatchMethods := nginxDispatchMethods(candidate)
 		if previous, exists := methodVariables[methodVariable]; exists {
-			if !sameMethods(previous, candidate.methods) {
+			if !sameMethods(previous, dispatchMethods) {
 				return fmt.Errorf("nginx method variable collision for route %q", candidate.path)
 			}
 			continue
 		}
-		methodVariables[methodVariable] = append([]string(nil), candidate.methods...)
+		methodVariables[methodVariable] = dispatchMethods
 	}
 	variables := make([]string, 0, len(methodVariables))
 	for variable := range methodVariables {
@@ -458,7 +1076,7 @@ func generateNginxMaps() error {
 		}
 	}
 
-	for _, candidate := range routes {
+	for _, candidate := range mergedNginxRoutes() {
 		if !candidate.queryFallback {
 			continue
 		}
@@ -506,6 +1124,47 @@ func generateNginxMaps() error {
 	return nil
 }
 
+func mergedNginxRoutes() []route {
+	merged := make([]route, 0, len(routes))
+	indexes := make(map[string]int, len(routes))
+	for _, candidate := range routes {
+		index, ok := indexes[candidate.path]
+		if !ok {
+			indexes[candidate.path] = len(merged)
+			c := candidate
+			c.methods = append([]string(nil), candidate.methods...)
+			c.nginxMethods = append([]string(nil), candidate.nginxMethods...)
+			merged = append(merged, c)
+			continue
+		}
+		for _, method := range candidate.methods {
+			seen := false
+			for _, existing := range merged[index].methods {
+				if existing == method {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				merged[index].methods = append(merged[index].methods, method)
+			}
+		}
+		for _, method := range candidate.nginxMethods {
+			seen := false
+			for _, existing := range merged[index].nginxMethods {
+				if existing == method {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				merged[index].nginxMethods = append(merged[index].nginxMethods, method)
+			}
+		}
+	}
+	return merged
+}
+
 func routeVariableName(candidate route) string {
 	name := strings.TrimSpace(candidate.name)
 	if name == "" {
@@ -531,7 +1190,7 @@ func sameMethods(left, right []string) bool {
 }
 
 func nginxMethodVariable(candidate route) string {
-	methods := append([]string(nil), candidate.methods...)
+	methods := nginxDispatchMethods(candidate)
 	sort.Strings(methods)
 	parts := make([]string, 0, len(methods))
 	for _, method := range methods {
@@ -547,6 +1206,13 @@ func nginxMethodVariable(candidate route) string {
 	// Keep generated variable names below nginx's default variables_hash
 	// bucket size.  Routes sharing a method set intentionally share a map.
 	return "$ba_" + strings.Join(parts, "_")
+}
+
+func nginxDispatchMethods(candidate route) []string {
+	if len(candidate.nginxMethods) > 0 {
+		return append([]string(nil), candidate.nginxMethods...)
+	}
+	return append([]string(nil), candidate.methods...)
 }
 
 func nginxUpstreamVariable(candidate route) string {
@@ -573,7 +1239,19 @@ func nginxLocationForRoute(candidate route) (string, error) {
 		}
 		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
 			name := strings.TrimSuffix(strings.TrimPrefix(part, "{"), "}")
-			if name == "" || strings.ContainsAny(name, "{}") {
+			if strings.HasSuffix(name, "...") {
+				name = strings.TrimSuffix(name, "...")
+				if name == "" || strings.ContainsAny(name, "{}") {
+					return "", fmt.Errorf("invalid route parameter %q", part)
+				}
+				// Starlette's `path` converter is `.*`: an empty value is
+				// meaningful for `/files/`, `/serve/`, and `/download-dir/`.
+				// The slash before the converter remains mandatory, so the
+				// no-slash spelling still falls through to Python's 307.
+				b.WriteString(".*")
+				continue
+			}
+			if name == "" || strings.ContainsAny(name, "{}.") {
 				return "", fmt.Errorf("invalid route parameter %q", part)
 			}
 			if exclusions := candidate.excludedValues[name]; len(exclusions) > 0 {
@@ -603,7 +1281,14 @@ func nginxLocationForRoute(candidate route) (string, error) {
 		b.WriteString(regexp.QuoteMeta(part))
 	}
 	// Match FastAPI's redirect-slashes behavior in the outer nginx layer too;
-	// the Go handler receives the slash form and emits the canonical 307.
-	b.WriteString("/?$")
+	// the Go handler receives the slash form and emits the canonical 307. Action
+	// routes with a non-final path converter (files/{path...}/rename and /copy)
+	// deliberately accept the slash spelling here as well. Their nginxMethods
+	// sends the generic file methods to Go, where method-aware dispatch keeps
+	// GET/PUT/DELETE on the generic route while POST is redirected by the action
+	// route. Without this optional slash, a POST /rename/ is caught by the
+	// generic files location and falls through to Python instead of redirecting.
+	b.WriteString("/?")
+	b.WriteByte('$')
 	return b.String(), nil
 }

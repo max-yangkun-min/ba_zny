@@ -26,11 +26,26 @@ const (
 )
 
 type Reader struct {
-	db     *sql.DB
-	driver Driver
+	db                     *sql.DB
+	driver                 Driver
+	userIDResolver         UserIDResolver
+	userHomeProductionOnly bool
 }
 
 func NewReader(db *sql.DB, driver Driver) *Reader { return &Reader{db: db, driver: driver} }
+
+// SetUserIDResolver installs the server-owned OAuth-subject to storage-ID
+// mapping used by workspace indexing.  Keeping the callback on the reader
+// makes every search entry point use the same mapping as file handlers without
+// coupling the sessions package to Blade OS or HTTP configuration. When
+// productionOnly is true, an unavailable mapped mount is never replaced by a
+// local workspace fallback.
+func (r *Reader) SetUserIDResolver(resolver UserIDResolver, productionOnly bool) {
+	if r != nil {
+		r.userIDResolver = resolver
+		r.userHomeProductionOnly = productionOnly
+	}
+}
 func (r *Reader) bind(i int) string {
 	if r.driver == PostgreSQL {
 		return fmt.Sprintf("$%d", i)

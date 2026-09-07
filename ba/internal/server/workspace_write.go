@@ -24,10 +24,11 @@ import (
 // WorkspaceWriteHandlers contains the six mutating workspace endpoints from
 // sessions_files.py. Routes are intentionally left to the cut-over issue.
 type WorkspaceWriteHandlers struct {
-	Resolver      workspace.Resolver
-	Auth          *auth.Client
-	Database      *sql.DB
-	DaemonSession func(context.Context, string, string) (DaemonFileDelegate, bool, error)
+	Resolver              workspace.Resolver
+	Auth                  *auth.Client
+	Database              *sql.DB
+	CheckWorkspaceVersion WorkspaceVersionChecker
+	DaemonSession         func(context.Context, string, string) (DaemonFileDelegate, bool, error)
 }
 
 // uploadPart is a streamed multipart file.  Unlike multipart.FileHeader, it
@@ -352,6 +353,7 @@ func NewWorkspaceWriteHandlers(options WorkspaceFileOptions) *WorkspaceWriteHand
 	resolver := workspace.NewResolver(options.Root)
 	resolver.SessionWorkspace = options.SessionWorkspace
 	resolver.TrustedSessionWorkspace = options.TrustedSessionWorkspace
+	resolver.OwnedTrustedSessionWorkspace = options.OwnedTrustedSessionWorkspace
 	resolver.UserHome = options.UserHome
 	resolver.TrustedUserHome = options.TrustedUserHome
 	resolver.SyncResourceIndex = options.SyncResourceIndex
@@ -361,9 +363,11 @@ func NewWorkspaceWriteHandlers(options WorkspaceFileOptions) *WorkspaceWriteHand
 		return ownerOK && userOK && owner == userID
 	}
 	return &WorkspaceWriteHandlers{
-		Resolver: resolver,
-		Auth:     options.Auth, Database: options.Database,
-		DaemonSession: options.DaemonSession,
+		Resolver:              resolver,
+		Auth:                  options.Auth,
+		Database:              options.Database,
+		CheckWorkspaceVersion: options.CheckWorkspaceVersion,
+		DaemonSession:         options.DaemonSession,
 	}
 }
 
@@ -388,6 +392,7 @@ func (h *WorkspaceWriteHandlers) protect(next http.Handler, queryToken bool) htt
 			writeWorkspaceError(w, ErrAuthDependenciesUnavailable, false)
 		})
 	}
+	next = workspaceVersionGuard(h.CheckWorkspaceVersion, next)
 	if queryToken {
 		return auth.RequireOwnedSessionWithQueryToken(h.Auth, h.Database, next)
 	}

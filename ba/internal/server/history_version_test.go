@@ -73,6 +73,9 @@ func TestFileHistoryLoaderRejectsNewerOwnerRuntimeVersion(t *testing.T) {
 	workspace := t.TempDir()
 	sessionID := "session-1"
 	historyDir := filepath.Join(workspace, sessionID, ".blade", "history")
+	if err := os.MkdirAll(filepath.Join(workspace, sessionID, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(historyDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

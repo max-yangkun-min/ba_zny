@@ -60,6 +60,10 @@ type sessionVersionPathResolver struct {
 	resolvedIDs map[string]string
 }
 
+func (r *sessionVersionPathResolver) usesBladeOS() bool {
+	return r != nil && r.osBaseURL != nil
+}
+
 func newSessionVersionPathResolver(reader sessionOwnerReader, workspace string) (*sessionVersionPathResolver, error) {
 	return newSessionVersionPathResolverWithOptions(reader, workspace, sessionVersionResolverOptions{
 		UserFilesRoot:  defaultUserFilesRoot,
@@ -129,22 +133,48 @@ func (r *sessionVersionPathResolver) Resolve(ctx context.Context, sessionID stri
 		// Ownerless sessions use FileHistoryLoader's session-local probes.
 		return "", nil
 	}
-	ownerID := *session.UserID
-	userHome := filepath.Join(r.workspace, "users", localUserHomeName(ownerID))
+	ownerID := strings.TrimSpace(*session.UserID)
+	if ownerID == "" {
+		return "", nil
+	}
+	osID, err := r.ResolveUserID(ctx, ownerID)
+	if err != nil {
+		// Once Blade OS is configured, silently using the local UUID path
+		// could miss the authoritative version file. Fail closed instead.
+		return "", err
+	}
+	userHome := filepath.Join(r.workspace, "users", localUserHomeName(osID))
 	if r.osBaseURL != nil {
-		osID, ok := r.cachedOSUserID(ownerID)
-		if !ok {
-			osID, err = r.resolveOSUserID(ctx, ownerID)
-			if err != nil {
-				// Once Blade OS is configured, silently using the local UUID path
-				// could miss the authoritative version file. Fail closed instead.
-				return "", err
-			}
-			r.cacheOSUserID(ownerID, osID)
-		}
 		userHome = filepath.Join(r.userFilesRoot, osID)
 	}
 	return filepath.Join(userHome, ".blade", "runtime", sessionID, "version"), nil
+}
+
+// ResolveUserID maps the authenticated OAuth/Casdoor subject to the numeric
+// user id used by Blade OS's persistent files mount.  Local development has no
+// Blade OS endpoint and deliberately keeps the historical sanitized workspace
+// mapping.  Production callers that resolve a /root workspace or a user home
+// must use this method rather than joining the authentication id directly.
+func (r *sessionVersionPathResolver) ResolveUserID(ctx context.Context, ownerID string) (string, error) {
+	if r == nil {
+		return "", errors.New("session user resolver is unavailable")
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return "", errors.New("session owner is empty")
+	}
+	if r.osBaseURL == nil {
+		return ownerID, nil
+	}
+	if osID, ok := r.cachedOSUserID(ownerID); ok {
+		return osID, nil
+	}
+	osID, err := r.resolveOSUserID(ctx, ownerID)
+	if err != nil {
+		return "", err
+	}
+	r.cacheOSUserID(ownerID, osID)
+	return osID, nil
 }
 
 func localUserHomeName(userID string) string {

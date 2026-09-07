@@ -23,6 +23,37 @@ def _make_app(tmp_path: Path, monkeypatch) -> TestClient:
     return TestClient(app)
 
 
+def test_go_migrated_routes_remain_in_openapi(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("BLADE_PUBLIC_SHARING", "true")
+
+    with _make_app(tmp_path, monkeypatch) as client:
+        paths = client.get("/openapi.json").json()["paths"]
+
+    expected = {
+        ("/api/sessions/{session_id}/ls", "get"),
+        ("/api/sessions/{session_id}/ls/", "get"),
+        ("/api/sessions/{session_id}/ls/{workspace_path}", "get"),
+        ("/api/sessions/{session_id}/upload", "post"),
+        ("/api/sessions/{session_id}/upload/", "post"),
+        ("/api/sessions/{session_id}/upload/{workspace_path}", "post"),
+        ("/api/sessions/{session_id}/files/{file_path}", "get"),
+        ("/api/sessions/{session_id}/files/{file_path}", "put"),
+        ("/api/sessions/{session_id}/files/{file_path}", "delete"),
+        ("/api/sessions/{session_id}/files/{file_path}/rename", "post"),
+        ("/api/sessions/{session_id}/files/{file_path}/copy", "post"),
+        ("/api/sessions/{session_id}/serve/{file_path}", "get"),
+        ("/api/sessions/{session_id}/share-file", "post"),
+        ("/api/sessions/{session_id}/download-dir/{workspace_path}", "get"),
+        ("/api/sessions/{session_id}/export", "get"),
+        ("/api/sessions/{session_id}/checkpoints", "get"),
+        ("/api/sessions/{session_id}/share", "post"),
+        ("/api/sessions/{session_id}/share/{token}", "delete"),
+        ("/api/share/{token}", "get"),
+    }
+    assert {(path, method) for path, item in paths.items() for method in item} >= expected
+
+
 def test_frontend_config_crud_persists(tmp_path: Path, monkeypatch) -> None:
     config_dir = tmp_path / "frontend-config"
     monkeypatch.setenv("FRONTEND_CONFIG_DIR", str(config_dir))

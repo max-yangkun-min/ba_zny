@@ -1,6 +1,8 @@
 package sessions
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,6 +59,103 @@ func TestResolveSessionWorkspaceDoesNotDiscoverAnotherHomeForNumericOwner(t *tes
 	}
 }
 
+func TestResolveSessionOwnerMapsNumericOAuthIDBeforeProductionPaths(t *testing.T) {
+	workspace := t.TempDir()
+	production := filepath.Join(t.TempDir(), "users")
+	wrong := filepath.Join(production, "123", searchAgentWorkspaceDir, "s1")
+	want := filepath.Join(production, "42", searchAgentWorkspaceDir, "s1")
+	if err := os.MkdirAll(wrong, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(want, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	owner := "123"
+	session := searchSession("s1", owner, "/root/智能助手工作空间/s1")
+	resolved, err := ResolveSessionOwner(context.Background(), session, func(_ context.Context, got string) (string, error) {
+		if got != owner {
+			t.Fatalf("resolver owner=%q want=%q", got, owner)
+		}
+		return "42", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, ok := resolveSessionWorkspaceWithProductionRoot(workspace, resolved, production)
+	if !ok || root != want {
+		t.Fatalf("resolved=%q ok=%v want=%q", root, ok, want)
+	}
+	home, ok := resolveSessionUserHomeWithProductionRoot(workspace, resolved, production)
+	if !ok || home != filepath.Join(production, "42") {
+		t.Fatalf("home=%q ok=%v want=%q", home, ok, filepath.Join(production, "42"))
+	}
+}
+
+func TestStrictProductionWorkspaceDoesNotFallbackToLocalHome(t *testing.T) {
+	workspace := t.TempDir()
+	production := filepath.Join(t.TempDir(), "users")
+	local := filepath.Join(workspace, searchLocalUsersDirectory, "42", searchAgentWorkspaceDir, "s1")
+	if err := os.MkdirAll(local, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	owner := "42"
+	session := searchSession("s1", owner, "/root/智能助手工作空间/s1")
+	if resolved, ok := resolveSessionWorkspaceWithProductionRootMode(workspace, session, production, true); ok || resolved != "" {
+		t.Fatalf("strict resolver fell back to local home: %q ok=%v", resolved, ok)
+	}
+	_, ok, err := ResolveSessionUserHomeWithResolver(context.Background(), workspace, session, func(context.Context, string) (string, error) {
+		return "", errors.New("Blade OS unavailable")
+	}, true)
+	if err == nil || ok {
+		t.Fatalf("mapping failure was not fail-closed: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestResolverAwareLocalModeLeavesPersistentHomeUnregistered(t *testing.T) {
+	workspace := t.TempDir()
+	owner := "123"
+	session := searchSession("s1", owner, "/root/智能助手工作空间/s1")
+	local := filepath.Join(workspace, searchLocalUsersDirectory, owner, searchAgentWorkspaceDir, "s1")
+	if err := os.MkdirAll(local, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	resolver := func(context.Context, string) (string, error) {
+		called = true
+		return owner, nil
+	}
+	got, ok, err := ResolveSessionWorkspaceWithResolver(
+		context.Background(), workspace, session, resolver, false,
+	)
+	if err != nil || !ok || got != local {
+		t.Fatalf("workspace=%q ok=%v err=%v want %q", got, ok, err, local)
+	}
+	called = false
+	home, ok, err := ResolveSessionUserHomeWithResolver(
+		context.Background(), workspace, session, resolver, false,
+	)
+	if err != nil || ok || home != "" {
+		t.Fatalf("home=%q ok=%v err=%v; local mode must keep .root fallback", home, ok, err)
+	}
+	if called {
+		t.Fatal("local user-home lookup must not invoke the authoritative resolver")
+	}
+}
+
+func TestResolverAwareProductionModeKeepsOwnerlessSessionLocal(t *testing.T) {
+	workspace := t.TempDir()
+	session := searchSession("s1", "", "")
+	if _, ok, err := ResolveSessionUserHomeWithResolver(
+		context.Background(), workspace, session,
+		func(context.Context, string) (string, error) {
+			t.Fatal("ownerless session must not invoke the owner resolver")
+			return "", nil
+		}, true,
+	); err != nil || ok {
+		t.Fatalf("ownerless home=%v ok=%v; want local fallback", err, ok)
+	}
+}
+
 func TestResolveSessionWorkspaceUsesSanitizedLocalUserHome(t *testing.T) {
 	workspace := t.TempDir()
 	userID := "alice@example.com"
@@ -67,7 +166,7 @@ func TestResolveSessionWorkspaceUsesSanitizedLocalUserHome(t *testing.T) {
 	// A local deployment may still persist the container-visible path even
 	// though no /opt/box files mount exists.
 	session := searchSession("s1", userID, "/root/智能助手工作空间/s1")
-	resolved, ok := resolveSessionWorkspaceWithProductionRoot(workspace, session, filepath.Join(t.TempDir(), "missing"))
+	resolved, ok := ResolveSessionWorkspace(workspace, session)
 	if !ok || resolved != root {
 		t.Fatalf("resolved=%q ok=%v want=%q", resolved, ok, root)
 	}
@@ -83,6 +182,34 @@ func TestResolveSessionWorkspaceAcceptsExistingHostPath(t *testing.T) {
 	resolved, ok := resolveSessionWorkspaceWithProductionRoot(workspace, session, filepath.Join(t.TempDir(), "missing"))
 	if !ok || resolved != hostRoot {
 		t.Fatalf("resolved=%q ok=%v want=%q", resolved, ok, hostRoot)
+	}
+	linkedRoot := filepath.Join(t.TempDir(), "linked-workspace")
+	if err := os.Mkdir(linkedRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "workspace-link")
+	if err := os.Symlink(linkedRoot, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	session.WorkspacePath = &link
+	resolved, ok = resolveSessionWorkspaceWithProductionRoot(workspace, session, filepath.Join(t.TempDir(), "missing"))
+	if !ok || resolved != link {
+		t.Fatalf("symlink workspace resolved=%q ok=%v want=%q", resolved, ok, link)
+	}
+}
+
+func TestResolveSessionWorkspaceTreatsEmptyPersistedPathAsDefault(t *testing.T) {
+	workspace := t.TempDir()
+	userID := "alice@example.com"
+	root := filepath.Join(workspace, "users", "alice-example.com", searchAgentWorkspaceDir, "s1")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	empty := "  "
+	session := Session{ID: "s1", UserID: &userID, WorkspacePath: &empty}
+	resolved, ok := resolveSessionWorkspaceWithProductionRoot(workspace, session, filepath.Join(t.TempDir(), "missing"))
+	if !ok || resolved != root {
+		t.Fatalf("resolved=%q ok=%v want=%q", resolved, ok, root)
 	}
 }
 

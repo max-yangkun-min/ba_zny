@@ -322,8 +322,8 @@ func openIndependentPinnedDirectory(file *os.File, name string) (*os.File, error
 
 // pinSessionLocalRoot maps a shared viewer's /root namespace to the
 // session-local `.root` directory used by Python. The child is opened relative
-// to the already-pinned workspace descriptor; it is never selected by joining
-// a mutable workspace pathname and following it.
+// to the already-pinned workspace descriptor; a missing child is created
+// through that descriptor rather than by following a mutable pathname.
 func pinSessionLocalRoot(parent *PinnedRoot) (*PinnedRoot, error) {
 	if parent == nil || parent.path == "" {
 		return nil, ErrSessionMissing
@@ -334,12 +334,18 @@ func pinSessionLocalRoot(parent *PinnedRoot) (*PinnedRoot, error) {
 	}
 	if err := rejectSymlinkAt(int(parent.file.Fd()), ".root"); err != nil {
 		if errors.Is(err, unix.ENOENT) {
-			return &PinnedRoot{path: path, source: path}, nil
-		}
-		if errors.Is(err, ErrSymlink) {
+			// The local fallback is part of the already-pinned session workspace,
+			// so it may be materialized through the parent descriptor. Do not
+			// reopen the mutable workspace pathname: secureEnsureDirectory uses
+			// mkdirat/O_NOFOLLOW and rejects a concurrent symlink replacement.
+			if ensureErr := secureEnsureDirectory(parent.path, path, parent); ensureErr != nil {
+				return nil, ensureErr
+			}
+		} else if errors.Is(err, ErrSymlink) {
 			return nil, ErrSymlink
+		} else {
+			return nil, mapPinnedWalkError(err)
 		}
-		return nil, mapPinnedWalkError(err)
 	}
 	fd, err := unix.Openat(int(parent.file.Fd()), ".root",
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)

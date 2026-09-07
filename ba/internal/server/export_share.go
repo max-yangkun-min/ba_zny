@@ -23,6 +23,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 )
 
 const (
@@ -37,6 +38,11 @@ const (
 // implementation; #2226 wires it to HistoryHandler.
 type SharedTurns func(context.Context, string) (any, error)
 
+// WorkspaceVersionChecker rejects history written by a newer server before a
+// metadata-only share is serialized.  It is optional for small fixture
+// handlers; production wiring supplies the same checker as history routes.
+type WorkspaceVersionChecker func(context.Context, string) error
+
 type ExportSource struct {
 	Workspace, Metadata, SkillSnapshot string
 	RequireSkillSnapshot               bool
@@ -44,12 +50,19 @@ type ExportSource struct {
 
 type ExportSourceResolver func(context.Context, string) (ExportSource, error)
 
+// errExportProjectLookupUnavailable distinguishes an Agent Board metadata
+// lookup failure from client-side export input errors.  The latter are 400s;
+// a database failure must remain a server error instead of being exposed as a
+// malformed request.
+var errExportProjectLookupUnavailable = errors.New("project session metadata lookup unavailable")
+
 type ExportShareOptions struct {
-	Database        *sql.DB
-	Auth            *auth.Client
-	Reader          *sessions.Reader
-	ResolveSource   ExportSourceResolver
-	LoadSharedTurns SharedTurns
+	Database              *sql.DB
+	Auth                  *auth.Client
+	Reader                *sessions.Reader
+	ResolveSource         ExportSourceResolver
+	LoadSharedTurns       SharedTurns
+	CheckWorkspaceVersion WorkspaceVersionChecker
 }
 
 type ExportShareHandler struct{ options ExportShareOptions }
@@ -64,13 +77,22 @@ func (h *ExportShareHandler) ExportHandler() http.Handler {
 			writeExportError(w, 500, "export auth is not configured")
 		})
 	}
-	return auth.RequireReadableSessionWithQueryToken(h.options.Auth, h.options.Database, http.HandlerFunc(h.export))
+	return daemonAwareAfterAuth(
+		http.HandlerFunc(h.export),
+		h.options.Reader,
+		func(next http.Handler) http.Handler {
+			return auth.RequireReadableSessionWithQueryToken(h.options.Auth, h.options.Database, next)
+		},
+	)
 }
 
 func (h *ExportShareHandler) CreateShareHandler() http.Handler {
 	if h == nil || h.options.Auth == nil || h.options.Database == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeExportError(w, 500, "share auth is not configured") })
 	}
+	// Creating a share only writes the server-local session_shares row. It does
+	// not need a daemon workspace delegate, so desktop-backed sessions keep the
+	// same metadata-only capability as local sessions.
 	return auth.RequireOwnedSession(h.options.Auth, h.options.Database, http.HandlerFunc(h.createShare))
 }
 
@@ -82,6 +104,8 @@ func (h *ExportShareHandler) RevokeShareHandler() http.Handler {
 	if h == nil || h.options.Auth == nil || h.options.Database == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeExportError(w, 500, "share auth is not configured") })
 	}
+	// Revocation is likewise scoped to the authenticated session and the local
+	// metadata table; it does not inspect or mutate a daemon workspace.
 	return auth.RequireOwnedSession(h.options.Auth, h.options.Database, http.HandlerFunc(h.revokeShare))
 }
 
@@ -184,9 +208,15 @@ func (h *ExportShareHandler) publicShare(w http.ResponseWriter, r *http.Request)
 		writeExportError(w, 410, "Share link expired")
 		return
 	}
+	if checker := h.options.CheckWorkspaceVersion; checker != nil {
+		if err := checker(r.Context(), share.SessionID); err != nil {
+			historyError(w, err)
+			return
+		}
+	}
 	value, err := h.options.LoadSharedTurns(r.Context(), share.SessionID)
 	if err != nil {
-		writeExportError(w, 500, "failed to read session history")
+		historyError(w, err)
 		return
 	}
 	writeExportJSON(w, 200, value)
@@ -230,8 +260,18 @@ func (h *ExportShareHandler) export(w http.ResponseWriter, r *http.Request) {
 	}
 	source, err := h.options.ResolveSource(r.Context(), id)
 	if err != nil {
-		writeExportError(w, 400, err.Error())
+		writeExportSourceError(w, err)
 		return
+	}
+	// Project exports promise an immutable Solution/runtime snapshot. Validate
+	// the complete tree before writing ZIP headers; otherwise a missing manifest
+	// or required SKILL.md would produce a successful-looking archive that the
+	// import path cannot restore.
+	if source.RequireSkillSnapshot {
+		if err := validateExportSolutionSnapshot(source, *session); err != nil {
+			writeExportError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	files, err := collectExportFiles(id, source)
 	if err != nil {
@@ -491,6 +531,23 @@ func writeExportJSON(w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }
+
+func writeExportSourceError(w http.ResponseWriter, err error) {
+	// ResolveSource crosses the storage/runtime boundary. Preserve the same
+	// retryable/not-found statuses as the workspace handlers instead of turning
+	// a temporary Blade OS or database outage into a client-side 400.
+	switch {
+	case errors.Is(err, workspace.ErrUserHomeMissing),
+		errors.Is(err, ErrDaemonLookupUnavailable),
+		errors.Is(err, workspace.ErrSessionMissing):
+		writeWorkspaceError(w, err, false)
+	case errors.Is(err, errExportProjectLookupUnavailable):
+		writeExportError(w, http.StatusInternalServerError, "session project metadata is unavailable")
+	default:
+		writeExportError(w, http.StatusBadRequest, err.Error())
+	}
+}
+
 func writeExportError(w http.ResponseWriter, status int, detail string) {
 	writeExportJSON(w, status, map[string]string{"detail": detail})
 }

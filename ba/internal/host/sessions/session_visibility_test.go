@@ -118,6 +118,30 @@ func TestProjectWorkspacePrefersSessionRunOverReplacementTaskRun(t *testing.T) {
 	}
 }
 
+func TestWorkspaceLookupsExposeExecutionAndProjectRootsSeparately(t *testing.T) {
+	db := visibilityDB(t, `
+		CREATE TABLE agent_board_project (id INTEGER PRIMARY KEY, workspace_path TEXT);
+		CREATE TABLE agent_board_session (project_id INTEGER, session_id TEXT);
+		CREATE TABLE agent_board_task (id INTEGER PRIMARY KEY, session_id TEXT, execution_json TEXT);
+		CREATE TABLE agent_board_task_run (
+			id INTEGER PRIMARY KEY, task_id INTEGER, generation INTEGER,
+			session_id TEXT, execution_json TEXT
+		);
+		INSERT INTO agent_board_project VALUES (7, '/projects/7');
+		INSERT INTO agent_board_session VALUES (7, 's1');
+		INSERT INTO agent_board_task VALUES (9, 's1', '{"workspace_path":"/workspaces/current"}');
+	`)
+	r := NewReader(db, SQLite)
+	execution, err := r.ExecutionWorkspace(context.Background(), "s1")
+	if err != nil || execution != "/workspaces/current" {
+		t.Fatalf("execution=%q err=%v", execution, err)
+	}
+	project, err := r.ProjectRootWorkspace(context.Background(), "s1")
+	if err != nil || project != "/projects/7" {
+		t.Fatalf("project=%q err=%v", project, err)
+	}
+}
+
 func TestReadableAllowsProjectOwnerWithoutMemberBackfill(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()

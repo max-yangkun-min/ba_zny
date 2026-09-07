@@ -291,7 +291,7 @@ func (r *Reader) searchSessionAllowed(ctx context.Context, sessionID string) (bo
 		}
 		// sandbox sessions still need the service-route ownership check below.
 	}
-	if !errors.Is(err, sql.ErrNoRows) && !isMissingSearchTable(err) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) && !isMissingSearchTable(err) {
 		return false, err
 	}
 	// In direct multi-instance mode only the service owning a session may read
@@ -570,9 +570,42 @@ func (r *Reader) fileIndexing(ctx context.Context, workspace, userID string) (bo
 		if err != nil || session == nil {
 			continue
 		}
-		if root, ok := resolveSessionWorkspace(workspace, *session); ok {
-			info, statErr := os.Lstat(root)
-			if statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		resolvedSession := *session
+		if r.userIDResolver != nil && sessionWorkspaceUsesUserHome(session.WorkspacePath) {
+			var resolveErr error
+			resolvedSession, resolveErr = ResolveSessionOwner(ctx, *session, r.userIDResolver)
+			if resolveErr != nil {
+				// Search status is a best-effort projection.  Python's
+				// indexing_for_user keeps the endpoint available and reports
+				// indexing=true when its durable marker cannot be inspected.  A
+				// transient Blade OS identity lookup has the same meaning: keep the
+				// already indexed conversation/file rows visible, but never claim
+				// that the file projection is complete.
+				return true, nil
+			}
+		}
+		if r.userHomeProductionOnly && sessionWorkspaceUsesUserHome(resolvedSession.WorkspacePath) {
+			// A successful identity lookup is not enough: the authoritative
+			// mount may still be absent or unsafe. Keep the status conservative
+			// until the home becomes available instead of treating stale rows as
+			// fully indexed.
+			if _, ok := resolveSessionUserHomeAtProductionRoot(resolvedSession, searchUserFilesRoot); !ok {
+				return true, nil
+			}
+		}
+		productionRoot := ""
+		if r.userHomeProductionOnly {
+			productionRoot = searchUserFilesRoot
+		}
+		if root, ok := resolveSessionWorkspaceWithProductionRootMode(
+			workspace, resolvedSession, productionRoot, r.userHomeProductionOnly,
+		); ok {
+			// The configured workspace root is authoritative and may be a
+			// trusted symlink (the file handlers pin the same root). Follow
+			// that root here; descendant symlinks are not inspected by this
+			// status-only probe.
+			info, statErr := os.Stat(root)
+			if statErr == nil && info.IsDir() {
 				if !searchStartupStateStillReady(workspace, startupGeneration) {
 					return true, nil
 				}

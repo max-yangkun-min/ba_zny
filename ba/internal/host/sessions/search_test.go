@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -69,6 +70,31 @@ func TestSearchWorksWithSingleSQLiteConnection(t *testing.T) {
 	}
 }
 
+func TestSearchAllowsSandboxRuntimeSessions(t *testing.T) {
+	db := fixture(t)
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE agent_board_session (session_id TEXT PRIMARY KEY);
+		CREATE TABLE session_runtime (session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL);
+		CREATE TABLE session_search_documents (
+			session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, body TEXT NOT NULL,
+			history_signature TEXT NOT NULL, indexed_at TEXT NOT NULL
+		);
+		INSERT INTO session_runtime VALUES ('s1', 'sandbox');
+		INSERT INTO session_search_documents VALUES
+			('s1', 'u1', 'sandbox body', 'missing', '2026-01-01T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	result, err := NewReader(db, SQLite).Search(context.Background(), t.TempDir(), "u1", "one", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Items) != 1 || result.Items[0].Session.ID != "s1" {
+		t.Fatalf("sandbox session was filtered: %+v", result)
+	}
+}
+
 func TestSearchPendingFileMarkerReportsIndexing(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()
@@ -104,6 +130,35 @@ func TestSearchPendingFileMarkerReportsIndexing(t *testing.T) {
 	}
 }
 
+func TestFileIndexingFollowsConfiguredWorkspaceSymlink(t *testing.T) {
+	db := fixture(t)
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE session_search_file_indexes (session_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,indexed_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	writeSearchStartupStateForTest(t, workspace, searchStartupReady, "generation-1")
+	target := filepath.Join(t.TempDir(), "configured-target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configured := filepath.Join(t.TempDir(), "configured-link")
+	if err := os.Symlink(target, configured); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE sessions SET workspace_path=? WHERE id='s1'; INSERT INTO session_search_file_indexes VALUES ('s1','u1','')`, configured); err != nil {
+		t.Fatal(err)
+	}
+	reader := NewReader(db, SQLite)
+	indexing, err := reader.fileIndexing(context.Background(), workspace, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !indexing {
+		t.Fatal("configured workspace symlink should be treated as an existing directory")
+	}
+}
+
 func TestSearchPendingFileMarkerSurvivesMissingWorkspace(t *testing.T) {
 	db := fixture(t)
 	defer db.Close()
@@ -123,5 +178,38 @@ func TestSearchPendingFileMarkerSurvivesMissingWorkspace(t *testing.T) {
 	}
 	if !result.Indexing {
 		t.Fatalf("pending marker must remain incomplete when workspace is missing: %+v", result)
+	}
+}
+
+func TestSearchKeepsResultsWhenOwnerMappingIsTemporarilyUnavailable(t *testing.T) {
+	db := fixture(t)
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE session_search_documents (
+			session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, body TEXT NOT NULL,
+			history_signature TEXT NOT NULL, indexed_at TEXT NOT NULL
+		);
+		CREATE TABLE session_search_file_indexes (
+			session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, indexed_at TEXT NOT NULL
+		);
+		UPDATE sessions SET workspace_path='/root/智能助手工作空间/s1' WHERE id='s1';
+		INSERT INTO session_search_documents VALUES
+			('s1','u1','', 'missing', '2026-01-01T00:00:00Z');
+		INSERT INTO session_search_file_indexes VALUES ('s1','u1','');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeSearchStartupStateForTest(t, root, "ready", "generation-1")
+	reader := NewReader(db, SQLite)
+	reader.SetUserIDResolver(func(context.Context, string) (string, error) {
+		return "", errors.New("Blade OS unavailable")
+	}, true)
+	result, err := reader.Search(context.Background(), root, "u1", "one", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Items) != 1 || !result.Indexing {
+		t.Fatalf("search should keep indexed results and report indexing: %+v", result)
 	}
 }

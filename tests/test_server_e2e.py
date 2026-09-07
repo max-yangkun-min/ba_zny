@@ -544,17 +544,15 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
             assert bash_tool["tool_name"] == "Bash"
             assert bash_tool["status"] == "done"
 
-            async with httpx.AsyncClient(
-                base_url=base_url,
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=10,
-                trust_env=False,
-            ) as client:
-                write_response = await client.put(
-                    f"/api/sessions/{session_id}/files/note.txt",
-                    json={"content": "hello from file"},
-                )
-                write_response.raise_for_status()
+            # This fixture deliberately runs the Python uvicorn app directly;
+            # the workspace file routes are owned by the Go gateway after the
+            # stage-1 cut-over and are exercised by the Go/box e2e suite.
+            # Seed the file in the fixture workspace instead of asserting a
+            # route that this Python-only process no longer mounts.
+            session_workspace = tmp_path / "workspace" / session_id / "workspace"
+            session_workspace.joinpath("note.txt").write_text(
+                "hello from file", encoding="utf-8"
+            )
 
             await sio.emit("chat:send", {"session_id": session_id, "message": "read the note"})
             read_end = await collector.wait_for(

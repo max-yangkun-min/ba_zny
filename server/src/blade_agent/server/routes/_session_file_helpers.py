@@ -13,8 +13,6 @@ from blade_agent.host.container_paths import AGENT_WORKSPACE_DIR_NAME
 
 FILENAME_SUFFIX_PATTERN = re.compile(r"^(?P<base>.+?)_(?P<index>\d+)$")
 MAX_PATH_SUFFIX_ATTEMPTS = 10_000
-HIDDEN_WORKSPACE_DIR_NAMES = {"__pycache__"}
-HIDDEN_WORKSPACE_FILE_SUFFIXES = {".pyc", ".pyo"}
 
 
 def _path_exists(path: Path) -> bool:
@@ -84,16 +82,6 @@ def _deduplicate_filename(target_dir: Path, filename: str) -> Path:
     return _find_available_path(
         lambda index: target_dir / f"{base}_{index}{suffix}",
         start_index=next_index,
-    )
-
-
-def _build_copy_path(source: Path) -> Path:
-    stem, suffix = _split_filename(source.name)
-    return _find_available_path(
-        lambda index: source.with_name(
-            f"{stem}_copy{'' if index == 1 else f'_{index}'}{suffix}"
-        ),
-        start_index=1,
     )
 
 
@@ -185,24 +173,3 @@ def _to_sandbox_path(
 
 def _posix_is_within(path: PurePosixPath, root: PurePosixPath) -> bool:
     return path == root or root in path.parents
-
-
-def _validate_new_name(new_name: str) -> str:
-    normalized = new_name.strip()
-    if (
-        not normalized
-        or normalized in {".", ".."}
-        or "/" in normalized
-        or "\\" in normalized
-        or ".." in normalized
-    ):
-        raise HTTPException(400, "Invalid new name")
-    return normalized
-
-
-def _should_hide_workspace_entry(path: Path) -> bool:
-    if path.name.startswith("."):
-        return True
-    if path.name in HIDDEN_WORKSPACE_DIR_NAMES:
-        return True
-    return path.is_file() and path.suffix.lower() in HIDDEN_WORKSPACE_FILE_SUFFIXES

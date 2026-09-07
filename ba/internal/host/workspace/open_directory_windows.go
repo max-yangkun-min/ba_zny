@@ -15,60 +15,36 @@ func openDirectoryNoFollow(root, path string, pins ...*PinnedRoot) (*os.File, er
 		return nil, err
 	}
 	defer cleanup()
-	if pin.file == nil {
+	if pin == nil || pin.file == nil {
 		return nil, fs.ErrNotExist
 	}
-	// Path-based descendant opens are only safe while the captured root path
-	// still identifies the pinned handle.  Check both before walking and after
-	// opening the result; a replacement in either window is rejected.
-	if err := verifyWindowsPinnedRoot(pin); err != nil {
-		return nil, err
-	}
-	canonicalRoot := filepath.Clean(pin.path)
-	rel, err := relativeWindowsPinnedPath(pin, root, path)
+	// Walk from the already-pinned root handle. A pathname Lstat followed by
+	// an os.Open leaves a junction/reparse replacement window on Windows; a
+	// replacement can even point back inside the workspace and bypass the
+	// protected .blade subtree while still passing a final-path containment
+	// check. NtCreateFile with RootDirectory and OBJ_DONT_REPARSE makes every
+	// component lookup atomic with respect to that parent handle.
+	parts, err := mutationRelativeParts(root, path, pin)
 	if err != nil {
 		return nil, err
 	}
-	current := canonicalRoot
-	for _, part := range splitRelative(rel) {
-		current = filepath.Join(current, part)
-		info, statErr := os.Lstat(current)
-		if statErr != nil {
-			return nil, statErr
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, ErrSymlink
+	current, err := openReadRoot(root, pin)
+	if err != nil {
+		return nil, err
+	}
+	for _, part := range parts {
+		next, info, openErr := openReadEntry(current, part, false)
+		_ = current.Close()
+		if openErr != nil {
+			return nil, openErr
 		}
 		if !info.IsDir() {
+			_ = next.Close()
 			return nil, ErrNotDirectory
 		}
+		current = next
 	}
-	f, err := openWindowsNoFollow(current, true)
-	if err != nil {
-		return nil, err
-	}
-	if err := rejectWindowsReparse(f); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if err := verifyWindowsPinnedRoot(pin); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if !info.IsDir() {
-		_ = f.Close()
-		return nil, ErrNotDirectory
-	}
-	if err := verifyWindowsHandle(canonicalRoot, f); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
+	return current, nil
 }
 
 func windowsRootPin(root string, pins ...*PinnedRoot) (*PinnedRoot, func(), error) {

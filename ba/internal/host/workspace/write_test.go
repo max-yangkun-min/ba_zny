@@ -352,6 +352,29 @@ func TestEnsureDirectoryRejectsRootCreatedAfterMissingPin(t *testing.T) {
 	}
 }
 
+func TestSessionLocalRootFallbackMaterializesForMutation(t *testing.T) {
+	root := t.TempDir()
+	session := "s-missing-local-root"
+	workspacePath := filepath.Join(root, session, "workspace")
+	if err := os.MkdirAll(workspacePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := Resolver{
+		Root:          root,
+		AllowUserHome: func(context.Context) bool { return false },
+	}
+	if err := r.WriteFile(context.Background(), "viewer", session, "/root/created.txt", []byte("fallback")); err != nil {
+		t.Fatalf("write through missing session-local root: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(workspacePath, ".root", "created.txt"))
+	if err != nil {
+		t.Fatalf("read materialized fallback file: %v", err)
+	}
+	if string(content) != "fallback" {
+		t.Fatalf("fallback content=%q, want fallback", content)
+	}
+}
+
 func TestShareRejectsMissingPinnedSessionRootWithUserHomeSource(t *testing.T) {
 	root := t.TempDir()
 	session := "s-missing-share-root"

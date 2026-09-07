@@ -202,6 +202,13 @@ func ApplyCORS(w http.ResponseWriter, r *http.Request) {
 	if origin := r.Header.Get("Origin"); origin != "" {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		for _, value := range w.Header().Values("Vary") {
+			for _, token := range strings.Split(value, ",") {
+				if strings.EqualFold(strings.TrimSpace(token), "Origin") {
+					return
+				}
+			}
+		}
 		w.Header().Add("Vary", "Origin")
 	}
 }

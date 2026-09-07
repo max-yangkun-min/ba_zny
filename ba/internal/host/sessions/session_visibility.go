@@ -18,11 +18,30 @@ import (
 	"strings"
 )
 
-// ProjectWorkspace returns the authoritative runtime-visible workspace for a
-// session linked to Agent Board.  Task execution workspaces take precedence
-// over the project root, matching the Python SessionManager resolver.  A
-// missing optional Agent Board table is treated as an unlinked legacy session.
-func (r *Reader) ProjectWorkspace(ctx context.Context, sessionID string) (string, error) {
+// IsProjectSession reports whether a session has an Agent Board association.
+// Missing board tables are treated as an unlinked legacy session.
+func (r *Reader) IsProjectSession(ctx context.Context, sessionID string) (bool, error) {
+	if r == nil || r.db == nil {
+		return false, nil
+	}
+	var marker string
+	err := r.db.QueryRowContext(ctx,
+		`SELECT session_id FROM agent_board_session WHERE session_id=`+r.bind(1)+` LIMIT 1`, sessionID).Scan(&marker)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || isMissingRelation(err) || isMissingColumn(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return marker != "", nil
+}
+
+// ExecutionWorkspace returns the runtime-visible workspace of the current
+// task execution associated with a session.  It is intentionally separate
+// from ProjectWorkspace: callers that need to reproduce SessionManager's
+// complete precedence order must be able to distinguish an execution
+// workspace from the project's durable root.
+func (r *Reader) ExecutionWorkspace(ctx context.Context, sessionID string) (string, error) {
 	if r == nil || r.db == nil {
 		return "", nil
 	}
@@ -30,10 +49,16 @@ func (r *Reader) ProjectWorkspace(ctx context.Context, sessionID string) (string
 	// session, while a durable task-run row retains the execution workspace of
 	// older generations.  Prefer the current task and then fall back through
 	// the durable links; every lookup is optional for legacy databases.
-	if path, err := r.taskExecutionWorkspace(ctx, sessionID); err != nil {
-		return "", err
-	} else if path != "" {
-		return path, nil
+	return r.taskExecutionWorkspace(ctx, sessionID)
+}
+
+// ProjectRootWorkspace returns the durable workspace configured for the
+// Agent Board project linked to a session.  It deliberately does not inspect
+// task execution rows; SessionManager applies execution -> session path ->
+// project root precedence at its caller.
+func (r *Reader) ProjectRootWorkspace(ctx context.Context, sessionID string) (string, error) {
+	if r == nil || r.db == nil {
+		return "", nil
 	}
 
 	var path sql.NullString
@@ -51,6 +76,22 @@ func (r *Reader) ProjectWorkspace(ctx context.Context, sessionID string) (string
 		return "", nil
 	}
 	return path.String, nil
+}
+
+// ProjectWorkspace returns the authoritative runtime-visible workspace for a
+// session linked to Agent Board.  Task execution workspaces take precedence
+// over the project root, matching the Python SessionManager resolver.  A
+// missing optional Agent Board table is treated as an unlinked legacy session.
+// New server-side file/export callers should use ExecutionWorkspace and
+// ProjectRootWorkspace when they also need to account for a persisted session
+// workspace path between those two values.
+func (r *Reader) ProjectWorkspace(ctx context.Context, sessionID string) (string, error) {
+	if path, err := r.ExecutionWorkspace(ctx, sessionID); err != nil {
+		return "", err
+	} else if path != "" {
+		return path, nil
+	}
+	return r.ProjectRootWorkspace(ctx, sessionID)
 }
 
 // taskExecutionWorkspace looks up the execution workspace associated with a

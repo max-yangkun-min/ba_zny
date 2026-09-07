@@ -121,7 +121,7 @@ from .routes import (
     session_port_proxy,
     sessions,
     sessions_files,
-    share,
+    go_schema,
     skill_data,
     solution_layouts,
     stats,
@@ -997,6 +997,12 @@ def create_app(
     app.include_router(sessions.router)
     app.include_router(chat_projects.router)
     app.include_router(sessions_files.router)
+    # The migrated handlers run in the Go gateway. Keep their FastAPI
+    # declarations only for the published OpenAPI contract; the stubs fail
+    # closed if a direct Python request reaches them.
+    app.include_router(go_schema.router)
+    if os.environ.get("BLADE_PUBLIC_SHARING", "").lower() == "true":
+        app.include_router(go_schema.public_router)
     app.include_router(app_cli.router)
     app.include_router(authoring_validation.router)
     app.include_router(session_assets.router)
@@ -1031,8 +1037,6 @@ def create_app(
     app.include_router(solutions.router)
     app.include_router(solution_layouts.router)
     app.include_router(solutions.admin_router)
-    if share.is_public_sharing_enabled():
-        app.include_router(share.router)
     app.include_router(skills.router)
     app.include_router(skills.skill_store_router)
     app.include_router(skills.session_skills_router)

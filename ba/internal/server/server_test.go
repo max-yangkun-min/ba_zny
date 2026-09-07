@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	_ "modernc.org/sqlite"
 )
@@ -50,6 +52,12 @@ func TestSessionRoutesMatchOnlySupportedMethodsAndSegments(t *testing.T) {
 	if !ok || values["session_id"] != "session-1" {
 		t.Fatalf("detail match=%v values=%v", ok, values)
 	}
+	if _, ok := routeMatch(sessionDetailPath, "/api/sessions//"); ok {
+		t.Fatal("an empty single-segment parameter must not match")
+	}
+	if values, ok := routeMatch("/{path...}", "/"); !ok || values["path"] != "" {
+		t.Fatalf("root path converter match=%v values=%v", ok, values)
+	}
 }
 
 func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
@@ -69,6 +77,8 @@ func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
 		{name: "detail", method: http.MethodGet, path: "/api/sessions/session-1", want: true},
 		{name: "detail delete", method: http.MethodDelete, path: "/api/sessions/session-1", want: false},
 		{name: "console special route", method: http.MethodGet, path: "/api/sessions/console", want: false},
+		{name: "session import special route", method: http.MethodGet, path: "/api/sessions/import", want: false},
+		{name: "session import preview special route", method: http.MethodGet, path: "/api/sessions/preview-import", want: false},
 		{name: "skill data special route", method: http.MethodGet, path: "/api/sessions/with-skill-data", want: false},
 	}
 	for _, test := range tests {
@@ -78,6 +88,32 @@ func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
 				t.Fatalf("ownsRoute(%s %s)=%v want %v", test.method, test.path, got, test.want)
 			}
 		})
+	}
+}
+
+func TestRunRouteSnapshotDoesNotMutateGlobalDeclarations(t *testing.T) {
+	originalLen := len(routes)
+	active := cloneRoutes(routes)
+	filtered := filterPublicSharingRoutes(active)
+	if len(routes) != originalLen {
+		t.Fatalf("global route table length changed: got %d want %d", len(routes), originalLen)
+	}
+	for i := range filtered {
+		filtered[i].handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	}
+	for _, candidate := range routes {
+		if candidate.handler != nil {
+			t.Fatalf("global route %q received a handler from local snapshot", candidate.path)
+		}
+	}
+	// Deep-copying method/exclusion slices matters as much as copying the
+	// outer structs: a later per-run filter or handler setup must not alter the
+	// declarations used by another server instance.
+	if len(active) > 0 {
+		active[0].methods = append(active[0].methods, "PATCH")
+		if len(routes[0].methods) == len(active[0].methods) {
+			t.Fatal("route method slice was shared with global declarations")
+		}
 	}
 }
 
@@ -121,7 +157,7 @@ func TestNginxLocationRendersSessionPatterns(t *testing.T) {
 	}
 	detail := routeByName(t, "sessions_detail")
 	got, err = nginxLocationForRoute(detail)
-	want := `location ~ ^/api/sessions/(?!console/?$|with-skill-data/?$)[^/]+/?$`
+	want := `location ~ ^/api/sessions/(?!console/?$|import/?$|preview-import/?$|with-skill-data/?$)[^/]+/?$`
 	if err != nil || got != want {
 		t.Fatalf("detail location=%q err=%v want %q", got, err, want)
 	}
@@ -188,6 +224,66 @@ func TestWorkspaceHandlersFailClosedWithoutAuthorizationDependencies(t *testing.
 	}
 }
 
+func TestWorkspaceHandlersCheckVersionAfterSessionAuthorization(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"user_id":"user-a"}`))
+	}))
+	defer upstream.Close()
+	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.Exec("CREATE TABLE sessions(id TEXT PRIMARY KEY, user_id TEXT, shared BOOLEAN); INSERT INTO sessions VALUES ('s1', 'user-a', 0)"); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	workspaceRoot := filepath.Join(root, "s1", "workspace")
+	if err := os.MkdirAll(workspaceRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(workspaceRoot, "secret.txt")
+	if err := os.WriteFile(secret, []byte("must remain untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var checked []string
+	options := WorkspaceFileOptions{
+		Root:     root,
+		Auth:     client,
+		Database: database,
+		CheckWorkspaceVersion: func(_ context.Context, sessionID string) error {
+			checked = append(checked, sessionID)
+			return sessions.ErrWorkspaceVersionTooNew
+		},
+	}
+
+	readResponse := httptest.NewRecorder()
+	readRequest := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/secret.txt?session_id=s1", nil)
+	readRequest.Header.Set("Authorization", "Bearer test")
+	NewWorkspaceFileHandlers(options).ReadFileHandler().ServeHTTP(readResponse, readRequest)
+	if readResponse.Code != http.StatusConflict || strings.Contains(readResponse.Body.String(), "must remain untouched") {
+		t.Fatalf("version guard did not block read: status=%d body=%q", readResponse.Code, readResponse.Body.String())
+	}
+
+	writeResponse := httptest.NewRecorder()
+	writeRequest := httptest.NewRequest(http.MethodDelete, "/api/sessions/s1/files/secret.txt?session_id=s1", nil)
+	writeRequest.Header.Set("Authorization", "Bearer test")
+	NewWorkspaceWriteHandlers(options).DeleteHandler().ServeHTTP(writeResponse, writeRequest)
+	if writeResponse.Code != http.StatusConflict {
+		t.Fatalf("version guard did not block write: status=%d body=%q", writeResponse.Code, writeResponse.Body.String())
+	}
+	if _, err := os.Stat(secret); err != nil {
+		t.Fatalf("guarded write touched the file: %v", err)
+	}
+	if strings.Join(checked, ",") != "s1,s1" {
+		t.Fatalf("version checks=%v, want one authenticated check per handler", checked)
+	}
+}
+
 func TestRouterReturnsJSON404(t *testing.T) {
 	r := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/anything", nil)
@@ -217,6 +313,39 @@ func TestRouterNeverFallsBackToInternalAuthRoutes(t *testing.T) {
 	}
 	if got := calls.Load(); got != 0 {
 		t.Fatalf("internal route reached fallback %d times", got)
+	}
+}
+
+func TestRouterBlocksDisabledPublicSharingBeforeFallback(t *testing.T) {
+	var calls atomic.Int32
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer python.Close()
+	proxy, _, err := fallbackTarget(python.URL, "18020")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This is the same snapshot Run builds when BLADE_PUBLIC_SHARING is off.
+	h := routerWithRoutesPolicy(filterPublicSharingRoutes(cloneRoutes(routes)), proxy, true)
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{http.MethodPost, "/api/sessions/s1/share"},
+		{http.MethodPost, "/api/sessions/s1/share/"},
+		{http.MethodDelete, "/api/sessions/s1/share/token"},
+		{http.MethodGet, "/api/share/token"},
+		{http.MethodGet, "/api/share/token/"},
+	} {
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("%s %s status=%d body=%s", tc.method, tc.path, response.Code, response.Body.String())
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("disabled public-sharing routes reached fallback %d times", got)
 	}
 }
 
@@ -389,6 +518,311 @@ func TestWorkspaceHandlersUseLocalResolverWhenDaemonClassifierIsUnset(t *testing
 	}
 }
 
+func TestResolveSessionWorkspacePathUsesExecutionSessionProjectDefaultOrder(t *testing.T) {
+	db := sessionHandlerDB(t)
+	root := t.TempDir()
+	paths := []string{
+		filepath.Join(root, "execution"),
+		filepath.Join(root, "session"),
+		filepath.Join(root, "project"),
+	}
+	for _, path := range paths {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE agent_board_project (id INTEGER PRIMARY KEY, workspace_path TEXT);
+		CREATE TABLE agent_board_session (project_id INTEGER, session_id TEXT);
+		CREATE TABLE agent_board_task (id INTEGER PRIMARY KEY, session_id TEXT, execution_json TEXT);
+		CREATE TABLE agent_board_task_run (
+			id INTEGER PRIMARY KEY, task_id INTEGER, generation INTEGER,
+			session_id TEXT, execution_json TEXT
+		);
+		CREATE TABLE session_runtime (
+			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
+			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
+		);
+		INSERT INTO agent_board_project VALUES (7, '/placeholder');
+		INSERT INTO agent_board_session VALUES (7, 'owned');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE sessions SET workspace_path = ? WHERE id = 'owned'`, paths[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE agent_board_project SET workspace_path = ? WHERE id = 7`, paths[2]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO agent_board_task VALUES (9, 'owned', ?)`, `{"workspace_path":"`+paths[0]+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	reader := sessions.NewReader(db, sessions.SQLite)
+	got, err := resolveSessionWorkspacePath(context.Background(), root, reader, "owned")
+	if err != nil || got != paths[0] {
+		t.Fatalf("execution path=%q err=%v want %q", got, err, paths[0])
+	}
+	if _, err := db.Exec(`DELETE FROM agent_board_task`); err != nil {
+		t.Fatal(err)
+	}
+	got, err = resolveSessionWorkspacePath(context.Background(), root, reader, "owned")
+	if err != nil || got != paths[1] {
+		t.Fatalf("session path=%q err=%v want %q", got, err, paths[1])
+	}
+	if _, err := db.Exec(`UPDATE sessions SET workspace_path = NULL WHERE id = 'owned'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err = resolveSessionWorkspacePath(context.Background(), root, reader, "owned")
+	if err != nil || got != paths[2] {
+		t.Fatalf("project path=%q err=%v want %q", got, err, paths[2])
+	}
+	if _, err := db.Exec(`DELETE FROM agent_board_session`); err != nil {
+		t.Fatal(err)
+	}
+	defaultRoot := filepath.Join(root, "users", "u1", "智能助手工作空间", "owned")
+	if err := os.MkdirAll(defaultRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err = resolveSessionWorkspacePath(context.Background(), root, reader, "owned")
+	if err != nil || got != defaultRoot {
+		t.Fatalf("default path=%q err=%v", got, err)
+	}
+}
+
+func TestGatewayCORSWrapsEarlyResponses(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/a.txt", nil)
+	req.Header.Set("Origin", "https://client.example")
+	resp := httptest.NewRecorder()
+	gatewayCORS(next).ServeHTTP(resp, req)
+	if resp.Code != http.StatusServiceUnavailable || resp.Header().Get("Access-Control-Allow-Origin") != "https://client.example" {
+		t.Fatalf("status=%d cors=%q", resp.Code, resp.Header().Get("Access-Control-Allow-Origin"))
+	}
+}
+
+func TestResolveSessionWorkspacePathKeepsOwnerlessLegacyFallbackWithResolver(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`
+		CREATE TABLE session_runtime (
+			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
+			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
+		);
+		UPDATE sessions SET user_id = NULL, workspace_path = NULL WHERE id = 'owned';
+	`); err != nil {
+		t.Fatal(err)
+	}
+	reader := sessions.NewReader(db, sessions.SQLite)
+	root := t.TempDir()
+	resolver := func(context.Context, string) (string, error) {
+		t.Fatal("ownerless session must not invoke the owner resolver")
+		return "", nil
+	}
+	got, err := resolveSessionWorkspacePathWithResolver(
+		context.Background(), root, reader, "owned", resolver, true,
+	)
+	want := filepath.Join(root, "owned", "workspace")
+	if err != nil || got != want {
+		t.Fatalf("ownerless path=%q err=%v want %q", got, err, want)
+	}
+}
+
+func TestResolveSessionWorkspacePathFailsClosedForDaemon(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`
+		CREATE TABLE session_runtime (
+			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
+			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
+		);
+		INSERT INTO session_runtime (session_id, runtime_type, daemon_id, bound_at)
+		VALUES ('owned', 'native', 'daemon-1', '2026-01-01T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	reader := sessions.NewReader(db, sessions.SQLite)
+	if got, err := resolveSessionWorkspacePath(context.Background(), t.TempDir(), reader, "owned"); !errors.Is(err, workspace.ErrSessionMissing) || got != "" {
+		t.Fatalf("daemon path=%q err=%v, want fail closed", got, err)
+	}
+}
+
+func TestResolveSessionWorkspacePathFailsClosedOnRuntimeLookupFailure(t *testing.T) {
+	db := sessionHandlerDB(t)
+	reader := sessions.NewReader(db, sessions.SQLite)
+	// session_runtime is intentionally absent.  A missing routing table is a
+	// deployment/schema failure for the cut-over, not evidence of a local
+	// session, so the resolver must not select <root>/<session>/workspace.
+	if got, err := resolveSessionWorkspacePath(context.Background(), t.TempDir(), reader, "owned"); !errors.Is(err, ErrDaemonLookupUnavailable) || got != "" {
+		t.Fatalf("runtime lookup path=%q err=%v, want fail closed", got, err)
+	}
+}
+
+func TestResolveSessionWorkspacePathFailsClosedForDaemonWithoutBinding(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`CREATE TABLE session_runtime (
+		session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
+		agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO session_runtime (session_id, runtime_type, bound_at) VALUES ('owned', 'daemon', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	reader := sessions.NewReader(db, sessions.SQLite)
+	if got, err := resolveSessionWorkspacePath(context.Background(), t.TempDir(), reader, "owned"); !errors.Is(err, workspace.ErrSessionMissing) || got != "" {
+		t.Fatalf("partial daemon path=%q err=%v, want fail closed", got, err)
+	}
+}
+
+func TestDaemonAwareHandlerFailsClosedForDaemonRequests(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE session_runtime (
+			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
+			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
+		);
+		INSERT INTO session_runtime (session_id, runtime_type, daemon_id, bound_at)
+		VALUES ('s1', 'daemon', 'desktop-1', '2026-01-01T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	reader := sessions.NewReader(db, sessions.SQLite)
+	var localCalls int
+	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		localCalls++
+		w.WriteHeader(http.StatusTeapot)
+	})
+	h := daemonAwareHandler(local, reader)
+	// This helper remains reserved for routes that need a daemon workspace
+	// delegate; checkpoint routes intentionally do not use it.
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/a.txt", nil)
+	req.SetPathValue("session_id", "s1")
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, req)
+	if resp.Code != http.StatusNotImplemented || localCalls != 0 {
+		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
+	}
+}
+
+func TestDaemonAwareHandlerNeverFallsThroughForIncompleteDaemonBinding(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE session_runtime (
+			session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL, daemon_id TEXT,
+			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT NOT NULL
+		);
+		INSERT INTO session_runtime (session_id, runtime_type, daemon_id, bound_at)
+		VALUES ('s1', 'native', NULL, '2026-01-01T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	reader := sessions.NewReader(db, sessions.SQLite)
+	var localCalls int
+	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		localCalls++
+		w.WriteHeader(http.StatusTeapot)
+	})
+	h := daemonAwareHandler(local, reader)
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/a.txt", nil)
+	req.SetPathValue("session_id", "s1")
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, req)
+	if resp.Code != http.StatusNotImplemented || localCalls != 0 {
+		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
+	}
+}
+
+func TestDaemonAwareHandlerFailsClosedOnRuntimeLookupFailure(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	reader := sessions.NewReader(db, sessions.SQLite)
+	var localCalls int
+	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		localCalls++
+		w.WriteHeader(http.StatusTeapot)
+	})
+	h := daemonAwareHandler(local, reader)
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/a.txt", nil)
+	req.SetPathValue("session_id", "s1")
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, req)
+	if resp.Code != http.StatusServiceUnavailable || localCalls != 0 {
+		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
+	}
+}
+
+func TestDaemonAwareHandlerReturnsUnavailableWithoutClassifierOrProxy(t *testing.T) {
+	localCalls := 0
+	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		localCalls++
+		w.WriteHeader(http.StatusTeapot)
+	})
+	h := daemonAwareHandler(local, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/a.txt", nil)
+	req.SetPathValue("session_id", "s1")
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, req)
+	if resp.Code != http.StatusServiceUnavailable || localCalls != 0 {
+		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
+	}
+}
+
+func TestDaemonAwareAfterAuthDoesNotExposeRuntimeToUnauthenticatedCaller(t *testing.T) {
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.Exec(`
+		CREATE TABLE sessions(id TEXT PRIMARY KEY, user_id TEXT, shared BOOLEAN);
+		CREATE TABLE session_runtime(session_id TEXT PRIMARY KEY, runtime_type TEXT NOT NULL,
+			daemon_id TEXT, agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT,
+			bound_at TEXT NOT NULL);
+		INSERT INTO sessions VALUES ('s1', 'owner', 0);
+		INSERT INTO session_runtime(session_id, runtime_type, daemon_id, bound_at)
+		VALUES ('s1', 'daemon', 'desktop-1', '2026-01-01T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"detail":"Not authenticated"}`))
+	}))
+	defer upstream.Close()
+	client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := sessions.NewReader(database, sessions.SQLite)
+	localCalls := 0
+	local := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		localCalls++
+		w.WriteHeader(http.StatusTeapot)
+	})
+	h := daemonAwareAfterAuth(local, reader, func(next http.Handler) http.Handler {
+		return auth.RequireOwnedSession(client, database, next)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/checkpoints", nil)
+	req.SetPathValue("session_id", "s1")
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, req)
+	if resp.Code != http.StatusUnauthorized || localCalls != 0 {
+		t.Fatalf("status=%d local=%d body=%s", resp.Code, localCalls, resp.Body.String())
+	}
+}
+
 func TestWorkspaceHandlersMapSharedViewerRootToSessionLocalRoot(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"user_id":"viewer"}`))
@@ -501,14 +935,16 @@ func TestHistoryRoutesAreRegisteredAsGetOnly(t *testing.T) {
 		"/api/sessions/{session_id}":                  false,
 		"/api/search":                                 false,
 	}
-	if len(routes) != len(want) {
-		t.Fatalf("routes=%d want %d", len(routes), len(want))
-	}
+	seenCount := 0
 	for _, candidate := range routes {
 		seen, ok := want[candidate.path]
-		if !ok || seen {
-			t.Fatalf("unexpected route %q", candidate.path)
+		if !ok {
+			continue
 		}
+		if seen {
+			t.Fatalf("duplicate history route %q", candidate.path)
+		}
+		seenCount++
 		want[candidate.path] = true
 		if len(candidate.methods) != 1 {
 			t.Fatalf("route %q methods=%v want one method", candidate.path, candidate.methods)
@@ -520,6 +956,9 @@ func TestHistoryRoutesAreRegisteredAsGetOnly(t *testing.T) {
 		} else if candidate.methods[0] != http.MethodGet {
 			t.Fatalf("route %q methods=%v want GET only", candidate.path, candidate.methods)
 		}
+	}
+	if seenCount != len(want) {
+		t.Fatalf("history routes=%d want %d", seenCount, len(want))
 	}
 	for path, seen := range want {
 		if !seen {
@@ -667,5 +1106,212 @@ func TestNginxLocationUsesDynamicSegmentAndOptionalSlash(t *testing.T) {
 	}
 	if want := `location ~ ^/api/sessions/[^/]+/history/?$`; got != want {
 		t.Fatalf("location=%q want %q", got, want)
+	}
+}
+
+func TestWorkspaceWildcardRouteBoundaries(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		path    string
+		matched bool
+		key     string
+		value   string
+	}{
+		{
+			name:    "file path requires the converter separator",
+			pattern: "/api/sessions/{session_id}/files/{file_path...}",
+			path:    "/api/sessions/s1/files",
+		},
+		{
+			name:    "empty file path after slash",
+			pattern: "/api/sessions/{session_id}/files/{file_path...}",
+			path:    "/api/sessions/s1/files/",
+			matched: true,
+			key:     "file_path",
+		},
+		{
+			name:    "file path slash is preserved",
+			pattern: "/api/sessions/{session_id}/files/{file_path...}",
+			path:    "/api/sessions/s1/files//",
+			matched: true,
+			key:     "file_path",
+			value:   "/",
+		},
+		{
+			name:    "file path keeps trailing slash",
+			pattern: "/api/sessions/{session_id}/files/{file_path...}",
+			path:    "/api/sessions/s1/files/docs/note.txt/",
+			matched: true,
+			key:     "file_path",
+			value:   "docs/note.txt/",
+		},
+		{
+			name:    "rename does not steal a literal filename",
+			pattern: "/api/sessions/{session_id}/files/{file_path...}/rename",
+			path:    "/api/sessions/s1/files/rename",
+		},
+		{
+			name:    "rename accepts an explicitly empty path",
+			pattern: "/api/sessions/{session_id}/files/{file_path...}/rename",
+			path:    "/api/sessions/s1/files//rename",
+			matched: true,
+			key:     "file_path",
+		},
+		{
+			name:    "rename path slash is not an alias",
+			pattern: "/api/sessions/{session_id}/files/{file_path...}/rename",
+			path:    "/api/sessions/s1/files/docs/rename/",
+			matched: true, // routeMatch captures it; routeMatches applies slash policy.
+			key:     "file_path",
+			value:   "docs",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			values, got := routeMatch(test.pattern, test.path)
+			if got != test.matched {
+				t.Fatalf("routeMatch(%q,%q)=%v values=%v want %v", test.pattern, test.path, got, values, test.matched)
+			}
+			if test.matched && test.key != "" && values[test.key] != test.value {
+				t.Fatalf("wildcard value=%v want %q", values, test.value)
+			}
+		})
+	}
+
+	rename := route{path: "/api/sessions/{session_id}/files/{file_path...}/rename", methods: []string{http.MethodPost}}
+	if routeMatches(rename, "/api/sessions/s1/files/docs/rename/") {
+		t.Fatal("rename route must reject a trailing slash after its literal suffix")
+	}
+	for _, path := range []string{
+		"/api/sessions/s1/files/",
+		"/api/sessions/s1/serve/",
+		"/api/sessions/s1/download-dir/",
+	} {
+		if !routeForPath(path) {
+			t.Fatalf("path-converter route did not accept empty wildcard: %q", path)
+		}
+	}
+	for _, path := range []string{
+		"/api/sessions/s1/files",
+		"/api/sessions/s1/serve",
+	} {
+		if routeForPath(path) {
+			t.Fatalf("path-converter route must leave no-slash empty path to Python: %q", path)
+		}
+	}
+}
+
+func TestWorkspaceRouteTrailingSlashAliases(t *testing.T) {
+	for _, path := range []string{
+		"/api/sessions/s1/ls/",
+		"/api/sessions/s1/upload/",
+	} {
+		if !routeForPath(path) {
+			t.Fatalf("slash alias is not owned: %q", path)
+		}
+		response := httptest.NewRecorder()
+		if redirectTrailingSlash(response, httptest.NewRequest(http.MethodGet, path, nil)) {
+			t.Fatalf("slash alias was redirected: %q -> %q", path, response.Header().Get("Location"))
+		}
+	}
+}
+
+func TestWorkspaceActionTrailingSlashDispatchesByMethod(t *testing.T) {
+	// The action location in nginx also receives the generic file methods. Go
+	// must then preserve the file-path interpretation for those methods while
+	// applying FastAPI's redirect-slashes behavior to POST actions.
+	table := cloneRoutes(routes)
+	var genericCalls, actionCalls int
+	for i := range table {
+		switch table[i].path {
+		case "/api/sessions/{session_id}/files/{file_path...}":
+			table[i].handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				genericCalls++
+				w.WriteHeader(http.StatusAccepted)
+			})
+		case "/api/sessions/{session_id}/files/{file_path...}/rename":
+			table[i].handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				actionCalls++
+				w.WriteHeader(http.StatusCreated)
+			})
+		}
+	}
+	h := routerWithRoutes(table, nil)
+
+	post := httptest.NewRecorder()
+	h.ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/api/sessions/s1/files/docs/rename/", nil))
+	if post.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("POST action slash status=%d location=%q", post.Code, post.Header().Get("Location"))
+	}
+	if got, want := post.Header().Get("Location"), "/api/sessions/s1/files/docs/rename"; got != want {
+		t.Fatalf("POST action slash location=%q want %q", got, want)
+	}
+
+	get := httptest.NewRecorder()
+	h.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/sessions/s1/files/docs/rename/", nil))
+	if get.Code != http.StatusAccepted || genericCalls != 1 || actionCalls != 0 {
+		t.Fatalf("GET file slash status=%d generic=%d action=%d", get.Code, genericCalls, actionCalls)
+	}
+
+	put := httptest.NewRecorder()
+	h.ServeHTTP(put, httptest.NewRequest(http.MethodPut, "/api/sessions/s1/files/docs/rename/", nil))
+	if put.Code != http.StatusAccepted || genericCalls != 2 || actionCalls != 0 {
+		t.Fatalf("PUT file slash status=%d generic=%d action=%d", put.Code, genericCalls, actionCalls)
+	}
+}
+
+func TestNginxWildcardLocationsAllowEmptyPathConverter(t *testing.T) {
+	output := captureStdout(t, generateNginxLocations)
+	for _, want := range []string{
+		`location ~ ^/api/sessions/[^/]+/files/.*/?$`,
+		`location ~ ^/api/sessions/[^/]+/serve/.*/?$`,
+		`location ~ ^/api/sessions/[^/]+/download-dir/.*/?$`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("generated nginx locations missing %q:\n%s", want, output)
+		}
+	}
+	for _, want := range []string{
+		`location ~ ^/api/sessions/[^/]+/files/.*/rename/?$`,
+		`location ~ ^/api/sessions/[^/]+/files/.*/copy/?$`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("action location must accept a trailing slash: %q:\n%s", want, output)
+		}
+	}
+	if strings.Contains(output, "/download-dir/?$") {
+		t.Fatalf("download-dir no-slash base route must remain on Python for its 307:\n%s", output)
+	}
+}
+
+func TestNginxActionLocationsDispatchOverlappingMethods(t *testing.T) {
+	output := captureStdout(t, generateNginxMaps)
+	for _, want := range []string{
+		"map $request_method $ba_delete_get_post_put {",
+		"    GET http://blade_agent_go;",
+		"    PUT http://blade_agent_go;",
+		"    DELETE http://blade_agent_go;",
+		"    POST http://blade_agent_go;",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("action dispatch map missing %q:\n%s", want, output)
+		}
+	}
+}
+
+func TestPublicSharingFilterRemovesOnlyPublicShareRoutes(t *testing.T) {
+	filtered := filterPublicSharingRoutes(routes)
+	for _, path := range []string{
+		"/api/sessions/{session_id}/share",
+		"/api/sessions/{session_id}/share/{token}",
+		"/api/share/{token}",
+	} {
+		if routeForPathIn(filtered, path) {
+			t.Fatalf("public sharing route remained disabled: %q", path)
+		}
+	}
+	if !routeForPathIn(filtered, "/api/sessions/s1/share-file") {
+		t.Fatal("share-file must remain available when public links are disabled")
 	}
 }

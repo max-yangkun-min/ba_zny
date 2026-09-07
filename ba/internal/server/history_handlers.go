@@ -356,6 +356,16 @@ func (l FileHistoryLoader) WorkspaceVersion(ctx context.Context, sessionID strin
 	if err != nil {
 		return err
 	}
+	// SessionManager.assert_modern_layout() rejects an indexed session whose
+	// pre-workspace/.blade directory is still using the legacy layout.  The
+	// migrated file routes call this method before every operation, so checking
+	// only the optional version file would otherwise let a legacy directory
+	// through (a missing version file is interpreted as version zero).  Keep the
+	// missing-session distinction: an unindexed path remains a normal 404, while
+	// an indexed row whose files disappeared is reported as the legacy 410.
+	if err := l.requireModernLayout(ctx, root, sessionID); err != nil {
+		return err
+	}
 	// The session-local metadata version is normally next to the history
 	// directory.  Ownerless sessions keep their runtime state in the sibling
 	// `.runtime` directory under the session root, while older layouts used
@@ -390,6 +400,48 @@ func (l FileHistoryLoader) WorkspaceVersion(ctx context.Context, sessionID strin
 		version, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
 		if parseErr == nil && version > currentWorkspaceVersion {
 			return fmt.Errorf("%w: version=%d (supported %d)", sessions.ErrWorkspaceVersionTooNew, version, currentWorkspaceVersion)
+		}
+	}
+	return nil
+}
+
+func (l FileHistoryLoader) requireModernLayout(ctx context.Context, historyPath, sessionID string) error {
+	sessionRoot := filepath.Dir(filepath.Dir(historyPath))
+	info, err := os.Lstat(sessionRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		if l.SessionIndex != nil {
+			indexed, indexErr := l.SessionIndex.Get(ctx, sessionID)
+			if indexErr != nil {
+				return fmt.Errorf("check indexed session: %w", indexErr)
+			}
+			if indexed != nil {
+				return &legacyHistoryError{sessionID: sessionID}
+			}
+		}
+		return os.ErrNotExist
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return sessions.ErrSymlink
+	}
+	if !info.IsDir() {
+		return &legacyHistoryError{sessionID: sessionID}
+	}
+	for _, name := range []string{"workspace", ".blade"} {
+		component, componentErr := os.Lstat(filepath.Join(sessionRoot, name))
+		if errors.Is(componentErr, os.ErrNotExist) {
+			return &legacyHistoryError{sessionID: sessionID}
+		}
+		if componentErr != nil {
+			return componentErr
+		}
+		if component.Mode()&os.ModeSymlink != 0 {
+			return sessions.ErrSymlink
+		}
+		if !component.IsDir() {
+			return &legacyHistoryError{sessionID: sessionID}
 		}
 	}
 	return nil

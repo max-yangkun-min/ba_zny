@@ -3,16 +3,120 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	_ "modernc.org/sqlite"
 )
+
+func TestSessionHasSolutionIdentityMatchesLegacyProjection(t *testing.T) {
+	legacy := "legacy-solution"
+	for name, tc := range map[string]struct {
+		session sessions.Session
+		want    bool
+	}{
+		"missing":            {want: false},
+		"empty identity":     {session: sessions.Session{SolutionIdentity: []byte(" ")}, want: false},
+		"null identity":      {session: sessions.Session{SolutionIdentity: []byte("null")}, want: false},
+		"current identity":   {session: sessions.Session{SolutionIdentity: []byte(`{"solution_id":"x"}`)}, want: true},
+		"legacy solution id": {session: sessions.Session{SolutionID: &legacy}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := sessionHasSolutionIdentity(tc.session); got != tc.want {
+				t.Fatalf("sessionHasSolutionIdentity()=%v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveSessionSkillSnapshotUsesLocalUserRuntimeHome(t *testing.T) {
+	workspace := t.TempDir()
+	owner := "alice@example.com"
+	session := sessions.Session{ID: "session-1", UserID: &owner}
+
+	got, err := resolveSessionSkillSnapshot(
+		context.Background(), workspace, session.ID, session, nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(
+		workspace, "users", "alice-example.com", ".blade", "runtime", session.ID, "skills",
+	)
+	if got != want {
+		t.Fatalf("skill snapshot=%q want %q", got, want)
+	}
+}
+
+func TestResolveSessionSkillSnapshotKeepsOwnerlessFallback(t *testing.T) {
+	workspace := t.TempDir()
+	session := sessions.Session{ID: "ownerless"}
+
+	got, err := resolveSessionSkillSnapshot(
+		context.Background(), workspace, session.ID, session, nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(workspace, session.ID, ".runtime", "skills")
+	if got != want {
+		t.Fatalf("skill snapshot=%q want %q", got, want)
+	}
+}
+
+func TestLocalSessionSkillSnapshotHonorsRequiredAndOptionalExports(t *testing.T) {
+	workspace := t.TempDir()
+	owner := "alice@example.com"
+	session := sessions.Session{ID: "session-1", UserID: &owner}
+	sessionRoot := filepath.Join(workspace, "users", "alice-example.com", "智能助手工作空间", session.ID)
+	if err := os.MkdirAll(sessionRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillRoot, err := resolveSessionSkillSnapshot(
+		context.Background(), workspace, session.ID, session, nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(skillRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillRoot, "SKILL.md"), []byte("skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := collectExportFiles(session.ID, ExportSource{
+		Workspace:            sessionRoot,
+		SkillSnapshot:        skillRoot,
+		RequireSkillSnapshot: true,
+	})
+	if err != nil {
+		t.Fatalf("required local snapshot export: %v", err)
+	}
+	if len(files) != 1 || files[0].archivePath != session.ID+"/.blade/session-skills/SKILL.md" {
+		t.Fatalf("required export files=%+v", files)
+	}
+	if err := os.RemoveAll(skillRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collectExportFiles(session.ID, ExportSource{
+		Workspace:            sessionRoot,
+		SkillSnapshot:        skillRoot,
+		RequireSkillSnapshot: false,
+	}); err != nil {
+		t.Fatalf("optional local snapshot export should tolerate a missing snapshot: %v", err)
+	}
+}
 
 func TestCollectExportFilesFiltersPlatformAndUnsafeEntries(t *testing.T) {
 	root := t.TempDir()
@@ -93,6 +197,29 @@ func TestRedactSharedContextOnlyTouchesTopLevelEntries(t *testing.T) {
 	}
 }
 
+func TestActiveBranchEntriesOmitsAbandonedSiblingsAndKeepsAnnotations(t *testing.T) {
+	active := "active"
+	history := sessions.History{
+		Entries: []sessions.Entry{
+			{Kind: "message", ID: "root"},
+			{Kind: "message", ID: "abandoned", ParentID: "root"},
+			{Kind: "message", ID: active, ParentID: "root"},
+			{Kind: "post_chat_followup", ID: "annotation"},
+			{Kind: "turn_timing", ID: "timing"},
+		},
+		ActiveBranch: active,
+	}
+	entries := history.ActiveBranchEntries()
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(ids, entry.ID)
+	}
+	want := []string{"root", active, "annotation", "timing"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("active entries=%v, want %v", ids, want)
+	}
+}
+
 func TestRevokeShareReturnsContract(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -119,6 +246,368 @@ func TestRevokeShareReturnsContract(t *testing.T) {
 	h.revokeShare(w, r)
 	if w.Code != 404 {
 		t.Fatalf("missing status=%d body=%q", w.Code, w.Body.String())
+	}
+}
+
+func TestShareMutationsAllowMetadataOnlyDaemonSession(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`
+		CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER);
+		INSERT INTO session_shares VALUES ('tok','owned','u1','2026-01-01T00:00:00Z',NULL,0);
+		CREATE TABLE session_runtime(session_id TEXT PRIMARY KEY,runtime_type TEXT NOT NULL,daemon_id TEXT,
+			agent_runtime_id TEXT,provider_thread_id TEXT,blade_home TEXT,bound_at TEXT NOT NULL);
+		INSERT INTO session_runtime(session_id,runtime_type,daemon_id,bound_at)
+		VALUES ('owned','daemon','desktop-1','2026-01-01T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	h := NewExportShareHandler(ExportShareOptions{
+		Auth:     sessionHandlerAuth(t, "u1"),
+		Database: db,
+		Reader:   sessions.NewReader(db, sessions.SQLite),
+	})
+
+	create := httptest.NewRequest(http.MethodPost, "/api/sessions/owned/share", nil)
+	create.SetPathValue("session_id", "owned")
+	createResponse := httptest.NewRecorder()
+	h.CreateShareHandler().ServeHTTP(createResponse, create)
+	if createResponse.Code != http.StatusOK {
+		t.Fatalf("create status=%d body=%s", createResponse.Code, createResponse.Body.String())
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM session_shares`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("daemon create did not write share metadata, count=%d", count)
+	}
+
+	revoke := httptest.NewRequest(http.MethodDelete, "/api/sessions/owned/share/tok", nil)
+	revoke.SetPathValue("session_id", "owned")
+	revoke.SetPathValue("token", "tok")
+	revokeResponse := httptest.NewRecorder()
+	h.RevokeShareHandler().ServeHTTP(revokeResponse, revoke)
+	if revokeResponse.Code != http.StatusOK {
+		t.Fatalf("revoke status=%d body=%s", revokeResponse.Code, revokeResponse.Body.String())
+	}
+	var revoked bool
+	if err := db.QueryRow(`SELECT revoked FROM session_shares WHERE token='tok'`).Scan(&revoked); err != nil {
+		t.Fatal(err)
+	}
+	if !revoked {
+		t.Fatal("daemon revoke did not update share metadata")
+	}
+}
+
+func TestPublicShareAllowsMetadataOnlyDaemonSession(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`
+		CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER);
+		INSERT INTO session_shares VALUES ('tok','owned','u1','2026-01-01T00:00:00Z',NULL,0);
+		CREATE TABLE session_runtime(session_id TEXT PRIMARY KEY,runtime_type TEXT NOT NULL,daemon_id TEXT,
+			agent_runtime_id TEXT,provider_thread_id TEXT,blade_home TEXT,bound_at TEXT NOT NULL);
+		INSERT INTO session_runtime(session_id,runtime_type,daemon_id,bound_at)
+		VALUES ('owned','native','desktop-1','2026-01-01T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	var loadedSession string
+	h := NewExportShareHandler(ExportShareOptions{
+		Reader: sessions.NewReader(db, sessions.SQLite),
+		LoadSharedTurns: func(_ context.Context, sessionID string) (any, error) {
+			called = true
+			loadedSession = sessionID
+			return []any{map[string]any{"id": "turn-1"}}, nil
+		},
+	})
+	r := httptest.NewRequest(http.MethodGet, "/api/share/tok", nil)
+	r.SetPathValue("token", "tok")
+	w := httptest.NewRecorder()
+	h.PublicShareHandler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK || !called || loadedSession != "owned" || w.Body.String() != `[{"id":"turn-1"}]`+"\n" {
+		t.Fatalf("daemon public share status=%d called=%v session=%q body=%s", w.Code, called, loadedSession, w.Body.String())
+	}
+}
+
+func TestPublicShareChecksWorkspaceVersionBeforeLoading(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER);
+		INSERT INTO session_shares VALUES ('tok','owned','u1','2026-01-01T00:00:00Z',NULL,0)`); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	h := NewExportShareHandler(ExportShareOptions{
+		Reader: sessions.NewReader(db, sessions.SQLite),
+		CheckWorkspaceVersion: func(context.Context, string) error {
+			return sessions.ErrWorkspaceVersionTooNew
+		},
+		LoadSharedTurns: func(context.Context, string) (any, error) {
+			called = true
+			return nil, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/share/tok", nil)
+	req.SetPathValue("token", "tok")
+	resp := httptest.NewRecorder()
+	h.PublicShareHandler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusInternalServerError || called {
+		t.Fatalf("status=%d called=%v body=%s", resp.Code, called, resp.Body.String())
+	}
+}
+
+func TestExportMapsUnavailableSourceToServiceUnavailable(t *testing.T) {
+	db := sessionHandlerDB(t)
+	h := NewExportShareHandler(ExportShareOptions{
+		Reader: sessions.NewReader(db, sessions.SQLite),
+		ResolveSource: func(context.Context, string) (ExportSource, error) {
+			return ExportSource{}, errors.Join(workspace.ErrUserHomeMissing, errors.New("temporary mount outage"))
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/owned/export", nil)
+	req.SetPathValue("session_id", "owned")
+	resp := httptest.NewRecorder()
+	h.export(resp, req)
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestExportMapsProjectLookupFailureToServerError(t *testing.T) {
+	db := sessionHandlerDB(t)
+	h := NewExportShareHandler(ExportShareOptions{
+		Reader: sessions.NewReader(db, sessions.SQLite),
+		ResolveSource: func(context.Context, string) (ExportSource, error) {
+			return ExportSource{}, fmt.Errorf("%w: database connection dropped", errExportProjectLookupUnavailable)
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/owned/export", nil)
+	req.SetPathValue("session_id", "owned")
+	resp := httptest.NewRecorder()
+	h.export(resp, req)
+	if resp.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestExportValidatesProjectSolutionSnapshotBeforeWritingZip(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`UPDATE sessions SET solution_identity_json='{"solution_id":"demo","source_ref":null}', solution_id=NULL WHERE id='owned'`); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	workspaceRoot := filepath.Join(root, "workspace")
+	metadataRoot := filepath.Join(root, "metadata")
+	snapshotRoot := filepath.Join(metadataRoot, "session-solution")
+	skillRoot := filepath.Join(root, "session-skills")
+	for _, path := range []string{workspaceRoot, snapshotRoot, skillRoot} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h := NewExportShareHandler(ExportShareOptions{
+		Reader: sessions.NewReader(db, sessions.SQLite),
+		ResolveSource: func(context.Context, string) (ExportSource, error) {
+			return ExportSource{
+				Workspace:            workspaceRoot,
+				Metadata:             metadataRoot,
+				SkillSnapshot:        skillRoot,
+				RequireSkillSnapshot: true,
+			}, nil
+		},
+	})
+	request := func() (*httptest.ResponseRecorder, error) {
+		req := httptest.NewRequest(http.MethodGet, "/api/sessions/owned/export", nil)
+		req.SetPathValue("session_id", "owned")
+		response := httptest.NewRecorder()
+		h.export(response, req)
+		return response, nil
+	}
+
+	// A required project snapshot must be rejected before the ZIP response is
+	// started when even the manifest is absent.
+	response, _ := request()
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("missing manifest status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	if err := os.WriteFile(filepath.Join(snapshotRoot, "solution.yaml"), []byte(`id: demo
+name: Demo
+manifest_version: 3
+version: 0.1.0
+layout_type: default
+roles:
+  - default
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	response, _ = request()
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("missing role status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	roleRoot := filepath.Join(snapshotRoot, "roles", "default")
+	if err := os.MkdirAll(roleRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roleRoot, "role.yaml"), []byte(`id: default
+name: Default
+version: 0.1.0
+local_skills:
+  - local
+imported_skills: []
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	response, _ = request()
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("missing local skill source status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	if err := os.MkdirAll(filepath.Join(snapshotRoot, "skills", "local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snapshotRoot, "skills", "local", "SKILL.md"), []byte("# local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	response, _ = request()
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("missing runtime skill status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	if err := os.MkdirAll(filepath.Join(skillRoot, "local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillRoot, "local", "SKILL.md"), []byte("# local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	response, _ = request()
+	if response.Code != http.StatusOK {
+		t.Fatalf("valid snapshot status=%d body=%s", response.Code, response.Body.String())
+	}
+	archive, err := zip.NewReader(bytes.NewReader(response.Body.Bytes()), int64(response.Body.Len()))
+	if err != nil || len(archive.File) == 0 {
+		t.Fatalf("valid snapshot export is not a readable zip: err=%v", err)
+	}
+}
+
+func TestExportAllowsBuiltinProjectWithoutPersistedSolutionSnapshot(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`UPDATE sessions SET solution_identity_json='{"solution_id":"night_build","source_ref":{"name":"night_build","source":"builtin"}}', solution_id=NULL, biz_role_id='default' WHERE id='owned'`); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	workspaceRoot := filepath.Join(root, "workspace")
+	metadataRoot := filepath.Join(root, "metadata")
+	skillRoot := filepath.Join(root, "session-skills", "night_build")
+	for _, path := range []string{workspaceRoot, metadataRoot, skillRoot} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(workspaceRoot, "notes.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillRoot, "SKILL.md"), []byte("# night-build"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewExportShareHandler(ExportShareOptions{
+		Reader: sessions.NewReader(db, sessions.SQLite),
+		ResolveSource: func(context.Context, string) (ExportSource, error) {
+			return ExportSource{
+				Workspace:            workspaceRoot,
+				Metadata:             metadataRoot,
+				SkillSnapshot:        filepath.Dir(skillRoot),
+				RequireSkillSnapshot: true,
+			}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/owned/export", nil)
+	req.SetPathValue("session_id", "owned")
+	resp := httptest.NewRecorder()
+	h.export(resp, req)
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("builtin project export without provenance status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(skillRoot), ".sources.json"), []byte(`{
+  "version": 1,
+  "synced_from_sources": [],
+  "solution_managed_skills": [],
+  "builtin_solution_generation": {
+    "solution_id": "night_build",
+    "solution_version": "0.1.0",
+    "role_id": "default",
+    "role_version": "0.1.0"
+  }
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions/owned/export", nil)
+	req.SetPathValue("session_id", "owned")
+	resp = httptest.NewRecorder()
+	h.export(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("builtin project export status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	archive, err := zip.NewReader(bytes.NewReader(resp.Body.Bytes()), int64(resp.Body.Len()))
+	if err != nil || len(archive.File) == 0 {
+		t.Fatalf("builtin project export is not a readable zip: err=%v", err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(skillRoot), ".sources.json"), []byte(`{
+  "version": 1,
+  "synced_from_sources": [],
+  "solution_managed_skills": [],
+  "builtin_solution_generation": {
+    "solution_id": "night_build",
+    "solution_version": "0.0.0",
+    "role_id": "default",
+    "role_version": "0.1.0"
+  }
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An older generation still exports: the importer re-syncs built-in
+	// managed skills to the current image before validating them.
+	resp = httptest.NewRecorder()
+	h.export(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("stale builtin generation status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	for name, manifest := range map[string]string{
+		"missing declared managed skill": `{
+  "version": 1,
+  "synced_from_sources": [],
+  "solution_managed_skills": ["night_build/missing"],
+  "builtin_solution_generation": {
+    "solution_id": "night_build",
+    "solution_version": "0.1.0",
+    "role_id": "default",
+    "role_version": "0.1.0"
+  }
+}`,
+		"role mismatch": `{
+  "version": 1,
+  "synced_from_sources": [],
+  "solution_managed_skills": [],
+  "builtin_solution_generation": {
+    "solution_id": "night_build",
+    "solution_version": "0.1.0",
+    "role_id": "reviewer",
+    "role_version": "0.1.0"
+  }
+}`,
+	} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(skillRoot), ".sources.json"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		resp = httptest.NewRecorder()
+		h.export(resp, req)
+		if resp.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status=%d body=%s", name, resp.Code, resp.Body.String())
+		}
 	}
 }
 

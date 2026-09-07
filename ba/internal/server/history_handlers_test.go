@@ -776,6 +776,9 @@ func TestMessagesUsesPerSessionVersionPathResolver(t *testing.T) {
 func TestMessagesRejectsNewerOwnerlessRuntimeVersion(t *testing.T) {
 	workspace := t.TempDir()
 	modern := filepath.Join(workspace, "ownerless")
+	if err := os.MkdirAll(filepath.Join(modern, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(modern, ".blade", "history"), 0o755); err != nil {
 		t.Fatal(err)
 	}

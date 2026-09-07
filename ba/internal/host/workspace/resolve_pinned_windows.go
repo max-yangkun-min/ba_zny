@@ -42,7 +42,7 @@ func resolvePinnedWindowsTarget(pin *PinnedRoot, root, path string) (string, err
 
 // pinSessionLocalRoot mirrors Python's sandbox/.root fallback for a shared
 // viewer. Windows handles are still opened through the no-follow helper, and a
-// missing child remains a non-nil pin so list/read retain not-found semantics.
+// missing child is materialized below the already-pinned parent.
 func pinSessionLocalRoot(parent *PinnedRoot) (*PinnedRoot, error) {
 	if parent == nil || parent.path == "" {
 		return nil, ErrSessionMissing
@@ -57,9 +57,19 @@ func pinSessionLocalRoot(parent *PinnedRoot) (*PinnedRoot, error) {
 	child, err := openWindowsNoFollow(path, true)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return &PinnedRoot{path: path, source: path}, nil
+			// The fallback lives below the already-authoritative session root.
+			// Materialize it through the pinned root instead of reopening a
+			// mutable pathname after the trust decision.
+			if ensureErr := secureEnsureDirectory(parent.path, path, parent); ensureErr != nil {
+				return nil, ensureErr
+			}
+			child, err = openWindowsNoFollow(path, true)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, err
 		}
-		return nil, err
 	}
 	if err := rejectWindowsReparse(child); err != nil {
 		_ = child.Close()

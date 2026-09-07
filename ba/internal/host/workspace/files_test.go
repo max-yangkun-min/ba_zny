@@ -71,6 +71,30 @@ func TestResolverFollowsTrustedSessionWorkspaceRootSymlink(t *testing.T) {
 	}
 }
 
+func TestResolverClosesOwnedTrustedSessionWorkspacePin(t *testing.T) {
+	root := t.TempDir()
+	session := "session-owned-pin"
+	workspaceRoot := filepath.Join(root, session, "workspace")
+	if err := os.MkdirAll(workspaceRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var callbackPin *PinnedRoot
+	r := Resolver{
+		Root: root,
+		OwnedTrustedSessionWorkspace: func(context.Context, string) (*PinnedRoot, error) {
+			var err error
+			callbackPin, err = OpenTrustedRoot(workspaceRoot)
+			return callbackPin, err
+		},
+	}
+	if _, err := r.List(context.Background(), session, "."); err != nil {
+		t.Fatalf("list with owned pin: %v", err)
+	}
+	if callbackPin == nil || callbackPin.file != nil {
+		t.Fatal("resolver did not close callback-owned pin")
+	}
+}
+
 func TestResolverRejectsUntrustedRootSymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink fixture is Unix-specific")
@@ -411,6 +435,37 @@ func TestSharedViewerRootNamespaceUsesSessionLocalRoot(t *testing.T) {
 	_ = f.Close()
 	if readErr != nil || string(data) != "viewer-data" {
 		t.Fatalf("content=%q err=%v", data, readErr)
+	}
+}
+
+func TestLocalOwnerRootNamespaceDoesNotExposeSiblingSessions(t *testing.T) {
+	root := t.TempDir()
+	sessionRoot := filepath.Join(root, "users", "owner", "智能助手工作空间", "session-a")
+	if err := os.MkdirAll(filepath.Join(sessionRoot, ".root"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionRoot, ".root", "local.txt"), []byte("local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "users", "owner", "sibling-secret.txt"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := Resolver{
+		Root: root,
+		SessionWorkspace: func(context.Context, string) (string, error) {
+			return sessionRoot, nil
+		},
+		UserHome: func(context.Context, string, string) (string, error) {
+			return filepath.Join(sessionRoot, ".root"), nil
+		},
+		AllowUserHome: func(context.Context) bool { return true },
+	}
+	items, err := r.ListForUser(context.Background(), "owner", "session-a", "/root")
+	if err != nil {
+		t.Fatalf("local owner list: %v", err)
+	}
+	if len(items) != 1 || items[0].Name != "local.txt" || items[0].Path != "/root/local.txt" {
+		t.Fatalf("items=%+v, want only session-local .root entry", items)
 	}
 }
 

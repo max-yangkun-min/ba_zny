@@ -50,6 +50,37 @@ func TestListCheckpointsPreservesNonFiniteMessageContent(t *testing.T) {
 	}
 }
 
+func TestListCheckpointsMatchesPythonTextPartStringification(t *testing.T) {
+	message, _ := json.Marshal(map[string]any{
+		"role": "user",
+		"content": []any{
+			map[string]any{"type": "text", "text": true},
+			map[string]any{"type": "text", "text": nil},
+			map[string]any{"type": "image_url", "text": "not included"},
+			map[string]any{"type": "text"},
+		},
+	})
+	h := History{Entries: []Entry{{Kind: "message", ID: "u1", Message: message}}}
+	got := h.ListCheckpoints(CheckpointUserMessage, nil)
+	if len(got.Nodes) != 1 || got.Nodes[0].Content != "TrueNone" || got.Nodes[0].ContentPreview != "TrueNone" {
+		t.Fatalf("checkpoint=%+v", got.Nodes)
+	}
+}
+
+func TestListCheckpointsStringifiesNonStringToolName(t *testing.T) {
+	message, _ := json.Marshal(map[string]any{
+		"role": "assistant",
+		"tool_calls": []any{
+			map[string]any{"function": map[string]any{"name": true}},
+		},
+	})
+	h := History{Entries: []Entry{{Kind: "message", ID: "a1", Message: message}}}
+	got := h.ListCheckpoints(CheckpointToolCall, nil)
+	if len(got.Nodes) != 1 || got.Nodes[0].ContentPreview != "True" {
+		t.Fatalf("checkpoint=%+v", got.Nodes)
+	}
+}
+
 func TestFileSnapshotStoreLoadsAncestorAndLegacyManifest(t *testing.T) {
 	root := t.TempDir()
 	manifests := filepath.Join(root, "manifests")

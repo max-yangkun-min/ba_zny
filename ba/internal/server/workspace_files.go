@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 )
 
@@ -30,9 +31,10 @@ import (
 // methods do not register routes themselves; callers can attach them to a
 // Go 1.22 ServeMux pattern (or compose them with the migration router).
 type WorkspaceFileHandlers struct {
-	Resolver workspace.Resolver
-	Auth     *auth.Client
-	Database *sql.DB
+	Resolver              workspace.Resolver
+	Auth                  *auth.Client
+	Database              *sql.DB
+	CheckWorkspaceVersion WorkspaceVersionChecker
 	// DaemonSession resolves desktop-backed sessions. The bool distinguishes
 	// an ordinary local session from a daemon session whose RPC delegate is
 	// unavailable; the latter must never fall through to local disk.
@@ -93,21 +95,26 @@ type DaemonFile struct {
 // may be used by deployments where a project/daemon has an authoritative
 // runtime path different from <Root>/<session>/workspace.
 type WorkspaceFileOptions struct {
-	Root                    string
-	SessionWorkspace        func(context.Context, string) (string, error)
-	TrustedSessionWorkspace func(context.Context, string) (*workspace.PinnedRoot, error)
-	UserHome                func(context.Context, string, string) (string, error)
-	TrustedUserHome         func(context.Context, string, string) (*workspace.PinnedRoot, error)
-	DaemonSession           func(context.Context, string, string) (DaemonFileDelegate, bool, error)
-	SyncResourceIndex       func(context.Context, string, []string)
-	Auth                    *auth.Client
-	Database                *sql.DB
+	Root                         string
+	SessionWorkspace             func(context.Context, string) (string, error)
+	TrustedSessionWorkspace      func(context.Context, string) (*workspace.PinnedRoot, error)
+	OwnedTrustedSessionWorkspace func(context.Context, string) (*workspace.PinnedRoot, error)
+	UserHome                     func(context.Context, string, string) (string, error)
+	TrustedUserHome              func(context.Context, string, string) (*workspace.PinnedRoot, error)
+	// CheckWorkspaceVersion runs after the session ACL and before any file
+	// operation so an older server never interprets a newer layout.
+	CheckWorkspaceVersion WorkspaceVersionChecker
+	DaemonSession         func(context.Context, string, string) (DaemonFileDelegate, bool, error)
+	SyncResourceIndex     func(context.Context, string, []string)
+	Auth                  *auth.Client
+	Database              *sql.DB
 }
 
 func NewWorkspaceFileHandlers(options WorkspaceFileOptions) *WorkspaceFileHandlers {
 	resolver := workspace.NewResolver(options.Root)
 	resolver.SessionWorkspace = options.SessionWorkspace
 	resolver.TrustedSessionWorkspace = options.TrustedSessionWorkspace
+	resolver.OwnedTrustedSessionWorkspace = options.OwnedTrustedSessionWorkspace
 	resolver.UserHome = options.UserHome
 	resolver.TrustedUserHome = options.TrustedUserHome
 	resolver.SyncResourceIndex = options.SyncResourceIndex
@@ -117,10 +124,11 @@ func NewWorkspaceFileHandlers(options WorkspaceFileOptions) *WorkspaceFileHandle
 		return ownerOK && userOK && owner == userID
 	}
 	return &WorkspaceFileHandlers{
-		Resolver:      resolver,
-		Auth:          options.Auth,
-		Database:      options.Database,
-		DaemonSession: options.DaemonSession,
+		Resolver:              resolver,
+		Auth:                  options.Auth,
+		Database:              options.Database,
+		CheckWorkspaceVersion: options.CheckWorkspaceVersion,
+		DaemonSession:         options.DaemonSession,
 	}
 }
 
@@ -155,13 +163,36 @@ func (h *WorkspaceFileHandlers) readProtection(next http.Handler, queryToken boo
 			writeWorkspaceError(w, ErrAuthDependenciesUnavailable, false)
 		})
 	}
-	protected := next
+	protected := workspaceVersionGuard(h.CheckWorkspaceVersion, next)
 	if queryToken {
-		protected = auth.RequireReadableSessionWithQueryToken(h.Auth, h.Database, next)
+		protected = auth.RequireReadableSessionWithQueryToken(h.Auth, h.Database, protected)
 	} else {
-		protected = auth.RequireReadableSession(h.Auth, h.Database, next)
+		protected = auth.RequireReadableSession(h.Auth, h.Database, protected)
 	}
 	return protected
+}
+
+// workspaceVersionGuard is deliberately nested inside the session ACL. A
+// version check before authentication would disclose layout metadata for a
+// session the caller is not allowed to inspect.
+func workspaceVersionGuard(checker WorkspaceVersionChecker, next http.Handler) http.Handler {
+	if checker == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sessionID, _ := routeValues(r, "file_path")
+		if sessionID == "" {
+			sessionID, _ = routeValues(r, "workspace_path")
+		}
+		if sessionID == "" {
+			sessionID = validSessionID(r.PathValue("session_id"))
+		}
+		if err := checker(r.Context(), sessionID); err != nil {
+			writeWorkspaceError(w, err, false)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (h *WorkspaceFileHandlers) daemonDelegate(ctx context.Context, sessionID string) (DaemonFileDelegate, bool, error) {
@@ -472,8 +503,12 @@ func writeWorkspaceError(w http.ResponseWriter, err error, archive bool) {
 		}
 	case errors.Is(err, workspace.ErrSessionMissing):
 		status, message = http.StatusNotFound, "Session not found"
+	case errors.Is(err, sessions.ErrLegacySessionLayout):
+		status, message = http.StatusGone, "session uses a legacy layout and cannot be opened"
 	case errors.Is(err, workspace.ErrUserHomeMissing):
 		status, message = http.StatusServiceUnavailable, "User workspace is unavailable"
+	case errors.Is(err, sessions.ErrWorkspaceVersionTooNew):
+		status, message = http.StatusConflict, err.Error()
 	case errors.Is(err, ErrDaemonDelegateUnavailable):
 		status, message = http.StatusNotImplemented, "Desktop workspace is unavailable"
 	case errors.Is(err, ErrDaemonMutationUnavailable):

@@ -81,6 +81,12 @@ type Resolver struct {
 	// to return a root symlink; ordinary SessionWorkspace paths are opened with
 	// no-follow semantics and pinned for the duration of each operation.
 	TrustedSessionWorkspace func(context.Context, string) (*PinnedRoot, error)
+	// OwnedTrustedSessionWorkspace transfers ownership of the returned pin to
+	// the resolver. The resolver clones it for the request and closes the
+	// callback's pin immediately, so per-request callbacks cannot leak a
+	// descriptor. Use TrustedSessionWorkspace when the callback retains a
+	// long-lived pin itself.
+	OwnedTrustedSessionWorkspace func(context.Context, string) (*PinnedRoot, error)
 	// UserHome resolves the authenticated user's persistent host directory.
 	// The user id is passed explicitly so a caller cannot accidentally map a
 	// /root URL to a process-global or another user's home directory.
@@ -183,7 +189,17 @@ func (r Resolver) resolveTarget(ctx context.Context, userID, sessionID, rawPath 
 	// /root/智能助手工作空间/<session> URL alias.
 	allowSessionAlias := sessionWorkspaceAliasAllowed(workspaceRoot, sessionID)
 	var workspacePin *PinnedRoot
-	if r.TrustedSessionWorkspace != nil {
+	if r.OwnedTrustedSessionWorkspace != nil {
+		workspacePin, err = r.OwnedTrustedSessionWorkspace(ctx, sessionID)
+		if err == nil && workspacePin == nil {
+			err = ErrSessionMissing
+		}
+		if err == nil {
+			cloned, cloneErr := workspacePin.clone()
+			_ = workspacePin.Close()
+			workspacePin, err = cloned, cloneErr
+		}
+	} else if r.TrustedSessionWorkspace != nil {
 		workspacePin, err = r.TrustedSessionWorkspace(ctx, sessionID)
 		if err == nil && workspacePin == nil {
 			err = ErrSessionMissing

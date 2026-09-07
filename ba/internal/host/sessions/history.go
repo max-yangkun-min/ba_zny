@@ -45,6 +45,23 @@ type History struct {
 	ActiveBranch string
 }
 
+// ActiveBranchEntries returns the entries exposed by Python's
+// JsonlHistoryStore.entries() followed by its detached annotations.  The
+// on-disk root log is append-only and therefore contains abandoned sibling
+// branches as well; callers serving the current conversation (notably public
+// share links) must not expose those entries.  Detached annotations are kept
+// separately by Python and are appended after the active chain, so preserve
+// that ordering here too.
+func (h History) ActiveBranchEntries() []Entry {
+	entries := historyBranch(h.Entries, h.ActiveBranch)
+	for _, entry := range h.Entries {
+		if entry.Kind == "post_chat_followup" || entry.Kind == "turn_timing" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
 // Entry is a session.jsonl object. Known fields are exposed for readers; all
 // other fields are retained as JSON and survive a marshal round trip.
 type Entry struct {
