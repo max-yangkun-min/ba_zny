@@ -126,11 +126,6 @@ export function UnifiedShell({
   // 的状态——用 state 是因为 Context 的值要在这个节点真正挂载后才更新
   // 重渲染，纯 ref 不会触发依赖它的组件重渲染。
   const [hoverPeekOverlayNode, setHoverPeekOverlayNode] = useState<HTMLDivElement | null>(null)
-  // rail 和悬浮覆盖层各挂一份独立的 UnifiedSidebar 实例，"更早"历史分组的
-  // 展开状态本来是各自的 useState——用户在真正展开过的侧栏里点开"更早"，
-  // 收起再悬浮一下，悬浮层看到的是另一份实例的默认值 false，等于展开进度
-  // 悬浮一下就丢了。提到这里统一持有，两份实例共用同一份。
-  const [olderExpanded, setOlderExpanded] = useState(false)
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(() =>
     readExpandedProjectIds(getBrowserLocalStorage()),
   )
@@ -344,8 +339,6 @@ export function UnifiedShell({
               variant={variant}
               mode={sidebarMode}
               onToggleMode={toggleSidebar}
-              olderExpanded={olderExpanded}
-              onOlderExpandedChange={setOlderExpanded}
               expandedProjectIds={expandedProjectIds}
               onExpandedProjectIdsChange={setExpandedProjectIds}
             />
@@ -425,8 +418,6 @@ export function UnifiedShell({
               onToggleMode={toggleSidebar}
               installGlobalShortcuts={false}
               isHoverPeekOverlay
-              olderExpanded={olderExpanded}
-              onOlderExpandedChange={setOlderExpanded}
               expandedProjectIds={expandedProjectIds}
               onExpandedProjectIdsChange={setExpandedProjectIds}
             />

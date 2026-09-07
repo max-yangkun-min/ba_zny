@@ -10,7 +10,6 @@ import {
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronRight,
-  Clock,
   Import,
   ListTodo,
   Loader2,
@@ -138,12 +137,6 @@ interface UnifiedSidebarProps {
    * 于把悬浮"钉"住），跟按钮上写的"收起"正好相反，所以这份实例要把文案换成
    * 如实描述这个动作的"固定展开"。 */
   isHoverPeekOverlay?: boolean
-  /** "更早"历史分组的展开状态。不传就组件自己管理（独立使用时的默认行为）；
-   * rail 悬浮展开场景下由 UnifiedShell 从外面传入，跨 rail、悬浮覆盖层两份
-   * 实例共享同一份——不然用户展开过"更早"，悬浮一下又被另一份实例的默认值
-   * 盖掉，点"固定展开"后又用不相关的那份状态覆盖回来。 */
-  olderExpanded?: boolean
-  onOlderExpandedChange?: (value: boolean | ((current: boolean) => boolean)) => void
   expandedProjectIds?: Set<string>
   onExpandedProjectIdsChange?: (value: Set<string> | ((current: Set<string>) => Set<string>)) => void
 }
@@ -153,8 +146,6 @@ export function UnifiedSidebar({
   onToggleMode,
   installGlobalShortcuts = true,
   isHoverPeekOverlay = false,
-  olderExpanded: controlledOlderExpanded,
-  onOlderExpandedChange,
   expandedProjectIds: controlledExpandedProjectIds,
   onExpandedProjectIdsChange,
 }: UnifiedSidebarProps) {
@@ -240,48 +231,27 @@ export function UnifiedSidebar({
     [sessions],
   )
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
-  // "更早"默认收起成一行（数量 + 展开按钮），不是把每个月份都摊平常驻在列表里——
-  // 摊平的话历史久的账号一进来光是"更早"那部分就能占满整个侧栏。
-  const [internalOlderExpanded, setInternalOlderExpanded] = useState(false)
-  const olderExpanded = controlledOlderExpanded ?? internalOlderExpanded
-  const setOlderExpanded = onOlderExpandedChange ?? setInternalOlderExpanded
-  // 直接从 URL 进来的会话如果老到超出首页大小、又落在某个已归档月份里，在它
-  // 出现在 allLoadedSessions 之前，下面的懒加载挡板不能拦——否则它会一直不在
-  // 侧栏里任何一个分组下，直到用户手动展开"更早"并滚动到底。一旦加载到就交还
-  // 给正常的懒加载节奏，不是无条件拉全部历史；这个会话只会正常出现在它自己
-  // 所属的时间分组里，不做任何摘取/置顶。
+  // 直接从 URL 进来的会话如果老到超出首页大小，在它出现在 allLoadedSessions
+  // 之前不能等滚动触发懒加载，否则侧栏一直找不到当前会话。找到后就交还给正常
+  // 的滚动加载节奏；这个会话仍只出现在自己的时间分组里，不做摘取或置顶。
   const routedSessionId =
     location.startsWith("/chat/") && !location.startsWith("/chat/projects/")
       ? location.slice("/chat/".length)
       : null
   const routedSessionMissing =
     routedSessionId !== null && !allLoadedSessions.some((item) => item.id === routedSessionId)
-  const regularGroups = useMemo(
-    () => groupedSessions.filter((group) => !group.isArchive),
-    [groupedSessions],
-  )
-  const archiveGroups = useMemo(
-    () => groupedSessions.filter((group) => group.isArchive),
-    [groupedSessions],
-  )
-  const archiveSessionCount = archiveGroups.reduce((sum, group) => sum + group.sessions.length, 0)
-  // "更早"折叠时其内容靠 motion-reveal 压成 0 高度，不是真的从流式布局里移走——
-  // sentinel 因此会一直贴着可见内容底部，在 rootMargin 内保持 inView。不加这个
-  // 挡板的话，折叠状态下也会把还没打开的归档历史一次性拉到底,失去懒加载的意义。
-  const archiveCollapsedGuardOpen = archiveGroups.length === 0 || olderExpanded
   useEffect(() => {
     // 拉页失败后 isFetchingNextPage 会回落到 false，hasNextPage 通常还是 true——
     // 不挡住的话，失败一次就立刻重试，一直失败就一直重试。
     if (!hasNextPage || isFetchingNextPage || isError) return
-    // 直接从 URL 进来的会话还没加载到时不受 inView/归档折叠挡板限制——用户不是
-    // 在滚动翻历史，是被链接直接带到这个会话，sentinel 有没有进视口跟这次要不要
-    // 继续拉页无关，找到之前都得继续拉。
+    // 直接从 URL 进来的会话还没加载到时不受 inView 限制——用户不是在滚动翻历史，
+    // 是被链接直接带到这个会话；找到之前都得继续拉页。
     const routedSessionHasProject = routedSessionId !== null && sessionStoreSessions.some((item) => item.id === routedSessionId && (item as SessionInfo & { chat_project_id?: string | null }).chat_project_id != null)
     if (routedSessionMissing && !routedSessionHasProject) {
       void fetchNextPage()
       return
     }
-    if (!inView || !archiveCollapsedGuardOpen) return
+    if (!inView) return
     void fetchNextPage()
   }, [
     fetchNextPage,
@@ -289,7 +259,6 @@ export function UnifiedSidebar({
     inView,
     isError,
     isFetchingNextPage,
-    archiveCollapsedGuardOpen,
     routedSessionMissing,
     routedSessionId,
     sessionStoreSessions,
@@ -711,7 +680,7 @@ export function UnifiedSidebar({
                 </div>
               ) : (
                 <>
-                  {regularGroups.map((group) => (
+                  {groupedSessions.map((group) => (
                     <div key={group.key}>
                       <div
                         className={cn(
@@ -748,77 +717,6 @@ export function UnifiedSidebar({
                       </div>
                     </div>
                   ))}
-                  {archiveGroups.length > 0 ? (
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setOlderExpanded((current) => !current)}
-                        className="flex h-9 w-full items-center gap-2 rounded-[8px] px-2 text-[hsl(var(--foreground)/0.85)] transition-colors hover:bg-sidebar-item-hover"
-                        aria-expanded={olderExpanded}
-                      >
-                        <Clock size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-                        <span className="min-w-0 flex-1 truncate text-left text-[13px]">更早</span>
-                        <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">
-                          {archiveSessionCount}
-                          {hasNextPage ? "+" : ""}
-                        </span>
-                        <ChevronRight
-                          size={13}
-                          style={{
-                            transitionDuration: "var(--motion-duration-fast)",
-                            transitionTimingFunction: "var(--motion-ease-enter)",
-                          }}
-                          className={cn(
-                            "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
-                            olderExpanded && "rotate-90",
-                          )}
-                          aria-hidden="true"
-                        />
-                      </button>
-                      <div className={cn("motion-reveal", olderExpanded && "open")}>
-                        <div className="motion-reveal-inner" inert={!olderExpanded || undefined}>
-                          <div className="space-y-3 pt-1">
-                            {archiveGroups.map((group) => (
-                              <div key={group.key}>
-                                <div
-                                  className={cn(
-                                    "px-2 pb-1 font-semibold text-[hsl(var(--muted-foreground))]",
-                                    SIDEBAR_SECONDARY_TEXT_CLASS,
-                                  )}
-                                >
-                                  {group.label}
-                                </div>
-                                <div className="space-y-0.5">
-                                  {group.sessions.map((session) => (
-                                    <HomeSessionItem
-                                      key={session.id}
-                                      session={session}
-                                      isActive={location === `/chat/${session.id}`}
-                                      isEditing={editingSessionId === session.id}
-                                      titleDraft={titleDraft}
-                                      titleSaving={titleSaving}
-                                      onNavigate={() => void navigate(`/chat/${session.id}`)}
-                                      onBeginEdit={() => beginEditTitle(session)}
-                                      onCancelEdit={cancelEditTitle}
-                                      onDraftChange={setTitleDraft}
-                                      onSaveTitle={() => saveTitle(session)}
-                                      onTogglePin={() => handleTogglePin(session)}
-                                    onConfirmDelete={(deleteWorkspace) =>
-                                      handleConfirmDelete(session, deleteWorkspace)
-                                    }
-                                    moveOptions={chatProjects}
-                                    currentProjectId={session.chat_project_id}
-                                    onMove={(projectId) => handleMoveSession(session, projectId)}
-                                    />
-                                  ))}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : null}
                 </>
               )}
               {hasNextPage ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}

@@ -69,7 +69,7 @@ describe("selected Solution sessions", () => {
   })
 })
 
-describe("groupSessionsByTime older-month archive flag", () => {
+describe("groupSessionsByTime older-month groups", () => {
   function sessionAt(id: string, isoDate: string): SessionInfo {
     return {
       id,
@@ -82,7 +82,7 @@ describe("groupSessionsByTime older-month archive flag", () => {
     }
   }
 
-  it("marks monthGroupOlder groups as archive so the sidebar can collapse them", () => {
+  it("keeps older sessions accessible in month groups", () => {
     // 相对"现在"（session-utils 内部拿系统时间）足够久远的两个不同月份，
     // 保证都落进 older 桶而不是 today/yesterday/week。
     const groups = groupSessionsByTime(
@@ -90,18 +90,16 @@ describe("groupSessionsByTime older-month archive flag", () => {
       { monthGroupOlder: true },
     )
 
-    expect(groups.length).toBeGreaterThan(0)
-    for (const group of groups) {
-      expect(group.isArchive).toBe(true)
-    }
+    expect(groups.map((group) => group.label)).toEqual(["2020-02", "2020-01"])
+    expect(groups.flatMap((group) => group.sessions.map((item) => item.id))).toEqual(["b", "a"])
   })
 
-  it("leaves today/yesterday/week groups without the archive flag", () => {
+  it("keeps current sessions in the existing time groups", () => {
     const groups = groupSessionsByTime([sessionAt("today", new Date().toISOString())], {
       monthGroupOlder: true,
     })
 
     expect(groups).toHaveLength(1)
-    expect(groups[0].isArchive).toBeUndefined()
+    expect(groups[0].key).toBe("today")
   })
 })
