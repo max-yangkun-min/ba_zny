@@ -127,9 +127,10 @@ export function KnowledgeBaseDetailContent() {
     queryKey: ["registry", "kb-detail", kbId],
     queryFn: () => knowledgeApi.get(kbId),
     enabled: validId,
-    // 文档在索引中时库头的 ready_count 也在变，跟着文档表一起轮询，
-    // 否则表格徽章更新了、头部计数还停在旧值。
-    refetchInterval: indexing ? 5_000 : false,
+    // 文档在索引中时库头的 ready_count 也在变，跟着文档表一起轮询；
+    // 小文件可能在两次轮询之间从旧的全 ready 直接跳到新的全 ready
+    // （indexing 始终为 false），强制轮询窗口也要覆盖这里。
+    refetchInterval: () => (indexing || Date.now() < pollUntilRef.current ? 5_000 : false),
   })
 
   const invalidateAll = () => {
