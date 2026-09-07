@@ -15,6 +15,7 @@ import {
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import { ArrowUpRight, Bot, Kanban, ListPlus, Loader2, MessageSquare, Minus, Plus, User } from "lucide-react"
+import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import type { CSSProperties } from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
@@ -41,6 +42,7 @@ interface TreeSession {
   session_id: string
   label: string
   session_type: string
+  solution_id?: string
   is_headless?: boolean
   board_task_id?: number | null
   owner_user_id?: string | null
@@ -352,6 +354,7 @@ function buildGraph(
       data: {
         kind: "session",
         sessionId: s.session_id,
+        isEliteDesign: isEliteDesignSession(s),
         title: s.label?.trim() || "对话",
         owner: s.owner_display_name?.trim() || s.owner_username,
         boardTaskId: s.board_task_id ?? null,
@@ -842,6 +845,11 @@ function TaskTreeInner({
   const onNodeClick = (_: unknown, node: Node) => {
     const data = node.data as Record<string, unknown>
     if (data.kind === "session" && typeof data.sessionId === "string") {
+      // 专业设计会话有自己的工作台整页，不走项目聊天页。
+      if (data.isEliteDesign === true) {
+        navigate(eliteDesignStudioPath(data.sessionId))
+        return
+      }
       // 进会话默认展开右侧「任务进度」页签。
       navigate(`/p/${projectId}/chat/${data.sessionId}?right_panel=board`)
     } else if (data.kind === "task" && typeof data.taskId === "number") {

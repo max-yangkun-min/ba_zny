@@ -1,4 +1,5 @@
 import { apiFetchResponse } from "@/agent"
+import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import { useQuery } from "@tanstack/react-query"
 import { ArrowUpRight, CheckCircle2, Loader2, MessageSquare, User } from "lucide-react"
 import { useLocation } from "wouter"
@@ -15,6 +16,7 @@ interface TodoTask {
   assignee_display_name: string | null
   assignee_user_id: string | null
   session_id: string | null
+  solution_id?: string | null
   origin_session_id: string | null
   origin_owner_user_id: string | null
 }
@@ -145,7 +147,13 @@ export function MyTodosView({
                         ) : task.session_id ? (
                           <button
                             type="button"
-                            onClick={() => navigate(`/p/${projectId}/chat/${task.session_id}`)}
+                            onClick={() =>
+                              navigate(
+                                isEliteDesignSession(task)
+                                  ? eliteDesignStudioPath(task.session_id as string)
+                                  : `/p/${projectId}/chat/${task.session_id}`,
+                              )
+                            }
                             className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2.5 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
                           >
                             <MessageSquare size={12} />

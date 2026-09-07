@@ -107,7 +107,8 @@ func TestEliteDesignTitleFallsBackToFirstLine(t *testing.T) {
 
 func TestEliteDesignShowPrintsStudioUrl(t *testing.T) {
 	server := eliteDesignTaskServer(t, map[string]any{
-		"id": 12, "project_id": 7, "status": "running", "session_id": "design-sid",
+		"id": 12, "project_id": 7, "status": "running",
+		"solution_id": "elite-design", "session_id": "design-sid",
 	}, nil)
 	defer server.Close()
 
@@ -125,7 +126,7 @@ func TestEliteDesignShowPrintsStudioUrl(t *testing.T) {
 
 func TestEliteDesignCommandsRejectTaskWithoutSession(t *testing.T) {
 	server := eliteDesignTaskServer(t, map[string]any{
-		"id": 12, "project_id": 7, "status": "todo",
+		"id": 12, "project_id": 7, "status": "todo", "solution_id": "elite-design",
 	}, nil)
 	defer server.Close()
 
@@ -144,9 +145,36 @@ func TestEliteDesignCommandsRejectTaskWithoutSession(t *testing.T) {
 	}
 }
 
+func TestEliteDesignRejectsForeignTaskId(t *testing.T) {
+	// 任务号是整个看板共用的编号空间：不认 solution，show/play-* 会把普通任务会话
+	// 带进专业设计工作台，export 还会去下别人的 product-spec。
+	server := eliteDesignTaskServer(t, map[string]any{
+		"id": 12, "project_id": 7, "status": "review",
+		"solution_id": "app-dev", "session_id": "other-sid",
+	}, nil)
+	defer server.Close()
+
+	for _, args := range [][]string{
+		{"elite-design", "show", "12", "--project-id", "7"},
+		{"elite-design", "status", "12", "--project-id", "7"},
+		{"elite-design", "export", "12", "--project-id", "7"},
+		{"elite-design", "play-modules", "12", "--project-id", "7"},
+		{"elite-design", "send", "12", "补充内容", "--project-id", "7"},
+	} {
+		_, err := runRootForTest(t, server.URL, args...)
+		if err == nil {
+			t.Fatalf("%v should reject a non elite-design task", args)
+		}
+		if !strings.Contains(err.Error(), "不是专业设计任务") {
+			t.Fatalf("%v error = %v, want solution guard", args, err)
+		}
+	}
+}
+
 func TestEliteDesignPlayCommandsPrintPlaybackUrl(t *testing.T) {
 	server := eliteDesignTaskServer(t, map[string]any{
-		"id": 12, "project_id": 7, "status": "review", "session_id": "sid-1",
+		"id": 12, "project_id": 7, "status": "review",
+		"solution_id": "elite-design", "session_id": "sid-1",
 	}, nil)
 	defer server.Close()
 
@@ -197,7 +225,8 @@ func TestEliteDesignStatusReportsTaskProgress(t *testing.T) {
 	}
 	for _, tc := range cases {
 		task := map[string]any{
-			"id": 12, "project_id": 7, "status": tc.status, "session_id": "sid-9",
+			"id": 12, "project_id": 7, "status": tc.status,
+			"solution_id": "elite-design", "session_id": "sid-9",
 		}
 		if tc.runtimeState != "" {
 			task["runtime_state"] = tc.runtimeState
@@ -226,7 +255,8 @@ func TestEliteDesignExportDownloadsPrototypeZip(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/agent-board/projects/7/board-tasks/12":
 			writeJSON(t, w, map[string]any{
-				"id": 12, "project_id": 7, "status": "review", "session_id": "sid-1",
+				"id": 12, "project_id": 7, "status": "review",
+				"solution_id": "elite-design", "session_id": "sid-1",
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/sessions/sid-1/download-dir/product-spec":
 			w.Header().Set("Content-Type", "application/zip")
@@ -263,7 +293,8 @@ func TestEliteDesignSendUsesTaskSession(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/agent-board/projects/7/board-tasks/12":
 			writeJSON(t, w, map[string]any{
-				"id": 12, "project_id": 7, "status": "review", "session_id": "design-sid",
+				"id": 12, "project_id": 7, "status": "review",
+				"solution_id": "elite-design", "session_id": "design-sid",
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/sessions/design-sid":
 			writeJSON(t, w, map[string]any{"id": "design-sid", "status": "running"})

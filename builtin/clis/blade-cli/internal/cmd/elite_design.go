@@ -45,11 +45,12 @@ func newEliteDesignCmd() *cobra.Command {
 
 // eliteDesignTask 是本命令族要用到的看板卡片字段，与 kanban 命令共用同一批 API。
 type eliteDesignTask struct {
-	ID        int    `json:"id"`
-	ProjectID int    `json:"project_id"`
-	Title     string `json:"title"`
-	Status    string `json:"status"`
-	SessionID string `json:"session_id,omitempty"`
+	ID         int    `json:"id"`
+	ProjectID  int    `json:"project_id"`
+	Title      string `json:"title"`
+	Status     string `json:"status"`
+	SolutionID string `json:"solution_id,omitempty"`
+	SessionID  string `json:"session_id,omitempty"`
 	// 卡片状态不区分成败：任何终态的 run 都会把卡片置成 review。真正的结果只有
 	// runtime_state 说得准（queued / running / success / error / interrupted）。
 	RuntimeState  string `json:"runtime_state,omitempty"`
@@ -187,6 +188,15 @@ func loadEliteDesignTask(projectID, taskID string) (*client.Client, string, elit
 	}
 	if err := api.Get(kanbanTaskPath(board, id), nil, &task); err != nil {
 		return nil, "", task, err
+	}
+	// 任务号是整个看板共用的编号空间。不认一下 solution，`show`/`play-*` 会把一条
+	// 普通任务会话带进专业设计工作台，`export` 还会去下别的任务会话的 product-spec。
+	if strings.TrimSpace(task.SolutionID) != eliteDesignSolutionID {
+		return nil, "", task, client.NewInputError(
+			"任务 #%d 不是专业设计任务（solution %q），用 blade kanban 命令操作它",
+			task.ID,
+			task.SolutionID,
+		)
 	}
 	return api, board, task, nil
 }

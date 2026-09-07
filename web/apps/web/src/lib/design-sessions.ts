@@ -13,8 +13,9 @@
 
 export const ELITE_DESIGN_SOLUTION_ID = "elite-design"
 
+/** 会话链接行和看板卡片都带 solution_id，两处的可空性不同，这里都收。 */
 interface SessionLike {
-  solution_id?: string
+  solution_id?: string | null
 }
 
 /** 这条会话是不是专业设计会话（看板派的，或历史上直接建的设计会话）。 */

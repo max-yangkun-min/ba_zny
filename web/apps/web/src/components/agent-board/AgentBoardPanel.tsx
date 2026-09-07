@@ -28,6 +28,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react"
+import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation } from "wouter"
 
@@ -597,6 +598,10 @@ function getTaskConversationUrl(
   isConversationBoard: boolean,
 ) {
   if (!task.session_id) return null
+  // 专业设计任务打开的是工作台整页（原型 + 演示 + 与设计智能体对话），不是普通
+  // 聊天页。在这里就生成对的地址，别指望项目页加载完再二次跳转——那样会先开一个
+  // 错的标签页，再弹一个对的。
+  if (isEliteDesignSession(task)) return eliteDesignStudioPath(task.session_id)
   // 对话自己的看板没有 `/p/{id}` 这个壳——那个号是任务容器，不是软件工厂项目，
   // 项目列表里查不到，跳过去是一个不存在的页面。任务会话直接按普通对话打开。
   if (isConversationBoard) return `/chat/${task.session_id}`
