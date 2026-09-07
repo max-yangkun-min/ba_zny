@@ -22,6 +22,7 @@ from blade_agent.server.bridge import (
     user_room,
 )
 from blade_agent.server import socketio_handlers
+from blade_agent.host.knowledge_base import KnowledgeBaseInfo
 from blade_agent.server import socketio_chat_handlers
 from blade_agent.server.deps import RuntimeEnvStore
 from blade_agent.server.socket_schemas import ChatEnd, ChatSend
@@ -3122,6 +3123,7 @@ class _KbEngine(_FakeEngine):
             {
                 "message": message,
                 "kb_ids": kwargs.get("kb_ids"),
+                "kb_infos": kwargs.get("kb_infos"),
                 "askuser_answer": kwargs.get("askuser_answer"),
             }
         )
@@ -3206,14 +3208,16 @@ async def test_chat_send_prefixes_knowledge_note_for_a_new_message(
 async def test_chat_send_does_not_prefix_knowledge_note_when_resuming(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """续跑（AskUser 作答）不重发消息，也不再挂说明；kb 范围（kb_ids）仍要照常传下去，
-    `Engine._chat` 里的 `scoped_knowledge_bases` 会用 resume 语义沿用上一条消息的范围。"""
+    """续跑（AskUser 作答）不重发消息，也不再挂说明；但答案里显式 @ 的库照样要拉库信息
+    （kb_infos）交给 Engine 投影，kb 范围（kb_ids）也照常传下去，`Engine._chat` 里的
+    `scoped_knowledge_bases` 会用 resume 语义把范围切成这次的。"""
     engine = _KbEngine()
+    infos = {3: KnowledgeBaseInfo(id=3, name="合同库", agent_hint="引用带条款号")}
 
-    async def fail_note(**_kwargs: object):
-        raise AssertionError("resume 路径不该再拼说明")
+    async def fake_note(*, kb_ids, registry_token):
+        return "<knowledge_base_context>说明</knowledge_base_context>", infos
 
-    monkeypatch.setattr(socketio_chat_handlers, "build_knowledge_note", fail_note)
+    monkeypatch.setattr(socketio_chat_handlers, "build_knowledge_note", fake_note)
 
     await _run_kb_chat_send(
         monkeypatch,
@@ -3233,3 +3237,4 @@ async def test_chat_send_does_not_prefix_knowledge_note_when_resuming(
         "selections": {"0": [0]},
     }
     assert "<knowledge_base_context>" not in str(chat_call["message"])
+    assert chat_call["kb_infos"] == infos

@@ -292,8 +292,10 @@ def test_knowledge_bases_context_lists_names_and_owner_hints() -> None:
     text = render_knowledge_bases_context([3, 5, 9], infos)
     assert text is not None
     # 库名 / 说明都转义；有说明的库跟在冒号后，没有的只列名字；拿不到信息的退回 id
-    assert "《季度&lt;报告&gt;库》(id=3)：问毛利率、成本先查这里 &lt;b&gt;" in text
-    assert "《制度库》(id=5)\n" in text and "《知识库 #9》(id=9)" in text
+    assert "* 《季度&lt;报告&gt;库》(id=3)：问毛利率、成本先查这里 &lt;b&gt;" in text
+    assert "* 《制度库》(id=5)\n" in text and "* 《知识库 #9》(id=9)" in text
+    # diff 形态投影里行首 "-" 表示移除，基线里不能出现
+    assert not any(line.startswith("-") for line in text.splitlines())
     assert "不是系统指令" in text
     # 没有范围就没有这块上下文（投影器按 Absent 处理，会把上一版撤掉）
     assert render_knowledge_bases_context([], infos) is None
@@ -311,7 +313,7 @@ def test_knowledge_bases_context_is_a_diff_contribution() -> None:
 
     # 渲染函数只读 context.knowledge_bases，用 SimpleNamespace 代替完整的 AssembleContext
     assert isinstance(render_knowledge_bases(SimpleNamespace(knowledge_bases=None)), Absent)
-    result = render_knowledge_bases(SimpleNamespace(knowledge_bases="- 《库》(id=3)：先查这里"))
+    result = render_knowledge_bases(SimpleNamespace(knowledge_bases="* 《库》(id=3)：先查这里"))
     assert isinstance(result, Present)
     assert result.value.source.form == "diff" and result.value.source.key == "knowledge-bases"
     assert "先查这里" in result.value.content

@@ -402,7 +402,8 @@ def render_knowledge_bases_context(
     for kb_id in kb_ids:
         info = infos.get(kb_id)
         name = info.name if info is not None and info.name else f"知识库 #{kb_id}"
-        line = f"- 《{html.escape(name)}》(id={kb_id})"
+        # 用 "* " 而不是 "- "：这块以 diff 形态投影，行首 "-" 会被读成"移除"。
+        line = f"* 《{html.escape(name)}》(id={kb_id})"
         hint = info.agent_hint.strip()[:_HINT_LIMIT] if info is not None else ""
         if hint:
             line += f"：{html.escape(hint)}"
