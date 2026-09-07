@@ -136,10 +136,11 @@ async def start_project_bootstrap(
             if initial_mode != "executing":
                 await engine.switch_mode(session_id, initial_mode, event_handler=bridge)
             bootstrap_message = message
+            kb_infos = None
             if knowledge_base_ids:
                 # 和 chat:send 同一套：说明前置在消息前，检索由模型自己调 kb_search。
                 # 知识库作用域不在这里开——Engine._chat 内部会开。
-                kb_note = await build_knowledge_note(
+                kb_note, kb_infos = await build_knowledge_note(
                     kb_ids=knowledge_base_ids, registry_token=registry_token
                 )
                 bootstrap_message = kb_note + "\n" + message
@@ -151,6 +152,7 @@ async def start_project_bootstrap(
                     reasoning_level_override=reasoning_level,
                     registry_token=registry_token,
                     kb_ids=knowledge_base_ids or None,
+                    kb_infos=kb_infos,
                 )
             try:
                 pending_title = engine.take_pending_session_title(session_id)

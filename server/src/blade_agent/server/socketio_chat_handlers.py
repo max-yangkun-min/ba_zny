@@ -1069,10 +1069,11 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     # display_message），检索由模型自己调 kb_search。续跑（AskUser
                     # 作答）不重发消息，也就不再挂说明。
                     kb_started = time.monotonic()
-                    kb_note = await build_knowledge_note(
+                    kb_note, kb_infos = await build_knowledge_note(
                         kb_ids=kb_ids,
                         registry_token=chat_kwargs["registry_token"],
                     )
+                    chat_kwargs["kb_infos"] = kb_infos
                     kb_prefix = f"{kb_note}\n\n"
                     if isinstance(message, list):
                         message = [{"type": "text", "text": kb_prefix}, *message]

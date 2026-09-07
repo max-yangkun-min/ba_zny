@@ -244,6 +244,7 @@ class ChatOrchestrator:
         hook_runner_factory: Callable[..., HookRunner | None] | None = None,
         pre_chat_hook: Callable[[str], None] | None = None,
         connected_computers_resolver: Callable[[str], str | None] | None = None,
+        knowledge_bases_resolver: Callable[[str], str | None] | None = None,
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         environment_context_commit: Callable[[str], None] | None = None,
         kb_citation_range_allocator: Callable[[str, int], int] | None = None,
@@ -267,6 +268,7 @@ class ChatOrchestrator:
         # 每轮开始触发账号资源后台同步(去抖,立即返回)
         self._pre_chat_hook = pre_chat_hook
         self._connected_computers_resolver = connected_computers_resolver
+        self._knowledge_bases_resolver = knowledge_bases_resolver
         self._environment_context_resolver = environment_context_resolver
         self._environment_context_commit = environment_context_commit
         self._environment_context_reset: Callable[[str], None] | None = None
@@ -325,6 +327,11 @@ class ChatOrchestrator:
         self, resolver: Callable[[str], str | None] | None
     ) -> None:
         self._connected_computers_resolver = resolver
+
+    def set_knowledge_bases_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
+        self._knowledge_bases_resolver = resolver
 
     def set_environment_context_resolver(
         self, resolver: Callable[[str], Sequence[str]] | None
@@ -1799,6 +1806,11 @@ class ChatOrchestrator:
             connected_computers=(
                 self._connected_computers_resolver(session_id)
                 if self._connected_computers_resolver is not None
+                else None
+            ),
+            knowledge_bases=(
+                self._knowledge_bases_resolver(session_id)
+                if self._knowledge_bases_resolver is not None
                 else None
             ),
             project_instruction=project_instruction,

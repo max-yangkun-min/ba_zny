@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from blade_agent.host.knowledge_base import (
+    KnowledgeBaseInfo,
     build_turn_note,
     fetch_knowledge_base_infos,
 )
@@ -38,10 +39,11 @@ async def build_knowledge_note(
     *,
     kb_ids: list[int],
     registry_token: str | None,
-) -> str:
-    """用户 @ 了知识库：前置在消息前的说明（库名 + agent_hint + 「先调 kb_search」）。
+) -> tuple[str, dict[int, KnowledgeBaseInfo]]:
+    """用户 @ 了知识库：返回前置在消息前的说明（库名 + 「先调 kb_search」）和库信息。
 
-    库信息从 Hub 拿；拿不到只写 id，不阻塞对话。
+    库信息（名字 + agent_hint）交给 Engine 记在会话上，由 ContextProjector 投影进
+    上下文，不拼进用户消息。从 Hub 拿不到只写 id，不阻塞对话。
     """
     infos = await fetch_knowledge_base_infos(kb_ids, registry_token=registry_token)
-    return build_turn_note(kb_ids=kb_ids, infos=infos)
+    return build_turn_note(kb_ids=kb_ids, infos=infos), infos

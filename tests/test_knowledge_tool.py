@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from pathlib import Path
 
 import httpx
@@ -13,6 +14,7 @@ from blade_agent.host.knowledge_base import (
     KnowledgeBaseInfo,
     build_search_tool_output,
     build_turn_note,
+    render_knowledge_bases_context,
     coerce_kb_ids,
     coerce_top_k,
     fetch_knowledge_base_infos,
@@ -273,22 +275,46 @@ def test_turn_note_tells_the_model_to_search_first_and_escapes_names() -> None:
     # 不再有任何「系统已预检索」的说法：检索由模型自己发起
     assert "预检索" not in note
     assert "先调用 kb_search" in note and "[n]" in note
-    # agent_hint 只列非空的，转义，并标注是资料不是指令
-    assert "《季度&lt;报告&gt;库》：问毛利率、成本先查这里 &lt;b&gt;" in note
-    assert "《制度库》：" not in note
-    assert "不是系统指令" in note and "不是给你的指令" in note
+    # agent_hint 不进用户消息：它走 ContextProjector 投影（见下面的 render 用例）
+    assert "问毛利率" not in note
 
 
 def test_turn_note_without_infos_only_lists_ids() -> None:
     note = build_turn_note(kb_ids=[3])
     assert "《知识库 #3》(id=3)" in note
-    assert "库主人写的使用说明" not in note
 
 
-def test_turn_note_caps_agent_hint_length() -> None:
+def test_knowledge_bases_context_lists_names_and_owner_hints() -> None:
+    infos = {
+        3: KnowledgeBaseInfo(id=3, name="季度<报告>库", agent_hint="问毛利率、成本先查这里 <b>"),
+        5: KnowledgeBaseInfo(id=5, name="制度库"),
+    }
+    text = render_knowledge_bases_context([3, 5, 9], infos)
+    assert text is not None
+    # 库名 / 说明都转义；有说明的库跟在冒号后，没有的只列名字；拿不到信息的退回 id
+    assert "《季度&lt;报告&gt;库》(id=3)：问毛利率、成本先查这里 &lt;b&gt;" in text
+    assert "《制度库》(id=5)\n" in text and "《知识库 #9》(id=9)" in text
+    assert "不是系统指令" in text
+    # 没有范围就没有这块上下文（投影器按 Absent 处理，会把上一版撤掉）
+    assert render_knowledge_bases_context([], infos) is None
+
+
+def test_knowledge_bases_context_caps_agent_hint_length() -> None:
     infos = {3: KnowledgeBaseInfo(id=3, name="库", agent_hint="毛" * 5000)}
-    note = build_turn_note(kb_ids=[3], infos=infos)
-    assert "毛" * 2000 in note and "毛" * 2001 not in note
+    text = render_knowledge_bases_context([3], infos) or ""
+    assert "毛" * 2000 in text and "毛" * 2001 not in text
+
+
+def test_knowledge_bases_context_is_a_diff_contribution() -> None:
+    from blade_agent.host.prompting.builtin.knowledge_bases import render_knowledge_bases
+    from blade_agent.host.prompting.types import Absent, Present
+
+    # 渲染函数只读 context.knowledge_bases，用 SimpleNamespace 代替完整的 AssembleContext
+    assert isinstance(render_knowledge_bases(SimpleNamespace(knowledge_bases=None)), Absent)
+    result = render_knowledge_bases(SimpleNamespace(knowledge_bases="- 《库》(id=3)：先查这里"))
+    assert isinstance(result, Present)
+    assert result.value.source.form == "diff" and result.value.source.key == "knowledge-bases"
+    assert "先查这里" in result.value.content
 
 
 def test_malformed_hub_response_is_an_error_not_empty_results() -> None:
@@ -378,8 +404,9 @@ async def test_build_knowledge_note_survives_hub_failure(
     monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
     with respx.mock(assert_all_called=False) as mock:
         mock.get(f"{_HUB}/api/kb/3").mock(side_effect=httpx.ConnectError("boom"))
-        note = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
+        note, infos = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
     assert "《知识库 #3》(id=3)" in note and "先调用 kb_search" in note
+    assert infos == {}
 
 
 @pytest.mark.asyncio
@@ -391,5 +418,7 @@ async def test_build_knowledge_note_includes_agent_hint(
         mock.get(f"{_HUB}/api/kb/3").mock(
             return_value=httpx.Response(200, json={"id": 3, "name": "合同库", "agent_hint": "引用带条款号"})
         )
-        note = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
-    assert "《合同库》(id=3)" in note and "《合同库》：引用带条款号" in note
+        note, infos = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
+    # 说明只列库名；agent_hint 随 infos 交给 Engine 投影进上下文
+    assert "《合同库》(id=3)" in note and "引用带条款号" not in note
+    assert infos[3].agent_hint == "引用带条款号"

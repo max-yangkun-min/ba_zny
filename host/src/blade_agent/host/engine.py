@@ -30,6 +30,7 @@ from blade_agent.core.tracing import (
 )
 
 from ._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
+from .knowledge_base import KnowledgeBaseInfo
 from ._chat_service import ChatService as _ChatService
 from ._engine_background import EngineBackgroundMixin
 from ._engine_computer import EngineComputerMixin
@@ -269,6 +270,7 @@ class Engine(
         self._active_kb_scopes: dict[str, list[int]] = {}
         self._last_kb_scopes: dict[str, list[int]] = {}
         self._kb_citation_counters: dict[str, int] = {}
+        self._kb_infos: dict[str, dict[int, KnowledgeBaseInfo]] = {}
         self._fork_pause_registry: dict[str, ChildPauseState] = {}
         self._tool_registry = tool_registry or ToolRegistry()
         mark_stage("tool_registry")
@@ -427,6 +429,10 @@ class Engine(
             kb_citation_range_allocator=self.allocate_kb_citation_range,
             project_instruction_resolver=self._project_instruction_for_session,
         )
+        if chat_orchestrator is None:
+            self._chat_orchestrator.set_knowledge_bases_resolver(
+                self.render_session_knowledge_bases
+            )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda session_id: ProjectionBuilder(

@@ -924,6 +924,7 @@ class EngineSessionStateMixin:
         self._active_kb_scopes.pop(session_id, None)
         self._last_kb_scopes.pop(session_id, None)
         self._kb_citation_counters.pop(session_id, None)
+        self._kb_infos.pop(session_id, None)
         self._session_local_solutions.pop(session_id, None)
         self._pending_memory_extractions.pop(session_id, None)
         wakeup_task = self._background_wakeup_tasks.pop(session_id, None)

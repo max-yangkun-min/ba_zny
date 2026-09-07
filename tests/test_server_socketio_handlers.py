@@ -3185,7 +3185,7 @@ async def test_chat_send_prefixes_knowledge_note_for_a_new_message(
 
     async def fake_note(*, kb_ids, registry_token):
         calls.append({"kb_ids": kb_ids, "token": registry_token})
-        return "<knowledge_base_context>说明</knowledge_base_context>"
+        return "<knowledge_base_context>说明</knowledge_base_context>", {}
 
     monkeypatch.setattr(socketio_chat_handlers, "build_knowledge_note", fake_note)
 
