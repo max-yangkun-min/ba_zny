@@ -12,12 +12,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from .knowledge_base import render_knowledge_bases_context
 from .sessions import SessionStatus
 from .skills import canonical_to_disk
 from .skills.builtin_source import builtin_skill_content
 from .skills.registry import _matches_query
 
 if TYPE_CHECKING:
+    from .knowledge_base import KnowledgeBaseInfo
     from .skills import SkillMeta
 
 logger = logging.getLogger(__name__)
@@ -88,6 +90,13 @@ class EngineSkillMixin:
     def _resolve_session_kb_scope(self, session_id: str) -> list[int] | None:
         return self._active_kb_scopes.get(session_id)
 
+    def render_session_knowledge_bases(self, session_id: str) -> str | None:
+        """给 ChatOrchestrator 的 knowledge_bases_resolver：当前生效范围的库名 + agent_hint。"""
+        kb_ids = self._active_kb_scopes.get(session_id) or self._last_kb_scopes.get(session_id)
+        return render_knowledge_bases_context(
+            list(kb_ids or []), self._kb_infos.get(session_id)
+        )
+
     @contextlib.contextmanager
     def scoped_knowledge_bases(
         self,
@@ -95,6 +104,7 @@ class EngineSkillMixin:
         kb_ids: list[int] | None,
         *,
         resume: bool = False,
+        infos: dict[int, KnowledgeBaseInfo] | None = None,
     ) -> Iterator[None]:
         """这一轮用户 @ 了哪些知识库：kb_search 不传 kb_ids 时默认限定在这些库里。
 
@@ -115,6 +125,9 @@ class EngineSkillMixin:
         调用期间"，不跟着 kb 范围的续跑语义走。
         """
         self._kb_citation_counters.pop(session_id, None)
+        if infos:
+            # 库名 / agent_hint 跟着范围一起记住，供 render_session_knowledge_bases 投影。
+            self._kb_infos.setdefault(session_id, {}).update(infos)
         if resume:
             kb_ids = list(kb_ids or self._last_kb_scopes.get(session_id) or [])
             if kb_ids:

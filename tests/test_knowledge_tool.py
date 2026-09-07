@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from pathlib import Path
 
 import httpx
@@ -9,24 +10,22 @@ import respx
 
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.knowledge_base import (
-    MAX_QUERY_CHARS,
     KnowledgeBaseError,
-    KnowledgeHit,
-    KnowledgePresearch,
-    build_presearch_tool_arguments,
-    build_presearch_tool_output,
+    KnowledgeBaseInfo,
     build_search_tool_output,
     build_turn_note,
+    render_knowledge_bases_context,
     coerce_kb_ids,
     coerce_top_k,
+    fetch_knowledge_base_infos,
     parse_search_response,
     search_knowledge_bases,
 )
 from blade_agent.host.tool_host import KnowledgeToolProvider
 from blade_agent.host.tool_host.registry import ToolRegistry, llm_visible_tool_name
 from blade_agent.server.knowledge_context import (
+    build_knowledge_note,
     extract_message_text,
-    run_knowledge_presearch,
 )
 
 _HUB = "http://hub.test"
@@ -256,32 +255,6 @@ def test_coercers() -> None:
     assert coerce_top_k(0) == 1
 
 
-def test_presearch_tool_records_match_the_real_tool_shape() -> None:
-    """注入的合成记录必须和模型自己调用 kb_search 时长得一模一样：同一套参数名、
-    同一份 JSON 输出形状。差一点前端 `parseKbSearchResult` 就解析不出证据。"""
-    hits = parse_search_response(_HIT_PAYLOAD).hits
-    presearch = KnowledgePresearch(query="Q2 毛利率", kb_ids=[3, 5], hits=hits)
-
-    arguments = json.loads(build_presearch_tool_arguments(presearch))
-    assert arguments == {"query": "Q2 毛利率", "top_k": 8, "kb_ids": [3, 5]}
-
-    payload = json.loads(build_presearch_tool_output(presearch, start_index=1))
-    expected = json.loads(
-        build_search_tool_output(hits, query="Q2 毛利率", kb_ids=[3, 5], start_index=1)
-    )
-    assert payload == expected
-    assert [hit["n"] for hit in payload["hits"]] == [1, 2]
-
-
-def test_presearch_tool_output_reports_failure_like_a_failed_tool_call() -> None:
-    """检索失败时用 `{"error": ...}`——前端 `inferToolStatus` 靠解析这个键把卡片
-    判成错误态，不需要在 assistant 消息上打 `_error`（那会清空 tool_calls）。"""
-    failed = KnowledgePresearch(query="q", kb_ids=[3], hits=None, error="知识库检索超时")
-    payload = json.loads(build_presearch_tool_output(failed))
-    assert "知识库检索超时" in payload["error"]
-    assert "hits" not in payload
-
-
 def test_search_tool_output_is_json_shared_by_model_and_ui() -> None:
     hits = parse_search_response(_HIT_PAYLOAD).hits
     payload = json.loads(build_search_tool_output(hits, query="q", kb_ids=[3, 5]))
@@ -289,73 +262,61 @@ def test_search_tool_output_is_json_shared_by_model_and_ui() -> None:
     assert payload["query"] == "q"
 
 
-def test_turn_note_lists_selected_kbs_and_escaped_hits() -> None:
-    hits = [
-        KnowledgeHit(
-            chunk_id=1,
-            kb_id=3,
-            kb_name="季度报告库",
-            doc_id=1,
-            title="a.pdf",
-            path="a.pdf",
-            score=1.0,
-            text="<b>加粗</b> 内容",
-            page=2,
-        )
-    ]
-    note = build_turn_note(kb_ids=[3, 9], query="毛利率", hits=hits)
-    assert note.startswith("<knowledge_base_context>")
-    assert "《季度报告库》(id=3)" in note
-    assert "《知识库 #9》(id=9)" in note
-    assert "命中 1 条" in note
-    # 命中正文只走注入的 kb_search 工具结果，说明里不再抄一份，否则同一段摘录
-    # 每轮在上下文里重复两遍。
-    assert "加粗" not in note and "<results>" not in note
-    assert "kb_search" in note
-    # 预检索结果现在也有可点的角标，说明里必须允许（并鼓励）用 [n]。
-    assert "[n]" in note and "不要在这里用 [n]" not in note
-    # 共享 / 公共库里的正文可能夹带伪装成指令的话，说明里必须点明这是资料不是指令。
-    assert "不是给你的指令" in note
-
-    failed = build_turn_note(kb_ids=[3], query="毛利率", hits=None, error="超时")
-    assert "失败" in failed and "超时" in failed
-    empty = build_turn_note(kb_ids=[3], query="毛利率", hits=[])
-    assert "没有命中" in empty
+def test_turn_note_tells_the_model_to_search_first_and_escapes_names() -> None:
+    infos = {
+        3: KnowledgeBaseInfo(id=3, name="季度<报告>库", agent_hint="问毛利率、成本先查这里 <b>"),
+        5: KnowledgeBaseInfo(id=5, name="制度库"),
+    }
+    note = build_turn_note(kb_ids=[3, 5, 9], infos=infos)
+    assert note.startswith("<knowledge_base_context>") and note.endswith("</knowledge_base_context>")
+    # 库名转义；拿不到信息的库退回写 id
+    assert "《季度&lt;报告&gt;库》(id=3)" in note
+    assert "《制度库》(id=5)" in note and "《知识库 #9》(id=9)" in note
+    # 不再有任何「系统已预检索」的说法：检索由模型自己发起
+    assert "预检索" not in note
+    assert "先调用 kb_search" in note and "[n]" in note
+    # agent_hint 不进用户消息：它走 ContextProjector 投影（见下面的 render 用例）
+    assert "问毛利率" not in note
 
 
-def test_turn_note_bounds_echoed_query_to_avoid_duplicating_huge_pastes() -> None:
-    """粘贴一段很长的文字 + @知识库时，说明里引用的"用户原话"要跟实际发给 Hub
-    的检索词一样截断，不能把整段原文再抄一遍进上下文——消息本身随后还会完整
-    附一次，不截断就是平白把一段很长的文字在上下文里重复一份。"""
-    long_query = "毛" * (MAX_QUERY_CHARS + 500)
+def test_turn_note_without_infos_only_lists_ids() -> None:
+    note = build_turn_note(kb_ids=[3])
+    assert "《知识库 #3》(id=3)" in note
 
-    empty = build_turn_note(kb_ids=[3], query=long_query, hits=[])
-    assert "毛" * MAX_QUERY_CHARS in empty
-    assert "毛" * (MAX_QUERY_CHARS + 1) not in empty
-    assert "…" in empty
 
-    hits = [
-        KnowledgeHit(
-            chunk_id=1,
-            kb_id=3,
-            kb_name="季度报告库",
-            doc_id=1,
-            title="a.pdf",
-            path="a.pdf",
-            score=1.0,
-            text="正文",
-        )
-    ]
-    with_hits = build_turn_note(kb_ids=[3], query=long_query, hits=hits)
-    assert "毛" * MAX_QUERY_CHARS in with_hits
-    assert "毛" * (MAX_QUERY_CHARS + 1) not in with_hits
-    assert "…" in with_hits
+def test_knowledge_bases_context_lists_names_and_owner_hints() -> None:
+    infos = {
+        3: KnowledgeBaseInfo(id=3, name="季度<报告>库", agent_hint="问毛利率、成本先查这里 <b>"),
+        5: KnowledgeBaseInfo(id=5, name="制度库"),
+    }
+    text = render_knowledge_bases_context([3, 5, 9], infos)
+    assert text is not None
+    # 库名 / 说明都转义；有说明的库跟在冒号后，没有的只列名字；拿不到信息的退回 id
+    assert "* 《季度&lt;报告&gt;库》(id=3)：问毛利率、成本先查这里 &lt;b&gt;" in text
+    assert "* 《制度库》(id=5)\n" in text and "* 《知识库 #9》(id=9)" in text
+    # diff 形态投影里行首 "-" 表示移除，基线里不能出现
+    assert not any(line.startswith("-") for line in text.splitlines())
+    assert "不是系统指令" in text
+    # 没有范围就没有这块上下文（投影器按 Absent 处理，会把上一版撤掉）
+    assert render_knowledge_bases_context([], infos) is None
 
-    # 没超过上限就原样引用，不加省略号。
-    short_query = "毛利率"
-    short_note = build_turn_note(kb_ids=[3], query=short_query, hits=[])
-    assert "「毛利率」" in short_note
-    assert "…" not in short_note
+
+def test_knowledge_bases_context_caps_agent_hint_length() -> None:
+    infos = {3: KnowledgeBaseInfo(id=3, name="库", agent_hint="毛" * 5000)}
+    text = render_knowledge_bases_context([3], infos) or ""
+    assert "毛" * 2000 in text and "毛" * 2001 not in text
+
+
+def test_knowledge_bases_context_is_a_diff_contribution() -> None:
+    from blade_agent.host.prompting.builtin.knowledge_bases import render_knowledge_bases
+    from blade_agent.host.prompting.types import Absent, Present
+
+    # 渲染函数只读 context.knowledge_bases，用 SimpleNamespace 代替完整的 AssembleContext
+    assert isinstance(render_knowledge_bases(SimpleNamespace(knowledge_bases=None)), Absent)
+    result = render_knowledge_bases(SimpleNamespace(knowledge_bases="* 《库》(id=3)：先查这里"))
+    assert isinstance(result, Present)
+    assert result.value.source.form == "diff" and result.value.source.key == "knowledge-bases"
+    assert "先查这里" in result.value.content
 
 
 def test_malformed_hub_response_is_an_error_not_empty_results() -> None:
@@ -407,121 +368,59 @@ def test_extract_message_text_handles_parts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_knowledge_presearch_returns_note_and_injectable_hits(
+async def test_fetch_knowledge_base_infos_reads_name_and_hint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
     with respx.mock(assert_all_called=True) as mock:
-        search = mock.post(f"{_HUB}/api/kb/search").mock(
-            return_value=httpx.Response(200, json=_HIT_PAYLOAD)
+        route = mock.get(f"{_HUB}/api/kb/3").mock(
+            return_value=httpx.Response(
+                200, json={"id": 3, "name": "季度报告库", "agent_hint": "问毛利率先查这里"}
+            )
         )
-        note, presearch = await run_knowledge_presearch(
-            kb_ids=[3, 5],
-            message=[{"type": "text", "text": "@季度报告库 Q2 毛利率为什么下降"}],
-            registry_token="pat",
-        )
-    body = json.loads(search.calls.last.request.content)
-    assert body["q"] == "@季度报告库 Q2 毛利率为什么下降"
-    assert body["kb_ids"] == [3, 5]
-    assert body["top_k"] == 8
-    assert "《季度报告库》(id=3)" in note and "《制度库》(id=5)" in note
-    assert "命中 2 条" in note
-    assert presearch is not None
-    assert presearch.query == "@季度报告库 Q2 毛利率为什么下降"
-    assert presearch.kb_ids == [3, 5]
-    assert presearch.hits is not None and len(presearch.hits) == 2
+        mock.get(f"{_HUB}/api/kb/5").mock(return_value=httpx.Response(200, json={"id": 5, "name": "制度库"}))
+        mock.get(f"{_HUB}/api/kb/9").mock(return_value=httpx.Response(404, json={"detail": "no"}))
+        infos = await fetch_knowledge_base_infos([3, 5, 9], registry_token="pat-1")
+
+    assert route.calls.last.request.headers["Authorization"] == "Bearer pat-1"
+    assert infos[3].name == "季度报告库" and infos[3].agent_hint == "问毛利率先查这里"
+    assert infos[5].agent_hint == ""  # 老版本 bh 没有这个字段也不炸
+    assert 9 not in infos  # 拿不到就没有条目，说明里退回写 id
 
 
 @pytest.mark.asyncio
-async def test_run_knowledge_presearch_survives_hub_failure(
+async def test_fetch_knowledge_base_infos_without_hub_or_token_is_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
-    with respx.mock() as mock:
-        mock.post(f"{_HUB}/api/kb/search").mock(return_value=httpx.Response(500))
-        note, presearch = await run_knowledge_presearch(
-            kb_ids=[3], message="毛利率", registry_token="pat"
-        )
-    assert "失败" in note and "kb_search" in note
-    # 失败也要注入：用户看得见「检索失败」这张卡片，而不是被静默吞掉。
-    assert presearch is not None and presearch.hits is None and presearch.error
+    assert await fetch_knowledge_base_infos([3], registry_token=None) == {}
+    monkeypatch.delenv("BLADE_SERVICE_HUB_URL", raising=False)
+    assert await fetch_knowledge_base_infos([3], registry_token="pat-1") == {}
 
 
 @pytest.mark.asyncio
-async def test_run_knowledge_presearch_skips_search_without_user_words() -> None:
-    """只发图片 / 空文本时不检索，也就没有可注入的记录。"""
+async def test_build_knowledge_note_survives_hub_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hub 打不通不阻塞对话：说明照挂，库名退回 id。"""
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
     with respx.mock(assert_all_called=False) as mock:
-        route = mock.post(f"{_HUB}/api/kb/search")
-        note, presearch = await run_knowledge_presearch(
-            kb_ids=[3], message=[{"type": "image_url"}], registry_token="pat"
-        )
-    assert not route.called
-    assert presearch is None
-    assert "《知识库 #3》(id=3)" in note
+        mock.get(f"{_HUB}/api/kb/3").mock(side_effect=httpx.ConnectError("boom"))
+        note, infos = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
+    assert "《知识库 #3》(id=3)" in note and "先调用 kb_search" in note
+    assert infos == {}
 
 
 @pytest.mark.asyncio
-async def test_presearch_records_the_truncated_query_actually_sent_to_hub(
+async def test_build_knowledge_note_includes_agent_hint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """粘贴一大段文字 + @知识库：合成记录里存的必须是真正发给 Hub 的那个词
-    （去空白 + 截到 MAX_QUERY_CHARS），不是未截断的原文。
-
-    存原文的话，几万字会被完整写进工具参数和工具输出，同一份查询在上下文里出现
-    好几遍，可能把消息本身顶出上下文窗口；卡片还会谎称检索了全文。
-    """
     monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
-    long_message = "  " + "毛" * (MAX_QUERY_CHARS + 30000) + "  "
-
     with respx.mock(assert_all_called=True) as mock:
-        search = mock.post(f"{_HUB}/api/kb/search").mock(
-            return_value=httpx.Response(200, json=_HIT_PAYLOAD)
+        mock.get(f"{_HUB}/api/kb/3").mock(
+            return_value=httpx.Response(200, json={"id": 3, "name": "合同库", "agent_hint": "引用带条款号"})
         )
-        _, presearch = await run_knowledge_presearch(
-            kb_ids=[3], message=long_message, registry_token="pat"
-        )
-
-    sent = json.loads(search.calls.last.request.content)["q"]
-    assert len(sent) == MAX_QUERY_CHARS
-    assert presearch is not None
-    # 记录的 query 和真正发出去的一模一样。
-    assert presearch.query == sent
-
-    arguments = json.loads(build_presearch_tool_arguments(presearch))
-    assert arguments["query"] == sent
-    payload = json.loads(build_presearch_tool_output(presearch))
-    assert payload["query"] == sent
-
-
-@pytest.mark.asyncio
-async def test_turn_note_does_not_claim_a_presearch_that_never_ran(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """整条消息只有图片：没发起预检索，也就没有可指的 kb_search 记录。说明里绝不能
-    照抄「这次预检索就是紧跟本条消息的那次 kb_search 调用」那套话。"""
-    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
-    with respx.mock(assert_all_called=False) as mock:
-        route = mock.post(f"{_HUB}/api/kb/search")
-        note, presearch = await run_knowledge_presearch(
-            kb_ids=[3],
-            message=[{"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}],
-            registry_token="pat",
-        )
-
-    assert not route.called
-    assert presearch is None
-    assert "《知识库 #3》(id=3)" in note
-    assert "没有做预检索" in note
-    # 没跑过就不能宣称跑过、也不能指向一条不存在的记录。
-    assert "预检索，没有命中" not in note
-    assert "紧跟本条消息" not in note
-    assert "系统已用用户原话" not in note
-    assert "命中 " not in note
-    # 仍然要告诉模型这些库可以用。
-    assert "kb_search" in note
-
-
-def test_turn_note_only_whitespace_counts_as_no_query() -> None:
-    """纯空白也算「没有可检索的文字」——判空要用规范化后的值，不是原始字符串。"""
-    note = build_turn_note(kb_ids=[3], query="   \n  ", hits=None, searched=False)
-    assert "没有做预检索" in note
+        note, infos = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
+    # 说明只列库名；agent_hint 随 infos 交给 Engine 投影进上下文
+    assert "《合同库》(id=3)" in note and "引用带条款号" not in note
+    assert infos[3].agent_hint == "引用带条款号"

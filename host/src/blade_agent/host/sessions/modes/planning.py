@@ -82,6 +82,7 @@ PLANNING_MODE = ModeSpec(
                 "file_ops:Ls",
                 "file_ops:Grep",
                 "skill:ReadSkill",
+                "knowledge:kb_search",
             }
         )
     ),

@@ -47,7 +47,7 @@ from blade_agent.server.routes.app_cli import (
     take_app_cli_generation,
     write_app_context,
 )
-from blade_agent.server.knowledge_context import run_knowledge_presearch
+from blade_agent.server.knowledge_context import build_knowledge_note
 from blade_agent.server.socket_schemas import ChatSend
 from blade_agent.server import socketio_handlers
 from blade_agent.server.socketio_handlers import (
@@ -1064,24 +1064,26 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         message = f"{runtime_prefix}{message}"
                     chat_kwargs["display_message"] = display_message
                 chat_kwargs["kb_ids"] = kb_ids
-                if kb_ids and not has_resume_payload:
-                    # 用户 @ 了知识库：先用原话预检索。使用说明前置在消息前（用户
-                    # 看到的仍是原话 display_message），命中本身由 host 侧注入成一
-                    # 次真实的 kb_search 工具调用记录，所以这里不把正文再抄一遍。
-                    # 续跑（AskUser 作答）不重发消息也不重新预检索，因此不会重复注入。
+                if kb_ids:
+                    # 用户 @ 了知识库：库信息（名字 + agent_hint）交给 Engine 投影进
+                    # 上下文——续跑（AskUser 作答）时显式 @ 了新库同样要拿，不然
+                    # 投影只剩 id。说明只在新消息前置（用户看到的仍是原话
+                    # display_message），续跑不重发消息，也就不再挂说明；检索由
+                    # 模型自己调 kb_search。
                     kb_started = time.monotonic()
-                    kb_note, chat_kwargs["kb_presearch"] = await run_knowledge_presearch(
+                    kb_note, kb_infos = await build_knowledge_note(
                         kb_ids=kb_ids,
-                        message=display_message,
                         registry_token=chat_kwargs["registry_token"],
                     )
-                    kb_prefix = f"{kb_note}\n\n"
-                    if isinstance(message, list):
-                        message = [{"type": "text", "text": kb_prefix}, *message]
-                    else:
-                        message = f"{kb_prefix}{message}"
-                    chat_kwargs["display_message"] = display_message
-                    run_prestep_timing["kb_presearch_ms"] = (
+                    chat_kwargs["kb_infos"] = kb_infos
+                    if not has_resume_payload:
+                        kb_prefix = f"{kb_note}\n\n"
+                        if isinstance(message, list):
+                            message = [{"type": "text", "text": kb_prefix}, *message]
+                        else:
+                            message = f"{kb_prefix}{message}"
+                        chat_kwargs["display_message"] = display_message
+                    run_prestep_timing["kb_note_ms"] = (
                         time.monotonic() - kb_started
                     ) * 1000.0
                 if isinstance(thinking_override, bool):

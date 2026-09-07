@@ -19,7 +19,7 @@ from ._engine_helpers import (
     extract_message_text,
 )
 from .fork_pause import ChildPauseState, build_child_pause_entry
-from .knowledge_base import KnowledgePresearch
+from .knowledge_base import KnowledgeBaseInfo
 from .orchestrator import ChatRequest, ChatResult
 from .sessions import SessionStatus, is_daemon_backed
 from .tool_host import MutableLoopToolRegistry
@@ -70,16 +70,8 @@ class ForkResumeMixin:
         submit_result_validator: Any | None = None,
         compaction_ratio: float | None = None,
         kb_ids: list[int] | None = None,
-        kb_presearch: KnowledgePresearch | None = None,
+        kb_infos: dict[int, KnowledgeBaseInfo] | None = None,
     ) -> ChatResult:
-        # kb_ids 决定本轮无参 kb_search 的默认范围，kb_presearch.kb_ids 决定注入的
-        # 卡片宣称搜了哪些库。两者必须是同一份，否则用户看到的证据来源和后续检索
-        # 的范围会对不上——调用方传串了就当场炸，不要留到线上靠肉眼发现。
-        if kb_presearch is not None and list(kb_presearch.kb_ids) != list(kb_ids or []):
-            raise ValueError(
-                "kb_presearch.kb_ids 必须与 kb_ids 一致："
-                f"{kb_presearch.kb_ids} != {kb_ids}"
-            )
         self.ensure_daemon_session_path(session_id)
         session = self._get_existing_modern_session(session_id)
         runtime_index = getattr(self, "_session_runtime_index", None)
@@ -145,8 +137,8 @@ class ForkResumeMixin:
         ctx = activate(session_id) if activate is not None else contextlib.nullcontext()
         # 本轮 kb_search 的默认范围：新消息按 kb_ids 设置（空则清掉），续跑
         # （AskUser 作答）沿用上一条消息的范围。作用域必须开在这里而不是调用方，
-        # 因为进入时会清零引用编号计数器——预检索注入（在 orchestrator 里分配
-        # 编号）必须排在这次清零之后，才能拿到本轮最靠前的编号段。
+        # 因为进入时会清零引用编号计数器；库名 / agent_hint 也在这里记进会话，
+        # 由 ChatOrchestrator 的 knowledge_bases_resolver 投影进上下文。
         with (
             ctx,
             self._scoped_registry_token(session_id, registry_token),
@@ -154,6 +146,7 @@ class ForkResumeMixin:
                 session_id,
                 kb_ids,
                 resume=normalized_askuser_answer is not None,
+                infos=kb_infos,
             ),
         ):
             pre_chat_history = None
@@ -165,20 +158,6 @@ class ForkResumeMixin:
                     else None
                 )
                 if pause_state is not None and pause_state.session_id == session_id:
-                    if kb_presearch is not None:
-                        # 这条消息其实是在回答挂起的子智能体问题：预检索结果没有
-                        # 可挂靠的位置（子回合从父快照重建上下文），只能丢掉。
-                        # 白付的那次 Hub 检索发生在 server 层——server 只看请求里
-                        # 有没有 askuser_answer，判断不出「这条消息会被当成 fork
-                        # 回答」，那要读历史才知道。根因和正解见 issue #2161：
-                        # 预检索整个下沉到 host、在路由判断之后再做。
-                        logger.warning(
-                            "kb presearch discarded: session %s routed the message to a "
-                            "paused child agent, so the @knowledge-base scope silently "
-                            "had no effect this turn",
-                            session_id,
-                        )
-                        kb_presearch = None
                     pre_chat_history = await asyncio.to_thread(
                         self._session_manager.history_store, session_id
                     )
@@ -261,7 +240,6 @@ class ForkResumeMixin:
                     output_schema=output_schema,
                     submit_result_validator=submit_result_validator,
                     compaction_ratio=compaction_ratio,
-                    kb_presearch=kb_presearch,
                 ),
                 event_handler=event_handler,
             )

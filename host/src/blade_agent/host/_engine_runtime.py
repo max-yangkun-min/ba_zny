@@ -734,6 +734,7 @@ class EngineRuntimeMixin:
             # 会话级 hook 同样约束子智能体(fork:Agent 与工作流步骤都走这里)
             hook_runner_resolver=self._resources.hook_runner_for,
             project_instruction_resolver=self._project_instruction_for_session,
+            knowledge_bases_resolver=self.render_session_knowledge_bases,
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:

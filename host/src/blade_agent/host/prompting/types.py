@@ -67,6 +67,7 @@ class AssembleContext:
     # 后者才允许产出 removed。
     workspace_tree_scan_failed: bool = False
     connected_computers: str | None = None
+    knowledge_bases: str | None = None
     # Scratch space for one assembly. Atoms that share an expensive pipeline
     # memoize it here; a fresh AssembleContext is built per request, so nothing
     # leaks across turns.

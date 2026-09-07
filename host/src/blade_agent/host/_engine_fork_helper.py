@@ -169,6 +169,7 @@ async def spawn_fork_agent(
     sandbox_agents_md_resolver: Callable[[str], Any] | None = None,
     hook_runner_resolver: Callable[[str, str], Any] | None = None,
     project_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
+    knowledge_bases_resolver: Callable[[str], str | None] | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -321,6 +322,9 @@ async def spawn_fork_agent(
 
     def _build_child_prompt(*, user_profile: str | None = None) -> Any:
         project_instruction = project_instruction_resolver(session_id) if project_instruction_resolver else None
+        # 子智能体与父级共用 session_id：@ 的知识库范围 / agent_hint 同样投影给子智能体，
+        # 不然 kb_search 默认范围悄悄生效、子智能体却不知道该查哪个库。
+        knowledge_bases = knowledge_bases_resolver(session_id) if knowledge_bases_resolver else None
         return prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -350,6 +354,7 @@ async def spawn_fork_agent(
             instruction_config=instruction_config,
             instruction_inline_sources=instruction_inline_sources,
             project_instruction=project_instruction,
+            knowledge_bases=knowledge_bases,
         )
 
     def _build_child_prompt_with_current_profile() -> Any:

@@ -114,7 +114,6 @@ from .headless_setup import (
     inject_submit_result_tool,
     make_no_tool_call_retry,
 )
-from .kb_presearch import inject_presearch_tool_call
 from .multimodal_policy import build_multimodal_policy_async
 from .open_step import open_step
 from .plan_progress import PlanProgressTracker
@@ -245,6 +244,7 @@ class ChatOrchestrator:
         hook_runner_factory: Callable[..., HookRunner | None] | None = None,
         pre_chat_hook: Callable[[str], None] | None = None,
         connected_computers_resolver: Callable[[str], str | None] | None = None,
+        knowledge_bases_resolver: Callable[[str], str | None] | None = None,
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         environment_context_commit: Callable[[str], None] | None = None,
         kb_citation_range_allocator: Callable[[str, int], int] | None = None,
@@ -268,6 +268,7 @@ class ChatOrchestrator:
         # 每轮开始触发账号资源后台同步(去抖,立即返回)
         self._pre_chat_hook = pre_chat_hook
         self._connected_computers_resolver = connected_computers_resolver
+        self._knowledge_bases_resolver = knowledge_bases_resolver
         self._environment_context_resolver = environment_context_resolver
         self._environment_context_commit = environment_context_commit
         self._environment_context_reset: Callable[[str], None] | None = None
@@ -326,6 +327,11 @@ class ChatOrchestrator:
         self, resolver: Callable[[str], str | None] | None
     ) -> None:
         self._connected_computers_resolver = resolver
+
+    def set_knowledge_bases_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
+        self._knowledge_bases_resolver = resolver
 
     def set_environment_context_resolver(
         self, resolver: Callable[[str], Sequence[str]] | None
@@ -1437,25 +1443,6 @@ class ChatOrchestrator:
                 except Exception:
                     pass
 
-            if request.kb_presearch is not None:
-                # 用户 @ 了知识库：把服务端已经做完的预检索补成一次真实的
-                # kb_search 工具调用记录。必须排在 chat:start 之后（前端要先建
-                # 起本轮）、进 agent loop 之前（模型这一轮就得看到检索结果），
-                # 而且编号计数器已在 `Engine._chat` 进入 kb 作用域时清零。
-                inject_presearch_tool_call(
-                    request.kb_presearch,
-                    session_id=request.session_id,
-                    llm_history=llm_history,
-                    persist_entry=_persist_shared_entry,
-                    allocate_citation_range=self._kb_citation_range_allocator,
-                    event_handler=handler,
-                    model=llm_config.model if llm_config is not None else None,
-                    context_window=(
-                        llm_config.context_window if llm_config is not None else 0
-                    ),
-                    tracing_provider=self._tracing_provider,
-                    chat_run_id=chat_run_id,
-                )
 
             lease_context = self._workspace_context(request.session_id)
             async with self._workspace_leases.hold_movable(
@@ -1819,6 +1806,11 @@ class ChatOrchestrator:
             connected_computers=(
                 self._connected_computers_resolver(session_id)
                 if self._connected_computers_resolver is not None
+                else None
+            ),
+            knowledge_bases=(
+                self._knowledge_bases_resolver(session_id)
+                if self._knowledge_bases_resolver is not None
                 else None
             ),
             project_instruction=project_instruction,

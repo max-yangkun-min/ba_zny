@@ -1,26 +1,27 @@
-"""chat:send 带 kb_ids 时的知识库预检索与上下文说明。"""
+"""chat:send 带 kb_ids 时的知识库上下文说明。
+
+以前这里会先用用户原话预检索一把、再由 host 把结果伪造成一条 kb_search 工具调用
+记录注入历史。那条 assistant 消息没有推理字段，DeepSeek 一类思考模式的接口回放
+时直接 400（"reasoning_content must be passed back"）。现在只挂说明，检索由模型自己
+发起，和 @skill 一个模式。
+"""
 
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any
 
 from blade_agent.host.knowledge_base import (
-    DEFAULT_TOP_K,
-    KnowledgeBaseError,
-    KnowledgeHit,
-    KnowledgePresearch,
+    KnowledgeBaseInfo,
     build_turn_note,
-    normalize_search_query,
-    search_knowledge_bases,
+    fetch_knowledge_base_infos,
 )
 
 log = logging.getLogger(__name__)
 
 
 def extract_message_text(message: Any) -> str:
-    """把 chat:send 的 message（纯文本或多模态 parts）压成一段检索用的文本。"""
+    """把 chat:send 的 message（纯文本或多模态 parts）压成一段文本。"""
     if isinstance(message, str):
         return message.strip()
     if isinstance(message, list):
@@ -34,52 +35,15 @@ def extract_message_text(message: Any) -> str:
     return ""
 
 
-async def run_knowledge_presearch(
+async def build_knowledge_note(
     *,
     kb_ids: list[int],
-    message: Any,
     registry_token: str | None,
-) -> tuple[str, KnowledgePresearch | None]:
-    """用户 @ 了知识库：先用原话搜一把。
+) -> tuple[str, dict[int, KnowledgeBaseInfo]]:
+    """用户 @ 了知识库：返回前置在消息前的说明（库名 + 「先调 kb_search」）和库信息。
 
-    返回 `(前置在消息前的说明, 结构化结果)`。结构化结果交给 host orchestrator
-    注入成一条真实的 kb_search 工具调用记录（`orchestrator/kb_presearch.py`），
-    前端因此拿到证据卡片和可点的 [n] 角标；说明本身只讲「发生了什么、怎么引用」，
-    不再重复一份命中正文。
-
-    用户原话为空（比如只发了图片）时不发起检索，也就没有可注入的记录，返回
-    `None`——说明里仍然如实交代这一轮指定了哪些库。检索失败同样不阻断对话：
-    失败作为一次出错的 kb_search 记录展示，让用户看得见，模型也能自己重试。
+    库信息（名字 + agent_hint）交给 Engine 记在会话上，由 ContextProjector 投影进
+    上下文，不拼进用户消息。从 Hub 拿不到只写 id，不阻塞对话。
     """
-    # 记录下来的必须就是真正发给 Hub 的那个词（去空白 + 截断），不能是原文：
-    # 合成记录会把它写进工具参数和工具输出，存原文等于把一段超长粘贴在上下文里
-    # 又抄了两遍，卡片也会谎称检索了全文。
-    query = normalize_search_query(extract_message_text(message))
-    if not query:
-        return build_turn_note(kb_ids=kb_ids, query="", hits=None, searched=False), None
-
-    started = time.monotonic()
-    hits: list[KnowledgeHit] | None = None
-    error: str | None = None
-    try:
-        result = await search_knowledge_bases(
-            query,
-            registry_token=registry_token,
-            kb_ids=kb_ids,
-            top_k=DEFAULT_TOP_K,
-        )
-    except KnowledgeBaseError as exc:
-        error = str(exc)
-        log.warning("knowledge base pre-search failed: %s", exc)
-    else:
-        hits = result.hits
-    presearch = KnowledgePresearch(
-        query=query,
-        kb_ids=list(kb_ids),
-        hits=hits,
-        error=error,
-        duration_ms=round((time.monotonic() - started) * 1000),
-        top_k=DEFAULT_TOP_K,
-    )
-    note = build_turn_note(kb_ids=kb_ids, query=query, hits=hits, error=error)
-    return note, presearch
+    infos = await fetch_knowledge_base_infos(kb_ids, registry_token=registry_token)
+    return build_turn_note(kb_ids=kb_ids, infos=infos), infos

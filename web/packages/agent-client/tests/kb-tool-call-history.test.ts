@@ -8,15 +8,11 @@ import { projectHistory, type RawHistoryEntry } from "../src/shared/projection/h
 
 /**
  * `GET /messages` 那条重载路径：拿到的是原始 JSONL 条目，由这里的 TS 投影自己
- * 还原成 turn。系统发起的知识库预检索会被写成一条带 tool_calls 的 assistant
- * 消息 + 一条 `role:"tool"` 的结果消息（写入侧见
- * `host/src/blade_agent/host/orchestrator/kb_presearch.py`）。
- *
- * 下面这两条条目的形状由 Python 侧的
- * `tests/test_kb_presearch_injection.py::test_injected_record_jsonl_shape_matches_the_ts_projection_fixture`
- * 钉住——写入侧漂移时那条用例会先炸，提醒同步这里。
+ * 还原成 turn。模型调 kb_search 会落成一条带 tool_calls 的 assistant 消息 + 一条
+ * `role:"tool"` 的结果消息，证据卡片和 [n] 角标从这两条里还原。
+ * （以前服务端预检索也会伪造同形状的记录，现在已删；这里的形状就是引擎自己的工具调用。）
  */
-const presearchOutput = JSON.stringify({
+const kbToolOutput = JSON.stringify({
   summary: "在《季度报告库》检索到 2 条相关内容，回答时引用请标注 [n]。",
   query: "Q2 毛利率为什么下降",
   kb_ids: [3, 5],
@@ -82,7 +78,7 @@ const entries = (): RawHistoryEntry[] => [
       role: "tool",
       tool_call_id: "call_kb_1",
       name: "knowledge:kb_search",
-      content: presearchOutput,
+      content: kbToolOutput,
       _duration_ms: 120,
     },
   },
@@ -94,7 +90,7 @@ const entries = (): RawHistoryEntry[] => [
   },
 ]
 
-describe("注入的知识库预检索记录（GET /messages 重载路径）", () => {
+describe("kb_search 工具调用记录（GET /messages 重载路径）", () => {
   it("投影出一条完成态的 kb_search 工具调用，并带回全部命中", () => {
     const turns = projectHistory(entries())
     const kbTurn = turns.find((turn) => turn.turn_id === "kb-turn-1")
@@ -130,10 +126,10 @@ describe("注入的知识库预检索记录（GET /messages 重载路径）", ()
 
 /**
  * 记忆命中时的锚点归属。`memory:inject:done` 带的 turn_id 就是本次 chat 首个模型
- * 回合的 id；预检索插在它之前，绝不能把这个锚点领走——领走了就会连带被改写成
+ * 回合的 id；排在它之前的工具调用记录绝不能把这个锚点领走——领走了就会连带被改写成
  * 同一个 id，随后真正的回答按 id 替换，检索卡片被覆盖。
  * 后端同一套规则见 `host/src/blade_agent/host/projections/builder.py`
- * 的 `_consume_memory_inject`，用例在 `tests/test_kb_presearch_injection.py`。
+ * 的 `_consume_memory_inject`。
  */
 const FIRST_TURN_ID = "first-turn-id"
 const memoryRefs = [{ id: 7, content_preview: "用户偏好中文回答", skill_name: null }]
@@ -141,8 +137,8 @@ const memoryRefs = [{ id: 7, content_preview: "用户偏好中文回答", skill_
 const upsertedTurns = (updates: ProjectionUpdate[]) =>
   updates.flatMap((update) => (update.kind === "upsert" ? [update.turn] : []))
 
-describe("记忆锚点与预检索注入（实时投影）", () => {
-  const presearchEvents = (kbTurnId: string): RawEvent[] => [
+describe("记忆锚点与 kb_search 记录（实时投影）", () => {
+  const kbToolCallEvents = (kbTurnId: string): RawEvent[] => [
     { type: "memory:inject:done", payload: { turn_id: FIRST_TURN_ID, memory_refs: memoryRefs } },
     { type: "loop:turn", payload: { loop_name: "root", turn_id: kbTurnId, turn: 0 } },
     {
@@ -174,7 +170,7 @@ describe("记忆锚点与预检索注入（实时投影）", () => {
         loop_name: "root",
         tool_call_id: "call_kb_1",
         function: { name: "knowledge:kb_search" },
-        content: presearchOutput,
+        content: kbToolOutput,
         is_error: false,
       },
     },
@@ -183,7 +179,7 @@ describe("记忆锚点与预检索注入（实时投影）", () => {
   it("合成回合保留自己的 id，记忆落到真正的首轮回合", () => {
     const builder = new ClientProjectionBuilder()
     const kbTurns = upsertedTurns(
-      presearchEvents("kb-turn-1").flatMap(
+      kbToolCallEvents("kb-turn-1").flatMap(
         (event) => builder.processEvent(event) ?? [],
       ),
     )
