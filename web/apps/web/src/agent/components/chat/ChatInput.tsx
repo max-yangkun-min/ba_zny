@@ -84,11 +84,7 @@ import {
   type OversizedFileInfo,
 } from "../../lib/attachment-upload"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
-import {
-  getUnsupportedImageFiles,
-  IMAGE_INPUT_UNSUPPORTED_MESSAGE,
-  isImageFile,
-} from "../../lib/image-input-availability"
+import { isImageFile } from "../../lib/image-input-availability"
 import type { MessageContent, MessageContentPart } from "../../schemas/message"
 import { skillDisplayName } from "../../schemas/skill"
 import { useConnectionStore } from "../../stores/connection-store"
@@ -1165,7 +1161,6 @@ export function ChatInput({
     reasoningLevels,
     defaultReasoningLevel,
     modelAvailabilityMessage,
-    supportsImage,
     isLoading: isModelLoading,
   } = useResolvedModel(
     resolveComposerModel(activeSessionId, activeSessionModel, explicitModelSelection),
@@ -1242,17 +1237,7 @@ export function ChatInput({
 
   const appendFiles = async (files: FileList | File[]) => {
     const fileArray = Array.from(files)
-    const unsupportedImages = getUnsupportedImageFiles(fileArray, supportsImage)
-    if (unsupportedImages.length > 0) {
-      toast.error(IMAGE_INPUT_UNSUPPORTED_MESSAGE)
-    }
-    const filesToAppend = fileArray.filter(
-      (file) => !unsupportedImages.includes(file),
-    )
-    if (filesToAppend.length === 0) {
-      return
-    }
-    const { accepted, rejected } = splitFilesBySize(filesToAppend, ATTACHMENT_SIZE_LIMIT_BYTES)
+    const { accepted, rejected } = splitFilesBySize(fileArray, ATTACHMENT_SIZE_LIMIT_BYTES)
 
     if (rejected.length > 0) {
       setOversizedFiles(rejected)
@@ -1853,10 +1838,6 @@ export function ChatInput({
       toast.error(modelAvailabilityMessage)
       return
     }
-    if (supportsImage === false && composerAttachments.some(isImageAttachment)) {
-      toast.error(IMAGE_INPUT_UNSUPPORTED_MESSAGE)
-      return
-    }
     if (submittingRef.current) {
       return
     }
@@ -2214,8 +2195,6 @@ export function ChatInput({
     (attachment) => attachment.status === "uploading",
   )
   const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
-  const hasUnsupportedImageAttachments =
-    supportsImage === false && composerAttachments.some(isImageAttachment)
   const canQueueWhileStreaming = isStreaming && !isStopping && sendMode === "queue" && !!onAppend
   // 输入框有没有"可发送的东西"，跟发不发得出去（连接/模型/上传状态）是两回事——
   // 只用这个决定发送区显示麦克风还是发送按钮，isSendDisabled 那些原因不该让
@@ -2228,7 +2207,6 @@ export function ChatInput({
     (!canQueueWhileStreaming && !hasAvailableModel) ||
     isSubmitting ||
     hasUploadingFiles ||
-    hasUnsupportedImageAttachments ||
     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
 
   return (

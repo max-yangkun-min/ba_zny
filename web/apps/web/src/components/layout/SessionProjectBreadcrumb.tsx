@@ -17,14 +17,23 @@ export function SessionProjectBreadcrumb({ className = "" }: { className?: strin
   if (!project) return null
 
   return (
-    <Link
-      href={`/chat/projects/${project.id}`}
-      className={`inline-flex min-w-0 shrink-0 items-center gap-0.5 text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] ${className}`}
-      aria-label={`返回项目：${project.name}`}
-      title={`返回项目：${project.name}`}
+    <nav
+      aria-label="会话层级"
+      className={`flex min-w-0 shrink items-center gap-1 text-[13px] text-[hsl(var(--muted-foreground))] ${className}`}
     >
-      <span className="max-w-[min(28vw,240px)] truncate">{project.name}</span>
+      <Link href="/chat" className="shrink-0 transition-colors hover:text-[hsl(var(--foreground))]">
+        项目
+      </Link>
       <span aria-hidden="true" className="text-[15px] leading-none">›</span>
-    </Link>
+      <Link
+        href={`/chat/projects/${project.id}`}
+        className="max-w-[min(28vw,240px)] truncate transition-colors hover:text-[hsl(var(--foreground))]"
+        aria-label={`返回项目：${project.name}`}
+        title={`返回项目：${project.name}`}
+      >
+        {project.name}
+      </Link>
+      <span aria-hidden="true" className="text-[15px] leading-none">›</span>
+    </nav>
   )
 }

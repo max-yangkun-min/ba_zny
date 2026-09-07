@@ -3,11 +3,11 @@ import {
   sessionsApi,
   useSessionStore,
 } from "@/agent"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { Bot, Lightbulb, Monitor, Pencil } from "lucide-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
 import { SessionProjectBreadcrumb } from "./SessionProjectBreadcrumb"
 
 type RuntimeInstance = {
@@ -119,9 +119,11 @@ export function SessionTitleBar() {
     : ""
 
   const [editingTitle, setEditingTitle] = useState(false)
+  const [runtimeTooltipOpen, setRuntimeTooltipOpen] = useState(false)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const runtimeTooltipWasOpenRef = useRef(false)
   const saveTitleGenRef = useRef(0)
   const titleSessionRef = useRef<string | null | undefined>(undefined)
 
@@ -140,6 +142,7 @@ export function SessionTitleBar() {
 
   const cancelEditTitle = useCallback(() => {
     setEditingTitle(false)
+    setRuntimeTooltipOpen(false)
     setTitleDraft("")
   }, [])
 
@@ -225,24 +228,49 @@ export function SessionTitleBar() {
         />
       ) : (
         <div className="group/title flex min-w-0 items-center gap-1.5">
-          <div className="truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
-            {title}
-          </div>
           {runtimeLabel ? (
-            <span
-              className="hidden h-6 shrink-0 items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/60 px-2 font-mono text-[10px] text-[hsl(var(--muted-foreground))] sm:inline-flex"
-              title={`当前运行时：${runtimeLabelText}`}
-            >
-              <Monitor size={11} className="mr-1 shrink-0" aria-hidden="true" />
-              <span className="max-w-[120px] truncate">{runtimeLabel.computerName}</span>
-              <span className="mx-0.5 opacity-50">.</span>
-              <Bot size={11} className="mr-1 shrink-0" aria-hidden="true" />
-              <span className="max-w-[120px] truncate">
-                {runtimeLabel.agentName}
-                {runtimeLabel.status ? `（${runtimeLabel.status}）` : ""}
-              </span>
-            </span>
-          ) : null}
+            <TooltipProvider>
+              <Tooltip open={runtimeTooltipOpen} onOpenChange={setRuntimeTooltipOpen}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className="min-w-0 truncate text-left text-[14px] font-medium text-[hsl(var(--foreground))]"
+                    aria-label={`${title}，当前运行环境：${runtimeLabelText}`}
+                    aria-expanded={runtimeTooltipOpen}
+                    onPointerDown={() => {
+                      runtimeTooltipWasOpenRef.current = runtimeTooltipOpen
+                    }}
+                    onClick={(event) => {
+                      // Radix closes tooltips on pointer clicks by default. Keep the
+                      // pre-pointer state so a second click can explicitly close it.
+                      event.preventDefault()
+                      setRuntimeTooltipOpen(
+                        event.detail === 0
+                          ? (open) => !open
+                          : !runtimeTooltipWasOpenRef.current,
+                      )
+                    }}
+                  >
+                    {title}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" sideOffset={6}>
+                  <Monitor size={12} aria-hidden="true" />
+                  <span>{runtimeLabel.computerName}</span>
+                  <span className="opacity-60">·</span>
+                  <Bot size={12} aria-hidden="true" />
+                  <span>
+                    {runtimeLabel.agentName}
+                    {runtimeLabel.status ? `（${runtimeLabel.status}）` : ""}
+                  </span>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          ) : (
+            <div className="truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
+              {title}
+            </div>
+          )}
           {activeSessionId && isOwner ? (
             <button
               type="button"
@@ -256,9 +284,6 @@ export function SessionTitleBar() {
           ) : null}
         </div>
       )}
-      {activeSessionId && session && isOwner ? (
-        <SessionSettingsMenu session={session} side="bottom" />
-      ) : null}
     </div>
   )
 }

@@ -13,6 +13,7 @@ import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"
 import { AppShell } from "./AppShell"
+import { PageLoadingSkeleton } from "./PageLoadingSkeleton"
 import { MobileChatPage } from "../mobile/MobileChatPage"
 import { isGeneralChatSolutionId } from "../session/session-list-utils"
 import { solutionRouteSegment } from "@/lib/solution-route"
@@ -237,11 +238,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
   }, [activeSessionId, isReady, sessionId])
 
   if (!isReady || sessionId !== activeSessionId) {
-    return (
-      <div className="flex min-h-screen items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
-        <p>加载会话中...</p>
-      </div>
-    )
+    return <PageLoadingSkeleton label="正在加载会话" />
   }
 
   if (renderShell) return renderShell()

@@ -8,6 +8,7 @@ import { PanelRight } from "lucide-react"
 import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
+import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
 import { getConnectionMeta } from "./connection-utils"
 import { SessionActionDialogs } from "./SessionActionDialogs"
 
@@ -44,6 +45,7 @@ export function UnifiedHeader({
   )
 
   const isOwner = session?.viewer_role !== "viewer"
+  const isProjectSession = Boolean(session?.chat_project_id)
 
   const connectionMeta = getConnectionMeta(
     connectionStatus,
@@ -71,9 +73,11 @@ export function UnifiedHeader({
       <header
         className="flex h-[52px] shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-2 sm:px-4"
       >
-        <div className="flex items-center" />
-
-        <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-1 sm:px-4">
+        <div
+          className={`flex min-w-0 flex-1 items-center gap-2 px-1 sm:px-4 ${
+            isProjectSession ? "justify-start" : "justify-center"
+          }`}
+        >
           {centerContent}
           {/* 连接正常是常态，不占顶栏；仅在重连/断开等异常时提示。 */}
           {connectionStatus !== "connected" && (
@@ -90,6 +94,9 @@ export function UnifiedHeader({
         </div>
 
         <div className="flex items-center gap-1 text-[13px] text-[hsl(var(--foreground))]">
+          {activeSessionId && session && isOwner ? (
+            <SessionSettingsMenu session={session} side="bottom" />
+          ) : null}
           <button
             type="button"
             className="grid h-8 w-8 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"

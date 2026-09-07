@@ -8,6 +8,7 @@ import type { ComponentType } from "react"
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
 import { Redirect, Route, Switch, useLocation, useParams, useSearch } from "wouter"
 import { WeChatBrowserGuide } from "./components/browser-guard/WeChatBrowserGuide"
+import { PageLoadingSkeleton } from "./components/layout/PageLoadingSkeleton"
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 import { solutionIdFromRoute } from "./lib/solution-route"
@@ -478,9 +479,5 @@ function NotFoundPage() {
 }
 
 function AppLoading() {
-  return (
-    <div className="flex min-h-screen items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
-      <p>加载页面中...</p>
-    </div>
-  )
+  return <PageLoadingSkeleton label="正在加载页面" />
 }
