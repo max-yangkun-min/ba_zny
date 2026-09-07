@@ -61,6 +61,7 @@ class AssembleContext:
     public_services: tuple[tuple[str, str], ...] = ()
     instruction_config: InstructionDiscoveryConfig | None = None
     instruction_inline_sources: tuple[InlineInstructionSource, ...] = ()
+    project_instruction: tuple[str, str] | None = None
     sandbox_agents_md: str | None = None
     # 扫描没完成，因此无法判断工作区是不是空的。和 workspace_tree=None
     # （确认为空）是两回事：前者降级成 Unavailable 保留上一版，

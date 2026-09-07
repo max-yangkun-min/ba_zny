@@ -32,7 +32,7 @@ _EXPECTED_CONTEXTS = (
     ("runtime-working-directory", 340, "runtime-context"),
     ("agent-instructions-solution", 350, "agent-instructions"),
     ("agent-instructions-home", 510, "agent-instructions"),
-    ("agent-instructions-workspace", 520, "agent-instructions"),
+    ("agent-instructions-workspace-files", 520, "agent-instructions"),
     ("skill-catalog", 530, "skill-catalog"),
     ("workspace-directory-tree", 540, "workspace-context"),
 )

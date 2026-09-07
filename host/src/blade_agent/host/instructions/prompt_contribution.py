@@ -306,8 +306,7 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
             )
 
     selected_fallbacks = [
-        item for item in inline_sources
-        if item.scope not in primary_scopes or item.source_path.startswith("chat-project:")
+        item for item in inline_sources if item.scope not in primary_scopes
     ]
     fallback_diagnostic_start = len(read_result.diagnostics)
     combined = _without_empty_documents(
@@ -316,7 +315,7 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
     fallback_scopes = {
         item.scope
         for item in combined.diagnostics[fallback_diagnostic_start:]
-        if item.adopted and not str(item.discovered_path).startswith("chat-project:")
+        if item.adopted
     }
     scope_errors = {
         **role_render_errors,
@@ -392,7 +391,9 @@ async def _render_instruction_group(
             source=ContextSource(
                 kind="agent-instructions",
                 form="instructions",
-                key=group,
+                # 旧 workspace key 曾混入项目指令。新 key 让纯工作区快照拥有
+                # 独立身份；旁边的迁移 contribution 负责有条件撤回旧快照。
+                key="workspace-files" if group == "workspace" else group,
             ),
             display={
                 "title": _GROUP_TITLES[group],
@@ -418,6 +419,71 @@ async def render_workspace_instructions_context(
     context: AssembleContext,
 ) -> Present | Absent | Unavailable:
     return await _render_instruction_group(context, "workspace")
+
+
+async def render_legacy_workspace_instructions_context(
+    context: AssembleContext,
+) -> Absent | Unavailable:
+    """Retire the old mixed snapshot only after workspace discovery succeeds."""
+    from blade_agent.host.prompting.types import Absent, Unavailable
+
+    loaded = await _shared_instructions(context)
+    error_code = loaded.shared_error or loaded.scope_errors.get("workspace")
+    if error_code is not None:
+        return Unavailable(error_code=error_code)
+    return Absent()
+
+
+def render_chat_project_instructions_context(
+    context: AssembleContext,
+) -> Present | Absent:
+    from blade_agent.host.prompting.types import (
+        Absent,
+        ContextSource,
+        ContextValue,
+        Present,
+    )
+
+    if context.project_instruction is None:
+        return Absent()
+    project_id, instructions = context.project_instruction
+    if not instructions.strip():
+        return Absent()
+    content = wrap_instruction_blocks(
+        (
+            InstructionBlock(
+                scope="workspace",
+                diagnostic_index=0,
+                body=(
+                    '  <instruction_file scope="workspace" path="项目指令">\n'
+                    f"{instructions}\n"
+                    "  </instruction_file>\n"
+                ),
+            ),
+        )
+    )
+    return Present(
+        ContextValue(
+            content=content,
+            source=ContextSource(
+                kind="agent-instructions",
+                form="instructions",
+                key="chat-project",
+                data={"project_id": project_id},
+            ),
+            display={
+                "title": "项目指令",
+                "sources": [
+                    {
+                        "agent_visible_path": "项目指令",
+                        "scope": "workspace",
+                        "adopted": True,
+                        "truncated": False,
+                    }
+                ],
+            },
+        )
+    )
 
 
 def _render_templates_once(
@@ -510,12 +576,7 @@ def _merge_inline_sources(
                 diagnostic_index=diagnostic_index,
             )
         )
-    documents.sort(
-        key=lambda item: (
-            0 if str(item.discovered_path).startswith("chat-project:") else 1,
-            _SCOPE_ORDER[item.scope],
-        )
-    )
+    documents.sort(key=lambda item: _SCOPE_ORDER[item.scope])
     return InstructionReadResult(tuple(documents), tuple(diagnostics))
 
 
@@ -566,6 +627,16 @@ def register_prompt_sections(registry: PromptRegistry) -> None:
     )
     registry.context(
         name="agent-instructions-workspace",
+        order=519,
+        render=render_legacy_workspace_instructions_context,
+    )
+    registry.context(
+        name="agent-instructions-workspace-files",
         order=520,
         render=render_workspace_instructions_context,
+    )
+    registry.context(
+        name="agent-instructions-chat-project",
+        order=525,
+        render=render_chat_project_instructions_context,
     )

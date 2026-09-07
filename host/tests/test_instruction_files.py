@@ -489,7 +489,7 @@ async def test_full_agent_instructions_render_uses_one_runtime_call(
     instructions = next(
         item
         for item in assembly.contexts
-        if item.name == "agent-instructions-workspace"
+        if item.name == "agent-instructions-workspace-files"
     )
 
     # 三个说明原子共享同一次 discovery，容器批量读取只发生一次。

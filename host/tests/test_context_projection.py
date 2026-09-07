@@ -26,6 +26,7 @@ from blade_agent.host.prompting.context_projector import (
     ContextProjector,
     canonical_json,
     context_revision,
+    latest_visible_context_entries,
 )
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
@@ -202,7 +203,7 @@ def test_context_lifecycle_matrix_covers_tool_result_and_refresh(
 @pytest.mark.parametrize(
     ("contributor", "source_kind"),
     [
-        ("agent-instructions-workspace", "agent-instructions"),
+        ("agent-instructions-workspace-files", "agent-instructions"),
         ("skill-catalog", "skill-catalog"),
         ("runtime-working-directory", "runtime-context"),
     ],
@@ -282,13 +283,13 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
     first_context = context_for(first.assembly)
     assert isinstance(first_context.result, Present)
     assert first_context.result.value.source.kind == source_kind
-    if contributor == "agent-instructions-workspace":
+    if contributor == "agent-instructions-workspace-files":
         assert "instructions-v1" in first_context.result.value.content
     elif contributor == "skill-catalog":
         assert "alpha" in first_context.result.value.content
     else:
         assert str(workspace) in first_context.result.value.content
-    if contributor == "agent-instructions-workspace":
+    if contributor == "agent-instructions-workspace-files":
         instructions.write_text("instructions-v2", encoding="utf-8")
     elif contributor == "skill-catalog":
         state["skills"] = [
@@ -342,7 +343,7 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
     )
     assert (changed_item.action, changed_item.reason) == ("published", "changed")
 
-    if contributor == "agent-instructions-workspace":
+    if contributor == "agent-instructions-workspace-files":
         instructions.unlink()
     elif contributor == "skill-catalog":
         state["skills"] = []
@@ -1462,6 +1463,159 @@ async def test_retired_identities_are_tombstoned_once_then_stay_quiet(
     )
     assert [item.action for item in second.projected] == ["retained"] * len(expected)
     assert second.history_entries == ()
+
+
+@pytest.mark.asyncio
+async def test_legacy_workspace_snapshot_is_preserved_when_discovery_fails(
+    tmp_path: Path,
+) -> None:
+    """升级首轮扫描失败时保留旧快照，不能丢掉其中的工作区说明。"""
+    store = JsonlHistoryStore(tmp_path / "legacy-project")
+    tip = store.append(
+        {
+            "kind": "context",
+            "loop_name": "root",
+            "source": {
+                "kind": "agent-instructions",
+                "form": "instructions",
+                "key": "workspace",
+            },
+            "message": {"role": "user", "content": "OLD WORKSPACE\nOLD PROJECT"},
+            "data": {
+                "contribution_name": "agent-instructions-workspace",
+                "order": 520,
+                "revision": "sha256:legacy-combined",
+                "action": "published",
+                "reason": "initial",
+                "supersedes_entry_id": None,
+                "display": {},
+            },
+        }
+    )
+    expected = (
+        AssembledContext(
+            name="agent-instructions-workspace",
+            order=519,
+            result=Unavailable(error_code="agent-instructions-discovery-failed"),
+        ),
+        AssembledContext(
+            name="agent-instructions-workspace-files",
+            order=520,
+            result=Unavailable(error_code="agent-instructions-discovery-failed"),
+        ),
+        AssembledContext(
+            name="agent-instructions-chat-project",
+            order=525,
+            result=Present(
+                ContextValue(
+                    content="CURRENT PROJECT",
+                    source=ContextSource(
+                        kind="agent-instructions",
+                        form="instructions",
+                        key="chat-project",
+                    ),
+                    display={},
+                )
+            ),
+        ),
+    )
+
+    projection = ContextProjector().project(
+        session_id="legacy-project-session",
+        context_builder=ContextBuilder(store),
+        expected=expected,
+        branch_tip=tip,
+    )
+
+    assert [(item.name, item.action) for item in projection.projected] == [
+        ("agent-instructions-workspace", "retained"),
+        ("agent-instructions-workspace-files", "retained"),
+        ("agent-instructions-chat-project", "published"),
+    ]
+    assert [entry["data"]["contribution_name"] for entry in projection.history_entries] == [
+        "agent-instructions-chat-project",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_successful_workspace_scan_retires_legacy_mixed_snapshot(
+    tmp_path: Path,
+) -> None:
+    """扫描成功时旧混合快照退场，最终只留下移除标记和纯工作区快照。"""
+    content = "UNCHANGED WORKSPACE"
+    legacy_content = f"{content}\nOLD PROJECT"
+    old_source = {
+        "kind": "agent-instructions",
+        "form": "instructions",
+        "key": "workspace",
+    }
+    store = JsonlHistoryStore(tmp_path / "legacy-workspace")
+    tip = store.append(
+        {
+            "kind": "context",
+            "loop_name": "root",
+            "source": old_source,
+            "message": {"role": "user", "content": legacy_content},
+            "data": {
+                "contribution_name": "agent-instructions-workspace",
+                "order": 520,
+                "revision": context_revision(old_source, legacy_content),
+                "action": "published",
+                "reason": "initial",
+                "supersedes_entry_id": None,
+                "display": {},
+            },
+        }
+    )
+    expected = (
+        AssembledContext(
+            name="agent-instructions-workspace",
+            order=519,
+            result=Absent(),
+        ),
+        AssembledContext(
+            name="agent-instructions-workspace-files",
+            order=520,
+            result=Present(
+                ContextValue(
+                    content=content,
+                    source=ContextSource(
+                        kind="agent-instructions",
+                        form="instructions",
+                        key="workspace-files",
+                    ),
+                    display={},
+                )
+            ),
+        ),
+    )
+
+    projection = ContextProjector().project(
+        session_id="legacy-workspace-session",
+        context_builder=ContextBuilder(store),
+        expected=expected,
+        branch_tip=tip,
+    )
+
+    assert [(item.name, item.action) for item in projection.projected] == [
+        ("agent-instructions-workspace", "removed"),
+        ("agent-instructions-workspace-files", "published"),
+    ]
+    assert [entry["source"]["key"] for entry in projection.history_entries] == [
+        "workspace",
+        "workspace-files",
+    ]
+    migrated_tip = _append_projection(store, projection.history_entries, tip)
+    visible = ContextBuilder(store).build_llm_context_entries(branch_tip=migrated_tip)
+    latest = latest_visible_context_entries(visible)
+    assert set(latest) == {
+        ("agent-instructions", "workspace"),
+        ("agent-instructions", "workspace-files"),
+    }
+    assert latest[("agent-instructions", "workspace")]["data"]["action"] == "removed"
+    workspace_files = latest[("agent-instructions", "workspace-files")]
+    assert workspace_files["message"]["content"].endswith(content)
+    assert "OLD PROJECT" not in workspace_files["message"]["content"]
 
 
 @pytest.mark.asyncio

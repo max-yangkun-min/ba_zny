@@ -13,7 +13,7 @@ import {
   groupSessionsByTime,
 } from "../session/session-list-utils"
 import { SettingsDialog } from "../settings/SettingsDialog"
-import { promptCreateChatProject } from "../chat-projects/create-chat-project"
+import { CreateChatProjectDialog } from "../chat-projects/create-chat-project"
 
 const DRAWER_SESSION_PAGE_SIZE = 30
 
@@ -29,6 +29,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [movingSessionIds, setMovingSessionIds] = useState<Set<string>>(new Set())
   const { data: chatProjects = [], isPending: projectsPending, isError: projectsError, refetch: refetchProjects } = useQuery({
     queryKey: ["chat-projects"],
@@ -154,7 +155,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
           ) : null}
 
           <div className="mt-3 max-h-48 overflow-y-auto px-3">
-            <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-[hsl(var(--muted-foreground))]"><span>项目</span><button type="button" aria-label="新建项目" title="新建项目" className="rounded p-1" onClick={() => void promptCreateChatProject(refetchProjects)}><Plus size={14} /></button></div>
+            <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-[hsl(var(--muted-foreground))]"><span>项目</span><button type="button" aria-label="新建项目" title="新建项目" className="rounded p-1" onClick={() => setCreateProjectOpen(true)}><Plus size={14} /></button></div>
             {projectsPending ? <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">加载项目中…</p> : projectsError ? (
               <div className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]"><p>项目加载失败</p><button type="button" onClick={() => void refetchProjects()} className="mt-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[hsl(var(--foreground))]">重试</button></div>
             ) : chatProjects.length ? chatProjects.map((project) => (
@@ -210,6 +211,13 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
+      <CreateChatProjectDialog
+        open={createProjectOpen}
+        onOpenChange={setCreateProjectOpen}
+        onCreated={async () => {
+          await refetchProjects()
+        }}
+      />
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}

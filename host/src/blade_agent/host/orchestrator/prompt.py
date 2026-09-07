@@ -320,18 +320,6 @@ class PromptBuilder:
             runtime_home=runtime_home,
             path_namespace=cast(PathNamespace, path_namespace),
         )
-        inline_instructions = list(instruction_inline_sources)
-        if project_instruction is not None:
-            project_id, project_text = project_instruction
-            if project_text.strip():
-                inline_instructions.append(
-                    InlineInstructionSource(
-                        source_path=f"chat-project:{project_id}",
-                        agent_visible_path="项目指令",
-                        scope="workspace",
-                        content=project_text,
-                    )
-                )
         context = AssembleContext(
             session_id=session_id or "",
             user_id=user_id,
@@ -372,7 +360,8 @@ class PromptBuilder:
             current_date=today or date.today(),
             sandbox_agents_md=sandbox_agents_md,
             instruction_config=instruction_config,
-            instruction_inline_sources=tuple(inline_instructions),
+            instruction_inline_sources=tuple(instruction_inline_sources),
+            project_instruction=project_instruction,
         )
         if instruction_config is not None or any(
             item.is_template for item in context.instruction_inline_sources

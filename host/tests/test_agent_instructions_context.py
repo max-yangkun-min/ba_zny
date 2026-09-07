@@ -68,8 +68,54 @@ class _RejectingInstructionFileSystem(LocalInstructionFileSystem):
 _INSTRUCTION_ATOMS = (
     "agent-instructions-solution",
     "agent-instructions-home",
-    "agent-instructions-workspace",
+    "agent-instructions-workspace-files",
 )
+
+
+@pytest.mark.asyncio
+async def test_project_instructions_and_skills_are_independent_contexts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fail_instruction_discovery(_context: Any) -> Any:
+        return contribution_module._LoadedInstructions(
+            shared_error="agent-instructions-discovery-failed"
+        )
+
+    monkeypatch.setattr(
+        contribution_module, "_load_instructions", fail_instruction_discovery
+    )
+    builder = PromptBuilder()
+    result = builder.build_prompt(
+        mode=MODES[ModeId.EXECUTING],
+        base_prompt="base",
+        cwd=str(tmp_path),
+        user_workspace=tmp_path,
+        instruction_config=_config(tmp_path),
+        skills=(
+            SimpleNamespace(
+                skill_id="hub/document-editor",
+                description="编辑文档",
+                md_path="/runtime/skills/document-editor/SKILL.md",
+                source_kind="container",
+            ),
+        ),
+        project_instruction=("project-1", "所有交付物使用中文。"),
+    )
+
+    assert result.assemble_context is not None
+    assembly = await builder.assemble(result.assemble_context)
+    contexts = {item.name: item.result for item in assembly.contexts}
+
+    assert isinstance(contexts["skill-catalog"], Present)
+    assert "hub/document-editor" in contexts["skill-catalog"].value.content
+    assert isinstance(contexts["agent-instructions-chat-project"], Present)
+    assert (
+        "所有交付物使用中文。"
+        in contexts["agent-instructions-chat-project"].value.content
+    )
+    assert isinstance(contexts["agent-instructions-workspace"], Unavailable)
+    assert isinstance(contexts["agent-instructions-workspace-files"], Unavailable)
 
 
 def _merged_instructions(assembly: Any) -> Any:
@@ -1143,7 +1189,8 @@ async def test_agent_instructions_tool_change_waits_for_next_user_input(
         entry
         for entry in chain
         if entry.get("kind") == "context"
-        and entry.get("data", {}).get("contribution_name") == "agent-instructions-workspace"
+        and entry.get("data", {}).get("contribution_name")
+        == "agent-instructions-workspace-files"
         and "AFTER TOOL" in entry.get("message", {}).get("content", "")
     )
     # 这一轮追加了多个 Context 原子，接在工具结果后面的是第一个，
@@ -1254,7 +1301,7 @@ async def test_unreadable_workspace_file_only_fails_its_own_atom(
     assembly = await builder.assemble(prompt.assemble_context)
     by_name = {item.name: item.result for item in assembly.contexts}
 
-    workspace_result = by_name["agent-instructions-workspace"]
+    workspace_result = by_name["agent-instructions-workspace-files"]
     assert isinstance(workspace_result, Unavailable)
     assert workspace_result.error_code == "agent-instructions-read-failed"
 
@@ -1314,6 +1361,7 @@ async def test_role_render_failure_keeps_other_scopes_available(
     assert isinstance(home_result, Present)
     assert "HOME SURVIVES" in str(home_result.value.content)
 
-    workspace_result = by_name["agent-instructions-workspace"]
+    workspace_result = by_name["agent-instructions-workspace-files"]
     assert isinstance(workspace_result, Present)
     assert "WORKSPACE SURVIVES" in str(workspace_result.value.content)
+    assert isinstance(by_name["agent-instructions-workspace"], Absent)

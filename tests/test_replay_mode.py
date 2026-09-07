@@ -353,7 +353,7 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         "date-info",
         "runtime-web-capabilities",
         "runtime-working-directory",
-        "agent-instructions-workspace",
+        "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
     ]
@@ -380,7 +380,7 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         "date-info",
         "runtime-web-capabilities",
         "runtime-working-directory",
-        "agent-instructions-workspace",
+        "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
     ]

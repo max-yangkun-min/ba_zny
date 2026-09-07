@@ -436,7 +436,7 @@ async def test_fork_pause_resume_completes_child_then_parent(
         "date-info",
         "runtime-web-capabilities",
         "runtime-working-directory",
-        "agent-instructions-workspace",
+        "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
     ]
@@ -449,7 +449,7 @@ async def test_fork_pause_resume_completes_child_then_parent(
         "date-info",
         "runtime-web-capabilities",
         "runtime-working-directory",
-        "agent-instructions-workspace",
+        "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
     ]
@@ -913,10 +913,10 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
         "date-info",
         "runtime-web-capabilities",
         "runtime-working-directory",
-        "agent-instructions-workspace",
+        "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
-        "agent-instructions-workspace",
+        "agent-instructions-workspace-files",
     ]
     instruction_context_messages = [
         message
@@ -931,7 +931,7 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
     assert [
         event.payload["entry"]["data"]["contribution_name"]
         for event in changed_events
-    ] == ["agent-instructions-workspace"]
+    ] == ["agent-instructions-workspace-files"]
     assert {
         event.payload["entry"]["data"]["action"] for event in changed_events
     } == {"published"}

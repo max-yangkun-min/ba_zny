@@ -552,6 +552,8 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
             "runtime-knowledge-bases",
             "agent-instructions-home",
         "agent-instructions-workspace",
+        "agent-instructions-workspace-files",
+        "agent-instructions-chat-project",
         "skill-catalog",
         "workspace-directory-tree",
     ]
@@ -559,8 +561,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     # 新增原子选错号段会让稳定内容跟着快变化的一起挪位置，前缀缓存失效。
     bands = [
         item.order // 100
-        for item in registry.contexts()
-        if item.name not in {"agent-instructions", "runtime-context", "workspace-context"}
+        for item in registry.contexts()[3:]
     ]
     assert bands == sorted(bands)
     assert set(bands) <= {1, 3, 5}

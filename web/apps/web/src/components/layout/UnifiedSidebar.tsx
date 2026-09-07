@@ -37,7 +37,7 @@ import { SidebarUserFooter } from "./SidebarUserFooter"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
-import { promptCreateChatProject } from "../chat-projects/create-chat-project"
+import { CreateChatProjectDialog } from "../chat-projects/create-chat-project"
 import {
   readExpandedProjectIds,
   SESSION_DRAG_TYPE,
@@ -160,6 +160,7 @@ export function UnifiedSidebar({
   const deleteSessionAction = useSessionStore((state) => state.deleteSession)
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
+  const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
@@ -624,7 +625,7 @@ export function UnifiedSidebar({
             type="button"
             className="rounded p-1 hover:bg-sidebar-item-hover"
             title="新建项目"
-            onClick={() => void promptCreateChatProject(() => queryClient.invalidateQueries({ queryKey: ["chat-projects"] }))}
+            onClick={() => setCreateProjectOpen(true)}
           ><Plus size={14} /></button>
         </div>
         {chatProjectsPending ? <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">加载项目中…</p> : chatProjectsError ? <div className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]"><p>项目加载失败</p><button type="button" onClick={() => void refetchChatProjects()} className="mt-1 rounded border border-[hsl(var(--border))] px-2 py-1">重试</button></div> : chatProjects.length ? <div className="max-h-64 space-y-0.5 overflow-y-auto">
@@ -644,6 +645,12 @@ export function UnifiedSidebar({
           />)}
         </div> : <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">暂无项目</p>}
       </section>
+
+      <CreateChatProjectDialog
+        open={createProjectOpen}
+        onOpenChange={setCreateProjectOpen}
+        onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-projects"] })}
+      />
 
       <section className="group/history flex min-h-0 flex-1 flex-col">
         {allLoadedSessions.length > 0 ? (
