@@ -131,6 +131,8 @@ Claude 最终审查，关注：
 
 ### PR 阶段（简单/复杂共用）
 
+创建 PR 前必须使用 Codex 5.6、high reasoning 对完整 diff 做本地 Code Review，修复并验证真实问题。PR body 必须写清需求背景、实现方案、验证方式和本 PR 不做什么；有 spec 时可以引用并简写，没有 spec 时必须详细展开。
+
 **第一步：生成 PR 内容**
 
 读项目 CLAUDE.md，按 commit 和 PR 规范生成：
@@ -177,5 +179,5 @@ PR 创建成功后，立即调用 `/babysit-pr {pr_number}` 自动监控。
 ## 重要约定
 
 - 不要修改 `components/ui` 里的代码（shadcn/ui 库）
-- 不要修改提示词，除非 bug 就在提示词里且用户明确同意
+- 不得修改 Blade Agent 产品运行时 prompt 或代码中的业务提示词，除非用户明确授权；本项目开发规则和 `.claude/skills` 属于研发工作流，可以在最小 diff 和验证后自主维护。
 - 禁止直接推 main 分支

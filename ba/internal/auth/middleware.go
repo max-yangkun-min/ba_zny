@@ -3,18 +3,65 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
 type contextKey string
 
-const userIDKey contextKey = "blade.user_id"
+const (
+	userIDKey       contextKey = "blade.user_id"
+	sessionOwnerKey contextKey = "blade.session_owner"
+)
 
 func UserIDFromContext(ctx context.Context) (string, bool) {
 	v, ok := ctx.Value(userIDKey).(string)
 	return v, ok
+}
+
+// SessionOwnerFromContext returns the owner captured while the readable-session
+// ACL was evaluated. A nil database owner intentionally has no value: shared
+// sessions with no owner must remain redacted for every viewer.
+func SessionOwnerFromContext(ctx context.Context) (string, bool) {
+	v, ok := ctx.Value(sessionOwnerKey).(string)
+	return v, ok
+}
+
+// RequireAuthenticated validates the request and stores the resulting user id
+// in the request context. It is used for collection endpoints that do not have
+// a session id in their path (for example, lookup by task id).
+func RequireAuthenticated(client *Client, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ApplyCORS(w, r)
+		userID, err := client.UserID(r.Context(), r)
+		if err != nil {
+			status := http.StatusUnauthorized
+			var upstreamErr *UpstreamError
+			if errors.As(err, &upstreamErr) {
+				status = upstreamErr.Status
+				for key, values := range upstreamErr.Header {
+					switch http.CanonicalHeaderKey(key) {
+					case "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods":
+						w.Header().Set(key, strings.Join(values, ", "))
+					case "Set-Cookie", "Vary":
+						for _, value := range values {
+							w.Header().Add(key, value)
+						}
+					}
+				}
+			}
+			message := http.StatusText(status)
+			if upstreamErr != nil && upstreamErr.Detail != "" {
+				message = upstreamErr.Detail
+			}
+			writeAuthError(w, status, message)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userIDKey, userID)))
+	})
 }
 
 func RequireReadableSession(client *Client, database *sql.DB, next http.Handler) http.Handler {
@@ -40,7 +87,7 @@ func requireSession(client *Client, database *sql.DB, next http.Handler, owned b
 
 func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Handler, owned bool, queryToken bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		applyCORS(w, r)
+		ApplyCORS(w, r)
 		userID, err := client.userID(r.Context(), r, queryToken)
 		if err != nil {
 			status := http.StatusUnauthorized
@@ -62,22 +109,24 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 			if upstreamErr != nil && upstreamErr.Detail != "" {
 				message = upstreamErr.Detail
 			}
-			http.Error(w, message, status)
+			writeAuthError(w, status, message)
 			return
 		}
-		sessionID := r.PathValue("session_id")
-		if sessionID == "" {
-			sessionID = r.URL.Query().Get("session_id")
-		}
+		// Authorize the same canonical path segment that route handlers load.
+		// Some tests and adapters call a handler without a ServeMux, so
+		// PathValue can be empty even when the URL contains /api/sessions/{id}.
+		// Falling back to query session_id first would let a caller authorize one
+		// session and have the downstream handler load another one.
+		sessionID := sessionIDForRequest(r)
 		var owner sql.NullString
 		var shared bool
 		err = database.QueryRowContext(r.Context(), `SELECT user_id, shared FROM sessions WHERE id = $1`, sessionID).Scan(&owner, &shared)
 		if err == sql.ErrNoRows {
-			http.Error(w, "Not Found", http.StatusNotFound)
+			writeAuthError(w, http.StatusNotFound, "Not Found")
 			return
 		}
 		if err != nil {
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			writeAuthError(w, http.StatusInternalServerError, "Internal Server Error")
 			return
 		}
 		allowed := owner.Valid && owner.String == userID
@@ -90,23 +139,66 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 				var member int
 				err = database.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM agent_board_project_member m JOIN agent_board_session s ON s.project_id = m.project_id WHERE s.session_id = $1 AND m.user_id = $2`, sessionID, userID).Scan(&member)
 				if err != nil {
-					http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+					writeAuthError(w, http.StatusInternalServerError, "Internal Server Error")
 					return
 				}
 				allowed = member > 0
 			}
 		}
 		if !allowed {
-			http.Error(w, "Access denied", http.StatusForbidden)
+			writeAuthError(w, http.StatusForbidden, "Access denied")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userIDKey, userID)))
+		requestContext := context.WithValue(r.Context(), userIDKey, userID)
+		if owner.Valid {
+			requestContext = context.WithValue(requestContext, sessionOwnerKey, owner.String)
+		}
+		next.ServeHTTP(w, r.WithContext(requestContext))
 	})
 }
 
-// applyCORS mirrors the Python CORSMiddleware contract for every Go-owned response,
+func sessionIDForRequest(r *http.Request) string {
+	if id := r.PathValue("session_id"); id != "" {
+		return id
+	}
+	const prefix = "/api/sessions/"
+	escaped := r.URL.EscapedPath()
+	if strings.HasPrefix(escaped, prefix) {
+		rest := strings.TrimPrefix(escaped, prefix)
+		if rest == "" {
+			return ""
+		}
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			rest = rest[:slash]
+		}
+		if rest == "" {
+			return ""
+		}
+		id, err := url.PathUnescape(rest)
+		if err != nil {
+			return ""
+		}
+		return id
+	}
+	return r.URL.Query().Get("session_id")
+}
+
+// writeAuthError preserves FastAPI's JSON error envelope.  A number of
+// clients (including the browser extension) decode authentication failures as
+// JSON and use the detail to decide whether to refresh credentials.
+func writeAuthError(w http.ResponseWriter, status int, detail string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(struct {
+		Detail string `json:"detail"`
+	}{Detail: detail})
+}
+
+// ApplyCORS mirrors the Python CORSMiddleware contract for every Go-owned response,
 // including local ACL/database failures and successful handlers.
-func applyCORS(w http.ResponseWriter, r *http.Request) {
+func ApplyCORS(w http.ResponseWriter, r *http.Request) {
 	if origin := r.Header.Get("Origin"); origin != "" {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")

@@ -54,7 +54,7 @@ func TestKanbanProjectCurrentUsesSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotMethod != http.MethodGet || gotPath != "/api/agent-board/sessions/sess-1/board-project" {
+	if gotMethod != http.MethodGet || gotPath != "/api/agent-board/sessions/sess-1/task-container" {
 		t.Fatalf("request = %s %s", gotMethod, gotPath)
 	}
 	if !strings.Contains(out, "看板项目 #7") ||

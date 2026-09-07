@@ -10,6 +10,8 @@
 
 - Python 3.12+
 - UV
+- Go 1.23+
+- make（用于启动脚本构建内置 CLI）
 - 已准备好本地技能目录，每个技能目录内容符合仓库当前的技能规范
 
 如果要按本文方式本地启动 Web 前端，还需要：
@@ -72,10 +74,10 @@ uv sync
 
 ### 2. 启动后端
 
-必须使用 `uv run` 启动：
+必须使用启动脚本（它会启动 Go 网关并在 18020 启动 Python 兜底）：
 
 ```bash
-uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
+./start_server.sh
 ```
 
 不要使用 `--reload` 启动 Blade Agent 后端。后端运行时会写入 `workspace/` 会话文件；reload 监听到这些文件变化会重启进程，断开 WebSocket，导致发送消息停在中间态。

@@ -491,6 +491,19 @@ class SessionIndex:
             )
             s.commit()
 
+    def update_chat_project_id(self, session_id: str, chat_project_id: str | None) -> SessionInfo | None:
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(chat_project_id=chat_project_id)
+            )
+            if db.rowcount(result) == 0:
+                s.rollback()
+                return None
+            s.commit()
+        return self.get(session_id)
+
     def set_intent_if_empty(self, session_id: str, intent: str) -> bool:
         return _index_title.set_if_empty(self, session_id, intent)
 

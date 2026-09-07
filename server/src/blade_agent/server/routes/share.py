@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from blade_agent.server.deps import get_current_user_id, get_engine
-from blade_agent.server.routes.sessions import _get_owned_session, _get_session_turns
+from blade_agent.server.routes.sessions_helpers import _get_owned_session, _get_session_turns
 
 
 def is_public_sharing_enabled() -> bool:

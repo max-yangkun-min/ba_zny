@@ -1213,4 +1213,4 @@ def test_create_task_rejects_origin_session_from_another_project(
     )
 
     assert response.status_code == 409
-    assert response.json()["detail"] == "session 不属于当前软件工厂项目"
+    assert response.json()["detail"] == "session 不属于当前任务看板"

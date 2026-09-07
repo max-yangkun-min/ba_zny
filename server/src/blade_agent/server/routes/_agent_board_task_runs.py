@@ -21,6 +21,7 @@ from blade_agent.host.agent_board.git_runner import (
     SandboxGitRunner,
 )
 from blade_agent.host.agent_board.models import (
+    AgentBoardProject,
     AgentBoardTask,
     AgentBoardTaskRun,
     AgentBoardTaskRunState,
@@ -37,6 +38,7 @@ from blade_agent.host.agent_board.task_workspace import (
 )
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
 from blade_agent.server.bridge import create_socket_bridge, status_room
+from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 
 from ..deps import (
     get_agent_board_store,
@@ -64,6 +66,7 @@ from ._agent_board_runtime_binding import (
     ProjectRuntime,
     bind_session_runtime_record,
     project_runtime,
+    session_runtime,
 )
 from ._agent_board_workspace import is_sandbox_builtin_workspace
 from ._daemon_session_assets import materialize_daemon_session_assets
@@ -227,6 +230,7 @@ async def _dispatch_task_run(run_id: int) -> None:
     project = store.get(run.project_id)
     if task is None or project is None:
         raise RuntimeError("看板任务或项目不存在")
+    project = await align_container_with_owner(project)
     engine = get_engine()
     binding = store.get_runtime(project.id)
     if binding is None or not is_daemon_backed(binding.runtime_type):
@@ -301,6 +305,9 @@ async def _load_run_workspace(
     run: AgentBoardTaskRun,
     *,
     runtime: ProjectRuntime,
+    # 只有"要接着在这个现场干活"的调用方才传它（派活/返工）。事后对账读的是已经
+    # 发生过的那个现场，工作区搬没搬家都不影响那份交接报告。
+    project_workspace_path: str | None = None,
 ) -> TaskWorkspace | None:
     persisted = run.execution_json.strip()
     if not persisted or persisted == "{}":
@@ -308,6 +315,21 @@ async def _load_run_workspace(
     try:
         workspace = TaskWorkspace.from_json(persisted)
     except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if (
+        project_workspace_path is not None
+        and workspace.project_workspace_path
+        and workspace.project_workspace_path != project_workspace_path
+    ):
+        # 返工会复用上一轮的现场（`reuse_execution=True`），但那份记录里钉着当时的
+        # 工作区。容器跟着对话换过目录之后再返工，复用就会改到旧目录去——丢掉这份
+        # 记录，让它按现在的工作区重新开一个。
+        logger.info(
+            "[agent-board] run=%d workspace moved (%s -> %s), starting fresh",
+            run.id,
+            workspace.project_workspace_path,
+            project_workspace_path,
+        )
         return None
     _validate_sandbox_project_workspace(workspace.workspace_path, runtime)
     _validate_sandbox_project_workspace(workspace.project_workspace_path, runtime)
@@ -353,7 +375,11 @@ async def _start_run_background(
             project = store.get(run.project_id)
             if project is None:
                 raise RuntimeError("看板项目不存在")
-            task_workspace = await _load_run_workspace(run, runtime=runtime)
+            task_workspace = await _load_run_workspace(
+                run,
+                runtime=runtime,
+                project_workspace_path=project.workspace_path,
+            )
             if task_workspace is None:
                 if is_daemon_backed(runtime.runtime_type):
                     task_workspace = TaskWorkspace(
@@ -482,6 +508,11 @@ async def _start_run_background(
                     {"message": str(exc), "session_id": session_id},
                     room=session_id,
                 )
+                # This path can fail before Engine emits its terminal event,
+                # so the bridge cannot perform the normal invalidation.  Keep
+                # the same durable-index-before-completion ordering as the
+                # regular chat handler before notifying task subscribers.
+                await schedule_search_index_rebuild_async(session_id)
                 await sio.emit(
                     "chat:end",
                     {"session_id": session_id, "status": "failed"},
@@ -722,13 +753,27 @@ async def stop_task_run(
     task: AgentBoardTask,
     *,
     requester_session_id: str,
+    fence_by_run_session: bool = False,
 ) -> AgentBoardTask:
+    """Stop a task's active run.
+
+    ``fence_by_run_session`` switches the fence from "the来源会话 authorizes
+    this stop" to "stop whatever this run is bound to". Platform teardown needs
+    the latter: it is not acting on behalf of any one origin session, and a
+    task delegated by another task carries a different origin entirely.
+    """
     store = get_agent_board_store()
-    claim = store.request_task_run_stop(
-        task.id,
-        task.project_id,
-        requester_session_id=requester_session_id,
-    )
+    if fence_by_run_session:
+        active = store.get_active_task_run(task.id, task.project_id)
+        claim = (
+            store.fence_task_run_stop(active.id) if active is not None else None
+        )
+    else:
+        claim = store.request_task_run_stop(
+            task.id,
+            task.project_id,
+            requester_session_id=requester_session_id,
+        )
     if claim is None:
         current_run = store.get_active_task_run(task.id, task.project_id)
         if (
@@ -783,6 +828,95 @@ async def stop_task_run(
         raise RuntimeError("看板任务不存在")
     await emit_board_task_changed(task.project_id, current, "updated")
     return current
+
+
+async def align_container_with_owner(project: AgentBoardProject) -> AgentBoardProject:
+    """Re-derive a container's workspace from the conversation that owns it.
+
+    A container has no workspace of its own — it borrows the conversation's,
+    and that conversation can ``cd``. Deriving it here rather than trusting
+    whatever the last read wrote means it is right no matter how the caller got
+    to this board: through the session endpoint, or with a remembered
+    ``--project-id``. Software-factory projects own their directory and are
+    returned untouched.
+    """
+    owner_session_id = (project.owner_session_id or "").strip()
+    if not owner_session_id:
+        return project
+    engine = get_engine()
+    if engine.session_manager.index.get(owner_session_id) is None:
+        # 对话已经没了，容器的工作目录再也没人能对齐——而且它可能刚被
+        # delete_workspace 删掉。这时候排上来的 run 不能再跑，让它失败。
+        raise RuntimeError("任务所属的对话已删除")
+    try:
+        runtime = await session_runtime(owner_session_id, project.user_id)
+    except Exception:
+        logger.exception(
+            "[agent-board] cannot resolve runtime for conversation %s",
+            owner_session_id,
+        )
+        return project
+    return get_agent_board_store().get_or_create_session_container(
+        owner_session_id,
+        user_id=project.user_id,
+        name=project.name,
+        workspace_path=engine.session_manager.workspace_display_path(
+            owner_session_id
+        ),
+        runtime_type=runtime.runtime_type,
+        daemon_id=runtime.daemon_id,
+    )
+
+
+async def stop_container_board_work(
+    container_id: int,
+    owner_session_id: str,
+) -> tuple[int, int]:
+    """Stop everything still running on a conversation's private board.
+
+    Called when that conversation is deleted. The task rows stay — they are the
+    record of what was asked for — but nothing should keep running against a
+    workspace whose owner is gone, least of all when the user also asked for the
+    working folder to be deleted.
+
+    A container only ever delegates to agents, so "everything running" is
+    exactly its non-terminal task runs — one concept, one teardown.
+
+    Fencing goes through the run's own session rather than
+    ``request_task_run_stop``: that one authorizes the caller against the
+    task's ``origin_session_id``, which is the right check for "the来源会话
+    wants to stop its task" but the wrong one here. A task delegated by another
+    task carries the child task session as its origin, so an owner-authorized
+    stop would deterministically refuse and leave it running.
+
+    Returns ``(stopped, failed)`` so the caller can refuse to delete a
+    workspace that something is still writing to.
+    """
+    store = get_agent_board_store()
+    stopped = 0
+    failed = 0
+    for task in store.list_tasks(container_id):
+        if task.assignee_type != "agent":
+            continue
+        run = store.get_active_task_run(task.id, container_id)
+        if run is None or run.state.is_terminal:
+            continue
+        try:
+            await stop_task_run(
+                task,
+                requester_session_id=task.origin_session_id or owner_session_id,
+                fence_by_run_session=True,
+            )
+        except Exception:
+            logger.exception(
+                "[agent-board] failed to stop task=%d on deleted conversation %s",
+                task.id,
+                owner_session_id,
+            )
+            failed += 1
+            continue
+        stopped += 1
+    return stopped, failed
 
 
 def request_task_session_stop(session_id: str) -> bool:

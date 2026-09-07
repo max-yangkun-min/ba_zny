@@ -67,7 +67,35 @@ def test_projection_builder_builds_standalone_compaction_turn_from_history() -> 
     assert turns[0].role == "system"
 
 
-def test_projection_builder_compaction_summary_preview_strips_tags_and_truncates() -> None:
+def test_projection_builder_metadata_only_failed_compaction_defaults_fallback_false() -> (
+    None
+):
+    turns = ProjectionBuilder().from_history(
+        _FakeHistoryStore(
+            [
+                {
+                    "id": "failed-compaction",
+                    "kind": "compaction",
+                    "loop_name": "root",
+                    "data": {
+                        "compaction_id": "cmp-failed",
+                        "status": "failed",
+                        "failure_reason": "无需整理",
+                    },
+                }
+            ]
+        )
+    )
+
+    assert len(turns) == 1
+    assert turns[0].status == "failed"
+    assert turns[0].failure_reason == "无需整理"
+    assert turns[0].fallback_applied is False
+
+
+def test_projection_builder_compaction_summary_preview_strips_tags_and_truncates() -> (
+    None
+):
     preview_source = "A" * 120 + "\n" + "B" * 120
     turns = ProjectionBuilder().from_history(
         _FakeHistoryStore(
@@ -94,8 +122,12 @@ def test_projection_builder_builds_inline_archive_turn_from_history() -> None:
                     "data": {
                         "compaction_id": "cmp-inline",
                         "archived_files": [
-                            {"relative_path": ".agent/artifacts/cmp-inline/read-1.json"},
-                            {"relative_path": ".agent/artifacts/cmp-inline/read-2.json"},
+                            {
+                                "relative_path": ".agent/artifacts/cmp-inline/read-1.json"
+                            },
+                            {
+                                "relative_path": ".agent/artifacts/cmp-inline/read-2.json"
+                            },
                         ],
                         "tokens_before": 1000,
                         "tokens_after": 100,

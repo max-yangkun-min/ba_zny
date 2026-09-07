@@ -6,7 +6,8 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response
 from fastapi import File as FormFile
 
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
@@ -118,13 +119,148 @@ async def get_resource(
     )
 
 
+_KB_SCOPES = {"default", "mine", "installed", "market", "all"}
+
+
 @router.get("/api-registry/kb")
 @router.get("/api/registry/kb")
 async def list_knowledge_bases(
+    scope: str = "default",
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    """当前用户可见的知识库（含分享/公共），给输入框的 @ 联想用。"""
-    return await _proxy("kb", registry_token=await _registry_token(auth))
+    """当前用户可见的知识库。scope 透传 bh：default=自己的+已安装（@ 联想
+    和导航知识库页"我的库"同口径），market=市场上架的库。"""
+    if scope not in _KB_SCOPES:
+        raise HTTPException(422, "invalid scope")
+    return await _proxy(
+        f"kb?{urlencode({'scope': scope})}",
+        registry_token=await _registry_token(auth),
+    )
+
+
+@router.get("/api-registry/kb/{kb_id}")
+@router.get("/api/registry/kb/{kb_id}")
+async def get_knowledge_base(
+    kb_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """知识库详情（含 sources/status），导航知识库详情页用。"""
+    return await _proxy(f"kb/{kb_id}", registry_token=await _registry_token(auth))
+
+
+@router.get("/api-registry/kb/{kb_id}/documents")
+@router.get("/api/registry/kb/{kb_id}/documents")
+async def list_knowledge_base_documents(
+    kb_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    return await _proxy(
+        f"kb/{kb_id}/documents", registry_token=await _registry_token(auth)
+    )
+
+
+@router.post("/api-registry/kb/{kb_id}/upload")
+@router.post("/api/registry/kb/{kb_id}/upload")
+async def upload_knowledge_base_files(
+    kb_id: int,
+    request: Request,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """上传文档进库——multipart 原样流式转发，机制与 hub_kb.upload_documents
+    同一套：Content-Length 预检 + 流量上限，超 bh 整批上限在本端就拒，
+    不经 FastAPI 解析落盘、不把 200MB 白流过去再被拒。"""
+    registry_url = normalized_registry_url()
+    if not registry_enabled(registry_url):
+        raise HTTPException(503, "skill registry disabled")
+    content_type = request.headers.get("content-type", "")
+    if not content_type.startswith("multipart/form-data"):
+        raise HTTPException(415, "需要 multipart/form-data")
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > _KB_MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            413, f"整批超过 {_KB_MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限"
+        )
+    headers = {
+        "Authorization": f"Bearer {await _registry_token(auth)}",
+        "Content-Type": content_type,
+    }
+    if length:
+        headers["Content-Length"] = length
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(_UPLOAD_TIMEOUT_SECONDS)
+        ) as client:
+            resp = await client.post(
+                f"{registry_url}/api/kb/{kb_id}/upload",
+                headers=headers,
+                content=_kb_capped(request.stream(), _KB_MAX_UPLOAD_BYTES),
+            )
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise HTTPException(
+                    exc.response.status_code,
+                    exc.response.text or "Upstream registry error",
+                ) from exc
+            # 202（已入队）与 200 语义不同，原样保留（同 hub_kb 上传契约）。
+            return Response(
+                content=resp.content,
+                status_code=resp.status_code,
+                media_type=resp.headers.get("content-type", "application/json"),
+            )
+    except _KbUploadTooLarge:
+        raise HTTPException(
+            413, f"整批超过 {_KB_MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限"
+        ) from None
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "Skill registry request timed out") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(502, "Failed to request skill registry") from exc
+
+
+@router.post("/api-registry/kb/{kb_id}/documents/{doc_id}/refresh")
+@router.post("/api/registry/kb/{kb_id}/documents/{doc_id}/refresh")
+async def refresh_knowledge_base_document(
+    kb_id: int,
+    doc_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """单文档重建索引（bh 返回 RefreshOut JSON）。"""
+    return await _proxy_json_write(
+        "POST",
+        f"kb/{kb_id}/documents/{doc_id}/refresh",
+        registry_token=await _registry_token(auth),
+    )
+
+
+@router.delete("/api-registry/kb/{kb_id}/documents/{doc_id}")
+@router.delete("/api/registry/kb/{kb_id}/documents/{doc_id}")
+async def delete_knowledge_base_document(
+    kb_id: int,
+    doc_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    await _proxy_write(
+        "DELETE",
+        f"kb/{kb_id}/documents/{doc_id}",
+        registry_token=await _registry_token(auth),
+    )
+    return {"ok": True}
+
+
+@router.post("/api-registry/kb/{kb_id}/install")
+@router.post("/api/registry/kb/{kb_id}/install")
+async def install_knowledge_base(
+    kb_id: int,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """安装（收藏）一个市场知识库——透传 bh POST /api/kb/{id}/install。"""
+    await _proxy_write(
+        "POST",
+        f"kb/{kb_id}/install",
+        registry_token=await _registry_token(auth),
+    )
+    return {"ok": True}
 
 
 @router.get("/api-registry/skills/orgs")
@@ -176,6 +312,92 @@ async def upload_solution(
                 return resp.json()
             except ValueError as exc:
                 raise HTTPException(502, "Invalid JSON response from registry") from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "Skill registry request timed out") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(502, "Failed to request skill registry") from exc
+
+
+# 与 hub_kb._MAX_UPLOAD_BYTES 同值（bh upload 整批上限）。
+_KB_MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+
+
+class _KbUploadTooLarge(Exception):
+    pass
+
+
+async def _kb_capped(stream, limit: int):
+    total = 0
+    async for chunk in stream:
+        total += len(chunk)
+        if total > limit:
+            raise _KbUploadTooLarge
+        yield chunk
+
+
+async def _proxy_json_write(
+    method: str, target: str, *, registry_token: str | None = None
+):
+    """写操作透传，原样保留上游状态码与 JSON 响应体。
+
+    202（已入队）/200（已完成）语义不同（同 hub_kb._passthrough 契约），
+    不能统一坍成 200。"""
+    registry_url = normalized_registry_url()
+    if not registry_enabled(registry_url):
+        raise HTTPException(503, "skill registry disabled")
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(_TIMEOUT_SECONDS)) as client:
+            headers = (
+                {"Authorization": f"Bearer {registry_token}"}
+                if registry_token
+                else None
+            )
+            resp = await client.request(
+                method, f"{registry_url}/api/{target}", headers=headers
+            )
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise HTTPException(
+                    exc.response.status_code,
+                    exc.response.text or "Upstream registry error",
+                ) from exc
+            # 与 hub_kb._forward 同约定：204/空体也是成功，不能当解析失败 502。
+            if resp.status_code == 204 or not resp.content:
+                return Response(status_code=resp.status_code)
+            return Response(
+                content=resp.content,
+                status_code=resp.status_code,
+                media_type=resp.headers.get("content-type", "application/json"),
+            )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "Skill registry request timed out") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(502, "Failed to request skill registry") from exc
+
+
+async def _proxy_write(
+    method: str, target: str, *, registry_token: str | None = None
+) -> None:
+    """写操作透传（POST/DELETE，上游 204 无响应体）。"""
+    registry_url = normalized_registry_url()
+    if not registry_enabled(registry_url):
+        raise HTTPException(503, "skill registry disabled")
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(_TIMEOUT_SECONDS)) as client:
+            headers = (
+                {"Authorization": f"Bearer {registry_token}"}
+                if registry_token
+                else None
+            )
+            resp = await client.request(method, f"{registry_url}/api/{target}", headers=headers)
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise HTTPException(
+                    exc.response.status_code,
+                    exc.response.text or "Upstream registry error",
+                ) from exc
     except httpx.TimeoutException as exc:
         raise HTTPException(504, "Skill registry request timed out") from exc
     except httpx.RequestError as exc:

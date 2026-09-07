@@ -102,7 +102,10 @@ class WorkspaceWatcherRegistry:
         try:
             from .deps import get_search_index_runtime
 
-            get_search_index_runtime().request(session_id, files=True)
+            # Persist the invalidation before notifying clients.  The Go search
+            # route can otherwise observe the old completion marker during the
+            # small window between this callback and the background worker.
+            await get_search_index_runtime().request_async(session_id, files=True)
         except Exception:
             logger.debug(
                 "failed to enqueue workspace search index rebuild", exc_info=True

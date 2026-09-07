@@ -241,6 +241,7 @@ export function HomeInput({
   const folderInputRef = useRef<HTMLInputElement>(null)
   const placeholderRef = useRef(BASE_PLACEHOLDER)
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
+  const [isEditorFocused, setIsEditorFocused] = useState(false)
   const editorRef = useRef<TiptapEditor | null>(null)
   const isControlled = value !== undefined
   const draft = value ?? uncontrolledValue
@@ -532,6 +533,8 @@ export function HomeInput({
     onUpdate: ({ editor: editorInstance }) => {
       syncValue(getEditorText(editorInstance))
     },
+    onFocus: () => setIsEditorFocused(true),
+    onBlur: () => setIsEditorFocused(false),
     editorProps: {
       attributes: {
         "aria-label": "输入任务",
@@ -703,9 +706,11 @@ export function HomeInput({
       .run()
   }, [editor, kbParam, knowledgeBases, knowledgeBasesLoading, refetchKnowledgeBases])
 
-  // `?skill=<id>` 预填：技能页点"去使用"跳过来，开门就摆好「/技能名」药丸。
-  // 展示名和 local 从 URL 带过来（列表页已经有，再发请求反而拿不到远程技能的
-  // display_name）。药丸必须插在位置 0——发送时只认开头的技能药丸。
+  // `?skill=<id>` 预填：技能页点"去使用/安装并使用"跳过来，开门就摆好「/技能名」
+  // 药丸。展示名和 installed 从 URL 带过来（列表页已经有，再发请求反而拿不到
+  // 远程技能的 display_name）；技能页只有能力中心技能，local 恒为 false，
+  // 未安装的发送时会自动生成"先安装"指令。药丸必须插在位置 0——发送时只认
+  // 开头的技能药丸。
   // 同样必须放在「受控 value 同步」effect 之后，理由同上面 ?kb=。
   const skillParam = new URLSearchParams(search).get("skill")
   const skillPrefillStateRef = useRef<{ param: string; done: boolean } | null>(null)
@@ -727,8 +732,8 @@ export function HomeInput({
             skillId: skillParam,
             displayName: params.get("skill_name") || skillParam,
             description: "",
-            local: params.get("local") === "1",
-            installed: true,
+            local: false,
+            installed: params.get("installed") !== "0",
           },
         },
         { type: "text", text: " " },
@@ -818,7 +823,12 @@ export function HomeInput({
           className={`home-input-card flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3 transition-[box-shadow,border-color] duration-300 ${
             isRecording
               ? "border-[hsl(var(--swf-success))]!"
-              : "border-[hsl(var(--border))]"
+              // 全站阴影只给浮层，这里是唯一例外——常驻一圈浅蓝软光，聚焦时更明显，
+              // 见 DESIGN.md 判据二。跟 ChatInput.tsx 同一个约定，只用在这一个
+              // 容器，不要照抄到别处。
+              : isEditorFocused
+                ? "border-[hsl(213_94%_60%/0.55)] shadow-[0_0_0_3px_hsl(213_94%_60%/0.16),0_8px_24px_-6px_hsl(213_94%_60%/0.3)]"
+                : "border-[hsl(213_94%_60%/0.28)] shadow-[0_0_0_2px_hsl(213_94%_60%/0.08),0_4px_14px_-6px_hsl(213_94%_60%/0.16)]"
           }`}
         >
         {!isModelLoading && !hasAvailableModel ? (
@@ -1044,44 +1054,49 @@ export function HomeInput({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
-              disabled={isSubmitting}
-              aria-label={
-                !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
-              }
-              title={!asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"}
-              className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:cursor-not-allowed disabled:opacity-50 ${
-                !asrEnabled
-                  ? "h-9 w-9 text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--muted-foreground))]"
-                  : isRecording
-                    ? "h-11 w-11 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                    : "h-9 w-9 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-              }`}
-            >
-              {!asrEnabled ? (
-                <MicOff size={18} aria-hidden="true" />
-              ) : isRecording ? (
-                <VoiceWaveform level={voiceLevel} size={22} />
-              ) : (
-                <Mic size={18} aria-hidden="true" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleSend()}
-              disabled={
-                (!editorText.trim() && attachments.length === 0) ||
-                isSubmitting ||
-                isModelLoading ||
-                isRecording
-              }
-              title={!isModelLoading && !hasAvailableModel ? modelAvailabilityMessage : "发送"}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-[0_8px_18px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <ArrowUp size={18} aria-hidden="true" />
-            </button>
+            {/* 跟 ChatInput.tsx 同一个产品行为：空着是麦克风、有内容是发送，
+                两个组件各自维护一份 UI，这里也要跟着改，不然只改一边下次又漏。 */}
+            {isRecording || !(editorText.trim() || attachments.length > 0) ? (
+              <button
+                type="button"
+                onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
+                disabled={isSubmitting}
+                aria-label={
+                  !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
+                }
+                title={!asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"}
+                className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:cursor-not-allowed disabled:opacity-50 ${
+                  !asrEnabled
+                    ? "h-10 w-10 bg-[hsl(213_94%_60%/0.08)] text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(213_94%_60%/0.14)] hover:text-[hsl(var(--muted-foreground))]"
+                    : isRecording
+                      ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                      : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
+                }`}
+              >
+                {!asrEnabled ? (
+                  <MicOff size={18} aria-hidden="true" />
+                ) : isRecording ? (
+                  <VoiceWaveform level={voiceLevel} size={22} />
+                ) : (
+                  <Mic size={18} aria-hidden="true" />
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSend()}
+                disabled={
+                  (!editorText.trim() && attachments.length === 0) ||
+                  isSubmitting ||
+                  isModelLoading ||
+                  isRecording
+                }
+                title={!isModelLoading && !hasAvailableModel ? modelAvailabilityMessage : "发送"}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(213_94%_55%)] text-white shadow-[0_8px_18px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ArrowUp size={18} aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
         </div>

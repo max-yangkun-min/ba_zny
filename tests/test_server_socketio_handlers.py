@@ -1204,16 +1204,13 @@ async def test_chat_stop_resolves_pending_send_ownership_before_terminal_event(
     with pytest.raises(asyncio.CancelledError):
         await send_task
     release_owner_check.set()
-    for _ in range(10):
+    deadline = asyncio.get_running_loop().time() + 1.0
+    while socketio_handlers._pending_chat_stop_verifications or (
+        send_is_owner and not any(event == "chat:end" for event, _data in emitted)
+    ):
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError("timed out waiting for queued chat stop cleanup")
         await asyncio.sleep(0)
-        if (
-            not socketio_handlers._pending_chat_stop_verifications
-            and (
-                not send_is_owner
-                or any(event == "chat:end" for event, _data in emitted)
-            )
-        ):
-            break
     assert engine.chat_calls == []
     assert socketio_handlers._queued_chat_send_tasks == {}
     assert socketio_handlers._pending_chat_send_ownership == {}
@@ -1733,6 +1730,7 @@ async def test_headless_chat_end_result_matches_submit_result_history(
     engine = _HeadlessEngine()
     background_sessions: dict[str, object] = {}
     emitted: list[tuple[str, dict[str, object], str | None]] = []
+    chat_end_received = asyncio.Event()
 
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(
@@ -1753,6 +1751,8 @@ async def test_headless_chat_end_result_matches_submit_result_history(
     ) -> None:
         del to
         emitted.append((event, data, room))
+        if event == "chat:end":
+            chat_end_received.set()
 
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.emit = fake_emit  # type: ignore[method-assign]
@@ -1771,7 +1771,7 @@ async def test_headless_chat_end_result_matches_submit_result_history(
         },
     )
     await background_sessions["session01"]
-    await asyncio.sleep(0)
+    await asyncio.wait_for(chat_end_received.wait(), timeout=1.0)
 
     chat_end = next(data for event, data, _room in emitted if event == "chat:end")
     assistant_messages = [

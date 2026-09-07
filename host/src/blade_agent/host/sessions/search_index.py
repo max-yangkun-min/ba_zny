@@ -9,6 +9,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Literal
+import uuid
 
 import sqlalchemy as sa
 
@@ -36,6 +37,7 @@ MAX_MESSAGE_CHARS = 20_000
 MAX_BODY_CHARS = 2_000_000
 MAX_FILES_PER_SESSION = 5_000
 MAX_QUERY_LENGTH = 200
+FILE_INDEX_PENDING_PREFIX = "pending:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,7 +227,19 @@ class SessionSearchIndex:
             history_dir=self.workspace / session_id / ".blade" / "history",
         )
 
-    def rebuild_files(self, session_id: str) -> None:
+    def rebuild_files(
+        self,
+        session_id: str,
+        *,
+        pending_token: str | None = None,
+    ) -> bool:
+        """Rebuild one file projection and return whether it was committed.
+
+        Runtime-triggered rebuilds carry a durable generation token.  If a
+        newer request invalidated the marker while this scan was in progress,
+        the conditional update below turns this older rebuild into a no-op so
+        it cannot publish a falsely-complete marker.
+        """
         session = self.index.get(session_id)
         if (
             session is None
@@ -233,12 +247,12 @@ class SessionSearchIndex:
             or not self.session_allowed(session_id)
         ):
             self.delete_session(session_id)
-            return
+            return False
         root = self.session_workspace(session_id)
         # A missing or symlink root means this instance cannot access the source.
         # A real empty directory is different and must still receive a marker.
         if not root.is_dir() or root.is_symlink():
-            return
+            return False
         path_iter = iter_visible_files(root)
         paths = []
         has_more = False
@@ -255,21 +269,26 @@ class SessionSearchIndex:
             )
         updated_at = datetime.now(timezone.utc).isoformat()
         with self._sessionmaker() as db_session:
+            expected_marker = (
+                f"{FILE_INDEX_PENDING_PREFIX}{pending_token}"
+                if pending_token is not None
+                else None
+            )
+            if expected_marker is not None:
+                current_marker = db_session.get(
+                    SessionSearchFileIndexRow,
+                    session_id,
+                )
+                if (
+                    current_marker is None
+                    or str(current_marker.indexed_at) != expected_marker
+                ):
+                    # A newer request owns the marker.  Leave its projection
+                    # untouched; the newer queued rebuild will replace it.
+                    return False
             db_session.execute(
                 sa.delete(SessionSearchFileRow).where(
                     SessionSearchFileRow.session_id == session_id
-                )
-            )
-            db_session.execute(
-                sa.delete(SessionSearchFileIndexRow).where(
-                    SessionSearchFileIndexRow.session_id == session_id
-                )
-            )
-            db_session.execute(
-                sa.insert(SessionSearchFileIndexRow).values(
-                    session_id=session_id,
-                    user_id=session.user_id,
-                    indexed_at=updated_at,
                 )
             )
             if paths:
@@ -286,7 +305,187 @@ class SessionSearchIndex:
                         for path in paths
                     ],
                 )
+            if expected_marker is None:
+                # Direct/manual rebuilds retain the historical unconditional
+                # behavior.  Runtime rebuilds always use the guarded branch.
+                db_session.execute(
+                    sa.delete(SessionSearchFileIndexRow).where(
+                        SessionSearchFileIndexRow.session_id == session_id
+                    )
+                )
+                db_session.execute(
+                    sa.insert(SessionSearchFileIndexRow).values(
+                        session_id=session_id,
+                        user_id=session.user_id,
+                        indexed_at=updated_at,
+                    )
+                )
+            else:
+                # Publish completion only while this generation still owns the
+                # marker.  Concurrent invalidation is serialized by the DB;
+                # rowcount 0 means a newer generation won and this transaction
+                # must not publish its file rows.
+                updated = db_session.execute(
+                    sa.update(SessionSearchFileIndexRow)
+                    .where(
+                        SessionSearchFileIndexRow.session_id == session_id,
+                        SessionSearchFileIndexRow.indexed_at == expected_marker,
+                    )
+                    .values(user_id=session.user_id, indexed_at=updated_at)
+                )
+                if db.rowcount(updated) != 1:
+                    db_session.rollback()
+                    return False
             db_session.commit()
+        return True
+
+    def mark_files_stale(
+        self,
+        session_id: str,
+        token: str | None = None,
+    ) -> str | None:
+        """Persist an invalidation before an asynchronous rebuild starts.
+
+        The marker carries a generation token.  Go treats ``pending:...`` as
+        indexing, while an older rebuild can only publish if its token still
+        matches.  Existing file rows remain available as best-effort stale
+        results until the replacement transaction commits.
+        """
+        session = self.index.get(session_id)
+        if (
+            session is None
+            or not session.user_id
+            or not self.session_allowed(session_id)
+        ):
+            self.delete_session(session_id)
+            return None
+        token = token or uuid.uuid4().hex
+        marker = f"{FILE_INDEX_PENDING_PREFIX}{token}"
+        with self._sessionmaker() as db_session:
+            statement = db.dialect_insert(db_session)(SessionSearchFileIndexRow).values(
+                session_id=session_id,
+                user_id=session.user_id,
+                indexed_at=marker,
+            )
+            statement = statement.on_conflict_do_update(
+                index_elements=["session_id"],
+                set_={
+                    "user_id": statement.excluded.user_id,
+                    "indexed_at": statement.excluded.indexed_at,
+                },
+            )
+            db_session.execute(statement)
+            db_session.commit()
+        return token
+
+    def mark_files_stale_many(self, session_ids: Iterable[str]) -> dict[str, str]:
+        """Atomically persist invalidation generations for several sessions.
+
+        Startup reconciliation discovers a set of sessions in one scan.  The
+        set must become visible to readers as one durable barrier: committing
+        one ``pending:<generation>`` row at a time lets a concurrent search
+        observe the remaining sessions' old, apparently-complete markers.  A
+        single transaction gives SQLite and PostgreSQL the same all-or-nothing
+        visibility while retaining one generation token per session for the
+        worker's fencing checks.
+
+        Invalid or disallowed sessions are skipped (and their old projection
+        rows are removed) just like :meth:`mark_files_stale`.  The caller can
+        enqueue only the returned IDs; a missing token is therefore never an
+        unfenced file rebuild.
+        """
+        unique_ids = list(dict.fromkeys(session_ids))
+        if not unique_ids:
+            return {}
+
+        valid: list[tuple[str, str, str]] = []
+        invalid: list[str] = []
+        for session_id in unique_ids:
+            session = self.index.get(session_id)
+            if (
+                session is None
+                or not session.user_id
+                or not self.session_allowed(session_id)
+            ):
+                invalid.append(session_id)
+                continue
+            valid.append((session_id, str(session.user_id), uuid.uuid4().hex))
+
+        # Keep each statement below common SQLite/PG bind-parameter limits;
+        # all chunks still share one transaction and therefore one visibility
+        # boundary to concurrent search readers.
+        dml_chunk_size = 200
+        with self._sessionmaker() as db_session:
+            # Keep stale rows from sessions that disappeared or moved away
+            # from this service from being returned by the search reader.
+            for offset in range(0, len(invalid), dml_chunk_size):
+                invalid_chunk = invalid[offset : offset + dml_chunk_size]
+                db_session.execute(
+                    sa.delete(SessionSearchDocumentRow).where(
+                        SessionSearchDocumentRow.session_id.in_(invalid_chunk)
+                    )
+                )
+                db_session.execute(
+                    sa.delete(SessionSearchFileRow).where(
+                        SessionSearchFileRow.session_id.in_(invalid_chunk)
+                    )
+                )
+                db_session.execute(
+                    sa.delete(SessionSearchFileIndexRow).where(
+                        SessionSearchFileIndexRow.session_id.in_(invalid_chunk)
+                    )
+                )
+            for offset in range(0, len(valid), dml_chunk_size):
+                valid_chunk = valid[offset : offset + dml_chunk_size]
+                values = [
+                    {
+                        "session_id": session_id,
+                        "user_id": user_id,
+                        "indexed_at": f"{FILE_INDEX_PENDING_PREFIX}{token}",
+                    }
+                    for session_id, user_id, token in valid_chunk
+                ]
+                statement = db.dialect_insert(db_session)(
+                    SessionSearchFileIndexRow
+                ).values(values)
+                statement = statement.on_conflict_do_update(
+                    index_elements=["session_id"],
+                    set_={
+                        "user_id": statement.excluded.user_id,
+                        "indexed_at": statement.excluded.indexed_at,
+                    },
+                )
+                db_session.execute(statement)
+            db_session.commit()
+
+        return {session_id: token for session_id, _user_id, token in valid}
+
+    def clear_files_stale(self, session_id: str, pending_token: str) -> bool:
+        """Finish a failed file invalidation without stealing a newer one.
+
+        A failed or cancelled rebuild must not leave a durable ``pending``
+        marker behind forever.  Keep the presence row (an absent row is also
+        reported as ``indexing`` by the Go reader), and only replace the
+        marker when this generation still owns it.  The existing file rows are
+        deliberately retained as the last best-effort projection; a later
+        startup reconciliation or file change can refresh them.
+        """
+        if not pending_token:
+            return False
+        marker = f"{FILE_INDEX_PENDING_PREFIX}{pending_token}"
+        updated_at = datetime.now(timezone.utc).isoformat()
+        with self._sessionmaker() as db_session:
+            updated = db_session.execute(
+                sa.update(SessionSearchFileIndexRow)
+                .where(
+                    SessionSearchFileIndexRow.session_id == session_id,
+                    SessionSearchFileIndexRow.indexed_at == marker,
+                )
+                .values(indexed_at=updated_at)
+            )
+            changed = db.rowcount(updated) == 1
+            db_session.commit()
+        return changed
 
     def delete_session(self, session_id: str) -> None:
         with self._sessionmaker() as db_session:
@@ -325,6 +524,59 @@ class SessionSearchIndex:
             if self.session_allowed(session_id)
             and self._has_accessible_workspace(session_id)
         ]
+
+    def session_ids_with_file_projections(self) -> list[str]:
+        """Return sessions that already have derived file-search state.
+
+        A workspace can disappear while the service is stopped.  Such a
+        session is not returned by :meth:`session_ids_with_accessible_workspaces`,
+        but its retained file rows still need a durable pending marker on the
+        next startup so readers do not treat stale results as complete.
+        Include either the presence marker or derived rows: old databases may
+        contain one without the other.
+        """
+        marker_exists = sa.exists(
+            sa.select(1).where(
+                SessionSearchFileIndexRow.session_id == SessionRow.id
+            )
+        )
+        file_rows_exist = sa.exists(
+            sa.select(1).where(
+                SessionSearchFileRow.session_id == SessionRow.id
+            )
+        )
+        statement = sa.select(SessionRow.id).where(
+            SessionRow.user_id.is_not(None),
+            sa.or_(marker_exists, file_rows_exist),
+        )
+        with self._sessionmaker() as db_session:
+            session_ids = [str(row[0]) for row in db_session.execute(statement).all()]
+        return [
+            session_id
+            for session_id in session_ids
+            if self.session_allowed(session_id)
+        ]
+
+    def has_pending_file_index_for_user(self, user_id: str) -> bool:
+        """Return whether a local session still owns a durable pending marker."""
+        if not user_id:
+            return False
+        statement = (
+            sa.select(SessionRow.id)
+            .join(
+                SessionSearchFileIndexRow,
+                SessionSearchFileIndexRow.session_id == SessionRow.id,
+            )
+            .where(
+                SessionRow.user_id == user_id,
+                SessionSearchFileIndexRow.indexed_at.like(
+                    f"{FILE_INDEX_PENDING_PREFIX}%"
+                ),
+            )
+        )
+        with self._sessionmaker() as db_session:
+            session_ids = [str(row[0]) for row in db_session.execute(statement).all()]
+        return any(self.session_allowed(session_id) for session_id in session_ids)
 
     def session_ids_without_files(self) -> list[str]:
         statement = (

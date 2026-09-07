@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 240 个公开声明。
+共 241 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -54,6 +54,7 @@ onSessionReady: ((session: AgentSession) => void) | undefined
 placeholder: string | undefined
 renderers: ChatViewRenderers | undefined
 sessionId: string | undefined
+sessionPluginControls: ((sessionId: string) => ReactNode) | undefined
 slots: ChatViewSlots | undefined
 theme: "light" | "dark" | undefined
 ```
@@ -400,6 +401,7 @@ onSessionReady: ((session: AgentSession) => void) | undefined
 placeholder: string | undefined
 renderers: ChatViewRenderers | undefined
 sessionId: string | undefined
+sessionPluginControls: ((sessionId: string) => ReactNode) | undefined
 slots: ChatViewSlots | undefined
 theme: "light" | "dark" | undefined
 ```
@@ -1760,6 +1762,18 @@ onSaved: ((sessionId: string, enabled: boolean) => void) | undefined
 sessionId: string
 ```
 
+## `SessionPlugin` (interface)
+
+```ts
+active: boolean
+installed: boolean
+name: string
+projected: boolean
+projection_source: string | null | undefined
+reason: string | null | undefined
+status: string
+```
+
 ## `SessionPortMapping` (interface)
 
 ```ts
@@ -1829,6 +1843,7 @@ importSession: (file: File, name?: string, solutionOverride?: string | null | Im
 listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<BackgroundTask[]>
 listDir: (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>
+listSessionPlugins: (sessionId: string, init?: RequestInit) => Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean; }>
 listSessions: (template_id_prefix?: string, solution_id?: string) => Promise<SessionInfo[]>
 listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; chat_project_id?: string; }) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
@@ -1841,6 +1856,7 @@ revokeShare: (sessionId: string, token: string) => Promise<{ revoked: boolean; }
 rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string; content: string; }>
 searchOwnedContent: (params: { q: string; limit?: number; }) => Promise<GlobalSearchResult>
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
+setSessionPluginActivation: (sessionId: string, name: string, active: boolean, init?: RequestInit) => Promise<{ plugin: SessionPlugin; sync_version: number; }>
 shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolder?: string) => Promise<{ path: string; target: string; }>
 startReplaySession: (sourceSessionId: string, speed?: ReplaySpeed) => Promise<{ session_id: string; }>
 stopBackgroundTask: (sessionId: string, taskId: string) => Promise<BackgroundTaskStopResult>
@@ -1848,7 +1864,7 @@ switchBranch: (sessionId: string, checkpointId: string) => Promise<{ id: string;
 tokenizeMessages: (messages: Array<Record<string, unknown>>, options?: { model?: string; add_generation_prompt?: boolean; enable_thinking?: boolean | null; tools?: Array<Record<string, unknown>>; }) => Promise<TokenizeResult>
 tokenizePrompt: (prompt: string, model?: string) => Promise<TokenizeResult>
 updateReplaySession: (sessionId: string, payload: { speed?: ReplaySpeed; status?: "autonomous"; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
-updateSession: (sessionId: string, payload: { intent?: string; }) => Promise<SessionDetail>
+updateSession: (sessionId: string, payload: { intent?: string; chat_project_id?: string | null; }) => Promise<SessionDetail>
 updateSessionMemory: (sessionId: string, memoryEnabled: boolean) => Promise<{ memory_enabled: boolean; }>
 updateSharing: (sessionId: string, shared: boolean) => Promise<{ shared: boolean; }>
 uploadFiles: (sessionId: string, dirPath: string, files: FileList | File[] | UploadFileEntry[], options?: UploadFilesOptions) => Promise<{ uploaded: string[]; failed: string[]; }>
@@ -2203,7 +2219,7 @@ stop: () => void
 ## `useMessagePin` (function)
 
 ```ts
-useMessagePin: ({ targetKey, pinTarget, layoutKey, getScrollElement, getContentElement, getTargetElement, getTargetScrollTop, getSpacerHeight, setSpacerHeight, stopAutoScroll, scrollToBottom, margin, }: UseMessagePinOptions) => { release: () => void; isActive: () => boolean; }
+useMessagePin: ({ targetKey, pinTarget, isStreaming, layoutKey, getScrollElement, getContentElement, getTargetElement, getTargetScrollTop, getSpacerHeight, setSpacerHeight, stopAutoScroll, scrollToBottom, margin, }: UseMessagePinOptions) => { release: () => void; isActive: () => boolean; }
 ```
 
 ## `UseMessagePinOptions` (interface)
@@ -2214,6 +2230,7 @@ getScrollElement: () => HTMLElement | null
 getSpacerHeight: () => number
 getTargetElement: () => HTMLElement | null
 getTargetScrollTop: ((scroll: HTMLElement) => number | null) | undefined
+isStreaming: boolean | undefined
 layoutKey: string | undefined
 margin: number | undefined
 pinTarget: boolean

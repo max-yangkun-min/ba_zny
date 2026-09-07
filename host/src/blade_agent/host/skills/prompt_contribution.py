@@ -103,6 +103,7 @@ def build_skills_prompt(
                         manifest_path,
                         skill_dir=str(sandbox_md_path.parent),
                         session_dir=str(PurePosixPath(to_display_cwd(workspace_root))),
+                        plugin_scope=not getattr(skill, "local", True),
                     )
                 except (OSError, ValueError, json.JSONDecodeError) as exc:
                     logger.warning(

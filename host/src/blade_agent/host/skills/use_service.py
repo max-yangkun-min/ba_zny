@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import shlex
+import shutil
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -424,14 +425,25 @@ class SkillUseService:
                 skill_ids=[meta.skill_id],
             )
         await self._sync_materialized_skills(session_id)
-        return await self._use_payload(
-            session_id=session_id,
-            requested=requested,
-            meta=meta,
-            content="",
-            workspace=workspace,
-            include_mcp=True,
-        )
+        try:
+            return await self._use_payload(
+                session_id=session_id,
+                requested=requested,
+                meta=meta,
+                content="",
+                workspace=workspace,
+                include_mcp=True,
+            )
+        except Exception:
+            if downloaded and meta.source_dir is not None:
+                source_dir = Path(meta.source_dir)
+
+                def rollback_download() -> None:
+                    shutil.rmtree(source_dir, ignore_errors=True)
+                    self._skill_registry.invalidate_session_skills(session_root)
+
+                await self._mutate_session_skills(session_id, rollback_download)
+            raise
 
     async def update_skill(self, session_id: str, skill: str) -> dict[str, Any]:
         """Explicitly update one already-installed Skill in this session."""

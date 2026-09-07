@@ -6,6 +6,8 @@
  * 改文案后要重新生成字体，否则浏览器会安静地退回无衬线：不报错、不打日志，
  * 只是那个时段的标题不再是衬线了。local_check.sh 里有 --check 兜底。
  */
+import { HomeBrandMark } from "./HomeBrandMark"
+
 const GREETING_MESSAGES = [
   "早上好，需要我帮你处理什么？",
   "下午好，需要我帮你处理什么？",
@@ -25,6 +27,7 @@ export function GreetingHeader() {
 
   return (
     <header className="flex w-full flex-col items-center text-center">
+      <HomeBrandMark className="mb-5" />
       {/* 字重锁 400：中文宋体一加粗，笔画交叉处就糊成一团。 */}
       <h1 className="home-greeting-in swf-serif text-[28px] font-normal leading-[1.15] text-[hsl(var(--foreground))] sm:text-[36px]">
         {greetingMessage}

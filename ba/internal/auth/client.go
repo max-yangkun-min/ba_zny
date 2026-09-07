@@ -52,6 +52,7 @@ func (c *Client) UserIDWithQueryToken(ctx context.Context, r *http.Request) (str
 }
 
 func (c *Client) userID(ctx context.Context, r *http.Request, allowQueryToken bool) (string, error) {
+	r = WithoutAppDomainCookies(r)
 	auth, cookie := r.Header.Get("Authorization"), r.Header.Get("Cookie")
 	query := r.URL.Query().Get("token")
 	u := c.baseURL + "/api/internal/whoami"

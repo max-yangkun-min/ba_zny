@@ -18,6 +18,7 @@ UV workspace monorepo，5 个 Python 包通过 namespace package `blade_agent` �
 
 - Python >= 3.12 + [UV](https://docs.astral.sh/uv/)
 - Node.js >= 20 + pnpm
+- Go >= 1.23（启动脚本会编译 CLI 并启动 Go 网关）
 
 ## 启动顺序
 
@@ -106,10 +107,10 @@ BLADE_AUTH_SESSION_SECRET=change-me-to-a-random-secret
 `BLADE_SERVICE_OAUTH_URL` 须指向服务端可访问的 OAuth 内部地址；
 `configs/oauth_config.local.yaml` 中 **`public_endpoint` / `public_port`** 须与浏览器实际访问地址一致（blade-oauth 默认 **19000** 端口）；**`client_id` / `client_secret`** 须与 `blade-oauth/credentials.env` 里的 **`BLADE_AGENT_*`** 一致（若 reset 后凭据有变，请同步修改 yaml）。
 
-启动后端（必须用 `uv run`，直接用 `uvicorn` 会缺依赖）：
+启动后端（必须用启动脚本；脚本内部通过 `uv run` 启动 Python 兜底并启动 Go 网关）：
 
 ```bash
-uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
+./start_server.sh
 ```
 
 不要使用 `--reload` 启动 Blade Agent 后端。后端运行时会写入 `workspace/` 会话文件；reload 监听到这些文件变化会重启进程，断开 WebSocket，导致发送消息停在中间态。

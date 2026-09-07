@@ -63,6 +63,38 @@ def test_context_builder_skips_failed_reasoning_only_message(tmp_path: Path) -> 
     assert all(isinstance(message.get("_entry_id"), str) for message in context)
 
 
+def test_context_builder_keeps_empty_failed_tool_message(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    _append_message(
+        store,
+        "assistant",
+        "",
+        tool_calls=[
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "Bash", "arguments": "{}"},
+            }
+        ],
+    )
+    store.append(
+        {
+            "kind": "message",
+            "message": {
+                "role": "tool",
+                "tool_call_id": "call-1",
+                "name": "Bash",
+                "content": "",
+                "_error": True,
+            },
+        }
+    )
+    context = ContextBuilder(store).build_llm_context()
+    assert context[-1]["role"] == "tool"
+    assert context[-1]["content"] == ""
+    assert context[-1]["_error"] is True
+
+
 def test_context_builder_keeps_canonical_context_entries_distinct(
     tmp_path: Path,
 ) -> None:

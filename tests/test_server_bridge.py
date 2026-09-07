@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from types import SimpleNamespace
 from unittest import mock
 
@@ -31,6 +32,16 @@ class _FakeSocketServer:
         room: str | None = None,
     ) -> None:
         self.emitted.append((event, payload, room))
+
+
+async def _wait_until(predicate: Callable[[], bool], *, timeout: float = 1.0) -> None:
+    """Wait for background socket tasks without assuming one loop turn."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate():
+        if loop.time() >= deadline:
+            raise AssertionError("timed out waiting for socket emission")
+        await asyncio.sleep(0)
 
 
 def test_daemon_workspace_change_does_not_start_server_watcher() -> None:
@@ -425,9 +436,18 @@ async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room(
             payload=payload,
         )
     )
-    await asyncio.sleep(0)
-
     expected_payload = {**payload, "session_id": "session-1"}
+    await _wait_until(
+        lambda: (
+            (event_type, expected_payload, "session-1") in sio.emitted
+            and (
+                event_type,
+                expected_payload,
+                shared_viewer_room("session-1"),
+            )
+            in sio.emitted
+        )
+    )
     assert (event_type, expected_payload, "session-1") in sio.emitted
     assert (
         event_type,
@@ -451,7 +471,14 @@ async def test_socket_bridge_emits_final_raw_batch_before_chat_end() -> None:
     bridge.on_event(
         Event(type="chat:end", session_id="session-1", payload={"status": "completed"})
     )
-    await asyncio.sleep(0)
+    await _wait_until(
+        lambda: (
+            "chat:end",
+            {"status": "completed", "session_id": "session-1"},
+            "session-1",
+        )
+        in sio.emitted
+    )
 
     relevant = [name for name, _, room in sio.emitted if room == "session-1"]
     assert relevant[-2:] == ["turn:events", "chat:end"]
@@ -460,6 +487,163 @@ async def test_socket_bridge_emits_final_raw_batch_before_chat_end() -> None:
         {"status": "completed", "session_id": "session-1"},
         status_room("session-1"),
     ) in sio.emitted
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_waits_for_durable_index_invalidation_before_chat_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The completion boundary must follow the persisted file invalidation."""
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+    invalidation_started = asyncio.Event()
+    release_invalidation = asyncio.Event()
+
+    async def persist_invalidation(_session_id: str) -> None:
+        invalidation_started.set()
+        await release_invalidation.wait()
+
+    monkeypatch.setattr(
+        "blade_agent.server.search_index_runtime.schedule_search_index_rebuild",
+        persist_invalidation,
+    )
+
+    bridge.on_event(
+        Event(type="chat:end", session_id="session-1", payload={"status": "completed"})
+    )
+    await asyncio.wait_for(invalidation_started.wait(), timeout=1)
+    assert not any(event == "chat:end" for event, _payload, _room in sio.emitted)
+
+    release_invalidation.set()
+    for _ in range(100):
+        if any(event == "chat:end" for event, _payload, _room in sio.emitted):
+            break
+        await asyncio.sleep(0)
+    else:
+        pytest.fail("chat:end was not emitted after durable invalidation completed")
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_orders_next_run_after_delayed_chat_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow durable marker must not let a new run/bridge overtake its terminal."""
+
+    class OrderedSocketServer(_FakeSocketServer):
+        async def emit(
+            self,
+            event: str,
+            payload: dict[str, object],
+            room: str | None = None,
+        ) -> None:
+            self.emitted.append((event, payload, room))
+
+    sio = OrderedSocketServer()
+    bridge = SocketBridge(sio, "session-1", session_shared=True)
+    invalidation_started = asyncio.Event()
+    release_invalidation = asyncio.Event()
+
+    async def persist_invalidation(_session_id: str) -> None:
+        invalidation_started.set()
+        await release_invalidation.wait()
+
+    monkeypatch.setattr(
+        "blade_agent.server.search_index_runtime.schedule_search_index_rebuild",
+        persist_invalidation,
+    )
+
+    bridge.on_event(
+        Event(
+            type="chat:end",
+            session_id="session-1",
+            payload={"status": "completed", "chat_run_id": "run-1"},
+        )
+    )
+    await asyncio.wait_for(invalidation_started.wait(), timeout=1)
+
+    # Production creates one SocketBridge per run.  The second bridge must
+    # still join the first bridge's per-session FIFO while its terminal task is
+    # waiting on the durable marker.
+    next_bridge = SocketBridge(sio, "session-1", session_shared=True)
+    next_bridge.on_event(
+        Event(
+            type="chat:start",
+            session_id="session-1",
+            payload={"chat_run_id": "run-2"},
+        )
+    )
+    next_bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={"chat_run_id": "run-2", "content": "next"},
+        )
+    )
+    # Force the delta into the shared FIFO while the terminal task is still
+    # waiting.  This mirrors a subsequent run beginning before persistence of
+    # the prior run's invalidation has completed.
+    next_bridge._flush_raw_events()
+    await asyncio.sleep(0)
+    assert not any(event == "chat:end" for event, _payload, _room in sio.emitted)
+
+    release_invalidation.set()
+    tail = next_bridge._ordered_emit_tail
+    if tail is not None:
+        await tail
+    await _wait_until(
+        lambda: any(
+            event == "turn:events" and room == "session-1"
+            for event, _payload, room in sio.emitted
+        )
+    )
+
+    token_events = [
+        (event, payload)
+        for event, payload, room in sio.emitted
+        if room == token_room("session-1")
+    ]
+    assert token_events and token_events[0][0] == "turn:events"
+    assert any(
+        raw.get("type") == "llm:content:delta"
+        and raw.get("payload", {}).get("content") == "next"
+        for raw in token_events[0][1]["events"]
+    )
+    terminal_global_index = next(
+        index
+        for index, (event, payload, room) in enumerate(sio.emitted)
+        if event == "chat:end"
+        and room == "session-1"
+        and payload.get("chat_run_id") == "run-1"
+    )
+    start_global_index = next(
+        index
+        for index, (event, payload, room) in enumerate(sio.emitted)
+        if event == "chat:start"
+        and room == "session-1"
+        and payload.get("chat_run_id") == "run-2"
+    )
+    delta_global_index = next(
+        index
+        for index, (event, payload, room) in enumerate(sio.emitted)
+        if event == "turn:events"
+        and room == token_room("session-1")
+        and any(
+            raw.get("type") == "llm:content:delta"
+            and raw.get("payload", {}).get("content") == "next"
+            for raw in payload["events"]
+        )
+    )
+    assert terminal_global_index < start_global_index < delta_global_index
+
+    for room in (shared_viewer_room("session-1"), status_room("session-1")):
+        room_events = [
+            event
+            for event, payload, emitted_room in sio.emitted
+            if emitted_room == room
+        ]
+        # Viewer/status rooms receive the typed terminal and start in the same
+        # FIFO even though the raw delta is owner-room-only for this test.
+        assert room_events.index("chat:end") < room_events.index("chat:start")
 
 
 @pytest.mark.asyncio
@@ -491,7 +675,12 @@ async def test_socket_bridge_includes_root_ask_user_pause_in_final_raw_batch() -
             },
         )
     )
-    await asyncio.sleep(0)
+    await _wait_until(
+        lambda: any(
+            event == "chat:end" and room == "session-1"
+            for event, _payload, room in sio.emitted
+        )
+    )
 
     raw_batches = [
         payload
@@ -528,7 +717,12 @@ async def test_socket_bridge_cached_sharing_state_updates_without_hot_path_looku
     bridge.update_session_shared(True)
     bridge.on_event(event)
     bridge.on_event(event)
-    await asyncio.sleep(0)
+    await _wait_until(
+        lambda: any(
+            event == "chat:end" and room == shared_viewer_room("session-1")
+            for event, _payload, room in sio.emitted
+        )
+    )
 
     assert lookups == 0
     assert (
@@ -1042,7 +1236,12 @@ async def test_socket_bridge_completes_interrupted_partial_content_on_base_room(
             payload={"loop_name": "root", "status": "interrupted"},
         )
     )
-    await asyncio.sleep(0)
+    await _wait_until(
+        lambda: any(
+            event == "chat:end" and room == "session-1"
+            for event, _payload, room in sio.emitted
+        )
+    )
 
     base_events = [
         raw_event
@@ -1095,7 +1294,14 @@ async def test_socket_bridge_resets_completion_tracking_for_each_llm_turn() -> N
             payload={"loop_name": "root", "status": "interrupted"},
         )
     )
-    await asyncio.sleep(0)
+    await _wait_until(
+        lambda: any(
+            raw_event["type"] == "llm:content:complete"
+            for event, payload, room in sio.emitted
+            if event == "turn:events" and room == "session-1"
+            for raw_event in payload["events"]
+        )
+    )
 
     completions = [
         raw_event

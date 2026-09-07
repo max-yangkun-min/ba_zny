@@ -16,6 +16,7 @@ from blade_agent.server.bridge import (
     create_socket_bridge,
     status_room,
 )
+from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 
 from ..deps import (
     get_agent_board_store,
@@ -196,6 +197,10 @@ async def start_project_bootstrap(
                     {"message": str(exc), "session_id": session_id},
                     room=session_id,
                 )
+                # Bootstrap may fail before Engine dispatches a terminal event;
+                # persist the file-index invalidation before exposing the
+                # failed completion to clients.
+                await schedule_search_index_rebuild_async(session_id)
                 await sio.emit(
                     "chat:end",
                     {"session_id": session_id, "status": "failed"},

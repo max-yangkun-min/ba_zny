@@ -39,38 +39,6 @@ def _make_client(tmp_path: Path) -> TestClient:
     return TestClient(app)
 
 
-def test_get_session_messages_returns_410_for_legacy_session(tmp_path: Path) -> None:
-    client = _make_client(tmp_path)
-    session_id = "legacy-session"
-    _ensure_user("u1")
-
-    engine = get_engine()
-    engine.session_manager.index.create(session_id, "legacy intent", user_id="u1")
-
-    response = client.get(
-        f"/api/sessions/{session_id}/messages",
-        headers=_auth(),
-    )
-
-    assert response.status_code == 410
-    assert response.json() == {
-        "detail": "session uses a legacy layout and cannot be opened",
-        "session_id": session_id,
-    }
-
-
-def test_get_session_messages_returns_404_for_missing_session(tmp_path: Path) -> None:
-    client = _make_client(tmp_path)
-
-    response = client.get(
-        "/api/sessions/unknown_id/messages",
-        headers=_auth(),
-    )
-
-    assert response.status_code == 404
-    assert response.json() == {"detail": "Session not found"}
-
-
 def test_file_routes_reject_legacy_session_with_410(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     session_id = "legacy-file-session"

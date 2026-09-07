@@ -39,10 +39,30 @@ async def list_session_plugins(session_id: str, auth: AuthenticatedUser = Depend
     resources = engine.resources
     resources.sync.ensure(session_id)
     return {
-        "plugins": [{"name": item.name, "status": item.status, "reason": item.reason}
-                    for item in resources.store_for(session_id).plugin_statuses()],
+        "plugins": await resources.list_plugins(session_id),
         "sync_version": resources.sync.version(session_id),
+        "sync_pending": bool(resources.sync.state(session_id).task and not resources.sync.state(session_id).task.done()),
     }
+
+
+class PluginActivationRequest(BaseModel):
+    active: bool
+
+
+@router.post("/api/sessions/{session_id}/plugins/{name}:activation")
+async def set_session_plugin_activation(
+    session_id: str,
+    name: str,
+    body: PluginActivationRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    try:
+        plugin = await engine.resources.set_plugin_active(session_id, name, body.active)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"plugin": plugin, "sync_version": engine.resources.sync.version(session_id)}
 
 
 class AgentRunRequest(BaseModel):

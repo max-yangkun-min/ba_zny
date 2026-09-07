@@ -44,7 +44,7 @@ var kanbanTaskStatuses = map[string]struct{}{
 func newKanbanCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "kanban",
-		Short: "看板：列出、读取、创建、更新和停止项目任务",
+		Short: "看板：列出、读取、创建、更新和停止任务",
 	}
 	c.AddCommand(newKanbanListCmd())
 	c.AddCommand(newKanbanGetCmd())
@@ -58,11 +58,11 @@ func newKanbanCmd() *cobra.Command {
 func newKanbanListCmd() *cobra.Command {
 	var projectID string
 	c := &cobra.Command{
-		Use:   "list --project-id <id>",
-		Short: "列出项目所有看板卡片",
+		Use:   "list [--project-id <id>]",
+		Short: "列出看板上的所有卡片",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			projectID, err := resolveProjectID(projectID)
 			if err != nil {
 				return err
 			}
@@ -85,11 +85,11 @@ func newKanbanListCmd() *cobra.Command {
 func newKanbanGetCmd() *cobra.Command {
 	var projectID string
 	c := &cobra.Command{
-		Use:   "get <task-id> --project-id <id>",
+		Use:   "get <task-id> [--project-id <id>]",
 		Short: "获取单个看板卡片详情",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			projectID, err := resolveProjectID(projectID)
 			if err != nil {
 				return err
 			}
@@ -116,11 +116,19 @@ func newKanbanCreateCmd() *cobra.Command {
 	var projectID, title, description string
 	var agent, human, solutionID, roleID string
 	c := &cobra.Command{
-		Use:   "create --project-id <id> --title <title>",
+		Use:   "create --title <title> [--project-id <id>]",
 		Short: "创建看板卡片",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			// 对话自己的看板只有主人一个成员，服务端对它的"指派给人"一律 400。
+			// 与其把请求发出去等一个必然的失败，不如在这里说清楚。
+			if usesImplicitBoard(projectID) && cmd.Flags().Changed("human") {
+				return client.NewInputError(
+					"当前对话的任务看板只能派给智能体；要指派给人请用 --project-id 指定一个项目看板",
+				)
+			}
+			// 只有真的要建卡片时才允许顺带把看板建出来。
+			projectID, err := resolveBoardID(projectID, true)
 			if err != nil {
 				return err
 			}
@@ -169,11 +177,11 @@ func newKanbanCreateCmd() *cobra.Command {
 				if strings.TrimSpace(solutionID) != "" {
 					body["solution_id"] = strings.TrimSpace(solutionID)
 				}
-				role := strings.TrimSpace(roleID)
-				if role == "" && assigneeName != "" {
-					role = assigneeName
-				}
-				if role != "" {
+				// 不给 --role-id 就别替服务端编一个。`--agent` 给的是智能体
+				// 名字，不是 BizRole：拿它当 role 传上去会盖掉看板花名册里那条
+				// 配置真正的 role，Solution 的角色不叫 default 时（比如
+				// elite-design）会话直接建不起来。
+				if role := strings.TrimSpace(roleID); role != "" {
 					body["biz_role_id"] = role
 				}
 			}
@@ -197,11 +205,11 @@ func newKanbanCreateCmd() *cobra.Command {
 func newKanbanStopCmd() *cobra.Command {
 	var projectID string
 	c := &cobra.Command{
-		Use:   "stop <task-id> --project-id <id>",
+		Use:   "stop <task-id> [--project-id <id>]",
 		Short: "停止当前会话派发的智能体任务",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			projectID, err := resolveProjectID(projectID)
 			if err != nil {
 				return err
 			}
@@ -232,11 +240,11 @@ func newKanbanStopCmd() *cobra.Command {
 func newKanbanUpdateCmd() *cobra.Command {
 	var projectID, title, description, status, assigneeType, assigneeName, agent, human, solutionID, roleID string
 	c := &cobra.Command{
-		Use:   "update <task-id> --project-id <id> [flags]",
+		Use:   "update <task-id> [--project-id <id>] [flags]",
 		Short: "更新看板卡片",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
+			projectID, err := resolveProjectID(projectID)
 			if err != nil {
 				return err
 			}
@@ -271,11 +279,9 @@ func newKanbanUpdateCmd() *cobra.Command {
 				if strings.TrimSpace(solutionID) != "" {
 					body["solution_id"] = strings.TrimSpace(solutionID)
 				}
-				role := strings.TrimSpace(roleID)
-				if role == "" {
-					role = agent
+				if role := strings.TrimSpace(roleID); role != "" {
+					body["biz_role_id"] = role
 				}
-				body["biz_role_id"] = role
 			}
 			if cmd.Flags().Changed("human") {
 				body["assignee_type"] = "user"
@@ -330,7 +336,7 @@ func newKanbanUpdateCmd() *cobra.Command {
 }
 
 func addProjectIDFlag(c *cobra.Command, target *string) {
-	c.Flags().StringVar(target, "project-id", "", "项目 ID（必填）")
+	c.Flags().StringVar(target, "project-id", "", "项目 ID（不填则用当前对话自己的看板）")
 }
 
 func requireProjectID(projectID string) (string, error) {

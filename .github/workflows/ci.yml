@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.head_ref }}
@@ -107,6 +108,7 @@ jobs:
             ba:
               - 'ba/**'
               - 'docker/runtime/blade-agent-go-routes.conf'
+              - 'docker/runtime/blade-agent-go-route-maps.conf'
               - 'docker/runtime/entrypoint.sh'
               - 'docker/runtime/nginx.conf.template'
               - 'dev.sh'
@@ -195,6 +197,7 @@ jobs:
         run: |
           make routes
           git diff --exit-code -- ../docker/runtime/blade-agent-go-routes.conf
+          git diff --exit-code -- ../docker/runtime/blade-agent-go-route-maps.conf
 
       - name: Cross-compile sandbox targets
         working-directory: ba
@@ -379,6 +382,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Go for cross-language history parity
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ba/go.mod
+          cache-dependency-path: ba/go.sum
+
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -404,12 +413,12 @@ jobs:
       - name: Install Python dependencies for type generation
         run: uv sync --frozen
 
-      # 该用例由 Python TestClient 生成真实 REST/live artifact，再交给 agent-client
+      # 该用例由 Python 会话历史生成真实 live artifact，再交给 agent-client
       # 的 Vitest 消费；Python shard 没有 Node/pnpm，统一在双栈依赖齐全处执行。
       - name: Cross-language Context parity
         run: |
           uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
-            tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_real_rest_history_projection
+            tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection
 
       # 这一步必须留在 web 这条路径上。软件工厂主标题的衬线字体是按标题文案
       # 子集化的，而改文案只动 AppDevPage.tsx——那只会命中 web 过滤器，不会触发

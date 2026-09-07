@@ -338,6 +338,7 @@ class ShareFileRequest(BaseModel):
 
 class UpdateSessionRequest(BaseModel):
     intent: str | None = None
+    chat_project_id: str | None = None
 
 
 class UpdateSessionEnvRequest(BaseModel):
@@ -1888,8 +1889,28 @@ def update_session(
 ):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
+    current = engine.get_session(session_id)
+    if current is None:
+        raise HTTPException(404, "Session not found")
+    if "chat_project_id" in body.model_fields_set:
+        if body.chat_project_id is not None and get_agent_board_store().get_by_session(session_id) is not None:
+            raise HTTPException(409, "工厂项目会话不能移动到聊天项目")
+        # Factory/solution sessions have their own project scope and cannot be
+        # mixed with ordinary chat projects.
+        if body.chat_project_id is not None and (current.solution_id not in (None, "", GENERAL_CHAT_SOLUTION_ID) or (
+            current.template_id not in (None, "", "default")
+        )):
+            raise HTTPException(409, "工厂会话不能移动到聊天项目")
+        if body.chat_project_id is not None:
+            project_store = getattr(engine, "_chat_project_store", None)
+            if project_store is None or project_store.get(body.chat_project_id, user_id) is None:
+                raise HTTPException(404, "聊天项目不存在")
     if body.intent is not None:
         engine.session_manager.update_intent(session_id, body.intent.strip())
+    if "chat_project_id" in body.model_fields_set:
+        updated = engine.session_manager.update_chat_project_id(session_id, body.chat_project_id)
+        if updated is None:
+            raise HTTPException(404, "Session not found")
     session = _get_session_or_404(engine, session_id)
     return _session_to_dict(session, user_id)
 
@@ -1956,6 +1977,27 @@ async def delete_session(
                     "默认工作文件夹不是可直接删除的普通文件夹",
                 )
     workspace_deleted = False
+    # 这个对话如果有自己的任务看板，先把还在跑的智能体任务停掉。任务记录保留，
+    # 但不能让它继续往一个主人已经没了、甚至马上要被删掉的工作目录里写。
+    board_store = get_agent_board_store_optional()
+    container = (
+        board_store.get_by_owner_session(session_id)
+        if board_store is not None
+        else None
+    )
+    if container is not None:
+        from ._agent_board_task_runs import stop_container_board_work
+
+        _stopped, stop_failures = await stop_container_board_work(
+            container.id, session_id
+        )
+        if stop_failures:
+            # 停不下来就整个拒绝，不只是不删目录：对话一旦没了，这个 run 的来源
+            # 会话也就没了，看板上那条正常的停止入口再也授权不了它，只能一直跑。
+            raise HTTPException(
+                409,
+                "还有任务没能停下来，请先在看板上停止它再删除这个对话",
+            )
     # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
     get_runtime_env_store().clear(session_id)
     # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清
@@ -2033,6 +2075,11 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
         log.debug("close session browser tabs failed (non-fatal)", exc_info=True)
 
 
+# The standard image routes these paths through Go's nginx include.  Keep the
+# handlers registered for the cluster/mess worker examples, which intentionally
+# override the image entrypoint with direct uvicorn and therefore do not run
+# that nginx/Go pair.  This makes the cutover safe for both supported topologies:
+# one Go owner behind the standard entrypoint, or a direct Python worker.
 @router.get("/{session_id}/messages")
 def get_session_messages(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
@@ -2347,7 +2394,7 @@ async def rewind(
     try:
         from ..deps import get_search_index_runtime
 
-        get_search_index_runtime().request(
+        await get_search_index_runtime().request_async(
             session_id,
             conversation=True,
             files=body.mode == "both" or body.mode == "code",
@@ -2388,7 +2435,7 @@ async def checkout(
         try:
             from ..deps import get_search_index_runtime
 
-            get_search_index_runtime().request(
+            await get_search_index_runtime().request_async(
                 session_id,
                 conversation=True,
                 files=body.mode in {"both", "code"},
@@ -2411,7 +2458,7 @@ async def switch_branch(
         try:
             from ..deps import get_search_index_runtime
 
-            get_search_index_runtime().request(
+            await get_search_index_runtime().request_async(
                 session_id, conversation=True, files=True
             )
         except Exception:

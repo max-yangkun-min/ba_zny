@@ -13,7 +13,7 @@ allowed-tools: Bash, Read, Agent
 - Docker（OrbStack 或 Docker Desktop）已运行
 - Python >= 3.12 + UV
 - Node.js >= 20 + pnpm
-- Go >= 1.22（如需编译 CLI）
+- Go >= 1.23（启动脚本会编译 CLI 并启动 Go 网关）
 
 ## 镜像版本要求
 
@@ -36,7 +36,7 @@ gh release list -R blade-hq/blade-os --limit 1
 2. Gitea           (Docker, port 30030)  ← Factory V3 代码仓库（先启动，SR 依赖）
 3. skill-registry  (Docker, port 8010)   ← 技能搜索
 4. blade-os        (Docker, port 80)     ← 桌面入口
-5. blade-agent 后端 (uvicorn, port 8020)
+5. blade-agent 后端（Go 网关 :8020，Python 兜底 :18020）
 6. blade-agent 前端 (Vite, port 5927)    ← 可选，有热更新
 ```
 
@@ -181,7 +181,7 @@ curl -X PUT http://localhost:8020/api/admin/env/global \
 uv sync
 
 # 启动后端（禁止 --reload，会监听 workspace/ 写入导致重启）
-uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
+./start_server.sh
 
 # 启动前端（可选）
 cd web && pnpm install && pnpm dev
@@ -259,11 +259,13 @@ ln -s <主仓库>/configs <worktree>/configs
 
 ### 2. 杀端口进程误杀 OrbStack
 
+测试结束时优先在运行 `./start_server.sh` 的终端按 `Ctrl-C`，让脚本同时停止 Go 网关和 Python 兜底。
+
 **不要** `kill $(lsof -nP -tiTCP:8020 -sTCP:LISTEN)`——会杀掉 OrbStack 端口转发进程。
 
 ```bash
 lsof -nP -iTCP:8020 -sTCP:LISTEN   # 先看清进程名
-kill <只杀 python/uvicorn 的 PID>
+kill <只杀 start_server.sh/Go 网关的 PID，或直接终止启动脚本>
 ```
 
 ### 3. Mock 登出跳转到不存在的 OAuth server

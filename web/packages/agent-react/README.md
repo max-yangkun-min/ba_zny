@@ -208,6 +208,9 @@ Blade。这时把 `ChatView` 切到 `mode="llm"`，或者直接用下层的 `Llm
 <ChatView mode="llm" llm={{ baseURL: "/api/llm", model }} />   // 切成纯 LLM
 <LlmChat baseURL="/api/llm" model={model} />                   // 或者直接用（LlmChatProps）
 <AgentChat sessionId={id} />                                   // 智能体那侧同样可以直接用（AgentChatProps）
+
+`AgentChat` 还支持 `sessionPluginControls(sessionId)` 插槽，宿主可复用
+`@blade-hq/agent-client` 的会话插件状态与激活控制。
 ```
 
 **协议就是 OpenAI 的**：`POST {baseURL}/chat/completions`，`stream: true`，读

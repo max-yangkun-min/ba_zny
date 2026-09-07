@@ -3,6 +3,7 @@ import {
   type SessionInfo,
   sessionsApi,
   chatProjectsApi,
+  chatProjectSidebarSessionsQueryKey,
   useAuthStore,
   useSessionStore,
 } from "@/agent"
@@ -22,7 +23,7 @@ import {
   Plus,
 } from "lucide-react"
 import { useNavTabs } from "@/lib/nav-tabs"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { SidebarBrandMark } from "../layout/SidebarBrandMark"
@@ -38,6 +39,12 @@ import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
 import { promptCreateChatProject } from "../chat-projects/create-chat-project"
+import {
+  readExpandedProjectIds,
+  SESSION_DRAG_TYPE,
+  writeExpandedProjectIds,
+  getBrowserLocalStorage,
+} from "./sidebar-project-drag"
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
@@ -45,6 +52,76 @@ const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[12px]"
 /** 导航项：原型为 14px / 图标 18px / padding 9px / radius 9px。 */
 const SIDEBAR_NAV_ITEM_CLASS =
   "flex items-center gap-[11px] rounded-[9px] px-[9px] py-[9px] text-[14px] transition-colors"
+interface ProjectSidebarItemProps {
+  project: { id: string; name: string; session_count: number }
+  expanded: boolean
+  onToggle: () => void
+  onDropSession: (sessionId: string) => Promise<void>
+  active: boolean
+  renderSession: (session: SessionInfo) => ReactNode
+}
+
+function ProjectSidebarItem({ project, expanded, onToggle, onDropSession, active, renderSession }: ProjectSidebarItemProps) {
+  const [draggingOver, setDraggingOver] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const sessionsQuery = useInfiniteQuery({
+    queryKey: chatProjectSidebarSessionsQueryKey(project.id),
+    queryFn: ({ pageParam }) => sessionsApi.listSessionsPaginated({ limit: 20, offset: pageParam, chat_project_id: project.id }),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, pages) => {
+      const loaded = pages.reduce((total, page) => total + page.items.length, 0)
+      return loaded < lastPage.total ? loaded : undefined
+    },
+    enabled: expanded,
+  })
+  const sessions = sessionsQuery.data?.pages.flatMap((page) => page.items) ?? []
+  return (
+    <div>
+      <div
+        className={cn(
+          "hover-row flex min-w-0 items-center rounded-[9px] text-[13px] transition-colors",
+          active ? "bg-sidebar-item-active" : "hover:bg-sidebar-item-hover",
+          draggingOver && "bg-sidebar-item-active ring-1 ring-[hsl(var(--ring))]",
+          "[--hover-row-surface:hsl(var(--sidebar-item-hover))]",
+        )}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes(SESSION_DRAG_TYPE)) {
+            event.preventDefault()
+            event.dataTransfer.dropEffect = "move"
+            setDraggingOver(true)
+          }
+        }}
+        onDragLeave={() => setDraggingOver(false)}
+        onDrop={(event) => {
+          event.preventDefault()
+          setDraggingOver(false)
+          const sessionId = event.dataTransfer.getData(SESSION_DRAG_TYPE) || event.dataTransfer.getData("text/plain")
+          if (!sessionId || loading) return
+          setLoading(true)
+          void onDropSession(sessionId)
+            .catch((error) => window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`))
+            .finally(() => setLoading(false))
+        }}
+      >
+        <button type="button" onClick={onToggle} aria-label={expanded ? `收起项目 ${project.name}` : `展开项目 ${project.name}`} aria-expanded={expanded} className="grid h-8 w-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-item-active">
+          <ChevronRight size={13} className={cn("transition-transform", expanded && "rotate-90")} />
+        </button>
+        <Link href={`/chat/projects/${project.id}`} className="flex min-w-0 flex-1 items-center gap-2 px-1 py-2">
+          <Folder size={15} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{project.name}</span>
+          <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">{project.session_count}</span>
+        </Link>
+      </div>
+      {expanded ? <div className="ml-5 mt-0.5 space-y-0.5 border-l border-sidebar-border pl-1">
+        {sessionsQuery.isPending ? <div className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">加载中…</div> : null}
+        {sessionsQuery.isError ? <div className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">加载失败</div> : null}
+        {sessions.map(renderSession)}
+        {sessionsQuery.hasNextPage ? <button type="button" className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]" onClick={() => void sessionsQuery.fetchNextPage()}>加载更多</button> : null}
+        {!sessionsQuery.isPending && !sessionsQuery.isError && sessions.length === 0 ? <div className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">暂无会话</div> : null}
+      </div> : null}
+    </div>
+  )
+}
 
 interface UnifiedSidebarProps {
   variant: "home" | "inner"
@@ -67,6 +144,8 @@ interface UnifiedSidebarProps {
    * 盖掉，点"固定展开"后又用不相关的那份状态覆盖回来。 */
   olderExpanded?: boolean
   onOlderExpandedChange?: (value: boolean | ((current: boolean) => boolean)) => void
+  expandedProjectIds?: Set<string>
+  onExpandedProjectIdsChange?: (value: Set<string> | ((current: Set<string>) => Set<string>)) => void
 }
 
 export function UnifiedSidebar({
@@ -76,6 +155,8 @@ export function UnifiedSidebar({
   isHoverPeekOverlay = false,
   olderExpanded: controlledOlderExpanded,
   onOlderExpandedChange,
+  expandedProjectIds: controlledExpandedProjectIds,
+  onExpandedProjectIdsChange,
 }: UnifiedSidebarProps) {
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
@@ -100,6 +181,15 @@ export function UnifiedSidebar({
     enabled: Boolean(user),
   })
   const chatProjects = chatProjectsData ?? []
+  const [internalExpandedProjectIds, setInternalExpandedProjectIds] = useState<Set<string>>(() =>
+    readExpandedProjectIds(getBrowserLocalStorage()),
+  )
+  const expandedProjectIds = controlledExpandedProjectIds ?? internalExpandedProjectIds
+  const setExpandedProjectIds = onExpandedProjectIdsChange ?? setInternalExpandedProjectIds
+  useEffect(() => {
+    if (controlledExpandedProjectIds) return
+    writeExpandedProjectIds(getBrowserLocalStorage(), expandedProjectIds)
+  }, [controlledExpandedProjectIds, expandedProjectIds])
   const sessionImport = useSessionImport()
   const { ref: loadMoreRef, inView } = useInView({
     root: scrollRoot,
@@ -201,6 +291,8 @@ export function UnifiedSidebar({
     isFetchingNextPage,
     archiveCollapsedGuardOpen,
     routedSessionMissing,
+    routedSessionId,
+    sessionStoreSessions,
   ])
 
   function beginEditTitle(session: SessionInfo) {
@@ -228,6 +320,7 @@ export function UnifiedSidebar({
         updated_at: updated.updated_at,
       })
       await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
       cancelEditTitle()
     } finally {
       setTitleSaving(false)
@@ -237,6 +330,49 @@ export function UnifiedSidebar({
   async function handleTogglePin(session: SessionInfo) {
     await pinSessionAction(session.id, !session.is_pinned)
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-projects"] })
+  }
+
+  async function moveSessionToProject(sessionId: string, projectId: string | null) {
+    const updated = await sessionsApi.updateSession(sessionId, { chat_project_id: projectId })
+    patchSession(sessionId, { chat_project_id: updated.chat_project_id })
+    await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-projects"] })
+  }
+
+  async function handleMoveSession(session: SessionInfo, projectId: string | null) {
+    await moveSessionToProject(session.id, projectId)
+  }
+
+  async function handleDropSession(sessionId: string, projectId: string) {
+    const session = sessionStoreSessions.find((item) => item.id === sessionId)
+    if (session?.chat_project_id === projectId) return
+    await moveSessionToProject(sessionId, projectId)
+  }
+
+  function renderProjectSession(session: SessionInfo) {
+    const liveSession = sessionStoreSessions.find((item) => item.id === session.id)
+    const displaySession = liveSession ? { ...session, ...liveSession } : session
+    return <HomeSessionItem
+      key={session.id}
+      session={displaySession}
+      isActive={location === `/chat/${session.id}`}
+      isEditing={editingSessionId === session.id}
+      titleDraft={titleDraft}
+      titleSaving={titleSaving}
+      onNavigate={() => void navigate(`/chat/${session.id}`)}
+      onBeginEdit={() => beginEditTitle(displaySession)}
+      onCancelEdit={cancelEditTitle}
+      onDraftChange={setTitleDraft}
+      onSaveTitle={() => saveTitle(displaySession)}
+      onTogglePin={() => handleTogglePin(displaySession)}
+      onConfirmDelete={(deleteWorkspace) => handleConfirmDelete(displaySession, deleteWorkspace)}
+      moveOptions={chatProjects}
+      currentProjectId={displaySession.chat_project_id}
+      onMove={(projectId) => handleMoveSession(displaySession, projectId)}
+    />
   }
 
   async function handleConfirmDelete(
@@ -246,6 +382,8 @@ export function UnifiedSidebar({
     const wasActive = location === `/chat/${session.id}`
     await deleteSessionAction(session.id, { deleteWorkspace })
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-projects"] })
     if (wasActive) {
       navigate("/chat")
     }
@@ -374,6 +512,9 @@ export function UnifiedSidebar({
                             onConfirmDelete={(deleteWorkspace) =>
                               handleConfirmDelete(session, deleteWorkspace)
                             }
+                            moveOptions={chatProjects}
+                            currentProjectId={session.chat_project_id}
+                            onMove={(projectId) => handleMoveSession(session, projectId)}
                           />
                         ))}
                       </div>
@@ -392,7 +533,11 @@ export function UnifiedSidebar({
   }
 
   return (
-    <aside className="flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
+    // @container：面板拖到极窄时，文字截断到只剩一两像素会裂成看不出字形的残片
+    // （比整行换行更难看）。低于阈值直接不渲染文字/徽标，只留图标，跟折叠态的
+    // 纯图标 rail 视觉呼应，而不是硬挤出截断到快消失的文字。挂在整个侧栏根节点，
+    // 下面 nav 的导航项、项目区块的错误态文案都吃同一个容器宽度。
+    <aside className="@container flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
       <div className="flex items-center justify-between gap-2 px-1 pb-3">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <Link href="/chat" className="flex min-w-0 items-center">
@@ -428,8 +573,8 @@ export function UnifiedSidebar({
             className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
           >
             <MessageSquarePlus size={18} aria-hidden="true" />
-            <span className="min-w-0 flex-1">新建对话</span>
-            <kbd className="shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">新建对话</span>
+            <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
               {isMacPlatform() ? "⌘K" : "Ctrl K"}
             </kbd>
           </Link>
@@ -466,7 +611,7 @@ export function UnifiedSidebar({
               )}
             >
               <Icon size={18} aria-hidden="true" />
-              <span>{name}</span>
+              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{name}</span>
             </a>
           ) : (
             <Link
@@ -481,7 +626,7 @@ export function UnifiedSidebar({
               )}
             >
               <Icon size={18} aria-hidden="true" />
-              <span>{name}</span>
+              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{name}</span>
             </Link>
           ),
         )}
@@ -493,15 +638,17 @@ export function UnifiedSidebar({
             className={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]")}
           >
             <ShieldCheck size={18} aria-hidden="true" />
-            <span>管理员配置</span>
-            <span className="ml-auto rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">管理员配置</span>
+            <span className="@max-[176px]:hidden ml-auto shrink-0 whitespace-nowrap rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
               仅管理员可见
             </span>
           </a>
         ) : null}
       </nav>
 
-      <section className="mb-2 px-1">
+      {/* 窄于阈值时整块隐藏，不让"项目加载失败"/"重试"这类错误态文案在极窄宽度下
+          硬挤裂开——跟上面导航项、下面 nav 是同一个 @container 阈值。 */}
+      <section className="@max-[176px]:hidden mb-2 px-1">
         <div className="flex h-8 items-center justify-between px-2 text-[12px] font-semibold text-[hsl(var(--muted-foreground))]">
           <span>项目</span>
           <button
@@ -511,10 +658,21 @@ export function UnifiedSidebar({
             onClick={() => void promptCreateChatProject(() => queryClient.invalidateQueries({ queryKey: ["chat-projects"] }))}
           ><Plus size={14} /></button>
         </div>
-        {chatProjectsPending ? <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">加载项目中…</p> : chatProjectsError ? <div className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]"><p>项目加载失败</p><button type="button" onClick={() => void refetchChatProjects()} className="mt-1 rounded border border-[hsl(var(--border))] px-2 py-1">重试</button></div> : chatProjects.length ? <div className="max-h-48 space-y-0.5 overflow-y-auto">
-          {chatProjects.map((project) => <Link key={project.id} href={`/chat/projects/${project.id}`} className={cn("flex items-center gap-2 rounded-[9px] px-2 py-2 text-[13px] hover:bg-sidebar-item-hover", location === `/chat/projects/${project.id}` && "bg-sidebar-item-active")}>
-            <Folder size={15} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{project.name}</span><span className="text-[11px] text-[hsl(var(--muted-foreground))]">{project.session_count}</span>
-          </Link>)}
+        {chatProjectsPending ? <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">加载项目中…</p> : chatProjectsError ? <div className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]"><p>项目加载失败</p><button type="button" onClick={() => void refetchChatProjects()} className="mt-1 rounded border border-[hsl(var(--border))] px-2 py-1">重试</button></div> : chatProjects.length ? <div className="max-h-64 space-y-0.5 overflow-y-auto">
+          {chatProjects.map((project) => <ProjectSidebarItem
+            key={project.id}
+            project={project}
+            expanded={expandedProjectIds.has(project.id)}
+            onToggle={() => setExpandedProjectIds((current) => {
+              const next = new Set(current)
+              if (next.has(project.id)) next.delete(project.id)
+              else next.add(project.id)
+              return next
+            })}
+            onDropSession={(sessionId) => handleDropSession(sessionId, project.id)}
+            active={location === `/chat/projects/${project.id}`}
+            renderSession={renderProjectSession}
+          />)}
         </div> : <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">暂无项目</p>}
       </section>
 
@@ -582,6 +740,9 @@ export function UnifiedSidebar({
                             onConfirmDelete={(deleteWorkspace) =>
                               handleConfirmDelete(session, deleteWorkspace)
                             }
+                            moveOptions={chatProjects}
+                            currentProjectId={session.chat_project_id}
+                            onMove={(projectId) => handleMoveSession(session, projectId)}
                           />
                         ))}
                       </div>
@@ -642,9 +803,12 @@ export function UnifiedSidebar({
                                       onDraftChange={setTitleDraft}
                                       onSaveTitle={() => saveTitle(session)}
                                       onTogglePin={() => handleTogglePin(session)}
-                                      onConfirmDelete={(deleteWorkspace) =>
-                                        handleConfirmDelete(session, deleteWorkspace)
-                                      }
+                                    onConfirmDelete={(deleteWorkspace) =>
+                                      handleConfirmDelete(session, deleteWorkspace)
+                                    }
+                                    moveOptions={chatProjects}
+                                    currentProjectId={session.chat_project_id}
+                                    onMove={(projectId) => handleMoveSession(session, projectId)}
                                     />
                                   ))}
                                 </div>

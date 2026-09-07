@@ -1,0 +1,363 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	_ "modernc.org/sqlite"
+)
+
+func sessionHandlerDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`
+		CREATE TABLE sessions (
+			id TEXT PRIMARY KEY, intent TEXT NOT NULL, status TEXT NOT NULL,
+			created_at TEXT NOT NULL, updated_at TEXT NOT NULL, plan_summary TEXT,
+			user_id TEXT, solution_id TEXT, solution_identity_json TEXT, biz_role_id TEXT,
+			template_id TEXT, model TEXT, shared INTEGER, primary_skill_id TEXT,
+			bound_skill_id TEXT, replay_state TEXT, is_pinned INTEGER, pinned_at TEXT,
+			is_example INTEGER, memory_enabled INTEGER, is_persistent INTEGER,
+			is_headless INTEGER, session_env TEXT, compaction_ratio REAL,
+			workspace_id TEXT, workspace_path TEXT, disable_tools_json TEXT,
+			ba_version TEXT, sandbox_version TEXT, chat_project_id TEXT
+		);
+	`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO sessions
+		(id,intent,status,created_at,updated_at,user_id,shared,is_pinned,is_example,
+		 memory_enabled,is_persistent,is_headless,disable_tools_json)
+		VALUES
+		 ('owned','owned title','completed','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z','u1',0,0,0,1,0,0,'[]'),
+		 ('shared','shared title','completed','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z','u2',1,0,0,1,0,0,'[]'),
+		 ('private','private title','completed','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z','u2',0,0,0,1,0,0,'[]');
+	`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func sessionHandlerAuth(t *testing.T, userID string) *auth.Client {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"user_id":"` + userID + `"}`))
+	}))
+	t.Cleanup(upstream.Close)
+	client, err := auth.NewClient(upstream.URL, upstream.Client(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func decodeSessionHandlerJSON(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var value map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil {
+		t.Fatalf("invalid response %q: %v", response.Body.String(), err)
+	}
+	return value
+}
+
+func TestSessionHandlerListIsOwnerScoped(t *testing.T) {
+	h := NewSessionHandler(sessionHandlerDB(t), sessionHandlerAuth(t, "u1"))
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	value := decodeSessionHandlerJSON(t, response)
+	if value["total"] != float64(1) {
+		t.Fatalf("total=%v body=%s", value["total"], response.Body.String())
+	}
+	items, ok := value["items"].([]any)
+	if !ok || len(items) != 1 || items[0].(map[string]any)["id"] != "owned" {
+		t.Fatalf("items=%#v", value["items"])
+	}
+}
+
+func TestSessionHandlerDetailUsesOwnerSharedACL(t *testing.T) {
+	h := NewSessionHandler(sessionHandlerDB(t), sessionHandlerAuth(t, "u1"))
+	shared := httptest.NewRecorder()
+	h.ServeHTTP(shared, httptest.NewRequest(http.MethodGet, "/api/sessions/shared", nil))
+	if shared.Code != http.StatusOK {
+		t.Fatalf("shared status=%d body=%s", shared.Code, shared.Body.String())
+	}
+	if got := decodeSessionHandlerJSON(t, shared)["user_id"]; got != nil {
+		t.Fatalf("shared owner leaked: %v", got)
+	}
+	private := httptest.NewRecorder()
+	h.ServeHTTP(private, httptest.NewRequest(http.MethodGet, "/api/sessions/private", nil))
+	if private.Code != http.StatusForbidden {
+		t.Fatalf("private status=%d body=%s", private.Code, private.Body.String())
+	}
+}
+
+func TestSessionHandlerRejectsMalformedSolutionSnapshot(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`UPDATE sessions SET solution_id='custom' WHERE id='owned'`); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "owned", ".blade", "session-solution")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "solution.yaml"), []byte("id: [broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewSessionHandler(db, sessionHandlerAuth(t, "u1"), root)
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions/owned", nil))
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestSessionHandlerRejectsNonRegularSolutionSnapshot(t *testing.T) {
+	root := t.TempDir()
+	snapshotDir := filepath.Join(root, "owned", ".blade", "session-solution", "solution.yaml")
+	if err := os.MkdirAll(snapshotDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &SessionHandler{workspace: root}
+	solutionID := "custom"
+	_, err := h.readSolutionManifestWithError(context.Background(), "owned", sessions.Session{
+		ID:         "owned",
+		SolutionID: &solutionID,
+	}, "u1")
+	if err == nil {
+		t.Fatal("directory snapshot was accepted")
+	}
+}
+
+func TestSessionHandlerRejectsSymlinkedSolutionMetadataFiles(t *testing.T) {
+	for _, name := range []string{"ui.json", filepath.Join("roles", "writer", "role.yaml")} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			snapshot := filepath.Join(root, "owned", ".blade", "session-solution")
+			if err := os.MkdirAll(filepath.Join(snapshot, "roles", "writer"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(snapshot, "solution.yaml"), []byte("id: custom\nroles: [writer]\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(root, "outside.json")
+			if err := os.WriteFile(target, []byte(`{"secret":"must-not-be-read"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(snapshot, name)
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			solutionID := "custom"
+			h := &SessionHandler{workspace: root}
+			_, err := h.readSolutionManifestWithError(context.Background(), "owned", sessions.Session{
+				ID: "owned", SolutionID: &solutionID,
+			}, "u1")
+			if !errors.Is(err, errMetadataNotRegular) {
+				t.Fatalf("error=%v, want errMetadataNotRegular", err)
+			}
+		})
+	}
+}
+
+func TestSessionHandlerIgnoresUnrelatedSnapshotForPlainSession(t *testing.T) {
+	root := t.TempDir()
+	snapshotDir := filepath.Join(root, "owned", ".blade", "session-solution", "solution.yaml")
+	if err := os.MkdirAll(snapshotDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &SessionHandler{workspace: root}
+	got, err := h.readSolutionManifestWithError(context.Background(), "owned", sessions.Session{ID: "owned"}, "u1")
+	if err != nil || got != nil {
+		t.Fatalf("plain session metadata=%#v err=%v", got, err)
+	}
+}
+
+func TestSessionHandlerDoesNotMutateInjectedSolutionRoles(t *testing.T) {
+	shared := map[string]any{
+		"id": "custom",
+		"roles": []map[string]any{
+			{"id": "writer"},
+			{"id": "reader"},
+		},
+	}
+	h := &SessionHandler{solutionMetadataResolver: func(context.Context, sessions.Session) (map[string]any, error) {
+		return shared, nil
+	}, bizRoleWhitelistResolver: func(_ context.Context, userID, _ string) ([]string, error) {
+		if userID == "restricted" {
+			return []string{"writer"}, nil
+		}
+		return nil, nil
+	}}
+	solutionID := "custom"
+	session := sessions.Session{ID: "owned", SolutionID: &solutionID}
+	restricted, err := h.readSolutionManifestWithError(context.Background(), session.ID, session, "restricted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if roles := restricted.(map[string]any)["roles"].([]map[string]any); len(roles) != 1 || roles[0]["id"] != "writer" {
+		t.Fatalf("restricted roles=%#v", roles)
+	}
+	unrestricted, err := h.readSolutionManifestWithError(context.Background(), session.ID, session, "unrestricted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := unrestricted.(map[string]any)["roles"].([]map[string]any)
+	if len(roles) != 2 {
+		t.Fatalf("injected roles were mutated: %#v", roles)
+	}
+}
+
+func TestSessionHandlerRoleLayoutInheritsManifest(t *testing.T) {
+	root := t.TempDir()
+	roleDir := filepath.Join(root, "s", ".blade", "session-solution", "roles", "default")
+	if err := os.MkdirAll(roleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roleDir, "role.yaml"), []byte("id: default\nname: Default\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &SessionHandler{workspace: root}
+	roles, err := h.readSolutionRoles("s", map[string]any{
+		"layout_type": "solution-editor",
+		"roles":       []any{"default"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roles) != 1 || roles[0]["layout_type"] != "solution-editor" {
+		t.Fatalf("roles=%#v", roles)
+	}
+}
+
+func TestSessionHandlerRoleExplicitEmptyInitialMessageSuppressesManifest(t *testing.T) {
+	root := t.TempDir()
+	snapshot := filepath.Join(root, "s", ".blade", "session-solution")
+	roleDir := filepath.Join(snapshot, "roles", "default")
+	if err := os.MkdirAll(roleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snapshot, "solution.yaml"), []byte("id: custom\ninitial_message: fallback\nroles: [default]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roleDir, "role.yaml"), []byte("id: default\ninitial_message: \"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &SessionHandler{workspace: root}
+	solutionID := "custom"
+	roleID := "default"
+	projected, err := h.readSolutionManifestWithError(context.Background(), "s", sessions.Session{
+		ID: "s", SolutionID: &solutionID, BizRoleID: &roleID,
+	}, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := projected.(map[string]any)
+	if !ok {
+		t.Fatalf("projected=%#v", projected)
+	}
+	if got, ok := value["initial_message"].(string); !ok || got != "" {
+		t.Fatalf("selected initial_message=%#v, want explicit empty string", value["initial_message"])
+	}
+	roles, ok := value["roles"].([]map[string]any)
+	if !ok || len(roles) != 1 {
+		t.Fatalf("roles=%#v", value["roles"])
+	}
+	if got, ok := roles[0]["initial_message"].(string); !ok || got != "" {
+		t.Fatalf("role initial_message=%#v, want explicit empty string", roles[0]["initial_message"])
+	}
+}
+
+func TestSessionHandlerHandlesPreflightAndDoesNotShadowExtraPaths(t *testing.T) {
+	h := NewSessionHandler(sessionHandlerDB(t), sessionHandlerAuth(t, "u1"))
+	preflight := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodOptions, "/api/sessions", nil)
+	request.Header.Set("Origin", "https://client.example.test")
+	request.Header.Set("Access-Control-Request-Headers", "Authorization")
+	h.ServeHTTP(preflight, request)
+	if preflight.Code != http.StatusNoContent {
+		t.Fatalf("preflight status=%d body=%s", preflight.Code, preflight.Body.String())
+	}
+	if preflight.Header().Get("Access-Control-Allow-Origin") != "https://client.example.test" ||
+		!strings.Contains(preflight.Header().Get("Access-Control-Allow-Headers"), "Authorization") {
+		t.Fatalf("preflight headers=%v", preflight.Header())
+	}
+	extra := httptest.NewRecorder()
+	h.ServeHTTP(extra, httptest.NewRequest(http.MethodGet, "/api/sessions/owned/messages", nil))
+	if extra.Code != http.StatusNotFound {
+		t.Fatalf("extra path status=%d body=%s", extra.Code, extra.Body.String())
+	}
+}
+
+func TestSessionHandlerValidatesListParameters(t *testing.T) {
+	h := NewSessionHandler(sessionHandlerDB(t), sessionHandlerAuth(t, "u1"))
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions?limit=0", nil))
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	search := httptest.NewRecorder()
+	h.ServeHTTP(search, httptest.NewRequest(http.MethodGet, "/api/sessions?q=title", nil))
+	if search.Code != http.StatusNotImplemented {
+		t.Fatalf("search status=%d body=%s", search.Code, search.Body.String())
+	}
+}
+
+func TestSessionHandlerRepeatedQueryValuesUseLastValue(t *testing.T) {
+	h := NewSessionHandler(sessionHandlerDB(t), sessionHandlerAuth(t, "u1"))
+	// Starlette resolves a repeated scalar Query parameter to its last value.
+	// The first value is intentionally invalid; accepting this request proves
+	// the Go handler does not accidentally use url.Values.Get's first value.
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/api/sessions?limit=0&limit=1&offset=-1&offset=0",
+		nil,
+	)
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	value := decodeSessionHandlerJSON(t, response)
+	if value["limit"] != float64(1) || value["offset"] != float64(0) {
+		t.Fatalf("pagination=%#v body=%s", value, response.Body.String())
+	}
+}
+
+func TestFormalSolutionIdentityNormalizesHubCoordinateSlashes(t *testing.T) {
+	got, err := formalSolutionIdentity(" /org/name/ ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"solution_id":"org/name","source_ref":{"name":"name","org":"org","source":"hub"}}`; got != want {
+		t.Fatalf("identity=%q want %q", got, want)
+	}
+	if _, err := formalSolutionIdentity("/general_chat/"); err == nil {
+		t.Fatal("slash-wrapped builtin unexpectedly accepted")
+	}
+}

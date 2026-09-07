@@ -5,7 +5,7 @@ import {
   userPreferencesApi,
   useAuthStore,
 } from "@/agent"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Check,
@@ -178,6 +178,7 @@ export function SettingsDialog({
         showCloseButton={false}
         className="flex h-[min(640px,calc(100vh-2rem))] w-[min(880px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden p-0"
       >
+        <DialogDescription className="sr-only">管理应用设置、个人资料和电脑运行环境</DialogDescription>
         {/* Title bar */}
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-[hsl(var(--border))] px-4">
           <DialogTitle className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
@@ -368,6 +369,7 @@ function ResetComputerConfirmDialog({
       }}
     >
       <DialogContent showCloseButton={false} className="w-full max-w-md gap-0 p-0">
+        <DialogDescription className="sr-only">确认重置持久环境</DialogDescription>
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
           <MonitorX size={16} className="text-[hsl(var(--destructive))]" />
           <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">
@@ -420,6 +422,7 @@ function UpgradeComputerConfirmDialog({
       }}
     >
       <DialogContent showCloseButton={false} className="w-full max-w-md gap-0 p-0">
+        <DialogDescription className="sr-only">确认升级云电脑系统</DialogDescription>
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
           <Settings size={16} className="text-[hsl(var(--primary))]" />
           <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">
@@ -475,6 +478,7 @@ function RestartSandboxConfirmDialog({
       }}
     >
       <DialogContent showCloseButton={false} className="w-full max-w-md gap-0 p-0">
+        <DialogDescription className="sr-only">确认重启云电脑</DialogDescription>
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
           <RotateCcw size={16} className="text-[hsl(var(--primary))]" />
           <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">重启云电脑</DialogTitle>

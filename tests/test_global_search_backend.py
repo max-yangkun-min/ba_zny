@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
+from threading import Event
 from threading import get_ident
 from types import SimpleNamespace
 
 from fastapi import FastAPI
+import pytest
 from fastapi.testclient import TestClient
 
 from blade_agent.host.sessions import JsonlHistoryStore, SessionIndex
@@ -22,6 +25,12 @@ from blade_agent.host import db
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.routes import search as search_route
 from blade_agent.server.search_index_runtime import SearchIndexRuntime
+
+
+def _startup_state(workspace: Path) -> dict[str, str]:
+    return json.loads(
+        (workspace / ".search-index-startup.json").read_text(encoding="utf-8")
+    )
 
 
 def _history(workspace: Path, session_id: str) -> JsonlHistoryStore:
@@ -226,6 +235,12 @@ def test_startup_reconciliation_queues_all_accessible_sessions(tmp_path: Path) -
         def session_ids_with_accessible_workspaces(self):
             return ["existing", "stale"]
 
+        def mark_files_stale_many(self, session_ids: list[str]) -> dict[str, str]:
+            return {
+                session_id: "startup-generation"
+                for session_id in session_ids
+            }
+
     runtime = SearchIndexRuntime(StartupIndex())
     asyncio.run(runtime.reconcile_startup())
 
@@ -234,6 +249,197 @@ def test_startup_reconciliation_queues_all_accessible_sessions(tmp_path: Path) -
     assert runtime._pending["existing"].conversation is False
     assert runtime._pending["stale"].conversation is True
     assert runtime._pending["stale"].files is True
+
+
+@pytest.mark.asyncio
+async def test_startup_reconciliation_fences_all_candidates_before_queueing() -> None:
+    marker_started = Event()
+    release_marker = Event()
+    calls: list[tuple[str, str]] = []
+
+    class StartupIndex:
+        index = SimpleNamespace(
+            get=lambda _session_id: SimpleNamespace(user_id="alice")
+        )
+
+        def stale_session_ids(self) -> list[str]:
+            return ["s1"]
+
+        def session_ids_with_accessible_workspaces(self) -> list[str]:
+            return ["s1", "s2"]
+
+        def mark_files_stale_many(self, session_ids: list[str]) -> dict[str, str]:
+            calls.extend(("mark", session_id) for session_id in session_ids)
+            marker_started.set()
+            assert release_marker.wait(2)
+            return {
+                session_id: f"generation-{session_id}"
+                for session_id in session_ids
+            }
+
+    runtime = SearchIndexRuntime(StartupIndex())
+    try:
+        reconciliation = asyncio.create_task(runtime.reconcile_startup())
+        await asyncio.to_thread(marker_started.wait, 2)
+
+        # The first marker may already be durable, but no candidate is exposed
+        # to the worker until every startup marker has been persisted.
+        assert runtime._pending == {}
+        assert runtime._queue.empty()
+        assert runtime.indexing_for_user("alice") is True
+
+        release_marker.set()
+        await reconciliation
+        assert set(runtime._pending) == {"s1", "s2"}
+        assert runtime._pending["s1"].conversation is True
+        assert runtime._pending["s1"].files is True
+        assert runtime._pending["s2"].conversation is False
+        assert runtime._pending["s2"].files is True
+    finally:
+        release_marker.set()
+        await runtime.stop()
+
+    assert calls == [("mark", "s1"), ("mark", "s2")]
+
+
+@pytest.mark.asyncio
+async def test_startup_reconciliation_fences_file_projection_without_workspace(
+    tmp_path: Path,
+) -> None:
+    workspace, session_index, search_index = _search_index(tmp_path)
+    session_index.create("s1", "标题", user_id="alice")
+    root = workspace / "s1" / "workspace"
+    root.mkdir(parents=True)
+    _history(workspace, "s1").append(
+        {"kind": "message", "message": {"role": "user", "content": "正文"}}
+    )
+    search_index.rebuild_conversation("s1")
+    search_index.rebuild_files("s1")
+    root.rmdir()
+
+    runtime = SearchIndexRuntime(search_index)
+    await runtime.reconcile_startup()
+
+    assert runtime._pending["s1"].files is True
+    with db.get_sessionmaker(workspace / ".sessions.db")() as db_session:
+        marker = db_session.get(SessionSearchFileIndexRow, "s1")
+    assert marker is not None
+    assert marker.indexed_at.startswith("pending:")
+
+
+@pytest.mark.asyncio
+async def test_indexing_for_user_honors_durable_pending_file_marker(
+    tmp_path: Path,
+) -> None:
+    workspace, session_index, search_index = _search_index(tmp_path)
+    session_index.create("s1", "标题", user_id="alice")
+    _history(workspace, "s1").append(
+        {"kind": "message", "message": {"role": "user", "content": "正文"}}
+    )
+    search_index.rebuild_conversation("s1")
+    search_index.rebuild_files("s1")
+    search_index.mark_files_stale("s1")
+
+    runtime = SearchIndexRuntime(search_index)
+
+    assert runtime.indexing_for_user("alice") is True
+    assert runtime.indexing_for_user("bob") is False
+
+
+@pytest.mark.asyncio
+async def test_startup_reconciliation_publishes_pending_then_ready_state(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "state"
+    workspace.mkdir()
+    state_workspace = workspace
+    marker_started = Event()
+    release_marker = Event()
+
+    class StartupIndex:
+        workspace = state_workspace
+        index = SimpleNamespace(get=lambda _session_id: None)
+
+        def stale_session_ids(self) -> list[str]:
+            return []
+
+        def session_ids_with_accessible_workspaces(self) -> list[str]:
+            return ["s1"]
+
+        def mark_files_stale_many(self, _session_ids: list[str]) -> dict[str, str]:
+            marker_started.set()
+            assert release_marker.wait(2)
+            return {"s1": "g1"}
+
+    runtime = SearchIndexRuntime(StartupIndex())
+    reconciliation = asyncio.create_task(runtime.reconcile_startup())
+    await asyncio.wait_for(asyncio.to_thread(marker_started.wait, 2), timeout=1)
+    assert _startup_state(workspace)["state"] == "pending"
+    release_marker.set()
+    await reconciliation
+
+    state = _startup_state(workspace)
+    assert state["state"] == "ready"
+    assert state["generation"]
+
+
+@pytest.mark.asyncio
+async def test_startup_reconciliation_publishes_error_after_scan_failure(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "state"
+    workspace.mkdir()
+    state_workspace = workspace
+
+    class FailingStartupIndex:
+        workspace = state_workspace
+        index = SimpleNamespace(get=lambda _session_id: None)
+
+        def stale_session_ids(self) -> list[str]:
+            raise OSError("database unavailable")
+
+        def session_ids_with_accessible_workspaces(self) -> list[str]:
+            return []
+
+    await SearchIndexRuntime(FailingStartupIndex()).reconcile_startup()
+
+    state = _startup_state(workspace)
+    assert state["state"] == "error"
+    assert state["generation"]
+
+
+@pytest.mark.asyncio
+async def test_startup_reconciliation_rejects_partial_marker_batch(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "state"
+    workspace.mkdir()
+    state_workspace = workspace
+
+    class PartialStartupIndex:
+        workspace = state_workspace
+        index = SimpleNamespace(get=lambda _session_id: None)
+
+        def stale_session_ids(self) -> list[str]:
+            return []
+
+        def session_ids_with_accessible_workspaces(self) -> list[str]:
+            return ["s1", "s2"]
+
+        def mark_files_stale_many(self, _session_ids: list[str]) -> dict[str, str]:
+            # A concrete writer may intentionally omit a session which was
+            # deleted or moved after candidate collection.  Still queue every
+            # session for which a durable fence was committed.
+            return {"s1": "g1"}
+
+    runtime = SearchIndexRuntime(PartialStartupIndex())
+    await runtime.reconcile_startup()
+
+    assert set(runtime._pending) == {"s1"}
+    assert runtime._pending["s1"].files is True
+    assert runtime._pending["s1"].file_token == "g1"
+    assert "s2" not in runtime._pending
+    assert _startup_state(workspace)["state"] == "ready"
 
 
 def test_empty_workspace_has_a_file_index_presence_marker(tmp_path: Path) -> None:
@@ -248,6 +454,57 @@ def test_empty_workspace_has_a_file_index_presence_marker(tmp_path: Path) -> Non
     assert search_index.session_ids_without_files() == []
     with db.get_sessionmaker(workspace / ".sessions.db")() as session:
         assert session.get(SessionSearchFileIndexRow, "s1") is not None
+
+
+def test_file_stale_markers_are_persisted_as_one_batch(tmp_path: Path) -> None:
+    workspace, session_index, search_index = _search_index(tmp_path)
+    session_index.create("s1", "标题一", user_id="u1")
+    session_index.create("s2", "标题二", user_id="u1")
+
+    tokens = search_index.mark_files_stale_many(["s1", "s2", "s1"])
+
+    assert set(tokens) == {"s1", "s2"}
+    with db.get_sessionmaker(workspace / ".sessions.db")() as session:
+        rows = {
+            row.session_id: row.indexed_at
+            for row in session.query(SessionSearchFileIndexRow).all()
+        }
+    assert set(rows) == {"s1", "s2"}
+    assert rows["s1"] == f"pending:{tokens['s1']}"
+    assert rows["s2"] == f"pending:{tokens['s2']}"
+
+
+def test_file_rebuild_does_not_publish_after_newer_invalidation(tmp_path: Path) -> None:
+    workspace, session_index, search_index = _search_index(tmp_path)
+    session_index.create("s1", "标题", user_id="u1")
+    root = workspace / "files"
+    root.mkdir()
+    search_index.session_workspace = lambda _session_id: root
+    (root / "old.txt").write_text("old", encoding="utf-8")
+    search_index.rebuild_files("s1")
+
+    old_token = "old-generation"
+    requested_token = "new-generation"
+    new_token = search_index.mark_files_stale("s1", requested_token)
+    assert new_token == requested_token
+    (root / "old.txt").unlink()
+    (root / "new.txt").write_text("new", encoding="utf-8")
+
+    assert search_index.rebuild_files("s1", pending_token=old_token) is False
+    with db.get_sessionmaker(workspace / ".sessions.db")() as session:
+        marker = session.get(SessionSearchFileIndexRow, "s1")
+        rows = session.query(SessionSearchFileRow).filter_by(session_id="s1").all()
+    assert marker is not None
+    assert marker.indexed_at == f"pending:{new_token}"
+    assert [row.path for row in rows] == ["old.txt"]
+
+    assert search_index.rebuild_files("s1", pending_token=new_token) is True
+    with db.get_sessionmaker(workspace / ".sessions.db")() as session:
+        marker = session.get(SessionSearchFileIndexRow, "s1")
+        rows = session.query(SessionSearchFileRow).filter_by(session_id="s1").all()
+    assert marker is not None
+    assert not marker.indexed_at.startswith("pending:")
+    assert [row.path for row in rows] == ["new.txt"]
 
 
 def test_file_limit_accepts_exactly_5000_and_warns_only_when_more(
@@ -464,6 +721,193 @@ def test_indexing_status_is_scoped_to_the_authenticated_user() -> None:
 
     assert runtime.indexing_for_user("alice") is True
     assert runtime.indexing_for_user("bob") is False
+
+
+@pytest.mark.asyncio
+async def test_runtime_preserves_pending_marker_after_rebuild_failure() -> None:
+    calls: list[tuple[object, ...]] = []
+
+    class FailingIndex:
+        index = SimpleNamespace(
+            get=lambda _session_id: SimpleNamespace(user_id="alice")
+        )
+
+        def mark_files_stale(self, session_id: str) -> str:
+            calls.append(("mark", session_id))
+            return "generation-1"
+
+        def rebuild_files(self, session_id: str, **kwargs: object) -> bool:
+            calls.append(("rebuild", session_id, kwargs))
+            raise OSError("temporary scan failure")
+
+        def clear_files_stale(self, session_id: str, token: str) -> bool:
+            calls.append(("clear", session_id, token))
+            return True
+
+        def has_stale_session_for_user(self, _user_id: str) -> bool:
+            return False
+
+    runtime = SearchIndexRuntime(FailingIndex())
+    await runtime.start()
+    try:
+        await runtime.request_async("s1", files=True)
+        await asyncio.wait_for(runtime._queue.join(), timeout=1)
+    finally:
+        await runtime.stop()
+
+    assert calls == [
+        ("mark", "s1"),
+        ("rebuild", "s1", {"pending_token": "generation-1"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runtime_retries_failed_marker_before_file_rebuild(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[object, ...]] = []
+    retry_finished = Event()
+
+    class MarkerFailureIndex:
+        index = SimpleNamespace(
+            get=lambda _session_id: SimpleNamespace(user_id="alice")
+        )
+
+        def mark_files_stale(self, session_id: str) -> str:
+            calls.append(("mark", session_id))
+            if len([call for call in calls if call[0] == "mark"]) == 1:
+                raise OSError("database unavailable")
+            retry_finished.set()
+            return "generation-retry"
+
+        def rebuild_files(self, session_id: str, **kwargs: object) -> bool:
+            calls.append(("rebuild", session_id, kwargs))
+            return True
+
+        def has_stale_session_for_user(self, _user_id: str) -> bool:
+            return False
+
+    monkeypatch.setattr(
+        "blade_agent.server.search_index_runtime._FILE_MARKER_RETRY_DELAY_SECONDS",
+        0,
+    )
+    runtime = SearchIndexRuntime(MarkerFailureIndex())
+    await runtime.start()
+    try:
+        await runtime.request_async("s1", files=True)
+        # The failed marker is visible immediately, before the retry thread
+        # has had a chance to commit a generation.
+        assert runtime.indexing_for_user("alice") is True
+        assert runtime._pending == {}
+        assert runtime._queue.empty()
+        await asyncio.wait_for(asyncio.to_thread(retry_finished.wait, 1), timeout=1)
+        await asyncio.wait_for(runtime._queue.join(), timeout=1)
+        assert runtime._failed_file_requests == set()
+        assert runtime.indexing_for_user("alice") is False
+    finally:
+        await runtime.stop()
+
+    assert calls == [
+        ("mark", "s1"),
+        ("mark", "s1"),
+        ("rebuild", "s1", {"pending_token": "generation-retry"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runtime_keeps_failed_marker_fail_closed_after_bounded_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    class AlwaysFailingIndex:
+        index = SimpleNamespace(
+            get=lambda _session_id: SimpleNamespace(user_id="alice")
+        )
+
+        def mark_files_stale(self, session_id: str) -> str:
+            calls.append(session_id)
+            raise OSError("database unavailable")
+
+        def rebuild_files(self, *_args: object, **_kwargs: object) -> bool:
+            raise AssertionError("unfenced file rebuild must never run")
+
+        def has_stale_session_for_user(self, _user_id: str) -> bool:
+            return False
+
+    monkeypatch.setattr(
+        "blade_agent.server.search_index_runtime._FILE_MARKER_RETRY_DELAY_SECONDS",
+        0,
+    )
+    runtime = SearchIndexRuntime(AlwaysFailingIndex())
+    await runtime.start()
+    try:
+        await runtime.request_async("s1", files=True)
+        # Let the one-shot retry finish. The retry hops through
+        # ``asyncio.to_thread``: a fixed number of zero-second yields does not
+        # advance real time, and on a loaded CI worker the executor thread may
+        # not get scheduled within a handful of yields. Poll with a bounded
+        # real-time budget instead (repo rule: 有上限的条件轮询).
+        deadline = asyncio.get_running_loop().time() + 5
+        while asyncio.get_running_loop().time() < deadline:
+            if len(calls) >= 2 and not runtime._file_retry_tasks:
+                break
+            await asyncio.sleep(0.01)
+        assert calls == ["s1", "s1"]
+        assert runtime._failed_file_requests == {"s1"}
+        assert runtime.indexing_for_user("alice") is True
+        assert runtime._pending == {}
+        assert runtime._queue.empty()
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_request_still_enqueues_after_marker_commit() -> None:
+    marker_started = Event()
+    release_marker = Event()
+    calls: list[tuple[object, ...]] = []
+
+    class BlockingMarkerIndex:
+        index = SimpleNamespace(
+            get=lambda _session_id: SimpleNamespace(user_id="alice")
+        )
+
+        def mark_files_stale(self, session_id: str) -> str:
+            calls.append(("mark-start", session_id))
+            marker_started.set()
+            assert release_marker.wait(2)
+            calls.append(("mark-done", session_id))
+            return "generation-2"
+
+        def rebuild_files(self, session_id: str, **kwargs: object) -> bool:
+            calls.append(("rebuild", session_id, kwargs))
+            return True
+
+        def has_stale_session_for_user(self, _user_id: str) -> bool:
+            return False
+
+    runtime = SearchIndexRuntime(BlockingMarkerIndex())
+    await runtime.start()
+    try:
+        request = asyncio.create_task(runtime.request_async("s1", files=True))
+        await asyncio.to_thread(marker_started.wait, 2)
+        request.cancel()
+        release_marker.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        await asyncio.wait_for(runtime._queue.join(), timeout=1)
+    finally:
+        await runtime.stop()
+
+    # The cancelled caller still waits for the shielded persist+enqueue pair.
+    assert calls == [
+        ("mark-start", "s1"),
+        ("mark-done", "s1"),
+        ("rebuild", "s1", {"pending_token": "generation-2"}),
+    ]
+    assert runtime._pending == {}
 
 
 def test_schedule_search_index_rebuild_is_best_effort(monkeypatch) -> None:  # noqa: ANN001

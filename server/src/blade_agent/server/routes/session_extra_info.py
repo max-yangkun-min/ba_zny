@@ -1,4 +1,9 @@
-"""Session extra info routes."""
+"""Session extra info routes.
+
+These routes remain available to the legacy cluster-mode workers, which still
+run the Python server directly.  The standard runtime routes matching these
+paths are intercepted by nginx and served by the Go handler.
+"""
 
 from __future__ import annotations
 
@@ -34,7 +39,9 @@ def _get_readable_session(session_id: str, user_id: str) -> SessionInfo:
     raise HTTPException(403, "Access denied")
 
 
-def _extra_info_to_dict(info: SessionExtraInfo | None, session_id: str) -> dict[str, Any]:
+def _extra_info_to_dict(
+    info: SessionExtraInfo | None, session_id: str
+) -> dict[str, Any]:
     if info is None:
         return {"session_id": session_id, "extra": None}
     return {

@@ -3,6 +3,7 @@ import {
   Code2,
   Database,
   Globe,
+  Kanban,
   ListChecks,
   Monitor,
   MonitorPlay,
@@ -20,6 +21,7 @@ export type FileAreaTab =
   | "browser"
   | "app-mirror"
   | "elite-design"
+  | "board"
   | "dashboard"
   | "database"
   | "storage"
@@ -32,6 +34,8 @@ const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   browser: { label: "浏览器", icon: Globe },
   "app-mirror": { label: "电脑镜像", icon: Monitor },
   "elite-design": { label: "专业设计", icon: WandSparkles },
+  // 文案和 /p/ 页那个页签保持一致，同一块面板不该有两个名字。
+  board: { label: "任务进度", icon: Kanban },
   dashboard: { label: "仪表盘", icon: PieChart },
   database: { label: "数据库", icon: Database },
   storage: { label: "文件存储", icon: Package },

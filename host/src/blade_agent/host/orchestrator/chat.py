@@ -166,7 +166,6 @@ async def _rehydrate_after_forced_compaction(
 _MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
 
 
-
 @dataclass(frozen=True, slots=True)
 class WorkspaceTreeScan:
     """一次扫描的完整结果。
@@ -248,6 +247,8 @@ class ChatOrchestrator:
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         environment_context_commit: Callable[[str], None] | None = None,
         kb_citation_range_allocator: Callable[[str, int], int] | None = None,
+        project_instruction_resolver: Callable[[str], tuple[str, str] | None]
+        | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
@@ -259,6 +260,7 @@ class ChatOrchestrator:
         self._user_profile_provider = user_profile_provider
         self._user_profile_subject_resolver = user_profile_subject_resolver
         self._instruction_runtime_resolver = instruction_runtime_resolver
+        self._project_instruction_resolver = project_instruction_resolver
         self._display_name_resolver = display_name_resolver
         # hook_runner_factory(session_id, cwd, llm_request_hooks) → 已安装 hook + 沙盒执行器
         self._hook_runner_factory = hook_runner_factory
@@ -319,16 +321,24 @@ class ChatOrchestrator:
         self._exit_compaction_tasks: dict[str, asyncio.Task[Any]] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
 
-    def set_connected_computers_resolver(self, resolver: Callable[[str], str | None] | None) -> None:
+    def set_connected_computers_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
         self._connected_computers_resolver = resolver
 
-    def set_environment_context_resolver(self, resolver: Callable[[str], Sequence[str]] | None) -> None:
+    def set_environment_context_resolver(
+        self, resolver: Callable[[str], Sequence[str]] | None
+    ) -> None:
         self._environment_context_resolver = resolver
 
-    def set_environment_context_reset(self, reset: Callable[[str], None] | None) -> None:
+    def set_environment_context_reset(
+        self, reset: Callable[[str], None] | None
+    ) -> None:
         self._environment_context_reset = reset
 
-    def set_environment_context_commit(self, commit: Callable[[str], None] | None) -> None:
+    def set_environment_context_commit(
+        self, commit: Callable[[str], None] | None
+    ) -> None:
         self._environment_context_commit = commit
 
     def _workspace_context(self, session_id: str) -> WorkspaceRuntimeContext:
@@ -971,7 +981,11 @@ class ChatOrchestrator:
                 "kind": "message",
                 "loop_name": "root",
                 "message": stored_user_message,
-                **({"client_request_id": request.client_request_id} if request.client_request_id else {}),
+                **(
+                    {"client_request_id": request.client_request_id}
+                    if request.client_request_id
+                    else {}
+                ),
             }
 
         current_branch_tip_ref = [current_branch_tip]
@@ -1111,9 +1125,7 @@ class ChatOrchestrator:
 
         on_no_tool_call = make_no_tool_call_retry() if request.headless else None
         loop_tree_scan = initial_tree_scan
-        latest_request_assembly_trace = assembly_trace_as_dict(
-            prompt_assembly.trace
-        )
+        latest_request_assembly_trace = assembly_trace_as_dict(prompt_assembly.trace)
         latest_request_projection_trace = context_projection_trace_as_dict(
             opened_step.projection
         )
@@ -1121,9 +1133,9 @@ class ChatOrchestrator:
         initial_system_prompt_pending = True
 
         def _record_request_system_assembly(assembly: AssembledPrompt) -> None:
-            latest_request_assembly_trace["system_sections"] = (
-                assembly_trace_as_dict(assembly.trace)["system_sections"]
-            )
+            latest_request_assembly_trace["system_sections"] = assembly_trace_as_dict(
+                assembly.trace
+            )["system_sections"]
 
         def _record_request_projection(projection: Any) -> None:
             nonlocal latest_request_projection_trace
@@ -1232,7 +1244,11 @@ class ChatOrchestrator:
                     llm_request_hooks,
                 )
                 if self._hook_runner_factory is not None
-                else (HookRunner([], llm_request_hooks=llm_request_hooks) if llm_request_hooks else None)
+                else (
+                    HookRunner([], llm_request_hooks=llm_request_hooks)
+                    if llm_request_hooks
+                    else None
+                )
             )
             if hook_runner is not None and hook_runner.has_hooks and request.message:
                 # ChatStart:deny 按契约(core/hooks.py 事件语义表)拦截本轮,
@@ -1253,7 +1269,9 @@ class ChatOrchestrator:
                     reason = start_result.reason or "本条消息被 ChatStart hook 拒绝"
                     # 拒绝语必须像正常回复一样持久化并广播——绕过 agent_loop 就没有
                     # on_entry,Web 端 chat:end 刷新只会看到一个空回合。
-                    _record_interaction_message({"role": "assistant", "content": reason})
+                    _record_interaction_message(
+                        {"role": "assistant", "content": reason}
+                    )
                     return AgentLoopResult(output=reason, turns_used=0)
 
             def _current_tool_cwd() -> str:
@@ -1330,10 +1348,12 @@ class ChatOrchestrator:
                         if self._pending_user_message_drainer is not None
                         else None
                     ),
-                    prepare_pending_user_message=lambda message: _inject_image_attachments(
-                        message,
-                        self._workspace_context(request.session_id).host_path,
-                        image_attachment_policy,
+                    prepare_pending_user_message=lambda message: (
+                        _inject_image_attachments(
+                            message,
+                            self._workspace_context(request.session_id).host_path,
+                            image_attachment_policy,
+                        )
                     ),
                     model=llm_config.model if llm_config is not None else None,
                 ),
@@ -1698,7 +1718,9 @@ class ChatOrchestrator:
         available_env_keys: list[str] = []
         if self._environment_context_resolver is not None:
             try:
-                available_env_keys = list(self._environment_context_resolver(session_id))
+                available_env_keys = list(
+                    self._environment_context_resolver(session_id)
+                )
             except Exception:
                 available_env_keys = ["__UNAVAILABLE__"]
         elif self._env_resolver is not None:
@@ -1729,6 +1751,11 @@ class ChatOrchestrator:
                 if self._instruction_runtime_resolver is not None
                 else None
             ),
+        )
+        project_instruction = (
+            self._project_instruction_resolver(session_id)
+            if self._project_instruction_resolver is not None
+            else None
         )
         # None 才表示"调用方没扫过"。用 tree is None 判断会把"确认为空"当成没扫，
         # 每个工具往返都重扫一遍，工作区在网络盘上时会反复拖慢 agent loop。
@@ -1771,8 +1798,10 @@ class ChatOrchestrator:
             instruction_inline_sources=instruction_inline_sources,
             connected_computers=(
                 self._connected_computers_resolver(session_id)
-                if self._connected_computers_resolver is not None else None
+                if self._connected_computers_resolver is not None
+                else None
             ),
+            project_instruction=project_instruction,
         )
         return prompt, injection_result
 

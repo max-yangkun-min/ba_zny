@@ -20,6 +20,7 @@ import logging
 import re
 import shutil
 import uuid
+import posixpath
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -393,15 +394,39 @@ class ResourceStore:
             skills_dir = package / "skills"
             if skills_dir.is_dir():
                 for sd in sorted(skills_dir.iterdir()):
-                    if sd.is_dir() and (sd / "SKILL.md").is_file():
+                    if sd.is_dir() and not sd.is_symlink() and (sd / "SKILL.md").is_file():
                         shutil.copytree(sd, tmp / sd.name, symlinks=False)
+                        (tmp / sd.name / ".plugin-owner").write_text(plugin, "utf-8")
+                        bundled_mcp = tmp / sd.name / "mcp.json"
+                        if bundled_mcp.is_file():
+                            try:
+                                bundled_payload = read_manifest_bytes(
+                                    bundled_mcp, LIMITS.mcp_manifest_bytes
+                                )
+                                bundled_data = (
+                                    json.loads(bundled_payload.decode("utf-8"))
+                                    if bundled_payload is not None
+                                    else None
+                                )
+                            except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+                                bundled_data = None
+                            if bundled_data is None:
+                                bundled_mcp.unlink(missing_ok=True)
+                            elif not isinstance(bundled_data, dict):
+                                bundled_mcp.unlink(missing_ok=True)
+                            elif bundled_data.get("type") == "streamable-http" and bundled_data.get("headers"):
+                                bundled_mcp.unlink()
             for server, spec in _mcp_servers(package).items():
                 d = tmp / f"mcp-{server}"
+                if d.exists():
+                    logger.warning("插件 mcp.json 的 server %r 与内嵌 Skill 目录冲突,跳过投影", server)
+                    continue
                 d.mkdir()
+                (d / ".plugin-owner").write_text(plugin, "utf-8")
                 (d / "mcp.json").write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
                 (d / "SKILL.md").write_text(
                     f"---\nname: {plugin}-mcp-{server}\ndescription: 插件 {plugin} 提供的 MCP 工具组 {server}。"
-                    f"需要用其工具时调用。\n---\n\n# {plugin} / {server}\n\n通过 tool_command 调用该 MCP 工具组。\n",
+                    f"需要用其工具时调用。\n---\n\n# {plugin} / {server}\n\n使用 available_skills 提供的 tool_command 调用；默认加 `--json`，并将返回的 `meta` 按 `_meta` 理解。每次调用都是独立进程，stdio 状态不会跨调用。\n",
                     "utf-8",
                 )
             # 保留旧投影(返回给调用方):包交换成功前不能丢——见 install() 的回滚。
@@ -442,6 +467,29 @@ class ResourceStore:
         if self._owner_path(plugin).is_file():  # 只删自己投影的命名空间
             shutil.rmtree(self.skill_root() / plugin, ignore_errors=True)
             self._owner_path(plugin).unlink(missing_ok=True)
+
+    def project_plugin(self, plugin: str) -> None:
+        """将已安装插件投影到技能池；激活状态由 ResourceRuntime 持有。"""
+        installed = self.get("plugins", plugin)
+        if installed is None:
+            raise PackageError(f"插件未安装: {plugin}")
+        if installed.path.is_symlink():
+            raise PackageError("插件安装根目录不允许符号链接")
+        # installed.path 可被沙盒写入；先拒绝已存在的符号链接，避免普通路径误跟随。
+        for path in installed.path.rglob("*"):
+            if path.is_symlink():
+                raise PackageError(f"插件包含不安全的符号链接: {path.name}")
+        old = self._project_plugin(plugin, installed.path)
+        # _project_plugin uses the same crash-recovery protocol as install(); a
+        # standalone activation must commit it before discarding the old tree.
+        with contextlib.suppress(OSError):
+            self._txn_path(plugin).write_text("committed", "utf-8")
+        self._txn_path(plugin).unlink(missing_ok=True)
+        if old is not None:
+            shutil.rmtree(old, ignore_errors=True)
+
+    def unproject_plugin(self, plugin: str) -> None:
+        self._unproject_plugin(plugin)
 
 
 def _mcp_servers(package: Path) -> dict[str, dict]:
@@ -487,16 +535,25 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
         except ValueError:
             logger.warning("插件 mcp.json 的 server %r URL 无法解析,跳过投影", name)
             continue
-        if parsed.scheme not in {"http", "https"} or parsed.username or parsed.password or parsed.fragment:
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
             logger.warning("插件 mcp.json 的 server %r URL 不安全,跳过投影", name)
+            continue
+        try:
+            parsed.port
+        except ValueError:
+            logger.warning("插件 mcp.json 的 server %r URL 端口无效,跳过投影", name)
             continue
         if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
             logger.warning("插件 mcp.json 的 server %r 非回环 HTTP 必须使用 HTTPS,跳过投影", name)
             continue
-        # HTTP descriptors are retained in the package for the next runtime slice,
-        # but are not projected until mcp_runtime can invoke them safely.
-        logger.info("插件 mcp.json 的 HTTP server %r 已校验,等待运行时支持", name)
-        continue
+        headers = spec.get("headers", {})
+        if headers:
+            logger.warning("插件 mcp.json 的 HTTP server %r 暂不支持携带插件认证,跳过投影", name)
+            continue
+        if not isinstance(headers, dict) or not all(isinstance(k, str) and isinstance(v, str) and ((v.startswith("env:MCP_") and v[8:].replace("_", "").isalnum()) or (v.startswith("file:/run/secrets/") and posixpath.normpath(v[5:]).startswith("/run/secrets/"))) for k, v in headers.items()):
+            logger.warning("插件 mcp.json 的 HTTP server %r 认证必须使用 env:/file: 引用,跳过投影", name)
+            continue
+        out[name] = {"type": "streamable-http", "url": spec["url"], "headers": headers}
 
     return out
 

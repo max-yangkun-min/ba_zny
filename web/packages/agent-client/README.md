@@ -171,6 +171,9 @@ const page = await client.sessions.getSessionTurnsPage(id) // 聊天首屏 recen
 await client.sessions.getSessionTurnsPage(id, { before: page.nextBefore! })
 ```
 
+会话插件可通过 `client.sessions.listSessionPlugins(id)` 查询，并用
+`client.sessions.setSessionPluginActivation(id, name, active)` 切换当前会话；返回项类型为公开的 `SessionPlugin`。
+
 ### 会话回放（演示 / 彩排）
 
 拿一个已经聊完的会话当素材，重现当时的回复和工具调用，**完全不调用模型**。

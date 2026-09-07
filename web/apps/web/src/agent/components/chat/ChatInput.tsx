@@ -17,6 +17,7 @@ import {
   Download,
   FlaskConical,
   Import,
+  ListPlus,
   Loader2,
   Mic,
   MicOff,
@@ -241,6 +242,13 @@ interface Props {
   initialDraftKey?: string
   /** 精简附加控件，但保留语音、上传、@ 和 / 输入能力。 */
   lite?: boolean
+  /**
+   * 宿主是否真的接住了「创建后台任务」这个动作。
+   *
+   * 不能拿"有没有 onCommand"当判据：EmbedView 也传 onCommand，但它只处理
+   * `resync`，其余一律丢掉——菜单项会显示出来，点了什么都不发生。
+   */
+  canCreateBoardTask?: boolean
 }
 
 export type FileComposerAttachment = {
@@ -1016,6 +1024,7 @@ export function ChatInput({
   initialDraft,
   initialDraftKey,
   lite = false,
+  canCreateBoardTask = false,
 }: Props) {
   const isBusy = isStreaming || isCompacting
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
@@ -1537,6 +1546,10 @@ export function ChatInput({
     onUpdate: ({ editor: editorInstance }) => {
       syncEditorState(editorInstance)
     },
+    // isEditorFocused 只用来驱动输入框聚焦态的边框/发光样式（见下方 JSX），
+    // Tiptap 默认不会帮你同步这个 state，得自己接 onFocus/onBlur。
+    onFocus: () => setIsEditorFocused(true),
+    onBlur: () => setIsEditorFocused(false),
     editorProps: {
       attributes: {
         "aria-label": resolvedInputLabel,
@@ -2204,6 +2217,10 @@ export function ChatInput({
   const hasUnsupportedImageAttachments =
     supportsImage === false && composerAttachments.some(isImageAttachment)
   const canQueueWhileStreaming = isStreaming && !isStopping && sendMode === "queue" && !!onAppend
+  // 输入框有没有"可发送的东西"，跟发不发得出去（连接/模型/上传状态）是两回事——
+  // 只用这个决定发送区显示麦克风还是发送按钮，isSendDisabled 那些原因不该让
+  // 已经打了字的用户又看回麦克风。
+  const hasComposerContent = Boolean(input.trim()) || hasValidAttachments || hasRenderedAttachments || hasPendingContexts
   const isSendDisabled =
     connectionStatus !== "connected" ||
     isCompacting ||
@@ -2220,12 +2237,12 @@ export function ChatInput({
       <div className={`px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
           <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-            <fieldset className="flex items-center gap-1 rounded-md border border-[hsl(var(--border))] p-0.5">
+            <fieldset className="flex items-center gap-0.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--sidebar-item-hover))] p-0.5">
               <legend className="sr-only">发送方式</legend>
               <button type="button" onClick={() => setSendMode("direct")} aria-pressed={sendMode === "direct"}
-                className={`rounded px-2 py-1 ${sendMode === "direct" ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]" : ""}`}>直接插入</button>
+                className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${sendMode === "direct" ? "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]" : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"}`}>直接插入</button>
               <button type="button" onClick={() => setSendMode("queue")} aria-pressed={sendMode === "queue"}
-                className={`rounded px-2 py-1 ${sendMode === "queue" ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]" : ""}`}>排队执行</button>
+                className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${sendMode === "queue" ? "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]" : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"}`}>排队执行</button>
             </fieldset>
           </div>
           {statusBarAddon ? (
@@ -2278,13 +2295,15 @@ export function ChatInput({
               className={`overflow-visible rounded-[22px] border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
                 isRecording
                   ? "border-[hsl(var(--swf-success))]!"
-                  : dragging || isEditorFocused
-                    ? isPlanning
+                  : isPlanning
+                    ? dragging || isEditorFocused
                       ? "border-[hsl(var(--swf-warning)/0.6)]"
-                      : "border-[hsl(var(--ring)/0.6)]"
-                    : isPlanning
-                      ? "border-[hsl(var(--swf-warning)/0.3)]"
-                      : "border-[hsl(var(--border))]"
+                      : "border-[hsl(var(--swf-warning)/0.3)]"
+                    // 全站阴影只给浮层，这里是唯一例外——常驻一圈浅蓝软光，聚焦/拖拽时
+                    // 更明显，见 DESIGN.md 判据二。只用在这一个容器，不要照抄到别处。
+                    : dragging || isEditorFocused
+                      ? "border-[hsl(213_94%_60%/0.55)] shadow-[0_0_0_3px_hsl(213_94%_60%/0.16),0_8px_24px_-6px_hsl(213_94%_60%/0.3)]"
+                      : "border-[hsl(213_94%_60%/0.28)] shadow-[0_0_0_2px_hsl(213_94%_60%/0.08),0_4px_14px_-6px_hsl(213_94%_60%/0.16)]"
               }`}
             >
             {dragging && (
@@ -2468,6 +2487,19 @@ export function ChatInput({
                       <FolderUp size={14} />
                       上传文件夹
                     </button>
+                    {onCommand && canCreateBoardTask && !lite ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionMenuOpen(false)
+                          void onCommand("create_board_task")
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                      >
+                        <ListPlus size={14} />
+                        创建后台任务
+                      </button>
+                    ) : null}
                     {onDoubleEscape ? (
                       <button
                         type="button"
@@ -2635,32 +2667,36 @@ export function ChatInput({
                 ) : null}
               </div>
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
-                  aria-label={
-                    !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
-                  }
-                  title={
-                    !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"
-                  }
-                  className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
-                    !asrEnabled
-                      ? "h-9 w-9 text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--muted-foreground))]"
-                      : isRecording
-                        ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                        : "h-9 w-9 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                  }`}
-                >
-                  {!asrEnabled ? (
-                    <MicOff size={20} />
-                  ) : isRecording ? (
-                    <VoiceWaveform level={voiceLevel} size={20} />
-                  ) : (
-                    <Mic size={20} />
-                  )}
-                </button>
                 {slotBeforeSend}
+                {/* 没在流式/整理/录音时，输入框空着就是麦克风、有内容就是发送——
+                    跟麦克风合并成一个槽位，不常驻两个按钮并排。 */}
+                {!isStreaming && !isCompacting && (isRecording || !hasComposerContent) ? (
+                  <button
+                    type="button"
+                    onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
+                    aria-label={
+                      !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
+                    }
+                    title={
+                      !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"
+                    }
+                    className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
+                      !asrEnabled
+                        ? "h-10 w-10 bg-[hsl(213_94%_60%/0.08)] text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(213_94%_60%/0.14)] hover:text-[hsl(var(--muted-foreground))]"
+                        : isRecording
+                          ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                          : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
+                    }`}
+                  >
+                    {!asrEnabled ? (
+                      <MicOff size={20} />
+                    ) : isRecording ? (
+                      <VoiceWaveform level={voiceLevel} size={20} />
+                    ) : (
+                      <Mic size={20} />
+                    )}
+                  </button>
+                ) : null}
                 {isStreaming ? (
                   <>
                     {canQueueWhileStreaming ? (
@@ -2670,7 +2706,7 @@ export function ChatInput({
                         disabled={isSendDisabled || isRecording}
                         aria-label="加入排队"
                         title="加入排队"
-                        className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-25"
+                        className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(213_94%_55%)] text-white disabled:opacity-25"
                       >
                         {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                       </button>
@@ -2700,11 +2736,11 @@ export function ChatInput({
                   >
                     <Loader2 size={16} className="animate-spin" />
                   </button>
-                ) : (
+                ) : !isRecording && hasComposerContent ? (
                   <button
                     type="button"
                     onClick={handleSubmit}
-                    disabled={isSendDisabled || isRecording}
+                    disabled={isSendDisabled}
                     aria-label="发送消息"
                     title={
                       isModelLoading
@@ -2713,11 +2749,11 @@ export function ChatInput({
                           ? modelAvailabilityMessage
                           : "发送消息"
                     }
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-25"
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(213_94%_55%)] text-white transition-colors duration-[120ms] ease-out hover:bg-[hsl(213_94%_48%)] disabled:opacity-25"
                   >
                     {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                   </button>
-                )}
+                ) : null}
               </div>
             </div>
             </div>

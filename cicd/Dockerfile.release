@@ -295,6 +295,7 @@ COPY --chmod=755 docker/runtime/healthcheck.sh /app/docker/runtime/healthcheck.s
 COPY docker/runtime/nginx.conf.template /app/docker/runtime/nginx.conf.template
 COPY docker/runtime/blade-agent-proxy.conf /etc/nginx/blade-agent-proxy.conf
 COPY docker/runtime/blade-agent-go-routes.conf /etc/nginx/blade-agent-go-routes.conf
+COPY docker/runtime/blade-agent-go-route-maps.conf /etc/nginx/blade-agent-go-route-maps.conf
 
 RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 

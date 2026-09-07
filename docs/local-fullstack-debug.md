@@ -7,7 +7,7 @@
 - Docker（OrbStack 或 Docker Desktop）
 - Python >= 3.12 + UV
 - Node.js >= 20 + pnpm
-- Go >= 1.22（编译 CLI）
+- Go >= 1.23（启动脚本会编译 CLI 并启动 Go 网关）
 
 ## 服务启动顺序
 
@@ -15,7 +15,7 @@
 1. Docker 引擎 (OrbStack)
 2. blade-os (Docker, port 80)
 3. skill-registry (Docker, port 8010)
-4. blade-agent 后端 (uvicorn, port 8020)
+4. blade-agent 后端（Go 网关 :8020，Python 兜底 :18020）
 5. blade-agent 前端 (Vite, port 5927)   ← 可选，有热更新
 ```
 
@@ -55,7 +55,7 @@ BLADE_SERVICE_HUB_URL=http://127.0.0.1:8010
 uv sync
 
 # 启动后端（禁止使用 --reload）
-uv run uvicorn blade_agent.server.app:create_app --factory --host 0.0.0.0 --port 8020
+./start_server.sh
 
 # 启动前端（可选，有热更新）
 cd web && pnpm install && pnpm dev
@@ -67,12 +67,14 @@ cd web && pnpm install && pnpm dev
 
 ### 1. 杀进程误杀 OrbStack
 
+测试结束时优先在运行 `./start_server.sh` 的终端按 `Ctrl-C`，让脚本同时停止 Go 网关和 Python 兜底。
+
 **不要**用 `kill $(lsof -nP -tiTCP:8020 -sTCP:LISTEN)` 杀后端——OrbStack 的端口转发进程也以 LISTEN 状态出现，盲杀会导致 Docker 引擎挂掉。
 
 正确做法：
 ```bash
 lsof -nP -iTCP:8020 -sTCP:LISTEN   # 先看清进程名
-kill <只杀 python/uvicorn 的 PID>
+kill <只杀 start_server.sh/Go 网关的 PID，或直接终止启动脚本>
 ```
 
 ### 2. API Key 未自动创建

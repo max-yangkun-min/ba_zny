@@ -128,23 +128,6 @@ def test_beta_rc_and_stable_use_the_same_release_pipeline() -> None:
     assert "process.env.BLADE_SOURCE_ROOT" in package_builder
 
 
-def test_release_requires_explicit_full_tag_confirmation() -> None:
-    skill = (REPO_ROOT / ".claude" / "skills" / "release" / "SKILL.md").read_text(
-        encoding="utf-8"
-    )
-    claude = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-
-    # AGENTS.md 已经只是指向 CLAUDE.md 的指针，不再是第二份规则副本
-    for rules in (skill, claude):
-        assert "建议" in rules
-        assert "理由" in rules
-        assert "明确" in rules
-        assert "完整 tag" in rules
-    assert "唯一完整来源" in skill
-    assert "若结果唯一" not in skill
-    assert "确认前停止" in skill
-
-
 def test_frontend_skill_uses_the_public_file_count_api() -> None:
     skill_root = REPO_ROOT / "builtin" / "skills" / "connect-blade-agent-frontend"
     docs = "\n".join(

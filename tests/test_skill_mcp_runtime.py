@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from blade_agent.host.skills.mcp_runtime import (
     build_mcp_runtime,
     mcp_alias,
@@ -134,6 +136,32 @@ def test_native_mcp2cli_command_is_directly_invokable(tmp_path: Path) -> None:
     assert command.startswith("mcp2cli --mcp-stdio ")
     assert "/workspace/.agents/skills/demo/server.py" in command
     assert "--env STATE=/workspace/state" in command
+
+def test_streamable_http_runtime_uses_transport_and_secret_references(tmp_path: Path) -> None:
+    skill_dir = _write_skill(tmp_path)
+    (skill_dir / "mcp.json").write_text(json.dumps({"type":"streamable-http","url":"https://mcp.example/mcp","headers":{"Authorization":"env:MCP_TOKEN","X-Key":"file:/run/secrets/key"}}), encoding="utf-8")
+    runtime = build_mcp_runtime(session_id="s1", skill_id="org/demo", workspace=tmp_path, skill_dir=skill_dir)
+    assert runtime is not None and runtime["type"] == "mcp_streamable_http"
+    command = native_mcp2cli_command(skill_dir / "mcp.json", skill_dir="/unused", session_dir="/unused")
+    assert "--transport streamable" in command and "Authorization:env:MCP_TOKEN" in command
+
+def test_streamable_http_rejects_plaintext_headers(tmp_path: Path) -> None:
+    skill_dir = _write_skill(tmp_path)
+    (skill_dir / "mcp.json").write_text(json.dumps({"type":"streamable-http","url":"https://mcp.example/mcp","headers":{"Authorization":"Bearer secret"}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="env:|file:"):
+        build_mcp_runtime(session_id="s1", skill_id="org/demo", workspace=tmp_path, skill_dir=skill_dir)
+
+
+def test_streamable_http_rejects_url_credentials(tmp_path: Path) -> None:
+    skill_dir = _write_skill(tmp_path)
+    (skill_dir / "mcp.json").write_text(
+        json.dumps({"type": "streamable-http", "url": "https://user:secret@example/mcp"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="non-empty string"):
+        build_mcp_runtime(session_id="s1", skill_id="org/demo", workspace=tmp_path, skill_dir=skill_dir)
+    with pytest.raises(ValueError, match="non-empty string"):
+        native_mcp2cli_command(skill_dir / "mcp.json", skill_dir="/unused", session_dir="/unused")
 
 
 def test_mcp_alias_is_stable_and_valid() -> None:
