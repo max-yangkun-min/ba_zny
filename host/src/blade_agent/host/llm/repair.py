@@ -118,20 +118,25 @@ def repair_messages(
     """Repair the history into a sendable request, reporting every change."""
     repairs: list[Repair] = []
     repaired = _repair_once(messages, compat, repairs)
+    empty_stage = "input" if not messages else "first_repair" if not repaired else None
 
     if validate_invariants(repaired, compat):
         # 不该走到这里。宁可丢一轮，也要保证下一轮发得出去。
         truncated, truncate_repairs = _truncate_to_safe_boundary(repaired)
         repairs.extend(truncate_repairs)
         repaired = _repair_once(truncated, compat, repairs)
+        if not repaired and empty_stage is None:
+            empty_stage = "safe_boundary"
 
     remaining = validate_invariants(repaired, compat)
     if remaining:
-        source_entry_ids = _source_entry_ids(*repaired)
+        source_entry_ids = _source_entry_ids(*messages)
+        has_user = any(message.get("role") == "user" for message in repaired)
+        outcome = "保留最后一条用户消息" if has_user else "无用户消息，合成“请继续。”"
         repaired = _last_resort(repaired)
         last_resort_repair = Repair(
             "last_resort",
-            f"仅保留最后一条用户消息（残留问题：{remaining[0]}）",
+            f"{outcome}（首次空列表阶段：{empty_stage or 'not_empty'}；残留问题：{remaining[0]}）",
             source_entry_ids=source_entry_ids,
         )
         repairs.append(last_resort_repair)

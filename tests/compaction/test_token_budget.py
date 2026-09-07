@@ -445,3 +445,33 @@ def test_compaction_config_validation_and_saved_ratio() -> None:
         CompactionConfig(context_window=0)
     result = CompactionConfig(ratio=0.5, context_window=80_000)
     assert result.trigger_threshold == 40_000
+
+
+def test_empty_usage_delta_does_not_prepare_a_synthetic_request(caplog) -> None:
+    from copy import deepcopy
+
+    from blade_agent.host.llm.compat import DEFAULT_COMPAT
+    from blade_agent.host.llm.messages import prepare_messages_for_request
+
+    tokenizer = RecordingTokenizer()
+    prepared_inputs = []
+
+    def prepare(messages):
+        prepared_inputs.append(messages)
+        return prepare_messages_for_request(messages, DEFAULT_COMPAT)
+
+    counter = TokenizerMessageTokenCounter(
+        tokenizer=tokenizer,
+        fallback=RoughMessageTokenCounter(),
+        prepare_messages=prepare,
+    )
+    messages = [{"role": "assistant", "content": "done", "_usage": {"prompt_tokens": 321}}]
+    entries = [{"kind": "message", "message": messages[0]}]
+    original = deepcopy(messages)
+
+    assert estimate_tokens(messages, history_entries=entries, token_counter=counter) == 321
+    assert counter.count_messages([]).tokens == 0
+    assert prepared_inputs == []
+    assert tokenizer.messages is None
+    assert messages == original
+    assert not caplog.records

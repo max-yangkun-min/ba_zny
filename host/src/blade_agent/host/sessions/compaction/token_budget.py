@@ -79,6 +79,10 @@ class TokenizerMessageTokenCounter:
         self._count_tool_call_reasoning = count_tool_call_reasoning
 
     def count_messages(self, messages: list[dict[str, Any]]) -> TokenCountResult:
+        # An empty usage delta is not a request: do not synthesize a user message
+        # or count a generation prompt that is already included in the baseline.
+        if not messages:
+            return TokenCountResult(tokens=0, method="exact", model=self._model)
         try:
             prepared_messages = (
                 self._prepare_messages(messages)

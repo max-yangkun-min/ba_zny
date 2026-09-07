@@ -705,7 +705,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         compat = resolution.compat
         repairs: list[Repair] = []
         request_decision_trace = _internal_decision_trace(messages)
-        prepared_messages = prepare_messages_for_request(messages, compat, repairs)
+        prepared_messages = prepare_messages_for_request(messages, compat, repairs, for_send=True)
         reasoning = _reasoning_decision(profile, compat)
         kwargs, request_options = _build_request_kwargs(
             profile,

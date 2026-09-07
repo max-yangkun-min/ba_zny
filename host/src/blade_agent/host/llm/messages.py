@@ -106,6 +106,8 @@ def prepare_messages_for_request(
     messages: list[dict[str, Any]],
     compat: OpenAICompat,
     repairs: list[Repair] | None = None,
+    *,
+    for_send: bool = False,
 ) -> list[dict[str, Any]]:
     prepared = [dict(message) for message in messages]
 
@@ -225,8 +227,10 @@ def prepare_messages_for_request(
     if applied:
         if repairs is not None:
             repairs.extend(applied)
-        logger.warning(
-            "repaired conversation history before sending: %s",
+        log = logger.warning if for_send else logger.debug
+        log(
+            "normalized request copy (%s): %s",
+            "send" if for_send else "preview",
             ", ".join(f"{item.kind}({item.detail})" for item in applied[:5]),
         )
     if not compat.supports_image_input:

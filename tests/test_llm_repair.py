@@ -367,3 +367,41 @@ def test_repair_is_idempotent(seed: int) -> None:
 
     assert twice == once
     assert second_repairs == []
+
+
+@pytest.mark.parametrize(
+    ("messages", "stage", "source_ids"),
+    [
+        ([], "input", ()),
+        (
+            [{"role": "invalid", "content": "private", "_entry_id": "entry-1"}],
+            "first_repair",
+            ("entry-1",),
+        ),
+    ],
+)
+def test_last_resort_reports_synthetic_user_and_first_empty_stage(messages, stage, source_ids):
+    from copy import deepcopy
+
+    original = deepcopy(messages)
+    repaired, repairs = repair_messages(messages)
+    fallback = repairs[-1]
+    assert fallback.kind == "last_resort"
+    assert f"首次空列表阶段：{stage}" in fallback.detail
+    assert "合成“请继续。”" in fallback.detail
+    assert fallback.source_entry_ids == source_ids
+    assert repaired == [{"role": "user", "content": "请继续。"}]
+    assert messages == original
+
+
+def test_preview_repair_does_not_report_a_sent_request(caplog):
+    from blade_agent.host.llm.compat import DEFAULT_COMPAT
+
+    with caplog.at_level(logging.WARNING):
+        preview = prepare_messages_for_request([], DEFAULT_COMPAT)
+    assert not caplog.records
+    with caplog.at_level(logging.WARNING):
+        sent = prepare_messages_for_request([], DEFAULT_COMPAT, for_send=True)
+    assert sent == preview
+    assert "normalized request copy (send)" in caplog.text
+    assert "合成“请继续。”" in caplog.text
