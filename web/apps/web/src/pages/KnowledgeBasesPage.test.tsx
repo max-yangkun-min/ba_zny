@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { KnowledgeBase } from "@/agent/schemas/knowledge-base"
 
@@ -13,11 +14,19 @@ vi.mock("@/agent/hooks/use-registry", () => ({
   useKnowledgeBases: () => ({ ...hookState, refetch: vi.fn() }),
 }))
 vi.mock("wouter", () => ({ useLocation: () => ["/knowledge", navigateMock] }))
+vi.mock("@/agent/api/registry", () => ({
+  knowledgeApi: { list: vi.fn(), listMarket: vi.fn(async () => []), install: vi.fn() },
+}))
 
 import { KnowledgeBasesContent } from "./KnowledgeBasesPage"
 
 function renderContent() {
-  return renderToStaticMarkup(<KnowledgeBasesContent />)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <KnowledgeBasesContent />
+    </QueryClientProvider>,
+  )
 }
 
 beforeEach(() => {

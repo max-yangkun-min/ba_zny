@@ -109,6 +109,10 @@ const KnowledgeBasesPage = lazyNamed(
   () => import("./pages/KnowledgeBasesPage"),
   "KnowledgeBasesPage",
 )
+const KnowledgeBaseDetailPage = lazyNamed(
+  () => import("./pages/KnowledgeBaseDetailPage"),
+  "KnowledgeBaseDetailPage",
+)
 const SkillsCatalogPage = lazyNamed(
   () => import("./pages/SkillsCatalogPage"),
   "SkillsCatalogPage",
@@ -301,6 +305,7 @@ function MainApp() {
       <Route path="/solutions" component={SolutionsPage} />
       <Route path="/scheduled" component={ScheduledTasksPage} />
       <Route path="/knowledge" component={KnowledgeBasesPage} />
+      <Route path="/knowledge/:id" component={KnowledgeBaseDetailPage} />
       <Route path="/skills" component={SkillsCatalogPage} />
       <Route path="/app-market" component={AppsMarketPage} />
       <Route path="/debug/:sessionId" component={DebugLogPage} />

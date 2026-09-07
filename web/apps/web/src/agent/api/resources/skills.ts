@@ -53,6 +53,24 @@ export class SkillsResource {
     return this.client.jsonFromInit("/api/skills/installed", init)
   }
 
+  /** 技能商店可见技能（含未安装，条目带 is_installed）+ 商店总数，导航「技能」页用。
+   * ok=false 表示商店没拿到结果（凭证缺失/上游失败），要展示错误态而不是空商店。 */
+  listStoreSkills(
+    init?: RequestInit,
+  ): Promise<{ skills: InstalledRegistrySkill[]; total: number; ok: boolean }> {
+    return this.client.jsonFromInit("/api/skill-store/catalog", init)
+  }
+
+  /** 用户级安装（hub star），技能页"安装并使用"用，不依赖会话。 */
+  installStoreSkill(skillId: string, init?: RequestInit): Promise<{ ok: boolean }> {
+    return this.client.jsonFromInit("/api/skill-store/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skill: skillId }),
+      ...init,
+    })
+  }
+
   /** 会话已安装的工作流(本地资源仓,不等 Hub);供 / 菜单。 */
   listSessionWorkflows(sessionId: string, init?: RequestInit): Promise<{ workflows: WorkflowSummary[] }> {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/workflows`, init)

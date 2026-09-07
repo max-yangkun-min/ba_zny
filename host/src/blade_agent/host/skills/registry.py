@@ -523,6 +523,47 @@ class SkillRegistry:
             )
             return []
 
+    def list_store_skills(
+        self, token: str | None, *, limit: int = 1000
+    ) -> dict[str, object]:
+        """列出远程 registry 技能商店的可见技能（透传 ``/api/skills``）。
+
+        条目自带当前用户维度的 ``is_installed``——导航「技能」页用它区分
+        已安装/未安装。同时透传 ``total``，前端据此发现"商店比一页多"并
+        提示截断，而不是静默丢掉第 limit+1 条起的技能（可能含已安装的）。
+        未配置 registry / 缺少 token / 远程拒绝时返回空结果。
+        """
+        # ok=False 表示"没拿到结果"（未配置/无凭证/请求失败），前端据此展示
+        # 可重试的错误态；不能让商店接口单独挂掉伪装成"空商店"。
+        failed: dict[str, object] = {"skills": [], "total": 0, "ok": False}
+        if not registry_enabled(self._registry_url) or not token:
+            return failed
+        try:
+            response = httpx.get(
+                f"{self._registry_url}/api/skills",
+                params={"limit": str(limit)},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+                verify=get_ssl_verify(),
+            )
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                return failed
+            skills = data.get("skills")
+            if not isinstance(skills, list):
+                return failed
+            items = [item for item in skills if isinstance(item, dict)]
+            total = data.get("total")
+            return {
+                "skills": items,
+                "total": total if isinstance(total, int) and total >= 0 else len(items),
+                "ok": True,
+            }
+        except Exception as exc:
+            logger.warning("list_store_skills failed: %s %s", type(exc).__name__, exc)
+            return failed
+
     def list_remote_scenario_resources(
         self,
         token: str | None,
@@ -736,7 +777,10 @@ class SkillRegistry:
             if not skill_id or skill_id in seen:
                 continue
             seen.add(skill_id)
-            installed = bool(item.get("is_installed") or item.get("preinstalled"))
+            # 以安装（star）为准。preinstalled 只是"平台预置精选"标记，预置
+            # 技能可被卸载；卸载后 use 链路 installed_only=True 只能拿到占位
+            # SKILL.md，必须重装——把 preinstalled 并进来会让智能体跳过安装。
+            installed = bool(item.get("is_installed"))
             raw_score = item.get("score", 0.0)
             score = float(raw_score) if isinstance(raw_score, int | float) else 0.0
             results.append(

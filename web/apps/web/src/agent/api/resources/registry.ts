@@ -1,6 +1,6 @@
 import type { AgentResource } from "../../schemas/studio/agent"
 import type { DatabaseResource } from "../../schemas/studio/database"
-import type { KnowledgeBase } from "../../schemas/knowledge-base"
+import type { KnowledgeBase, KnowledgeBaseDocument } from "../../schemas/knowledge-base"
 import type { ToolResource } from "../../schemas/studio/tool"
 import type { BladeClient } from "@blade-hq/agent-client"
 
@@ -53,9 +53,17 @@ export type ResourceApi<T extends Record<string, unknown>> = {
 // bh 现在直接返回数组；契约文档写的是 {items}。两种都收，免得联调时因包装差异整个 @ 菜单静默为空。
 type KnowledgeBaseListResponse = KnowledgeBase[] | { items?: KnowledgeBase[] }
 
-/** 知识库不走 resources 表，只读 blade_hub `/api/kb`；ba 侧没有增删改。 */
+/** 知识库走 blade_hub `/api/kb`。list=自己的+已安装（@ 联想同口径），
+ * listMarket=市场上架的库，install=安装（收藏）市场库。 */
 export type KnowledgeBaseApi = {
   list(init?: RequestInit): Promise<KnowledgeBase[]>
+  listMarket(init?: RequestInit): Promise<KnowledgeBase[]>
+  install(id: number, init?: RequestInit): Promise<void>
+  get(id: number, init?: RequestInit): Promise<KnowledgeBase>
+  listDocuments(id: number, init?: RequestInit): Promise<KnowledgeBaseDocument[]>
+  upload(id: number, files: File[]): Promise<KnowledgeBaseDocument[]>
+  refreshDocument(id: number, docId: number): Promise<unknown>
+  deleteDocument(id: number, docId: number): Promise<void>
 }
 
 export type SkillOrgOption = {
@@ -79,15 +87,54 @@ export class RegistryResource {
   constructor(private client: BladeClient) {
     this.databaseApi = this.createResourceApi<DatabaseResource>("datasource")
     this.toolApi = this.createResourceApi<ToolResource>("tool")
+    const parseKbList = (response: KnowledgeBaseListResponse) =>
+      (Array.isArray(response) ? response : (response?.items ?? [])).filter(
+        (item) => typeof item?.id === "number",
+      )
     this.knowledgeApi = {
       list: (init?: RequestInit) =>
         this.client
           .jsonFromInit<KnowledgeBaseListResponse>(`${REGISTRY_PREFIX}/kb`, init)
-          .then((response) =>
-            (Array.isArray(response) ? response : (response?.items ?? [])).filter(
-              (item) => typeof item?.id === "number",
-            ),
-          ),
+          .then(parseKbList),
+      listMarket: (init?: RequestInit) =>
+        this.client
+          .jsonFromInit<KnowledgeBaseListResponse>(`${REGISTRY_PREFIX}/kb?scope=market`, init)
+          .then(parseKbList),
+      install: (id: number, init?: RequestInit) =>
+        this.client
+          .jsonFromInit<{ ok: boolean }>(`${REGISTRY_PREFIX}/kb/${id}/install`, {
+            method: "POST",
+            ...init,
+          })
+          .then(() => undefined),
+      get: (id: number, init?: RequestInit) =>
+        this.client.jsonFromInit<KnowledgeBase>(`${REGISTRY_PREFIX}/kb/${id}`, init),
+      listDocuments: (id: number, init?: RequestInit) =>
+        this.client.jsonFromInit<KnowledgeBaseDocument[]>(
+          `${REGISTRY_PREFIX}/kb/${id}/documents`,
+          init,
+        ),
+      upload: (id: number, files: File[]) => {
+        const form = new FormData()
+        for (const file of files) form.append("files", file)
+        return this.client.jsonFromInit<KnowledgeBaseDocument[]>(
+          `${REGISTRY_PREFIX}/kb/${id}/upload`,
+          { method: "POST", body: form },
+        )
+      },
+      refreshDocument: (id: number, docId: number) =>
+        // 上游可能返回 202/204，正文不保证是 JSON——只关心成功信号。
+        this.client
+          .textFromInit(`${REGISTRY_PREFIX}/kb/${id}/documents/${docId}/refresh`, {
+            method: "POST",
+          })
+          .then(() => undefined),
+      deleteDocument: (id: number, docId: number) =>
+        this.client
+          .jsonFromInit<{ ok: boolean }>(`${REGISTRY_PREFIX}/kb/${id}/documents/${docId}`, {
+            method: "DELETE",
+          })
+          .then(() => undefined),
     }
     this.agentApi = this.createResourceApi<AgentResource>("agent")
   }

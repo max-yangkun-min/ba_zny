@@ -55,7 +55,8 @@ export const NAV_TABS: NavTabDef[] = [
     defaultIcon: Sparkles,
     href: "/skills",
     matchPaths: ["/skills"],
-    description: "团队沉淀的工作方法目录，点一个直接在对话中使用",
+    description: "能力中心的技能目录（含未安装），点一个直接在对话中使用",
+    requires: "hub",
   },
   {
     id: "knowledge",

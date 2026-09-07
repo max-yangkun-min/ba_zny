@@ -843,12 +843,16 @@ async def test_runtime_keeps_failed_marker_fail_closed_after_bounded_retry(
     await runtime.start()
     try:
         await runtime.request_async("s1", files=True)
-        # Let the one-shot retry finish, without waiting on a fixed wall-clock
-        # sleep in the test.
-        for _ in range(20):
+        # Let the one-shot retry finish. The retry hops through
+        # ``asyncio.to_thread``: a fixed number of zero-second yields does not
+        # advance real time, and on a loaded CI worker the executor thread may
+        # not get scheduled within a handful of yields. Poll with a bounded
+        # real-time budget instead (repo rule: 有上限的条件轮询).
+        deadline = asyncio.get_running_loop().time() + 5
+        while asyncio.get_running_loop().time() < deadline:
             if len(calls) >= 2 and not runtime._file_retry_tasks:
                 break
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.01)
         assert calls == ["s1", "s1"]
         assert runtime._failed_file_requests == {"s1"}
         assert runtime.indexing_for_user("alice") is True

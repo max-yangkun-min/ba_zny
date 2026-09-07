@@ -1,13 +1,19 @@
-import { BookOpen, Globe, Lock, MessageSquarePlus, Users } from "lucide-react"
+import { useMemo, useState } from "react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { BookOpen, Download, Globe, Loader2, Lock, MessageSquarePlus, Store, Users } from "lucide-react"
+import { toast } from "sonner"
 import { useLocation } from "wouter"
+import { knowledgeApi } from "@/agent/api/registry"
 import type { KnowledgeBase } from "@/agent/schemas/knowledge-base"
 import { useKnowledgeBases } from "@/agent/hooks/use-registry"
+import { cn } from "@/lib/utils"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
 
 /**
- * 知识库页：blade_hub 知识库列表的极简展示（经 /api-registry/kb 只读透传）。
- * 定位是"看到有哪些库、直接拿去问"，不做增删改——那些能力留在能力中心。
+ * 知识库页：对齐 bh 知识库的市场化形态——「我的库」（自己的+已安装，
+ * 与 @ 联想同口径）和「市场」（同事上架的库，点击即装）双 tab。
+ * 建库/上传/审核留在能力中心，这里只做"看见、装上、拿去问"。
  */
 export function KnowledgeBasesPage() {
   const {
@@ -55,17 +61,72 @@ function indexSummary(kb: KnowledgeBase): string {
   return `${total} 份文档`
 }
 
+type KbTab = "mine" | "market"
+
 export function KnowledgeBasesContent() {
   const [, navigate] = useLocation()
-  const { data, loading, error, refetch } = useKnowledgeBases()
+  const queryClient = useQueryClient()
+  const [tab, setTab] = useState<KbTab>("mine")
+  const mine = useKnowledgeBases()
+  const marketQuery = useQuery({
+    queryKey: ["registry", "kb-market"],
+    queryFn: ({ signal }) => knowledgeApi.listMarket({ signal }),
+    staleTime: 60_000,
+    enabled: tab === "market",
+  })
+  const installMutation = useMutation({
+    mutationFn: (id: number) => knowledgeApi.install(id),
+  })
+  const installKb = (kb: KnowledgeBase) => {
+    installMutation.mutate(kb.id, {
+      onSuccess: () => {
+        // 我的库列表和 @ 联想共用同一个 queryKey，一起刷新。
+        void queryClient.invalidateQueries({ queryKey: ["registry", "knowledge-bases"] })
+        void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+        navigate(`/chat?kb=${kb.id}`)
+      },
+      onError: () => toast.error(`「${kb.name}」安装失败，请稍后重试`),
+    })
+  }
+
+  const loading = tab === "mine" ? mine.loading : marketQuery.isPending
+  const errored = tab === "mine" ? Boolean(mine.error) : marketQuery.isError
+  const retry = () => (tab === "mine" ? void mine.refetch() : void marketQuery.refetch())
+  const items = useMemo(
+    () => (tab === "mine" ? mine.data : (marketQuery.data ?? [])),
+    [tab, mine.data, marketQuery.data],
+  )
 
   return (
     <div className="space-y-6">
       <div className="space-y-1.5">
         <h1 className="text-[22px] font-semibold text-[hsl(var(--foreground))]">知识库</h1>
         <p className="text-[13px] text-[hsl(var(--muted-foreground))]">
-          把文件夹变成可检索的知识库；点击一个库直接开始提问，或在对话中随时 @ 它
+          把文档建成可检索的知识库；市场里安装同事上架的库，点一个直接提问，或在对话中随时 @ 它
         </p>
+      </div>
+
+      <div className="flex w-fit items-center gap-1 self-start rounded-[10px] bg-[hsl(var(--muted))] p-1">
+        {(
+          [
+            { id: "mine", label: "我的库" },
+            { id: "market", label: "市场" },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setTab(item.id)}
+            className={cn(
+              "rounded-[8px] px-3.5 py-1.5 text-[13px] transition-colors",
+              tab === item.id
+                ? "bg-[hsl(var(--card))] font-medium text-[hsl(var(--foreground))] shadow-[var(--swf-shadow-raised)]"
+                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+            )}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
 
       {loading ? (
@@ -78,29 +139,53 @@ export function KnowledgeBasesContent() {
             />
           ))}
         </div>
-      ) : error ? (
+      ) : errored ? (
         <div className="space-y-2 text-sm text-[hsl(var(--muted-foreground))]">
           <p>知识库列表暂时无法读取</p>
           <button
             type="button"
-            onClick={() => void refetch()}
+            onClick={retry}
             className="rounded-md border border-[hsl(var(--border))] px-3 py-1 text-[hsl(var(--foreground))]"
           >
             重试
           </button>
         </div>
-      ) : data.length === 0 ? (
+      ) : items.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[hsl(var(--swf-border-strong))] px-6 py-14 text-center">
-          <BookOpen size={22} className="mx-auto text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-          <p className="mt-3 text-sm font-medium text-[hsl(var(--foreground))]">还没有可用的知识库</p>
+          {tab === "mine" ? (
+            <BookOpen size={22} className="mx-auto text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+          ) : (
+            <Store size={22} className="mx-auto text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+          )}
+          <p className="mt-3 text-sm font-medium text-[hsl(var(--foreground))]">
+            {tab === "mine" ? "还没有可用的知识库" : "市场里还没有上架的知识库"}
+          </p>
           <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">
-            在能力中心创建知识库并上传文档后，这里就能看到
+            {tab === "mine"
+              ? "在能力中心创建知识库并上传文档，或去市场安装同事上架的库"
+              : "同事在能力中心上架知识库后，这里就能看到"}
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {data.map((kb) => (
-            <KnowledgeBaseCard key={kb.id} kb={kb} onAsk={() => navigate(`/chat?kb=${kb.id}`)} />
+          {items.map((kb) => (
+            <KnowledgeBaseCard
+              key={kb.id}
+              kb={kb}
+              market={tab === "market"}
+              installing={installMutation.isPending && installMutation.variables === kb.id}
+              disabled={installMutation.isPending}
+              onOpen={() => {
+                if (tab === "market" && kb.installed !== true) {
+                  installKb(kb)
+                } else if (tab === "mine") {
+                  // 我的库进详情页（文档管理），提问按钮在详情页里。
+                  navigate(`/knowledge/${kb.id}`)
+                } else {
+                  navigate(`/chat?kb=${kb.id}`)
+                }
+              }}
+            />
           ))}
         </div>
       )}
@@ -108,15 +193,35 @@ export function KnowledgeBasesContent() {
   )
 }
 
-function KnowledgeBaseCard({ kb, onAsk }: { kb: KnowledgeBase; onAsk: () => void }) {
-  const visibility = kb.visibility ? VISIBILITY_LABELS[kb.visibility] : undefined
+function KnowledgeBaseCard({
+  kb,
+  market,
+  installing,
+  disabled,
+  onOpen,
+}: {
+  kb: KnowledgeBase
+  market: boolean
+  installing: boolean
+  disabled: boolean
+  onOpen: () => void
+}) {
+  const visibility = !market && kb.visibility ? VISIBILITY_LABELS[kb.visibility] : undefined
   const summary = indexSummary(kb)
+  const needInstall = market && kb.installed !== true
   return (
     <button
       type="button"
-      onClick={onAsk}
-      title={`在对话中提问「${kb.name}」`}
-      className="group flex flex-col gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-[18px] text-left transition-colors hover:border-[hsl(var(--swf-border-strong))] hover:bg-[hsl(var(--accent)/0.4)]"
+      onClick={onOpen}
+      disabled={disabled}
+      title={
+        needInstall
+          ? `安装「${kb.name}」并提问`
+          : market
+            ? `在对话中提问「${kb.name}」`
+            : `打开「${kb.name}」`
+      }
+      className="group flex flex-col gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-[18px] text-left transition-colors hover:border-[hsl(var(--swf-border-strong))] hover:bg-[hsl(var(--accent)/0.4)] disabled:opacity-60"
     >
       <div className="flex w-full items-center gap-2.5">
         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[hsl(var(--muted))]">
@@ -131,15 +236,37 @@ function KnowledgeBaseCard({ kb, onAsk }: { kb: KnowledgeBase; onAsk: () => void
             {visibility.label}
           </span>
         ) : null}
+        {market && kb.installed === true ? (
+          <span className="shrink-0 rounded-full bg-[hsl(var(--swf-success-soft))] px-2 py-0.5 text-[11px] text-[hsl(var(--swf-success))] ring-1 ring-[hsl(var(--swf-success)/0.3)]">
+            已安装
+          </span>
+        ) : null}
       </div>
       <p className="line-clamp-2 min-h-[2.5em] w-full text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">
         {kb.description?.trim() || "暂无描述"}
       </p>
       <div className="flex w-full items-center gap-2 text-[12px] text-[hsl(var(--swf-disabled-foreground))]">
-        <span>{summary}</span>
-        <span className="ml-auto flex items-center gap-1 text-[hsl(var(--muted-foreground))] transition-colors group-hover:text-[hsl(var(--foreground))]">
-          <MessageSquarePlus size={13} aria-hidden="true" />
-          去提问
+        <span className="truncate">
+          {market && kb.owner_name ? `${kb.owner_name} · ` : ""}
+          {summary}
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--muted-foreground))] transition-colors group-hover:text-[hsl(var(--foreground))]">
+          {installing ? (
+            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+          ) : needInstall ? (
+            <Download size={13} aria-hidden="true" />
+          ) : (
+            <MessageSquarePlus size={13} aria-hidden="true" />
+          )}
+          {installing
+            ? "安装中…"
+            : needInstall
+              ? "安装并提问"
+              : market
+                ? "去提问"
+                : kb.installed === true
+                  ? "查看与提问"
+                  : "管理与提问"}
         </span>
       </div>
     </button>

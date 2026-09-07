@@ -706,9 +706,11 @@ export function HomeInput({
       .run()
   }, [editor, kbParam, knowledgeBases, knowledgeBasesLoading, refetchKnowledgeBases])
 
-  // `?skill=<id>` 预填：技能页点"去使用"跳过来，开门就摆好「/技能名」药丸。
-  // 展示名和 local 从 URL 带过来（列表页已经有，再发请求反而拿不到远程技能的
-  // display_name）。药丸必须插在位置 0——发送时只认开头的技能药丸。
+  // `?skill=<id>` 预填：技能页点"去使用/安装并使用"跳过来，开门就摆好「/技能名」
+  // 药丸。展示名和 installed 从 URL 带过来（列表页已经有，再发请求反而拿不到
+  // 远程技能的 display_name）；技能页只有能力中心技能，local 恒为 false，
+  // 未安装的发送时会自动生成"先安装"指令。药丸必须插在位置 0——发送时只认
+  // 开头的技能药丸。
   // 同样必须放在「受控 value 同步」effect 之后，理由同上面 ?kb=。
   const skillParam = new URLSearchParams(search).get("skill")
   const skillPrefillStateRef = useRef<{ param: string; done: boolean } | null>(null)
@@ -730,8 +732,8 @@ export function HomeInput({
             skillId: skillParam,
             displayName: params.get("skill_name") || skillParam,
             description: "",
-            local: params.get("local") === "1",
-            installed: true,
+            local: false,
+            installed: params.get("installed") !== "0",
           },
         },
         { type: "text", text: " " },
