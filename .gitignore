@@ -18,6 +18,7 @@ Thumbs.db
 
 # === 本地数据 ===
 /workspace
+docker/nginx/app-localhost.conf
 tmp_e2e_debug*/
 web/workspace/
 web/pnpm-*.tgz

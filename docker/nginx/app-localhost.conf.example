@@ -5,11 +5,24 @@ events {
 }
 
 http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
     client_max_body_size 2g;
 
-    upstream blade_agent_backend {
+    upstream blade_agent_uvicorn {
         server host.docker.internal:8020;
     }
+
+    upstream blade_agent_go {
+        server host.docker.internal:8021;
+    }
+
+    # Go 网关的方法路由表：blade-agent-go-routes.conf 里的 proxy_pass 引用 $ba_* 变量，
+    # 定义在这份跟踪文件里。别在这里手抄一份——routes 由 `make -C ba` 生成，新增路由
+    # 会同时改 routes 和 maps，抄出来的那份不会跟着变，nginx 只会报 unknown variable。
+    include /etc/nginx/blade-agent-go-route-maps.conf;
+
+    map $scheme $blade_agent_forwarded_proto { default $scheme; }
 
     upstream blade_agent_web {
         server host.docker.internal:5927;
@@ -36,8 +49,12 @@ http {
         listen 80;
         server_name agent.ba.test;
 
-        location ^~ /api/ {
-            proxy_pass http://blade_agent_backend;
+        root /usr/share/nginx/html;
+
+        include /etc/nginx/blade-agent-go-routes.conf;
+
+        location /api/ {
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
@@ -50,7 +67,7 @@ http {
         }
 
         location ^~ /socket.io/ {
-            proxy_pass http://blade_agent_backend;
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
@@ -62,8 +79,22 @@ http {
             proxy_send_timeout 3600s;
         }
 
+        location = /frontend_config/settings.json {
+            alias /usr/share/nginx/frontend_config/settings.json;
+            default_type application/json;
+            add_header Cache-Control "no-store" always;
+        }
+
+        location ~ ^/(chat|p|project)(/|$) {
+            try_files /index.html =404;
+        }
+
         location / {
-            proxy_pass http://blade_agent_web;
+            try_files $uri @blade_agent_backend_fallback;
+        }
+
+        location @blade_agent_backend_fallback {
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
@@ -147,7 +178,7 @@ http {
         location = /api/auth/login {
             error_page 418 = @app_proxy_login;
             if ($arg_blade_login != "1") { return 418; }
-            proxy_pass http://blade_agent_backend;
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -156,7 +187,7 @@ http {
         }
 
         location = /api/auth/oauth/casdoor/callback {
-            proxy_pass http://blade_agent_backend;
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -165,7 +196,7 @@ http {
         }
 
         location = /api/auth/logout {
-            proxy_pass http://blade_agent_backend;
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -176,7 +207,7 @@ http {
         location @app_proxy_login {
             # named location 不能在 proxy_pass 中带 URI;先改写成完整 BA 路径。
             rewrite ^ /proxy/$session_id/$app_port/api/auth/login break;
-            proxy_pass http://blade_agent_backend;
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
@@ -187,7 +218,7 @@ http {
         }
 
         location / {
-            proxy_pass http://blade_agent_backend/proxy/$session_id/$app_port$request_uri;
+            proxy_pass http://blade_agent_uvicorn/proxy/$session_id/$app_port$request_uri;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
@@ -209,7 +240,7 @@ http {
         location = /api/auth/login {
             error_page 418 = @app_proxy_login;
             if ($arg_blade_login != "1") { return 418; }
-            proxy_pass http://blade_agent_backend;
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -218,7 +249,7 @@ http {
         }
 
         location = /api/auth/oauth/casdoor/callback {
-            proxy_pass http://blade_agent_backend;
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -227,7 +258,7 @@ http {
         }
 
         location = /api/auth/logout {
-            proxy_pass http://blade_agent_backend;
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
@@ -238,7 +269,7 @@ http {
         location @app_proxy_login {
             # named location 不能在 proxy_pass 中带 URI;先改写成完整 BA 路径。
             rewrite ^ /app-proxy/$app_label/api/auth/login break;
-            proxy_pass http://blade_agent_backend;
+            proxy_pass http://blade_agent_uvicorn;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
@@ -249,7 +280,7 @@ http {
         }
 
         location / {
-            proxy_pass http://blade_agent_backend/app-proxy/$app_label$request_uri;
+            proxy_pass http://blade_agent_uvicorn/app-proxy/$app_label$request_uri;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
