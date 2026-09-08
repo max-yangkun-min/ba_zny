@@ -49,7 +49,7 @@ class Hub:
         return package()
 
 
-def runtime_for(tmp_path: Path, index: SessionIndex, hub: Hub) -> ResourceRuntime:
+def runtime_for(tmp_path: Path, index: SessionIndex, hub: Hub, *, prepare_mcp=None, forget_mcp=None) -> ResourceRuntime:
     runtime = ResourceRuntime(
         runtime_state_dir=lambda sid: tmp_path / "runtime" / sid,
         runtime_state_display_path=lambda sid: tmp_path / "runtime" / sid,
@@ -62,6 +62,8 @@ def runtime_for(tmp_path: Path, index: SessionIndex, hub: Hub) -> ResourceRuntim
         plugin_selection=index.get_plugin_selection,
         select_plugin=index.set_plugin_selected,
         plugin_mutation=index.run_plugin_mutation,
+        prepare_mcp=prepare_mcp,
+        forget_mcp=forget_mcp,
     )
     runtime.sync._client_factory = lambda token: hub
     return runtime
@@ -111,6 +113,34 @@ def test_only_plugin_cache_is_session_scoped(tmp_path, index):
     assert first._cache_dir("plugins", "demo", "d1") != second._cache_dir("plugins", "demo", "d1")
     assert first._cache_dir("workflows", "flow", "d1") == second._cache_dir("workflows", "flow", "d1")
     assert first._cache_dir("hooks", "hook", "d1") == second._cache_dir("hooks", "hook", "d1")
+
+
+@pytest.mark.asyncio
+async def test_mcp_preparation_runs_after_activation_notification(tmp_path, index):
+    events: list[tuple[str, str, str]] = []
+
+    async def notified(session_id, kind, name, action, state):
+        events.append((kind, name, action))
+
+    async def prepare_mcp(session_id, name, package):
+        assert events == [("plugins", "demo", "activated")]
+        assert index.get_plugin_selection(session_id) == {"demo"}
+        assert package == runtime.store_for(session_id).dir("plugins", name)
+
+    runtime = runtime_for(tmp_path, index, Hub(), prepare_mcp=prepare_mcp)
+    runtime.sync._notify = notified
+    result = await runtime.set_plugin_active("s1", "demo", True)
+
+    assert result["active"] and result["status"] == "valid"
+
+
+def test_session_deletion_forgets_mcp_preparation_locks(tmp_path, index):
+    forgotten = []
+    runtime = runtime_for(tmp_path, index, Hub(), forget_mcp=forgotten.append)
+
+    runtime.forget_session("s1")
+
+    assert forgotten == ["s1"]
 
 
 @pytest.mark.asyncio

@@ -420,9 +420,16 @@ class Sandbox:
         paged = "".join(lines[start:end])
         return ReadResult(content=paged, checksum=_checksum(content), total_lines=len(lines))
 
-    async def read_bytes(self, path: str) -> bytes:
+    async def read_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
         norm = self._provider_read_path(path)
         reader = getattr(self._provider, "read_file_bytes", None)
+        if max_bytes is not None:
+            if max_bytes <= 0 or not callable(reader):
+                raise ValueError("运行环境不支持有界文件读取")
+            content = await reader(norm, max_bytes=max_bytes)
+            if len(content) > max_bytes:
+                raise ValueError("文件超过读取大小上限")
+            return content
         if callable(reader):
             return await reader(norm)
         content = await self._provider.read_file(norm)

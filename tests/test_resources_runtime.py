@@ -1178,18 +1178,6 @@ def test_plugin_manifest_normative_nonfatal_fields(tmp_path: Path, caplog):
         validate_plugin_manifest(tmp_path)
 
 
-def test_plugin_skips_blank_mcp_command_without_hiding_valid_server(store: ResourceStore):
-    files = dict(PLUGIN)
-    mcp = json.loads(files["mcp.json"])
-    mcp["mcpServers"]["blank"] = {"type": "stdio", "command": " \t"}
-    files["mcp.json"] = json.dumps(mcp)
-    package = store.cache_put("plugins", "demo", "blank-command", _zip(files))
-    store.install("plugins", "demo", "blank-command", package)
-    assert not (store.skill_root() / "demo" / "mcp-blank").exists()
-    from blade_agent.host.resources.store import _mcp_servers
-    assert set(_mcp_servers(store.dir("plugins", "demo"))) == {"time"}
-
-
 def test_extract_package_preserves_execute_bits_without_privileged_modes(tmp_path):
     raw = io.BytesIO()
     with zipfile.ZipFile(raw, "w") as archive:

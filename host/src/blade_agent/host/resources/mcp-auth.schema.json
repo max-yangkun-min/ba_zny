@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["mcpServers"],
+  "additionalProperties": false,
+  "properties": {
+    "mcpServers": {"type": "object", "additionalProperties": {"$ref": "#/$defs/server"}}
+  },
+  "$defs": {
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bearer_token_env_var": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "env_http_headers": {
+          "type": "object",
+          "additionalProperties": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
+        }
+      }
+    }
+  }
+}

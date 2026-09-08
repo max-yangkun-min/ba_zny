@@ -647,6 +647,13 @@ def create_app(
         daemon_store=get_daemon_store(),
         session_runtime_index=get_session_runtime_index(),
     )
+    from .routes._daemon_session_assets import prepare_plugin_on_daemon
+
+    _engine_for_daemon.plugin_mcp.set_prepare_package(
+        lambda sid, plugin, package: prepare_plugin_on_daemon(
+            _engine_for_daemon, sid, plugin, package
+        )
+    )
     # 运行中安装/使用技能后，把会话 skill_root 同步到绑定的 daemon
     if _engine_for_daemon.skill_use_service is not None:
         from .routes._daemon_session_assets import sync_session_skills_to_daemon

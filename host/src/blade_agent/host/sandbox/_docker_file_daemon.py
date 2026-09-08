@@ -108,12 +108,19 @@ class DockerFileDaemonMixin:
         path: str,
         *,
         container: docker.models.containers.Container | None = None,
+        max_bytes: int | None = None,
     ) -> bytes:
+        if max_bytes is not None and max_bytes <= 0:
+            raise ValueError("文件读取上限必须为正数")
         container = container or await self._ensure_container("default")
         daemon = await self._maybe_get_daemon_client(container=container)
         if daemon is not None:
             try:
-                return await daemon.read_file(path)
+                if max_bytes is None:
+                    return await daemon.read_file(path)
+                return await daemon.read_file(path, max_bytes=max_bytes)
+            except ValueError:
+                raise
             except Exception:
                 logger.debug(
                     "sandbox daemon read bytes failed for path=%s, fallback to get_archive",
@@ -122,18 +129,37 @@ class DockerFileDaemonMixin:
                 )
         try:
             bits, _stat = await _to_thread(container.get_archive, path)
-            data = b"".join(bits)
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
-                members = tar.getmembers()
-                if not members or not members[0].isfile():
-                    raise IsADirectoryError(path)
-                file_obj = tar.extractfile(members[0])
-                if file_obj is None:
-                    raise FileNotFoundError(path)
-                return file_obj.read()
-        except FileNotFoundError:
-            raise
-        except IsADirectoryError:
+
+            def read_archive() -> bytes:
+                chunks = []
+                total = 0
+                try:
+                    for chunk in bits:
+                        total += len(chunk)
+                        # Bound archive overhead too, including PAX metadata.
+                        if max_bytes is not None and total > max_bytes + 1024 * 1024:
+                            raise ValueError("文件超过读取大小上限")
+                        chunks.append(chunk)
+                finally:
+                    close = getattr(bits, "close", None)
+                    if callable(close):
+                        close()
+                with tarfile.open(fileobj=io.BytesIO(b"".join(chunks)), mode="r:*") as tar:
+                    members = tar.getmembers()
+                    if not members or not members[0].isfile():
+                        raise IsADirectoryError(path)
+                    if max_bytes is not None and members[0].size > max_bytes:
+                        raise ValueError("文件超过读取大小上限")
+                    file_obj = tar.extractfile(members[0])
+                    if file_obj is None:
+                        raise FileNotFoundError(path)
+                    content = file_obj.read() if max_bytes is None else file_obj.read(max_bytes + 1)
+                    if max_bytes is not None and len(content) > max_bytes:
+                        raise ValueError("文件超过读取大小上限")
+                    return content
+
+            return await _to_thread(read_archive)
+        except (FileNotFoundError, IsADirectoryError, ValueError):
             raise
         except Exception as exc:
             message = str(exc)

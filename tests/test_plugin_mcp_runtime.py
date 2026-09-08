@@ -1,0 +1,500 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from blade_agent.core.protocols.execution import ExecuteResult
+from blade_agent.host.resources.plugin_mcp_runtime import PluginMCPRuntime
+
+
+class Runtime:
+    def __init__(self, results):
+        self.results = iter(results)
+        self.commands = []
+        self.writes = {}
+
+    async def write_file_confined(self, path, content, *, root):
+        assert path.startswith(root + "/")
+        self.writes[path] = content
+
+    async def run_command(self, command, **kwargs):
+        import ast
+        import shlex
+
+        assert kwargs["timeout"] in {5, 75, 90}
+        if "import os; os.replace(" in command:
+            call = ast.parse(shlex.split(command)[2]).body[1].value
+            source, target = (ast.literal_eval(arg) for arg in call.args)
+            self.writes[target] = self.writes.pop(source)
+            return ExecuteResult("", 0)
+        if "unlink(missing_ok=True)" in command:
+            for statement in ast.parse(shlex.split(command)[2]).body[1:]:
+                path = ast.literal_eval(statement.value.func.value.args[0])
+                self.writes.pop(path, None)
+            return ExecuteResult("", 0)
+        self.commands.append(command)
+        result = next(self.results)
+        if isinstance(result, BaseException):
+            raise result
+        arguments = shlex.split(command)
+        self.writes[arguments[arguments.index("--output-file") + 1]] = result.output
+        return ExecuteResult("{}", result.exit_code, timed_out=result.timed_out)
+
+    async def read_file_bytes(self, path, *, max_bytes):
+        if path not in self.writes:
+            raise FileNotFoundError(path)
+        content = self.writes[path].encode("utf-8")
+        if len(content) > max_bytes:
+            raise ValueError("file too large")
+        return content
+
+
+def service(tmp_path, runtime):
+    return PluginMCPRuntime(
+        runtime_for=lambda sid: runtime,
+        runtime_root=lambda sid: f"/runtime/{sid}",
+        state_dir=lambda sid: tmp_path / "private" / sid,
+    )
+
+
+def package(tmp_path, servers):
+    path = tmp_path / "package"
+    path.mkdir(exist_ok=True)
+    (path / "mcp.json").write_text(json.dumps({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": servers,
+    }))
+    return path
+
+
+TOOLS = [{
+    "name": "get-customer", "toolName": "get_customer", "description": "Customer query",
+    "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True},
+    "meta": {"ui": {"resourceUri": "ui://customer", "visibility": ["app"]}},
+}]
+
+
+@pytest.mark.asyncio
+async def test_discovery_restores_source_and_full_metadata_without_execution(tmp_path):
+    runtime = Runtime([
+        ExecuteResult(json.dumps(TOOLS), 0),
+        ExecuteResult('{"content":[]}', 0),
+        ExecuteResult('{"contents":[]}', 0),
+    ])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+    states = await prepared.prepare_plugin("session", "plugin", source)
+    assert states[0]["tools"] == TOOLS
+    alias = states[0]["alias"]
+    assert "--list --json" in runtime.commands[0]
+    assert len(runtime.writes) == 1
+    restored = service(tmp_path, runtime)
+    assert restored.snapshot("session") == states
+    assert len(runtime.commands) == 1
+    # No selected-plugin lookup: a persisted historical card retains its source.
+    assert await restored.call_tool("session", alias, "get_customer", {"id": "a'$(bad)"}) == {"content": []}
+    assert "--call get_customer --stdin" in runtime.commands[-1]
+    assert await restored.read_resource("session", alias, "ui://customer") == {"contents": []}
+    assert "--read-resource ui://customer" in runtime.commands[-1]
+    with pytest.raises(ValueError, match="当前会话"):
+        await restored.call_tool("other", alias, "get_customer", {})
+    with pytest.raises(ValueError, match="不属于"):
+        await restored.call_tool("session", alias, "unlisted_tool", {})
+
+
+@pytest.mark.asyncio
+async def test_discovery_failure_isolated_and_retry_retains_descriptor(tmp_path):
+    runtime = Runtime([
+        RuntimeError("secret-do-not-copy"), ExecuteResult(json.dumps(TOOLS), 0),
+        ExecuteResult(json.dumps(TOOLS), 0), ExecuteResult(json.dumps(TOOLS), 0),
+    ])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {
+        "bad": {"type": "stdio", "command": "original"},
+        "good": {"type": "stdio", "command": "good"},
+    })
+    states = await prepared.prepare_plugin("session", "plugin", source)
+    by_name = {state["server"]: state for state in states}
+    assert by_name["bad"]["error"]
+    assert by_name["good"]["error"] is None
+    assert "secret-do-not-copy" not in json.dumps(states)
+    # Retrying discovery does not silently update a saved server's config.
+    source = package(tmp_path, {
+        "bad": {"type": "stdio", "command": "replacement"},
+        "good": {"type": "stdio", "command": "good"},
+    })
+    states = await prepared.prepare_plugin("session", "plugin", source)
+    by_name = {state["server"]: state for state in states}
+    assert by_name["bad"]["config"]["command"] == "original"
+    assert all(state["error"] is None for state in states)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_discovery_keeps_recoverable_state_and_propagates(tmp_path):
+    runtime = Runtime([asyncio.CancelledError(), ExecuteResult(json.dumps(TOOLS), 0)])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+    with pytest.raises(asyncio.CancelledError):
+        await prepared.prepare_plugin("session", "plugin", source)
+    state = next(state for state in prepared.snapshot("session") if state["server"] == "crm")
+    assert "取消" in state["error"]
+    assert state["config"]["command"] == "crm"
+    assert (await prepared.prepare_plugin("session", "plugin", source))[0]["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_blocked_state_save_records_cancelled_state_after_the_write_drains(tmp_path):
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+    cancelled_entered = threading.Event()
+    release_cancelled = threading.Event()
+    writes = 0
+
+    def mutation(session_id, operation):
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            entered.set()
+            assert release.wait(2)
+        elif writes == 2:
+            cancelled_entered.set()
+            assert release_cancelled.wait(2)
+        return operation()
+
+    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0)])
+    prepared = PluginMCPRuntime(
+        runtime_for=lambda sid: runtime,
+        runtime_root=lambda sid: f"/runtime/{sid}",
+        state_dir=lambda sid: tmp_path / "private" / sid,
+        mutation=mutation,
+    )
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+    task = asyncio.create_task(prepared.prepare_plugin("session", "plugin", source))
+    assert await asyncio.to_thread(entered.wait, 1)
+
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    release.set()
+    assert await asyncio.to_thread(cancelled_entered.wait, 1)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    release_cancelled.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    state = next(state for state in prepared.snapshot("session") if state["server"] == "crm")
+    assert state["status"] == "error"
+    assert "取消" in state["error"]
+
+
+def test_forget_session_releases_only_its_plugin_locks(tmp_path):
+    prepared = service(tmp_path, Runtime([]))
+    prepared._locks[("old", "one")] = asyncio.Lock()
+    prepared._locks[("old", "two")] = asyncio.Lock()
+    prepared._locks[("active", "one")] = asyncio.Lock()
+
+    prepared.forget_session("old")
+
+    assert set(prepared._locks) == {("active", "one")}
+
+
+@pytest.mark.asyncio
+async def test_daemon_package_publish_is_complete_and_preserves_user_files(tmp_path, monkeypatch):
+    import base64
+    import shlex
+    import shutil
+    from types import SimpleNamespace
+
+    from blade_agent.server import deps
+    from blade_agent.server.routes import _daemon_session_assets as assets
+    from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
+
+    home = tmp_path / "daemon"
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "run").write_bytes(b"#!/bin/sh\necho test\n")
+    (source / "run").chmod(0o6755)
+    (source / "data").write_bytes(b"\x00\xff")
+    (source / "empty").mkdir()
+    for index in range(497):
+        (source / (f"folder-{index}-" + "x" * 53)).mkdir()
+    target = home / ".blade/runtime/session/plugins/plugin"
+    target.mkdir(parents=True)
+    (target / "data").write_bytes(b"user modification")
+    runtime = ProjectRuntime(runtime_type="daemon", home_path=str(home), daemon_id="daemon")
+    binding = SimpleNamespace(runtime_type="daemon", daemon_id="daemon")
+    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda sid: binding))
+    monkeypatch.setattr(assets, "_daemon_runtime", lambda user, daemon: runtime)
+
+    async def rpc(runtime, method, params):
+        path = Path(params["path"])
+        if method == "write_file":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(base64.b64decode(params["content_base64"]))
+        elif method == "path_info":
+            return {"exists": path.exists()}
+        elif method == "remove_directory":
+            shutil.rmtree(path)
+        else:
+            pytest.fail(method)
+
+    async def run(command, *, timeout):
+        assert timeout == 75
+        assert len(command) < 1000  # The 500-entry descriptor must not be in argv.
+        # Execute only the platform-generated publish program, never plugin code.
+        exec(Path(shlex.split(command)[1]).read_text(), {})
+        return ExecuteResult("", 0)
+
+    monkeypatch.setattr(assets, "daemon_request", rpc)
+    engine = SimpleNamespace(
+        session_manager=SimpleNamespace(index=SimpleNamespace(get=lambda sid: SimpleNamespace(user_id="user"))),
+        _instruction_runtime_for_session=lambda sid: SimpleNamespace(run_command=run),
+    )
+    await assets.prepare_plugin_on_daemon(engine, "session", "plugin", source)
+    assert (target / "run").read_bytes() == (source / "run").read_bytes()
+    assert (target / "run").stat().st_mode & 0o7777 == 0o755
+    assert (target / "data").read_bytes() == b"user modification"
+    assert (target / "empty").is_dir()
+    assert not list((home / ".blade/runtime/session").glob(".mcp-stage-*"))
+    (target / "run").write_text("user script")
+    await assets.prepare_plugin_on_daemon(engine, "session", "plugin", source)
+    assert (target / "run").read_text() == "user script"
+    (source / "one-too-many").mkdir()
+    with pytest.raises(assets.DaemonAssetTooLargeError, match="上限"):
+        await assets.prepare_plugin_on_daemon(engine, "session", "too-many", source)
+    assert not (target.parent / "too-many").exists()
+
+
+@pytest.mark.asyncio
+async def test_daemon_plugin_publish_rejects_symlinked_source_and_target(tmp_path, monkeypatch):
+    import base64
+    import shlex
+    import shutil
+    from types import SimpleNamespace
+
+    from blade_agent.server import deps
+    from blade_agent.server.routes import _daemon_session_assets as assets
+    from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
+
+    home = tmp_path / "daemon"
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "run").write_text("#!/bin/sh\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_text("outside")
+    link = source / "link"
+    link.symlink_to(outside, target_is_directory=True)
+    runtime = ProjectRuntime(runtime_type="daemon", home_path=str(home), daemon_id="daemon")
+    binding = SimpleNamespace(runtime_type="daemon", daemon_id="daemon")
+    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda sid: binding))
+    monkeypatch.setattr(assets, "_daemon_runtime", lambda user, daemon: runtime)
+
+    async def rpc(runtime, method, params):
+        path = Path(params["path"])
+        if method == "write_file":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(base64.b64decode(params["content_base64"]))
+        elif method == "path_info":
+            return {"exists": path.exists()}
+        elif method == "remove_directory":
+            shutil.rmtree(path)
+        else:
+            pytest.fail(method)
+
+    async def run(command, *, timeout):
+        exec(Path(shlex.split(command)[1]).read_text(), {})
+        return ExecuteResult("", 0)
+
+    monkeypatch.setattr(assets, "daemon_request", rpc)
+    engine = SimpleNamespace(
+        session_manager=SimpleNamespace(index=SimpleNamespace(get=lambda sid: SimpleNamespace(user_id="user"))),
+        _instruction_runtime_for_session=lambda sid: SimpleNamespace(run_command=run),
+    )
+    with pytest.raises(ValueError, match="符号链接"):
+        await assets.prepare_plugin_on_daemon(engine, "session", "source-link", source)
+
+    link.unlink()
+    target = home / ".blade/runtime/session/plugins/target-link"
+    redirected = home / ".blade/runtime/session/plugin-data/other"
+    target.parent.mkdir(parents=True)
+    redirected.mkdir(parents=True)
+    target.symlink_to(redirected, target_is_directory=True)
+    with pytest.raises(ValueError, match="发布目录不允许符号链接"):
+        await assets.prepare_plugin_on_daemon(engine, "session", "target-link", source)
+    assert not list(redirected.iterdir())
+
+    target.unlink()
+    plugins = target.parent
+    plugins.rmdir()
+    ancestor_target = home / ".blade/runtime/session/plugin-data/ancestor"
+    ancestor_target.mkdir()
+    plugins.symlink_to(ancestor_target, target_is_directory=True)
+    with pytest.raises(ValueError, match="发布目录不允许符号链接"):
+        await assets.prepare_plugin_on_daemon(engine, "session", "ancestor-link", source)
+    assert not (ancestor_target / "ancestor-link").exists()
+
+
+def test_daemon_plugin_reader_rejects_a_replaced_package_ancestor(tmp_path):
+    import shutil
+
+    from blade_agent.server.routes import _daemon_session_assets as assets
+
+    package = tmp_path / "runtime" / "plugins" / "plugin"
+    package.mkdir(parents=True)
+    payload = package / "payload"
+    payload.write_text("inside")
+    # This is the pre-read containment observation that must not authorize a
+    # later reopen after a sandbox swaps the package ancestor.
+    assert payload.resolve().is_relative_to(package.resolve())
+    outside_plugins = tmp_path / "outside-plugins"
+    (outside_plugins / "plugin").mkdir(parents=True)
+    (outside_plugins / "plugin" / "payload").write_text("outside-secret")
+    plugins = package.parent
+    shutil.rmtree(plugins)
+    plugins.symlink_to(outside_plugins, target_is_directory=True)
+
+    with pytest.raises(OSError):
+        assets._read_regular_file_no_follow(package, Path("payload"), 1024)
+
+
+@pytest.mark.asyncio
+async def test_runtime_protocol_errors_keep_redacted_message_and_app_result(tmp_path):
+    error = {"isError": True, "content": [{"type": "text", "text": "MCP 认证失败，请检查环境变量 CRM_TOKEN"}]}
+    runtime = Runtime([
+        ExecuteResult(json.dumps(error), 1),
+        ExecuteResult(json.dumps(TOOLS), 0),
+        ExecuteResult(json.dumps(error), 1),
+    ])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+    states = await prepared.prepare_plugin("session", "plugin", source)
+    assert states[0]["error"] == error["content"][0]["text"]
+    states = await prepared.prepare_plugin("session", "plugin", source)
+    assert await prepared.call_tool("session", states[0]["alias"], "get_customer", {}) == error
+
+
+@pytest.mark.asyncio
+async def test_daemon_package_failure_does_not_hide_http_server(tmp_path):
+    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0)])
+    prepared = service(tmp_path, runtime)
+
+    async def fail_copy(*args):
+        raise RuntimeError("untrusted-secret-detail")
+
+    prepared.set_prepare_package(fail_copy)
+    source = package(tmp_path, {
+        "local": {"type": "stdio", "command": "crm"},
+        "remote": {"type": "streamable-http", "url": "https://example.com/mcp"},
+    })
+    states = {state["server"]: state for state in await prepared.prepare_plugin("session", "plugin", source)}
+    assert states[None]["status"] == "error"
+    assert states["local"]["status"] == "error"
+    assert states["remote"]["status"] == "ready"
+    assert "untrusted-secret-detail" not in repr(states)
+    assert len(runtime.commands) == 1
+
+
+@pytest.mark.asyncio
+async def test_metadata_write_uses_session_mutation_guard_after_discovery(tmp_path):
+    import shutil
+
+    exists = True
+    state_dir = tmp_path / "private" / "session"
+    runtime = Runtime([])
+
+    def mutate(session_id, operation):
+        if not exists:
+            raise ValueError("会话不存在")
+        return operation()
+
+    async def run(command, **kwargs):
+        nonlocal exists
+        if "os.replace(" in command or "unlink(missing_ok=True)" in command:
+            return ExecuteResult("", 0)
+        # Simulate another worker deleting the session while list is in flight.
+        exists = False
+        shutil.rmtree(state_dir)
+        import shlex
+        arguments = shlex.split(command)
+        runtime.writes[arguments[arguments.index("--output-file") + 1]] = json.dumps(TOOLS)
+        return ExecuteResult("{}", 0)
+
+    runtime.run_command = run
+    prepared = PluginMCPRuntime(
+        runtime_for=lambda sid: runtime,
+        runtime_root=lambda sid: "/runtime/session",
+        state_dir=lambda sid: state_dir,
+        mutation=mutate,
+    )
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+    with pytest.raises(ValueError, match="会话不存在"):
+        await prepared.prepare_plugin("session", "plugin", source)
+    assert not state_dir.exists()
+
+
+def test_windows_paths_and_arguments_use_powershell_without_text_pipes():
+    from blade_agent.host.resources.plugin_mcp_runtime import runtime_command, runtime_path, runtime_python_script
+
+    root = "C:/Users/O'Neil/.blade/runtime/session"
+    assert runtime_path(root, "mcp", "entry.py") == "C:\\Users\\O'Neil\\.blade\\runtime\\session\\mcp\\entry.py"
+    assert runtime_command(root, ["python", "C:\\Users\\O'Neil\\entry.py", "--help"]) == "python 'C:\\Users\\O''Neil\\entry.py' '--help'"
+    source = 'print("中文")'
+    command = runtime_python_script(root, source)
+    assert source.encode("utf-8").hex() in command
+    assert '"' not in command
+
+
+@pytest.mark.asyncio
+async def test_source_requires_registered_entry_and_receipt_tool_name(tmp_path):
+    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0)])
+    prepared = service(tmp_path, runtime)
+    states = await prepared.prepare_plugin("session", "plugin", package(tmp_path, {
+        "crm": {"type": "stdio", "command": "crm"},
+    }))
+    command = states[0]["command"] + " --input-file /runtime/session/mcp/requests/id.json --call get_customer --stdin"
+    assert prepared.source_for_command("session", command, "get_customer")[0]["alias"] == states[0]["alias"]
+    assert prepared.source_for_command("session", command, "other") is None
+    assert prepared.source_for_command("other", command, "get_customer") is None
+    for compound in (command + " &", command + " ; true", "echo anything | " + command, command + " $(echo bad)"):
+        assert prepared.source_for_command("session", compound, "get_customer") is None
+
+    windows = PluginMCPRuntime(
+        runtime_for=lambda sid: runtime,
+        runtime_root=lambda sid: "C:/Users/O'Brien/runtime/session",
+        state_dir=lambda sid: tmp_path / "private" / sid,
+    )
+    prefix = windows._command("session", states[0])
+    assert windows.source_for_command("session", prefix + " '--call' 'get_customer' '--stdin'", "get_customer")
+    assert windows.source_for_command("session", prefix.replace("O''Brien", "OBrien") + " '--call' 'get_customer'", "get_customer") is None
+    assert windows.source_for_command("session", prefix + " '--call' 'get_customer'; 'other'", "get_customer") is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_package_upload_records_state_and_recovers_without_fake_server(tmp_path):
+    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0)])
+    prepared = service(tmp_path, runtime)
+
+    async def cancel(*args):
+        raise asyncio.CancelledError
+
+    prepared.set_prepare_package(cancel)
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+    with pytest.raises(asyncio.CancelledError):
+        await prepared.prepare_plugin("session", "plugin", source)
+    assert all("取消" in state["error"] for state in prepared.snapshot("session"))
+
+    async def available(*args):
+        pass
+
+    prepared.set_prepare_package(available)
+    states = await prepared.prepare_plugin("session", "plugin", source)
+    assert len(states) == 1 and states[0]["server"] == "crm"
+    assert states[0]["status"] == "ready"

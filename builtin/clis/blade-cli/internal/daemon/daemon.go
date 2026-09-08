@@ -864,11 +864,33 @@ func (s *Server) readFile(params readFileParams) ([]byte, error) {
 			)
 		}
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	if params.MaxBytes > 0 {
+		file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("bounded reads require a regular file")
+		}
+		limit := params.MaxBytes
+		if limit < 1<<63-1 {
+			limit++
+		}
+		data, err := io.ReadAll(io.LimitReader(file, limit))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > params.MaxBytes {
+			return nil, fmt.Errorf("file exceeds daemon RPC limit: %d > %d", len(data), params.MaxBytes)
+		}
+		return data, nil
 	}
-	return data, nil
+	return os.ReadFile(path)
 }
 
 func (s *Server) listDir(params listDirParams) ([]listDirEntry, error) {

@@ -222,6 +222,23 @@ class DaemonSandboxProvider:
         except DaemonRpcError as exc:
             raise FileNotFoundError(str(exc)) from exc
 
+    async def read_file_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        import base64
+
+        params = {"path": path, "agent_access": True}
+        if max_bytes is not None:
+            if max_bytes <= 0:
+                raise ValueError("文件读取上限必须为正数")
+            params["max_bytes"] = max_bytes
+        result = await self._rpc("read_file", params)
+        encoded = result.get("content_base64", "")
+        if max_bytes is not None and len(encoded) > 4 * ((max_bytes + 2) // 3):
+            raise ValueError("文件超过读取大小上限")
+        content = base64.b64decode(encoded)
+        if max_bytes is not None and len(content) > max_bytes:
+            raise ValueError("文件超过读取大小上限")
+        return content
+
     async def write_file(self, path: str, content: str) -> None:
         import base64
         result = await self._rpc("write_file", {

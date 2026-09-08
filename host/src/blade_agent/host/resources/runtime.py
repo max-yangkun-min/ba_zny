@@ -81,6 +81,8 @@ class ResourceRuntime:
         select_plugin: Callable[[str, str, bool], set[str]] | None = None,
         plugin_mutation: Callable[[str, Callable[[], Any]], Any] | None = None,
         prepare_session: Callable[[str], Awaitable[None]] | None = None,
+        prepare_mcp: Callable[[str, str, Path], Awaitable[Any]] | None = None,
+        forget_mcp: Callable[[str], None] | None = None,
     ) -> None:
         self._runtime_state_dir = runtime_state_dir
         self._display_path = runtime_state_display_path
@@ -99,6 +101,8 @@ class ResourceRuntime:
         self._select_plugin = select_plugin
         self._plugin_mutation = plugin_mutation
         self._prepare_session = prepare_session
+        self._prepare_mcp = prepare_mcp
+        self._forget_mcp = forget_mcp
         self._closing_sessions: set[str] = set()
         self._closing_counts: dict[str, int] = {}
         self._activation_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -424,6 +428,11 @@ class ResourceRuntime:
             await self.sync._notify(session_id, "plugins", item.name, "activated", st)
             if ("plugins", item.name) in st.dirty_notify:
                 raise OSError("插件资源同步尚未完成")
+            if self._prepare_mcp is not None:
+                # MCP readiness is durable per-server state. A failed server
+                # remains visible and retryable without reversing DB selection
+                # or invalidating the plugin's independent Skills.
+                await self._prepare_mcp(session_id, item.name, store.dir("plugins", item.name))
             await self._plugin_store_io(session_id, store.set_plugin_status, item.name, "valid")
         except (HubError, PackageError, OSError, ValueError, SessionSkillMutationLockError):
             # Package errors may contain untrusted URLs or runtime details.
@@ -976,6 +985,8 @@ class ResourceRuntime:
             if key[0] == session_id:
                 self._activation_locks.pop(key, None)
         self._activation_tasks.pop(session_id, None)
+        if self._forget_mcp is not None:
+            self._forget_mcp(session_id)
 
 
 def workflow_dir_display(display_root: Path, name: str) -> str:

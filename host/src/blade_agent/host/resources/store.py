@@ -24,10 +24,8 @@ import shutil
 import stat
 import tempfile
 import uuid
-import posixpath
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
 
@@ -829,78 +827,6 @@ class ResourceStore:
             and not path.is_symlink()
             and _safe_package_file_path(relative := path.relative_to(package).as_posix())
         )
-
-
-def _mcp_servers(package: Path) -> dict[str, dict]:
-    raw = package / "mcp.json"
-    payload = read_manifest_bytes(raw, LIMITS.mcp_manifest_bytes)  # no-follow 有界读
-    if payload is None:
-        return {}
-    try:
-        data = json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        return {}
-    servers = data.get("mcpServers") if isinstance(data, dict) else None
-    if not isinstance(servers, dict):
-        return {}
-    import importlib.resources as resources
-    schema = json.loads(resources.files(__package__).joinpath("mcp.schema.json").read_text("utf-8"))
-    # Validate the document envelope once, then validate each entry independently
-    # so one bad server cannot hide otherwise usable descriptors.
-    if not isinstance(data, dict) or set(data) - {"$schema", "mcpServers"} or data.get("$schema") != schema["$id"] or not isinstance(servers, dict):
-        logger.warning("插件 mcp.json 顶层配置无效,跳过投影")
-        return {}
-    from jsonschema import RefResolver
-    validator = Draft202012Validator(schema["$defs"]["server"], resolver=RefResolver.from_schema(schema))
-    out: dict[str, dict] = {}
-    for name, spec in list(servers.items())[: LIMITS.mcp_servers_per_plugin]:
-        if not isinstance(spec, dict) or not isinstance(name, str) or not name.replace("-", "").replace("_", "").isalnum():
-            continue
-        errors = list(validator.iter_errors(data.get("mcpServers", {}).get(name)))
-        if errors:
-            logger.warning("插件 mcp.json 的 server %r 配置无效,跳过投影: %s", name, errors[0].message)
-            continue
-        if spec["type"] == "sse":
-            logger.warning("插件 mcp.json 的 server %r 使用暂不支持的 SSE，跳过", name)
-            continue
-        if spec["type"] == "stdio":
-            if not spec["command"].strip():
-                logger.warning("插件 mcp.json 的 server %r command 为空，跳过", name)
-                continue
-            if "cwd" in spec:
-                logger.warning("插件 mcp.json 的 server %r 使用暂不支持的 cwd,跳过投影", name)
-                continue
-            out[name] = {"type": "stdio", "command": spec["command"]}
-            for key in ("args", "env"):
-                if key in spec:
-                    out[name][key] = spec[key]
-            continue
-        try:
-            parsed = urlsplit(spec["url"])
-        except ValueError:
-            logger.warning("插件 mcp.json 的 server %r URL 无法解析,跳过投影", name)
-            continue
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
-            logger.warning("插件 mcp.json 的 server %r URL 不安全,跳过投影", name)
-            continue
-        try:
-            parsed.port
-        except ValueError:
-            logger.warning("插件 mcp.json 的 server %r URL 端口无效,跳过投影", name)
-            continue
-        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-            logger.warning("插件 mcp.json 的 server %r 非回环 HTTP 必须使用 HTTPS,跳过投影", name)
-            continue
-        headers = spec.get("headers", {})
-        if headers:
-            logger.warning("插件 mcp.json 的 HTTP server %r 暂不支持携带插件认证,跳过投影", name)
-            continue
-        if not isinstance(headers, dict) or not all(isinstance(k, str) and isinstance(v, str) and ((v.startswith("env:MCP_") and v[8:].replace("_", "").isalnum()) or (v.startswith("file:/run/secrets/") and posixpath.normpath(v[5:]).startswith("/run/secrets/"))) for k, v in headers.items()):
-            logger.warning("插件 mcp.json 的 HTTP server %r 认证必须使用 env:/file: 引用,跳过投影", name)
-            continue
-        out[name] = {"type": "streamable-http", "url": spec["url"], "headers": headers}
-
-    return out
 
 
 def validate_plugin_manifest(package: Path, *, expected_name: str | None = None) -> None:

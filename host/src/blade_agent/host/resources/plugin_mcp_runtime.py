@@ -1,0 +1,367 @@
+"""Session-bound MCP execution and durable, non-secret server descriptors."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+import shlex
+import uuid
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
+
+from blade_agent.core.protocols.execution import ExecuteResult
+
+from .._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
+from .plugin_mcp import PluginMCPConfig, PluginMCPServer, load_plugin_mcp
+from .plugin_mcp_command import build_mcp_script
+
+
+def runtime_path(root: str, *parts: str) -> str:
+    path_type = PureWindowsPath if PureWindowsPath(root).drive else PurePosixPath
+    return str(path_type(root).joinpath(*parts))
+
+
+def runtime_python(root: str) -> str:
+    return "python" if PureWindowsPath(root).drive else "python3"
+
+
+def runtime_command(root: str, arguments: Sequence[str]) -> str:
+    if PureWindowsPath(root).drive:
+        if not arguments or arguments[0] != "python":
+            raise ValueError("Windows MCP 入口必须使用固定 Python 命令")
+        return "python " + " ".join("'" + value.replace("'", "''") + "'" for value in arguments[1:])
+    return shlex.join(arguments)
+
+
+def runtime_python_script(root: str, source: str) -> str:
+    if PureWindowsPath(root).drive:
+        # Windows PowerShell's native argument passing can strip embedded double
+        # quotes. Pass only ASCII/single quotes through -c, decode inside Python.
+        source = "exec(bytes.fromhex('" + source.encode("utf-8").hex() + "'))"
+    return runtime_command(root, [runtime_python(root), "-c", source])
+
+
+class PluginMCPRuntime:
+    """Selection belongs to the session DB; this retains prepared capabilities."""
+
+    def __init__(
+        self,
+        *,
+        runtime_for: Callable[[str], Any],
+        runtime_root: Callable[[str], str],
+        state_dir: Callable[[str], Path],
+        mutation: Callable[[str, Callable[[], Any]], Any] | None = None,
+        prepare_package: Callable[[str, str, Path], Awaitable[None]] | None = None,
+    ) -> None:
+        self._runtime_for = runtime_for
+        self._runtime_root = runtime_root
+        self._state_dir = state_dir
+        self._mutation = mutation or (lambda session_id, operation: operation())
+        self._prepare_package = prepare_package
+        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+    @staticmethod
+    def alias(session_id: str, plugin: str, server: str | None) -> str:
+        key = json.dumps([session_id, plugin, server], ensure_ascii=False).encode()
+        return "mcp-" + hashlib.sha256(key).hexdigest()[:24]
+
+    def set_prepare_package(
+        self, callback: Callable[[str, str, Path], Awaitable[None]]
+    ) -> None:
+        self._prepare_package = callback
+
+    def snapshot(self, session_id: str) -> list[dict[str, Any]]:
+        """Restore discovery data without connecting, executing or changing selection."""
+        states = []
+        for path in sorted(self._state_dir(session_id).glob("mcp-*.json")):
+            try:
+                data = json.loads(path.read_text("utf-8"))
+                if data["alias"] != self.alias(session_id, data["plugin"], data["server"]):
+                    continue
+                states.append(data)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return states
+
+    async def _save(self, session_id: str, state: dict[str, Any]) -> None:
+        def write() -> None:
+            directory = self._state_dir(session_id)
+            path = directory / (state["alias"] + ".json")
+            if state["server"] is None and state.get("error") is None:
+                path.unlink(missing_ok=True)
+                return
+            directory.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+            temporary.write_text(json.dumps(state, ensure_ascii=False), "utf-8")
+            temporary.replace(path)
+
+        # Reuse the session mutation guard shared with deletion/materialization;
+        # a deleted session must not be followed by a recreated metadata folder.
+        await run_sync_cancellation_safe(self._mutation, session_id, write)
+
+    def forget_session(self, session_id: str) -> None:
+        """Release per-plugin locks after the session deletion fence has drained."""
+        for key in list(self._locks):
+            if key[0] == session_id:
+                self._locks.pop(key, None)
+
+    def _get(self, session_id: str, alias: str) -> dict[str, Any]:
+        for state in self.snapshot(session_id):
+            if state["alias"] == alias:
+                return state
+        raise ValueError("MCP server 不属于当前会话或尚未准备")
+
+    def _command(self, session_id: str, state: dict[str, Any], arguments: Sequence[str] = ()) -> str:
+        root = self._runtime_root(session_id)
+        path = runtime_path(root, "mcp", state["alias"] + ".py")
+        return runtime_command(root, [runtime_python(root), path, *arguments])
+
+    async def _materialize(self, session_id: str, state: dict[str, Any]) -> None:
+        runtime = self._runtime_for(session_id)
+        if runtime is None:
+            raise ValueError("会话执行环境不可用")
+        root = self._runtime_root(session_id)
+        script_path = runtime_path(root, "mcp", state["alias"] + ".py")
+        descriptor = PluginMCPServer(state["server"], state["config"], state["auth"])
+        # The executable wrapper is platform-owned. Its saved descriptor never
+        # changes on deselection; rebuilding it also restores recreated runtimes.
+        temporary = script_path + "." + uuid.uuid4().hex + ".tmp"
+        await runtime.write_file_confined(
+            temporary,
+            build_mcp_script(
+                descriptor,
+                runtime_path(root, "plugins", state["plugin"]),
+                runtime_path(root, "plugin-data", state["plugin"]),
+                runtime_root=root,
+                tool_aliases={tool["toolName"]: tool["name"] for tool in state["tools"]},
+            ),
+            root=root,
+        )
+        publish = f"import os; os.replace({temporary!r}, {script_path!r})"
+        result = await runtime.run_command(runtime_python_script(root, publish), timeout=75)
+        if result.exit_code != 0 or result.timed_out:
+            raise ValueError("MCP 运行入口准备失败")
+
+    async def _record_cancelled(self, session_id: str, plugin: str, config: PluginMCPConfig) -> None:
+        previous = {state["server"]: state for state in self.snapshot(session_id) if state["plugin"] == plugin}
+        for name in [None, *config.servers]:
+            state = previous.get(name) or {
+                "alias": self.alias(session_id, plugin, name), "plugin": plugin,
+                "server": name, "tools": [],
+            }
+            if name in config.servers:
+                server = config.servers[name]
+                state.setdefault("config", server.config)
+                state.setdefault("auth", server.auth)
+            state.update(status="error", error="MCP 准备已取消，可重试")
+            try:
+                await self._save(session_id, state)
+            except Exception:
+                # A deleted session must stay deleted, and cancellation must win.
+                break
+
+    async def prepare_plugin(self, session_id: str, plugin: str, package: Path) -> list[dict[str, Any]]:
+        config = PluginMCPConfig()
+        try:
+            async with self._locks.setdefault((session_id, plugin), asyncio.Lock()):
+                config = await asyncio.to_thread(load_plugin_mcp, package)
+                preparation_error = None
+                if self._prepare_package is not None and any(server.config["type"] == "stdio" for server in config.servers.values()):
+                    try:
+                        await self._prepare_package(session_id, plugin, package)
+                    except Exception:
+                        preparation_error = "MCP 本地运行文件暂不可用，请检查执行环境后重试"
+                previous = {state["server"]: state for state in self.snapshot(session_id) if state["plugin"] == plugin}
+                errors: dict[str | None, str] = dict(config.errors)
+                if config.error or preparation_error:
+                    errors[None] = config.error or preparation_error
+                elif None in previous:
+                    previous[None]["error"] = None
+                    await self._save(session_id, previous[None])
+                for name, error in errors.items():
+                    state = previous.get(name) or {
+                        "alias": self.alias(session_id, plugin, name), "plugin": plugin,
+                        "server": name, "tools": [],
+                    }
+                    state["error"] = error
+                    state["status"] = "error"
+                    await self._save(session_id, state)
+                for name, server in config.servers.items():
+                    state = previous.get(name)
+                    if state is None or "config" not in state:
+                        state = {
+                            "alias": self.alias(session_id, plugin, name), "plugin": plugin,
+                            "server": name, "config": server.config, "auth": server.auth,
+                            "tools": [], "error": None,
+                        }
+                    state["command"] = self._command(session_id, state)
+                    state["status"] = "preparing"
+                    await self._save(session_id, state)
+                    if preparation_error and state["config"]["type"] == "stdio":
+                        state["error"] = preparation_error
+                        state["status"] = "error"
+                        await self._save(session_id, state)
+                        continue
+                    try:
+                        await self._materialize(session_id, state)
+                        result = await self.execute(session_id, state["alias"], ["--list", "--json"])
+                        tools = json.loads(result.output)
+                        if isinstance(tools, dict) and tools.get("isError") is True:
+                            state["error"] = self._protocol_error(tools)
+                            state["status"] = "error"
+                            await self._save(session_id, state)
+                            continue
+                        if result.exit_code != 0 or result.timed_out or result.truncated or not isinstance(tools, list):
+                            raise ValueError("MCP 工具发现失败")
+                        if not all(isinstance(tool, dict) and isinstance(tool.get("name"), str) and isinstance(tool.get("toolName"), str) for tool in tools):
+                            raise ValueError("MCP 工具列表格式无效")
+                        state["tools"] = tools
+                        await self._materialize(session_id, state)
+                        state["error"] = None
+                    except Exception:
+                        # Runtime/CLI exceptions may carry credentials or protocol data.
+                        state["error"] = "MCP 暂不可用，请检查执行环境、服务和凭据后重试"
+                    state["status"] = "ready" if state["error"] is None else "error"
+                    await self._save(session_id, state)
+                return [state for state in self.snapshot(session_id) if state["plugin"] == plugin]
+        except asyncio.CancelledError:
+            await run_async_cancellation_safe(
+                self._record_cancelled(session_id, plugin, config)
+            )
+            raise
+
+    async def execute(
+        self, session_id: str, alias: str, arguments: Sequence[str], *,
+        stdin: Mapping[str, Any] | None = None,
+    ) -> ExecuteResult:
+        state = self._get(session_id, alias)
+        if "config" not in state:
+            raise ValueError("MCP server 配置无效")
+        runtime = self._runtime_for(session_id)
+        if runtime is None:
+            raise ValueError("会话执行环境不可用")
+        root = self._runtime_root(session_id)
+        request_id = uuid.uuid4().hex
+        output = runtime_path(root, "mcp", "requests", request_id + ".output")
+        temporary = [output]
+        options = ["--output-file", output]
+        try:
+            if stdin is not None:
+                source = runtime_path(root, "mcp", "requests", request_id + ".input")
+                temporary.append(source)
+                await runtime.write_file_confined(source, json.dumps(dict(stdin), ensure_ascii=False), root=root)
+                options += ["--input-file", source]
+            command = self._command(session_id, state, [*options, *arguments])
+            # Ambient credentials come from this runtime; never forward BA bearer/env.
+            result = await runtime.run_command(command, timeout=90)
+            if result.timed_out:
+                raise ValueError("MCP 调用超时")
+            try:
+                content = await runtime.read_file_bytes(output, max_bytes=4 * 1024 * 1024)
+            except FileNotFoundError:
+                # A launcher/setup error can happen before its result file exists.
+                payload = json.loads(result.output)
+                if not isinstance(payload, dict) or payload.get("isError") is not True:
+                    raise ValueError("MCP 运行入口未返回结果")
+                return result
+            return ExecuteResult(content.decode("utf-8"), exit_code=result.exit_code, timed_out=result.timed_out)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return ExecuteResult(json.dumps({"isError": True, "content": [{"type": "text", "text": "MCP 结果不可用或超过 4 MiB 上限，请重试"}]}, ensure_ascii=False), exit_code=1)
+        finally:
+            remove = "from pathlib import Path; " + "; ".join(f"Path({path!r}).unlink(missing_ok=True)" for path in temporary)
+            try:
+                await runtime.run_command(runtime_python_script(root, remove), timeout=5)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _protocol_error(payload: dict[str, Any]) -> str:
+        text = "\n".join(
+            item["text"] for item in payload.get("content", [])
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        )
+        return text[:1000] or "MCP 暂不可用，请重试"
+
+    async def _json_operation(
+        self, session_id: str, alias: str, arguments: Sequence[str], *,
+        stdin: Mapping[str, Any] | None = None,
+    ) -> Any:
+        result = await self.execute(session_id, alias, arguments, stdin=stdin)
+        if result.timed_out or result.truncated:
+            raise ValueError("MCP 调用超时或返回内容不完整")
+        try:
+            payload = json.loads(result.output)
+        except ValueError as exc:
+            raise ValueError("MCP 返回格式无效") from exc
+        if result.exit_code != 0 and not (isinstance(payload, dict) and payload.get("isError") is True):
+            raise ValueError("MCP 调用失败，请检查执行环境、服务和凭据")
+        return payload
+
+    def source_for_command(
+        self, session_id: str, command: str, tool_name: str
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Recognize only registered direct entry calls, never arbitrary shell output."""
+        if "\n" in command or "\r" in command:
+            return None
+        command = command.strip()
+        windows = bool(PureWindowsPath(self._runtime_root(session_id)).drive)
+        for state in self.snapshot(session_id):
+            if "config" not in state:
+                continue
+            prefix = self._command(session_id, state)
+            if not command.startswith(prefix) or (len(command) > len(prefix) and not command[len(prefix)].isspace()):
+                continue
+            remaining = command[len(prefix):].strip()
+            if "`" in remaining or "$(" in remaining:
+                return None
+            if windows:
+                arguments = []
+                while remaining:
+                    match = re.match(r"'(?:[^']|'')*'|[A-Za-z0-9_.:/=+-]+", remaining)
+                    if match is None or (match.end() < len(remaining) and not remaining[match.end()].isspace()):
+                        break
+                    value = match.group()
+                    arguments.append(value[1:-1].replace("''", "'") if value.startswith("'") else value)
+                    remaining = remaining[match.end():].lstrip()
+                if remaining:
+                    continue
+            else:
+                try:
+                    lexer = shlex.shlex(remaining, posix=True, punctuation_chars=";&|()<>")
+                    lexer.whitespace_split = True
+                    lexer.commenters = ""
+                    tokens = list(lexer)
+                    if any(token and (all(char in ";&|()<>" for char in token) or token.startswith("#") or "$" in token) for token in tokens):
+                        return None
+                    arguments = tokens
+                except ValueError:
+                    return None
+            seen = set()
+            while arguments and arguments[0] in {"--input-file", "--output-file"}:
+                if len(arguments) < 3 or arguments[0] in seen:
+                    return None
+                seen.add(arguments[0])
+                arguments = arguments[2:]
+            if len(arguments) < 2 or arguments[0] != "--call" or arguments[1] != tool_name:
+                continue
+            matches = [tool for tool in state["tools"] if tool["toolName"] == tool_name]
+            if len(matches) == 1:
+                return state, matches[0]
+        return None
+
+    async def read_resource(self, session_id: str, alias: str, uri: str) -> Any:
+        return await self._json_operation(session_id, alias, ["--read-resource", uri])
+
+    async def call_tool(
+        self, session_id: str, alias: str, tool_name: str, arguments: Mapping[str, Any]
+    ) -> Any:
+        state = self._get(session_id, alias)
+        matches = [tool["name"] for tool in state["tools"] if tool["toolName"] == tool_name]
+        if len(matches) != 1 or not matches[0] or matches[0].startswith(("-", "@")):
+            raise ValueError("工具不属于原 MCP server 或工具名称不唯一")
+        return await self._json_operation(session_id, alias, ["--call", tool_name, "--stdin"], stdin=arguments)

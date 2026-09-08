@@ -277,8 +277,8 @@ class LocalExecutionRuntime(ExecutionRuntime):
     ) -> ReadResult:
         return await self._sandbox.read(path, offset=offset, limit=limit)
 
-    async def read_file_bytes(self, path: str) -> bytes:
-        return await self._sandbox.read_bytes(path)
+    async def read_file_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        return await self._sandbox.read_bytes(path, max_bytes=max_bytes)
 
     async def write_file(self, path: str, content: str) -> WriteResult:
         return await self._sandbox.write(path, content)

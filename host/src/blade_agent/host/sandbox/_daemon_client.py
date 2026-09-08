@@ -50,13 +50,20 @@ class SandboxDaemonClient:
             },
         )
 
-    async def read_file(self, path: str) -> bytes:
-        result = await self._call(
-            "read_file",
-            {"path": path, "agent_access": True},
-        )
+    async def read_file(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        params = {"path": path, "agent_access": True}
+        if max_bytes is not None:
+            if max_bytes <= 0:
+                raise ValueError("文件读取上限必须为正数")
+            params["max_bytes"] = max_bytes
+        result = await self._call("read_file", params)
         content_base64 = str(result.get("content_base64") or "")
-        return base64.b64decode(content_base64)
+        if max_bytes is not None and len(content_base64) > 4 * ((max_bytes + 2) // 3):
+            raise ValueError("文件超过读取大小上限")
+        content = base64.b64decode(content_base64)
+        if max_bytes is not None and len(content) > max_bytes:
+            raise ValueError("文件超过读取大小上限")
+        return content
 
     async def list_dir(self, path: str) -> list[LsEntry]:
         result = await self._call(

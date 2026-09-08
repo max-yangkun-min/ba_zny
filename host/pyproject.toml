@@ -48,6 +48,7 @@ include = ["src/blade_agent/host/py.typed"]
 "src/blade_agent/host/sandbox/_bg_wrapper.sh" = "blade_agent/host/sandbox/_bg_wrapper.sh"
 "src/blade_agent/host/sandbox/_fg_wrapper.sh" = "blade_agent/host/sandbox/_fg_wrapper.sh"
 "src/blade_agent/host/resources/plugin.schema.json" = "blade_agent/host/resources/plugin.schema.json"
+"src/blade_agent/host/resources/mcp-auth.schema.json" = "blade_agent/host/resources/mcp-auth.schema.json"
 "src/blade_agent/host/resources/mcp.schema.json" = "blade_agent/host/resources/mcp.schema.json"
 
 [tool.uv.sources]

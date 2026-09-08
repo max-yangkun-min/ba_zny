@@ -81,6 +81,7 @@ from .orchestrator import (
     load_tasks_from_plan_yaml,
 )
 from .paths import to_display_cwd
+from .resources.plugin_mcp_runtime import PluginMCPRuntime
 from .resources.runtime import ResourceRuntime
 from .projections import ProjectionBuilder
 
@@ -267,11 +268,19 @@ class Engine(
             select_plugin=self._session_manager.index.set_plugin_selected,
             plugin_mutation=self._session_manager.index.run_plugin_mutation,
             prepare_session=self._prepare_plugin_session,
+            prepare_mcp=lambda sid, name, package: self._plugin_mcp.prepare_plugin(sid, name, package),
+            forget_mcp=lambda sid: self._plugin_mcp.forget_session(sid),
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
             spawn_fork=self._spawn_fork_agent,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
             is_daemon_session=self._is_daemon_session,
             session_skill_mutation=self.run_session_skill_mutation,
+        )
+        self._plugin_mcp = PluginMCPRuntime(
+            runtime_for=self._instruction_runtime_for_session,
+            runtime_root=self._session_plugin_runtime_root,
+            state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "plugin-mcp",
+            mutation=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
         )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
@@ -491,6 +500,17 @@ class Engine(
     @property
     def resources(self) -> ResourceRuntime:
         return self._resources
+
+    @property
+    def plugin_mcp(self) -> PluginMCPRuntime:
+        return self._plugin_mcp
+
+    def _session_plugin_runtime_root(self, session_id: str) -> str:
+        from pathlib import PurePosixPath, PureWindowsPath
+
+        skills = self._session_skill_display_root(session_id)
+        path_type = PureWindowsPath if PureWindowsPath(skills).drive else PurePosixPath
+        return str(path_type(skills).parent)
 
     @property
     def tool_registry(self) -> ToolRegistry:

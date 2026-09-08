@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import os
 import signal
+import stat
 import shutil
 import subprocess
 import sys
@@ -566,13 +567,24 @@ class LocalSandboxProvider:
         content = await asyncio.to_thread(_read)
         return content.replace("\r\n", "\n")
 
-    async def read_file_bytes(self, path: str) -> bytes:
+    async def read_file_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
         resolved = (self._root / path).resolve()
 
         def _read() -> bytes:
             if not resolved.exists():
                 raise FileNotFoundError(f"文件不存在: {resolved}")
-            return resolved.read_bytes()
+            if max_bytes is None:
+                return resolved.read_bytes()
+            if max_bytes <= 0:
+                raise ValueError("文件读取上限必须为正数")
+            descriptor = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(descriptor, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise ValueError("有界读取仅支持普通文件")
+                content = handle.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise ValueError("文件超过读取大小上限")
+            return content
 
         return await asyncio.to_thread(_read)
 

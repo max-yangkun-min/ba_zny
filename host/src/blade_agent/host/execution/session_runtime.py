@@ -609,8 +609,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
             path, offset=offset, limit=limit
         )
 
-    async def read_file_bytes(self, path: str) -> bytes:
-        return await self._runtime_for_path(path).read_file_bytes(path)
+    async def read_file_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        return await self._runtime_for_path(path).read_file_bytes(path, max_bytes=max_bytes)
 
     async def write_file(self, path: str, content: str) -> WriteResult:
         return await self._runtime_for_path(path).write_file(path, content)
