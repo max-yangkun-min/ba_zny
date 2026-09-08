@@ -12,6 +12,7 @@ from ..db_models import AgentBoardTask as AgentBoardTaskRow
 from ..db_models import AgentBoardTaskEvent as AgentBoardTaskEventRow
 from ..db_models import AgentBoardTaskRun as AgentBoardTaskRunRow
 from .models import (
+    NONTERMINAL_TASK_RUN_STATES,
     AgentBoardTask,
     AgentBoardTaskRun,
     AgentBoardTaskRunState,
@@ -302,6 +303,23 @@ class TaskRunStoreMixin:
             ).first()
         return row_to_task_run(row) if row else None
 
+    def has_open_task_run(self, session_id: str) -> bool:
+        """这条会话此刻是不是某个还没跑完的看板 run 的执行现场。
+
+        专业设计任务的会话是前台的（要进左侧对话列表），所以 `is_headless` 不再
+        能代表"看板正在这条会话上执行"。要问这件事的地方都问这里。
+        """
+        if not session_id:
+            return False
+        with self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(AgentBoardTaskRunRow.id).where(
+                    AgentBoardTaskRunRow.session_id == session_id,
+                    AgentBoardTaskRunRow.state.in_(NONTERMINAL_TASK_RUN_STATES),
+                )
+            ).first()
+        return row is not None
+
     def list_open_task_runs(self) -> list[AgentBoardTaskRun]:
         with self._sessionmaker() as s:
             rows = s.execute(
@@ -311,14 +329,7 @@ class TaskRunStoreMixin:
                     AgentBoardTaskRow.active_run_id == AgentBoardTaskRunRow.id,
                 )
                 .where(
-                    AgentBoardTaskRunRow.state.in_(
-                        [
-                            AgentBoardTaskRunState.QUEUED,
-                            AgentBoardTaskRunState.STARTING,
-                            AgentBoardTaskRunState.RUNNING,
-                            AgentBoardTaskRunState.STOPPING,
-                        ]
-                    )
+                    AgentBoardTaskRunRow.state.in_(NONTERMINAL_TASK_RUN_STATES)
                 )
                 .order_by(AgentBoardTaskRunRow.id.asc())
             ).all()

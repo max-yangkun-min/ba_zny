@@ -325,7 +325,11 @@ func newEliteDesignStatusCmd() *cobra.Command {
 				}
 				sessionStatus = strings.TrimSpace(detail.Status)
 			}
+			// 就绪要会话明确停在 completed，不是"不在 running 就算好了"：交付后
+			// 的追加轮次可能停在 waiting_for_input / failed / interrupted，卡片
+			// 却一直是 success，那几种状态下原型都可能只改了一半。
 			sessionEditing := sessionStatus == "running" || sessionStatus == "created"
+			sessionSettled := sessionStatus == "completed"
 			out := eliteDesignStatusOutput{
 				TaskID:        task.ID,
 				Status:        task.Status,
@@ -335,7 +339,7 @@ func newEliteDesignStatusCmd() *cobra.Command {
 				SessionStatus: sessionStatus,
 				// 只认 success 为就绪。卡片状态 review 只说明这一轮跑完了，
 				// 失败和被停也会落到 review，拿它当就绪会把残缺原型当成交付。
-				Ready: runtimeState == "success" && !sessionEditing,
+				Ready: runtimeState == "success" && sessionSettled,
 				Editing: sessionEditing || runtimeState == "queued" || runtimeState == "running" ||
 					(runtimeState == "" && (task.Status == "todo" || task.Status == "running")),
 			}

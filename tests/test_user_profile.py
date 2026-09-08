@@ -353,10 +353,31 @@ def test_profile_provider_fails_open() -> None:
     assert UserProfileProvider(fail).resolve("user-a") == ""
 
 
-def test_agent_board_headless_session_has_no_personal_profile_subject() -> None:
+def test_agent_board_task_run_session_has_no_personal_profile_subject() -> None:
+    """判据是"看板正在这条会话上执行"，不是 is_headless。
+
+    共享项目的看板 run 跑在项目所有者的资源上，但实际执行主体没有持久化，不能拿
+    资源所有者当那个人（见 260812-user-identity-preferences 需求 6）。专业设计任务
+    的会话是前台的（要进左侧对话列表），拿 is_headless 认就会把所有者的个人资料
+    注进一次执行主体未知的后台执行里。反过来，run 跑完之后那条会话就是它主人自己
+    的普通会话，资料照常生效。
+    """
     sessions = {
-        "board-headless": SimpleNamespace(user_id="project-owner", is_headless=True),
+        # 后台任务执行中。
+        "board-headless-running": SimpleNamespace(
+            user_id="project-owner", is_headless=True
+        ),
+        # 专业设计任务：前台会话，但同样在跑一次看板 run。
+        "board-foreground-running": SimpleNamespace(
+            user_id="project-owner", is_headless=False
+        ),
+        # 同一条设计会话交付之后：run 已终结，它就是主人自己的会话。
+        "board-foreground-delivered": SimpleNamespace(
+            user_id="project-owner", is_headless=False
+        ),
+        # 人工认领的看板会话，从来没有 run。
         "board-interactive": SimpleNamespace(user_id="member-a", is_headless=False),
+        # 不挂项目的 headless 会话，跟看板无关。
         "sdk-headless": SimpleNamespace(user_id="member-b", is_headless=True),
     }
     engine = SimpleNamespace(
@@ -364,15 +385,24 @@ def test_agent_board_headless_session_has_no_personal_profile_subject() -> None:
             index=SimpleNamespace(get=lambda session_id: sessions.get(session_id))
         )
     )
-    board_sessions = {"board-headless", "board-interactive"}
+    board_sessions = {
+        "board-headless-running",
+        "board-foreground-running",
+        "board-foreground-delivered",
+        "board-interactive",
+    }
+    open_runs = {"board-headless-running", "board-foreground-running"}
     board_store = SimpleNamespace(
         get_by_session=lambda session_id: (
             SimpleNamespace(id=1) if session_id in board_sessions else None
-        )
+        ),
+        has_open_task_run=lambda session_id: session_id in open_runs,
     )
     resolver = deps._make_user_profile_subject_resolver(engine, board_store)
 
-    assert resolver("board-headless") is None
+    assert resolver("board-headless-running") is None
+    assert resolver("board-foreground-running") is None
+    assert resolver("board-foreground-delivered") == "project-owner"
     assert resolver("board-interactive") == "member-a"
     assert resolver("sdk-headless") == "member-b"
     assert resolver("missing") is None

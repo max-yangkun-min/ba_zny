@@ -223,6 +223,10 @@ func TestEliteDesignStatusReportsTaskProgress(t *testing.T) {
 		{"生成中", "running", "running", "", "running", "设计中"},
 		{"交付", "review", "success", "", "completed", "已就绪"},
 		{"交付后又在工作台里改", "review", "success", "", "running", "设计中"},
+		// 追加轮次停在这几种终态时卡片仍是 success，但原型可能只改了一半。
+		{"追加轮次在等用户回答", "review", "success", "", "waiting_for_input", "没有成功交付"},
+		{"追加轮次失败", "review", "success", "", "failed", "没有成功交付"},
+		{"追加轮次被打断", "review", "success", "", "interrupted", "没有成功交付"},
 		{"失败但卡片也是 review", "review", "error", "生成原型失败", "failed", "没有成功交付"},
 		{"被停但卡片也是 review", "review", "interrupted", "", "completed", "没有成功交付"},
 		{"没有运行记录时退回卡片状态", "running", "", "", "completed", "设计中"},

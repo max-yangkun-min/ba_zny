@@ -23,7 +23,7 @@ from blade_agent.host.db_models import (
     SessionRuntimeRow,
     SessionServiceRoute,
 )
-from blade_agent.host.agent_board.models import AgentBoardTaskRunState
+from blade_agent.host.agent_board.models import NONTERMINAL_TASK_RUN_STATES
 from blade_agent.host.sessions import SessionStatus
 
 logger = logging.getLogger(__name__)
@@ -119,7 +119,7 @@ class SessionServiceRouteStore:
             ~sa.exists(
                 sa.select(1).where(
                     AgentBoardTaskRunRow.session_id == SessionRow.id,
-                    AgentBoardTaskRunRow.state.in_(_NONTERMINAL_TASK_RUN_STATES),
+                    AgentBoardTaskRunRow.state.in_(NONTERMINAL_TASK_RUN_STATES),
                 )
             ),
             ~sa.exists(
@@ -155,12 +155,6 @@ class SessionServiceRouteStore:
             )
             session.commit()
         return db.rowcount(result)
-
-
-# 未终结的看板 run 状态：这些 run 由 recover_task_runs 在启动时接管。
-_NONTERMINAL_TASK_RUN_STATES = tuple(
-    state.value for state in AgentBoardTaskRunState if not state.is_terminal
-)
 
 
 def _normalize_service_url(value: str) -> str:
