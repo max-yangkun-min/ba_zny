@@ -280,6 +280,15 @@ func (s *Server) dispatch(req request) response {
 		return response{OK: true, Result: result}
 	case "ping":
 		return response{OK: true, Result: map[string]string{"status": "ok"}}
+	case "publish_plugin":
+		var params publishPluginParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		if err := s.publishPlugin(params); err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: map[string]bool{"published": true}}
 	case "write_file":
 		var params writeFileParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
