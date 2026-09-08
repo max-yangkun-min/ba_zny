@@ -1,0 +1,24 @@
+# 本机用 docker 跑 nginx 前置的最小编排：后端、前端 dev server 都在宿主机上。
+#
+#   cp app-localhost.conf.example app-localhost.conf   # 按需改，这份是 gitignore 的
+#   docker compose -f docker-compose.local.yaml up
+#
+# 三份 conf 都从 ../runtime/ 挂进来，跟正式镜像用的是同一批文件：
+# blade-agent-go-routes.conf 由 `make -C ba` 生成，route-maps 定义它引用的 $ba_* 变量，
+# proxy.conf 是各 location 共用的 proxy_set_header。少挂一个 nginx 直接起不来。
+services:
+  blade-app-localhost-nginx:
+    image: nginx:alpine
+    container_name: blade-app-localhost-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./app-localhost.conf:/etc/nginx/nginx.conf:ro
+      - ../runtime/blade-agent-go-route-maps.conf:/etc/nginx/blade-agent-go-route-maps.conf:ro
+      - ../runtime/blade-agent-go-routes.conf:/etc/nginx/blade-agent-go-routes.conf:ro
+      - ../runtime/blade-agent-proxy.conf:/etc/nginx/blade-agent-proxy.conf:ro
+      - ../../web/apps/web/dist:/usr/share/nginx/html:ro
+      - ../../data/frontend_config:/usr/share/nginx/frontend_config:ro

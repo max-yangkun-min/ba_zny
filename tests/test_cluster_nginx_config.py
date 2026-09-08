@@ -471,7 +471,7 @@ def test_app_localhost_nginx_routes_preview_hosts_to_session_proxy() -> None:
     )
     assert sandbox_server_name in config
     assert (
-        "proxy_pass http://blade_agent_backend/proxy/$session_id/$app_port$request_uri;"
+        "proxy_pass http://blade_agent_uvicorn/proxy/$session_id/$app_port$request_uri;"
         in config
     )
     assert "server host.docker.internal:8020;" in config
@@ -484,7 +484,7 @@ def test_app_localhost_nginx_routes_published_apps_to_app_proxy() -> None:
     published_server_name = r"server_name ~^(?<app_label>.+)\.app\.ba\.test$;"
     assert published_server_name in config
     assert (
-        "proxy_pass http://blade_agent_backend/app-proxy/$app_label$request_uri;"
+        "proxy_pass http://blade_agent_uvicorn/app-proxy/$app_label$request_uri;"
         in config
     )
 
@@ -527,10 +527,10 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     }
     expected_proxy = {
         id(sandbox_block): (
-            "proxy_pass http://blade_agent_backend/proxy/$session_id/$app_port$request_uri;"
+            "proxy_pass http://blade_agent_uvicorn/proxy/$session_id/$app_port$request_uri;"
         ),
         id(published_block): (
-            "proxy_pass http://blade_agent_backend/app-proxy/$app_label$request_uri;"
+            "proxy_pass http://blade_agent_uvicorn/app-proxy/$app_label$request_uri;"
         ),
     }
     for block in (sandbox_block, published_block):
@@ -538,23 +538,23 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
         # 断言落在各自的 location 块内部:整个 server 块里找的话,回调块的指令会
         # 替登录块"顶数",登录块被改成转发给应用也发现不了。
         login = _location_block(block, "location = /api/auth/login {")
-        assert "proxy_pass http://blade_agent_backend;" in login
+        assert "proxy_pass http://blade_agent_uvicorn;" in login
         assert "proxy_set_header Host $http_host;" in login
         # 没有平台标记的 /api/auth/login 是应用自己的登录页,要回到应用代理
         assert 'if ($arg_blade_login != "1") { return 418; }' in login
         assert "error_page 418 = @app_proxy_login;" in login
 
         callback = _location_block(block, "location = /api/auth/oauth/casdoor/callback {")
-        assert "proxy_pass http://blade_agent_backend;" in callback
+        assert "proxy_pass http://blade_agent_uvicorn;" in callback
         assert "proxy_set_header Host $http_host;" in callback
 
         logout = _location_block(block, "location = /api/auth/logout {")
-        assert "proxy_pass http://blade_agent_backend;" in logout
+        assert "proxy_pass http://blade_agent_uvicorn;" in logout
         assert "proxy_set_header Host $http_host;" in logout
 
         fallback = _location_block(block, "location @app_proxy_login {")
         assert expected_fallback[id(block)] in fallback
-        assert "proxy_pass http://blade_agent_backend;" in fallback
+        assert "proxy_pass http://blade_agent_uvicorn;" in fallback
         assert expected_proxy[id(block)] in _location_block(block, "location / {")
 
 
@@ -570,4 +570,4 @@ def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
     # 整个 /api/auth/ 前缀不再整体劫持,不带 next 的登录页要留给应用
     assert "location ^~ /api/auth/ {" not in config
     # 认证路径整体透传给 BA(proxy_pass 不带 URI,原样带上 /api/auth/...)
-    assert "proxy_pass http://blade_agent_backend;" in config
+    assert "proxy_pass http://blade_agent_uvicorn;" in config
