@@ -219,5 +219,5 @@ class OperationsAnalyticsRunner:
             try:
                 await runtime.drop_session_async(session_id)
             finally:
-                manager.delete_session(session_id)
+                await asyncio.to_thread(manager.delete_session, session_id)
                 shutil.rmtree(output, ignore_errors=True)

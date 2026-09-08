@@ -10,6 +10,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react
 import { useBladeClient } from "../context"
 import { useAgentSession } from "../hooks/use-agent-session"
 import { useReplay } from "../hooks/use-replay"
+import { SessionPluginSelector } from "./SessionPluginSelector"
 import { ReplayBar } from "./ReplayBar"
 import { ReplayMismatchPrompt } from "./ReplayMismatchPrompt"
 import { isPlanUpdateTool, parsePlanUpdate } from "./PlanUpdateBlock"
@@ -29,7 +30,7 @@ export interface AgentChatProps extends ChatPresentationProps {
   onSessionReady?: (session: AgentSession) => void
   /** 智能体下发给宿主页面的指令处理器（action → handler）。 */
   commands?: Record<string, (data: unknown) => void>
-  /** 会话插件状态与激活控件；由宿主注入以复用共享会话 API。 */
+  /** 覆盖默认会话插件选择器。 */
   sessionPluginControls?: (sessionId: string) => ReactNode
 }
 
@@ -267,7 +268,9 @@ function ChatSessionView({
       connection={state?.connection ?? "connecting"}
       banner={
         <>
-          {resolvedSessionId && !isViewer && sessionPluginControls?.(resolvedSessionId)}
+          {resolvedSessionId && !isViewer && (sessionPluginControls
+            ? sessionPluginControls(resolvedSessionId)
+            : <SessionPluginSelector client={client} sessionId={resolvedSessionId} />)}
           <ReplayBar
             isReplay={replay.isReplay}
             speed={replay.speed}

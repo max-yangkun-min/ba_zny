@@ -66,7 +66,10 @@ async def test_slow_provision_keeps_loop_live_and_slot_until_worker_finishes(
 async def test_concurrent_first_login_preserves_binding_profiles_and_mock_key(
     user_db, monkeypatch
 ):
-    provisioner = BladeAgentProvisioner(user_db, is_mock_mode=True)
+    # This test accepts the fixture's bounded 5s database budget while keeping
+    # production's 0.5s request-deadline contract covered below.
+    provisioner = get_current_auth_harness().build_auth(user_db).provisioner
+    provisioner._is_mock_mode = True
     monkeypatch.setattr(
         auth_setup,
         "get_auth",

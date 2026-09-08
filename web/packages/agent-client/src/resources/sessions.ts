@@ -23,13 +23,19 @@ import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 
 export interface SessionPlugin {
   name: string
-  installed: boolean
+  /** Whether BH lists this plugin for the current user; null means BH was unavailable. */
+  installed: boolean | null
+  /** Persisted session choice, independent of preparation success. */
   active: boolean
+  /** Previously prepared skills may remain after deselection. */
   projected: boolean
   projection_source?: string | null
   status: string
   reason?: string | null
 }
+
+/** Selection/preparation result; installed facts are obtained from the BH-backed list. */
+export type SessionPluginActivation = Pick<SessionPlugin, "name" | "active" | "status" | "reason">
 
 export interface CreateSessionRequest {
   intent?: string
@@ -321,7 +327,7 @@ export class SessionsResource {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins`, init)
   }
 
-  setSessionPluginActivation(sessionId: string, name: string, active: boolean, init?: RequestInit): Promise<{ plugin: SessionPlugin; sync_version: number }> {
+  setSessionPluginActivation(sessionId: string, name: string, active: boolean, init?: RequestInit): Promise<{ plugin: SessionPluginActivation; sync_version: number }> {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}:activation`, { method: "POST", body: JSON.stringify({ active }), ...init })
   }
 

@@ -9,6 +9,7 @@ import asyncio
 import errno
 import io
 import json
+import os
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.resources.fetch import PackageError, extract_package
 from blade_agent.host.resources.hooks import SandboxHookExecutor, bounded_payload, discover_hook_files
-from blade_agent.host.resources.hub import HubError, InstalledItem
+from blade_agent.host.resources.hub import InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.resources.store import ResourceStore
 from blade_agent.host.resources.sync import AccountSync
@@ -100,6 +101,12 @@ def test_extract_rejects_traversal_and_symlink(tmp_path: Path):
     with pytest.raises(PackageError, match="非法路径"):
         extract_package(_zip({"../x.md": ""}), tmp_path / "a")
     assert not (tmp_path / "a").exists()
+    with pytest.raises(PackageError, match="非法路径"):
+        extract_package(_zip({"C:escape.txt": ""}), tmp_path / "windows-drive")
+    assert not (tmp_path / "windows-drive").exists()
+    store = ResourceStore(tmp_path / "runtime", tmp_path / "cache")
+    with pytest.raises(PackageError, match="非法路径"):
+        store.cache_put("plugins", "demo", "drive", _zip({"C:escape.txt": ""}))
     with pytest.raises(PackageError, match="不是合法 zip"):
         extract_package(b"nope", tmp_path / "b")
 
@@ -150,25 +157,67 @@ def test_read_flow_inputs_degrades_on_io_error(tmp_path: Path, monkeypatch):
     assert workflow_module.read_flow_inputs(tmp_path) == []
 
 
-def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
+def test_store_publishes_plugin_with_host_record_and_never_replaces_visible_targets(store: ResourceStore):
     pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
     item = store.install("plugins", "demo", "d1", pkg)
     assert item.source == "account" and (item.path / "plugin.json").is_file()
     ns = store.skill_root() / "demo"
     assert (ns / "greet" / "SKILL.md").is_file()
-    assert (ns / "mcp-time" / "mcp.json").is_file() and (ns / "mcp-time" / "SKILL.md").is_file()
-    assert json.loads((ns / "mcp-time" / "mcp.json").read_text())["command"] == "uvx"
-    assert store._owner_path("demo").read_text() == "demo"  # 属主记录在 host-only meta 树
-    # 重装换内容:整命名空间替换,旧 skill 消失
-    pkg2 = store.cache_put("plugins", "demo", "d2", _zip({"plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}), "skills/other/SKILL.md": "x"}))
+    assert not (ns / "mcp-time").exists()
+    assert store.meta("plugins", "demo")["state"] == "published"
+    assert store.plugin_skill_inventory("demo") == ("greet",)
+
+    # A published retry never replaces user-visible package or projection files.
+    (ns / "greet" / "SKILL.md").write_text("user edit")
+    pkg2 = store.cache_put("plugins", "demo", "d2", _zip({
+        "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
+        "skills/other/SKILL.md": "x",
+    }))
     store.install("plugins", "demo", "d2", pkg2)
-    assert not (ns / "greet").exists() and (ns / "other").is_dir()
-    assert store.get("plugins", "demo").digest == "d2"
-    # 卸载只删自己投影的命名空间
-    (store.skill_root() / "manual").mkdir(parents=True)
+    assert (ns / "greet" / "SKILL.md").read_text() == "user edit"
+    assert not (ns / "other").exists()
+    assert store.get("plugins", "demo").digest == "d1"
+
+    # Forgetting a publication does not grant permission to delete its paths.
     store.uninstall("plugins", "demo")
-    assert not ns.exists() and (store.skill_root() / "manual").is_dir()
+    assert ns.is_dir() and item.path.is_dir()
     assert store.get("plugins", "demo") is None
+
+
+def test_plugin_projection_uses_only_the_recorded_direct_skill_inventory(store: ResourceStore):
+    package = store.cache_put("plugins", "demo", "d1", _zip({
+        "plugin.json": json.dumps({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo",
+        }),
+        "skills/greet/SKILL.md": "greet",
+        "skills/.hidden/SKILL.md": "hidden",
+    }))
+
+    store.install("plugins", "demo", "d1", package)
+
+    assert store.plugin_skill_inventory("demo") == ("greet",)
+    assert (store.skill_root() / "demo" / "greet").is_dir()
+    assert not (store.skill_root() / "demo" / ".hidden").exists()
+
+
+def test_plugin_publication_completes_missing_package_files_without_repairing_published_files(store: ResourceStore):
+    package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    runtime_package = store.dir("plugins", "demo")
+    runtime_package.mkdir(parents=True)
+    (runtime_package / "README.md").write_text("user file")
+
+    store.install("plugins", "demo", "d1", package)
+
+    assert (runtime_package / "README.md").read_text() == "user file"
+    assert (runtime_package / "plugin.json").is_file()
+    assert (runtime_package / "skills" / "greet" / "SKILL.md").is_file()
+    assert store.meta("plugins", "demo")["state"] == "published"
+
+    (runtime_package / "plugin.json").unlink()
+    store.install("plugins", "demo", "d1", package)
+    assert not (runtime_package / "plugin.json").exists()
+    with pytest.raises(PackageError):
+        ResourceRuntime._validate_plugin_readiness(store, "demo")
 
 
 def test_plugin_manifest_schema_rejects_invalid_core_fields(store: ResourceStore):
@@ -206,38 +255,135 @@ def test_plugin_missing_status_write_is_best_effort(store: ResourceStore, monkey
     assert store.get("plugins", "demo") is None
 
 
-def test_plugin_projection_can_be_toggled_without_uninstalling(store: ResourceStore):
-    pkg = store.cache_put("plugins", "demo", "activation", _zip(PLUGIN))
-    store.install("plugins", "demo", "d", pkg)
-    assert (store.skill_root() / "demo").is_dir()
-    store.unproject_plugin("demo")
-    assert store.get("plugins", "demo") is not None
-    assert not (store.skill_root() / "demo").exists()
-    store.project_plugin("demo")
-    assert (store.skill_root() / "demo" / "greet").is_dir()
-    assert not (store.meta_root / "skills" / "demo.txn").exists()
+def test_plugin_staging_failure_keeps_visible_targets_and_cleans_only_private_staging(
+    store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+):
+    pkg = store.cache_put("plugins", "demo", "d", _zip(PLUGIN))
+    original_write = store._write_plugin_record
 
+    def fail_publish(record):
+        if record["state"] == "published":
+            raise OSError("host metadata unavailable")
+        return original_write(record)
 
-@pytest.mark.asyncio
-async def test_plugin_activation_is_session_scoped(tmp_path: Path):
-    roots = {"s1": tmp_path / "s1", "s2": tmp_path / "s2"}
-    runtime = ResourceRuntime(
-        runtime_state_dir=lambda sid: roots[sid],
-        runtime_state_display_path=lambda sid: roots[sid],
-        execution_runtime=None,
-        token_for=lambda sid: asyncio.sleep(0, result=None),
-        env_for=lambda sid: {},
-        spawn_fork=lambda request: asyncio.sleep(0, result=ToolResult(output="")),
-    )
-    for sid in roots:
-        store = runtime.store_for(sid)
-        pkg = store.cache_put("plugins", "demo", sid, _zip(PLUGIN))
+    monkeypatch.setattr(store, "_write_plugin_record", fail_publish)
+    with pytest.raises(OSError, match="host metadata"):
         store.install("plugins", "demo", "d", pkg)
-    runtime.store_for("s2").unproject_plugin("demo")
-    await runtime.set_plugin_active("s1", "demo", False)
-    assert (await runtime.list_plugins("s1"))[0]["active"] is False
-    assert (await runtime.list_plugins("s2"))[0]["active"] is True
-    assert (await runtime.list_plugins("s2"))[0]["projected"] is True
+
+    package = store.dir("plugins", "demo")
+    projection = store.skill_root() / "demo"
+    assert package.is_dir() and projection.is_dir()
+    assert store.meta("plugins", "demo")["state"] == "staging"
+    archive = package / ".host-stage-0123456789abcdef0123456789abcdef.tmp"
+    archive.write_text("user archive")
+    host_staging = store.meta_root / "plugin-staging" / "demo" / "interrupted-copy"
+    host_staging.parent.mkdir(parents=True, exist_ok=True)
+    host_staging.write_text("host private")
+
+    assert store.cleanup_stray() == 0
+    assert package.is_dir() and projection.is_dir()
+    assert archive.read_text() == "user archive"
+    assert host_staging.is_file()
+
+
+def test_plugin_cross_device_fallback_never_publishes_a_partial_file(store: ResourceStore, monkeypatch):
+    import blade_agent.host.resources.store as store_module
+
+    package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    original_link = store_module.os.link
+
+    def cross_device_source(source, target, **kwargs):
+        if isinstance(source, Path):
+            raise OSError(errno.EXDEV, "cross-device")
+        return original_link(source, target, **kwargs)
+
+    monkeypatch.setattr(store_module.os, "link", cross_device_source)
+    monkeypatch.setattr(store_module.os, "O_TMPFILE", 0, raising=False)
+
+    with pytest.raises(PackageError, match="跨设备"):
+        store.install("plugins", "demo", "d1", package)
+
+    assert store.meta("plugins", "demo")["state"] == "staging"
+    assert not (store.dir("plugins", "demo") / "plugin.json").exists()
+
+
+def test_plugin_infrastructure_write_error_keeps_staging_unpublished(store: ResourceStore, monkeypatch):
+    package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    monkeypatch.setattr(
+        store,
+        "_publish_staged_runtime_file",
+        lambda *args: (_ for _ in ()).throw(OSError(errno.EIO, "disk failed")),
+    )
+
+    with pytest.raises(OSError, match="disk failed"):
+        store.install("plugins", "demo", "d1", package)
+
+    assert store.meta("plugins", "demo")["state"] == "staging"
+    assert store.get("plugins", "demo") is None
+
+
+def test_plugin_publication_never_overwrites_a_file_created_during_publish(store: ResourceStore, monkeypatch):
+    import blade_agent.host.resources.store as store_module
+
+    package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    original_link = store_module.os.link
+    raced = False
+
+    def create_visible_file(source, target, **kwargs):
+        nonlocal raced
+        if not raced and target == "plugin.json":
+            raced = True
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=kwargs["dst_dir_fd"])
+            with os.fdopen(descriptor, "w") as file:
+                file.write("user manifest")
+        return original_link(source, target, **kwargs)
+
+    monkeypatch.setattr(store_module.os, "link", create_visible_file)
+    store.install("plugins", "demo", "d1", package)
+
+    assert raced
+    assert (store.dir("plugins", "demo") / "plugin.json").read_text() == "user manifest"
+
+
+def test_plugin_publication_does_not_follow_a_nested_runtime_symlink(store: ResourceStore, tmp_path: Path):
+    package = store.cache_put("plugins", "demo", "d1", _zip({
+        "plugin.json": json.dumps({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo",
+        }),
+        "nested/value.txt": "trusted",
+    }))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    runtime_package = store.dir("plugins", "demo")
+    runtime_package.mkdir(parents=True)
+    (runtime_package / "nested").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(PackageError, match="包不完整"):
+        store.install("plugins", "demo", "d1", package)
+
+    assert not (outside / "value.txt").exists()
+    assert store.meta("plugins", "demo")["state"] == "staging"
+
+
+def test_plugin_projection_never_overwrites_a_skill_created_during_publish(store: ResourceStore, monkeypatch):
+    package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    original_copy = ResourceStore._copy_staged_tree_create_only
+    raced = False
+
+    def create_visible_skill(self, source, root_parts):
+        nonlocal raced
+        if not raced:
+            raced = True
+            target = self.skill_root().joinpath(*root_parts[1:])
+            target.mkdir(parents=True)
+            (target / "SKILL.md").write_text("user skill")
+        return original_copy(self, source, root_parts)
+
+    monkeypatch.setattr(ResourceStore, "_copy_staged_tree_create_only", create_visible_skill)
+    store.install("plugins", "demo", "d1", package)
+
+    assert raced
+    assert (store.skill_root() / "demo" / "greet" / "SKILL.md").read_text() == "user skill"
 
 
 def test_plugin_status_is_host_only_and_records_missing(store: ResourceStore):
@@ -247,7 +393,23 @@ def test_plugin_status_is_host_only_and_records_missing(store: ResourceStore):
     assert not (store.root / "plugins" / "gone.status.json").exists()
 
 
-def test_store_projects_stdio_and_streamable_http_servers(store: ResourceStore):
+def test_status_records_do_not_collide_with_a_plugin_named_status(store: ResourceStore):
+    package = store.cache_put("plugins", "demo.status", "d1", _zip({
+        "plugin.json": json.dumps({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo.status",
+        }),
+        "skills/greet/SKILL.md": "greet",
+    }))
+
+    store.install("plugins", "demo.status", "d1", package)
+    store.set_plugin_status("demo.status", "valid")  # daemon activated acknowledgement
+
+    assert store.get("plugins", "demo.status") is not None
+    assert store.meta("plugins", "demo.status")["state"] == "published"
+    assert any(status.name == "demo.status" and status.status == "valid" for status in store.plugin_statuses())
+
+
+def test_store_keeps_mcp_descriptions_out_of_skill_tree(store: ResourceStore):
     pkg = store.cache_put(
         "plugins",
         "demo",
@@ -269,34 +431,9 @@ def test_store_projects_stdio_and_streamable_http_servers(store: ResourceStore):
     )
     store.install("plugins", "demo", "d1", pkg)
     ns = store.skill_root() / "demo"
-    assert (ns / "mcp-time").is_dir()
-    assert (ns / "mcp-remote").is_dir()
-    assert json.loads((ns / "mcp-remote" / "mcp.json").read_text())["type"] == "streamable-http"
-
-
-def test_store_does_not_project_streamable_http_with_plaintext_auth(store: ResourceStore):
-    pkg = store.cache_put("plugins", "demo", "http", _zip({
-        "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
-        "mcp.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
-            "remote": {"type": "streamable-http", "url": "https://example.com/mcp", "headers": {
-                "X-Tenant": "public", "Authorization": "Bearer secret", "Cookie": "session=secret"
-            }}
-        }}),
-    }))
-    store.install("plugins", "demo", "http", pkg)
-    assert not (store.skill_root() / "demo/mcp-remote").exists()
-
-
-def test_store_skips_invalid_mcp_entries_but_keeps_valid_ones(store: ResourceStore):
-    pkg = store.cache_put("plugins", "demo", "invalid", _zip({
-        "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
-        "mcp.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
-            "good": {"type": "stdio", "command": "uvx"}, "bad": {"type": "unknown", "command": "x"}
-        }}),
-    }))
-    store.install("plugins", "demo", "invalid", pkg)
-    ns = store.skill_root() / "demo"
-    assert (ns / "mcp-good").is_dir() and not (ns / "mcp-bad").exists()
+    assert not (ns / "mcp-time").exists()
+    assert not (ns / "mcp-remote").exists()
+    assert (store.dir("plugins", "demo") / "mcp.json").is_file()
 
 
 def test_store_rejects_unsafe_hub_names_and_digests(store: ResourceStore):
@@ -310,36 +447,6 @@ def test_store_rejects_unsafe_hub_names_and_digests(store: ResourceStore):
         store.cache_put("plugins", "ok", "/tmp/pkg", _zip(PLUGIN))
     with pytest.raises(PackageError):
         store.cache_put("bogus-kind", "ok", "d1", _zip(PLUGIN))
-
-
-def test_store_skips_malformed_mcp_args_env_and_survives(store: ResourceStore):
-    # env/args 形状非法(合法 JSON 但类型不对)不能让安装中途抛异常——那会留下
-    # marker 已写、投影残缺、digest 又命中导致下轮对账永久跳过的状态
-    pkg = store.cache_put(
-        "plugins",
-        "demo",
-        "d1",
-        _zip(
-            {
-                "plugin.json": json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo"}),
-                "mcp.json": json.dumps(
-                    {
-                        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-                        "mcpServers": {
-                            "good": {"type": "stdio", "command": "uvx"},
-                            "badenv": {"type": "stdio", "command": "uvx", "env": ["not-a-map"]},
-                            "badargs": {"type": "stdio", "command": "uvx", "args": {"not": "a-list"}},
-                        }
-                    }
-                ),
-            }
-        ),
-    )
-    item = store.install("plugins", "demo", "d1", pkg)
-    assert item.digest == "d1"
-    ns = store.skill_root() / "demo"
-    assert (ns / "mcp-good").is_dir()
-    assert not (ns / "mcp-badenv").exists() and not (ns / "mcp-badargs").exists()
 
 
 def test_discover_hook_files_skips_non_list_nested_hooks(store: ResourceStore):
@@ -391,16 +498,97 @@ def test_discover_hook_files_accepts_conservative_matchers(store: ResourceStore)
     assert len(discover_hook_files(store)) == 1
 
 
-def test_store_refuses_to_project_over_manual_namespace(store: ResourceStore):
-    # skills/<plugin>/ 已被用户手工内容占用(无属主标记)时,首次安装同名插件
-    # 不能整命名空间替换把它连根抹掉——账号同步无权静默清除用户内容
+def test_store_preserves_manual_plugin_namespace_during_first_publication(store: ResourceStore):
     manual = store.skill_root() / "demo" / "my-skill"
     manual.mkdir(parents=True)
     (manual / "SKILL.md").write_text("手工上传的技能")
     pkg = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
-    with pytest.raises(PackageError, match="占用"):
-        store.install("plugins", "demo", "d1", pkg)
-    assert (manual / "SKILL.md").read_text() == "手工上传的技能"  # 原样保留
+
+    store.install("plugins", "demo", "d1", pkg)
+
+    assert (manual / "SKILL.md").read_text() == "手工上传的技能"
+    assert (store.skill_root() / "demo" / "greet" / "SKILL.md").is_file()
+    assert store.meta("plugins", "demo")["state"] == "published"
+
+
+def test_session_scoped_plugin_cache_retains_its_staging_digest(tmp_path: Path):
+    meta_root = tmp_path / "server-meta"
+    first = ResourceStore(
+        tmp_path / "first-runtime", meta_root / "s1" / "registry-cache", meta_root / "s1"
+    )
+    second = ResourceStore(
+        tmp_path / "second-runtime", meta_root / "s2" / "registry-cache", meta_root / "s2"
+    )
+
+    first.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    first._write_plugin_record({
+        "kind": "plugins", "name": "demo", "digest": "d1", "source": "account",
+        "state": "staging", "inventory": ["greet"],
+        "package_files": ["plugin.json", "skills/greet/SKILL.md"],
+        "projection_files": ["greet/SKILL.md"],
+    })
+    second.cache_put("plugins", "demo", "d2", _zip(PLUGIN))
+
+    assert first.cached("plugins", "demo", "d1") is not None
+    assert second.cached("plugins", "demo", "d2") is not None
+    first.cache_evict("plugins", "demo")
+    assert first.cached("plugins", "demo", "d1") is not None
+    first._meta_path("plugins", "demo").unlink()
+    first.cache_evict("plugins", "demo")
+    assert first.cached("plugins", "demo", "d1") is None
+
+
+def test_shared_workflow_cache_snapshot_survives_another_session_digest(tmp_path: Path):
+    shared_cache = tmp_path / "server-cache" / "user"
+    first = ResourceStore(tmp_path / "runtime-1", shared_cache, tmp_path / "meta-1")
+    second = ResourceStore(tmp_path / "runtime-2", shared_cache, tmp_path / "meta-2")
+
+    snapshot = first.cache_put_snapshot("workflows", "flow", "d1", _zip(WORKFLOW))
+
+    second.cache_put("workflows", "flow", "d2", _zip(WORKFLOW))
+    assert first.cached("workflows", "flow", "d1") is None
+
+    first.install("workflows", "flow", "d1", snapshot)
+    first.discard_cache_snapshot(snapshot)
+    assert (first.dir("workflows", "flow") / "workflow.json").is_file()
+
+
+def test_projection_inventory_excludes_sanitized_skill_mcp_descriptor(store: ResourceStore):
+    package = store.cache_put("plugins", "demo", "d1", _zip({
+        "plugin.json": json.dumps({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo",
+        }),
+        "skills/greet/SKILL.md": "greet",
+        "skills/greet/mcp.json": json.dumps({
+            "type": "streamable-http", "headers": {"Authorization": "env:MCP_TOKEN"},
+        }),
+    }))
+
+    store.install("plugins", "demo", "d1", package)
+
+    assert store.meta("plugins", "demo")["state"] == "published"
+    assert "greet/mcp.json" not in store.meta("plugins", "demo")["projection_files"]
+    assert not (store.skill_root() / "demo" / "greet" / "mcp.json").exists()
+
+
+def test_plugin_projection_ancestor_collision_leaves_publication_staging(store: ResourceStore):
+    package = store.cache_put("plugins", "demo", "d1", _zip({
+        "plugin.json": json.dumps({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo",
+        }),
+        "skills/greet/SKILL.md": "greet",
+        "skills/greet/nested/tool.py": "print('tool')",
+    }))
+    blocked = store.skill_root() / "demo" / "greet" / "nested"
+    blocked.parent.mkdir(parents=True)
+    blocked.write_text("user file")
+
+    with pytest.raises(PackageError, match="投影不完整"):
+        store.install("plugins", "demo", "d1", package)
+
+    assert blocked.read_text() == "user file"
+    assert store.meta("plugins", "demo")["state"] == "staging"
+    assert store.get("plugins", "demo") is None
 
 
 def test_store_cache_keeps_only_latest_digest(store: ResourceStore):
@@ -448,8 +636,8 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
 
     sync = AccountSync(lambda sid: store, _token_tok, on_change=on_change, client_factory=lambda tok: hub)
     assert await sync.run_now("s1")
-    assert {(i.kind, i.name) for i in store.list("plugins") + store.list("hooks")} == {("plugins", "demo"), ("hooks", "guard")}
-    assert ("plugins", "demo", "installed-new") in changes
+    assert {(i.kind, i.name) for i in store.list("plugins") + store.list("hooks")} == {("hooks", "guard")}
+    assert all(kind != "plugins" for kind, _, _ in changes)
     # 手装的不动;digest 未变不重装;unstar 的删掉
     manual = store.dir("workflows", "mine")
     manual.mkdir(parents=True)
@@ -463,64 +651,7 @@ async def test_account_sync_reconciles_add_change_remove_and_keeps_manual(store:
     hub.items = [InstalledItem("plugins", "demo", "d2", {})]
     hub.packages[("plugins", "demo")] = _zip(PLUGIN)
     assert await sync.run_now("s1")
-    assert hub.downloads == [("plugins", "demo")] and store.get("plugins", "demo").digest == "d2"
-
-
-@pytest.mark.asyncio
-async def test_plugin_install_defaults_active_but_update_preserves_deactivation(tmp_path: Path):
-    root = tmp_path / "s1"
-    hub = FakeHub([], {})
-    runtime = ResourceRuntime(
-        runtime_state_dir=lambda sid: root,
-        runtime_state_display_path=lambda sid: root,
-        execution_runtime=None,
-        token_for=_token_tok,
-        env_for=lambda sid: {},
-        spawn_fork=lambda request: asyncio.sleep(0, result=ToolResult(output="")),
-    )
-    runtime.sync._client_factory = lambda token: hub
-    item = InstalledItem("plugins", "demo", "d1", {})
-    hub.items = [item]
-    hub.packages[("plugins", "demo")] = _zip(PLUGIN)
-    assert await runtime.sync.run_now("s1")
-    assert (root / "skills" / "demo").is_dir()
-    await runtime.set_plugin_active("s1", "demo", False)
-    assert not (root / "skills" / "demo").exists()
-    hub.items = [InstalledItem("plugins", "demo", "d2", {})]
-    hub.packages[("plugins", "demo")] = _zip(PLUGIN)
-    assert await runtime.sync.run_now("s1")
-    assert not (root / "skills" / "demo").exists()
-    hub.items = []
-    assert await runtime.sync.run_now("s1")
-    hub.items = [item]
-    assert await runtime.sync.run_now("s1")
-    assert (root / "skills" / "demo").is_dir()
-
-
-@pytest.mark.asyncio
-async def test_session_delete_fences_queued_plugin_activation(tmp_path: Path):
-    root = tmp_path / "s1"
-    runtime = ResourceRuntime(
-        runtime_state_dir=lambda sid: root,
-        runtime_state_display_path=lambda sid: root,
-        execution_runtime=None,
-        token_for=_token_none,
-        env_for=lambda sid: {},
-        spawn_fork=lambda request: asyncio.sleep(0, result=ToolResult(output="")),
-    )
-    store = runtime.store_for("s1")
-    pkg = store.cache_put("plugins", "demo", "d", _zip(PLUGIN))
-    store.install("plugins", "demo", "d", pkg)
-    store.unproject_plugin("demo")
-    lock = runtime.sync.state("s1").store_lock
-    await lock.acquire()
-    activation = asyncio.create_task(runtime.set_plugin_active("s1", "demo", True))
-    await asyncio.sleep(0)
-    await runtime.cancel_session("s1")
-    lock.release()
-    with pytest.raises(asyncio.CancelledError):
-        await activation
-    assert not (root / "skills" / "demo").exists()
+    assert hub.downloads == [] and store.get("plugins", "demo") is None
 
 
 @pytest.mark.asyncio
@@ -550,6 +681,35 @@ async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
 
 
 @pytest.mark.asyncio
+async def test_account_sync_cancellation_reaps_private_cache_snapshot(store: ResourceStore, monkeypatch):
+    import threading
+
+    store.cache_put("workflows", "flow", "d1", _zip(WORKFLOW))
+    hub = FakeHub([InstalledItem("workflows", "flow", "d1", {})], {})
+    started = threading.Event()
+    release = threading.Event()
+    original = store.cache_snapshot
+
+    def delayed_snapshot(*args):
+        snapshot = original(*args)
+        started.set()
+        assert release.wait(2)
+        return snapshot
+
+    monkeypatch.setattr(store, "cache_snapshot", delayed_snapshot)
+    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
+    task = asyncio.create_task(sync.run_now("s1"))
+    await asyncio.to_thread(started.wait, 1)
+    cancelling = asyncio.create_task(sync.cancel("s1"))
+    release.set()
+    await cancelling
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    staging = store.meta_root / "cache-staging"
+    assert not list(staging.rglob("workflow.json"))
+
+
+@pytest.mark.asyncio
 async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: ResourceStore):
     hub = FakeHub([InstalledItem("hooks", "guard", "h1", {})], {("hooks", "guard"): _zip(HOOK)})
     sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
@@ -561,142 +721,6 @@ async def test_account_sync_hub_failure_keeps_state_and_backs_off(store: Resourc
     # ensure() 在退避期内不起任务
     sync.ensure("s1")
     assert sync.state("s1").task is None or sync.state("s1").task.done()
-
-
-@pytest.mark.asyncio
-async def test_account_sync_distinguishes_infrastructure_from_invalid_plugin(store: ResourceStore):
-    item = InstalledItem("plugins", "demo", "d1", {})
-
-    class DownloadDown(FakeHub):
-        async def download(self, kind, name):
-            raise HubError("temporary Hub outage")
-
-    sync = AccountSync(lambda sid: store, _token_tok,
-                       client_factory=lambda tok: DownloadDown([item], {}))
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses()[0].status == "error"
-    assert "Hub" in (store.plugin_statuses()[0].reason or "")
-
-    class InvalidPackage(FakeHub):
-        async def download(self, kind, name):
-            return _zip({"plugin.json": json.dumps({"name": "demo"})})
-
-    sync = AccountSync(lambda sid: store, _token_tok,
-                       client_factory=lambda tok: InvalidPackage([item], {}))
-    assert await sync.run_now("s2")
-    assert store.plugin_statuses()[0].status == "invalid"
-    assert sync.version("s2") == 1
-    assert await sync.run_now("s2")
-    assert sync.version("s2") == 1
-
-
-@pytest.mark.asyncio
-async def test_account_sync_repairs_valid_status_after_install_status_write_failure(store: ResourceStore, monkeypatch):
-    item = InstalledItem("plugins", "demo", "d1", {})
-    hub = FakeHub([item], {("plugins", "demo"): _zip(PLUGIN)})
-    writes = 0
-    original_set = store._set_plugin_status
-
-    def flaky_status(name, status, reason=None):
-        nonlocal writes
-        writes += 1
-        if writes == 1:
-            raise OSError("transient ledger failure")
-        return original_set(name, status, reason)
-
-    monkeypatch.setattr(store, "_set_plugin_status", flaky_status)
-    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses() == []
-    assert sync.version("s1") == 1
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses()[0].status == "valid"
-    assert sync.version("s1") == 2
-
-
-@pytest.mark.asyncio
-async def test_account_sync_marks_manifest_read_io_as_error(store: ResourceStore, monkeypatch):
-    item = InstalledItem("plugins", "demo", "d1", {})
-    hub = FakeHub([item], {("plugins", "demo"): _zip(PLUGIN)})
-
-    def fail_read(*args, **kwargs):
-        raise OSError(errno.EIO, "I/O error")
-
-    import blade_agent.host.resources.store as store_module
-
-    monkeypatch.setattr(store_module, "read_manifest_bytes", fail_read)
-    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses()[0].status == "error"
-    assert "I/O error" in (store.plugin_statuses()[0].reason or "")
-
-
-@pytest.mark.asyncio
-async def test_account_sync_retries_missing_status_cleanup_after_write_failure(store: ResourceStore, monkeypatch):
-    item = InstalledItem("plugins", "demo", "d1", {})
-    hub = FakeHub([item], {("plugins", "demo"): _zip(PLUGIN)})
-    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses()[0].status == "valid"
-
-    hub.items = []
-    original_set = store._set_plugin_status
-    original_clear = store.clear_plugin_status
-    monkeypatch.setattr(store, "_set_plugin_status", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
-    monkeypatch.setattr(store, "clear_plugin_status", lambda name: False)
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses()[0].status == "valid"
-    monkeypatch.setattr(store, "clear_plugin_status", original_clear)
-    monkeypatch.setattr(store, "_set_plugin_status", original_set)
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses() == []
-
-
-@pytest.mark.asyncio
-async def test_account_sync_revalidates_digest_matched_plugin(store: ResourceStore):
-    item = InstalledItem("plugins", "demo", "d1", {})
-    hub = FakeHub([item], {("plugins", "demo"): _zip(PLUGIN)})
-    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
-    assert await sync.run_now("s1")
-    (store.dir("plugins", "demo") / "plugin.json").write_text(json.dumps({"name": "demo"}))
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses()[0].status == "valid"
-    assert sync.version("s1") == 2
-
-
-@pytest.mark.asyncio
-async def test_account_sync_status_write_failure_does_not_escape(store: ResourceStore, monkeypatch):
-    item = InstalledItem("plugins", "demo", "d1", {})
-
-    class DownloadDown(FakeHub):
-        async def download(self, kind, name):
-            raise HubError("temporary Hub outage")
-
-    monkeypatch.setattr(store, "set_plugin_status", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
-    sync = AccountSync(lambda sid: store, _token_tok,
-                       client_factory=lambda tok: DownloadDown([item], {}))
-    assert await sync.run_now("s1")
-    assert sync.state("s1").failures == 0
-
-
-@pytest.mark.asyncio
-async def test_account_sync_clears_failed_plugin_status_when_hub_removes_plugin(store: ResourceStore):
-    item = InstalledItem("plugins", "demo", "d1", {})
-
-    class InvalidHub(FakeHub):
-        async def download(self, kind, name):
-            return _zip({"plugin.json": json.dumps({"name": "demo"})})
-
-    hub = InvalidHub([item], {})
-    sync = AccountSync(lambda sid: store, _token_tok, client_factory=lambda tok: hub)
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses()[0].status == "invalid"
-    hub.items = []
-    assert await sync.run_now("s1")
-    assert store.plugin_statuses() == []
-    assert sync.version("s1") == 2
-    assert await sync.run_now("s1")
-    assert sync.version("s1") == 2
 
 
 @pytest.mark.asyncio
@@ -1127,8 +1151,8 @@ def test_store_skips_colliding_plugin_projection(store: ResourceStore):
         ),
     )
     store.install("plugins", "demo", "v2", bad_pkg)
-    assert store.get("plugins", "demo").digest == "v2"
-    assert (ns / "mcp-time" / "SKILL.md").is_file()
+    assert store.get("plugins", "demo").digest == "v1"
+    assert not (ns / "mcp-time").exists()
 
 
 def test_plugin_manifest_normative_nonfatal_fields(tmp_path: Path, caplog):
@@ -1162,4 +1186,19 @@ def test_plugin_skips_blank_mcp_command_without_hiding_valid_server(store: Resou
     package = store.cache_put("plugins", "demo", "blank-command", _zip(files))
     store.install("plugins", "demo", "blank-command", package)
     assert not (store.skill_root() / "demo" / "mcp-blank").exists()
-    assert (store.skill_root() / "demo" / "mcp-time" / "SKILL.md").is_file()
+    from blade_agent.host.resources.store import _mcp_servers
+    assert set(_mcp_servers(store.dir("plugins", "demo"))) == {"time"}
+
+
+def test_extract_package_preserves_execute_bits_without_privileged_modes(tmp_path):
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        entry = zipfile.ZipInfo("bin/mcp-server")
+        entry.create_system = 3
+        entry.external_attr = 0o107755 << 16
+        archive.writestr(entry, "#!/bin/sh\nexit 0\n")
+    destination = tmp_path / "package"
+    extract_package(raw.getvalue(), destination)
+    mode = (destination / "bin/mcp-server").stat().st_mode
+    assert mode & 0o111 == 0o111
+    assert mode & 0o7000 == 0

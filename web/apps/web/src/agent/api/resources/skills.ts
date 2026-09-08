@@ -5,7 +5,7 @@ import type {
   SessionSkillUploadResult,
 } from "../../schemas/partner-skill"
 import type { SkillDetail, SkillSearchResult, SkillStats, SkillSummary } from "../../schemas/skill"
-import type { BladeClient, SessionPlugin } from "@blade-hq/agent-client"
+import type { BladeClient, SessionPlugin, SessionPluginActivation } from "@blade-hq/agent-client"
 
 export interface GlobalSkillStats {
   remote_configured: boolean
@@ -85,7 +85,7 @@ export class SkillsResource {
     name: string,
     active: boolean,
     init?: RequestInit,
-  ): Promise<{ plugin: SessionPlugin; sync_version: number }> {
+  ): Promise<{ plugin: SessionPluginActivation; sync_version: number }> {
     return this.client.sessions.setSessionPluginActivation(sessionId, name, active, init)
   }
 

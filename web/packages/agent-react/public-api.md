@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 244 个公开声明。
+共 247 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -1789,12 +1789,34 @@ sessionId: string
 
 ```ts
 active: boolean
-installed: boolean
+installed: boolean | null
 name: string
 projected: boolean
 projection_source: string | null | undefined
 reason: string | null | undefined
 status: string
+```
+
+## `SessionPluginActivation` (type)
+
+```ts
+export type SessionPluginActivation = Pick<SessionPlugin, "name" | "active" | "status" | "reason">
+```
+
+## `SessionPluginSelector` (function)
+
+```ts
+SessionPluginSelector: (props: SessionPluginSelectorProps) => JSX.Element
+```
+
+## `SessionPluginSelectorProps` (interface)
+
+```ts
+className: string | undefined
+client: BladeClient
+onChange: ((plugin: SessionPluginActivation) => void) | undefined
+sessionId: string
+side: "top" | "bottom" | undefined
 ```
 
 ## `SessionPortMapping` (interface)
@@ -1879,7 +1901,7 @@ revokeShare: (sessionId: string, token: string) => Promise<{ revoked: boolean; }
 rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string; content: string; }>
 searchOwnedContent: (params: { q: string; limit?: number; }) => Promise<GlobalSearchResult>
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
-setSessionPluginActivation: (sessionId: string, name: string, active: boolean, init?: RequestInit) => Promise<{ plugin: SessionPlugin; sync_version: number; }>
+setSessionPluginActivation: (sessionId: string, name: string, active: boolean, init?: RequestInit) => Promise<{ plugin: SessionPluginActivation; sync_version: number; }>
 shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolder?: string) => Promise<{ path: string; target: string; }>
 startReplaySession: (sourceSessionId: string, speed?: ReplaySpeed) => Promise<{ session_id: string; }>
 stopBackgroundTask: (sessionId: string, taskId: string) => Promise<BackgroundTaskStopResult>

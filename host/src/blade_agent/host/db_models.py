@@ -56,6 +56,7 @@ class SessionRow(Base):
     is_persistent = sa.Column(sa.Boolean, nullable=True, server_default=sa.false())
     is_headless = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     session_env = sa.Column(sa.Text, nullable=True)  # JSON-as-text
+    plugin_selection = sa.Column(sa.Text, nullable=True)  # Internal session meta; JSON list
     compaction_ratio = sa.Column(sa.Float, nullable=True)
     workspace_id = sa.Column(sa.Text, nullable=True)
     workspace_path = sa.Column(sa.Text, nullable=True)

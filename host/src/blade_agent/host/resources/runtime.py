@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import json
 import logging
+import os
 import shlex
 import shutil
+import stat
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -20,9 +23,12 @@ from blade_agent.core.hooks import HookRunner, LlmRequestHook
 from blade_agent.core.protocols.execution import CommandRunner, FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
+from ..session_skill_mutation import SessionSkillMutationLockError
+from ..sandbox import SandboxCreateError
 from .hooks import SandboxHookExecutor, discover_hook_files
+from .hub import HubError, InstalledItem
 from .limits import LIMITS
-from .store import PackageError, ResourceStore, validate_plugin_manifest
+from .store import PackageError, ResourceStore, validate_plugin_manifest_bytes
 from .sync import AccountSync
 from .workflow import (
     HARNESS_FILENAME,
@@ -37,13 +43,6 @@ from .workflow import (
 logger = logging.getLogger(__name__)
 
 SpawnFork = Callable[..., Awaitable[ToolResult]]
-
-class _NoopAsyncContext:
-    async def __aenter__(self):
-        return self
-    async def __aexit__(self, *args):
-        return False
-
 
 async def _drain(fut: "asyncio.Future") -> bool:
     """等一个 future 真正结束,吞掉结果/异常;取消风暴中反复被打断也收敛。
@@ -68,6 +67,8 @@ class ResourceRuntime:
         *,
         runtime_state_dir: Callable[[str], Path],
         runtime_state_display_path: Callable[[str], Path],
+        resource_meta_dir: Callable[[str], Path] | None = None,
+        resource_cache_dir: Callable[[str], Path] | None = None,
         execution_runtime: Any,
         token_for: Callable[[str], Awaitable[str | None]],
         env_for: Callable[[str], dict[str, str]],
@@ -76,9 +77,15 @@ class ResourceRuntime:
         on_change: Callable[[str, str, str, str], Awaitable[None]] | None = None,
         is_daemon_session: Callable[[str], bool] | None = None,
         session_skill_mutation: Callable[[str, Callable[[], Any]], Any] | None = None,
+        plugin_selection: Callable[[str], set[str]] | None = None,
+        select_plugin: Callable[[str, str, bool], set[str]] | None = None,
+        plugin_mutation: Callable[[str, Callable[[], Any]], Any] | None = None,
+        prepare_session: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._runtime_state_dir = runtime_state_dir
         self._display_path = runtime_state_display_path
+        self._resource_meta_dir = resource_meta_dir
+        self._resource_cache_dir = resource_cache_dir
         self._execution_runtime = execution_runtime
         self._is_daemon_session = is_daemon_session or (lambda session_id: False)
         self._session_skill_mutation = session_skill_mutation
@@ -88,42 +95,25 @@ class ResourceRuntime:
         self._invalidate_skills = invalidate_skills
         self._on_change = on_change
         self.runs = WorkflowRuns()
-        # 激活是会话态，不进入账号安装账本；首次观察会话时保留既有插件的旧行为。
-        self._activated_plugins: dict[str, set[str]] = {}
+        self._plugin_selection = plugin_selection
+        self._select_plugin = select_plugin
+        self._plugin_mutation = plugin_mutation
+        self._prepare_session = prepare_session
         self._closing_sessions: set[str] = set()
         self._closing_counts: dict[str, int] = {}
-        self._activation_locks: dict[str, asyncio.Lock] = {}
+        self._activation_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._activation_tasks: dict[str, set[asyncio.Task]] = {}
 
         async def _changed(session_id: str, kind: str, name: str, action: str) -> None:
-            guard = self._activation_locks.setdefault(session_id, asyncio.Lock()) if action in {"installed", "installed-new", "removed"} else _NoopAsyncContext()
-            async with guard:
-                if kind == "plugins" and action == "installed-new":
-                    self._active_plugins(session_id).add(name)
-                    meta = self._activation_meta(session_id)
-                    meta.parent.mkdir(parents=True, exist_ok=True)
-                    meta.write_text(json.dumps(sorted(self._active_plugins(session_id))), "utf-8")
-                elif kind == "plugins" and action == "installed":
-                    active = self._active_plugins(session_id)
-                    if name not in active:
-                        def unproject() -> None:
-                            self.store_for(session_id).unproject_plugin(name)
-                        def unproject_locked() -> None:
-                            if self._session_skill_mutation is not None:
-                                self._session_skill_mutation(session_id, unproject)
-                            else:
-                                unproject()
-                        await self.sync._store_io(self.sync.state(session_id), unproject_locked)
-                if self._invalidate_skills is not None:
-                    self._invalidate_skills(self.store_for(session_id).skill_root())
-                if self._on_change is not None:
-                    await self._on_change(session_id, kind, name, action)
+            if self._invalidate_skills is not None:
+                self._invalidate_skills(self.store_for(session_id).skill_root())
+            if self._on_change is not None:
+                await self._on_change(session_id, kind, name, action)
 
         self.sync = AccountSync(
             self.store_for, token_for, on_change=_changed,
             pre_reconcile=self.reap_orphan_snapshots,
         )
-        self.sync._on_session_ready = self._restore_active_plugins
 
     def set_on_change(self, cb: Callable[[str, str, str, str], Awaitable[None]] | None) -> None:
         """组合层追加变更回调(如 Server 把插件投影同步到 daemon 会话的技能树)。"""
@@ -133,173 +123,404 @@ class ResourceRuntime:
 
     def store_for(self, session_id: str) -> ResourceStore:
         root = self._runtime_state_dir(session_id)
-        # 用户会话:<home>/.blade/runtime/<sid> → 缓存放 <home>/.blade/registry-cache
-        blade_dir = root.parent.parent if root.parent.name == "runtime" else root.parent
-        return ResourceStore(root, blade_dir / "registry-cache")
+        meta_root = self._resource_meta_dir(session_id) if self._resource_meta_dir is not None else None
+        cache_root = (
+            self._resource_cache_dir(session_id)
+            if self._resource_cache_dir is not None
+            else ResourceStore.default_server_cache_root(root)
+        )
+        plugin_cache_root = meta_root / "registry-cache" if meta_root is not None else cache_root
+        return ResourceStore(
+            root,
+            cache_root,
+            meta_root=meta_root,
+            plugin_cache_root=plugin_cache_root,
+        )
 
-    def _active_plugins(self, session_id: str) -> set[str]:
-        return self._activated_plugins.setdefault(session_id, set())
+    def selected_plugins(self, session_id: str) -> set[str]:
+        """The database is authoritative, including an empty new session."""
+        if self._plugin_selection is None:
+            raise RuntimeError("会话插件存储未配置")
+        return self._plugin_selection(session_id)
 
-    def _activation_meta(self, session_id: str) -> Path:
-        return self.store_for(session_id).meta_root / "session-activation.json"
+    async def _plugin_store_io(self, session_id: str, fn, /, *args):
+        if self._plugin_mutation is None:
+            raise RuntimeError("会话插件存储未配置")
+        return await self.sync._store_io(self.sync.state(session_id),
+            self._plugin_mutation, session_id, lambda: fn(*args))
 
-    async def _restore_active_plugins(self, session_id: str) -> None:
-        if session_id in self._closing_sessions:
-            raise asyncio.CancelledError
+    async def _installed_plugins(self, session_id: str, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> list[InstalledItem]:
+        token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
+        if not token:
+            raise HubError("请先登录插件商店")
+        items = [item for item in await self.sync._client_factory(token).installed()
+                 if item.kind == "plugins"]
         store = self.store_for(session_id)
-        task = asyncio.current_task()
-        owns_task = task is not None and task not in self._activation_tasks.setdefault(session_id, set())
-        if owns_task:
-            self._activation_tasks.setdefault(session_id, set()).add(task)
-        if session_id in self._activated_plugins:
-            if owns_task:
-                self._activation_tasks[session_id].discard(task)
-            return
+        try:
+            for item in items:
+                store.dir("plugins", item.name)
+        except PackageError as exc:
+            raise HubError("installed 响应插件名称非法") from exc
+        return items
 
-        def restore() -> list[tuple[str, str]]:
-            changes: list[tuple[str, str]] = []
-            invalid = {item.name for item in store.plugin_statuses() if item.status in {"invalid", "error", "missing"}}
-            # status 记录可能属于被拒绝的新候选；保留仍可验证的 last-good 安装。
-            for name in list(invalid):
-                installed = store.get("plugins", name)
-                if installed is not None:
-                    try:
-                        validate_plugin_manifest(installed.path, expected_name=name)
-                    except (PackageError, OSError):
-                        continue
-                    invalid.discard(name)
-            active = {item.name for item in store.list("plugins")} - invalid
-            meta = self._activation_meta(session_id)
+    def _plugin_status(
+        self,
+        session_id: str,
+        name: str,
+        *,
+        installed: bool | None,
+        store: ResourceStore | None = None,
+        statuses: dict[str, Any] | None = None,
+        selected: set[str] | None = None,
+    ) -> dict[str, Any]:
+        store = store or self.store_for(session_id)
+        store.dir("plugins", name)  # Validate before constructing any status/projection path.
+        publication = store.get("plugins", name)
+        # A published Host record can outlive a user-deleted package. Probe it
+        # through the same no-follow descriptor chain used by readiness.
+        package_state = "missing"
+        try:
+            fd = os.open(store.root, store._directory_flags())
             try:
-                saved = json.loads(meta.read_text("utf-8"))
-                if isinstance(saved, list):
-                    active &= {name for name in saved if isinstance(name, str)}
-            except (OSError, ValueError, TypeError):
-                pass
-            for name in invalid:
-                store.unproject_plugin(name)
-                changes.append((name, "deactivated"))
-            for name in active:
-                if not (store.skill_root() / name).is_dir():
-                    store.project_plugin(name)
-                    changes.append((name, "activated"))
-                else:
-                    # 首次恢复也要让 daemon 重建远端技能树；通知失败会持久留在本轮 dirty 队列，后续重试。
-                    changes.append((name, "activated"))
-            self._activated_plugins[session_id] = active
-            return changes
-        def restore_locked() -> list[tuple[str, str]]:
-            if self._session_skill_mutation is not None:
-                return self._session_skill_mutation(session_id, restore)
-            return restore()
-        sync_state = self.sync.state(session_id)
-        changes = await self.sync._store_io(sync_state, restore_locked)
-        if changes or session_id in self._activated_plugins:
-            if sync_state.cancelled or session_id in self._closing_sessions:
-                raise asyncio.CancelledError
-            if asyncio.current_task() in self._activation_tasks.get(session_id, set()):
-                await self.sync._notify(session_id, "plugins", "__session__", "session-reconciled", sync_state)
-            else:
-                async with self._activation_locks.setdefault(session_id, asyncio.Lock()):
-                    await self.sync._notify(session_id, "plugins", "__session__", "session-reconciled", sync_state)
-        if owns_task:
-            self._activation_tasks[session_id].discard(task)
+                plugins_fd = os.open("plugins", store._directory_flags(), dir_fd=fd)
+                os.close(fd)
+                fd = plugins_fd
+                package_fd = os.open(name, store._directory_flags(), dir_fd=fd)
+                os.close(fd)
+                fd = package_fd
+                leaf = os.open("plugin.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=fd)
+                try:
+                    package_state = "present" if stat.S_ISREG(os.fstat(leaf).st_mode) else "unsafe"
+                finally:
+                    os.close(leaf)
+            finally:
+                os.close(fd)
+        except FileNotFoundError:
+            package_state = "missing"
+        except (PackageError, OSError, NotImplementedError):
+            package_state = "unsafe"
+        prepared = publication is not None and package_state != "missing"
+        status = statuses.get(name) if statuses is not None else next(
+            (item for item in store.plugin_statuses() if item.name == name), None
+        )
+        projected = self._projected_plugin_namespace(store, name)
+        readiness_error = None
+        if prepared:
+            try:
+                self._validate_plugin_readiness(store, name)
+            except (PackageError, OSError):
+                # Listing is read-only. It must report a broken projection so
+                # the selector can offer retry, but never restore or overwrite
+                # sandbox edits behind the user's back.
+                readiness_error = "插件暂不可用，请重试"
+        return {
+            "name": name,
+            "installed": installed,
+            "active": name in (selected if selected is not None else self.selected_plugins(session_id)),
+            # The runtime tree is writable by the sandbox. Do not follow a
+            # replacement symlink while assembling picker state.
+            "projected": projected,
+            "projection_source": "session_activation" if prepared else None,
+            "status": "error" if readiness_error else (
+                status.status if prepared and status else (
+                    "error" if status is not None and status.status == "error" else "not_prepared"
+                )
+            ),
+            "reason": readiness_error or (
+                status.reason if prepared and status else (
+                    status.reason if status is not None and status.status == "error" else None
+                )
+            ),
+        }
 
-    async def list_plugins(self, session_id: str) -> list[dict[str, Any]]:
-        await self._restore_active_plugins(session_id)
+    async def list_plugins(self, session_id: str, *, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> list[dict[str, Any]]:
+        # Opening the picker reads BH only. It never starts account sync or
+        # downloads packages, even when the selected package is missing locally.
+        selected = self.selected_plugins(session_id)
+        if self._prepare_session is not None:
+            try:
+                await self._prepare_session(session_id)
+            except (OSError, SandboxCreateError) as exc:
+                if selected:
+                    return self._unavailable_selected(selected)
+                raise HubError("插件列表暂不可用，请重试") from exc
         store = self.store_for(session_id)
-        active = self._active_plugins(session_id)
         statuses = {item.name: item for item in store.plugin_statuses()}
-        installed = {item.name: item for item in store.list("plugins")}
-        names = sorted(set(installed) | set(statuses))
+        try:
+            installed = {item.name for item in await self._installed_plugins(session_id, registry_token_for)}
+        except HubError:
+            if not selected:
+                raise
+            # Keep the persisted choices operable while BH is down. An active
+            # local entry remains enabled in the selector, so it can still be
+            # deselected without waiting for network recovery.
+            return [
+                {
+                    **self._plugin_status(session_id, name, installed=None, store=store, statuses=statuses, selected=selected),
+                    "status": "error",
+                    "reason": "插件列表暂不可用，请重试",
+                }
+                for name in sorted(selected)
+            ]
         return [
-            {
-                "name": name,
-                "installed": name in installed,
-                "active": name in active and name in installed,
-                "projected": (store.skill_root() / name).is_dir(),
-                "projection_source": "session_activation"
-                if name in active and name in installed and (store.skill_root() / name).is_dir()
-                else None,
-                "status": statuses.get(name).status if name in statuses else "unknown",
-                "reason": statuses.get(name).reason if name in statuses else None,
-            }
-            for name in names
+            self._plugin_status(session_id, name, installed=name in installed, store=store, statuses=statuses, selected=selected)
+            for name in sorted(installed | selected)
         ]
 
-    async def set_plugin_active(self, session_id: str, name: str, active: bool) -> dict[str, Any]:
-        await self._restore_active_plugins(session_id)
+    @staticmethod
+    def _projected_plugin_namespace(store: ResourceStore, name: str) -> bool:
+        """Check the projection root without resolving any writable symlink."""
+        no_follow = getattr(os, "O_NOFOLLOW", 0)
+        if not no_follow:
+            return False
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | no_follow
+        descriptors: list[int] = []
+        try:
+            root_fd = os.open(store.skill_root(), flags)
+            descriptors.append(root_fd)
+            namespace_fd = os.open(name, flags, dir_fd=root_fd)
+            descriptors.append(namespace_fd)
+            return stat.S_ISDIR(os.fstat(namespace_fd).st_mode)
+        except (NotImplementedError, OSError):
+            return False
+        finally:
+            for descriptor in reversed(descriptors):
+                os.close(descriptor)
+
+    @staticmethod
+    def _unavailable_selected(selected: set[str]) -> list[dict[str, Any]]:
+        """Keep database choices cancellable when authoritative HOME is unavailable."""
+        return [
+            {"name": name, "installed": None, "active": True,
+             "projected": False, "projection_source": None,
+             "status": "error", "reason": "插件列表暂不可用，请重试"}
+            for name in sorted(selected)
+        ]
+
+    async def set_plugin_active(self, session_id: str, name: str, active: bool, *, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> dict[str, Any]:
+        if session_id in self._closing_sessions:
+            raise asyncio.CancelledError
+        # Persist no external name unless it is a safe, single path segment.
+        # This is deliberately independent of a session Store: a cold worker
+        # must establish the authoritative user HOME only after this commit.
+        ResourceStore.validate_resource_name("plugins", name)
         task = asyncio.current_task()
         tasks = self._activation_tasks.setdefault(session_id, set())
         if task is not None:
             tasks.add(task)
         try:
-            async with self._activation_locks.setdefault(session_id, asyncio.Lock()):
-                return await self._set_plugin_active_unlocked(session_id, name, active)
+            if self._select_plugin is None:
+                raise RuntimeError("会话插件存储未配置")
+            # Commit intent before every network await. Even a slow BH list
+            # must not overwrite a newer deselection when it finally returns.
+            selection_write = asyncio.create_task(
+                asyncio.to_thread(self._select_plugin, session_id, name, active)
+            )
+            try:
+                await asyncio.shield(selection_write)
+            except asyncio.CancelledError:
+                await _drain(selection_write)
+                raise
+            failure = None
+            if active:
+                home_prepared = self._prepare_session is None
+                try:
+                    if self._prepare_session is not None:
+                        await self._prepare_session(session_id)
+                        home_prepared = True
+                    item = next((item for item in await self._installed_plugins(session_id, registry_token_for)
+                                 if item.name == name), None)
+                    if item is None:
+                        raise HubError("插件已不在用户的安装列表中")
+                    async with self._activation_locks.setdefault((session_id, name), asyncio.Lock()):
+                        failure = await self._prepare_plugin(session_id, item, registry_token_for)
+                except (HubError, OSError, SandboxCreateError):
+                    # Home preparation can fail before a Store exists. The
+                    # committed choice remains visible; a later retry starts
+                    # preparation again from the authoritative HOME.
+                    failure = "插件暂不可用，请重试"
+                    if home_prepared:
+                        with contextlib.suppress(OSError):
+                            failure = await self._record_plugin_error(session_id, name, failure)
+                return {
+                    "name": name, "active": name in self.selected_plugins(session_id),
+                    "status": "error" if failure is not None else "valid", "reason": failure,
+                }
+            # A deselection is database-only: it must not resurrect a cold
+            # worker's local HOME or query BH. The picker refresh supplies
+            # current readiness details separately.
+            return {"name": name, "active": False, "status": "not_prepared", "reason": None}
         finally:
             if task is not None:
                 tasks.discard(task)
 
-    async def _set_plugin_active_unlocked(self, session_id: str, name: str, active: bool) -> dict[str, Any]:
+    async def _record_plugin_error(self, session_id: str, name: str, reason: str) -> str:
+        # Readiness reporting must survive an unwritable/full status volume.
+        # A missing session still propagates: deletion must never be undone.
+        with contextlib.suppress(OSError, SessionSkillMutationLockError):
+            await self._plugin_store_io(session_id, self.store_for(session_id).set_plugin_status,
+                                        name, "error", reason)
+        return reason
+
+    async def _prepare_plugin(self, session_id: str, item: InstalledItem, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> str | None:
+        store = self.store_for(session_id)
+        st = self.sync.state(session_id)
         if session_id in self._closing_sessions:
             raise asyncio.CancelledError
-        sync_state = self.sync.state(session_id)
-        store = self.store_for(session_id)
-        def toggle() -> None:
-            plugin = store.get("plugins", name)
-            status = next((item for item in store.plugin_statuses() if item.name == name), None)
-            retained_valid = False
-            if active and plugin is not None and status is not None and status.status in {"invalid", "error"}:
-                with contextlib.suppress(PackageError, OSError):
-                    validate_plugin_manifest(plugin.path, expected_name=name)
-                    retained_valid = True
-            if plugin is None or (active and status is not None and status.status in {"invalid", "error", "missing"} and not retained_valid):
-                raise ValueError("插件未安装或清单无效,无法激活")
-            activated = self._active_plugins(session_id)
-            meta = self._activation_meta(session_id)
-            previous_meta = None
-            with contextlib.suppress(OSError):
-                previous_meta = meta.read_bytes()
-            meta.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps(sorted((activated | {name}) if active else (activated - {name})), ensure_ascii=False)
-            tmp_meta = meta.with_name(f".{meta.name}.tmp")
+        limit_reason = "此会话的插件准备数量已达上限，请新建会话使用其他插件"
+        try:
+            if store.get("plugins", item.name) is None:
+                staging_digest = store.plugin_staging_digest(item.name)
+                if (
+                    staging_digest is None
+                    and store.plugin_preparation_count() >= LIMITS.account_resources_per_kind
+                ):
+                    return await self._record_plugin_error(session_id, item.name, limit_reason)
+                prepared_digest = staging_digest if staging_digest is not None else item.digest
+                package = store.cached("plugins", item.name, prepared_digest)
+                raw = None
+                if package is None:
+                    if staging_digest is not None:
+                        # The Host staging record binds the trusted source. A
+                        # cache miss may not refill its missing targets, even
+                        # if Hub currently reports the same digest.
+                        raise PackageError("插件暂存包不可用")
+                    token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
+                    if not token:
+                        raise HubError("请先登录插件商店")
+                    raw = await self.sync._client_factory(token).download("plugins", item.name)
+                def install() -> bool:
+                    # Check quota and existence under the shared session lock
+                    # before persisting either the cache or prepared content.
+                    if store.get("plugins", item.name) is not None:
+                        return True
+                    retry_staging = store.plugin_staging_digest(item.name) is not None
+                    if (
+                        not retry_staging
+                        and store.plugin_preparation_count() >= LIMITS.account_resources_per_kind
+                    ):
+                        return False
+                    prepared_package = package
+                    if prepared_package is None:
+                        assert raw is not None
+                        prepared_package = store.cache_put("plugins", item.name, prepared_digest, raw)
+                    def mutate() -> None:
+                        store.install("plugins", item.name, prepared_digest, prepared_package)
+                    if self._session_skill_mutation is not None:
+                        self._session_skill_mutation(session_id, mutate)
+                    else:
+                        mutate()
+                    return True
+                if not await self._plugin_store_io(session_id, install):
+                    return await self._record_plugin_error(session_id, item.name, limit_reason)
+            await self._plugin_store_io(
+                session_id,
+                lambda: self._validate_plugin_readiness(store, item.name),
+            )
+            if self._invalidate_skills is not None:
+                self._invalidate_skills(store.skill_root())
+            # Existing skills are also synchronized to a recovered daemon. No
+            # filesystem or daemon mutation is performed on deselection.
+            await self.sync._notify(session_id, "plugins", item.name, "activated", st)
+            if ("plugins", item.name) in st.dirty_notify:
+                raise OSError("插件资源同步尚未完成")
+            await self._plugin_store_io(session_id, store.set_plugin_status, item.name, "valid")
+        except (HubError, PackageError, OSError, ValueError, SessionSkillMutationLockError):
+            # Package errors may contain untrusted URLs or runtime details.
+            # Keep user intent and return a stable, non-secret failure message.
+            return await self._record_plugin_error(session_id, item.name, "插件暂不可用，请重试")
+        return None
+
+    @staticmethod
+    def _validate_plugin_readiness(store: ResourceStore, name: str) -> None:
+        """Check plugin readiness without rebuilding its user-writable projection.
+
+        A plugin may contain only MCP configuration. For packages that do
+        contain direct ``skills/<name>/SKILL.md`` entries, the corresponding
+        runtime files must still be ordinary UTF-8 files. Their contents are
+        deliberately opaque: a user can edit a Skill without frontmatter and
+        an explicit retry must never replace that edit with the package copy.
+        """
+        package = store.dir("plugins", name)
+        if package.is_symlink():
+            raise PackageError("插件安装根目录不允许符号链接")
+        try:
+            manifest = ResourceRuntime._read_plugin_manifest(store, name)
+        except (NotImplementedError, OSError) as exc:
+            raise PackageError("插件安装根目录不可读") from exc
+        validate_plugin_manifest_bytes(manifest, expected_name=name)
+        record = store._plugin_record(name)
+        if record is None or not store._package_files_present(name, tuple(record["package_files"])):
+            raise PackageError("插件包不完整")
+        remaining = LIMITS.skill_read_bytes
+        for skill_name in store.plugin_skill_inventory(name):
             try:
-                tmp_meta.write_text(payload, "utf-8")
-                tmp_meta.replace(meta)
-            except BaseException:
-                tmp_meta.unlink(missing_ok=True)
-                raise
-            def mutate() -> None:
-                if active:
-                    store.project_plugin(name)
-                    activated.add(name)
-                else:
-                    store.unproject_plugin(name)
-                    activated.discard(name)
-            try:
-                if self._session_skill_mutation is not None:
-                    self._session_skill_mutation(session_id, mutate)
-                else:
-                    mutate()
-            except BaseException:
-                if previous_meta is None:
-                    meta.unlink(missing_ok=True)
-                else:
-                    meta.write_bytes(previous_meta)
-                raise
-        await self.sync._store_io(sync_state, toggle)
-        if self._invalidate_skills is not None:
-            self._invalidate_skills(store.skill_root())
-        action = "activated" if active else "deactivated"
-        if self._on_change is not None:
-            sync_state.dirty_notify[("plugins", name)] = action
-            try:
-                await self._on_change(session_id, "plugins", name, action)
-            except BaseException:
-                raise
-            else:
-                sync_state.dirty_notify.pop(("plugins", name), None)
-        return next(item for item in await self.list_plugins(session_id) if item["name"] == name)
+                remaining -= ResourceRuntime._read_projected_skill_utf8(store, name, skill_name, max_bytes=remaining)
+            except (NotImplementedError, OSError, UnicodeDecodeError) as exc:
+                raise PackageError("插件技能投影不可用") from exc
+        if not store._projection_files_present(name, store.plugin_projection_files(name)):
+            raise PackageError("插件技能投影不完整")
+
+    @staticmethod
+    def _read_plugin_manifest(store: ResourceStore, plugin: str) -> bytes:
+        """Read plugin.json through no-follow runtime directory descriptors."""
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptors: list[int] = []
+        try:
+            root_fd = os.open(store.root, flags)
+            descriptors.append(root_fd)
+            plugins_fd = os.open("plugins", flags, dir_fd=root_fd)
+            descriptors.append(plugins_fd)
+            package_fd = os.open(plugin, flags, dir_fd=plugins_fd)
+            descriptors.append(package_fd)
+            manifest_fd = os.open(
+                "plugin.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=package_fd
+            )
+            descriptors.append(manifest_fd)
+            manifest_stat = os.fstat(manifest_fd)
+            if not stat.S_ISREG(manifest_stat.st_mode) or manifest_stat.st_size > LIMITS.workflow_manifest_bytes:
+                raise OSError("plugin.json 不可读")
+            manifest = os.read(manifest_fd, LIMITS.workflow_manifest_bytes + 1)
+            if len(manifest) > LIMITS.workflow_manifest_bytes:
+                raise OSError("plugin.json 超出读取上限")
+            return manifest
+        finally:
+            for descriptor in reversed(descriptors):
+                os.close(descriptor)
+
+    @staticmethod
+    def _read_projected_skill_utf8(
+        store: ResourceStore, plugin: str, skill: str, *, max_bytes: int
+    ) -> int:
+        """Decode a projected Skill without ever resolving a writable symlink."""
+        no_follow = getattr(os, "O_NOFOLLOW", 0)
+        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | no_follow
+        nonblock = getattr(os, "O_NONBLOCK", 0)
+        descriptors: list[int] = []
+        try:
+            root_fd = os.open(store.skill_root(), directory_flags)
+            descriptors.append(root_fd)
+            plugin_fd = os.open(plugin, directory_flags, dir_fd=root_fd)
+            descriptors.append(plugin_fd)
+            skill_fd = os.open(skill, directory_flags, dir_fd=plugin_fd)
+            descriptors.append(skill_fd)
+            file_fd = os.open("SKILL.md", os.O_RDONLY | no_follow | nonblock, dir_fd=skill_fd)
+            descriptors.append(file_fd)
+            file_stat = os.fstat(file_fd)
+            if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size > max_bytes:
+                raise OSError("SKILL.md 不是普通文件")
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            total = 0
+            while chunk := os.read(file_fd, 64 * 1024):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise OSError("SKILL.md 超出读取上限")
+                decoder.decode(chunk)
+            decoder.decode(b"", final=True)
+            return total
+        finally:
+            for descriptor in reversed(descriptors):
+                os.close(descriptor)
 
     async def reap_orphan_snapshots(self, session_id: str) -> None:
         """回收崩溃遗留的 .run-* 运行快照(可达 200MiB/个),放过仍在册的 run。
@@ -704,15 +925,29 @@ class ResourceRuntime:
         self._closing_sessions.add(session_id)
         self._closing_counts[session_id] = self._closing_counts.get(session_id, 0) + 1
         self.sync.block(session_id)
+        async def cleanup() -> None:
+            try:
+                await self.runs.cancel_session(session_id)
+            finally:
+                try:
+                    await self.sync.cancel(session_id)
+                finally:
+                    tasks = list(self._activation_tasks.get(session_id, ()))
+                    for task in tasks:
+                        if task is not asyncio.current_task() and not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Do not reopen the session until file IO and activation tasks have
+        # drained, including cancellation of the deletion request itself.
+        pending = asyncio.create_task(cleanup())
         try:
-            await self.runs.cancel_session(session_id)
-            await self.sync.cancel(session_id)
-            for task in list(self._activation_tasks.get(session_id, ())):
-                if task is not asyncio.current_task() and not task.done():
-                    task.cancel()
-            await asyncio.gather(*self._activation_tasks.get(session_id, ()), return_exceptions=True)
+            await asyncio.shield(pending)
         except BaseException:
+            interrupted = await _drain(pending)
             self.uncancel_session(session_id)
+            if interrupted:
+                raise asyncio.CancelledError
             raise
         # 保留会话激活选择，删除回滚时可原样恢复；成功删除后会话已不可再访问。
 
@@ -720,9 +955,9 @@ class ResourceRuntime:
         """删除后续步骤失败时恢复仍可用会话的资源屏障。"""
         count = self._closing_counts.get(session_id, 1) - 1
         if count <= 0:
+            self.sync.resume(session_id)
             self._closing_counts.pop(session_id, None)
             self._closing_sessions.discard(session_id)
-            self.sync.unblock(session_id)
         else:
             self._closing_counts[session_id] = count
 
@@ -737,8 +972,9 @@ class ResourceRuntime:
         self._closing_counts.pop(session_id, None)
         self.sync.forget(session_id)
         self.sync.unblock(session_id)
-        self._activated_plugins.pop(session_id, None)
-        self._activation_locks.pop(session_id, None)
+        for key in list(self._activation_locks):
+            if key[0] == session_id:
+                self._activation_locks.pop(key, None)
         self._activation_tasks.pop(session_id, None)
 
 

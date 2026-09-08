@@ -901,16 +901,28 @@ class EngineSessionStateMixin:
         retain_payload_block = False
         try:
             await self._payload_log_store.block_session(session_id)
-            deleted = self._session_manager.delete_session(session_id)
-            if deleted:
-                self._delete_session_runtime_binding(session_id)
-                # host-only 账本只在会话确实删掉后再清:提前清而删除又被取消/失败,
-                # 会话留下来再用时那些 account 资源会被 list() 误判成 manual 永不更新
-                if resources is not None:
-                    await resources.purge_session_meta(session_id)
-                    resources.forget_session(session_id)
-            retain_payload_block = True
-            return deleted
+            async def finish_delete() -> bool:
+                nonlocal deleted, retain_payload_block
+                # Local plugin preparation may hold a cross-worker file lock.
+                # Waiting for it must not block this server's event loop.
+                deleted = await asyncio.to_thread(self._session_manager.delete_session, session_id)
+                if deleted:
+                    self._delete_session_runtime_binding(session_id)
+                    if resources is not None:
+                        await resources.purge_session_meta(session_id)
+                        resources.forget_session(session_id)
+                retain_payload_block = True
+                return deleted
+
+            pending_delete = asyncio.create_task(finish_delete())
+            try:
+                return await asyncio.shield(pending_delete)
+            except asyncio.CancelledError:
+                from .resources.runtime import _drain
+                # Observe the real database outcome and finish purge/forget
+                # before propagating cancellation; never reopen a deleted row.
+                await _drain(pending_delete)
+                raise
         finally:
             if not retain_payload_block:
                 await self._payload_log_store.unblock_session(session_id)

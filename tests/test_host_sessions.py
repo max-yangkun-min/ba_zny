@@ -302,6 +302,9 @@ def test_delete_session_recovers_readonly_workspace_permissions(tmp_path: Path) 
     manager = SessionManager(tmp_path / "workspace")
     manager.create_session("session-1", "intent")
     session_root = manager.session_root("session-1")
+    resource_meta = manager.resource_meta_dir("session-1")
+    resource_meta.mkdir(parents=True)
+    (resource_meta / "publication.json").write_text("{}", encoding="utf-8")
     readonly_dir = session_root / "workspace" / ".root" / ".agents"
     readonly_dir.mkdir(parents=True)
     readonly_file = readonly_dir / "AGENTS.md"
@@ -318,6 +321,7 @@ def test_delete_session_recovers_readonly_workspace_permissions(tmp_path: Path) 
             readonly_file.chmod(0o600)
 
     assert not session_root.exists()
+    assert not resource_meta.exists()
 
 
 def test_delete_session_keeps_index_deleted_when_workspace_cleanup_fails(

@@ -57,7 +57,9 @@ def extract_package(raw: bytes, dest: Path) -> None:
                 raise PackageError(f"不接受符号链接: {info.filename}")
             norm = posixpath.normpath(info.filename)
             parts = norm.split("/")
-            if "\\" in norm or norm.startswith("/") or any(p in ("", ".", "..") for p in parts):
+            if "\\" in norm or norm.startswith("/") or any(
+                p in ("", ".", "..") or ":" in p for p in parts
+            ):
                 raise PackageError(f"非法路径: {info.filename}")
             target = dest / norm
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -71,6 +73,11 @@ def extract_package(raw: bytes, dest: Path) -> None:
                         if written > LIMITS.unpacked_bytes:
                             raise PackageError("解压后总大小超限")
                         out.write(chunk)
+                # ZIP Unix attributes carry executable files (e.g. MCP entrypoints).
+                # Restore only ordinary execute bits, never setuid/setgid/sticky.
+                executable = (info.external_attr >> 16) & 0o111
+                if executable:
+                    target.chmod((target.stat().st_mode & 0o777) | executable)
             except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
                 # 中央目录合法但成员损坏(CRC 错/加密/不支持的压缩法):统一归成
                 # PackageError——不在对账捕获集里的裸异常会杀死后台同步任务,

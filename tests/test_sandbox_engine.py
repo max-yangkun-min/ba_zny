@@ -553,3 +553,47 @@ async def test_restart_user_sandbox_switches_to_configured_image_repository(
 
     assert restart.await_args.kwargs["recreate"] is True
     assert build_provider.call_args.kwargs["image"] == "new-registry.example/sandbox:v2.0.0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_request", [False, True], ids=["finish", "cancel-request"])
+async def test_delete_waits_off_loop_for_plugin_writer_and_finishes_cleanup(tmp_path, monkeypatch, cancel_request):
+    import threading
+
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent", user_id="user-1")
+    engine._execution_runtime.drop_session_async = AsyncMock()
+    engine._execution_runtime.cleanup_runtime_state_async = AsyncMock()
+    started, release, deleting = threading.Event(), threading.Event(), threading.Event()
+    index = engine.session_manager.index
+    store = engine.resources.store_for(session_id)
+
+    def hold_writer():
+        started.set()
+        assert release.wait(timeout=2), "delete blocked the event loop while waiting for the writer"
+
+    original_delete = engine.session_manager.delete_session
+    def delete(sid):
+        deleting.set()
+        return original_delete(sid)
+    monkeypatch.setattr(engine.session_manager, "delete_session", delete)
+    writer = asyncio.create_task(asyncio.to_thread(index.run_plugin_mutation, session_id, hold_writer))
+    assert await asyncio.to_thread(started.wait, 2)
+    deletion = asyncio.create_task(engine.delete_session_async(session_id))
+    try:
+        assert await asyncio.to_thread(deleting.wait, 2)
+        if cancel_request:
+            deletion.cancel()
+            await asyncio.sleep(0)
+            assert not deletion.done()
+    finally:
+        release.set()
+        await writer
+    if cancel_request:
+        with pytest.raises(asyncio.CancelledError):
+            await deletion
+    else:
+        assert await deletion
+    assert index.get(session_id) is None
+    assert not store.root.exists()
+    assert not store.meta_root.exists()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 import threading
@@ -14,6 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from .. import db
+from ..session_skill_mutation import SessionSkillMutationCoordinator
 from ..db_models import LlmCallMetric, LlmPayload, ResultFeedbackRow
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import (
@@ -116,6 +118,7 @@ class SessionIndex:
         self._workspace = workspace
         self._db_path = workspace / ".sessions.db"
         self._lock = threading.Lock()
+        self._plugin_mutations = SessionSkillMutationCoordinator()
         self._legacy_checker = legacy_checker
         # session_id -> (下一个待发序号, 本区间上限)。见 next_sequence。
         self._sequence_blocks: dict[str, tuple[int, int]] = {}
@@ -343,6 +346,56 @@ class SessionIndex:
             chat_project_id=chat_project_value,
         )
         return info
+
+    def get_plugin_selection(self, session_id: str) -> set[str]:
+        """Internal session metadata, independent of customer extra_info."""
+        with self._sessionmaker() as s:
+            row = s.execute(sa.select(SessionRow.plugin_selection).where(
+                SessionRow.id == session_id
+            )).first()
+        if row is None:
+            raise ValueError("会话不存在")
+        return set(_load_string_list_json(row[0]))
+
+    def set_plugin_selected(self, session_id: str, name: str, active: bool) -> set[str]:
+        # Acquire a database write lock before reading: a process-local mutex
+        # alone loses updates from another worker (including SQLite workers).
+        with self._lock, self._sessionmaker.begin() as s:
+            db.lock_session_transaction(s, session_id)
+            found = s.execute(sa.update(SessionRow).where(SessionRow.id == session_id)
+                .values(plugin_selection=SessionRow.plugin_selection))
+            if not db.rowcount(found):
+                raise ValueError("会话不存在")
+            raw = s.execute(sa.select(SessionRow.plugin_selection).where(
+                SessionRow.id == session_id
+            )).scalar_one()
+            selected = set(_load_string_list_json(raw))
+            if active:
+                selected.add(name)
+            else:
+                selected.discard(name)
+            s.execute(sa.update(SessionRow).where(SessionRow.id == session_id).values(
+                plugin_selection=json.dumps(sorted(selected), ensure_ascii=False)
+            ))
+        return selected
+
+    def _plugin_lock_root(self, session_id: str) -> Path:
+        # Fixed hash slots keep lock files bounded and outside deleted session
+        # directories. Collisions only serialize unrelated resource mutations.
+        key = str(int.from_bytes(hashlib.sha256(session_id.encode("utf-8")).digest()[:4], "big") % 1024)
+        return self._workspace / ".plugin-mutations" / key
+
+    def run_plugin_mutation(self, session_id: str, mutation: Callable[[], Any]) -> Any:
+        """Serialize local plugin writes with session deletion across workers.
+
+        File IO must not hold SQLite's database-wide write lock. Deletion takes
+        this same filesystem lock before its short database transaction; once
+        the row is gone a late writer cannot recreate session files.
+        """
+        with self._plugin_mutations.lock(self._plugin_lock_root(session_id)):
+            if self.get(session_id) is None:
+                raise ValueError("会话不存在")
+            return mutation()
 
     def update_session_env(
         self, session_id: str, session_env: dict[str, str]
@@ -1395,7 +1448,7 @@ class SessionIndex:
         return feedback
 
     def delete(self, session_id: str) -> bool:
-        with self._lock, self._sessionmaker() as s:
+        with self._plugin_mutations.lock(self._plugin_lock_root(session_id)), self._lock, self._sessionmaker() as s:
             self._sequence_blocks.pop(session_id, None)
             db.lock_session_transaction(s, session_id)
             s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))

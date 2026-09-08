@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Callable
@@ -52,7 +53,7 @@ async def delete_linked_sessions(
                 raise HTTPException(400, "会话 ID 不合法")
             session_root = engine.session_manager.session_root(session_id)
             if session_root.exists():
-                engine.session_manager.delete_session(session_id)
+                await asyncio.to_thread(engine.session_manager.delete_session, session_id)
             continue
         if session.user_id != user_id:
             raise HTTPException(403, "关联会话不属于当前用户")

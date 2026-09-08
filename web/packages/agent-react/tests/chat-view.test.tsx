@@ -33,6 +33,7 @@ describe("ChatView", () => {
       expect(screen.getByText("帮我写个季度报表")).toBeTruthy()
       expect(screen.getByText(/报表已经生成完毕/)).toBeTruthy()
     })
+    expect(screen.getByRole("button", { name: "会话插件" })).toBeTruthy()
     // 有消息时不出现空状态
     expect(screen.queryByText("开始对话")).toBeNull()
   })
@@ -69,7 +70,7 @@ describe("ChatView", () => {
     })
     renderWithClient(<ChatView sessionId="s1" />, client)
 
-    await waitFor(() => expect(screen.getByRole("button", { expanded: false })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole("button", { name: /任务进度/, expanded: false })).toBeTruthy())
     expect(screen.getAllByText("同步 SDK 任务进度")).toHaveLength(2)
     expect(screen.queryByText("UpdatePlan")).toBeNull()
   })
@@ -104,7 +105,7 @@ describe("ChatView", () => {
       )
     })
 
-    await waitFor(() => expect(screen.getByRole("button", { expanded: true })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole("button", { name: /任务进度/, expanded: true })).toBeTruthy())
   })
 
   it("切换会话时不会把上一会话的实时展开信号带到历史计划", async () => {
@@ -155,7 +156,7 @@ describe("ChatView", () => {
         }),
       )
     })
-    await waitFor(() => expect(screen.getByRole("button", { expanded: true })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole("button", { name: /任务进度/, expanded: true })).toBeTruthy())
 
     view.rerender(
       <BladeProvider client={client}>
@@ -163,7 +164,7 @@ describe("ChatView", () => {
       </BladeProvider>,
     )
     await waitFor(() => expect(readySession?.sessionId).toBe("session-b"))
-    expect(screen.getByRole("button", { expanded: false })).toBeTruthy()
+    expect(screen.getByRole("button", { name: /历史任务/, expanded: false })).toBeTruthy()
     expect(screen.getAllByText("历史任务")).toHaveLength(2)
   })
 
@@ -217,7 +218,7 @@ describe("ChatView", () => {
     })
 
     await waitFor(() => expect(readySession?.sessionId).toBe("session-b"))
-    await waitFor(() => expect(screen.getByRole("button", { expanded: true })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole("button", { name: /任务进度/, expanded: true })).toBeTruthy())
     expect(screen.getByText("B 的实时任务")).toBeTruthy()
   })
 

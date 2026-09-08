@@ -19,7 +19,7 @@ var errSQLiteSchemaMissing = errors.New("sqlite schema is missing")
 
 // RequiredRevision must equal the head in server/alembic/versions; the test
 // TestRequiredRevisionMatchesAlembicHead keeps this value in sync.
-const RequiredRevision = "b7c8d9e0f1a2"
+const RequiredRevision = "c8d9e0f1a2b3"
 
 type Options struct{ Workspace, DatabaseURL string }
 

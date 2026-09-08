@@ -17,6 +17,7 @@ class Limits:
     workflow_manifest_bytes: int = 256 * 1024  # workflow.json 同理:列表/发现都同步解析
     mcp_manifest_bytes: int = 256 * 1024  # mcp.json 同理:安装投影时同步解析
     marker_bytes: int = 64 * 1024  # .resource.json 在沙盒可写树里,list() 每次同步解析
+    skill_read_bytes: int = 256 * 1024  # 插件投影 SKILL.md 的就绪检查上限
     hook_timeout_max: float = 300.0
     hook_event_budget_seconds: float = 300.0
     hook_payload_bytes: int = 96 * 1024

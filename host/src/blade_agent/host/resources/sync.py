@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 
 from .hub import HubClient, HubError, InstalledItem
 from .limits import LIMITS
-from .store import KINDS, PackageError, ResourceStore, validate_plugin_manifest
+from .store import KINDS, PackageError, ResourceStore
+from ..session_skill_mutation import SessionSkillMutationLockError
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,15 @@ class AccountSync:
 
     def unblock(self, session_id: str) -> None:
         self._blocked.discard(session_id)
+
+    def resume(self, session_id: str) -> None:
+        """Resume after cancellation has drained and session deletion rolls back."""
+        st = self._sessions.get(session_id)
+        if st is not None:
+            if (st.task is not None and not st.task.done()) or (st.io is not None and not st.io.done()):
+                raise RuntimeError("资源任务收尾完成后才能恢复会话")
+            st.cancelled = False
+        self.unblock(session_id)
 
     async def run_now(self, session_id: str) -> bool:
         """同步一次并等待(仅供显式刷新/测试)。返回是否成功。
@@ -183,11 +193,6 @@ class AccountSync:
             with contextlib.suppress(Exception):
                 await self._pre_reconcile(session_id)
         await self._store_io(st, store.cleanup_stray)
-        # Establish session defaults before installing anything so an update
-        # cannot re-enable a plugin that the user deactivated.
-        if hasattr(self, "_on_session_ready"):
-            await self._on_session_ready(session_id)
-
         token = await self._token_for(session_id)
         if not token:
             return False
@@ -204,14 +209,8 @@ class AccountSync:
             if item.kind in by_kind and len(by_kind[item.kind]) < LIMITS.account_resources_per_kind:
                 by_kind[item.kind][item.name] = item
 
-        for kind in KINDS:
+        for kind in ("workflows", "hooks"):
             want = by_kind[kind]
-            if kind == "plugins":
-                statuses = {status.name: status for status in store.plugin_statuses()}
-                for status in statuses.values():
-                    if status.name not in want:
-                        with contextlib.suppress(OSError):
-                            changed = store.clear_plugin_status(status.name) or changed
             have = {i.name: i for i in store.list(kind)}
             for name, cur in have.items():
                 if cur.source == "account" and name not in want:
@@ -223,46 +222,48 @@ class AccountSync:
                 if cur is not None and cur.source == "manual":
                     continue  # 手装的不动
                 if cur is not None and cur.digest == item.digest and item.digest:
-                    if kind == "plugins":
-                        try:
-                            validate_plugin_manifest(cur.path, expected_name=name)
-                        except PackageError as exc:
-                            with contextlib.suppress(OSError):
-                                changed = store.set_plugin_status(name, "invalid", str(exc)) or changed
-                        except OSError as exc:
-                            with contextlib.suppress(OSError):
-                                changed = store.set_plugin_status(name, "error", str(exc)) or changed
-                            continue
-                        else:
-                            if name not in statuses or statuses[name].status != "valid":
-                                with contextlib.suppress(OSError):
-                                    changed = store.set_plugin_status(name, "valid") or changed
-                            continue  # 脏通知的补发在 _reconcile 开头统一做(不依赖 Hub 可达)
-                    else:
-                        continue
+                    continue
                 try:
-                    package = store.cached(kind, name, item.digest)
-                    if package is None:
+                    def install_cached() -> str:
+                        package = store.cache_snapshot(kind, name, item.digest)
+                        if package is None:
+                            return "missing"
+                        try:
+                            # 下载期间可能有手装/卸载落地:安装前用最新状态复核一次,
+                            # 别让循环开头的快照盖掉这期间刚写下的手装标记。
+                            fresh = store.get(kind, name)
+                            if fresh is not None and fresh.source == "manual":
+                                return "manual"
+                            store.install(kind, name, item.digest, package)
+                            return "installed"
+                        finally:
+                            store.discard_cache_snapshot(package)
+
+                    outcome = await self._store_io(st, install_cached)
+                    if outcome == "missing":
                         raw = await client.download(kind, name)
-                        package = await self._store_io(st, store.cache_put, kind, name, item.digest, raw)
-                    # 下载期间可能有手装/卸载落地:安装前用最新状态复核一次,
-                    # 别让循环开头的快照盖掉这期间刚写下的手装标记。
-                    fresh = store.get(kind, name)
-                    if fresh is not None and fresh.source == "manual":
+                        def cache_and_install() -> str:
+                            package = store.cache_put_snapshot(kind, name, item.digest, raw)
+                            try:
+                                fresh = store.get(kind, name)
+                                if fresh is not None and fresh.source == "manual":
+                                    return "manual"
+                                store.install(kind, name, item.digest, package)
+                                return "installed"
+                            finally:
+                                store.discard_cache_snapshot(package)
+
+                        outcome = await self._store_io(st, cache_and_install)
+                    if outcome == "manual":
                         continue
+                    if outcome != "installed":
+                        raise OSError("账号资源缓存不可用")
                     was_installed = cur is not None
-                    await self._store_io(st, store.install, kind, name, item.digest, package)
                     changed = True
                     await self._notify(session_id, kind, name, "installed" if was_installed else "installed-new", st)
                 except PackageError as exc:
-                    if kind == "plugins":
-                        with contextlib.suppress(OSError):
-                            changed = store.set_plugin_status(name, "invalid", str(exc)) or changed
                     logger.warning("资源 %s/%s 安装失败,下轮重试: %s", kind, name, exc)
-                except (HubError, OSError) as exc:
-                    if kind == "plugins":
-                        with contextlib.suppress(OSError):
-                            changed = store.set_plugin_status(name, "error", str(exc)) or changed
+                except (HubError, OSError, SessionSkillMutationLockError) as exc:
                     logger.warning("资源 %s/%s 安装失败,下轮重试: %s", kind, name, exc)
         if changed:
             self.state(session_id).version += 1

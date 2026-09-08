@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 import json
 import os
 import re
@@ -505,6 +506,17 @@ class SessionManager:
     def clear_standalone_workspace_path(self, session_id: str) -> None:
         self._index.update_workspace_path(session_id, None)
 
+    def resource_meta_dir(self, session_id: str) -> Path:
+        """Server-owned plugin publication metadata; never bind-mounted to a sandbox."""
+        return self._workspace / ".resource-meta" / session_id
+
+    def resource_cache_dir(self, session_id: str) -> Path:
+        """Server-owned account cache for non-plugin Hub resources."""
+        session = self._index.get(session_id) if session_id else None
+        owner = session.user_id if session is not None and session.user_id else session_id
+        key = hashlib.sha256(owner.encode("utf-8")).hexdigest()
+        return self._workspace / ".resource-cache" / key
+
     def agent_meta_dir(self, session_id: str) -> Path:
         return self.runtime_state_dir(session_id)
 
@@ -999,4 +1011,5 @@ class SessionManager:
         session_root = self.session_root(session_id)
         self._remove_path_best_effort(session_root, label="session 状态")
         self._remove_path_best_effort(runtime_state, label="session runtime 状态")
+        self._remove_path_best_effort(self.resource_meta_dir(session_id), label="会话资源元数据")
         return deleted

@@ -172,7 +172,7 @@ await client.sessions.getSessionTurnsPage(id, { before: page.nextBefore! })
 ```
 
 会话插件可通过 `client.sessions.listSessionPlugins(id)` 查询，并用
-`client.sessions.setSessionPluginActivation(id, name, active)` 切换当前会话；返回项类型为公开的 `SessionPlugin`。
+`client.sessions.setSessionPluginActivation(id, name, active)` 切换当前会话。列表项为 `SessionPlugin`；修改结果为 `SessionPluginActivation`，只返回选择和准备状态，安装事实需从列表获取。
 
 ### 会话回放（演示 / 彩排）
 

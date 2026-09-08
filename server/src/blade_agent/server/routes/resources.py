@@ -1,7 +1,6 @@
 """插件 / 工作流 / Hook:会话内列表、工作流子智能体回调、Hub 只读代理。
 
-Hub 永远不在用户等待路径上:列表读本地资源仓并顺手触发后台同步;代理端点只给
-CLI / 首页菜单用,超时短。
+插件选项直接查询 Hub，不触发下载；工作流沿用本地列表与后台同步。
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Header
 from pydantic import BaseModel, Field
 
+from blade_agent.host.resources.hub import HubError
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_engine, get_registry_pat_for_user_async
@@ -37,11 +37,14 @@ async def list_session_plugins(session_id: str, auth: AuthenticatedUser = Depend
     engine = get_engine()
     _get_owned_session(engine, session_id, auth.user_id)
     resources = engine.resources
-    resources.sync.ensure(session_id)
+    try:
+        plugins = await resources.list_plugins(session_id, registry_token_for=lambda: _registry_token(auth))
+    except HubError as exc:
+        raise HTTPException(503, "插件列表暂不可用，请重试") from exc
     return {
-        "plugins": await resources.list_plugins(session_id),
+        "plugins": plugins,
         "sync_version": resources.sync.version(session_id),
-        "sync_pending": bool(resources.sync.state(session_id).task and not resources.sync.state(session_id).task.done()),
+        "sync_pending": False,
     }
 
 
@@ -59,7 +62,11 @@ async def set_session_plugin_activation(
     engine = get_engine()
     _get_owned_session(engine, session_id, auth.user_id)
     try:
-        plugin = await engine.resources.set_plugin_active(session_id, name, body.active)
+        plugin = await engine.resources.set_plugin_active(
+            session_id, name, body.active, registry_token_for=lambda: _registry_token(auth)
+        )
+    except HubError as exc:
+        raise HTTPException(503, "插件商店暂不可用，请重试") from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"plugin": plugin, "sync_version": engine.resources.sync.version(session_id)}

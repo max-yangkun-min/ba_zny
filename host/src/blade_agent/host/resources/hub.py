@@ -52,7 +52,10 @@ class HubClient:
             raise HubError(f"GET /api/registry/installed 传输失败: {exc}") from exc
         if resp.status_code != 200:
             raise HubError(f"GET /api/registry/installed → {resp.status_code}")
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise HubError("installed 响应不是合法 JSON") from exc
         # 响应形状也是外部输入:顶层非对象/条目非对象/extras 非对象都要归成 HubError,
         # 否则 AttributeError/TypeError 不在对账的捕获集里,后台任务直接死掉,
         # 强制同步还会把异常抛进用户正在等的工具调用。

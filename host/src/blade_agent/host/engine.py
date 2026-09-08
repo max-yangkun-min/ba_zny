@@ -259,8 +259,14 @@ class Engine(
         self._resources = ResourceRuntime(
             runtime_state_dir=self._session_manager.runtime_state_dir,
             runtime_state_display_path=self._session_manager.runtime_state_display_path,
+            resource_meta_dir=self._session_manager.resource_meta_dir,
+            resource_cache_dir=self._session_manager.resource_cache_dir,
             execution_runtime=self._execution_runtime,
             token_for=self._resolve_account_sync_token,
+            plugin_selection=self._session_manager.index.get_plugin_selection,
+            select_plugin=self._session_manager.index.set_plugin_selected,
+            plugin_mutation=self._session_manager.index.run_plugin_mutation,
+            prepare_session=self._prepare_plugin_session,
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
             spawn_fork=self._spawn_fork_agent,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
@@ -632,6 +638,13 @@ class Engine(
         if not user_id:
             return None
         return await resolver(user_id)
+
+    async def _prepare_plugin_session(self, session_id: str) -> None:
+        """Resolve the authenticated session's authoritative HOME before plugin IO."""
+        user_id = self._resolve_session_user_id(session_id)
+        if not user_id:
+            raise ValueError("会话不存在")
+        await self.ensure_user_home_async(user_id)
 
     async def _pre_chat_resource_sync(self, session_id: str) -> None:
         """每轮开始触发账号资源同步。

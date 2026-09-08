@@ -61,6 +61,7 @@ def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
         ("is_persistent", "INTEGER DEFAULT 0"),
         ("is_headless", "INTEGER NOT NULL DEFAULT 0"),
         ("session_env", "TEXT"),
+        ("plugin_selection", "TEXT"),
         ("compaction_ratio", "REAL"),
         ("workspace_id", "TEXT"),
         ("workspace_path", "TEXT"),
