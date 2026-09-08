@@ -79,35 +79,41 @@ func envInt(k string, d int) int {
 }
 
 // idleReaper 空闲回收：无观看端、无外部 CDP 客户端（LLM 的 playwright 等）持续超时后，
-// 回收本进程拉起的 Chrome，释放内存。下次任何请求经 ensureChrome 秒级拉回。
+// 回收 browserd 管理的 Chrome（包括重启后遗留的进程），释放内存。
+// 下次任何请求经 ensureChrome 秒级拉回。
 func idleReaper() {
 	if idleTimeout <= 0 {
 		return
 	}
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
-	for range t.C {
-		if viewers.Load() > 0 || !ownedChromeRunning() {
-			touchBusy()
-			continue
-		}
-		// 录制中不回收：录制每收帧都 touchBusy()，但页面静止时收不到帧，光靠
-		// lastBusy 挡不住 → 会把正在录的 Chrome 杀掉。录制自身的空闲/时长上限
-		// 负责结束它，这里只负责别打断。
-		if hasActiveRecording() {
-			touchBusy()
-			continue
-		}
-		// LLM 的 playwright/chrome-cli 附着在 CDP 上时不回收——通过内核 TCP 表探测
-		// 9222 端口的既存连接（browserd 自己的连接都是短命的，viewers=0 时基本没有）。
-		if cdpClientCount() > 0 {
-			touchBusy()
-			continue
-		}
-		if time.Now().UnixMilli()-lastBusy.Load() > idleTimeout.Milliseconds() {
-			log.Printf("空闲 %s 无人使用，回收 Chrome", idleTimeout)
-			Shutdown()
-		}
+	for now := range t.C {
+		idleReaperTick(now)
+	}
+}
+
+// idleReaperTick 单轮检查，方便不等待真实空闲超时就验证恢复与豁免行为。
+func idleReaperTick(now time.Time) {
+	if viewers.Load() > 0 || !chromeMightBeRunning() {
+		touchBusy()
+		return
+	}
+	// 录制中不回收：录制每收帧都 touchBusy()，但页面静止时收不到帧，光靠
+	// lastBusy 挡不住 → 会把正在录的 Chrome 杀掉。录制自身的空闲/时长上限
+	// 负责结束它，这里只负责别打断。
+	if hasActiveRecording() {
+		touchBusy()
+		return
+	}
+	// LLM 的 playwright/chrome-cli 附着在 CDP 上时不回收——通过内核 TCP 表探测
+	// 9222 端口的既存连接（browserd 自己的连接都是短命的，viewers=0 时基本没有）。
+	if cdpClientCount() > 0 {
+		touchBusy()
+		return
+	}
+	if now.UnixMilli()-lastBusy.Load() > idleTimeout.Milliseconds() {
+		log.Printf("空闲 %s 无人使用，回收 Chrome", idleTimeout)
+		Shutdown()
 	}
 }
 

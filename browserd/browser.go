@@ -806,7 +806,7 @@ func ShutdownHandler(w http.ResponseWriter, r *http.Request) {
 	writeData(w, map[string]any{"ok": true, "wasRunning": wasRunning})
 }
 
-// ownedChromeRunning 报告是否有「本进程拉起且仍在运行」的 Chrome（空闲回收只回收自己拉的）。
+// ownedChromeRunning 报告是否有「本进程拉起且仍在运行」的 Chrome。
 func ownedChromeRunning() bool {
 	procMu.Lock()
 	defer procMu.Unlock()
