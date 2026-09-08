@@ -1006,3 +1006,49 @@ async def test_adopt_never_creates_a_container() -> None:
     provider = _adopt_provider(None)
 
     assert await provider._adopt_container("default") is Probe.UNKNOWN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True], ids=["command", "stream"])
+@pytest.mark.parametrize("sandbox_type", ["default", "special"])
+async def test_daemon_routing_preserves_requested_sandbox(streaming, sandbox_type):
+    calls = []
+
+    class FakeDaemon:
+        async def execute_command(self, command, **kwargs):
+            calls.append(("daemon", "default", command, kwargs))
+            return {"output": "from-default", "exit_code": 0}
+
+    class Provider(docker_exec_module.DockerExecMixin):
+        _max_output_bytes = 1024
+
+        async def _maybe_get_daemon_client(self):
+            calls.append(("get-daemon",))
+            return FakeDaemon()
+
+        async def _execute_stream_with_docker(self, command, **kwargs):
+            calls.append(("docker", kwargs["sandbox_type"], command, kwargs))
+            yield docker_exec_module.SandboxExecChunk(kind="stdout", data="from-special")
+            yield docker_exec_module.SandboxExecChunk(kind="end", exit_code=0)
+
+    provider = Provider()
+    kwargs = {
+        "cwd": "/work",
+        "timeout": 5,
+        "env": {"TEST_TARGET": "yes"},
+        "sandbox_type": sandbox_type,
+    }
+    if streaming:
+        chunks = [
+            chunk async for chunk in provider.execute_stream("target-command", **kwargs)
+        ]
+        output = "".join(chunk.data for chunk in chunks)
+    else:
+        output = (await provider.execute_command("target-command", **kwargs)).output
+
+    assert output == f"from-{sandbox_type}"
+    if sandbox_type == "default":
+        assert calls[0] == ("get-daemon",)
+        assert calls[1][:3] == ("daemon", "default", "target-command")
+    else:
+        assert calls == [("docker", "special", "target-command", kwargs)]

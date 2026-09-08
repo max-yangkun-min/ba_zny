@@ -140,6 +140,7 @@ class DockerExecMixin:
             cwd=cwd,
             timeout=timeout,
             env=env,
+            sandbox_type=sandbox_type,
         )
         if daemon_result is not None:
             return daemon_result
@@ -187,7 +188,12 @@ class DockerExecMixin:
         cwd: str,
         timeout: float,
         env: Mapping[str, str] | None,
+        sandbox_type: str,
     ) -> ExecuteResult | None:
+        # The resident daemon and its shared socket belong to the default
+        # sandbox. Other targets must keep their Docker container selection.
+        if sandbox_type != "default":
+            return None
         daemon_getter = getattr(self, "_maybe_get_daemon_client", None)
         if callable(daemon_getter):
             daemon = await daemon_getter()
@@ -245,6 +251,7 @@ class DockerExecMixin:
             cwd=cwd,
             timeout=timeout,
             env=env,
+            sandbox_type=sandbox_type,
         )
         if daemon_result is not None:
             if daemon_result.output:
