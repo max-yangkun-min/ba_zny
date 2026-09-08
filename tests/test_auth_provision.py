@@ -366,10 +366,12 @@ async def test_default_test_provisioner_avoids_only_the_fixture_budget(
         SimpleNamespace(monotonic=jump_after_budget(), sleep=time.sleep),
     )
     auth = get_current_auth_harness().build_auth(user_db)
+    direct_user = user_db.ensure_casdoor_user("fixture-direct", "Fixture Direct")
     user = await auth.provisioner.provision_user(
         CasdoorClaims(sub="fixture-budget", name="Fixture Budget")
     )
 
+    assert direct_user.id == "fixture-direct"
     assert user.id == "fixture-budget"
 
 

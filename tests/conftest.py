@@ -165,6 +165,7 @@ class AuthHarness:
         ``self._verifier`` / ``self._oidc``，所以覆盖放在构造之后、任何业务调用
         之前即可。
         """
+        user_db.set_provision_budget_seconds(_TestProvisioner._fixture_budget_seconds)
         auth = BladeAuth(
             self.config,
             provisioner=_TestProvisioner(user_db),

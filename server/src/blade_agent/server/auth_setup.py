@@ -150,7 +150,7 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         claims: CasdoorClaims,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
-        budget_seconds: float | None = 0.5,
+        budget_seconds: float | None = None,
     ) -> User:
         # 只做本地 users / oauth_accounts 表的幂等 upsert。
         # 不再自签 blade-agent 自己的 PAT —— 用户凭证统一由 blade-oauth 签发的

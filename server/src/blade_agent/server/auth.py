@@ -225,6 +225,7 @@ class UserDB:
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
         self._admin_bootstrap_lock = threading.Lock()
+        self._provision_budget_seconds = 0.5
         if conn is not None:
             # 测试专用路径：调用方注入了独立连接（通常是 ``:memory:``），与共享
             # engine 缓存完全隔离——db_path 在这个分支只作展示用，不参与 URL
@@ -243,6 +244,12 @@ class UserDB:
 
     def _session(self) -> Session:
         return self._sessionmaker()
+
+    def set_provision_budget_seconds(self, seconds: float) -> None:
+        """Override the bounded user-write budget for an isolated caller."""
+        if seconds <= 0:
+            raise ValueError("user transaction budget must be positive")
+        self._provision_budget_seconds = seconds
 
     def enqueue_chat_message(self, session_id: str, message: str) -> int:
         """Persist one prompt queue entry and return its stable id."""
@@ -993,7 +1000,7 @@ class UserDB:
         display_name: str | None | object = _UNSET,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
-        budget_seconds: float | None = 0.5,
+        budget_seconds: float | None = None,
     ) -> OAuthProvisionResult:
         """Resolve a stable binding; Python and Go use this same transaction protocol."""
         def read(s: Session) -> OAuthProvisionResult | object:
@@ -1012,18 +1019,18 @@ class UserDB:
         self, read: Callable[[Session], Any], write: Callable[[Session], Any], *,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
-        budget_seconds: float | None = 0.5,
+        budget_seconds: float | None = None,
     ) -> Any:
         """No-change reads and bounded writes share one user-domain protocol.
 
         read returns _UNSET when a write is necessary. write must recheck in
         its new transaction and must not commit independently.
         """
-        if budget_seconds is not None and budget_seconds <= 0:
+        budget = getattr(self, "_provision_budget_seconds", 0.5) if budget_seconds is None else budget_seconds
+        if budget <= 0:
             raise ValueError("user transaction budget must be positive")
         until = deadline if deadline is not None else float("inf")
-        if budget_seconds is not None:
-            until = min(until, time.monotonic() + budget_seconds)
+        until = min(until, time.monotonic() + budget)
         for attempt in range(8):
             if time.monotonic() >= until or (
                 cancelled is not None and cancelled.is_set()
@@ -1215,7 +1222,7 @@ class UserDB:
         self, casdoor_sub: str, username: str, avatar_url: str | None = None, *,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
-        budget_seconds: float | None = 0.5,
+        budget_seconds: float | None = None,
     ) -> User:
         return self.ensure_casdoor_user_with_result(
             casdoor_sub,
@@ -1235,7 +1242,7 @@ class UserDB:
         display_name: str | None | object = _UNSET,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
-        budget_seconds: float | None = 0.5,
+        budget_seconds: float | None = None,
     ) -> OAuthProvisionResult:
         return self.find_or_create_oauth_user_with_result(
             "casdoor",
