@@ -30,9 +30,9 @@ from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.server.asr.settings import AsrSettingsStore
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
-from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PREFIX as API_KEY_V3_PREFIX
+from blade_agent.server.api_keys import KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
-from blade_agent.server.auth_setup import AuthRefreshBusy, extract_socket_token, get_auth, verify_and_provision_cached
+from blade_agent.server.auth_setup import AuthRefreshBusy, extract_socket_token, get_auth, require_current_user_key, verify_and_provision
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import (
     SocketBridge,
@@ -687,41 +687,17 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if token is None:
             return False
         claims: Any | None = None
-        # sk-blade-v3-* 是 blade-oauth 签发的 PAT，可被下游 Skill Registry 识别；
-        # 旧 sk-blade-* 是 BA 本地 legacy key，只能在本服务内查表，不能透传。
-        if token.startswith(API_KEY_V3_PREFIX):
-            # v3 PAT：blade-oauth 中心化校验 + 即时 provision。验签后查吊销表：
-            # 本地自助 key 被吊销则拒；blade-oauth 身份 PAT 不在库 → 放行。
-            try:
-                auth_user, claims = await verify_and_provision_cached(token)
-            except AuthRefreshBusy as exc:
-                raise exc.socketio_error() from exc
-            except Exception:
-                log.info("socketio connect rejected: v3 pat auth failed", exc_info=True)
-                return False
-            store = get_api_key_store()
-            if store.lookup_by_plaintext(token) is None and store.is_revoked_plaintext(token):
-                log.info("socketio connect rejected: v3 local key revoked")
-                return False
-        elif token.startswith(API_KEY_PREFIX):
-            record = get_api_key_store().lookup_by_plaintext(token)
-            if record is None:
-                log.info("socketio connect rejected: api key invalid or revoked")
-                return False
-            auth_user = get_user_db().get_by_id(record.user_id)
-            if auth_user is None:
-                log.warning("api key %s references missing user %s", record.id, record.user_id)
-                return False
-        else:
-            try:
-                auth_user, claims = await verify_and_provision_cached(token)
-            except AuthRefreshBusy as exc:
-                raise exc.socketio_error() from exc
-            except Exception:
-                # 过期/失效 token、JWKS 拉取失败、provisioner 抛错等都是"未认证"的
-                # 等价场景，不应抛到 socket 框架外产生噪声日志
-                log.info("socketio connect rejected: auth failed", exc_info=True)
-                return False
+        try:
+            if token.startswith(API_KEY_V3_PREFIX):
+                require_current_user_key(token, get_api_key_store())
+            auth_user, claims = await verify_and_provision(token)
+            if token.startswith(API_KEY_V3_PREFIX):
+                require_current_user_key(token, get_api_key_store())
+        except AuthRefreshBusy as exc:
+            raise exc.socketio_error() from exc
+        except Exception:
+            log.info("socketio connect rejected: authentication failed")
+            return False
         user_id = getattr(auth_user, "id", None) or getattr(auth_user, "user_id", None)
         username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
         if not isinstance(user_id, str) or not isinstance(username, str):

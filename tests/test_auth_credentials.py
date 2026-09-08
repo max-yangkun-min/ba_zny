@@ -1,0 +1,243 @@
+"""Approved D2/D3: source-independent rejection and dependency failure semantics."""
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from blade_auth_client import AuthConfig, CasdoorClaims
+from blade_auth_client.errors import InvalidTokenError
+from blade_auth_client.pat import PersonalAccessTokenManager
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from blade_agent.server import auth_setup, deps
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["bearer", "query", "cookie"])
+@pytest.mark.parametrize("kind", ["legacy", "revoked", "external", "busy"])
+async def test_shared_http_identity_rules(monkeypatch, source, kind):
+    config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth"})
+    token = "sk-blade-old" if kind == "legacy" else "sk-blade-v3-test"
+    user = SimpleNamespace(id="ba-user", username="name", avatar_url=None)
+    async def verify(value):
+        if kind == "busy":
+            raise auth_setup.AuthDependencyUnavailable(503, "7")
+        if value == "sk-blade-old":
+            raise InvalidTokenError("legacy key")
+        return user, CasdoorClaims(sub="external-sub")
+    async def license_check(value):
+        pass
+    monkeypatch.setattr(auth_setup, "get_auth", lambda: SimpleNamespace(config=config))
+    monkeypatch.setattr(auth_setup, "verify_and_provision", verify)
+    monkeypatch.setattr(auth_setup, "enforce_license", license_check)
+    monkeypatch.setattr(deps, "get_api_key_store", lambda: SimpleNamespace(
+        is_revoked_plaintext=lambda value: kind == "revoked",
+    ))
+    headers = [(b"cookie", f"{config.cookie.name}={token if source == 'cookie' else 'other-user'}".encode())]
+    if source == "bearer":
+        headers.append((b"authorization", f"Bearer {token}".encode()))
+    request = Request({"type": "http", "method": "GET", "path": "/api/sessions/x/files/a",
+                       "headers": headers, "query_string": f"token={token}".encode() if source == "query" else b""})
+    if kind == "external":
+        authenticated = await auth_setup.authenticate_request(request, allow_query_token=True)
+        assert authenticated.user_id == "ba-user"
+        assert authenticated.token == token
+    else:
+        with pytest.raises(HTTPException) as error:
+            await auth_setup.authenticate_request(request, allow_query_token=True)
+        assert error.value.status_code == (503 if kind == "busy" else 401)
+        headers = {k.lower(): v for k, v in (error.value.headers or {}).items()}
+        assert ("set-cookie" in headers) == (source == "cookie" and kind != "busy")
+        if kind == "busy":
+            assert headers["retry-after"] == "7"
+
+
+@pytest.mark.parametrize("header", [b"Bearer", b" bearer  ", b"BEARER\t"])
+def test_empty_explicit_bearer_never_uses_cookie(header):
+    config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth"})
+    request = Request({"type": "http", "headers": [(b"authorization", header),
+                      (b"cookie", f"{config.cookie.name}=other-user".encode())]})
+    with pytest.raises(HTTPException) as error:
+        auth_setup.select_request_credential(request, config)
+    assert error.value.status_code == 401
+    assert not error.value.headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 503])
+async def test_sdk_pat_preserves_retry_after(status):
+    config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth", "mock": False})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(status, headers={"Retry-After": "9"}),
+    ), event_hooks={"response": [auth_setup._preserve_auth_upstream_error]}) as client:
+        manager = PersonalAccessTokenManager(config, http_client=client)
+        with pytest.raises(auth_setup.AuthDependencyUnavailable) as error:
+            await manager.verify("sk-blade-v3-" + "a" * 32)
+    assert error.value.status_code == status
+    assert error.value.headers == {"Retry-After": "9"}
+
+
+@pytest.mark.asyncio
+async def test_sdk_remote_pat_cannot_accept_expired_payload():
+    config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth", "mock": False})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"sub": "user", "typ": "pat", "exp": 1}),
+    ), event_hooks={"response": [auth_setup._preserve_auth_upstream_error]}) as client:
+        manager = PersonalAccessTokenManager(config, http_client=client)
+        with pytest.raises(InvalidTokenError):
+            await manager.verify("sk-blade-v3-" + "a" * 32)
+
+
+@pytest.mark.asyncio
+async def test_upstream_hook_preserves_jwt_revocation_fail_open():
+    response = httpx.Response(503, request=httpx.Request("POST", "http://oauth/oauth/introspect"))
+    await auth_setup._preserve_auth_upstream_error(response)
+
+
+@pytest.mark.asyncio
+async def test_user_transaction_busy_remains_retryable(monkeypatch):
+    async def verify(token):
+        return CasdoorClaims(sub="user")
+    async def provision(claims):
+        raise HTTPException(503, "User transaction busy", headers={"Retry-After": "1"})
+    monkeypatch.setattr(auth_setup, "_auth", SimpleNamespace(verify=verify, provision=provision))
+    monkeypatch.setattr(auth_setup, "_verify_provision_inflight", {})
+    with pytest.raises(auth_setup.AuthDependencyUnavailable) as error:
+        await auth_setup.verify_and_provision("token")
+    assert error.value.status_code == 503
+    assert error.value.headers == {"Retry-After": "1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [
+    [], {"typ": "jwt", "sub": "user"}, {"typ": "pat", "sub": 1},
+    {"typ": "pat", "sub": " "}, {"typ": "pat", "sub": "user", "exp": "later"},
+    {"typ": "pat", "sub": "user", "exp": None},
+    {"typ": "pat", "sub": "user", "exp": True},
+    {"typ": "pat", "sub": "user", "exp": 0},
+    {"typ": "pat", "sub": "user", "exp": 10**400},
+], ids=["array", "type", "numeric-sub", "blank-sub", "string-exp", "null-exp", "bool-exp", "zero-exp", "overflow-exp"])
+async def test_invalid_central_pat_payload_is_dependency_failure(payload):
+    response = httpx.Response(200, json=payload, request=httpx.Request("GET", "http://oauth/api/v1/pat/userinfo"))
+    with pytest.raises(auth_setup.AuthDependencyUnavailable) as error:
+        await auth_setup._preserve_auth_upstream_error(response)
+    assert error.value.status_code == 502
+    assert not error.value.headers
+
+
+@pytest.mark.asyncio
+async def test_sdk_remote_permanent_pat_accepts_missing_exp():
+    config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth", "mock": False})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"sub": "user", "typ": "pat"}),
+    ), event_hooks={"response": [auth_setup._preserve_auth_upstream_error]}) as client:
+        manager = PersonalAccessTokenManager(config, http_client=client)
+        claims = await manager.verify("sk-blade-v3-" + "a" * 32)
+    assert claims == {"sub": "user", "typ": "pat"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["pat", "jwt"])
+@pytest.mark.parametrize("failure", ["network", 429, 503])
+async def test_sdk_network_and_jwks_overload_mapping(monkeypatch, kind, failure):
+    import base64
+    import json
+    from blade_auth_client import BladeAuth
+
+    config = AuthConfig(oauth={"client_id": "ba", "client_secret": "test", "internal_endpoint": "http://oauth"})
+    header = base64.urlsafe_b64encode(json.dumps({"alg": "RS256", "kid": "test"}).encode()).rstrip(b"=").decode()
+    # The network fails before signature validation; this merely has a valid
+    # JWT header so the real SDK attempts its JWKS fetch.
+    token = "sk-blade-v3-" + "a" * 32 if kind == "pat" else header + ".e30.c2ln"
+
+    def respond(request):
+        if failure == "network":
+            raise httpx.ConnectError("test network unavailable", request=request)
+        return httpx.Response(failure, headers={"Retry-After": "6"})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond),
+        event_hooks={"response": [auth_setup._preserve_auth_upstream_error]},
+    ) as client:
+        auth = BladeAuth(config, provisioner=SimpleNamespace(), http_client=client)
+        # Facade 0.4.18 does not share its injected client with JWKS. Inject
+        # only a deterministic transport into that real separately owned client.
+        await auth._verifier._jwks_cache._http_client.aclose()
+        auth._verifier._jwks_cache._http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        monkeypatch.setattr(auth_setup, "_auth", auth)
+        monkeypatch.setattr(auth_setup, "_verify_provision_inflight", {})
+        request = Request({"type": "http", "method": "GET", "path": "/api/sessions", "query_string": b"",
+                           "headers": [(b"cookie", f"{config.cookie.name}={token}".encode())]})
+        monkeypatch.setattr(deps, "get_api_key_store", lambda: SimpleNamespace(is_revoked_plaintext=lambda value: False))
+        with pytest.raises(auth_setup.AuthDependencyUnavailable) as error:
+            await auth_setup.authenticate_request(request)
+        await auth._verifier._jwks_cache._http_client.aclose()
+    assert error.value.status_code == (502 if failure == "network" else failure)
+    headers = {k.lower(): v for k, v in (error.value.headers or {}).items()}
+    assert "set-cookie" not in headers
+    if failure != "network":
+        assert headers["retry-after"] == "6"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["revoked", "busy", "unexpected"])
+async def test_real_me_route_preserves_auth_failure(tmp_path, monkeypatch, auth_harness, failure):
+    from blade_agent.server import app as app_module
+
+    (tmp_path / "skills").mkdir()
+    (tmp_path / "workspace").mkdir()
+    app = app_module.create_app(workspace=tmp_path / "workspace", skills_path=tmp_path / "skills")
+
+    async def verify(token):
+        if failure == "busy":
+            raise auth_setup.AuthDependencyUnavailable(503, "4")
+        raise RuntimeError("test user database failure")
+
+    monkeypatch.setattr(auth_setup, "verify_and_provision", verify)
+    monkeypatch.setattr(deps, "get_api_key_store", lambda: SimpleNamespace(is_revoked_plaintext=lambda token: True))
+    token = "sk-blade-v3-revoked" if failure == "revoked" else "test-jwt"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/auth/me", headers={
+            "Cookie": f"{auth_harness.config.cookie.name}={token}",
+            "Origin": "https://client.example",
+        })
+    assert response.status_code == {"revoked": 401, "busy": 503, "unexpected": 500}[failure]
+    assert ("set-cookie" in response.headers) == (failure == "revoked")
+    if failure == "busy":
+        assert response.headers["retry-after"] == "4"
+        assert "retry-after" in response.headers["access-control-expose-headers"].lower()
+
+
+@pytest.mark.parametrize("name", ["server", "box", "example", "mock"])
+def test_shipped_oauth_templates_load_for_python(monkeypatch, name):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("OAUTH_CONFIG_YAML_PATH", str(root / "configs" / f"oauth_config.{name}.yaml"))
+    monkeypatch.setenv("BLADE_SERVICE_OAUTH_URL", "http://oauth.test")
+    auth_setup.load_auth_config()
+
+
+@pytest.mark.parametrize(("section", "leaf", "env", "value"), [
+    ("oauth", "client_id", "CASDOOR_CLIENT_ID", "env-client"),
+    ("cookie", "name", "COOKIE_NAME", "env-cookie"),
+    ("verify", "revocation_check", "BLADE_AUTH_REVOCATION_CHECK", "online"),
+])
+@pytest.mark.parametrize("parent_null", [True, False], ids=["parent", "leaf"])
+def test_legacy_environment_null_boundary(tmp_path, monkeypatch, section, leaf, env, value, parent_null):
+    from pydantic import ValidationError
+
+    raw = "" if section == "oauth" else "oauth:\n  client_id: ba\n  client_secret: test\n"
+    raw += f"{section}: null\n" if parent_null else f"{section}:\n  {leaf}: null\n"
+    if section == "oauth" and not parent_null:
+        raw += "  client_secret: test\n"
+    path = tmp_path / "oauth.yaml"
+    path.write_text(raw)
+    monkeypatch.setenv(env, value)
+    monkeypatch.setenv("CASDOOR_CLIENT_SECRET", "test")
+    if parent_null:
+        config = AuthConfig.from_yaml(path)
+        assert getattr(getattr(config, section), leaf) == value
+    else:
+        with pytest.raises(ValidationError):
+            AuthConfig.from_yaml(path)

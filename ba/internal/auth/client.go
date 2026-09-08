@@ -1,5 +1,5 @@
-// Package auth contains the temporary Go-to-Python authentication boundary.
-// TODO(#2206): remove this package when authentication moves to Go in stage 2.
+// Package auth contains credential verification and the temporary Python bridge.
+// The bridge remains wired until the A5 integration (#2466).
 package auth
 
 import (
@@ -22,11 +22,14 @@ type UpstreamError struct {
 	Status int
 	Header http.Header
 	Detail string
+	Cause  error
 }
 
 func (e *UpstreamError) Error() string {
 	return fmt.Sprintf("auth upstream rejected request (%d)", e.Status)
 }
+
+func (e *UpstreamError) Unwrap() error { return e.Cause }
 
 type Client struct {
 	baseURL string

@@ -13,9 +13,9 @@ from __future__ import annotations
 import logging
 import os
 import threading
-import time
 import asyncio
-import inspect
+import math
+import time
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
@@ -23,9 +23,9 @@ from typing import Any
 import httpx
 
 from blade_auth_client import AuthConfig, BladeAuth, CasdoorClaims, LazyProvisioner
-from blade_auth_client.fastapi.deps import (
-    authenticate_request as sdk_authenticate_request,
-)
+from blade_auth_client.errors import InvalidTokenError, JwksUnavailableError
+from blade_auth_client.cookie.policy import clear_session_cookie, read_session_token
+from starlette.responses import Response
 from blade_agent.host.service_endpoints import (
     ServiceNotConfigured,
     optional_service_url,
@@ -34,8 +34,21 @@ from blade_agent.host.service_endpoints import (
 from fastapi import HTTPException, Request, status
 from starlette.requests import HTTPConnection
 
-from .api_keys import ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
-from .auth import UserProvisionBusy, AuthenticatedUser, User, UserDB, claims_to_dict, platform_admin_claim
+from .api_keys import (
+    KEY_PREFIX,
+    KEY_V3_PREFIX,
+    ApiKeyAlreadyExists,
+    ApiKeyQuotaExceeded,
+    ApiKeyStore,
+)
+from .auth import (
+    UserProvisionBusy,
+    AuthenticatedUser,
+    User,
+    UserDB,
+    claims_to_dict,
+    platform_admin_claim,
+)
 from .deps_license import enforce_license
 from .http_admission import require_http_user_capacity
 
@@ -52,33 +65,6 @@ _OAUTH_HTTP_LIMITS = httpx.Limits(
 
 _auth: BladeAuth[User] | None = None
 _auth_http_client: httpx.AsyncClient | None = None
-_VERIFY_PROVISION_CACHE_FRESH_TTL_SECS = float(
-    os.environ.get("BLADE_AUTH_VERIFY_CACHE_FRESH_TTL_SECS", "60")
-)
-_VERIFY_PROVISION_CACHE_STALE_TTL_SECS = float(
-    os.environ.get("BLADE_AUTH_VERIFY_CACHE_STALE_TTL_SECS", "120")
-)
-_VERIFY_PROVISION_CACHE_MAX_ENTRIES = int(
-    os.environ.get("BLADE_AUTH_VERIFY_CACHE_MAX_ENTRIES", "8192")
-)
-
-
-class _VerifyProvisionCacheEntry:
-    def __init__(
-        self,
-        *,
-        user: User,
-        claims: CasdoorClaims,
-        fresh_until: float,
-        stale_until: float,
-    ) -> None:
-        self.user = user
-        self.claims = claims
-        self.fresh_until = fresh_until
-        self.stale_until = stale_until
-
-
-_verify_provision_cache: dict[str, _VerifyProvisionCacheEntry] = {}
 
 
 class AuthRefreshBusy(HTTPException):
@@ -103,16 +89,15 @@ class AuthRefreshBusy(HTTPException):
 
 class _VerifyProvisionWork:
     def __init__(
-        self, task: asyncio.Task[tuple[User, CasdoorClaims]], *, background: bool,
+        self, task: asyncio.Task[tuple[User, CasdoorClaims]],
     ) -> None:
         self.task = task
-        self.background = background
         self.waiters = 0
 
 
 _VERIFY_PROVISION_REFRESH_CAPACITY = 20
 _verify_provision_inflight: dict[str, _VerifyProvisionWork] = {}
-_verify_provision_cache_lock = threading.Lock()
+_verify_provision_lock = threading.Lock()
 
 
 class BladeAgentProvisioner(LazyProvisioner[User]):
@@ -236,107 +221,127 @@ def get_auth() -> BladeAuth[User]:
     return _auth
 
 
-async def verify_and_provision_cached(token: str) -> tuple[User, CasdoorClaims]:
-    """Verify/provision with process-local SWR cache.
-
-    Fresh window returns cached data directly.
-    Stale window returns cached data and kicks off at most one background refresh.
-    Hard-expired entries block on a singleflight refresh.
-    """
-    now = time.monotonic()
-    with _verify_provision_cache_lock:
-        cached = _verify_provision_cache.get(token)
-        if cached is not None:
-            if cached.fresh_until > now:
-                return cached.user, cached.claims
-            if cached.stale_until > now:
-                _ensure_refresh_task_locked(token, background=True)
-                return cached.user, cached.claims
-        inflight = _ensure_refresh_task_locked(token, background=False)
-        if inflight is None:
+async def verify_and_provision(token: str) -> tuple[User, CasdoorClaims]:
+    """Share in-flight verification only; successful identities are never cached here."""
+    if token.startswith(KEY_PREFIX) and not token.startswith(KEY_V3_PREFIX):
+        raise InvalidTokenError("Legacy user API keys are no longer supported")
+    with _verify_provision_lock:
+        inflight = _verify_provision_inflight.get(token)
+        if inflight is not None and inflight.task.cancelling():
             raise AuthRefreshBusy()
+        if inflight is None:
+            if len(_verify_provision_inflight) >= _VERIFY_PROVISION_REFRESH_CAPACITY:
+                raise AuthRefreshBusy()
+            task = asyncio.create_task(_refresh_verify_and_provision(token))
+            task.add_done_callback(lambda done: _finalize_inflight_task(token, done))
+            inflight = _VerifyProvisionWork(task)
+            _verify_provision_inflight[token] = inflight
         inflight.waiters += 1
     try:
         return await asyncio.shield(inflight.task)
     finally:
-        with _verify_provision_cache_lock:
+        with _verify_provision_lock:
             inflight.waiters -= 1
-            if (
-                not inflight.waiters and not inflight.background
-                and not inflight.task.done()
-            ):
+            if not inflight.waiters and not inflight.task.done():
                 inflight.task.cancel()
+
+
+class AuthDependencyUnavailable(AuthRefreshBusy):
+    def __init__(self, status_code: int = 503, retry_after: str | None = None) -> None:
+        if retry_after and retry_after.isdecimal():
+            self.retry_after_seconds = int(retry_after)
+        HTTPException.__init__(
+            self, status_code, "Authentication service unavailable",
+            headers={"Retry-After": retry_after} if retry_after else None,
+        )
+
+
+async def _preserve_auth_upstream_error(response: httpx.Response) -> None:
+    # SDK 0.4.18 otherwise classifies PAT 429 as an invalid credential.
+    if response.request.url.path.endswith("/oauth/introspect"):
+        return  # JWT offline verification keeps the SDK revocation fail-open policy.
+    if response.status_code in (429, 503):
+        raise AuthDependencyUnavailable(
+            response.status_code, response.headers.get("retry-after"),
+        )
+
+    if response.status_code == 200 and response.request.url.path.endswith("/api/v1/pat/userinfo"):
+        await response.aread()
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise AuthDependencyUnavailable(502) from exc
+        if (
+            not isinstance(payload, dict)
+            or payload.get("typ") != "pat"
+            or not isinstance(payload.get("sub"), str)
+            or not payload["sub"].strip()
+        ):
+            raise AuthDependencyUnavailable(502)
+        if "exp" not in payload:
+            return  # Permanent PATs need not carry an expiry.
+        exp = payload["exp"]
+        if (
+            isinstance(exp, bool) or not isinstance(exp, (int, float))
+            or exp <= 0 or exp >= 2**63 or not math.isfinite(exp)
+        ):
+            raise AuthDependencyUnavailable(502)
+        if exp <= time.time():
+            raise InvalidTokenError("PAT has expired")
+
+
+def require_current_user_key(token: str, store: ApiKeyStore) -> None:
+    """All credential sources share the same legacy/revocation decision."""
+    if not token.startswith(KEY_PREFIX):
+        return
+    if not token.startswith(KEY_V3_PREFIX):
+        raise InvalidTokenError("Legacy user API keys are no longer supported")
+    if store.is_revoked_plaintext(token):
+        raise InvalidTokenError("API key revoked")
 
 
 async def _refresh_verify_and_provision(token: str) -> tuple[User, CasdoorClaims]:
     auth = get_auth()
-    claims = await auth.verify(token)
-    user = await auth.provision(claims)
-
-    now = time.monotonic()
-    fresh_ttl = max(0.0, _VERIFY_PROVISION_CACHE_FRESH_TTL_SECS)
-    stale_ttl = max(fresh_ttl, _VERIFY_PROVISION_CACHE_STALE_TTL_SECS)
-    entry = _VerifyProvisionCacheEntry(
-        user=user,
-        claims=claims,
-        fresh_until=now + fresh_ttl,
-        stale_until=now + stale_ttl,
-    )
-    with _verify_provision_cache_lock:
-        _verify_provision_cache[token] = entry
-        _prune_verify_provision_cache_locked(now)
+    try:
+        claims = await auth.verify(token)
+    except JwksUnavailableError as exc:
+        # SDK JWKS fetch wraps response-hook errors; retain explicit overload
+        # status instead of turning it into a generic network failure.
+        cause = exc.__cause__
+        if isinstance(cause, AuthRefreshBusy):
+            raise AuthDependencyUnavailable(
+                cause.status_code, (cause.headers or {}).get("Retry-After"),
+            ) from exc
+        if isinstance(cause, httpx.HTTPStatusError) and cause.response.status_code in (429, 503):
+            # SDK 0.4.18 owns a separate JWKS client, so its responses do not
+            # pass through the facade's shared HTTPClient hook.
+            raise AuthDependencyUnavailable(
+                cause.response.status_code, cause.response.headers.get("Retry-After"),
+            ) from exc
+        raise AuthDependencyUnavailable(502) from exc
+    except httpx.HTTPError as exc:
+        raise AuthDependencyUnavailable(502) from exc
+    try:
+        user = await auth.provision(claims)
+    except HTTPException as exc:
+        if exc.status_code in (429, 503):
+            raise AuthDependencyUnavailable(
+                exc.status_code, (exc.headers or {}).get("Retry-After"),
+            ) from exc
+        raise
     return user, claims
 
 
-def _ensure_refresh_task_locked(
-    token: str, *, background: bool,
-) -> _VerifyProvisionWork | None:
-    inflight = _verify_provision_inflight.get(token)
-    if inflight is not None:
-        if inflight.task.cancelling():
-            return None
-        inflight.background = inflight.background or background
-        return inflight
-    if len(_verify_provision_inflight) >= _VERIFY_PROVISION_REFRESH_CAPACITY:
-        return None
-    task = asyncio.create_task(_refresh_verify_and_provision(token))
-    task.add_done_callback(lambda done: _finalize_inflight_task(token, done))
-    work = _VerifyProvisionWork(task, background=background)
-    _verify_provision_inflight[token] = work
-    return work
-
-
 def _finalize_inflight_task(
-    token: str,
-    task: asyncio.Task[tuple[User, CasdoorClaims]],
+    token: str, task: asyncio.Task[tuple[User, CasdoorClaims]],
 ) -> None:
-    try:
-        exc = task.exception()
-    except asyncio.CancelledError:
-        exc = None
-    if exc is not None:
-        logger.warning("verify/provision cache refresh failed", exc_info=exc)
-    with _verify_provision_cache_lock:
+    # Retrieve errors without logging token-bearing upstream exception strings.
+    if not task.cancelled():
+        task.exception()
+    with _verify_provision_lock:
         current = _verify_provision_inflight.get(token)
-        if current is not None and current.task is task and task.done():
+        if current is not None and current.task is task:
             _verify_provision_inflight.pop(token, None)
-
-
-def _prune_verify_provision_cache_locked(now: float) -> None:
-    expired = [
-        key for key, entry in _verify_provision_cache.items() if entry.stale_until <= now
-    ]
-    for key in expired:
-        _verify_provision_cache.pop(key, None)
-    if len(_verify_provision_cache) <= _VERIFY_PROVISION_CACHE_MAX_ENTRIES:
-        return
-    overflow = len(_verify_provision_cache) - _VERIFY_PROVISION_CACHE_MAX_ENTRIES
-    oldest = sorted(
-        _verify_provision_cache.items(),
-        key=lambda item: item[1].stale_until,
-    )
-    for key, _entry in oldest[:overflow]:
-        _verify_provision_cache.pop(key, None)
 
 
 def _is_production() -> bool:
@@ -393,6 +398,7 @@ def _get_auth_http_client() -> httpx.AsyncClient:
         _auth_http_client = httpx.AsyncClient(
             timeout=_OAUTH_HTTP_TIMEOUT,
             limits=_OAUTH_HTTP_LIMITS,
+            event_hooks={"response": [_preserve_auth_upstream_error]},
         )
     return _auth_http_client
 
@@ -496,6 +502,31 @@ def _connection_without_bearer(request: Request) -> Request:
     return HTTPConnection(scope)  # type: ignore[return-value]
 
 
+def extract_bearer_credential(header: str | None) -> str | None:
+    """Select one Bearer value; None is another scheme, empty is invalid Bearer."""
+    parts = (header or "").strip().split(None, 1)
+    if not parts or parts[0].lower() != "bearer":
+        return None
+    return parts[1].strip() if len(parts) == 2 else ""
+
+
+def select_request_credential(
+    request: HTTPConnection, config: AuthConfig, allow_query_token: bool = False,
+) -> tuple[str | None, str | None]:
+    token = extract_bearer_credential(request.headers.get("authorization"))
+    if token is not None:
+        # An explicitly empty Bearer must not select another cookie identity.
+        if not token:
+            raise HTTPException(401, "Unauthorized")
+        return token, "bearer"
+    if allow_query_token:
+        token = request.query_params.get("token", "").strip()
+        if token:
+            return token, "query"
+    token = read_session_token(request, config)
+    return (token, "cookie") if token else (None, None)
+
+
 async def authenticate_request(
     request: Request,
     *,
@@ -505,8 +536,8 @@ async def authenticate_request(
     """Query-token / header / cookie 统一的请求级身份解析。
 
     ``BladeAuth.require() / .current()`` 只认 Authorization + cookie；blade-agent
-    还有若干 ``?token=`` 场景（图片下载、SSE 等），保留本地入口并复用 SDK
-    ``authenticate_request``：拿到失效 cookie 时自动回 ``Set-Cookie; Max-Age=0``
+    还有若干 ``?token=`` 场景（图片下载、SSE 等），本地选择凭证后调用 SDK
+    验证并落地用户：拿到失效 cookie 时自动回 ``Set-Cookie; Max-Age=0``
     清掉，行为与 ``/me`` 一致。
 
     ``ignore_bearer_header=True`` 让本次解析完全不看 ``Authorization``。给应用代理
@@ -523,13 +554,7 @@ async def authenticate_request(
         require_http_user_capacity(request, api_key_user.id)
         api_key_token = getattr(request.state, "api_key_token", "")
         api_key_claims = getattr(request.state, "api_key_claims", None)
-        # v2 PAT 可被下游 Skill Registry 直接识别；legacy 本地 key 仍需换成
-        # 下游可验证的 JWT（cookie JWT → mock mint → client_credentials）。
-        downstream_token = (
-            api_key_token
-            if isinstance(api_key_token, str) and api_key_token
-            else _resolve_downstream_token_for_api_key(request, api_key_user)
-        )
+        downstream_token = api_key_token
         # 整机 license 门：证书无效即拦（含 API key 访问路径）。
         await enforce_license(downstream_token)
         return AuthenticatedUser(
@@ -545,30 +570,29 @@ async def authenticate_request(
         request = _connection_without_bearer(request)
 
     auth = get_auth()
-    # 访问 lazy props 一次，确保内部 _verifier / _oidc 已构造（测试里会 monkeypatch）
-    _ = auth.config
-    auth_kwargs: dict[str, Any] = {
-        "allow_query_token": allow_query_token,
-        "pat_manager": auth._pat,  # type: ignore[attr-defined]
-    }
-    # blade-auth-client 0.4.15 validates blade-oauth's central session on every
-    # cookie request. Keep source compatibility with 0.4.14 used by tests and
-    # older developer environments, where this keyword did not exist yet.
-    if "session_client" in inspect.signature(sdk_authenticate_request).parameters:
-        auth_kwargs["session_client"] = getattr(auth, "_session", None)
-    authenticated = await sdk_authenticate_request(
-        request,
-        auth.config,
-        auth._verifier,  # type: ignore[attr-defined]
-        auth.provisioner,
-        **auth_kwargs,
-    )
-    if authenticated is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unauthorized",
-        )
-    user, claims, token = authenticated
+    from .deps import get_api_key_store
+
+    token, source = select_request_credential(request, auth.config, allow_query_token)
+    if token is None:
+        raise HTTPException(401, "Unauthorized")
+    try:
+        if token.startswith(KEY_PREFIX):
+            require_current_user_key(token, get_api_key_store())
+        user, claims = await verify_and_provision(token)
+        if token.startswith(KEY_PREFIX):
+            require_current_user_key(token, get_api_key_store())
+    except (InvalidTokenError, HTTPException) as exc:
+        if isinstance(exc, HTTPException) and exc.status_code != 401:
+            raise
+        headers = None
+        if source == "cookie":
+            response = Response()
+            clear_session_cookie(response, auth.config)
+            headers = {"Set-Cookie": response.headers["set-cookie"]}
+        raise HTTPException(401, "Unauthorized", headers=headers) from exc
+    request.state.blade_auth_token = token
+    request.state.blade_auth_claims = claims
+    request.state.blade_auth_user = user
     require_http_user_capacity(request, user.id)
     # 整机 license 门：证书无效即拦（cookie / header / query-token 全路径）。
     await enforce_license(token)
@@ -612,112 +636,3 @@ def extract_socket_token(environ: dict[str, Any], auth: Any | None, cookie_name:
 def _resolve_repo_root() -> Path:
     # server/src/blade_agent/server/auth_setup.py → repo root
     return Path(__file__).resolve().parents[4]
-
-
-# ── API Key → downstream JWT ────────────────────────
-
-_service_token_cache: dict[str, tuple[str, float]] = {}  # {cache_key: (token, expires_at)}
-_service_token_lock = threading.Lock()
-_SERVICE_TOKEN_MARGIN = 60  # 提前 60 秒刷新
-
-
-def _resolve_downstream_token_for_api_key(request: "Request", user: "User") -> str:
-    """为 API Key 认证的请求构造下游服务可用的 JWT。
-
-    三级 fallback：
-    1. cookie 里的 JWT（用户浏览器同时带了 cookie + API Key）
-    2. mock 模式：用 LocalCasdoor 铸 JWT
-    3. 生产 Casdoor：用 client_credentials 换 service JWT（缓存复用）
-    """
-    auth = get_auth()
-
-    # 1. 尝试从 cookie 取
-    cookie_name = auth.config.cookie.name
-    raw_cookie = request.cookies.get(cookie_name, "")
-    if raw_cookie:
-        return raw_cookie
-
-    # 2. mock 模式
-    local_casdoor = getattr(auth, "_local_casdoor", None)
-    if local_casdoor is not None:
-        return local_casdoor.mint_token()
-
-    # 3. 生产 Casdoor：client_credentials
-    return _get_service_token(auth.config)
-
-
-def _resolve_downstream_token_for_api_key_socket(
-    environ: dict[str, Any], user: "User",
-) -> str:
-    """Socket.IO 版本：从 HTTP_COOKIE 或 mock/client_credentials 获取 JWT。"""
-    auth = get_auth()
-
-    # 1. 尝试从 cookie 取
-    cookie_name = auth.config.cookie.name
-    raw_cookie_header = environ.get("HTTP_COOKIE", "")
-    if raw_cookie_header:
-        jar = SimpleCookie()
-        try:
-            jar.load(raw_cookie_header)
-            morsel = jar.get(cookie_name)
-            if morsel and morsel.value.strip():
-                return morsel.value.strip()
-        except CookieError:
-            pass
-
-    # 2. mock 模式
-    local_casdoor = getattr(auth, "_local_casdoor", None)
-    if local_casdoor is not None:
-        return local_casdoor.mint_token()
-
-    # 3. 生产 Casdoor: client_credentials
-    return _get_service_token(auth.config)
-
-
-def _get_service_token(config: "AuthConfig") -> str:
-    """用 client_credentials 向 Casdoor 换 service JWT，带缓存。"""
-    cache_key = config.oauth.client_id
-    now = time.time()
-
-    with _service_token_lock:
-        cached = _service_token_cache.get(cache_key)
-        if cached and cached[1] > now:
-            return cached[0]
-
-    # 缓存失效，请求新 token
-    try:
-        token, expires_in = _fetch_client_credentials_token(config)
-        expires_at = now + (expires_in or 3600) - _SERVICE_TOKEN_MARGIN
-        with _service_token_lock:
-            _service_token_cache[cache_key] = (token, expires_at)
-        return token
-    except Exception:
-        logger.warning("client_credentials token 获取失败", exc_info=True)
-        return ""
-
-
-def _fetch_client_credentials_token(config: "AuthConfig") -> tuple[str, int | None]:
-    """同步调用 Casdoor token endpoint，grant_type=client_credentials。"""
-    from blade_auth_client.casdoor.client import TOKEN_PATH
-
-    endpoint = config.oauth.internal_endpoint.rstrip("/")
-    resp = httpx.post(
-        f"{endpoint}{TOKEN_PATH}",
-        data={
-            "grant_type": "client_credentials",
-            "client_id": config.oauth.client_id,
-            "client_secret": config.oauth.client_secret,
-        },
-        timeout=10.0,
-    )
-    resp.raise_for_status()
-    payload = resp.json()
-    # Casdoor 可能包裹在 data 字段里
-    data = payload.get("data", payload) if isinstance(payload, dict) else payload
-    access_token = data.get("access_token", "")
-    expires_in = data.get("expires_in")
-    if isinstance(expires_in, str) and expires_in.isdigit():
-        expires_in = int(expires_in)
-    elif not isinstance(expires_in, int):
-        expires_in = None
-    return access_token, expires_in

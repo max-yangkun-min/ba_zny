@@ -67,7 +67,7 @@
 | P4 明确允许的 URL `token` | 按内容执行 P1/P2/P3，身份映射不因来源改变 | 仅第 5 节允许的入口接受；不允许入口仅带 query 时未认证。显式凭证失败不能回退有效 Cookie | [Go opt-in][acl]、[Python deps][deps] |
 | P5 非 v3 历史用户 key | 不产生身份，即使本地存在未撤销记录且用户存在也拒绝 | 覆盖 Bearer/query/Cookie/auth payload/首帧；在该来源参与选择的入口拒绝。不能签发、续用或通过下游换票恢复旧身份 | [旧查表分支][key-middleware]、[Socket.IO][socketio] |
 | P6 SDK 授权页专用 `blade_sdk_pat` Cookie | 只接受 v3 PAT，执行 P2；成功仍受授权页原有校验 | 仅 `/api/auth/sdk/`；不得成为 `/api/sessions` 等普通 API 的环境凭证；显式无效凭证不回退它 | [Cookie 名称/Path][key-middleware]、[授权页][sdk-auth] |
-| P7 多凭证与应用域 | Go 接管 HTTP 先隔离应用域 Cookie，再按 Bearer→允许的 query→Cookie 选一次 | 用 A 的显式凭证+B 的 Cookie 验证最终 BA ID；无效显式凭证拒绝。应用域调用平台 API 不得借环境 Cookie 认人；Python 媒体特例见 R12 | [应用域隔离][app-domain]、[来源选择][auth-setup] |
+| P7 多凭证与应用域 | Go 接管 HTTP 先隔离应用域 Cookie，再按 Bearer→允许的 query→Cookie 选一次 | 用 A 的显式凭证+B 的 Cookie 验证最终 BA ID；无效显式凭证拒绝。应用域调用平台 API 不得借环境 Cookie 认人；Python 媒体特例见 R12，应用代理按 R16 的凭证归属规则处理 | [应用域隔离][app-domain]、[来源选择][auth-setup] |
 
 Bearer scheme 大小写、首尾空白、空值、非 Bearer header 用固定输入对照 Python 实际解析，修正非法输入时保持“选中显式凭证失败不得切身份”。Socket.IO 使用非空 `auth.token` 优先，否则读取配置的 Cookie；SDK 发送的同名 query 不是当前服务端独立认证入口，不能静默新增来源。
 
@@ -101,7 +101,7 @@ Bearer scheme 大小写、首尾空白、空值、非 Bearer header 用固定输
 | R13 `/api/auth/extension` session-token/refresh 的 Bearer；authorize/revoke 的允许 query；授权码交换 | 共用 resolver 的入口执行 P2/P5，本地撤销一致；保留一次性码/redirect 校验及各分支原 license 边界，不能把 refresh 的旧 key 换出新 PAT。`/api/browser-extension` sessions/send/stop 仍经通用链、原资源权限，E 适用 | [扩展授权][extension]、[扩展聊天][extension-chat] |
 | R14 `/api/browser/ws` accept 后首帧 `{type:auth, token, client_id}` | 10 秒内首帧 P2 验证并登记到 BA 用户的浏览器通道；不接受任意 JWT/Cookie 替代首帧 key。非 v3/无效输入 close 1008；忙沿用可重试 close；本入口无独立 license 调用，不新增。验证外部有效 v3 无本地记录仍可连接 | [浏览器通道][browser] |
 | R15 `/api/sessions/{id}/browser/stream`、`app-mirror/stream`；`/api/daemon/instances/{id}/cli-sessions/{sid}/stream` | Header/允许 query/Cookie 经 authenticate_request，执行 D1、license 与会话/实例 owner 检查；鉴权或归属失败按原握手拒绝/1008。保持 browser 自愈 1013 与上游连接失败语义，不把所有失败改成身份过期 | [browser stream][browser-stream]、[mirror][mirror]、[daemon 路由][daemon] |
-| R16 `/proxy/{session_id}/{port}`、`/app-proxy/{label}` 的 HTTP/WebSocket | 通用认证不允许 query token；session proxy 检查 owner，published app 按原入口规则。保留登录 challenge、应用自身登录 Cookie 与发往平台 API 的环境 Cookie 隔离区别；转发剥除平台凭证及 token query，不新增用户转发头 | [端口与应用代理][proxy] |
+| R16 `/proxy/{session_id}/{port}`、`/app-proxy/{label}` 的 HTTP/WebSocket | 不允许 query token；session proxy 检查 owner，published app 按原入口规则。已知平台 `sk-blade-*` 凭证失败直接拒绝，不能回落 Cookie；其他应用 Bearer 仅在 401 后按 #2483 回落 Cookie，依赖故障不回落。统一解析 Bearer 空白，验证成功的平台 Bearer 在 HTTP/WS 转发前剥除，应用 Bearer/Basic 原样转发；保留登录 challenge、环境 Cookie 隔离与 token query 剥除，不新增用户转发头 | [端口与应用代理][proxy] |
 | R17 `/api/auth/sdk/` authorize/confirm 与 token exchange | P6 仅授权页；通用身份及 license 后保留 origin/确认/一次性授权码绑定。token exchange 使用原授权码协议，不要求再带普通登录凭证，不扩大 Cookie Path | [SDK 授权][sdk-auth]、[P6][key-middleware] |
 | R18 组织名单落地；可信组织成员 sub | 经组织服务得到的身份进入同一 D1 协议，返回 BA ID 而非直接使用花名册 ID；此函数不是 HTTP 验凭证或 license 门。与登录/Go 首访并发时不产生重复用户或改绑 | [名单][roster]、[UserDB][users] |
 | R19 公开 API 与专用传输：`/api/version`、health、frontend_config、app-runtime events、`/api/daemon/transfers` | 保留各入口公开/专用校验，不将 middleware 白名单等同于无校验。version 公开且字段不改；events 校验发布应用身份；transfers 校验票据与 transfer_id 配对，不落地 OAuth 用户、不套普通 license。票据限定一笔传输，可分块/查询/续传，不能改成一次 HTTP 使用即失效；跨传输使用或清理后访问拒绝 | [白名单][key-middleware]、[传输票据][transfers]、[传输存储][transfer-store]、[app][app] |

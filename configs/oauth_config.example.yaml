@@ -30,7 +30,7 @@ oauth:
   # 详见 docs/设计-mock模式.md。
   # -----------------------------------------------------------------
   mock: false # 本地测试时候开启为true
-  mock_login_page: true            # 0.4.3+：渲染静态登录页，要求输用户名+密码
+  mock_login_page: false            # 0.4.3+：渲染静态登录页，要求输用户名+密码
   mock_user:
     sub: "-1"                      # OAuth provider 侧稳定 id，provisioner 做绑定 key
     email: dev@local

@@ -327,9 +327,10 @@ def harness(tmp_path: Path, monkeypatch):
     client = TestClient(app)
 
     user = deps.get_user_db().ensure_casdoor_user("sub-browser", "browser-user")
-    _, plaintext = deps.get_api_key_store().create_with_plaintext(
-        user.id, "test", "sk-blade-browser-test-key"
-    )
+    from blade_agent.server.auth_setup import get_auth
+    from blade_auth_client import CasdoorClaims
+    plaintext = get_auth()._pat.issue(CasdoorClaims(sub=user.id, preferred_username=user.username))
+    deps.get_api_key_store().create_with_plaintext(user.id, "test", plaintext)
     engine = _FakeEngine({"sess-1": user.id, "sess-other": "someone-else"})
     monkeypatch.setattr(browser_routes, "get_engine", lambda: engine)
     return SimpleNamespace(client=client, user=user, key=plaintext)

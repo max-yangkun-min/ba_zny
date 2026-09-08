@@ -2114,7 +2114,7 @@ async def test_connect_accepts_casdoor_token(
     )
     monkeypatch.setattr(
         socketio_handlers,
-        "verify_and_provision_cached",
+        "verify_and_provision",
         lambda token: _verify_and_provision(token, fake_claims, provisioned_user),
     )
     monkeypatch.setattr(

@@ -24,8 +24,9 @@ from starlette.responses import HTMLResponse, Response, StreamingResponse
 from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.app_domain import host_from_header, is_app_host
 from blade_agent.server.api_key_middleware import SDK_PAT_COOKIE_NAME
+from blade_agent.server.api_keys import KEY_PREFIX
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.auth_setup import authenticate_request, get_auth
+from blade_agent.server.auth_setup import authenticate_request, extract_bearer_credential, get_auth
 from blade_agent.server.deps import (
     get_engine,
     get_publish_service,
@@ -300,23 +301,13 @@ def _friendly_error(
     return HTMLResponse(html, status_code=status_code)
 
 
-def _bearer_credentials(header_value: str) -> str:
-    """取 ``Authorization: Bearer <x>`` 里的 x;不是 Bearer 或为空返回空串。
-
-    跟 SDK ``_extract_token`` 认的形状保持一致——``Basic``、畸形 scheme 之类它不会当成
-    凭据,这里也就不能把它当成"平台可能拥有的头"。
-    """
-    scheme, _, credentials = header_value.partition(" ")
-    return credentials.strip() if scheme.lower() == "bearer" else ""
-
-
 @dataclass(frozen=True)
 class _AppVisitor:
     """代理路由的鉴权结果。
 
     ``platform_bearer`` 表示这次请求的 ``Authorization`` 是**平台自己的**凭据(验得过)。
     它跟 cookie 一样属于平台,转发前必须剥掉:不剥的话,脚本用 PAT 访问一次已发布应用,
-    就等于把这条 PAT 交给那个不可信应用一次。验不过的那种属于上游应用,原样转发。
+    就等于把这条 PAT 交给那个不可信应用一次。应用自己的 Bearer 在 Cookie 回落后原样转发。
     """
 
     auth: AuthenticatedUser
@@ -324,31 +315,22 @@ class _AppVisitor:
 
 
 async def _authenticate_app_visitor(connection: Request) -> _AppVisitor:
-    """应用代理路由上的访客身份:``Authorization`` 先按平台凭据试,验不过再回落 cookie。
+    """Resolve the platform visitor while preserving application-owned headers.
 
-    这些 host 上的 ``Authorization`` 有两种可能的主人,平台没法从头本身分辨:
-
-    - 平台自己的:脚本 / SDK 接入方用 ``sk-blade-*`` PAT 或平台 JWT 访问已发布应用,
-      它们手上没有浏览器 cookie,这个头是唯一的凭据。
-    - 上游应用的:自带鉴权的应用(PocketBase 之类)每个请求都带自己的 token,而且
-      _request_headers / _websocket_headers 会把它原样转发过去。
-
-    所以判据是"验得过就是平台的,验不过就是应用的",而不是二选一地只认一种。只认
-    Bearer 会让应用的 token 被拿去验 Casdoor 签名、验不过整站 401(哪怕 cookie 有效);
-    只认 cookie 又会把上面第一类调用方全部挡死。
-
-    回落只可能落到 cookie 这一个身份上,而 cookie 本来就是请求方自己持有的凭据,
-    不存在提权。cookie 反过来只归平台:转发前由 _strip_auth_cookie 摘掉,应用看不到。
+    Verified Bearers belong to the platform and are stripped before forwarding.
+    The sk-blade- namespace also belongs to the platform when expired, revoked,
+    or retired: rejection must not switch identity or forward it to an app.
+    Other application Bearers may fall back to the platform Cookie after 401;
+    dependency and capacity failures keep their original error semantics.
     """
-    bearer = _bearer_credentials(connection.headers.get("authorization", ""))
+    bearer = extract_bearer_credential(connection.headers.get("authorization"))
     try:
-        # 带了 Bearer 时 SDK 必定用它(_extract_token 里 Bearer 无条件优先),所以这一步
-        # 认成功就说明这条 Bearer 是平台的。
+        # The shared parser gives authentication and forwarding the same owner.
         return _AppVisitor(await authenticate_request(connection), bool(bearer))
     except HTTPException as exc:
         # 只有"这条 Bearer 不是平台凭据"才回落;503(JWKS 不可用)之类必须原样抛出,
         # 否则会被误当成应用 token 而掩盖真实故障。
-        if exc.status_code != 401 or not bearer:
+        if exc.status_code != 401 or not bearer or bearer.startswith(KEY_PREFIX):
             raise
     return _AppVisitor(
         await authenticate_request(connection, ignore_bearer_header=True), False

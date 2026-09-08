@@ -11,6 +11,7 @@ from blade_agent.server import api_key_middleware, deps, socketio_handlers
 from blade_agent.server.app import create_app
 from blade_agent.server.auth_setup import AuthRefreshBusy
 from blade_auth_client import CasdoorClaims
+from blade_auth_client.errors import InvalidTokenError
 
 
 @pytest.fixture
@@ -37,9 +38,9 @@ def test_resolver_http_keeps_overload_distinct_from_invalid_credentials(
             return user, CasdoorClaims(sub=user.id)
         if busy:
             raise AuthRefreshBusy()
-        raise ValueError("invalid fixture token")
+        raise InvalidTokenError("invalid fixture token")
 
-    monkeypatch.setattr(api_key_middleware, "verify_and_provision_cached", verify)
+    monkeypatch.setattr(api_key_middleware, "verify_and_provision", verify)
     headers = {"Origin": "https://client.example"}
     with TestClient(protocol_app) as client:
         if entry == "media":
@@ -70,9 +71,9 @@ def test_accepted_browser_websocket_uses_temporary_close_without_http_response(
     async def verify(token):
         if busy:
             raise AuthRefreshBusy()
-        raise ValueError("invalid fixture token")
+        raise InvalidTokenError("invalid fixture token")
 
-    monkeypatch.setattr(api_key_middleware, "verify_and_provision_cached", verify)
+    monkeypatch.setattr(api_key_middleware, "verify_and_provision", verify)
     with TestClient(protocol_app) as client:
         with client.websocket_connect("/api/browser/ws") as ws:
             ws.send_json(
@@ -102,7 +103,7 @@ async def test_socketio_reports_typed_temporary_auth_error(monkeypatch, token):
     async def verify(token):
         raise AuthRefreshBusy()
 
-    monkeypatch.setattr(socketio_handlers, "verify_and_provision_cached", verify)
+    monkeypatch.setattr(socketio_handlers, "verify_and_provision", verify)
     with pytest.raises(socketio.exceptions.ConnectionRefusedError) as error:
         await sio.handlers["/"]["connect"]("fixture-sid", {}, {"token": token})
     assert error.value.error_args["data"] == {
@@ -112,9 +113,9 @@ async def test_socketio_reports_typed_temporary_auth_error(monkeypatch, token):
     }
 
     async def invalid(token):
-        raise ValueError("invalid fixture token")
+        raise InvalidTokenError("invalid fixture token")
 
-    monkeypatch.setattr(socketio_handlers, "verify_and_provision_cached", invalid)
+    monkeypatch.setattr(socketio_handlers, "verify_and_provision", invalid)
     assert (
         await sio.handlers["/"]["connect"]("fixture-sid", {}, {"token": token}) is False
     )

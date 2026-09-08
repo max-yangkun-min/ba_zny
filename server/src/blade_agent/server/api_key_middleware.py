@@ -4,7 +4,7 @@
 
 1. 仅对 ``/api/`` 前缀的请求生效；其他请求直接放行。
 2. 若 ``Authorization`` 头不是 ``Bearer sk-blade-`` 前缀，放行让 cookie 鉴权处理。
-3. ``sk-blade-v2-*`` 走统一 auth layer；legacy ``sk-blade-*`` 走本地表。
+3. 只接受中心验证的 v3 PAT；历史用户 key 拒绝。
 4. 命中 key：把对应 :class:`User` 与 record 注入 ``request.state``；
    :func:`auth_setup.authenticate_request` 看到 ``request.state.api_key_user`` 后直接返回，
    绕过 SDK 的 cookie/JWT 解析。
@@ -25,7 +25,10 @@ from starlette.responses import JSONResponse, Response
 
 from .api_keys import KEY_PREFIX, KEY_V3_PREFIX, ApiKeyRecord, ApiKeyStore
 from .auth import UserDB, claims_to_dict
-from .auth_setup import AuthRefreshBusy, verify_and_provision_cached
+from blade_auth_client.errors import InvalidTokenError
+from fastapi import HTTPException
+
+from .auth_setup import extract_bearer_credential, require_current_user_key, verify_and_provision
 
 logger = logging.getLogger(__name__)
 
@@ -102,16 +105,6 @@ def _is_whitelisted(path: str) -> bool:
     return False
 
 
-def _extract_bearer(header_value: str | None) -> str | None:
-    if not header_value:
-        return None
-    stripped = header_value.strip()
-    if not stripped.lower().startswith("bearer "):
-        return None
-    token = stripped[7:].strip()
-    return token or None
-
-
 def _extract_sdk_pat_cookie(request: Request) -> str | None:
     """取沙盒注入的 PAT cookie；不在授权页路径上、或不是 v3 PAT 一律当没有。"""
     if not request.url.path.startswith(SDK_PAT_COOKIE_PATH):
@@ -120,43 +113,19 @@ def _extract_sdk_pat_cookie(request: Request) -> str | None:
     return token if token.startswith(KEY_V3_PREFIX) else None
 
 
-def _is_revoked_attempt(store: ApiKeyStore, plaintext: str) -> bool:
-    """该 plaintext 是否对应一条已吊销的本地 key（用于区分 401 文案 revoked/invalid）。"""
-    return store.is_revoked_plaintext(plaintext)
-
-
 async def resolve_api_key_user(
     token: str | None, *, store: ApiKeyStore, user_db: UserDB
-) -> tuple[object, "ApiKeyRecord"] | None:
-    """校验 ``sk-blade-*`` plaintext，返回 ``(user, record)``；无效/已撤销/不一致返回 None。
-
-    与 middleware 的 HTTP 路径语义一致（v2 走统一 auth layer verify/provision
-    + 用户一致性校验，legacy 查本地 users 表），供 WebSocket 等非 HTTP 入口复用。
-    """
-    if not token or not token.startswith(KEY_PREFIX):
+) -> tuple[object, ApiKeyRecord | None] | None:
+    """Resolve current v3 PATs for HTTP and dedicated browser channels."""
+    if not token or not token.startswith(KEY_V3_PREFIX):
         return None
-    if token.startswith(KEY_V3_PREFIX):
-        # v3 PAT：blade-oauth 中心化校验 + 即时 provision。验签后再查吊销表：
-        # 本地自助 key（落库）被吊销则拒；blade-oauth 身份 PAT 不在库 → 放行。
-        try:
-            user, _claims = await verify_and_provision_cached(token)
-        except AuthRefreshBusy:
-            raise
-        except Exception:
-            logger.info("v3 pat auth failed", exc_info=True)
-            return None
-        record = store.lookup_by_plaintext(token)  # 活跃本地 key；外部 PAT 或已吊销 → None
-        if record is None and _is_revoked_attempt(store, token):
-            return None  # 本地 key 已吊销
-        return user, record  # type: ignore[return-value]
-    record = store.lookup_by_plaintext(token)
-    if record is None:
+    try:
+        require_current_user_key(token, store)
+        user, _claims = await verify_and_provision(token)
+        require_current_user_key(token, store)
+    except InvalidTokenError:
         return None
-    user = user_db.get_by_id(record.user_id)
-    if user is None:
-        logger.warning("api key %s references missing user %s", record.id, record.user_id)
-        return None
-    return user, record
+    return user, store.lookup_by_plaintext(token)
 
 
 class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
@@ -183,7 +152,9 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         header = request.headers.get("authorization")
-        token = _extract_bearer(header)
+        token = extract_bearer_credential(header)
+        if token == "":
+            return JSONResponse(status_code=401, content={"detail": "invalid token"})
         if token is None:
             # 沙盒内置浏览器导航到授权页时带不了 Authorization 头，回退到 cookie。
             token = _extract_sdk_pat_cookie(request)
@@ -195,18 +166,23 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         # 用户自助创建的本地 key 落表，被吊销则拒、活跃则同时记 last_used。
         if token.startswith(KEY_V3_PREFIX):
             try:
-                user, claims = await verify_and_provision_cached(token)
-            except AuthRefreshBusy as exc:
+                require_current_user_key(token, self._store)
+            except InvalidTokenError:
+                return JSONResponse(status_code=401, content={"detail": "api key revoked"})
+            try:
+                user, claims = await verify_and_provision(token)
+            except HTTPException as exc:
                 return JSONResponse(
                     status_code=exc.status_code,
                     content={"detail": exc.detail}, headers=exc.headers,
                 )
-            except Exception:
-                logger.info("v3 pat auth failed", exc_info=True)
+            except InvalidTokenError:
                 return JSONResponse(status_code=401, content={"detail": "invalid token"})
-            record = self._store.lookup_by_plaintext(token)
-            if record is None and _is_revoked_attempt(self._store, token):
+            try:
+                require_current_user_key(token, self._store)
+            except InvalidTokenError:
                 return JSONResponse(status_code=401, content={"detail": "api key revoked"})
+            record = self._store.lookup_by_plaintext(token)
             request.state.api_key_user = user
             request.state.api_key_token = token
             # v3 PAT 是 BO 验签过的完整身份，admin claims 必须原样带下去——
@@ -216,31 +192,7 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
                 request.state.api_key_record = record
             return await self._call_authenticated(request, call_next, user, record)
 
-        record = self._store.lookup_by_plaintext(token)
-        if record is None:
-            if _is_revoked_attempt(self._store, token):
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "api key revoked"},
-                )
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "invalid api key"},
-            )
-
-        user = self._user_db.get_by_id(record.user_id)
-        if user is None:
-            # key 存在但用户被删；当作无效 key 处理，不暴露内部状态
-            logger.warning("api key %s references missing user %s", record.id, record.user_id)
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "invalid api key"},
-            )
-
-        request.state.api_key_record = record
-        request.state.api_key_user = user
-
-        return await self._call_authenticated(request, call_next, user, record)
+        return JSONResponse(status_code=401, content={"detail": "invalid api key"})
 
     async def _call_authenticated(self, request, call_next, user, record) -> Response:
         from .http_admission import (

@@ -7,7 +7,7 @@ import pytest
 from fastapi import Depends, FastAPI
 from starlette.responses import JSONResponse, StreamingResponse
 
-from blade_agent.server import app as app_module, api_key_middleware, deps
+from blade_agent.server import app as app_module, api_key_middleware, auth_setup, deps
 from blade_agent.server.auth import UserDB
 from blade_agent.server.http_admission import (
     HTTPAdmission,
@@ -84,7 +84,7 @@ async def test_verified_user_flood_leaves_other_user_and_stop_capacity(
             name = next(name for name, value in tokens.items() if value == token)
             return users[name], CasdoorClaims(sub=name)
 
-        monkeypatch.setattr(api_key_middleware, "verify_and_provision_cached", verify)
+        monkeypatch.setattr(api_key_middleware, "verify_and_provision", verify)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -417,9 +417,8 @@ async def test_template_query_key_charges_resource_user_before_hub_io(
     keys = {}
     for user in ("media-a", "media-b", "media-c"):
         user_db.ensure_casdoor_user(user, user)
-        keys[user] = store.create_with_plaintext(
-            user, "media", f"sk-blade-test-{user}"
-        )[1]
+        token = auth_setup.get_auth()._pat.issue(CasdoorClaims(sub=user, preferred_username=user))
+        keys[user] = store.create_with_plaintext(user, "media", token)[1]
     other_jwt = auth_harness.issue_token(sub="media-b", preferred_username="media-b")
     headers = {}
     if companion == "cookie":
@@ -494,7 +493,7 @@ async def test_template_query_key_charges_resource_user_before_hub_io(
                     raise AuthRefreshBusy()
 
                 monkeypatch.setattr(
-                    api_key_middleware, "verify_and_provision_cached", busy_verify
+                    api_key_middleware, "verify_and_provision", busy_verify
                 )
                 busy = await client.get(
                     path,
@@ -510,6 +509,7 @@ async def test_template_query_key_charges_resource_user_before_hub_io(
                 assert pools.users == {("ordinary", "media-b"): 1}
                 assert pools.active["ordinary"] == 1
                 assert hub_users == ["media-a", "media-c"]
+                monkeypatch.setattr(api_key_middleware, "verify_and_provision", auth_setup.verify_and_provision)
                 held_b.close()
                 # Ordinary JWT query handling still gives an already-verified
                 # header API key priority through authenticate_request's state.

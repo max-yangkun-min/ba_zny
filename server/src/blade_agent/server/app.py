@@ -996,9 +996,11 @@ def create_app(
         except HTTPException as exc:
             # license 门等显式 HTTPException（如 403 证书无效）须原样透传，
             # 否则被下面的兜底吞成 401，前端只见"未登录"而看不到证书提示。
-            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            return JSONResponse(
+                status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers,
+            )
         except Exception:
-            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+            return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
 
     # REST routes
     app.include_router(config.router)

@@ -529,23 +529,6 @@ async def test_sandbox_proxy_propagates_strip_flag(
     assert captured["strip_authorization"] is platform_bearer
 
 
-@pytest.mark.parametrize(
-    ("header", "expected"),
-    [
-        ("Bearer abc", "abc"),
-        ("bearer abc", "abc"),
-        ("Bearer  abc ", "abc"),
-        ("Basic abc", ""),
-        ("Bearer", ""),
-        ("Bearer ", ""),
-        ("", ""),
-    ],
-    ids=["bearer", "lowercase", "padded", "basic", "no-space", "empty-value", "empty"],
-)
-def test_bearer_credentials_matches_sdk_shape(header: str, expected: str) -> None:
-    """跟 SDK _extract_token 认的形状一致——它不当凭据的,这里也不能算平台的头。"""
-    assert session_port_proxy._bearer_credentials(header) == expected
-
 
 def test_request_headers_strips_authorization_only_when_platform_owned(
     monkeypatch: pytest.MonkeyPatch,
@@ -1082,3 +1065,81 @@ def test_login_challenge_treats_published_domain_as_app_subdomain(
     )
     resp = session_port_proxy._login_challenge(request, "https://my-app-k3m9x2ab.example.site/")
     assert "window.location.replace(link.href)" in resp.body.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "websocket"])
+@pytest.mark.parametrize("kind", ["legacy", "revoked-v3"])
+async def test_platform_key_rejection_never_switches_to_cookie(
+    auth_harness, monkeypatch, tmp_path, transport, kind,
+) -> None:
+    from blade_agent.server import deps
+    from blade_agent.server.api_keys import ApiKeyStore
+
+    path = tmp_path / "users.db"
+    database = UserDB(path)
+    store = ApiKeyStore(path)
+    auth_setup_module.init_auth(database)
+    monkeypatch.setattr(deps, "get_api_key_store", lambda: store)
+    user = database.ensure_casdoor_user("token-user", "token-user")
+    token = "sk-blade-old-user-key" if kind == "legacy" else "sk-blade-v3-revoked-user-key"
+    record, _ = store.create_with_plaintext(user.id, "fixture", token)
+    if kind == "revoked-v3":
+        store.revoke(user.id, record.id)
+    cookie = auth_harness.issue_token(sub="cookie-user", preferred_username="cookie-user")
+    make_connection = _make_request if transport == "http" else _make_websocket
+    connection = make_connection(headers={
+        "authorization": "Bearer " + token,
+        "cookie": f"{auth_harness.config.cookie.name}={cookie}",
+    })
+
+    with pytest.raises(HTTPException) as error:
+        await session_port_proxy._authenticate_app_visitor(connection)
+
+    assert error.value.status_code == 401
+    assert not error.value.headers  # Explicit key failure must not clear the other identity.
+    assert database.get_by_id("cookie-user") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "websocket"])
+@pytest.mark.parametrize("scheme", ["Bearer ", "Bearer\t", " bEaReR \t "])
+async def test_platform_bearer_whitespace_is_recognized_and_stripped(
+    auth_harness, tmp_path, transport, scheme,
+) -> None:
+    auth_setup_module.init_auth(UserDB(tmp_path / "users.db"))
+    token = auth_harness.issue_token(sub="platform-user", preferred_username="platform-user")
+    make_connection = _make_request if transport == "http" else _make_websocket
+    connection = make_connection(headers={"authorization": scheme + token})
+
+    visitor = await session_port_proxy._authenticate_app_visitor(connection)
+    build_headers = session_port_proxy._request_headers if transport == "http" else session_port_proxy._websocket_headers
+    forwarded = build_headers(connection, strip_authorization=visitor.platform_bearer)
+
+    assert visitor.auth.user_id == "platform-user"
+    assert visitor.platform_bearer is True
+    assert "authorization" not in {key.lower() for key in forwarded}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "websocket"])
+@pytest.mark.parametrize("application_header", ["Bearer pocketbase.app.token", "Bearer\tpocketbase.app.token", "Basic dXNlcjpwYXNz"])
+async def test_application_credentials_keep_cookie_identity_and_are_forwarded(
+    auth_harness, tmp_path, transport, application_header,
+) -> None:
+    auth_setup_module.init_auth(UserDB(tmp_path / "users.db"))
+    cookie = auth_harness.issue_token(sub="cookie-user", preferred_username="cookie-user")
+    make_connection = _make_request if transport == "http" else _make_websocket
+    connection = make_connection(headers={
+        "authorization": application_header,
+        "cookie": f"{auth_harness.config.cookie.name}={cookie}",
+    })
+
+    visitor = await session_port_proxy._authenticate_app_visitor(connection)
+    build_headers = session_port_proxy._request_headers if transport == "http" else session_port_proxy._websocket_headers
+    forwarded = build_headers(connection, strip_authorization=visitor.platform_bearer)
+
+    assert visitor.auth.user_id == "cookie-user"
+    assert visitor.platform_bearer is False
+    assert forwarded["authorization"] == application_header
+    assert "cookie" not in forwarded

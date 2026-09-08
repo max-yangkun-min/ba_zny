@@ -28,7 +28,7 @@ async def test_real_app_rejects_before_pat_verification_and_provision(
         await release.wait()
         return user, CasdoorClaims(sub=user.id)
 
-    monkeypatch.setattr(api_key_middleware, "verify_and_provision_cached", verify)
+    monkeypatch.setattr(api_key_middleware, "verify_and_provision", verify)
     monkeypatch.setattr(
         app_module,
         "AuthBridgeAdmission",
@@ -173,7 +173,6 @@ async def test_closing_real_tcp_peer_cancels_auth_without_waiting_for_oauth_time
         return gate
 
     monkeypatch.setattr(app_module, "AuthBridgeAdmission", make_gate)
-    monkeypatch.setattr(auth_setup, "_verify_provision_cache", {})
     monkeypatch.setattr(auth_setup, "_verify_provision_inflight", {})
     (tmp_path / "skills").mkdir()
     (tmp_path / "workspace").mkdir()

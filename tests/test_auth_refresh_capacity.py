@@ -1,20 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
 
-import httpx
 import pytest
 from blade_auth_client import CasdoorClaims
 from starlette.responses import JSONResponse
 
-from blade_agent.server import auth_setup, app as app_module, deps
+from blade_agent.server import auth_setup
 from blade_agent.server.auth_bridge_admission import AuthBridgeAdmission
 
 
 def reset_refresh_state(monkeypatch):
-    monkeypatch.setattr(auth_setup, "_verify_provision_cache", {})
     monkeypatch.setattr(auth_setup, "_verify_provision_inflight", {})
 
 
@@ -25,85 +22,36 @@ async def drain_refreshes():
 
 
 @pytest.mark.asyncio
-async def test_stale_pat_http_responses_do_not_create_unbounded_refreshes(
-    tmp_path, monkeypatch
-):
+async def test_completed_auth_is_not_cached_and_cold_work_is_bounded(user_db, monkeypatch):
     reset_refresh_state(monkeypatch)
-    (tmp_path / "skills").mkdir()
-    (tmp_path / "workspace").mkdir()
-    app = app_module.create_app(
-        workspace=tmp_path / "workspace", skills_path=tmp_path / "skills"
-    )
-    auth = auth_setup.get_auth()
-    release = asyncio.Event()
-    calls = []
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
 
     async def verify(token):
-        calls.append(token)
+        nonlocal calls
+        calls += 1
+        if calls == 20:
+            started.set()
         await release.wait()
-        return CasdoorClaims(sub=token, preferred_username=token)
+        return CasdoorClaims(sub=token)
 
-    monkeypatch.setattr(auth, "verify", verify)
-    now = time.monotonic()
-    for i in range(24):
-        token = f"sk-blade-v3-stale-{i}"
-        user = deps.get_user_db().ensure_casdoor_user(token, token)
-        auth_setup._verify_provision_cache[token] = (
-            auth_setup._VerifyProvisionCacheEntry(
-                user=user,
-                claims=CasdoorClaims(sub=token),
-                fresh_until=now - 1,
-                stale_until=now + 60,
-            )
-        )
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        try:
-            for i in range(24):
-                response = await client.get(
-                    "/api/internal/whoami",
-                    headers={"Authorization": f"Bearer sk-blade-v3-stale-{i}"},
-                )
-                assert response.status_code == 200
-            assert len(calls) == len(auth_setup._verify_provision_inflight) == 20
-            skipped = auth_setup._verify_provision_cache["sk-blade-v3-stale-23"]
-            assert skipped.fresh_until == now - 1 and skipped.stale_until == now + 60
-            rejected = await client.get(
-                "/api/internal/whoami",
-                headers={"Authorization": "Bearer sk-blade-v3-cold"},
-            )
-            assert (
-                rejected.status_code == 429 and rejected.headers["retry-after"] == "1"
-            )
-            assert len(calls) == 20
-            for cookie in (None, "present=1"):
-                headers = {
-                    "Authorization": "Bearer sk-blade-v3-cold",
-                    "Origin": "https://client.example",
-                }
-                if cookie:
-                    headers["Cookie"] = cookie
-                rejected_api = await client.get("/api/user/api-keys", headers=headers)
-                assert rejected_api.status_code == 429
-                assert (
-                    rejected_api.headers["access-control-allow-origin"]
-                    == "https://client.example"
-                )
-                assert (
-                    rejected_api.headers["access-control-allow-credentials"] == "true"
-                )
-                assert (
-                    "retry-after"
-                    in rejected_api.headers["access-control-expose-headers"].lower()
-                )
-                assert rejected_api.headers["retry-after"] == "1"
-            release.set()
-            await drain_refreshes()
-            assert not auth_setup._verify_provision_inflight
-        finally:
-            release.set()
-            await drain_refreshes()
+    async def provision(claims):
+        return user_db.ensure_casdoor_user(claims.sub, claims.sub)
+
+    monkeypatch.setattr(auth_setup, "_auth", SimpleNamespace(verify=verify, provision=provision))
+    tasks = [asyncio.create_task(auth_setup.verify_and_provision(str(i))) for i in range(20)]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        with pytest.raises(auth_setup.AuthRefreshBusy):
+            await auth_setup.verify_and_provision("overflow")
+        release.set()
+        await asyncio.gather(*tasks)
+        await auth_setup.verify_and_provision("0")
+        assert calls == 21
+        assert not auth_setup._verify_provision_inflight
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -134,7 +82,7 @@ async def test_peer_disconnect_does_not_cancel_another_singleflight_waiter(
     )
 
     async def downstream(scope, receive, send):
-        user, _ = await auth_setup.verify_and_provision_cached("shared")
+        user, _ = await auth_setup.verify_and_provision("shared")
         await JSONResponse({"user_id": user.id})(scope, receive, send)
 
     gate = AuthBridgeAdmission(downstream, capacity=1)
@@ -153,7 +101,7 @@ async def test_peer_disconnect_does_not_cancel_another_singleflight_waiter(
         )
     )
     await asyncio.wait_for(started.wait(), 2)
-    follower = asyncio.create_task(auth_setup.verify_and_provision_cached("shared"))
+    follower = asyncio.create_task(auth_setup.verify_and_provision("shared"))
     await asyncio.sleep(0)
     try:
         assert auth_setup._verify_provision_inflight["shared"].waiters == 2
@@ -189,7 +137,7 @@ async def test_last_disconnected_waiter_cancels_work_but_keeps_capacity_through_
     monkeypatch.setattr(auth_setup, "_auth", SimpleNamespace(verify=verify))
 
     async def downstream(scope, receive, send):
-        await auth_setup.verify_and_provision_cached("cancelled")
+        await auth_setup.verify_and_provision("cancelled")
 
     gate = AuthBridgeAdmission(downstream, capacity=1)
     inbound = asyncio.Queue()
@@ -213,53 +161,9 @@ async def test_last_disconnected_waiter_cancels_work_but_keeps_capacity_through_
         assert gate._in_flight == 0
         assert len(auth_setup._verify_provision_inflight) == 1
         with pytest.raises(auth_setup.AuthRefreshBusy):
-            await auth_setup.verify_and_provision_cached("new-token")
+            await auth_setup.verify_and_provision("new-token")
     finally:
         cleanup.set()
         await asyncio.gather(peer, return_exceptions=True)
         await drain_refreshes()
     assert not auth_setup._verify_provision_inflight
-
-
-@pytest.mark.asyncio
-async def test_stale_background_refresh_survives_later_foreground_waiter_cancellation(
-    user_db, monkeypatch
-):
-    reset_refresh_state(monkeypatch)
-    started, release = asyncio.Event(), asyncio.Event()
-    user = user_db.ensure_casdoor_user("shared", "shared")
-    cached = auth_setup._VerifyProvisionCacheEntry(
-        user=user,
-        claims=CasdoorClaims(sub="shared"),
-        fresh_until=time.monotonic() - 1,
-        stale_until=time.monotonic() + 60,
-    )
-    auth_setup._verify_provision_cache["shared"] = cached
-
-    async def verify(token):
-        started.set()
-        await release.wait()
-        return CasdoorClaims(sub=token)
-
-    async def provision(claims):
-        return user
-
-    monkeypatch.setattr(
-        auth_setup, "_auth", SimpleNamespace(verify=verify, provision=provision)
-    )
-    assert (await auth_setup.verify_and_provision_cached("shared"))[0] == user
-    await asyncio.wait_for(started.wait(), 2)
-    cached.stale_until = time.monotonic() - 1
-    foreground = asyncio.create_task(auth_setup.verify_and_provision_cached("shared"))
-    await asyncio.sleep(0)
-    try:
-        work = auth_setup._verify_provision_inflight["shared"]
-        assert work.background and work.waiters == 1
-        foreground.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await foreground
-        assert work.waiters == 0 and not work.task.cancelling()
-    finally:
-        release.set()
-        await asyncio.gather(foreground, return_exceptions=True)
-        await drain_refreshes()
