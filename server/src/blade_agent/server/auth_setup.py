@@ -145,7 +145,13 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         if not work.cancelled():
             work.exception()
 
-    def _provision_user_sync(self, claims: CasdoorClaims, deadline: float | None = None, cancelled: threading.Event | None = None) -> User:
+    def _provision_user_sync(
+        self,
+        claims: CasdoorClaims,
+        deadline: float | None = None,
+        cancelled: threading.Event | None = None,
+        budget_seconds: float | None = 0.5,
+    ) -> User:
         # 只做本地 users / oauth_accounts 表的幂等 upsert。
         # 不再自签 blade-agent 自己的 PAT —— 用户凭证统一由 blade-oauth 签发的
         # sk-blade-v3- PAT 提供，blade-agent 通过 blade-oauth 中心化校验即可。
@@ -160,7 +166,10 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             claims.sub,
             username,
             claims.picture,
-            display_name=claims.name, deadline=deadline, cancelled=cancelled,
+            display_name=claims.name,
+            deadline=deadline,
+            cancelled=cancelled,
+            budget_seconds=budget_seconds,
         )
         if self._is_mock_mode and not (cancelled is not None and cancelled.is_set()):
             self._ensure_mock_api_key(result.user, claims)

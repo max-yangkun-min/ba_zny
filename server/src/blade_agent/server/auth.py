@@ -993,6 +993,7 @@ class UserDB:
         display_name: str | None | object = _UNSET,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
+        budget_seconds: float | None = 0.5,
     ) -> OAuthProvisionResult:
         """Resolve a stable binding; Python and Go use this same transaction protocol."""
         def read(s: Session) -> OAuthProvisionResult | object:
@@ -1004,19 +1005,25 @@ class UserDB:
 
         return self._bounded_user_transaction(
             read, lambda s: self._provision_transaction(s, provider, info, display_name),
-            deadline=deadline, cancelled=cancelled,
+            deadline=deadline, cancelled=cancelled, budget_seconds=budget_seconds,
         )
 
     def _bounded_user_transaction(
         self, read: Callable[[Session], Any], write: Callable[[Session], Any], *,
-        deadline: float | None = None, cancelled: threading.Event | None = None,
+        deadline: float | None = None,
+        cancelled: threading.Event | None = None,
+        budget_seconds: float | None = 0.5,
     ) -> Any:
         """No-change reads and bounded writes share one user-domain protocol.
 
         read returns _UNSET when a write is necessary. write must recheck in
         its new transaction and must not commit independently.
         """
-        until = min(deadline if deadline is not None else float("inf"), time.monotonic() + 0.5)
+        if budget_seconds is not None and budget_seconds <= 0:
+            raise ValueError("user transaction budget must be positive")
+        until = deadline if deadline is not None else float("inf")
+        if budget_seconds is not None:
+            until = min(until, time.monotonic() + budget_seconds)
         for attempt in range(8):
             if time.monotonic() >= until or (
                 cancelled is not None and cancelled.is_set()
@@ -1206,10 +1213,17 @@ class UserDB:
 
     def ensure_casdoor_user(
         self, casdoor_sub: str, username: str, avatar_url: str | None = None, *,
-        deadline: float | None = None, cancelled: threading.Event | None = None,
+        deadline: float | None = None,
+        cancelled: threading.Event | None = None,
+        budget_seconds: float | None = 0.5,
     ) -> User:
         return self.ensure_casdoor_user_with_result(
-            casdoor_sub, username, avatar_url, deadline=deadline, cancelled=cancelled,
+            casdoor_sub,
+            username,
+            avatar_url,
+            deadline=deadline,
+            cancelled=cancelled,
+            budget_seconds=budget_seconds,
         ).user
 
     def ensure_casdoor_user_with_result(
@@ -1221,6 +1235,7 @@ class UserDB:
         display_name: str | None | object = _UNSET,
         deadline: float | None = None,
         cancelled: threading.Event | None = None,
+        budget_seconds: float | None = 0.5,
     ) -> OAuthProvisionResult:
         return self.find_or_create_oauth_user_with_result(
             "casdoor",
@@ -1230,6 +1245,7 @@ class UserDB:
             display_name=display_name,
             deadline=deadline,
             cancelled=cancelled,
+            budget_seconds=budget_seconds,
         )
 
     def get_casdoor_subject_for_user(self, user_id: str) -> str | None:

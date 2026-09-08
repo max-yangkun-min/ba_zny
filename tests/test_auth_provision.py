@@ -2,12 +2,14 @@
 
 import asyncio
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
 from blade_auth_client import CasdoorClaims
+from fastapi import HTTPException
 
-from blade_agent.server import auth_setup
+from blade_agent.server import auth as auth_module, auth_setup
 from blade_agent.server.auth_setup import BladeAgentProvisioner
 from auth_test_utils import get_current_auth_harness
 
@@ -317,10 +319,10 @@ async def test_default_test_provisioner_keeps_real_mapping_without_request_budge
     user_db, monkeypatch
 ):
     original = user_db.ensure_casdoor_user_with_result
-    deadlines = []
+    budgets = []
 
     def ensure(*args, **kwargs):
-        deadlines.append(kwargs.get("deadline"))
+        budgets.append((kwargs.get("deadline"), kwargs.get("budget_seconds")))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(user_db, "ensure_casdoor_user_with_result", ensure)
@@ -330,7 +332,45 @@ async def test_default_test_provisioner_keeps_real_mapping_without_request_budge
     )
 
     assert user.id == "fixture-user"
-    assert deadlines == [None]
+    assert budgets == [(None, 5.0)]
+
+
+@pytest.mark.asyncio
+async def test_default_test_provisioner_avoids_only_the_fixture_budget(
+    user_db, monkeypatch
+):
+    def jump_after_budget() -> float:
+        calls = 0
+
+        def monotonic() -> float:
+            nonlocal calls
+            calls += 1
+            return 0.0 if calls == 1 else 1.0
+
+        return monotonic
+
+    monkeypatch.setattr(
+        auth_module,
+        "time",
+        SimpleNamespace(monotonic=jump_after_budget(), sleep=time.sleep),
+    )
+    with pytest.raises(HTTPException) as error:
+        await BladeAgentProvisioner(user_db).provision_user(
+            CasdoorClaims(sub="production-budget", name="Production Budget")
+        )
+    assert error.value.status_code == 503
+
+    monkeypatch.setattr(
+        auth_module,
+        "time",
+        SimpleNamespace(monotonic=jump_after_budget(), sleep=time.sleep),
+    )
+    auth = get_current_auth_harness().build_auth(user_db)
+    user = await auth.provisioner.provision_user(
+        CasdoorClaims(sub="fixture-budget", name="Fixture Budget")
+    )
+
+    assert user.id == "fixture-budget"
 
 
 @pytest.mark.asyncio

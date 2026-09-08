@@ -31,8 +31,14 @@ from blade_agent.server.auth_setup import BladeAgentProvisioner  # noqa: E402
 class _TestProvisioner(BladeAgentProvisioner):
     """Keep test identity mapping real without inheriting request wall-clock budget."""
 
+    _fixture_budget_seconds = 5.0
+
     async def provision_user(self, claims):
-        return await asyncio.to_thread(self._provision_user_sync, claims)
+        return await asyncio.to_thread(
+            self._provision_user_sync,
+            claims,
+            budget_seconds=self._fixture_budget_seconds,
+        )
 
 
 class FakeTokenVerifier:
