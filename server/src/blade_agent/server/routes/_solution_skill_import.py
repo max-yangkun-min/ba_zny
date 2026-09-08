@@ -1,4 +1,4 @@
-"""Solution skill import helpers — BladeHub skill normalization and docker-exec moves.
+"""Solution skill import helpers — BladeHub skill normalization.
 
 Extracted from ``solution_name.py`` to stay under the 1500-line limit.
 """
@@ -9,7 +9,6 @@ import json
 import logging
 import re
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -187,49 +186,3 @@ def _write_resource_readme(resource_dir: Path) -> None:
     readme = resource_dir / "README.md"
     if not readme.exists():
         readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def _find_session_container(sandbox: Path) -> str | None:
-    """找到 mount 了给定 sandbox path 的 docker 容器名。
-
-    容器把 session workspace bind-mount 到自己的 /root/智能助手工作空间/<sid>/
-    目录下。倒着查：列出所有 blade- 前缀的容器，inspect 看哪个 mount 包含
-    sandbox 路径。找不到就返回 None（容器没起来）。
-    """
-    try:
-        proc = subprocess.run(
-            ["docker", "ps", "--format", "{{.Names}}"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if proc.returncode != 0:
-            return None
-        candidates = [
-            n.strip()
-            for n in proc.stdout.splitlines()
-            if n.strip().startswith("blade-")
-        ]
-    except Exception:
-        return None
-
-    sandbox_resolved = str(sandbox.resolve())
-    for name in candidates:
-        try:
-            insp = subprocess.run(
-                ["docker", "inspect", name, "--format", "{{json .Mounts}}"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if insp.returncode != 0:
-                continue
-            mounts = json.loads(insp.stdout) if insp.stdout.strip() else []
-            for m in mounts:
-                src = m.get("Source", "")
-                # 容器 mount 的源是 sandbox 路径或其子目录
-                if src == sandbox_resolved or src.startswith(sandbox_resolved + "/"):
-                    return name
-        except Exception:
-            continue
-    return None

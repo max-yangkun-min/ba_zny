@@ -15,9 +15,10 @@ import io
 import logging
 import re
 import shlex
-import subprocess
 import urllib.parse
+import uuid
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +28,10 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
+from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import broadcast_user_session_created
+from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.skills.registry_url import (
     normalized_registry_url,
     registry_enabled,
@@ -45,6 +48,7 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_engine,
     get_registry_pat_for_user,
+    get_session_runtime_index,
     upload_zip_to_registry,
 )
 
@@ -58,7 +62,6 @@ from ._solution_test_session import (
     resync_test_session_solution,
 )
 from ._solution_skill_import import (
-    _find_session_container,
     _register_bladehub_skill,
 )
 from ._solution_graph import (
@@ -589,62 +592,93 @@ def init_solution_test(
 
 
 # ---------------------------------------------------------------------------
-#  Skill import API (writes to solution_name/skills/ via docker exec)
+#  Skill writes in the session sandbox
 # ---------------------------------------------------------------------------
 
 
+def _solution_skill_context(session_id: str, user_id: str) -> tuple[Any, Path, str]:
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    binding = get_session_runtime_index().get(session_id)
+    if binding is not None and is_daemon_backed(binding.runtime_type):
+        raise HTTPException(422, "Solution skill writes require a sandbox session")
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    cwd = engine.session_manager.workspace_display_path(session_id)
+    return engine, sandbox, cwd
+
+
+async def _run_solution_skill_command(
+    engine: Any, session_id: str, cwd: str, command: str, timeout: float
+) -> ExecuteResult:
+    runtime = await asyncio.to_thread(
+        engine._execution_runtime.runtime_for_session, session_id
+    )
+    # Transport selection and no-replay on daemon failure belong to the runtime.
+    # A login profile can change cwd or exit before running the supplied command.
+    # Re-enter the authoritative workspace after it, and require completion proof.
+    completion = f"\n__solution_skill_{uuid.uuid4().hex}__\n"
+    script = (
+        f"command cd -- {shlex.quote(cwd)} || exit $?;\n"
+        f"{command}\n"
+        f"printf '%s' {shlex.quote(completion)}"
+    )
+    # Replace the login shell so its EXIT trap cannot append output after completion.
+    result = await runtime.run_command(
+        f"exec /bin/sh -c {shlex.quote(script)}", cwd=cwd, timeout=timeout
+    )
+    if result.timed_out:
+        raise TimeoutError("Sandbox command timed out")
+    if result.exit_code == 0:
+        if not result.output.endswith(completion):
+            raise RuntimeError("Sandbox command did not confirm completion")
+        result = replace(result, output=result.output[: -len(completion)])
+    return result
+
+
 @router.post("/{session_id}/solution-import-skill")
-def solution_import_skill(
+async def solution_import_skill(
     session_id: str,
     body: dict,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict:
-    """从 BladeHub (skill_registry) 导入一个 skill 到 solution_name/skills/。
-
-    跟旧版差异：以前写到 sandbox/skill_data/（一个临时位），现在直接注册到
-    Solution 标准目录 solution_name/skills/<display_name>/，跟用户手工
-    写的 skill 路径一致，方便后续 Solution 制作时使用。
-
-    文件夹名用 display_name（中文名），跟 BladeHub 列表里展示的标题一致。
-
-    实现要点：``solution_name/skills/`` 是 solution 初始化脚本在 docker 容器里
-    以 root 身份创建的，host 用户 (xiangyahaian) 没有写权限。所以下载到 host
-    上的 ``.tmp_skills/`` 后，**必须**用 docker exec 在容器里以 root 身份
-    把目录搬到 solution_name/skills/。
-    """
+    """导入并规范化 Hub 技能，由会话 runtime 写入 root-owned Solution 目录。"""
     from blade_agent.host.skills import SKILL_ID_FILENAME
 
     skill_id = body.get("skill_id") or body.get("skill_name")
     if not skill_id:
         raise HTTPException(400, "skill_id required")
 
-    engine = get_engine()
-    user_id = auth_user.user_id
-    _get_owned_session(engine, session_id, user_id)
-    sandbox = engine.get_session_sandbox(session_id).resolve()
+    engine, sandbox, cwd = await asyncio.to_thread(
+        _solution_skill_context, session_id, auth_user.user_id
+    )
     tmp_root = sandbox / ".tmp_skills"
 
     try:
-        resolved = engine.skill_registry.resolve_skill(
+        resolved = await asyncio.to_thread(
+            engine.skill_registry.resolve_skill,
             skill_id,
             tmp_root,
-            registry_token=get_registry_pat_for_user(
-                auth_user.user_id, bearer_token=auth_user.token
+            registry_token=await asyncio.to_thread(
+                get_registry_pat_for_user,
+                auth_user.user_id,
+                bearer_token=auth_user.token,
             ),
         )
         if not resolved:
             raise HTTPException(404, f"Skill '{skill_id}' not found")
 
         # 解析到磁盘的临时目录后，搬到 solution_name/skills/<display_name>/
-        resolved_dir = (tmp_root / resolved.dir_name).resolve()
-        if not resolved_dir.exists():
+        resolved_dir = await asyncio.to_thread((tmp_root / resolved.dir_name).resolve)
+        if not await asyncio.to_thread(resolved_dir.exists):
             raise HTTPException(
                 500, f"Resolved skill directory missing: {resolved_dir}"
             )
 
         # 注册代码：把 BladeHub 格式转换为 Solution 标准（在 mv 进
-        # solution_name/skills/ 之前做），改完以后再交给 docker exec 搬过去。
-        import_report = _register_bladehub_skill(resolved_dir, resolved)
+        # solution_name/skills/ 之前做），改完以后交给会话 runtime 搬过去。
+        import_report = await asyncio.to_thread(
+            _register_bladehub_skill, resolved_dir, resolved
+        )
 
         # 文件夹名优先用中文 display_name（跟 BladeHub 列表一致），
         # 退到 dir_name（拼音 slug），最后用 skill_id 的最后一段。
@@ -662,16 +696,8 @@ def solution_import_skill(
             or resolved.dir_name
         )
 
-        # 找到 mount 了该 session workspace 的容器。
-        # 容器名形如 blade-<session_id>-default-<hash>，可能多个，我们
-        # 用 docker inspect 找那个 mount 了 session workspace 的。
-        container = _find_session_container(sandbox)
-        if container is None:
-            raise HTTPException(
-                500,
-                f"No running docker container found for session {session_id}. "
-                "请先在会话里发一条消息让沙盒起来再导入。",
-            )
+        if safe_folder in (".", ".."):
+            raise HTTPException(400, "invalid skill folder name")
 
         # 在容器里以 root 身份执行：
         # 1) 确保 solution_name/skills/ 存在（可能未初始化）
@@ -690,30 +716,28 @@ def solution_import_skill(
             f"> {shlex.quote(f'solution_name/skills/{safe_folder}/{SKILL_ID_FILENAME}')}; "
             f"rm -rf {shlex.quote(f'.tmp_skills/{resolved.dir_name}')}; "
             f"echo OK"
-        ).encode("utf-8")
-
-        proc = subprocess.run(
-            ["docker", "exec", container, "sh", "-c", bash_script.decode("utf-8")],
-            capture_output=True,
-            timeout=60,
         )
-        if proc.returncode != 0:
+
+        result = await _run_solution_skill_command(
+            engine, session_id, cwd, bash_script, 60
+        )
+        if result.exit_code != 0:
             log.error(
-                "docker exec failed for skill import: container=%s stderr=%s",
-                container,
-                proc.stderr.decode("utf-8", errors="replace"),
+                "Runtime skill import failed: session=%s output=%s",
+                session_id,
+                result.output,
             )
             raise HTTPException(
                 500,
-                f"Failed to move skill into solution_name/skills/ inside container: "
-                f"{proc.stderr.decode('utf-8', errors='replace').strip() or proc.stdout.decode('utf-8', errors='replace').strip()}",
+                "Failed to move skill into solution_name/skills/ inside container: "
+                f"{result.output.strip()}",
             )
 
         log.info(
-            "Imported skill from registry: %s → solution_name/skills/%s (via %s)",
+            "Imported skill from registry: %s → solution_name/skills/%s session=%s",
             resolved_skill_id,
             safe_folder,
-            container,
+            session_id,
         )
 
         return {
@@ -740,81 +764,62 @@ def solution_import_skill(
         raise HTTPException(500, f"Failed to init skill from registry: {exc}") from exc
 
 
+async def _remove_solution_skill(
+    session_id: str, body: dict, auth_user: AuthenticatedUser, *, required: bool
+) -> dict:
+    dir_name = body.get("dir_name") or body.get("skill_id")
+    if not dir_name:
+        raise HTTPException(400, "dir_name required")
+    engine, _sandbox, cwd = await asyncio.to_thread(
+        _solution_skill_context, session_id, auth_user.user_id
+    )
+    invalid_chars = '/\\<>"|?*'
+    if (
+        not isinstance(dir_name, str)
+        or "\x00" in dir_name
+        or any(ch in invalid_chars for ch in dir_name)
+        or dir_name in (".", "..")
+    ):
+        raise HTTPException(400, "invalid dir_name")
+    target = shlex.quote(f"solution_name/skills/{dir_name}")
+    command = (
+        f"set -e; if [ -d {target} ]; then "
+        f"rm -rf {target}; echo DELETED; else echo NOT_FOUND; fi"
+    )
+    result = await _run_solution_skill_command(engine, session_id, cwd, command, 30)
+    if result.exit_code != 0:
+        log.error(
+            "Runtime skill removal failed: session=%s output=%s",
+            session_id,
+            result.output,
+        )
+        message = (
+            "Failed to delete skill directory inside container"
+            if required
+            else "Failed to cancel import inside container"
+        )
+        raise HTTPException(500, message)
+    deleted = result.output.strip().splitlines()[-1:] == ["DELETED"]
+    if required and not deleted:
+        raise HTTPException(404, f"Skill directory '{dir_name}' not found")
+    log.info(
+        "Removed solution skill: dir=%s session=%s deleted=%s",
+        dir_name,
+        session_id,
+        deleted,
+    )
+    return {"success": True, "dir_name": dir_name, "deleted": deleted}
+
+
 @router.post("/{session_id}/solution-cancel-import")
-def solution_cancel_import(
+async def solution_cancel_import(
     session_id: str,
     body: dict,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict:
-    """撤销刚导入的 skill——把 solution_name/skills/<dir_name>/ 整个删掉。
-
-    跟普通 DELETE /files 不同点：``solution_name/skills/`` 是 container 里的
-    root-owned 目录，host 用户没写权限，所以得用 docker exec 在容器里删。
-    """
-    dir_name = body.get("dir_name") or body.get("skill_id")
-    if not dir_name:
-        raise HTTPException(400, "dir_name required")
-
-    engine = get_engine()
-    user_id = auth_user.user_id
-    _get_owned_session(engine, session_id, user_id)
-    sandbox = engine.get_session_sandbox(session_id).resolve()
-
-    # 路径安全检查:只允许 solution_name/skills/<dir_name>。
-    # 名称里允许带点(比如 "Node.js"、"v1.0" 这种合法的 hub skill 名),
-    # 只拒绝路径分隔符和控制字符,以及 "." / ".." 这类路径段。
-    invalid_chars = '/\\<>"|?*'
-    if (
-        not dir_name
-        or "\x00" in dir_name
-        or any(ch in invalid_chars for ch in dir_name)
-    ):
-        raise HTTPException(400, "invalid dir_name")
-    if dir_name in (".", ".."):
-        raise HTTPException(400, "invalid dir_name")
-    safe_dir = dir_name
-
-    container = _find_session_container(sandbox)
-    if container is None:
-        raise HTTPException(
-            500, f"No running docker container for session {session_id}"
-        )
-
-    bash_script = (
-        f"set -e; "
-        f"if [ -d {shlex.quote(f'solution_name/skills/{safe_dir}')} ]; then "
-        f"  rm -rf {shlex.quote(f'solution_name/skills/{safe_dir}')}; "
-        f"  echo DELETED; "
-        f"else "
-        f"  echo NOT_FOUND; "
-        f"fi"
-    )
-
+    """撤销导入；目录已经不存在时仍成功。"""
     try:
-        proc = subprocess.run(
-            ["docker", "exec", container, "sh", "-c", bash_script],
-            capture_output=True,
-            timeout=30,
-        )
-        output = proc.stdout.decode("utf-8", errors="replace").strip()
-        if proc.returncode != 0:
-            log.error(
-                "docker exec failed for cancel import: %s",
-                proc.stderr.decode("utf-8", errors="replace"),
-            )
-            raise HTTPException(500, "Failed to cancel import inside container")
-        deleted = "DELETED" in output
-        log.info(
-            "Cancelled skill import: dir=%s container=%s deleted=%s",
-            safe_dir,
-            container,
-            deleted,
-        )
-        return {
-            "success": True,
-            "dir_name": safe_dir,
-            "deleted": deleted,
-        }
+        return await _remove_solution_skill(session_id, body, auth_user, required=False)
     except HTTPException:
         raise
     except Exception as exc:
@@ -822,91 +827,19 @@ def solution_cancel_import(
         raise HTTPException(500, f"Failed to cancel skill import: {exc}") from exc
 
 
-# ---------------------------------------------------------------------------
-#  Solution delete skill (docker exec for root-owned dirs)
-# ---------------------------------------------------------------------------
-
-
 @router.post("/{session_id}/solution-delete-skill")
-def solution_delete_skill(
+async def solution_delete_skill(
     session_id: str,
     body: dict,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict:
-    """删除 solution_name/skills/<dir_name>/ 整个目录。
-
-    ``solution_name/skills/`` 是容器内 root 创建的，host 用户没有写权限，
-    通用 DELETE /files/ 端点删不掉（文件能删但 rmdir 失败）。
-    必须用 docker exec 在容器内以 root 执行 rm -rf。
-    """
-    dir_name = body.get("dir_name") or body.get("skill_id")
-    if not dir_name:
-        raise HTTPException(400, "dir_name required")
-
-    engine = get_engine()
-    user_id = auth_user.user_id
-    _get_owned_session(engine, session_id, user_id)
-    sandbox = engine.get_session_sandbox(session_id).resolve()
-
-    # 路径安全检查:只允许 solution_name/skills/<dir_name>。
-    # 名称里允许带点(比如 "Node.js"、"v1.0" 这种合法的 hub skill 名),
-    # 只拒绝路径分隔符和控制字符,以及 "." / ".." 这类路径段。
-    invalid_chars = '/\\<>"|?*'
-    if (
-        not dir_name
-        or "\x00" in dir_name
-        or any(ch in invalid_chars for ch in dir_name)
-    ):
-        raise HTTPException(400, "invalid dir_name")
-    if dir_name in (".", ".."):
-        raise HTTPException(400, "invalid dir_name")
-    safe_dir = dir_name
-
-    container = _find_session_container(sandbox)
-    if container is None:
-        raise HTTPException(
-            500, f"No running docker container for session {session_id}"
-        )
-
-    bash_script = (
-        f"set -e; "
-        f"if [ -d {shlex.quote(f'solution_name/skills/{safe_dir}')} ]; then "
-        f"  rm -rf {shlex.quote(f'solution_name/skills/{safe_dir}')}; "
-        f"  echo DELETED; "
-        f"else "
-        f"  echo NOT_FOUND; "
-        f"fi"
-    )
-
+    """通过会话 runtime 删除技能，保留目录不存在时的 404。"""
     try:
-        proc = subprocess.run(
-            ["docker", "exec", container, "sh", "-c", bash_script],
-            capture_output=True,
-            timeout=30,
-        )
-        output = proc.stdout.decode("utf-8", errors="replace").strip()
-        if proc.returncode != 0:
-            log.error(
-                "docker exec failed for solution delete skill: stderr=%s",
-                proc.stderr.decode("utf-8", errors="replace"),
-            )
-            raise HTTPException(
-                500, "Failed to delete skill directory inside container"
-            )
-        deleted = "DELETED" in output
-        if not deleted:
-            raise HTTPException(404, f"Skill directory '{safe_dir}' not found")
-        log.info(
-            "Deleted solution skill: dir=%s session=%s container=%s",
-            safe_dir,
-            session_id,
-            container,
-        )
-        return {"success": True, "dir_name": safe_dir, "deleted": True}
+        return await _remove_solution_skill(session_id, body, auth_user, required=True)
     except HTTPException:
         raise
-    except subprocess.TimeoutExpired:
-        raise HTTPException(504, "Docker exec timed out")
+    except TimeoutError as exc:
+        raise HTTPException(504, "Sandbox command timed out") from exc
     except Exception as exc:
         log.error("Failed to delete solution skill: %s", exc)
         raise HTTPException(500, f"Failed to delete solution skill: {exc}") from exc
