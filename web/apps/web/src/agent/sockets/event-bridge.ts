@@ -196,6 +196,9 @@ async function refreshSessionListsOnce(includeStore = true) {
   ])
 }
 
+/** 已经据此失效过会话列表的看板任务会话，避免每次卡片状态变化都重拉。 */
+const seenBoardTaskSessions = new Set<string>()
+
 function refreshSessionLists(includeStore = true) {
   if (sessionListRefreshPromise) {
     sessionListRefreshQueued = true
@@ -1078,6 +1081,24 @@ export class AgentSocket {
       // This user-scoped event may come from another browser or device. REST
       // remains authoritative for list fields and filters.
       refreshSessionLists()
+    })
+
+    // 派看板任务会连带建一条会话，而卡片变化事件是这条会话出现的唯一实时信号：
+    // 项目会话列表没有轮询，不失效它的话，新派的专业设计任务要刷新一次才会出现在
+    // 左侧对话列表里。只在第一次见到某条会话时失效——卡片状态每次变都失效的话，
+    // 一个跑着的任务会把整份会话列表反复重拉。
+    s.on("agent-board:board-task:changed", (data: AgentBoardBoardTaskChangedEvent) => {
+      const projectId = data?.project_id
+      const sessionId = data?.task?.session_id
+      if (!projectId || !sessionId) return
+      const seenKey = `${projectId}:${sessionId}`
+      if (seenBoardTaskSessions.has(seenKey)) return
+      seenBoardTaskSessions.add(seenKey)
+      const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike })
+        .__agentQueryClient
+      void queryClient
+        ?.invalidateQueries({ queryKey: ["agent-board", "sessions", String(projectId)] })
+        .catch(() => undefined)
     })
 
     // ship-attack v2：首次触发 skill 自动绑定后后端广播；前端原地 patch

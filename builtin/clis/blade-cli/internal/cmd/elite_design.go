@@ -70,7 +70,10 @@ type eliteDesignStatusOutput struct {
 	RuntimeState string `json:"runtime_state,omitempty"`
 	ErrMsg       string `json:"err_msg,omitempty"`
 	SessionID    string `json:"session_id,omitempty"`
-	StudioURL    string `json:"studio_url,omitempty"`
+	// 设计会话此刻的状态。交付之后用户还能在工作台里继续改原型，那些轮次不产生
+	// 新的 run，卡片会一直停在 success——只看卡片会在改到一半时说"已就绪"。
+	SessionStatus string `json:"session_status,omitempty"`
+	StudioURL     string `json:"studio_url,omitempty"`
 	// Editing 表示原型还在生成/修改中——播放和导出前先看它。
 	Editing bool `json:"editing"`
 	// Ready 表示设计智能体已经交付，可以播放或导出。
@@ -305,22 +308,35 @@ func newEliteDesignStatusCmd() *cobra.Command {
 		Example: `blade elite-design status 12`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			_, _, task, err := loadEliteDesignTask(projectID, args[0])
+			api, _, task, err := loadEliteDesignTask(projectID, args[0])
 			if err != nil {
 				return err
 			}
 			sessionID := strings.TrimSpace(task.SessionID)
 			runtimeState := strings.TrimSpace(task.RuntimeState)
+			// 卡片说这一轮的结果，会话说此刻有没有人在改。两个都要看：交付之后
+			// 用户在工作台里继续聊，卡片一直停在 success，只看卡片会在原型改到
+			// 一半时报"已就绪"，让播放和导出拿到半成品。
+			sessionStatus := ""
+			if sessionID != "" {
+				detail, detailErr := getSessionDetail(api, sessionID)
+				if detailErr != nil {
+					return detailErr
+				}
+				sessionStatus = strings.TrimSpace(detail.Status)
+			}
+			sessionEditing := sessionStatus == "running" || sessionStatus == "created"
 			out := eliteDesignStatusOutput{
-				TaskID:       task.ID,
-				Status:       task.Status,
-				RuntimeState: runtimeState,
-				ErrMsg:       strings.TrimSpace(task.RuntimeErrMsg),
-				SessionID:    sessionID,
+				TaskID:        task.ID,
+				Status:        task.Status,
+				RuntimeState:  runtimeState,
+				ErrMsg:        strings.TrimSpace(task.RuntimeErrMsg),
+				SessionID:     sessionID,
+				SessionStatus: sessionStatus,
 				// 只认 success 为就绪。卡片状态 review 只说明这一轮跑完了，
 				// 失败和被停也会落到 review，拿它当就绪会把残缺原型当成交付。
-				Ready: runtimeState == "success",
-				Editing: runtimeState == "queued" || runtimeState == "running" ||
+				Ready: runtimeState == "success" && !sessionEditing,
+				Editing: sessionEditing || runtimeState == "queued" || runtimeState == "running" ||
 					(runtimeState == "" && (task.Status == "todo" || task.Status == "running")),
 			}
 			if sessionID != "" {
@@ -342,6 +358,9 @@ func renderEliteDesignStatus(data any) string {
 	detail := out.Status
 	if out.RuntimeState != "" {
 		detail += "/" + out.RuntimeState
+	}
+	if out.SessionStatus != "" {
+		detail += "，会话 " + out.SessionStatus
 	}
 	switch {
 	case out.Editing:

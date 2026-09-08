@@ -121,7 +121,32 @@ export interface FactorySessionTree {
  * 发起对话不在本项目列表里（被移出项目、任务是在看板上直接建的）时，这条会话
  * 仍然当根节点显示——宁可多一行，也不能让它整个消失、没法点进去。
  */
-export function buildFactorySessionTree(sessions: SidebarSession[]): FactorySessionTree {
+/**
+ * 一张设计卡片只留最新那条会话。
+ *
+ * 返工会为同一张卡片建一条新会话，旧的那条会话链接行仍然留着。设计会话是要显示
+ * 在对话列表里的，不收敛的话每返工一次就多一行；用户点进旧的那条还能继续聊，而
+ * `status` / `export` / 再返工都顺着卡片解析到最新那条，两边说的不是同一件事。
+ * 卡片指针永远指向最新一代，所以按 board_task_id 取 created_at 最新的即可。
+ */
+function keepLatestDesignSessionPerTask(sessions: SidebarSession[]): SidebarSession[] {
+  const latestByTask = new Map<number, SidebarSession>()
+  for (const session of sessions) {
+    if (!isEliteDesignSession(session) || session.board_task_id == null) continue
+    const current = latestByTask.get(session.board_task_id)
+    if (!current || Date.parse(session.created_at) > Date.parse(current.created_at)) {
+      latestByTask.set(session.board_task_id, session)
+    }
+  }
+  if (latestByTask.size === 0) return sessions
+  return sessions.filter((session) => {
+    if (!isEliteDesignSession(session) || session.board_task_id == null) return true
+    return latestByTask.get(session.board_task_id) === session
+  })
+}
+
+export function buildFactorySessionTree(input: SidebarSession[]): FactorySessionTree {
+  const sessions = keepLatestDesignSessionPerTask(input)
   const byId = new Map(sessions.map((session) => [session.session_id, session]))
   const parentOf = new Map<string, string>()
   for (const session of sessions) {
@@ -814,13 +839,19 @@ function FactoryWorkspaceSidebarImpl({
               size="sm"
               onClick={() => beginRenameSession(project.id, session)}
             />
-            <IconButton
-              icon={Trash2}
-              label="从项目中移除"
-              size="sm"
-              tone="danger"
-              onClick={() => onRemoveSession(project.id, session.session_id)}
-            />
+            {/* 专业设计任务不给删除入口：这个按钮删的是会话本身，而看板卡片还
+                指着它、还记着一次成功交付——删掉之后工作台打不开、
+                `blade elite-design export` 找不到工作区、设计过程也没了，全是
+                不可逆的。要清理请从看板上处理整张卡片。 */}
+            {isEliteDesignSession(session) ? null : (
+              <IconButton
+                icon={Trash2}
+                label="从项目中移除"
+                size="sm"
+                tone="danger"
+                onClick={() => onRemoveSession(project.id, session.session_id)}
+              />
+            )}
           </div>
         </div>
         {boardSessionsExpanded

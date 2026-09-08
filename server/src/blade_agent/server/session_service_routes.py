@@ -23,6 +23,7 @@ from blade_agent.host.db_models import (
     SessionRuntimeRow,
     SessionServiceRoute,
 )
+from blade_agent.host.agent_board.models import AgentBoardTaskRunState
 from blade_agent.host.sessions import SessionStatus
 
 logger = logging.getLogger(__name__)
@@ -110,8 +111,16 @@ class SessionServiceRouteStore:
             # 任务也是看板派的智能体执行，但它以前台身份建会话（要进左侧对话
             # 列表）。按 task_run 认才准——人工接管的看板会话没有 run，它就是
             # 普通交互会话，仍该被结算。
+            #
+            # 只豁免还没跑完的 run。run 终结之后那条 task_run 行会一直留着，而
+            # 专业设计的会话交付后还能继续在工作台里聊——那些轮次没有 run，
+            # recover_task_runs 只捞未终结的 run 也管不着它们，无条件豁免会让
+            # 进程重启后的会话永远卡在 running，没有任何人来收尾。
             ~sa.exists(
-                sa.select(1).where(AgentBoardTaskRunRow.session_id == SessionRow.id)
+                sa.select(1).where(
+                    AgentBoardTaskRunRow.session_id == SessionRow.id,
+                    AgentBoardTaskRunRow.state.in_(_NONTERMINAL_TASK_RUN_STATES),
+                )
             ),
             ~sa.exists(
                 sa.select(1).where(
@@ -146,6 +155,12 @@ class SessionServiceRouteStore:
             )
             session.commit()
         return db.rowcount(result)
+
+
+# 未终结的看板 run 状态：这些 run 由 recover_task_runs 在启动时接管。
+_NONTERMINAL_TASK_RUN_STATES = tuple(
+    state.value for state in AgentBoardTaskRunState if not state.is_terminal
+)
 
 
 def _normalize_service_url(value: str) -> str:

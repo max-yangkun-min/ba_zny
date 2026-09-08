@@ -207,21 +207,25 @@ func TestEliteDesignPlayCommandsPrintPlaybackUrl(t *testing.T) {
 }
 
 func TestEliteDesignStatusReportsTaskProgress(t *testing.T) {
-	// 卡片状态不区分成败：run 失败、被停也会把卡片置成 review，所以就绪只能认
-	// runtime_state=success，否则会把残缺原型当成交付物播出去或导出。
+	// 就绪要卡片和会话两个都对：
+	//   - 卡片状态不区分成败，run 失败、被停也会落到 review，所以只认 runtime_state=success；
+	//   - 交付之后用户还能在工作台里继续改，那些轮次不产生新 run，卡片一直停在
+	//     success，只看卡片会在改到一半时报"已就绪"。
 	cases := []struct {
-		name         string
-		status       string
-		runtimeState string
-		errMsg       string
-		want         string
+		name          string
+		status        string
+		runtimeState  string
+		errMsg        string
+		sessionStatus string
+		want          string
 	}{
-		{"排队中", "todo", "queued", "", "设计中"},
-		{"生成中", "running", "running", "", "设计中"},
-		{"交付", "review", "success", "", "已就绪"},
-		{"失败但卡片也是 review", "review", "error", "生成原型失败", "没有成功交付"},
-		{"被停但卡片也是 review", "review", "interrupted", "", "没有成功交付"},
-		{"没有运行记录时退回卡片状态", "running", "", "", "设计中"},
+		{"排队中", "todo", "queued", "", "created", "设计中"},
+		{"生成中", "running", "running", "", "running", "设计中"},
+		{"交付", "review", "success", "", "completed", "已就绪"},
+		{"交付后又在工作台里改", "review", "success", "", "running", "设计中"},
+		{"失败但卡片也是 review", "review", "error", "生成原型失败", "failed", "没有成功交付"},
+		{"被停但卡片也是 review", "review", "interrupted", "", "completed", "没有成功交付"},
+		{"没有运行记录时退回卡片状态", "running", "", "", "completed", "设计中"},
 	}
 	for _, tc := range cases {
 		task := map[string]any{
@@ -234,7 +238,17 @@ func TestEliteDesignStatusReportsTaskProgress(t *testing.T) {
 		if tc.errMsg != "" {
 			task["runtime_err_msg"] = tc.errMsg
 		}
-		server := eliteDesignTaskServer(t, task, nil)
+		sessionStatus := tc.sessionStatus
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/agent-board/projects/7/board-tasks/12":
+				writeJSON(t, w, task)
+			case "/api/sessions/sid-9":
+				writeJSON(t, w, map[string]any{"id": "sid-9", "status": sessionStatus})
+			default:
+				http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
+			}
+		}))
 		out, err := runRootForTest(t, server.URL, "elite-design", "status", "12", "--project-id", "7")
 		server.Close()
 		if err != nil {

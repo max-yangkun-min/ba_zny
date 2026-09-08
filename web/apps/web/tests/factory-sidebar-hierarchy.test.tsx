@@ -79,13 +79,18 @@ function session(
   }
 }
 
-function designSession(sessionId: string, originSessionId: string): SidebarSession {
+function designSession(
+  sessionId: string,
+  originSessionId: string,
+  extra: Partial<SidebarSession> = {},
+): SidebarSession {
   return {
     ...session(sessionId, originSessionId),
     solution_id: "elite-design",
     biz_role_id: "elite-design-designer",
     // 服务端以前台身份建专业设计任务的会话，用户要点进去干活。
     is_headless: false,
+    ...extra,
   }
 }
 
@@ -115,6 +120,33 @@ describe("软件工厂侧栏会话树", () => {
     expect(tree.roots.map((item) => item.session_id)).toEqual(["chat-1", "design-1"])
     expect(tree.childrenByParent.get("chat-1")?.map((item) => item.session_id)).toEqual([
       "board-1",
+    ])
+  })
+
+  it("一张设计卡片只留最新那条会话，返工换掉的旧会话不再显示", () => {
+    // 返工会为同一张卡片建新会话，旧的会话链接行仍然留着。不收敛的话每返工一次
+    // 就多一行，用户点进旧的还能继续聊，而 status/export 顺着卡片解析到新的。
+    const tree = buildFactorySessionTree([
+      session("chat-1"),
+      designSession("design-old", "chat-1", {
+        board_task_id: 9,
+        created_at: "2026-09-01T00:00:00Z",
+      }),
+      designSession("design-new", "chat-1", {
+        board_task_id: 9,
+        created_at: "2026-09-03T00:00:00Z",
+      }),
+      // 另一张卡片不受影响。
+      designSession("design-other", "chat-1", {
+        board_task_id: 10,
+        created_at: "2026-09-02T00:00:00Z",
+      }),
+    ])
+
+    expect(tree.roots.map((item) => item.session_id)).toEqual([
+      "chat-1",
+      "design-new",
+      "design-other",
     ])
   })
 

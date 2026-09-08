@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from starlette.requests import Request
 
-from blade_agent.host.agent_board.models import AgentBoardTaskStatus
+from blade_agent.host.agent_board.models import AgentBoardTaskRunState, AgentBoardTaskStatus
 from blade_agent.host.agent_board.store import AgentBoardStore
 from blade_agent.host.sessions import SessionIndex, SessionStatus
 from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
@@ -225,6 +225,17 @@ def test_interrupt_stale_local_chats_spares_agent_board_task_runs(
     assert store.interrupt_stale_local_chats(service_url="http://ba-1:8020") == 1
     assert index.get("plain-stale").status is SessionStatus.INTERRUPTED  # type: ignore[union-attr]
     assert index.get("design-run").status is SessionStatus.RUNNING  # type: ignore[union-attr]
+
+    # run 跑完之后那条 task_run 行还在，但会话变回一条普通的前台会话——用户还能
+    # 在工作台里继续聊，那些轮次没有 run，recover_task_runs 也管不着。这时它必须
+    # 重新受普通残留结算管，否则重启后永远卡在 running。
+    index.update_status("design-run", SessionStatus.RUNNING)
+    assert board.mark_task_run_running(run.id) is not None
+    assert (
+        board.finish_task_run(run.id, state=AgentBoardTaskRunState.SUCCEEDED) is not None
+    )
+    assert store.interrupt_stale_local_chats(service_url="http://ba-1:8020") == 1
+    assert index.get("design-run").status is SessionStatus.INTERRUPTED  # type: ignore[union-attr]
 
 
 def test_interrupt_stale_local_chats_without_routing_owns_unbound_chat(
