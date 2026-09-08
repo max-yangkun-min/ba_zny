@@ -588,7 +588,7 @@ def test_friendly_error_plain_text_for_non_browser() -> None:
 
 
 def _patch_gate_auth(monkeypatch: pytest.MonkeyPatch, *, ok: bool) -> None:
-    async def _auth(_request, *, allow_query_token=False):
+    async def _auth(_request, **_kwargs):
         if not ok:
             raise HTTPException(401, "Unauthorized")
         return AuthenticatedUser(
@@ -612,19 +612,25 @@ async def test_proxy_gate_passes_through_when_authed(
     assert auth is not None and auth.user_id == "u1"
 
 
-@pytest.mark.asyncio
-async def test_proxy_gate_does_not_accept_query_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _capture_gate_auth(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     captured: dict[str, bool] = {}
 
-    async def _auth(_request, *, allow_query_token=False):
+    async def _auth(_request, *, allow_query_token=False, ignore_bearer_header=False):
         captured["allow_query_token"] = allow_query_token
+        captured["ignore_bearer_header"] = ignore_bearer_header
         return AuthenticatedUser(
             user_id="u1", username="u1", avatar_url=None, token="jwt.user"
         )
 
     monkeypatch.setattr(session_port_proxy, "authenticate_request", _auth)
+    return captured
+
+
+@pytest.mark.asyncio
+async def test_proxy_gate_does_not_accept_query_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _capture_gate_auth(monkeypatch)
     request = _make_request(query="token=jwt.user")
 
     auth, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
@@ -632,6 +638,73 @@ async def test_proxy_gate_does_not_accept_query_token(
     assert challenge is None
     assert auth is not None
     assert captured["allow_query_token"] is False
+
+
+@pytest.mark.asyncio
+async def test_proxy_gate_never_reads_app_authorization_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """app 子域上的 Authorization 归上游应用,平台不能拿它当自己的凭据。
+
+    真实场景:PocketBase 应用的前端每个请求都带自己的 Bearer,平台读到之后拿去验
+    Casdoor 签名必然失败,整站 401——blade cookie 其实是好的。
+    """
+    captured = _capture_gate_auth(monkeypatch)
+    request = _make_request(
+        headers={
+            "authorization": "Bearer pocketbase.app.token",
+            "cookie": "blade_session=jwt.user",
+        }
+    )
+
+    auth, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
+
+    assert challenge is None
+    assert auth is not None
+    assert captured["ignore_bearer_header"] is True
+
+
+class _FakeWebSocket:
+    """只够跑到鉴权那一步的替身:握手失败时 handler 只会 close。"""
+
+    def __init__(self) -> None:
+        self.closed: tuple[int, str] | None = None
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed = (code, reason)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(
+            lambda ws: session_port_proxy._proxy_websocket(ws, "session-1", 3000, ""),
+            id="sandbox-port",
+        ),
+        pytest.param(
+            lambda ws: session_port_proxy._proxy_published_app_websocket(ws, "app-x", ""),
+            id="published-app",
+        ),
+    ],
+)
+async def test_proxy_websockets_use_app_visitor_gate(
+    monkeypatch: pytest.MonkeyPatch, call
+) -> None:
+    """两条 WebSocket 入口跟 HTTP 走同一个鉴权口子,别再各写一份。"""
+    seen: list[object] = []
+
+    async def _visitor(connection):
+        seen.append(connection)
+        raise HTTPException(401, "Unauthorized")
+
+    monkeypatch.setattr(session_port_proxy, "_authenticate_app_visitor", _visitor)
+    websocket = _FakeWebSocket()
+
+    await call(websocket)
+
+    assert seen == [websocket]
+    assert websocket.closed == (1008, "Unauthorized")
 
 
 @pytest.mark.asyncio

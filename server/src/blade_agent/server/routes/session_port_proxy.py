@@ -277,13 +277,25 @@ def _friendly_error(
     return HTMLResponse(html, status_code=status_code)
 
 
+async def _authenticate_app_visitor(connection: Request) -> AuthenticatedUser:
+    """应用代理路由上的访客身份:只认平台自己种的 cookie,不读 ``Authorization``。
+
+    这些 host 上的 ``Authorization`` 属于上游应用——自带鉴权的应用(PocketBase 之类)
+    都用它,而且 _request_headers / _websocket_headers 会把它原样转发过去。平台要是
+    也去读这个头,应用那条 Bearer 就会被当成平台凭据拿去验 Casdoor 签名,验不过就
+    整站 401,哪怕 blade cookie 完全有效。cookie 反过来只归平台:转发前由
+    _strip_auth_cookie 摘掉,应用永远看不到。
+    """
+    return await authenticate_request(connection, ignore_bearer_header=True)
+
+
 async def _proxy_gate(
     request: Request, next_url: str
 ) -> tuple[AuthenticatedUser | None, Response | None]:
     """统一鉴权。返回 (auth, None) 放行;(None, response) 表示直接回这个响应
     (未登录浏览器 → 跳登录的 302)。"""
     try:
-        auth = await authenticate_request(request)
+        auth = await _authenticate_app_visitor(request)
     except HTTPException as exc:
         if exc.status_code == 401:
             return None, _login_challenge(request, next_url)
@@ -474,7 +486,7 @@ async def _proxy_websocket(
     path: str,
 ) -> None:
     try:
-        auth = await authenticate_request(websocket)  # type: ignore[arg-type]
+        auth = await _authenticate_app_visitor(websocket)  # type: ignore[arg-type]
         _require_owned_sandbox_port(session_id, port, auth)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
@@ -608,7 +620,7 @@ async def _proxy_published_app_websocket(
     path: str,
 ) -> None:
     try:
-        await authenticate_request(websocket)  # type: ignore[arg-type]
+        await _authenticate_app_visitor(websocket)  # type: ignore[arg-type]
         scheme, port = await _resolve_published_target(label)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))

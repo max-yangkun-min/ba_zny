@@ -309,6 +309,82 @@ async def test_query_token_precedes_cookie(auth_harness) -> None:
     assert user_id == "query-user"
 
 
+def _connection_scope(*, headers: list[tuple[bytes, bytes]], query: bytes = b"") -> dict:
+    return {
+        "type": "http",
+        "method": "POST",
+        "path": "/proxy/session-1/21030/api/t/create",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("testclient", 50000),
+        "headers": headers,
+        "query_string": query,
+    }
+
+
+@pytest.mark.asyncio
+async def test_ignore_bearer_header_falls_back_to_cookie(auth_harness, tmp_path) -> None:
+    """应用自己的 Bearer 不该盖住平台 cookie。
+
+    应用代理路由上 Authorization 属于上游应用(PocketBase 之类自带鉴权的应用每个
+    请求都带),它验不过 Casdoor 是正常的;平台要认的是自己种的 cookie。
+    """
+    cookie_token = auth_harness.issue_token(sub="cookie-user", preferred_username="cookie-user")
+    auth_setup_module.init_auth(UserDB(tmp_path / "ignore-bearer.db"))
+    headers = [
+        (b"authorization", b"Bearer pocketbase.app.token"),
+        (b"cookie", f"blade_token={cookie_token}".encode()),
+    ]
+
+    # 不带开关:SDK 先读 Authorization,读到就不再看 cookie —— 这就是线上那个 401。
+    with pytest.raises(HTTPException) as exc_info:
+        await auth_setup_module.authenticate_request(Request(_connection_scope(headers=headers)))
+    assert exc_info.value.status_code == 401
+
+    authenticated = await auth_setup_module.authenticate_request(
+        Request(_connection_scope(headers=headers)), ignore_bearer_header=True
+    )
+
+    assert authenticated.user_id == "cookie-user"
+    assert authenticated.token == cookie_token
+
+
+@pytest.mark.asyncio
+async def test_ignore_bearer_header_still_requires_a_credential(auth_harness, tmp_path) -> None:
+    """摘掉 Authorization 不等于放行:没有 cookie 仍然 401。"""
+    auth_setup_module.init_auth(UserDB(tmp_path / "ignore-bearer-anon.db"))
+    scope = _connection_scope(headers=[(b"authorization", b"Bearer pocketbase.app.token")])
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth_setup_module.authenticate_request(
+            Request(scope), ignore_bearer_header=True
+        )
+
+    assert exc_info.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_ignore_bearer_header_keeps_request_state_on_original(
+    auth_harness, tmp_path
+) -> None:
+    """摘头用的是同源视图,SDK 写回的鉴权结果要落在原请求上,不能丢在临时对象里。"""
+    cookie_token = auth_harness.issue_token(sub="state-user", preferred_username="state-user")
+    auth_setup_module.init_auth(UserDB(tmp_path / "ignore-bearer-state.db"))
+    request = Request(
+        _connection_scope(
+            headers=[
+                (b"authorization", b"Bearer pocketbase.app.token"),
+                (b"cookie", f"blade_token={cookie_token}".encode()),
+            ]
+        )
+    )
+
+    await auth_setup_module.authenticate_request(request, ignore_bearer_header=True)
+
+    assert request.state.blade_auth_token == cookie_token
+    assert request.state.blade_auth_user is not None
+
+
 def test_build_registry_auth_headers_uses_casdoor_token(monkeypatch) -> None:
     from blade_agent.server import deps
     monkeypatch.setattr(deps, "_api_key_store", None)
