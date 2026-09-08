@@ -128,6 +128,7 @@ type pathOperationParams struct {
 type executeCommandParams struct {
 	ExecutionID string            `json:"execution_id"`
 	Command     string            `json:"command"`
+	Argv        []string          `json:"argv,omitempty"`
 	Cwd         string            `json:"cwd"`
 	AgentAccess bool              `json:"agent_access,omitempty"`
 	TimeoutSec  float64           `json:"timeout_sec"`
@@ -1028,11 +1029,22 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 		s.runningMu.Unlock()
 	}()
 	command := strings.TrimSpace(params.Command)
-	if command == "" {
-		return nil, errors.New("command is required")
-	}
-	if s.isCaptureCommand(command) {
-		return s.executeCaptureCommand(command, params)
+	var cmd *exec.Cmd
+	if params.Argv != nil {
+		if params.Command != "" || len(params.Argv) == 0 || strings.TrimSpace(params.Argv[0]) == "" {
+			return nil, errors.New("provide either command or a nonempty argv, not both")
+		}
+		// Internal controls must not source the user's login profile or BASH_ENV.
+		// Use the same execution lifecycle below, without inserting a shell.
+		cmd = exec.Command(params.Argv[0], params.Argv[1:]...)
+	} else {
+		if command == "" {
+			return nil, errors.New("command is required")
+		}
+		if s.isCaptureCommand(command) {
+			return s.executeCaptureCommand(command, params)
+		}
+		cmd = shellCommand(command)
 	}
 	cwd := strings.TrimSpace(params.Cwd)
 	if cwd == "" {
@@ -1052,7 +1064,6 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	if timeoutSec <= 0 {
 		timeoutSec = 120
 	}
-	cmd := shellCommand(command)
 	cmd.Dir = dir
 	cmd.Env = mergeEnvironment(os.Environ(), params.Env)
 	var output bytes.Buffer

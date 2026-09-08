@@ -75,12 +75,15 @@ class SandboxDaemonClient:
 
     async def execute_command(
         self,
-        command: str,
+        command: str = "",
         *,
+        argv: list[str] | None = None,
         cwd: str,
         timeout: float,
         env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        if argv is not None and (command or not argv):
+            raise ValueError("provide either command or a nonempty argv, not both")
         execution_id = uuid.uuid4().hex
         prepared = False
         try:
@@ -93,7 +96,7 @@ class SandboxDaemonClient:
                 "execute_command",
                 {
                     "execution_id": execution_id,
-                    "command": command,
+                    **({"argv": argv} if argv is not None else {"command": command}),
                     "cwd": cwd,
                     "agent_access": True,
                     "timeout_sec": timeout,

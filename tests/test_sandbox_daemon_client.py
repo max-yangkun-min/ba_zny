@@ -12,7 +12,8 @@ from blade_agent.host.sandbox._daemon_client import SandboxDaemonClient
 
 
 @pytest.mark.asyncio
-async def test_daemon_client_reads_framed_large_response(tmp_path: Path) -> None:
+@pytest.mark.parametrize("direct_argv", [False, True])
+async def test_daemon_client_reads_framed_large_response(tmp_path: Path, direct_argv: bool) -> None:
     del tmp_path
     socket_path = Path("/tmp") / f"blade-daemon-{uuid.uuid4().hex}.sock"
     large_output = "x" * (70 * 1024)
@@ -34,6 +35,12 @@ async def test_daemon_client_reads_framed_large_response(tmp_path: Path) -> None
             execute = json.loads((await reader.readline()).decode("utf-8"))
             assert execute["method"] == "execute_command"
             assert execute["params"]["agent_access"] is True
+            if direct_argv:
+                assert execute["params"]["argv"] == ["/bin/sh", "-c", "echo ok"]
+                assert "command" not in execute["params"]
+            else:
+                assert execute["params"]["command"] == "echo ok"
+                assert "argv" not in execute["params"]
             payload = json.dumps(
                 {
                     "ok": True,
@@ -55,7 +62,10 @@ async def test_daemon_client_reads_framed_large_response(tmp_path: Path) -> None
     server = await asyncio.start_unix_server(_handle_client, path=str(socket_path))
     client = SandboxDaemonClient(socket_path=socket_path)
     try:
-        result = await client.execute_command("echo ok", cwd=".", timeout=5)
+        if direct_argv:
+            result = await client.execute_command(argv=["/bin/sh", "-c", "echo ok"], cwd=".", timeout=5)
+        else:
+            result = await client.execute_command("echo ok", cwd=".", timeout=5)
     finally:
         await client.close()
         server.close()
@@ -150,8 +160,9 @@ async def test_daemon_client_closes_connection_when_call_is_cancelled(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("direct_argv", [False, True])
 async def test_daemon_execute_cancellation_sends_control_request(
-    tmp_path: Path,
+    tmp_path: Path, direct_argv: bool,
 ) -> None:
     del tmp_path
     socket_path = Path("/tmp") / f"blade-daemon-{uuid.uuid4().hex}.sock"
@@ -195,7 +206,8 @@ async def test_daemon_execute_cancellation_sends_control_request(
     server = await asyncio.start_unix_server(_handle_client, path=str(socket_path))
     client = SandboxDaemonClient(socket_path=socket_path)
     task = asyncio.create_task(
-        client.execute_command("sleep 300", cwd=".", timeout=300)
+        client.execute_command(argv=["/bin/sh", "-c", "sleep 300"], cwd=".", timeout=300)
+        if direct_argv else client.execute_command("sleep 300", cwd=".", timeout=300)
     )
     try:
         await asyncio.wait_for(execute_seen.wait(), timeout=1)

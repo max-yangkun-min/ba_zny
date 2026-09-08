@@ -304,6 +304,20 @@ func TestExecuteCommandValidationFailureClearsPreparation(t *testing.T) {
 				Cwd:         workspace,
 			},
 		},
+		{
+			name: "command and argv",
+			params: executeCommandParams{
+				ExecutionID: "exec-ambiguous", Command: "echo unsafe", Argv: []string{"echo", "unsafe"},
+			},
+		},
+		{
+			name:   "empty argv",
+			params: executeCommandParams{ExecutionID: "exec-empty-argv", Argv: []string{}},
+		},
+		{
+			name:   "empty executable",
+			params: executeCommandParams{ExecutionID: "exec-empty-executable", Argv: []string{"", "unsafe"}},
+		},
 	}
 
 	for _, tt := range tests {

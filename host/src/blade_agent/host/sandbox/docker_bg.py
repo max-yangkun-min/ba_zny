@@ -4,7 +4,7 @@ The provider starts a detached wrapper and then gets out of the way. It holds
 no stream, no reader thread and no in-memory status: the control directory in
 the sandbox is the single source of truth and the host only reads it.
 
-What the provider still owns is everything that genuinely needs Docker:
+The provider owns the container execution boundary (resident daemon first):
 
 * launching the wrapper under ``setsid`` so it becomes the process-group leader
 * verifying that a recorded pgid is still *our* wrapper before signalling it
@@ -16,14 +16,18 @@ See docs/specs/260803-background-task-redesign/design.md sections A1-A3.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import shutil
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._background_ids import background_dir
+from ._daemon_client import SandboxDaemonError
+from ._docker_stats import record_docker_client_call, timed_call
 from ..container_paths import WORKSPACE_PARENT_PATH
 from ..execution import bg_state as bg
 from ..execution.bg_state import Probe
@@ -286,6 +290,66 @@ class DockerBackgroundMixin:
             )
         return container
 
+    async def _background_daemon_command(
+        self,
+        container: Any,
+        sandbox_type: str,
+        command: Sequence[str],
+        *,
+        operation: str,
+        env: dict[str, str] | None = None,
+    ) -> tuple[int, str] | None:
+        """Use a short connection to an existing default-container daemon only.
+
+        None means no command was dispatched and Docker fallback is safe. Once
+        execute_command starts, errors propagate: replay could start/kill twice.
+        Never acquire the shared client's lock or start/adopt another container.
+        """
+        reason = None
+        if sandbox_type != "default":
+            reason = "non_default"
+        elif sys.platform != "linux":
+            reason = "non_linux"
+        elif not getattr(getattr(self, "_config", None), "daemon_enabled", False):
+            reason = "disabled"
+        container_id = getattr(container, "id", None)
+        factory = getattr(self, "_new_daemon_client", None)
+        if reason is None and (not container_id or not callable(factory)):
+            reason = "unavailable"
+        if reason is not None:
+            record_docker_client_call(f"background.{operation}.fallback.{reason}")
+            return None
+
+        client = factory(container_id)
+        try:
+            try:
+                await asyncio.wait_for(client.ping(), timeout=1.0)
+            except Exception:
+                record_docker_client_call(f"background.{operation}.fallback.unavailable")
+                return None
+            started = time.perf_counter()
+            try:
+                result = await asyncio.wait_for(
+                    client.execute_command(
+                        argv=list(command),
+                        cwd=self.CONTAINER_SESSION_DIR,
+                        timeout=5.0,
+                        env=env,
+                    ),
+                    timeout=6.0,
+                )
+                if result.get("timed_out") or result.get("exit_code") is None:
+                    raise SandboxDaemonError("background control returned no completed result")
+                return int(result["exit_code"]), str(result.get("output") or "")
+            finally:
+                record_docker_client_call(
+                    f"background.{operation}.daemon",
+                    duration_ms=(time.perf_counter() - started) * 1000.0,
+                )
+        finally:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(client.close(), timeout=1.0)
+
     # --- lifecycle -----------------------------------------------------------
 
     async def start_background(
@@ -327,28 +391,49 @@ class DockerBackgroundMixin:
             },
         )
 
-        assert container.client is not None, "Container has no Docker client"
-        api = container.client.api
+        exec_env = {
+            **merge_package_registry_env(
+                getattr(self, "_config", None), dict(env) if env else None,
+            ),
+            "BLADE_BG_ROOT": self._background_container_root(),
+        }
         try:
+            # Preflight belongs in the launching shell so a missing wrapper or
+            # setsid is reported; detached child I/O must not retain RPC pipes.
+            result = await self._background_daemon_command(
+                container, sandbox_type,
+                [
+                    "/bin/sh", "-c",
+                    'command -v setsid >/dev/null && test -f "$1" && test -x "$1" '
+                    '|| exit 1; setsid "$@" </dev/null >/dev/null 2>&1 &',
+                    "blade-bg-launch", BG_WRAPPER_CONTAINER_PATH, bg_id, run_nonce, cwd,
+                ],
+                operation="start", env=exec_env,
+            )
+            if result is not None:
+                if result[0] != 0:
+                    raise SandboxDaemonError(
+                        f"background launch exited {result[0]}: {result[1]}"
+                    )
+                return
+            assert container.client is not None, "Container has no Docker client"
+            api = container.client.api
             resp = await asyncio.to_thread(
-                api.exec_create,
+                timed_call, "background.start.docker.exec_create", api.exec_create,
                 container.id,
                 # setsid makes the wrapper the process-group leader, so the pid
                 # we verify is exactly the pgid we later signal.
                 cmd=["setsid", BG_WRAPPER_CONTAINER_PATH, bg_id, run_nonce, cwd],
-                environment={
-                    **merge_package_registry_env(
-                        getattr(self, "_config", None),
-                        dict(env) if env else None,
-                    ),
-                    "BLADE_BG_ROOT": self._background_container_root(),
-                },
+                environment=exec_env,
                 workdir=self.CONTAINER_SESSION_DIR,
             )
             exec_id = resp["Id"] if isinstance(resp, dict) else resp
             # Detached: nothing to read, nothing to keep alive. The wrapper
             # redirects its own output into the bind-mounted log file.
-            await asyncio.to_thread(api.exec_start, exec_id, detach=True)
+            await asyncio.to_thread(
+                timed_call, "background.start.docker.exec_start", api.exec_start,
+                exec_id, detach=True,
+            )
         except Exception as exc:
             _raise_comm_error(f"启动后台任务失败: {exc}", exc)
 
@@ -379,11 +464,16 @@ class DockerBackgroundMixin:
 
         pids = list(specs)
         try:
-            exit_code, output = await asyncio.to_thread(
-                container.exec_run,
-                cmd=["sh", "-c", _PROBE_SCRIPT, "probe", *[str(p) for p in pids]],
-                workdir=self.CONTAINER_SESSION_DIR,
+            command = ["sh", "-c", _PROBE_SCRIPT, "probe", *[str(p) for p in pids]]
+            result = await self._background_daemon_command(
+                container, sandbox_type, ["/bin/sh", *command[1:]], operation="probe",
             )
+            if result is None:
+                result = await asyncio.to_thread(
+                    timed_call, "background.probe.docker", container.exec_run,
+                    cmd=command, workdir=self.CONTAINER_SESSION_DIR,
+                )
+            exit_code, output = result
         except Exception as exc:
             logger.debug("后台任务身份探测失败: %s", exc)
             return dict.fromkeys(specs, Probe.UNKNOWN)
@@ -413,11 +503,18 @@ class DockerBackgroundMixin:
             return False
         container = adopted
         try:
-            exit_code, _ = await asyncio.to_thread(
-                container.exec_run,
-                cmd=["kill", f"-{sig}", "--", f"-{pgid}"],
-                workdir=self.CONTAINER_SESSION_DIR,
+            command = ["kill", f"-{sig}", "--", f"-{pgid}"]
+            result = await self._background_daemon_command(
+                container, sandbox_type,
+                ["/bin/sh", "-c", 'kill -s "$1" -- "-$2"', "blade-bg-signal", sig, str(pgid)],
+                operation="signal",
             )
+            if result is None:
+                result = await asyncio.to_thread(
+                    timed_call, "background.signal.docker", container.exec_run,
+                    cmd=command, workdir=self.CONTAINER_SESSION_DIR,
+                )
+            exit_code, _ = result
         except Exception as exc:
             logger.debug("向进程组 %d 发送 %s 失败: %s", pgid, sig, exc)
             return False
