@@ -7,7 +7,7 @@ import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { toSessionRelativeFilePath } from "../lib/session-file-preview"
 import { buildToolPreviewKey } from "../lib/tool-preview"
-import { isAppDevApplicationPreview, isEliteDesignPreview, isUiMeta } from "../lib/ui-meta"
+import { isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
 import {
   acceptedPostChatFollowupCompletesLatestRun,
   acknowledgeTurnEvents,
@@ -195,6 +195,9 @@ async function refreshSessionListsOnce(includeStore = true) {
       .catch(() => undefined),
   ])
 }
+
+/** 已经据此失效过会话列表的看板任务会话，避免每次卡片状态变化都重拉。 */
+const seenBoardTaskSessions = new Set<string>()
 
 function refreshSessionLists(includeStore = true) {
   if (sessionListRefreshPromise) {
@@ -1080,6 +1083,24 @@ export class AgentSocket {
       refreshSessionLists()
     })
 
+    // 派看板任务会连带建一条会话，而卡片变化事件是这条会话出现的唯一实时信号：
+    // 项目会话列表没有轮询，不失效它的话，新派的专业设计任务要刷新一次才会出现在
+    // 左侧对话列表里。只在第一次见到某条会话时失效——卡片状态每次变都失效的话，
+    // 一个跑着的任务会把整份会话列表反复重拉。
+    s.on("agent-board:board-task:changed", (data: AgentBoardBoardTaskChangedEvent) => {
+      const projectId = data?.project_id
+      const sessionId = data?.task?.session_id
+      if (!projectId || !sessionId) return
+      const seenKey = `${projectId}:${sessionId}`
+      if (seenBoardTaskSessions.has(seenKey)) return
+      seenBoardTaskSessions.add(seenKey)
+      const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike })
+        .__agentQueryClient
+      void queryClient
+        ?.invalidateQueries({ queryKey: ["agent-board", "sessions", String(projectId)] })
+        .catch(() => undefined)
+    })
+
     // ship-attack v2：首次触发 skill 自动绑定后后端广播；前端原地 patch
     // sessions 缓存里的 intent / bound_skill_id，避免成果表改名需要刷新才能看到。
     s.on(
@@ -1404,22 +1425,6 @@ export class AgentSocket {
           uiStore.markRightPanelTabUnread("vibe-preview")
         }
         invalidateAppDevPreview(sessionId)
-        continue
-      }
-      // blade elite-design show 推来的原型预览：路由到右侧专属「专业设计」页签，
-      // 而不是落进与文件预览共用的通用「预览」列表（对齐 vibe-preview 的做法）。
-      if (isEliteDesignPreview(ui)) {
-        const uiStore = useUiStore.getState()
-        // 按会话持久化：这条会话从此拥有「专业设计」页签，跨刷新保留。
-        uiStore.setEliteDesignPreviewUri(sessionId, previewContent)
-        uiStore.setActiveEliteDesignPreviewUri(sessionId, previewContent)
-        if (uiStore.rightPanelAutoJump) {
-          uiStore.clearRightPanelTabUnread("elite-design")
-          uiStore.setActiveRightTab("elite-design")
-          if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
-        } else {
-          uiStore.markRightPanelTabUnread("elite-design")
-        }
         continue
       }
       useUiStore.getState().pushArtifact(

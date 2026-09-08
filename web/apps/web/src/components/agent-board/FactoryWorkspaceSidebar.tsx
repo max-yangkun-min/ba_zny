@@ -27,6 +27,7 @@ import {
   ONLINE_SERVICES_QUERY_KEY,
   openBladeOsServiceManager,
 } from "@/lib/blade-os-services"
+import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import * as AlertDialog from "@radix-ui/react-alert-dialog"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -46,6 +47,7 @@ import {
   Search,
   Pin,
   Trash2,
+  WandSparkles,
   X,
 } from "lucide-react"
 import type { FocusEvent } from "react"
@@ -96,6 +98,7 @@ export interface SidebarSession {
   session_id: string
   session_type: string
   label: string
+  solution_id?: string
   biz_role_id: string
   created_at: string
   is_headless?: boolean
@@ -118,10 +121,39 @@ export interface FactorySessionTree {
  * 发起对话不在本项目列表里（被移出项目、任务是在看板上直接建的）时，这条会话
  * 仍然当根节点显示——宁可多一行，也不能让它整个消失、没法点进去。
  */
-export function buildFactorySessionTree(sessions: SidebarSession[]): FactorySessionTree {
+/**
+ * 一张设计卡片只留最新那条会话。
+ *
+ * 返工会为同一张卡片建一条新会话，旧的那条会话链接行仍然留着。设计会话是要显示
+ * 在对话列表里的，不收敛的话每返工一次就多一行；用户点进旧的那条还能继续聊，而
+ * `status` / `export` / 再返工都顺着卡片解析到最新那条，两边说的不是同一件事。
+ * 卡片指针永远指向最新一代，所以按 board_task_id 取 created_at 最新的即可。
+ */
+function keepLatestDesignSessionPerTask(sessions: SidebarSession[]): SidebarSession[] {
+  const latestByTask = new Map<number, SidebarSession>()
+  for (const session of sessions) {
+    if (!isEliteDesignSession(session) || session.board_task_id == null) continue
+    const current = latestByTask.get(session.board_task_id)
+    if (!current || Date.parse(session.created_at) > Date.parse(current.created_at)) {
+      latestByTask.set(session.board_task_id, session)
+    }
+  }
+  if (latestByTask.size === 0) return sessions
+  return sessions.filter((session) => {
+    if (!isEliteDesignSession(session) || session.board_task_id == null) return true
+    return latestByTask.get(session.board_task_id) === session
+  })
+}
+
+export function buildFactorySessionTree(input: SidebarSession[]): FactorySessionTree {
+  const sessions = keepLatestDesignSessionPerTask(input)
   const byId = new Map(sessions.map((session) => [session.session_id, session]))
   const parentOf = new Map<string, string>()
   for (const session of sessions) {
+    // 专业设计任务是用户自己要点进去干活的地方，不是"围观后台执行现场"。挂到
+    // 发起对话下面就会被默认收起的「展开看板对话」藏起来，等于没显示——它按
+    // 根节点直接排在对话列表里。
+    if (isEliteDesignSession(session)) continue
     const parentId = session.board_task_origin_session_id
     if (!parentId || parentId === session.session_id || !byId.has(parentId)) continue
     // 顺着父链往上走一遍：绕回自己说明数据成了环，这时当它没有父节点，
@@ -223,7 +255,7 @@ async function fetchProjects(): Promise<SidebarProject[]> {
   return fetchFactoryProjects()
 }
 
-async function fetchProjectSessions(projectId: number): Promise<SidebarSession[]> {
+export async function fetchProjectSessions(projectId: number): Promise<SidebarSession[]> {
   const response = await apiFetchResponse(`${API}/projects/${projectId}/sessions`)
   if (!response.ok) return []
   return response.json()
@@ -274,10 +306,10 @@ function projectInitial(name: string) {
   return Array.from(name.trim())[0] ?? "项"
 }
 
-function sessionIsVisible(_session: SidebarSession) {
-  // 智能体自动执行的看板任务是后台运行现场，不放进左侧对话列表；
-  // 人工接管的同类任务（is_headless=false）仍需显示。
-  return _session.session_type !== "agent_board_task" || _session.is_headless !== true
+function sessionIsVisible(session: SidebarSession) {
+  // 智能体自动执行的看板任务是后台运行现场，不放进左侧对话列表；人工接管的
+  // 同类任务、以及以前台身份建会话的专业设计任务（is_headless=false）仍需显示。
+  return session.session_type !== "agent_board_task" || session.is_headless !== true
 }
 
 export function shouldShowFactoryDrafts(collapsed: boolean, draftCount: number) {
@@ -318,6 +350,22 @@ function FactoryWorkspaceSidebarImpl({
   const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const currentUserId = useAuthStore((state) => state.user?.id)
+  // 专业设计任务点开的是工作台整页（原型 + 演示 + 与设计智能体对话），不是普通
+  // 聊天页——它和别的看板任务会话不一样，用户本来就要进去干活。
+  //
+  // 侧栏里**每一处**点开会话的地方都要走这里（主列表行、折叠态历史弹层、搜索结果），
+  // 它是 onSelectSession 的唯一调用点。绕过去的那处会先跳到项目聊天页、再被页面
+  // 二次弹到工作台，留下一个多余的中间页——搜索结果就这么漏过一次。
+  const openSessionRow = useCallback(
+    (projectId: number, session: SidebarSession) => {
+      if (isEliteDesignSession(session)) {
+        navigate(eliteDesignStudioPath(session.session_id, projectId))
+        return
+      }
+      onSelectSession(projectId, session.session_id)
+    },
+    [navigate, onSelectSession],
+  )
   // 折叠态历史项目弹层只用点击开合（不挂 hover）：跟收窄 rail 悬浮展开整个
   // 侧栏是两套不冲突的交互，之前挂过 onMouseEnter 自动展开会跟悬浮展开同时
   // 触发，两层悬浮内容叠在一起。
@@ -735,10 +783,14 @@ function FactoryWorkspaceSidebarImpl({
           ) : (
             <button
               type="button"
-              onClick={() => onSelectSession(project.id, session.session_id)}
+              onClick={() => openSessionRow(project.id, session)}
               className="flex h-9 min-w-0 flex-1 items-center gap-2 pr-2 text-left"
             >
-              <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+              {isEliteDesignSession(session) ? (
+                <WandSparkles size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+              ) : (
+                <MessageSquare size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+              )}
               <span
                 className={`min-w-0 flex-1 truncate text-xs ${
                   active ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--secondary-foreground))]"
@@ -787,13 +839,19 @@ function FactoryWorkspaceSidebarImpl({
               size="sm"
               onClick={() => beginRenameSession(project.id, session)}
             />
-            <IconButton
-              icon={Trash2}
-              label="从项目中移除"
-              size="sm"
-              tone="danger"
-              onClick={() => onRemoveSession(project.id, session.session_id)}
-            />
+            {/* 专业设计任务不给删除入口：这个按钮删的是会话本身，而看板卡片还
+                指着它、还记着一次成功交付——删掉之后工作台打不开、
+                `blade elite-design export` 找不到工作区、设计过程也没了，全是
+                不可逆的。要清理请从看板上处理整张卡片。 */}
+            {isEliteDesignSession(session) ? null : (
+              <IconButton
+                icon={Trash2}
+                label="从项目中移除"
+                size="sm"
+                tone="danger"
+                onClick={() => onRemoveSession(project.id, session.session_id)}
+              />
+            )}
           </div>
         </div>
         {boardSessionsExpanded
@@ -1095,12 +1153,16 @@ function FactoryWorkspaceSidebarImpl({
                                   type="button"
                                   onClick={() => {
                                     setHistoryOpen(false)
-                                    onSelectSession(project.id, session.session_id)
+                                    openSessionRow(project.id, session)
                                   }}
                                   className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-[8px] px-2 py-1 text-left text-[12px] text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
                                   title={getSessionTitle(session)}
                                 >
-                                  <MessageSquare size={12} className="shrink-0" />
+                                  {isEliteDesignSession(session) ? (
+                                    <WandSparkles size={12} className="shrink-0" />
+                                  ) : (
+                                    <MessageSquare size={12} className="shrink-0" />
+                                  )}
                                   <span className="min-w-0 flex-1 truncate">{getSessionTitle(session)}</span>
                                 </button>
                               ))
@@ -1537,12 +1599,16 @@ function FactoryWorkspaceSidebarImpl({
                   type="button"
                   onClick={() => {
                     setSearchOpen(false)
-                    onSelectSession(project.id, session.session_id)
+                    openSessionRow(project.id, session)
                   }}
                   className="flex w-full items-center gap-3 rounded-[12px] px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                 >
                   <span className="grid h-7 w-7 place-items-center text-[hsl(var(--muted-foreground))]">
-                    <Folder size={18} />
+                    {isEliteDesignSession(session) ? (
+                      <WandSparkles size={18} />
+                    ) : (
+                      <Folder size={18} />
+                    )}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{getSessionTitle(session)}</span>

@@ -37,6 +37,7 @@ from blade_agent.host.agent_board.task_workspace import (
     validate_task_handoff,
 )
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
+from blade_agent.host.solutions.constants import ELITE_DESIGN_SOLUTION_ID
 from blade_agent.server.bridge import create_socket_bridge, status_room
 from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 
@@ -246,13 +247,17 @@ async def _dispatch_task_run(run_id: int) -> None:
         if session is not None:
             get_sandbox_port_pool().ensure_user_block(session.user_id)
 
+    # 专业设计任务不是"后台执行现场"：用户要在左侧对话列表里看到它、点进工作台
+    # 继续跟设计智能体聊。所以它建的是一条前台会话，标题也直接用任务标题——
+    # 「看板任务 - 」那个前缀是给围观后台执行用的（同 start_board_task 的人工接管）。
+    foreground = _is_elite_design_run(run)
     session_id = engine.create_session(
-        intent=f"看板任务 - {task.title}",
+        intent=task.title if foreground else f"看板任务 - {task.title}",
         user_id=project.user_id,
         solution_id=run.solution_id or None,
         biz_role_id=run.biz_role_id or None,
         model=resolve_bootstrap_model(project.user_id),
-        is_headless=True,
+        is_headless=not foreground,
         pre_init_hook=_ensure_user_ports,
         pre_workspace_hook=_bind_runtime,
         workspace_path=project.workspace_path,
@@ -636,6 +641,21 @@ async def _settle_run(
     return True
 
 
+def _is_elite_design_run(run: AgentBoardTaskRun) -> bool:
+    """专业设计任务：唯一一种"用户自己要进去干活"的看板任务。
+
+    它和别的看板任务差在两处会静默出错的地方——会话要以前台身份建（否则不进
+    左侧对话列表），工作区不能在交付后删掉（交付的原型就是工作区里的活文件，
+    删了用户点进工作台只剩空态，`blade elite-design export` 也拿不到东西）。
+    """
+    return (run.solution_id or "").strip() == ELITE_DESIGN_SOLUTION_ID
+
+
+def _workspace_is_scaffolding(run: AgentBoardTaskRun) -> bool:
+    """Whether this run's worktree is scaffolding we may delete once it succeeds."""
+    return not _is_elite_design_run(run)
+
+
 async def _settle_successful_run(
     run: AgentBoardTaskRun,
     *,
@@ -648,11 +668,12 @@ async def _settle_successful_run(
         try:
             if run.session_id:
                 await engine.stop_all_background_tasks(run.session_id)
-            await asyncio.to_thread(
-                cleanup_task_workspace,
-                workspace,
-                user_home=runtime.host_home,
-            )
+            if _workspace_is_scaffolding(run):
+                await asyncio.to_thread(
+                    cleanup_task_workspace,
+                    workspace,
+                    user_home=runtime.host_home,
+                )
         except Exception:
             logger.exception(
                 "[agent-board] cleanup successful task worktree failed: run=%d",

@@ -79,6 +79,21 @@ function session(
   }
 }
 
+function designSession(
+  sessionId: string,
+  originSessionId: string,
+  extra: Partial<SidebarSession> = {},
+): SidebarSession {
+  return {
+    ...session(sessionId, originSessionId),
+    solution_id: "elite-design",
+    biz_role_id: "elite-design-designer",
+    // 服务端以前台身份建专业设计任务的会话，用户要点进去干活。
+    is_headless: false,
+    ...extra,
+  }
+}
+
 describe("软件工厂侧栏会话树", () => {
   it("把看板对话挂到发起它的对话下面", () => {
     const tree = buildFactorySessionTree([
@@ -92,6 +107,46 @@ describe("软件工厂侧栏会话树", () => {
     expect(tree.childrenByParent.get("chat-1")?.map((item) => item.session_id)).toEqual([
       "board-1",
       "board-2",
+    ])
+  })
+
+  it("专业设计任务不挂到发起对话下面，直接当根节点", () => {
+    const tree = buildFactorySessionTree([
+      session("chat-1"),
+      session("board-1", "chat-1"),
+      designSession("design-1", "chat-1"),
+    ])
+
+    expect(tree.roots.map((item) => item.session_id)).toEqual(["chat-1", "design-1"])
+    expect(tree.childrenByParent.get("chat-1")?.map((item) => item.session_id)).toEqual([
+      "board-1",
+    ])
+  })
+
+  it("一张设计卡片只留最新那条会话，返工换掉的旧会话不再显示", () => {
+    // 返工会为同一张卡片建新会话，旧的会话链接行仍然留着。不收敛的话每返工一次
+    // 就多一行，用户点进旧的还能继续聊，而 status/export 顺着卡片解析到新的。
+    const tree = buildFactorySessionTree([
+      session("chat-1"),
+      designSession("design-old", "chat-1", {
+        board_task_id: 9,
+        created_at: "2026-09-01T00:00:00Z",
+      }),
+      designSession("design-new", "chat-1", {
+        board_task_id: 9,
+        created_at: "2026-09-03T00:00:00Z",
+      }),
+      // 另一张卡片不受影响。
+      designSession("design-other", "chat-1", {
+        board_task_id: 10,
+        created_at: "2026-09-02T00:00:00Z",
+      }),
+    ])
+
+    expect(tree.roots.map((item) => item.session_id)).toEqual([
+      "chat-1",
+      "design-new",
+      "design-other",
     ])
   })
 
@@ -191,6 +246,36 @@ describe("软件工厂侧栏层级", () => {
     expect(html).toContain("梳理借阅流程")
     expect(html).not.toContain("看板任务 - 建借阅表")
     expect(html).toContain('aria-label="展开看板对话（1）"')
+  })
+
+  it("专业设计任务直接显示在对话列表里，不藏在展开入口后面", () => {
+    const html = renderToStaticMarkup(
+      <FactoryWorkspaceSidebar
+        currentProject={{
+          id: 7,
+          name: "图书管理系统",
+          description: "",
+          user_id: "owner-1",
+          created_at: "2026-07-29T00:00:00Z",
+          updated_at: "2026-07-29T00:00:00Z",
+        }}
+        currentSessions={[
+          { ...session("chat-1"), label: "梳理借阅流程" },
+          { ...designSession("design-1", "chat-1"), label: "借阅体验原型" },
+        ]}
+        activeSessionId={null}
+        collapsed={false}
+        creatingConversation={false}
+        onToggle={() => undefined}
+        onCreateConversation={() => undefined}
+        onSelectSession={() => undefined}
+        onRenameSession={async () => undefined}
+        onRemoveSession={() => undefined}
+      />,
+    )
+
+    expect(html).toContain("借阅体验原型")
+    expect(html).not.toContain("展开看板对话")
   })
 
   it("只向项目创建者显示项目操作入口", () => {

@@ -23,6 +23,7 @@ import {
 } from "@/components/mobile/factory/MobileFactoryNavigationLoading"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { fetchOnlineServicesSummary, ONLINE_SERVICES_QUERY_KEY } from "@/lib/blade-os-services"
+import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import {
@@ -3245,8 +3246,13 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
   const boardSessions = sessions.filter((s) => s.session_type === "agent_board_task")
   const otherSessions = sessions.filter((s) => s.session_type !== "agent_board_task")
 
-  const openSession = (sessionId: string) => {
-    window.open(`/p/${project.id}/chat/${sessionId}`, "_blank")
+  // 专业设计任务直接开工作台。走项目聊天页会先开一个中间标签页，再被项目页
+  // 二次弹到工作台，一次点击留下两个标签。
+  const openSession = (session: { session_id: string; solution_id?: string | null }) => {
+    const target = isEliteDesignSession(session)
+      ? eliteDesignStudioPath(session.session_id, project.id)
+      : `/p/${project.id}/chat/${session.session_id}`
+    window.open(target, "_blank")
   }
 
   return (
@@ -3295,7 +3301,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
                       key={s.id}
                       label={s.label || s.session_id.slice(0, 8)}
                       time={s.created_at}
-                      onClick={() => openSession(s.session_id)}
+                      onClick={() => openSession(s)}
                     />
                   ))}
                 </CollapsibleSessionGroup>
@@ -3311,7 +3317,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
                       key={s.id}
                       label={s.label || s.session_id.slice(0, 8)}
                       time={s.created_at}
-                      onClick={() => openSession(s.session_id)}
+                      onClick={() => openSession(s)}
                     />
                   ))}
                 </CollapsibleSessionGroup>

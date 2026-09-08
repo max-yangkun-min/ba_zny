@@ -8,6 +8,7 @@ import pytest
 
 from blade_agent.host.agent_board import store as agent_board_store_module
 from blade_agent.host.agent_board.models import (
+    AgentBoardTaskRun,
     AgentBoardTaskRunState,
     AgentBoardTaskStatus,
 )
@@ -23,7 +24,9 @@ async def _runtime_value(runtime: ProjectRuntime) -> ProjectRuntime:
     return runtime
 
 
-def _task_store(tmp_path: Path) -> tuple[AgentBoardStore, int, int]:
+def _task_store(
+    tmp_path: Path, solution_id: str = "app-dev"
+) -> tuple[AgentBoardStore, int, int]:
     store = AgentBoardStore(tmp_path / "task-runs.db")
     project = store.create(
         user_id="u1",
@@ -38,7 +41,7 @@ def _task_store(tmp_path: Path) -> tuple[AgentBoardStore, int, int]:
         status=AgentBoardTaskStatus.TODO,
         assignee_type="agent",
         assignee_name="default",
-        solution_id="app-dev",
+        solution_id=solution_id,
         biz_role_id="default",
         origin_session_id="origin-session",
     )
@@ -481,6 +484,93 @@ async def test_success_cleans_workspace_before_publishing_review(
     )
 
     assert events == ["cleanup-workspace", "publish-review"]
+
+
+@pytest.mark.asyncio
+async def test_elite_design_success_keeps_its_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """专业设计交付的原型就是工作区里的活文件，清掉目录等于把交付物删了。"""
+    store, project_id, task_id = _task_store(tmp_path, solution_id="elite-design")
+    run = store.create_task_run(task_id, project_id)
+    assert run is not None
+    run = store.claim_task_run(run.id)
+    assert run is not None
+    run = store.bind_task_run_session(run.id, session_id="design-session")
+    assert run is not None
+    assert run.solution_id == "elite-design"
+    events: list[str] = []
+    workspace = TaskWorkspace(
+        mode="git_worktree",
+        workspace_path="/root/.blade/worktrees/1/tasks/1",
+        serial_reason="",
+        project_workspace_path="/root/task-runs",
+    )
+
+    class FakeEngine:
+        @staticmethod
+        async def stop_all_background_tasks(_session_id: str) -> None:
+            events.append("stop-background")
+
+    async def fake_settle(*_args: object, **_kwargs: object) -> bool:
+        events.append("publish-review")
+        return True
+
+    monkeypatch.setattr(
+        task_run_routes,
+        "cleanup_task_workspace",
+        lambda *_args, **_kwargs: events.append("cleanup-workspace"),
+    )
+    monkeypatch.setattr(task_run_routes, "_settle_run", fake_settle)
+
+    await task_run_routes._settle_successful_run(
+        run,
+        workspace=workspace,
+        runtime=ProjectRuntime(
+            runtime_type="sandbox",
+            home_path="/root",
+            host_home=tmp_path,
+        ),
+        engine=FakeEngine(),
+    )
+
+    # 后台任务照常收尾，只是不删工作区。
+    assert events == ["stop-background", "publish-review"]
+
+
+def test_elite_design_run_is_a_foreground_session() -> None:
+    """专业设计任务建的是前台会话，标题不带「看板任务 - 」前缀。
+
+    左侧对话列表按 is_headless 过滤，这条判据只在服务端一处；前端不该再写一条
+    「看板任务但要显示」的特判去盖它。
+    """
+    assert task_run_routes._is_elite_design_run(_fake_run("elite-design")) is True
+    assert task_run_routes._is_elite_design_run(_fake_run(" elite-design ")) is True
+    assert task_run_routes._is_elite_design_run(_fake_run("app-dev")) is False
+    assert task_run_routes._is_elite_design_run(_fake_run("")) is False
+    # 工作区保留与前台身份是同一个判据，不能各写一份。
+    assert task_run_routes._workspace_is_scaffolding(_fake_run("elite-design")) is False
+    assert task_run_routes._workspace_is_scaffolding(_fake_run("app-dev")) is True
+
+
+def _fake_run(solution_id: str) -> AgentBoardTaskRun:
+    return AgentBoardTaskRun(
+        id=1,
+        project_id=1,
+        task_id=1,
+        generation=1,
+        state=AgentBoardTaskRunState.RUNNING,
+        instruction="",
+        session_id="s",
+        solution_id=solution_id,
+        biz_role_id="",
+        origin_session_id=None,
+        execution_json="{}",
+        error="",
+        created_at="",
+        updated_at="",
+    )
 
 
 @pytest.mark.asyncio

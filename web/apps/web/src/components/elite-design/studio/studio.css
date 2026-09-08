@@ -3,9 +3,21 @@
    只在本路由内生效；其余类名（rail、ctrl、stage、edge-tab 等）本就是类作用域，原样保留。
    演示层 tokens 与样式来自 render 目录的 demo.css，由页面模块与本文件一并导入。 */
 
-/* 包裹层：等价于 SOURCE 的 body + .app，撑满视口、建立三栏 flex 布局与栏宽变量。 */
+/* 最外层：左边是软件工厂侧栏（整页工作台仍要能回到别的对话），右边是工作台本体。
+   侧栏自己带宽度，工作台占满剩下的部分。 */
+.elite-studio-shell {
+  height: 100vh;
+  display: flex;
+  overflow: hidden;
+}
+
+/* 包裹层：等价于 SOURCE 的 body + .app，撑满视口、建立三栏 flex 布局与栏宽变量。
+   min-width:0 不能省——里面是定宽栏 + 舞台，不写的话弹性子项按内容撑开，会把
+   侧栏挤出视口。 */
 .elite-studio-root {
   height: 100vh;
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   overflow: hidden;
   position: relative;

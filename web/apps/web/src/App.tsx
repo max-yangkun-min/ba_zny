@@ -177,6 +177,10 @@ export function App() {
             <Route path="/share/:token" component={ShareRoute} />
             <Route path="/plan-dev" component={PlanDevPage} />
             <Route path="/chat-dev" component={ChatDevPage} />
+            <Route
+              path="/p/:projectId/elite-design/:sessionId"
+              component={EliteDesignStudioPage}
+            />
             <Route path="/elite-design/:sessionId" component={EliteDesignStudioPage} />
             <Route path="/sol/elite-design/sess/:sessionId" component={EliteDesignStudioPage} />
             <Route>{() => <MainApp />}</Route>

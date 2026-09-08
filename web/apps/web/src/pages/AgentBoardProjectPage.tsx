@@ -101,6 +101,7 @@ import {
   getRepositoryState,
   requireProjectHomeResponse,
 } from "./project-home-model"
+import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 
 // ── Types & API ────────────────────────────────────────────────────────────
 
@@ -571,10 +572,6 @@ function ChatPanel({
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((s) => s.user?.id)
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
-  const activeRightTab = useUiStore((s) => s.activeRightTab)
-  const rightTabActivationId = useUiStore((s) => s.rightTabActivationId)
-  const eliteDesignPreviewUris = useUiStore((s) => s.eliteDesignPreviewUris)
-  const activeEliteDesignPreviewUris = useUiStore((s) => s.activeEliteDesignPreviewUris)
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
   // 点标题旁看板任务号 → 弹出该任务详情浮层（复用 AgentBoardPanel 的外部弹层）。
   const [boardDialogTaskId, setBoardDialogTaskId] = useState<number | null>(null)
@@ -654,11 +651,17 @@ function ChatPanel({
   // 后台智能体会话不属于项目里的人工对话。即使有人直接分享了旧的
   // /p/:projectId/chat/:sessionId 地址，也应落到通用会话页，避免项目页把它
   // 当成普通对话加载后又从侧栏隐藏，造成“链接打不开”的错觉。
+  // 专业设计任务例外：它是前台会话，但有自己的工作台整页，落到那里。
   useEffect(() => {
     if (!urlSessionId || !sessionsQuery.data || !projectId) return
     const requested = sessionsQuery.data.find((session) => session.session_id === urlSessionId)
-    if (!requested || requested.session_type !== "agent_board_task" || requested.is_headless !== true) return
-    const target = `/chat/${encodeURIComponent(urlSessionId)}`
+    if (!requested) return
+    const isBackgroundBoardSession =
+      requested.session_type === "agent_board_task" && requested.is_headless === true
+    if (!isEliteDesignSession(requested) && !isBackgroundBoardSession) return
+    const target = isEliteDesignSession(requested)
+      ? eliteDesignStudioPath(urlSessionId, projectId)
+      : `/chat/${encodeURIComponent(urlSessionId)}`
     // 这是从项目地址误进入的后台会话：优先在新标签页打开，项目页仍保留在原窗口。
     // 若浏览器拦截了非用户手势触发的新窗口，则在当前页打开作为可靠兜底。
     const opened = window.open(target, "_blank", "noopener,noreferrer")
@@ -759,12 +762,18 @@ function ChatPanel({
       ),
     [boardTasks],
   )
+  // 侧栏拿未经本页过滤的原始列表：可见性判据只有 @/lib/design-sessions 那一份，
+  // 侧栏自己会按它筛。本页各处过滤的是「聊天页模型」，两者语义不同，不要合并。
+  const sidebarSessions = useMemo(() => sessionsQuery.data ?? [], [sessionsQuery.data])
   const sessions = useMemo(() => {
-    // 智能体自动执行的看板任务是后台运行现场，不放进左侧对话列表；
-    // 人工接管的同类任务（is_headless=false）仍需显示。
+    // 智能体自动执行的看板任务是后台运行现场，不进本页的对话模型；人工接管的
+    // 同类任务（is_headless=false）仍需显示。专业设计任务虽然是前台会话、也进
+    // 侧栏，但它走自己的工作台整页，不能被本页当成普通对话选中。
     const all = sessionsQuery.data ?? []
     const visible = all.filter(
-      (session) => session.session_type !== "agent_board_task" || session.is_headless !== true,
+      (session) =>
+        !isEliteDesignSession(session) &&
+        (session.session_type !== "agent_board_task" || session.is_headless !== true),
     )
     // 顺着卡片的「后台会话」链接点进来时，URL 指名的就是那个 headless 会话。它不
     // 进侧栏，但必须还能被 activeSession 找到，否则页面会静默回落到第一个对话，
@@ -787,29 +796,6 @@ function ChatPanel({
     projectHome || projectView !== null
       ? null
       : (sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null)
-  const activeEliteDesignPreviewUri = activeSession?.session_id
-    ? (activeEliteDesignPreviewUris[activeSession.session_id] ?? eliteDesignPreviewUris[activeSession.session_id])
-    : undefined
-  useEffect(() => {
-    if (!activeSession?.session_id || activeRightTab !== "elite-design" || !activeEliteDesignPreviewUri) return
-    setRightPanelOpen(true)
-    setWorkspaceTabRequest((current) =>
-      current.tab === "elite-design" && current.activationId === rightTabActivationId
-        ? current
-        : { tab: "elite-design", activationId: rightTabActivationId },
-    )
-    const params = new URLSearchParams(window.location.search)
-    if (params.get("right_panel") === "elite-design") return
-    params.set("right_panel", "elite-design")
-    navigate(`${window.location.pathname}?${params.toString()}`, { replace: true })
-  }, [
-    activeSession?.session_id,
-    activeRightTab,
-    activeEliteDesignPreviewUri,
-    navigate,
-    rightTabActivationId,
-    setRightPanelOpen,
-  ])
   useRightPanelReveal(
     revealRightPanel,
     Boolean(activeSession) && !projectHome && projectView === null,
@@ -1118,7 +1104,7 @@ function ChatPanel({
   const factorySidebar = (
     <FactoryWorkspaceSidebar
       currentProject={project}
-      currentSessions={sessions}
+      currentSessions={sidebarSessions}
       currentSessionsLoading={sessionsQuery.isPending}
       activeSessionId={activeSession?.session_id ?? null}
       collapsed={isMobile ? false : !showLeftPanel}

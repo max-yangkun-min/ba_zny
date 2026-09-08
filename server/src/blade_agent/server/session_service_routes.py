@@ -15,7 +15,15 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
 
 from blade_agent.host import db
-from blade_agent.host.db_models import SessionRow, SessionRuntimeRow, SessionServiceRoute
+from blade_agent.host.db_models import (
+    AgentBoardTaskRun as AgentBoardTaskRunRow,
+)
+from blade_agent.host.db_models import (
+    SessionRow,
+    SessionRuntimeRow,
+    SessionServiceRoute,
+)
+from blade_agent.host.agent_board.models import NONTERMINAL_TASK_RUN_STATES
 from blade_agent.host.sessions import SessionStatus
 
 logger = logging.getLogger(__name__)
@@ -91,13 +99,29 @@ class SessionServiceRouteStore:
         """Atomically settle stale sandbox chats left running by an old process.
 
         With direct multi-instance routing enabled, only sessions explicitly
-        owned by this service are eligible. Daemon/native and headless runs
-        have their own startup recovery paths and must remain untouched.
+        owned by this service are eligible. Daemon/native runs and agent board
+        task runs have their own startup recovery paths and must remain
+        untouched.
         """
         active_ids = tuple(dict.fromkeys(active_session_ids))
         conditions = [
             SessionRow.status == SessionStatus.RUNNING.value,
             sa.or_(SessionRow.is_headless.is_(False), SessionRow.is_headless.is_(None)),
+            # is_headless 曾经足以代表"有自己的恢复路径"，现在不够了：专业设计
+            # 任务也是看板派的智能体执行，但它以前台身份建会话（要进左侧对话
+            # 列表）。按 task_run 认才准——人工接管的看板会话没有 run，它就是
+            # 普通交互会话，仍该被结算。
+            #
+            # 只豁免还没跑完的 run。run 终结之后那条 task_run 行会一直留着，而
+            # 专业设计的会话交付后还能继续在工作台里聊——那些轮次没有 run，
+            # recover_task_runs 只捞未终结的 run 也管不着它们，无条件豁免会让
+            # 进程重启后的会话永远卡在 running，没有任何人来收尾。
+            ~sa.exists(
+                sa.select(1).where(
+                    AgentBoardTaskRunRow.session_id == SessionRow.id,
+                    AgentBoardTaskRunRow.state.in_(NONTERMINAL_TASK_RUN_STATES),
+                )
+            ),
             ~sa.exists(
                 sa.select(1).where(
                     SessionRuntimeRow.session_id == SessionRow.id,

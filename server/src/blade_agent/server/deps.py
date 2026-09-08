@@ -206,10 +206,18 @@ def _make_user_profile_subject_resolver(
         session = engine.session_manager.index.get(session_id)
         if session is None:
             return None
-        # Agent Board task runs execute headlessly on project-owner resources,
-        # but a shared project does not currently persist the human execution
-        # subject. Do not mistake the resource owner for that person.
-        if session.is_headless and agent_board_store.get_by_session(session_id):
+        # Agent Board task runs execute on project-owner resources, but a shared
+        # project does not currently persist the human execution subject. Do not
+        # mistake the resource owner for that person.
+        #
+        # 判据是"有没有还没跑完的 run"，不是 is_headless：专业设计任务的会话是
+        # 前台的（要进左侧对话列表），拿 is_headless 认会把项目所有者的个人资料
+        # 注进一次执行主体未知的后台执行里。反过来，run 跑完之后那条会话就是它
+        # 主人自己的普通会话，资料照常生效。
+        # 先判项目链接：绝大多数会话根本不挂项目，这一问就短路了。
+        if agent_board_store.get_by_session(session_id) and (
+            agent_board_store.has_open_task_run(session_id)
+        ):
             return None
         return session.user_id
 
