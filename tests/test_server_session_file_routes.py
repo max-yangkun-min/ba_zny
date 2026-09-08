@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
+import asyncio
+import io
 import os
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
 
 from blade_agent.server.app import create_app
@@ -119,6 +122,158 @@ def test_app_cli_route_installs_python_under_business_command(
     executable = app_state / "generations" / updated_generation / "asset" / "main"
     assert executable.stat().st_mode & 0o111
     assert launcher.is_file()
+
+
+@pytest.mark.parametrize("umask", [0o022, 0o027, 0o077], ids=["default", "group", "private"])
+def test_app_cli_identical_upload_reuses_complete_installation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_app_cli_command: None,
+    umask: int,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _ = _create_session()
+    path = f"/api/sessions/{session_id}/app-cli"
+    payload = {"command": "library", "runtime": "python"}
+    files = {"file": ("library.py", b"print('ok')\n")}
+    headers = _auth()
+    previous_umask = os.umask(umask)
+    try:
+        first = client.post(path, headers=headers, data=payload, files=files)
+    finally:
+        os.umask(previous_umask)
+    assert first.status_code == 200
+
+    def unexpected(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("identical registration must not probe or write")
+
+    monkeypatch.setattr(app_cli_routes, "_ensure_command_available", unexpected)
+    monkeypatch.setattr(app_cli_routes, "_atomic_write_at", unexpected)
+    repeated = client.post(path, headers=headers, data=payload, files=files)
+    assert repeated.status_code == 200
+    assert repeated.json() == first.json()
+    assert (
+        client.post(path, headers=_auth("u2"), data=payload, files=files).status_code
+        == 403
+    )
+    get_background_sessions()[session_id] = SimpleNamespace(done=lambda: False)
+    try:
+        assert (
+            client.post(path, headers=headers, data=payload, files=files).status_code
+            == 409
+        )
+    finally:
+        get_background_sessions().pop(session_id, None)
+
+
+@pytest.mark.parametrize("changed", ["asset", "launcher", "source_name"])
+def test_app_cli_repeated_upload_repairs_or_updates_changed_installation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_app_cli_command: None,
+    changed: str,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, _ = _create_session()
+    path = f"/api/sessions/{session_id}/app-cli"
+    payload = {"command": "library", "runtime": "python"}
+    content = b"print('ok')\n"
+    headers = _auth()
+    assert (
+        client.post(
+            path, headers=headers, data=payload, files={"file": ("library.py", content)}
+        ).status_code
+        == 200
+    )
+    state = get_engine().session_manager.runtime_state_dir(session_id) / "app-cli"
+    manifest = json.loads((state / "attachment.json").read_text())
+    generation = state / "generations" / manifest["generation"]
+    if changed != "source_name":
+        target = generation / ("asset/main.py" if changed == "asset" else "bin/library")
+        target.unlink()
+    probes: list[str] = []
+
+    async def probe(_engine: object, _session_id: str, command: str) -> None:
+        probes.append(command)
+
+    monkeypatch.setattr(app_cli_routes, "_ensure_command_available", probe)
+    filename = "renamed.py" if changed == "source_name" else "library.py"
+    response = client.post(
+        path, headers=headers, data=payload, files={"file": (filename, content)}
+    )
+    assert response.status_code == 200
+    assert probes == ["library"]
+    assert (generation / "asset/main.py").read_bytes() == content
+    assert (generation / "bin/library").stat().st_mode & 0o111
+    assert (
+        json.loads((state / "attachment.json").read_text())["source_name"] == filename
+    )
+
+
+@pytest.mark.asyncio
+async def test_app_cli_cancel_keeps_installation_locked_until_worker_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_id = "cancelled-install"
+    engine = SimpleNamespace()
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    writes: list[str] = []
+
+    async def allow(*_args: object) -> None:
+        pass
+
+    def install(*_args: object, **kwargs: object) -> app_cli_routes.AppCliAttachment:
+        writes.append(str(kwargs["command"]))
+        if len(writes) == 1:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(3), "test did not release the blocked installation"
+        return app_cli_routes.AppCliAttachment(
+            command="library", runtime="python", digest="test"
+        )
+
+    monkeypatch.setattr(app_cli_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(app_cli_routes, "_get_owned_session", lambda *_args: None)
+    monkeypatch.setattr(app_cli_routes, "_session_paths", lambda *_args: None)
+    monkeypatch.setattr(app_cli_routes, "_ensure_cli_update_is_idle", allow)
+    monkeypatch.setattr(app_cli_routes, "_ensure_command_available", allow)
+    monkeypatch.setattr(
+        app_cli_routes, "_matching_app_cli_state", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(app_cli_routes, "_install_app_cli_state", install)
+
+    def request() -> asyncio.Task:
+        return asyncio.create_task(
+            app_cli_routes.install_app_cli(
+                session_id,
+                command="library",
+                runtime="python",
+                file=UploadFile(io.BytesIO(b"print('ok')"), filename="library.py"),
+                auth=SimpleNamespace(user_id="u1"),
+            )
+        )
+
+    first = request()
+    second = None
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = request()
+        await asyncio.sleep(0)
+        assert app_cli_routes.app_cli_state_lock(session_id).locked()
+        assert writes == ["library"]
+        release.set()
+        assert (await asyncio.wait_for(second, 2)).command == "library"
+        assert writes == ["library", "library"]
+    finally:
+        release.set()
+        await asyncio.gather(
+            *(task for task in (first, second) if task is not None),
+            return_exceptions=True,
+        )
 
 
 def test_app_cli_route_rejects_filename_that_cannot_fit_manifest(

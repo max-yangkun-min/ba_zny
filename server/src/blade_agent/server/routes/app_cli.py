@@ -14,6 +14,7 @@ import stat
 import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -181,6 +182,7 @@ def _atomic_write_at(parent_fd: int, name: str, content: bytes, mode: int) -> No
             fd = -1
             handle.write(content)
             handle.flush()
+            os.fchmod(handle.fileno(), mode)
             os.fsync(handle.fileno())
         os.replace(
             temporary,
@@ -707,18 +709,9 @@ def _install_app_cli_state(
                                 content,
                                 0o444 if runtime == "python" else 0o555,
                             )
-                            runtime_path = (
-                                f"{display_root}/generations/{generation}/asset/{asset_name}"
+                            launcher = _app_cli_launcher(
+                                display_root, generation, runtime
                             )
-                            executable = (
-                                "/usr/local/bin/python3" if runtime == "python" else runtime_path
-                            )
-                            arguments = (
-                                f"{shlex.quote(runtime_path)} " if runtime == "python" else ""
-                            )
-                            launcher = (
-                                f'#!/bin/sh\nexec {shlex.quote(executable)} {arguments}"$@"\n'
-                            ).encode()
                             _atomic_write_at(bin_fd, command, launcher, 0o555)
                         finally:
                             os.close(bin_fd)
@@ -752,8 +745,93 @@ def _install_app_cli_state(
             finally:
                 os.close(generations_fd)
     except OSError as exc:
-        raise HTTPException(409, "Application CLI state is not a safe directory") from exc
+        raise HTTPException(
+            409, "Application CLI state is not a safe directory"
+        ) from exc
 
+    return AppCliAttachment(command=command, runtime=runtime, digest=digest)
+
+
+def _app_cli_launcher(display_root: str, generation: str, runtime: str) -> bytes:
+    asset_name = "main.py" if runtime == "python" else "main"
+    runtime_path = f"{display_root}/generations/{generation}/asset/{asset_name}"
+    executable = "/usr/local/bin/python3" if runtime == "python" else runtime_path
+    arguments = f"{shlex.quote(runtime_path)} " if runtime == "python" else ""
+    return f'#!/bin/sh\nexec {shlex.quote(executable)} {arguments}"$@"\n'.encode()
+
+
+def _app_cli_file_matches(parent_fd: int, name: str, content: bytes, mode: int) -> bool:
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | _FILE_NOFOLLOW, dir_fd=parent_fd)
+    with os.fdopen(fd, "rb") as handle:
+        metadata = os.fstat(handle.fileno())
+        return (
+            stat.S_ISREG(metadata.st_mode)
+            and stat.S_IMODE(metadata.st_mode) == mode
+            and metadata.st_size == len(content)
+            and handle.read(len(content) + 1) == content
+        )
+
+
+def _matching_app_cli_state(
+    engine: Any,
+    session_id: str,
+    *,
+    command: str,
+    runtime: Literal["python", "executable"],
+    content: bytes,
+    source_name: str,
+) -> AppCliAttachment | None:
+    """Reuse a complete installation, not just a matching manifest or digest."""
+    digest = hashlib.sha256(content).hexdigest()
+    generation = hashlib.sha256(f"{command}\0{runtime}\0{digest}".encode()).hexdigest()
+    expected = {
+        "command": command,
+        "runtime": runtime,
+        "digest": digest,
+        "generation": generation,
+        "source_name": source_name,
+    }
+    try:
+        with _open_app_state(engine, session_id, create=False) as (
+            app_fd,
+            display_root,
+        ):
+            manifest = _read_manifest(app_fd)
+            if manifest is None or any(
+                manifest.get(key) != value for key, value in expected.items()
+            ):
+                return None
+            fds: list[int] = []
+            try:
+                generations_fd = _open_child_dir(app_fd, "generations", create=False)
+                fds.append(generations_fd)
+                generation_fd = _open_child_dir(
+                    generations_fd, generation, create=False
+                )
+                fds.append(generation_fd)
+                for directory, name, payload, mode in (
+                    (
+                        "asset",
+                        "main.py" if runtime == "python" else "main",
+                        content,
+                        0o444 if runtime == "python" else 0o555,
+                    ),
+                    (
+                        "bin",
+                        command,
+                        _app_cli_launcher(display_root, generation, runtime),
+                        0o555,
+                    ),
+                ):
+                    child_fd = _open_child_dir(generation_fd, directory, create=False)
+                    fds.append(child_fd)
+                    if not _app_cli_file_matches(child_fd, name, payload, mode):
+                        return None
+            finally:
+                for fd in reversed(fds):
+                    os.close(fd)
+    except OSError:
+        return None
     return AppCliAttachment(command=command, runtime=runtime, digest=digest)
 
 
@@ -777,8 +855,6 @@ async def install_app_cli(
         )
     if command.lower() in _PROTECTED_COMMANDS:
         raise HTTPException(422, f"command '{command}' is reserved")
-    await _ensure_command_available(engine, session_id, command)
-
     content = await file.read(MAX_APP_CLI_BYTES + 1)
     if len(content) > MAX_APP_CLI_BYTES:
         raise HTTPException(413, "Application CLI exceeds the 16 MiB limit")
@@ -788,9 +864,12 @@ async def install_app_cli(
         file.filename or ("main.py" if runtime == "python" else "main")
     )
 
-    async with app_cli_state_lock(session_id):
+    lock = app_cli_state_lock(session_id)
+    await lock.acquire()
+    release_on_exit = True
+    try:
         await _ensure_cli_update_is_idle(engine, session_id)
-        return await asyncio.to_thread(
+        install = partial(
             _install_app_cli_state,
             engine,
             session_id,
@@ -799,3 +878,29 @@ async def install_app_cli(
             content=content,
             source_name=source_name,
         )
+        existing = await asyncio.to_thread(
+            _matching_app_cli_state,
+            engine,
+            session_id,
+            command=command,
+            runtime=runtime,
+            content=content,
+            source_name=source_name,
+        )
+        if existing is not None:
+            return existing
+        await _ensure_command_available(engine, session_id, command)
+        work = asyncio.get_running_loop().run_in_executor(None, install)
+
+        def finish(completed: asyncio.Future[AppCliAttachment]) -> None:
+            # A disconnected caller must not unlock an installation still writing.
+            lock.release()
+            if not completed.cancelled():
+                completed.exception()
+
+        work.add_done_callback(finish)
+        release_on_exit = False
+        return await asyncio.shield(work)
+    finally:
+        if release_on_exit:
+            lock.release()
