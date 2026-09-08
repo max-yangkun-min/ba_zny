@@ -23,7 +23,20 @@ export function isEliteDesignSession(session: SessionLike): boolean {
   return (session.solution_id ?? "") === ELITE_DESIGN_SOLUTION_ID
 }
 
-/** 专业设计工作台的整页路由（同源相对路径，离线部署与换机访问都成立）。 */
-export function eliteDesignStudioPath(sessionId: string): string {
-  return `/elite-design/${encodeURIComponent(sessionId)}`
+/**
+ * 专业设计工作台的整页路由（同源相对路径，离线部署与换机访问都成立）。
+ *
+ * 挂在软件工厂项目下的设计会话用带项目号的地址，和 `/p/:id/chat/:sid` 一致；
+ * 没有项目的（对话自己的任务看板派出来的）走不带项目的那条——`/p/{容器号}` 这个
+ * 壳根本不存在，硬拼出来点进去是死链。两条路由都指向同一个工作台页。
+ */
+export function eliteDesignStudioPath(
+  sessionId: string,
+  projectId?: number | string | null,
+): string {
+  const session = encodeURIComponent(sessionId)
+  if (projectId === undefined || projectId === null || `${projectId}`.trim() === "") {
+    return `/elite-design/${session}`
+  }
+  return `/p/${encodeURIComponent(`${projectId}`)}/elite-design/${session}`
 }

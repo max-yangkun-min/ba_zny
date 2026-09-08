@@ -330,7 +330,7 @@ function FactoryWorkspaceSidebarImpl({
   const openSessionRow = useCallback(
     (projectId: number, session: SidebarSession) => {
       if (isEliteDesignSession(session)) {
-        navigate(eliteDesignStudioPath(session.session_id))
+        navigate(eliteDesignStudioPath(session.session_id, projectId))
         return
       }
       onSelectSession(projectId, session.session_id)

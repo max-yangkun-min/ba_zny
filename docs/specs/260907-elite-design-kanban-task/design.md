@@ -76,7 +76,10 @@
 
 - `isEliteDesignSession`：`solution_id === "elite-design"`。会话链接行本来就带 `solution_id`，
   `GET /api/agent-board/projects/{id}/sessions` 已经返回它，不需要新字段、不动 DB。
-- `eliteDesignStudioPath`：`/elite-design/<sessionId>`，同源相对路径。
+- `eliteDesignStudioPath(sessionId, projectId?)`：挂在软件工厂项目下就给
+  `/p/<projectId>/elite-design/<sessionId>`（和 `/p/:id/chat/:sid` 一致），没有项目的走
+  `/elite-design/<sessionId>`——对话自己的任务看板不是项目，硬拼出 `/p/{容器号}` 点进去是死链。
+  两条路由指向同一个工作台页，都在 `App.tsx` 的外层 Switch 里，先于 `MainApp` 匹配。
 
 侧栏行为：专业设计任务用「专业设计」页签那个魔法棒图标（不是普通会话的对话气泡），点击导航到
 工作台整页而不是普通聊天页；并且**不挂到发起对话下面**——挂上去会被默认收起的「展开看板对话」
@@ -91,7 +94,11 @@
 用户从这里就"掉出"软件工厂了，回不到别的对话。只在这条设计会话确实挂在软件工厂项目上时才显示
 ——对话自己的任务看板不是项目，`/p/{id}` 那个壳不存在，给它挂侧栏点哪都是死链，所以判据是
 "看板 id 能不能在软件工厂项目列表里找到"。侧栏放在工作台本体外面而不是塞进 `.elite-studio-root`
-里：后者的字体和色板是设计侧那一套，塞进去侧栏会跟着变样。
+里：后者的字体和色板是设计侧那一套，塞进去侧栏会跟着变样。侧栏可收起：默认跟着屏宽走
+（≤1440px 收成 rail），用户自己收/展过之后就听他的，不再被屏宽改回去。
+
+CLI 打印的仍是不带项目号的那条：它只拿得到看板号，分不清那是软件工厂项目还是对话自己的任务
+容器，拼错了就是死链；不带项目号的地址在两种情况下都成立，工作台自己会把项目认出来。
 
 CLI 侧对应地要认 solution：任务号是整个看板共用的编号空间，`loadEliteDesignTask` 读到卡片后
 拒绝非 `elite-design` 任务——否则 `show`/`play-*` 会把普通任务会话带进专业设计工作台，

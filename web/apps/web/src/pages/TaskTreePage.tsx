@@ -847,7 +847,7 @@ function TaskTreeInner({
     if (data.kind === "session" && typeof data.sessionId === "string") {
       // 专业设计会话有自己的工作台整页，不走项目聊天页。
       if (data.isEliteDesign === true) {
-        navigate(eliteDesignStudioPath(data.sessionId))
+        navigate(eliteDesignStudioPath(data.sessionId, projectId))
         return
       }
       // 进会话默认展开右侧「任务进度」页签。

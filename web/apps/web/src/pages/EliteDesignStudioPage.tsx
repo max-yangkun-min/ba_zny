@@ -125,7 +125,7 @@ function getDesignStatusCopy(
 // 播放会自演示的原型（演示视角 + 自由游览 + 数据视角）。
 // blade elite-design show <sid> 生成的 iframe 就指向 /elite-design/<sid>。
 export default function EliteDesignStudioPage() {
-  const { sessionId } = useParams<{ sessionId: string }>()
+  const { sessionId, projectId } = useParams<{ sessionId: string; projectId?: string }>()
   const [currentPath, navigate] = useLocation()
   const search = useSearch()
   // 仅取挂载时的初值：面板 iframe 的 src 变化（新播放参数）会换 key 整体重挂，
@@ -325,7 +325,7 @@ export default function EliteDesignStudioPage() {
 
   return (
     <div className="elite-studio-shell">
-      {sessionId && <StudioFactorySidebar sessionId={sessionId} />}
+      {sessionId && <StudioFactorySidebar sessionId={sessionId} projectId={projectId} />}
       <div
         className={`elite-studio-root${rightOpen ? "" : " right-closed"}${chatOpen ? "" : " left-closed"}`}
       >

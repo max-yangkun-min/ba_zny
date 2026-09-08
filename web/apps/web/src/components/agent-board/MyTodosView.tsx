@@ -150,7 +150,7 @@ export function MyTodosView({
                             onClick={() =>
                               navigate(
                                 isEliteDesignSession(task)
-                                  ? eliteDesignStudioPath(task.session_id as string)
+                                  ? eliteDesignStudioPath(task.session_id as string, projectId)
                                   : `/p/${projectId}/chat/${task.session_id}`,
                               )
                             }

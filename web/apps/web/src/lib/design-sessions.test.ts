@@ -14,4 +14,16 @@ describe("专业设计会话判据", () => {
     )
     expect(eliteDesignStudioPath("a/b")).toBe("/elite-design/a%2Fb")
   })
+
+  it("挂在软件工厂项目下时带项目号，和 /p/:id/chat/:sid 一致", () => {
+    expect(eliteDesignStudioPath("sid-1", 86)).toBe("/p/86/elite-design/sid-1")
+    expect(eliteDesignStudioPath("sid-1", "86")).toBe("/p/86/elite-design/sid-1")
+  })
+
+  it("没有项目时不硬拼 /p/ 的壳——那个地址点进去是死链", () => {
+    // 对话自己的任务看板不是软件工厂项目，容器号拼不出 /p/{id} 页面。
+    for (const missing of [undefined, null, "", "  "]) {
+      expect(eliteDesignStudioPath("sid-1", missing)).toBe("/elite-design/sid-1")
+    }
+  })
 })

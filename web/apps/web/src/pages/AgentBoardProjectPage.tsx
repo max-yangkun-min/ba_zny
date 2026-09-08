@@ -660,7 +660,7 @@ function ChatPanel({
       requested.session_type === "agent_board_task" && requested.is_headless === true
     if (!isEliteDesignSession(requested) && !isBackgroundBoardSession) return
     const target = isEliteDesignSession(requested)
-      ? eliteDesignStudioPath(urlSessionId)
+      ? eliteDesignStudioPath(urlSessionId, projectId)
       : `/chat/${encodeURIComponent(urlSessionId)}`
     // 这是从项目地址误进入的后台会话：优先在新标签页打开，项目页仍保留在原窗口。
     // 若浏览器拦截了非用户手势触发的新窗口，则在当前页打开作为可靠兜底。

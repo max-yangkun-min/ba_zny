@@ -26,28 +26,42 @@ import { useLocation } from "wouter"
  * 里那条注释）。这里靠"看板 id 能不能在软件工厂项目列表里找到"来判定，找不到就
  * 什么都不渲染，工作台保持原来的整页形态。
  */
-export function StudioFactorySidebar({ sessionId }: { sessionId: string }) {
+export function StudioFactorySidebar({
+  sessionId,
+  projectId: urlProjectId,
+}: {
+  sessionId: string
+  /** 路由里带的项目号（`/p/:projectId/elite-design/:sessionId`）。没有就回头问一次
+   * 这条会话的任务看板。不管从哪来，都要在软件工厂项目列表里对得上才算数。 */
+  projectId?: string
+}) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
   const isMobile = useMediaQuery("(max-width: 1024px)")
   // 工作台自己还有 400px 的设计对话栏和 300px 的控制栏，窄屏上再摊开侧栏就没有
-  // 舞台了。默认收成 rail，用户想要完整列表时自己展开。
+  // 舞台了，所以默认跟着屏宽走；用户自己收/展过之后就听他的，不再被屏宽改回去。
   const isNarrow = useMediaQuery("(max-width: 1440px)")
-  const [expanded, setExpanded] = useState(false)
+  const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null)
+  const collapsed = manualCollapsed ?? isNarrow
   const [creating, setCreating] = useState(false)
 
   const { data: board } = useQuery({
     queryKey: appDevBoardProjectQueryKey(sessionId),
     queryFn: () => fetchAppDevBoardProject(sessionId),
-    enabled: Boolean(sessionId) && !isMobile,
+    // 路由已经带了项目号就不用再问一遍。
+    enabled: Boolean(sessionId) && !isMobile && !urlProjectId,
   })
+  const candidateProjectId = urlProjectId ? Number(urlProjectId) : board?.id
   const { data: projects } = useQuery({
     queryKey: ["agent-board", "projects"],
     queryFn: fetchFactoryProjects,
-    enabled: Boolean(board),
+    enabled: candidateProjectId !== undefined && Number.isFinite(candidateProjectId),
   })
-  const project = board ? (projects ?? []).find((item) => item.id === board.id) : undefined
+  const project =
+    candidateProjectId === undefined || !Number.isFinite(candidateProjectId)
+      ? undefined
+      : (projects ?? []).find((item) => item.id === candidateProjectId)
   const projectId = project?.id
   const { data: sessions, isPending: sessionsPending } = useQuery({
     queryKey: ["agent-board", "sessions", String(projectId)],
@@ -63,9 +77,9 @@ export function StudioFactorySidebar({ sessionId }: { sessionId: string }) {
       currentSessions={sessions ?? []}
       currentSessionsLoading={sessionsPending}
       activeSessionId={sessionId}
-      collapsed={isNarrow ? !expanded : false}
+      collapsed={collapsed}
       creatingConversation={creating}
-      onToggle={() => setExpanded((value) => !value)}
+      onToggle={() => setManualCollapsed(!collapsed)}
       onCreateConversation={async (targetProjectId) => {
         setCreating(true)
         try {
