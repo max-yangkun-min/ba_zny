@@ -230,7 +230,7 @@ async function fetchProjects(): Promise<SidebarProject[]> {
   return fetchFactoryProjects()
 }
 
-async function fetchProjectSessions(projectId: number): Promise<SidebarSession[]> {
+export async function fetchProjectSessions(projectId: number): Promise<SidebarSession[]> {
   const response = await apiFetchResponse(`${API}/projects/${projectId}/sessions`)
   if (!response.ok) return []
   return response.json()

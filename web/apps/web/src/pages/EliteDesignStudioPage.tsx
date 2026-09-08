@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useLocation, useParams, useSearch } from "wouter"
 import { ChatView, sessionsApi, useChatStore, useSessionStore } from "@/agent"
 import { Chevron } from "@/components/elite-design/studio/components/Chevron"
+import { StudioFactorySidebar } from "@/components/elite-design/StudioFactorySidebar"
 import { loadSpecFromSession } from "@/components/elite-design/studio/data/load-spec"
 import {
   INITIAL_SPEC_POLL_STATE,
@@ -323,108 +324,111 @@ export default function EliteDesignStudioPage() {
   )
 
   return (
-    <div
-      className={`elite-studio-root${rightOpen ? "" : " right-closed"}${chatOpen ? "" : " left-closed"}`}
-    >
-      {/* 左栏：设计对话（可收起，收起后原型铺满） */}
-      <aside className="rail rail-left">
-        {showSessionList && (
-          <EliteDesignSessionList
-            activeSessionId={sessionId}
-            isLoading={eliteSessionsQuery.isLoading}
-            sessions={eliteSessionsQuery.data ?? []}
-            onSelect={switchEliteSession}
-          />
-        )}
-        <div className="elite-chat-head">设计对话</div>
-        {sessionId && <ChatView sessionId={sessionId} />}
-      </aside>
-      {/* 左栏开合拉手 */}
-      <button
-        type="button"
-        className="edge-tab edge-tab-v edge-tab-left"
-        title={chatOpen ? "收起对话" : "展开对话"}
-        onClick={toggleChatOpen}
+    <div className="elite-studio-shell">
+      {sessionId && <StudioFactorySidebar sessionId={sessionId} />}
+      <div
+        className={`elite-studio-root${rightOpen ? "" : " right-closed"}${chatOpen ? "" : " left-closed"}`}
       >
-        <Chevron dir={chatOpen ? "left" : "right"} />
-      </button>
-
-      {/* 中央：原型铺满 */}
-      <main className="stage-col">
-        {statusCopy && (
-          <div className={`elite-design-status elite-design-status-${statusCopy.tone}`}>
-            <span className="elite-design-status-dot" aria-hidden="true" />
-            <div className="elite-design-status-copy">
-              <div className="elite-design-status-title">{statusCopy.title}</div>
-              <div className="elite-design-status-detail">{statusCopy.detail}</div>
-            </div>
-          </div>
-        )}
-        {!spec ? (
-          <div className="elite-empty">
-            <div className="elite-empty-title">原型尚未生成</div>
-            <p className="elite-empty-sub">
-              这个会话还没有产出可播放的原型。等智能体生成产品原型后，这里会自动显示可交互的演示。
-            </p>
-          </div>
-        ) : appMode === "free" ? (
-          <FreeStage spec={spec} />
-        ) : tab === "data" ? (
-          <DataFlowView spec={spec} />
-        ) : (
-          <GuidedStage
-            spec={spec}
-            mode={tab}
-            storyIds={cfg.storyIds}
-            showAssumptions={cfg.showAssumptions}
-            moduleIds={moduleIds}
-            stepMs={SPEED_MS[cfg.speed]}
-            subtitleFs={SUBTITLE_FS[cfg.subtitleSize]}
-            autoPlay={autoPlay}
-            showBottom={bottomOpen}
-            onToggleBottom={() => setProgressOpen(false)}
-            onNextView={() => setTab(tab === "module" ? "story" : tab === "story" ? "data" : "module")}
-          />
-        )}
-        {spec && appMode === "demo" && tab !== "data" && !bottomOpen && (
-          <button
-            type="button"
-            className="edge-tab edge-tab-h edge-tab-bottom-closed"
-            title="展开底部进度条"
-            onClick={() => setProgressOpen(true)}
-          >
-            <Chevron dir="up" />
-          </button>
-        )}
-      </main>
-
-      {spec && (
-        <>
-          {/* 右栏开合拉手 */}
-          <button
-            type="button"
-            className="edge-tab edge-tab-v edge-tab-right"
-            title={rightOpen ? "收起控制台" : "展开控制台"}
-            onClick={toggleRightOpen}
-          >
-            <Chevron dir={rightOpen ? "right" : "left"} />
-          </button>
-          {/* 右栏：控制台 */}
-          <aside className="rail rail-right">
-            <ControlPanel
-              spec={spec}
-              appMode={appMode}
-              setAppMode={setAppMode}
-              tab={tab}
-              setTab={setTab}
-              cfg={cfg}
-              setCfg={setCfg}
-              moduleIds={moduleIds}
-              setModuleIds={setModuleIds}
+        {/* 左栏：设计对话（可收起，收起后原型铺满） */}
+        <aside className="rail rail-left">
+          {showSessionList && (
+            <EliteDesignSessionList
+              activeSessionId={sessionId}
+              isLoading={eliteSessionsQuery.isLoading}
+              sessions={eliteSessionsQuery.data ?? []}
+              onSelect={switchEliteSession}
             />
-          </aside>
-        </>
-      )}
+          )}
+          <div className="elite-chat-head">设计对话</div>
+          {sessionId && <ChatView sessionId={sessionId} />}
+        </aside>
+        {/* 左栏开合拉手 */}
+        <button
+          type="button"
+          className="edge-tab edge-tab-v edge-tab-left"
+          title={chatOpen ? "收起对话" : "展开对话"}
+          onClick={toggleChatOpen}
+        >
+          <Chevron dir={chatOpen ? "left" : "right"} />
+        </button>
+
+        {/* 中央：原型铺满 */}
+        <main className="stage-col">
+          {statusCopy && (
+            <div className={`elite-design-status elite-design-status-${statusCopy.tone}`}>
+              <span className="elite-design-status-dot" aria-hidden="true" />
+              <div className="elite-design-status-copy">
+                <div className="elite-design-status-title">{statusCopy.title}</div>
+                <div className="elite-design-status-detail">{statusCopy.detail}</div>
+              </div>
+            </div>
+          )}
+          {!spec ? (
+            <div className="elite-empty">
+              <div className="elite-empty-title">原型尚未生成</div>
+              <p className="elite-empty-sub">
+                这个会话还没有产出可播放的原型。等智能体生成产品原型后，这里会自动显示可交互的演示。
+              </p>
+            </div>
+          ) : appMode === "free" ? (
+            <FreeStage spec={spec} />
+          ) : tab === "data" ? (
+            <DataFlowView spec={spec} />
+          ) : (
+            <GuidedStage
+              spec={spec}
+              mode={tab}
+              storyIds={cfg.storyIds}
+              showAssumptions={cfg.showAssumptions}
+              moduleIds={moduleIds}
+              stepMs={SPEED_MS[cfg.speed]}
+              subtitleFs={SUBTITLE_FS[cfg.subtitleSize]}
+              autoPlay={autoPlay}
+              showBottom={bottomOpen}
+              onToggleBottom={() => setProgressOpen(false)}
+              onNextView={() => setTab(tab === "module" ? "story" : tab === "story" ? "data" : "module")}
+            />
+          )}
+          {spec && appMode === "demo" && tab !== "data" && !bottomOpen && (
+            <button
+              type="button"
+              className="edge-tab edge-tab-h edge-tab-bottom-closed"
+              title="展开底部进度条"
+              onClick={() => setProgressOpen(true)}
+            >
+              <Chevron dir="up" />
+            </button>
+          )}
+        </main>
+
+        {spec && (
+          <>
+            {/* 右栏开合拉手 */}
+            <button
+              type="button"
+              className="edge-tab edge-tab-v edge-tab-right"
+              title={rightOpen ? "收起控制台" : "展开控制台"}
+              onClick={toggleRightOpen}
+            >
+              <Chevron dir={rightOpen ? "right" : "left"} />
+            </button>
+            {/* 右栏：控制台 */}
+            <aside className="rail rail-right">
+              <ControlPanel
+                spec={spec}
+                appMode={appMode}
+                setAppMode={setAppMode}
+                tab={tab}
+                setTab={setTab}
+                cfg={cfg}
+                setCfg={setCfg}
+                moduleIds={moduleIds}
+                setModuleIds={setModuleIds}
+              />
+            </aside>
+          </>
+        )}
+      </div>
     </div>
   )
 }
