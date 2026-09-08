@@ -51,6 +51,22 @@ func Open(ctx context.Context, opts Options) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if driver == "sqlite" {
+		// database/sql may replace even a single pooled connection. Configure
+		// every physical connection through the driver's initialization params.
+		path, pathErr := filepath.Abs(dsn)
+		if pathErr != nil {
+			return nil, fmt.Errorf("resolve SQLite path: %w", pathErr)
+		}
+		path = filepath.ToSlash(path)
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		params := url.Values{"_pragma": {
+			"busy_timeout=5000", "journal_mode=WAL", "synchronous=NORMAL", "foreign_keys=ON",
+		}}
+		dsn = (&url.URL{Scheme: "file", Path: path, RawQuery: params.Encode()}).String()
+	}
 	database, err := sql.Open(driver, dsn)
 	if err != nil {
 		if driver == "pgx" {
@@ -68,7 +84,7 @@ func Open(ctx context.Context, opts Options) (*sql.DB, error) {
 		database.SetMaxOpenConns(1)
 		var lastLog time.Time
 		for {
-			if err = configureSQLite(ctx, database); err == nil {
+			if err = database.PingContext(ctx); err == nil {
 				break
 			}
 			if !sqliteRetryable(err) {
@@ -126,15 +142,6 @@ func waitRetry(ctx context.Context) bool {
 	case <-time.After(500 * time.Millisecond):
 		return true
 	}
-}
-
-func configureSQLite(ctx context.Context, database *sql.DB) error {
-	for _, pragma := range []string{"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA foreign_keys=ON"} {
-		if _, err := database.ExecContext(ctx, pragma); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func CheckSQLiteSchema(ctx context.Context, database *sql.DB) error {
