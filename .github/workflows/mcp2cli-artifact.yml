@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: blade-hq/mcp2cli
-          ref: b7c8cfdeb692b7ca4715d034ae2789dfa6383e2a
+          ref: d942600e43969ff533453b0b4542dec7056fd2ac
           path: fork
       - uses: astral-sh/setup-uv@v5
         with:

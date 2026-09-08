@@ -18,14 +18,20 @@ mcp2cli 的工具发现保留 canonical `_meta` 和完整工具 wire 信息，�
 
 ## 制品来源
 
-- Fork：https://github.com/blade-hq/mcp2cli ，版本 `3.7.0+blade.1`，完整 SHA 见随包 SOURCE_COMMIT。
-- 构建流水线：https://github.com/blade-hq/blade-agent/actions/runs/34223404117 （构建、fixture、上传成功；更新前旧制品的哈希比对按预期失败，替换后的 PR CI 必须全部通过）。
+- Fork：https://github.com/blade-hq/mcp2cli ，版本 `3.7.0+blade.2`，完整 SHA 见随包 SOURCE_COMMIT。
+- 构建流水线：https://github.com/blade-hq/blade-agent/actions/runs/34227865396 （构建、fixture、上传成功；更新前旧制品的哈希比对按预期失败，替换后的 PR CI 必须全部通过）。
 - 48 KB 纯 Python wheel 含 MIT LICENSE；SHA256SUMS 校验发行字节，CI 重建并比较随源码固定的哈希与来源。
 
 ## 隔离镜像验收
 
-个人 box 的 sandbox v0.0.30 作为已有基础层，独立镜像 `ba2277-mcp-metadata:check` 使用 `docker build --network none --pull=false` 安装本流水线 wheel 与预取的 mcp 2.1.1 wheel。构建与运行阶段分别完成 8 条 fixture 命令，均通过；不修改原基础镜像或运行中服务。回到原基础镜像实测仍为 mcp2cli 3.3.1 / mcp 1.27.1，回滚以镜像引用切回，不改配置。此证据覆盖本次安装层，不冒充整个 sandbox Dockerfile 的全量重建。
+个人 box 的 sandbox v0.0.30 作为已有基础层，先前 `3.7.0+blade.1` 的独立镜像 `ba2277-mcp-metadata:check` 使用 `docker build --network none --pull=false` 安装当时的流水线 wheel 与预取的 mcp 2.1.1 wheel。构建与运行阶段分别完成 8 条 fixture 命令，均通过；不修改原基础镜像或运行中服务。回到原基础镜像实测仍为 mcp2cli 3.3.1 / mcp 1.27.1，回滚以镜像引用切回，不改配置。此证据覆盖本次安装层，不冒充整个 sandbox Dockerfile 的全量重建。
 
 无 properties 或仅 additionalProperties 的 MCP 工具也支持 `--stdin`，App 回调可以统一传入 JSON；fixture 在直接连接与 session 都通过 `--stdin` 传复杂 JSON 调用无声明参数工具。
 
 工具调用 JSON 附加 CLI 权威回执 `mcp2cliCall: {toolName, arguments}`：使用实际 wire 名与已解析参数，并覆盖 server 同名伪造。direct/session 一致，list/read 不附加；#2284 在 runtime 返回后、core normalize 前按可信入口消费原始回执。本 PR 的 Python/Go 提取与持久化 normalization 独立剥离形状有效的回执（即使无 UI），不依赖 Apps 处理器已经接线，保留业务 structuredContent 与其他 metadata。普通 HTTP header 在 SDK factory 内按 Latin-1 编码，合法 obs-text 可用，origin guard 仍在同一 client 上。
+
+## 工具别名漂移跟进
+
+远端新增自然名 foo-bar-2 时，旧 foo_bar→foo-bar-2 映射可能变成指向另一工具。固定客户端升级为 3.7.0+blade.2；调用方通过全局 `--expect-tool-name <wire id>` 声明预期身份，客户端在 direct/session 解析 CLI 别名后、读取 stdin 与 tools/call 前核对。不匹配 exit2，零工具调用；调用方应重新发现，不自动执行另一个工具。省略可选 description 的工具也可调用。
+
+制品由 run 34227865396 构建与 fixture 验证（旧 vendor 比对失败为更新前预期，替换后 PR CI 必须全绿）。box `/tmp/ba2277-alias-check` 在已有验收镜像上离线增量安装，真实变更工具清单，验证 direct/session 错配零 tools/call、正确新别名仅调用原 wire id。不重跑无关的完整部署矩阵。

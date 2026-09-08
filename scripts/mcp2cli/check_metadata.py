@@ -21,6 +21,7 @@ UI = {
 
 
 def serve():
+    calls = Path(sys.argv[sys.argv.index("--server") + 1])
     for line in sys.stdin:
         request = json.loads(line)
         if "id" not in request:
@@ -44,6 +45,8 @@ def serve():
                 ]
             }
         elif method == "tools/call":
+            with calls.open("a") as stream:
+                stream.write(request["params"]["name"] + "\n")
             result = {
                 "content": [{"type": "text", "text": "ok"}],
                 "_meta": {"ui": UI},
@@ -93,9 +96,12 @@ def check():
     with tempfile.TemporaryDirectory(prefix="mcp-metadata-") as home:
         env = dict(os.environ, MCP2CLI_CACHE_DIR=home)
         cli = [sys.executable, "-m", "mcp2cli"]
-        server = shlex.join([sys.executable, str(Path(__file__).resolve()), "--server"])
+        calls = Path(home) / "calls"
+        server = shlex.join(
+            [sys.executable, str(Path(__file__).resolve()), "--server", str(calls)]
+        )
 
-        def run(*args, stdin=None):
+        def run(*args, stdin=None, expected=0):
             proc = subprocess.run(
                 [*cli, *args],
                 env=env,
@@ -104,13 +110,35 @@ def check():
                 timeout=30,
                 input=stdin,
             )
-            if proc.returncode:
+            if proc.returncode != expected:
                 raise RuntimeError(proc.stderr)
             return proc.stdout
 
         def verify(prefix):
+            before = calls.read_text() if calls.exists() else ""
+            run(
+                *prefix,
+                "--expect-tool-name",
+                "other",
+                "card-tool",
+                "--stdin",
+                stdin="{}",
+                expected=2,
+            )
+            assert (calls.read_text() if calls.exists() else "") == before, (
+                "unexpected tools/call"
+            )
+
             called = json.loads(
-                run(*prefix, "--json", "card-tool", "--stdin", stdin=json.dumps(INPUT))
+                run(
+                    *prefix,
+                    "--expect-tool-name",
+                    "card_tool",
+                    "--json",
+                    "card-tool",
+                    "--stdin",
+                    stdin=json.dumps(INPUT),
+                )
             )
             assert meta(called)["ui"] == UI, called
             assert called["mcp2cliCall"] == {

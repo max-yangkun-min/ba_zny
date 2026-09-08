@@ -314,7 +314,7 @@ RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=lock
 # Self-built, verified wheel: no source checkout or PyPI fallback.
 COPY docker/sandbox-images/default/mcp2cli/ /tmp/mcp2cli/
 RUN cd /tmp/mcp2cli && sha256sum -c SHA256SUMS \
-    && pip install --no-index --no-deps mcp2cli-3.7.0+blade.1-py3-none-any.whl \
+    && pip install --no-index --no-deps mcp2cli-3.7.0+blade.2-py3-none-any.whl \
     && rm -rf /tmp/mcp2cli
 
 # ---- 清理 apt 缓存 ------------------------------------------------------
