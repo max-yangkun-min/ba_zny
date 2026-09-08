@@ -32,6 +32,7 @@ from blade_agent.host.service_endpoints import (
     service_url,
 )
 from fastapi import HTTPException, Request, status
+from starlette.requests import HTTPConnection
 
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
 from .auth import AuthenticatedUser, User, UserDB, claims_to_dict, platform_admin_claim
@@ -467,10 +468,32 @@ def resolve_session_secret(config: AuthConfig) -> str:
     return config.oauth.client_secret
 
 
+def _connection_without_bearer(request: Request) -> Request:
+    """去掉 ``Authorization`` 头之后的同源连接视图。
+
+    SDK 的 ``_extract_token`` 读到 Bearer 就直接返回、不再看 cookie，也没留开关，
+    只能在进 SDK 之前把这个头摘掉。``scope["state"]`` 仍与原连接共用同一个 dict，
+    SDK 写回的鉴权结果照样落在原请求上。
+    """
+    headers = request.scope.get("headers") or []
+    kept = [
+        (name, value) for name, value in headers if name.lower() != b"authorization"
+    ]
+    if len(kept) == len(headers):
+        return request
+    request.scope.setdefault("state", {})
+    scope = dict(request.scope)
+    scope["headers"] = kept
+    # HTTPConnection 同时覆盖 http 和 websocket 两种 scope；SDK 只用到 headers /
+    # query_params / cookies / state，这几样它都有。
+    return HTTPConnection(scope)  # type: ignore[return-value]
+
+
 async def authenticate_request(
     request: Request,
     *,
     allow_query_token: bool = False,
+    ignore_bearer_header: bool = False,
 ) -> AuthenticatedUser:
     """Query-token / header / cookie 统一的请求级身份解析。
 
@@ -479,12 +502,17 @@ async def authenticate_request(
     ``authenticate_request``：拿到失效 cookie 时自动回 ``Set-Cookie; Max-Age=0``
     清掉，行为与 ``/me`` 一致。
 
+    ``ignore_bearer_header=True`` 让本次解析完全不看 ``Authorization``。给应用代理
+    路由用：那些 host 上的 ``Authorization`` 属于上游应用自己的鉴权，平台只认自己
+    种在该子域上的 cookie。
+
     若 :class:`api_key_middleware.ApiKeyAuthMiddleware` 已识别 Bearer 并注入
     ``request.state.api_key_user``，则直接构造 ``AuthenticatedUser`` 返回，
     跳过 SDK 解析（API key 优先于 cookie，符合 spec 需求 5.3）。
     """
     api_key_user: User | None = getattr(request.state, "api_key_user", None)
-    if api_key_user is not None:
+    # api key 同样来自 Authorization 头，ignore_bearer_header 一并盖住它。
+    if api_key_user is not None and not ignore_bearer_header:
         require_http_user_capacity(request, api_key_user.id)
         api_key_token = getattr(request.state, "api_key_token", "")
         api_key_claims = getattr(request.state, "api_key_claims", None)
@@ -505,6 +533,9 @@ async def authenticate_request(
             claims=api_key_claims if isinstance(api_key_claims, dict) else {"sub": api_key_user.id, "email": None},
             via_api_key=True,
         )
+
+    if ignore_bearer_header:
+        request = _connection_without_bearer(request)
 
     auth = get_auth()
     # 访问 lazy props 一次，确保内部 _verifier / _oidc 已构造（测试里会 monkeypatch）
