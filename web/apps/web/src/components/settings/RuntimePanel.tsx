@@ -1302,8 +1302,12 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = de
   const platform = platformForOs(os, arch)
   const binaryName = os === "Windows" ? "blade.exe" : "blade"
   const downloadUrl = `${serverOrigin}/api/daemon/download/${platform}`
+  // Windows 不允许写正在运行的 exe：重装时直接覆盖会报「文件被另一个程序占用」。
+  // 先下到 .new，把正在跑的那个改名挪到 .old（改名允许，进程照跑），再把 .new 移到位。
+  // 服务端的一键安装脚本（routes/daemon.py 的 install_script）和 blade 自升级的
+  // upgrade_windows.go swapBinary() 是同一套动作，三处要一起改。
   const downloadCmd = os === "Windows"
-    ? `$dir = Join-Path $HOME '.local\\bin'; New-Item -ItemType Directory -Force $dir | Out-Null; $tmp = Join-Path $dir '${binaryName}.tmp'; Invoke-WebRequest -Uri '${downloadUrl}' -OutFile $tmp; Move-Item -Force $tmp (Join-Path $dir '${binaryName}'); $userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($userPath -split ';') -contains $dir)) { [Environment]::SetEnvironmentVariable('Path', (($dir, $userPath) -join ';'), 'User') }; $env:Path = \"$dir;$env:Path\"`
+    ? `$dir = Join-Path $HOME '.local\\bin'; New-Item -ItemType Directory -Force $dir | Out-Null; $target = Join-Path $dir '${binaryName}'; Remove-Item \"$target.old\" -Force -ErrorAction SilentlyContinue; Invoke-WebRequest -Uri '${downloadUrl}' -OutFile \"$target.new\"; if (Test-Path $target) { Move-Item $target \"$target.old\" -Force -ErrorAction Stop }; Move-Item \"$target.new\" $target -Force; $userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($userPath -split ';') -contains $dir)) { [Environment]::SetEnvironmentVariable('Path', (($dir, $userPath) -join ';'), 'User') }; $env:Path = \"$dir;$env:Path\"`
     : `mkdir -p "$HOME/.local/bin" && curl -L ${downloadUrl} -o "$HOME/.local/bin/${binaryName}.tmp" && chmod +x "$HOME/.local/bin/${binaryName}.tmp" && mv -f "$HOME/.local/bin/${binaryName}.tmp" "$HOME/.local/bin/${binaryName}"`
   const runCmd = os === "Windows"
     ? `blade.exe daemon connect --backend ${serverOrigin} --key ${key} -d`
@@ -1463,7 +1467,7 @@ function InstallCommandTabs({
             {os === "macOS"
               ? "下载后放进 PATH 并加可执行权限；macOS 首次运行会拦截，需要执行 xattr -d com.apple.quarantine <文件>。"
               : os === "Windows"
-                ? "下载后放进 PATH 即可；首次运行 SmartScreen 可能拦截，选择「仍要运行」。"
+                ? "下载后放进 PATH 即可；首次运行 SmartScreen 可能拦截，选择「仍要运行」。已经装过并且正在运行时，覆盖会提示文件被占用——先在上面的电脑列表里停止它，或改用一键安装（会自动替换）。"
                 : "下载后放进 PATH 并执行 chmod +x。"}
           </div>
           {/* 光下载下来还不算装好，最后这条才是让它连上后端的那一步。
