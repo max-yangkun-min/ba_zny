@@ -48,6 +48,7 @@ import {
 import type { ComponentType, ReactNode } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { PollingBackoff } from "@blade-hq/agent-client"
 import {
   appDevBoardProjectQueryKey,
   fetchAppDevBoardProject,
@@ -71,7 +72,7 @@ const EMPTY_TURNS: never[] = []
 const APP_MIRROR_RUNNING_POLL_MS = 3000
 const APP_MIRROR_RUNNING_POLL_GRACE_TICKS = 5
 export function appMirrorRunningPollInterval(
-  state: { data?: boolean; dataUpdateCount: number },
+  state: { data?: boolean; dataUpdateCount: number; errorUpdateCount?: number },
   isStreaming: boolean,
   graceBaseline: number,
 ): number | false {
@@ -89,7 +90,7 @@ export function appMirrorRunningPollInterval(
   // 成功，探测器永远追不上，标签页要等用户手动刷新页面才会出现（Codex review
   // 指出，历史加载会立刻查到 running:true，跟实时视图不一致，违反"流式与
   // 历史必须产生相同结果"这条约束）。
-  const ticksSinceStreamingEnded = state.dataUpdateCount - graceBaseline
+  const ticksSinceStreamingEnded = state.dataUpdateCount + (state.errorUpdateCount ?? 0) - graceBaseline
   return isStreaming || ticksSinceStreamingEnded < APP_MIRROR_RUNNING_POLL_GRACE_TICKS
     ? APP_MIRROR_RUNNING_POLL_MS
     : false
@@ -556,14 +557,19 @@ export function RightPanel({
   useEffect(() => {
     appMirrorRunningGraceBaselineRef.current = 0
   }, [activeSessionId])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 每个会话有独立的退避状态。
+  const appMirrorBackoff = useMemo(() => new PollingBackoff(APP_MIRROR_RUNNING_POLL_MS), [activeSessionId])
   const appMirrorRunningRefetchInterval = useCallback(
-    (query: { state: { data?: boolean; dataUpdateCount: number } }): number | false =>
-      appMirrorRunningPollInterval(
+    (query: { state: { data?: boolean; dataUpdateCount: number; errorUpdateCount?: number } }): number | false => {
+      const interval = appMirrorRunningPollInterval(
         query.state,
         isStreaming,
         appMirrorRunningGraceBaselineRef.current,
-      ),
-    [isStreaming],
+      )
+      const wait = appMirrorBackoff.waitMs()
+      return interval === false || wait === false ? false : Math.max(interval, wait)
+    },
+    [isStreaming, appMirrorBackoff],
   )
 
   // 「电脑镜像」是否真有目标在跑：探测 /app-mirror/health 的 running 字段。
@@ -585,19 +591,27 @@ export function RightPanel({
   const queryClient = useQueryClient()
   const { data: appMirrorRunning = false, refetch: refetchAppMirrorRunning } = useQuery({
     queryKey: appMirrorRunningQueryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       try {
         const resp = await apiFetch<{ data?: { running?: boolean } }>(
           `/api/sessions/${activeSessionId}/app-mirror/health`,
-          { method: "GET" },
+          { method: "GET", signal },
         )
+        appMirrorBackoff.reset()
         return resp.data?.running === true
-      } catch {
-        return false
+      } catch (error) {
+        if (!signal.aborted) appMirrorBackoff.failed(error)
+        throw error
       }
     },
     enabled: Boolean(activeSessionId),
     staleTime: 0,
+    retry: false,
+    // A new panel policy may retry an exhausted cached probe once. Existing
+    // policies still honor Retry-After and terminal failures.
+    retryOnMount: appMirrorBackoff.waitMs() === 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     refetchInterval: appMirrorRunningRefetchInterval,
     // 用户很自然地会在 agent 跑多步操作时切去做别的事——react-query 默认只在
     // 浏览器标签页处于前台时才触发 refetchInterval，切走的这段时间轮询会被
@@ -620,14 +634,15 @@ export function RightPanel({
   const wasStreamingRef = useRef(isStreaming)
   useEffect(() => {
     if (isStreaming && !wasStreamingRef.current) {
-      refetchAppMirrorRunning()
+      if (appMirrorBackoff.waitMs() === 0) refetchAppMirrorRunning()
     } else if (!isStreaming && wasStreamingRef.current) {
+      const state = queryClient.getQueryState(appMirrorRunningQueryKey)
       appMirrorRunningGraceBaselineRef.current =
-        queryClient.getQueryState(appMirrorRunningQueryKey)?.dataUpdateCount ?? 0
-      refetchAppMirrorRunning()
+        (state?.dataUpdateCount ?? 0) + (state?.errorUpdateCount ?? 0)
+      if (appMirrorBackoff.waitMs() === 0) refetchAppMirrorRunning()
     }
     wasStreamingRef.current = isStreaming
-  }, [isStreaming, refetchAppMirrorRunning, queryClient, appMirrorRunningQueryKey])
+  }, [isStreaming, refetchAppMirrorRunning, queryClient, appMirrorRunningQueryKey, appMirrorBackoff])
 
   // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useChatStore(

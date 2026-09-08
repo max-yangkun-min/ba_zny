@@ -10,6 +10,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "@/agent/schemas/projection"
+import { BladeApiError } from "@blade-hq/agent-client"
 import { registerAppMirrorPopup } from "@/components/app-mirror/popup-registry"
 
 // 这个 jsdom 版本给的 localStorage 只有壳、没有可用方法，ui-store 在模块顶层就要读它/
@@ -526,5 +527,123 @@ describe("appMirrorRunningPollInterval（轮询决策纯函数）", () => {
     expect(appMirrorRunningPollInterval({ data: false, dataUpdateCount: 25 }, false, 20)).toBe(
       false,
     )
+  })
+})
+
+describe("电脑镜像探测的过载退避", () => {
+  it.each([401, 403])("HTTP %s 后停止自动轮询，流式边沿也不能重启", async (status) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const sessionId = `poll-auth-${status}`
+      seedSession(sessionId)
+      useChatStore.setState({ isStreaming: { [sessionId]: true } })
+      let calls = 0
+      vi.mocked(apiFetch).mockImplementation(async (path) => {
+        if (path.includes("/app-mirror/health")) calls++
+        throw new BladeApiError(new Response(null, { status }))
+      })
+      await renderPanel()
+      expect(calls).toBe(1)
+      await act(async () => {
+        useChatStore.setState({ isStreaming: { [sessionId]: false } })
+      })
+      await act(async () => {
+        useChatStore.setState({ isStreaming: { [sessionId]: true } })
+        await vi.advanceTimersByTimeAsync(120_000)
+      })
+      expect(calls).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("429 等到 Retry-After 后再查，成功后恢复 3 秒间隔", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const sessionId = "poll-retry-after"
+      seedSession(sessionId)
+      useChatStore.setState({ isStreaming: { [sessionId]: true } })
+      let calls = 0
+      vi.mocked(apiFetch).mockImplementation(async (path) => {
+        if (!path.includes("/app-mirror/health")) throw new Error("unrelated probe")
+        calls++
+        if (calls === 1) {
+          throw new BladeApiError(new Response(null, {
+            status: 429,
+            headers: { "Retry-After": "12" },
+          }))
+        }
+        return { data: { running: false } }
+      })
+      await renderPanel()
+      await act(async () => {
+        useChatStore.setState({ isStreaming: { [sessionId]: false } })
+      })
+      await act(async () => {
+        useChatStore.setState({ isStreaming: { [sessionId]: true } })
+      })
+      await act(async () => { await vi.advanceTimersByTimeAsync(11_000) })
+      expect(calls).toBe(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+      expect(calls).toBe(2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(calls).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("失败耗尽宽限后重新挂载可重试仍保留在 QueryClient 中的错误探测", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const sessionId = "poll-remount-recovery"
+      seedSession(sessionId)
+      let calls = 0
+      let recovered = false
+      vi.mocked(apiFetch).mockImplementation(async (path) => {
+        if (!path.includes("/app-mirror/health")) throw new Error("unrelated probe")
+        calls++
+        if (!recovered) throw new BladeApiError(new Response(null, { status: 503 }))
+        return { data: { running: true } }
+      })
+      await renderPanel()
+      await act(async () => { await vi.advanceTimersByTimeAsync(240_000) })
+      expect(calls).toBe(5)
+      const key = ["app-mirror-running", sessionId]
+      const cached = queryClient.getQueryCache().find({ queryKey: key })
+      expect(cached?.state.data).toBeUndefined()
+      expect(cached?.state.errorUpdateCount).toBe(5)
+      await act(async () => { root.render(null) })
+      expect(queryClient.getQueryCache().find({ queryKey: key })).toBe(cached)
+      recovered = true
+      await renderPanel()
+      expect(calls).toBe(6)
+      expect(appMirrorTabButton()).toBeTruthy()
+      expect(queryClient.getQueryData(key)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("切会话和卸载会取消正在执行的探测", async () => {
+    const signals: AbortSignal[] = []
+    vi.mocked(apiFetch).mockImplementation(async (path, init) => {
+      if (!path.includes("/app-mirror/health")) throw new Error("unrelated probe")
+      const signal = init?.signal as AbortSignal
+      signals.push(signal)
+      return await new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
+      })
+    })
+    seedSession("poll-cancel-a")
+    await renderPanel()
+    expect(signals).toHaveLength(1)
+    await act(async () => { seedSession("poll-cancel-b") })
+    await settle()
+    expect(signals).toHaveLength(2)
+    expect(signals[0].aborted).toBe(true)
+    expect(signals[1].aborted).toBe(false)
+    await act(async () => { root.render(null) })
+    expect(signals[1].aborted).toBe(true)
   })
 })

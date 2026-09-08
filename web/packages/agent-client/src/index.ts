@@ -2,6 +2,7 @@
 export { BladeClient } from "./blade-client"
 export type { BladeClientOptions, UploadProgress } from "./blade-client"
 export { BladeApiError } from "./rest"
+export { PollingBackoff } from "./polling-backoff"
 export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"
 export {
   EMPTY_PLATFORM_ENDPOINTS,
