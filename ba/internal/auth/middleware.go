@@ -42,16 +42,7 @@ func RequireAuthenticated(client *Client, next http.Handler) http.Handler {
 			var upstreamErr *UpstreamError
 			if errors.As(err, &upstreamErr) {
 				status = upstreamErr.Status
-				for key, values := range upstreamErr.Header {
-					switch http.CanonicalHeaderKey(key) {
-					case "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods":
-						w.Header().Set(key, strings.Join(values, ", "))
-					case "Set-Cookie", "Vary":
-						for _, value := range values {
-							w.Header().Add(key, value)
-						}
-					}
-				}
+				CopyErrorHeaders(w, upstreamErr.Header, true)
 			}
 			message := http.StatusText(status)
 			if upstreamErr != nil && upstreamErr.Detail != "" {
@@ -94,16 +85,7 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 			var upstreamErr *UpstreamError
 			if errors.As(err, &upstreamErr) {
 				status = upstreamErr.Status
-				for key, values := range upstreamErr.Header {
-					switch http.CanonicalHeaderKey(key) {
-					case "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods":
-						w.Header().Set(key, strings.Join(values, ", "))
-					case "Set-Cookie", "Vary":
-						for _, value := range values {
-							w.Header().Add(key, value)
-						}
-					}
-				}
+				CopyErrorHeaders(w, upstreamErr.Header, true)
 			}
 			message := http.StatusText(status)
 			if upstreamErr != nil && upstreamErr.Detail != "" {
@@ -211,4 +193,38 @@ func ApplyCORS(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Add("Vary", "Origin")
 	}
+}
+
+// CopyErrorHeaders preserves the authentication bridge error contract without
+// forwarding unrelated upstream headers. Collection handlers that already own
+// CORS pass false, retaining their existing origin policy.
+func CopyErrorHeaders(w http.ResponseWriter, headers http.Header, includeCORS bool) {
+	for key, values := range headers {
+		switch http.CanonicalHeaderKey(key) {
+		case "Set-Cookie", "Vary":
+			for _, value := range values {
+				w.Header().Add(key, value)
+			}
+		case "Retry-After":
+			w.Header().Set(key, headers.Get(key))
+			exposeRetryAfter(w.Header())
+		case "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods":
+			if includeCORS {
+				w.Header().Set(key, strings.Join(values, ", "))
+			}
+		}
+	}
+}
+
+func exposeRetryAfter(headers http.Header) {
+	exposed := strings.Join(headers.Values("Access-Control-Expose-Headers"), ", ")
+	for _, name := range strings.Split(exposed, ",") {
+		if strings.EqualFold(strings.TrimSpace(name), "Retry-After") {
+			return
+		}
+	}
+	if exposed != "" {
+		exposed += ", "
+	}
+	headers.Set("Access-Control-Expose-Headers", exposed+"Retry-After")
 }

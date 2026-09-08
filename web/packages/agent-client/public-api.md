@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 178 个公开声明。
+共 180 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -162,6 +162,20 @@ export type AsrAudioPayload =
 ```ts
 cli: AppCliDefinition | undefined
 getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
+```
+
+## `AuthBusyReconnect` (class)
+
+```ts
+cancel: () => void
+pending: boolean
+schedule: (error: unknown, reconnect: () => void) => boolean
+```
+
+## `authBusyRetryDelayMs` (function)
+
+```ts
+authBusyRetryDelayMs: (error: unknown) => number | null
 ```
 
 ## `AuthResource` (class)

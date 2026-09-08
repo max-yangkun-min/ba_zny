@@ -1,0 +1,59 @@
+package server
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
+)
+
+func TestAllAuthExitsPreserveOverloadAndCookieContract(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "120")
+				w.Header().Add("Set-Cookie", "session=; Max-Age=0")
+				w.Header().Set("X-Unrelated", "must-not-forward")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"detail":"auth upstream unavailable"}`))
+			}))
+			defer upstream.Close()
+			client, err := auth.NewClient(upstream.URL, upstream.Client(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			database := sessionHandlerDB(t)
+			never := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatal("business handler ran after authentication rejection")
+			})
+			for name, tc := range map[string]struct {
+				handler http.Handler
+				path    string
+			}{
+				"collection middleware":  {auth.RequireAuthenticated(client, never), "/api/test"},
+				"session middleware":     {auth.RequireReadableSession(client, database, never), "/api/sessions/owned/messages"},
+				"query token middleware": {auth.RequireReadableSessionWithQueryToken(client, database, never), "/api/sessions/owned/messages?token=fixture"},
+				"session list":           {NewSessionHandler(database, client), "/api/sessions"},
+				"session detail":         {NewSessionHandler(database, client), "/api/sessions/owned"},
+				"search":                 {NewSearchHandler(nil, client, ""), "/api/search?q=fixture"},
+			} {
+				t.Run(name, func(t *testing.T) {
+					response := httptest.NewRecorder()
+					response.Header().Set("Access-Control-Expose-Headers", "X-Trace")
+					tc.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.path, nil))
+					if response.Code != status || response.Header().Get("Retry-After") != "120" ||
+						response.Header().Get("Set-Cookie") != "session=; Max-Age=0" ||
+						response.Header().Get("Access-Control-Expose-Headers") != "X-Trace, Retry-After" ||
+						response.Header().Get("X-Unrelated") != "" ||
+						!strings.Contains(response.Body.String(), `"detail":"auth upstream unavailable"`) {
+						t.Fatalf("lost auth response: status=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+					}
+				})
+			}
+		})
+	}
+}

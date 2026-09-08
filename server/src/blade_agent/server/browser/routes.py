@@ -29,6 +29,7 @@ from fastapi import (
 from pydantic import BaseModel, Field
 
 from blade_agent.server.api_key_middleware import resolve_api_key_user
+from blade_agent.server.auth_setup import AuthRefreshBusy
 from blade_agent.server.deps import (
     get_api_key_last_used_buffer,
     get_api_key_store,
@@ -111,9 +112,15 @@ async def browser_ws(websocket: WebSocket) -> None:
             websocket, code=_WS_POLICY_VIOLATION, reason="invalid api key"
         )
         return
-    resolved = await resolve_api_key_user(
-        token, store=get_api_key_store(), user_db=get_user_db()
-    )
+    try:
+        resolved = await resolve_api_key_user(
+            token, store=get_api_key_store(), user_db=get_user_db()
+        )
+    except AuthRefreshBusy as exc:
+        await _close_websocket_safely(
+            websocket, code=exc.websocket_close_code, reason=str(exc.detail)
+        )
+        return
     if resolved is None:
         await _close_websocket_safely(
             websocket, code=_WS_POLICY_VIOLATION, reason="invalid api key"

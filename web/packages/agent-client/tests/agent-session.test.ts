@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 import type { TurnProjection } from "../src/schemas/projection"
 import type { ReplaySpeed, ReplayState } from "../src/schemas/session"
@@ -1729,6 +1729,37 @@ describe("AgentSession + SessionHub", () => {
 
     expect(session.getState().isStreaming).toBe(true)
     expect(session.getState().status).toBe("running")
+  })
+})
+
+describe("SessionHub auth busy reconnect", () => {
+  afterEach(() => vi.useRealTimers())
+
+  it("按 retry_after 手动重连，并在最后会话 dispose 时取消旧 timer", async () => {
+    const socket = new FakeSocket()
+    const connect = vi.spyOn(socket, "connect")
+    const hub = new SessionHub(makeClient(socket))
+    await hub.connect("busy-session")
+    expect(connect).toHaveBeenCalledTimes(1)
+    vi.useFakeTimers()
+
+    socket.connected = false
+    socket.fire("connect_error", Object.assign(new Error("busy"), {
+      data: { code: "auth_busy", status: 429, retry_after: 1 },
+    }))
+    expect(hub.getConnection()).toBe("disconnected")
+    vi.advanceTimersByTime(999)
+    expect(connect).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    expect(connect).toHaveBeenCalledTimes(2)
+
+    socket.connected = false
+    socket.fire("connect_error", Object.assign(new Error("busy"), {
+      data: { code: "auth_busy", status: 429, retry_after: 1 },
+    }))
+    hub.disposeAll()
+    vi.runAllTimers()
+    expect(connect).toHaveBeenCalledTimes(2)
   })
 })
 

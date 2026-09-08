@@ -32,7 +32,7 @@ from blade_agent.server.asr.settings import AsrSettingsStore
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
-from blade_agent.server.auth_setup import extract_socket_token, get_auth, verify_and_provision_cached
+from blade_agent.server.auth_setup import AuthRefreshBusy, extract_socket_token, get_auth, verify_and_provision_cached
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import (
     SocketBridge,
@@ -694,6 +694,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             # 本地自助 key 被吊销则拒；blade-oauth 身份 PAT 不在库 → 放行。
             try:
                 auth_user, claims = await verify_and_provision_cached(token)
+            except AuthRefreshBusy as exc:
+                raise exc.socketio_error() from exc
             except Exception:
                 log.info("socketio connect rejected: v3 pat auth failed", exc_info=True)
                 return False
@@ -713,6 +715,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         else:
             try:
                 auth_user, claims = await verify_and_provision_cached(token)
+            except AuthRefreshBusy as exc:
+                raise exc.socketio_error() from exc
             except Exception:
                 # 过期/失效 token、JWKS 拉取失败、provisioner 抛错等都是"未认证"的
                 # 等价场景，不应抛到 socket 框架外产生噪声日志

@@ -1,5 +1,6 @@
 import type { BladeClient } from "../blade-client"
 import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
+import { AuthBusyReconnect } from "../shared/auth-busy"
 import { acknowledgeTurnEvents, type RawEvent } from "../shared/projection"
 import { AgentSession, type SessionRuntime } from "./agent-session"
 import type { ConnectionStatus } from "./state"
@@ -58,6 +59,7 @@ export class SessionHub {
   private readonly connectionListeners = new Set<(status: ConnectionStatus) => void>()
   private bound = false
   private hasConnected = false
+  private readonly authBusyReconnect = new AuthBusyReconnect()
 
   constructor(client: BladeClient) {
     this.client = client
@@ -134,6 +136,7 @@ export class SessionHub {
     // 登录态可能早于首个 AgentSession 初始化；必须先绑定连接监听，
     // 否则 connect 事件会在 hub 尚未监听时丢失，状态永久停在 connecting。
     this.ensureBound()
+    this.authBusyReconnect.cancel()
     const socket = this.client.socket()
     socket.disconnect()
     this.setConnection("connecting")
@@ -142,12 +145,14 @@ export class SessionHub {
 
   /** 断开连接（不清理 session 实例）。 */
   disconnect(): void {
+    this.authBusyReconnect.cancel()
     this.client.socket().disconnect()
     this.setConnection("disconnected")
   }
 
   /** 清理当前身份下缓存的全部会话，避免切换登录身份后复用旧快照。 */
   disposeAll(): void {
+    this.authBusyReconnect.cancel()
     this.bootstrapPending.clear()
     for (const session of [...this.sessions.values()]) {
       // 换身份后旧会话一律作废，不看还有几方持有
@@ -161,6 +166,7 @@ export class SessionHub {
    * turn:* / chat:* 事件都会静默丢弃。
    */
   _handleSocketReplaced(): void {
+    this.authBusyReconnect.cancel()
     this.bound = false
     this.setConnection("disconnected")
     if (this.sessions.size === 0) return
@@ -226,6 +232,9 @@ export class SessionHub {
     if (this.sessions.get(session.sessionId) === session) {
       this.sessions.delete(session.sessionId)
     }
+    if (this.sessions.size === 0) {
+      this.authBusyReconnect.cancel()
+    }
     // biome-ignore lint/suspicious/noExplicitAny: session:unsubscribe 是后端自定义事件
     ;(this.client.socket() as any).emit("session:unsubscribe", { session_id: session.sessionId })
     return true
@@ -235,11 +244,14 @@ export class SessionHub {
   private forceRelease(session: AgentSession): void {
     this.holdCounts.delete(session.sessionId)
     session.dispose()
+    if (this.sessions.size === 0) {
+      this.authBusyReconnect.cancel()
+    }
   }
 
   private ensureConnected(): void {
     const socket = this.client.socket()
-    if (socket.connected || socket.active) return
+    if (socket.connected || socket.active || this.authBusyReconnect.pending) return
     this.setConnection("connecting")
     socket.connect()
   }
@@ -276,6 +288,7 @@ export class SessionHub {
     const socket = this.client.socket() as any
 
     socket.on("connect", () => {
+      this.authBusyReconnect.cancel()
       const isReconnect = this.hasConnected
       this.hasConnected = true
       this.setConnection("connected")
@@ -285,8 +298,24 @@ export class SessionHub {
         }
       }
     })
-    socket.on("connect_error", () => this.setConnection("disconnected"))
-    socket.on("disconnect", () => this.setConnection("disconnected"))
+    socket.on("connect_error", (error: unknown) => {
+      this.setConnection("disconnected")
+      if (this.sessions.size === 0) {
+        this.authBusyReconnect.cancel()
+        return
+      }
+      if (this.authBusyReconnect.schedule(error, () => {
+        const current = this.client.socket()
+        if (current !== socket || current.connected || current.active) return
+        this.setConnection("connecting")
+        current.connect()
+      })) return
+      this.authBusyReconnect.cancel()
+    })
+    socket.on("disconnect", () => {
+      this.authBusyReconnect.cancel()
+      this.setConnection("disconnected")
+    })
     socket.io.on("reconnect_attempt", () => this.setConnection("reconnecting"))
 
     socket.on("turn:start", (data: TurnProjection & { session_id?: string }) => {

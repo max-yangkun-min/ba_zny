@@ -12,7 +12,7 @@ import { DEFAULT_BA_URL, EXTENSION_AUTH_CLIENT_ID, FEATURE_FLAGS } from "./confi
 import { TokenProvider, createExtensionBaClient } from "./ba-client.js";
 import { sleep, parseFrameRef, isControllableUrl, isWaitingForFinalUrl } from "./src/bg/util.js";
 import { debuggerAttached, attachDebugger, detachDebugger, cdp } from "./src/bg/cdp.js";
-import { getConfig, apiUrl, authExpiresAt, normalizeAuthPayload, normServerUrl, saveAuth, launchWebAuthFlow } from "./src/bg/auth.js";
+import { AuthRefreshCoordinator, getConfig, apiUrl, authExpiresAt, authRefreshFailure, authRefreshSupersededError, normalizeAuthPayload, normServerUrl, saveAuth, launchWebAuthFlow } from "./src/bg/auth.js";
 import { pendingBindAcks, bindAckKey, waitForServerBinding, resolveServerBinding, rejectPendingBindAcks, rejectPendingBindAcksForTab } from "./src/bg/connection.js";
 import { showIndicators, hideIndicators, showStaticIndicator, updateCursor, setCursorDragging, setAgentIntent, clearAgentIntent, hideControlLayer, showControlLayer, hideForToolUse, showAfterToolUse } from "./src/bg/indicators.js";
 import { getViewportMetrics, hitTestPoint, validateCoordinateClickTarget } from "./src/bg/geometry.js";
@@ -151,6 +151,7 @@ chrome.tabs.onCreated.addListener((tab) => {
 // ===== 配置与本地状态 =====
 
 async function loginWithBA() {
+  authRefreshCoordinator.invalidate();
   const config = await getConfig();
   const redirectUri = chrome.identity.getRedirectURL("ba");
   const state = crypto.randomUUID();
@@ -184,29 +185,51 @@ async function loginWithBA() {
   return auth;
 }
 
+const authRefreshCoordinator = new AuthRefreshCoordinator();
+
 async function refreshAuth(force = false) {
   const { serverUrl, auth } = await getConfig();
   if (!auth?.refreshToken) return null;
   const shouldRefresh = force || !auth.expiresAt || auth.expiresAt - Date.now() < 5 * 60 * 1000;
   if (!shouldRefresh) return auth;
-  const response = await fetch(apiUrl(serverUrl, "/api/auth/extension/refresh"), {
-    method: "POST",
-    headers: { Authorization: `Bearer ${auth.refreshToken}` },
-  });
-  if (!response.ok) {
-    await chrome.storage.local.remove(["apiKey", "auth"]);
+  const key = `${normServerUrl(serverUrl)}\u0000${auth.refreshToken}`;
+  return authRefreshCoordinator.run(key, async ({ signal, isCurrent }) => {
+    const response = await fetch(apiUrl(serverUrl, "/api/auth/extension/refresh"), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${auth.refreshToken}` },
+      signal,
+    });
+    const assertCurrentAuth = async () => {
+      if (!isCurrent()) throw authRefreshSupersededError();
+      const current = await getConfig();
+      const currentKey = current.auth?.refreshToken
+        ? `${normServerUrl(current.serverUrl)}\u0000${current.auth.refreshToken}`
+        : "";
+      if (!isCurrent() || currentKey !== key) throw authRefreshSupersededError();
+    };
+    await assertCurrentAuth();
+    if (!response.ok) {
+      const failure = authRefreshFailure(response);
+      if (failure.clearCredentials) {
+        await chrome.storage.local.remove(["apiKey", "auth"]);
+        if (isCurrent()) disconnect();
+      }
+      throw failure.error;
+    }
+    const payload = await response.json();
+    await assertCurrentAuth();
+    const nextAuth = await saveAuth(payload, serverUrl);
+    if (!isCurrent()) throw authRefreshSupersededError();
     disconnect();
-    throw new Error("Bot 登录已失效，请重新登录");
-  }
-  const nextAuth = await saveAuth(await response.json(), serverUrl);
-  disconnect();
-  reconnectDelay = RECONNECT_MIN_MS;
-  await connect();
-  notifySidePanelStateChanged();
-  return nextAuth;
+    reconnectDelay = RECONNECT_MIN_MS;
+    await connect();
+    notifySidePanelStateChanged();
+    return nextAuth;
+  });
 }
 
 async function logoutFromBA() {
+  authRefreshCoordinator.invalidate();
   const { serverUrl, auth } = await getConfig();
   if (auth?.accessToken) {
     fetch(apiUrl(serverUrl, "/api/auth/extension/revoke"), {
@@ -1400,6 +1423,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         tabToAssistantGroup,
       });
     } else if (msg.type === "popup:setConfig") {
+      authRefreshCoordinator.invalidate();
       const saved = await chrome.storage.local.get(["serverUrl", "apiKey"]);
       const serverChanged =
         normServerUrl(saved.serverUrl || DEFAULT_BA_URL) !== normServerUrl(msg.serverUrl);
@@ -1551,6 +1575,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       sendResponse({ success: true, tabIds });
     } else if (msg.type === "sidepanel:setServerUrl") {
+      authRefreshCoordinator.invalidate();
       // 换服务器地址会清掉 auth 与所有绑定。先记下当前绑定/编组的 tab，清完后给它们补发未鉴权的
       // BOT_CONNECTION_STATE——否则内容脚本不会自动更新，页面会残留"已连接"样子的助手（同登出路径）。
       const affectedTabIds = await clearServerScopedSessionState();

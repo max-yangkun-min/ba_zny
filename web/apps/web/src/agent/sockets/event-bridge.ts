@@ -11,6 +11,7 @@ import { isAppDevApplicationPreview, isEliteDesignPreview, isUiMeta } from "../l
 import {
   acceptedPostChatFollowupCompletesLatestRun,
   acknowledgeTurnEvents,
+  AuthBusyReconnect,
   ClientProjectionBuilder,
   hasChatRunEvent,
   type RawEvent,
@@ -560,6 +561,7 @@ export class AgentSocket {
   private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
   private patchFlushCancel: (() => void) | null = null
   private readonly projectionBuilder = new ClientProjectionBuilder()
+  private readonly authBusyReconnect = new AuthBusyReconnect()
   private streamTokens: boolean
   private desiredStreamTokens: boolean
 
@@ -587,7 +589,7 @@ export class AgentSocket {
   }
 
   private _ensureConnected() {
-    if (this.socket.connected || this.socket.active) {
+    if (this.socket.connected || this.socket.active || this.authBusyReconnect.pending) {
       return
     }
     if (!hasAuthenticatedSession(this.client)) {
@@ -1228,6 +1230,7 @@ export class AgentSocket {
 
   private _bindConnectionHandlers() {
     this.socket.on("connect", () => {
+      this.authBusyReconnect.cancel()
       useConnectionStore.getState().markConnected()
       console.log("[agent-socket] connected, id:", this.socket.id)
       this.joinedSessions.clear()
@@ -1255,10 +1258,22 @@ export class AgentSocket {
 
     this.socket.on("connect_error", (err: Error) => {
       useConnectionStore.getState().markDisconnected()
+      if (this.authBusyReconnect.schedule(err, () => {
+        if (this.socket.connected || this.socket.active || !hasAuthenticatedSession(this.client)) {
+          return
+        }
+        useConnectionStore.getState().markConnecting()
+        this.socket.connect()
+      })) {
+        console.warn("[agent-socket] authentication busy, retry scheduled")
+        return
+      }
+      this.authBusyReconnect.cancel()
       console.error("[agent-socket] connect_error:", err.message)
     })
 
     this.socket.on("disconnect", (reason: string) => {
+      this.authBusyReconnect.cancel()
       if (this.subscribedSession) {
         this.reconnectingSessions.add(this.subscribedSession)
       }
@@ -2141,17 +2156,20 @@ export class AgentSocket {
   }
 
   reconnect() {
+    this.authBusyReconnect.cancel()
     this.socket.disconnect()
     useConnectionStore.getState().markConnecting()
     this.socket.connect()
   }
 
   disconnect() {
+    this.authBusyReconnect.cancel()
     this.socket.disconnect()
     useConnectionStore.getState().markDisconnected()
   }
 
   destroy() {
+    this.authBusyReconnect.cancel()
     this.socket.removeAllListeners()
     this.socket.disconnect()
     useConnectionStore.getState().markDisconnected()

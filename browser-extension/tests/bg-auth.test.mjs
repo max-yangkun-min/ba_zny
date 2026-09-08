@@ -27,7 +27,7 @@ globalThis.chrome = {
   runtime: { lastError: null },
 };
 
-const { getConfig, apiUrl, authExpiresAt, normalizeAuthPayload, saveAuth, launchWebAuthFlow } =
+const { AuthRefreshCoordinator, authRefreshSupersededError, getConfig, apiUrl, authExpiresAt, authRefreshFailure, normalizeAuthPayload, saveAuth, launchWebAuthFlow } =
   await import("../src/bg/auth.js");
 
 let passed = 0;
@@ -48,6 +48,88 @@ await check("authExpiresAt = now + 秒*1000（近似）", () => {
   assert.ok(got >= before + 60000 && got <= Date.now() + 60000 + 50);
   // undefined/0 视为 0 秒，约等于 now
   assert.ok(Math.abs(authExpiresAt(undefined) - Date.now()) <= 50);
+});
+
+await check("refresh 429 保留凭据并读取 Retry-After", () => {
+  const failure = authRefreshFailure({
+    status: 429,
+    headers: { get: (name) => name.toLowerCase() === "retry-after" ? "3" : null },
+  });
+  assert.equal(failure.clearCredentials, false);
+  assert.equal(failure.error.name, "AuthRefreshBusyError");
+  assert.equal(failure.error.retryAfterSeconds, 3);
+  assert.match(failure.error.message, /3 秒后重试/);
+});
+
+await check("refresh 429 缺 Retry-After 时使用1秒默认值", () => {
+  const failure = authRefreshFailure({ status: 429, headers: { get: () => null } });
+  assert.equal(failure.clearCredentials, false);
+  assert.equal(failure.error.retryAfterSeconds, 1);
+});
+
+await check("refresh 401 仍按凭据失效处理", () => {
+  const failure = authRefreshFailure({ status: 401, headers: { get: () => null } });
+  assert.equal(failure.clearCredentials, true);
+  assert.match(failure.error.message, /登录已失效/);
+});
+
+await check("refresh协调器合并并发请求并遵守Retry-After", async () => {
+  const coordinator = new AuthRefreshCoordinator();
+  const originalNow = Date.now;
+  let now = 1000;
+  Date.now = () => now;
+  try {
+    let release;
+    const blocked = new Promise((resolve) => { release = resolve; });
+    let calls = 0;
+    const first = coordinator.run("same-token", async () => {
+      calls += 1;
+      await blocked;
+      throw authRefreshFailure({
+        status: 429,
+        headers: { get: () => "2" },
+      }).error;
+    });
+    const second = coordinator.run("same-token", async () => {
+      calls += 1;
+      return "unexpected";
+    });
+    release();
+    await assert.rejects(first, /2 秒后重试/);
+    await assert.rejects(second, /2 秒后重试/);
+    assert.equal(calls, 1);
+
+    await assert.rejects(
+      () => coordinator.run("same-token", async () => { calls += 1; }),
+      /2 秒后重试/,
+    );
+    assert.equal(calls, 1);
+    now += 2000;
+    assert.equal(await coordinator.run("same-token", async () => { calls += 1; return "ok"; }), "ok");
+    assert.equal(calls, 2);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+await check("logout或新登录会废止在途refresh，旧响应不能回写凭据", async () => {
+  const coordinator = new AuthRefreshCoordinator();
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  let wroteOldAuth = false;
+  let requestSignal;
+  const oldRefresh = coordinator.run("old-server\u0000old-token", async ({ signal, isCurrent }) => {
+    requestSignal = signal;
+    await blocked;
+    if (!isCurrent()) throw authRefreshSupersededError();
+    wroteOldAuth = true;
+  });
+  await Promise.resolve();
+  coordinator.invalidate(); // logout/login/setConfig 都走同一代际废止入口
+  assert.equal(requestSignal.aborted, true);
+  release();
+  await assert.rejects(oldRefresh, /登录状态已变化/);
+  assert.equal(wroteOldAuth, false);
 });
 
 await check("normalizeAuthPayload 映射字段", () => {

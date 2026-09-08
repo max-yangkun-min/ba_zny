@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse, Response
 
 from .api_keys import KEY_PREFIX, KEY_V3_PREFIX, ApiKeyRecord, ApiKeyStore
 from .auth import UserDB, claims_to_dict
-from .auth_setup import verify_and_provision_cached
+from .auth_setup import AuthRefreshBusy, verify_and_provision_cached
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +140,8 @@ async def resolve_api_key_user(
         # 本地自助 key（落库）被吊销则拒；blade-oauth 身份 PAT 不在库 → 放行。
         try:
             user, _claims = await verify_and_provision_cached(token)
+        except AuthRefreshBusy:
+            raise
         except Exception:
             logger.info("v3 pat auth failed", exc_info=True)
             return None
@@ -194,6 +196,11 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         if token.startswith(KEY_V3_PREFIX):
             try:
                 user, claims = await verify_and_provision_cached(token)
+            except AuthRefreshBusy as exc:
+                return JSONResponse(
+                    status_code=exc.status_code,
+                    content={"detail": exc.detail}, headers=exc.headers,
+                )
             except Exception:
                 logger.info("v3 pat auth failed", exc_info=True)
                 return JSONResponse(status_code=401, content={"detail": "invalid token"})

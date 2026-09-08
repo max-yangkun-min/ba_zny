@@ -77,7 +77,39 @@ class _VerifyProvisionCacheEntry:
 
 
 _verify_provision_cache: dict[str, _VerifyProvisionCacheEntry] = {}
-_verify_provision_inflight: dict[str, asyncio.Task[tuple[User, CasdoorClaims]]] = {}
+
+
+class AuthRefreshBusy(HTTPException):
+    retry_after_seconds = 1
+    websocket_close_code = status.WS_1013_TRY_AGAIN_LATER
+
+    def __init__(self) -> None:
+        super().__init__(
+            429, "authentication refresh is busy; retry later",
+            headers={"Retry-After": str(self.retry_after_seconds)},
+        )
+
+    def socketio_error(self) -> Exception:
+        from socketio.exceptions import ConnectionRefusedError
+
+        return ConnectionRefusedError(
+            self.detail,
+            {"code": "auth_busy", "status": self.status_code,
+             "retry_after": self.retry_after_seconds},
+        )
+
+
+class _VerifyProvisionWork:
+    def __init__(
+        self, task: asyncio.Task[tuple[User, CasdoorClaims]], *, background: bool,
+    ) -> None:
+        self.task = task
+        self.background = background
+        self.waiters = 0
+
+
+_VERIFY_PROVISION_REFRESH_CAPACITY = 20
+_verify_provision_inflight: dict[str, _VerifyProvisionWork] = {}
 _verify_provision_cache_lock = threading.Lock()
 
 
@@ -209,10 +241,22 @@ async def verify_and_provision_cached(token: str) -> tuple[User, CasdoorClaims]:
             if cached.fresh_until > now:
                 return cached.user, cached.claims
             if cached.stale_until > now:
-                _ensure_refresh_task_locked(token)
+                _ensure_refresh_task_locked(token, background=True)
                 return cached.user, cached.claims
-        inflight = _ensure_refresh_task_locked(token)
-    return await inflight
+        inflight = _ensure_refresh_task_locked(token, background=False)
+        if inflight is None:
+            raise AuthRefreshBusy()
+        inflight.waiters += 1
+    try:
+        return await asyncio.shield(inflight.task)
+    finally:
+        with _verify_provision_cache_lock:
+            inflight.waiters -= 1
+            if (
+                not inflight.waiters and not inflight.background
+                and not inflight.task.done()
+            ):
+                inflight.task.cancel()
 
 
 async def _refresh_verify_and_provision(token: str) -> tuple[User, CasdoorClaims]:
@@ -231,19 +275,26 @@ async def _refresh_verify_and_provision(token: str) -> tuple[User, CasdoorClaims
     )
     with _verify_provision_cache_lock:
         _verify_provision_cache[token] = entry
-        _verify_provision_inflight.pop(token, None)
         _prune_verify_provision_cache_locked(now)
     return user, claims
 
 
-def _ensure_refresh_task_locked(token: str) -> asyncio.Task[tuple[User, CasdoorClaims]]:
+def _ensure_refresh_task_locked(
+    token: str, *, background: bool,
+) -> _VerifyProvisionWork | None:
     inflight = _verify_provision_inflight.get(token)
-    if inflight is not None and not inflight.done():
+    if inflight is not None:
+        if inflight.task.cancelling():
+            return None
+        inflight.background = inflight.background or background
         return inflight
+    if len(_verify_provision_inflight) >= _VERIFY_PROVISION_REFRESH_CAPACITY:
+        return None
     task = asyncio.create_task(_refresh_verify_and_provision(token))
     task.add_done_callback(lambda done: _finalize_inflight_task(token, done))
-    _verify_provision_inflight[token] = task
-    return task
+    work = _VerifyProvisionWork(task, background=background)
+    _verify_provision_inflight[token] = work
+    return work
 
 
 def _finalize_inflight_task(
@@ -258,7 +309,7 @@ def _finalize_inflight_task(
         logger.warning("verify/provision cache refresh failed", exc_info=exc)
     with _verify_provision_cache_lock:
         current = _verify_provision_inflight.get(token)
-        if current is task and task.done():
+        if current is not None and current.task is task and task.done():
             _verify_provision_inflight.pop(token, None)
 
 

@@ -53,6 +53,86 @@ export function authExpiresAt(expiresInSeconds) {
   return Date.now() + Number(expiresInSeconds || 0) * 1000;
 }
 
+/** 区分临时鉴权过载与凭据失效；429 绝不能触发本地登录态清理。 */
+export function authRefreshFailure(response) {
+  if (response?.status === 429) {
+    const raw = response.headers?.get?.("Retry-After");
+    const parsed = Number(raw);
+    const retryAfterSeconds = raw != null && String(raw).trim() !== "" && Number.isFinite(parsed) && parsed >= 0
+      ? parsed
+      : 1;
+    const error = authRefreshBusyError(retryAfterSeconds);
+    return { clearCredentials: false, error };
+  }
+  return {
+    clearCredentials: true,
+    error: new Error("Bot 登录已失效，请重新登录"),
+  };
+}
+
+export function authRefreshBusyError(retryAfterSeconds) {
+  const seconds = Number.isFinite(Number(retryAfterSeconds)) && Number(retryAfterSeconds) >= 0
+    ? Number(retryAfterSeconds)
+    : 1;
+  const error = new Error(`Blade Agent 登录服务繁忙，请在 ${Math.ceil(seconds)} 秒后重试`);
+  error.name = "AuthRefreshBusyError";
+  error.retryAfterSeconds = seconds;
+  return error;
+}
+
+export function authRefreshSupersededError() {
+  const error = new Error("登录状态已变化，已取消旧的刷新请求");
+  error.name = "AuthRefreshSupersededError";
+  return error;
+}
+
+/** 合并并发refresh，并在服务端Retry-After窗口内阻止再次请求。 */
+export class AuthRefreshCoordinator {
+  #inFlight = null;
+  #retry = null;
+  #generation = 0;
+
+  invalidate() {
+    this.#generation += 1;
+    this.#retry = null;
+    this.#inFlight?.controller.abort();
+    this.#inFlight = null;
+  }
+
+  async run(key, refresh) {
+    if (this.#inFlight?.key === key) return this.#inFlight.promise;
+    if (this.#inFlight) this.invalidate();
+    const remainingMs = (this.#retry?.key === key ? this.#retry.notBefore : 0) - Date.now();
+    if (remainingMs > 0) throw authRefreshBusyError(remainingMs / 1000);
+
+    const generation = this.#generation;
+    const controller = new AbortController();
+    const isCurrent = () => generation === this.#generation && !controller.signal.aborted;
+    const promise = Promise.resolve().then(() => refresh({ signal: controller.signal, isCurrent }));
+    this.#inFlight = { key, promise, controller, generation };
+    try {
+      const result = await promise;
+      if (!isCurrent()) throw authRefreshSupersededError();
+      if (this.#retry?.key === key) this.#retry = null;
+      return result;
+    } catch (error) {
+      if (!isCurrent()) {
+        throw authRefreshSupersededError();
+      } else if (error?.name === "AuthRefreshBusyError") {
+        this.#retry = {
+          key,
+          notBefore: Date.now() + Number(error.retryAfterSeconds || 1) * 1000,
+        };
+      } else {
+        if (this.#retry?.key === key) this.#retry = null;
+      }
+      throw error;
+    } finally {
+      if (this.#inFlight?.promise === promise) this.#inFlight = null;
+    }
+  }
+}
+
 /** 把服务端授权响应规范化为内部 auth 结构。 */
 export function normalizeAuthPayload(payload) {
   const user = payload.user || {

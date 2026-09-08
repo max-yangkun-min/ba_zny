@@ -201,6 +201,7 @@ export {
   ClientProjectionBuilder,
 } from "./shared/projection"
 export type { RawEvent } from "./shared/projection"
+export { AuthBusyReconnect, authBusyRetryDelayMs } from "./shared/auth-busy"
 export { createSocket } from "./socket"
 export type { CreateSocketOptions, TypedSocket } from "./socket"
 export type { AsrAudioPayload } from "./types/socket-events"

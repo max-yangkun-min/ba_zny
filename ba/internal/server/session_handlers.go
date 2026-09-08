@@ -396,21 +396,10 @@ func (h *SessionHandler) authenticate(r *http.Request) (string, int, string, htt
 	return "", status, detail, nil
 }
 
-func copyAuthErrorHeaders(w http.ResponseWriter, headers http.Header) {
-	for key, values := range headers {
-		switch http.CanonicalHeaderKey(key) {
-		case "Set-Cookie", "Vary":
-			for _, value := range values {
-				w.Header().Add(key, value)
-			}
-		}
-	}
-}
-
 func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	userID, status, detail, authHeaders := h.authenticate(r)
 	if status != 0 {
-		copyAuthErrorHeaders(w, authHeaders)
+		auth.CopyErrorHeaders(w, authHeaders, false)
 		writeProblem(w, status, detail)
 		return
 	}
@@ -507,7 +496,7 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id string) {
 	userID, status, detail, authHeaders := h.authenticate(r)
 	if status != 0 {
-		copyAuthErrorHeaders(w, authHeaders)
+		auth.CopyErrorHeaders(w, authHeaders, false)
 		writeProblem(w, status, detail)
 		return
 	}

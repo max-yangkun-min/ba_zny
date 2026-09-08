@@ -75,16 +75,7 @@ func (h *SearchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var upstream *auth.UpstreamError
 		if errors.As(err, &upstream) && upstream.Status >= 400 {
 			status = upstream.Status
-			for key, values := range upstream.Header {
-				switch http.CanonicalHeaderKey(key) {
-				case "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods":
-					w.Header().Set(key, strings.Join(values, ", "))
-				case "Set-Cookie", "Vary":
-					for _, value := range values {
-						w.Header().Add(key, value)
-					}
-				}
-			}
+			auth.CopyErrorHeaders(w, upstream.Header, true)
 		}
 		detail := http.StatusText(status)
 		if upstream != nil && upstream.Detail != "" {

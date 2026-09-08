@@ -13,7 +13,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import socketio
 from fastapi import FastAPI, HTTPException, Request
@@ -40,6 +40,7 @@ from blade_agent.host.tool_host._document_reader_config import describe_document
 from blade_agent.services.license_client import close_license_client
 
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
+from .auth_bridge_admission import AuthBridgeAdmission
 from .app_domain_guard import AppDomainOriginGuard
 from .auth_setup import close_auth, get_auth, load_auth_config, resolve_session_secret
 from .deps import (
@@ -145,6 +146,14 @@ from .session_route_proxy import SessionRouteProxy
 from .session_service_routes import current_service_url_from_env
 
 logger = logging.getLogger(__name__)
+
+
+class _CorsOptions(TypedDict):
+    allow_origins: list[str]
+    allow_credentials: bool
+    allow_methods: list[str]
+    allow_headers: list[str]
+    expose_headers: list[str]
 
 
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
@@ -896,13 +905,6 @@ def create_app(
     # GZip 压缩：JSON API 与前端 JS/CSS 收益明显；SSE(text/event-stream) 由中间件默认排除
     app.add_middleware(_RangeAwareGZipMiddleware, minimum_size=1024, compresslevel=6)
     app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    app.add_middleware(
         SessionMiddleware,
         secret_key=session_secret,
         https_only=auth.config.cookie.secure,
@@ -910,13 +912,25 @@ def create_app(
         max_age=SESSION_MAX_AGE_SECONDS,
     )
     # API key middleware：在 SessionMiddleware 之后注册（add_middleware 倒序应用，
-    # 实际执行顺序是 API key → Session → CORS）；让 Bearer 鉴权先于 cookie 跑。
+    # 实际执行顺序是 API key → Session）；让 Bearer 鉴权先于 cookie 跑。
     app.add_middleware(
         ApiKeyAuthMiddleware,
         store=get_api_key_store(),
         user_db=get_user_db(),
         buffer=get_api_key_last_used_buffer(),
     )
+    # Last registered runs first: whoami must reserve capacity before PAT
+    # middleware can verify/provision. This pool is not used by business routes.
+    app.add_middleware(AuthBridgeAdmission)
+    # The existing CORS policy must also cover early API-key admission errors.
+    cors_options: _CorsOptions = {
+        "allow_origins": ["*"],
+        "allow_credentials": True,
+        "allow_methods": ["*"],
+        "allow_headers": ["*"],
+        "expose_headers": ["Retry-After"],
+    }
+    app.add_middleware(CORSMiddleware, **cors_options)
 
     # API Key → /me override: blade-auth-client 的 /me 只认 JWT/cookie，
     # 不读 api_key_middleware 注入的 request.state.api_key_user。

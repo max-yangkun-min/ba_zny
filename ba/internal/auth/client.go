@@ -83,7 +83,8 @@ func (c *Client) userID(ctx context.Context, r *http.Request, allowQueryToken bo
 			Detail string `json:"detail"`
 		}
 		_ = json.Unmarshal(body, &detail)
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
 			return "", &UpstreamError{Status: resp.StatusCode, Header: resp.Header.Clone(), Detail: detail.Detail}
 		}
 		return "", &UpstreamError{Status: http.StatusBadGateway}
