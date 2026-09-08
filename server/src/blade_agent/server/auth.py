@@ -12,15 +12,17 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Callable, Literal, cast
 
 import sqlalchemy as sa
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import event
+from sqlalchemy.exc import DBAPIError, IntegrityError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -37,6 +39,17 @@ from .db_models import (
     PendingChatMessage,
 )
 from .oauth.models import OAuthUserInfo
+
+_UNSET = object()
+
+
+class _OAuthBindingRace(ValueError):
+    """Another transaction installed this identity after our initial read."""
+
+
+class UserProvisionBusy(Exception):
+    """A competing writer exhausted the bounded database budget."""
+
 
 # 哨兵 user_id：平台级环境变量桶的归属（所有真实 user_id 为 UUID，不会撞）。
 # 平台桶在合并优先级中位于最低，能被用户 global / skill 桶 / runtime_env 等覆盖。
@@ -212,7 +225,6 @@ class UserDB:
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
         self._admin_bootstrap_lock = threading.Lock()
-        self._oauth_provision_lock = threading.Lock()
         if conn is not None:
             # 测试专用路径：调用方注入了独立连接（通常是 ``:memory:``），与共享
             # engine 缓存完全隔离——db_path 在这个分支只作展示用，不参与 URL
@@ -877,7 +889,10 @@ class UserDB:
             org_id=row[5] or "",
         )
 
-    def set_org_ids(self, org_by_user_id: dict[str, str]) -> None:
+    def set_org_ids(
+        self, org_by_user_id: dict[str, str], *, deadline: float | None = None,
+        cancelled: threading.Event | None = None,
+    ) -> None:
         """Persist org_id for a batch of users (from a bo org sync).
 
         Only updates users that already exist locally and whose org_id changed.
@@ -886,33 +901,55 @@ class UserDB:
         """
         if not org_by_user_id:
             return
-        with self._session() as s:
+        normalized = {uid: (org_id or "").strip() for uid, org_id in org_by_user_id.items()}
+
+        def changes(s: Session) -> dict[str, str]:
             existing = {
-                str(r[0]): (r[1] or "")
-                for r in s.execute(
+                str(row[0]): row[1] or ""
+                for row in s.execute(
                     sa.select(AuthUser.id, AuthUser.org_id).where(
-                        AuthUser.id.in_(list(org_by_user_id))
+                        AuthUser.id.in_(list(normalized))
                     )
                 ).all()
             }
-            changed = False
-            for uid, org_id in org_by_user_id.items():
-                normalized = (org_id or "").strip()
-                if uid in existing and existing[uid] != normalized:
-                    s.execute(
-                        sa.update(AuthUser)
-                        .where(AuthUser.id == uid)
-                        .values(org_id=normalized)
-                    )
-                    changed = True
-            if changed:
-                s.commit()
+            return {uid: value for uid, value in normalized.items()
+                    if uid in existing and existing[uid] != value}
+
+        def write(s: Session) -> None:
+            for uid, org_id in changes(s).items():
+                s.execute(sa.update(AuthUser).where(AuthUser.id == uid).values(org_id=org_id))
+
+        self._bounded_user_transaction(
+            lambda s: _UNSET if changes(s) else None, write,
+            deadline=deadline, cancelled=cancelled,
+        )
 
     def create_oauth_user(
-        self, username: str, avatar_url: str | None = None, *, user_id: str | None = None
+        self,
+        username: str,
+        avatar_url: str | None = None,
+        *,
+        user_id: str | None = None,
     ) -> User:
         with self._session() as s:
-            return self._create_oauth_user(s, username, avatar_url, user_id=user_id)
+            try:
+                if user_id is not None and self._user_id_in_use(s, user_id):
+                    raise ValueError("User ID is already in use")
+                user = self._create_oauth_user(s, username, avatar_url, user_id=user_id)
+                s.commit()
+                return user
+            except IntegrityError as exc:
+                s.rollback()
+                raise ValueError(f"Username '{username}' already exists") from exc
+
+    @staticmethod
+    def _user_id_in_use(s: Session, user_id: str) -> bool:
+        # A dangling binding reserves its BA ID for same-ID recovery. Reusing
+        # that ID for a different identity would give both users the same ACL.
+        return bool(s.scalar(sa.select(sa.or_(
+            sa.exists().where(AuthUser.id == user_id),
+            sa.exists().where(OAuthAccount.user_id == user_id),
+        ))))
 
     def _create_oauth_user(
         self,
@@ -922,22 +959,22 @@ class UserDB:
         *,
         user_id: str | None = None,
     ) -> User:
-        resolved_user_id = user_id or uuid.uuid4().hex[:12]
+        resolved_user_id = user_id
+        if resolved_user_id is None:
+            while True:
+                resolved_user_id = uuid.uuid4().hex[:12]
+                if not self._user_id_in_use(s, resolved_user_id):
+                    break
         now = datetime.now(timezone.utc).isoformat()
-        try:
-            s.execute(
-                sa.insert(AuthUser).values(
-                    id=resolved_user_id,
-                    username=username,
-                    password_hash="",
-                    avatar_url=avatar_url,
-                    created_at=now,
-                )
+        s.execute(
+            sa.insert(AuthUser).values(
+                id=resolved_user_id,
+                username=username,
+                password_hash="",
+                avatar_url=avatar_url,
+                created_at=now,
             )
-            s.commit()
-        except IntegrityError as exc:
-            s.rollback()
-            raise ValueError(f"Username '{username}' already exists") from exc
+        )
         return User(
             id=resolved_user_id,
             username=username,
@@ -949,61 +986,250 @@ class UserDB:
         return self.find_or_create_oauth_user_with_result(provider, info).user
 
     def find_or_create_oauth_user_with_result(
-        self, provider: str, info: OAuthUserInfo
+        self,
+        provider: str,
+        info: OAuthUserInfo,
+        *,
+        display_name: str | None | object = _UNSET,
+        deadline: float | None = None,
+        cancelled: threading.Event | None = None,
     ) -> OAuthProvisionResult:
-        # Login and roster provisioning share this read/create/link boundary.
-        # Async callers must run the whole operation in a worker, including
-        # waiting for this lock. Helpers below do not re-enter provisioning.
-        with self._oauth_provision_lock, self._session() as s:
-            row = s.execute(
-                sa.select(OAuthAccount.user_id).where(
-                    OAuthAccount.provider == provider,
-                    OAuthAccount.provider_user_id == info.provider_user_id,
-                )
-            ).first()
-            if row:
-                existing_user_id = str(row[0])
-                user = self._get_by_id(s, existing_user_id)
-                if user is None:
-                    user = self._create_oauth_user(
-                        s,
-                        self._ensure_unique_username(s, info.username),
-                        info.avatar_url,
-                        user_id=existing_user_id,
+        """Resolve a stable binding; Python and Go use this same transaction protocol."""
+        def read(s: Session) -> OAuthProvisionResult | object:
+            binding = self._oauth_binding(s, provider, info.provider_user_id)
+            user = self._get_by_id(s, binding.user_id) if binding else None
+            if user and not self._provision_changes(user, binding, info, display_name):
+                return OAuthProvisionResult(user, False)
+            return _UNSET
+
+        return self._bounded_user_transaction(
+            read, lambda s: self._provision_transaction(s, provider, info, display_name),
+            deadline=deadline, cancelled=cancelled,
+        )
+
+    def _bounded_user_transaction(
+        self, read: Callable[[Session], Any], write: Callable[[Session], Any], *,
+        deadline: float | None = None, cancelled: threading.Event | None = None,
+    ) -> Any:
+        """No-change reads and bounded writes share one user-domain protocol.
+
+        read returns _UNSET when a write is necessary. write must recheck in
+        its new transaction and must not commit independently.
+        """
+        until = min(deadline if deadline is not None else float("inf"), time.monotonic() + 0.5)
+        for attempt in range(8):
+            if time.monotonic() >= until or (
+                cancelled is not None and cancelled.is_set()
+            ):
+                raise UserProvisionBusy("user database is busy")
+            try:
+                return self._user_transaction_attempt(read, write, until, cancelled)
+            except PoolTimeout as exc:
+                raise UserProvisionBusy("user database connection pool is busy") from exc
+            except (DBAPIError, _OAuthBindingRace) as exc:
+                if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":
+                    raise UserProvisionBusy("user database budget exhausted") from exc
+                if not self._provision_retryable(exc):
+                    raise
+                if attempt == 7 or time.monotonic() >= until:
+                    raise UserProvisionBusy("user database is busy") from exc
+                delay = min(0.005 * (2**attempt), 0.064, max(0, until - time.monotonic()))
+                if cancelled is not None:
+                    cancelled.wait(delay)
+                else:
+                    time.sleep(delay)
+        raise UserProvisionBusy("user database is busy")
+
+    def _user_transaction_attempt(
+        self,
+        read: Callable[[Session], Any],
+        write: Callable[[Session], Any],
+        until: float,
+        cancelled: threading.Event | None,
+    ) -> Any:
+        # Pin one physical connection until connection-local settings are restored.
+        engine = self._sessionmaker.kw["bind"]
+
+        def check_budget() -> None:
+            if time.monotonic() >= until or (
+                cancelled is not None and cancelled.is_set()
+            ):
+                raise UserProvisionBusy("user database budget exhausted")
+
+        with engine.connect() as connection:
+            # A synchronous pool checkout cannot be interrupted. Never allow a
+            # cancelled/expired checkout to perform late provisioning writes.
+            check_budget()
+            sqlite = connection.dialect.name == "sqlite"
+            old_timeout = None
+            if sqlite:
+                old_timeout = connection.exec_driver_sql(
+                    "PRAGMA busy_timeout"
+                ).scalar_one()
+                connection.exec_driver_sql("PRAGMA busy_timeout=0")
+                connection.commit()
+
+            def before_execute(
+                conn: Any,
+                cursor: Any,
+                statement: str,
+                parameters: Any,
+                context: Any,
+                many: bool,
+            ) -> None:
+                check_budget()
+                if not sqlite:
+                    ms = max(1, int((until - time.monotonic()) * 1000))
+                    cursor.execute(f"SET LOCAL statement_timeout = {ms}")
+
+            event.listen(connection, "before_cursor_execute", before_execute)
+            try:
+                with Session(
+                    bind=connection, autoflush=False, expire_on_commit=False
+                ) as s:
+                    if not sqlite:
+                        ms = max(1, int((until - time.monotonic()) * 1000))
+                        s.execute(sa.text(f"SET LOCAL statement_timeout = {ms}"))
+                    result = read(s)
+                    if result is not _UNSET:
+                        check_budget()
+                        return result
+                    s.rollback()
+                    if sqlite:
+                        s.execute(sa.text("BEGIN IMMEDIATE"))
+                    else:
+                        s.execute(
+                            sa.text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                        )
+                        ms = max(1, int((until - time.monotonic()) * 1000))
+                        s.execute(sa.text(f"SET LOCAL statement_timeout = {ms}"))
+                    result = write(s)
+                    check_budget()
+                    s.commit()
+                    return result
+            finally:
+                event.remove(connection, "before_cursor_execute", before_execute)
+                connection.rollback()
+                if old_timeout is not None:
+                    connection.exec_driver_sql(
+                        f"PRAGMA busy_timeout={int(old_timeout)}"
                     )
-                self._link_oauth(s, existing_user_id, provider, info)
-                synced = self._sync_user_profile(
-                    s, existing_user_id, username=info.username, avatar_url=info.avatar_url
-                )
-                return OAuthProvisionResult(synced or user, False)
+                    connection.commit()
 
-            preferred_user_id: str | None = None
-            if provider == "casdoor" and self._get_by_id(s, info.provider_user_id) is None:
-                preferred_user_id = info.provider_user_id
+    @staticmethod
+    def _provision_retryable(exc: DBAPIError | _OAuthBindingRace) -> bool:
+        if isinstance(exc, _OAuthBindingRace):
+            return True
+        original = exc.orig
+        code = getattr(original, "sqlstate", None)
+        if code in {"40001", "40P01"}:
+            return True
+        if code == "23505":
+            return getattr(
+                getattr(original, "diag", None), "constraint_name", None
+            ) in {
+                "users_pkey",
+                "users_username_key",
+                "uq_oauth_provider_sub",
+            }
+        code = getattr(original, "sqlite_errorcode", None)
+        return code in {
+            sqlite3.SQLITE_CONSTRAINT_UNIQUE,
+            sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY,
+        } or (isinstance(code, int) and code & 255 == sqlite3.SQLITE_BUSY)
 
+    @staticmethod
+    def _oauth_binding(s: Session, provider: str, subject: str) -> Any:
+        return s.execute(
+            sa.select(OAuthAccount).where(
+                OAuthAccount.provider == provider,
+                OAuthAccount.provider_user_id == subject,
+            )
+        ).scalar_one_or_none()
+
+    @staticmethod
+    def _provision_changes(
+        user: User, binding: Any, info: OAuthUserInfo, display_name: Any
+    ) -> bool:
+        desired = info.username.strip()
+        return bool(
+            (
+                desired
+                and user.username != desired
+                and not user.username.startswith(f"{desired}_")
+            )
+            or (info.avatar_url is not None and user.avatar_url != info.avatar_url)
+            or binding.provider_username != info.username
+            or binding.avatar_url != info.avatar_url
+            or binding.union_id != info.union_id
+            or (
+                display_name is not _UNSET
+                and user.display_name != ((display_name or "").strip() or None)
+            )
+        )
+
+    def _provision_transaction(
+        self, s: Session, provider: str, info: OAuthUserInfo, display_name: Any
+    ) -> OAuthProvisionResult:
+        binding = self._oauth_binding(s, provider, info.provider_user_id)
+        user = self._get_by_id(s, binding.user_id) if binding else None
+        was_created = binding is None
+        if user is None:
+            preferred = binding.user_id if binding else None
+            if (
+                not binding
+                and provider == "casdoor"
+                and not self._user_id_in_use(s, info.provider_user_id)
+            ):
+                preferred = info.provider_user_id
             user = self._create_oauth_user(
                 s,
                 self._ensure_unique_username(s, info.username),
                 info.avatar_url,
-                user_id=preferred_user_id,
+                user_id=preferred,
             )
-            self._link_oauth(s, user.id, provider, info)
-            synced = self._sync_user_profile(
-                s, user.id, username=info.username, avatar_url=info.avatar_url
-            )
-            return OAuthProvisionResult(synced or user, True)
+        self._link_oauth(s, user.id, provider, info)
+        self._sync_user_profile(
+            s, user.id, username=info.username, avatar_url=info.avatar_url
+        )
+        if display_name is not _UNSET:
+            normalized = (display_name or "").strip() or None
+            if user.display_name != normalized:
+                s.execute(
+                    sa.update(AuthUser)
+                    .where(AuthUser.id == user.id)
+                    .values(display_name=normalized)
+                )
+        result = self._get_by_id(s, user.id)
+        assert result is not None  # This transaction has just created or updated it.
+        return OAuthProvisionResult(result, was_created)
 
     def ensure_casdoor_user(
-        self, casdoor_sub: str, username: str, avatar_url: str | None = None
+        self, casdoor_sub: str, username: str, avatar_url: str | None = None, *,
+        deadline: float | None = None, cancelled: threading.Event | None = None,
     ) -> User:
-        return self.ensure_casdoor_user_with_result(casdoor_sub, username, avatar_url).user
+        return self.ensure_casdoor_user_with_result(
+            casdoor_sub, username, avatar_url, deadline=deadline, cancelled=cancelled,
+        ).user
 
     def ensure_casdoor_user_with_result(
-        self, casdoor_sub: str, username: str, avatar_url: str | None = None
+        self,
+        casdoor_sub: str,
+        username: str,
+        avatar_url: str | None = None,
+        *,
+        display_name: str | None | object = _UNSET,
+        deadline: float | None = None,
+        cancelled: threading.Event | None = None,
     ) -> OAuthProvisionResult:
         return self.find_or_create_oauth_user_with_result(
             "casdoor",
-            OAuthUserInfo(provider_user_id=casdoor_sub, username=username, avatar_url=avatar_url),
+            OAuthUserInfo(
+                provider_user_id=casdoor_sub, username=username, avatar_url=avatar_url
+            ),
+            display_name=display_name,
+            deadline=deadline,
+            cancelled=cancelled,
         )
 
     def get_casdoor_subject_for_user(self, user_id: str) -> str | None:
@@ -1011,7 +1237,9 @@ class UserDB:
         with self._session() as s:
             row = s.execute(
                 sa.select(OAuthAccount.provider_user_id)
-                .where(OAuthAccount.provider == "casdoor", OAuthAccount.user_id == user_id)
+                .where(
+                    OAuthAccount.provider == "casdoor", OAuthAccount.user_id == user_id
+                )
                 .order_by(OAuthAccount.id.asc())
                 .limit(1)
             ).first()
@@ -1021,12 +1249,20 @@ class UserDB:
 
     def update_avatar(self, user_id: str, avatar_url: str | None) -> None:
         with self._session() as s:
-            s.execute(sa.update(AuthUser).where(AuthUser.id == user_id).values(avatar_url=avatar_url))
+            s.execute(
+                sa.update(AuthUser)
+                .where(AuthUser.id == user_id)
+                .values(avatar_url=avatar_url)
+            )
             s.commit()
 
-    def ensure_unique_username(self, base_name: str, *, exclude_user_id: str | None = None) -> str:
+    def ensure_unique_username(
+        self, base_name: str, *, exclude_user_id: str | None = None
+    ) -> str:
         with self._session() as s:
-            return self._ensure_unique_username(s, base_name, exclude_user_id=exclude_user_id)
+            return self._ensure_unique_username(
+                s, base_name, exclude_user_id=exclude_user_id
+            )
 
     def _ensure_unique_username(
         self, s: Session, base_name: str, *, exclude_user_id: str | None = None
@@ -1040,27 +1276,28 @@ class UserDB:
             if not self._username_exists(s, candidate, exclude_user_id=exclude_user_id):
                 return candidate
 
-    def _link_oauth(self, s: Session, user_id: str, provider: str, info: OAuthUserInfo) -> None:
-        existing = s.execute(
-            sa.select(OAuthAccount.user_id).where(
-                OAuthAccount.provider == provider, OAuthAccount.provider_user_id == info.provider_user_id
-            )
-        ).first()
+    def _link_oauth(
+        self, s: Session, user_id: str, provider: str, info: OAuthUserInfo
+    ) -> None:
+        existing = self._oauth_binding(s, provider, info.provider_user_id)
         if existing:
-            s.execute(
-                sa.update(OAuthAccount)
-                .where(
-                    OAuthAccount.provider == provider,
-                    OAuthAccount.provider_user_id == info.provider_user_id,
+            if existing.user_id != user_id:
+                raise _OAuthBindingRace("OAuth identity is already bound to a different user")
+            changes = {
+                key: value
+                for key, value in {
+                    "union_id": info.union_id,
+                    "provider_username": info.username,
+                    "avatar_url": info.avatar_url,
+                }.items()
+                if getattr(existing, key) != value
+            }
+            if changes:
+                s.execute(
+                    sa.update(OAuthAccount)
+                    .where(OAuthAccount.id == existing.id)
+                    .values(**changes)
                 )
-                .values(
-                    user_id=user_id,
-                    union_id=info.union_id,
-                    provider_username=info.username,
-                    avatar_url=info.avatar_url,
-                )
-            )
-            s.commit()
             return
 
         now = datetime.now(timezone.utc).isoformat()
@@ -1075,13 +1312,20 @@ class UserDB:
                 created_at=now,
             )
         )
-        s.commit()
 
     def sync_user_profile(
-        self, user_id: str, *, username: str | None = None, avatar_url: str | None = None
+        self,
+        user_id: str,
+        *,
+        username: str | None = None,
+        avatar_url: str | None = None,
     ) -> User | None:
         with self._session() as s:
-            return self._sync_user_profile(s, user_id, username=username, avatar_url=avatar_url)
+            user = self._sync_user_profile(
+                s, user_id, username=username, avatar_url=avatar_url
+            )
+            s.commit()
+            return user
 
     def _sync_user_profile(
         self,
@@ -1098,11 +1342,14 @@ class UserDB:
         next_username = current.username
         if username is not None and username.strip():
             desired = username.strip()
-            already_using_desired_base = current.username == desired or current.username.startswith(
-                f"{desired}_"
+            already_using_desired_base = (
+                current.username == desired
+                or current.username.startswith(f"{desired}_")
             )
             if not already_using_desired_base:
-                next_username = self._ensure_unique_username(s, desired, exclude_user_id=user_id)
+                next_username = self._ensure_unique_username(
+                    s, desired, exclude_user_id=user_id
+                )
 
         next_avatar = avatar_url if avatar_url is not None else current.avatar_url
         if next_username == current.username and next_avatar == current.avatar_url:
@@ -1111,9 +1358,17 @@ class UserDB:
         s.execute(
             sa.update(AuthUser)
             .where(AuthUser.id == user_id)
-            .values(username=next_username, avatar_url=next_avatar)
+            .values(
+                **{
+                    key: value
+                    for key, value in {
+                        "username": next_username,
+                        "avatar_url": next_avatar,
+                    }.items()
+                    if getattr(current, key) != value
+                }
+            )
         )
-        s.commit()
         return self._get_by_id(s, user_id)
 
     def _username_exists(

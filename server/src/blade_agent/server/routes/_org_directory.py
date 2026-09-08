@@ -13,12 +13,65 @@ bo 不可达 / 令牌被拒 / 用户未归属时优雅返回 ``None``，由调�
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import logging
-from typing import Any
+import threading
+import time
+import weakref
+from typing import Any, Callable, TypeVar
 
-from blade_agent.server.auth import User, UserDB
+from fastapi import HTTPException
+
+from blade_agent.server.auth import User, UserDB, UserProvisionBusy
 
 log = logging.getLogger(__name__)
+
+
+_Result = TypeVar("_Result")
+_worker_slots: weakref.WeakKeyDictionary[UserDB, threading.Lock] = weakref.WeakKeyDictionary()
+_worker_slots_lock = threading.Lock()
+
+
+async def run_org_work(
+    user_db: UserDB, work: Callable[[float, threading.Event], _Result],
+) -> _Result:
+    """Bound callers without abandoning an outstanding synchronous DB worker."""
+    deadline = time.monotonic() + 0.5
+    cancelled = threading.Event()
+    with _worker_slots_lock:
+        slot = _worker_slots.setdefault(user_db, threading.Lock())
+    if not slot.acquire(blocking=False):
+        raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"})
+    try:
+        def invoke() -> _Result:
+            check_org_work(deadline, cancelled)
+            return work(deadline, cancelled)
+        future = asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, invoke)
+    except BaseException:
+        slot.release()
+        raise
+
+    def finished(result: asyncio.Future[_Result]) -> None:
+        slot.release()
+        if not result.cancelled():
+            result.exception()
+
+    future.add_done_callback(finished)
+    try:
+        async with asyncio.timeout(max(0, deadline - time.monotonic())):
+            return await asyncio.shield(future)
+    except (TimeoutError, UserProvisionBusy) as exc:
+        cancelled.set()
+        raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
+    except BaseException:
+        cancelled.set()
+        raise
+
+
+def check_org_work(deadline: float | None, cancelled: threading.Event | None) -> None:
+    if (deadline is not None and time.monotonic() >= deadline) or (cancelled is not None and cancelled.is_set()):
+        raise UserProvisionBusy("user database budget exhausted")
 
 
 def _view(u: User) -> dict[str, Any]:
@@ -30,7 +83,10 @@ def _view(u: User) -> dict[str, Any]:
     }
 
 
-def sync_mock_org_ids(user_db: UserDB, auth: Any) -> None:
+def sync_mock_org_ids(
+    user_db: UserDB, auth: Any, *, deadline: float | None = None,
+    cancelled: threading.Event | None = None,
+) -> None:
     """mock 模式：把 mock_users 的 ``properties.org_id`` **全量对账**进本地 users 表。
 
     对账（而非只增）：mock 配置就是这批用户 org 的唯一来源，所以每个 mock 用户都
@@ -47,7 +103,17 @@ def sync_mock_org_ids(user_db: UserDB, auth: Any) -> None:
         props = getattr(mu, "properties", None) or {}
         mapping[mu.sub] = str(props.get("org_id", "") or "").strip()
     if mapping:
-        user_db.set_org_ids(mapping)
+        _save_org_ids(user_db, mapping, deadline=deadline, cancelled=cancelled)
+
+
+def _save_org_ids(
+    user_db: UserDB, mapping: dict[str, str], *, deadline: float | None = None,
+    cancelled: threading.Event | None = None,
+) -> None:
+    try:
+        user_db.set_org_ids(mapping, deadline=deadline, cancelled=cancelled)
+    except UserProvisionBusy as exc:
+        raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
 
 
 def same_org_users(user_db: UserDB, my_org: str) -> list[dict[str, Any]]:
@@ -83,7 +149,8 @@ async def fetch_bo_roster(auth: Any, token: str) -> Any | None:
 
 
 def provision_roster_users(
-    user_db: UserDB, roster: Any, caller_id: str = ""
+    user_db: UserDB, roster: Any, caller_id: str = "", *,
+    deadline: float | None = None, cancelled: threading.Event | None = None,
 ) -> dict[str, str]:
     """把 bo 花名册里的人补建成本地用户，返回「花名册 id → 本地 id」映射。
 
@@ -116,8 +183,11 @@ def provision_roster_users(
         # 认成同一个。权威是 oauth_accounts 上的绑定，不是主键长得像。
         try:
             user = user_db.ensure_casdoor_user(
-                m.id, m.username or m.id, m.avatar_url or None
+                m.id, m.username or m.id, m.avatar_url or None,
+                deadline=deadline, cancelled=cancelled,
             )
+        except UserProvisionBusy as exc:
+            raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
         except Exception as exc:  # noqa: BLE001 — 单个人补建失败不该毁掉整张花名册
             log.warning("provision roster user %s failed: %s", m.id, exc)
             continue
@@ -126,5 +196,5 @@ def provision_roster_users(
     if caller_id:
         # 调用者不一定出现在自己的花名册里，但他的 org 同样以这次结果为准。
         org_by_id[caller_id] = roster.org_id
-    user_db.set_org_ids(org_by_id)
+    _save_org_ids(user_db, org_by_id, deadline=deadline, cancelled=cancelled)
     return local_by_roster_id

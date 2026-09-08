@@ -546,10 +546,14 @@ class ApiKeyStore:
         stmt = (
             sa.update(table)
             .where(table.c.id == sa.bindparam("kid"))
+            .where(sa.or_(table.c.last_used_at.is_(None), table.c.last_used_at < sa.bindparam("lu")))
             .values(last_used_at=sa.bindparam("lu"))
         )
         with self._lock, self._session() as s:
-            s.execute(stmt, [{"kid": key_id, "lu": _iso(when)} for key_id, when in updates.items()])
+            s.execute(stmt, [
+                {"kid": key_id, "lu": when.astimezone(timezone.utc).isoformat(timespec="microseconds")}
+                for key_id, when in updates.items()
+            ])
             s.commit()
 
     # ---------- reading ----------

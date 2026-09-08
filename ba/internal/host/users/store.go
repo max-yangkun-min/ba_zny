@@ -1,0 +1,379 @@
+// Package users maps verified external identities to stable BA users. It never
+// verifies credentials, creates schema, or calls Python/OAuth.
+package users
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"modernc.org/sqlite"
+)
+
+var ErrBusy = errors.New("user database is busy")
+
+type Identity struct {
+	Provider, Subject, Username     string
+	AvatarURL, UnionID, DisplayName *string
+	SyncDisplayName                 bool
+}
+type User struct {
+	ID, Username, CreatedAt string
+	AvatarURL, DisplayName  *string
+	OrgID                   string
+}
+type Store struct {
+	DB         *sql.DB
+	PostgreSQL bool
+}
+type queryer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+type binding struct {
+	id                      int64
+	userID                  string
+	username, avatar, union sql.NullString
+}
+
+func ptr(v sql.NullString) *string {
+	if !v.Valid {
+		return nil
+	}
+	return &v.String
+}
+func same(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
+
+// Match Python str.strip, including its four extra ASCII control spaces.
+func trimProfileSpace(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f })
+}
+func normalized(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	v := trimProfileSpace(*s)
+	if v == "" {
+		return nil
+	}
+	return &v
+}
+func random(n int) (string, error) {
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	return hex.EncodeToString(b), err
+}
+
+func (s *Store) query(q string) string {
+	if !s.PostgreSQL {
+		return q
+	}
+	n := 0
+	var out strings.Builder
+	for _, r := range q {
+		if r == '?' {
+			n++
+			fmt.Fprintf(&out, "$%d", n)
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
+}
+func (s *Store) load(ctx context.Context, q queryer, in Identity) (*binding, *User, error) {
+	b := &binding{}
+	err := q.QueryRowContext(ctx, s.query(`SELECT id,user_id,provider_username,avatar_url,union_id FROM oauth_accounts WHERE provider=? AND provider_user_id=?`), in.Provider, in.Subject).Scan(&b.id, &b.userID, &b.username, &b.avatar, &b.union)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	u, err := s.user(ctx, q, b.userID)
+	return b, u, err
+}
+func (s *Store) user(ctx context.Context, q queryer, id string) (*User, error) {
+	u := &User{}
+	var avatar, display, org sql.NullString
+	err := q.QueryRowContext(ctx, s.query(`SELECT id,username,avatar_url,display_name,created_at,org_id FROM users WHERE id=?`), id).Scan(&u.ID, &u.Username, &avatar, &display, &u.CreatedAt, &org)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.AvatarURL = ptr(avatar)
+	u.DisplayName = ptr(display)
+	u.OrgID = org.String
+	return u, nil
+}
+func unchanged(b *binding, u *User, in Identity) bool {
+	desired := trimProfileSpace(in.Username)
+	return u != nil && (desired == "" || u.Username == desired || strings.HasPrefix(u.Username, desired+"_")) && (in.AvatarURL == nil || same(u.AvatarURL, in.AvatarURL)) && b.username.Valid && b.username.String == in.Username && same(ptr(b.avatar), in.AvatarURL) && same(ptr(b.union), in.UnionID) && (!in.SyncDisplayName || same(u.DisplayName, normalized(in.DisplayName)))
+}
+
+// Resolve bounds the complete database phase to 500ms and the caller's deadline.
+// Unchanged users use reads only; every write rechecks inside one transaction.
+func (s *Store) Resolve(ctx context.Context, in Identity) (User, error) {
+	if in.Provider == "" || in.Subject == "" {
+		return User{}, errors.New("identity provider and subject are required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	for attempt := 0; attempt < 8; attempt++ {
+		b, u, err := s.load(ctx, s.DB, in)
+		if err == nil && unchanged(b, u, in) {
+			return *u, nil
+		}
+		if err == nil {
+			u, err = s.write(ctx, in)
+			if err == nil {
+				return *u, nil
+			}
+		}
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return User{}, ctx.Err()
+			}
+			return User{}, ErrBusy
+		}
+		if !retryable(err) {
+			return User{}, err
+		}
+		if attempt == 7 {
+			return User{}, ErrBusy
+		}
+		delay := min(5*time.Millisecond*time.Duration(1<<attempt), 64*time.Millisecond)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return User{}, ctx.Err()
+			}
+			return User{}, ErrBusy
+		case <-timer.C:
+		}
+	}
+	return User{}, ErrBusy
+}
+func (s *Store) write(ctx context.Context, in Identity) (*User, error) {
+	conn, err := s.DB.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	var q queryer = conn
+	var tx *sql.Tx
+	if s.PostgreSQL {
+		tx, err = conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		q = tx
+	} else {
+		var timeout int
+		if err = conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout); err != nil {
+			return nil, err
+		}
+		if _, err = conn.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+			return nil, err
+		}
+		defer conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", timeout))
+		if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			return nil, err
+		}
+		defer conn.ExecContext(context.Background(), "ROLLBACK")
+	}
+	u, err := s.apply(ctx, q, in)
+	if err != nil {
+		return nil, err
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	if tx != nil {
+		err = tx.Commit()
+	} else {
+		_, err = conn.ExecContext(ctx, "COMMIT")
+	}
+	return u, err
+}
+func (s *Store) uniqueName(ctx context.Context, q queryer, base, exclude string) (string, error) {
+	base = trimProfileSpace(base)
+	if base == "" {
+		base = "user"
+	}
+	candidate := base
+	for {
+		var found int
+		err := q.QueryRowContext(ctx, s.query(`SELECT 1 FROM users WHERE username=? AND id<>?`), candidate, exclude).Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return candidate, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		suffix, err := random(2)
+		if err != nil {
+			return "", err
+		}
+		candidate = base + "_" + suffix
+	}
+}
+func (s *Store) userIDInUse(ctx context.Context, q queryer, id string) (bool, error) {
+	var used bool
+	err := q.QueryRowContext(ctx, s.query(`SELECT EXISTS(SELECT 1 FROM users WHERE id=?) OR EXISTS(SELECT 1 FROM oauth_accounts WHERE user_id=?)`), id, id).Scan(&used)
+	return used, err
+}
+func (s *Store) apply(ctx context.Context, q queryer, in Identity) (*User, error) {
+	b, u, err := s.load(ctx, q, in)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		id := ""
+		if b != nil {
+			id = b.userID
+		} else if in.Provider == "casdoor" {
+			used, e := s.userIDInUse(ctx, q, in.Subject)
+			if e != nil {
+				return nil, e
+			}
+			if !used {
+				id = in.Subject
+			}
+		}
+		if id == "" {
+			for {
+				id, err = random(6)
+				if err != nil {
+					return nil, err
+				}
+				used, e := s.userIDInUse(ctx, q, id)
+				if e != nil {
+					return nil, e
+				}
+				if !used {
+					break
+				}
+			}
+		}
+		name, e := s.uniqueName(ctx, q, in.Username, "")
+		if e != nil {
+			return nil, e
+		}
+		now := time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00")
+		_, err = q.ExecContext(ctx, s.query(`INSERT INTO users(id,username,password_hash,avatar_url,created_at) VALUES(?,?,'',?,?)`), id, name, in.AvatarURL, now)
+		if err != nil {
+			return nil, err
+		}
+		u = &User{ID: id, Username: name, AvatarURL: in.AvatarURL, CreatedAt: now}
+	}
+	if b == nil {
+		_, err = q.ExecContext(ctx, s.query(`INSERT INTO oauth_accounts(user_id,provider,provider_user_id,union_id,provider_username,avatar_url,created_at) VALUES(?,?,?,?,?,?,?)`), u.ID, in.Provider, in.Subject, in.UnionID, in.Username, in.AvatarURL, time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00"))
+	} else {
+		fields := []string{}
+		args := []any{}
+		for _, f := range []struct {
+			name     string
+			old, new *string
+		}{{"union_id", ptr(b.union), in.UnionID}, {"provider_username", ptr(b.username), &in.Username}, {"avatar_url", ptr(b.avatar), in.AvatarURL}} {
+			if !same(f.old, f.new) {
+				fields = append(fields, f.name+"=?")
+				args = append(args, f.new)
+			}
+		}
+		if len(fields) > 0 {
+			args = append(args, b.id)
+			_, err = q.ExecContext(ctx, s.query("UPDATE oauth_accounts SET "+strings.Join(fields, ",")+" WHERE id=?"), args...)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	fields := []string{}
+	args := []any{}
+	desired := trimProfileSpace(in.Username)
+	if desired != "" && u.Username != desired && !strings.HasPrefix(u.Username, desired+"_") {
+		u.Username, err = s.uniqueName(ctx, q, desired, u.ID)
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, "username=?")
+		args = append(args, u.Username)
+	}
+	if in.AvatarURL != nil && !same(u.AvatarURL, in.AvatarURL) {
+		u.AvatarURL = in.AvatarURL
+		fields = append(fields, "avatar_url=?")
+		args = append(args, in.AvatarURL)
+	}
+	if in.SyncDisplayName && !same(u.DisplayName, normalized(in.DisplayName)) {
+		u.DisplayName = normalized(in.DisplayName)
+		fields = append(fields, "display_name=?")
+		args = append(args, u.DisplayName)
+	}
+	if len(fields) > 0 {
+		args = append(args, u.ID)
+		_, err = q.ExecContext(ctx, s.query("UPDATE users SET "+strings.Join(fields, ",")+" WHERE id=?"), args...)
+	}
+	return u, err
+}
+func retryable(err error) bool {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		switch pg.Code {
+		case "40001", "40P01":
+			return true
+		case "23505":
+			return pg.ConstraintName == "users_pkey" || pg.ConstraintName == "users_username_key" || pg.ConstraintName == "uq_oauth_provider_sub"
+		}
+		return false
+	}
+	var sq *sqlite.Error
+	return errors.As(err, &sq) && (sq.Code()&255 == 5 || sq.Code() == 1555 || sq.Code() == 2067)
+}
+
+type PATStatus struct {
+	ID, UserID string
+	Revoked    bool
+}
+
+// CheckPAT only checks local status. nil means no local record, which does not
+// invalidate a centrally verified PAT. This function never authenticates.
+func (s *Store) CheckPAT(ctx context.Context, token string) (*PATStatus, error) {
+	if !strings.HasPrefix(token, "sk-blade-v3-") {
+		return nil, errors.New("only v3 PAT local status is supported")
+	}
+	hash := sha256.Sum256([]byte(token))
+	var revokedAt sql.NullString
+	record := &PATStatus{}
+	err := s.DB.QueryRowContext(ctx, s.query(`SELECT id,user_id,revoked_at FROM user_api_keys WHERE key_hash=?`), hex.EncodeToString(hash[:])).Scan(&record.ID, &record.UserID, &revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	record.Revoked = revokedAt.Valid
+	return record, nil
+}
+func (s *Store) TouchLastUsed(ctx context.Context, updates map[string]time.Time) error {
+	for id, when := range updates {
+		stamp := when.UTC().Format("2006-01-02T15:04:05.000000+00:00")
+		_, err := s.DB.ExecContext(ctx, s.query(`UPDATE user_api_keys SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<?)`), stamp, id, stamp)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

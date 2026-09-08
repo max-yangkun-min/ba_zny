@@ -34,8 +34,8 @@ from blade_agent.host.service_endpoints import (
 from fastapi import HTTPException, Request, status
 from starlette.requests import HTTPConnection
 
-from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
-from .auth import AuthenticatedUser, User, UserDB, claims_to_dict, platform_admin_claim
+from .api_keys import ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
+from .auth import UserProvisionBusy, AuthenticatedUser, User, UserDB, claims_to_dict, platform_admin_claim
 from .deps_license import enforce_license
 from .http_admission import require_http_user_capacity
 
@@ -129,21 +129,30 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         self._provision_lock = asyncio.Lock()
 
     async def provision_user(self, claims: CasdoorClaims) -> User:
-        # Wait before submitting, so queued login requests do not occupy
-        # worker threads or accumulate executor jobs. UserDB also serializes
-        # the shared find-or-create boundary against roster provisioning.
-        await self._provision_lock.acquire()
+        deadline = time.monotonic() + 0.5
+        cancelled = threading.Event()
+        acquired = False
+        work = None
         try:
-            work = asyncio.get_running_loop().run_in_executor(
-                None, self._provision_user_sync, claims
-            )
+            async with asyncio.timeout(0.5):
+                await self._provision_lock.acquire()
+                acquired = True
+                work = asyncio.get_running_loop().run_in_executor(
+                    None, self._provision_user_sync, claims, deadline, cancelled,
+                )
+                work.add_done_callback(self._finish_provision)
+                # Keep the slot until the synchronous worker exits, including
+                # an in-progress commit. A retry then sees the stable binding.
+                return await asyncio.shield(work)
+        except (TimeoutError, UserProvisionBusy) as exc:
+            cancelled.set()
+            raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
         except BaseException:
-            self._provision_lock.release()
+            cancelled.set()
             raise
-        work.add_done_callback(self._finish_provision)
-        # Cancellation stops waiting, not the database operation. Only its
-        # completion callback may release the slot for the next request.
-        return await asyncio.shield(work)
+        finally:
+            if acquired and work is None:
+                self._provision_lock.release()
 
     def _finish_provision(self, work: asyncio.Future[User]) -> None:
         self._provision_lock.release()
@@ -151,7 +160,7 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         if not work.cancelled():
             work.exception()
 
-    def _provision_user_sync(self, claims: CasdoorClaims) -> User:
+    def _provision_user_sync(self, claims: CasdoorClaims, deadline: float | None = None, cancelled: threading.Event | None = None) -> User:
         # 只做本地 users / oauth_accounts 表的幂等 upsert。
         # 不再自签 blade-agent 自己的 PAT —— 用户凭证统一由 blade-oauth 签发的
         # sk-blade-v3- PAT 提供，blade-agent 通过 blade-oauth 中心化校验即可。
@@ -166,11 +175,9 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             claims.sub,
             username,
             claims.picture,
+            display_name=claims.name, deadline=deadline, cancelled=cancelled,
         )
-        # 显示名（OIDC name）与 handle(username) 分离：handle 稳定用于 @/指派，
-        # display_name 用于界面展示，可为中文。
-        self._user_db.set_display_name(result.user.id, claims.name)
-        if self._is_mock_mode:
+        if self._is_mock_mode and not (cancelled is not None and cancelled.is_set()):
             self._ensure_mock_api_key(result.user, claims)
         return result.user
 
@@ -196,9 +203,9 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
                 user.id,
                 _MOCK_AUTO_API_KEY_NAME,
                 plaintext,
-                restore_revoked=True,
             )
-        except ApiKeyQuotaExceeded:
+        except (ApiKeyAlreadyExists, ApiKeyQuotaExceeded):
+            # Login must not restore a locally revoked fixed mock PAT.
             return
         except Exception:
             logger.warning(

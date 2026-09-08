@@ -8,6 +8,7 @@ import json
 import logging
 import shlex
 import shutil
+import threading
 import uuid
 from contextlib import suppress
 from dataclasses import asdict
@@ -99,8 +100,10 @@ from ._project_import_export import (
 from ..auth_setup import get_auth
 from ._org_directory import (
     fetch_bo_roster,
+    check_org_work,
     provision_roster_users,
     same_org_users,
+    run_org_work,
     sync_mock_org_ids,
 )
 from ..deps import (
@@ -153,16 +156,21 @@ def _member_org_allowed(actor_org: str, candidate_org: str) -> bool:
     return candidate_org == actor_org
 
 
-def _valid_member_ids(candidate_ids: list[str], exclude_user_id: str) -> list[str]:
+def _valid_member_ids(
+    candidate_ids: list[str], exclude_user_id: str, *,
+    deadline: float | None = None, cancelled: threading.Event | None = None,
+) -> list[str]:
     """按本地 users 表判定可邀请的人（mock 模式，以及 bo 不可达时的回落）。"""
     user_db = get_user_db()
     auth = get_auth()
     if auth.config.oauth.mock:
-        sync_mock_org_ids(user_db, auth)
+        sync_mock_org_ids(user_db, auth, deadline=deadline, cancelled=cancelled)
+    check_org_work(deadline, cancelled)
     actor = user_db.get_by_id(exclude_user_id)
     actor_org = (actor.org_id if actor else "") or ""
     result: list[str] = []
     for uid in dict.fromkeys(candidate_ids):
+        check_org_work(deadline, cancelled)
         if uid == exclude_user_id:
             continue
         candidate = user_db.get_by_id(uid)
@@ -194,18 +202,28 @@ async def resolve_member_ids(
     auth = get_auth()
     actor_id = auth_user.user_id
     if auth.config.oauth.mock:
-        return _valid_member_ids(candidate_ids, actor_id)
+        return await run_org_work(
+            get_user_db(), lambda deadline, cancelled: _valid_member_ids(
+                candidate_ids, actor_id, deadline=deadline, cancelled=cancelled,
+            ),
+        )
 
     roster = await fetch_bo_roster(auth, auth_user.token)
     if roster is None:
-        return _valid_member_ids(candidate_ids, actor_id)
+        return await run_org_work(
+            get_user_db(), lambda deadline, cancelled: _valid_member_ids(
+                candidate_ids, actor_id, deadline=deadline, cancelled=cancelled,
+            ),
+        )
     if not roster.org_id:
         # 调用者未归属组织：没有组织边界就没有"可以邀请谁"的依据。
         return []
 
     user_db = get_user_db()
-    local_by_roster_id = await asyncio.to_thread(
-        provision_roster_users, user_db, roster, caller_id=actor_id
+    local_by_roster_id = await run_org_work(
+        user_db, lambda deadline, cancelled: provision_roster_users(
+            user_db, roster, caller_id=actor_id, deadline=deadline, cancelled=cancelled,
+        ),
     )
     # 候选人可能是花名册 id，也可能是界面早先拿到的本地 id，两种都认。
     allowed = set(local_by_roster_id.values())
@@ -755,21 +773,24 @@ async def list_assignable_users(
     user_id = auth_user.user_id
 
     if auth.config.oauth.mock:
-        # mock：把 mock_users 的 org 同步到本地，再按同组织过滤。
-        sync_mock_org_ids(user_db, auth)
-        me = user_db.get_by_id(user_id)
-        my_org = (me.org_id if me else "") or ""
-        if my_org.strip():
-            return same_org_users(user_db, my_org)
-        # 未归属组织：谁也看不见。没有组织边界就没有"可以邀请谁"的依据。
-        return []
+        # Both reconciliation and local reads stay off the event loop.
+        def mock_members(deadline: float, cancelled: threading.Event):
+            sync_mock_org_ids(user_db, auth, deadline=deadline, cancelled=cancelled)
+            check_org_work(deadline, cancelled)
+            me = user_db.get_by_id(user_id)
+            check_org_work(deadline, cancelled)
+            my_org = (me.org_id if me else "") or ""
+            return same_org_users(user_db, my_org) if my_org.strip() else []
+        return await run_org_work(user_db, mock_members)
 
     # 真实：用调用者令牌查 bo「我同组织的人」，顺手把 org 落库。
     roster = await fetch_bo_roster(auth, auth_user.token)
     if roster is not None and roster.org_id:
         # 补建本地身份，否则这里列得出来的人，加成员时会因为本地无行报「用户不存在」。
-        local_by_roster_id = await asyncio.to_thread(
-            provision_roster_users, user_db, roster, caller_id=user_id
+        local_by_roster_id = await run_org_work(
+            user_db, lambda deadline, cancelled: provision_roster_users(
+                user_db, roster, caller_id=user_id, deadline=deadline, cancelled=cancelled,
+            ),
         )
         # 暴露**本地 id**：成员接口存的、比较的都是本地 id。花名册 id 通常与之相等，
         # 但这个 casdoor sub 若早已绑定到别的本地 id，返回花名册 id 会让界面选得中、

@@ -1,0 +1,187 @@
+package users
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+)
+
+func sqliteStore(t *testing.T) *Store {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	for _, stmt := range []string{
+		`PRAGMA journal_mode=WAL`,
+		`CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL DEFAULT '',avatar_url TEXT,display_name TEXT,org_id TEXT,created_at TEXT NOT NULL)`,
+		`CREATE TABLE oauth_accounts(id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,provider TEXT NOT NULL,provider_user_id TEXT NOT NULL,union_id TEXT,provider_username TEXT,avatar_url TEXT,created_at TEXT NOT NULL,UNIQUE(provider,provider_user_id))`,
+		`CREATE TABLE user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT)`,
+	} {
+		if _, err = db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &Store{DB: db}
+}
+func textPtr(v string) *string { return &v }
+func TestStableBindingProfilesAndReadOnlyFastPath(t *testing.T) {
+	s := sqliteStore(t)
+	ctx := context.Background()
+	// An existing BA ID is never hijacked just because it equals a new subject.
+	if _, err := s.DB.Exec(`INSERT INTO users(id,username,created_at) VALUES('subject','alice','2026-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	in := Identity{Provider: "casdoor", Subject: "subject", Username: "alice", AvatarURL: textPtr("avatar"), DisplayName: textPtr(" Alice "), SyncDisplayName: true}
+	u, err := s.Resolve(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.ID == "subject" || u.Username == "alice" || *u.DisplayName != "Alice" {
+		t.Fatalf("unexpected user: %+v", u)
+	}
+	lock, err := s.DB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err = lock.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Resolve(ctx, in)
+	if err != nil || got.ID != u.ID {
+		t.Fatalf("unchanged path tried writing: %+v %v", got, err)
+	}
+	lock.ExecContext(ctx, "ROLLBACK")
+	in.AvatarURL = nil
+	in.DisplayName = nil
+	got, err = s.Resolve(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != u.ID || got.Username != u.Username || got.AvatarURL == nil || got.DisplayName != nil {
+		t.Fatalf("profile semantics: %+v", got)
+	}
+}
+func TestBindingFailureRollsBackNewUser(t *testing.T) {
+	s := sqliteStore(t)
+	_, err := s.DB.Exec(`CREATE TRIGGER reject_binding BEFORE INSERT ON oauth_accounts BEGIN SELECT RAISE(ABORT,'injected'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Resolve(context.Background(), Identity{Provider: "casdoor", Subject: "rollback", Username: "rollback"})
+	if err == nil || errors.Is(err, ErrBusy) {
+		t.Fatalf("non-competitive failure must surface: %v", err)
+	}
+	var count int
+	s.DB.QueryRow(`SELECT count(*) FROM users`).Scan(&count)
+	if count != 0 {
+		t.Fatal("orphan user committed")
+	}
+}
+func TestWriterBudgetAndCancellation(t *testing.T) {
+	s := sqliteStore(t)
+	ctx := context.Background()
+	conn, err := s.DB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, "ROLLBACK")
+	limited, cancel := context.WithTimeout(ctx, 15*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_, err = s.Resolve(limited, Identity{Provider: "casdoor", Subject: "busy", Username: "busy"})
+	if !errors.Is(err, ErrBusy) || time.Since(started) > time.Second {
+		t.Fatalf("unbounded writer: %v %s", err, time.Since(started))
+	}
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	_, err = s.Resolve(canceled, Identity{Provider: "casdoor", Subject: "cancel", Username: "cancel"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation lost: %v", err)
+	}
+}
+
+func TestPATLocalStatusAndMonotonicStatistics(t *testing.T) {
+	s := sqliteStore(t)
+	ctx := context.Background()
+	token := "sk-blade-v3-test-local-status"
+	record, err := s.CheckPAT(ctx, token)
+	if err != nil || record != nil {
+		t.Fatalf("unknown centrally valid PAT must remain possible: %v %v", record, err)
+	}
+	digest := sha256.Sum256([]byte(token))
+	if _, err = s.DB.Exec(`INSERT INTO user_api_keys(id,user_id,key_hash) VALUES('key','user',?)`, hex.EncodeToString(digest[:])); err != nil {
+		t.Fatal(err)
+	}
+	record, err = s.CheckPAT(ctx, token)
+	if err != nil || record.ID != "key" || record.UserID != "user" || record.Revoked {
+		t.Fatalf("unexpected local status: %+v %v", record, err)
+	}
+	latest := time.Date(2026, 9, 8, 8, 0, 0, 123000, time.UTC)
+	if err = s.TouchLastUsed(ctx, map[string]time.Time{"key": latest}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.TouchLastUsed(ctx, map[string]time.Time{"key": latest.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	var stamp string
+	s.DB.QueryRow(`SELECT last_used_at FROM user_api_keys WHERE id='key'`).Scan(&stamp)
+	parsed, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil || !parsed.Equal(latest) {
+		t.Fatalf("timestamp regressed: %s %v", stamp, err)
+	}
+	s.DB.Exec(`UPDATE user_api_keys SET revoked_at='2026-09-08' WHERE id='key'`)
+	record, err = s.CheckPAT(ctx, token)
+	if err != nil || !record.Revoked {
+		t.Fatalf("revocation hidden: %+v %v", record, err)
+	}
+	if _, err = s.CheckPAT(ctx, "sk-blade-old"); err == nil {
+		t.Fatal("legacy PAT admitted")
+	}
+}
+
+func TestDanglingBindingReservesUserID(t *testing.T) {
+	s := sqliteStore(t)
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`INSERT INTO oauth_accounts(user_id,provider,provider_user_id,created_at) VALUES('reserved-ba-id','casdoor','original-sub','2026-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s.Resolve(ctx, Identity{Provider: "casdoor", Subject: "reserved-ba-id", Username: "new-user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.ID == "reserved-ba-id" {
+		t.Fatal("new identity claimed a dangling binding's reserved ACL identity")
+	}
+	original, err := s.Resolve(ctx, Identity{Provider: "casdoor", Subject: "original-sub", Username: "original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original.ID != "reserved-ba-id" || original.ID == fresh.ID {
+		t.Fatalf("restoration changed ownership: %+v %+v", original, fresh)
+	}
+}
+
+func TestProfileWhitespaceMatchesPython(t *testing.T) {
+	s := sqliteStore(t)
+	u, err := s.Resolve(context.Background(), Identity{Provider: "casdoor", Subject: "spaces", Username: "\x1c Alice \x1f", DisplayName: textPtr("\x1d名字\x1e"), SyncDisplayName: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Username != "Alice" || u.DisplayName == nil || *u.DisplayName != "名字" {
+		t.Fatalf("Python strip mismatch: %+v", u)
+	}
+}

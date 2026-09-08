@@ -22,11 +22,11 @@ async def test_slow_provision_keeps_loop_live_and_slot_until_worker_finishes(
     original = user_db.ensure_casdoor_user_with_result
     calls = []
 
-    def slow_db(*args):
+    def slow_db(*args, **kwargs):
         calls.append(threading.get_ident())
         loop.call_soon_threadsafe(started.set)
         assert release.wait(5), "test did not release database worker"
-        return original(*args)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(user_db, "ensure_casdoor_user_with_result", slow_db)
     claims = CasdoorClaims(sub="shared-sub", name="Alice")
@@ -97,16 +97,16 @@ async def test_concurrent_first_login_preserves_binding_profiles_and_mock_key(
 @pytest.mark.asyncio
 async def test_provision_failure_releases_slot_for_retry(user_db, monkeypatch):
     provisioner = BladeAgentProvisioner(user_db)
-    original = user_db.set_display_name
+    original = user_db._link_oauth
 
     def fail(*args):
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr(user_db, "set_display_name", fail)
+    monkeypatch.setattr(user_db, "_link_oauth", fail)
     claims = CasdoorClaims(sub="retry-sub", name="Retry")
     with pytest.raises(RuntimeError, match="database unavailable"):
         await provisioner.provision_user(claims)
-    monkeypatch.setattr(user_db, "set_display_name", original)
+    monkeypatch.setattr(user_db, "_link_oauth", original)
     user = await asyncio.wait_for(provisioner.provision_user(claims), 2)
     assert user_db.list_user_ids() == [user.id]
     assert user_db.get_by_id(user.id).display_name == "Retry"
@@ -201,3 +201,296 @@ async def test_first_login_and_roster_share_userdb_boundary(
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def test_transaction_rollback_and_read_only_profile_path(user_db, monkeypatch):
+    import sqlalchemy as sa
+    from blade_agent.server.oauth.models import OAuthUserInfo
+    from blade_agent.server.db_models import AuthUser, OAuthAccount
+
+    original = user_db._link_oauth
+
+    def fail(*args):
+        raise RuntimeError("injected binding failure")
+
+    monkeypatch.setattr(user_db, "_link_oauth", fail)
+    with pytest.raises(RuntimeError, match="injected"):
+        user_db.ensure_casdoor_user("atomic", "alice")
+    with user_db._session() as s:
+        assert s.scalar(sa.select(sa.func.count()).select_from(AuthUser)) == 0
+        assert s.scalar(sa.select(sa.func.count()).select_from(OAuthAccount)) == 0
+    monkeypatch.setattr(user_db, "_link_oauth", original)
+    first = user_db.ensure_casdoor_user_with_result(
+        "atomic", "alice", "avatar", display_name=" Alice "
+    )
+    assert first.user.display_name == "Alice"
+    engine = user_db._sessionmaker.kw["bind"]
+    statements = []
+
+    def record(conn, cursor, statement, *args):
+        statements.append(statement.upper())
+
+    sa.event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert (
+            user_db.ensure_casdoor_user_with_result(
+                "atomic", "alice", "avatar", display_name="Alice"
+            ).user
+            == first.user
+        )
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", record)
+    assert not any(
+        stmt.startswith(("INSERT", "UPDATE", "BEGIN IMMEDIATE")) for stmt in statements
+    )
+    cleared = user_db.ensure_casdoor_user_with_result(
+        "atomic", "alice", display_name=None
+    ).user
+    assert cleared.avatar_url == "avatar"
+    assert cleared.display_name is None
+    with user_db._session() as s:
+        with pytest.raises(ValueError, match="already bound"):
+            user_db._link_oauth(
+                s,
+                "different",
+                "casdoor",
+                OAuthUserInfo(provider_user_id="atomic", username="alice"),
+            )
+
+
+def test_database_contention_has_bounded_budget(user_db):
+    import time
+    from blade_agent.server.auth import UserProvisionBusy
+
+    engine = user_db._sessionmaker.kw["bind"]
+    with engine.connect() as lock:
+        lock.exec_driver_sql("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        with pytest.raises(UserProvisionBusy):
+            user_db.ensure_casdoor_user_with_result(
+                "busy", "busy", deadline=started + 0.015
+            )
+        assert time.monotonic() - started < 1
+        lock.rollback()
+    assert user_db.list_user_ids() == []
+
+
+@pytest.mark.asyncio
+async def test_cancelled_late_checkout_never_creates_user(user_db, monkeypatch):
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    finished = asyncio.Event()
+    release = threading.Event()
+    engine = user_db._sessionmaker.kw["bind"]
+    connect = engine.connect
+    provisioner = BladeAgentProvisioner(user_db)
+    finish = provisioner._finish_provision
+
+    def blocked_checkout(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(3)
+        return connect(*args, **kwargs)
+
+    def complete(work):
+        finish(work)
+        finished.set()
+
+    monkeypatch.setattr(engine, "connect", blocked_checkout)
+    monkeypatch.setattr(provisioner, "_finish_provision", complete)
+    task = asyncio.create_task(provisioner.provision_user(CasdoorClaims(sub="cancelled-checkout", name="Alice")))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        await asyncio.wait_for(finished.wait(), 1)
+        assert user_db.list_user_ids() == []
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_mock_login_does_not_restore_revoked_pat(user_db, monkeypatch):
+    token = "sk-blade-v3-fixed-test"
+    monkeypatch.setattr(auth_setup, "get_auth", lambda: SimpleNamespace(issue_personal_access_token=lambda *a, **kw: token))
+    provisioner = BladeAgentProvisioner(user_db, is_mock_mode=True)
+    claims = CasdoorClaims(sub="mock-sub", name="Alice")
+    user = await provisioner.provision_user(claims)
+    record = provisioner._api_key_store.lookup_by_plaintext(token)
+    provisioner._api_key_store.revoke(user.id, record.id)
+    await provisioner.provision_user(claims)
+    assert provisioner._api_key_store.is_revoked_plaintext(token)
+
+
+def test_roster_org_sync_busy_is_bounded_and_retryable(user_db):
+    import time
+    from fastapi import HTTPException
+    from blade_agent.server.routes._org_directory import provision_roster_users, sync_mock_org_ids
+
+    user_db.ensure_casdoor_user("org-user", "Alice")
+    roster = SimpleNamespace(org_id="new-org", items=[SimpleNamespace(id="org-user", username="Alice", avatar_url=None)])
+    engine = user_db._sessionmaker.kw["bind"]
+    with engine.connect() as lock:
+        lock.exec_driver_sql("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        with pytest.raises(HTTPException) as error:
+            provision_roster_users(user_db, roster)
+        assert time.monotonic() - started < 1
+        assert error.value.status_code == 503
+        assert error.value.headers == {"Retry-After": "1"}
+        mock = SimpleNamespace(config=SimpleNamespace(oauth=SimpleNamespace(mock_users=[SimpleNamespace(sub="org-user", properties={"org_id": "new-org"})])))
+        with pytest.raises(HTTPException) as error:
+            sync_mock_org_ids(user_db, mock)
+        assert error.value.status_code == 503
+        lock.rollback()
+    assert user_db.get_by_id("org-user").org_id == ""
+    assert provision_roster_users(user_db, roster) == {"org-user": "org-user"}
+    with engine.connect() as lock:
+        lock.exec_driver_sql("BEGIN IMMEDIATE")
+        # Once the org is unchanged, the same lock must not cause any write.
+        assert provision_roster_users(user_db, roster) == {"org-user": "org-user"}
+        lock.rollback()
+
+
+def test_random_user_id_skips_dangling_binding_reservations(user_db, monkeypatch):
+    import sqlalchemy as sa
+    from blade_agent.server import auth
+    from blade_agent.server.db_models import OAuthAccount
+    from blade_agent.server.oauth.models import OAuthUserInfo
+
+    with user_db._session() as session:
+        session.execute(sa.insert(OAuthAccount).values(user_id="aaaaaaaaaaaa", provider="casdoor", provider_user_id="original", created_at="2026-01-01"))
+        session.commit()
+    candidates = iter(["aaaaaaaaaaaa", "bbbbbbbbbbbb"])
+    monkeypatch.setattr(auth.uuid, "uuid4", lambda: SimpleNamespace(hex=next(candidates)))
+    # Other providers always allocate a random BA ID.
+    new_user = user_db.find_or_create_oauth_user("other", OAuthUserInfo(provider_user_id="new-sub", username="new-user"))
+    assert new_user.id == "bbbbbbbbbbbb"
+    restored = user_db.ensure_casdoor_user("original", "original")
+    assert restored.id == "aaaaaaaaaaaa"
+    assert new_user.id != restored.id
+
+
+@pytest.mark.asyncio
+async def test_exhausted_user_pool_returns_retryable_503(user_db, monkeypatch):
+    import sqlalchemy as sa
+    from sqlalchemy.orm import sessionmaker
+    from fastapi import HTTPException
+
+    engine = sa.create_engine(f"sqlite:///{user_db._db_path}", pool_size=1, max_overflow=0, pool_timeout=.015)
+    monkeypatch.setattr(user_db, "_sessionmaker", sessionmaker(bind=engine))
+    provisioner = BladeAgentProvisioner(user_db)
+    try:
+        with engine.connect():
+            with pytest.raises(HTTPException) as error:
+                await provisioner.provision_user(CasdoorClaims(sub="pool-busy", name="Alice"))
+            assert error.value.status_code == 503
+            assert error.value.headers == {"Retry-After": "1"}
+        assert user_db.list_user_ids() == []
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["real", "mock"])
+@pytest.mark.parametrize("route", ["resolve", "assignable"])
+@pytest.mark.parametrize("finish", ["timeout", "cancel"])
+async def test_roster_routes_bound_pool_checkout_and_keep_worker_slot(
+    user_db, monkeypatch, mode, route, finish,
+):
+    import time
+    import sqlalchemy as sa
+    from sqlalchemy.orm import sessionmaker
+    from fastapi import HTTPException
+    from blade_agent.server.auth import AuthenticatedUser
+    from blade_agent.server.routes import agent_board
+
+    user_db.ensure_casdoor_user("actor", "Actor")
+    if mode == "mock":
+        user_db.ensure_casdoor_user("member", "Member")
+    before = set(user_db.list_user_ids())
+    # Retain the real 30s pool timeout; only the async request budget can make
+    # the request finish before this occupied connection is released.
+    engine = sa.create_engine(f"sqlite:///{user_db._db_path}", pool_size=1, max_overflow=0,
+                              pool_timeout=30, connect_args={"check_same_thread": False})
+    monkeypatch.setattr(user_db, "_sessionmaker", sessionmaker(bind=engine))
+    monkeypatch.setattr(agent_board, "get_user_db", lambda: user_db)
+    mock_users = [SimpleNamespace(sub=uid, properties={"org_id": "new-org"}) for uid in before]
+    monkeypatch.setattr(agent_board, "get_auth", lambda: SimpleNamespace(config=SimpleNamespace(oauth=SimpleNamespace(mock=mode == "mock", mock_users=mock_users))))
+    roster = SimpleNamespace(org_id="new-org", items=[SimpleNamespace(id="member", username="Member", avatar_url=None, display_name="Member")])
+    async def fetch(*args):
+        return roster
+    monkeypatch.setattr(agent_board, "fetch_bo_roster", fetch)
+    actor = AuthenticatedUser(user_id="actor", username="Actor", avatar_url=None)
+    async def request():
+        if route == "resolve":
+            return await agent_board.resolve_member_ids(["member"], actor)
+        return await agent_board.list_assignable_users(auth_user=actor)
+
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    finished = asyncio.Event()
+    connect = engine.connect
+    executor = loop.run_in_executor
+    submitted = []
+    checkout_calls = []
+    def observed_connect(*args, **kwargs):
+        checkout_calls.append(threading.get_ident())
+        loop.call_soon_threadsafe(entered.set)
+        return connect(*args, **kwargs)
+    def observed_executor(*args, **kwargs):
+        future = executor(*args, **kwargs)
+        submitted.append(future)
+        future.add_done_callback(lambda _: finished.set())
+        return future
+
+    held = engine.connect()
+    monkeypatch.setattr(engine, "connect", observed_connect)
+    monkeypatch.setattr(loop, "run_in_executor", observed_executor)
+    task = asyncio.create_task(request())
+    timer = None
+    started = time.monotonic()
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        tick = asyncio.Event()
+        loop.call_soon(tick.set)
+        await asyncio.wait_for(tick.wait(), .1)  # The blocked DB never blocks the loop.
+        assert checkout_calls == [checkout_calls[0]]
+        assert checkout_calls[0] != threading.get_ident()
+        if finish == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            retained = asyncio.Event()
+            timer = loop.call_later(max(0, started + .55 - time.monotonic()), retained.set)
+            await asyncio.wait_for(retained.wait(), 1)
+        else:
+            with pytest.raises(HTTPException) as error:
+                await asyncio.wait_for(task, 1)
+            assert error.value.status_code == 503
+            assert error.value.headers == {"Retry-After": "1"}
+        assert time.monotonic() - started >= .49
+        assert not finished.is_set()
+        for _ in range(3):
+            with pytest.raises(HTTPException) as error:
+                await request()
+            assert error.value.status_code == 503
+        assert len(submitted) == 1
+        assert len(checkout_calls) == 1
+        held.close()
+        await asyncio.wait_for(finished.wait(), 1)
+        monkeypatch.setattr(engine, "connect", connect)
+        assert set(user_db.list_user_ids()) == before
+        assert all(user_db.get_by_id(uid).org_id == "" for uid in before)
+    finally:
+        if timer is not None:
+            timer.cancel()
+        held.close()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        if submitted:
+            await asyncio.wait_for(asyncio.gather(*submitted, return_exceptions=True), 2)
+        engine.dispose()

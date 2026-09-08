@@ -198,3 +198,12 @@ def test_hash_uniqueness_via_distinct_keys(store: ApiKeyStore) -> None:
     # 各自能查到
     assert store.lookup_by_plaintext(k1) is not None
     assert store.lookup_by_plaintext(k2) is not None
+
+
+def test_delayed_last_used_flush_cannot_move_time_backwards(store):
+    record, _ = _create(store, "u1", "monotonic")
+    latest = datetime(2026, 9, 8, 10, tzinfo=timezone.utc)
+    older = datetime(2026, 9, 8, 9, tzinfo=timezone.utc)
+    store.touch_last_used({record.id: latest})
+    store.touch_last_used({record.id: older})
+    assert store.list_active("u1")[0].last_used_at == latest
