@@ -171,14 +171,12 @@ def test_store_install_projects_plugin_skills_and_mcp(store: ResourceStore):
     assert store.get("plugins", "demo") is None
 
 
-def test_plugin_manifest_schema_rejects_missing_required_and_unknown_fields(store: ResourceStore):
+def test_plugin_manifest_schema_rejects_invalid_core_fields(store: ResourceStore):
     for manifest, message in (
         ({"name": "demo"}, "required property"),
         ({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json?compat=1.0.0", "name": "demo"}, "const"),
         ({"$schema": "https://agent-plugins.org/schemas/2.0.0/plugin.schema.json", "name": "demo"}, "const"),
         ({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "bad name"}, "does not match"),
-        ({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo", "unknown": True}, "additional properties"),
-        ({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "demo", "extensions": {"com.example!": {}}}, "does not match"),
     ):
         pkg = store.cache_put("plugins", "candidate", str(abs(hash(repr(manifest)))), _zip({"plugin.json": json.dumps(manifest)}))
         with pytest.raises(PackageError, match=message):
@@ -1131,3 +1129,37 @@ def test_store_skips_colliding_plugin_projection(store: ResourceStore):
     store.install("plugins", "demo", "v2", bad_pkg)
     assert store.get("plugins", "demo").digest == "v2"
     assert (ns / "mcp-time" / "SKILL.md").is_file()
+
+
+def test_plugin_manifest_normative_nonfatal_fields(tmp_path: Path, caplog):
+    from blade_agent.host.resources.store import validate_plugin_manifest
+
+    manifest = {
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        "name": "acme.tools", "author": {"name": "Acme", "url": "not a URL"},
+        "skills": ["./elsewhere"], "unknown": True,
+        "extensions": {"com.other.client": "unvalidated"},
+    }
+    path = tmp_path / "plugin.json"
+    path.write_text(json.dumps(manifest))
+    validate_plugin_manifest(tmp_path)
+    assert "skills" in caplog.text and "unknown" in caplog.text
+    manifest["extensions"] = "ignored"
+    path.write_text(json.dumps(manifest))
+    validate_plugin_manifest(tmp_path)
+    assert "extensions 不是对象" in caplog.text
+    manifest["name"] = "demo\n"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(PackageError, match="非法字符"):
+        validate_plugin_manifest(tmp_path)
+
+
+def test_plugin_skips_blank_mcp_command_without_hiding_valid_server(store: ResourceStore):
+    files = dict(PLUGIN)
+    mcp = json.loads(files["mcp.json"])
+    mcp["mcpServers"]["blank"] = {"type": "stdio", "command": " \t"}
+    files["mcp.json"] = json.dumps(mcp)
+    package = store.cache_put("plugins", "demo", "blank-command", _zip(files))
+    store.install("plugins", "demo", "blank-command", package)
+    assert not (store.skill_root() / "demo" / "mcp-blank").exists()
+    assert (store.skill_root() / "demo" / "mcp-time" / "SKILL.md").is_file()

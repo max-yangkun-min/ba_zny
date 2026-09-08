@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator
 
 from .fetch import PackageError, extract_package, read_manifest_bytes
 from .limits import LIMITS
@@ -521,7 +521,13 @@ def _mcp_servers(package: Path) -> dict[str, dict]:
         if errors:
             logger.warning("插件 mcp.json 的 server %r 配置无效,跳过投影: %s", name, errors[0].message)
             continue
+        if spec["type"] == "sse":
+            logger.warning("插件 mcp.json 的 server %r 使用暂不支持的 SSE，跳过", name)
+            continue
         if spec["type"] == "stdio":
+            if not spec["command"].strip():
+                logger.warning("插件 mcp.json 的 server %r command 为空，跳过", name)
+                continue
             if "cwd" in spec:
                 logger.warning("插件 mcp.json 的 server %r 使用暂不支持的 cwd,跳过投影", name)
                 continue
@@ -568,11 +574,27 @@ def validate_plugin_manifest(package: Path, *, expected_name: str | None = None)
         raise PackageError(f"plugin.json 不是合法 JSON: {exc}") from exc
     import importlib.resources as resources
     schema = json.loads(resources.files(__package__).joinpath("plugin.schema.json").read_text("utf-8"))
-    err = next(Draft202012Validator(schema, format_checker=FormatChecker()).iter_errors(data), None)
+    # The normative text (§5.2/§8.1) deliberately has narrower failure
+    # boundaries than the published schema. Never mutate that vendored schema.
+    if isinstance(data, dict):
+        data = dict(data)
+        for key in set(data) - set(schema["properties"]):
+            logger.warning("plugin.json 未知字段 %r，忽略", key)
+            del data[key]
+        extensions = data.pop("extensions", {})
+        if not isinstance(extensions, dict):
+            logger.warning("plugin.json extensions 不是对象，忽略")
+        # Namespace contents belong to their client implementation, not core
+        # validation. Unsupported namespaces must not be validated (§8.1).
+    err = next(Draft202012Validator(schema).iter_errors(data), None)
     if err is not None:
         location = ".".join(str(p) for p in err.path) or "根对象"
         label = {"additionalProperties": "additional properties", "required": "required property"}.get(err.validator, err.validator)
         raise PackageError(f"插件 manifest 校验失败({location}): {label}: {err.message}")
+    # JSON Schema uses regex search; Python `$` also accepts a final newline.
+    # The normative name character set applies to the entire value.
+    if not re.fullmatch(schema["properties"]["name"]["pattern"], data["name"]):
+        raise PackageError("插件 manifest 校验失败(name): 名称包含非法字符")
     if expected_name is not None and data.get("name") != expected_name:
         raise PackageError(f"插件 manifest 校验失败(name): 与 Hub 包名 {expected_name!r} 不一致")
 
