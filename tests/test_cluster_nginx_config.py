@@ -12,7 +12,11 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLUSTER_NGINX_CONFIG = REPO_ROOT / "cluster_mode" / "nginx" / "ba-nginx.conf"
 MESS_NGINX_CONFIG = REPO_ROOT / "mess_mode" / "nginx" / "ba-nginx.conf"
-APP_LOCALHOST_NGINX_CONFIG = REPO_ROOT / "docker" / "nginx" / "app-localhost.conf"
+# 真正的 app-localhost.conf 是本机自己改的、已 gitignore；仓库里跟踪的是这份示例，
+# 部署照着它抄。断言要盯跟踪的那份，否则本机有没有那个文件会决定测试过不过。
+APP_LOCALHOST_NGINX_CONFIG = (
+    REPO_ROOT / "docker" / "nginx" / "app-localhost.conf.example"
+)
 RUNTIME_NGINX_TEMPLATE = REPO_ROOT / "docker" / "runtime" / "nginx.conf.template"
 RUNTIME_PROXY_CONFIG = REPO_ROOT / "docker" / "runtime" / "blade-agent-proxy.conf"
 RUNTIME_ENTRYPOINT = REPO_ROOT / "docker" / "runtime" / "entrypoint.sh"
