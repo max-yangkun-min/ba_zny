@@ -437,6 +437,8 @@ jobs:
         with:
           context: .
           file: cicd/Dockerfile.release
+          secrets: |
+            "blade_oauth_ssh_key=${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}"
           platforms: ${{ matrix.platform }}
           push: true
           tags: |

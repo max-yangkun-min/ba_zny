@@ -1,0 +1,21 @@
+name: Private Go dependencies
+description: Read blade-oauth through a repository-scoped deploy key
+inputs:
+  ssh-private-key:
+    description: Read-only deploy key for blade-hq/blade-oauth
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: webfactory/ssh-agent@a6f90b1f127823b31d4d4a8d96047790581349bd # v0.9.1
+      with:
+        ssh-private-key: ${{ inputs.ssh-private-key }}
+        log-public-key: false
+    - name: Configure private Go downloads
+      shell: bash
+      run: |
+        set -euo pipefail
+        git config --global url."ssh://git@github.com/blade-hq/blade-oauth".insteadOf \
+          https://github.com/blade-hq/blade-oauth
+        echo 'GOPRIVATE=github.com/blade-hq/blade-oauth' >> "$GITHUB_ENV"
+        echo "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\"$GITHUB_WORKSPACE/cicd/github-known-hosts\"" >> "$GITHUB_ENV"

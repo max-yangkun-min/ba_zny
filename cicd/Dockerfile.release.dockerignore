@@ -42,6 +42,7 @@ appmirrord/dist/**
 !mess_mode/**
 
 !cicd/
+!cicd/github-known-hosts
 !cicd/third-party/
 !cicd/third-party/pyproject.toml
 

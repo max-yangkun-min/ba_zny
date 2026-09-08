@@ -75,11 +75,19 @@ RUN CLI_LDFLAGS="-s -w -X github.com/so2liu/blade-agent/cli/internal/cmd.Version
     GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "${CLI_LDFLAGS}" -o /out/windows-arm64/blade.exe .
 
 FROM ${GOLANG_IMAGE} AS ba-build
+RUN apk add --no-cache git openssh-client
+COPY cicd/github-known-hosts /etc/ssh/ssh_known_hosts
+RUN git config --global url."ssh://git@github.com/blade-hq/blade-oauth".insteadOf https://github.com/blade-hq/blade-oauth
+ENV GOPRIVATE=github.com/blade-hq/blade-oauth
+ENV GIT_SSH_COMMAND="ssh -i /run/secrets/blade_oauth_ssh_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/ssh/ssh_known_hosts"
 ARG BLADE_AGENT_VERSION=dev
 WORKDIR /app/ba
 COPY ba/go.mod ./
 COPY ba ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba
+# Keep private repository source out of exported intermediate build layers.
+RUN --mount=type=secret,id=blade_oauth_ssh_key \
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba && \
+    go clean -modcache -cache
 
 
 # browserd：沙盒浏览器镜像服务（后端创建沙盒时注入，见 host/sandbox/_docker_browserd.py）。

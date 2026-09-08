@@ -103,11 +103,18 @@ yourdomain.com {
 - 任一进程退出时入口会终止另一个进程并退出；容器健康检查经 nginx 请求
   `/api/health`，同时覆盖两个进程
 
-本地构建：
+本地构建时，通过 BuildKit secret 提供你自己的 SSH 私钥（需有
+`blade-hq/blade-oauth` 读取权限，按实际密钥路径调整）：
 
 ```bash
-docker build -f cicd/Dockerfile -t blade-agent:latest .
+docker build -f cicd/Dockerfile -t blade-agent:latest \
+  --secret id=blade_oauth_ssh_key,src="$HOME/.ssh/id_ed25519" .
 ```
+
+CI 使用专用的只读 deploy key，保存在 `BLADE_OAUTH_READ_SSH_KEY` Actions Secret；
+开发者不需要获取这把 CI 私钥。密钥只在 Go 构建步骤临时挂载，私有源码及下载缓存
+在同一构建步骤结束前清理，不进入镜像层或导出的中间层缓存。
+配置、权限与轮换说明见 [私有 Go SDK 构建设计](docs/specs/260908-private-go-sdk/design.md)。
 
 运行并挂载持久化的前端配置目录：
 
