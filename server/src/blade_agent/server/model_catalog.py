@@ -37,6 +37,7 @@ class UserPreferenceStore(Protocol):
 class EffectiveModel:
     id: str
     model_id: str = ""
+    display_name: str = ""
     provider_id: str = DEFAULT_PROVIDER_ID
     provider_name: str = ""
     input_modalities: tuple[str, ...] = ("text",)
@@ -348,6 +349,7 @@ def _build_provider_catalog(
             EffectiveModel(
                 id=make_model_config_id(provider.id, model_id),
                 model_id=model_id,
+                display_name=override.display_name if override is not None else "",
                 provider_id=provider.id,
                 provider_name=provider.name,
                 input_modalities=modalities,

@@ -370,10 +370,11 @@ def _build_runtime_models_config(
     # 所以只有重名时才往标签里拼。无脑拼上去的话，管理员没填显示名时会退化成模型服务
     # 地址的 hostname（_provider_name），下拉里就变成 `blade-pro · 127.0.0.1` 这种
     # 把部署细节写在用户脸上、又毫无区分作用的标签。
-    ambiguous_wire_models = {
-        wire_model
-        for wire_model, count in Counter(
-            item.wire_model for item in catalog.models if item.chat_available
+    ambiguous_labels = {
+        label
+        for label, count in Counter(
+            item.display_name or item.wire_model
+            for item in catalog.models if item.chat_available
         ).items()
         if count > 1
     }
@@ -381,6 +382,7 @@ def _build_runtime_models_config(
     for item in catalog.models:
         if not item.chat_available:
             continue
+        label = item.display_name or item.wire_model
         profile = profiles_by_route.get(item.id)
         thinking_available = False
         reasoning_levels: list[str] = []
@@ -429,9 +431,9 @@ def _build_runtime_models_config(
             ModelOption(
                 id=item.id,
                 label=(
-                    f"{item.wire_model} · {item.provider_name}"
-                    if item.wire_model in ambiguous_wire_models and item.provider_name
-                    else item.wire_model
+                    f"{label} · {item.provider_name}"
+                    if label in ambiguous_labels and item.provider_name
+                    else label
                 ),
                 inputModalities=list(item.input_modalities),
                 supportsImage=item.supports_vision,
@@ -446,6 +448,17 @@ def _build_runtime_models_config(
                 ),
             )
         )
+    # 同一服务内也允许配置同名模型；服务名仍不足以区分时展示路由 ID。
+    label_counts = Counter(option.label for option in options)
+    used_labels = set(label_counts)
+    for index, option in enumerate(options):
+        if label_counts[option.label] <= 1:
+            continue
+        label = f"{option.label} ({option.id})"
+        while label in used_labels:
+            label = f"{label} ({option.id})"
+        used_labels.add(label)
+        options[index] = replace(option, label=label)
     visible_ids = {option.id for option in options}
     visible_default = (
         default_model

@@ -1105,3 +1105,72 @@ def test_blade_pat_provider_keeps_direct_service_fields(monkeypatch) -> None:
 
     assert result.baseUrl == "http://gateway.internal:30000/v1"
     assert result.defaultServiceModel == "env-model"
+
+
+@pytest.mark.parametrize("display_name", ["业务助手", ""])
+def test_saved_model_display_name_reaches_chat_options(display_name: str) -> None:
+    from blade_agent.server.model_catalog import build_effective_catalog
+    from blade_agent.server.runtime_model_config import (
+        RuntimeModelOverride,
+        RuntimeModelSettings,
+    )
+
+    settings = RuntimeModelSettings(
+        service_config=config.EngineConfig(model="model-id"),
+        auth_mode="none",
+        model_overrides=(RuntimeModelOverride("model-id", display_name=display_name),),
+    )
+    catalog = build_effective_catalog(
+        settings, model_capabilities.ExtractedModels(ids=["model-id"])
+    )
+    result = config._build_runtime_models_config("model-id", catalog, ())
+
+    assert result.models[0].label == (display_name or "model-id")
+    assert result.models[0].id == "model-id"
+    assert result.models[0].serviceModelId == "model-id"
+    assert result.default == "model-id"
+
+
+def test_model_label_disambiguates_display_names_instead_of_wire_ids() -> None:
+    catalog = EffectiveModelCatalog(models=(
+        EffectiveModel(id="one", display_name="助手", provider_name="服务一"),
+        EffectiveModel(id="two", display_name="助手", provider_name="服务二"),
+        EffectiveModel(id="p::one", model_id="one", display_name="分析师", provider_name="服务三"),
+    ))
+
+    result = config._build_runtime_models_config("one", catalog, ())
+
+    assert [option.label for option in result.models] == [
+        "助手 · 服务一", "助手 · 服务二", "分析师",
+    ]
+
+
+@pytest.mark.parametrize("provider_name", ["同一服务", ""])
+def test_model_label_distinguishes_duplicate_names_within_provider(provider_name: str) -> None:
+    catalog = EffectiveModelCatalog(models=tuple(
+        EffectiveModel(id=model_id, display_name="助手", provider_name=provider_name)
+        for model_id in ("one", "two")
+    ))
+
+    result = config._build_runtime_models_config("one", catalog, ())
+
+    base_label = "助手 · 同一服务" if provider_name else "助手"
+    assert [option.label for option in result.models] == [
+        f"{base_label} (one)", f"{base_label} (two)",
+    ]
+    assert [option.id for option in result.models] == ["one", "two"]
+
+
+def test_model_label_avoids_collision_with_configured_id_suffix() -> None:
+    catalog = EffectiveModelCatalog(models=(
+        EffectiveModel(id="one", display_name="助手"),
+        EffectiveModel(id="two", display_name="助手"),
+        EffectiveModel(id="three", display_name="助手 (one)"),
+    ))
+
+    result = config._build_runtime_models_config("one", catalog, ())
+
+    labels = [option.label for option in result.models]
+    assert len(set(labels)) == 3
+    assert labels[2] == "助手 (one)"
+    assert [option.id for option in result.models] == ["one", "two", "three"]
