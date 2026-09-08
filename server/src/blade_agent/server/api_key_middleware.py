@@ -214,10 +214,7 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
             request.state.api_key_claims = claims_to_dict(claims)
             if record is not None:
                 request.state.api_key_record = record
-            response = await call_next(request)
-            if record is not None:
-                self._buffer.push(record.id, datetime.now(timezone.utc))
-            return response
+            return await self._call_authenticated(request, call_next, user, record)
 
         record = self._store.lookup_by_plaintext(token)
         if record is None:
@@ -243,8 +240,20 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         request.state.api_key_record = record
         request.state.api_key_user = user
 
+        return await self._call_authenticated(request, call_next, user, record)
+
+    async def _call_authenticated(self, request, call_next, user, record) -> Response:
+        from .http_admission import (
+            defer_api_key_user_to_handler,
+            overload_response,
+            reserve_http_user,
+        )
+
+        if not defer_api_key_user_to_handler(request) and not reserve_http_user(request, user.id):
+            return overload_response()
         response = await call_next(request)
-        self._buffer.push(record.id, datetime.now(timezone.utc))
+        if record is not None:
+            self._buffer.push(record.id, datetime.now(timezone.utc))
         return response
 
 

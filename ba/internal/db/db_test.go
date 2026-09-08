@@ -41,13 +41,31 @@ func TestRedactURL(t *testing.T) {
 
 func TestFreshSQLiteReadinessRetry(t *testing.T) {
 	workspace := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	writer, err := sql.Open("sqlite", filepath.Join(workspace, ".sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	writer.SetMaxOpenConns(1)
+	// The migration writer must tolerate the reader's initial WAL setup.
+	if _, err := writer.ExecContext(ctx, "PRAGMA busy_timeout=5000"); err != nil {
+		t.Fatal(err)
+	}
+	migrated := make(chan error, 1)
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		raw, _ := sql.Open("sqlite", filepath.Join(workspace, ".sessions.db"))
-		_, _ = raw.Exec("CREATE TABLE sessions(id text)")
-		_ = raw.Close()
+		_, err := writer.ExecContext(ctx, "CREATE TABLE sessions(id text)")
+		migrated <- err
+		if err != nil {
+			cancel()
+		}
 	}()
-	database, err := Open(context.Background(), Options{Workspace: workspace})
+	database, err := Open(ctx, Options{Workspace: workspace})
+	if migrationErr := <-migrated; migrationErr != nil {
+		t.Fatalf("create sessions schema: %v", migrationErr)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

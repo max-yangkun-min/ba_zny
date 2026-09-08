@@ -36,6 +36,7 @@ from fastapi import HTTPException, Request, status
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
 from .auth import AuthenticatedUser, User, UserDB, claims_to_dict, platform_admin_claim
 from .deps_license import enforce_license
+from .http_admission import require_http_user_capacity
 
 logger = logging.getLogger(__name__)
 
@@ -484,6 +485,7 @@ async def authenticate_request(
     """
     api_key_user: User | None = getattr(request.state, "api_key_user", None)
     if api_key_user is not None:
+        require_http_user_capacity(request, api_key_user.id)
         api_key_token = getattr(request.state, "api_key_token", "")
         api_key_claims = getattr(request.state, "api_key_claims", None)
         # v2 PAT 可被下游 Skill Registry 直接识别；legacy 本地 key 仍需换成
@@ -529,6 +531,7 @@ async def authenticate_request(
             detail="Unauthorized",
         )
     user, claims, token = authenticated
+    require_http_user_capacity(request, user.id)
     # 整机 license 门：证书无效即拦（cookie / header / query-token 全路径）。
     await enforce_license(token)
     return AuthenticatedUser(

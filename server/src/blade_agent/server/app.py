@@ -41,6 +41,7 @@ from blade_agent.services.license_client import close_license_client
 
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
 from .auth_bridge_admission import AuthBridgeAdmission
+from .http_admission import HTTPAdmission, HTTPBudgets, overload_response
 from .app_domain_guard import AppDomainOriginGuard
 from .auth_setup import close_auth, get_auth, load_auth_config, resolve_session_secret
 from .deps import (
@@ -931,6 +932,9 @@ def create_app(
         "expose_headers": ["Retry-After"],
     }
     app.add_middleware(CORSMiddleware, **cors_options)
+    http_budgets = HTTPBudgets()
+    admission_rejection = CORSMiddleware(overload_response(), **cors_options)
+    app.add_middleware(HTTPAdmission, budgets=http_budgets, rejection_app=admission_rejection)
 
     # API Key → /me override: blade-auth-client 的 /me 只认 JWT/cookie，
     # 不读 api_key_middleware 注入的 request.state.api_key_user。
@@ -1139,4 +1143,6 @@ def create_app(
     # 直接分发、不经过 FastAPI 中间件,而它的 connect 同样接受 cookie 登录态。
     # 应用子域页面发往平台主站的跨源请求(HTTP / WebSocket / Socket.IO)在这里剥掉 cookie,
     # 只剩 bearer 一条路(见 app_domain_guard 模块说明)。
-    return AppDomainOriginGuard(asgi_app)  # type: ignore[return-value]
+    return AppDomainOriginGuard(HTTPAdmission(
+        asgi_app, budgets=http_budgets, rejection_app=admission_rejection, socketio_only=True,
+    ))  # type: ignore[return-value]

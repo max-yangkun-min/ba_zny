@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/admission"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/config"
 	"github.com/blade-hq/blade-agent/ba/internal/db"
@@ -474,7 +475,12 @@ func routerWithRoutes(table []route, fallback *httputil.ReverseProxy) http.Handl
 // at the gateway boundary so an upstream cannot re-enable a feature by
 // accident during a rolling or local mixed-version run.
 func routerWithRoutesPolicy(table []route, fallback *httputil.ReverseProxy, publicSharingDisabled bool) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return routerWithOwner(table, fallback, publicSharingDisabled, nil)
+}
+
+func routerWithOwner(table []route, fallback *httputil.ReverseProxy, publicSharingDisabled bool, owner *sessionOwnerProxy) http.Handler {
+	budgets := admission.New()
+	local := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if publicSharingDisabled && isPublicSharingPath(r.URL.Path) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
@@ -498,12 +504,29 @@ func routerWithRoutesPolicy(table []route, fallback *httputil.ReverseProxy, publ
 			return
 		}
 		if handler := goHandlerIn(table, r); handler != nil {
-			handler.ServeHTTP(w, r)
+			budgets.Handler(handler).ServeHTTP(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(notFound{Error: "route not found"})
+	})
+	ownerRouting := owner != nil && owner.currentURL != ""
+	var routed http.Handler = local
+	if ownerRouting {
+		routed = owner.Handler(local)
+	}
+	limited := budgets.Handler(routed)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, sessionRoute := sessionIDForOwnerRouting(r.URL.Path)
+		if admission.IsSessionTransport(r) || (ownerRouting && sessionRoute && r.Method != http.MethodOptions) {
+			// Reserve before the routing DB lookup, and hold through the complete
+			// owner response. Session streams also reserve without owner routing,
+			// including the development fallback. Local native dispatch reuses it.
+			limited.ServeHTTP(w, r)
+			return
+		}
+		routed.ServeHTTP(w, r)
 	})
 }
 
@@ -894,14 +917,13 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
 		}
 	}
-	goRouter := routerWithRoutesPolicy(activeRoutes, fallback, !publicSharingEnabled)
 	sessionOwnerProxy, err := newSessionOwnerProxy(database, driver)
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           gatewayCORS(sessionOwnerProxy.Handler(goRouter)),
+		Handler:           gatewayCORS(routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

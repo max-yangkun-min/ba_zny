@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from blade_agent.server.api_key_middleware import resolve_api_key_user
 from blade_agent.server.auth import AuthenticatedUser, User
+from blade_agent.server.http_admission import require_http_user_capacity
 
 from ..deps import (
     get_api_key_store,
@@ -130,6 +131,7 @@ async def get_app_dev_template_media(
             raise HTTPException(401, "Unauthorized")
         # resolve_api_key_user 的返回类型标成 object，与 extension_auth 一致地 cast 回 User
         user = cast(User, resolved[0])
+        require_http_user_capacity(request, user.id)
         # API key 不是 BH 认得的 bearer，只能换成该用户的 PAT；换不到就只能匿名，
         # 私有模板的素材会 404（BH 不接受 sk-blade-* 作身份）。
         auth_headers = await _hub_headers(str(user.id))

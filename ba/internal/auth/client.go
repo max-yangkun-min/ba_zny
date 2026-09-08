@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/admission"
 )
 
 var ErrUnauthorized = errors.New("unauthorized")
@@ -94,6 +96,13 @@ func (c *Client) userID(ctx context.Context, r *http.Request, allowQueryToken bo
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.UserID == "" {
 		return "", &UpstreamError{Status: http.StatusBadGateway}
+	}
+	if !admission.AdmitVerifiedUser(r.Context(), payload.UserID) {
+		return "", &UpstreamError{
+			Status: http.StatusTooManyRequests,
+			Header: http.Header{"Retry-After": []string{"1"}},
+			Detail: admission.BusyDetail,
+		}
 	}
 	return payload.UserID, nil
 }

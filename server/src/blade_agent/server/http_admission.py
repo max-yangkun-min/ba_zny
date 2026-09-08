@@ -1,0 +1,312 @@
+"""Per-process HTTP execution pools, charged only to verified users."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+from dataclasses import dataclass
+
+from fastapi import HTTPException, Request
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+_DETAIL = "request capacity is busy; retry later"
+_HEADERS = {"Retry-After": "1", "Cache-Control": "no-store"}
+_STATE_KEY = "_http_execution_lease"
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Limits:
+    total: int
+    per_user: int | None
+
+
+_DEFAULT_LIMITS = {
+    "ordinary": Limits(64, 20),
+    "control": Limits(8, 2),
+    "auth": Limits(20, None),
+    "transport": Limits(64, None),
+}
+
+
+def overload_response() -> JSONResponse:
+    return JSONResponse({"detail": _DETAIL}, status_code=429, headers=_HEADERS)
+
+
+def _is_socketio_path(path: str) -> bool:
+    return path == "/socket.io" or path.startswith("/socket.io/")
+
+
+def request_class(scope: Scope) -> str | None:
+    path = scope.get("path", "").rstrip("/")
+    method = scope.get("method", "")
+    if method == "OPTIONS":
+        return "control"
+    if path == "/api/internal/whoami":
+        return None  # B1 has its own independent authentication pool.
+    if _is_socketio_path(path):
+        return "transport"
+    if path == "/api/auth" or path.startswith("/api/auth/"):
+        return "auth"
+    if (method == "GET" and path == "/api/health") or path in {
+        "/api/version",
+        "/health",
+        "/healthz",
+        "/readyz",
+    }:
+        return "control"
+    parts = path.strip("/").split("/")
+    if method == "POST":
+        if (
+            len(parts) == 5
+            and parts[:3] == ["api", "browser-extension", "sessions"]
+            and parts[4] == "stop"
+        ):
+            return "control"
+        if (
+            len(parts) == 4
+            and parts[:2] in (["api", "sessions"], ["api", "scheduled-tasks"])
+            and parts[3] == "stop"
+        ):
+            return "control"
+        if (
+            len(parts) == 6
+            and parts[:2] == ["api", "sessions"]
+            and parts[3] == "background-tasks"
+            and parts[5] == "stop"
+        ):
+            return "control"
+        if (
+            len(parts) == 7
+            and parts[:3] == ["api", "agent-board", "projects"]
+            and parts[4] == "board-tasks"
+            and parts[6] == "stop"
+        ):
+            return "control"
+        if (
+            len(parts) == 6
+            and parts[:3] == ["api", "daemon", "instances"]
+            and parts[4:] == ["roam", "stop"]
+        ):
+            return "control"
+    if method == "DELETE":
+        if (
+            len(parts) == 6
+            and parts[:3] == ["api", "daemon", "instances"]
+            and parts[4] == "cli-sessions"
+        ):
+            return "control"
+        if (
+            len(parts) == 7
+            and parts[:2] == ["api", "sessions"]
+            and parts[3] == "computers"
+            and parts[5] == "exec"
+        ):
+            return "control"
+    return "ordinary"
+
+
+def defer_api_key_user_to_handler(request: Request) -> bool:
+    """Template media chooses its query API key even after a valid header key.
+
+    Keep middleware authentication unchanged, but let that handler reserve the
+    final resource identity. It must do so before retrieving Hub credentials.
+    """
+    parts = request.scope.get("path", "").strip("/").split("/")
+    return (
+        request.method == "GET"
+        and len(parts) >= 6
+        and parts[:3] == ["api", "app-dev", "templates"]
+        and bool(parts[3])
+        and bool(parts[4])
+        and parts[5] == "media"
+        and (request.query_params.get("token") or "").strip().startswith("sk-blade-")
+    )
+
+
+def request_route_family(scope: Scope) -> str:
+    parts = scope.get("path", "").strip("/").split("/")
+    if len(parts) >= 4 and parts[:2] == ["api", "sessions"]:
+        action = parts[3]
+        if action in {"app-cli", "ls", "stop", "background-tasks"}:
+            return action
+        if (
+            action in {"app-mirror", "browser"}
+            and len(parts) >= 5
+            and parts[4] == "health"
+        ):
+            return action + "-health"
+        if action in {"files", "serve", "upload", "export"}:
+            return "workspace-transfer"
+        return "sessions"
+    if parts == ["metrics"]:
+        return "observability"
+    if parts and parts[0] == "socket.io":
+        return "socketio"
+    if (
+        len(parts) >= 2
+        and parts[0] == "api"
+        and parts[1]
+        in {
+            "observability",
+            "search",
+            "sessions",
+            "agent-board",
+            "auth",
+            "version",
+            "chat-projects",
+            "projects",
+            "daemon",
+            "scheduled-tasks",
+        }
+    ):
+        return parts[1]
+    return "other"
+
+
+class HTTPBudgets:
+    def __init__(self, limits: dict[str, Limits] | None = None) -> None:
+        self.limits = dict(limits or _DEFAULT_LIMITS)
+        self.active: dict[str, int] = {}
+        self.users: dict[tuple[str, str], int] = {}
+        self._rejections: dict[str, int] = {}
+        self._samples: dict[tuple[str, str, str], int] = {}
+        self._omitted_sample_events = 0
+        self._log_timer: asyncio.TimerHandle | None = None
+
+    def rejected(
+        self, group: str, user_id: str | None = None, *, route_family: str = "other"
+    ) -> None:
+        key = f"{group}.{'user' if user_id is not None else 'global'}"
+        self._rejections[key] = self._rejections.get(key, 0) + 1
+        if user_id is not None and len(user_id) > 128:
+            user_id = "sha256:" + hashlib.sha256(user_id.encode()).hexdigest()
+        sample = (group, route_family, user_id or "")
+        if sample in self._samples or len(self._samples) < 32:
+            self._samples[sample] = self._samples.get(sample, 0) + 1
+        else:
+            self._omitted_sample_events += 1
+        if self._log_timer is None:
+            self._log_timer = asyncio.get_running_loop().call_later(
+                10, self.flush_rejections
+            )
+
+    def flush_rejections(self) -> None:
+        if self._log_timer is not None:
+            self._log_timer.cancel()
+            self._log_timer = None
+        if not self._rejections:
+            return
+        report = {
+            "component": "python",
+            "counts": self._rejections,
+            "samples": [
+                {"category": group, "route": route, "user_id": user, "count": count}
+                for (group, route, user), count in self._samples.items()
+            ],
+            "omitted_sample_events": self._omitted_sample_events,
+        }
+        self._rejections = {}
+        self._samples = {}
+        self._omitted_sample_events = 0
+        logger.warning("http_admission_rejected %s", json.dumps(report))
+
+    def begin(self, group: str, route_family: str) -> _RequestLease | None:
+        if self.active.get(group, 0) >= self.limits[group].total:
+            self.rejected(group, route_family=route_family)
+            return None
+        self.active[group] = self.active.get(group, 0) + 1
+        return _RequestLease(self, group, route_family)
+
+
+class _RequestLease:
+    def __init__(self, pools: HTTPBudgets, group: str, route_family: str) -> None:
+        self.pools = pools
+        self.group = group
+        self.route_family = route_family
+        self.user_id: str | None = None
+        self.closed = False
+
+    def admit(self, user_id: str) -> bool:
+        if self.closed:
+            return False
+        if self.user_id is not None:
+            return self.user_id == user_id
+        limit = self.pools.limits[self.group].per_user
+        if limit is None:
+            return True
+        key = (self.group, user_id)
+        if self.pools.users.get(key, 0) >= limit:
+            self.pools.rejected(self.group, user_id, route_family=self.route_family)
+            return False
+        self.user_id = user_id
+        self.pools.users[key] = self.pools.users.get(key, 0) + 1
+        return True
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self.pools.active[self.group] -= 1
+        if self.user_id is not None:
+            key = (self.group, self.user_id)
+            count = self.pools.users[key] - 1
+            if count:
+                self.pools.users[key] = count
+            else:
+                del self.pools.users[key]
+
+
+def reserve_http_user(request: Request, user_id: str) -> bool:
+    """Call only after existing authentication yields the local verified user."""
+    lease = request.scope.get("state", {}).get(_STATE_KEY)
+    return not isinstance(lease, _RequestLease) or lease.admit(user_id)
+
+
+def require_http_user_capacity(request: Request, user_id: str) -> None:
+    if not reserve_http_user(request, user_id):
+        raise HTTPException(429, _DETAIL, headers=_HEADERS)
+
+
+class HTTPAdmission:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        budgets: HTTPBudgets,
+        rejection_app: ASGIApp,
+        socketio_only: bool = False,
+    ) -> None:
+        self.app = app
+        self.budgets = budgets
+        self.rejection_app = rejection_app
+        self.socketio_only = socketio_only
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                self.budgets.flush_rejections()
+            return
+        group = request_class(scope) if scope["type"] == "http" else None
+        # Socket.IO is dispatched outside FastAPI. Ownership follows its path,
+        # even when an OPTIONS request belongs to the control pool.
+        if (
+            group is None
+            or _is_socketio_path(scope.get("path", "")) != self.socketio_only
+        ):
+            await self.app(scope, receive, send)
+            return
+        lease = self.budgets.begin(group, request_route_family(scope))
+        if lease is None:
+            await self.rejection_app(scope, receive, send)
+            return
+        scope.setdefault("state", {})[_STATE_KEY] = lease
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            lease.close()
