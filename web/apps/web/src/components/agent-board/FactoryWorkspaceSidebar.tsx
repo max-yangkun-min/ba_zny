@@ -327,6 +327,10 @@ function FactoryWorkspaceSidebarImpl({
   const currentUserId = useAuthStore((state) => state.user?.id)
   // 专业设计任务点开的是工作台整页（原型 + 演示 + 与设计智能体对话），不是普通
   // 聊天页——它和别的看板任务会话不一样，用户本来就要进去干活。
+  //
+  // 侧栏里**每一处**点开会话的地方都要走这里（主列表行、折叠态历史弹层、搜索结果），
+  // 它是 onSelectSession 的唯一调用点。绕过去的那处会先跳到项目聊天页、再被页面
+  // 二次弹到工作台，留下一个多余的中间页——搜索结果就这么漏过一次。
   const openSessionRow = useCallback(
     (projectId: number, session: SidebarSession) => {
       if (isEliteDesignSession(session)) {
@@ -1564,12 +1568,16 @@ function FactoryWorkspaceSidebarImpl({
                   type="button"
                   onClick={() => {
                     setSearchOpen(false)
-                    onSelectSession(project.id, session.session_id)
+                    openSessionRow(project.id, session)
                   }}
                   className="flex w-full items-center gap-3 rounded-[12px] px-3 py-2.5 text-left hover:bg-[hsl(var(--accent))]"
                 >
                   <span className="grid h-7 w-7 place-items-center text-[hsl(var(--muted-foreground))]">
-                    <Folder size={18} />
+                    {isEliteDesignSession(session) ? (
+                      <WandSparkles size={18} />
+                    ) : (
+                      <Folder size={18} />
+                    )}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{getSessionTitle(session)}</span>
