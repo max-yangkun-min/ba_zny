@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 
 import pytest
 from fastapi import FastAPI
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 from blade_agent.host._engine_helpers import build_sandbox_config
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.sandbox import SandboxResourceLimits
+from blade_agent.host.sandbox.io_limits import SandboxIOLimits
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser, UserDB
 from blade_agent.server.routes import admin_sandbox_limits
@@ -22,6 +25,76 @@ DEFAULT_BODY = {
     "cpu_limit_max_cores": 4.0,
     "pids_limit": 2048,
 }
+
+
+@pytest.mark.parametrize("initial_row", [False, True], ids=["insert-race", "update-race"])
+def test_cpu_save_preserves_concurrent_io_change_across_database_sessions(tmp_path, monkeypatch, initial_row):
+    monkeypatch.delenv("BLADE_AGENT_DATABASE_URL", raising=False)
+    cpu_db = UserDB(tmp_path / "preferences.db")
+    io_db = UserDB(tmp_path / "preferences.db")
+    cpu_store, io_store = RuntimeSandboxLimitsStore(cpu_db), RuntimeSandboxLimitsStore(io_db)
+    if initial_row:
+        cpu_store.save_limits(SandboxResourceLimits())
+    snapshot_read, io_saved = Barrier(2), Event()
+    compare = cpu_db.compare_and_set_preference
+    attempts = []
+    def pause_first_compare(user_id, key, expected, value):
+        attempts.append(expected)
+        if len(attempts) == 1:
+            snapshot_read.wait(timeout=5)
+            assert io_saved.wait(timeout=5)
+        return compare(user_id, key, expected, value)
+    monkeypatch.setattr(cpu_db, "compare_and_set_preference", pause_first_compare)
+    policy = SandboxIOLimits(daemon_id="new-host", devices=[])
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        saving = executor.submit(cpu_store.save_limits, SandboxResourceLimits(cpu_limit_max_cores=8), preserve_io=True)
+        snapshot_read.wait(timeout=5)
+        try:
+            io_store.save_limits(SandboxResourceLimits(io_limits=policy))
+        finally:
+            io_saved.set()
+        result = saving.result(timeout=5)
+    assert len(attempts) == 2
+    assert result.io_limits == policy
+    assert io_store.load_limits().io_limits == policy
+    assert io_store.load_limits().cpu_limit_max_cores == 8
+
+
+def test_delayed_engine_apply_does_not_replace_persisted_io_reader(user_db):
+    from blade_agent.host import Engine
+
+    store = RuntimeSandboxLimitsStore(user_db)
+    stale = SandboxResourceLimits()
+    engine = SimpleNamespace(_sandbox_limits=stale)
+    Engine.set_sandbox_io_limits_reader(engine, store.load_io_limits)
+    latest = SandboxIOLimits(daemon_id="latest-host", devices=[])
+    store.save_limits(SandboxResourceLimits(io_limits=latest))
+    Engine.apply_sandbox_limits(engine, stale)
+    config = build_sandbox_config(
+        EngineConfig(), limits=engine._sandbox_limits,
+        io_limits_provider=engine._sandbox_io_limits_reader,
+    )
+    assert config.io_limits_provider() == latest
+
+
+def test_io_policy_survives_cpu_form_save_and_reaches_runtime(user_db: UserDB) -> None:
+    user_db.grant_admin("admin")
+    engine = _FakeEngine()
+    store = RuntimeSandboxLimitsStore(user_db)
+    client = _client(user_db=user_db, store=store, engine=engine, user_id="admin")
+    policy = {"daemon_id": "host-a", "devices": [{
+        "path": "/dev/disk/by-id/sample", "read_bps": 1000, "write_bps": 2000,
+        "read_iops": 10, "write_iops": 20,
+    }]}
+    assert client.put("/api/admin/sandbox-limits", json={**DEFAULT_BODY, "io_limits": policy}).status_code == 200
+    response = client.put("/api/admin/sandbox-limits", json={**DEFAULT_BODY, "cpu_limit_max_cores": 8})
+    assert response.json()["io_limits"] == policy
+    config = build_sandbox_config(EngineConfig(), limits=store.load_limits())
+    assert config.io_limits.model_dump(mode="json") == policy
+    assert engine.applied[-1].io_limits == config.io_limits
+    response = client.put("/api/admin/sandbox-limits", json={**DEFAULT_BODY, "io_limits": None})
+    assert response.status_code == 200
+    assert store.load_limits().io_limits is None
 
 
 def _auth(user_id: str) -> AuthenticatedUser:

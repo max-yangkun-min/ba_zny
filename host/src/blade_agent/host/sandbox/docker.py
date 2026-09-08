@@ -55,6 +55,7 @@ from ._daemon_client import SandboxDaemonClient
 from ._docker_appmirrord import APPMIRRORD_PORT, DockerAppmirrordMixin
 from ._docker_browserd import BROWSERD_PORT, DockerBrowserdMixin
 from ._docker_client import get_process_docker_client
+from .io_limits import DockerIOLimitsMixin, SandboxIOLimits
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
     CONTAINER_HOME,
@@ -167,6 +168,10 @@ LABEL_LAST_ACTIVE = "blade.last_active"
 class SandboxConfig:
     """Docker 沙盒配置。"""
 
+    io_limits: SandboxIOLimits | None = None
+    io_limits_provider: Callable[[], SandboxIOLimits | None] | None = field(
+        default=None, repr=False
+    )
     image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest"
     session_cleanup_timeout_sec: int = 1800
     orphan_grace_period_sec: int = 300
@@ -223,6 +228,7 @@ class SandboxResourceLimits:
     默认值与 :class:`SandboxConfig` 保持一致，代表「管理员没配过」。
     """
 
+    io_limits: SandboxIOLimits | None = None
     persistent_mem_limit: str = SandboxConfig.persistent_mem_limit
     persistent_storage_size: str = SandboxConfig.persistent_storage_size
     temp_mem_limit: str = SandboxConfig.temp_mem_limit
@@ -244,6 +250,7 @@ class SandboxCommError(SandboxError):
 
 
 class DockerSandboxProvider(
+    DockerIOLimitsMixin,
     DockerFileDaemonMixin,
     DockerBackgroundMixin,
     DockerContainerCreateMixin,
@@ -823,7 +830,7 @@ class DockerSandboxProvider(
     def _post_host_resources(
         self,
         container: docker.models.containers.Container,
-        resources: Mapping[str, int],
+        resources: Mapping[str, Any],
     ) -> None:
         """Set HostConfig resource fields through the Engine API.
 
@@ -879,6 +886,7 @@ class DockerSandboxProvider(
         the sandbox instead would take every command down with it, which is
         what happened to deployments whose containers predate a limit change.
         """
+        await self._ensure_io_limits(container)
         try:
             info = await self._read_docker_info(self._get_client())
             desired = self._desired_host_resources(info)

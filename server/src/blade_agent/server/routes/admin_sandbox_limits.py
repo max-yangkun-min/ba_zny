@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from blade_agent.host import Engine
 from blade_agent.host.sandbox import SandboxResourceLimits
+from blade_agent.host.sandbox.io_limits import SandboxIOLimits
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.runtime_sandbox_limits import (
@@ -29,6 +30,7 @@ router = APIRouter(prefix="/api/admin/sandbox-limits", tags=["admin-sandbox-limi
 
 
 class SandboxLimitsBody(BaseModel):
+    io_limits: SandboxIOLimits | None = Field(default=None, description="每容器设备 IO 上限；null 不管理现有规则，空 devices 显式清除")
     persistent_mem_limit: str = Field(description="单个持久沙盒的内存上限，如 8g")
     persistent_storage_size: str = Field(description="单个持久沙盒的磁盘上限，如 8G")
     temp_mem_limit: str = Field(description="单个临时沙盒的内存上限，如 768m")
@@ -38,6 +40,7 @@ class SandboxLimitsBody(BaseModel):
 
     def to_limits(self) -> SandboxResourceLimits:
         return SandboxResourceLimits(
+            io_limits=self.io_limits,
             persistent_mem_limit=self.persistent_mem_limit,
             persistent_storage_size=self.persistent_storage_size,
             temp_mem_limit=self.temp_mem_limit,
@@ -55,6 +58,7 @@ class SandboxLimitsResponse(SandboxLimitsBody):
     @classmethod
     def of(cls, limits: SandboxResourceLimits) -> "SandboxLimitsResponse":
         return cls(
+            io_limits=limits.io_limits,
             persistent_mem_limit=limits.persistent_mem_limit,
             persistent_storage_size=limits.persistent_storage_size,
             temp_mem_limit=limits.temp_mem_limit,
@@ -80,7 +84,9 @@ def write_sandbox_limits(
     engine: Engine = Depends(deps.get_engine),
 ) -> SandboxLimitsResponse:
     try:
-        saved = store.save_limits(body.to_limits())
+        saved = store.save_limits(
+            body.to_limits(), preserve_io="io_limits" not in body.model_fields_set
+        )
     except SandboxLimitsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # 存盘之后立刻装进引擎：新建的沙盒马上按新值来，已经在跑的持久容器下次复用时

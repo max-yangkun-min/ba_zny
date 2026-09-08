@@ -82,6 +82,8 @@ interface SandboxLimits {
 }
 
 interface SandboxLimitsResponse extends SandboxLimits {
+  // IO is configured by host operators; saving this form must not overwrite it.
+  io_limits?: unknown
   cpu_cores_range: [number, number]
   pids_range: [number, number]
 }
@@ -431,7 +433,7 @@ export function SandboxLimitsPanel() {
   // 管理员正在输入的内容冲掉。
   useEffect(() => {
     if (limitsQuery.data && draft === null) {
-      const { cpu_cores_range: _c, pids_range: _p, ...values } = limitsQuery.data
+      const { cpu_cores_range: _c, pids_range: _p, io_limits: _io, ...values } = limitsQuery.data
       setDraft(values)
     }
   }, [limitsQuery.data, draft])
@@ -444,7 +446,7 @@ export function SandboxLimitsPanel() {
         headers: { "Content-Type": "application/json" },
       }),
     onSuccess: (data) => {
-      const { cpu_cores_range: _c, pids_range: _p, ...values } = data
+      const { cpu_cores_range: _c, pids_range: _p, io_limits: _io, ...values } = data
       setDraft(values)
       void queryClient.invalidateQueries({ queryKey: ["sandbox-limits"] })
       toast.success("已保存，新建的沙盒立即生效")

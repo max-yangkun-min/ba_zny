@@ -37,6 +37,7 @@ from .orchestrator.chat_history import (
     with_persisted_tool_display_names,
 )
 from .sandbox import SandboxConfig, SandboxResourceLimits
+from .sandbox.io_limits import SandboxIOLimits
 from .sessions.compaction.token_budget import estimate_tokens
 from .solutions import GENERAL_CHAT_SOLUTION_ID
 from .skills.registry import copy_skill_common
@@ -123,6 +124,7 @@ def build_sandbox_config(
     *,
     network_env: NetworkEnv | None = None,
     limits: SandboxResourceLimits | None = None,
+    io_limits_provider: Callable[[], SandboxIOLimits | None] | None = None,
 ) -> SandboxConfig:
     """`limits` 是管理员在「设置 → 运行时」里配的资源上限；None 表示用内置默认值。"""
     limits = limits or SandboxResourceLimits()
@@ -135,6 +137,8 @@ def build_sandbox_config(
             network_env=network_env,
         )
     return SandboxConfig(
+        io_limits=limits.io_limits,
+        io_limits_provider=io_limits_provider,
         image=host_config.sandbox_image,
         pip_index_url=configured_pip,
         npm_config_registry=configured_npm,

@@ -662,6 +662,25 @@ class UserDB:
             s.execute(stmt)
             s.commit()
 
+    def compare_and_set_preference(
+        self, user_id: str, key: str, expected: str | None, value: str
+    ) -> bool:
+        """Atomically replace one observed value across SQLite/PG workers."""
+        with self._session() as s:
+            if expected is None:
+                stmt = db.dialect_insert(s)(UserPreference).values(
+                    user_id=user_id, key=key, value=value, updated_at=sa.func.now()
+                ).on_conflict_do_nothing(index_elements=["user_id", "key"])
+            else:
+                stmt = sa.update(UserPreference).where(
+                    UserPreference.user_id == user_id,
+                    UserPreference.key == key,
+                    UserPreference.value == expected,
+                ).values(value=value, updated_at=sa.func.now())
+            changed = db.rowcount(s.execute(stmt)) == 1
+            s.commit()
+            return changed
+
     def delete_preference(self, user_id: str, key: str) -> None:
         with self._session() as s:
             s.execute(

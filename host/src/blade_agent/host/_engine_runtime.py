@@ -278,6 +278,11 @@ class EngineRuntimeMixin:
             config=build_sandbox_config(
                 self._config,
                 limits=self._sandbox_limits,
+                io_limits_provider=lambda: (
+                    self._sandbox_io_limits_reader()
+                    if getattr(self, "_sandbox_io_limits_reader", None) is not None
+                    else self._sandbox_limits.io_limits
+                ),
                 network_env=getattr(
                     self._network_monitor,
                     "startup",
@@ -604,6 +609,11 @@ class EngineRuntimeMixin:
             config=build_sandbox_config(
                 self._config,
                 limits=self._sandbox_limits,
+                io_limits_provider=lambda: (
+                    self._sandbox_io_limits_reader()
+                    if getattr(self, "_sandbox_io_limits_reader", None) is not None
+                    else self._sandbox_limits.io_limits
+                ),
                 network_env=getattr(
                     self._network_monitor,
                     "startup",
@@ -638,6 +648,11 @@ class EngineRuntimeMixin:
             config=build_sandbox_config(
                 self._config,
                 limits=self._sandbox_limits,
+                io_limits_provider=lambda: (
+                    self._sandbox_io_limits_reader()
+                    if getattr(self, "_sandbox_io_limits_reader", None) is not None
+                    else self._sandbox_limits.io_limits
+                ),
                 network_env=getattr(self._network_monitor, "startup", self._network_monitor.current),
             ),
             is_persistent=False,

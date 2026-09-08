@@ -328,6 +328,7 @@ class DockerContainerCreateMixin:
             "pids_limit": self._config.pids_limit,
         }
         docker_info = await self._read_docker_info(client)
+        run_kwargs.update(await _to_thread(self._fresh_io_create_options, client))
         nano_cpus = self._cpu_nano_limit(docker_info)
         if nano_cpus is not None:
             run_kwargs["nano_cpus"] = nano_cpus
@@ -412,8 +413,9 @@ class DockerContainerCreateMixin:
         try:
             with docker_operation_source("containers.run", "sandbox_create"):
                 container = await _to_thread(
-                    client.containers.run,
-                    **run_kwargs,
+                    self._run_container_with_io_fallback,
+                    client,
+                    run_kwargs,
                 )
         except docker.errors.APIError as exc:
             if "No such image" in str(exc) or isinstance(
@@ -454,8 +456,9 @@ class DockerContainerCreateMixin:
                         "containers.run", "sandbox_create_retry"
                     ):
                         container = await _to_thread(
-                            client.containers.run,
-                            **run_kwargs,
+                            self._run_container_with_io_fallback,
+                            client,
+                            run_kwargs,
                         )
                     break
                 except docker.errors.ImageNotFound:
@@ -490,6 +493,7 @@ class DockerContainerCreateMixin:
                     f"容器创建后状态刷新失败 (image={image}): {exc}"
                 ) from exc
             self._cache_image_digest(sandbox_type, container)
+        await self._ensure_io_limits(container)
         await self._install_sandbox_cli_assets(container)
         await install_agent_home(
             container,

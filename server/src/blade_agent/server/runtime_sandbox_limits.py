@@ -11,8 +11,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import replace
 
 from blade_agent.host.sandbox import SandboxResourceLimits
+from blade_agent.host.sandbox.io_limits import SandboxIOLimits
 
 from .auth import PLATFORM_USER_ID, UserDB
 
@@ -59,6 +61,7 @@ def validate_limits(limits: SandboxResourceLimits) -> SandboxResourceLimits:
             f"进程数上限要在 {MIN_PIDS_LIMIT} 到 {MAX_PIDS_LIMIT} 之间"
         )
     return SandboxResourceLimits(
+        io_limits=limits.io_limits,
         persistent_mem_limit=validate_size(
             limits.persistent_mem_limit, "持久沙盒内存上限"
         ),
@@ -78,15 +81,20 @@ class RuntimeSandboxLimitsStore:
     def __init__(self, user_db: UserDB) -> None:
         self._user_db = user_db
 
+    def load_io_limits(self) -> SandboxIOLimits | None:
+        return self.load_limits().io_limits
+
     def load_limits(self) -> SandboxResourceLimits:
         """读取已保存的限制；没配过或存的内容坏了都回落到内置默认值。
 
         坏数据回落而不是抛错：这个值在每次创建沙盒的路径上，读失败不能让所有会话
         起不来。
         """
-        raw = self._user_db.get_preference(
-            PLATFORM_USER_ID, RUNTIME_SANDBOX_LIMITS_KEY
-        )
+        raw = self._user_db.get_preference(PLATFORM_USER_ID, RUNTIME_SANDBOX_LIMITS_KEY)
+        return self._parse_limits(raw)
+
+    @staticmethod
+    def _parse_limits(raw: str | None) -> SandboxResourceLimits:
         if raw is None:
             return SandboxResourceLimits()
         try:
@@ -96,6 +104,11 @@ class RuntimeSandboxLimitsStore:
             defaults = SandboxResourceLimits()
             return validate_limits(
                 SandboxResourceLimits(
+                    io_limits=(
+                        SandboxIOLimits.model_validate(parsed["io_limits"])
+                        if parsed.get("io_limits") is not None
+                        else None
+                    ),
                     persistent_mem_limit=str(
                         parsed.get(
                             "persistent_mem_limit", defaults.persistent_mem_limit
@@ -113,9 +126,7 @@ class RuntimeSandboxLimitsStore:
                         parsed.get("temp_storage_size", defaults.temp_storage_size)
                     ),
                     cpu_limit_max_cores=float(
-                        parsed.get(
-                            "cpu_limit_max_cores", defaults.cpu_limit_max_cores
-                        )
+                        parsed.get("cpu_limit_max_cores", defaults.cpu_limit_max_cores)
                     ),
                     pids_limit=int(parsed.get("pids_limit", defaults.pids_limit)),
                 )
@@ -124,21 +135,46 @@ class RuntimeSandboxLimitsStore:
             logger.warning("已保存的沙盒资源限制不合法，回落到默认值")
             return SandboxResourceLimits()
 
-    def save_limits(self, limits: SandboxResourceLimits) -> SandboxResourceLimits:
+    def save_limits(
+        self, limits: SandboxResourceLimits, *, preserve_io: bool = False
+    ) -> SandboxResourceLimits:
         validated = validate_limits(limits)
+        if preserve_io:
+            for _ in range(8):
+                raw = self._user_db.get_preference(
+                    PLATFORM_USER_ID, RUNTIME_SANDBOX_LIMITS_KEY
+                )
+                merged = replace(validated, io_limits=self._parse_limits(raw).io_limits)
+                if self._user_db.compare_and_set_preference(
+                    PLATFORM_USER_ID,
+                    RUNTIME_SANDBOX_LIMITS_KEY,
+                    raw,
+                    self._serialize(merged),
+                ):
+                    return merged
+            raise SandboxLimitsError("沙盒设置正被其他管理员更新，请重新保存")
         self._user_db.set_preference(
             PLATFORM_USER_ID,
             RUNTIME_SANDBOX_LIMITS_KEY,
-            json.dumps(
-                {
-                    "persistent_mem_limit": validated.persistent_mem_limit,
-                    "persistent_storage_size": validated.persistent_storage_size,
-                    "temp_mem_limit": validated.temp_mem_limit,
-                    "temp_storage_size": validated.temp_storage_size,
-                    "cpu_limit_max_cores": validated.cpu_limit_max_cores,
-                    "pids_limit": validated.pids_limit,
-                },
-                ensure_ascii=False,
-            ),
+            self._serialize(validated),
         )
         return validated
+
+    @staticmethod
+    def _serialize(validated: SandboxResourceLimits) -> str:
+        return json.dumps(
+            {
+                "io_limits": (
+                    validated.io_limits.model_dump(mode="json")
+                    if validated.io_limits is not None
+                    else None
+                ),
+                "persistent_mem_limit": validated.persistent_mem_limit,
+                "persistent_storage_size": validated.persistent_storage_size,
+                "temp_mem_limit": validated.temp_mem_limit,
+                "temp_storage_size": validated.temp_storage_size,
+                "cpu_limit_max_cores": validated.cpu_limit_max_cores,
+                "pids_limit": validated.pids_limit,
+            },
+            ensure_ascii=False,
+        )
