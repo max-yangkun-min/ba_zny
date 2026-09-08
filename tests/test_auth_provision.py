@@ -9,6 +9,7 @@ from blade_auth_client import CasdoorClaims
 
 from blade_agent.server import auth_setup
 from blade_agent.server.auth_setup import BladeAgentProvisioner
+from auth_test_utils import get_current_auth_harness
 
 
 @pytest.mark.asyncio
@@ -309,6 +310,27 @@ async def test_cancelled_late_checkout_never_creates_user(user_db, monkeypatch):
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_default_test_provisioner_keeps_real_mapping_without_request_budget(
+    user_db, monkeypatch
+):
+    original = user_db.ensure_casdoor_user_with_result
+    deadlines = []
+
+    def ensure(*args, **kwargs):
+        deadlines.append(kwargs.get("deadline"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(user_db, "ensure_casdoor_user_with_result", ensure)
+    auth = get_current_auth_harness().build_auth(user_db)
+    user = await auth.provisioner.provision_user(
+        CasdoorClaims(sub="fixture-user", name="Fixture User")
+    )
+
+    assert user.id == "fixture-user"
+    assert deadlines == [None]
 
 
 @pytest.mark.asyncio

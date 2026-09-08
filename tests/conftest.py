@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 
 from blade_agent.host.asyncio_windows import configure_windows_subprocess_asyncio
@@ -25,6 +26,13 @@ from auth_test_utils import set_current_auth_harness
 from blade_agent.server import auth_setup as auth_setup_module  # noqa: E402
 from blade_agent.server.auth import UserDB  # noqa: E402
 from blade_agent.server.auth_setup import BladeAgentProvisioner  # noqa: E402
+
+
+class _TestProvisioner(BladeAgentProvisioner):
+    """Keep test identity mapping real without inheriting request wall-clock budget."""
+
+    async def provision_user(self, claims):
+        return await asyncio.to_thread(self._provision_user_sync, claims)
 
 
 class FakeTokenVerifier:
@@ -153,7 +161,7 @@ class AuthHarness:
         """
         auth = BladeAuth(
             self.config,
-            provisioner=BladeAgentProvisioner(user_db),
+            provisioner=_TestProvisioner(user_db),
             me_serializer=auth_setup_module._build_me_serializer(user_db),
         )
         auth._verifier = self.verifier  # type: ignore[attr-defined]
