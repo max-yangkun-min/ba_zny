@@ -9,8 +9,9 @@ from starlette.responses import StreamingResponse
 from starlette.requests import Request
 from starlette.websockets import WebSocket
 
+from blade_agent.server import auth_setup as auth_setup_module
 from blade_agent.server.api_key_middleware import SDK_PAT_COOKIE_NAME
-from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.auth import AuthenticatedUser, UserDB
 from blade_agent.server.routes import session_port_proxy
 
 
@@ -345,7 +346,7 @@ async def test_published_app_proxy_preserves_public_host(
 
     async def _proxy_gate(request: Request, next_url: str):
         captured["next_url"] = next_url
-        return _auth(), None
+        return session_port_proxy._AppVisitor(_auth(), False), None
 
     async def _resolve_published_target(label: str) -> tuple[str, int]:
         captured["label"] = label
@@ -358,11 +359,13 @@ async def test_published_app_proxy_preserves_public_host(
         *,
         scheme: str = "http",
         preserve_public_host: bool = False,
+        strip_authorization: bool = False,
     ) -> StreamingResponse:
         captured["port"] = port
         captured["scheme"] = scheme
         captured["path"] = path
         captured["preserve_public_host"] = preserve_public_host
+        captured["strip_authorization"] = strip_authorization
         return StreamingResponse(iter([b"ok"]))
 
     monkeypatch.setattr(session_port_proxy, "_proxy_gate", _proxy_gate)
@@ -383,6 +386,10 @@ async def test_published_app_proxy_preserves_public_host(
     # Codex review 指出：转发不能把 service_url 解析出的 scheme 丢在半路，
     # 已发布应用是 https 时必须原样带到 _forward_http。
     assert captured["scheme"] == "https"
+    # 剥不剥 Authorization 由 gate 的判定结果决定，不能在转发这一层丢掉
+    assert captured["strip_authorization"] is False
+    # 剥不剥 Authorization 由 gate 的判定结果决定，不能在转发这一层丢掉
+    assert captured["strip_authorization"] is False
     assert captured["path"] == "dashboard"
     assert captured["preserve_public_host"] is True
 
@@ -496,6 +503,100 @@ def test_response_set_cookie_cannot_plant_platform_refresh_cookie(
     )
     assert session_port_proxy._is_platform_set_cookie(f"{SDK_PAT_COOKIE_NAME}=x; Path=/")
     assert not session_port_proxy._is_platform_set_cookie("theme=dark; Path=/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform_bearer", [True, False], ids=["platform", "app"])
+async def test_sandbox_proxy_propagates_strip_flag(
+    monkeypatch: pytest.MonkeyPatch, platform_bearer: bool
+) -> None:
+    """gate 判出来的归属必须传到转发那一层,否则剥不剥就成了摆设。"""
+    captured: dict[str, object] = {}
+
+    async def _gate(request: Request, next_url: str):
+        return session_port_proxy._AppVisitor(_auth(), platform_bearer), None
+
+    async def _forward_http(request, port, path, *, strip_authorization=False, **_kw):
+        captured["strip_authorization"] = strip_authorization
+        return StreamingResponse(iter([b"ok"]))
+
+    monkeypatch.setattr(session_port_proxy, "_proxy_gate", _gate)
+    monkeypatch.setattr(session_port_proxy, "_require_owned_sandbox_port", lambda *a: None)
+    monkeypatch.setattr(session_port_proxy, "_forward_http", _forward_http)
+
+    await session_port_proxy._proxy_sandbox(_make_request(), "session-1", 3000, "")
+
+    assert captured["strip_authorization"] is platform_bearer
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("Bearer abc", "abc"),
+        ("bearer abc", "abc"),
+        ("Bearer  abc ", "abc"),
+        ("Basic abc", ""),
+        ("Bearer", ""),
+        ("Bearer ", ""),
+        ("", ""),
+    ],
+    ids=["bearer", "lowercase", "padded", "basic", "no-space", "empty-value", "empty"],
+)
+def test_bearer_credentials_matches_sdk_shape(header: str, expected: str) -> None:
+    """跟 SDK _extract_token 认的形状一致——它不当凭据的,这里也不能算平台的头。"""
+    assert session_port_proxy._bearer_credentials(header) == expected
+
+
+def test_request_headers_strips_authorization_only_when_platform_owned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """平台自己的 Bearer 要剥,应用自己的要原样转发。"""
+    _patch_platform_cookies(monkeypatch)
+    request = _make_request(headers={"authorization": "Bearer platform.token"})
+
+    kept = session_port_proxy._request_headers(request)
+    stripped = session_port_proxy._request_headers(request, strip_authorization=True)
+
+    assert kept["authorization"] == "Bearer platform.token"
+    assert not any(k.lower() == "authorization" for k in stripped)
+
+
+def test_websocket_headers_strip_authorization_when_platform_owned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """WebSocket 握手这条另一路组头同样要剥。"""
+    _patch_platform_cookies(monkeypatch)
+    websocket = _make_websocket(headers={"authorization": "Bearer platform.token"})
+
+    kept = session_port_proxy._websocket_headers(websocket)
+    stripped = session_port_proxy._websocket_headers(
+        websocket, strip_authorization=True
+    )
+
+    assert kept["authorization"] == "Bearer platform.token"
+    assert not any(k.lower() == "authorization" for k in stripped)
+
+
+@pytest.mark.asyncio
+async def test_app_visitor_leaves_non_bearer_authorization_to_the_app(
+    auth_harness, tmp_path
+) -> None:
+    """``Basic`` 之类 SDK 根本不当凭据,平台不能把它认成自己的然后剥掉。"""
+    cookie_token = auth_harness.issue_token(
+        sub="cookie-user", preferred_username="cookie-user"
+    )
+    auth_setup_module.init_auth(UserDB(tmp_path / "app-visitor-basic.db"))
+    request = _make_request(
+        headers={
+            "authorization": "Basic dXNlcjpwYXNz",
+            "cookie": f"blade_token={cookie_token}",
+        }
+    )
+
+    visitor = await session_port_proxy._authenticate_app_visitor(request)
+
+    assert visitor.auth.user_id == "cookie-user"
+    assert visitor.platform_bearer is False
 
 
 def test_request_headers_preserves_public_host_only_when_requested() -> None:
@@ -700,49 +801,101 @@ async def test_proxy_gate_passes_through_when_authed(
 ) -> None:
     _patch_gate_auth(monkeypatch, ok=True)
     request = _make_request(headers={"cookie": "blade_session=jwt.user"})
-    auth, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
+    visitor, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
     assert challenge is None
-    assert auth is not None and auth.user_id == "u1"
+    assert visitor is not None and visitor.auth.user_id == "u1"
+    # 没带 Authorization，转发时没什么要剥的
+    assert visitor.platform_bearer is False
 
 
-def _capture_gate_auth(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
-    captured: dict[str, bool] = {}
+def _capture_gate_auth(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, bool]]:
+    """记录每一次 authenticate_request 调用的参数（回落会调两次）。"""
+    calls: list[dict[str, bool]] = []
 
     async def _auth(_request, *, allow_query_token=False, ignore_bearer_header=False):
-        captured["allow_query_token"] = allow_query_token
-        captured["ignore_bearer_header"] = ignore_bearer_header
+        calls.append(
+            {
+                "allow_query_token": allow_query_token,
+                "ignore_bearer_header": ignore_bearer_header,
+            }
+        )
         return AuthenticatedUser(
             user_id="u1", username="u1", avatar_url=None, token="jwt.user"
         )
 
     monkeypatch.setattr(session_port_proxy, "authenticate_request", _auth)
-    return captured
+    return calls
+
+
+def _patch_scripted_auth(
+    monkeypatch: pytest.MonkeyPatch, outcomes: list[object]
+) -> list[bool]:
+    """按顺序返回/抛出 outcomes 里的东西,并记录每次调用的 ignore_bearer_header。"""
+    seen: list[bool] = []
+
+    async def _auth(_request, *, allow_query_token=False, ignore_bearer_header=False):
+        seen.append(ignore_bearer_header)
+        outcome = outcomes[len(seen) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(session_port_proxy, "authenticate_request", _auth)
+    return seen
 
 
 @pytest.mark.asyncio
 async def test_proxy_gate_does_not_accept_query_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured = _capture_gate_auth(monkeypatch)
+    calls = _capture_gate_auth(monkeypatch)
     request = _make_request(query="token=jwt.user")
 
-    auth, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
+    visitor, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
 
     assert challenge is None
-    assert auth is not None
-    assert captured["allow_query_token"] is False
+    assert visitor is not None
+    assert all(call["allow_query_token"] is False for call in calls)
 
 
 @pytest.mark.asyncio
-async def test_proxy_gate_never_reads_app_authorization_header(
+async def test_proxy_gate_keeps_platform_bearer_working(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """app 子域上的 Authorization 归上游应用,平台不能拿它当自己的凭据。
+    """脚本 / SDK 接入方手上只有 sk-blade-* PAT 或平台 JWT,没有浏览器 cookie。
 
-    真实场景:PocketBase 应用的前端每个请求都带自己的 Bearer,平台读到之后拿去验
-    Casdoor 签名必然失败,整站 401——blade cookie 其实是好的。
+    这类调用方靠 Authorization 访问已发布应用,不能因为"这个头可能属于应用"就被挡死。
     """
-    captured = _capture_gate_auth(monkeypatch)
+    platform_user = AuthenticatedUser(
+        user_id="pat-user", username="pat-user", avatar_url=None, token="sk-blade-v3-x"
+    )
+    seen = _patch_scripted_auth(monkeypatch, [platform_user])
+    request = _make_request(headers={"authorization": "Bearer sk-blade-v3-x"})
+
+    visitor, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
+
+    assert challenge is None
+    assert visitor is not None and visitor.auth.user_id == "pat-user"
+    # 验得过就到此为止,不该再回落一次
+    assert seen == [False]
+    # 这条 Bearer 是平台自己的,转发给应用前必须剥掉
+    assert visitor.platform_bearer is True
+
+
+@pytest.mark.asyncio
+async def test_proxy_gate_falls_back_to_cookie_when_bearer_is_the_apps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PocketBase 之类的应用每个请求都带自己的 Bearer,它验不过平台是正常的。
+
+    此时该认 cookie,而不是整站 401——这是线上那个 bug。
+    """
+    cookie_user = AuthenticatedUser(
+        user_id="cookie-user", username="cookie-user", avatar_url=None, token="jwt.user"
+    )
+    seen = _patch_scripted_auth(
+        monkeypatch, [HTTPException(401, "Unauthorized"), cookie_user]
+    )
     request = _make_request(
         headers={
             "authorization": "Bearer pocketbase.app.token",
@@ -750,11 +903,81 @@ async def test_proxy_gate_never_reads_app_authorization_header(
         }
     )
 
-    auth, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
+    visitor, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
 
     assert challenge is None
-    assert auth is not None
-    assert captured["ignore_bearer_header"] is True
+    assert visitor is not None and visitor.auth.user_id == "cookie-user"
+    assert seen == [False, True]
+    # 这条 Bearer 是应用的,原样转发,不能剥
+    assert visitor.platform_bearer is False
+
+
+@pytest.mark.asyncio
+async def test_proxy_gate_does_not_fall_back_on_non_401(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """JWKS 不可用之类的 503 必须原样抛出,不能被当成"这是应用的 token"掩盖掉。"""
+    seen = _patch_scripted_auth(monkeypatch, [HTTPException(503, "JWKS unavailable")])
+    request = _make_request(headers={"authorization": "Bearer whatever"})
+
+    with pytest.raises(HTTPException) as exc_info:
+        await session_port_proxy._proxy_gate(request, "http://x/dash")
+
+    assert exc_info.value.status_code == 503
+    assert seen == [False]
+
+
+@pytest.mark.asyncio
+async def test_proxy_gate_does_not_retry_without_authorization_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """没带 Authorization 的请求本来就只有 cookie 一条路,不该白跑第二次。"""
+    seen = _patch_scripted_auth(monkeypatch, [HTTPException(401, "Unauthorized")])
+    request = _make_request(headers={"accept": "text/html"})
+
+    visitor, challenge = await session_port_proxy._proxy_gate(request, "http://x/dash")
+
+    assert visitor is None
+    assert challenge is not None and challenge.status_code == 401
+    assert seen == [False]
+
+
+@pytest.mark.asyncio
+async def test_app_visitor_accepts_real_platform_bearer_without_cookie(
+    auth_harness, tmp_path
+) -> None:
+    """真 SDK 校验器下的回归护栏:平台凭据走 Authorization、手上没有 cookie 也必须通。
+
+    上一版把这条路整个关掉过,mock 掉 authenticate_request 是看不出来的。
+    """
+    token = auth_harness.issue_token(sub="pat-user", preferred_username="pat-user")
+    auth_setup_module.init_auth(UserDB(tmp_path / "app-visitor-bearer.db"))
+    request = _make_request(headers={"authorization": f"Bearer {token}"})
+
+    visitor = await session_port_proxy._authenticate_app_visitor(request)
+
+    assert visitor.auth.user_id == "pat-user"
+    assert visitor.platform_bearer is True
+
+
+@pytest.mark.asyncio
+async def test_app_visitor_falls_back_to_real_cookie(auth_harness, tmp_path) -> None:
+    """真 SDK 校验器下:应用自己的 Bearer 验不过时,认 cookie 那个身份。"""
+    cookie_token = auth_harness.issue_token(
+        sub="cookie-user", preferred_username="cookie-user"
+    )
+    auth_setup_module.init_auth(UserDB(tmp_path / "app-visitor-cookie.db"))
+    request = _make_request(
+        headers={
+            "authorization": "Bearer pocketbase.app.token",
+            "cookie": f"blade_token={cookie_token}",
+        }
+    )
+
+    visitor = await session_port_proxy._authenticate_app_visitor(request)
+
+    assert visitor.auth.user_id == "cookie-user"
+    assert visitor.platform_bearer is False
 
 
 class _FakeWebSocket:
