@@ -204,7 +204,9 @@ async def resolve_member_ids(
         return []
 
     user_db = get_user_db()
-    local_by_roster_id = provision_roster_users(user_db, roster, caller_id=actor_id)
+    local_by_roster_id = await asyncio.to_thread(
+        provision_roster_users, user_db, roster, caller_id=actor_id
+    )
     # 候选人可能是花名册 id，也可能是界面早先拿到的本地 id，两种都认。
     allowed = set(local_by_roster_id.values())
     result: list[str] = []
@@ -766,7 +768,9 @@ async def list_assignable_users(
     roster = await fetch_bo_roster(auth, auth_user.token)
     if roster is not None and roster.org_id:
         # 补建本地身份，否则这里列得出来的人，加成员时会因为本地无行报「用户不存在」。
-        local_by_roster_id = provision_roster_users(user_db, roster, caller_id=user_id)
+        local_by_roster_id = await asyncio.to_thread(
+            provision_roster_users, user_db, roster, caller_id=user_id
+        )
         # 暴露**本地 id**：成员接口存的、比较的都是本地 id。花名册 id 通常与之相等，
         # 但这个 casdoor sub 若早已绑定到别的本地 id，返回花名册 id 会让界面选得中、
         # 加不进。补建失败的人直接不列——列出来也加不进去。

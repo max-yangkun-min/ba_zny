@@ -212,6 +212,7 @@ class UserDB:
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
         self._admin_bootstrap_lock = threading.Lock()
+        self._oauth_provision_lock = threading.Lock()
         if conn is not None:
             # 测试专用路径：调用方注入了独立连接（通常是 ``:memory:``），与共享
             # engine 缓存完全隔离——db_path 在这个分支只作展示用，不参与 URL
@@ -931,7 +932,10 @@ class UserDB:
     def find_or_create_oauth_user_with_result(
         self, provider: str, info: OAuthUserInfo
     ) -> OAuthProvisionResult:
-        with self._session() as s:
+        # Login and roster provisioning share this read/create/link boundary.
+        # Async callers must run the whole operation in a worker, including
+        # waiting for this lock. Helpers below do not re-enter provisioning.
+        with self._oauth_provision_lock, self._session() as s:
             row = s.execute(
                 sa.select(OAuthAccount.user_id).where(
                     OAuthAccount.provider == provider,

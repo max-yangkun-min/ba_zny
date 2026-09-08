@@ -92,8 +92,32 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         self._user_db = user_db
         self._api_key_store = ApiKeyStore(user_db._db_path)
         self._is_mock_mode = is_mock_mode
+        self._provision_lock = asyncio.Lock()
 
     async def provision_user(self, claims: CasdoorClaims) -> User:
+        # Wait before submitting, so queued login requests do not occupy
+        # worker threads or accumulate executor jobs. UserDB also serializes
+        # the shared find-or-create boundary against roster provisioning.
+        await self._provision_lock.acquire()
+        try:
+            work = asyncio.get_running_loop().run_in_executor(
+                None, self._provision_user_sync, claims
+            )
+        except BaseException:
+            self._provision_lock.release()
+            raise
+        work.add_done_callback(self._finish_provision)
+        # Cancellation stops waiting, not the database operation. Only its
+        # completion callback may release the slot for the next request.
+        return await asyncio.shield(work)
+
+    def _finish_provision(self, work: asyncio.Future[User]) -> None:
+        self._provision_lock.release()
+        # Retrieve failures even if the requesting task has been cancelled.
+        if not work.cancelled():
+            work.exception()
+
+    def _provision_user_sync(self, claims: CasdoorClaims) -> User:
         # 只做本地 users / oauth_accounts 表的幂等 upsert。
         # 不再自签 blade-agent 自己的 PAT —— 用户凭证统一由 blade-oauth 签发的
         # sk-blade-v3- PAT 提供，blade-agent 通过 blade-oauth 中心化校验即可。
