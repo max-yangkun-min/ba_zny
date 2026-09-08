@@ -1,0 +1,54 @@
+{
+  "public_key": "-----BEGIN PUBLIC KEY-----\nMFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEeb5mfvncu6xVoGKVzocLBwKb/NstzijZWfKBWxb4F5hI\nOtp3JqPEZV2k+/wOEQio/Re0SKaFVBmcR9CP+xDUuA==\n-----END PUBLIC KEY-----\n",
+  "cases": [
+    {
+      "name": "valid",
+      "payload": "{\n  \"exp\": 4102444800\n}",
+      "canonical": "{\"exp\":4102444800}",
+      "token": "bdlu2.ewogICJleHAiOiA0MTAyNDQ0ODAwCn0.y7QlpVJfGYv1kUsZfNJhcy1Dkbe8kUrS9OSql79NXd64-HbvFb5h_BkfpqwL0liyc4zDPRKTcci275jAaKH3tg",
+      "valid": true
+    },
+    {
+      "name": "unicode",
+      "payload": "{\n  \"\\u8bf4\\u660e\": \"\\u5f00\\u53d1 <>&\\u2028\\u2029\\ud83d\\ude00\\n\",\n  \"exp\": 4102444800\n}",
+      "canonical": "{\"exp\":4102444800,\"说明\":\"开发 <>&  😀\\n\"}",
+      "token": "bdlu2.ewogICJcdThiZjRcdTY2MGUiOiAiXHU1ZjAwXHU1M2QxIDw-Jlx1MjAyOFx1MjAyOVx1ZDgzZFx1ZGUwMFxuIiwKICAiZXhwIjogNDEwMjQ0NDgwMAp9.BaGX5aBH8BKvD7D4LGsDNNJRn6SKxlpy3_w1h2NEOCSKDuJxOxuzcAWSaU5UZu6u8xeIFYgqV7Qxmjrujcw4Tg",
+      "valid": true
+    },
+    {
+      "name": "numbers",
+      "payload": "{\n  \"exp\": 4102444800.0,\n  \"values\": [\n    -0.0,\n    1e-07,\n    0.0001,\n    1000000000000000.0,\n    1e+16,\n    1.2345678901234567,\n    9007199254740993,\n    100000000000000000000000000000000000000000000000000\n  ]\n}",
+      "canonical": "{\"exp\":4102444800.0,\"values\":[-0.0,1e-07,0.0001,1000000000000000.0,1e+16,1.2345678901234567,9007199254740993,100000000000000000000000000000000000000000000000000]}",
+      "token": "bdlu2.ewogICJleHAiOiA0MTAyNDQ0ODAwLjAsCiAgInZhbHVlcyI6IFsKICAgIC0wLjAsCiAgICAxZS0wNywKICAgIDAuMDAwMSwKICAgIDEwMDAwMDAwMDAwMDAwMDAuMCwKICAgIDFlKzE2LAogICAgMS4yMzQ1Njc4OTAxMjM0NTY3LAogICAgOTAwNzE5OTI1NDc0MDk5MywKICAgIDEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMAogIF0KfQ.XJVs3c7KKmTPGZsS7wG_qf-Un76lZvFd2W4TvP_j2zb9cDB59OJPTLimM3FtR9HQiG2THVw33phqfJqG7Y0gdA",
+      "valid": true
+    },
+    {
+      "name": "nested",
+      "payload": "{\n  \"exp\": 4102444800,\n  \"data\": {\n    \"z\": true,\n    \"a\": [\n      null,\n      false,\n      \"\\\\u2028\"\n    ]\n  }\n}",
+      "canonical": "{\"data\":{\"a\":[null,false,\"\\\\u2028\"],\"z\":true},\"exp\":4102444800}",
+      "token": "bdlu2.ewogICJleHAiOiA0MTAyNDQ0ODAwLAogICJkYXRhIjogewogICAgInoiOiB0cnVlLAogICAgImEiOiBbCiAgICAgIG51bGwsCiAgICAgIGZhbHNlLAogICAgICAiXFx1MjAyOCIKICAgIF0KICB9Cn0.yjta7fj1zpgDcA7zbge-Yz5X4jgl7FjQj1fq6TKJhaMtvUiKo2gx_Gyy133RVck3NhmT7ljextRLE473-rL30w",
+      "valid": true
+    },
+    {
+      "name": "expired",
+      "payload": "{\n  \"exp\": 1700000000\n}",
+      "canonical": "{\"exp\":1700000000}",
+      "token": "bdlu2.ewogICJleHAiOiAxNzAwMDAwMDAwCn0.bL2y6FW8Gf9om3DDw_4J9EkOOIcGKs-KaBIHnLB1U4e-iXTjqHqnHuwnBFanvHfw0cquFLJFAMy0iaGNKEjJdg",
+      "valid": false
+    },
+    {
+      "name": "boolean-exp",
+      "payload": "{\n  \"exp\": true\n}",
+      "canonical": "{\"exp\":true}",
+      "token": "bdlu2.ewogICJleHAiOiB0cnVlCn0.9pod66Jw0ivmcZ4rTy1xoneNcm_9DGwxPqVb1cNVbTM98A96_uwigI6lBmG5VJXo0CmplYmr5Lr_Kn66C6MeDQ",
+      "valid": false
+    },
+    {
+      "name": "string-exp",
+      "payload": "{\n  \"exp\": \"4102444800\"\n}",
+      "canonical": "{\"exp\":\"4102444800\"}",
+      "token": "bdlu2.ewogICJleHAiOiAiNDEwMjQ0NDgwMCIKfQ.l3DuTQf-9Mfs7mPRTX4qkGOOcH8h5bWrp5ZBDO8-2aJ7Qju673MLq1DtP9syjpY9PDhmF3QY4utnOIYmfJ-weA",
+      "valid": false
+    }
+  ]
+}

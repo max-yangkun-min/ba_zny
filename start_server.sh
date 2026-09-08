@@ -70,7 +70,7 @@ uv run "${ENV_FILE_ARGS[@]}" uvicorn blade_agent.server.app:create_app \
 python_pid=$!
 
 echo "blade-agent: starting Go gateway on 0.0.0.0:$public_port" >&2
-go run ./ba/cmd/ba serve \
+go run -tags blade_dev ./ba/cmd/ba serve \
   --listen "0.0.0.0:$public_port" \
   --dev-fallback "http://127.0.0.1:$internal_port" &
 go_pid=$!

@@ -8,6 +8,7 @@ build:
 
 test:
 	go test ./...
+	go test -tags blade_dev ./internal/license
 
 lint:
 	go vet ./...

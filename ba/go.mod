@@ -3,6 +3,7 @@ module github.com/blade-hq/blade-agent/ba
 go 1.22
 
 require (
+	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.3.0
 	github.com/jackc/pgx/v5 v5.5.5
 	github.com/joho/godotenv v1.5.1
 	golang.org/x/sys v0.19.0

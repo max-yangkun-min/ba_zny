@@ -86,7 +86,8 @@ COPY ba/go.mod ./
 COPY ba ./
 # Keep private repository source out of exported intermediate build layers.
 RUN --mount=type=secret,id=blade_oauth_ssh_key \
-    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba && \
+    test "$(GOFLAGS= go list -f '{{join .GoFiles " "}}' ./internal/license | grep -o dev_disabled.go)" = dev_disabled.go && \
+    GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba && \
     go clean -modcache -cache
 
 
