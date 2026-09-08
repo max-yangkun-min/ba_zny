@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import ssl
+from dataclasses import dataclass
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import httpx
@@ -299,7 +300,30 @@ def _friendly_error(
     return HTMLResponse(html, status_code=status_code)
 
 
-async def _authenticate_app_visitor(connection: Request) -> AuthenticatedUser:
+def _bearer_credentials(header_value: str) -> str:
+    """取 ``Authorization: Bearer <x>`` 里的 x;不是 Bearer 或为空返回空串。
+
+    跟 SDK ``_extract_token`` 认的形状保持一致——``Basic``、畸形 scheme 之类它不会当成
+    凭据,这里也就不能把它当成"平台可能拥有的头"。
+    """
+    scheme, _, credentials = header_value.partition(" ")
+    return credentials.strip() if scheme.lower() == "bearer" else ""
+
+
+@dataclass(frozen=True)
+class _AppVisitor:
+    """代理路由的鉴权结果。
+
+    ``platform_bearer`` 表示这次请求的 ``Authorization`` 是**平台自己的**凭据(验得过)。
+    它跟 cookie 一样属于平台,转发前必须剥掉:不剥的话,脚本用 PAT 访问一次已发布应用,
+    就等于把这条 PAT 交给那个不可信应用一次。验不过的那种属于上游应用,原样转发。
+    """
+
+    auth: AuthenticatedUser
+    platform_bearer: bool
+
+
+async def _authenticate_app_visitor(connection: Request) -> _AppVisitor:
     """应用代理路由上的访客身份:``Authorization`` 先按平台凭据试,验不过再回落 cookie。
 
     这些 host 上的 ``Authorization`` 有两种可能的主人,平台没法从头本身分辨:
@@ -316,34 +340,50 @@ async def _authenticate_app_visitor(connection: Request) -> AuthenticatedUser:
     回落只可能落到 cookie 这一个身份上,而 cookie 本来就是请求方自己持有的凭据,
     不存在提权。cookie 反过来只归平台:转发前由 _strip_auth_cookie 摘掉,应用看不到。
     """
+    bearer = _bearer_credentials(connection.headers.get("authorization", ""))
     try:
-        return await authenticate_request(connection)
+        # 带了 Bearer 时 SDK 必定用它(_extract_token 里 Bearer 无条件优先),所以这一步
+        # 认成功就说明这条 Bearer 是平台的。
+        return _AppVisitor(await authenticate_request(connection), bool(bearer))
     except HTTPException as exc:
         # 只有"这条 Bearer 不是平台凭据"才回落;503(JWKS 不可用)之类必须原样抛出,
         # 否则会被误当成应用 token 而掩盖真实故障。
-        if exc.status_code != 401 or "authorization" not in connection.headers:
+        if exc.status_code != 401 or not bearer:
             raise
-    return await authenticate_request(connection, ignore_bearer_header=True)
+    return _AppVisitor(
+        await authenticate_request(connection, ignore_bearer_header=True), False
+    )
 
 
 async def _proxy_gate(
     request: Request, next_url: str
-) -> tuple[AuthenticatedUser | None, Response | None]:
-    """统一鉴权。返回 (auth, None) 放行;(None, response) 表示直接回这个响应
+) -> tuple[_AppVisitor | None, Response | None]:
+    """统一鉴权。返回 (visitor, None) 放行;(None, response) 表示直接回这个响应
     (未登录浏览器 → 跳登录的 302)。"""
     try:
-        auth = await _authenticate_app_visitor(request)
+        visitor = await _authenticate_app_visitor(request)
     except HTTPException as exc:
         if exc.status_code == 401:
             return None, _login_challenge(request, next_url)
         raise
-    return auth, None
+    return visitor, None
+
+
+def _drop_authorization(headers: dict[str, str]) -> None:
+    """平台自己的 Bearer 不能落到不可信应用手里,跟 _strip_auth_cookie 是一回事。"""
+    for key in [key for key in headers if key.lower() == "authorization"]:
+        del headers[key]
 
 
 def _request_headers(
-    request: Request, *, preserve_public_host: bool = False
+    request: Request,
+    *,
+    preserve_public_host: bool = False,
+    strip_authorization: bool = False,
 ) -> dict[str, str]:
     headers = _forward_headers(request.headers)
+    if strip_authorization:
+        _drop_authorization(headers)
     if "cookie" in headers:
         headers["cookie"] = _strip_auth_cookie(headers["cookie"])
         if not headers["cookie"]:
@@ -404,7 +444,9 @@ def _append_app_set_cookie_headers(response: Response, headers: httpx.Headers) -
         response.raw_headers.append((b"set-cookie", value.encode("latin-1")))
 
 
-def _websocket_headers(websocket: WebSocket) -> dict[str, str]:
+def _websocket_headers(
+    websocket: WebSocket, *, strip_authorization: bool = False
+) -> dict[str, str]:
     headers: dict[str, str] = {}
     for key, value in websocket.headers.items():
         lower = key.lower()
@@ -419,6 +461,8 @@ def _websocket_headers(websocket: WebSocket) -> dict[str, str]:
             if not value:
                 continue
         headers[key] = value
+    if strip_authorization:
+        _drop_authorization(headers)
     headers["x-forwarded-host"] = websocket.headers.get("host", "")
     headers["x-forwarded-proto"] = websocket.url.scheme
     return headers
@@ -431,6 +475,7 @@ async def _forward_http(
     *,
     scheme: str = "http",
     preserve_public_host: bool = False,
+    strip_authorization: bool = False,
 ) -> Response:
     """把请求流式反代到本机 ``port``。上游端口的归属/存在性由调用方先校验。"""
     target = _target_url(port, path, request.url.query, scheme=scheme)
@@ -440,7 +485,9 @@ async def _forward_http(
             request.method,
             target,
             headers=_request_headers(
-                request, preserve_public_host=preserve_public_host
+                request,
+                preserve_public_host=preserve_public_host,
+                strip_authorization=strip_authorization,
             ),
             content=content,
         )
@@ -472,12 +519,14 @@ async def _forward_http(
 async def _proxy_sandbox(
     request: Request, session_id: str, port: int, path: str
 ) -> Response:
-    auth, challenge = await _proxy_gate(request, _external_url(request, path))
+    visitor, challenge = await _proxy_gate(request, _external_url(request, path))
     if challenge is not None:
         return challenge
-    assert auth is not None  # gate 放行时一定有 auth
-    _require_owned_sandbox_port(session_id, port, auth)
-    return await _forward_http(request, port, path)
+    assert visitor is not None  # gate 放行时一定有身份
+    _require_owned_sandbox_port(session_id, port, visitor.auth)
+    return await _forward_http(
+        request, port, path, strip_authorization=visitor.platform_bearer
+    )
 
 
 @router.api_route("/proxy/{session_id}/{port}", methods=_PROXY_METHODS)
@@ -525,8 +574,8 @@ async def _proxy_websocket(
     path: str,
 ) -> None:
     try:
-        auth = await _authenticate_app_visitor(websocket)  # type: ignore[arg-type]
-        _require_owned_sandbox_port(session_id, port, auth)
+        visitor = await _authenticate_app_visitor(websocket)  # type: ignore[arg-type]
+        _require_owned_sandbox_port(session_id, port, visitor.auth)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
         return
@@ -537,7 +586,9 @@ async def _proxy_websocket(
             target,
             max_size=None,
             open_timeout=10,
-            additional_headers=_websocket_headers(websocket),
+            additional_headers=_websocket_headers(
+                websocket, strip_authorization=visitor.platform_bearer
+            ),
             ssl=_INSECURE_WSS_CONTEXT if target.startswith("wss://") else None,
         ) as upstream:
             await _pump_websocket(websocket, upstream)
@@ -602,9 +653,10 @@ async def _safe_close(websocket: WebSocket, code: int, reason: str) -> None:
 
 
 async def _proxy_published_app(request: Request, label: str, path: str) -> Response:
-    _, challenge = await _proxy_gate(request, _external_url(request, path))
+    visitor, challenge = await _proxy_gate(request, _external_url(request, path))
     if challenge is not None:
         return challenge
+    assert visitor is not None  # gate 放行时一定有身份
     try:
         scheme, port = await _resolve_published_target(label)
     except HTTPException as exc:
@@ -623,7 +675,14 @@ async def _proxy_published_app(request: Request, label: str, path: str) -> Respo
             "应用暂时无法访问",
             "可能是服务未启动或异常退出。请让智能体进行排查或重启后再访问。",
         )
-    return await _forward_http(request, port, path, scheme=scheme, preserve_public_host=True)
+    return await _forward_http(
+        request,
+        port,
+        path,
+        scheme=scheme,
+        preserve_public_host=True,
+        strip_authorization=visitor.platform_bearer,
+    )
 
 
 @router.api_route("/app-proxy/{label}", methods=_PROXY_METHODS)
@@ -659,7 +718,7 @@ async def _proxy_published_app_websocket(
     path: str,
 ) -> None:
     try:
-        await _authenticate_app_visitor(websocket)  # type: ignore[arg-type]
+        visitor = await _authenticate_app_visitor(websocket)  # type: ignore[arg-type]
         scheme, port = await _resolve_published_target(label)
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
@@ -671,7 +730,9 @@ async def _proxy_published_app_websocket(
             target,
             max_size=None,
             open_timeout=10,
-            additional_headers=_websocket_headers(websocket),
+            additional_headers=_websocket_headers(
+                websocket, strip_authorization=visitor.platform_bearer
+            ),
             ssl=_INSECURE_WSS_CONTEXT if target.startswith("wss://") else None,
         ) as upstream:
             await _pump_websocket(websocket, upstream)
