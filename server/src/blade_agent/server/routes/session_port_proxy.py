@@ -22,6 +22,7 @@ from starlette.responses import HTMLResponse, Response, StreamingResponse
 
 from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.app_domain import host_from_header, is_app_host
+from blade_agent.server.api_key_middleware import SDK_PAT_COOKIE_NAME
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request, get_auth
 from blade_agent.server.deps import (
@@ -175,16 +176,37 @@ def _auth_cookie_name() -> str:
     return get_auth().config.cookie.name
 
 
+def _refresh_cookie_name() -> str:
+    return get_auth().config.cookie.refresh_name
+
+
+def _platform_cookie_names() -> frozenset[str]:
+    """平台种在子域上的整个 cookie 家族。
+
+    判据是"名字属于平台"而不是"是不是那条 access cookie":refresh cookie 单独就能
+    POST /api/auth/refresh 换出一枚全新的 access token 并无限续期,漏给应用等于漏了
+    完整身份。而且这条路走的是应用**服务端**的 replay——没有 Origin 头、Host 是平台
+    域名,app_domain_guard 那两条规则(按 Origin 剥 cookie、按 Host 限制 /api/auth/*)
+    防的都是浏览器侧,一条都拦不住。
+
+    blade_sdk_pat 一并纳入:它现在只靠 ``Path=/api/auth/sdk/`` 发不到应用路径,而它装
+    的是一条不会过期的 PAT,不该只押在 Path 这一层上。
+    """
+    return frozenset(
+        {_auth_cookie_name(), _refresh_cookie_name(), SDK_PAT_COOKIE_NAME}
+    )
+
+
 def _strip_auth_cookie(cookie_header: str) -> str:
     """把 blade 鉴权 cookie 从转发给上游 app 的 Cookie 头里删掉,别的 cookie 原样保留。
     上游 app 是不可信代码,不能让它看到我们种在子域上的会话 JWT。"""
     if not cookie_header:
         return ""
-    name = _auth_cookie_name()
+    names = _platform_cookie_names()
     kept = [
         part.strip()
         for part in cookie_header.split(";")
-        if part.strip() and part.strip().split("=", 1)[0].strip() != name
+        if part.strip() and part.strip().split("=", 1)[0].strip() not in names
     ]
     return "; ".join(kept)
 
@@ -336,9 +358,11 @@ def _set_cookie_values(headers: httpx.Headers) -> list[str]:
 
 
 def _is_platform_set_cookie(value: str) -> bool:
+    """应用回的 Set-Cookie 里,平台 cookie 家族一律拦下——放过去等于让应用在这个
+    子域上种下它自己控制的会话或 refresh token(会话固定)。"""
     first = value.split(";", 1)[0]
     name = first.split("=", 1)[0].strip()
-    return name == _auth_cookie_name()
+    return name in _platform_cookie_names()
 
 
 def _response_headers_for_app_proxy(headers: httpx.Headers) -> dict[str, str]:

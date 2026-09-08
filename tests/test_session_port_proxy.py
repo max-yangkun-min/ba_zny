@@ -7,7 +7,9 @@ import pytest
 from fastapi import HTTPException
 from starlette.responses import StreamingResponse
 from starlette.requests import Request
+from starlette.websockets import WebSocket
 
+from blade_agent.server.api_key_middleware import SDK_PAT_COOKIE_NAME
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.routes import session_port_proxy
 
@@ -35,6 +37,31 @@ def _make_request(
         "client": ("1.2.3.4", 0),
     }
     return Request(scope)
+
+
+def _make_websocket(
+    *,
+    path: str = "/ws",
+    query: str = "",
+    headers: dict[str, str] | None = None,
+    host: str = "my-app-k3m9x2ab.app.localhost",
+) -> WebSocket:
+    hdrs = {"host": host, **(headers or {})}
+    scope = {
+        "type": "websocket",
+        "scheme": "ws",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": query.encode(),
+        "headers": [(k.lower().encode(), v.encode()) for k, v in hdrs.items()],
+        "server": (host, 80),
+        "client": ("1.2.3.4", 0),
+    }
+
+    async def _noop(*_args, **_kwargs):  # pragma: no cover - 只为构造对象
+        return {}
+
+    return WebSocket(scope, receive=_noop, send=_noop)
 
 
 @pytest.mark.asyncio
@@ -363,12 +390,19 @@ async def test_published_app_proxy_preserves_public_host(
 # --- 登录握手 / 未登录提示页 / 上游凭据剥除 ---------------------------------
 
 
-def test_strip_auth_cookie_removes_only_blade_cookie(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _patch_platform_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         session_port_proxy, "_auth_cookie_name", lambda: "blade_session"
     )
+    monkeypatch.setattr(
+        session_port_proxy, "_refresh_cookie_name", lambda: "blade_session_refresh"
+    )
+
+
+def test_strip_auth_cookie_removes_only_blade_cookie(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_platform_cookies(monkeypatch)
     header = "blade_session=jwt.abc; theme=dark; cart=42"
     stripped = session_port_proxy._strip_auth_cookie(header)
     assert "blade_session" not in stripped
@@ -380,9 +414,7 @@ def test_request_headers_strips_blade_cookie_before_forwarding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """上游 app 是不可信代码,绝不能收到我们种在子域上的会话 cookie。"""
-    monkeypatch.setattr(
-        session_port_proxy, "_auth_cookie_name", lambda: "blade_session"
-    )
+    _patch_platform_cookies(monkeypatch)
     request = _make_request(headers={"cookie": "blade_session=jwt.abc; theme=dark"})
     fwd = session_port_proxy._request_headers(request)
     cookie = next((v for k, v in fwd.items() if k.lower() == "cookie"), "")
@@ -393,12 +425,77 @@ def test_request_headers_strips_blade_cookie_before_forwarding(
 def test_request_headers_drops_cookie_header_when_only_blade_cookie(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        session_port_proxy, "_auth_cookie_name", lambda: "blade_session"
-    )
+    _patch_platform_cookies(monkeypatch)
     request = _make_request(headers={"cookie": "blade_session=jwt.abc"})
     fwd = session_port_proxy._request_headers(request)
     assert not any(k.lower() == "cookie" for k in fwd)
+
+
+def test_strip_auth_cookie_removes_refresh_and_sdk_pat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """判据是"名字属于平台",不是"是不是那条 access cookie"。
+
+    refresh cookie 单独就能 POST /api/auth/refresh 换出全新 access token,而这条路
+    走的是应用服务端 replay——没有 Origin、Host 是平台域名,app_domain_guard 的两条
+    规则一条都拦不住。漏给应用等于漏了完整身份。
+    """
+    _patch_platform_cookies(monkeypatch)
+    header = (
+        "blade_session=jwt.abc; blade_session_refresh=r.abc; "
+        f"{SDK_PAT_COOKIE_NAME}=sk-blade-v3-abc; theme=dark"
+    )
+
+    stripped = session_port_proxy._strip_auth_cookie(header)
+
+    assert "blade_session=" not in stripped
+    assert "blade_session_refresh" not in stripped
+    assert SDK_PAT_COOKIE_NAME not in stripped
+    assert stripped == "theme=dark"
+
+
+def test_request_headers_drops_cookie_header_when_only_platform_cookies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_platform_cookies(monkeypatch)
+    request = _make_request(
+        headers={"cookie": "blade_session=jwt.abc; blade_session_refresh=r.abc"}
+    )
+
+    fwd = session_port_proxy._request_headers(request)
+
+    assert not any(k.lower() == "cookie" for k in fwd)
+
+
+def test_websocket_headers_strip_platform_cookie_family(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """WebSocket 握手走的是另一条组头路径,同样不能把平台凭据递给应用。"""
+    _patch_platform_cookies(monkeypatch)
+    websocket = _make_websocket(
+        headers={
+            "cookie": "blade_session=jwt.abc; blade_session_refresh=r.abc; theme=dark",
+        }
+    )
+
+    fwd = session_port_proxy._websocket_headers(websocket)
+
+    cookie = next((v for k, v in fwd.items() if k.lower() == "cookie"), "")
+    assert cookie == "theme=dark"
+
+
+def test_response_set_cookie_cannot_plant_platform_refresh_cookie(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """反方向:应用不能在这个子域上种下它自己控制的 refresh token(会话固定)。"""
+    _patch_platform_cookies(monkeypatch)
+
+    assert session_port_proxy._is_platform_set_cookie("blade_session=x; Path=/")
+    assert session_port_proxy._is_platform_set_cookie(
+        "blade_session_refresh=attacker; Path=/; HttpOnly"
+    )
+    assert session_port_proxy._is_platform_set_cookie(f"{SDK_PAT_COOKIE_NAME}=x; Path=/")
+    assert not session_port_proxy._is_platform_set_cookie("theme=dark; Path=/")
 
 
 def test_request_headers_preserves_public_host_only_when_requested() -> None:
@@ -425,9 +522,7 @@ def test_request_headers_share_hop_by_hop_filter() -> None:
 def test_response_headers_strip_platform_set_cookie(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        session_port_proxy, "_auth_cookie_name", lambda: "blade_session"
-    )
+    _patch_platform_cookies(monkeypatch)
     upstream_headers = httpx.Headers(
         [
             ("content-type", "text/plain"),
@@ -596,9 +691,7 @@ def _patch_gate_auth(monkeypatch: pytest.MonkeyPatch, *, ok: bool) -> None:
         )
 
     monkeypatch.setattr(session_port_proxy, "authenticate_request", _auth)
-    monkeypatch.setattr(
-        session_port_proxy, "_auth_cookie_name", lambda: "blade_session"
-    )
+    _patch_platform_cookies(monkeypatch)
 
 
 @pytest.mark.asyncio
