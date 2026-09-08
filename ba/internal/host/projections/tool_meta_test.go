@@ -375,3 +375,37 @@ func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestExtractToolUIAliasAndIndependentMeta(t *testing.T) {
+	for _, input := range []string{
+		`{"meta":{"ui":{"resourceUri":"ui://demo"}}}`,
+		`{"meta":{"request_id":"abc"},"_meta":{"ui":{"resourceUri":"ui://demo"}}}`,
+		`{"_meta":{"request_id":"abc"},"meta":{"ui":{"resourceUri":"ui://demo"}}}`,
+	} {
+		sanitized, ui := ExtractToolUIPayload(input)
+		if ui["resourceUri"] != "ui://demo" || strings.Contains(sanitized, `"ui"`) {
+			t.Fatalf("metadata extraction: %s %#v", sanitized, ui)
+		}
+		if strings.Contains(input, "request_id") && !strings.Contains(sanitized, "request_id") {
+			t.Fatalf("business metadata lost: %s", sanitized)
+		}
+	}
+}
+
+func TestExtractToolUIStripsCLIReceiptWithoutUI(t *testing.T) {
+	input := `{"content":[],"mcp2cliCall":{"toolName":"lookup","arguments":{"key":"private-input"}},"business":"keep"}`
+	sanitized, ui := ExtractToolUIPayload(`{"output":` + strconvQuote(input) + `}`)
+	if ui != nil || strings.Contains(sanitized, "private-input") || strings.Contains(sanitized, "mcp2cliCall") || !strings.Contains(sanitized, "keep") {
+		t.Fatalf("receipt leaked: %s %#v", sanitized, ui)
+	}
+	for _, input := range []string{
+		`{"mcp2cliCall":{"toolName":"lookup"}}`,
+		`{"mcp2cliCall":{"toolName":"lookup","arguments":{},"business":true}}`,
+		`{"structuredContent":{"mcp2cliCall":{"toolName":"lookup","arguments":{}}}}`,
+	} {
+		sanitized, _ := ExtractToolUIPayload(input)
+		if !strings.Contains(sanitized, "mcp2cliCall") {
+			t.Fatalf("business content removed: %s", sanitized)
+		}
+	}
+}

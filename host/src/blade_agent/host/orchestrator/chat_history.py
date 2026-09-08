@@ -45,14 +45,15 @@ class ImageAttachmentPolicy:
 
 
 def _sanitize_tool_ui_in_place(entry: dict[str, Any]) -> dict[str, Any] | None:
-    """If `entry` is a raw tool message carrying `_meta.ui`, sanitize its
-    content in place and return the extracted ui payload; otherwise return None.
+    """Sanitize a raw tool message in place and return its optional UI payload.
+
+    CLI call receipts are removed even when the tool does not produce UI.
 
     core/runtime/loop.py passes raw message dicts to on_entry (not wrapped
     `{kind:"message", ...}` entries), so we key off `role` directly. Mutating
     `entry["content"]` before persistence ensures both the in-memory conversation
     (consumed by the next LLM turn) and the jsonl row (written by the subsequent
-    `_persist_runtime_entry`) drop `_meta`.
+    `_persist_runtime_entry`) drop UI payloads and CLI receipts.
     """
     if entry.get("kind") is not None:
         return None
@@ -62,8 +63,6 @@ def _sanitize_tool_ui_in_place(entry: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(content, str):
         return None
     sanitized, ui = extract_tool_ui_payload(content)
-    if ui is None:
-        return None
     entry["content"] = sanitized
     return ui
 

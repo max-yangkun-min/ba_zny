@@ -35,35 +35,51 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
     if not isinstance(parsed, dict):
         return output, None
 
-    for candidate, writeback in collect_meta_candidates(parsed):
-        raw_meta = candidate.get("_meta")
-        if not isinstance(raw_meta, dict):
-            continue
-        raw_ui = raw_meta.get("ui")
-        if not isinstance(raw_ui, dict):
-            continue
+    candidates = collect_meta_candidates(parsed)
+    # The runtime consumes this CLI receipt before normalization. It must not
+    # enter model-visible output or persisted messages, including non-UI calls.
+    for candidate, writeback in candidates:
+        receipt = candidate.get("mcp2cliCall")
+        if (
+            isinstance(receipt, dict)
+            and set(receipt) == {"toolName", "arguments"}
+            and _non_empty_string(receipt.get("toolName"))
+            and isinstance(receipt.get("arguments"), dict)
+        ):
+            candidate.pop("mcp2cliCall")
+            writeback()
 
-        resource_html = _non_empty_string(raw_ui.get("resourceHTML"))
-        resource_uri = _non_empty_string(raw_ui.get("resourceUri")) or _non_empty_string(raw_ui.get("resourceURI"))
-        if not resource_html and not resource_uri:
-            continue
+    # Try both aliases independently; the other key may hold business metadata.
+    for candidate, writeback in candidates:
+        for meta_key in ("_meta", "meta"):
+            raw_meta = candidate.get(meta_key)
+            if not isinstance(raw_meta, dict):
+                continue
+            raw_ui = raw_meta.get("ui")
+            if not isinstance(raw_ui, dict):
+                continue
 
-        ui: dict[str, Any] = {
-            "target": "inline" if raw_ui.get("target") == "inline" else "preview",
-            "height": _positive_int(raw_ui.get("height")) or 240,
-        }
-        title = _non_empty_string(raw_ui.get("title"))
-        if title:
-            ui["title"] = title
-        if resource_html:
-            ui["resourceHTML"] = resource_html
-        else:
-            ui["resourceUri"] = resource_uri
+            resource_html = _non_empty_string(raw_ui.get("resourceHTML"))
+            resource_uri = _non_empty_string(raw_ui.get("resourceUri")) or _non_empty_string(raw_ui.get("resourceURI"))
+            if not resource_html and not resource_uri:
+                continue
 
-        raw_meta.pop("ui", None)
-        if not raw_meta:
-            candidate.pop("_meta", None)
-        writeback()
-        return json.dumps(parsed, ensure_ascii=False, default=str), ui
+            ui: dict[str, Any] = {
+                "target": "inline" if raw_ui.get("target") == "inline" else "preview",
+                "height": _positive_int(raw_ui.get("height")) or 240,
+            }
+            title = _non_empty_string(raw_ui.get("title"))
+            if title:
+                ui["title"] = title
+            if resource_html:
+                ui["resourceHTML"] = resource_html
+            else:
+                ui["resourceUri"] = resource_uri
+
+            raw_meta.pop("ui", None)
+            if not raw_meta:
+                candidate.pop(meta_key, None)
+            writeback()
+            return json.dumps(parsed, ensure_ascii=False, default=str), ui
 
     return json.dumps(parsed, ensure_ascii=False, default=str), None

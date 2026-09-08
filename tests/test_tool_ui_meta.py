@@ -18,6 +18,14 @@ def test_extract_tool_ui_payload_top_level_meta() -> None:
     assert "_meta" not in json.loads(sanitized)
 
 
+def test_extract_tool_ui_payload_accepts_mcp2cli_meta_alias() -> None:
+    sanitized, ui = extract_tool_ui_payload(
+        json.dumps({"message": "m", "meta": {"ui": {"resourceUri": "ui://demo"}}})
+    )
+    assert ui == {"resourceUri": "ui://demo", "target": "preview", "height": 240}
+    assert "meta" not in json.loads(sanitized)
+
+
 def test_extract_tool_ui_payload_nested_result_meta() -> None:
     sanitized, ui = extract_tool_ui_payload(
         json.dumps({
@@ -119,3 +127,24 @@ def test_extract_tool_ui_payload_bash_output_plain_text_passes_through() -> None
     )
     assert ui is None
     assert json.loads(sanitized)["output"] == "a.txt\nb.txt\n"
+
+
+def test_extract_tool_ui_preserves_independent_business_meta() -> None:
+    for business_key, ui_key in (("meta", "_meta"), ("_meta", "meta")):
+        payload = {business_key: {"request_id": "abc"}, ui_key: {"ui": {"resourceUri": "ui://demo"}}}
+        sanitized, ui = extract_tool_ui_payload(json.dumps({"output": json.dumps(payload)}))
+        assert ui and ui["resourceUri"] == "ui://demo"
+        assert json.loads(json.loads(sanitized)["output"]) == {business_key: {"request_id": "abc"}}
+
+
+def test_call_receipt_removed_without_ui_and_business_payload_preserved() -> None:
+    receipt = {"toolName": "tool_name", "arguments": {"input": "private-input"}}
+    result = {"content": [], "mcp2cliCall": receipt, "structuredContent": {"mcp2cliCall": receipt}}
+    sanitized, ui = extract_tool_ui_payload(json.dumps({"output": json.dumps(result)}))
+    assert ui is None
+    cleaned = json.loads(json.loads(sanitized)["output"])
+    assert "mcp2cliCall" not in cleaned
+    assert cleaned["structuredContent"] == {"mcp2cliCall": receipt}
+    for malformed in ({"toolName": "tool_name"}, {"toolName": "tool_name", "arguments": {}, "business": True}):
+        sanitized, _ = extract_tool_ui_payload(json.dumps({"mcp2cliCall": malformed}))
+        assert json.loads(sanitized)["mcp2cliCall"] == malformed

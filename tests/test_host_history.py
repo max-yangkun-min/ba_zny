@@ -773,3 +773,19 @@ def test_load_all_corrupted_returns_empty(tmp_path: Path) -> None:
     store = JsonlHistoryStore(session_root)
     assert store.entries() == []
     assert store.session_header() is None
+
+
+def test_normalize_runtime_entry_strips_cli_receipt_without_ui() -> None:
+    entry = {
+        "role": "tool",
+        "content": json.dumps({"output": json.dumps({
+            "content": [{"type": "text", "text": "ok"}],
+            "mcp2cliCall": {"toolName": "lookup", "arguments": {"key": "private-input"}},
+        })}),
+    }
+    normalized = normalize_runtime_entry_in_place(entry)
+    assert normalized.ui is None
+    assert normalized.entry is entry
+    assert "private-input" not in entry["content"]
+    assert "mcp2cliCall" not in entry["content"]
+    assert json.loads(json.loads(entry["content"])["output"])["content"][0]["text"] == "ok"

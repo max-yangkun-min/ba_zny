@@ -311,6 +311,12 @@ COPY docker/sandbox-images/default/requirements-ai.txt /tmp/requirements-ai.txt
 RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
     pip-install-timed /tmp/requirements-ai.txt requirements-ai
 
+# Self-built, verified wheel: no source checkout or PyPI fallback.
+COPY docker/sandbox-images/default/mcp2cli/ /tmp/mcp2cli/
+RUN cd /tmp/mcp2cli && sha256sum -c SHA256SUMS \
+    && pip install --no-index --no-deps mcp2cli-3.7.0+blade.1-py3-none-any.whl \
+    && rm -rf /tmp/mcp2cli
+
 # ---- 清理 apt 缓存 ------------------------------------------------------
 RUN set -e; \
     step_start="$(date +%s)"; \

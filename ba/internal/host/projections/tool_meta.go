@@ -1332,52 +1332,69 @@ func ExtractToolUIPayload(output string) (string, map[string]any) {
 		return output, nil
 	}
 
-	for _, candidate := range collectMetaCandidates(parsed) {
-		meta, ok := candidate.value["_meta"].(map[string]any)
-		if !ok {
+	candidates := collectMetaCandidates(parsed)
+	for _, candidate := range candidates {
+		receipt, ok := candidate.value["mcp2cliCall"].(map[string]any)
+		if !ok || len(receipt) != 2 {
 			continue
 		}
-		rawUI, ok := meta["ui"].(map[string]any)
-		if !ok {
-			continue
+		_, validName := trimmedStringValue(receipt["toolName"])
+		_, validArguments := receipt["arguments"].(map[string]any)
+		if validName && validArguments {
+			delete(candidate.value, "mcp2cliCall")
+			if candidate.writeback != nil {
+				candidate.writeback()
+			}
 		}
-		htmlValue, _ := trimmedStringValue(rawUI["resourceHTML"])
-		uriValue, _ := trimmedStringValue(rawUI["resourceUri"])
-		html := htmlValue.text
-		uri := uriValue.text
-		if uri == "" {
-			uriValue, _ = trimmedStringValue(rawUI["resourceURI"])
-			uri = uriValue.text
-		}
-		if html == "" && uri == "" {
-			// Invalid UI metadata is intentionally retained for the next parser.
-			continue
-		}
+	}
+	for _, candidate := range candidates {
+		for _, metaKey := range []string{"_meta", "meta"} {
+			meta, ok := candidate.value[metaKey].(map[string]any)
+			if !ok {
+				continue
+			}
+			rawUI, ok := meta["ui"].(map[string]any)
+			if !ok {
+				continue
+			}
+			htmlValue, _ := trimmedStringValue(rawUI["resourceHTML"])
+			uriValue, _ := trimmedStringValue(rawUI["resourceUri"])
+			html := htmlValue.text
+			uri := uriValue.text
+			if uri == "" {
+				uriValue, _ = trimmedStringValue(rawUI["resourceURI"])
+				uri = uriValue.text
+			}
+			if html == "" && uri == "" {
+				// Invalid UI metadata is intentionally retained for the next parser.
+				continue
+			}
 
-		ui := map[string]any{"target": "preview", "height": 240}
-		if target, ok := rawUI["target"].(string); ok && target == "inline" {
-			ui["target"] = "inline"
-		}
-		if height, ok := positiveInt(rawUI["height"]); ok {
-			ui["height"] = height
-		}
-		if title, ok := trimmedStringValue(rawUI["title"]); ok {
-			ui["title"] = title.value
-		}
-		if html != "" {
-			ui["resourceHTML"] = htmlValue.value
-		} else {
-			ui["resourceUri"] = uriValue.value
-		}
+			ui := map[string]any{"target": "preview", "height": 240}
+			if target, ok := rawUI["target"].(string); ok && target == "inline" {
+				ui["target"] = "inline"
+			}
+			if height, ok := positiveInt(rawUI["height"]); ok {
+				ui["height"] = height
+			}
+			if title, ok := trimmedStringValue(rawUI["title"]); ok {
+				ui["title"] = title.value
+			}
+			if html != "" {
+				ui["resourceHTML"] = htmlValue.value
+			} else {
+				ui["resourceUri"] = uriValue.value
+			}
 
-		delete(meta, "ui")
-		if len(meta) == 0 {
-			delete(candidate.value, "_meta")
+			delete(meta, "ui")
+			if len(meta) == 0 {
+				delete(candidate.value, metaKey)
+			}
+			if candidate.writeback != nil {
+				candidate.writeback()
+			}
+			return parsed.dump(parsed.value), ui
 		}
-		if candidate.writeback != nil {
-			candidate.writeback()
-		}
-		return parsed.dump(parsed.value), ui
 	}
 
 	return parsed.dump(parsed.value), nil
