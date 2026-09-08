@@ -18,6 +18,7 @@ from ._agent_board_runtime_binding import (
     ProjectRuntime,
     _daemon_runtime,
     daemon_request,
+    scope_daemon_session,
 )
 from ._session_daemon_files import daemon_rpc_file_size_limit
 
@@ -91,12 +92,14 @@ async def _sync_directory(
     runtime: ProjectRuntime,
     source: Path,
     target: str,
+    *, replace_existing: bool = False,
 ) -> None:
-    await _remove_directory_if_present(runtime, target)
+    if replace_existing:
+        await _remove_directory_if_present(runtime, target)
     await daemon_request(
         runtime,
         "create_directory",
-        {"path": target, "exclusive": True},
+        {"path": target, "exclusive": False},
     )
     limit = daemon_rpc_file_size_limit()
     for path in sorted(source.rglob("*")):
@@ -124,6 +127,8 @@ async def _sync_directory(
             {
                 "path": native_path,
                 "content_base64": base64.b64encode(content).decode("ascii"),
+                "exclusive": not replace_existing,
+                "mode": path.stat().st_mode & 0o111,
             },
         )
 
@@ -139,14 +144,17 @@ async def sync_session_skills_to_daemon(engine: Any, session_id: str) -> None:
     # 延迟导入，避免与 deps 的模块级循环
     from ..deps import get_session_runtime_index
 
-    binding = get_session_runtime_index().get(session_id)
+    binding = get_session_runtime_index().get_including_closed(session_id)
     if binding is None or not is_daemon_backed(binding.runtime_type) or not binding.daemon_id:
         return
+    if binding.runtime_state != "active":
+        raise RuntimeError("会话正在关闭或已删除")
     info = engine.session_manager.index.get(session_id)
     user_id = getattr(info, "user_id", None)
     if not user_id:
         return
     runtime = _daemon_runtime(user_id, binding.daemon_id)
+    runtime = await scope_daemon_session(runtime, session_id)
     await _sync_directory(
         runtime,
         engine.session_manager.sandbox_skill_root(session_id),
@@ -167,6 +175,7 @@ async def sync_daemon_session_skill(
     目标目录必须与建会话时 ``materialize_daemon_session_assets()`` 铺设的技能根
     一致，否则智能体在 daemon 上找不到服务端已经登记的技能。
     """
+    runtime = await scope_daemon_session(runtime, session_id)
     await _sync_directory(
         runtime,
         skill_dir,
@@ -178,6 +187,7 @@ async def sync_daemon_session_skill(
             "skills",
             *skill_dir.relative_to(skill_root).parts,
         ),
+        replace_existing=True,
     )
 
 
@@ -187,6 +197,7 @@ async def materialize_daemon_session_assets(
     runtime: ProjectRuntime,
 ) -> None:
     """Copy skills and optional Solution init assets before the first prompt."""
+    runtime = await scope_daemon_session(runtime, session_id)
     skill_target = daemon_native_path(
         runtime.home_path,
         ".blade",
@@ -224,13 +235,8 @@ async def materialize_daemon_session_assets(
                 )
         await engine.run_deferred_solution_init(session_id)
     except Exception as exc:
-        for target in (solution_target, skill_target):
-            if target is None:
-                continue
-            try:
-                await _remove_directory_if_present(runtime, target)
-            except Exception:
-                pass
+        # Atomic create-only writes leave earlier assets intact. Successful
+        # files can be reused by a retry; never clear an existing runtime tree.
         # 请求上下文：保持原有 413 行为
         if isinstance(exc, DaemonAssetTooLargeError):
             raise HTTPException(413, str(exc)) from exc

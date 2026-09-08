@@ -448,7 +448,10 @@ func TestCreateDirectoryExclusiveCreatesMissingParents(t *testing.T) {
 		home:      workspace,
 	}
 	target := filepath.Join(workspace, ".blade", "runtime", "session-1", "skills")
-	params, _ := json.Marshal(createDirectoryParams{Path: target, Exclusive: true})
+	if _, err := server.fenceRuntime(runtimeFenceParams{runtimeScope: runtimeScope{"session-1", 1}, Action: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := json.Marshal(map[string]any{"path": target, "exclusive": true, "runtime_session_id": "session-1", "runtime_generation": 1})
 
 	result := server.dispatch(request{Method: "create_directory", Params: params})
 	if !result.OK {

@@ -26,11 +26,21 @@ def _engine(tmp_path: Path, user_id: str | None = "u1") -> SimpleNamespace:
 
 def _patch_runtime_index(monkeypatch: pytest.MonkeyPatch, binding) -> None:
     # 回调内 `from ..deps import get_session_runtime_index`，故打桩 deps 上的名字
+    if not hasattr(binding, "runtime_state"):
+        binding.runtime_state = "active"
     monkeypatch.setattr(
         server_deps,
         "get_session_runtime_index",
-        lambda: SimpleNamespace(get=lambda _sid: binding),
+        lambda: SimpleNamespace(
+            get=lambda _sid: binding,
+            get_including_closed=lambda _sid: binding,
+        ),
     )
+
+    async def scoped(runtime, _session_id):
+        return runtime
+
+    monkeypatch.setattr(_daemon_session_assets, "scope_daemon_session", scoped)
 
 
 @pytest.mark.asyncio
@@ -89,6 +99,25 @@ async def test_missing_user_id_is_noop(
     await _daemon_session_assets.sync_session_skills_to_daemon(
         _engine(tmp_path, user_id=None), "s1"
     )
+
+
+@pytest.mark.asyncio
+async def test_closing_daemon_session_cannot_resume_skill_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binding = SimpleNamespace(
+        runtime_type="daemon", daemon_id="dmi_1", runtime_state="closing"
+    )
+    _patch_runtime_index(monkeypatch, binding)
+
+    async def fail_sync(*_a, **_k):
+        raise AssertionError("closing session must not publish assets")
+
+    monkeypatch.setattr(_daemon_session_assets, "_sync_directory", fail_sync)
+    with pytest.raises(RuntimeError, match="关闭"):
+        await _daemon_session_assets.sync_session_skills_to_daemon(
+            _engine(tmp_path), "s1"
+        )
 
 
 @pytest.mark.asyncio

@@ -669,9 +669,11 @@ class EngineRuntimeMixin:
         if daemon_registry is None or session_runtime_index is None:
             return None
 
-        binding = session_runtime_index.get(session_id)
+        binding = session_runtime_index.get_including_closed(session_id)
         if binding is None or not is_daemon_backed(binding.runtime_type):
             return None
+        if binding.runtime_state != "active":
+            raise RuntimeError("会话正在关闭或已删除")
 
         daemon_id = binding.daemon_id
         if not daemon_id:
@@ -707,6 +709,11 @@ class EngineRuntimeMixin:
             session_id=session_id,
             user_home=user_home,
             api_url=conn.api_url,
+            runtime_generation=binding.runtime_generation,
+            generation_is_current=lambda: (
+                (current := session_runtime_index.get(session_id)) is not None
+                and current.runtime_generation == binding.runtime_generation
+            ),
         )
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:

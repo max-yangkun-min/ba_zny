@@ -25,6 +25,8 @@ async def test_remote_daemon_prepares_execution_before_start() -> None:
             del timeout
             assert daemon_id == "daemon-1"
             calls.append((method, dict(params or {})))
+            if method == "session_runtime_fence":
+                return {"ok": True, "result": {"state": "open"}}
             if method == "prepare_execution":
                 return {"ok": True, "result": {"prepared": True}}
             assert method == "execute_command"
@@ -53,10 +55,12 @@ async def test_remote_daemon_prepares_execution_before_start() -> None:
 
     assert result.output == "ok"
     assert [method for method, _params in calls] == [
+        "session_runtime_fence",
         "prepare_execution",
         "execute_command",
     ]
-    assert calls[0][1]["execution_id"] == calls[1][1]["execution_id"]
+    assert calls[1][1]["execution_id"] == calls[2][1]["execution_id"]
+    assert all(params["runtime_session_id"] == "session-1" and params["runtime_generation"] == 1 for _, params in calls)
 
 
 @pytest.mark.asyncio
@@ -73,6 +77,8 @@ async def test_remote_daemon_uses_its_connected_api_url() -> None:
             timeout: float,
         ) -> dict[str, Any]:
             del daemon_id, timeout
+            if method == "session_runtime_fence":
+                return {"ok": True, "result": {"state": "open"}}
             if method == "prepare_execution":
                 return {"ok": True, "result": {"prepared": True}}
             assert method == "execute_command"
@@ -121,6 +127,8 @@ async def test_remote_daemon_cancel_marks_preparation_as_pending() -> None:
             timeout: float,
         ) -> dict[str, Any]:
             del daemon_id, timeout
+            if method == "session_runtime_fence":
+                return {"ok": True, "result": {"state": "open"}}
             if method == "prepare_execution":
                 prepare_seen.set()
                 await asyncio.Event().wait()
@@ -169,6 +177,8 @@ async def test_daemon_sandbox_mutations_return_native_home_path() -> None:
             del daemon_id, timeout
             payload = dict(params or {})
             path = str(payload.get("path") or "")
+            if method == "session_runtime_fence":
+                return {"ok": True, "result": {"state": "open"}}
             if method == "read_file":
                 return {
                     "ok": True,
@@ -217,6 +227,8 @@ async def test_agent_daemon_file_ops_do_not_send_project_root() -> None:
         ) -> dict[str, Any]:
             del daemon_id, timeout
             calls.append((method, dict(params or {})))
+            if method == "session_runtime_fence":
+                return {"ok": True, "result": {"state": "open"}}
             if method == "read_file":
                 return {"ok": True, "result": {"content": "hello"}}
             if method == "list_dir":
@@ -243,6 +255,7 @@ async def test_agent_daemon_file_ops_do_not_send_project_root() -> None:
         root="/opt/blade-workspace/project",
     )
 
+    calls = [(method, params) for method, params in calls if method != "session_runtime_fence"]
     assert all("root" not in params for _method, params in calls[:3])
     assert all(params["agent_access"] is True for _method, params in calls[:3])
     assert calls[3][1]["root"] == "/opt/blade-workspace/project"

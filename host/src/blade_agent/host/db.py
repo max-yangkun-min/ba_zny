@@ -147,6 +147,12 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
                 conn.exec_driver_sql(
                     f"ALTER TABLE session_runtime ADD COLUMN {column} TEXT"
                 )
+        for column, declaration in (
+            ("runtime_generation", "INTEGER NOT NULL DEFAULT 1"),
+            ("runtime_state", "TEXT NOT NULL DEFAULT 'active'"),
+        ):
+            if column not in columns:
+                conn.exec_driver_sql(f"ALTER TABLE session_runtime ADD COLUMN {column} {declaration}")
     # agent_board_project_market_version 同理：listing_id/pending_* 这几列是
     # 后加的，老部署的库里这张表已经存在（只有 project_id/last_known_version/
     # updated_at），create_all 不会给已存在的表补列，实测在一台老库上直接

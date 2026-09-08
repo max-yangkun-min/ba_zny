@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // nativeSession is the daemon-side contract shared by all interactive agent
@@ -15,6 +17,7 @@ type nativeSession interface {
 	Chat(message string, approvalPolicy string, writableRoots []string) error
 	Respond(requestID int, result any, rpcError any) error
 	Cancel() error
+	CancelAndWait(context.Context) error
 	ThreadID() string
 	ThreadIDAuthoritative() bool
 }
@@ -23,7 +26,7 @@ type nativeProvider interface {
 	ID() string
 	DisplayName() string
 	Protocol() string
-	Start(sessionID, runtimeID, cwd, userHome string, sink func(any)) (nativeSession, error)
+	Start(sessionID, runtimeID, cwd, userHome string, sink func(any), start nativeProcessStarter) (nativeSession, error)
 }
 
 type codexNativeProvider struct{}
@@ -31,8 +34,8 @@ type codexNativeProvider struct{}
 func (codexNativeProvider) ID() string          { return "codex" }
 func (codexNativeProvider) DisplayName() string { return "Codex" }
 func (codexNativeProvider) Protocol() string    { return "codex-app-server" }
-func (codexNativeProvider) Start(sessionID, runtimeID, cwd, userHome string, sink func(any)) (nativeSession, error) {
-	sess, err := startNativeCodex(sessionID, runtimeID, cwd, userHome, sink)
+func (codexNativeProvider) Start(sessionID, runtimeID, cwd, userHome string, sink func(any), start nativeProcessStarter) (nativeSession, error) {
+	sess, err := startNativeCodex(sessionID, runtimeID, cwd, userHome, sink, start)
 	if err != nil {
 		return nil, err
 	}
@@ -79,14 +82,24 @@ func (s *codexNativeSession) Respond(requestID int, result any, rpcError any) er
 }
 
 func (s *codexNativeSession) Cancel() error {
-	if s.session == nil || s.session.cmd == nil || s.session.cmd.Process == nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return s.CancelAndWait(ctx)
+}
+
+func (s *codexNativeSession) CancelAndWait(ctx context.Context) error {
+	if s.session == nil {
 		return nil
 	}
-	_ = s.session.stdin.Close()
-	if err := s.session.cmd.Process.Kill(); err != nil && !strings.Contains(err.Error(), "process already finished") {
-		return err
+	s.session.mu.Lock()
+	s.session.closed = true
+	process := s.session.process
+	stdin := s.session.stdin
+	s.session.mu.Unlock()
+	if stdin != nil {
+		_ = stdin.Close()
 	}
-	return nil
+	return stopNativeProcess(ctx, process)
 }
 
 func nativeProviderFor(runtimeID string) (nativeProvider, error) {

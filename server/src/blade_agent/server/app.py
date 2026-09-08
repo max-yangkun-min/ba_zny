@@ -465,6 +465,7 @@ async def _run_asset_cleanup(
             count = await store.cleanup_expired()
             if count:
                 logger.info("cleaned up %d expired session assets", count)
+            await get_engine().cleanup_pending_daemon_runtimes()
         except Exception:
             logger.debug("asset cleanup failed (non-fatal)", exc_info=True)
 
@@ -642,10 +643,13 @@ def create_app(
     from .deps import get_session_runtime_index
 
     _engine_for_daemon = get_engine()
+    from .socketio_daemon import invalidate_native_pending_request
+
     _engine_for_daemon.set_daemon_deps(
         daemon_registry=get_daemon_registry(),
         daemon_store=get_daemon_store(),
         session_runtime_index=get_session_runtime_index(),
+        native_pending_request_invalidator=invalidate_native_pending_request,
     )
     from .routes._daemon_session_assets import prepare_plugin_on_daemon
 
@@ -907,6 +911,13 @@ def create_app(
     async def handle_user_home_unavailable(
         request: Request, exc: UserHomeUnavailableError
     ) -> JSONResponse:
+        del request
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
+
+    @app.exception_handler(RuntimeLifecycleError)
+    async def handle_runtime_unavailable(request: Request, exc: RuntimeLifecycleError) -> JSONResponse:
         del request
         return JSONResponse(status_code=503, content={"detail": str(exc)})
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -91,32 +92,43 @@ func prepareUpgrade(cfg ClientConfig, expectedChecksum string) (string, string, 
 //
 // 每一步失败都把二进制换回去，让当前进程继续顶着——老进程全程还活着，
 // 所以撤销得起。
+type handoverFailure struct {
+	cause        error
+	rollbackSafe bool
+}
+
+func (e *handoverFailure) Error() string { return e.cause.Error() }
+func (e *handoverFailure) Unwrap() error { return e.cause }
+
 func finishHandover(cfg ClientConfig, staged string) error {
 	exe := currentExecutable()
 	if exe == "" {
-		return fmt.Errorf("解析不出当前二进制路径")
+		return &handoverFailure{fmt.Errorf("解析不出当前二进制路径"), true}
 	}
 
 	// 备份名同样带唯一后缀：用户可能自己留了一个 <exe>.old，不能删人家的。
 	backup := fmt.Sprintf("%s%s.%d", exe, backupSuffix, os.Getpid())
 	if err := swapWithBackup(staged, exe, backup); err != nil {
-		return err
+		return &handoverFailure{err, true}
 	}
 
-	pid, err := spawnSuccessor(cfg, exe)
+	successor, err := spawnSuccessor(cfg, exe)
 	if err != nil {
 		restoreBackup(backup, exe)
-		return fmt.Errorf("拉起新版本失败，已还原：%w", err)
+		return &handoverFailure{fmt.Errorf("拉起新版本失败，已还原：%w", err), true}
 	}
-	if err := waitForSuccessor(cfg, pid); err != nil {
+	exited := make(chan struct{})
+	go func() { _ = successor.Wait(); close(exited) }()
+	if err := waitForSuccessorWithTimeout(cfg, successor.Process.Pid, handoverTimeout, exited); err != nil {
 		// 新的没连上：先把它收掉，再把二进制换回去，自己继续顶着。
-		terminateProcess(pid)
-		waitForExit(pid, 5*time.Second)
+		if !stopHandoverSuccessor(successor, exited) {
+			return &handoverFailure{fmt.Errorf("新进程退出尚未确认，旧进程保持暂停：%w", err), false}
+		}
 		restoreBackup(backup, exe)
 		// 接班进程已经把 pid 文件改写成它自己了，收掉它之后要把归属写回来，
 		// 否则我们还在服务、却从 daemon list 里消失，也没法被 restart/kill。
 		reclaimRecord(cfg)
-		return fmt.Errorf("新版本没能连上，已还原并继续使用原版本：%w", err)
+		return &handoverFailure{fmt.Errorf("新版本没能连上，已确认退出并还原：%w", err), true}
 	}
 	os.Remove(backup)
 	return nil
@@ -166,14 +178,14 @@ func trimOutput(out []byte) string {
 
 // spawnSuccessor 拉起接班进程。用刚换上的二进制，并标记交接模式，
 // 免得它按单例逻辑把我们杀掉。
-func spawnSuccessor(cfg ClientConfig, exe string) (int, error) {
+func spawnSuccessor(cfg ClientConfig, exe string) (*exec.Cmd, error) {
 	logPath := daemonLogPath(cfg)
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
-		return 0, err
+		return nil, err
 	}
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer logFile.Close()
 
@@ -191,9 +203,9 @@ func spawnSuccessor(cfg ClientConfig, exe string) (int, error) {
 	cmd.Stderr = logFile
 	configureDetachedProcess(cmd)
 	if err := cmd.Start(); err != nil {
-		return 0, err
+		return nil, err
 	}
-	return cmd.Process.Pid, nil
+	return cmd, nil
 }
 
 // waitForSuccessor 等接班进程真的连上后端。
@@ -205,10 +217,17 @@ func waitForSuccessor(cfg ClientConfig, pid int) error {
 }
 
 // waitForSuccessorWithTimeout 把时限提出来，测试不必等 45 秒。
-func waitForSuccessorWithTimeout(cfg ClientConfig, pid int, timeout time.Duration) error {
+func waitForSuccessorWithTimeout(cfg ClientConfig, pid int, timeout time.Duration, exitSignals ...<-chan struct{}) error {
 	path := daemonPIDPath(cfg)
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		if len(exitSignals) != 0 {
+			select {
+			case <-exitSignals[0]:
+				return fmt.Errorf("新版本进程已退出")
+			default:
+			}
+		}
 		if !processAlive(pid) {
 			return fmt.Errorf("新版本进程已退出，见日志 %s", daemonLogPath(cfg))
 		}
@@ -237,4 +256,30 @@ func restoreBackup(backup, target string) {
 	}
 	_ = os.Remove(target)
 	_ = os.Rename(backup, target)
+}
+
+// Keep the actual child Process handle and observe Wait; a timeout/PID guess is
+// not proof that the successor stopped or that old admission can safely resume.
+func stopHandoverSuccessor(command *exec.Cmd, exited <-chan struct{}) bool {
+	select {
+	case <-exited:
+		return true
+	default:
+	}
+	_ = command.Process.Signal(syscall.SIGTERM)
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-exited:
+		return true
+	case <-timer.C:
+	}
+	_ = command.Process.Kill()
+	timer.Reset(5 * time.Second)
+	select {
+	case <-exited:
+		return true
+	case <-timer.C:
+		return false
+	}
 }

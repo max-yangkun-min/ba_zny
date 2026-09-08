@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from blade_agent.host import db
-from blade_agent.host.db_models import SessionRuntimeRow
+from blade_agent.host.db_models import SessionRow, SessionRuntimeRow
 
 
 # 两种运行时的会话都住在一台 daemon 机器上：工作目录、文件、Git、命令执行
@@ -32,6 +32,10 @@ def is_daemon_backed(runtime_type: str | None) -> bool:
     return runtime_type in DAEMON_BACKED_RUNTIME_TYPES
 
 
+class RuntimeLifecycleError(RuntimeError):
+    """The daemon has not confirmed the session's execution boundary."""
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -45,6 +49,8 @@ class SessionRuntime:
     provider_thread_id: str | None
     blade_home: str | None
     bound_at: str
+    runtime_generation: int = 1
+    runtime_state: str = "active"
 
 
 class SessionRuntimeIndex:
@@ -92,6 +98,13 @@ class SessionRuntimeIndex:
         )
 
     def get(self, session_id: str) -> SessionRuntime | None:
+        binding = self.get_including_closed(session_id)
+        if binding is not None and binding.runtime_state == "closing":
+            # None means unbound to many callers and would select a sandbox.
+            raise RuntimeLifecycleError("会话执行环境正在关闭，请稍后重试")
+        return binding if binding is not None and binding.runtime_state == "active" else None
+
+    def get_including_closed(self, session_id: str) -> SessionRuntime | None:
         """查询 session 的 runtime 绑定。"""
         with self._session() as s:
             row = s.execute(
@@ -103,6 +116,8 @@ class SessionRuntimeIndex:
                     SessionRuntimeRow.provider_thread_id,
                     SessionRuntimeRow.blade_home,
                     SessionRuntimeRow.bound_at,
+                    SessionRuntimeRow.runtime_generation,
+                    SessionRuntimeRow.runtime_state,
                 ).where(SessionRuntimeRow.session_id == session_id)
             ).first()
         if row is None:
@@ -115,6 +130,8 @@ class SessionRuntimeIndex:
             provider_thread_id=row[4],
             blade_home=row[5],
             bound_at=str(row[6]),
+            runtime_generation=int(row[7]),
+            runtime_state=str(row[8]),
         )
 
     def list_by_session_ids(self, session_ids: Collection[str]) -> list[SessionRuntime]:
@@ -131,7 +148,9 @@ class SessionRuntimeIndex:
                     SessionRuntimeRow.provider_thread_id,
                     SessionRuntimeRow.blade_home,
                     SessionRuntimeRow.bound_at,
-                ).where(SessionRuntimeRow.session_id.in_(ids))
+                    SessionRuntimeRow.runtime_generation,
+                    SessionRuntimeRow.runtime_state,
+                ).where(SessionRuntimeRow.session_id.in_(ids), SessionRuntimeRow.runtime_state == "active")
             ).all()
         return [
             SessionRuntime(
@@ -142,9 +161,54 @@ class SessionRuntimeIndex:
                 provider_thread_id=row[4],
                 blade_home=row[5],
                 bound_at=str(row[6]),
+                runtime_generation=int(row[7]),
+                runtime_state=str(row[8]),
             )
             for row in rows
         ]
+
+    def begin_close(self, session_id: str) -> SessionRuntime | None:
+        """Claim a new closing epoch, or resume the same interrupted close."""
+        with self._session() as s:
+            db.lock_session_transaction(s, session_id)
+            s.execute(sa.update(SessionRuntimeRow).where(
+                SessionRuntimeRow.session_id == session_id,
+                SessionRuntimeRow.runtime_state == "active",
+                sa.exists().where(SessionRow.id == session_id),
+            ).values(runtime_state="closing", runtime_generation=SessionRuntimeRow.runtime_generation + 1))
+            s.commit()
+        return self.get_including_closed(session_id)
+
+    def restore_active(self, session_id: str, generation: int) -> SessionRuntime | None:
+        """Only a still-existing session can reopen, always in a new epoch."""
+        with self._session() as s:
+            db.lock_session_transaction(s, session_id)
+            result = s.execute(sa.update(SessionRuntimeRow).where(
+                SessionRuntimeRow.session_id == session_id,
+                SessionRuntimeRow.runtime_state == "closing",
+                SessionRuntimeRow.runtime_generation == generation,
+                sa.exists().where(SessionRow.id == session_id),
+            ).values(runtime_state="active", runtime_generation=SessionRuntimeRow.runtime_generation + 1))
+            changed = db.rowcount(result) > 0
+            s.commit()
+        return self.get(session_id) if changed else None
+
+    def pending_cleanup(self) -> list[SessionRuntime]:
+        with self._session() as s:
+            ids = list(s.scalars(sa.select(SessionRuntimeRow.session_id).where(
+                SessionRuntimeRow.runtime_state == "deleted",
+            )))
+        return [binding for sid in ids if (binding := self.get_including_closed(sid)) is not None]
+
+    def finish_cleanup(self, session_id: str, generation: int) -> bool:
+        with self._session() as s:
+            result = s.execute(sa.delete(SessionRuntimeRow).where(
+                SessionRuntimeRow.session_id == session_id,
+                SessionRuntimeRow.runtime_state == "deleted",
+                SessionRuntimeRow.runtime_generation == generation,
+            ))
+            s.commit()
+            return db.rowcount(result) > 0
 
     def delete(self, session_id: str) -> bool:
         """Remove the runtime binding owned by a deleted or rolled-back session."""

@@ -217,6 +217,11 @@ def test_create_daemon_session_persists_native_workspace(
     )
     monkeypatch.setattr(sessions, "short_session_id", lambda: "session-1")
 
+    async def scoped(runtime, _session_id):
+        return runtime
+
+    monkeypatch.setattr(sessions, "scope_daemon_session", scoped)
+
     async def fake_materialize(
         _engine,
         session_id: str,
@@ -287,8 +292,8 @@ def test_create_daemon_session_preserves_solution_init_failure(
             cleanup_calls.append((method, params))
             return {"ok": True}
 
-    async def _delete_session(_session_id: str) -> None:
-        return None
+    async def _delete_session(_session_id: str) -> bool:
+        return True
 
     async def _raise_init_failure(*_args, **_kwargs) -> None:
         raise SolutionInitFailed(
@@ -310,6 +315,11 @@ def test_create_daemon_session_preserves_solution_init_failure(
         lambda: SimpleNamespace(bind=lambda **_kwargs: None),
     )
     monkeypatch.setattr(sessions, "short_session_id", lambda: "session-1")
+
+    async def scoped(runtime, _session_id):
+        return runtime
+
+    monkeypatch.setattr(sessions, "scope_daemon_session", scoped)
     monkeypatch.setattr(
         sessions,
         "materialize_daemon_session_assets",

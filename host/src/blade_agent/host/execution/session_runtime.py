@@ -110,6 +110,17 @@ class SessionExecutionRuntime(ExecutionRuntime):
     def runtime_for_session(self, session_id: str) -> LocalExecutionRuntime:
         runtime = self._runtimes.get(session_id)
         if runtime is not None:
+            is_current = getattr(runtime.sandbox.provider, "binding_is_current", None)
+            if callable(is_current) and not is_current():
+                # Existing operations retain their old runtime object/epoch.
+                # A new operation must resolve the current database binding.
+                stale = runtime
+                with self._lock_for(session_id):
+                    if self._runtimes.get(session_id) is stale:
+                        self._runtimes.pop(session_id)
+                    runtime = self._runtimes.get(session_id)
+                self._schedule_sandbox_disconnect(stale)
+        if runtime is not None:
             return runtime
 
         with self._lock_for(session_id):

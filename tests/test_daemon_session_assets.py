@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -10,6 +10,7 @@ from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
 from blade_agent.host.solutions.init_runner import run as run_solution_init
 from blade_agent.server.routes import _daemon_session_assets
+from blade_agent.server.routes import _agent_board_runtime_binding as binding_routes
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
@@ -67,6 +68,7 @@ async def test_materialize_daemon_session_assets_before_deferred_init(
         fake_daemon_request,
     )
     runtime = ProjectRuntime(
+        runtime_session_id="session-1", runtime_generation=1,
         runtime_type="daemon",
         home_path=r"C:\Users\alice",
         daemon_id="desktop-a",
@@ -139,6 +141,7 @@ async def test_materialize_daemon_session_upgrades_before_copying_skills(
 
     monkeypatch.setattr(_daemon_session_assets, "daemon_request", fake_daemon_request)
     runtime = ProjectRuntime(
+        runtime_session_id="session-1", runtime_generation=1,
         runtime_type="daemon",
         home_path="/Users/alice",
         daemon_id="desktop-a",
@@ -186,12 +189,15 @@ async def test_daemon_provider_removes_only_session_runtime_state() -> None:
 
     await provider.remove_runtime_state()
 
-    registry.send_request.assert_awaited_once_with(
-        "desktop-a",
-        "remove_directory",
-        {"path": r"C:\Users\alice\.blade\runtime\session-1"},
-        timeout=30,
-    )
+    registry.send_request.assert_has_awaits([
+        call("desktop-a", "session_runtime_fence", {
+            "runtime_session_id": "session-1", "runtime_generation": 1, "action": "open",
+        }, timeout=35),
+        call("desktop-a", "remove_directory", {
+            "path": r"C:\Users\alice\.blade\runtime\session-1",
+            "runtime_session_id": "session-1", "runtime_generation": 1,
+        }, timeout=30),
+    ])
 
 
 @pytest.mark.asyncio
@@ -259,6 +265,7 @@ async def test_sync_directory_raises_domain_error_on_oversized(
         _daemon_session_assets, "daemon_request", fake_daemon_request
     )
     runtime = ProjectRuntime(
+        runtime_session_id="session-1", runtime_generation=1,
         runtime_type="daemon", home_path="/home/a", daemon_id="d1"
     )
     with pytest.raises(_daemon_session_assets.DaemonAssetTooLargeError):
@@ -292,6 +299,7 @@ async def test_materialize_maps_oversized_to_413(
         _daemon_session_assets, "daemon_request", fake_daemon_request
     )
     runtime = ProjectRuntime(
+        runtime_session_id="session-1", runtime_generation=1,
         runtime_type="daemon", home_path="/home/a", daemon_id="d1"
     )
     with pytest.raises(HTTPException) as exc_info:
@@ -299,3 +307,65 @@ async def test_materialize_maps_oversized_to_413(
             engine, "session-1", runtime
         )
     assert exc_info.value.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_new_plugin_copy_preserves_existing_user_file_and_execution_bits(tmp_path, monkeypatch):
+    import base64
+
+    source = tmp_path / "skills"
+    source.mkdir()
+    (source / "existing.txt").write_text("original")
+    (source / "tool").write_text("#!/bin/sh\n")
+    (source / "tool").chmod(0o755)
+    remote = {"/runtime/skills/existing.txt": "user edit"}
+    modes = {}
+
+    async def request(_runtime, method, params, **_kwargs):
+        assert method != "remove_directory"
+        if method == "write_file":
+            path = params["path"]
+            if params.get("exclusive") and path in remote:
+                return {"written": False}
+            remote[path] = base64.b64decode(params["content_base64"]).decode()
+            modes[path] = params["mode"]
+        return {}
+
+    monkeypatch.setattr(_daemon_session_assets, "daemon_request", request)
+    runtime = ProjectRuntime(runtime_type="daemon", home_path="/runtime", daemon_id="desktop")
+    await _daemon_session_assets._sync_directory(runtime, source, "/runtime/skills")
+    assert remote["/runtime/skills/existing.txt"] == "user edit"
+    assert remote["/runtime/skills/tool"] == "#!/bin/sh\n"
+    assert modes["/runtime/skills/tool"] == 0o111
+
+
+@pytest.mark.asyncio
+async def test_preparation_keeps_captured_epoch_when_a_new_operation_reopens(monkeypatch):
+    from fastapi import HTTPException
+
+    binding = SimpleNamespace(daemon_id="desktop", runtime_generation=1)
+    generation = 0
+    writes = []
+
+    async def request(_daemon, method, params, **_kwargs):
+        nonlocal generation
+        if method == "session_runtime_fence":
+            generation = params["runtime_generation"]
+            return {"ok": True, "result": {}}
+        if params["runtime_generation"] != generation:
+            return {"ok": False, "error": "old epoch"}
+        writes.append(params["path"])
+        return {"ok": True, "result": {}}
+
+    monkeypatch.setattr(binding_routes, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda sid: binding))
+    monkeypatch.setattr(binding_routes, "get_daemon_registry", lambda: SimpleNamespace(send_request=request))
+    runtime = ProjectRuntime(runtime_type="daemon", home_path="/home/user", daemon_id="desktop")
+    old = await binding_routes.scope_daemon_session(runtime, "session-1")
+    binding.runtime_generation = 3
+    new = await binding_routes.scope_daemon_session(runtime, "session-1")
+    assert new.runtime_generation == 3
+    old_again = await binding_routes.scope_daemon_session(old, "session-1")
+    with pytest.raises(HTTPException, match="old epoch"):
+        await binding_routes.daemon_request(old_again, "write_file", {"path": "late"})
+    await binding_routes.daemon_request(new, "write_file", {"path": "current"})
+    assert writes == ["current"]

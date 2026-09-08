@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
 type cliNativeProvider struct {
@@ -23,8 +25,8 @@ type cliNativeProvider struct {
 func (p cliNativeProvider) ID() string          { return p.id }
 func (p cliNativeProvider) DisplayName() string { return p.display }
 func (p cliNativeProvider) Protocol() string    { return p.protocol }
-func (p cliNativeProvider) Start(sessionID, runtimeID, cwd, userHome string, sink func(any)) (nativeSession, error) {
-	s := &cliNativeSession{provider: p, sessionID: sessionID, runtimeID: runtimeID, cwd: cwd, userHome: userHome, sink: sink}
+func (p cliNativeProvider) Start(sessionID, runtimeID, cwd, userHome string, sink func(any), start nativeProcessStarter) (nativeSession, error) {
+	s := &cliNativeSession{provider: p, sessionID: sessionID, runtimeID: runtimeID, cwd: cwd, userHome: userHome, sink: sink, startProcess: start}
 	if p.mode != "opencode" {
 		if err := s.start(); err != nil {
 			return nil, err
@@ -34,6 +36,10 @@ func (p cliNativeProvider) Start(sessionID, runtimeID, cwd, userHome string, sin
 }
 
 type cliNativeSession struct {
+	writeMu                             sync.Mutex
+	startProcess                        nativeProcessStarter
+	process                             *runningExecution
+	closed                              bool
 	provider                            cliNativeProvider
 	sessionID, runtimeID, cwd, userHome string
 	sink                                func(any)
@@ -56,6 +62,9 @@ func (s *cliNativeSession) ThreadIDAuthoritative() bool { return false }
 func (s *cliNativeSession) Initialize(threadID, cwd string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return fmt.Errorf("native session is closed")
+	}
 	if cwd != "" {
 		s.cwd = cwd
 	}
@@ -72,6 +81,10 @@ func (s *cliNativeSession) Initialize(threadID, cwd string) error {
 
 func (s *cliNativeSession) Chat(message, approvalPolicy string, writableRoots []string) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return fmt.Errorf("native session is closed")
+	}
 	s.turnActive = true
 	s.mu.Unlock()
 	if s.provider.mode == "opencode" {
@@ -97,17 +110,20 @@ func (s *cliNativeSession) Respond(requestID int, result any, rpcError any) erro
 }
 
 func (s *cliNativeSession) Cancel() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return s.CancelAndWait(ctx)
+}
+
+func (s *cliNativeSession) CancelAndWait(ctx context.Context) error {
 	s.mu.Lock()
-	cmd := s.cmd
-	stdin := s.stdin
+	s.closed = true
+	process, stdin := s.process, s.stdin
 	s.mu.Unlock()
 	if stdin != nil {
 		_ = stdin.Close()
 	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	return nil
+	return stopNativeProcess(ctx, process)
 }
 
 func (s *cliNativeSession) start() error {
@@ -133,13 +149,19 @@ func (s *cliNativeSession) start() error {
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return fmt.Errorf("native session is closed")
+	}
+	process, err := s.startProcess(cmd)
+	if err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("start %s: %w", s.provider.id, err)
 	}
-	s.mu.Lock()
-	s.cmd, s.stdin = cmd, stdin
+	s.cmd, s.stdin, s.process = cmd, stdin, process
 	s.mu.Unlock()
-	go s.readLoop(stdout)
+	go func() { s.readLoop(stdout); finishNativeProcess(process) }()
 	return nil
 }
 
@@ -150,11 +172,15 @@ func (s *cliNativeSession) writeJSON(value any) error {
 	}
 	data = append(data, '\n')
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stdin == nil {
+	if s.closed || s.stdin == nil {
+		s.mu.Unlock()
 		return fmt.Errorf("%s session is not running", s.provider.id)
 	}
-	_, err = s.stdin.Write(data)
+	stdin := s.stdin
+	s.mu.Unlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = stdin.Write(data)
 	return err
 }
 
@@ -181,17 +207,31 @@ func (s *cliNativeSession) chatOpenCode(message string) error {
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return fmt.Errorf("native session is closed")
+	}
+	if s.process != nil {
+		select {
+		case <-s.process.done:
+		default:
+			s.mu.Unlock()
+			return fmt.Errorf("native session is still running")
+		}
+	}
+	process, err := s.startProcess(cmd)
+	if err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("start opencode: %w", err)
 	}
-	s.mu.Lock()
-	s.cmd, s.stdin = cmd, stdin
+	s.cmd, s.stdin, s.process = cmd, stdin, process
 	s.mu.Unlock()
 	go func() {
 		_, _ = io.WriteString(stdin, message+"\n")
 		_ = stdin.Close()
 		s.readLoop(stdout)
-		_ = cmd.Wait()
+		finishNativeProcess(process)
 	}()
 	return nil
 }

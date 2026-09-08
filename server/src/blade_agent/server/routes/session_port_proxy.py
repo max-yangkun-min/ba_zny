@@ -70,7 +70,10 @@ async def close_proxy_client() -> None:
 
 def _is_daemon_session(session_id: str) -> bool:
     try:
-        binding = get_session_runtime_index().get(session_id)
+        # A closing binding must still stay on the daemon path. Treating the
+        # lifecycle exception from ``get`` as "sandbox" would proxy a stale
+        # daemon session to an unrelated local container.
+        binding = get_session_runtime_index().get_including_closed(session_id)
     except Exception:
         return False
     return binding is not None and is_daemon_backed(getattr(binding, "runtime_type", ""))

@@ -22,7 +22,7 @@ from ._engine_helpers import (
     read_session_solution_managed_skills,
     write_session_skill_sources_manifest,
 )
-from .sessions import SessionInfo, is_daemon_backed
+from .sessions import SessionInfo
 from .solutions import (
     BuiltinSolutionRef,
     builtin_solution_skill_generation,
@@ -829,7 +829,8 @@ class EngineSessionStateMixin:
             await registry.send_request(
                 binding.daemon_id,
                 "native_cancel",
-                {"session_id": session_id},
+                {"session_id": session_id, "runtime_session_id": session_id,
+                 "runtime_generation": binding.runtime_generation},
                 timeout=5,
             )
         except Exception:
@@ -847,67 +848,92 @@ class EngineSessionStateMixin:
             return asyncio.run(self.delete_session_async(session_id))
         raise RuntimeError("请在异步上下文中使用 delete_session_async()")
 
+    def _runtime_lifecycle(self):
+        from .sessions.runtime_lifecycle import RuntimeLifecycle
+        from .sessions.runtime_index import RuntimeLifecycleError
+
+        index = getattr(self, "_session_runtime_index", None)
+        if index is None:
+            return None
+
+        async def fence(binding, action):
+            registry = getattr(self, "_daemon_registry", None)
+            if registry is None or not binding.daemon_id:
+                raise RuntimeLifecycleError("会话执行环境暂不可用，未完成删除")
+            try:
+                response = await registry.send_request(binding.daemon_id, "session_runtime_fence", {
+                    "runtime_session_id": binding.session_id,
+                    "runtime_generation": binding.runtime_generation,
+                    "action": action,
+                    "timeout_sec": 30,
+                }, timeout=35)
+            except Exception as exc:
+                raise RuntimeLifecycleError("会话执行环境暂不可用，未完成删除") from exc
+            if not response.get("ok"):
+                raise RuntimeLifecycleError("会话执行环境尚未完成关闭或恢复，未完成删除")
+
+        async def after_restore(binding) -> None:
+            if binding.runtime_type != "native":
+                return
+            invalidate = getattr(self, "_native_pending_request_invalidator", None)
+            if callable(invalidate):
+                invalidate(binding.session_id, binding.runtime_generation)
+
+        return RuntimeLifecycle(index, fence, after_restore=after_restore)
+
+    async def cleanup_pending_daemon_runtimes(self) -> None:
+        lifecycle = self._runtime_lifecycle()
+        if lifecycle is not None:
+            await lifecycle.cleanup_pending()
+
     async def delete_session_async(self, session_id: str) -> bool:
-        # 先取消并**等**聊天任务落地:一个正要起工作流的 chat 若只被 fire-and-forget
-        # 地 cancel,可能在资源清理扫过之后才把 WorkflowRun 注册上,清理就跟它赛跑了。
-        # (测试注入的替身编排器可能没有 stop_and_wait,退回同步 stop。)
         stop_and_wait = getattr(self._chat_orchestrator, "stop_and_wait", None)
         if stop_and_wait is not None:
             await stop_and_wait(session_id)
         else:
             self._chat_orchestrator.stop(session_id)
         resources = getattr(self, "_resources", None)
+        lifecycle = self._runtime_lifecycle()
+        binding = None
         deleted = False
-
-        async def guarded(awaitable):
-            try:
-                return await awaitable
-            except BaseException:
-                if resources is not None:
-                    resources.uncancel_session(session_id)
-                raise
-        if resources is not None:
-            await resources.cancel_session(session_id)  # 停在飞的工作流 fork 与后台同步
-        self._cleanup_session_state(session_id)
-        await guarded(self._stop_native_provider_session(session_id))
-        cleanup_runtime_state = getattr(
-            self._execution_runtime,
-            "cleanup_runtime_state_async",
-            None,
-        )
-        if callable(cleanup_runtime_state):
-            runtime_index = getattr(self, "_session_runtime_index", None)
-            binding = (
-                runtime_index.get(session_id) if runtime_index is not None else None
-            )
-            try:
-                await cleanup_runtime_state(
-                    session_id,
-                    ensure_runtime=bool(
-                        binding is not None and is_daemon_backed(binding.runtime_type)
-                    ),
-                )
-            except asyncio.CancelledError:
-                if resources is not None:
-                    resources.uncancel_session(session_id)
-                raise
-            except Exception:
-                logger.warning(
-                    "删除 Session 远端 runtime 状态失败，保留残留文件: %s",
-                    session_id,
-                    exc_info=True,
-                )
-        await guarded(self._execution_runtime.drop_session_async(session_id))
         retain_payload_block = False
         try:
+            if resources is not None:
+                await resources.cancel_session(session_id)
+            if lifecycle is not None:
+                binding = await lifecycle.close(session_id)
+            if binding is None:
+                await self._stop_native_provider_session(session_id)
+            self._cleanup_session_state(session_id)
+            # Daemon files survive until the fenced database deletion commits.
+            # Sandbox cleanup keeps the existing local container path.
+            if binding is None:
+                cleanup = getattr(self._execution_runtime, "cleanup_runtime_state_async", None)
+                if callable(cleanup):
+                    try:
+                        await cleanup(session_id, ensure_runtime=False)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.warning("删除 Session runtime 状态失败，保留残留文件: %s", session_id, exc_info=True)
+            await self._execution_runtime.drop_session_async(session_id)
             await self._payload_log_store.block_session(session_id)
             async def finish_delete() -> bool:
                 nonlocal deleted, retain_payload_block
-                # Local plugin preparation may hold a cross-worker file lock.
-                # Waiting for it must not block this server's event loop.
-                deleted = await asyncio.to_thread(self._session_manager.delete_session, session_id)
+                if binding is not None and binding.runtime_state == "deleted":
+                    deleted = True
+                elif binding is not None:
+                    deleted = await asyncio.to_thread(
+                        self._session_manager.delete_session, session_id,
+                        runtime_generation=binding.runtime_generation,
+                    )
+                else:
+                    deleted = await asyncio.to_thread(self._session_manager.delete_session, session_id)
                 if deleted:
-                    self._delete_session_runtime_binding(session_id)
+                    if binding is not None:
+                        await lifecycle.cleanup(binding)
+                    else:
+                        self._delete_session_runtime_binding(session_id)
                     if resources is not None:
                         await resources.purge_session_meta(session_id)
                         resources.forget_session(session_id)
@@ -919,15 +945,34 @@ class EngineSessionStateMixin:
                 return await asyncio.shield(pending_delete)
             except asyncio.CancelledError:
                 from .resources.runtime import _drain
-                # Observe the real database outcome and finish purge/forget
-                # before propagating cancellation; never reopen a deleted row.
                 await _drain(pending_delete)
                 raise
+        except BaseException:
+            if binding is not None and not deleted:
+                # CAS checks the actual SessionRow before reopening. A commit
+                # acknowledged as an error can therefore never revive deletion.
+                await lifecycle.restore(binding)
+            raise
         finally:
+            current = None if lifecycle is None else await asyncio.to_thread(
+                lifecycle.index.get_including_closed, session_id,
+            )
+            if current is not None and current.runtime_state != "active":
+                retain_payload_block = True
+            if binding is not None:
+                existing = await asyncio.to_thread(self._session_manager.index.get, session_id)
+                if existing is None:
+                    # Also handles a committed deletion whose acknowledgement
+                    # was lost before finish_delete could set its local flag.
+                    deleted = True
+                    retain_payload_block = True
+                    if resources is not None:
+                        resources.forget_session(session_id)
             if not retain_payload_block:
                 await self._payload_log_store.unblock_session(session_id)
             if not deleted and resources is not None:
-                resources.uncancel_session(session_id)
+                if current is None or current.runtime_state == "active":
+                    resources.uncancel_session(session_id)
 
     def _cleanup_session_state(self, session_id: str) -> None:
         self._chat_orchestrator.stop(session_id)

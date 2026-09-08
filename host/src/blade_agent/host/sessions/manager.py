@@ -1004,10 +1004,10 @@ class SessionManager:
         except OSError:
             logger.warning("删除 %s 失败，保留残留文件: %s", label, path, exc_info=True)
 
-    def delete_session(self, session_id: str) -> bool:
+    def delete_session(self, session_id: str, *, runtime_generation: int | None = None) -> bool:
         self.invalidate_history_cache(session_id)
         runtime_state = self.runtime_state_dir(session_id)
-        deleted = self._index.delete(session_id)
+        deleted = self._index.delete(session_id, runtime_generation=runtime_generation)
         session_root = self.session_root(session_id)
         self._remove_path_best_effort(session_root, label="session 状态")
         self._remove_path_best_effort(runtime_state, label="session runtime 状态")

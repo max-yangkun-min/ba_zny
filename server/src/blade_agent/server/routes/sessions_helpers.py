@@ -183,7 +183,9 @@ def _session_to_dict(
         "chat_project_id": getattr(session, "chat_project_id", None),
     }
     try:
-        runtime_binding = get_session_runtime_index().get(session.id)
+        # Keep the runtime identity truthful while deletion is draining. This
+        # response is informational, but consumers use it to choose a UI path.
+        runtime_binding = get_session_runtime_index().get_including_closed(session.id)
     except Exception:
         runtime_binding = None
     d["runtime_type"] = runtime_binding.runtime_type if runtime_binding else "sandbox"

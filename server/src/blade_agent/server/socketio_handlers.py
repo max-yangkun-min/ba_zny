@@ -646,7 +646,8 @@ async def stop_session(
             await get_daemon_registry().send_request(
                 runtime_binding.daemon_id,
                 "native_cancel",
-                {"session_id": session_id},
+                {"session_id": session_id, "runtime_session_id": session_id,
+                 "runtime_generation": runtime_binding.runtime_generation},
                 timeout=2,
             )
         except Exception:

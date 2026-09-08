@@ -71,7 +71,7 @@ def _is_daemon_session(session_id: str) -> bool:
     session_browser.py 同名函数的理由：runtime index 未初始化（嵌入/测试场景）
     或查不到时按非 daemon 处理，不阻断。"""
     try:
-        binding = get_session_runtime_index().get(session_id)
+        binding = get_session_runtime_index().get_including_closed(session_id)
     except Exception:
         return False
     return binding is not None and is_daemon_backed(getattr(binding, "runtime_type", ""))

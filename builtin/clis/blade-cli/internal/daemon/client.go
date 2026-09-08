@@ -35,10 +35,11 @@ type ClientConfig struct {
 }
 
 type Client struct {
-	server       *Server
-	conn         *websocket.Conn
-	mu           sync.Mutex
-	allowedPaths []string
+	connectionCancel context.CancelFunc
+	server           *Server
+	conn             *websocket.Conn
+	mu               sync.Mutex
+	allowedPaths     []string
 	// 上次把心跳写进 pid 文件的时间，用来节流写盘。
 	lastLinkWrite time.Time
 }
@@ -174,6 +175,7 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 	defer releaseClientSingleton(cfg)
 
 	server := newClientServer(workspace, home)
+	defer server.shutdownRuntimes()
 	// 大文件传输另开 HTTP 连接，地址用这里实际连通的 backend，不用服务端下发的
 	// ——反向代理后面服务端看到的是内网地址。归一成 http(s)：--backend 可以是
 	// ws://，直接拿去发 HTTP 请求会报 unsupported protocol scheme。
@@ -189,6 +191,8 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 		server:       server,
 		allowedPaths: []string{home},
 	}
+	server.reconnectAfterRollback = client.closeConnection
+	server.disconnectForHandover = client.closeConnection
 	server.eventSink = client.sendJSON
 	server.runtimeInventoryRefresh = func() (any, error) {
 		runtimes := discoverAgentRuntimes(server.home)
@@ -201,12 +205,25 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 
 	fmt.Fprintf(os.Stderr, "blade daemon connect: workspace=%s machine_id=%s\n", workspace, cfg.MachineID)
 	fmt.Fprintf(os.Stderr, "connecting to %s ...\n", cfg.Backend)
-	go runAliveTicker(stopCtx, cfg)
+	go runAliveTicker(stopCtx, func() {
+		server.stopMu.RLock()
+		defer server.stopMu.RUnlock()
+		if !server.stopping {
+			touchAlive(cfg)
+		}
+	})
 
 	delay := time.Second
 	maxDelay := 60 * time.Second
 
 	for {
+		for server.runtimeIsStopping() {
+			select {
+			case <-stopCtx.Done():
+				return nil
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
 		err := client.connectAndRun(stopCtx, cfg)
 		if stopCtx.Err() != nil {
 			fmt.Fprintln(os.Stderr, "shutting down")
@@ -251,26 +268,44 @@ func resolveUserHome() (string, error) {
 }
 
 func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
+	connectionCtx, cancelConnection := context.WithCancel(ctx)
+	c.mu.Lock()
+	c.connectionCancel = cancelConnection
+	c.mu.Unlock()
+	defer func() { cancelConnection(); c.mu.Lock(); c.connectionCancel = nil; c.mu.Unlock() }()
+	if c.server.runtimeIsStopping() {
+		return context.Canceled
+	}
+
 	// 上报带 commit 的完整版本：设置页和 computers 接口显示的都是这个值。
 	wsURL, err := buildWSURL(cfg.Backend, cfg.Key, cfg.Workspace, cfg.Hostname, cfg.BladeHome, cfg.MachineID, VersionLabel(Version, Commit))
 	if err != nil {
 		return err
 	}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, nil)
+	conn, _, err := websocket.DefaultDialer.DialContext(connectionCtx, wsURL, nil)
 	if err != nil {
 		return fmt.Errorf("websocket dial: %w", err)
 	}
 	defer conn.Close()
+	closeWatch := make(chan struct{})
+	defer close(closeWatch)
+	go func() {
+		select {
+		case <-connectionCtx.Done():
+			_ = conn.Close()
+		case <-closeWatch:
+		}
+	}()
 
 	c.mu.Lock()
 	c.conn = conn
 	c.mu.Unlock()
 
 	fmt.Fprintln(os.Stderr, "connected")
-	markLinkState(cfg, StateRunning)
+	c.markClientLinkState(cfg, StateRunning)
 	// 这条连接结束就意味着又在重连了，别把状态留在"运行中"骗人。
-	defer markLinkState(cfg, StateConnecting)
+	defer c.markClientLinkState(cfg, StateConnecting)
 	inventoryCtx, stopInventory := context.WithCancel(ctx)
 	defer stopInventory()
 	go c.runtimeInventoryLoop(inventoryCtx)
@@ -425,7 +460,7 @@ func (c *Client) handleRPCRequest(raw []byte) {
 		fmt.Fprintf(os.Stderr, "[rpc] %s %s FAIL: %s (%v)\n", req.Method, summary, resp.Error, elapsed.Round(time.Millisecond))
 	}
 
-	c.sendJSON(map[string]any{
+	writeErr := c.writeJSON(map[string]any{
 		"type":   "response",
 		"id":     idMsg.ID,
 		"ok":     resp.OK,
@@ -433,6 +468,9 @@ func (c *Client) handleRPCRequest(raw []byte) {
 		"error":  resp.Error,
 		"code":   resp.Code,
 	})
+	if resp.afterWrite != nil {
+		resp.afterWrite(writeErr)
+	}
 }
 
 func rpcSummary(req request) string {
@@ -465,12 +503,15 @@ func rpcSummary(req request) string {
 	return ""
 }
 
-func (c *Client) sendJSON(v any) {
+func (c *Client) sendJSON(value any) { _ = c.writeJSON(value) }
+
+func (c *Client) writeJSON(value any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.conn != nil {
-		c.conn.WriteJSON(v)
+	if c.conn == nil {
+		return errors.New("daemon connection is unavailable")
 	}
+	return c.conn.WriteJSON(value)
 }
 
 // httpBaseURL 把 --backend 归一成能给 net/http 用的基址。
@@ -780,7 +821,7 @@ func stopExistingClient(cfg ClientConfig) error {
 //
 // 连接状态那条只在连上时才刷，所以一个一直连不上后端的 daemon 光靠它会被当成
 // 已经死了；而存活戳的用途是"这条记录的主人还在不在"，跟连没连上无关。
-func runAliveTicker(ctx context.Context, cfg ClientConfig) {
+func runAliveTicker(ctx context.Context, update func()) {
 	ticker := time.NewTicker(aliveInterval)
 	defer ticker.Stop()
 	for {
@@ -788,7 +829,7 @@ func runAliveTicker(ctx context.Context, cfg ClientConfig) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			touchAlive(cfg)
+			update()
 		}
 	}
 }
@@ -815,7 +856,7 @@ func (c *Client) refreshLinkState(cfg ClientConfig) {
 	}
 	c.mu.Unlock()
 	if due {
-		markLinkState(cfg, StateRunning)
+		c.markClientLinkState(cfg, StateRunning)
 	}
 }
 
@@ -1125,4 +1166,28 @@ func newMachineID() (string, error) {
 	buf[23] = '-'
 	hex.Encode(buf[24:36], b[10:16])
 	return string(buf), nil
+}
+
+func (c *Client) closeConnection() {
+	c.mu.Lock()
+	cancel, conn := c.connectionCancel, c.conn
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+func (c *Client) markClientLinkState(cfg ClientConfig, state string) {
+	if c.server == nil {
+		markLinkState(cfg, state)
+		return
+	}
+	c.server.stopMu.RLock()
+	defer c.server.stopMu.RUnlock()
+	if !c.server.stopping {
+		markLinkState(cfg, state)
+	}
 }

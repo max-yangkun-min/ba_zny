@@ -869,14 +869,10 @@ async def align_container_with_owner(project: AgentBoardProject) -> AgentBoardPr
         # 对话已经没了，容器的工作目录再也没人能对齐——而且它可能刚被
         # delete_workspace 删掉。这时候排上来的 run 不能再跑，让它失败。
         raise RuntimeError("任务所属的对话已删除")
-    try:
-        runtime = await session_runtime(owner_session_id, project.user_id)
-    except Exception:
-        logger.exception(
-            "[agent-board] cannot resolve runtime for conversation %s",
-            owner_session_id,
-        )
-        return project
+    # A lifecycle fence is a hard admission boundary. Returning the old
+    # project here would let a queued task create a new session against a
+    # daemon workspace that is being deleted.
+    runtime = await session_runtime(owner_session_id, project.user_id)
     return get_agent_board_store().get_or_create_session_container(
         owner_session_id,
         user_id=project.user_id,

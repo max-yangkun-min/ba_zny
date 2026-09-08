@@ -241,6 +241,7 @@ async def _run_native_chat(
     daemon_id: str,
     runtime_id: str,
     thread_id: str | None,
+    runtime_generation: int = 1,
     native_approval_policy: str | None = None,
     askuser_answer: dict[str, Any] | None = None,
     display_message: Any = None,
@@ -251,6 +252,11 @@ async def _run_native_chat(
     display_raw, _ = _extract_text_from_message(display_message if display_message is not None else message)
     if not isinstance(raw_message, str) or not raw_message.strip():
         raise ValueError("Native 智能体当前只支持文本消息")
+    opened = await get_daemon_registry().send_request(daemon_id, "session_runtime_fence", {
+        "runtime_session_id": session_id, "runtime_generation": runtime_generation, "action": "open",
+    }, timeout=35)
+    if not opened.get("ok"):
+        raise RuntimeError("会话执行环境正在关闭或已变化")
     run_id = f"native:{int(time.time() * 1000)}"
     bridge.on_event(Event(
         type="chat:start",
@@ -303,7 +309,7 @@ async def _run_native_chat(
                 "client_request_id": client_request_id,
             },
         ))
-    done = prepare_native_turn(session_id)
+    done = prepare_native_turn(session_id, runtime_generation)
     if askuser_answer and pending is not None:
         await respond_native_request(
             session_id=session_id,
@@ -317,6 +323,8 @@ async def _run_native_chat(
             "native_chat",
             {
                 "session_id": session_id,
+                "runtime_session_id": session_id,
+                "runtime_generation": runtime_generation,
                 "runtime_id": runtime_id,
                 "thread_id": thread_id,
                 "approval_policy": native_approval_policy,
@@ -841,7 +849,9 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             run_started = time.monotonic()
             explicit_terminal_payload: dict[str, Any] | None = None
             try:
-                runtime_binding = get_session_runtime_index().get(session_id)
+                runtime_binding = get_session_runtime_index().get_including_closed(session_id)
+                if runtime_binding is not None and runtime_binding.runtime_state != "active":
+                    raise RuntimeError("会话正在关闭或已删除")
                 if (
                     runtime_binding is not None
                     and runtime_binding.runtime_type == "native"
@@ -873,6 +883,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         daemon_id=runtime_binding.daemon_id,
                         runtime_id=runtime_binding.agent_runtime_id,
                         thread_id=runtime_binding.provider_thread_id,
+                        runtime_generation=runtime_binding.runtime_generation,
                         native_approval_policy=native_approval_policy,
                         askuser_answer=askuser_answer if has_resume_payload else None,
                         display_message=display_message,

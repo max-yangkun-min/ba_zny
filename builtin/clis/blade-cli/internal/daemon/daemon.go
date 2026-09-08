@@ -40,14 +40,24 @@ type Server struct {
 	readOnlyRoots           []string
 	mu                      sync.RWMutex
 	extraRoots              []string // client 模式：白名单路径
+	stopMu                  sync.RWMutex
+	stopping                bool
+	quiesced                bool
+	shutdownMu              sync.Mutex
+	reconnectAfterRollback  func()
+	disconnectForHandover   func()
+	runtimeMu               sync.Mutex
+	runtimeGates            map[string]*runtimeGate
 	runningMu               sync.Mutex
 	running                 map[string]*runningExecution
 	prepared                map[string]struct{}
+	preparedScopes          map[string]runtimeScope
 	cancelledPrep           map[string]time.Time
 	eventSink               func(any)
 	runtimeInventoryRefresh func() (any, error)
 	nativeMu                sync.Mutex
 	nativeSessions          map[string]nativeSession
+	nativeScopes            map[string]runtimeScope
 	terminalMu              sync.Mutex
 	terminalSessions        map[string]*terminalSession
 	captureMu               sync.Mutex
@@ -64,17 +74,20 @@ type request struct {
 }
 
 type response struct {
-	OK     bool   `json:"ok"`
-	Result any    `json:"result,omitempty"`
-	Error  string `json:"error,omitempty"`
-	Code   string `json:"code,omitempty"`
+	afterWrite func(error)
+	OK         bool   `json:"ok"`
+	Result     any    `json:"result,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Code       string `json:"code,omitempty"`
 }
 
 type writeFileParams struct {
-	Path          string `json:"path"`
-	Root          string `json:"root,omitempty"`
-	AgentAccess   bool   `json:"agent_access,omitempty"`
-	ContentBase64 string `json:"content_base64"`
+	Exclusive     bool    `json:"exclusive,omitempty"`
+	Mode          *uint32 `json:"mode,omitempty"`
+	Path          string  `json:"path"`
+	Root          string  `json:"root,omitempty"`
+	AgentAccess   bool    `json:"agent_access,omitempty"`
+	ContentBase64 string  `json:"content_base64"`
 }
 
 type readFileParams struct {
@@ -126,6 +139,7 @@ type pathOperationParams struct {
 }
 
 type executeCommandParams struct {
+	runtimeScope
 	ExecutionID string            `json:"execution_id"`
 	Command     string            `json:"command"`
 	Argv        []string          `json:"argv,omitempty"`
@@ -136,17 +150,21 @@ type executeCommandParams struct {
 }
 
 type cancelExecutionParams struct {
+	runtimeScope
 	ExecutionID    string `json:"execution_id"`
 	PreparePending bool   `json:"prepare_pending,omitempty"`
 }
 
 type runningExecution struct {
-	cmd            *exec.Cmd
-	done           chan struct{}
-	processGroup   processGroupHandle
-	processGroupMu sync.Mutex
-	terminateOnce  sync.Once
-	closeOnce      sync.Once
+	scope           runtimeScope
+	onExited        func()
+	cmd             *exec.Cmd
+	done            chan struct{}
+	processGroup    processGroupHandle
+	processGroupMu  sync.Mutex
+	terminateOnce   sync.Once
+	terminationDone chan struct{}
+	closeOnce       sync.Once
 }
 
 func Run(ctx context.Context, cfg Config) error {
@@ -177,6 +195,8 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 func (s *Server) run(ctx context.Context) error {
+	defer s.shutdownRuntimes()
+
 	if err := os.MkdirAll(filepath.Dir(s.sockPath), 0o700); err != nil {
 		return fmt.Errorf("mkdir sock dir: %w", err)
 	}
@@ -235,7 +255,11 @@ func (s *Server) handleConn(conn net.Conn) {
 			return
 		}
 		resp := s.dispatch(req)
-		if err := writeResponse(conn, resp); err != nil {
+		err := writeResponse(conn, resp)
+		if resp.afterWrite != nil {
+			resp.afterWrite(err)
+		}
+		if err != nil {
 			return
 		}
 	}
@@ -256,6 +280,26 @@ func writeResponse(w io.Writer, resp response) error {
 }
 
 func (s *Server) dispatch(req request) response {
+	if req.Method == "session_runtime_fence" {
+		var params runtimeFenceParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Code: "bad_params", Error: err.Error()}
+		}
+		result, err := s.fenceRuntime(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
+	}
+	release, err := s.admitRuntimeRequest(req)
+	if err != nil {
+		return errorResponse(err)
+	}
+	defer release()
+	return s.dispatchRuntime(req)
+}
+
+func (s *Server) dispatchRuntime(req request) response {
 	switch req.Method {
 	case "roam_status":
 		return response{OK: true, Result: s.roamStatus()}
@@ -294,10 +338,11 @@ func (s *Server) dispatch(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
-		if err := s.writeFile(params); err != nil {
+		written, err := s.writeFileResult(params)
+		if err != nil {
 			return errorResponse(err)
 		}
-		return response{OK: true, Result: map[string]bool{"written": true}}
+		return response{OK: true, Result: map[string]bool{"written": written}}
 	case "read_file":
 		var params readFileParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -454,7 +499,7 @@ func (s *Server) dispatch(req request) response {
 		if err != nil {
 			return errorResponse(err)
 		}
-		return response{OK: true, Result: result}
+		return response{OK: true, Result: result, afterWrite: result.start}
 	case "transfer_push":
 		var params transferParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -490,7 +535,7 @@ func (s *Server) dispatch(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
-		if err := s.prepareExecution(params.ExecutionID); err != nil {
+		if err := s.prepareExecutionScoped(params.ExecutionID, params.runtimeScope); err != nil {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: map[string]bool{"prepared": true}}
@@ -814,31 +859,54 @@ func (s *Server) copyDirectory(sourcePath, targetPath string, ignoreNames ...str
 }
 
 func (s *Server) writeFile(params writeFileParams) error {
+	_, err := s.writeFileResult(params)
+	return err
+}
+
+func (s *Server) writeFileResult(params writeFileParams) (bool, error) {
 	path, err := s.resolveFileMutationPath(
 		params.Path,
 		params.Root,
 		params.AgentAccess,
 	)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !params.AgentAccess || strings.TrimSpace(params.Root) != "" {
 		if info, inspectErr := os.Lstat(path); inspectErr == nil {
 			if info.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("refusing to write through symlink path %q", params.Path)
+				return false, fmt.Errorf("refusing to write through symlink path %q", params.Path)
 			}
 		} else if !errors.Is(inspectErr, os.ErrNotExist) {
-			return fmt.Errorf("inspect write path: %w", inspectErr)
+			return false, fmt.Errorf("inspect write path: %w", inspectErr)
 		}
 	}
 	data, err := base64.StdEncoding.DecodeString(params.ContentBase64)
 	if err != nil {
-		return fmt.Errorf("decode content: %w", err)
+		return false, fmt.Errorf("decode content: %w", err)
+	}
+	mode := os.FileMode(0o644)
+	if params.Mode != nil {
+		if *params.Mode & ^uint32(0o777) != 0 {
+			return false, runtimeFailure("bad_params", "mode may contain only ordinary permission bits")
+		}
+		mode |= os.FileMode(*params.Mode & 0o111)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("mkdir parent: %w", err)
+		return false, fmt.Errorf("mkdir parent: %w", err)
 	}
-	return os.WriteFile(path, data, 0o644)
+	if params.Exclusive {
+		return writeRuntimeFile(path, data, mode)
+	}
+	if err := os.WriteFile(path, data, mode); err != nil {
+		return false, err
+	}
+	if params.Mode != nil {
+		if err := os.Chmod(path, mode); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (s *Server) readFile(params readFileParams) ([]byte, error) {
@@ -1057,6 +1125,7 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	defer func() {
 		s.runningMu.Lock()
 		delete(s.prepared, executionID)
+		delete(s.preparedScopes, executionID)
 		s.runningMu.Unlock()
 	}()
 	command := strings.TrimSpace(params.Command)
@@ -1100,47 +1169,21 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	configureCommandProcessGroup(cmd)
-
-	s.runningMu.Lock()
-	if _, wasPrepared := s.prepared[executionID]; !wasPrepared {
-		s.runningMu.Unlock()
-		return nil, context.Canceled
-	}
-	delete(s.prepared, executionID)
-	if _, exists := s.running[executionID]; exists {
-		s.runningMu.Unlock()
-		return nil, fmt.Errorf("execution_id %q is already running", executionID)
-	}
-	if err := cmd.Start(); err != nil {
-		s.runningMu.Unlock()
+	running, err := s.startPreparedExecution(params, cmd)
+	if err != nil {
 		return nil, err
 	}
-	processGroup := retainCommandProcessGroup(cmd)
-	if err := resumeCommandProcess(cmd); err != nil {
-		_ = signalCommandProcessGroup(cmd, processGroup, true)
-		closeCommandProcessGroup(processGroup)
-		_, _ = cmd.Process.Wait()
-		s.runningMu.Unlock()
-		return nil, fmt.Errorf("resume command process: %w", err)
-	}
-	running := &runningExecution{
-		cmd:          cmd,
-		done:         make(chan struct{}),
-		processGroup: processGroup,
-	}
-	if s.running == nil {
-		s.running = make(map[string]*runningExecution)
-	}
-	s.running[executionID] = running
-	s.runningMu.Unlock()
 
 	waitResult := make(chan error, 1)
 	go func() {
-		waitResult <- cmd.Wait()
+		err := cmd.Wait()
+		if running.onExited != nil {
+			running.onExited()
+		}
 		close(running.done)
 		running.closeProcessGroup()
 		s.unregisterExecution(executionID, running)
+		waitResult <- err
 	}()
 
 	timer := time.NewTimer(time.Duration(timeoutSec * float64(time.Second)))
@@ -1220,6 +1263,10 @@ func environmentEntry(item string) (key, value string, found bool) {
 }
 
 func (s *Server) prepareExecution(id string) error {
+	return s.prepareExecutionScoped(id, runtimeScope{})
+}
+
+func (s *Server) prepareExecutionScoped(id string, scope runtimeScope) error {
 	executionID := strings.TrimSpace(id)
 	if executionID == "" {
 		return errors.New("execution_id is required")
@@ -1241,6 +1288,10 @@ func (s *Server) prepareExecution(id string) error {
 		s.prepared = make(map[string]struct{})
 	}
 	s.prepared[executionID] = struct{}{}
+	if s.preparedScopes == nil {
+		s.preparedScopes = make(map[string]runtimeScope)
+	}
+	s.preparedScopes[executionID] = scope
 	return nil
 }
 
@@ -1270,6 +1321,7 @@ func (s *Server) cancelExecution(id string, preparePending bool) (bool, error) {
 			return false, nil
 		}
 		delete(s.prepared, executionID)
+		delete(s.preparedScopes, executionID)
 	}
 	s.runningMu.Unlock()
 	if running == nil {
@@ -1309,6 +1361,9 @@ func (s *Server) pruneCancelledPreparationsLocked(now time.Time) {
 
 func (running *runningExecution) terminate() {
 	running.terminateOnce.Do(func() {
+		if running.terminationDone != nil {
+			defer close(running.terminationDone)
+		}
 		running.processGroupMu.Lock()
 		defer running.processGroupMu.Unlock()
 		_ = signalCommandProcessGroup(running.cmd, running.processGroup, false)
@@ -1572,6 +1627,10 @@ func shellCommand(command string) *exec.Cmd {
 }
 
 func errorResponse(err error) response {
+	var runtimeErr *runtimeError
+	if errors.As(err, &runtimeErr) {
+		return response{OK: false, Error: err.Error(), Code: runtimeErr.code}
+	}
 	code := "internal"
 	switch {
 	case errors.Is(err, os.ErrNotExist):

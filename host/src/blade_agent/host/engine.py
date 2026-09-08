@@ -602,11 +602,13 @@ class Engine(
         daemon_registry: Any,
         daemon_store: Any,
         session_runtime_index: Any,
+        native_pending_request_invalidator: Callable[[str], None] | None = None,
     ) -> None:
         """由 server 层注入 daemon 相关依赖，使 _create_sandbox_provider 能路由到 daemon。"""
         self._daemon_registry = daemon_registry
         self._daemon_store = daemon_store
         self._session_runtime_index = session_runtime_index
+        self._native_pending_request_invalidator = native_pending_request_invalidator
         self._session_manager.set_workspace_host_path_resolver(
             self._workspace_host_path_for_runtime
         )

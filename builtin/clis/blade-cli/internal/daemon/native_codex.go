@@ -19,6 +19,7 @@ import (
 )
 
 type nativeCodexParams struct {
+	runtimeScope
 	SessionID      string `json:"session_id"`
 	RuntimeID      string `json:"runtime_id"`
 	ThreadID       string `json:"thread_id,omitempty"`
@@ -29,12 +30,16 @@ type nativeCodexParams struct {
 }
 
 type nativeCodexInitParams struct {
+	runtimeScope
 	SessionID string `json:"session_id"`
 	RuntimeID string `json:"runtime_id"`
 	Cwd       string `json:"cwd"`
 }
 
 type nativeCodexSession struct {
+	writeMu       sync.Mutex
+	process       *runningExecution
+	closed        bool
 	sessionID     string
 	runtimeID     string
 	cwd           string
@@ -92,7 +97,7 @@ func (s *Server) nativeCodexChat(params nativeCodexParams) error {
 		return fmt.Errorf("resolve native cwd: %w", err)
 	}
 
-	sess, err := s.getNativeSession(params.SessionID, params.RuntimeID, cwd, s.home)
+	sess, err := s.getNativeSession(params.SessionID, params.RuntimeID, cwd, s.home, params.runtimeScope)
 	if err != nil {
 		return err
 	}
@@ -114,24 +119,40 @@ func (s *Server) nativeCodexChat(params nativeCodexParams) error {
 	return sess.Chat(message, params.ApprovalPolicy, nativeWritableRoots(cwd, s.home))
 }
 
-func (s *Server) getNativeSession(sessionID, runtimeID, cwd, userHome string) (nativeSession, error) {
+func (s *Server) getNativeSession(sessionID, runtimeID, cwd, userHome string, scope runtimeScope) (nativeSession, error) {
 	s.nativeMu.Lock()
 	defer s.nativeMu.Unlock()
+	if scope.present() {
+		gate := s.runtimeGateFor(scope.RuntimeSessionID)
+		gate.mu.Lock()
+		valid := gate.loadErr == nil && !gate.recoveryRequired && gate.record.Generation == scope.RuntimeGeneration && gate.record.State == "open"
+		gate.mu.Unlock()
+		if !valid {
+			return nil, runtimeFailure("runtime_closed", "native runtime generation is fenced")
+		}
+	}
 	if s.nativeSessions == nil {
 		s.nativeSessions = make(map[string]nativeSession)
 	}
 	if sess := s.nativeSessions[sessionID]; sess != nil {
+		if s.nativeScopes[sessionID] != scope {
+			return nil, runtimeFailure("runtime_scope_mismatch", "native session belongs to another runtime generation")
+		}
 		return sess, nil
 	}
 	provider, err := nativeProviderFor(runtimeID)
 	if err != nil {
 		return nil, err
 	}
-	sess, err := provider.Start(sessionID, runtimeID, cwd, userHome, s.eventSink)
+	sess, err := provider.Start(sessionID, runtimeID, cwd, userHome, s.eventSink, func(cmd *exec.Cmd) (*runningExecution, error) { return s.startNativeScopedProcess(scope, cmd) })
 	if err != nil {
 		return nil, err
 	}
 	s.nativeSessions[sessionID] = sess
+	if s.nativeScopes == nil {
+		s.nativeScopes = make(map[string]runtimeScope)
+	}
+	s.nativeScopes[sessionID] = scope
 	return sess, nil
 }
 
@@ -147,7 +168,7 @@ func (s *Server) nativeCodexInit(params nativeCodexInitParams) (map[string]strin
 	if err != nil {
 		return nil, fmt.Errorf("resolve native cwd: %w", err)
 	}
-	sess, err := s.getNativeSession(params.SessionID, params.RuntimeID, absCwd, s.home)
+	sess, err := s.getNativeSession(params.SessionID, params.RuntimeID, absCwd, s.home, params.runtimeScope)
 	if err != nil {
 		return nil, err
 	}
@@ -254,12 +275,20 @@ func (s *Server) cancelNativeCodex(params nativeCancelParams) error {
 	}
 	s.nativeMu.Lock()
 	sess := s.nativeSessions[sessionID]
-	delete(s.nativeSessions, sessionID)
 	s.nativeMu.Unlock()
 	if sess == nil {
 		return nil
 	}
-	return sess.Cancel()
+	if err := sess.Cancel(); err != nil {
+		return err
+	}
+	s.nativeMu.Lock()
+	if s.nativeSessions[sessionID] == sess {
+		delete(s.nativeSessions, sessionID)
+		delete(s.nativeScopes, sessionID)
+	}
+	s.nativeMu.Unlock()
+	return nil
 }
 
 func (s *Server) nativeCodexRespond(params nativeRespondParams) error {
@@ -275,7 +304,7 @@ func (s *Server) nativeCodexRespond(params nativeRespondParams) error {
 	return sess.Respond(params.RequestID, params.Result, params.Error)
 }
 
-func startNativeCodex(sessionID, runtimeID, cwd, userHome string, sink func(any)) (*nativeCodexSession, error) {
+func startNativeCodex(sessionID, runtimeID, cwd, userHome string, sink func(any), start nativeProcessStarter) (*nativeCodexSession, error) {
 	path, err := exec.LookPath("codex")
 	if err != nil {
 		return nil, fmt.Errorf("codex executable not found: %w", err)
@@ -291,10 +320,12 @@ func startNativeCodex(sessionID, runtimeID, cwd, userHome string, sink func(any)
 	if err != nil {
 		return nil, fmt.Errorf("codex stdin: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
+	process, err := start(cmd)
+	if err != nil {
 		return nil, fmt.Errorf("start codex: %w", err)
 	}
 	sess := &nativeCodexSession{
+		process:       process,
 		sessionID:     sessionID,
 		runtimeID:     runtimeID,
 		cwd:           cwd,
@@ -303,12 +334,16 @@ func startNativeCodex(sessionID, runtimeID, cwd, userHome string, sink func(any)
 		stdin:         stdin,
 		pending:       make(map[int]chan nativeCodexResponse),
 	}
-	go sess.readLoop(stdout, sink)
+	go func() { sess.readLoop(stdout, sink); finishNativeProcess(process) }()
 	return sess, nil
 }
 
 func (s *nativeCodexSession) request(method string, params any) (json.RawMessage, error) {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("native session is closed")
+	}
 	s.nextID++
 	id := s.nextID
 	ch := make(chan nativeCodexResponse, 1)
@@ -316,11 +351,10 @@ func (s *nativeCodexSession) request(method string, params any) (json.RawMessage
 	payload, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": id, "method": method, "params": params,
 	})
-	if err == nil {
-		payload = append(payload, '\n')
-		_, err = s.stdin.Write(payload)
-	}
 	s.mu.Unlock()
+	if err == nil {
+		err = s.writePayload(append(payload, '\n'))
+	}
 	if err != nil {
 		s.mu.Lock()
 		delete(s.pending, id)
@@ -355,10 +389,7 @@ func (s *nativeCodexSession) respond(id int, result any, rpcError any) error {
 		return err
 	}
 	data = append(data, '\n')
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err = s.stdin.Write(data)
-	return err
+	return s.writePayload(data)
 }
 
 func (s *nativeCodexSession) readLoop(stdout io.Reader, sink func(any)) {
@@ -712,4 +743,18 @@ func nativeReasoningValue(value any) string {
 		}
 	}
 	return ""
+}
+
+func (s *nativeCodexSession) writePayload(data []byte) error {
+	s.mu.Lock()
+	if s.closed || s.stdin == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("native session is closed")
+	}
+	stdin := s.stdin
+	s.mu.Unlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := stdin.Write(data)
+	return err
 }

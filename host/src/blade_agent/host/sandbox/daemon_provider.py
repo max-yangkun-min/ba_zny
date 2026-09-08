@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
@@ -57,12 +57,18 @@ class DaemonSandboxProvider:
         user_home: str,
         sandbox_id: str | None = None,
         api_url: str | None = None,
+        runtime_generation: int = 1,
+        generation_is_current: Callable[[], bool] | None = None,
     ) -> None:
         self._registry = daemon_registry
         self._daemon_id = daemon_id
         self._session_id = session_id
         self._user_home = user_home
         self._api_url = api_url
+        self.runtime_generation = runtime_generation
+        self._generation_is_current = generation_is_current
+        self._runtime_open = False
+        self._runtime_open_lock = asyncio.Lock()
         self._id = sandbox_id or f"daemon-{uuid.uuid4().hex[:8]}"
         # workspace_path 是 daemon 端通过 init_session RPC 返回的真实绝对路径
         self._root_str = workspace_path
@@ -73,6 +79,24 @@ class DaemonSandboxProvider:
     @property
     def id(self) -> str:
         return self._id
+
+    def binding_is_current(self) -> bool:
+        return self._generation_is_current is None or self._generation_is_current()
+
+    async def _ensure_runtime_open(self) -> None:
+        if self._runtime_open:
+            return
+        async with self._runtime_open_lock:
+            if self._runtime_open:
+                return
+            response = await self._registry.send_request(self._daemon_id, "session_runtime_fence", {
+                "runtime_session_id": self._session_id,
+                "runtime_generation": self.runtime_generation,
+                "action": "open",
+            }, timeout=35)
+            if not response.get("ok"):
+                raise DaemonRpcError(response.get("error", "会话运行环境尚未开放"))
+            self._runtime_open = True
 
     @property
     def root(self) -> Path:
@@ -105,8 +129,13 @@ class DaemonSandboxProvider:
         from blade_agent.server.daemon_registry import DaemonDisconnected
 
         try:
+            await self._ensure_runtime_open()
             response = await self._registry.send_request(
-                self._daemon_id, method, params, timeout=timeout
+                self._daemon_id, method, {
+                    **(params or {}),
+                    "runtime_session_id": self._session_id,
+                    "runtime_generation": self.runtime_generation,
+                }, timeout=timeout
             )
         except DaemonDisconnected as exc:
             raise DaemonRpcError(str(exc)) from exc

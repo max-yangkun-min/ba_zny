@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -37,6 +37,8 @@ class ProjectRuntime:
     daemon_os: str | None = None
     host_home: Path | None = None
     browse_roots: tuple[str, ...] = ()
+    runtime_session_id: str | None = None
+    runtime_generation: int | None = None
 
 
 async def _sandbox_runtime(user_id: str) -> ProjectRuntime:
@@ -114,6 +116,8 @@ async def project_runtime(project_id: int, user_id: str) -> ProjectRuntime:
 
 
 async def session_runtime(session_id: str, user_id: str) -> ProjectRuntime:
+    # ``get`` raises RuntimeLifecycleError for closing, which the app maps to
+    # 503. Do not turn a closing daemon session into a sandbox fallback.
     binding = get_session_runtime_index().get(session_id)
     if (
         binding is not None
@@ -121,15 +125,29 @@ async def session_runtime(session_id: str, user_id: str) -> ProjectRuntime:
         and binding.daemon_id
     ):
         runtime = _daemon_runtime(user_id, binding.daemon_id)
-        return ProjectRuntime(
+        return await scope_daemon_session(ProjectRuntime(
             **{
                 **runtime.__dict__,
                 "runtime_type": binding.runtime_type,
                 "agent_runtime_id": binding.agent_runtime_id,
                 "provider_thread_id": binding.provider_thread_id,
             }
-        )
+        ), session_id)
     return await _sandbox_runtime(user_id)
+
+
+async def scope_daemon_session(runtime: ProjectRuntime, session_id: str) -> ProjectRuntime:
+    """Capture one epoch for the whole operation; never upgrade a stale copy."""
+    if runtime.runtime_session_id is not None:
+        if runtime.runtime_session_id != session_id:
+            raise HTTPException(409, "会话运行来源不一致")
+        return runtime
+    binding = get_session_runtime_index().get(session_id)
+    if binding is None or binding.daemon_id != runtime.daemon_id:
+        raise HTTPException(409, "会话运行环境正在关闭或未绑定")
+    scoped = replace(runtime, runtime_session_id=session_id, runtime_generation=binding.runtime_generation)
+    await daemon_request(scoped, "session_runtime_fence", {"action": "open"}, timeout=35)
+    return scoped
 
 
 async def bind_session_runtime(
@@ -191,7 +209,12 @@ async def daemon_request(
     response = await get_daemon_registry().send_request(
         runtime.daemon_id,
         method,
-        params,
+        {
+            **params,
+            **({"runtime_session_id": runtime.runtime_session_id,
+                "runtime_generation": runtime.runtime_generation}
+               if runtime.runtime_session_id is not None else {}),
+        },
         timeout=timeout,
     )
     if not response.get("ok"):

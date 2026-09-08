@@ -32,6 +32,7 @@ from blade_agent.host.agent_board import (
 from blade_agent.host._engine_helpers import short_session_id
 from blade_agent.host.sessions import SessionStatus, TemplateId, is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
+from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
     GENERAL_CHAT_SOLUTION_ID,
@@ -109,7 +110,7 @@ from blade_agent.server.routes.sessions_helpers import (
     _session_to_dict,
 )
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
-from ._agent_board_runtime_binding import ProjectRuntime
+from ._agent_board_runtime_binding import ProjectRuntime, daemon_request, scope_daemon_session
 from ._daemon_session_assets import materialize_daemon_session_assets
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
@@ -1148,29 +1149,6 @@ async def create_session(
                     raise HTTPException(502, "daemon 未返回会话工作目录")
                 workspace_path = str(result["workspace_path"])
                 provider_thread_id: str | None = None
-                if runtime_type == "native":
-                    native_result = await registry.send_request(
-                        runtime_daemon_id,
-                        "native_session_init",
-                        {
-                            "session_id": session_id,
-                            "runtime_id": runtime_agent_id,
-                            "cwd": workspace_path,
-                        },
-                        timeout=45,
-                    )
-                    if not native_result.get("ok"):
-                        raise HTTPException(
-                            502,
-                            str(native_result.get("error") or "Codex 会话初始化失败"),
-                        )
-                    native_payload = native_result.get("result")
-                    if not isinstance(native_payload, dict) or not native_payload.get(
-                        "thread_id"
-                    ):
-                        raise HTTPException(502, "Codex 未返回 thread_id")
-                    provider_thread_id = str(native_payload["thread_id"])
-
                 def _bind_daemon_runtime(
                     created_session_id: str,
                     _workspace: Path,
@@ -1194,41 +1172,33 @@ async def create_session(
                     defer_solution_init=True,
                 )
                 session_created = True
-                await materialize_daemon_session_assets(
-                    engine,
-                    session_id,
-                    ProjectRuntime(
-                        runtime_type=runtime_type,
-                        home_path=daemon_session_home(workspace_path),
-                        daemon_id=runtime_daemon_id,
-                        agent_runtime_id=runtime_agent_id,
-                        daemon_os=inst.os,
-                    ),
-                )
-            except Exception as exc:
+                scoped_runtime = await scope_daemon_session(ProjectRuntime(
+                    runtime_type=runtime_type,
+                    home_path=daemon_session_home(workspace_path),
+                    daemon_id=runtime_daemon_id,
+                    agent_runtime_id=runtime_agent_id,
+                    daemon_os=inst.os,
+                ), session_id)
+                if runtime_type == "native":
+                    native_payload = await daemon_request(scoped_runtime, "native_session_init", {
+                        "session_id": session_id, "runtime_id": runtime_agent_id, "cwd": workspace_path,
+                    }, timeout=45)
+                    if not isinstance(native_payload, dict) or not native_payload.get("thread_id"):
+                        raise HTTPException(502, "Codex 未返回 thread_id")
+                    get_session_runtime_index().update_provider_thread(session_id, str(native_payload["thread_id"]))
+                await materialize_daemon_session_assets(engine, session_id, scoped_runtime)
+            except BaseException as exc:
+                rollback_complete = not session_created
                 if session_created:
                     try:
-                        await engine.delete_session_async(session_id)
+                        rollback_complete = await engine.delete_session_async(session_id)
                     except Exception:
                         log.warning(
                             "failed to roll back daemon session record",
                             exc_info=True,
                         )
                 try:
-                    if runtime_type == "native":
-                        await registry.send_request(
-                            runtime_daemon_id,
-                            "native_cancel",
-                            {"session_id": session_id},
-                            timeout=5,
-                        )
-                except Exception:
-                    log.warning(
-                        "failed to clean native Codex session after creation error",
-                        exc_info=True,
-                    )
-                try:
-                    if workspace_path is not None:
+                    if workspace_path is not None and rollback_complete:
                         await registry.send_request(
                             runtime_daemon_id,
                             "remove_directory",
@@ -1240,7 +1210,7 @@ async def create_session(
                         "failed to clean daemon workspace after session creation error",
                         exc_info=True,
                     )
-                if isinstance(exc, (HTTPException, SolutionInitFailed)):
+                if isinstance(exc, (HTTPException, SolutionInitFailed, asyncio.CancelledError)):
                     raise
                 raise HTTPException(502, f"daemon 初始化会话失败: {exc}") from exc
         else:
@@ -1998,12 +1968,17 @@ async def delete_session(
                 409,
                 "还有任务没能停下来，请先在看板上停止它再删除这个对话",
             )
-    # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
-    get_runtime_env_store().clear(session_id)
     # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清
     # 标签的话，这些无人再可见的 tab（renderer 进程）会一直吃内存。尽力而为不阻塞。
     await _close_session_browser_tabs(session_id, user_id)
-    deleted = await engine.delete_session_async(session_id)
+    try:
+        deleted = await engine.delete_session_async(session_id)
+    except RuntimeLifecycleError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if deleted:
+        # A failed close leaves the session usable; do not revoke its runtime
+        # inputs before the database deletion has actually committed.
+        get_runtime_env_store().clear(session_id)
     if deleted and session.solution_id == "app-dev":
         get_agent_board_store().delete_session_port_leases(
             host_id=get_host_id(),

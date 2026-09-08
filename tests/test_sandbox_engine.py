@@ -101,6 +101,57 @@ async def test_delete_session_async_calls_drop_session_async(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure_point", ["before-commit", "after-commit"])
+async def test_daemon_delete_recovers_using_database_outcome(tmp_path: Path, failure_point: str) -> None:
+    from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
+
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent", user_id="user-1")
+    runtime_index = SessionRuntimeIndex(tmp_path / "workspace")
+    runtime_index.bind(session_id, "daemon", daemon_id="desktop")
+    engine._session_runtime_index = runtime_index
+    controls = []
+
+    async def request(_daemon_id, method, params, **_kwargs):
+        assert method == "session_runtime_fence"
+        controls.append((params["action"], params["runtime_generation"]))
+        return {"ok": True, "result": {}}
+
+    engine._daemon_registry = SimpleNamespace(send_request=request)
+    engine._execution_runtime.drop_session_async = AsyncMock()
+    engine._execution_runtime.cleanup_runtime_state_async = AsyncMock()
+    engine._payload_log_store.block_session = AsyncMock()
+    engine._payload_log_store.unblock_session = AsyncMock()
+    engine.resources.uncancel_session = Mock()
+    original_delete = engine.session_manager.delete_session
+
+    def delete_with_lost_result(*args, **kwargs):
+        if failure_point == "after-commit":
+            original_delete(*args, **kwargs)
+        raise RuntimeError("database result unavailable")
+
+    engine.session_manager.delete_session = delete_with_lost_result
+    with pytest.raises(RuntimeError, match="database result"):
+        await engine.delete_session_async(session_id)
+    engine._execution_runtime.cleanup_runtime_state_async.assert_not_awaited()
+    if failure_point == "before-commit":
+        assert controls == [("close", 2), ("open", 3)]
+        assert engine.get_session(session_id) is not None
+        assert runtime_index.get(session_id).runtime_generation == 3
+        engine._payload_log_store.unblock_session.assert_awaited_once_with(session_id)
+        engine.resources.uncancel_session.assert_called_once_with(session_id)
+    else:
+        assert controls == [("close", 2)]
+        assert engine.get_session(session_id) is None
+        assert runtime_index.get_including_closed(session_id).runtime_state == "deleted"
+        engine._payload_log_store.unblock_session.assert_not_awaited()
+        engine.resources.uncancel_session.assert_not_called()
+        await engine.cleanup_pending_daemon_runtimes()
+        assert controls[-1] == ("cleanup", 2)
+        assert runtime_index.get_including_closed(session_id) is None
+
+
+@pytest.mark.asyncio
 async def test_delete_session_failure_restores_payload_logging(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -18,6 +20,7 @@ type upgradeApplyParams struct {
 }
 
 type upgradeApplyResult struct {
+	start      func(error)
 	Started    bool   `json:"started"`
 	OldVersion string `json:"old_version"`
 	NewVersion string `json:"new_version"`
@@ -80,21 +83,32 @@ func (s *Server) applyUpgrade(params upgradeApplyParams) (upgradeApplyResult, er
 
 	// 交接放到后台，锁跟着交过去。
 	unlocked = true
-	go func() {
-		defer upgradeMu.Unlock()
-		defer os.Remove(staged)
-		if err := finishHandover(cfg, staged); err != nil {
-			// 交接失败已经在内部还原了二进制，这个进程继续顶着。
-			fmt.Fprintf(os.Stderr, "upgrade handover failed: %v\n", err)
+	start := func(writeErr error) {
+		if writeErr != nil {
+			_ = os.Remove(staged)
+			upgradeMu.Unlock()
 			return
 		}
-		// 接班进程已经连上并接管了这条 daemon 通道，功成身退。
-		time.Sleep(time.Second)
-		releaseIfOurs(cfg)
-		os.Exit(0)
-	}()
+		go func() {
+			defer upgradeMu.Unlock()
+			defer os.Remove(staged)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err := s.handoverRuntime(ctx, cfg, staged, finishHandover)
+			cancel()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "upgrade handover failed: %v\n", err)
+				return
+			}
+
+			// 接班进程已经连上并接管了这条 daemon 通道，功成身退。
+			time.Sleep(time.Second)
+			releaseIfOurs(cfg)
+			os.Exit(0)
+		}()
+	}
 
 	return upgradeApplyResult{
+		start:      start,
 		Started:    true,
 		OldVersion: VersionLabel(Version, Commit),
 		NewVersion: newVersion,
@@ -112,4 +126,24 @@ func releaseIfOurs(cfg ClientConfig) {
 	if info, ok := readPIDInfo(path); ok && info.PID == os.Getpid() {
 		_ = os.Remove(path)
 	}
+}
+
+// Keep receiver ownership sequencing independent of binary replacement details.
+func (s *Server) handoverRuntime(ctx context.Context, cfg ClientConfig, staged string, finish func(ClientConfig, string) error) error {
+	if err := s.shutdownRuntimeProcesses(ctx); err != nil {
+		// No successor has been spawned; retain in-flight gates when resuming.
+		s.resumeAfterConfirmedRollback()
+		return fmt.Errorf("upgrade quiesce failed: %w", err)
+	}
+	if s.disconnectForHandover != nil {
+		s.disconnectForHandover()
+	}
+	if err := finish(cfg, staged); err != nil {
+		var failure *handoverFailure
+		if errors.As(err, &failure) && failure.rollbackSafe {
+			s.resumeAfterConfirmedRollback()
+		}
+		return err
+	}
+	return nil
 }

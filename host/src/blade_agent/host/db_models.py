@@ -816,6 +816,8 @@ class SessionRuntimeRow(Base):
     provider_thread_id = sa.Column(sa.Text, nullable=True)
     blade_home = sa.Column(sa.Text, nullable=True)
     bound_at = sa.Column(sa.Text, nullable=False)
+    runtime_generation = sa.Column(sa.Integer, nullable=False, server_default=sa.text("1"))
+    runtime_state = sa.Column(sa.Text, nullable=False, server_default="active")
 
 
 class SessionActivityLeaseRow(Base):

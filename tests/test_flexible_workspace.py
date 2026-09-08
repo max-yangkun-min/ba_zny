@@ -2058,9 +2058,11 @@ def test_user_can_explicitly_delete_only_the_default_session_workspace(
     assert not workspace.exists()
 
 
+@pytest.mark.parametrize("failure_point", ["fence", "workspace"])
 def test_daemon_workspace_delete_failure_keeps_user_files(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
 ) -> None:
     client = _client(tmp_path)
     headers = _auth()
@@ -2088,16 +2090,26 @@ def test_daemon_workspace_delete_failure_keeps_user_files(
         "get_daemon_registry",
         lambda: OfflineRegistry(),
     )
+    if failure_point == "workspace":
+        async def acknowledged(*_args, **_kwargs):
+            return {"ok": True, "result": {}}
+        engine._daemon_registry = SimpleNamespace(send_request=acknowledged)
 
     response = client.delete(
         f"/api/sessions/{session_id}?delete_workspace=true",
         headers=headers,
     )
 
-    assert response.status_code == 502
-    assert "会话已删除" in response.json()["detail"]
-    assert engine.get_session(session_id) is None
-    assert get_session_runtime_index().get(session_id) is None
+    if failure_point == "fence":
+        assert response.status_code == 503
+        assert "未完成删除" in response.json()["detail"]
+        assert engine.get_session(session_id) is not None
+        assert get_session_runtime_index().get(session_id) is not None
+    else:
+        assert response.status_code == 502
+        assert "会话已删除" in response.json()["detail"]
+        assert engine.get_session(session_id) is None
+        assert get_session_runtime_index().get(session_id) is None
 
 
 def test_daemon_workspace_is_not_deleted_when_session_cleanup_fails(

@@ -31,9 +31,10 @@ _native_tool_call_payloads: dict[tuple[str, str], dict[str, Any]] = {}
 _native_tool_result_buffers: dict[tuple[str, str], list[str]] = defaultdict(list)
 _native_turn_status: dict[str, str] = {}
 _native_pending_requests: dict[str, dict[str, Any]] = {}
+_native_turn_generations: dict[str, int] = {}
 
 
-def prepare_native_turn(session_id: str) -> asyncio.Event:
+def prepare_native_turn(session_id: str, runtime_generation: int | None = None) -> asyncio.Event:
     event = asyncio.Event()
     _native_turn_events[session_id] = event
     _native_text_buffers[session_id] = []
@@ -46,6 +47,10 @@ def prepare_native_turn(session_id: str) -> asyncio.Event:
     for key in [key for key in _native_tool_call_payloads if key[0] == session_id]:
         _native_tool_call_payloads.pop(key, None)
     _native_turn_status[session_id] = "running"
+    if runtime_generation is None:
+        _native_turn_generations.pop(session_id, None)
+    else:
+        _native_turn_generations[session_id] = runtime_generation
     return event
 
 
@@ -68,6 +73,30 @@ def native_turn_status(session_id: str) -> str:
 
 def native_pending_request(session_id: str) -> dict[str, Any] | None:
     return _native_pending_requests.get(session_id)
+
+
+def invalidate_native_pending_request(
+    session_id: str, max_runtime_generation: int | None = None
+) -> None:
+    """Interrupt every native turn bound to a process that was fenced off."""
+    pending = _native_pending_requests.get(session_id)
+    pending_generation = pending.get("runtime_generation") if pending else None
+    if (
+        max_runtime_generation is None
+        or not isinstance(pending_generation, int)
+        or pending_generation <= max_runtime_generation
+    ):
+        _native_pending_requests.pop(session_id, None)
+    turn_generation = _native_turn_generations.get(session_id)
+    if (
+        max_runtime_generation is not None
+        and turn_generation is not None
+        and turn_generation > max_runtime_generation
+    ):
+        return
+    _native_turn_status[session_id] = "interrupted"
+    if done := _native_turn_events.get(session_id):
+        done.set()
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -174,13 +203,23 @@ async def respond_native_request(
             "action": "accept" if allowed else "decline",
             "content": (answer or {}).get("custom") if allowed else None,
         }
-    from .deps import get_daemon_registry
+    from .deps import get_daemon_registry, get_session_runtime_index
+
+    binding = get_session_runtime_index().get_including_closed(session_id)
+    if (
+        binding is None
+        or binding.runtime_state != "active"
+        or binding.daemon_id != daemon_id
+    ):
+        raise RuntimeError("会话正在关闭或运行来源已变化")
 
     response = await get_daemon_registry().send_request(
         daemon_id,
         "native_respond",
         {
             "session_id": session_id,
+            "runtime_session_id": session_id,
+            "runtime_generation": binding.runtime_generation,
             "request_id": pending["request_id"],
             "result": result,
         },
@@ -362,8 +401,12 @@ async def _forward_capture_event(msg: dict, *, daemon_id: str) -> None:
         return
     # 只转发确实绑定到本 daemon 的会话，防止持有合法 key 的 daemon
     # 向其他用户的会话房间注入捕获事件（跨租户隔离）。
-    binding = get_session_runtime_index().get(session_id)
-    if binding is None or binding.daemon_id != daemon_id:
+    binding = get_session_runtime_index().get_including_closed(session_id)
+    if (
+        binding is None
+        or binding.runtime_state != "active"
+        or binding.daemon_id != daemon_id
+    ):
         logger.warning(
             "dropping capture event for unbound session: daemon=%s session=%s",
             daemon_id,
@@ -375,13 +418,22 @@ async def _forward_capture_event(msg: dict, *, daemon_id: str) -> None:
 
 async def _forward_native_event(msg: dict, *, daemon_id: str) -> None:
     session_id = str(msg.get("session_id") or "").strip()
-    binding = get_session_runtime_index().get(session_id) if session_id else None
+    binding = (
+        get_session_runtime_index().get_including_closed(session_id)
+        if session_id
+        else None
+    )
     if (
         binding is None
         or binding.daemon_id != daemon_id
         or binding.runtime_type != "native"
     ):
         logger.warning("dropping native event for unbound session: daemon=%s session=%s", daemon_id, session_id)
+        return
+    if binding.runtime_state != "active":
+        # A native process can emit terminal data after close fenced the
+        # binding. Do not let normal shutdown ordering disconnect the daemon.
+        invalidate_native_pending_request(session_id, binding.runtime_generation)
         return
     event_type = str(msg.get("event_type") or "").strip()
     payload = msg.get("payload")
@@ -549,13 +601,20 @@ def _persist_native_tool_result(session_id: str, payload: dict[str, Any]) -> Non
 
 async def _forward_native_request(msg: dict, *, daemon_id: str) -> None:
     session_id = str(msg.get("session_id") or "").strip()
-    binding = get_session_runtime_index().get(session_id) if session_id else None
+    binding = (
+        get_session_runtime_index().get_including_closed(session_id)
+        if session_id
+        else None
+    )
     if (
         binding is None
         or binding.daemon_id != daemon_id
         or binding.runtime_type != "native"
     ):
         logger.warning("dropping native request for unbound session: daemon=%s session=%s", daemon_id, session_id)
+        return
+    if binding.runtime_state != "active":
+        invalidate_native_pending_request(session_id, binding.runtime_generation)
         return
     request_id = msg.get("request_id")
     method = str(msg.get("method") or "")
@@ -602,6 +661,7 @@ async def _forward_native_request(msg: dict, *, daemon_id: str) -> None:
     tool_call_id = f"{str(msg.get('provider') or 'native')}-request:{request_id}"
     _native_pending_requests[session_id] = {
         "request_id": request_id,
+        "runtime_generation": binding.runtime_generation,
         "method": method,
         "item_id": item_id,
         "tool_call_id": tool_call_id,

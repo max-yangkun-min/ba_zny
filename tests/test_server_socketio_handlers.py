@@ -396,7 +396,10 @@ def _no_native_runtime_binding(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             module,
             "get_session_runtime_index",
-            lambda: SimpleNamespace(get=lambda _session_id: None),
+            lambda: SimpleNamespace(
+                get=lambda _session_id: None,
+                get_including_closed=lambda _session_id: None,
+            ),
         )
 
 
@@ -2357,7 +2360,10 @@ async def test_subscribe_allows_shared_viewer_access(
     monkeypatch.setattr(
         socketio_handlers,
         "get_session_runtime_index",
-        lambda: SimpleNamespace(get=lambda _session_id: None),
+        lambda: SimpleNamespace(
+            get=lambda _session_id: None,
+            get_including_closed=lambda _session_id: None,
+        ),
     )
 
     async def fake_get_session(sid: str) -> dict[str, str]:
@@ -2962,7 +2968,14 @@ async def test_subscribe_batch_replays_only_running_owner_event_streams(
         "get_background_sessions",
         lambda: {"session01": running, "session02": running, "session04": running},
     )
-    monkeypatch.setattr(socketio_handlers, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda session_id: None))
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(
+            get=lambda _session_id: None,
+            get_including_closed=lambda _session_id: None,
+        ),
+    )
     monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", lambda session_id: (True, "local"))
     monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda engine, session: ensured.append(next(key for key, value in sessions.items() if value is session)))
 
@@ -3068,7 +3081,14 @@ async def test_subscribe_batch_rechecks_running_state_after_replay_slot_wait(
     monkeypatch.setattr(socketio_handlers, "set_active_workspace_watcher_registry", lambda registry: None)
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: running_sessions)
-    monkeypatch.setattr(socketio_handlers, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda session_id: None))
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_session_runtime_index",
+        lambda: SimpleNamespace(
+            get=lambda _session_id: None,
+            get_including_closed=lambda _session_id: None,
+        ),
+    )
     monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", lambda session_id: (True, "local"))
     monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda engine, session: None)
 
