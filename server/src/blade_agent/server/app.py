@@ -170,6 +170,7 @@ SESSION_ASSET_CLEANUP_INTERVAL_SECONDS = 3600.0
 PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
     os.environ.get("PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS", "300")
 )
+APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS = 60.0
 PAT_ENSURE_INTERVAL_SECONDS = 3600.0
 
 
@@ -481,6 +482,19 @@ async def _run_published_app_reconciler(interval_seconds: float) -> None:
             logger.debug("periodic published app reconcile failed (non-fatal)", exc_info=True)
 
 
+async def _run_app_dev_port_reconciler(interval_seconds: float) -> None:
+    import asyncio
+
+    while True:
+        try:
+            from .routes.sessions import reconcile_app_dev_port_leases
+
+            await reconcile_app_dev_port_leases()
+        except Exception:
+            logger.debug("periodic app-dev port reconcile failed (non-fatal)", exc_info=True)
+        await asyncio.sleep(interval_seconds)
+
+
 async def _run_pat_ensure_loop(interval_seconds: float) -> None:
     import asyncio
 
@@ -768,6 +782,9 @@ def create_app(
         published_app_reconcile_task = asyncio.create_task(
             _run_published_app_reconciler(PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS)
         )
+        app_dev_port_reconcile_task = asyncio.create_task(
+            _run_app_dev_port_reconciler(APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS)
+        )
         startup_sandbox_cleanup_task = asyncio.create_task(_run_startup_sandbox_cleanup())
         startup_archive_tmp_cleanup_task = asyncio.create_task(
             _run_startup_archive_tmp_cleanup()
@@ -840,6 +857,7 @@ def create_app(
                 logger.debug("payload log store close failed", exc_info=True)
             await _cancel_and_await(sandbox_reap_task)
             await _cancel_and_await(published_app_reconcile_task)
+            await _cancel_and_await(app_dev_port_reconcile_task)
             await _cancel_and_await(startup_sandbox_cleanup_task)
             await _cancel_and_await(startup_archive_tmp_cleanup_task)
             await _cancel_and_await(startup_workflow_snapshot_reap_task)

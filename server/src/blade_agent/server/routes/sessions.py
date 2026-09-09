@@ -1546,6 +1546,71 @@ def _sync_port_observations(
     )
 
 
+async def reconcile_app_dev_port_leases() -> None:
+    """Observe app-dev sandboxes and reclaim long-idle port leases.
+
+    Port leases are user-scoped while a user may have several app-dev sessions.
+    Probe the published host ports without touching the sandbox runtime.  A
+    failed probe is deliberately treated as unknown and left occupied: the
+    background task must never start an idle container or reclaim a live service.
+    """
+    engine = get_engine()
+    sessions_by_user: dict[str, str] = {}
+    for session in engine.session_manager.index.list_all():
+        if session.solution_id != "app-dev":
+            continue
+        binding = get_session_runtime_index().get(session.session_id)
+        if binding is not None and is_daemon_backed(binding.runtime_type):
+            continue
+        sessions_by_user.setdefault(session.user_id, session.session_id)
+
+    store = get_agent_board_store()
+    for runtime_user_id, session_id in sessions_by_user.items():
+        try:
+            runtime = get_engine()._execution_runtime.runtime_for_session(
+                session_id
+            )
+            probe = getattr(runtime.sandbox.provider, "probe_existing_container", None)
+            if not callable(probe):
+                continue
+            probe_state, result = await cast(Any, probe)(
+                LISTENER_PROBE_COMMAND,
+                cwd=".",
+                env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+            )
+            if probe_state == "unknown":
+                continue
+            listeners = () if probe_state == "stopped" else parse_listener_probe(
+                result.output if result is not None else ""
+            )
+            if listeners is None:
+                continue
+            await asyncio.to_thread(
+                _sync_port_observations,
+                session_id,
+                runtime_user_id,
+                listeners,
+            )
+            reclaimed = await asyncio.to_thread(
+                store.reclaim_idle_port_leases,
+                host_id=get_host_id(),
+                runtime_user_id=runtime_user_id,
+                listening_ports={listener.port for listener in listeners},
+            )
+            if reclaimed:
+                log.info(
+                    "periodic app-dev port reconciliation reclaimed %d lease(s) for %s",
+                    len(reclaimed),
+                    runtime_user_id,
+                )
+        except Exception:  # noqa: BLE001 — one user's probe must not block others
+            log.debug(
+                "periodic app-dev port reconciliation failed for %s",
+                runtime_user_id,
+                exc_info=True,
+            )
+
+
 def _ensure_session_port_bindings(
     session_id: str,
     runtime_user_id: str,
