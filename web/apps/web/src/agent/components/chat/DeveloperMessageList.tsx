@@ -15,7 +15,8 @@ import {
   Wrench,
   HelpCircle,
 } from "lucide-react"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useTypewriterReveal } from "@blade-hq/agent-react"
 import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
@@ -384,6 +385,8 @@ function TurnTimeline({
   askAnswers,
   onAnswer,
   childTurnsByToolCallId,
+  revealingTurnId = null,
+  isRevealingAny = false,
 }: {
   turn: TurnProjection
   sessionId: string
@@ -392,6 +395,10 @@ function TurnTimeline({
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   childTurnsByToolCallId: ReadonlyMap<string, TurnProjection[]>
+  /** 打字机式显示节流当前作用的目标 turn（当前最新一条根时间线助手 turn）。 */
+  revealingTurnId?: string | null
+  /** 节流是否还没追平——只对 revealingTurnId 命中的 turn 有意义。 */
+  isRevealingAny?: boolean
 }) {
   if (turn.kind === "context") return <ContextEvent turn={turn} showRawContext={!isViewer} />
   if (turn.kind === "compaction" && turn.compaction_id) {
@@ -428,7 +435,19 @@ function TurnTimeline({
   const events: React.ReactNode[] = []
   for (const [index, block] of turn.blocks.entries()) {
     if (block.type === "thinking") {
-      events.push(<ThinkingEvent key={`${turn.turn_id}-thinking-${index}`} content={block.content} streaming={turn.status === "streaming"} />)
+      // streaming 之前只看 turn.status，一个 turn 里可以有好几段 thinking，
+      // 中间穿插工具调用、text block——只要整个 turn 没跑完，所有 thinking
+      // block 全部共享同一个 streaming=true，包括早就被后续内容盖过去的旧
+      // thinking block，导致它们一直显示"正在思考"而不是历史预览。加上
+      // "是不是这个 turn 里最后一个 block"：后面一旦出现任何新 block，就说明
+      // 真实生成已经越过了这段思考，不管整个 turn 有没有结束都该翻转。
+      // isRevealingAny 只在这一段恰好是当前打字机节流的目标（revealingTurnId
+      // 命中）时才生效——节流还没把这段思考播完之前也保持"正在思考"，跟正文
+      // 那边的处理是同一个道理。
+      const isLastBlock = index === turn.blocks.length - 1
+      const isRevealTarget = isLastBlock && turn.turn_id === revealingTurnId
+      const streaming = isLastBlock && (turn.status === "streaming" || (isRevealTarget && isRevealingAny))
+      events.push(<ThinkingEvent key={`${turn.turn_id}-thinking-${index}`} content={block.content} streaming={streaming} />)
     } else if (block.type === "text") {
       events.push(<TextEvent key={`${turn.turn_id}-text-${index}`} content={block.content} sessionId={sessionId} />)
     } else if (block.type === "tool_use" && block.tool_call_id) {
@@ -738,6 +757,9 @@ export function DeveloperMessageList({
   onAnswer,
   onLoadOlder,
   historyLoadRevision = 0,
+  isStopping = false,
+  onRevealingChange,
+  isReplay = false,
 }: {
   sessionId: string
   turns: TurnProjection[]
@@ -751,10 +773,77 @@ export function DeveloperMessageList({
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
   historyLoadRevision?: number
+  /** 用户点了停止（还没等服务端确认）——打字机式显示节流要立刻整段显示已到达内容。 */
+  isStopping?: boolean
+  /** 节流是否还没追平目标全文——调用方需要跟 isStreaming 做 || 判断输入框状态。 */
+  onRevealingChange?: (revealing: boolean) => void
+  /** 是否正在回放而非真正的实时直播——回放期间不进入节流，直接整段显示。 */
+  isReplay?: boolean
 }) {
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const rootTurns = turns.filter((turn) => (turn.loop_id || "root") === "root")
+
+  // 打字机式显示节流：服务端到达速率天然不均匀，直接原样渲染会显得忽快
+  // 忽慢。只对"当前最新一条根时间线助手 turn 里最后一个 block（如果是
+  // text/thinking）"生效——block 是按生成顺序追加的，最后一个 block 如果
+  // 是 text/thinking 就一定是当前还在增长的那一段；一旦模型往下写了新的
+  // block（工具调用等），前一个 text/thinking 天然就不再是最后一个，这里
+  // 也就不会再对它节流，不需要额外处理"工具调用抢跑在正文前面"的问题。
+  const latestAssistantTurn = [...rootTurns]
+    .reverse()
+    .find((turn) => turn.role === "assistant" && turn.kind !== "context" && turn.kind !== "compaction")
+  const lastBlockIndex = latestAssistantTurn ? latestAssistantTurn.blocks.length - 1 : -1
+  const lastBlock = latestAssistantTurn && lastBlockIndex >= 0 ? latestAssistantTurn.blocks[lastBlockIndex] : undefined
+  const isRevealTargetText = lastBlock?.type === "text"
+  const isRevealTargetThinking = lastBlock?.type === "thinking"
+  const revealContentText = isRevealTargetText ? formatDeveloperContent(lastBlock.content) : ""
+  const revealReasoningText = isRevealTargetThinking ? formatDeveloperContent(lastBlock.content) : ""
+  const revealTargetKey = latestAssistantTurn
+    ? `${latestAssistantTurn.turn_id}:${lastBlockIndex}:${lastBlock?.type ?? ""}`
+    : null
+  const isRevealLive = latestAssistantTurn != null && !isReplay
+  const contentReveal = useTypewriterReveal(revealContentText, isRevealLive, revealTargetKey)
+  const reasoningReveal = useTypewriterReveal(revealReasoningText, isRevealLive, revealTargetKey)
+  const isRevealingAny = contentReveal.isRevealing || reasoningReveal.isRevealing
+  const latestAssistantTurnStatus = latestAssistantTurn?.status
+
+  useEffect(() => {
+    onRevealingChange?.(isRevealingAny)
+  }, [isRevealingAny, onRevealingChange])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: flushNow 引用稳定（useCallback 空依赖），只在 isStopping/latestAssistantTurnStatus 变化时触发即可。
+  useEffect(() => {
+    // 用户点了停止：立刻整段显示已到达内容，不等服务端回包。
+    // turn 中断/出错：同样立刻贴平，不需要为异常结束保持平滑收尾。
+    if (isStopping || latestAssistantTurnStatus === "interrupted" || latestAssistantTurnStatus === "failed") {
+      contentReveal.flushNow()
+      reasoningReveal.flushNow()
+    }
+  }, [isStopping, latestAssistantTurnStatus])
+
+  const revealedRootTurns = useMemo(() => {
+    if (!latestAssistantTurn || lastBlockIndex < 0) return rootTurns
+    if (!isRevealTargetText && !isRevealTargetThinking) return rootTurns
+    const displayedText = isRevealTargetText ? contentReveal.displayedText : reasoningReveal.displayedText
+    return rootTurns.map((turn) => {
+      if (turn !== latestAssistantTurn) return turn
+      return {
+        ...turn,
+        blocks: turn.blocks.map((block, index) =>
+          index === lastBlockIndex ? { ...block, content: displayedText } : block,
+        ),
+      }
+    })
+  }, [
+    rootTurns,
+    latestAssistantTurn,
+    lastBlockIndex,
+    isRevealTargetText,
+    isRevealTargetThinking,
+    contentReveal.displayedText,
+    reasoningReveal.displayedText,
+  ])
   const childTurnsByToolCallId = new Map<string, TurnProjection[]>()
   const turnsByLoopName = new Map<string, TurnProjection[]>()
   for (const turn of turns) {
@@ -817,7 +906,7 @@ export function DeveloperMessageList({
     existing.push(...(turnsByLoopName.get(loopName) ?? []))
     childTurnsByToolCallId.set(parentToolCallId, existing)
   }
-  const { scrollRef, onScroll } = useDeveloperScroll(rootTurns)
+  const { scrollRef, onScroll } = useDeveloperScroll(revealedRootTurns)
   const loadingOlderRef = useRef(false)
   useEffect(() => {
     void historyLoadRevision
@@ -865,7 +954,7 @@ export function DeveloperMessageList({
       sentinel.remove()
     }
   }, [onLoadOlder, historyLoadRevision, scrollRef])
-  const renderRows = buildDeveloperRows(rootTurns)
+  const renderRows = buildDeveloperRows(revealedRootTurns)
   const promptNavItems = rootTurns
     .filter((turn) => {
       if (turn.role !== "user") return false
@@ -908,18 +997,20 @@ export function DeveloperMessageList({
                       if (!askAnswers?.[toolCallId]) onAnswer?.(answer, toolCallId, answerData)
                     }}
                     childTurnsByToolCallId={childTurnsByToolCallId}
+                    revealingTurnId={latestAssistantTurn?.turn_id ?? null}
+                    isRevealingAny={isRevealingAny}
                   />
                 )}
               </div>
             ))}
           </div>
         )}
-        {isStreaming ? (
+        {isStreaming || isRevealingAny ? (
           <output className="mt-3 flex items-center gap-2 pl-1 text-sm text-[hsl(var(--muted-foreground))]">
             <Loader2 size={16} className="animate-spin" aria-hidden="true" />正在生成中…
           </output>
         ) : null}
-        {!isStreaming && postChatFollowup ? (
+        {!isStreaming && !isRevealingAny && postChatFollowup ? (
           <div className="mt-5 flex justify-start pl-7">
             <PostChatFollowupBlock
               sessionId={sessionId}

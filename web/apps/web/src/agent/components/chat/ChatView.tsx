@@ -280,6 +280,9 @@ export function ChatView({
             onResultFeedbackSaved={handleResultFeedbackSaved}
             onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
               send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
+            isStopping={isStopping}
+            onRevealingChange={setIsRevealing}
+            isReplay={isReplay}
           />
         </Suspense>
       ) : lite ? (
