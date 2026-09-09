@@ -54,6 +54,11 @@ export function LlmChat({
   const { messages, isStreaming, error, send, stop, reset } = useLlmChat(effective)
   const [inputText, setInputText] = useState("")
   const [stopRequested, setStopRequested] = useState(false)
+  const [isRevealing, setIsRevealing] = useState(false)
+  // 服务端已经说完了，但打字机式显示节流还没把已到达的内容播完时，输入框
+  // 也要继续保持"运行中"——只用于按钮展示，不影响下面 onSend 的发送判断
+  // （发送判断只关心是不是真的还在生成，不该被单纯的显示动画卡住）。
+  const isStreamingDisplay = isStreaming || isRevealing
 
   // 句柄引用要稳定：随渲染换新对象的话，宿主放进 useEffect 依赖里会连环重跑
   const handle = useMemo<LlmChatHandle>(
@@ -79,8 +84,9 @@ export function LlmChat({
       connection="connected"
       errorMessage={error}
       messages={messages}
-      isStreaming={isStreaming}
-      isStopping={stopRequested && isStreaming}
+      isStreaming={isStreamingDisplay}
+      isStopping={stopRequested && isStreamingDisplay}
+      onRevealingChange={setIsRevealing}
       inputText={inputText}
       onInputChange={setInputText}
       onSend={async (text) => {

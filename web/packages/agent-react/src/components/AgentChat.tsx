@@ -154,6 +154,7 @@ function ChatSessionView({
   // ——看不出在回放、退不出去，说错话还会走"无人监听"兜底静默转成真实运行。
   const replay = useReplay(session)
   const [stopRequested, setStopRequested] = useState(false)
+  const [isRevealing, setIsRevealing] = useState(false)
   const [inputText, setInputText] = useState("")
   const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
   const resolvedSessionId = session?.sessionId
@@ -235,7 +236,11 @@ function ChatSessionView({
     }
   }, [session, commands])
 
-  const isStreaming = state?.isStreaming ?? false
+  // 服务端已经说完了（isStreaming 已经是 false），但打字机式显示节流还没把
+  // 已到达的内容播完时，输入框也要继续保持"运行中"（可以点停止立即整段显示、
+  // 不能直接开始下一轮发送）——不能只看 isStreaming，否则输入框会先于文字
+  // 完成而翻回可输入状态，跟屏幕上"还在打字"的观感不一致。
+  const isStreaming = (state?.isStreaming ?? false) || isRevealing
   const planRevealRevision = resolvedSessionId
     ? (planRevealRevisions.get(resolvedSessionId) ?? 0)
     : 0
@@ -299,6 +304,8 @@ function ChatSessionView({
         },
       } : undefined}
       isStopping={isStopping}
+      onRevealingChange={setIsRevealing}
+      isReplay={replay.isReplay}
       inputText={inputText}
       onInputChange={setInputText}
       onSuggestion={setInputText}

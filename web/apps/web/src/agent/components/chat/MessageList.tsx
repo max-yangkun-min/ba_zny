@@ -19,6 +19,7 @@ import {
 import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback } from "@blade-hq/agent-client"
+import { useTypewriterReveal } from "@blade-hq/agent-react"
 import { useChatStore } from "../../stores/chat-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
@@ -154,6 +155,24 @@ interface Props {
   isLoadingHistory?: boolean
   onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
   historyLoadRevision?: number
+  /**
+   * 用户点了停止（还没等服务端确认）——打字机式显示节流要在这一刻立刻整段
+   * 显示已到达内容，不能等 chat:stop 的服务端回包才响应。跟 sessionIsStreaming
+   * 翻转成 false 不是一回事：那个信号来得晚，点击到服务端确认之间有一段
+   * 网络往返，这段时间里节流动画不该继续播。
+   */
+  isStopping?: boolean
+  /**
+   * 打字机式显示节流是否还没追平目标全文——调用方需要跟 isStreaming 做
+   * `||` 判断输入框"运行中"状态，否则输入框会先于文字播完就翻回可输入。
+   */
+  onRevealingChange?: (revealing: boolean) => void
+  /**
+   * 是否正在回放（演示 / 彩排）而非真正的实时直播——回放期间即使内容在
+   * 增长也不进入打字机式节流，直接整段显示：这是"流式与历史必须产生相同
+   * 结果"这条硬规则的一部分，节流只在真正的实时直播里生效。
+   */
+  isReplay?: boolean
 }
 
 export function MessageList({
@@ -172,6 +191,9 @@ export function MessageList({
   isLoadingHistory = false,
   onLoadOlder,
   historyLoadRevision = 0,
+  isStopping = false,
+  onRevealingChange,
+  isReplay = false,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
@@ -181,9 +203,60 @@ export function MessageList({
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
 
+  // 打字机式显示节流：服务端到达速率天然不均匀（一次推 5 个字、一次推 20
+  // 个字），直接原样渲染会显得忽快忽慢。只对"当前最新一条助手消息"生效——
+  // 历史里更早的消息内容早就定型了，不会再变化，谈不上节流的必要。子 loop
+  // 的消息（buildMessageListBlocks 会按 loop_name 过滤掉，不进主时间线）
+  // 要排除，否则可能选中一条根本不会渲染在这里的消息，真正在渲染的那条
+  // 反而没人管。
+  const latestAssistantIndex = (() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const candidate = messages[i]
+      if (candidate.role === "assistant" && (candidate.loop_name ?? "root") === "root") return i
+    }
+    return -1
+  })()
+  const latestAssistantMessage = latestAssistantIndex >= 0 ? messages[latestAssistantIndex] : undefined
+  const revealTargetKey =
+    latestAssistantMessage != null
+      ? (latestAssistantMessage.entry_id ??
+        latestAssistantMessage.render_id ??
+        `assistant-index-${latestAssistantIndex}`)
+      : null
+  const revealContentText =
+    typeof latestAssistantMessage?.content === "string" ? latestAssistantMessage.content : ""
+  const revealReasoningText = latestAssistantMessage?.reasoning ?? ""
+  const isRevealLive = latestAssistantMessage != null && !isReplay
+  const contentReveal = useTypewriterReveal(revealContentText, isRevealLive, revealTargetKey)
+  const reasoningReveal = useTypewriterReveal(revealReasoningText, isRevealLive, revealTargetKey)
+  const isRevealingAny = contentReveal.isRevealing || reasoningReveal.isRevealing
+
+  useEffect(() => {
+    onRevealingChange?.(isRevealingAny)
+  }, [isRevealingAny, onRevealingChange])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: flushNow 引用稳定（useCallback 空依赖），只在 isStopping 变化时触发即可。
+  useEffect(() => {
+    // 用户点了停止：立刻整段显示已到达内容，不等 chat:stop 的服务端回包。
+    if (isStopping) {
+      contentReveal.flushNow()
+      reasoningReveal.flushNow()
+    }
+  }, [isStopping])
+
+  const revealedMessages = useMemo(() => {
+    if (!latestAssistantMessage) return messages
+    return messages.map((message) => {
+      if (message !== latestAssistantMessage) return message
+      const content = typeof message.content === "string" ? contentReveal.displayedText : message.content
+      const reasoning = message.reasoning != null ? reasoningReveal.displayedText : message.reasoning
+      return { ...message, content, reasoning }
+    })
+  }, [messages, latestAssistantMessage, contentReveal.displayedText, reasoningReveal.displayedText])
+
   const renderBlocks = useMemo(() => {
     const blocks = buildMessageListBlocks({
-      messages,
+      messages: revealedMessages,
       agentLoopNames: agentLoopNameSet,
       sessionIsStreaming,
       showContexts: false,
@@ -214,7 +287,7 @@ export function MessageList({
     }
 
     return blocks
-  }, [agentLoopNameSet, messages, sessionIsStreaming])
+  }, [agentLoopNameSet, revealedMessages, sessionIsStreaming])
 
   const hasInterruptedTurn = useMemo(
     () =>

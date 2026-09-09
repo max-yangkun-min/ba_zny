@@ -1,0 +1,182 @@
+import { useCallback, useEffect, useRef, useState } from "react"
+
+const REVEAL_INITIAL_CPS = 18
+const REVEAL_MIN_CPS = 6
+const REVEAL_MAX_CPS = 240
+/**
+ * 稳态显示速度只按估算到达速度的这个比例播放，天然留一点没追上的缓冲——
+ * 不能用"固定预留 N 个字符不显示"这种做法：内容总共没几个字时，预留的字符数
+ * 可能比全部内容还多，会导致显示卡在原地直到追平那一刻才突然贴平一大段，
+ * 正好是要避免的"结尾一大段"问题本身。按比例播放没有这个下限问题——内容
+ * 越短，追平所需时间也越短，不会卡住。
+ */
+const REVEAL_DISPLAY_RATIO = 0.82
+/** 到达速度的指数滑动平均系数，越大越跟手、越小越平滑。 */
+const REVEAL_EMA_ALPHA = 0.25
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+/** 浏览器用 rAF，SSR/测试环境降级到定时器。 */
+function scheduleAnimationFrame(callback: (ts: number) => void): () => void {
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    const handle = window.requestAnimationFrame(callback)
+    return () => window.cancelAnimationFrame(handle)
+  }
+  const handle = globalThis.setTimeout(() => callback(Date.now()), 33)
+  return () => globalThis.clearTimeout(handle)
+}
+
+export interface UseTypewriterRevealResult {
+  /** 当前应该渲染的文字——被截断到"已显示长度"，不是目标全文。 */
+  displayedText: string
+  /** 缓冲池是否还没追平目标全文；跟 isStreaming 做 || 判断输入框状态用。 */
+  isRevealing: boolean
+  /**
+   * 立即把 displayedText 设成当前目标全文、取消播放循环——用户主动点了
+   * 停止，或者这一路因为中断/出错结束时调用。到达的内容不能丢，只是不再
+   * 需要"看起来在打字"这个动画效果。
+   */
+  flushNow: () => void
+}
+
+interface RevealState {
+  resetKey: string | null
+  displayedText: string
+  revealedLen: number
+  isRevealing: boolean
+}
+
+function initialRevealState(targetText: string, isLive: boolean, resetKey: string | null): RevealState {
+  const revealedLen = isLive ? 0 : targetText.length
+  return {
+    resetKey,
+    displayedText: targetText.slice(0, revealedLen),
+    revealedLen,
+    isRevealing: false,
+  }
+}
+
+/**
+ * 打字机式显示节流：服务端到达速率天然不均匀（一次推 5 个字、一次推 20
+ * 个字），直接原样渲染会显得忽快忽慢。按估算到达速度、留一个很小的固定
+ * 滞后量匀速播放 targetText。
+ *
+ * 纯渲染层的本地播放状态，不触碰 AgentSession/chat-store 的任何内部状态——
+ * 调用方从各自现有的、没有改动过的数据里取 targetText，这里只负责"这一帧
+ * 该显示到第几个字"。
+ *
+ * @param targetText 当前已到达的完整（未截断）文本。
+ * @param isLive 是否是真正的实时直播（不是历史加载 / rewind / replay）——
+ *   非直播场景永远整段直接显示，这是"流式与历史必须产生相同结果"这条硬
+ *   规则唯一允许的例外，只在真正的实时直播里生效。
+ * @param resetKey 标识"这是哪一段正在增长的内容"（比如 turn_id 或者
+ *   `${turnId}:${blockIndex}`）——变化时说明换了一段全新的内容（比如上一个
+ *   block 已经交付完、轮到下一个 block 在长，或者切到了新的一轮），播放
+ *   状态要重新从头开始，不能带着上一段的进度继续，否则会出现"从上一段的
+ *   长度往下掉"这种回退闪烁。
+ */
+export function useTypewriterReveal(
+  targetText: string,
+  isLive: boolean,
+  resetKey: string | null,
+): UseTypewriterRevealResult {
+  const [state, setState] = useState<RevealState>(() => initialRevealState(targetText, isLive, resetKey))
+
+  const targetTextRef = useRef(targetText)
+  targetTextRef.current = targetText
+  const revealedLenRef = useRef(state.revealedLen)
+  const priorTargetLenRef = useRef(targetText.length)
+  const emaCpsRef = useRef(REVEAL_INITIAL_CPS)
+  const lastTickTsRef = useRef<number | null>(null)
+  const cancelRef = useRef<(() => void) | null>(null)
+
+  const stopTicking = useCallback(() => {
+    cancelRef.current?.()
+    cancelRef.current = null
+  }, [])
+
+  const flushNow = useCallback(() => {
+    stopTicking()
+    revealedLenRef.current = targetTextRef.current.length
+    priorTargetLenRef.current = targetTextRef.current.length
+    setState((s) => ({ ...s, displayedText: targetTextRef.current, revealedLen: revealedLenRef.current, isRevealing: false }))
+  }, [stopTicking])
+
+  // 下面这几种情况需要立即（不等下一帧）生效：换了一段全新内容、非直播、
+  // 或者这段内容还没显示过任何一个字。用 React 官方推荐的"渲染期间调整
+  // state"模式而不是放进 useEffect——effect 要等这次渲染提交、下一个宏
+  // 任务才跑，会让新内容先上屏成空白，下一帧才补上，出现一闪。渲染期间
+  // 调用 setState 时 React 会在提交前用新值重新渲染，不会有这一闪。
+  if (state.resetKey !== resetKey) {
+    const next = initialRevealState(targetText, isLive, resetKey)
+    revealedLenRef.current = next.revealedLen
+    priorTargetLenRef.current = targetText.length
+    emaCpsRef.current = REVEAL_INITIAL_CPS
+    lastTickTsRef.current = null
+    stopTicking()
+    setState(next)
+  } else if (!isLive) {
+    if (state.revealedLen !== targetText.length || state.displayedText !== targetText) {
+      revealedLenRef.current = targetText.length
+      priorTargetLenRef.current = targetText.length
+      stopTicking()
+      setState((s) => ({ ...s, displayedText: targetText, revealedLen: targetText.length, isRevealing: false }))
+    }
+  } else if (state.revealedLen === 0 && targetText.length > 0) {
+    // 还没显示过这段内容的任何一个字——不管是真正的第一条 delta，还是好几条
+    // delta 因为渲染批处理挤在了一起、第一次被看到时就已经是好几个字，都
+    // 直接整段显示。没有更早的到达时刻可以拿来估算速度，硬憋着不显示只会
+    // 让首字延迟变差，起不到"平滑"的作用。真正需要拉开显示节奏的是这段
+    // 内容之后继续增长的部分。
+    revealedLenRef.current = targetText.length
+    priorTargetLenRef.current = targetText.length
+    setState((s) => ({ ...s, displayedText: targetText, revealedLen: targetText.length, isRevealing: false }))
+  }
+
+  // 真正的匀速追赶：目标全文继续增长、且已经显示过至少一个字——这部分本来
+  // 就是异步、跨帧的动画，放在 effect 里没有"渲染期间调整"那种一闪的问题。
+  useEffect(() => {
+    if (!isLive) return
+    if (revealedLenRef.current === 0) return // 上面渲染期间那条分支会处理，这里不用重复处理首批内容
+    if (revealedLenRef.current >= targetText.length) return
+    if (cancelRef.current != null) return
+
+    setState((s) => (s.isRevealing ? s : { ...s, isRevealing: true }))
+    const tick = (ts: number) => {
+      cancelRef.current = null
+      const dt = lastTickTsRef.current == null ? 16 : Math.max(1, ts - lastTickTsRef.current)
+      const currentTargetLen = targetTextRef.current.length
+      const arrived = Math.max(0, currentTargetLen - priorTargetLenRef.current)
+      if (arrived > 0) {
+        const instantCps = (arrived / dt) * 1000
+        emaCpsRef.current = emaCpsRef.current + REVEAL_EMA_ALPHA * (instantCps - emaCpsRef.current)
+      }
+      priorTargetLenRef.current = currentTargetLen
+      lastTickTsRef.current = ts
+
+      const cps = clamp(emaCpsRef.current, REVEAL_MIN_CPS, REVEAL_MAX_CPS)
+      const advance = Math.max(1, Math.round((cps * REVEAL_DISPLAY_RATIO * dt) / 1000))
+      revealedLenRef.current = Math.min(currentTargetLen, revealedLenRef.current + advance)
+      const revealed = revealedLenRef.current >= currentTargetLen
+      setState((s) => ({
+        ...s,
+        displayedText: targetTextRef.current.slice(0, revealedLenRef.current),
+        revealedLen: revealedLenRef.current,
+        isRevealing: !revealed,
+      }))
+
+      if (!revealed) {
+        cancelRef.current = scheduleAnimationFrame(tick)
+      }
+    }
+    cancelRef.current = scheduleAnimationFrame(tick)
+    return stopTicking
+  }, [targetText, isLive, stopTicking])
+
+  // 组件卸载时停止定时器/rAF，不留悬空回调。
+  useEffect(() => stopTicking, [stopTicking])
+
+  return { displayedText: state.displayedText, isRevealing: state.isRevealing, flushNow }
+}

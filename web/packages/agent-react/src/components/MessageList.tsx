@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import { cn } from "../lib/utils"
 import { useMessagePin } from "../hooks/use-message-pin"
+import { useTypewriterReveal } from "../hooks/use-typewriter-reveal"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
 import {
@@ -94,6 +95,24 @@ interface Props {
     /** Resolves true only when the paging cursor advanced. */
     loadOlder: (beforeCommit?: () => void) => Promise<boolean>
   }
+  /**
+   * 用户点了停止（还没等服务端确认）——打字机式显示节流要在这一刻立刻整段
+   * 显示已到达内容，不能等 chat:stop 的服务端回包才响应。跟 isStreaming
+   * 翻转成 false 不是一回事：那个信号来得晚，点击到服务端确认之间有一段
+   * 网络往返，这段时间里节流动画不该继续播。
+   */
+  isStopping?: boolean
+  /**
+   * 打字机式显示节流是否还没追平目标全文——调用方需要跟 isStreaming 做
+   * `||` 判断输入框"运行中"状态，否则输入框会先于文字播完就翻回可输入。
+   */
+  onRevealingChange?: (revealing: boolean) => void
+  /**
+   * 是否正在回放（演示 / 彩排）而非真正的实时直播——回放期间即使内容在
+   * 增长也不进入打字机式节流，直接整段显示：这是"流式与历史必须产生相同
+   * 结果"这条硬规则的一部分，节流只在真正的实时直播里生效。
+   */
+  isReplay?: boolean
 }
 
 /**
@@ -118,6 +137,9 @@ export function MessageList({
   resultFeedbackByEntry = new Map(),
   onResultFeedbackSaved,
   historyPaging,
+  isStopping = false,
+  onRevealingChange,
+  isReplay = false,
 }: Props) {
   const visibleRootMessages = messages.filter((message) => {
     if ((message.loop_name ?? "root") !== "root") return false
@@ -125,7 +147,61 @@ export function MessageList({
     if (message.kind === "context") return false
     return message.role !== "tool" || getPlanningDividerKind(message) !== null
   })
-  const userMessages = visibleRootMessages.filter((message) => isUserMessage(message))
+
+  // 打字机式显示节流：服务端到达速率天然不均匀（一次推 5 个字、一次推 20
+  // 个字），直接原样渲染会显得忽快忽慢。只对"当前最新一条助手消息"生效——
+  // 历史里更早的消息内容早就定型了，不会再变化，谈不上节流的必要。
+  const latestAssistantIndex = (() => {
+    for (let i = visibleRootMessages.length - 1; i >= 0; i -= 1) {
+      if (visibleRootMessages[i].role === "assistant") return i
+    }
+    return -1
+  })()
+  const latestAssistantMessage =
+    latestAssistantIndex >= 0 ? visibleRootMessages[latestAssistantIndex] : undefined
+  // 纯 LLM 模式的消息没有 entry_id/render_id（不经过 AgentSession 投影），
+  // 光靠这两个字段区分不出"换了一条全新的消息"——两条消息都取不到值时
+  // resetKey 会一直是同一个 null，hook 会误以为是同一段内容在续播，把新
+  // 消息也当成"从已显示 0 个字开始追赶"而不是"第一批立即整段显示"。落到
+  // 数组下标兜底：消息只会追加不会重排，下标本身就能唯一区分"这是第几条"。
+  const revealTargetKey =
+    latestAssistantMessage != null
+      ? (latestAssistantMessage.entry_id ??
+        latestAssistantMessage.render_id ??
+        `assistant-index-${latestAssistantIndex}`)
+      : null
+  const revealContentText =
+    typeof latestAssistantMessage?.content === "string" ? latestAssistantMessage.content : ""
+  const revealReasoningText = latestAssistantMessage?.reasoning ?? ""
+  const isRevealLive = latestAssistantMessage != null && !isReplay
+  const contentReveal = useTypewriterReveal(revealContentText, isRevealLive, revealTargetKey)
+  const reasoningReveal = useTypewriterReveal(revealReasoningText, isRevealLive, revealTargetKey)
+  const isRevealingAny = contentReveal.isRevealing || reasoningReveal.isRevealing
+
+  useEffect(() => {
+    onRevealingChange?.(isRevealingAny)
+  }, [isRevealingAny, onRevealingChange])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: flushNow 引用稳定（useCallback 空依赖），只在 isStopping 变化时触发即可。
+  useEffect(() => {
+    // 用户点了停止：立刻整段显示已到达内容，不等 chat:stop 的服务端回包。
+    if (isStopping) {
+      contentReveal.flushNow()
+      reasoningReveal.flushNow()
+    }
+  }, [isStopping])
+
+  const revealedMessages = useMemo(() => {
+    if (!latestAssistantMessage) return visibleRootMessages
+    return visibleRootMessages.map((message) => {
+      if (message !== latestAssistantMessage) return message
+      const content = typeof message.content === "string" ? contentReveal.displayedText : message.content
+      const reasoning = message.reasoning != null ? reasoningReveal.displayedText : message.reasoning
+      return { ...message, content, reasoning }
+    })
+  }, [visibleRootMessages, latestAssistantMessage, contentReveal.displayedText, reasoningReveal.displayedText])
+
+  const userMessages = revealedMessages.filter((message) => isUserMessage(message))
   const latestUserMessage = userMessages.at(-1)
   // AgentSession 的真实发送会先插入 local-user 乐观消息；历史加载是服务端 ID，
   // 仍应落到底部。纯 LLM 消息没有 entry_id，永远等不到"服务端确认"这个释放
@@ -137,13 +213,9 @@ export function MessageList({
       ? isStreaming
       : latestUserMessage.entry_id.startsWith("local-user-"))
   const renderBlocks = useMemo(() => {
-    const visible = messages.filter((message) => {
-      if ((message.loop_name ?? "root") !== "root") return false
-      if (isHiddenInternalMessage(message)) return false
-      if (message.kind === "context") return false
-      if (message.kind === "compaction") return true
-      return message.role !== "tool" || getPlanningDividerKind(message) !== null
-    })
+    // revealedMessages 已经是 visibleRootMessages 过滤过、只是把最新一条助手
+    // 消息的内容替换成打字机式节流当前显示到的那一段——不需要再重新过滤一遍。
+    const visible = revealedMessages
 
     const blocks: RenderBlock[] = []
     let assistantBuffer: ChatMessage[] = []
@@ -219,7 +291,7 @@ export function MessageList({
     }
 
     return blocks
-  }, [messages, isStreaming])
+  }, [revealedMessages, isStreaming])
 
   return (
     <div className={cn("blade-chat-messages relative min-h-0 flex-1", className)}>

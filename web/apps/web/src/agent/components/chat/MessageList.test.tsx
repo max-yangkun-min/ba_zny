@@ -553,6 +553,103 @@ describe("MessageList hybrid rendering", () => {
   })
 })
 
+describe("MessageList 打字机式显示节流", () => {
+  it("流式期间内容先截断显示，随后按估算速度逐步追平", () => {
+    const view = renderMessageList([
+      message("assistant", "a1", { content: "第", status: "streaming" }),
+    ])
+    mountedRoots.push(view)
+    expect(view.container.textContent).toContain("第")
+
+    act(() => {
+      view.render([
+        message("assistant", "a1", { content: "第一段很长的回复内容", status: "streaming" }),
+      ])
+    })
+    // 立即渲染出来的还是截断版本——不管这批到达多少字，界面不会一次性
+    // 整段贴出来。
+    expect(view.container.textContent).not.toContain("第一段很长的回复内容")
+
+    act(() => {
+      vi.advanceTimersByTime(3000)
+    })
+    expect(view.container.textContent).toContain("第一段很长的回复内容")
+  })
+
+  it("正常说完不会强制贴平，但会自然追平到完整内容", () => {
+    const view = renderMessageList([
+      message("assistant", "a1", { content: "第", status: "streaming" }),
+    ])
+    mountedRoots.push(view)
+
+    act(() => {
+      view.render([
+        message("assistant", "a1", { content: "第一段很长的回复内容", status: "completed" }),
+      ])
+    })
+    expect(view.container.textContent).not.toContain("第一段很长的回复内容")
+
+    act(() => {
+      vi.advanceTimersByTime(3000)
+    })
+    expect(view.container.textContent).toContain("第一段很长的回复内容")
+  })
+
+  it("isStopping 变为 true 时立即整段显示已到达内容", () => {
+    const view = renderMessageList([
+      message("assistant", "a1", { content: "第", status: "streaming" }),
+    ])
+    mountedRoots.push(view)
+
+    act(() => {
+      view.render([
+        message("assistant", "a1", { content: "第一段很长的回复内容", status: "streaming" }),
+      ])
+    })
+    expect(view.container.textContent).not.toContain("第一段很长的回复内容")
+
+    act(() => {
+      view.render(
+        [message("assistant", "a1", { content: "第一段很长的回复内容", status: "streaming" })],
+        { isStopping: true },
+      )
+    })
+    expect(view.container.textContent).toContain("第一段很长的回复内容")
+  })
+
+  it("isReplay 为 true 时永远整段显示，不会被打字机式节流截断", () => {
+    const view = renderMessageList(
+      [message("assistant", "a1", { content: "第", status: "streaming" })],
+      { isReplay: true },
+    )
+    mountedRoots.push(view)
+
+    act(() => {
+      view.render(
+        [message("assistant", "a1", { content: "第一段很长的回复内容", status: "streaming" })],
+        { isReplay: true },
+      )
+    })
+    // 回放期间即使内容在增长也不进入播放路径，直接整段显示。
+    expect(view.container.textContent).toContain("第一段很长的回复内容")
+  })
+
+  it("子 loop 的助手消息不会被误当成当前主时间线的最新消息", () => {
+    const view = renderMessageList([
+      message("assistant", "root-1", { content: "根消息", status: "streaming" }),
+      message("assistant", "child-1", {
+        content: "子任务消息",
+        status: "streaming",
+        loop_name: "child",
+      }),
+    ])
+    mountedRoots.push(view)
+    // 只有 root loop 的消息会走 buildMessageListBlocks 的主时间线；子 loop
+    // 的消息不在这里渲染，选节流目标时也不该选中它。
+    expect(view.container.textContent).toContain("根消息")
+  })
+})
+
 describe("MessageList active turn observer", () => {
   it("顶部 sentinel 持续相交时只发起一次旧页请求", () => {
     const onLoadOlder = vi.fn<(beforeCommit?: () => void) => Promise<boolean>>(
