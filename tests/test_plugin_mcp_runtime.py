@@ -8,6 +8,8 @@ import pytest
 
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.host.resources.plugin_mcp_runtime import (
+    MCP_ERROR_MALFORMED,
+    MCP_ERROR_TIMEOUT,
     PLUGIN_MCP_UNSUPPORTED_RUNTIME,
     PluginMCPRuntime,
     PluginMCPUnsupportedRuntimeError,
@@ -198,6 +200,36 @@ async def test_discovery_failure_isolated_and_retry_retains_descriptor(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_discovery_failure_codes_timeout_and_malformed_are_stable(tmp_path):
+    runtime = Runtime([
+        ExecuteResult("", 1, timed_out=True),
+        ExecuteResult("not-json", 0),
+    ])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+
+    timeout_state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+    assert timeout_state["error_code"] == MCP_ERROR_TIMEOUT
+    malformed_state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+    assert malformed_state["error_code"] == MCP_ERROR_MALFORMED
+
+
+@pytest.mark.asyncio
+async def test_identical_discovery_appends_one_revision_only(tmp_path):
+    runtime = Runtime([
+        ExecuteResult(json.dumps(TOOLS), 0),
+        ExecuteResult(json.dumps(TOOLS), 0),
+    ])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+
+    first = (await prepared.prepare_plugin("session", "plugin", source))[0]
+    second = (await prepared.prepare_plugin("session", "plugin", source))[0]
+    assert first["revision"] == second["revision"]
+    assert second["revision_history"] == [first["revision"]]
+
+
+@pytest.mark.asyncio
 async def test_cancelled_discovery_keeps_recoverable_state_and_propagates(tmp_path):
     runtime = Runtime([asyncio.CancelledError(), ExecuteResult(json.dumps(TOOLS), 0)])
     prepared = service(tmp_path, runtime)
@@ -208,6 +240,20 @@ async def test_cancelled_discovery_keeps_recoverable_state_and_propagates(tmp_pa
     assert "取消" in state["error"]
     assert state["config"]["command"] == "crm"
     assert (await prepared.prepare_plugin("session", "plugin", source))[0]["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_discovery_persists_machine_readable_error(tmp_path):
+    runtime = Runtime([asyncio.CancelledError(), ExecuteResult(json.dumps(TOOLS), 0)])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+    with pytest.raises(asyncio.CancelledError):
+        await prepared.prepare_plugin("session", "plugin", source)
+    cancelled = prepared.snapshot("session")[0]
+    assert cancelled["error_code"] == "mcp_cancelled"
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+    # A successful explicit retry clears the cancellation marker.
+    assert state["error"] is None
 
 
 @pytest.mark.asyncio

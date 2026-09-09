@@ -21,6 +21,17 @@ from .plugin_mcp_command import build_mcp_script
 
 PLUGIN_MCP_UNSUPPORTED_RUNTIME = "plugin_mcp_unsupported_runtime"
 
+# Stable, non-secret failure identities consumed by the session plugin status
+# and by the later prompt projector.  The human text remains deliberately
+# short and redacted; callers must branch on ``error_code`` instead.
+MCP_ERROR_MISSING_CREDENTIALS = "mcp_missing_credentials"
+MCP_ERROR_AUTHENTICATION = "mcp_authentication_failed"
+MCP_ERROR_UNREACHABLE = "mcp_unreachable"
+MCP_ERROR_MALFORMED = "mcp_malformed_response"
+MCP_ERROR_TIMEOUT = "mcp_timeout"
+MCP_ERROR_CANCELLED = "mcp_cancelled"
+MCP_ERROR_DISCOVERY = "mcp_discovery_failed"
+
 
 class PluginMCPUnsupportedRuntimeError(ValueError):
     """The session runtime is not an allowed plugin MCP execution backend."""
@@ -29,6 +40,14 @@ class PluginMCPUnsupportedRuntimeError(ValueError):
 
     def __init__(self) -> None:
         super().__init__(self.code)
+
+
+class PluginMCPPreparationError(ValueError):
+    """A redacted, machine-identifiable discovery/preparation failure."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
 
 
 def runtime_path(root: str, *parts: str) -> str:
@@ -100,6 +119,21 @@ class PluginMCPRuntime:
         key = json.dumps([session_id, plugin, server], ensure_ascii=False).encode()
         return "mcp-" + hashlib.sha256(key).hexdigest()[:24]
 
+    @staticmethod
+    def _revision(plugin: str, server: str | None, tools: list[dict[str, Any]]) -> str:
+        """Return a stable capability revision, independent of list ordering."""
+        canonical_tools = sorted(
+            tools,
+            key=lambda tool: (str(tool.get("toolName", "")), str(tool.get("name", ""))),
+        )
+        payload = json.dumps(
+            {"plugin": plugin, "server": server, "tools": canonical_tools},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
     def snapshot(self, session_id: str) -> list[dict[str, Any]]:
         """Restore discovery data without connecting, executing or changing selection."""
         self._sandbox_runtime(session_id)
@@ -168,6 +202,10 @@ class PluginMCPRuntime:
         )
         publish = f"import os; os.replace({temporary!r}, {script_path!r})"
         result = await runtime.run_command(runtime_python_script(root, publish), timeout=75)
+        if result.timed_out:
+            raise PluginMCPPreparationError(
+                MCP_ERROR_TIMEOUT, "MCP 运行入口准备超时，请重试"
+            )
         if result.exit_code != 0 or result.timed_out:
             raise ValueError("MCP 运行入口准备失败")
 
@@ -182,7 +220,11 @@ class PluginMCPRuntime:
                 server = config.servers[name]
                 state.setdefault("config", server.config)
                 state.setdefault("auth", server.auth)
-            state.update(status="error", error="MCP 准备已取消，可重试")
+            state.update(
+                status="error",
+                error="MCP 准备已取消，可重试",
+                error_code=MCP_ERROR_CANCELLED,
+            )
             try:
                 await self._save(session_id, state)
             except Exception:
@@ -211,6 +253,7 @@ class PluginMCPRuntime:
                         "server": name, "tools": [],
                     }
                     state["error"] = error
+                    state["error_code"] = MCP_ERROR_MALFORMED
                     state["status"] = "error"
                     await self._save(session_id, state)
                 for name, server in config.servers.items():
@@ -227,22 +270,38 @@ class PluginMCPRuntime:
                     try:
                         await self._materialize(session_id, state)
                         result = await self.execute(session_id, state["alias"], ["--list", "--json"])
-                        tools = json.loads(result.output)
+                        try:
+                            tools = json.loads(result.output)
+                        except json.JSONDecodeError as exc:
+                            raise PluginMCPPreparationError(
+                                MCP_ERROR_MALFORMED, "MCP 工具列表格式无效"
+                            ) from exc
                         if isinstance(tools, dict) and tools.get("isError") is True:
-                            state["error"] = self._protocol_error(tools)
-                            state["status"] = "error"
-                            await self._save(session_id, state)
-                            continue
+                            raise self._protocol_failure(tools)
                         if result.exit_code != 0 or result.timed_out or result.truncated or not isinstance(tools, list):
-                            raise ValueError("MCP 工具发现失败")
+                            if result.timed_out:
+                                raise PluginMCPPreparationError(MCP_ERROR_TIMEOUT, "MCP 工具发现超时，请重试")
+                            raise PluginMCPPreparationError(MCP_ERROR_MALFORMED, "MCP 工具列表格式无效")
                         if not all(isinstance(tool, dict) and isinstance(tool.get("name"), str) and isinstance(tool.get("toolName"), str) for tool in tools):
-                            raise ValueError("MCP 工具列表格式无效")
+                            raise PluginMCPPreparationError(MCP_ERROR_MALFORMED, "MCP 工具列表格式无效")
+                        revision = self._revision(plugin, name, tools)
+                        history = list(state.get("revision_history") or [])
+                        if state.get("revision") != revision:
+                            state["revision"] = revision
+                            if revision not in history:
+                                history.append(revision)
+                            state["revision_history"] = history
                         state["tools"] = tools
                         await self._materialize(session_id, state)
                         state["error"] = None
+                        state.pop("error_code", None)
+                    except PluginMCPPreparationError as exc:
+                        state["error"] = str(exc)
+                        state["error_code"] = exc.code
                     except Exception:
                         # Runtime/CLI exceptions may carry credentials or protocol data.
                         state["error"] = "MCP 暂不可用，请检查执行环境、服务和凭据后重试"
+                        state["error_code"] = MCP_ERROR_DISCOVERY
                     state["status"] = "ready" if state["error"] is None else "error"
                     await self._save(session_id, state)
                 return [state for state in self.snapshot(session_id) if state["plugin"] == plugin]
@@ -275,7 +334,17 @@ class PluginMCPRuntime:
             # Ambient credentials come from this runtime; never forward BA bearer/env.
             result = await runtime.run_command(command, timeout=90)
             if result.timed_out:
-                raise ValueError("MCP 调用超时")
+                return ExecuteResult(
+                    json.dumps(
+                        {
+                            "isError": True,
+                            "errorCode": MCP_ERROR_TIMEOUT,
+                            "content": [{"type": "text", "text": "MCP 调用超时，请重试"}],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    exit_code=1,
+                )
             try:
                 content = await runtime.read_file_bytes(output, max_bytes=4 * 1024 * 1024)
             except FileNotFoundError:
@@ -288,7 +357,22 @@ class PluginMCPRuntime:
         except asyncio.CancelledError:
             raise
         except Exception:
-            return ExecuteResult(json.dumps({"isError": True, "content": [{"type": "text", "text": "MCP 结果不可用或超过 4 MiB 上限，请重试"}]}, ensure_ascii=False), exit_code=1)
+            return ExecuteResult(
+                json.dumps(
+                    {
+                        "isError": True,
+                        "errorCode": MCP_ERROR_MALFORMED,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "MCP 结果不可用或超过 4 MiB 上限，请重试",
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                exit_code=1,
+            )
         finally:
             remove = "from pathlib import Path; " + "; ".join(f"Path({path!r}).unlink(missing_ok=True)" for path in temporary)
             try:
@@ -303,6 +387,33 @@ class PluginMCPRuntime:
             if isinstance(item, dict) and isinstance(item.get("text"), str)
         )
         return text[:1000] or "MCP 暂不可用，请重试"
+
+    @classmethod
+    def _protocol_failure(cls, payload: dict[str, Any]) -> PluginMCPPreparationError:
+        declared = payload.get("errorCode")
+        if isinstance(declared, str) and declared in {
+            MCP_ERROR_MISSING_CREDENTIALS,
+            MCP_ERROR_AUTHENTICATION,
+            MCP_ERROR_UNREACHABLE,
+            MCP_ERROR_MALFORMED,
+            MCP_ERROR_TIMEOUT,
+            MCP_ERROR_DISCOVERY,
+        }:
+            text = cls._protocol_error(payload)
+            return PluginMCPPreparationError(declared, text)
+        text = cls._protocol_error(payload)
+        lowered = text.lower()
+        if "超时" in text or "timed out" in lowered or "timeout" in lowered:
+            code = MCP_ERROR_TIMEOUT
+        elif "未配置" in text or "credential" in lowered or "token" in lowered:
+            code = MCP_ERROR_MISSING_CREDENTIALS
+        elif "401" in text or "403" in text or "认证失败" in text:
+            code = MCP_ERROR_AUTHENTICATION
+        elif any(word in text for word in ("不可达", "连接", "unreachable", "connect", "server 调用失败")):
+            code = MCP_ERROR_UNREACHABLE
+        else:
+            code = MCP_ERROR_DISCOVERY
+        return PluginMCPPreparationError(code, text)
 
     async def _json_operation(
         self, session_id: str, alias: str, arguments: Sequence[str], *,

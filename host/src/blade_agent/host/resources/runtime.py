@@ -39,11 +39,19 @@ from .workflow import (
     parse_workflow_log_line,
     read_flow_inputs,
 )
-from .plugin_mcp_runtime import PluginMCPUnsupportedRuntimeError, PLUGIN_MCP_UNSUPPORTED_RUNTIME
+from .plugin_mcp_runtime import (
+    PLUGIN_MCP_UNSUPPORTED_RUNTIME,
+    PluginMCPUnsupportedRuntimeError,
+)
 
 logger = logging.getLogger(__name__)
 
 SpawnFork = Callable[..., Awaitable[ToolResult]]
+
+# Internal result used when an activation finishes after a newer deselection
+# (or re-selection) committed.  It must never be exposed as a successful
+# readiness transition or resurrect a plugin in the prompt projection.
+_PLUGIN_ACTIVATION_STALE = "plugin_activation_stale"
 
 async def _drain(fut: "asyncio.Future") -> bool:
     """等一个 future 真正结束,吞掉结果/异常;取消风暴中反复被打断也收敛。
@@ -107,6 +115,7 @@ class ResourceRuntime:
         self._closing_sessions: set[str] = set()
         self._closing_counts: dict[str, int] = {}
         self._activation_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._activation_epochs: dict[tuple[str, str], int] = {}
         self._activation_tasks: dict[str, set[asyncio.Task]] = {}
 
         async def _changed(session_id: str, kind: str, name: str, action: str) -> None:
@@ -334,6 +343,9 @@ class ResourceRuntime:
             except asyncio.CancelledError:
                 await _drain(selection_write)
                 raise
+            epoch_key = (session_id, name)
+            epoch = self._activation_epochs.get(epoch_key, 0) + 1
+            self._activation_epochs[epoch_key] = epoch
             failure = None
             if active:
                 home_prepared = self._prepare_session is None
@@ -346,7 +358,9 @@ class ResourceRuntime:
                     if item is None:
                         raise HubError("插件已不在用户的安装列表中")
                     async with self._activation_locks.setdefault((session_id, name), asyncio.Lock()):
-                        failure = await self._prepare_plugin(session_id, item, registry_token_for)
+                        failure = await self._prepare_plugin(
+                            session_id, item, registry_token_for, activation_epoch=epoch
+                        )
                 except (HubError, OSError, SandboxCreateError):
                     # Home preparation can fail before a Store exists. The
                     # committed choice remains visible; a later retry starts
@@ -355,8 +369,11 @@ class ResourceRuntime:
                     if home_prepared:
                         with contextlib.suppress(OSError):
                             failure = await self._record_plugin_error(session_id, name, failure)
+                current = name in self.selected_plugins(session_id)
+                if failure == _PLUGIN_ACTIVATION_STALE:
+                    return {"name": name, "active": current, "status": "not_prepared", "reason": None}
                 return {
-                    "name": name, "active": name in self.selected_plugins(session_id),
+                    "name": name, "active": current,
                     "status": (PLUGIN_MCP_UNSUPPORTED_RUNTIME if failure == PLUGIN_MCP_UNSUPPORTED_RUNTIME
                                else "error" if failure is not None else "valid"), "reason": failure,
                 }
@@ -379,7 +396,23 @@ class ResourceRuntime:
             )
         return reason
 
-    async def _prepare_plugin(self, session_id: str, item: InstalledItem, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> str | None:
+    def _activation_is_current(self, session_id: str, name: str, epoch: int | None) -> bool:
+        if epoch is None:
+            return name in self.selected_plugins(session_id) and session_id not in self._closing_sessions
+        return (
+            self._activation_epochs.get((session_id, name)) == epoch
+            and name in self.selected_plugins(session_id)
+            and session_id not in self._closing_sessions
+        )
+
+    async def _prepare_plugin(
+        self,
+        session_id: str,
+        item: InstalledItem,
+        registry_token_for: Callable[[], Awaitable[str | None]] | None = None,
+        *,
+        activation_epoch: int | None = None,
+    ) -> str | None:
         store = self.store_for(session_id)
         if session_id in self._closing_sessions:
             raise asyncio.CancelledError
@@ -440,12 +473,18 @@ class ResourceRuntime:
                 # remains visible and retryable without reversing DB selection
                 # or invalidating the plugin's independent Skills.
                 await self._prepare_mcp(session_id, item.name, store.dir("plugins", item.name))
+                if not self._activation_is_current(session_id, item.name, activation_epoch):
+                    return _PLUGIN_ACTIVATION_STALE
+            elif not self._activation_is_current(session_id, item.name, activation_epoch):
+                return _PLUGIN_ACTIVATION_STALE
             await self._plugin_store_io(session_id, store.set_plugin_status, item.name, "valid")
         except PluginMCPUnsupportedRuntimeError:
             return await self._record_plugin_error(
                 session_id, item.name, PLUGIN_MCP_UNSUPPORTED_RUNTIME
             )
         except (HubError, PackageError, OSError, ValueError, SessionSkillMutationLockError):
+            if not self._activation_is_current(session_id, item.name, activation_epoch):
+                return _PLUGIN_ACTIVATION_STALE
             # Package errors may contain untrusted URLs or runtime details.
             # Keep user intent and return a stable, non-secret failure message.
             return await self._record_plugin_error(session_id, item.name, "插件暂不可用，请重试")
@@ -995,6 +1034,9 @@ class ResourceRuntime:
         for key in list(self._activation_locks):
             if key[0] == session_id:
                 self._activation_locks.pop(key, None)
+        for key in list(self._activation_epochs):
+            if key[0] == session_id:
+                self._activation_epochs.pop(key, None)
         self._activation_tasks.pop(session_id, None)
         if self._forget_mcp is not None:
             self._forget_mcp(session_id)
