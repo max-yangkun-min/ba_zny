@@ -351,6 +351,16 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight
   }, [turns])
   const onScroll = () => {
+    // 顶置生效期间不能让这里的几何判定覆盖 followBottom：发消息那一刻内容
+    // 还很短，"贴在顶部"和"贴在底部"在几何上几乎是同一个位置（都满足
+    // scrollHeight - scrollTop - clientHeight < 120）。上面 scrollIntoView
+    // 的平滑滚动动画本身也会连续触发 scroll 事件——不管是这个动画途中，还是
+    // 乐观消息被服务端确认换成正式 turn_id 后重新顶置那一次，只要这里不设
+    // 防护，就会在动画/服务端确认的过程中把 followBottom 悄悄改回 true，
+    // 下一次 turns 变化（哪怕只是新增一个"参考了历史经验"）就会被下面那个
+    // "贴底跟随" effect 拉走，观感上就是"顶到顶部又弹回去"。isBusy 期间只信
+    // 顶置自己的判断，不接受这里的被动几何推断。
+    if (isBusy) return
     const element = scrollRef.current
     if (!element) return
     followBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120

@@ -773,3 +773,117 @@ describe("开发者模式消息块", () => {
     expect(detailsWithSummary(html, "提问 · 等待回答")?.open).toBe(true)
   })
 })
+
+describe("开发者模式新发言顶置", () => {
+  function defineScrollGeometry(
+    element: HTMLElement,
+    initial: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  ) {
+    let scrollTop = initial.scrollTop
+    let scrollHeight = initial.scrollHeight
+    Object.defineProperty(element, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value
+      },
+    })
+    Object.defineProperty(element, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    })
+    Object.defineProperty(element, "clientHeight", {
+      configurable: true,
+      value: initial.clientHeight,
+    })
+    return { setScrollHeight: (value: number) => { scrollHeight = value } }
+  }
+
+  it("顶置期间 onScroll 的几何判定不会把 followBottom 悄悄改回 true", () => {
+    const scrollIntoViewSpy = vi.fn()
+    const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy
+
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    try {
+      const optimisticUserTurn = turn({
+        turn_id: "local-user-1",
+        role: "user",
+        status: "streaming",
+        blocks: [{ type: "text", content: "解释一下 electron 怎么和后端通信的" }],
+      })
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-pin",
+            turns: [optimisticUserTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      const scrollElement = container.querySelector(".overflow-y-auto") as HTMLDivElement | null
+      expect(scrollElement).not.toBeNull()
+      if (!scrollElement) return
+
+      // 发消息那一刻内容还很短——"贴在顶部"和"贴在底部"在几何上几乎重合，
+      // scrollHeight - scrollTop - clientHeight 天然小于 120。
+      const geometry = defineScrollGeometry(scrollElement, {
+        scrollTop: 0,
+        scrollHeight: 200,
+        clientHeight: 600,
+      })
+
+      // 模拟 scrollIntoView 平滑滚动动画途中、或者乐观消息被服务端确认后
+      // 重新顶置那一次触发的 scroll 事件——顶置期间这些事件不该改写 followBottom。
+      act(() => {
+        scrollElement.dispatchEvent(new Event("scroll"))
+      })
+
+      // 服务端确认：乐观 turn_id 换成正式 turn_id，回复开始生成，内容变长。
+      const confirmedUserTurn = turn({
+        ...optimisticUserTurn,
+        turn_id: "turn-42",
+        id: "turn-42",
+        status: "completed",
+      })
+      const assistantTurn = turn({
+        turn_id: "assistant-42",
+        id: "assistant-42",
+        sequence: 2,
+        role: "assistant",
+        status: "streaming",
+        blocks: [{ type: "text", content: "Electron 用 Node.js + Chromium……" }],
+      })
+      geometry.setScrollHeight(400)
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-pin",
+            turns: [confirmedUserTurn, assistantTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      // 顶置还在生效（isStreaming 仍为 true），"贴底跟随"不该把视口拉到新的
+      // scrollHeight——否则就是这次要修的"顶到顶部又弹回去"。
+      expect(scrollElement.scrollTop).toBe(0)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+      window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+    }
+  })
+})
