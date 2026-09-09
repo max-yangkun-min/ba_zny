@@ -912,6 +912,91 @@ describe("MessageList 新发言滚动", () => {
     expect(spacer.style.height).toBe("0px")
     expect(scrollContainer.scrollTop).toBeLessThanOrEqual(ANCHORED_SCROLL_TOP)
   })
+
+  it("打字机式显示节流逐帧推进时，spacer 跟着每一帧收缩，不用等到真正换行才更新", () => {
+    // 打字机节流是逐字增量、多数帧都不会让内容真正换行（ResizeObserver 不触发），
+    // 也不会改变 messages 这个 prop 本身（layoutSignature 不变）——只有专门盯着
+    // contentReveal.displayedText 的那一路才会在每一帧都重新收一次 spacer。这里
+    // 让 scrollHeight 直接读容器当前渲染出的文字长度,不手动调用任何 resize
+    // 回调、不重新 render messages,纯粹靠节流本身的每帧推进来验证 spacer 会
+    // 跟着收缩，而不是卡在换行/消息变化那个更粗的粒度上不动。
+    virtualState.indexes = []
+    let frameClock = 0
+    vi.spyOn(performance, "now").mockImplementation(() => frameClock)
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      window.setTimeout(() => {
+        frameClock += 16
+        callback(frameClock)
+      }, 16),
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 800)
+      if (this.dataset.entryId === "local-user-1") {
+        const scrollTop =
+          (document.querySelector("[data-test-scroll-container='true']") as HTMLElement | null)
+            ?.scrollTop ?? 0
+        return rect(1000 - scrollTop, 1100 - scrollTop)
+      }
+      return rect(2000, 2100)
+    })
+
+    // 先给一小段首批内容——命中 hook 的"第一批立即整段显示"分支,把 revealedLen
+    // 推到大于 0；紧接着 render 一版长得多的内容,模拟"服务端又推了一大批"，
+    // 这样才会真正进入按估算速度逐帧追赶的动画循环（而不是每次都命中"首次
+    // 到达直接整段显示"分支，那样测的就不是这次要验证的持续追赶行为了）。
+    const longReply = "回".repeat(400)
+    const view = renderMessageList([
+      ...completeTurns(3),
+      message("user", "local-user-1"),
+      message("assistant", "a1", { content: "第", status: "streaming" }),
+    ])
+    mountedRoots.push(view)
+    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    act(() => {
+      view.render([
+        ...completeTurns(3),
+        message("user", "local-user-1"),
+        message("assistant", "a1", { content: longReply, status: "streaming" }),
+      ])
+    })
+
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
+    // scrollHeight 直接跟着动画时钟（frameClock，每帧固定 +16）线性增长，模拟
+    // "内容持续在长高"——特意不挂到容器实际文字长度上，避免 completeTurns(3)
+    // 这些历史消息的基础长度干扰，只想单纯验证"时间推进、没有别的触发信号时，
+    // spacer 会不会跟着收缩"。封顶在一个远小于 clientHeight 的值，保证一直
+    // 处于"内容还没填满、需要 spacer 撑住顶置"的区间。
+    Object.defineProperty(scrollContainer, "scrollHeight", {
+      configurable: true,
+      get: () => 1200 + Math.min(frameClock, 5000) * 0.3,
+    })
+
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
+    const spacer = view.container.querySelector(
+      "[data-test-scroll-content='true'] > [aria-hidden='true']",
+    ) as HTMLElement
+    const afterPin = Number.parseFloat(spacer.style.height)
+    expect(afterPin).toBeGreaterThan(0)
+
+    // 后面这几百毫秒里没有再 render 新的 messages（layoutSignature 不变），
+    // 也没有手动触发任何 resize 回调——唯一在变的只有打字机节流内部的显示
+    // 进度。spacer 应该跟着持续收缩，不能停在刚建立顶置那一刻的高度不动。
+    const heights: number[] = [afterPin]
+    for (let i = 0; i < 5; i += 1) {
+      act(() => vi.advanceTimersByTime(300))
+      heights.push(Number.parseFloat(spacer.style.height))
+    }
+
+    expect(heights.at(-1)).toBeLessThan(heights[0])
+    for (let i = 1; i < heights.length; i += 1) {
+      expect(heights[i]).toBeLessThanOrEqual(heights[i - 1])
+    }
+  })
 })
 
 describe("MessageList resident-to-virtual anchor", () => {

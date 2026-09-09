@@ -1198,6 +1198,19 @@ export function MessageList({
     }
   }, [layoutSignature])
 
+  // 打字机式显示节流按帧推进正文/推理，是逐字增量、不改变换行前的行高——上面
+  // 那个 ResizeObserver 只在真正换行/展开时才触发（layoutSignature 同理，故意
+  // 不跟着逐字增量变，避免每个 delta 都重测整段虚拟列表）。这导致 spacer 只有
+  // 在内容真正长出新的一行时才收缩一次，追不上节流本身"每帧一点点"的视觉增长
+  // 节奏，顶置的发言看起来会随着下面内容变高而慢慢往上漂。这里单独接一路，只
+  // 在顶置生效期间跟着节流的每一帧重新收一次 spacer，不去碰 layoutSignature，
+  // 不影响虚拟列表的测量频率。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scheduleNewTurnSpacerUpdate 是 Effect Event。
+  useEffect(() => {
+    if (!newTurnPinActiveRef.current) return
+    scheduleNewTurnSpacerUpdate()
+  }, [contentReveal.displayedText, reasoningReveal.displayedText])
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: scrollToSessionStart 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
     if (!scrollToStartKey || !hasMessages) return
