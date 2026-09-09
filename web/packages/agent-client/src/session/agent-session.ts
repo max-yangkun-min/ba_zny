@@ -193,6 +193,7 @@ interface UiMetaLike {
   resourceHTML?: string
   resourceUri?: string
   resourceURI?: string
+  archived?: boolean
 }
 
 function isUiMetaLike(value: unknown): value is UiMetaLike {
@@ -1260,7 +1261,8 @@ export class AgentSession {
         const ui = block.content
         if (ui.target !== "preview") continue
         const previewType = ui.resourceHTML ? ("resource-html" as const) : ("resource-uri" as const)
-        const previewContent = ui.resourceHTML ?? ui.resourceUri ?? ui.resourceURI
+        const previewContent = ui.resourceHTML ?? (ui.archived ? undefined : ui.resourceUri ?? ui.resourceURI)
+        if (!previewContent) continue
         if (!previewContent) continue
         const key = `${block.tool_call_id}:${previewType}`
         if (this.deliveredToolPreviews.get(key) === previewContent) continue

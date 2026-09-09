@@ -780,6 +780,42 @@ describe("双通道等价性", () => {
     expect(historical.blocks).toEqual(streamed.turn.blocks)
   })
 
+  it("历史 tool_ui 标记为 archived，避免刷新重新读取 resourceUri", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const [historical] = projectHistory([
+      {
+        id: "assistant-ui",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call-ui", function: { name: "MCP", arguments: "{}" } }],
+        },
+      },
+      {
+        id: "ui-history",
+        kind: "tool_ui",
+        loop_name: "root",
+        data: {
+          tool_call_id: "call-ui",
+          ui: {
+            resourceHTML: "<main>archived</main>",
+            resourceUri: "ui://server/card",
+            target: "inline",
+            height: 240,
+          },
+        },
+      },
+    ])
+
+    expect(historical.blocks.find((block) => block.type === "tool_ui")?.content).toMatchObject({
+      archived: true,
+      resourceHTML: "<main>archived</main>",
+      resourceUri: "ui://server/card",
+    })
+  })
+
   it("response done 清除已被响应修正移除的流式文本", () => {
     const updates = new ClientProjectionBuilder().processBatch([
       { type: "loop:turn", payload: { loop_name: "root", turn_id: "patched-turn" } },

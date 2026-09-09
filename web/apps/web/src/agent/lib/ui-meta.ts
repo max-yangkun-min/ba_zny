@@ -2,6 +2,8 @@ export interface UiMeta {
   resourceUri?: string
   resourceURI?: string
   resourceHTML?: string
+  /** Historical projection: never resolve resourceUri again. */
+  archived?: boolean
   target: "inline" | "preview"
   height: number
   title?: string
@@ -50,6 +52,9 @@ export function isUiMeta(value: unknown): value is UiMeta {
     return false
   }
   if (!isPositiveNumber(raw.height)) {
+    return false
+  }
+  if (raw.archived === true && !isNonEmptyString(raw.resourceHTML)) {
     return false
   }
   if (

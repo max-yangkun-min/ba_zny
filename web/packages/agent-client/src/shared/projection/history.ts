@@ -258,7 +258,12 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       const owner = kind === "tool_bridge"
         ? (toolCallId ? toolOwners.get(toolCallId) : undefined)
         : toolOwners.get(toolCallId) ?? findLatestAssistant(turns, loopId)
-      const content = kind === "tool_ui" ? data.ui : data.bridge
+      const rawContent = kind === "tool_ui" ? data.ui : data.bridge
+      // History is a pure replay: archived HTML may be rendered again, but a
+      // resource URI must never trigger a fresh MCP/resource fetch on refresh.
+      const content = kind === "tool_ui" && isRecord(rawContent)
+        ? { ...rawContent, archived: true }
+        : rawContent
       if (owner && content !== undefined) {
         owner.blocks.push({
           type: kind,
