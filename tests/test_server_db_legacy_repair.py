@@ -393,3 +393,44 @@ def test_sessions_repairs_missing_runtime_version_columns(tmp_path: Path) -> Non
         ).fetchone()
     assert row == ("ba-1", "sandbox-1")
     _reset_db_cache()
+
+
+def test_ops_batch_repairs_missing_analysis_range_columns(tmp_path: Path) -> None:
+    _reset_db_cache()
+    db_path = tmp_path / "old-ops.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE ops_batch (id TEXT PRIMARY KEY, trigger_type TEXT NOT NULL,"
+        " started_at TEXT NOT NULL, finished_at TEXT,"
+        " session_count INTEGER NOT NULL DEFAULT 0,"
+        " status TEXT NOT NULL DEFAULT 'running', error TEXT, ba_version TEXT,"
+        " sandbox_version TEXT, owner TEXT NOT NULL, heartbeat_at TEXT NOT NULL,"
+        " lease_expires_at TEXT NOT NULL, lease_key TEXT UNIQUE, result_yaml TEXT,"
+        " parse_error TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO ops_batch "
+        "(id, trigger_type, started_at, status, owner, heartbeat_at, lease_expires_at) "
+        "VALUES ('batch-1', 'manual', 't0', 'completed', 'owner-1', 't0', 't1')"
+    )
+    conn.commit()
+    conn.close()
+
+    from blade_agent.host.operations_analytics.store import OperationsAnalyticsStore
+
+    store = OperationsAnalyticsStore(db_path)
+    batch = store.get_batch("batch-1")
+    assert batch is not None
+    assert batch.analysis_start is None
+    assert batch.analysis_end is None
+
+    # Re-run startup repair instead of relying on the in-process ready cache.
+    _reset_db_cache()
+    store = OperationsAnalyticsStore(db_path)
+    assert store.get_batch("batch-1") is not None
+    with sqlite3.connect(str(db_path)) as raw:
+        columns = {
+            row[1] for row in raw.execute("PRAGMA table_info(ops_batch)").fetchall()
+        }
+    assert {"analysis_start", "analysis_end"} <= columns
+    _reset_db_cache()
