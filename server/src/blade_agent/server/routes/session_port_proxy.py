@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from html import escape
 import logging
 import os
 import ssl
@@ -32,6 +33,7 @@ from blade_agent.server.deps import (
     get_publish_service,
     get_sandbox_port_pool,
     get_session_runtime_index,
+    get_user_db,
 )
 from blade_agent.server.routes.sessions_helpers import _get_owned_session
 from blade_agent.server.session_route_proxy import HOP_BY_HOP_HEADERS, _forward_headers, _response_headers
@@ -235,6 +237,55 @@ def _is_app_subdomain_request(request: Request) -> bool:
     return is_app_host(host_from_header(request.headers.get("host", "")))
 
 
+_PREVIEW_TIP_SCRIPT = """<script data-blade-preview-tip="1">
+(function () {
+  var key = "blade-preview-tip-dismissed:" + location.origin + location.pathname;
+  var cooldown = 30 * 60 * 1000;
+  try { var dismissed = Number(sessionStorage.getItem(key)); if (dismissed && Date.now() - dismissed < cooldown) return; } catch (e) {}
+  var tip = document.createElement("div");
+  tip.setAttribute("data-blade-preview-tip", "1");
+  tip.style.cssText = 'position:fixed;z-index:2147483647;left:50%;bottom:24px;transform:translateX(-50%);max-width:min(680px,calc(100vw - 32px));box-sizing:border-box;padding:14px 18px;border-radius:10px;background:#202124;color:#fff;box-shadow:0 4px 18px rgba(0,0,0,.24);font:14px/1.6 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:flex;align-items:center;gap:16px;';
+  var message = document.createElement("span");
+  message.textContent = "当前页面是软件工厂预览环境，预览服务长时间无人使用会关闭。需要在会话中重新启动。如果需要持久化请发布正式地址。";
+  message.style.cssText = "flex:1";
+  var button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "我知道了";
+  button.style.cssText = "flex:none;border:0;border-radius:6px;padding:6px 10px;background:#fff;color:#202124;cursor:pointer;font:inherit;white-space:nowrap";
+  tip.appendChild(message);
+  tip.appendChild(button);
+  document.body.appendChild(tip);
+  var close = function () { try { sessionStorage.setItem(key, String(Date.now())); } catch (e) {} tip.remove(); };
+  button.addEventListener("click", close);
+  window.setTimeout(close, 10000);
+}());
+</script>"""
+
+
+def _looks_like_html(content: bytes) -> bool:
+    sample = content[:4096].lstrip(b"\xef\xbb\xbf \t\r\n")
+    try:
+        text = sample.decode("utf-8").lower()
+    except UnicodeDecodeError:
+        return False
+    return text.startswith(("<!doctype html", "<html", "<head", "<body"))
+
+
+def _inject_preview_tip(content: bytes) -> bytes | None:
+    if not _looks_like_html(content):
+        return None
+    lower = content.lower()
+    if b'data-blade-preview-tip="1"' in lower:
+        return content
+    marker = _PREVIEW_TIP_SCRIPT.encode()
+    position = lower.rfind(b"</body>")
+    if position < 0:
+        position = lower.rfind(b"</html>")
+    if position < 0:
+        position = len(content)
+    return content[:position] + marker + content[position:]
+
+
 def _login_challenge(request: Request, next_url: str) -> Response:
     """浏览器未授权:给一个「需要授权」提示页 + 一个「授权」按钮。
     用户点按钮后去当前 host 自己的 /api/auth/login 完成登录或 SSO 授权。
@@ -304,6 +355,42 @@ def _friendly_error(
     return HTMLResponse(html, status_code=status_code)
 
 
+def _preview_access_denied(request: Request, session_id: str) -> Response:
+    session = get_engine().get_session(session_id)
+    app_name = escape(str(getattr(session, "intent", "当前应用") or "当前应用"))
+    owner_id = str(getattr(session, "user_id", "") or "")
+    owner = get_user_db().get_by_id(owner_id) if owner_id else None
+    owner_name = escape(
+        str(
+            getattr(owner, "display_name", None)
+            or getattr(owner, "username", None)
+            or "用户"
+        )
+    )
+    next_url = _external_url(request, request.path_params.get("path", ""))
+    login_url = f"{_SDK_LOGIN_PATH}?next={quote(next_url, safe='')}&{_PLATFORM_LOGIN_MARKER}"
+    logout_url = f"/api/auth/logout?next={quote(login_url, safe='')}"
+    html = (
+        '<!doctype html><html lang="zh"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>{app_name}测试环境</title></head>"
+        '<body style="font-family:system-ui,-apple-system,sans-serif;color:#1f2937;'
+        "display:flex;min-height:100vh;align-items:center;justify-content:center;"
+        'margin:0;background:#f9fafb"><div style="text-align:center;max-width:28rem;padding:2rem">'
+        f'<h1 style="font-size:1.25rem;margin:0 0 .75rem">该页面是{owner_name}的测试环境</h1>'
+        '<p style="color:#6b7280;line-height:1.7;margin:0 0 1.5rem">当前用户帐户无权限查看。</p>'
+        f'<a id="switch-user" href="{logout_url}" style="display:inline-block;padding:.6rem 1.6rem;'
+        'background:#2563eb;color:#fff;text-decoration:none;border-radius:.5rem;font-size:.95rem">'
+        "切换用户</a>"
+        '<script>(function(){var link=document.getElementById("switch-user");'
+        'if(!link)return;link.addEventListener("click",function(){'
+        'document.cookie.split(";").forEach(function(item){'
+        'var name=item.split("=")[0].trim();if(name)document.cookie=name+"=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";'
+        '});});}());</script></div></body></html>'
+    )
+    return HTMLResponse(html, status_code=403)
+
+
 @dataclass(frozen=True)
 class _AppVisitor:
     """代理路由的鉴权结果。
@@ -365,10 +452,15 @@ def _request_headers(
     *,
     preserve_public_host: bool = False,
     strip_authorization: bool = False,
+    bypass_cache: bool = False,
 ) -> dict[str, str]:
     headers = _forward_headers(request.headers)
     if strip_authorization:
         _drop_authorization(headers)
+    if bypass_cache:
+        headers.pop("if-none-match", None)
+        headers.pop("if-modified-since", None)
+        headers["accept-encoding"] = "identity"
     if "cookie" in headers:
         headers["cookie"] = _strip_auth_cookie(headers["cookie"])
         if not headers["cookie"]:
@@ -461,6 +553,7 @@ async def _forward_http(
     scheme: str = "http",
     preserve_public_host: bool = False,
     strip_authorization: bool = False,
+    inject_preview_tip: bool = False,
 ) -> Response:
     """把请求流式反代到本机 ``port``。上游端口的归属/存在性由调用方先校验。"""
     target = _target_url(port, path, request.url.query, scheme=scheme)
@@ -473,6 +566,7 @@ async def _forward_http(
                 request,
                 preserve_public_host=preserve_public_host,
                 strip_authorization=strip_authorization,
+                bypass_cache=inject_preview_tip and request.method == "GET",
             ),
             content=content,
         )
@@ -491,6 +585,23 @@ async def _forward_http(
             "应用暂时无法访问",
             "可能是服务未启动或异常退出。请让智能体进行排查或重启后再访问。",
         )
+    if inject_preview_tip and request.method == "GET" and resp.status_code == 200:
+        body = await resp.aread()
+        modified = _inject_preview_tip(body)
+        if modified is not None:
+            headers = _response_headers_for_app_proxy(resp.headers)
+            for key in ("content-length", "content-encoding", "etag", "last-modified"):
+                headers.pop(key, None)
+            headers["content-type"] = "text/html; charset=utf-8"
+            headers["cache-control"] = "no-store"
+            response = Response(modified, status_code=resp.status_code, headers=headers)
+            _append_app_set_cookie_headers(response, resp.headers)
+            await resp.aclose()
+            return response
+        response = Response(body, status_code=resp.status_code, headers=_response_headers_for_app_proxy(resp.headers))
+        _append_app_set_cookie_headers(response, resp.headers)
+        await resp.aclose()
+        return response
     response = StreamingResponse(
         resp.aiter_raw(),
         status_code=resp.status_code,
@@ -508,9 +619,18 @@ async def _proxy_sandbox(
     if challenge is not None:
         return challenge
     assert visitor is not None  # gate 放行时一定有身份
-    _require_owned_sandbox_port(session_id, port, visitor.auth)
+    try:
+        _require_owned_sandbox_port(session_id, port, visitor.auth)
+    except HTTPException as exc:
+        if exc.status_code == 403 and _wants_html(request):
+            return _preview_access_denied(request, session_id)
+        raise
     return await _forward_http(
-        request, port, path, strip_authorization=visitor.platform_bearer
+        request,
+        port,
+        path,
+        strip_authorization=visitor.platform_bearer,
+        inject_preview_tip=True,
     )
 
 
