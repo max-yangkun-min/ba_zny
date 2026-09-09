@@ -459,16 +459,17 @@ def _upload_ping_skill(
     headers: dict[str, str],
     *,
     body: str = "pong",
+    name: str = "local/ping",
 ):
     return client.post(
         f"/api/sessions/{session_id}/skills:upload",
         headers=headers,
         json={
-            "name": "local/ping",
+            "name": name,
             "files": [
                 {
                     "path": "SKILL.md",
-                    "content": f"---\nname: local/ping\ndescription: 回复 pong\n---\n{body}\n",
+                    "content": f"---\nname: {name}\ndescription: 回复 pong\n---\n{body}\n",
                 }
             ],
         },
@@ -506,6 +507,37 @@ def test_upload_skill_syncs_to_daemon_session(
     ]
     listed = client.get(f"/api/sessions/{session_id}/skills", headers=headers)
     assert "local/ping" in [item["skill_id"] for item in listed.json()]
+
+
+def test_upload_skill_in_plugin_namespace_does_not_sync_to_daemon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session upload cannot bypass the plugin namespace daemon exclusion."""
+    from blade_agent.server.routes import skills as skills_routes
+
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    session_id = engine.create_session("daemon upload", user_id=user_id)
+    engine.resources.plugin_skill_names = lambda _sid: {"demo"}
+    synced = False
+
+    async def _fake_sync(*_args):
+        nonlocal synced
+        synced = True
+
+    monkeypatch.setattr(
+        skills_routes, "get_session_runtime_index", lambda: _DaemonRuntimeIndex()
+    )
+    monkeypatch.setattr(skills_routes, "session_runtime", _fake_session_runtime)
+    monkeypatch.setattr(skills_routes, "sync_daemon_session_skill", _fake_sync)
+
+    response = _upload_ping_skill(
+        client, session_id, _auth(user_id, username), name="demo/greet"
+    )
+
+    assert response.status_code == 200
+    assert not synced
 
 
 def test_upload_skill_reports_daemon_sync_failure(

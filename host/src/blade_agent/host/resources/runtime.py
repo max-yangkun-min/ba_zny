@@ -39,6 +39,7 @@ from .workflow import (
     parse_workflow_log_line,
     read_flow_inputs,
 )
+from .plugin_mcp_runtime import PluginMCPUnsupportedRuntimeError, PLUGIN_MCP_UNSUPPORTED_RUNTIME
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,7 @@ class ResourceRuntime:
         )
 
     def set_on_change(self, cb: Callable[[str, str, str, str], Awaitable[None]] | None) -> None:
-        """组合层追加变更回调(如 Server 把插件投影同步到 daemon 会话的技能树)。"""
+        """追加非插件资源变更回调(例如工作流/Hook 的运行时投影同步)。"""
         self._on_change = cb
 
     # ------------------------------------------------------------ 存储
@@ -146,6 +147,14 @@ class ResourceRuntime:
         if self._plugin_selection is None:
             raise RuntimeError("会话插件存储未配置")
         return self._plugin_selection(session_id)
+
+    def plugin_skill_names(self, session_id: str) -> set[str]:
+        """Return trusted plugin projection namespaces for a session.
+
+        Ownership comes from the server-only publication inventory, never from
+        files under the sandbox-visible ``skills`` tree.
+        """
+        return self.store_for(session_id).plugin_skill_names()
 
     async def _plugin_store_io(self, session_id: str, fn, /, *args):
         if self._plugin_mutation is None:
@@ -348,7 +357,8 @@ class ResourceRuntime:
                             failure = await self._record_plugin_error(session_id, name, failure)
                 return {
                     "name": name, "active": name in self.selected_plugins(session_id),
-                    "status": "error" if failure is not None else "valid", "reason": failure,
+                    "status": (PLUGIN_MCP_UNSUPPORTED_RUNTIME if failure == PLUGIN_MCP_UNSUPPORTED_RUNTIME
+                               else "error" if failure is not None else "valid"), "reason": failure,
                 }
             # A deselection is database-only: it must not resurrect a cold
             # worker's local HOME or query BH. The picker refresh supplies
@@ -362,13 +372,15 @@ class ResourceRuntime:
         # Readiness reporting must survive an unwritable/full status volume.
         # A missing session still propagates: deletion must never be undone.
         with contextlib.suppress(OSError, SessionSkillMutationLockError):
-            await self._plugin_store_io(session_id, self.store_for(session_id).set_plugin_status,
-                                        name, "error", reason)
+            status = PLUGIN_MCP_UNSUPPORTED_RUNTIME if reason == PLUGIN_MCP_UNSUPPORTED_RUNTIME else "error"
+            await self._plugin_store_io(
+                session_id, self.store_for(session_id).set_plugin_status,
+                name, status, reason
+            )
         return reason
 
     async def _prepare_plugin(self, session_id: str, item: InstalledItem, registry_token_for: Callable[[], Awaitable[str | None]] | None = None) -> str | None:
         store = self.store_for(session_id)
-        st = self.sync.state(session_id)
         if session_id in self._closing_sessions:
             raise asyncio.CancelledError
         limit_reason = "此会话的插件准备数量已达上限，请新建会话使用其他插件"
@@ -423,17 +435,16 @@ class ResourceRuntime:
             )
             if self._invalidate_skills is not None:
                 self._invalidate_skills(store.skill_root())
-            # Existing skills are also synchronized to a recovered daemon. No
-            # filesystem or daemon mutation is performed on deselection.
-            await self.sync._notify(session_id, "plugins", item.name, "activated", st)
-            if ("plugins", item.name) in st.dirty_notify:
-                raise OSError("插件资源同步尚未完成")
             if self._prepare_mcp is not None:
                 # MCP readiness is durable per-server state. A failed server
                 # remains visible and retryable without reversing DB selection
                 # or invalidating the plugin's independent Skills.
                 await self._prepare_mcp(session_id, item.name, store.dir("plugins", item.name))
             await self._plugin_store_io(session_id, store.set_plugin_status, item.name, "valid")
+        except PluginMCPUnsupportedRuntimeError:
+            return await self._record_plugin_error(
+                session_id, item.name, PLUGIN_MCP_UNSUPPORTED_RUNTIME
+            )
         except (HubError, PackageError, OSError, ValueError, SessionSkillMutationLockError):
             # Package errors may contain untrusted URLs or runtime details.
             # Keep user intent and return a stable, non-secret failure message.

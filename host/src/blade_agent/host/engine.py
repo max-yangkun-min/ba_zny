@@ -436,6 +436,7 @@ class Engine(
             workspace_context_resolver=self._workspace_context_for_session,
             workspace_runtime_rebinder=self.rebind_session_workspace,
             session_skill_root_resolver=self._session_manager.sandbox_skill_root,
+            plugin_skill_names_resolver=self._resources.plugin_skill_names,
             session_skill_display_root_resolver=self._session_skill_display_root,
             user_profile_provider=self._user_profile_provider,
             user_profile_subject_resolver=self._resolve_user_profile_subject,

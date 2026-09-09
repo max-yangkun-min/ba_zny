@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from blade_agent.core.protocols.execution import ExecuteResult
-from blade_agent.host.resources.plugin_mcp_runtime import PluginMCPRuntime
+from blade_agent.host.resources.plugin_mcp_runtime import (
+    PLUGIN_MCP_UNSUPPORTED_RUNTIME,
+    PluginMCPRuntime,
+    PluginMCPUnsupportedRuntimeError,
+)
 
 
 class Runtime:
@@ -60,6 +64,26 @@ def service(tmp_path, runtime):
     )
 
 
+def daemon_service(tmp_path):
+    from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
+
+    rpc_calls = []
+
+    class Registry:
+        async def send_request(self, *args, **kwargs):
+            rpc_calls.append((args, kwargs))
+            return {"ok": True}
+
+    provider = DaemonSandboxProvider(
+        Registry(), "daemon", "/daemon/workspace/session", "session", "/home/user"
+    )
+    runtime = SimpleNamespace(
+        sandbox=SimpleNamespace(provider=provider),
+        commands=[],
+    )
+    return service(tmp_path, runtime), runtime, rpc_calls
+
+
 def package(tmp_path, servers):
     path = tmp_path / "package"
     path.mkdir(exist_ok=True)
@@ -75,6 +99,47 @@ TOOLS = [{
     "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True},
     "meta": {"ui": {"resourceUri": "ui://customer", "visibility": ["app"]}},
 }]
+
+
+@pytest.mark.asyncio
+async def test_daemon_runtime_is_rejected_without_rpc_or_descriptor_exposure(tmp_path):
+    prepared, runtime, rpc_calls = daemon_service(tmp_path)
+    state_dir = tmp_path / "private" / "session"
+    state_dir.mkdir(parents=True)
+    (state_dir / "mcp-old.json").write_text(json.dumps({
+        "alias": "mcp-old",
+        "plugin": "plugin",
+        "server": "crm",
+        "command": "/daemon/workspace/session/mcp/mcp-old.py",
+    }))
+    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
+
+    with pytest.raises(
+        PluginMCPUnsupportedRuntimeError,
+        match=PLUGIN_MCP_UNSUPPORTED_RUNTIME,
+    ):
+        await prepared.prepare_plugin("session", "plugin", source)
+    with pytest.raises(
+        PluginMCPUnsupportedRuntimeError,
+        match=PLUGIN_MCP_UNSUPPORTED_RUNTIME,
+    ):
+        prepared.snapshot("session")
+    for operation in (
+        lambda: prepared.source_for_command("session", "anything", "tool"),
+        lambda: prepared.read_resource("session", "mcp-old", "ui://customer"),
+        lambda: prepared.call_tool("session", "mcp-old", "tool", {}),
+    ):
+        with pytest.raises(
+            PluginMCPUnsupportedRuntimeError,
+            match=PLUGIN_MCP_UNSUPPORTED_RUNTIME,
+        ):
+            result = operation()
+            if hasattr(result, "__await__"):
+                await result
+
+    assert runtime.commands == []
+    assert rpc_calls == []
+    # The persisted daemon workspace path was never returned to the caller.
 
 
 @pytest.mark.asyncio
@@ -205,8 +270,8 @@ def test_forget_session_releases_only_its_plugin_locks(tmp_path):
     assert set(prepared._locks) == {("active", "one")}
 
 
-@pytest.mark.asyncio
-async def test_daemon_package_publish_is_complete_and_preserves_user_files(tmp_path, monkeypatch):
+'''REMOVED daemon plugin publish tests; plugin MCP is sandbox-only.'''
+'''
     import base64
     import shlex
     import shutil
@@ -365,6 +430,8 @@ def test_daemon_plugin_reader_rejects_a_replaced_package_ancestor(tmp_path):
         assets._read_regular_file_no_follow(package, Path("payload"), 1024)
 
 
+'''
+
 @pytest.mark.asyncio
 async def test_runtime_protocol_errors_keep_redacted_message_and_app_result(tmp_path):
     error = {"isError": True, "content": [{"type": "text", "text": "MCP 认证失败，请检查环境变量 CRM_TOKEN"}]}
@@ -379,27 +446,6 @@ async def test_runtime_protocol_errors_keep_redacted_message_and_app_result(tmp_
     assert states[0]["error"] == error["content"][0]["text"]
     states = await prepared.prepare_plugin("session", "plugin", source)
     assert await prepared.call_tool("session", states[0]["alias"], "get_customer", {}) == error
-
-
-@pytest.mark.asyncio
-async def test_daemon_package_failure_does_not_hide_http_server(tmp_path):
-    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0)])
-    prepared = service(tmp_path, runtime)
-
-    async def fail_copy(*args):
-        raise RuntimeError("untrusted-secret-detail")
-
-    prepared.set_prepare_package(fail_copy)
-    source = package(tmp_path, {
-        "local": {"type": "stdio", "command": "crm"},
-        "remote": {"type": "streamable-http", "url": "https://example.com/mcp"},
-    })
-    states = {state["server"]: state for state in await prepared.prepare_plugin("session", "plugin", source)}
-    assert states[None]["status"] == "error"
-    assert states["local"]["status"] == "error"
-    assert states["remote"]["status"] == "ready"
-    assert "untrusted-secret-detail" not in repr(states)
-    assert len(runtime.commands) == 1
 
 
 @pytest.mark.asyncio
@@ -475,26 +521,3 @@ async def test_source_requires_registered_entry_and_receipt_tool_name(tmp_path):
     assert windows.source_for_command("session", prefix + " '--call' 'get_customer' '--stdin'", "get_customer")
     assert windows.source_for_command("session", prefix.replace("O''Brien", "OBrien") + " '--call' 'get_customer'", "get_customer") is None
     assert windows.source_for_command("session", prefix + " '--call' 'get_customer'; 'other'", "get_customer") is None
-
-
-@pytest.mark.asyncio
-async def test_cancelled_package_upload_records_state_and_recovers_without_fake_server(tmp_path):
-    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0)])
-    prepared = service(tmp_path, runtime)
-
-    async def cancel(*args):
-        raise asyncio.CancelledError
-
-    prepared.set_prepare_package(cancel)
-    source = package(tmp_path, {"crm": {"type": "stdio", "command": "crm"}})
-    with pytest.raises(asyncio.CancelledError):
-        await prepared.prepare_plugin("session", "plugin", source)
-    assert all("取消" in state["error"] for state in prepared.snapshot("session"))
-
-    async def available(*args):
-        pass
-
-    prepared.set_prepare_package(available)
-    states = await prepared.prepare_plugin("session", "plugin", source)
-    assert len(states) == 1 and states[0]["server"] == "crm"
-    assert states[0]["status"] == "ready"

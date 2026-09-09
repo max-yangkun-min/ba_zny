@@ -87,6 +87,8 @@ from .chat_history import (
     normalize_runtime_entry_in_place,
     with_persisted_tool_display_names,
 )
+
+
 from .chat_hooks import (
     CompressLlmRequestHook,
     ForcedCompactionContextRehydrator,
@@ -131,6 +133,34 @@ from .tool_registry_setup import (
     USER_HIDDEN_TODO_TOOL,
     build_mode_tool_registry as _build_mode_tool_registry,
 )
+
+
+def _is_plugin_projected_skill(
+    meta: Any,
+    session_skill_root: Path,
+    trusted_plugin_names: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """Whether a session Skill belongs to a plugin projection.
+
+    Production callers pass the server-owned plugin inventory.  The marker
+    fallback is retained only for isolated legacy callers that do not have a
+    session inventory (and is never used by the Engine wiring).
+    """
+    if getattr(meta, "source_kind", "host") != "host":
+        return False
+    try:
+        relative = Path(meta.md_path).resolve().relative_to(session_skill_root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if not relative.parts:
+        return False
+    namespace = session_skill_root / relative.parts[0]
+    if trusted_plugin_names is not None:
+        return relative.parts[0] in trusted_plugin_names
+    try:
+        return any(namespace.rglob(".plugin-owner"))
+    except OSError:
+        return False
 
 
 def _resolve_session_solution(
@@ -237,6 +267,7 @@ class ChatOrchestrator:
         workspace_runtime_rebinder: Callable[[str], bool] | None = None,
         session_skill_root_resolver: Callable[[str], Path] | None = None,
         session_skill_display_root_resolver: Callable[[str], str | Path] | None = None,
+        plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
         user_profile_provider: UserProfileProvider | None = None,
         user_profile_subject_resolver: Callable[[str], str | None] | None = None,
         instruction_runtime_resolver: Callable[[str], Any] | None = None,
@@ -258,6 +289,7 @@ class ChatOrchestrator:
         self._workspace_runtime_rebinder = workspace_runtime_rebinder
         self._session_skill_root_resolver = session_skill_root_resolver
         self._session_skill_display_root_resolver = session_skill_display_root_resolver
+        self._plugin_skill_names_resolver = plugin_skill_names_resolver
         self._user_profile_provider = user_profile_provider
         self._user_profile_subject_resolver = user_profile_subject_resolver
         self._instruction_runtime_resolver = instruction_runtime_resolver
@@ -1719,6 +1751,19 @@ class ChatOrchestrator:
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
         workspace_context = self._workspace_context(session_id)
+        if workspace_context.path_namespace == "native":
+            trusted_plugin_names = (
+                self._plugin_skill_names_resolver(session_id)
+                if self._plugin_skill_names_resolver is not None
+                else None
+            )
+            session_skills = [
+                meta
+                for meta in session_skills
+                if not _is_plugin_projected_skill(
+                    meta, session_skill_root, trusted_plugin_names
+                )
+            ]
         cwd_display = with_home_alias(workspace_context.tool_cwd)
         # 仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）；
         # skill 桶的 key 不暴露——LLM 不编写 skill 代码，无需知道。

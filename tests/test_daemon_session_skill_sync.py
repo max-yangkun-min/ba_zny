@@ -12,9 +12,13 @@ from blade_agent.server.routes import _daemon_session_assets
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
-def _engine(tmp_path: Path, user_id: str | None = "u1") -> SimpleNamespace:
+def _engine(
+    tmp_path: Path,
+    user_id: str | None = "u1",
+    plugin_names: set[str] | None = None,
+) -> SimpleNamespace:
     skill_root = tmp_path / "runtime" / "skills"
-    return SimpleNamespace(
+    engine = SimpleNamespace(
         session_manager=SimpleNamespace(
             sandbox_skill_root=lambda _sid: skill_root,
             index=SimpleNamespace(
@@ -22,6 +26,11 @@ def _engine(tmp_path: Path, user_id: str | None = "u1") -> SimpleNamespace:
             ),
         )
     )
+    if plugin_names is not None:
+        engine.resources = SimpleNamespace(
+            plugin_skill_names=lambda _sid: set(plugin_names)
+        )
+    return engine
 
 
 def _patch_runtime_index(monkeypatch: pytest.MonkeyPatch, binding) -> None:
@@ -83,6 +92,44 @@ async def test_daemon_session_syncs_to_correct_path(
         _engine(tmp_path), "s1"
     )
     assert targets == ["/home/a/.blade/runtime/s1/skills"]
+
+
+@pytest.mark.asyncio
+async def test_daemon_sync_excludes_plugin_namespace_without_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binding = SimpleNamespace(runtime_type="daemon", daemon_id="dmi_1")
+    _patch_runtime_index(monkeypatch, binding)
+    monkeypatch.setattr(
+        _daemon_session_assets,
+        "_daemon_runtime",
+        lambda _uid, _did: ProjectRuntime(
+            runtime_type="daemon", home_path="/home/a", daemon_id="dmi_1"
+        ),
+    )
+    skill_root = tmp_path / "runtime" / "skills"
+    plugin_skill = skill_root / "demo" / "greet" / "SKILL.md"
+    plugin_skill.parent.mkdir(parents=True)
+    plugin_skill.write_text("plugin", encoding="utf-8")
+    # The marker is sandbox-visible and may be deleted; the host inventory is
+    # still authoritative for daemon exclusion.
+    seen: list[set[str]] = []
+
+    async def fake_request(_runtime, method, _params, **_kwargs):
+        assert method == "path_info"
+        return {"exists": False}
+
+    monkeypatch.setattr(_daemon_session_assets, "daemon_request", fake_request)
+
+    async def fake_sync(_runtime, _source, _target, **kwargs):
+        seen.append(set(kwargs["excluded_top_levels"]))
+
+    monkeypatch.setattr(_daemon_session_assets, "_sync_directory", fake_sync)
+    await _daemon_session_assets.sync_session_skills_to_daemon(
+        _engine(tmp_path, plugin_names={"demo"}), "s1"
+    )
+
+    assert seen == [{"demo"}]
 
 
 @pytest.mark.asyncio

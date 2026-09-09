@@ -8,15 +8,27 @@ import json
 import re
 import shlex
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from blade_agent.core.protocols.execution import ExecuteResult
 
 from .._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
+from ..sandbox.daemon_provider import DaemonSandboxProvider
 from .plugin_mcp import PluginMCPConfig, PluginMCPServer, load_plugin_mcp
 from .plugin_mcp_command import build_mcp_script
+
+PLUGIN_MCP_UNSUPPORTED_RUNTIME = "plugin_mcp_unsupported_runtime"
+
+
+class PluginMCPUnsupportedRuntimeError(ValueError):
+    """The session runtime is not an allowed plugin MCP execution backend."""
+
+    code = PLUGIN_MCP_UNSUPPORTED_RUNTIME
+
+    def __init__(self) -> None:
+        super().__init__(self.code)
 
 
 def runtime_path(root: str, *parts: str) -> str:
@@ -54,27 +66,43 @@ class PluginMCPRuntime:
         runtime_root: Callable[[str], str],
         state_dir: Callable[[str], Path],
         mutation: Callable[[str, Callable[[], Any]], Any] | None = None,
-        prepare_package: Callable[[str, str, Path], Awaitable[None]] | None = None,
     ) -> None:
         self._runtime_for = runtime_for
         self._runtime_root = runtime_root
         self._state_dir = state_dir
         self._mutation = mutation or (lambda session_id, operation: operation())
-        self._prepare_package = prepare_package
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+    def _sandbox_runtime(self, session_id: str) -> Any:
+        """Return the runtime allowed to execute plugin MCP.
+
+        Plugin MCP is deliberately stricter than the general session runtime:
+        a daemon-backed runtime must not even be used to read a persisted
+        descriptor.  Checking the provider before touching state also prevents
+        daemon workspace paths from escaping through historical cards or
+        prompt/discovery callers.
+        """
+        runtime = self._runtime_for(session_id)
+        if runtime is None:
+            raise ValueError("会话执行环境不可用")
+        if isinstance(runtime, DaemonSandboxProvider):
+            raise PluginMCPUnsupportedRuntimeError()
+        sandbox = getattr(runtime, "sandbox", None)
+        provider = getattr(sandbox, "provider", None)
+        if provider is None:
+            provider = getattr(runtime, "provider", None)
+        if isinstance(provider, DaemonSandboxProvider):
+            raise PluginMCPUnsupportedRuntimeError()
+        return runtime
 
     @staticmethod
     def alias(session_id: str, plugin: str, server: str | None) -> str:
         key = json.dumps([session_id, plugin, server], ensure_ascii=False).encode()
         return "mcp-" + hashlib.sha256(key).hexdigest()[:24]
 
-    def set_prepare_package(
-        self, callback: Callable[[str, str, Path], Awaitable[None]]
-    ) -> None:
-        self._prepare_package = callback
-
     def snapshot(self, session_id: str) -> list[dict[str, Any]]:
         """Restore discovery data without connecting, executing or changing selection."""
+        self._sandbox_runtime(session_id)
         states = []
         for path in sorted(self._state_dir(session_id).glob("mcp-*.json")):
             try:
@@ -120,9 +148,7 @@ class PluginMCPRuntime:
         return runtime_command(root, [runtime_python(root), path, *arguments])
 
     async def _materialize(self, session_id: str, state: dict[str, Any]) -> None:
-        runtime = self._runtime_for(session_id)
-        if runtime is None:
-            raise ValueError("会话执行环境不可用")
+        runtime = self._sandbox_runtime(session_id)
         root = self._runtime_root(session_id)
         script_path = runtime_path(root, "mcp", state["alias"] + ".py")
         descriptor = PluginMCPServer(state["server"], state["config"], state["auth"])
@@ -166,18 +192,16 @@ class PluginMCPRuntime:
     async def prepare_plugin(self, session_id: str, plugin: str, package: Path) -> list[dict[str, Any]]:
         config = PluginMCPConfig()
         try:
+            # Fail before parsing, persisting, or invoking the optional daemon
+            # package callback.  The callback belongs to daemon asset sync and
+            # is intentionally outside the plugin MCP execution boundary.
+            self._sandbox_runtime(session_id)
             async with self._locks.setdefault((session_id, plugin), asyncio.Lock()):
                 config = await asyncio.to_thread(load_plugin_mcp, package)
-                preparation_error = None
-                if self._prepare_package is not None and any(server.config["type"] == "stdio" for server in config.servers.values()):
-                    try:
-                        await self._prepare_package(session_id, plugin, package)
-                    except Exception:
-                        preparation_error = "MCP 本地运行文件暂不可用，请检查执行环境后重试"
                 previous = {state["server"]: state for state in self.snapshot(session_id) if state["plugin"] == plugin}
                 errors: dict[str | None, str] = dict(config.errors)
-                if config.error or preparation_error:
-                    errors[None] = config.error or preparation_error
+                if config.error:
+                    errors[None] = config.error
                 elif None in previous:
                     previous[None]["error"] = None
                     await self._save(session_id, previous[None])
@@ -200,11 +224,6 @@ class PluginMCPRuntime:
                     state["command"] = self._command(session_id, state)
                     state["status"] = "preparing"
                     await self._save(session_id, state)
-                    if preparation_error and state["config"]["type"] == "stdio":
-                        state["error"] = preparation_error
-                        state["status"] = "error"
-                        await self._save(session_id, state)
-                        continue
                     try:
                         await self._materialize(session_id, state)
                         result = await self.execute(session_id, state["alias"], ["--list", "--json"])
@@ -240,9 +259,7 @@ class PluginMCPRuntime:
         state = self._get(session_id, alias)
         if "config" not in state:
             raise ValueError("MCP server 配置无效")
-        runtime = self._runtime_for(session_id)
-        if runtime is None:
-            raise ValueError("会话执行环境不可用")
+        runtime = self._sandbox_runtime(session_id)
         root = self._runtime_root(session_id)
         request_id = uuid.uuid4().hex
         output = runtime_path(root, "mcp", "requests", request_id + ".output")

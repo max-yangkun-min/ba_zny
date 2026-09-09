@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
+from blade_agent.host.orchestrator.chat import _is_plugin_projected_skill
 from blade_agent.host.prompting.builtin.platform import build_agent_identity
 from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 from blade_agent.host.sessions import MODES, ModeId
@@ -134,6 +135,44 @@ def test_build_skills_prompt_exposes_native_mcp_command(tmp_path: Path) -> None:
     assert "mcp2cli --mcp-stdio" in prompt
     assert "/.agents/skills/native/server.py" in prompt
     assert "STATE=" in prompt
+
+
+def test_build_skills_prompt_does_not_expose_mcp_command_for_native_runtime(
+    tmp_path: Path,
+) -> None:
+    skill_dir = tmp_path / ".agents" / "skills" / "native"
+    skill_dir.mkdir(parents=True)
+    md_path = skill_dir / "SKILL.md"
+    md_path.write_text("---\nname: native\ndescription: demo\n---\n", encoding="utf-8")
+    (skill_dir / "mcp.json").write_text(
+        '{"command":"python3","args":["${SKILL_DIR}/server.py"]}',
+        encoding="utf-8",
+    )
+
+    prompt = build_skills_prompt(
+        [
+            SimpleNamespace(
+                skill_id="native",
+                description="Native MCP",
+                md_path=md_path,
+            )
+        ],
+        user_workspace=tmp_path,
+        path_namespace="native",
+    )
+
+    assert '<skill id="native" path=' in prompt
+    assert "tool_command=" not in prompt
+
+
+def test_plugin_projected_skill_is_not_available_to_native_prompt(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "plugin" / "mcp-foo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: mcp-foo\n---\n", encoding="utf-8")
+    (skill_dir / ".plugin-owner").write_text("plugin", encoding="utf-8")
+    meta = SimpleNamespace(md_path=skill_dir / "SKILL.md", source_kind="host")
+
+    assert _is_plugin_projected_skill(meta, tmp_path)
 
 
 def test_build_skills_prompt_keeps_invalid_native_mcp_skill_readable(

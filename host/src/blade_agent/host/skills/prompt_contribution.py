@@ -31,6 +31,7 @@ def build_skills_prompt(
     user_workspace: Path | None = None,
     session_skill_root: Path | None = None,
     session_skill_display_root: str | PurePosixPath | None = None,
+    path_namespace: str = "sandbox",
 ) -> str:
     if not skills:
         return ""
@@ -94,7 +95,8 @@ def build_skills_prompt(
             skill_dir = raw_path.parent
             manifest_path = skill_dir / "mcp.json"
             if (
-                manifest_path.is_file()
+                path_namespace == "sandbox"
+                and manifest_path.is_file()
                 and sandbox_md_path is not None
                 and workspace_root is not None
             ):
@@ -113,9 +115,10 @@ def build_skills_prompt(
                     )
                 else:
                     tool_attr = f' tool_command="{escape(command, quote=True)}"'
-            elif (skill_dir / "tools.py").is_file() or (
-                skill_dir / "tools" / "__init__.py"
-            ).is_file():
+            elif path_namespace == "sandbox" and (
+                (skill_dir / "tools.py").is_file()
+                or (skill_dir / "tools" / "__init__.py").is_file()
+            ):
                 command = shlex.join(
                     [
                         "mcp2cli",
@@ -144,6 +147,7 @@ def _render_catalog_text(context: AssembleContext) -> str:
         user_workspace=user_workspace,
         session_skill_root=context.session_skill_root,
         session_skill_display_root=context.session_skill_display_root,
+        path_namespace=context.workspace.path_namespace,
     )
 
 

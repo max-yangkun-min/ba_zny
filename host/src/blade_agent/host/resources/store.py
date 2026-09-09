@@ -125,6 +125,10 @@ class ResourceStore:
         # themselves end in `.status`, so suffix-derived namespaces collide.
         return self.meta_root / "plugin-status" / f"{_safe_segment(plugin, what='插件名')}.json"
 
+    def _plugin_ownership_path(self, plugin: str) -> Path:
+        """Host-only ownership ledger for a projected plugin namespace."""
+        return self.meta_root / "plugin-ownership" / f"{_safe_segment(plugin, what='插件名')}.json"
+
     # ------------------------------------------------------------ 查询
 
     @staticmethod
@@ -308,6 +312,18 @@ class ResourceStore:
 
     def _write_plugin_record(self, record: dict) -> None:
         self._write_json_atomically(self._meta_path("plugins", record["name"]), record)
+
+    def _write_plugin_ownership(self, plugin: str, inventory: tuple[str, ...]) -> None:
+        # This ledger intentionally survives ``uninstall``: the visible
+        # projection is append-only and remains in the session sandbox, so its
+        # namespace must stay excluded from daemon mirrors until the session is
+        # deleted.  It is never mounted or writable by the agent.
+        if not inventory:
+            return
+        self._write_json_atomically(
+            self._plugin_ownership_path(plugin),
+            {"kind": "plugin-projection", "name": plugin, "inventory": list(inventory)},
+        )
 
     def _plugin_installed(self, record: dict) -> Installed:
         return Installed(
@@ -537,6 +553,11 @@ class ResourceStore:
             private_staging.append(tmp)
             self._copy_staged_tree_create_only(tmp, ("skills", plugin, skill))
             self._remove_private_staging(tmp)
+        # Durable ownership marker lets daemon projection and prompt builders
+        # distinguish trusted plugin namespaces from ordinary session Skills.
+        marker = self.skill_root() / plugin / ".plugin-owner"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch(exist_ok=True)
 
 
     def _install_plugin(
@@ -547,6 +568,7 @@ class ResourceStore:
         if existing is not None and existing["state"] == "published":
             # Publication is immutable from the runtime tree's perspective.
             # A retry may update host-only status, but cannot repair user files.
+            self._write_plugin_ownership(name, tuple(existing["inventory"]))
             return self._plugin_installed(existing)
         if existing is not None and existing["digest"] != digest:
             # A staging record pins both inventory and source digest. Mixing a
@@ -590,6 +612,7 @@ class ResourceStore:
             )
             if not self._projection_files_present(name, tuple(record["projection_files"])):
                 raise PackageError("插件技能投影不完整")
+            self._write_plugin_ownership(name, tuple(record["inventory"]))
             # Both target paths are now either newly present or intentionally
             # preserved. One atomic host record flip makes the plugin usable.
             record = dict(record)
@@ -737,6 +760,93 @@ class ResourceStore:
         if record is None or record["state"] != "published":
             raise PackageError("插件技能清单不可读")
         return tuple(record["inventory"])
+
+    def plugin_skill_names(self) -> set[str]:
+        """Return plugin projection namespaces from the host-only inventory.
+
+        The returned names are derived only from server-owned publication
+        records.  The ``skills/`` tree is mounted into the session sandbox and
+        is therefore not a trustworthy source of ownership (a user or an
+        agent may remove or replace files there, including the old marker).
+        Staging records are included so a partially published projection is
+        excluded from daemon mirrors and native prompts as well.
+        """
+        names: set[str] = set()
+        ownership_base = self.meta_root / "plugin-ownership"
+        for path in ownership_base.glob("*.json") if ownership_base.is_dir() else ():
+            name = path.name[: -len(".json")]
+            if not _SAFE_SEGMENT_RE.fullmatch(name) or ".." in name:
+                continue
+            try:
+                record = json.loads(path.read_text("utf-8"))
+                if not isinstance(record, dict):
+                    continue
+                inventory = record.get("inventory")
+                if record.get("kind") == "plugin-projection" and record.get("name") == name and isinstance(inventory, list) and inventory:
+                    names.add(name)
+            except (OSError, ValueError, RecursionError):
+                pass
+        # Existing sessions created before the ownership ledger was introduced
+        # are upgraded from their immutable Host publication records.  This is
+        # still server-owned metadata, never a marker under ``skills/``.
+        publication_base = self.meta_root / "plugins"
+        for path in publication_base.glob("*.json") if publication_base.is_dir() else ():
+            name = path.name[: -len(".json")]
+            if not _SAFE_SEGMENT_RE.fullmatch(name) or ".." in name:
+                continue
+            record = self._plugin_record(name)
+            if record is not None and record["inventory"]:
+                names.add(name)
+
+        # Sessions created before the host-only ownership ledger existed may
+        # have kept a legacy marker after their publication record was removed.
+        # Migrate that one-time evidence into the host-only ledger; do not use
+        # the marker as a live daemon/prompt decision afterwards.
+        skill_root = self.skill_root()
+        if skill_root.is_dir():
+            legacy_plugin_names = {
+                status.name
+                for status in self.plugin_statuses()
+                if status.status == "missing"
+            }
+            for namespace in skill_root.iterdir():
+                if (
+                    not namespace.is_dir()
+                    or namespace.name in names
+                    or namespace.name not in legacy_plugin_names
+                    or not _SAFE_SEGMENT_RE.fullmatch(namespace.name)
+                    or not (namespace / ".plugin-owner").is_file()
+                ):
+                    continue
+                inventory = tuple(
+                    child.name
+                    for child in sorted(namespace.iterdir())
+                    if child.is_dir()
+                    and _SAFE_SEGMENT_RE.fullmatch(child.name)
+                    and (child / "SKILL.md").is_file()
+                )
+                if inventory:
+                    with contextlib.suppress(OSError):
+                        self._write_plugin_ownership(namespace.name, inventory)
+                    names.add(namespace.name)
+
+            # A legacy marker may itself have been deleted.  Unknown projected
+            # namespaces containing an MCP manifest are fail-closed: ordinary
+            # document Skills remain eligible, while an unverifiable MCP tree
+            # can never be mirrored to daemon or advertised to native prompts.
+            for namespace in skill_root.iterdir():
+                if (
+                    not namespace.is_dir()
+                    or namespace.name in names
+                    or not _SAFE_SEGMENT_RE.fullmatch(namespace.name)
+                ):
+                    continue
+                if any(
+                    path.is_file() and path.name == "mcp.json"
+                    for path in namespace.rglob("mcp.json")
+                ):
+                    names.add(namespace.name)
+        return names
 
     def plugin_projection_files(self, plugin: str) -> tuple[str, ...]:
         record = self._plugin_record(plugin)

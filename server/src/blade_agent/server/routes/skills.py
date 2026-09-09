@@ -248,24 +248,37 @@ async def _upload_session_skill(
     if binding is not None and is_daemon_backed(binding.runtime_type):
         # 「我的电脑」会话的技能副本在 daemon 上，建会话时一次性铺好。
         # 这次上传必须一并送过去，否则注册表宣称技能可用、智能体却读不到。
-        try:
-            await sync_daemon_session_skill(
-                await session_runtime(session_id, user_id),
-                session_id,
-                skill_root,
-                Path(result.skill_dir),
-            )
-        except (HTTPException, DaemonDisconnected) as exc:
-            # 不回滚服务端副本：上传源就在用户本地，重传即可。这里只把状态说清楚，
-            # 让用户知道技能已经在服务端、缺的是送到自己电脑那一步。
-            # 传输中途掉线和 RPC 超时抛的是 DaemonDisconnected，不是 HTTPException，
-            # 漏掉它就会在最常见的断线场景返回没有指引的 500。
-            raise HTTPException(
-                exc.status_code if isinstance(exc, HTTPException) else 409,
-                "技能已上传到服务端，但同步到「我的电脑」失败："
-                f"{exc.detail if isinstance(exc, HTTPException) else exc}。"
-                "请确认设备在线后重新上传。",
-            ) from exc
+        # A plugin namespace is reserved by the host-only publication
+        # inventory.  Uploading a session Skill with the same top-level name
+        # must not create a daemon-side backdoor after the full-tree sync has
+        # excluded that namespace.
+        relative = Path(result.skill_dir).relative_to(skill_root)
+        plugin_names = set()
+        resources = getattr(engine, "resources", None)
+        resolver = getattr(resources, "plugin_skill_names", None)
+        if callable(resolver):
+            resolved = resolver(session_id)
+            if isinstance(resolved, (set, frozenset, list, tuple)):
+                plugin_names = {name for name in resolved if isinstance(name, str)}
+        if not relative.parts or relative.parts[0] not in plugin_names:
+            try:
+                await sync_daemon_session_skill(
+                    await session_runtime(session_id, user_id),
+                    session_id,
+                    skill_root,
+                    Path(result.skill_dir),
+                )
+            except (HTTPException, DaemonDisconnected) as exc:
+                # 不回滚服务端副本：上传源就在用户本地，重传即可。这里只把状态说清楚，
+                # 让用户知道技能已经在服务端、缺的是送到自己电脑那一步。
+                # 传输中途掉线和 RPC 超时抛的是 DaemonDisconnected，不是 HTTPException，
+                # 漏掉它就会在最常见的断线场景返回没有指引的 500。
+                raise HTTPException(
+                    exc.status_code if isinstance(exc, HTTPException) else 409,
+                    "技能已上传到服务端，但同步到「我的电脑」失败："
+                    f"{exc.detail if isinstance(exc, HTTPException) else exc}。"
+                    "请确认设备在线后重新上传。",
+                ) from exc
 
     engine.chat.emit_partner_skill_installed(
         session_id,

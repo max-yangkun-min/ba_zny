@@ -200,6 +200,41 @@ def test_plugin_projection_uses_only_the_recorded_direct_skill_inventory(store: 
     assert not (store.skill_root() / "demo" / ".hidden").exists()
 
 
+def test_plugin_skill_names_use_host_inventory_not_sandbox_marker(
+    store: ResourceStore,
+):
+    package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    store.install("plugins", "demo", "d1", package)
+    marker = store.skill_root() / "demo" / ".plugin-owner"
+    marker.unlink()
+
+    assert store.plugin_skill_names() == {"demo"}
+
+
+def test_plugin_skill_names_migrates_legacy_marker_after_publication_removed(
+    store: ResourceStore,
+):
+    namespace = store.skill_root() / "demo" / "greet"
+    namespace.mkdir(parents=True)
+    (namespace / "SKILL.md").write_text("legacy", encoding="utf-8")
+    (namespace.parent / ".plugin-owner").touch()
+    store.set_plugin_status("demo", "missing")
+
+    assert store.plugin_skill_names() == {"demo"}
+    assert (store.meta_root / "plugin-ownership" / "demo.json").is_file()
+
+
+def test_plugin_skill_names_fails_closed_for_unknown_mcp_namespace(
+    store: ResourceStore,
+):
+    skill = store.skill_root() / "unknown" / "greet"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("unknown", encoding="utf-8")
+    (skill / "mcp.json").write_text("{}", encoding="utf-8")
+
+    assert store.plugin_skill_names() == {"unknown"}
+
+
 def test_plugin_publication_completes_missing_package_files_without_repairing_published_files(store: ResourceStore):
     package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
     runtime_package = store.dir("plugins", "demo")
@@ -402,7 +437,7 @@ def test_status_records_do_not_collide_with_a_plugin_named_status(store: Resourc
     }))
 
     store.install("plugins", "demo.status", "d1", package)
-    store.set_plugin_status("demo.status", "valid")  # daemon activated acknowledgement
+    store.set_plugin_status("demo.status", "valid")  # host-side readiness status
 
     assert store.get("plugins", "demo.status") is not None
     assert store.meta("plugins", "demo.status")["state"] == "published"
@@ -730,9 +765,9 @@ async def test_account_sync_no_token_is_noop(store: ResourceStore):
 
 
 @pytest.mark.asyncio
-async def test_account_sync_retries_activation_notification(store: ResourceStore):
-    pkg = store.cache_put("plugins", "demo", "d", _zip(PLUGIN))
-    store.install("plugins", "demo", "d", pkg)
+async def test_account_sync_retries_non_plugin_projection_notification(store: ResourceStore):
+    pkg = store.cache_put("workflows", "flow", "d", _zip(WORKFLOW))
+    store.install("workflows", "flow", "d", pkg)
     calls = 0
 
     async def flaky(*args):
@@ -743,8 +778,8 @@ async def test_account_sync_retries_activation_notification(store: ResourceStore
 
     sync = AccountSync(lambda sid: store, _token_none, on_change=flaky)
     st = sync.state("s1")
-    await sync._notify("s1", "plugins", "demo", "activated", st)
-    assert st.dirty_notify == {("plugins", "demo"): "activated"}
+    await sync._notify("s1", "workflows", "flow", "installed", st)
+    assert st.dirty_notify == {("workflows", "flow"): "installed"}
     assert not await sync.run_now("s1")
     assert calls == 2
     assert not st.dirty_notify

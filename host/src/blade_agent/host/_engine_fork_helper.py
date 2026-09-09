@@ -170,6 +170,7 @@ async def spawn_fork_agent(
     hook_runner_resolver: Callable[[str, str], Any] | None = None,
     project_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
     knowledge_bases_resolver: Callable[[str], str | None] | None = None,
+    plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -295,6 +296,31 @@ async def spawn_fork_agent(
     skills = list(builtin_skills or []) + [
         meta for meta in skills if meta.skill_id not in seen_skill_ids
     ]
+    # Native/daemon child agents cannot execute plugin MCP. Keep their prompt
+    # truthful by omitting plugin-owned projections, just like the parent chat.
+    if request.context.path_namespace == "native":
+        session_root = get_skill_root(session_id) if callable(get_skill_root) else None
+        if session_root is not None:
+            trusted_plugin_names = (
+                plugin_skill_names_resolver(session_id)
+                if plugin_skill_names_resolver is not None
+                else None
+            )
+            filtered = []
+            for meta in skills:
+                try:
+                    relative = Path(meta.md_path).resolve().relative_to(Path(session_root).resolve())
+                    namespace = Path(session_root) / relative.parts[0]
+                    if relative.parts and (
+                        relative.parts[0] in trusted_plugin_names
+                        if trusted_plugin_names is not None
+                        else any(namespace.rglob(".plugin-owner"))
+                    ):
+                        continue
+                except (OSError, RuntimeError, ValueError, AttributeError):
+                    pass
+                filtered.append(meta)
+            skills = filtered
     child_cwd = (
         request.context.cwd
         if request.context.path_namespace == "native"

@@ -665,13 +665,6 @@ def create_app(
         session_runtime_index=get_session_runtime_index(),
         native_pending_request_invalidator=invalidate_native_pending_request,
     )
-    from .routes._daemon_session_assets import prepare_plugin_on_daemon
-
-    _engine_for_daemon.plugin_mcp.set_prepare_package(
-        lambda sid, plugin, package: prepare_plugin_on_daemon(
-            _engine_for_daemon, sid, plugin, package
-        )
-    )
     # 运行中安装/使用技能后，把会话 skill_root 同步到绑定的 daemon
     if _engine_for_daemon.skill_use_service is not None:
         from .routes._daemon_session_assets import sync_session_skills_to_daemon
@@ -680,13 +673,16 @@ def create_app(
             lambda sid: sync_session_skills_to_daemon(_engine_for_daemon, sid)
         )
 
-        # 账号对账装/卸插件会改会话技能树投影——daemon 会话的技能树在用户机器上,
-        # 不接这条同步,提示词已宣传的投影技能在远端并不存在,读 SKILL.md 即失败
+        # 账号对账仍需把工作流/Hook 投影同步到 daemon；插件选择属于 sandbox-only
+        # 运行时，不能把插件资源变更发布到 daemon。
         async def _resource_changed_daemon_sync(sid: str, kind: str, name: str, action: str) -> None:
-            del kind, name, action
+            del name, action
+            if kind == "plugins":
+                return
             await sync_session_skills_to_daemon(_engine_for_daemon, sid)
 
         _engine_for_daemon.resources.set_on_change(_resource_changed_daemon_sync)
+
     mark_startup_stage("socketio_setup")
 
     static_dir = Path(__file__).resolve().parent / "static"
