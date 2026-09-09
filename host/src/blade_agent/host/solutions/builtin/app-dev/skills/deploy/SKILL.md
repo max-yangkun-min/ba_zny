@@ -400,6 +400,27 @@ blade app deploy up --title "<展示名>" \
   挑一个新的 `<图标名>`，再 `blade app deploy change-icon --icon-name "<图标名>"
   --icon-background "<背景色>"`（见上面「图标」一节；不需要重新 `up`，不影响服务运行状态）
 
+### 改完代码要让改动生效：必须先 down 再 up
+
+**`blade app deploy up` 对已经 `running` 的应用是幂等的**：Blade OS 认 `(kind, name)`
+这条记录还在线，直接返回原记录，归档上传成功但不会重新构建，代码改动完全不生效。
+返回的 JSON 看不出异常——`status` 照样是 `running`，只有 `created_at`/`updated_at` 还停在
+上一次部署的时间戳。这是判断「这次 up 有没有真正跑」的唯一信号，重新部署后先看它。
+
+`stop` + `up` 也不行（`stopped` 同样走幂等返回），`start` 只是把原容器重新跑起来、不重建，
+`retry` 只对 `error` 状态有效。**只有 `down` 之后再 `up` 会真正重新构建。**
+
+```bash
+blade app deploy down
+blade app deploy up ...    # 参数跟上次完全一样，一个都不能少
+```
+
+`down` 会连容器、镜像和**数据卷**一起删掉。应用带了 `--persist-container-path` 时，先跟用户
+说明这份数据会丢、确认过再执行。对外访问地址不受影响：重新 `up` 拿到的还是同一个地址。
+
+注意跟下面「常见问题」里那几条区分开：那些说的是**不要因为误判部署失败就去 `down`+`up`**，
+这一节说的是改了代码要重新发布——这时候 `down`+`up` 是唯一正确的做法。
+
 ## 常见问题
 
 - **报错"--container-port 和 --host-port 必须一起提供"**：这两个 flag 是必填的，
@@ -416,6 +437,9 @@ blade app deploy up --title "<展示名>" \
 - **`change-icon`（或 `up` 带的 `--icon-name`/`--icon-background`）报 422**：图标名/
   背景色不在受控图标库里——重新 `search-icons` 拿最新候选，或跳过图标这步，不影响
   服务本身、不是部署是否成功的信号，同样不要因此 `retry`/`down`+`up`。
+- **改完代码重新 `up` 了，但页面上还是老样子**：不是缓存也不是构建失败——`up` 对
+  `running` 的应用是幂等的，压根没重新构建。对比返回里的 `updated_at` 是不是还停在
+  上一次部署的时间戳即可确认，处理办法见上面「改完代码要让改动生效」。
 - **遇到上面这份清单里没有的报错**：先 `blade app deploy logs --tail 200` 拿完整日志，
   照着日志里的真实报错去定位，不要凭猜测直接改代码或反复 `retry`/`down`+`up`——
   这份清单只覆盖已知的几种情况，日志才是唯一权威的排查依据。
