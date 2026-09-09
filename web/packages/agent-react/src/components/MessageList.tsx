@@ -430,7 +430,11 @@ export function MessageList({
           key={sessionId ?? "no-session"}
           userMessageCount={userMessages.length}
           shouldPinLatestUser={shouldPinLatestUser}
-          isStreaming={isStreaming}
+          // 服务端可能已经说完了（isStreaming 变 false），但打字机节流还在慢慢
+          // 播最后那点差量——useMessagePin 的 !isStreaming 释放分支不知道这件
+          // 事，会把 spacer 立刻清零，重新引发"顶到最上面又弹下去"这个 bug，
+          // 只是触发条件从"服务端还在吐字"变成了"节流还没追平"。
+          isStreaming={isStreaming || isRevealingAny}
           targetKey={
             latestUserMessage?.render_id ??
             latestUserMessage?.entry_id ??

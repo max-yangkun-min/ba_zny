@@ -50,6 +50,15 @@ interface Props {
   sessionId: string
   messages: ChatMessage[]
   isStreaming?: boolean
+  /**
+   * 打字机式显示节流下，"正文还没播完"跟"思考过程本身有没有说完"是两条
+   * 独立时间线——正文通常比思考过程晚播完很久。"正在思考"/"已思考" 这个
+   * 标签只该看思考过程自己有没有播完，不能被 isStreaming（含正文节流）
+   * 拖着一起等正文播完才翻，否则会出现"正文都在吐字好几秒了，还显示正在
+   * 思考"这种跟视觉进度对不上的观感。不传时按旧行为处理（等价于思考过程
+   * 跟 isStreaming 同步）。
+   */
+  isReasoningRevealing?: boolean
   isLastTurn?: boolean
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
@@ -376,6 +385,7 @@ function AssistantTurnBlockBase({
   sessionId,
   messages: rawMessages,
   isStreaming = false,
+  isReasoningRevealing = true,
   askAnswers,
   onAnswer,
   sessionStatus,
@@ -648,6 +658,7 @@ function AssistantTurnBlockBase({
           <AssistantMessages
             messages={assistantTurnMessages}
             isStreaming={isStreaming}
+            isReasoningRevealing={isReasoningRevealing}
             sessionId={sessionId}
             askAnswers={askAnswers}
             onAnswer={onAnswer}
@@ -772,6 +783,7 @@ function areAssistantTurnBlockPropsEqual(prev: Props, next: Props) {
     prev.sessionId === next.sessionId &&
     prev.messages === next.messages &&
     prev.isStreaming === next.isStreaming &&
+    prev.isReasoningRevealing === next.isReasoningRevealing &&
     prev.isLastTurn === next.isLastTurn &&
     prev.askAnswers === next.askAnswers &&
     prev.onAnswer === next.onAnswer &&
@@ -911,6 +923,7 @@ function DetailedToolCallList({
 function AssistantMessages({
   messages,
   isStreaming,
+  isReasoningRevealing = true,
   sessionId,
   askAnswers,
   onAnswer,
@@ -924,6 +937,7 @@ function AssistantMessages({
 }: {
   messages: ChatMessage[]
   isStreaming: boolean
+  isReasoningRevealing?: boolean
   sessionId: string
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
@@ -945,6 +959,11 @@ function AssistantMessages({
     isRenderableAssistantMessage(message, isStreaming && index === messages.length - 1)
       ? (() => {
           const isStreamingLastMessage = isStreaming && index === messages.length - 1
+          // "正在思考"/"已思考" 只看思考过程自己有没有播完，不能跟着
+          // isStreamingLastMessage 一起被正文节流拖着——正文通常比思考过程晚
+          // 播完很久，用广义的 isStreamingLastMessage 会让这个标签在正文还在
+          // 打字的这几秒里一直显示"正在思考"。
+          const isReasoningStreamingLastMessage = isStreamingLastMessage && isReasoningRevealing
           const reasoning = message.reasoning
           const showReasoning =
             !!reasoning && (isDeveloperMode || (isStreaming && index === latestReasoningIndex))
@@ -962,12 +981,12 @@ function AssistantMessages({
               className="flex flex-col gap-3"
             >
               {showReasoning && (
-                <Reasoning isStreaming={isStreamingLastMessage}>
+                <Reasoning isStreaming={isReasoningStreamingLastMessage}>
                   <ReasoningTrigger
                     wordCount={reasoning.length}
                     className="gap-1 rounded-none p-0 text-xs leading-[22px]"
                   >
-                    <span>{isStreamingLastMessage ? "正在思考" : "已思考"}</span>
+                    <span>{isReasoningStreamingLastMessage ? "正在思考" : "已思考"}</span>
                   </ReasoningTrigger>
                   <ReasoningContent className="mt-1.5 rounded-none border-0 bg-transparent px-0 py-0 text-xs leading-[22px]">
                     {reasoning}

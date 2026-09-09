@@ -1143,11 +1143,19 @@ export function MessageList({
       // 一下子清零，use-stick-to-bottom 发现自己"在底部"，对接下来还在涌入的
       // 内容直接跟着往下弹，就是"顶到最上面又弹下去"这个 bug。
       //
-      // 锚点还没被回滚（acknowledgedSameTarget 为真）且回复仍在流式生成时才继续
-      // 保持顶置；只要锚点真的变了（回滚），或者回复已经生成完，就该释放——写成
-      // && 会让锚点没回滚的正常场景（哪怕回复早就生成完了）永远进不了释放分支，
-      // 顶置泄漏到下一轮，正常结束的短回复反而滚不回底部。
-      if (!acknowledgedSameTarget || !sessionIsStreaming) releaseNewTurnPin()
+      // 加了打字机式显示节流之后，"回复是不是还在生成"这件事本身也拆成了两条
+      // 独立时间线：sessionIsStreaming 是服务端真的有没有在生成，isRevealingAny
+      // 是打字机节流有没有追平已到达的内容——服务端可能已经说完了
+      // （sessionIsStreaming 变 false），但节流还在慢慢播最后那点差量。这时候
+      // releaseNewTurnPin 照样会把 spacer 立刻清零，跟上面同一个 bug 又犯了一遍，
+      // 只是触发条件从"服务端还在吐字"变成了"节流还没追平"。两个信号都要等到
+      // 熄灭才能真正算"这轮彻底显示完了"。
+      //
+      // 锚点还没被回滚（acknowledgedSameTarget 为真）且回复仍在生成/追平中时
+      // 才继续保持顶置；只要锚点真的变了（回滚），或者两个信号都熄灭了，就该
+      // 释放——写成 && 会让锚点没回滚的正常场景（哪怕回复早就生成完了）永远
+      // 进不了释放分支，顶置泄漏到下一轮，正常结束的短回复反而滚不回底部。
+      if (!acknowledgedSameTarget || (!sessionIsStreaming && !isRevealingAny)) releaseNewTurnPin()
       return
     }
     if (appliedNewUserMessageKeyRef.current === effectiveNewUserMessageKey) {
@@ -1172,6 +1180,7 @@ export function MessageList({
   }, [
     cancelPendingNewTurnScroll,
     effectiveNewUserMessageKey,
+    isRevealingAny,
     latestUserAnchorId,
     releaseNewTurnPin,
     sessionIsStreaming,
@@ -1427,6 +1436,7 @@ export function MessageList({
             renderBlocks={renderBlocks}
             sessionId={sessionId}
             sessionStatus={sessionStatus}
+            isReasoningRevealing={reasoningReveal.isRevealing}
             customization={customization}
             followupTurnId={followupTurnId}
             postChatFollowup={postChatFollowup}
@@ -1461,6 +1471,7 @@ function MessageListContent({
   renderBlocks,
   sessionId,
   sessionStatus,
+  isReasoningRevealing,
   customization,
   followupTurnId,
   postChatFollowup,
@@ -1486,6 +1497,7 @@ function MessageListContent({
   renderBlocks: RenderBlock[]
   sessionId: string
   sessionStatus?: string
+  isReasoningRevealing: boolean
   customization?: ChatViewCustomization
   followupTurnId: string | null
   postChatFollowup: PostChatFollowup | null
@@ -1583,6 +1595,7 @@ function MessageListContent({
                 sessionId={sessionId}
                 messages={block.messages}
                 isStreaming={block.isStreaming}
+                isReasoningRevealing={isReasoningRevealing}
                 isLastTurn={block.anchorId === lastTurnId}
                 askAnswers={askAnswers}
                 onAnswer={onAnswer}
@@ -1595,6 +1608,7 @@ function MessageListContent({
                 sessionId={sessionId}
                 messages={block.messages}
                 isStreaming={block.isStreaming}
+                isReasoningRevealing={isReasoningRevealing}
                 isLastTurn={block.anchorId === lastTurnId}
                 askAnswers={askAnswers}
                 onAnswer={onAnswer}
