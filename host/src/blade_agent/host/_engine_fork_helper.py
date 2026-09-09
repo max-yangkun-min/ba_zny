@@ -170,6 +170,7 @@ async def spawn_fork_agent(
     hook_runner_resolver: Callable[[str, str], Any] | None = None,
     project_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
     knowledge_bases_resolver: Callable[[str], str | None] | None = None,
+    plugin_mcp_capabilities_resolver: Callable[[str], str | None] | None = None,
     plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
@@ -351,6 +352,12 @@ async def spawn_fork_agent(
         # 子智能体与父级共用 session_id：@ 的知识库范围 / agent_hint 同样投影给子智能体，
         # 不然 kb_search 默认范围悄悄生效、子智能体却不知道该查哪个库。
         knowledge_bases = knowledge_bases_resolver(session_id) if knowledge_bases_resolver else None
+        # 子智能体与父级在同一会话沙盒里，已启用插件的 MCP 工具索引同样投影。
+        plugin_mcp_capabilities = (
+            plugin_mcp_capabilities_resolver(session_id)
+            if plugin_mcp_capabilities_resolver is not None
+            else None
+        )
         return prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -381,6 +388,7 @@ async def spawn_fork_agent(
             instruction_inline_sources=instruction_inline_sources,
             project_instruction=project_instruction,
             knowledge_bases=knowledge_bases,
+            plugin_mcp_capabilities=plugin_mcp_capabilities,
         )
 
     def _build_child_prompt_with_current_profile() -> Any:

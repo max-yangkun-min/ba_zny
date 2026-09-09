@@ -69,6 +69,9 @@ class AssembleContext:
     workspace_tree_scan_failed: bool = False
     connected_computers: str | None = None
     knowledge_bases: str | None = None
+    # 会话已启用插件的 MCP 工具索引（自动发现的 tool id + 状态）。内容由
+    # Engine 的 resolver 按“会话选择 + 沙盒 MCP snapshot”生成，不含秘密。
+    plugin_mcp_capabilities: str | None = None
     # Scratch space for one assembly. Atoms that share an expensive pipeline
     # memoize it here; a fresh AssembleContext is built per request, so nothing
     # leaks across turns.

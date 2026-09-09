@@ -776,6 +776,7 @@ class EngineRuntimeMixin:
             hook_runner_resolver=self._resources.hook_runner_for,
             project_instruction_resolver=self._project_instruction_for_session,
             knowledge_bases_resolver=self.render_session_knowledge_bases,
+            plugin_mcp_capabilities_resolver=self.render_session_plugin_mcp_capabilities,
             plugin_skill_names_resolver=self._resources.plugin_skill_names,
         )
 

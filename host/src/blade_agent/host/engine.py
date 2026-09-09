@@ -81,7 +81,11 @@ from .orchestrator import (
     load_tasks_from_plan_yaml,
 )
 from .paths import to_display_cwd
-from .resources.plugin_mcp_runtime import PluginMCPRuntime
+from .resources.plugin_mcp_prompt import render_plugin_mcp_capabilities_prompt
+from .resources.plugin_mcp_runtime import (
+    PluginMCPRuntime,
+    PluginMCPUnsupportedRuntimeError,
+)
 from .resources.runtime import ResourceRuntime
 from .projections import ProjectionBuilder
 
@@ -451,6 +455,9 @@ class Engine(
             self._chat_orchestrator.set_knowledge_bases_resolver(
                 self.render_session_knowledge_bases
             )
+            self._chat_orchestrator.set_plugin_mcp_capabilities_resolver(
+                self.render_session_plugin_mcp_capabilities
+            )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda session_id: ProjectionBuilder(
@@ -505,6 +512,40 @@ class Engine(
     @property
     def plugin_mcp(self) -> PluginMCPRuntime:
         return self._plugin_mcp
+
+    def render_session_plugin_mcp_capabilities(self, session_id: str) -> str | None:
+        """给 ChatOrchestrator 的 plugin_mcp_capabilities_resolver。
+
+        数据源只有两个：会话数据库的插件选择 + 沙盒 MCP snapshot(#2276)。
+        daemon-backed session 不投影任何入口（沙盒-only 执行后端门禁，见
+        ``PluginMCPRuntime._sandbox_runtime``），选择为空或没有对应 state 时
+        返回 ``None`` 让投影器按 Absent 处理。瞬时读不到 snapshot（执行环境
+        短暂不可用）返回 unavailable 哨兵，投影器保留上一版而不写 removal；
+        选择本身失败只静默降级为空，绝不让提示词构造把插件状态异常放大成
+        聊天错误。
+        """
+        if self._is_daemon_session(session_id):
+            return None
+        if self._resources is None:
+            return None
+        try:
+            selected = self._resources.selected_plugins(session_id)
+        except (RuntimeError, KeyError, ValueError):
+            # 含会话行不存在（get_plugin_selection 的 ValueError）：静默降级为空。
+            return None
+        if not selected:
+            return None
+        try:
+            states = self._plugin_mcp.snapshot(session_id)
+        except PluginMCPUnsupportedRuntimeError:
+            # 运行时不支持插件 MCP：不投影入口，也不回落到别的执行后端。
+            return None
+        except ValueError:
+            # 执行环境不可用等瞬时问题：保留上一版投影，不当作“已取消”。
+            from .prompting.builtin.plugin_mcp import _PLUGIN_MCP_UNAVAILABLE
+
+            return _PLUGIN_MCP_UNAVAILABLE
+        return render_plugin_mcp_capabilities_prompt(states, selected=selected)
 
     def _session_plugin_runtime_root(self, session_id: str) -> str:
         from pathlib import PurePosixPath, PureWindowsPath

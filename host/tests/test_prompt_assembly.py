@@ -549,6 +549,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         "runtime-working-directory",
             "agent-instructions-solution",
             "runtime-connected-computers",
+            "runtime-plugin-mcp-capabilities",
             "runtime-knowledge-bases",
             "agent-instructions-home",
         "agent-instructions-workspace",

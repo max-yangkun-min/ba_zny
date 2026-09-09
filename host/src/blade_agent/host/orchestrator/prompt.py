@@ -306,6 +306,7 @@ class PromptBuilder:
         instruction_inline_sources: Sequence[InlineInstructionSource] = (),
         connected_computers: str | None = None,
         knowledge_bases: str | None = None,
+        plugin_mcp_capabilities: str | None = None,
         project_instruction: tuple[str, str] | None = None,
     ) -> PromptBuildResult:
         from blade_agent.host.solutions.prompt_contribution import (
@@ -343,6 +344,7 @@ class PromptBuilder:
             workspace_tree_scan_failed=workspace_tree_scan_failed,
             connected_computers=connected_computers,
             knowledge_bases=knowledge_bases,
+            plugin_mcp_capabilities=plugin_mcp_capabilities,
             sandbox_ports=normalize_sandbox_ports(sandbox_ports),
             network_env=self._network_env_getter(),
             services=tuple(self._services_getter()),

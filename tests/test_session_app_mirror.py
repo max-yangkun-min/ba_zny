@@ -471,11 +471,17 @@ def test_stream_global_token_rejection_is_detected() -> None:
 
 @pytest.mark.asyncio
 async def test_stream_403_heals_and_retries_once(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """健康轮询停止后，stream 自己也能从陈旧全局 token 恢复。"""
     from types import SimpleNamespace
     from blade_agent.server.routes import session_app_mirror as mod
+
+    # app_mirror_stream 无条件走 deps.get_engine()（`engine = get_engine()`），
+    # 不依赖同文件/同分片里别的测试先建 app 初始化全局引擎——分片把测试按
+    # duration 拆到不同 worker 后，这个前提不再成立。
+    _make_client(tmp_path)
 
     class FakeWebSocket:
         url = SimpleNamespace(query="token=user-token")
