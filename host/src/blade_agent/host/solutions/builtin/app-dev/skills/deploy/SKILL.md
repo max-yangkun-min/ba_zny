@@ -242,9 +242,11 @@ blade app deploy up --title "<展示名>" \
   （不是还在异步收尾），CLI 会立刻停止轮询、不等满 180 秒退出码也会是非零，
   这种情况才是真的失败，按 `blade app deploy logs` 定位报错。
 - 应用身份跟着当前软件工厂项目走，没有 `--app-name` 这个参数（不是可选，是压根
-  不存在）：同一个项目重新执行 `up` 永远是「重新部署」（保留访问地址和数据）——
-  一个项目只对应一个应用，想部署新的独立应用要开新的项目/会话，不是在同一个
-  会话里换个名字。展示名字服务端一律用当前软件工厂项目自己的名字，不需要传。
+  不存在）：同一个项目重新执行 `up` 落到的永远是同一个应用（不会新建第二个，访问
+  地址和数据都保留）——一个项目只对应一个应用，想部署新的独立应用要开新的项目/
+  会话，不是在同一个会话里换个名字。注意「落到同一个应用」不等于「会重新构建」：
+  应用还在 `running` 时重新 `up` 是空操作，改动不生效，见后面「改完代码要让改动生效」。
+  展示名字服务端一律用当前软件工厂项目自己的名字，不需要传。
 - 展示名字（Blade OS 服务管理页面看到的名字）默认就是项目名，不需要额外处理。只有
   用户明确要求"这次上线用一个不一样的展示名字"时才传 `--title "<展示名>"`；用户要求
   的是"重命名这个项目"本身，走 project-management 的重命名能力，不要传 `--title`——
@@ -278,8 +280,10 @@ blade app deploy up --title "<展示名>" \
 不必特意提醒用户去删。如果响应是错误（比如端口冲突、compose 字段不支持），把报错信息转述给
 用户并按对应步骤修正后重试。
 
-**`status` 字段是判断部署是否成功的唯一权威依据，`running` 就是成功，不要再自己找别的
-方式二次确认**——`blade app deploy up`/`blade app deploy status` 返回 `running`，说明 Blade OS 自己的
+**这次 `up` 确实执行了的前提下，`status` 字段就是判断部署是否成功的唯一权威依据，
+`running` 就是成功，不要再自己找别的方式二次确认**（前提怎么确认见「改完代码要让改动
+生效」——只有重新发布已有应用时才需要看，首次部署不用）——`blade app deploy up`/
+`blade app deploy status` 返回 `running`，说明 Blade OS 自己的
 探活已经通过了，直接把响应里的用户访问地址回执给用户就完事：有 `external_url`（非空）就报
 `external_url`，否则报 `service_url`。不需要、也不应该再自己
 `curl`/`retry`/`stop`+`up`/`down`+`up` 折腾一遍去"确认"。
@@ -295,9 +299,10 @@ blade app deploy up --title "<展示名>" \
 被服务端拒绝（422）——这两种情况下 Blade OS 都会按应用名自动生成一个兜底图标（不
 报错，只是不一定精确贴题），是兜底手段，不是默认路径。
 
-事后想换一个更贴切的图标，**不需要重新走 `blade app deploy up`**（那样等于为了换个图标
-白白重新构建一次容器，跟本文档「不要因为不确定的问题就 down+up 重新构建」的原则
-矛盾）——用 `blade app deploy change-icon --icon-name "<图标名>" --icon-background "<背景色>"`
+事后想换一个更贴切的图标，**重新走 `blade app deploy up` 是没用的**——应用还在 `running`
+时重新 `up` 是空操作，图标跟着 `spec` 一起被忽略，换不掉（见「改完代码要让改动生效」）；
+为了换个图标去 `down`+`up` 更是把数据卷一起删了。用 `blade app deploy change-icon
+--icon-name "<图标名>" --icon-background "<背景色>"`
 单独换，不影响服务运行状态，立即生效，桌面和应用市场同步更新。
 
 从 Blade OS 的受控图标库里浏览一个语义贴切的图标，分两步：
@@ -394,11 +399,39 @@ blade app deploy up --title "<展示名>" \
 - "现在什么状态" → `blade app deploy status`
 - "看下日志" → `blade app deploy logs --tail 200`
 - "停用" → `blade app deploy stop`（保留容器和数据，停止运行）
-- "重新上线/重启" → `blade app deploy start`；如果之前状态是异常/失败，用 `blade app deploy retry`
+- "重启一下/重新跑起来"（代码没改） → `blade app deploy start`；之前状态是异常/失败用
+  `blade app deploy retry`
+- "改了代码重新发一版/重新部署" → 不是 `start` 也不是直接 `up`，见下面「改完代码要让
+  改动生效」
 - "下线/删掉" → `blade app deploy down`（彻底删除容器、卷、访问地址）
 - "换个图标"/"图标不太贴切，换一个" → 先 `blade app deploy search-icons --category "<分类>"`
   挑一个新的 `<图标名>`，再 `blade app deploy change-icon --icon-name "<图标名>"
   --icon-background "<背景色>"`（见上面「图标」一节；不需要重新 `up`，不影响服务运行状态）
+
+### 改完代码要让改动生效：必须先 down 再 up
+
+**`blade app deploy up` 对已经 `running` 的应用是幂等的**：Blade OS 认 `(kind, name)`
+这条记录还在线，直接返回原记录，归档上传成功但不会重新构建，代码改动完全不生效。
+返回的 JSON 看不出异常——`status` 照样是 `running`，只有 `created_at`/`updated_at` 还停在
+上一次部署的时间戳。这是判断「这次 up 有没有真正跑」的唯一信号，重新部署后先看它。
+
+`stop` + `up` 也不行（`stopped` 同样走幂等返回），`start` 只是把原容器重新跑起来、不重建，
+`retry` 只对 `error` 状态有效。**只有 `down` 之后再 `up` 会真正重新构建。**
+
+```bash
+blade app deploy down
+blade app deploy up ...    # 参数跟上次完全一样，一个都不能少
+```
+
+`down` 会连容器、镜像和**数据卷**一起删掉。应用带了 `--persist-path` 时，先跟用户说明这份
+数据会丢、确认过再执行。对外访问地址不受影响：重新 `up` 拿到的还是同一个地址。
+
+本文档另外两处讲的是不同场景、结论相反，别混用：
+- 「不要因为误判部署失败就 `retry`/`down`+`up`」（见「常见问题」）针对的是**把成功的部署
+  误判成失败**；这一节针对的是改了代码要重新发布，这时候 `down`+`up` 就是唯一正确做法。
+- 「`running` 就是成功、不要二次确认」的前提是**这次 `up` 确实执行了**。重新发布已有应用
+  时先按上面的 `updated_at` 确认一次，确认过之后照旧只认 `status`，不要再加别的自证方式；
+  首次部署没有这个前提问题，不用查。
 
 ## 常见问题
 
@@ -416,6 +449,9 @@ blade app deploy up --title "<展示名>" \
 - **`change-icon`（或 `up` 带的 `--icon-name`/`--icon-background`）报 422**：图标名/
   背景色不在受控图标库里——重新 `search-icons` 拿最新候选，或跳过图标这步，不影响
   服务本身、不是部署是否成功的信号，同样不要因此 `retry`/`down`+`up`。
+- **改完代码重新 `up` 了，但页面上还是老样子**：不是缓存也不是构建失败——`up` 对
+  `running` 的应用是幂等的，压根没重新构建。对比返回里的 `updated_at` 是不是还停在
+  上一次部署的时间戳即可确认，处理办法见上面「改完代码要让改动生效」。
 - **遇到上面这份清单里没有的报错**：先 `blade app deploy logs --tail 200` 拿完整日志，
   照着日志里的真实报错去定位，不要凭猜测直接改代码或反复 `retry`/`down`+`up`——
   这份清单只覆盖已知的几种情况，日志才是唯一权威的排查依据。
