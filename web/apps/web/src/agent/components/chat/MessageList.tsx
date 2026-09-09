@@ -230,27 +230,19 @@ export function MessageList({
   const contentReveal = useTypewriterReveal(revealContentText, isRevealLive, revealTargetKey)
   const reasoningReveal = useTypewriterReveal(revealReasoningText, isRevealLive, revealTargetKey)
   const isRevealingAny = contentReveal.isRevealing || reasoningReveal.isRevealing
-  // 同一条助手消息可以既有正文又带 tool_calls（比如问答卡片）——tool_calls
-  // 不走这层节流，一到达就整段渲染。模型只会在写完这段正文之后才发起工具
-  // 调用，tool_calls 出现就说明正文已经生成完了，这时候正文还在慢慢"追平"
-  // 只会显得工具卡片凭空插到了还没打完的文字前面。所以 tool_calls 一出现
-  // 就立刻把正文/推理也贴平，恢复"正文先出现、工具卡片紧跟着出现"这个
-  // 符合生成顺序的观感。
-  const hasLatestAssistantToolCalls = (latestAssistantMessage?.tool_calls?.length ?? 0) > 0
 
   useEffect(() => {
     onRevealingChange?.(isRevealingAny)
   }, [isRevealingAny, onRevealingChange])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: flushNow 引用稳定（useCallback 空依赖），只在 isStopping/hasLatestAssistantToolCalls 变化时触发即可。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: flushNow 引用稳定（useCallback 空依赖），只在 isStopping 变化时触发即可。
   useEffect(() => {
     // 用户点了停止：立刻整段显示已到达内容，不等 chat:stop 的服务端回包。
-    // 出现 tool_calls：正文已经写完，没必要再慢慢播。
-    if (isStopping || hasLatestAssistantToolCalls) {
+    if (isStopping) {
       contentReveal.flushNow()
       reasoningReveal.flushNow()
     }
-  }, [isStopping, hasLatestAssistantToolCalls])
+  }, [isStopping])
 
   const revealedMessages = useMemo(() => {
     if (!latestAssistantMessage) return messages
@@ -258,15 +250,32 @@ export function MessageList({
       if (message !== latestAssistantMessage) return message
       const content = typeof message.content === "string" ? contentReveal.displayedText : message.content
       const reasoning = message.reasoning != null ? reasoningReveal.displayedText : message.reasoning
-      return { ...message, content, reasoning }
+      // 同一条助手消息可以既有正文又带 tool_calls（比如问答卡片）——tool_calls
+      // 不走这层节流，一到达就整段渲染。模型只会在写完正文之后才发起工具
+      // 调用，如果正文还没播完就把 tool_calls 原样透出去，会出现"正文还在
+      // 慢慢打字，工具卡片却已经完整弹出来"这种跟生成顺序倒挂的观感。这里
+      // 不是把正文强行贴平去迁就 tool_calls（那样闪一大段更难看），而是反过来
+      // 按住 tool_calls，等正文/推理都按正常节奏播完了再放出来。
+      const toolCalls = isRevealingAny ? undefined : message.tool_calls
+      return { ...message, content, reasoning, tool_calls: toolCalls }
     })
-  }, [messages, latestAssistantMessage, contentReveal.displayedText, reasoningReveal.displayedText])
+  }, [
+    messages,
+    latestAssistantMessage,
+    contentReveal.displayedText,
+    reasoningReveal.displayedText,
+    isRevealingAny,
+  ])
 
   const renderBlocks = useMemo(() => {
     const blocks = buildMessageListBlocks({
       messages: revealedMessages,
       agentLoopNames: agentLoopNameSet,
-      sessionIsStreaming,
+      // 服务端可能已经说完了（sessionIsStreaming 变 false），但打字机节流
+      // 还没把最后这点内容追平——block.isStreaming 驱动一大批"完成态"展示
+      // 逻辑（折叠/展开、思考过程是否显示等），提前关掉会出现"字还没打完，
+      // 这堆状态已经按完成态收起来了"这种跟视觉进度对不上的观感。
+      sessionIsStreaming: sessionIsStreaming || isRevealingAny,
       showContexts: false,
     })
     for (const block of blocks) {
@@ -295,7 +304,7 @@ export function MessageList({
     }
 
     return blocks
-  }, [agentLoopNameSet, revealedMessages, sessionIsStreaming])
+  }, [agentLoopNameSet, revealedMessages, sessionIsStreaming, isRevealingAny])
 
   const hasInterruptedTurn = useMemo(
     () =>
@@ -460,6 +469,10 @@ export function MessageList({
   )
 
   const followupTurnId = useMemo(() => {
+    // 跟 tool_calls 一样：本轮小结是"这轮说完之后"才有意义的东西，正文还在
+    // 打字的时候就冒出来，会显得比正文本身先说完，等正文/推理都追平了再放
+    // 出来。
+    if (isRevealingAny) return null
     if (!postChatFollowup) return null
     if (postChatFollowup.assistant_entry_id) {
       const exactBlock = renderBlocks.find(
@@ -472,7 +485,7 @@ export function MessageList({
       if (exactBlock) return exactBlock.anchorId
     }
     return lastTurnId
-  }, [lastTurnId, postChatFollowup, renderBlocks])
+  }, [lastTurnId, postChatFollowup, renderBlocks, isRevealingAny])
 
   const captureBoundaryAnchor = useCallback(() => {
     const scrollContainer = scrollContainerRef.current
@@ -1379,7 +1392,7 @@ export function MessageList({
       ref={containerRef}
       className={`relative min-h-0 flex-1 ${customization?.classNames?.messageListRoot ?? ""}`}
     >
-      {sessionIsStreaming ? (
+      {sessionIsStreaming || isRevealingAny ? (
         <output className="sr-only">正在生成回复</output>
       ) : null}
       {turnNavItems.length > 1 ? (
