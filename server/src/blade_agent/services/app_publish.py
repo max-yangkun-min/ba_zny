@@ -678,30 +678,54 @@ def snapshot_workspace(source: Path, release_root: Path, session_id: str, manife
     return target
 
 
-def _service_url_for(scheme: str, port: int) -> str | None:
+def _port_from_service_url(service_url: str) -> int | None:
+    """反解 ``service_url`` 里的宿主端口，解析不出来返回 ``None``。
+
+    只用来判断"已登记的地址跟本次部署是不是同一个落点"，所以主机名不参与
+    比较——反代本来也只认端口（``session_port_proxy`` 固定连 ``_PROXY_HOST``），
+    同一个端口换个主机名写法仍是同一个落点，不该被当成换了部署。"""
+    try:
+        return urlsplit(service_url).port
+    except ValueError:
+        return None
+
+
+def _service_url_for(scheme: str, port: int) -> str:
     """把 scheme + 宿主端口拼成完整 service_url（固定根路径 ``/``——探活路径
-    和应用 UI 入口路径没有可靠信号能区分，不猜）。host 部分只用"平台服务
+    和应用 UI 入口路径没有可靠信号能区分，不猜）。host 部分优先用"平台服务
     浏览器公开地址"（``public_service_url("agent")``，配置来源是
     ``/etc/blade/endpoints.json`` 或对应环境变量，跟 ``public_url``——域名
-    模式，走完全独立的 ``app_domain`` 配置——不是一回事）；没配置就直接
-    放弃，返回 ``None``。``port`` 直接来自 ``DeployComposeParams.host_port``
-    ——参数化流程是唯一支持的上线路径，不需要再读盘解析 compose 文件拿端口。
+    模式，走完全独立的 ``app_domain`` 配置——不是一回事）；没配置就退到
+    loopback。``port`` 直接来自 ``DeployComposeParams.host_port``——参数化
+    流程是唯一支持的上线路径，不需要再读盘解析 compose 文件拿端口。
 
     这里之前有一套按部署拓扑分级的兜底（配置缺失时退到本机局域网出口 IP、
     再退到 127.0.0.1、mess_mode 下另外判断），四轮 review 依次证明每一级
     在某种真实拓扑下都会给出一个连不通的地址：局域网探测在容器桥接网络下
-    拿到的是容器自己的桥接 IP，不是宿主机地址；127.0.0.1 在多实例部署下
-    可能是另一个进程的地址；而"是不是在容器桥接网络里"这件事本身就没有
-    办法从进程内部可靠判断——不存在一个网络自省能同时正确覆盖裸机、
-    host 网络模式容器、桥接网络容器、mess_mode 多实例这几种部署形态。
-    与其继续按"又发现一种新拓扑"加下一级兜底，不如承认这类猜测在容器化
-    部署下本质上不可靠：需要 service_url 就必须显式配置公开端点，这是
-    唯一在所有拓扑下都不会给错答案的选择，也是 blade-agent 自己的生产部署
-    （通过反向代理网关暴露）已经在用的方式。"""
+    拿到的是容器自己的桥接 IP，不是宿主机地址；而"是不是在容器桥接网络
+    里"这件事本身就没有办法从进程内部可靠判断——不存在一个网络自省能同时
+    正确覆盖裸机、host 网络模式容器、桥接网络容器、mess_mode 多实例这几种
+    部署形态。那次的结论是"不猜"，代价是没配公开端点时返回 ``None``。
+
+    但那个结论把两件事混成了一件：**猜一个对外可达的展示主机**（确实不可
+    靠，继续不猜）和**给平台自己的反代一个连接目标**（根本不用猜）。
+    ``/app-proxy/{label}`` 只从 service_url 反解端口，固定连
+    ``session_port_proxy._PROXY_HOST``（默认 127.0.0.1），主机名从头到尾
+    不参与连接；而端口在这一刻是已知的确定值。返回 ``None`` 等于把已经握
+    在手里的端口一起丢掉，让一个纯展示用途的配置缺失升级成"应用发布成功
+    但域名打不开"——meta.yaml 少了 service_url，blade-os 落 NULL，回写到
+    analytics 表就是 running 但地址为空，域名访问一路 502（issue #2489）。
+
+    所以主机名算不出来时退到 loopback：反代拿到的端口是对的，
+    ``_sandbox_verify_url()`` 会把它换算成 ``host.docker.internal`` 给沙盒
+    自检，前端 ``resolveMarketServiceUrl()`` 会把回环换成浏览器 hostname，
+    域名模式下 ``public_url``/``external_url`` 本来就优先级更高、用户根本
+    看不到它。每一个消费方都有正确的处理，没有一个会因为拿到 loopback 而
+    给出错误结果——这跟当年猜局域网 IP 是两种不同性质的选择。"""
     agent_url = public_service_url("agent")
     host = urlsplit(agent_url).hostname if agent_url else None
     if not host:
-        return None
+        return f"{scheme}://127.0.0.1:{port}/"
     if ":" in host:  # IPv6 字面量，urlsplit().hostname 会去掉方括号，拼回去时得补上
         host = f"[{host}]"
     return f"{scheme}://{host}:{port}/"
@@ -1888,21 +1912,29 @@ class PublishService:
         #   （Codex review 指出的真实问题：之前 computed_service_url 是 None 时
         #   直接传 None 清空，完全没看响应里其实已经有一个可用地址，短链代理在
         #   这段时间会变成 502，明明部署已经成功）。
-        # - 响应没带地址、且 computed_service_url 本身就是 None（blade-agent 自己
-        #   算不出地址：mess_mode 放弃、多端口有歧义……），说明这次部署确实没有
-        #   可用地址，不是"blade-os 还没来得及回传"这种临时异步状态，必须显式传
-        #   None 立即清空旧路由，不然短链代理会继续转发到上一次部署、可能已经被
-        #   回收/重新分配的旧端口（Codex review 指出的真实问题）。
-        # - 响应没带地址、但 computed_service_url 是有效值，说明部署本身还在
-        #   异步构建/启动，这种情况不传这个参数（ensure_app 保持原值不动），等
-        #   状态轮询（update_deployment_state）拿到确切结果后再决定，不能这里
-        #   就当成"没有地址"提前清掉。
+        # - 响应没带地址、但本地已有的 stored_service_url 端口跟本次 host_port
+        #   一致，说明部署还在异步构建/启动，这种情况不传这个参数（ensure_app
+        #   保持原值不动），等状态轮询（update_deployment_state）拿到确切结果
+        #   后再决定，不能这里就当成"没有地址"提前清掉。
+        # - 响应没带地址、且本地没有地址（首次部署）或者已有地址指向的是**别的
+        #   端口**（换端口重新部署），就用 computed_service_url 覆盖。首次部署
+        #   什么都不写的话，整个异步构建窗口里 analytics 行都是空地址，域名访问
+        #   全程 502；换了端口还保留旧值则更糟——旧端口可能已经被回收甚至重新
+        #   分配给别的服务，代理会把用户转发到另一个应用上去。判据是端口而不是
+        #   "有没有 stored"：computed_service_url 用的就是本次部署的 host_port，
+        #   端口一致时新旧值指向同一个落点，没有覆盖的必要。
+        #
+        # 原先这里还有一条"computed_service_url 是 None 就显式清空"的分支：
+        # _service_url_for() 现在总能算出地址（主机名缺失时退 loopback，见该
+        # 函数文档字符串），"blade-agent 自己算不出地址"这个分类不再存在，
+        # 分支已不可达，删掉而不是留着装样子。
         service_url_kwargs: dict[str, str | None] = {}
         fresh_service_url = str(data.get("service_url") or "")
+        stored_port = _port_from_service_url(stored_service_url)
         if fresh_service_url:
             service_url_kwargs["service_url"] = fresh_service_url
-        elif computed_service_url is None:
-            service_url_kwargs["service_url"] = None
+        elif stored_port != compose_params.host_port:
+            service_url_kwargs["service_url"] = computed_service_url
         try:
             if analytics_app_id and analytics_store is not None:
                 analytics_store.ensure_app(
