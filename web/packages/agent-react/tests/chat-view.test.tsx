@@ -583,6 +583,62 @@ describe("AskUserQuestion", () => {
 })
 
 describe("ChatView 页面协作（React）", () => {
+  it("同一会话下回调引用变化不会重复触发 onSessionReady", async () => {
+    const firstClient = makeFakeClient({ turns: [] })
+    const secondClient = makeFakeClient({ turns: [] })
+    const onReady = vi.fn()
+    const renderChat = (client: ReturnType<typeof makeFakeClient>, sessionId: string, renderNumber: number) => (
+      <BladeProvider client={client}>
+        <ChatView
+          sessionId={sessionId}
+          onSessionReady={(session) => onReady(session, renderNumber)}
+        />
+      </BladeProvider>
+    )
+    const view = render(renderChat(firstClient, "session-a", 1))
+
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1))
+    const firstSession = onReady.mock.calls[0]?.[0]
+    expect(firstSession.sessionId).toBe("session-a")
+    expect(onReady).toHaveBeenLastCalledWith(firstSession, 1)
+
+    view.rerender(renderChat(firstClient, "session-a", 2))
+    view.rerender(renderChat(firstClient, "session-a", 3))
+    expect(onReady).toHaveBeenCalledTimes(1)
+
+    view.rerender(renderChat(secondClient, "session-a", 4))
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(2))
+    const replacementSession = onReady.mock.calls[1]?.[0]
+    expect(replacementSession.sessionId).toBe("session-a")
+    expect(replacementSession).not.toBe(firstSession)
+    expect(onReady).toHaveBeenLastCalledWith(replacementSession, 4)
+
+    view.rerender(renderChat(secondClient, "session-b", 5))
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(3))
+    expect(onReady.mock.calls[2]?.[0].sessionId).toBe("session-b")
+    expect(onReady.mock.calls[2]?.[1]).toBe(5)
+  })
+
+  it("会话就绪后才传入 onSessionReady 仍会交回当前实例", async () => {
+    const client = makeFakeClient({ turns: [] })
+    const onReady = vi.fn()
+    const view = render(
+      <BladeProvider client={client}>
+        <ChatView sessionId="session-a" />
+      </BladeProvider>,
+    )
+
+    await waitFor(() => expect(screen.getByText("开始对话")).toBeTruthy())
+    view.rerender(
+      <BladeProvider client={client}>
+        <ChatView sessionId="session-a" onSessionReady={onReady} />
+      </BladeProvider>,
+    )
+
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1))
+    expect(onReady.mock.calls[0]?.[0].sessionId).toBe("session-a")
+  })
+
   it("commands prop 会注册到 session.onCommand（消费端未被砍）", async () => {
     const spy = vi.spyOn(AgentSession.prototype, "onCommand")
     const client = makeFakeClient({ turns: [] })

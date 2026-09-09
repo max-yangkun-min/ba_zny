@@ -6,7 +6,7 @@ import type {
 } from "@blade-hq/agent-client"
 import { BladeApiError, latestPostChatFollowup } from "@blade-hq/agent-client"
 import { LockKeyhole } from "lucide-react"
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useBladeClient } from "../context"
 import { useAgentSession } from "../hooks/use-agent-session"
 import { useReplay } from "../hooks/use-replay"
@@ -158,6 +158,13 @@ function ChatSessionView({
   const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
   const resolvedSessionId = session?.sessionId
   const isViewer = state?.viewerRole === "viewer"
+  const onSessionReadyRef = useRef(onSessionReady)
+  const readySessionRef = useRef<AgentSession | null>(null)
+  const hasOnSessionReady = onSessionReady !== undefined
+
+  useEffect(() => {
+    onSessionReadyRef.current = onSessionReady
+  }, [onSessionReady])
 
   useEffect(() => {
     setResultFeedback([])
@@ -196,10 +203,11 @@ function ChatSessionView({
 
   // 会话就绪后交还实例
   useEffect(() => {
-    if (session) {
-      onSessionReady?.(session)
-    }
-  }, [session, onSessionReady])
+    const handler = onSessionReadyRef.current
+    if (!session || !hasOnSessionReady || !handler || readySessionRef.current === session) return
+    readySessionRef.current = session
+    handler(session)
+  }, [session, hasOnSessionReady])
 
   // session.attach() / insertText() 注入到输入框：页面把业务数据（如地图选中
   // 的点位）塞进输入框，随下一条消息发给智能体。
