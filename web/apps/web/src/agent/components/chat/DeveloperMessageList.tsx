@@ -317,9 +317,35 @@ function UserEvent({ turn }: { turn: TurnProjection }) {
   )
 }
 
-function useDeveloperScroll(turns: TurnProjection[]) {
+/**
+ * 这个视图没有 use-stick-to-bottom，也没有 MessageList.tsx 那套 spacer
+ * 顶置机制——纯粹是"贴底就跟着滚"。发消息那一刻内容还短，贴底自然落在
+ * 视口靠上的位置；之后思考/工具调用/回复不断变长，贴底会一路把视口往下
+ * 拽，观感上就是"发出去先到顶部，然后又弹到底部"，用户明确不想要这个
+ * "弹下来"。
+ *
+ * isBusy（这一轮是不是还在生成/打字机节流还没追平）为 true 期间，新用户
+ * 发言出现时改成把它滚到视口顶部附近，并且不再让下面的"贴底跟随"效果
+ * 生效，直到这一轮彻底结束——结束时只是重新允许跟随，不主动弹到底部，
+ * 停在哪就是哪，符合用户"到顶部就行，不用弹下去"的诉求。
+ */
+function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const followBottom = useRef(true)
+  const lastUserTurnIdRef = useRef<string | null>(null)
+  const latestTurn = turns.at(-1)
+  useLayoutEffect(() => {
+    if (!isBusy || !latestTurn || latestTurn.role !== "user") return
+    if (lastUserTurnIdRef.current === latestTurn.turn_id) return
+    lastUserTurnIdRef.current = latestTurn.turn_id
+    followBottom.current = false
+    document
+      .getElementById(`developer-entry-${latestTurn.turn_id}`)
+      ?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }, [isBusy, latestTurn])
+  useEffect(() => {
+    if (!isBusy) followBottom.current = true
+  }, [isBusy])
   useLayoutEffect(() => {
     if (!turns.length || !scrollRef.current || !followBottom.current) return
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight
@@ -906,7 +932,7 @@ export function DeveloperMessageList({
     existing.push(...(turnsByLoopName.get(loopName) ?? []))
     childTurnsByToolCallId.set(parentToolCallId, existing)
   }
-  const { scrollRef, onScroll } = useDeveloperScroll(revealedRootTurns)
+  const { scrollRef, onScroll } = useDeveloperScroll(revealedRootTurns, Boolean(isStreaming) || isRevealingAny)
   const loadingOlderRef = useRef(false)
   useEffect(() => {
     void historyLoadRevision
