@@ -23,6 +23,7 @@ from blade_agent.host.deploy import DeployRecord
 from blade_agent.server import deps as deps_module
 from blade_agent.server.app_analytics_store import AnalyticsStore
 from blade_agent.server.routes.market_publish import upload_market_screenshot
+from blade_agent.server.routes.session_port_proxy import _scheme_and_port_from_service_url
 from blade_agent.services.app_publish import (
     AppManifest,
     BladeOsDeployNotFoundError,
@@ -1529,11 +1530,11 @@ def test_build_blade_os_archive_rejects_dockerfile_with_wrong_base_image(
 
 
 # ---------------------------------------------------------------------------
-# service_url host：只用配置的公开端点，没配就放弃。四轮 Codex review 依次
-# 证明"没配公开端点时退到本机网络探测（局域网出口 IP / 127.0.0.1 / mess_mode
-# 判断）"这条路在容器化部署的各种拓扑下都会给出连不通的地址——不存在一种
-# 网络自省能同时正确覆盖裸机、host 网络模式容器、桥接网络容器、mess_mode
-# 多实例这几种部署形态，索性都不猜（见 _service_url_for 文档字符串）。
+# service_url host：优先用配置的公开端点，没配退 loopback。仍然不做本机网络
+# 探测（局域网出口 IP / mess_mode 判断）——四轮 Codex review 依次证明那条路
+# 在容器化部署的各种拓扑下都会给出连不通的地址。退 loopback 不是同一类猜测：
+# 反代只从 service_url 反解端口、固定连 _PROXY_HOST，主机名不参与连接，而端口
+# 在这一刻是确定值（见 _service_url_for 文档字符串）。
 # ---------------------------------------------------------------------------
 
 
@@ -1544,17 +1545,30 @@ def test_service_url_for_uses_public_endpoint_when_configured(
     assert _service_url_for("http", 25577) == "http://192.168.130.55:25577/"
 
 
-def test_service_url_for_gives_up_without_public_endpoint(
+def test_service_url_for_falls_back_to_loopback_without_public_endpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """没配公开端点（离线部署常见，``/etc/blade/endpoints.json`` 合法写成
-    ``{"services": {}}``）时直接放弃，不管是不是 mess_mode、不管容器是不是
-    host 网络模式——不再有任何"退而求其次"的猜测路径。"""
+    ``{"services": {}}``）时退到 loopback，端口保持本次部署的真实值——不能
+    因为算不出展示用的主机名，就把已经握在手里的端口一起丢掉，那样
+    meta.yaml 少了 service_url、blade-os 落 NULL，域名访问一路 502。"""
     endpoints = tmp_path / "endpoints.json"
     endpoints.write_text('{"services": {}}', encoding="utf-8")
     monkeypatch.setattr(service_endpoints_module, "DEFAULT_PUBLIC_ENDPOINTS_PATH", endpoints)
     monkeypatch.delenv("BLADE_SERVICE_AGENT_URL", raising=False)
-    assert _service_url_for("http", 25577) is None
+    assert _service_url_for("http", 25577) == "http://127.0.0.1:25577/"
+
+
+def test_loopback_service_url_survives_proxy_port_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """兜底值必须能被 ``/app-proxy`` 反解出端口——这是这条兜底存在的全部理由。
+    直接用反代自己那个解析函数验，不复述它的实现。"""
+    endpoints = tmp_path / "endpoints.json"
+    endpoints.write_text('{"services": {}}', encoding="utf-8")
+    monkeypatch.setattr(service_endpoints_module, "DEFAULT_PUBLIC_ENDPOINTS_PATH", endpoints)
+    monkeypatch.delenv("BLADE_SERVICE_AGENT_URL", raising=False)
+    assert _scheme_and_port_from_service_url(_service_url_for("http", 25577)) == ("http", 25577)
 
 
 def test_build_blade_os_archive_keeps_node_modules_but_excludes_venv(tmp_path: Path) -> None:
@@ -2764,7 +2778,10 @@ async def test_blade_os_deploy_status_activates_public_route_when_service_url_re
     )
     initial = analytics.get_by_service_key(result.name, "u1")
     assert initial is not None
-    assert initial.service_url is None
+    # 首次部署、blade-os 还没回传地址：先用 _service_url_for() 算出的地址顶上
+    # （这里没配公开端点，所以是 loopback），不是空值——空值意味着整个异步构建
+    # 窗口内域名访问都是 502。下面 blade-os 回传确切地址后由状态轮询覆盖它。
+    assert initial.service_url == f"http://127.0.0.1:{_DEFAULT_TEST_COMPOSE_PARAMS.host_port}/"
     assert initial.enabled is False
 
     blade_os.deployments[result.name].update(
@@ -3132,27 +3149,120 @@ async def test_deploy_to_blade_os_keeps_public_route_without_public_api(
 
     row = analytics.get_by_service_key(service_key, "u1")
     assert row is not None
-    # 路由记录（analytics 行、enabled）保持存活，这是这条用例本来要测的东西；
-    # 但 _write_deploy_dir 写的 compose 没声明 ports，这次重新部署 blade-agent
-    # 自己就算不出 service_url（不是异步还没回传）——Codex review 指出的真实
-    # bug：这种情况之前会把上一次部署的旧地址悄悄兜底回来，短链代理会继续
-    # 转发到可能已经被回收的旧端口。现在必须显式清空，不能显示一个已经不
-    # 可信的旧地址。
+    # 路由记录（analytics 行、enabled）保持存活，这是这条用例本来要测的东西。
+    # service_url 被本次算出来的地址覆盖：stored 那个 http://stored.example/
+    # 解析不出端口，跟本次 host_port 对不上，属于"指向别的落点"，不能留着——
+    # 没配公开端点已经不再意味着"算不出地址"（_service_url_for 退 loopback）。
     assert row.enabled is True
-    assert row.service_url is None
+    assert row.service_url == f"http://127.0.0.1:{_DEFAULT_TEST_COMPOSE_PARAMS.host_port}/"
     items = await service.list_apps(user_id="u1")
     assert items[0]["analytics_app_id"] == str(row.app_id)
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_first_deploy_routes_without_public_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """没配公开端点时首次部署也要能通过域名访问（issue #2489 的回归）。
+
+    之前 _service_url_for() 返回 None，meta.yaml 里就没有 service_url 这个 key，
+    blade-os 落 NULL 再回写到 analytics 表就是 running 但地址为空，
+    /app-proxy 反解不出端口，登录成功后 502。这里同时验证归档和 analytics 行
+    两侧——只验一侧的话，另一侧会在下一次状态轮询把结果覆盖掉。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    blade_os = _FakeBladeOsClient(configured=True)
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    monkeypatch.delenv("BLADE_SERVICE_AGENT_URL", raising=False)
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://legacy-agent.example.com")
+    monkeypatch.setattr(
+        service_endpoints_module,
+        "DEFAULT_PUBLIC_ENDPOINTS_PATH",
+        tmp_path / "missing-endpoints.json",
+    )
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    result = await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", app_name="x",
+        compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
+    )
+
+    expected = f"http://127.0.0.1:{_DEFAULT_TEST_COMPOSE_PARAMS.host_port}/"
+    # 归档：blade-os 只从 meta.yaml 读 service_url，不从 compose 的端口映射反推，
+    # 这个 key 缺了它就永久落 NULL。
+    with zipfile.ZipFile(io.BytesIO(blade_os.uploaded[0][0])) as archive:
+        uploaded_meta = yaml.safe_load(archive.read("app/deploy/meta.yaml"))
+    assert uploaded_meta["service_url"] == expected
+    # analytics 行：blade-os 还在异步构建、没回传地址，本地又是首次部署，
+    # 不顶上的话整个构建窗口域名访问都是 502。
+    row = analytics.get_by_service_key(result.name, "u1")
+    assert row is not None
+    assert row.service_url == expected
+    assert _scheme_and_port_from_service_url(row.service_url) == (
+        "http", _DEFAULT_TEST_COMPOSE_PARAMS.host_port,
+    )
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_blade_os_replaces_stored_url_when_host_port_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """换端口重新部署、blade-os 还没回传地址时，已登记的旧地址必须被覆盖。
+
+    保留旧值的话代理会继续转发到上一次部署的端口——那个端口可能已经被回收，
+    也可能已经重新分配给别的应用，用户会打开另一个人的服务。所以判据是
+    "已登记地址的端口跟本次 host_port 是否一致"，不是"有没有已登记地址"。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write_deploy_dir(workspace)
+    analytics = AnalyticsStore(tmp_path / "analytics.db")
+    service_key = "app/app-1"
+    recycled_port = _DEFAULT_TEST_COMPOSE_PARAMS.host_port + 1
+    analytics.ensure_app(
+        service_key=service_key,
+        owner_id="u1",
+        service_url=f"http://192.168.130.55:{recycled_port}/",
+        status="running",
+        enabled=True,
+    )
+    monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://192.168.130.55:8020")
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://legacy-agent.example.com")
+    monkeypatch.setattr(deps_module, "_analytics_store", analytics)
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=_FakeDeployManager(),  # type: ignore[arg-type]
+        blade_os_client=_FakeBladeOsClient(configured=True),  # type: ignore[arg-type]
+        agent_board_store=_DEFAULT_PROJECT_STORE,  # type: ignore[arg-type]
+    )
+
+    await service.deploy_to_blade_os(
+        session_id="s1", user_id="u1", app_name="x",
+        compose_params=_DEFAULT_TEST_COMPOSE_PARAMS,
+    )
+
+    row = analytics.get_by_service_key(service_key, "u1")
+    assert row is not None
+    assert row.service_url == f"http://192.168.130.55:{_DEFAULT_TEST_COMPOSE_PARAMS.host_port}/"
+    assert _scheme_and_port_from_service_url(row.service_url) == (
+        "http", _DEFAULT_TEST_COMPOSE_PARAMS.host_port,
+    )
 
 
 @pytest.mark.asyncio
 async def test_deploy_to_blade_os_keeps_stale_url_while_upload_still_pending(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """blade-agent 自己算出了有效的 computed_service_url（compose 有明确单端口），
-    只是这次上传的响应还没回传 service_url（deployments 状态是 "pending"，Blade OS
-    还在异步构建/启动）——这种"还没来得及回传"跟"确实算不出地址"是两回事，前者
-    不该清空旧地址，等状态轮询确认结果之后再决定；只有后者（上一条用例）才该
-    立即清空。"""
+    """上传响应还没回传 service_url（deployments 状态是 "pending"，Blade OS 还在
+    异步构建/启动），而本地已登记的地址就指向本次这个 host_port——这种"还没来得及
+    回传"不该动已有地址，等状态轮询确认结果之后再决定。判据是端口一致，不是
+    "stored 有没有值"：换了端口的重新部署必须覆盖（见下一条用例）。"""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     deploy_dir = workspace / "deploy"
@@ -3166,16 +3276,14 @@ async def test_deploy_to_blade_os_keeps_stale_url_while_upload_still_pending(
     (workspace / "Dockerfile").write_text("FROM test.internal/blade-sandbox:pytest\n", encoding="utf-8")
     analytics = AnalyticsStore(tmp_path / "analytics.db")
     service_key = "app/app-1"
+    stored_same_port = f"http://192.168.130.55:{_DEFAULT_TEST_COMPOSE_PARAMS.host_port}/"
     analytics.ensure_app(
         service_key=service_key,
         owner_id="u1",
-        service_url="http://stored.example/",
+        service_url=stored_same_port,
         status="running",
         enabled=True,
     )
-    # 需要一个真正配置了的公开端点，computed_service_url 才会是非 None 值——
-    # 没配公开端点的话现在一律直接放弃（不再有本机网络探测兜底），那样
-    # 就没法把这条用例跟上一条（确实算不出地址，应该立即清空）区分开。
     monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://192.168.130.55:8020")
     monkeypatch.setenv("BLADE_PUBLIC_API_URL", "https://legacy-agent.example.com")
     monkeypatch.setattr(
@@ -3195,7 +3303,7 @@ async def test_deploy_to_blade_os_keeps_stale_url_while_upload_still_pending(
 
     row = analytics.get_by_service_key(service_key, "u1")
     assert row is not None
-    assert row.service_url == "http://stored.example/"
+    assert row.service_url == stored_same_port
 
 
 @pytest.mark.asyncio
