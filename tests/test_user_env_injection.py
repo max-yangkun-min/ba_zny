@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -301,6 +302,27 @@ async def test_bash_provider_injects_resolved_env(tmp_path: Path) -> None:
     assert env is not None
     assert env["DB_HOST"] == "h"
     assert env["SEAT_IP"] == "ip"
+
+
+@pytest.mark.asyncio
+async def test_bash_provider_resolves_env_outside_event_loop_thread(tmp_path: Path) -> None:
+    """同步 resolver 可能注册 appmirrord token，不能让网络等待堵住事件循环。"""
+    runner = FakeCommandRunner()
+    event_loop_thread = threading.get_ident()
+    resolver_threads: list[int] = []
+
+    def resolve(session_id: str, skill_id: str | None) -> dict[str, str]:
+        resolver_threads.append(threading.get_ident())
+        return {}
+
+    provider = BashToolProvider(runner, env_resolver=resolve)
+    await provider.call_tool(
+        "Bash",
+        {"command": "echo hi", "description": "demo"},
+        context=_context(tmp_path),
+    )
+
+    assert resolver_threads and resolver_threads[0] != event_loop_thread
 
 
 @pytest.mark.asyncio

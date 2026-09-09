@@ -43,7 +43,7 @@ import {
 import type { ComponentType, ReactNode } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { PollingBackoff } from "@blade-hq/agent-client"
+import { BladeApiError, PollingBackoff } from "@blade-hq/agent-client"
 import {
   appDevBoardProjectQueryKey,
   fetchAppDevBoardProject,
@@ -65,12 +65,42 @@ const EMPTY_MESSAGES: never[] = []
  * 三个分支的注释。 */
 const APP_MIRROR_RUNNING_POLL_MS = 3000
 const APP_MIRROR_RUNNING_POLL_GRACE_TICKS = 5
+function isAppMirrorRecoveryError(error: unknown): boolean {
+  return (
+    error instanceof BladeApiError &&
+    error.response.headers.get("X-Blade-Appmirrord-Recovery") === "in-progress"
+  )
+}
+
+export function appMirrorRunningGraceBaseline(
+  state: { dataUpdateCount: number; error?: unknown; errorUpdateCount?: number },
+  currentBaseline: number,
+): number {
+  // 恢复期间的失败不属于“恢复完成后等目标出现”的普通宽限窗口。每次收到
+  // 恢复标记都把累计计数推进到当前值，使随后第一个 running:false 从零开始
+  // 计算宽限，而不是被之前的恢复 503 立即耗尽。
+  return isAppMirrorRecoveryError(state.error)
+    ? state.dataUpdateCount + (state.errorUpdateCount ?? 0)
+    : currentBaseline
+}
+
 export function appMirrorRunningPollInterval(
-  state: { data?: boolean; dataUpdateCount: number; errorUpdateCount?: number },
+  state: {
+    data?: boolean
+    dataUpdateCount: number
+    error?: unknown
+    errorUpdateCount?: number
+  },
   isStreaming: boolean,
   graceBaseline: number,
 ): number | false {
   if (state.data === true) return false // 已经确认在跑，不需要再查
+  // Server 正在修复 appmirrord 身份时，恢复耗时可能超过普通的五次宽限。
+  // 这个显式响应头只表示可恢复的临时状态；继续轮询仍会经过下方
+  // PollingBackoff，避免恢复期间形成高频请求。普通 503 仍按宽限次数停手。
+  if (isAppMirrorRecoveryError(state.error)) {
+    return APP_MIRROR_RUNNING_POLL_MS
+  }
   // agent 还在流式输出时紧跟着查（它随时可能触发 launch）；流式一结束再宽限
   // 几次（覆盖"消息刚说完，appmirrord 状态还没来得及同步"的短窗口），之后
   // 停手——不用为一个已经说完话、且从没显示过要用这个能力的静态会话无限占用
@@ -473,7 +503,18 @@ export function RightPanel({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 每个会话有独立的退避状态。
   const appMirrorBackoff = useMemo(() => new PollingBackoff(APP_MIRROR_RUNNING_POLL_MS), [activeSessionId])
   const appMirrorRunningRefetchInterval = useCallback(
-    (query: { state: { data?: boolean; dataUpdateCount: number; errorUpdateCount?: number } }): number | false => {
+    (query: {
+      state: {
+        data?: boolean
+        dataUpdateCount: number
+        error?: unknown
+        errorUpdateCount?: number
+      }
+    }): number | false => {
+      appMirrorRunningGraceBaselineRef.current = appMirrorRunningGraceBaseline(
+        query.state,
+        appMirrorRunningGraceBaselineRef.current,
+      )
       const interval = appMirrorRunningPollInterval(
         query.state,
         isStreaming,

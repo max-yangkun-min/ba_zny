@@ -83,6 +83,51 @@ async def test_user_warmup_is_singleflight_and_ready_cached(
     assert provider_kwargs["git_user_name"] == "张三"
 
 
+@pytest.mark.asyncio
+async def test_force_warmup_follows_inflight_normal_warmup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """普通预热已在途时，强制恢复必须等它结束后再真正执行一次 force。"""
+    calls: list[bool] = []
+    normal_started = asyncio.Event()
+    release_normal = asyncio.Event()
+
+    class _Provider:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def _ensure_container(
+            self, sandbox_type: str, *, force: bool = False
+        ) -> None:
+            assert sandbox_type == "default"
+            calls.append(force)
+            if not force:
+                normal_started.set()
+                await release_normal.wait()
+
+        async def disconnect(self) -> None:
+            pass
+
+    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
+    monkeypatch.setattr(
+        runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None
+    )
+    engine = _WarmupEngine(tmp_path)
+
+    normal = asyncio.create_task(engine.warmup_user_sandbox("u1", source="connect"))
+    await normal_started.wait()
+    forced = asyncio.create_task(
+        engine.warmup_user_sandbox("u1", source="app-mirror:self-heal", force=True)
+    )
+    await asyncio.sleep(0)
+    assert calls == [False]
+
+    release_normal.set()
+    await asyncio.gather(normal, forced)
+
+    assert calls == [False, True]
+
+
 def test_git_user_name_requires_explicit_authenticated_display_name(
     tmp_path: Path,
 ) -> None:

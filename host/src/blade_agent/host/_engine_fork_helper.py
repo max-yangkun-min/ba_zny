@@ -491,7 +491,9 @@ async def spawn_fork_agent(
     child_hook_runner = None
     if hook_runner_resolver is not None:
         try:
-            child_hook_runner = hook_runner_resolver(session_id, _child_hook_cwd)
+            child_hook_runner = await asyncio.to_thread(
+                hook_runner_resolver, session_id, _child_hook_cwd
+            )
         except Exception:
             logger.warning("fork hook runner 解析失败,子智能体本次无 hook", exc_info=True)
     try:

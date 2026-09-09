@@ -71,7 +71,11 @@ const { useChatStore } = await import("@/agent/stores/chat-store")
 const { useSessionStore } = await import("@/agent/stores/session-store")
 const { useUiStore } = await import("@/agent/stores/ui-store")
 const { apiFetch } = await import("@/agent")
-const { RightPanel, appMirrorRunningPollInterval } = await import("./RightPanel")
+const {
+  RightPanel,
+  appMirrorRunningGraceBaseline,
+  appMirrorRunningPollInterval,
+} = await import("./RightPanel")
 
 const APP_MIRROR_LABEL = "电脑镜像"
 
@@ -512,6 +516,23 @@ describe("appMirrorRunningPollInterval（轮询决策纯函数）", () => {
     )
   })
 
+  it("Server 明确处于恢复中时不受普通宽限次数限制", () => {
+    const error = new BladeApiError(new Response(null, {
+      status: 503,
+      headers: { "X-Blade-Appmirrord-Recovery": "in-progress" },
+    }))
+    expect(appMirrorRunningPollInterval({
+      dataUpdateCount: 0,
+      error,
+      errorUpdateCount: 20,
+    }, false, 0)).toBe(3000)
+    expect(appMirrorRunningGraceBaseline({
+      dataUpdateCount: 0,
+      error,
+      errorUpdateCount: 20,
+    }, 0)).toBe(20)
+  })
+
   it("跑得比较久的 streaming 结束后，宽限次数从结束那一刻的基线重新起算", () => {
     // 复现 Codex 指出的 bug：一轮 streaming 期间已经轮询了 20 次
     // （dataUpdateCount=20 远超宽限阈值 5），如果宽限还是从 0 起算，
@@ -531,6 +552,33 @@ describe("appMirrorRunningPollInterval（轮询决策纯函数）", () => {
 })
 
 describe("电脑镜像探测的过载退避", () => {
+  it("恢复失败不消耗恢复完成后等待目标出现的宽限次数", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.spyOn(Math, "random").mockReturnValue(0)
+    try {
+      const sessionId = "poll-appmirrord-recovery"
+      seedSession(sessionId)
+      let calls = 0
+      vi.mocked(apiFetch).mockImplementation(async (path) => {
+        if (!path.includes("/app-mirror/health")) throw new Error("unrelated probe")
+        calls++
+        if (calls <= 6) {
+          throw new BladeApiError(new Response(null, {
+            status: 503,
+            headers: { "X-Blade-Appmirrord-Recovery": "in-progress" },
+          }))
+        }
+        return { data: { running: calls >= 8 } }
+      })
+      await renderPanel()
+      await act(async () => { await vi.advanceTimersByTimeAsync(240_000) })
+      expect(calls).toBe(8)
+      expect(appMirrorTabButton()).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([401, 403])("HTTP %s 后停止自动轮询，流式边沿也不能重启", async (status) => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {

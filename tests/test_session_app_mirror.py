@@ -54,6 +54,17 @@ def _create_session(client: TestClient, user_id: str) -> str:
     return str(response.json()["session_id"])
 
 
+def test_appmirrord_recovery_header_is_exposed_cross_origin(tmp_path: Path) -> None:
+    """内置 Web 指向另一后端 origin 时也必须能读取恢复中的明确标记。"""
+    client = _make_client(tmp_path)
+
+    response = client.get("/api/version", headers={"Origin": "https://web.example"})
+
+    assert response.status_code == 200
+    exposed = response.headers["Access-Control-Expose-Headers"].split(",")
+    assert "X-Blade-Appmirrord-Recovery" in {item.strip() for item in exposed}
+
+
 def test_read_appmirrord_host_port_roundtrip() -> None:
     sid = "test-appmirror-roundtrip-2026-0809"
     pf = appmirrord_port_file(sid)
@@ -101,7 +112,10 @@ def test_appmirrord_base_not_ready_returns_503() -> None:
     会话刚开始时完全正常、会稳定重复出现的状态，raise HTTPException(5xx) 会
     被 Sentry 的 Starlette integration 当成 error 记下来，同款坑 browserd 那边
     已经踩过、修过（Codex review 指出）。"""
-    from blade_agent.server.routes.session_app_mirror import ProbeError, _appmirrord_base
+    from blade_agent.server.routes.session_app_mirror import (
+        ProbeError,
+        _appmirrord_base,
+    )
 
     sid = "test-appmirror-not-ready-2026-0809"
     appmirrord_port_file(sid).unlink(missing_ok=True)
@@ -136,13 +150,11 @@ def test_strip_extra_params_drops_token() -> None:
 
     assert _strip_extra_params("token=secret-user-token&q=80") == "q=80"
     assert _strip_extra_params("q=80&token=secret-user-token") == "q=80"
-    assert (
-        _strip_extra_params("session=x&token=secret-user-token&q=80") == "q=80"
-    )
+    assert _strip_extra_params("session=x&token=secret-user-token&q=80") == "q=80"
 
 
-def test_read_appmirrord_token_prefers_user_key() -> None:
-    """token 读取优先级与端口一致：用户键（持久沙盒权威份）优先于会话键。"""
+def test_read_appmirrord_token_uses_only_authoritative_user_key() -> None:
+    """持久沙盒不能在用户 token 丢失时回退到某个会话的旧副本。"""
     from blade_agent.host.sandbox._docker_appmirrord import (
         appmirrord_token_file,
         read_appmirrord_token,
@@ -155,7 +167,7 @@ def test_read_appmirrord_token_prefers_user_key() -> None:
     try:
         assert read_appmirrord_token(sid, uid) is None
         sf.write_text("stale-session-token\n")
-        assert read_appmirrord_token(sid, uid) == "stale-session-token"
+        assert read_appmirrord_token(sid, uid) is None
         uf.write_text("fresh-user-token\n")
         assert read_appmirrord_token(sid, uid) == "fresh-user-token"
         assert read_appmirrord_token(sid) == "stale-session-token"
@@ -297,6 +309,238 @@ def _patch_appmirrord_http(
     )
 
 
+@pytest.mark.asyncio
+async def test_global_token_403_triggers_one_heal_and_one_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """全局 token 被拒绝时只做一次受控自愈，不进入 15 秒冷却循环。"""
+    from starlette.responses import Response
+    from blade_agent.server.routes import session_app_mirror as mod
+
+    calls = 0
+    heals = 0
+
+    monkeypatch.setattr(mod, "get_engine", lambda: object())
+    monkeypatch.setattr(
+        mod,
+        "_appmirrord_base",
+        lambda engine, session_id, user_id: (
+            "http://127.0.0.1:49179",
+            {"X-Appmirrord-Token": "token"},
+        ),
+    )
+
+    async def fake_passthrough(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Response(b"forbidden\n", status_code=403)
+        return Response(b'{"data":{"ok":true}}', status_code=200)
+
+    async def fake_heal(
+        session_id: str, user_id: str, rejected_token: str | None
+    ) -> str:
+        nonlocal heals
+        heals += 1
+        assert rejected_token == "token"
+        return "healed"
+
+    monkeypatch.setattr(mod, "_passthrough", fake_passthrough)
+    monkeypatch.setattr(mod, "_self_heal_appmirrord", fake_heal)
+
+    response = await mod._proxy_with_token_self_heal(
+        "session-403", "user-403", "GET", "/health"
+    )
+
+    assert response.status_code == 200
+    assert calls == 2
+    assert heals == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected_token", ["rejected-old-token", None])
+async def test_late_stale_403_does_not_rotate_recovered_token(
+    monkeypatch: pytest.MonkeyPatch, rejected_token: str | None
+) -> None:
+    """上一代 token 的迟到 403 只用当前 token 重试，不能触发第二次 daemon 重启。"""
+    from blade_agent.server.routes import session_app_mirror as mod
+
+    user_id = "user-late-stale-403"
+    mod._heal_tasks.pop(user_id, None)
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda *args: "current-token")
+
+    def unexpected_rotate(*args) -> None:
+        raise AssertionError("stale 403 must not rotate the current token")
+
+    monkeypatch.setattr(mod, "rotate_appmirrord_token", unexpected_rotate)
+
+    outcome = await mod._self_heal_appmirrord(
+        "session-late-stale-403", user_id, rejected_token
+    )
+
+    assert outcome == "healed"
+
+
+@pytest.mark.asyncio
+async def test_global_token_rejection_after_heal_stays_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """warmup 结束但新进程尚未采用 token 时，不能把第二个 403 交给前端终止轮询。"""
+    from starlette.responses import Response
+    from blade_agent.server.routes import session_app_mirror as mod
+
+    monkeypatch.setattr(mod, "get_engine", lambda: object())
+    monkeypatch.setattr(
+        mod,
+        "_appmirrord_base",
+        lambda engine, session_id, user_id: (
+            "http://127.0.0.1:49179",
+            {"X-Appmirrord-Token": "token"},
+        ),
+    )
+
+    async def rejected(*args, **kwargs):
+        return Response(b"forbidden\n", status_code=403)
+
+    async def healed(
+        session_id: str, user_id: str, rejected_token: str | None
+    ) -> str:
+        return "healed"
+
+    monkeypatch.setattr(mod, "_passthrough", rejected)
+    monkeypatch.setattr(mod, "_self_heal_appmirrord", healed)
+
+    response = await mod._proxy_with_token_self_heal(
+        "session-403", "user-403", "GET", "/health"
+    )
+
+    assert response.status_code == 503
+    assert mod._RECOVERY_HEADER not in response.headers
+
+
+@pytest.mark.asyncio
+async def test_token_recovery_timeout_has_explicit_recovery_signal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """只有仍在后台恢复的 503 才允许前端不消耗有限重试次数。"""
+    from starlette.responses import Response
+    from blade_agent.server.routes import session_app_mirror as mod
+
+    monkeypatch.setattr(mod, "get_engine", lambda: object())
+    monkeypatch.setattr(
+        mod,
+        "_appmirrord_base",
+        lambda engine, session_id, user_id: (
+            "http://127.0.0.1:49179",
+            {"X-Appmirrord-Token": "token"},
+        ),
+    )
+
+    async def rejected(*args, **kwargs):
+        return Response(b"forbidden\n", status_code=403)
+
+    async def recovering(
+        session_id: str, user_id: str, rejected_token: str | None
+    ) -> str:
+        return "recovering"
+
+    monkeypatch.setattr(mod, "_passthrough", rejected)
+    monkeypatch.setattr(mod, "_self_heal_appmirrord", recovering)
+
+    response = await mod._proxy_with_token_self_heal(
+        "session-403", "user-403", "GET", "/health"
+    )
+
+    assert response.status_code == 503
+    assert response.headers[mod._RECOVERY_HEADER] == "in-progress"
+
+
+def test_stream_global_token_rejection_is_detected() -> None:
+    """WebSocket 握手的 403 必须进入与 REST 相同的自愈分支。"""
+    from types import SimpleNamespace
+    from blade_agent.server.routes import session_app_mirror as mod
+
+    rejected = OSError("handshake rejected")
+    rejected.response = SimpleNamespace(status_code=403)  # type: ignore[attr-defined]
+    assert mod._is_ws_global_token_rejection(rejected) is True
+
+    unavailable = OSError("upstream unavailable")
+    unavailable.response = SimpleNamespace(status_code=503)  # type: ignore[attr-defined]
+    assert mod._is_ws_global_token_rejection(unavailable) is False
+
+
+@pytest.mark.asyncio
+async def test_stream_403_heals_and_retries_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """健康轮询停止后，stream 自己也能从陈旧全局 token 恢复。"""
+    from types import SimpleNamespace
+    from blade_agent.server.routes import session_app_mirror as mod
+
+    class FakeWebSocket:
+        url = SimpleNamespace(query="token=user-token")
+
+        def __init__(self) -> None:
+            self.accepted = False
+
+        async def accept(self) -> None:
+            self.accepted = True
+
+    class Connected:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *args):
+            return None
+
+    websocket = FakeWebSocket()
+    connect_calls = 0
+    pump_calls = 0
+    heal_calls = 0
+
+    async def authenticate(*args, **kwargs):
+        return SimpleNamespace(user_id="user-403")
+
+    def connect(*args, **kwargs):
+        nonlocal connect_calls
+        connect_calls += 1
+        if connect_calls == 1:
+            rejected = OSError("handshake rejected")
+            rejected.response = SimpleNamespace(status_code=403)  # type: ignore[attr-defined]
+            raise rejected
+        return Connected()
+
+    async def pump(*args, **kwargs):
+        nonlocal pump_calls
+        pump_calls += 1
+
+    async def heal(*args, **kwargs):
+        nonlocal heal_calls
+        heal_calls += 1
+        assert args[2] == "token"
+        return "healed"
+
+    monkeypatch.setattr(mod, "authenticate_request", authenticate)
+    monkeypatch.setattr(
+        mod,
+        "_appmirrord_base",
+        lambda engine, session_id, user_id: (
+            "http://127.0.0.1:49179",
+            {"X-Appmirrord-Token": "token"},
+        ),
+    )
+    monkeypatch.setattr(mod.websockets, "connect", connect)
+    monkeypatch.setattr(mod, "pump_bidirectional", pump)
+    monkeypatch.setattr(mod, "_self_heal_appmirrord", heal)
+
+    await mod.app_mirror_stream(websocket, "session-403")  # type: ignore[arg-type]
+
+    assert websocket.accepted is True
+    assert connect_calls == 2
+    assert heal_calls == 1
+    assert pump_calls == 1
+
+
 def test_app_mirror_health_reports_running_true_when_target_active(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -312,7 +556,8 @@ def test_app_mirror_health_reports_running_true_when_target_active(
         {
             "/health": _FakeAppmirrordResponse(200, {"data": {"ok": True}}),
             "/internal/status": _FakeAppmirrordResponse(
-                200, {"data": {"running": True, "exec": "/opt/apps/afsim/bin/warlock.sh"}}
+                200,
+                {"data": {"running": True, "exec": "/opt/apps/afsim/bin/warlock.sh"}},
             ),
         },
     )
@@ -339,7 +584,9 @@ def test_app_mirror_health_reports_running_false_when_no_target(
         monkeypatch,
         {
             "/health": _FakeAppmirrordResponse(200, {"data": {"ok": True}}),
-            "/internal/status": _FakeAppmirrordResponse(200, {"data": {"running": False}}),
+            "/internal/status": _FakeAppmirrordResponse(
+                200, {"data": {"running": False}}
+            ),
         },
     )
 

@@ -359,16 +359,32 @@ class EngineRuntimeMixin:
         if force:
             ready_until.pop(key, None)
 
-
         tasks = getattr(self, "_sandbox_warmup_tasks", None)
         if tasks is None:
             tasks = self._sandbox_warmup_tasks = {}
+        force_tasks = getattr(self, "_sandbox_force_warmup_tasks", None)
+        if force_tasks is None:
+            force_tasks = self._sandbox_force_warmup_tasks = set()
         existing = tasks.get(key)
         if existing is not None:
+            existing_is_forced = existing in force_tasks
             logger.debug(
                 "sandbox warmup singleflight hit: user=%s source=%s", user_id, source
             )
             await existing
+            if force and not existing_is_forced:
+                # 普通 warmup 可能已经越过调用方要修复的探活步骤，不能把等待
+                # 它结束误当成强制恢复已完成。清掉已结束的占位，再补跑一次 force；
+                # 并发 force 调用仍会在递归入口合并到同一个新任务。
+                if tasks.get(key) is existing:
+                    tasks.pop(key, None)
+                await self.warmup_user_sandbox(
+                    user_id,
+                    sandbox_type=sandbox_type,
+                    source=source,
+                    port_bindings=port_bindings,
+                    force=True,
+                )
             return
 
         async def _run() -> None:
@@ -414,9 +430,12 @@ class EngineRuntimeMixin:
 
         task = asyncio.create_task(_run())
         tasks[key] = task
+        if force:
+            force_tasks.add(task)
         try:
             await task
         finally:
+            force_tasks.discard(task)
             if tasks.get(key) is task:
                 tasks.pop(key, None)
 

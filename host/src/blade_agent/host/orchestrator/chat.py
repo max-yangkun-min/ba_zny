@@ -1276,7 +1276,8 @@ class ChatOrchestrator:
                 on_projection=_record_request_projection,
             )
             hook_runner = (
-                self._hook_runner_factory(
+                await asyncio.to_thread(
+                    self._hook_runner_factory,
                     request.session_id,
                     # callable:同一轮里工作区可能被 cd/切项目改掉,hook 执行时现取
                     lambda: self._workspace_context(request.session_id).tool_cwd,

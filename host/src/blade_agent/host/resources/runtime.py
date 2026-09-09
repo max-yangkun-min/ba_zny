@@ -761,7 +761,10 @@ class ResourceRuntime:
             await asyncio.to_thread(shutil.rmtree, snapshot, True)
             return ToolResult(output=f"工作流「{name}」快照失败: {exc}", is_error=True)
         display_dir = self._display_path(session_id) / "workflows" / snapshot.name
-        env = {**self._env_for(session_id), "BLADE_WORKFLOW_RUN_ID": run.run_id}
+        env = {
+            **await asyncio.to_thread(self._env_for, session_id),
+            "BLADE_WORKFLOW_RUN_ID": run.run_id,
+        }
         if inputs_blob:
             env["BLADE_WORKFLOW_INPUTS"] = inputs_blob
         # 快照目录进 PYTHONPATH 是为了 import harness;管理员/用户配置的 PYTHONPATH

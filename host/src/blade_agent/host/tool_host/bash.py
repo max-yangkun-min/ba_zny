@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -374,7 +375,7 @@ class BashToolProvider:
 
         # 前后台命令继承同一份会话环境；后台进程启动后持有当轮快照。
         session_env = (
-            self._env_resolver(context.session_id, None)
+            await asyncio.to_thread(self._env_resolver, context.session_id, None)
             if self._env_resolver is not None
             else {}
         )

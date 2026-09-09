@@ -961,7 +961,7 @@ def create_app(
         "allow_credentials": True,
         "allow_methods": ["*"],
         "allow_headers": ["*"],
-        "expose_headers": ["Retry-After"],
+        "expose_headers": ["Retry-After", "X-Blade-Appmirrord-Recovery"],
     }
     app.add_middleware(CORSMiddleware, **cors_options)
     http_budgets = HTTPBudgets()

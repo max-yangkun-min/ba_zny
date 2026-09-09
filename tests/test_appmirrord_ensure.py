@@ -10,15 +10,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import shutil
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from blade_agent.host.sandbox._docker_appmirrord import (
@@ -26,7 +30,13 @@ from blade_agent.host.sandbox._docker_appmirrord import (
     APPMIRRORD_CONTAINER_PATH,
     DockerAppmirrordMixin,
     appmirrord_session_token_file,
+    configure_appmirrord_token_dir,
 )
+
+
+@pytest.fixture(autouse=True)
+def _persistent_token_dir(tmp_path: Path) -> None:
+    configure_appmirrord_token_dir(tmp_path / "appmirrord-tokens")
 
 
 def _mixin() -> DockerAppmirrordMixin:
@@ -65,7 +75,11 @@ async def test_restarts_process_when_binary_digest_changed() -> None:
     container = _container()
 
     await m._start_appmirrord_process(
-        container, _to_thread, digest="new-digest", previous_digest="old-digest", token="test-token"
+        container,
+        _to_thread,
+        digest="new-digest",
+        previous_digest="old-digest",
+        token="test-token",
     )
 
     command = _command_of(container)
@@ -97,7 +111,11 @@ async def test_restarts_process_when_no_previous_digest_recorded() -> None:
     container = _container()
 
     await m._start_appmirrord_process(
-        container, _to_thread, digest="new-digest", previous_digest=None, token="test-token"
+        container,
+        _to_thread,
+        digest="new-digest",
+        previous_digest=None,
+        token="test-token",
     )
 
     command = _command_of(container)
@@ -112,7 +130,11 @@ async def test_keeps_idempotent_health_check_when_digest_unchanged() -> None:
     container = _container()
 
     await m._start_appmirrord_process(
-        container, _to_thread, digest="same-digest", previous_digest="same-digest", token="test-token"
+        container,
+        _to_thread,
+        digest="same-digest",
+        previous_digest="same-digest",
+        token="test-token",
     )
 
     command = _command_of(container)
@@ -121,7 +143,9 @@ async def test_keeps_idempotent_health_check_when_digest_unchanged() -> None:
 
 
 @pytest.mark.asyncio
-async def test_start_process_passes_token_via_exec_environment_not_command_string() -> None:
+async def test_start_process_passes_token_via_exec_environment_not_command_string() -> (
+    None
+):
     """全局 token 必须通过 exec_run 的 environment 参数下发（Docker Engine API
     层面单独传），不能拼进 command 字符串——拼进去的话这个值会字面出现在
     这条 sh -lc 调用自己的命令行参数里，跟这次改动要堵住的"秘密写进容器
@@ -131,11 +155,17 @@ async def test_start_process_passes_token_via_exec_environment_not_command_strin
     container = _container()
 
     await m._start_appmirrord_process(
-        container, _to_thread, digest="new-digest", previous_digest="old-digest", token="super-secret-token"
+        container,
+        _to_thread,
+        digest="new-digest",
+        previous_digest="old-digest",
+        token="super-secret-token",
     )
 
     assert len(container.calls) == 1
-    assert container.calls[0].get("environment") == {"APPMIRRORD_TOKEN": "super-secret-token"}
+    assert container.calls[0].get("environment") == {
+        "APPMIRRORD_TOKEN": "super-secret-token"
+    }
     assert "super-secret-token" not in _command_of(container)
 
 
@@ -160,7 +190,7 @@ def test_restart_command_gives_process_a_chance_to_clean_up_before_force_kill(
     fake_binary = tmp_path / "fake-appmirrord-graceful"
     fake_binary.write_text(
         "#!/bin/sh\n"
-        f'trap \'touch "{tmp_path}/cleaned-up"; exit 0\' TERM\n'
+        f"trap 'touch \"{tmp_path}/cleaned-up\"; exit 0' TERM\n"
         "while true; do sleep 0.05; done\n"
     )
     fake_binary.chmod(0o755)
@@ -168,7 +198,7 @@ def test_restart_command_gives_process_a_chance_to_clean_up_before_force_kill(
     restart_command = (
         f'pkill -f "^{fake_binary}" >/dev/null 2>&1; '
         f'for i in $(seq 1 10); do pgrep -f "^{fake_binary}" '
-        f'>/dev/null 2>&1 || break; sleep 0.1; done; '
+        f">/dev/null 2>&1 || break; sleep 0.1; done; "
         f'pkill -9 -f "^{fake_binary}" >/dev/null 2>&1; '
         f'for i in $(seq 1 10); do pgrep -f "^{fake_binary}" '
         f">/dev/null 2>&1 || break; sleep 0.1; done"
@@ -207,9 +237,7 @@ def test_restart_command_force_kills_process_that_ignores_sigterm(
     本身不会被一个拒不退出的旧进程卡住。
     """
     fake_binary = tmp_path / "fake-appmirrord-stubborn"
-    fake_binary.write_text(
-        "#!/bin/sh\ntrap '' TERM\nwhile true; do sleep 0.05; done\n"
-    )
+    fake_binary.write_text("#!/bin/sh\ntrap '' TERM\nwhile true; do sleep 0.05; done\n")
     fake_binary.chmod(0o755)
 
     restart_command = (
@@ -217,7 +245,7 @@ def test_restart_command_force_kills_process_that_ignores_sigterm(
         # 测试环境不用真等 appmirrord 那边 2 秒的预算，缩短成几轮就够验证
         # "等了几轮还活着→兜底 SIGKILL"这条路径本身，不是在测具体等多久。
         f'for i in $(seq 1 3); do pgrep -f "^{fake_binary}" '
-        f'>/dev/null 2>&1 || break; sleep 0.1; done; '
+        f">/dev/null 2>&1 || break; sleep 0.1; done; "
         f'pkill -9 -f "^{fake_binary}" >/dev/null 2>&1; '
         f'for i in $(seq 1 10); do pgrep -f "^{fake_binary}" '
         f">/dev/null 2>&1 || break; sleep 0.1; done"
@@ -442,6 +470,46 @@ def test_ensure_global_token_generates_once_and_reuses_cache(tmp_path: Path) -> 
         token_file.unlink(missing_ok=True)
 
 
+def test_global_token_survives_server_process_restart(tmp_path: Path) -> None:
+    """重新配置到同一个 Server workspace，模拟进程重启后仍应读回原 token。"""
+    token_dir = tmp_path / "server-workspace" / ".appmirrord-tokens"
+    configure_appmirrord_token_dir(token_dir)
+    first_mixin = _mixin()
+    first_mixin._user_id = "persistent-user"
+    first = first_mixin._ensure_global_token()
+
+    configure_appmirrord_token_dir(token_dir)
+    second_mixin = _mixin()
+    second_mixin._user_id = "persistent-user"
+    second = second_mixin._ensure_global_token()
+
+    assert second == first
+    assert token_dir.stat().st_mode & 0o777 == 0o700
+    assert next(token_dir.glob("*.token")).stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.asyncio
+async def test_restarts_process_when_global_token_changed_but_binary_unchanged() -> (
+    None
+):
+    """token 指纹不一致时不能被健康检查快路径挡住，必须安全重启。"""
+    m = _mixin()
+    container = _container()
+
+    await m._start_appmirrord_process(
+        container,
+        _to_thread,
+        digest="same-digest",
+        previous_digest="same-digest",
+        token="new-global-token",
+        force_restart=True,
+    )
+
+    command = _command_of(container)
+    assert f'pkill -f "^{APPMIRRORD_CONTAINER_PATH}"' in command
+    assert container.calls[0]["environment"] == {"APPMIRRORD_TOKEN": "new-global-token"}
+
+
 def test_ensure_appmirrord_session_token_caches_after_first_registration(
     monkeypatch,
 ) -> None:
@@ -452,7 +520,9 @@ def test_ensure_appmirrord_session_token_caches_after_first_registration(
     monkeypatch.setattr(mod, "_session_tokens", {})
     monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
     monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
-    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+    )
 
     calls: list[dict] = []
 
@@ -462,7 +532,7 @@ def test_ensure_appmirrord_session_token_caches_after_first_registration(
 
     monkeypatch.setattr(mod.httpx, "post", fake_post)
 
-    token_file = mod.appmirrord_session_token_file("sess-x")
+    token_file = mod.appmirrord_session_token_file("sess-x", 12345)
     token_file.unlink(missing_ok=True)
     try:
         first = mod.ensure_appmirrord_session_token("sess-x", "user-x")
@@ -470,7 +540,10 @@ def test_ensure_appmirrord_session_token_caches_after_first_registration(
 
         assert first == second
         assert len(calls) == 1, "第二次调用应该命中缓存，不应该再发一次注册请求"
-        assert calls[0]["url"] == f"http://127.0.0.1:12345{mod.REGISTER_SESSION_TOKEN_PATH}"
+        assert (
+            calls[0]["url"]
+            == f"http://127.0.0.1:12345{mod.REGISTER_SESSION_TOKEN_PATH}"
+        )
         assert calls[0]["json"]["session_id"] == "sess-x"
         assert calls[0]["json"]["token"] == first
         assert calls[0]["headers"] == {"X-Appmirrord-Token": "global-tok"}
@@ -494,7 +567,9 @@ def test_ensure_appmirrord_session_token_reregisters_after_container_recreated(
 
     monkeypatch.setattr(mod, "_session_tokens", {})
     monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
-    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+    )
 
     calls: list[dict] = []
 
@@ -504,22 +579,34 @@ def test_ensure_appmirrord_session_token_reregisters_after_container_recreated(
 
     monkeypatch.setattr(mod.httpx, "post", fake_post)
 
-    token_file = mod.appmirrord_session_token_file("sess-x")
-    token_file.unlink(missing_ok=True)
+    old_token_file = mod.appmirrord_session_token_file("sess-x", 11111)
+    new_token_file = mod.appmirrord_session_token_file("sess-x", 22222)
+    old_token_file.unlink(missing_ok=True)
+    new_token_file.unlink(missing_ok=True)
     try:
-        monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 11111)
+        monkeypatch.setattr(
+            mod, "read_appmirrord_host_port", lambda sid, uid=None: 11111
+        )
         first = mod.ensure_appmirrord_session_token("sess-x", "user-x")
         assert len(calls) == 1
 
         # 容器被重建，Docker 给 APPMIRRORD_PORT 分配了一个新的宿主端口。
-        monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 22222)
+        monkeypatch.setattr(
+            mod, "read_appmirrord_host_port", lambda sid, uid=None: 22222
+        )
         second = mod.ensure_appmirrord_session_token("sess-x", "user-x")
 
-        assert len(calls) == 2, "host_port 变了应该视为新实例，重新走一遍注册，不能命中旧缓存"
+        assert len(calls) == 2, (
+            "host_port 变了应该视为新实例，重新走一遍注册，不能命中旧缓存"
+        )
         assert first != second, "两次注册应该拿到不同的随机 token"
-        assert calls[1]["url"] == f"http://127.0.0.1:22222{mod.REGISTER_SESSION_TOKEN_PATH}"
+        assert (
+            calls[1]["url"]
+            == f"http://127.0.0.1:22222{mod.REGISTER_SESSION_TOKEN_PATH}"
+        )
     finally:
-        token_file.unlink(missing_ok=True)
+        old_token_file.unlink(missing_ok=True)
+        new_token_file.unlink(missing_ok=True)
 
 
 def test_ensure_appmirrord_session_token_returns_none_when_appmirrord_not_ready(
@@ -533,7 +620,9 @@ def test_ensure_appmirrord_session_token_returns_none_when_appmirrord_not_ready(
     monkeypatch.setattr(mod, "_session_tokens", {})
     monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
     monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: None)
-    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+    )
 
     def fail_post(*args, **kwargs):
         raise AssertionError("appmirrord 还没就绪时不该真的发请求")
@@ -555,7 +644,9 @@ def test_ensure_appmirrord_session_token_returns_none_on_registration_failure(
     monkeypatch.setattr(mod, "_session_tokens", {})
     monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
     monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
-    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+    )
 
     def fake_post(*args, **kwargs):
         raise httpx.ConnectError("connection refused")
@@ -565,12 +656,594 @@ def test_ensure_appmirrord_session_token_returns_none_on_registration_failure(
     assert mod.ensure_appmirrord_session_token("sess-z") is None
 
 
+def test_session_token_registration_403_logs_structured_reason(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """全局 token 被拒绝要与普通网络失败区分，便于自愈和线上聚合。"""
+    import httpx
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "_appmirrord_force_recovery_ports", set())
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "stale")
+
+    def fake_post(*args, **kwargs):
+        request = httpx.Request(
+            "POST", "http://127.0.0.1:12345/internal/register-session-token"
+        )
+        response = httpx.Response(403, request=request)
+        raise httpx.HTTPStatusError("forbidden", request=request, response=response)
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+
+    with caplog.at_level("WARNING"):
+        assert mod.ensure_appmirrord_session_token("sess-403", "user-403") is None
+
+    assert "status=403 reason=global_token_rejected" in caplog.text
+    assert mod._appmirrord_force_recovery_ports == {12345}
+
+
+def test_restart_invalidation_cannot_race_with_session_token_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旧进程的注册返回再晚，也不能越过重启失效把旧 token 写回。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+    )
+
+    registration_started = threading.Event()
+    allow_registration_to_finish = threading.Event()
+    invalidation_finished = threading.Event()
+
+    def fake_post(*args, **kwargs):
+        registration_started.set()
+        assert allow_registration_to_finish.wait(timeout=1)
+        return SimpleNamespace(raise_for_status=lambda: None)
+
+    def invalidate() -> None:
+        mod._invalidate_session_tokens_for_host_port(12345)
+        invalidation_finished.set()
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+    token_file = mod.appmirrord_session_token_file("sess-race", 12345)
+    token_file.unlink(missing_ok=True)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            registration = executor.submit(
+                mod.ensure_appmirrord_session_token, "sess-race"
+            )
+            assert registration_started.wait(timeout=1)
+            invalidation = executor.submit(invalidate)
+            assert not invalidation_finished.wait(timeout=0.05)
+            allow_registration_to_finish.set()
+            assert registration.result(timeout=1)
+            invalidation.result(timeout=1)
+
+        assert (12345, "sess-race") not in mod._session_tokens
+        assert not token_file.exists()
+    finally:
+        allow_registration_to_finish.set()
+        token_file.unlink(missing_ok=True)
+
+
+def test_cached_session_token_survives_unrelated_registration_lock_contention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """普通登记占锁时仍复用已有缓存；只有明确重启时才丢弃旧值。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {(12345, "cached"): "valid-token"})
+    monkeypatch.setattr(mod, "_appmirrord_restarting_ports", set())
+    monkeypatch.setattr(mod, "_appmirrord_boot_ids", {12345: "known-boot"})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    registration_lock = mod._session_token_lock_for(12345)
+    registration_lock.acquire()
+    try:
+        assert mod.ensure_appmirrord_session_token("cached") == "valid-token"
+        mod._appmirrord_restarting_ports.add(12345)
+        assert mod.ensure_appmirrord_session_token("cached") is None
+    finally:
+        registration_lock.release()
+
+
+def test_late_alive_result_does_not_invalidate_tokens_reconciled_by_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """注册路径已记录同一 boot 后，排队中的 alive 结果不能再清新 token。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_appmirrord_boot_ids", {12345: "new-boot"})
+    monkeypatch.setattr(mod, "_session_tokens", {(12345, "sess"): "fresh-token"})
+
+    mod._record_appmirrord_boot_id(12345, "new-boot", "old-boot")
+
+    assert mod._session_tokens == {(12345, "sess"): "fresh-token"}
+
+
+@pytest.mark.asyncio
+async def test_command_env_refresh_replaces_pre_recovery_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """命令执行边界应使用容器自愈后重新登记的 token。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    captured: list[tuple[str, str | None, int]] = []
+
+    def ensure_locked(
+        session_id: str,
+        user_id: str | None,
+        host_port: int,
+        *,
+        revalidate_identity: bool = False,
+    ) -> str:
+        assert revalidate_identity is True
+        captured.append((session_id, user_id, host_port))
+        return "recovered-token"
+
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda *args: 12345)
+    monkeypatch.setattr(
+        mod, "_ensure_appmirrord_session_token_locked", ensure_locked
+    )
+    instance = SimpleNamespace(_session_id="sess", _user_id="user")
+
+    refreshed = await mod.DockerAppmirrordMixin._refresh_appmirrord_session_token_env(
+        instance,
+        {"BLADE_APPMIRRORD_SESSION_TOKEN": "stale-token", "KEEP": "yes"},
+        "default",
+    )
+
+    assert captured == [("sess", "user", 12345)]
+    assert refreshed == {
+        "BLADE_APPMIRRORD_SESSION_TOKEN": "recovered-token",
+        "KEEP": "yes",
+    }
+
+
+@pytest.mark.asyncio
+async def test_command_env_refresh_waits_for_generation_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """最终环境刷新必须等并发探测换代完成，不能返回拿锁前的缓存。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda *args: 12345)
+    monkeypatch.setattr(
+        mod,
+        "_ensure_appmirrord_session_token_locked",
+        lambda *args, **kwargs: "new-generation-token",
+    )
+    instance = SimpleNamespace(_session_id="sess", _user_id="user")
+    lock = mod._session_token_lock_for(12345)
+    lock.acquire()
+    try:
+        refresh = asyncio.create_task(
+            mod.DockerAppmirrordMixin._refresh_appmirrord_session_token_env(
+                instance,
+                {"BLADE_APPMIRRORD_SESSION_TOKEN": "old-generation-token"},
+                "default",
+            )
+        )
+        await asyncio.sleep(0.03)
+        assert not refresh.done()
+    finally:
+        lock.release()
+
+    refreshed = await asyncio.wait_for(refresh, timeout=1)
+    assert refreshed["BLADE_APPMIRRORD_SESSION_TOKEN"] == "new-generation-token"
+
+
+def test_boot_id_is_reconciled_before_persisted_token_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """工具环境早于 provider 探活时，也必须先失效旧实例 token 再登记。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "_appmirrord_boot_ids", {12345: "old-boot"})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-token"
+    )
+    old_token_file = mod.appmirrord_session_token_file("persisted", 12345)
+    old_token_file.parent.mkdir(parents=True, exist_ok=True)
+    old_token_file.write_text("old-session-token")
+
+    class _HealthResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"data": {"boot_id": "new-boot"}}
+
+    registered: list[str] = []
+    health_headers: list[dict[str, str]] = []
+
+    def get_health(*args, **kwargs):
+        health_headers.append(kwargs["headers"])
+        return _HealthResponse()
+
+    monkeypatch.setattr(mod.httpx, "get", get_health)
+    monkeypatch.setattr(
+        mod.httpx,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(
+            raise_for_status=lambda: registered.append(kwargs["json"]["token"])
+        ),
+    )
+
+    token = mod.ensure_appmirrord_session_token("persisted", "user")
+
+    assert token is not None and token != "old-session-token"
+    assert registered == [token]
+    assert old_token_file.read_text() == token
+    assert mod._appmirrord_boot_ids[12345] == "new-boot"
+    assert health_headers == [{"X-Appmirrord-Token": "global-token"}]
+
+
+def test_cached_token_is_replaced_when_daemon_boot_id_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """即使命中缓存也要探测实例代际，不能把旧 daemon 的 token 交给当前命令。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {(12345, "sess"): "old-token"})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "_appmirrord_boot_ids", {12345: "old-boot"})
+    monkeypatch.setattr(mod, "_appmirrord_restarting_ports", set())
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-token"
+    )
+
+    class _HealthResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"data": {"boot_id": "new-boot"}}
+
+    registered: list[str] = []
+    monkeypatch.setattr(mod.httpx, "get", lambda *args, **kwargs: _HealthResponse())
+    monkeypatch.setattr(
+        mod.httpx,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(
+            raise_for_status=lambda: registered.append(kwargs["json"]["token"])
+        ),
+    )
+
+    token = mod.ensure_appmirrord_session_token("sess", "user")
+
+    assert token is not None and token != "old-token"
+    assert registered == [token]
+    assert mod._session_tokens[(12345, "sess")] == token
+    assert mod._appmirrord_boot_ids[12345] == "new-boot"
+
+
+def test_missing_global_token_requests_recovery_during_alive_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """权威 token 丢失必须唤醒 provider 探活，不能等 alive TTL 自然过期。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_appmirrord_force_recovery_ports", set())
+    monkeypatch.setattr(mod, "_session_tokens", {(12345, "sess"): "old-token"})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda *args: 12345)
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda *args: None)
+
+    assert mod.ensure_appmirrord_session_token("sess", "user") is None
+    assert mod._appmirrord_force_recovery_ports == {12345}
+
+
+@pytest.mark.asyncio
+async def test_command_env_refresh_revalidates_generation_during_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """最终命令快照不能因登记冷却而跳过 daemon 换代校验。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    session_id = "sess-cooldown-generation"
+    host_port = 12345
+    cache_key = (host_port, session_id)
+    monkeypatch.setattr(mod, "_session_tokens", {cache_key: "old-token"})
+    monkeypatch.setattr(
+        mod,
+        "_session_token_register_cooldown_until",
+        {cache_key: time.monotonic() + 15},
+    )
+    monkeypatch.setattr(mod, "_appmirrord_boot_ids", {host_port: "old-boot"})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda *args: host_port)
+    monkeypatch.setattr(mod, "read_appmirrord_token", lambda *args: "global-token")
+
+    class _HealthResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"data": {"boot_id": "new-boot"}}
+
+    registered: list[str] = []
+    monkeypatch.setattr(mod.httpx, "get", lambda *args, **kwargs: _HealthResponse())
+    monkeypatch.setattr(
+        mod.httpx,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(
+            raise_for_status=lambda: registered.append(kwargs["json"]["token"])
+        ),
+    )
+    token_file = mod.appmirrord_session_token_file(session_id, host_port)
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("old-token")
+    try:
+        instance = SimpleNamespace(_session_id=session_id, _user_id="user")
+        refreshed = await mod.DockerAppmirrordMixin._refresh_appmirrord_session_token_env(
+            instance,
+            {"BLADE_APPMIRRORD_SESSION_TOKEN": "old-token"},
+            "default",
+        )
+
+        token = refreshed["BLADE_APPMIRRORD_SESSION_TOKEN"]
+        assert token != "old-token"
+        assert registered == [token]
+        assert mod._appmirrord_boot_ids[host_port] == "new-boot"
+        assert cache_key not in mod._session_token_register_cooldown_until
+    finally:
+        token_file.unlink(missing_ok=True)
+
+
+def test_registration_response_binds_token_to_accepting_daemon_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """health 后重启时，以登记响应的 boot ID 为准并保留刚被接受的 token。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {(12345, "other"): "stale"})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "_appmirrord_boot_ids", {12345: "old-boot"})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-token"
+    )
+
+    class _Response:
+        def __init__(self, boot_id: str) -> None:
+            self.boot_id = boot_id
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"data": {"boot_id": self.boot_id}}
+
+    monkeypatch.setattr(mod.httpx, "get", lambda *args, **kwargs: _Response("old-boot"))
+    monkeypatch.setattr(mod.httpx, "post", lambda *args, **kwargs: _Response("new-boot"))
+
+    token = mod.ensure_appmirrord_session_token("sess", "user")
+
+    assert token is not None
+    assert mod._appmirrord_boot_ids[12345] == "new-boot"
+    assert mod._session_tokens == {(12345, "sess"): token}
+
+
+def test_first_boot_observation_preserves_other_sessions_persisted_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Server 重启后的首次 boot 记录不能误删仍被存活 daemon 接受的 token。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "_appmirrord_boot_ids", {})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-token"
+    )
+    other_file = mod.appmirrord_session_token_file("other-session", 12345)
+    other_file.parent.mkdir(parents=True, exist_ok=True)
+    other_file.write_text("other-persisted-token")
+
+    class _Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"data": {"boot_id": "surviving-boot"}}
+
+    monkeypatch.setattr(mod.httpx, "post", lambda *args, **kwargs: _Response())
+
+    token = mod.ensure_appmirrord_session_token("first-session", "user")
+
+    assert token is not None
+    assert mod._appmirrord_boot_ids[12345] == "surviving-boot"
+    assert other_file.read_text() == "other-persisted-token"
+
+
+def test_identity_probe_403_requests_forced_provider_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """权威全局 token 被拒必须绕过 provider alive TTL 触发自愈。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_appmirrord_boot_ids", {12345: "old-boot"})
+    monkeypatch.setattr(mod, "_appmirrord_force_recovery_ports", set())
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "new-global-token"
+    )
+    response = httpx.Response(
+        403,
+        request=httpx.Request("GET", "http://127.0.0.1:12345/health"),
+    )
+    monkeypatch.setattr(mod.httpx, "get", lambda *args, **kwargs: response)
+
+    assert mod.ensure_appmirrord_session_token("sess", "user") is None
+    assert mod._appmirrord_force_recovery_ports == {12345}
+
+
+def test_cached_token_survives_identity_probe_transport_failure_with_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """宿主端口暂不可达时保留缓存，并避免每条命令重复等待探测超时。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    cache_key = (12345, "sess")
+    monkeypatch.setattr(mod, "_session_tokens", {cache_key: "valid-token"})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "_appmirrord_boot_ids", {12345: "known-boot"})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-token"
+    )
+    probes = 0
+
+    def unavailable(*args, **kwargs):
+        nonlocal probes
+        probes += 1
+        raise httpx.ConnectError("temporary failure")
+
+    monkeypatch.setattr(mod.httpx, "get", unavailable)
+
+    assert mod.ensure_appmirrord_session_token("sess", "user") == "valid-token"
+    assert mod.ensure_appmirrord_session_token("sess", "user") == "valid-token"
+    assert probes == 1
+    assert mod._session_token_register_cooldown_until[cache_key] > time.monotonic()
+
+
+@pytest.mark.asyncio
+async def test_registration_during_daemon_restart_returns_without_blocking_executor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """重启持锁时环境解析应立即返回暂态，不能占住默认线程池等待锁。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-token"
+    )
+
+    m = _mixin()
+    monkeypatch.setattr(m, "_resolve_appmirrord_binary", lambda: Path("/fake/binary"))
+
+    async def no_op(*args, **kwargs) -> None:
+        return None
+
+    async def read_digest(*args, **kwargs) -> str:
+        return "same-digest"
+
+    async def probe(*args, **kwargs) -> dict[str, str]:
+        return {"token_fingerprint": "old-token"}
+
+    async def inject(*args, **kwargs) -> str:
+        return "same-digest"
+
+    restart_started = asyncio.Event()
+    allow_restart_to_finish = asyncio.Event()
+
+    async def restart(*args, **kwargs) -> bool:
+        restart_started.set()
+        await allow_restart_to_finish.wait()
+        return True
+
+    monkeypatch.setattr(m, "_publish_appmirrord_host_port", no_op)
+    monkeypatch.setattr(m, "_read_appmirrord_binary_digest", read_digest)
+    monkeypatch.setattr(m, "_probe_appmirrord_health", probe)
+    monkeypatch.setattr(m, "_inject_appmirrord_binary", inject)
+    monkeypatch.setattr(m, "_inject_computer_cli", no_op)
+    monkeypatch.setattr(m, "_ensure_global_token", lambda: "global-token")
+    monkeypatch.setattr(m, "_start_appmirrord_process", restart)
+
+    registrations: list[str] = []
+
+    def fake_post(url: str, *, json: dict, headers: dict, timeout: float):
+        registrations.append(json["token"])
+        return SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+    token_file = mod.appmirrord_session_token_file("sess-during-restart", 12345)
+    token_file.unlink(missing_ok=True)
+    try:
+        restart_task = asyncio.create_task(m._ensure_appmirrord(_container()))
+        await asyncio.wait_for(restart_started.wait(), timeout=1)
+        registration_task = asyncio.create_task(
+            asyncio.to_thread(
+                mod.ensure_appmirrord_session_token, "sess-during-restart"
+            )
+        )
+        token = await asyncio.wait_for(registration_task, timeout=1)
+        assert token is None
+        assert registrations == [], "daemon 重启与失效完成前不应向新实例登记"
+
+        allow_restart_to_finish.set()
+        await restart_task
+        token = await asyncio.to_thread(
+            mod.ensure_appmirrord_session_token, "sess-during-restart"
+        )
+
+        assert token is not None
+        assert registrations == [token]
+        assert token_file.read_text() == token
+        assert mod._session_tokens[(12345, "sess-during-restart")] == token
+    finally:
+        allow_restart_to_finish.set()
+        token_file.unlink(missing_ok=True)
+
+
+def test_session_token_registration_does_not_block_other_host_ports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """一个不可达端口的慢注册不能占住其他用户的注册线程。"""
+    import blade_agent.host.sandbox._docker_appmirrord as mod
+
+    monkeypatch.setattr(mod, "_session_tokens", {})
+    monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
+    monkeypatch.setattr(
+        mod,
+        "read_appmirrord_host_port",
+        lambda sid, uid=None: 11111 if sid == "slow" else 22222,
+    )
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+    )
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+
+    def fake_post(url: str, **kwargs):
+        if ":11111" in url:
+            slow_started.set()
+            assert release_slow.wait(timeout=1)
+        return SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            slow = executor.submit(mod.ensure_appmirrord_session_token, "slow")
+            assert slow_started.wait(timeout=1)
+            fast = executor.submit(mod.ensure_appmirrord_session_token, "fast")
+            assert fast.result(timeout=0.2)
+            release_slow.set()
+            assert slow.result(timeout=1)
+    finally:
+        release_slow.set()
+
+
 def test_ensure_appmirrord_session_token_does_not_repost_during_failure_cooldown(
     monkeypatch,
 ) -> None:
     """真实存在的坑（Codex review 指出）：这个函数是从 bash.py/skill.py 等
-    异步工具执行路径同步调用的，httpx.post 会真实阻塞共享的 asyncio 事件
-    循环。之前失败结果完全不缓存——appmirrord 还没就绪那段窗口内，每一次
+    异步工具执行路径在线程中调用。之前失败结果完全不缓存——appmirrord
+    还没就绪那段窗口内，每一次
     工具调用都会重新触发一次同样的阻塞请求。冷却期内的后续调用必须直接
     短路返回 None，不能再发请求。"""
     import httpx
@@ -580,7 +1253,9 @@ def test_ensure_appmirrord_session_token_does_not_repost_during_failure_cooldown
     monkeypatch.setattr(mod, "_session_tokens", {})
     monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
     monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
-    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+    )
 
     calls: list[dict] = []
 
@@ -621,7 +1296,9 @@ def test_ensure_appmirrord_session_token_clears_cooldown_after_success(
     monkeypatch.setattr(mod, "_session_tokens", {})
     monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
     monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
-    monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+    monkeypatch.setattr(
+        mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+    )
 
     state = {"fail": True}
 
@@ -635,7 +1312,7 @@ def test_ensure_appmirrord_session_token_clears_cooldown_after_success(
     clock = {"now": 2000.0}
     monkeypatch.setattr(mod.time, "monotonic", lambda: clock["now"])
 
-    token_file = mod.appmirrord_session_token_file("sess-recover")
+    token_file = mod.appmirrord_session_token_file("sess-recover", 12345)
     token_file.unlink(missing_ok=True)
     try:
         assert mod.ensure_appmirrord_session_token("sess-recover") is None
@@ -658,28 +1335,44 @@ def test_ensure_appmirrord_session_token_recovers_from_disk_after_process_cache_
     这份进程内缓存会清空，但 appmirrord 进程本身通常没有跟着重启，它内存里的
     登记表还留着重启前的旧 token。如果这时候直接生成一个新的随机值去注册，
     会撞上 registerSessionToken 的"不允许覆盖成不同的值"保护，永久收到 409，
-    会话就此不可用直到 appmirrord 自己也重启。验证：进程内缓存为空、但落盘
-    的 .session-token 文件里有上次注册成功的值且 host_port 一致时，应该直接
-    复用它，不应该再发一次注册请求（不然会被 409 拒绝）。"""
+    会话就此不可用直到 appmirrord 自己也重启。反过来，如果 Server 与 daemon
+    一起重启但 host_port 没变，daemon 的内存登记已经清空，也不能只读磁盘就
+    假定它仍认得旧值。验证：应拿落盘的同一个值做幂等重登记；两种重启顺序都
+    能恢复。"""
     import blade_agent.host.sandbox._docker_appmirrord as mod
 
     session_id = "sess-restart-recover"
-    token_file = appmirrord_session_token_file(session_id)
-    token_file.write_text("12345:token-registered-before-server-restart")
+    token_file = appmirrord_session_token_file(session_id, 12345)
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("token-registered-before-server-restart")
     try:
         monkeypatch.setattr(mod, "_session_tokens", {})
         monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
-        monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345)
-        monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+        monkeypatch.setattr(
+            mod, "read_appmirrord_host_port", lambda sid, uid=None: 12345
+        )
+        monkeypatch.setattr(
+            mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+        )
 
-        def fail_post(*args, **kwargs):
-            raise AssertionError("落盘的 token 跟当前 host_port 匹配时不该再发注册请求")
+        calls: list[dict] = []
 
-        monkeypatch.setattr(mod.httpx, "post", fail_post)
+        def fake_post(url: str, *, json: dict, headers: dict, timeout: float):
+            calls.append({"url": url, "json": json, "headers": headers})
+            return SimpleNamespace(raise_for_status=lambda: None)
+
+        monkeypatch.setattr(mod.httpx, "post", fake_post)
 
         token = mod.ensure_appmirrord_session_token(session_id)
         assert token == "token-registered-before-server-restart"
         assert mod._session_tokens[(12345, session_id)] == token
+        assert calls == [
+            {
+                "url": "http://127.0.0.1:12345/internal/register-session-token",
+                "json": {"session_id": session_id, "token": token},
+                "headers": {"X-Appmirrord-Token": "global-tok"},
+            }
+        ]
     finally:
         token_file.unlink(missing_ok=True)
 
@@ -687,20 +1380,22 @@ def test_ensure_appmirrord_session_token_recovers_from_disk_after_process_cache_
 def test_ensure_appmirrord_session_token_ignores_stale_disk_token_after_host_port_changed(
     monkeypatch,
 ) -> None:
-    """落盘的 session token 文件带着 host_port，读回来时如果跟当前 host_port
-    对不上（appmirrord 实例已经换了——容器重建，或者 _ensure_appmirrord_alive
-    探测到重启后清过缓存），说明这份持久化数据已经过期，不能直接复用，必须
-    走一遍新的注册请求。"""
+    """session token 按 host_port 分区；容器重建换端口后不能读到旧分区。"""
     import blade_agent.host.sandbox._docker_appmirrord as mod
 
     session_id = "sess-restart-stale-port"
-    token_file = appmirrord_session_token_file(session_id)
-    token_file.write_text("11111:token-for-old-host-port")
+    token_file = appmirrord_session_token_file(session_id, 11111)
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("token-for-old-host-port")
     try:
         monkeypatch.setattr(mod, "_session_tokens", {})
         monkeypatch.setattr(mod, "_session_token_register_cooldown_until", {})
-        monkeypatch.setattr(mod, "read_appmirrord_host_port", lambda sid, uid=None: 22222)
-        monkeypatch.setattr(mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok")
+        monkeypatch.setattr(
+            mod, "read_appmirrord_host_port", lambda sid, uid=None: 22222
+        )
+        monkeypatch.setattr(
+            mod, "read_appmirrord_token", lambda sid, uid=None: "global-tok"
+        )
 
         calls: list[dict] = []
 

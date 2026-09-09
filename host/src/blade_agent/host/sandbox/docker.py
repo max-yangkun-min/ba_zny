@@ -651,15 +651,19 @@ class DockerSandboxProvider(
             container = self._containers.get(sandbox_type)
             if container is not None and await self._is_healthy(container):
                 await self._ensure_persistent_resource_limits(container)
+                # appmirrord 的实例身份必须先于任何会解析会话环境的步骤对账。
+                # browserd 认证刷新会间接登记 appmirrord session token；若 daemon
+                # 已重启，先登记再按 boot_id 失效会让 daemon 留着宿主已删除的值，
+                # 后续新 token 永久撞 409。
+                await self._ensure_appmirrord_alive(
+                    container, sandbox_type, force=force
+                )
                 # 缓存命中快路径原本完全跳过 _ensure_browserd：功能开关后打开的
                 # 存量沙盒拿不到注入、browserd 被 OOM 杀掉后也无人自愈。这里做
                 # 带 TTL 的轻量存活确认，掉了才走一次幂等的 _ensure_browserd。
                 # force=True（浏览器自愈）时绕开这层 TTL——已经实测到 token 被拒，
                 # "刚探活过"不代表 token 还有效，见 _ensure_browserd_alive 的 force 说明。
                 await self._ensure_browserd_alive(container, sandbox_type, force=force)
-                # appmirrord 无条件注入，同样需要缓存命中快路径的存活确认 + self-heal
-                # （见 _docker_appmirrord.py 的 _ensure_appmirrord_alive 头注释）。
-                await self._ensure_appmirrord_alive(container, sandbox_type)
                 self._record_session_container_version(container)
                 return container
 
