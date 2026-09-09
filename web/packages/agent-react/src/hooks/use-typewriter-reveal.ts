@@ -90,6 +90,14 @@ export function useTypewriterReveal(
   const priorTargetLenRef = useRef(targetText.length)
   const emaCpsRef = useRef(REVEAL_INITIAL_CPS)
   const lastTickTsRef = useRef<number | null>(null)
+  /** 上一次目标全文真正变长的时间戳——估算到达速度要用这个做分母，不能用
+   * rAF 帧间隔（lastTickTsRef）：服务端大约 200ms 才推一次，rAF 却是每
+   * ~16ms 跑一次，绝大多数帧里内容根本没变，只有推送到达的那一帧 arrived
+   * 才会突然跳几个字。如果拿"距上一帧 16ms"去除这几个字，算出来的瞬时
+   * 速度会被夸大十几倍，直接把显示速度推到能几十毫秒播完这一批的程度，
+   * 播完之后只能空等下一批 200ms 后才到——外面套了动画的皮，节奏本质上
+   * 还是服务端那个"一坨一坨"，仍然会显得忽快忽慢。 */
+  const lastArrivalTsRef = useRef<number | null>(null)
   const cancelRef = useRef<(() => void) | null>(null)
 
   const stopTicking = useCallback(() => {
@@ -115,6 +123,7 @@ export function useTypewriterReveal(
     priorTargetLenRef.current = targetText.length
     emaCpsRef.current = REVEAL_INITIAL_CPS
     lastTickTsRef.current = null
+    lastArrivalTsRef.current = null
     stopTicking()
     setState(next)
   } else if (!isLive) {
@@ -150,8 +159,16 @@ export function useTypewriterReveal(
       const currentTargetLen = targetTextRef.current.length
       const arrived = Math.max(0, currentTargetLen - priorTargetLenRef.current)
       if (arrived > 0) {
-        const instantCps = (arrived / dt) * 1000
-        emaCpsRef.current = emaCpsRef.current + REVEAL_EMA_ALPHA * (instantCps - emaCpsRef.current)
+        // 分母必须是"距上一次真正到达新内容过了多久"，不能用 dt（距上一次
+        // rAF 帧过了多久）——服务端大约 200ms 才推一次，rAF 却是每 ~16ms
+        // 跑一次，多数帧 arrived 都是 0，只有推送到达那一帧才会跳好几个字。
+        // 首次到达没有更早的时间戳可比，跳过这一次的速度估算，只记录时间戳。
+        if (lastArrivalTsRef.current != null) {
+          const arrivalDt = Math.max(1, ts - lastArrivalTsRef.current)
+          const instantCps = (arrived / arrivalDt) * 1000
+          emaCpsRef.current = emaCpsRef.current + REVEAL_EMA_ALPHA * (instantCps - emaCpsRef.current)
+        }
+        lastArrivalTsRef.current = ts
       }
       priorTargetLenRef.current = currentTargetLen
       lastTickTsRef.current = ts
