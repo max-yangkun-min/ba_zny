@@ -648,22 +648,12 @@ function ChatPanel({
     enabled: !!projectId,
   })
 
-  // 后台智能体会话不属于项目里的人工对话。即使有人直接分享了旧的
-  // /p/:projectId/chat/:sessionId 地址，也应落到通用会话页，避免项目页把它
-  // 当成普通对话加载后又从侧栏隐藏，造成“链接打不开”的错觉。
-  // 专业设计任务例外：它是前台会话，但有自己的工作台整页，落到那里。
+  // 专业设计任务仍使用自己的工作台整页。
   useEffect(() => {
     if (!urlSessionId || !sessionsQuery.data || !projectId) return
     const requested = sessionsQuery.data.find((session) => session.session_id === urlSessionId)
-    if (!requested) return
-    const isBackgroundBoardSession =
-      requested.session_type === "agent_board_task" && requested.is_headless === true
-    if (!isEliteDesignSession(requested) && !isBackgroundBoardSession) return
-    const target = isEliteDesignSession(requested)
-      ? eliteDesignStudioPath(urlSessionId, projectId)
-      : `/chat/${encodeURIComponent(urlSessionId)}`
-    // 这是从项目地址误进入的后台会话：优先在新标签页打开，项目页仍保留在原窗口。
-    // 若浏览器拦截了非用户手势触发的新窗口，则在当前页打开作为可靠兜底。
+    if (!requested || !isEliteDesignSession(requested)) return
+    const target = eliteDesignStudioPath(urlSessionId, projectId)
     const opened = window.open(target, "_blank", "noopener,noreferrer")
     if (!opened) navigate(target, { replace: true })
   }, [navigate, projectId, sessionsQuery.data, urlSessionId])
