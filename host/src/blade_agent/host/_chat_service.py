@@ -46,6 +46,9 @@ class ChatService:
         compaction_ratio: float | None = None,
         kb_ids: list[int] | None = None,
         kb_infos: dict[int, KnowledgeBaseInfo] | None = None,
+        start_reason: str = "user",
+        app_runtime_note: str | None = None,
+        kb_note: str | None = None,
     ) -> ChatResult:
         return await self._engine._chat(
             session_id,
@@ -65,6 +68,9 @@ class ChatService:
             compaction_ratio=compaction_ratio,
             kb_ids=kb_ids,
             kb_infos=kb_infos,
+            start_reason=start_reason,
+            app_runtime_note=app_runtime_note,
+            kb_note=kb_note,
         )
 
     def emit_partner_skill_installed(

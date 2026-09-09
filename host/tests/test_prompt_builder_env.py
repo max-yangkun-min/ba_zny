@@ -14,6 +14,7 @@ from blade_agent.host.instructions.reader import LocalInstructionFileSystem
 from blade_agent.host.instructions.types import InstructionDiscoveryConfig
 from blade_agent.host.orchestrator.prompt import PromptBuilder
 from blade_agent.host.prompting.builtin.runtime import build_env_keys_hint
+from blade_agent.host.prompting.types import ContextLoadContext, ContextServices
 from blade_agent.host.sessions.modes import ModeId, ModeSpec
 
 
@@ -49,7 +50,6 @@ def _build(
         today=date(2026, 5, 24),
         cwd="/root/智能助手工作空间/test-session",
         user_workspace=user_workspace,
-        sandbox_agents_md=sandbox_agents_md,
         instruction_config=InstructionDiscoveryConfig(
             host_file_system=fs,
             workspace_file_system=fs,
@@ -61,7 +61,16 @@ def _build(
         ),
     )
     assert result.assemble_context is not None
-    assembly = asyncio.run(builder.assemble(result.assemble_context))
+
+    async def _sandbox_agents_md(_ctx: ContextLoadContext) -> str | None:
+        return sandbox_agents_md
+
+    assembly = asyncio.run(
+        builder.assemble(
+            result.assemble_context,
+            services=ContextServices(sandbox_agents_md=_sandbox_agents_md),
+        )
+    )
     return "\n\n".join(
         item.result.value.content
         for item in assembly.contexts

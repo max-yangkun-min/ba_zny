@@ -10,6 +10,10 @@ import type {
   SessionInfo,
   TemplateId,
 } from "../schemas/session"
+import type {
+  McpAppContextState,
+  McpAppContextUpdate,
+} from "../schemas/mcp-app"
 import type { Task } from "../schemas/task"
 import type { BladeClient, UploadProgress } from "../blade-client"
 import type { AgentSession } from "../session/agent-session"
@@ -643,6 +647,16 @@ export class SessionsResource {
       nextBefore: page.next_before,
       currentMode: page.current_mode,
     }
+  }
+
+  getMcpAppContext(sessionId: string, sourceId: string, init?: RequestInit): Promise<McpAppContextState> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/mcp-apps/${encodeURIComponent(sourceId)}/context`, init)
+  }
+
+  updateMcpAppContext(sessionId: string, sourceId: string, body: McpAppContextUpdate, init?: RequestInit): Promise<{ status: "accepted"; revision: string }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/mcp-apps/${encodeURIComponent(sourceId)}/context`, {
+      ...init, method: "POST", body: JSON.stringify(body),
+    })
   }
 
   async getSessionTurnCommands(sessionId: string): Promise<HistoricalCommand[]> {

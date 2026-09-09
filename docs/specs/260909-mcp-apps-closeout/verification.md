@@ -60,3 +60,7 @@ CI 的 Chrome 103 兼容检查发现 Popover API 超出基线，最终使用原�
 #2338 保持开放：自动 update-model-context 和通用上下文架构不在本期。App 内容必须由用户确认发送。未修改外部 Mock Center 仓库、生产服务或发布版本。
 
 验收发现既有 nginx 日志记录 Socket.IO 查询 token，已单独登记 #2545，不在本 PR 混入日志/鉴权改造；报告不包含凭据原文。
+
+## 后续变更（#2542）
+
+自动 `update-model-context` 已由 #2542 交付：Server 新增 `POST/GET /api/sessions/{id}/mcp-apps/{source_id}/context` 与 CAS/幂等存储，`McpAppCard` 的 `onupdatemodelcontext` 改为经 BladeClient 保存状态。本期验收时的 unsupported 行为仍是当时的正确合同；该能力在 #2542 合入后生效，不在本文改写为更早支持。

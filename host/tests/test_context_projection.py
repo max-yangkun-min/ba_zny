@@ -24,6 +24,7 @@ from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.host.prompting.context_projector import (
     ContextProjection,
     ContextProjector,
+    PriorContextState,
     canonical_json,
     context_revision,
     latest_visible_context_entries,
@@ -32,6 +33,7 @@ from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
     AssembledContext,
+    ContextServices,
     AssemblyTrace,
     ContextSource,
     ContextValue,
@@ -245,7 +247,7 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
             workspace_visible_root="/workspace",
         )
 
-    async def assemble() -> AssembledPrompt:
+    async def assemble(_load_context=None) -> AssembledPrompt:
         result = prompt_builder.build_prompt(
             mode=MODES[ModeId.EXECUTING],
             session_id="real-contributor",
@@ -253,7 +255,6 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
             today=date(2026, 8, 21),
             cwd=state["cwd"],
             user_workspace=workspace,
-            workspace_tree=state["tree"],
             tools=state["tools"],
             skills=state["skills"],
             instruction_config=instruction_config(),
@@ -703,19 +704,24 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
         source_kind="container",
     )
 
-    async def assemble_current() -> AssembledPrompt:
+    async def _sandbox_agents_md(_ctx: Any) -> str:
+        return instructions.read_text(encoding="utf-8")
+
+    async def assemble_current(_load_context=None) -> AssembledPrompt:
         prompt = prompt_builder.build_prompt(
             mode=MODES[ModeId.EXECUTING],
             session_id="rewind-session",
             base_prompt="base",
             skills=[skill],
-            sandbox_agents_md=instructions.read_text(encoding="utf-8"),
             today=date(2026, 8, 17),
             cwd=str(workspace),
             user_workspace=workspace,
         )
         assert prompt.assemble_context is not None
-        return await prompt_builder.assemble(prompt.assemble_context)
+        return await prompt_builder.assemble(
+            prompt.assemble_context,
+            services=ContextServices(sandbox_agents_md=_sandbox_agents_md),
+        )
 
     first = await open_step(
         session_id="rewind-session",
@@ -825,7 +831,7 @@ async def test_open_step_persists_contexts_before_direct_user_on_real_parent_cha
         for order in (100, 200, 300)
     )
 
-    async def assemble() -> AssembledPrompt:
+    async def assemble(_load_context=None) -> AssembledPrompt:
         return _assembly(*contexts)
 
     class Recorder:
@@ -913,7 +919,13 @@ async def test_open_step_projects_and_builds_history_off_event_loop() -> None:
     projection_threads: list[int] = []
     history_threads: list[int] = []
 
+    prior_threads: list[int] = []
+
     class RecordingProjector:
+        def prior_state(self, **_kwargs: Any) -> PriorContextState:
+            prior_threads.append(threading.get_ident())
+            return PriorContextState()
+
         def project(self, **_kwargs: Any) -> ContextProjection:
             projection_threads.append(threading.get_ident())
             return ContextProjection(projected=(), history_entries=(), errors=())
@@ -930,7 +942,7 @@ async def test_open_step_projects_and_builds_history_off_event_loop() -> None:
 
     result = await open_step(
         session_id="session-threading",
-        assemble=lambda: asyncio.sleep(0, result=_assembly()),
+        assemble=lambda _load_context=None: asyncio.sleep(0, result=_assembly()),
         projector=RecordingProjector(),  # type: ignore[arg-type]
         context_builder=RecordingContextBuilder(),
         history_store=EmptyHistoryStore(),
@@ -939,6 +951,7 @@ async def test_open_step_projects_and_builds_history_off_event_loop() -> None:
     )
 
     assert result.history == []
+    assert prior_threads and prior_threads[0] != event_loop_thread
     assert projection_threads and projection_threads[0] != event_loop_thread
     assert history_threads and history_threads[0] != event_loop_thread
 
@@ -1366,7 +1379,7 @@ async def test_compactor_folds_context_but_excludes_it_from_summary_input(
         for entry in builder.build_llm_context_entries(branch_tip=result.new_branch_tip)
     )
 
-    async def assemble() -> AssembledPrompt:
+    async def assemble(_load_context=None) -> AssembledPrompt:
         return _assembly(*_expected(Present(_value("CONTEXT_SECRET"))))
 
     opened = await open_step(

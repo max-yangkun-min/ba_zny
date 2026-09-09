@@ -24,7 +24,14 @@ from blade_agent.host.orchestrator.chat_types import WorkspaceRuntimeContext
 from blade_agent.host.prompting.assembler import PromptAssembler
 from blade_agent.host.prompting.bootstrap import build_prompt_registry
 from blade_agent.host.prompting.registry import PromptRegistry
-from blade_agent.host.prompting.types import AssembleContext, AssembledPrompt
+from blade_agent.host.prompting.types import (
+    AssembleContext,
+    AssembledPrompt,
+    ContextLoadContext,
+    ContextServices,
+    MessageContent,
+    PriorContext,
+)
 from blade_agent.host.sessions.modes import ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.solutions import PortMapping, Solution
@@ -195,51 +202,8 @@ def _collect_tree_lines(base: Path, *, max_depth: int, max_entries: int) -> list
 @dataclass(frozen=True, slots=True)
 class PromptBuildResult:
     system_prompt: str
-    user_message_injections: tuple[str, ...]
     assembly: AssembledPrompt | None = None
     assemble_context: AssembleContext | None = None
-
-
-def _build_memory_reminder(memory: str | None) -> str:
-    if not memory or not memory.strip():
-        return ""
-    return f"<system-reminder>\n{memory.strip()}\n</system-reminder>"
-
-
-def _build_auto_search_reminder(skills: Sequence[SkillMeta]) -> str:
-    if not skills:
-        return ""
-    lines = [
-        "<system-reminder>",
-        "<skills>",
-    ]
-    for skill in skills:
-        skill_id = escape(skill.skill_id, quote=True)
-        description = escape(str(skill.description or ""), quote=False)
-        installed = getattr(skill, "installed", None) is True
-        status = "已安装" if installed else "未安装"
-        action = (
-            f"blade hub skill use {skill_id}"
-            if installed
-            else f"blade hub skill install {skill_id}"
-        )
-        lines.append(
-            f'  <skill id="{skill_id}" source="Blade Hub" status="{status}" '
-            f'action="{action}">{description}</skill>'
-        )
-    lines.extend(
-        [
-            "</skills>",
-            "<instructions>",
-            "- status=已安装：执行 action 加载到当前会话",
-            "- status=未安装：先简短告诉用户系统可以自动安装该能力，再执行 action；安装后继续执行 blade hub skill use <skill_id>",
-            "- 如果这些结果相关，请优先继续探索 skill registry，而不是立刻反问用户",
-            "- 如果结果不相关，可忽略此提醒",
-            "</instructions>",
-            "</system-reminder>",
-        ]
-    )
-    return "\n".join(lines)
 
 
 class PromptBuilder:
@@ -280,34 +244,23 @@ class PromptBuilder:
         base_prompt: str | None = None,
         tools: Sequence[ToolSpec | dict[str, Any]] = (),
         skills: Sequence[SkillMeta] = (),
-        memory: str | None = None,
         today: date | None = None,
-        auto_search_skills: Sequence[SkillMeta] = (),
         cwd: str | None = None,
         runtime_home: str | None = None,
         path_namespace: str = "sandbox",
         user_workspace: Path | None = None,
         session_skill_root: Path | None = None,
         session_skill_display_root: str | PurePosixPath | None = None,
-        workspace_tree: str | None = None,
-        workspace_tree_scan_failed: bool = False,
         compaction_enabled: bool = False,
-        available_env_keys: Sequence[str] = (),
-        sandbox_agents_md: str | None = None,
         sandbox_ports: Sequence[PortMapping | dict[str, Any]] = (),
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         is_child_agent: bool = False,
-        user_profile: str | None = None,
         request_origin: str | None = None,
         loop_name: str = "root",
         child_skill_layer: str | None = None,
         instruction_config: InstructionDiscoveryConfig | None = None,
         instruction_inline_sources: Sequence[InlineInstructionSource] = (),
-        connected_computers: str | None = None,
-        knowledge_bases: str | None = None,
-        plugin_mcp_capabilities: str | None = None,
-        project_instruction: tuple[str, str] | None = None,
     ) -> PromptBuildResult:
         from blade_agent.host.solutions.prompt_contribution import (
             normalize_sandbox_ports,
@@ -340,11 +293,6 @@ class PromptBuilder:
             headless=headless,
             output_schema=output_schema,
             workspace=workspace,
-            workspace_tree=workspace_tree,
-            workspace_tree_scan_failed=workspace_tree_scan_failed,
-            connected_computers=connected_computers,
-            knowledge_bases=knowledge_bases,
-            plugin_mcp_capabilities=plugin_mcp_capabilities,
             sandbox_ports=normalize_sandbox_ports(sandbox_ports),
             network_env=self._network_env_getter(),
             services=tuple(self._services_getter()),
@@ -357,13 +305,9 @@ class PromptBuilder:
                 (str(name), str(url))
                 for name, url in self._public_services_getter().items()
             ),
-            env_keys=tuple(available_env_keys),
-            user_profile=user_profile,
             current_date=today or date.today(),
-            sandbox_agents_md=sandbox_agents_md,
             instruction_config=instruction_config,
             instruction_inline_sources=tuple(instruction_inline_sources),
-            project_instruction=project_instruction,
         )
         if instruction_config is not None or any(
             item.is_template for item in context.instruction_inline_sources
@@ -392,28 +336,46 @@ class PromptBuilder:
                 ),
             )
         assembly = self._assembler.assemble_system(context)
-        user_message_injections = tuple(
-            part
-            for part in (
-                _build_memory_reminder(memory),
-                _build_auto_search_reminder(auto_search_skills),
-            )
-            if part
-        )
         return PromptBuildResult(
             system_prompt=assembly.system_prompt,
-            user_message_injections=user_message_injections,
             assembly=assembly,
             assemble_context=context,
         )
 
-    async def assemble(self, context: AssembleContext) -> AssembledPrompt:
-        return await self._assembler.assemble(context)
-
-    async def assemble_contexts(
+    async def assemble(
         self,
         context: AssembleContext,
         *,
+        services: ContextServices | None = None,
+        prior: Mapping[str, PriorContext] | None = None,
+        start_reason: str = "direct",
+        user_message: MessageContent | None = None,
+        user_query: str | None = None,
+        run_id: str | None = None,
+        branch_tip: str | None = None,
+    ) -> AssembledPrompt:
+        """Assemble one snapshot with explicit load services (tests, callers)."""
+        system = self._assembler.assemble_system(context)
+        load_context = ContextLoadContext(
+            snapshot=context,
+            session_id=context.session_id,
+            user_id=context.user_id,
+            loop_name=context.loop_name,
+            start_reason=start_reason,
+            run_id=run_id,
+            branch_tip=branch_tip,
+            user_message=user_message,
+            user_query=user_query,
+            prior=prior or {},
+            services=services or ContextServices(),
+            shared=context.shared,
+        )
+        return await self._assembler.assemble_contexts(load_context, system=system)
+
+    async def assemble_contexts(
+        self,
+        load_context: ContextLoadContext,
+        *,
         system: AssembledPrompt,
     ) -> AssembledPrompt:
-        return await self._assembler.assemble_contexts(context, system=system)
+        return await self._assembler.assemble_contexts(load_context, system=system)

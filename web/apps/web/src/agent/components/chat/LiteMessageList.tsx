@@ -114,7 +114,7 @@ export function buildLiteRows({
   sessionMessages = messages,
   agentLoops = {},
   resultFeedbackByEntry = new Map(),
-  showContexts = true,
+  showContexts = false,
 }: {
   messages: ChatMessage[]
   followup: PostChatFollowup | null
@@ -335,7 +335,8 @@ export function LiteMessageList({
       sentinel.remove()
     }
   }, [onLoadOlder, historyLoadRevision])
-  const showContexts = true
+  // 普通视图（含 Lite）统一隐藏 Context 变化；开发者视角单独展示。
+  const showContexts = false
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const rows = useMemo(

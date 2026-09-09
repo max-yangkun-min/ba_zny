@@ -12,12 +12,18 @@ import pytest
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.network_env import NetworkEnv, ServiceInfo
 from blade_agent.host.orchestrator.prompt import DEFAULT_BASE_PROMPT, PromptBuilder
-from blade_agent.host.prompting.assembler import PromptAssembler
+from blade_agent.host.prompting.assembler import (
+    PromptAssembler,
+    load_context_for_snapshot,
+)
 from blade_agent.host.prompting.bootstrap import build_prompt_registry
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
     AssembleContext,
+    AssembledPrompt,
+    ContextLoadContext,
+    ContextServices,
     ContextSource,
     ContextValue,
     Present,
@@ -111,10 +117,7 @@ def _golden_inputs() -> tuple[PromptBuilder, dict[str, object], Solution, Sessio
         "user_workspace": Path("/tmp/golden-workspace"),
         "session_skill_root": Path("/tmp/golden-skills"),
         "session_skill_display_root": "/root/.agents/skills",
-        "workspace_tree": ".\n├── input.csv\n└── reports/",
         "compaction_enabled": True,
-        "available_env_keys": ("GOLDEN_API_TOKEN", "REPORT_REGION"),
-        "sandbox_agents_md": "Golden sandbox AGENTS body.",
         "sandbox_ports": (
             {
                 "container_port": 21000,
@@ -122,9 +125,42 @@ def _golden_inputs() -> tuple[PromptBuilder, dict[str, object], Solution, Sessio
                 "access_url": "https://golden.example.test",
             },
         ),
-        "user_profile": "<user-profile>Golden user profile.</user-profile>",
     }
     return builder, common, solution, template
+
+
+def _golden_services() -> ContextServices:
+    """Fetchers for the dynamic Contexts that used to ride on ``build_prompt``."""
+
+    async def user_profile(_ctx: ContextLoadContext) -> str:
+        return "<user-profile>Golden user profile.</user-profile>"
+
+    async def environment_keys(_ctx: ContextLoadContext) -> tuple[str, ...]:
+        return ("GOLDEN_API_TOKEN", "REPORT_REGION")
+
+    async def workspace_tree(_ctx: ContextLoadContext) -> SimpleNamespace:
+        return SimpleNamespace(
+            tree=".\n├── input.csv\n└── reports/",
+            scan_failed=False,
+        )
+
+    async def sandbox_agents_md(_ctx: ContextLoadContext) -> str:
+        return "Golden sandbox AGENTS body."
+
+    return ContextServices(
+        user_profile=user_profile,
+        environment_keys=environment_keys,
+        workspace_tree=workspace_tree,
+        sandbox_agents_md=sandbox_agents_md,
+    )
+
+
+def _context_content(assembly: AssembledPrompt, name: str) -> str:
+    item = next(item for item in assembly.contexts if item.name == name)
+    assert isinstance(item.result, Present), name
+    content = item.result.value.content
+    assert isinstance(content, str), name
+    return content
 
 
 @pytest.mark.parametrize(
@@ -224,10 +260,11 @@ def test_prompt_assembly_matches_stage7_golden(
         "tools:guidance",
         "compaction:archive-guidance",
         "headless:contract",
-        "user:profile",
         "solution:app-ui",
         "child-agent:skill-layer",
     ]
+    # 用户偏好改成运行期加载的 Context，不再进系统提示词。
+    assert "Golden user profile." not in result.system_prompt
 
 
 def test_stage7_golden_removes_all_agents_bodies_from_system() -> None:
@@ -243,25 +280,36 @@ def test_stage7_golden_removes_all_agents_bodies_from_system() -> None:
         assert prompt != stage5[name]
 
 
-def test_stage7_agents_changes_do_not_change_main_or_child_system_prompt() -> None:
+@pytest.mark.asyncio
+async def test_stage7_agents_changes_do_not_change_main_or_child_system_prompt() -> None:
     builder = PromptBuilder()
     common = {
         "mode": MODES[ModeId.EXECUTING],
         "base_prompt": "base",
         "cwd": "$HOME/workspace",
     }
+
+    async def first_agents(_ctx: ContextLoadContext) -> str:
+        return "first AGENTS body"
+
+    async def second_agents(_ctx: ContextLoadContext) -> str:
+        return "second AGENTS body"
+
     for is_child in (False, True):
-        first = builder.build_prompt(
-            **common,
-            is_child_agent=is_child,
-            sandbox_agents_md="first AGENTS body",
+        built = builder.build_prompt(**common, is_child_agent=is_child)
+        assert built.assemble_context is not None
+        first = await builder.assemble(
+            built.assemble_context,
+            services=ContextServices(sandbox_agents_md=first_agents),
         )
-        second = builder.build_prompt(
-            **common,
-            is_child_agent=is_child,
-            sandbox_agents_md="second AGENTS body",
+        second = await builder.assemble(
+            built.assemble_context,
+            services=ContextServices(sandbox_agents_md=second_agents),
         )
         assert first.system_prompt == second.system_prompt
+        # 差异只落在 Context 里，系统提示词一个字节都不动。
+        assert "first AGENTS body" in _context_content(first, "sandbox-description")
+        assert "second AGENTS body" in _context_content(second, "sandbox-description")
 
 
 def test_stage5_golden_explicitly_removes_root_dynamic_system_fragments() -> None:
@@ -299,7 +347,10 @@ async def test_stage5_moves_original_dynamic_text_into_contexts() -> None:
     )
     assert result.assemble_context is not None
 
-    assembly = await builder.assemble(result.assemble_context)
+    assembly = await builder.assemble(
+        result.assemble_context,
+        services=_golden_services(),
+    )
     contexts = {item.name: item.result for item in assembly.contexts}
 
     assert isinstance(contexts["skill-catalog"], Present)
@@ -314,6 +365,7 @@ async def test_stage5_moves_original_dynamic_text_into_contexts() -> None:
         ("workspace-directory-tree", "# 工作区目录结构"),
         ("runtime-environment-variables", "<environment-variables>"),
         ("date-info", "# currentDate"),
+        ("user-profile", "Golden user profile."),
     ):
         assert isinstance(contexts[name], Present), name
         content = contexts[name].value.content
@@ -356,9 +408,6 @@ def test_stage5_system_prompt_is_stable_across_dynamic_runtime_changes() -> None
             )
         ],
         cwd="$HOME/first",
-        workspace_tree=".\n└── first.txt",
-        sandbox_agents_md="stable agents",
-        available_env_keys=("FIRST_KEY",),
         sandbox_ports=(
             {
                 "container_port": 21000,
@@ -376,9 +425,6 @@ def test_stage5_system_prompt_is_stable_across_dynamic_runtime_changes() -> None
         tools=tools,
         skills=[],
         cwd="$HOME/second",
-        workspace_tree=".\n└── second.txt",
-        sandbox_agents_md="stable agents",
-        available_env_keys=("SECOND_KEY",),
         sandbox_ports=(
             {
                 "container_port": 22000,
@@ -470,12 +516,10 @@ def test_prompt_builder_composes_registry_once(
     builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         base_prompt="first",
-        sandbox_agents_md="deterministic",
     )
     builder.build_prompt(
         mode=MODES[ModeId.PLANNING],
         base_prompt="second",
-        sandbox_agents_md="deterministic",
     )
 
     assert calls == 1
@@ -513,12 +557,9 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
             validate_host_path=False,
             runtime_home="/root",
         ),
-        workspace_tree=".\n└── input.csv",
         sandbox_ports=(),
         network_env=NetworkEnv.OFFLINE,
         services=(),
-        env_keys=("REGISTRY_KEY",),
-        user_profile="Registry profile.",
         current_date=date(2026, 8, 17),
     )
 
@@ -526,9 +567,9 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     rendered = [section.render(context) for section in sections]
 
     assert registry.frozen is True
-    # 12 → 11：multica solution 下线，solution:multica-safety 随之移除。
-    assert len(sections) == 11
-    assert len(rendered) == 11
+    # 11 → 10：用户偏好 user:profile 迁到运行期加载的 Context，不再是 System Section。
+    assert len(sections) == 10
+    assert len(rendered) == 10
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
     # 前三个是拆分前身份的墓碑：老会话据此撤回混合快照，新会话下它们恒为
@@ -551,21 +592,28 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
             "runtime-connected-computers",
             "runtime-plugin-mcp-capabilities",
             "runtime-knowledge-bases",
+            "knowledge-base-notes",
+            "application-runtime",
+            "mcp-app-context",
             "agent-instructions-home",
         "agent-instructions-workspace",
         "agent-instructions-workspace-files",
         "agent-instructions-chat-project",
         "skill-catalog",
         "workspace-directory-tree",
+        "memory",
+        "skill-recommendations",
+        "user-profile",
     ]
-    # 变化速度分组不变量：慢(100s) < 中(300s) < 快(500s)。
+    # 变化速度分组不变量：慢(100s) < 中(300s) < 快(500s)；用户偏好整轮运行固定，
+    # 单独放在 1400 号段。
     # 新增原子选错号段会让稳定内容跟着快变化的一起挪位置，前缀缓存失效。
     bands = [
         item.order // 100
         for item in registry.contexts()[3:]
     ]
     assert bands == sorted(bands)
-    assert set(bands) <= {1, 3, 5}
+    assert set(bands) <= {1, 3, 5, 14}
 
 
 @pytest.mark.asyncio
@@ -625,12 +673,9 @@ async def test_assembler_renders_contexts_and_trace_end_to_end() -> None:
             lease_binding="",
             validate_host_path=False,
         ),
-        workspace_tree=None,
         sandbox_ports=(),
         network_env=NetworkEnv.OFFLINE,
         services=(),
-        env_keys=(),
-        user_profile=None,
         current_date=date(2026, 8, 17),
     )
 
@@ -700,7 +745,7 @@ async def test_assembler_runs_sync_context_renderer_off_event_loop() -> None:
 
     assembly, _ = await asyncio.gather(
         assembler.assemble_contexts(
-            prompt.assemble_context,
+            load_context_for_snapshot(prompt.assemble_context),
             system=prompt.assembly,
         ),
         advance_event_loop(),

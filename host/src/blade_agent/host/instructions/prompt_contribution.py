@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from blade_agent.host.prompting.types import (
         Absent,
         AssembleContext,
+        ContextLoadContext,
         Present,
         Unavailable,
     )
@@ -434,8 +435,23 @@ async def render_legacy_workspace_instructions_context(
     return Absent()
 
 
-def render_chat_project_instructions_context(
-    context: AssembleContext,
+async def load_chat_project_instructions_context(
+    context: ContextLoadContext,
+) -> Present | Absent | Unavailable:
+    fetcher = context.services.project_instruction
+    if fetcher is None:
+        return _chat_project_instructions_result(None)
+    try:
+        project_instruction = await fetcher(context)
+    except Exception:
+        from blade_agent.host.prompting.types import Unavailable
+
+        return Unavailable(error_code="chat-project-instructions-read-failed")
+    return _chat_project_instructions_result(project_instruction)
+
+
+def _chat_project_instructions_result(
+    project_instruction: tuple[str, str] | None,
 ) -> Present | Absent:
     from blade_agent.host.prompting.types import (
         Absent,
@@ -444,9 +460,9 @@ def render_chat_project_instructions_context(
         Present,
     )
 
-    if context.project_instruction is None:
+    if project_instruction is None:
         return Absent()
-    project_id, instructions = context.project_instruction
+    project_id, instructions = project_instruction
     if not instructions.strip():
         return Absent()
     content = wrap_instruction_blocks(
@@ -638,5 +654,5 @@ def register_prompt_sections(registry: PromptRegistry) -> None:
     registry.context(
         name="agent-instructions-chat-project",
         order=525,
-        render=render_chat_project_instructions_context,
+        load=load_chat_project_instructions_context,
     )

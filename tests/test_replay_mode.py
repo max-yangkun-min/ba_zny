@@ -356,6 +356,8 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
+        "memory",
+        "skill-recommendations",
     ]
 
     replay_id = engine.create_replay_session(source_id)
@@ -383,6 +385,8 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
+        "memory",
+        "skill-recommendations",
     ]
     assert "AUTONOMOUS REPLAY INSTRUCTIONS" in next(
         str(message.get("content"))
@@ -410,8 +414,10 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         "agent-instructions",
         "skill-catalog",
         "workspace-context",
+        "memory",
+        "skill-recommendations",
     ]
-    assert [turn.context_action for turn in history_contexts] == ["published"] * 7
+    assert [turn.context_action for turn in history_contexts] == ["published"] * 9
 
     def without_sequence(turn: TurnProjection) -> dict[str, object]:
         payload = turn.model_dump(mode="json")

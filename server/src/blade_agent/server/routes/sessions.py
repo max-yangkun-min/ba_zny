@@ -20,6 +20,7 @@ from starlette.responses import PlainTextResponse
 
 from blade_agent.host import app_domain
 from blade_agent.host.projections import ProjectionBuilder, visible_history_entries
+from blade_agent.host.prompting.context_projector import strip_internal_context_fields
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.db import get_host_id
@@ -143,15 +144,16 @@ class _ReadableHistoryView:
         self._include_context_content = include_context_content
 
     def _safe(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if self._include_context_content:
-            return entries
         result: list[dict[str, Any]] = []
         for entry in entries:
-            if entry.get("kind") != "context" or "message" not in entry:
-                result.append(entry)
-                continue
-            safe = dict(entry)
-            safe.pop("message", None)
+            safe = strip_internal_context_fields(entry)
+            if (
+                not self._include_context_content
+                and safe.get("kind") == "context"
+                and "message" in safe
+            ):
+                safe = dict(safe)
+                safe.pop("message", None)
             result.append(safe)
         return result
 

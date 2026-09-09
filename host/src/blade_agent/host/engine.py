@@ -81,6 +81,7 @@ from .orchestrator import (
     load_tasks_from_plan_yaml,
 )
 from .paths import to_display_cwd
+from .resources.mcp_app_context import MCPAppContextStore
 from .resources.mcp_apps import MCPAppResources, MCPAppToolCalls
 from .resources.plugin_mcp_prompt import render_plugin_mcp_capabilities_prompt
 from .resources.plugin_mcp_runtime import (
@@ -297,6 +298,11 @@ class Engine(
             state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "mcp-apps",
             mutate_state=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
         )
+        self._mcp_app_context = MCPAppContextStore(
+            state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "mcp-apps-context",
+            mutate_state=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
+            card=self._mcp_app_resources.card,
+        )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
         self._active_kb_scopes: dict[str, list[int]] = {}
@@ -469,6 +475,9 @@ class Engine(
             self._chat_orchestrator.set_plugin_mcp_capabilities_resolver(
                 self.render_session_plugin_mcp_capabilities
             )
+            self._chat_orchestrator.set_mcp_app_context_resolver(
+                self.render_session_mcp_app_context
+            )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda session_id: ProjectionBuilder(
@@ -523,6 +532,18 @@ class Engine(
     @property
     def plugin_mcp(self) -> PluginMCPRuntime:
         return self._plugin_mcp
+
+    @property
+    def mcp_app_context(self) -> MCPAppContextStore:
+        return self._mcp_app_context
+
+    def render_session_mcp_app_context(self, session_id: str) -> str | None:
+        """给 ChatOrchestrator 的 mcp_app_context_resolver。
+
+        App 保存的状态是参考数据，不是指令；没有保存过任何状态的会话返回 None，
+        投影器按 Absent 处理。读取失败不伪装成空状态。
+        """
+        return self._mcp_app_context.snapshot(session_id) or None
 
     def render_session_plugin_mcp_capabilities(self, session_id: str) -> str | None:
         """给 ChatOrchestrator 的 plugin_mcp_capabilities_resolver。

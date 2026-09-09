@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from dataclasses import replace
 from inspect import iscoroutinefunction
 
 from blade_agent.host.prompting.diagnostics import (
@@ -13,18 +15,56 @@ from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     AssembleContext,
     AssembledContext,
+    AssembledPrompt,
     AssemblyTrace,
+    ContextContribution,
+    ContextLoadContext,
+    ContextResult,
+    ContextServices,
     ContextTrace,
     Present,
-    AssembledPrompt,
+    PriorContext,
     SectionTrace,
     Unavailable,
 )
 
+logger = logging.getLogger(__name__)
+
+# One slow source must not hold the whole run hostage. The budget is a
+# constructor parameter, never a deployment environment variable.
+DEFAULT_LOAD_TIMEOUT_SECONDS = 5.0
+
+
+def load_context_for_snapshot(
+    context: AssembleContext,
+    *,
+    start_reason: str = "direct",
+) -> ContextLoadContext:
+    """Minimal load context for callers that only have a resolved snapshot.
+
+    Loaders whose services were not wired answer ``Unavailable`` rather than
+    reaching for process state they do not own.
+    """
+    return ContextLoadContext(
+        snapshot=context,
+        session_id=context.session_id,
+        user_id=context.user_id,
+        loop_name=context.loop_name,
+        start_reason=start_reason,
+        services=ContextServices(),
+        shared=context.shared,
+    )
+
 
 class PromptAssembler:
-    def __init__(self, registry: PromptRegistry) -> None:
+    def __init__(
+        self,
+        registry: PromptRegistry,
+        *,
+        load_timeout_seconds: float = DEFAULT_LOAD_TIMEOUT_SECONDS,
+    ) -> None:
         self._registry = registry.freeze()
+        self._load_timeout = max(0.0, load_timeout_seconds)
 
     def assemble_system(self, context: AssembleContext) -> AssembledPrompt:
         """Render System Sections synchronously; async Contexts use ``assemble``."""
@@ -53,22 +93,30 @@ class PromptAssembler:
     async def assemble(self, context: AssembleContext) -> AssembledPrompt:
         """Render System Sections and the full ordered expected Context list."""
         system = self.assemble_system(context)
-        return await self.assemble_contexts(context, system=system)
+        return await self.assemble_contexts(
+            load_context_for_snapshot(context),
+            system=system,
+        )
 
     async def assemble_contexts(
         self,
-        context: AssembleContext,
+        load_context: ContextLoadContext,
         *,
         system: AssembledPrompt,
     ) -> AssembledPrompt:
-        """Render Contexts and combine them with an existing System assembly."""
+        """Load every Context concurrently, then emit in fixed ``(order, name)`` order.
+
+        Results are ordered by the registry, never by network completion order.
+        One failing or slow source degrades to ``Unavailable`` and never cancels
+        its siblings.
+        """
+        contributions = self._registry.contexts()
+        loaded = await asyncio.gather(
+            *(self._load_one(contribution, load_context) for contribution in contributions)
+        )
         contexts: list[AssembledContext] = []
         traces: list[ContextTrace] = []
-        for contribution in self._registry.contexts():
-            if iscoroutinefunction(contribution.render):
-                result = await contribution.render(context)
-            else:
-                result = await asyncio.to_thread(contribution.render, context)
+        for contribution, result in loaded:
             source = result.value.source if isinstance(result, Present) else None
             error_code = result.error_code if isinstance(result, Unavailable) else None
             contexts.append(
@@ -76,6 +124,7 @@ class PromptAssembler:
                     name=contribution.name,
                     order=contribution.order,
                     result=result,
+                    update_format=contribution.update_format,
                 )
             )
             traces.append(
@@ -98,3 +147,48 @@ class PromptAssembler:
                 contexts=tuple(traces),
             ),
         )
+
+    async def _load_one(
+        self,
+        contribution: ContextContribution,
+        load_context: ContextLoadContext,
+    ) -> tuple[ContextContribution, ContextResult]:
+        prior = load_context.prior.get(contribution.name, PriorContext())
+        context = replace(
+            load_context,
+            previous_value=prior.value,
+            previous_content=prior.content,
+        )
+        try:
+            if contribution.load is not None:
+                return contribution, await asyncio.wait_for(
+                    contribution.load(context), self._load_timeout
+                )
+            render = contribution.render
+            assert render is not None  # registry guarantees exactly one of the two
+            if iscoroutinefunction(render):
+                return contribution, await asyncio.wait_for(
+                    render(load_context.snapshot), self._load_timeout
+                )
+            return contribution, await asyncio.wait_for(
+                asyncio.to_thread(render, load_context.snapshot), self._load_timeout
+            )
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            logger.warning(
+                "context source %s timed out after %.1fs (session=%s loop=%s)",
+                contribution.name,
+                self._load_timeout,
+                load_context.session_id,
+                load_context.loop_name,
+            )
+            return contribution, Unavailable(error_code="context-load-timeout")
+        except Exception:
+            logger.exception(
+                "context source %s failed (session=%s loop=%s)",
+                contribution.name,
+                load_context.session_id,
+                load_context.loop_name,
+            )
+            return contribution, Unavailable(error_code="context-load-failed")

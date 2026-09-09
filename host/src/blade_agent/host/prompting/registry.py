@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from blade_agent.host.prompting.types import (
     ContextContribution,
+    ContextLoader,
     ContextRenderer,
     SystemRenderer,
     SystemSection,
@@ -39,13 +42,29 @@ class PromptRegistry:
         return section
 
     def context(
-        self, *, name: str, order: int, render: ContextRenderer
+        self,
+        *,
+        name: str,
+        order: int,
+        render: ContextRenderer | None = None,
+        load: ContextLoader | None = None,
+        update_format: Literal["snapshot", "diff"] = "snapshot",
     ) -> ContextContribution:
         self._ensure_mutable()
         _validate_order(order)
+        if (render is None) == (load is None):
+            raise ValueError(
+                f"User Context {name} must register exactly one of render or load"
+            )
         if name in self._contexts:
             raise ValueError(f"duplicate User Context name: {name}")
-        contribution = ContextContribution(name=name, order=order, render=render)
+        contribution = ContextContribution(
+            name=name,
+            order=order,
+            render=render,
+            load=load,
+            update_format=update_format,
+        )
         self._contexts[name] = contribution
         return contribution
 

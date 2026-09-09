@@ -8,6 +8,7 @@ import logging
 import re
 import shlex
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,7 +36,12 @@ from blade_agent.host.memory import MemoryManagerResult
 from blade_agent.host.orchestrator import (
     ChatResult,
     PromptBuildResult,
+    PromptBuilder,
     WorkspaceRuntimeContext,
+)
+from blade_agent.host.prompting.types import (
+    AssembledPrompt,
+    ContextLoadContext,
 )
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.sessions import TemplateId
@@ -606,23 +612,39 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         context_builder=lambda session_id: SimpleNamespace(
             build_llm_context=lambda: []
         ),
-        mode_manager=SimpleNamespace(
-            get_spec=lambda mode: SimpleNamespace(
-                id=mode, title="执行模式", prompt="", tool_filter=None
-            )
-        ),
+        mode_manager=SimpleNamespace(get_spec=lambda mode: EXECUTING_MODE),
     )
     prompt_build_kwargs: dict[str, Any] = {}
     prompt_build_threads: list[int] = []
 
-    def _capture_build_prompt(**kwargs):
-        prompt_build_threads.append(threading.get_ident())
-        prompt_build_kwargs.update(kwargs)
-        return PromptBuildResult(
-            system_prompt="system prompt", user_message_injections=()
-        )
+    class _ForkPromptBuilder:
+        """Real snapshot + Context load, stubbed frozen system prompt."""
 
-    prompt_builder = SimpleNamespace(build_prompt=_capture_build_prompt)
+        def __init__(self) -> None:
+            self._delegate = PromptBuilder()
+
+        def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
+            prompt_build_threads.append(threading.get_ident())
+            prompt_build_kwargs.update(kwargs)
+            snapshot = self._delegate.build_prompt(**kwargs)
+            assert snapshot.assembly is not None
+            return PromptBuildResult(
+                system_prompt="system prompt",
+                assembly=replace(snapshot.assembly, system_prompt="system prompt"),
+                assemble_context=snapshot.assemble_context,
+            )
+
+        async def assemble_contexts(
+            self,
+            load_context: ContextLoadContext,
+            *,
+            system: AssembledPrompt,
+        ) -> AssembledPrompt:
+            return await self._delegate.assemble_contexts(
+                load_context, system=system
+            )
+
+    prompt_builder = _ForkPromptBuilder()
     tool_registry = SimpleNamespace(
         to_llm_schema=lambda: [],
         call_tool=object(),
@@ -681,13 +703,16 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     assert "你是一个子智能体" in prompt_build_kwargs["base_prompt"]
     assert "禁止派生子智能体" in prompt_build_kwargs["base_prompt"]
     assert [skill.skill_id for skill in prompt_build_kwargs["skills"]] == ["blade-cli"]
-    assert "我不写代码" in prompt_build_kwargs["user_profile"]
-    assert "我不写代码" not in captured["history"][-1]["content"]
+    # 用户偏好现在是 Context：随子 agent 的 Context 快照拼进它的用户消息，
+    # 不再作为 build_prompt 的 kwargs 进入 system prompt。
+    assert "我不写代码" in captured["history"][-1]["content"]
     assert callable(captured["system_prompt_resolver"])
     assert refreshed_system_prompts == ["system prompt"]
-    assert len(profile_read_threads) == 2
+    # 每次派生只加载一次 Context 快照：用户偏好和 prompt 构建都在线程池里跑，
+    # 不阻塞事件循环。
+    assert len(profile_read_threads) == 1
     assert all(thread_id != event_loop_thread for thread_id in profile_read_threads)
-    assert len(prompt_build_threads) == 2
+    assert len(prompt_build_threads) == 1
     assert all(thread_id != event_loop_thread for thread_id in prompt_build_threads)
     assert result.output == "child summary"
     assert result.metadata == {"finish_reason": "max_turns"}
@@ -747,9 +772,7 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
         history_store=lambda session_id: _HistoryStore(),
     )
     prompt_builder = SimpleNamespace(
-        build_prompt=lambda **kwargs: PromptBuildResult(
-            system_prompt="system prompt", user_message_injections=()
-        )
+        build_prompt=lambda **kwargs: PromptBuildResult(system_prompt="system prompt")
     )
     tool_registry = SimpleNamespace(
         to_llm_schema=lambda: [],
@@ -840,6 +863,8 @@ async def test_engine_persists_askuser_answer_before_chat(
         "runtime-web-capabilities",
         "runtime-working-directory",
         "skill-catalog",
+        "memory",
+        "skill-recommendations",
     ]
     assert entries[0]["data"] == {"tool_call_id": "ask-1", "answer": "yes"}
 
@@ -2168,7 +2193,7 @@ def test_root_prompt_keeps_session_setup_without_runtime_discovery(
         },
     )
 
-    prompt, _ = engine._chat_orchestrator._build_prompt(
+    prompt = engine._chat_orchestrator._build_prompt(
         message="hello",
         template=None,
         solution=None,
@@ -2177,7 +2202,6 @@ def test_root_prompt_keeps_session_setup_without_runtime_discovery(
         session_user_id=None,
         session_dir=engine.session_manager.user_workspace(session_id),
         tools=[],
-        memory_enabled=False,
         registry_allowed=False,
     )
 

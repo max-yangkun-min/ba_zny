@@ -27,3 +27,19 @@ export function isMcpAppData(value: unknown): value is McpAppData {
     isRecord(value.resourceMeta) && isRecord(value.toolInput) && isRecord(value.toolResult)
   )
 }
+
+
+/** Latest model-context state one MCP App saved for its own card. */
+export interface McpAppContextState {
+  revision: string
+  content: string
+  plugin: string | null
+  server_alias: string | null
+}
+
+export interface McpAppContextUpdate {
+  request_id: string
+  /** null on the first save; the server rejects a stale revision. */
+  expected_revision: string | null
+  content: string
+}

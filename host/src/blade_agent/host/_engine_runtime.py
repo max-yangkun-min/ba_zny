@@ -869,6 +869,7 @@ class EngineRuntimeMixin:
                         session_id,
                         self._background_wake_prompt(pending),
                         event_handler=self._event_handler_for_session(session_id),
+                        start_reason="background",
                     )
                 except BaseException:
                     # The prompt never made it into the history, so un-claim and

@@ -12,11 +12,12 @@ from __future__ import annotations
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
-    AssembleContext,
+    ContextLoadContext,
     ContextResult,
     ContextSource,
     ContextValue,
     Present,
+    Unavailable,
 )
 
 SANDBOX_DESCRIPTION_VISIBLE_PATH = "/root/.blade/SANDBOX_DESC.md"
@@ -39,8 +40,8 @@ def build_sandbox_description(body: str | None) -> str:
     )
 
 
-def render_sandbox_description(context: AssembleContext) -> ContextResult:
-    content = build_sandbox_description(context.sandbox_agents_md)
+def _sandbox_description_result(body: str | None) -> ContextResult:
+    content = build_sandbox_description(body)
     if not content:
         return Absent()
     return Present(
@@ -56,9 +57,20 @@ def render_sandbox_description(context: AssembleContext) -> ContextResult:
     )
 
 
+async def load_sandbox_description(context: ContextLoadContext) -> ContextResult:
+    fetcher = context.services.sandbox_agents_md
+    if fetcher is None:
+        return Absent()
+    try:
+        body = await fetcher(context)
+    except Exception:
+        return Unavailable(error_code="sandbox-description-read-failed")
+    return _sandbox_description_result(body)
+
+
 def register_prompt_sections(registry: PromptRegistry) -> None:
     registry.context(
         name="sandbox-description",
         order=310,
-        render=render_sandbox_description,
+        load=load_sandbox_description,
     )

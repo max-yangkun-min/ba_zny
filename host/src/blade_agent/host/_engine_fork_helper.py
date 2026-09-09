@@ -21,7 +21,6 @@ from blade_agent.core.tracing import (
 
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
-from .orchestrator.chat_messages import inject_user_message
 from .orchestrator.port_context import build_access_origin, build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
 from .orchestrator.chat_solution_setup import (
@@ -30,6 +29,8 @@ from .orchestrator.chat_solution_setup import (
 )
 from .paths import with_home_alias
 from .prompting.diagnostics import assembly_trace_as_dict
+from .prompting.query import user_query
+from .prompting.types import ContextLoadContext, ContextServices
 from .sessions import TEMPLATES, TemplateId
 from .solutions import resolve_for_db
 from .user_profile import UserProfileProvider, resolve_user_profile_prompt
@@ -256,25 +257,17 @@ async def spawn_fork_agent(
             f"<skill-context>\n{skill_body}\n</skill-context>" if skill_body else None
         )
 
-    # Inject memories for child agent via Coordinator
-    memories_text = ""
     # 会话关掉记忆后，子 agent 也不该再拿到记忆——主对话与 use_skill 都按这个开关
     # 判断，这里漏掉的话用户在界面上关了记忆，子 agent 照样注入。
-    if memory_store is not None and getattr(session_info, "memory_enabled", True):
+    memory_enabled = bool(getattr(session_info, "memory_enabled", True))
+
+    async def _load_child_memory(_ctx: Any) -> Any:
         coordinator = MemoryInjectionCoordinator(memory_store)
-        mem_result = coordinator.inject(
+        return await asyncio.to_thread(
+            coordinator.inject,
             user_id=session_info.user_id,
             skill_name=request.skill_id or None,
         )
-        memories_text = mem_result["text"]
-        if mem_result["injected"]:
-            logger.info(
-                "[Memory:注入] fork skill=%s 注入 %d 条记忆（技能 %d + 通用 %d）",
-                request.skill_id,
-                len(mem_result["injected"]),
-                len(mem_result["skill_memories"]),
-                len(mem_result["general_memories"]),
-            )
 
     access_host = (
         session_access_host_resolver(session_id)
@@ -347,17 +340,55 @@ async def spawn_fork_agent(
         else None
     )
 
-    def _build_child_prompt(*, user_profile: str | None = None) -> Any:
-        project_instruction = project_instruction_resolver(session_id) if project_instruction_resolver else None
+    async def _load_child_profile(_ctx: Any) -> str:
+        return await asyncio.to_thread(
+            resolve_user_profile_prompt,
+            user_profile_provider,
+            user_profile_subject_resolver,
+            session_id,
+        )
+
+    async def _load_child_project_instruction(_ctx: Any) -> tuple[str, str] | None:
+        return await asyncio.to_thread(project_instruction_resolver, session_id)
+
+    async def _load_child_knowledge_bases(_ctx: Any) -> str | None:
         # 子智能体与父级共用 session_id：@ 的知识库范围 / agent_hint 同样投影给子智能体，
         # 不然 kb_search 默认范围悄悄生效、子智能体却不知道该查哪个库。
-        knowledge_bases = knowledge_bases_resolver(session_id) if knowledge_bases_resolver else None
+        return await asyncio.to_thread(knowledge_bases_resolver, session_id)
+
+    async def _load_child_plugin_mcp(_ctx: Any) -> str | None:
         # 子智能体与父级在同一会话沙盒里，已启用插件的 MCP 工具索引同样投影。
-        plugin_mcp_capabilities = (
-            plugin_mcp_capabilities_resolver(session_id)
+        return await asyncio.to_thread(plugin_mcp_capabilities_resolver, session_id)
+
+    async def _load_child_agents_md(_ctx: Any) -> str | None:
+        return sandbox_agents_md
+
+    child_services = ContextServices(
+        memory_recall=(
+            _load_child_memory
+            if memory_store is not None and memory_enabled
+            else None
+        ),
+        user_profile=_load_child_profile if user_profile_provider is not None else None,
+        sandbox_agents_md=(
+            _load_child_agents_md if sandbox_agents_md_resolver is not None else None
+        ),
+        project_instruction=(
+            _load_child_project_instruction
+            if project_instruction_resolver is not None
+            else None
+        ),
+        knowledge_bases=(
+            _load_child_knowledge_bases if knowledge_bases_resolver is not None else None
+        ),
+        plugin_mcp_capabilities=(
+            _load_child_plugin_mcp
             if plugin_mcp_capabilities_resolver is not None
             else None
-        )
+        ),
+    )
+
+    def _build_child_prompt() -> Any:
         return prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -368,7 +399,6 @@ async def spawn_fork_agent(
             base_prompt=DEFAULT_CHILD_AGENT_BASE_PROMPT,
             tools=request.tool_registry.list_tools(),
             skills=skills,
-            memory=memories_text,
             cwd=with_home_alias(
                 child_cwd
                 if request.context.path_namespace == "native"
@@ -380,43 +410,42 @@ async def spawn_fork_agent(
             sandbox_ports=sandbox_ports,
             request_origin=build_access_origin(access_host),
             is_child_agent=True,
-            user_profile=user_profile,
             loop_name=loop_name,
             child_skill_layer=skill_layer,
-            sandbox_agents_md=sandbox_agents_md,
             instruction_config=instruction_config,
             instruction_inline_sources=instruction_inline_sources,
-            project_instruction=project_instruction,
-            knowledge_bases=knowledge_bases,
-            plugin_mcp_capabilities=plugin_mcp_capabilities,
         )
 
-    def _build_child_prompt_with_current_profile() -> Any:
-        return _build_child_prompt(
-            user_profile=resolve_user_profile_prompt(
-                user_profile_provider,
-                user_profile_subject_resolver,
-                session_id,
-            )
-        )
-
-    async def _resolve_child_system_prompt() -> str:
-        child_prompt = await asyncio.to_thread(
-            _build_child_prompt_with_current_profile
-        )
-        return child_prompt.system_prompt
-
-    prompt = await asyncio.to_thread(_build_child_prompt_with_current_profile)
+    prompt = await asyncio.to_thread(_build_child_prompt)
     assemble_context = getattr(prompt, "assemble_context", None)
-    assemble = getattr(prompt_builder, "assemble", None)
-    assembly = (
-        await assemble(assemble_context)
-        if assemble_context is not None and callable(assemble)
-        else getattr(prompt, "assembly", None)
-    )
+    assemble_contexts = getattr(prompt_builder, "assemble_contexts", None)
+    assembly = getattr(prompt, "assembly", None)
+    if (
+        assemble_context is not None
+        and assembly is not None
+        and callable(assemble_contexts)
+    ):
+        child_load_context = ContextLoadContext(
+            snapshot=assemble_context,
+            session_id=session_id,
+            user_id=getattr(session_info, "user_id", None),
+            loop_name=loop_name,
+            start_reason="child-start",
+            user_message=request.prompt,
+            user_query=user_query(request.prompt),
+            services=child_services,
+            shared=assemble_context.shared,
+        )
+        assembly = await assemble_contexts(child_load_context, system=assembly)
     system_prompt = (
         assembly.system_prompt if assembly is not None else prompt.system_prompt
     )
+
+    async def _resolve_child_system_prompt() -> str:
+        # 子智能体的系统提示词在派生时冻结；用户偏好等动态来源由 Context 承载，
+        # 不在这里每个工具往返重新读取。
+        return system_prompt
+
     child_decision_trace = (
         {"assembly": assembly_trace_as_dict(assembly.trace)}
         if assembly is not None
@@ -429,13 +458,7 @@ async def spawn_fork_agent(
     if assembly is not None:
         user_prompt_parts.extend(_child_context_texts(assembly))
     user_prompt_parts.append(f"# 你的任务\n\n{request.prompt}")
-    # 记忆已不在 system prompt 里，改由 user_message_injections 承载（见
-    # PromptBuilder.build_prompt）。子 agent 自己拼 user prompt，必须一并消费，
-    # 否则子 agent 拿不到任何记忆。
-    user_prompt = inject_user_message(
-        "\n\n---\n\n".join(user_prompt_parts),
-        prompt.user_message_injections,
-    )
+    user_prompt = "\n\n---\n\n".join(user_prompt_parts)
 
     handler = request.context.event_handler or event_handler
     ok = True

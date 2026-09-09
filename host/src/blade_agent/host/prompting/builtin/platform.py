@@ -10,10 +10,12 @@ from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
     AssembleContext,
+    ContextLoadContext,
     ContextResult,
     ContextSource,
     ContextValue,
     Present,
+    Unavailable,
 )
 
 _COMPACTION_ARCHIVE_HINT = """\
@@ -119,8 +121,28 @@ def render_platform_services_context(context: AssembleContext) -> ContextResult:
     )
 
 
-def render_user_profile(context: AssembleContext) -> str | None:
-    return context.user_profile
+async def load_user_profile(context: ContextLoadContext) -> ContextResult:
+    """User preferences loaded once per run, not refreshed mid-run."""
+    fetcher = context.services.user_profile
+    if fetcher is None:
+        return Absent()
+    try:
+        content = await fetcher(context)
+    except Exception:
+        return Unavailable(error_code="user-profile-read-failed")
+    if not content or not content.strip():
+        return Absent()
+    return Present(
+        ContextValue(
+            content=content,
+            source=ContextSource(
+                kind="user-profile",
+                form="snapshot",
+                key="profile",
+            ),
+            display={"title": "用户偏好"},
+        )
+    )
 
 
 def register_prompt_sections(
@@ -167,8 +189,10 @@ def register_prompt_sections(
         order=700,
         render=render_compaction_archive_hint,
     )
-    registry.section(
-        name="user:profile",
+    # 用户偏好过去是 system section，每个 LLM 往返重新读取；现在与其它动态来源
+    # 一起在运行启动时并行加载一次，运行内固定。
+    registry.context(
+        name="user-profile",
         order=1400,
-        render=render_user_profile,
+        load=load_user_profile,
     )

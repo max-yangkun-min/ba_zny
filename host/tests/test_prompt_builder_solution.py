@@ -68,7 +68,6 @@ def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> Non
         session_id="sess-1",
         user_id="user@example.com",
         base_prompt="base prompt",
-        memory="memory text",
         today=date(2026, 5, 6),
         cwd=str(tmp_path),
         user_workspace=tmp_path,
@@ -80,11 +79,7 @@ def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> Non
     assert "历史压缩归档" in result.system_prompt
     instructions = _agent_instructions(builder, result)
     assert "solution=default session=sess-1 mode=executing" in instructions
-    # Solution 会话同样不把记忆放进 system prompt，它走 user message 的 system-reminder。
-    assert "memory text" not in result.system_prompt
-    assert result.user_message_injections == (
-        "<system-reminder>\nmemory text\n</system-reminder>",
-    )
+    # 记忆/技能推荐等动态资料不再进 system prompt，而是各自的 Context。
     assert str(tmp_path) not in result.system_prompt
     assert "2026-05-06" not in result.system_prompt
     assert "solution=default" not in result.system_prompt

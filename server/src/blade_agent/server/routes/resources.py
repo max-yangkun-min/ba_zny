@@ -15,6 +15,10 @@ from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
 
 from blade_agent.host.resources.hub import HubError
+from blade_agent.host.resources.mcp_app_context import (
+    MCPAppContextConflict,
+    MCPAppContextError,
+)
 from blade_agent.host.resources.mcp_apps import MCPAppCallbackError
 from blade_agent.host.resources.plugin_mcp_runtime import PluginMCPUnsupportedRuntimeError
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
@@ -244,3 +248,57 @@ async def publish_workflow(body: WorkflowPublishRequest, auth: AuthenticatedUser
     if not installed:
         out["message"] = "发布成功但自动安装失败,请到 Hub 手动安装后再运行"
     return out
+
+
+
+class MCPAppContextUpdateRequest(BaseModel):
+    request_id: str = Field(min_length=1, max_length=512)
+    expected_revision: str | None = None
+    content: str = Field(min_length=1)
+
+
+@router.get("/api/sessions/{session_id}/mcp-apps/{source_id}/context")
+async def get_mcp_app_context(
+    session_id: str,
+    source_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    try:
+        record = engine.mcp_app_context.get(session_id, source_id)
+    except MCPAppContextError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if record is None:
+        raise HTTPException(404, "该卡片还没有保存的上下文")
+    return {
+        "revision": record.revision,
+        "content": record.content,
+        "plugin": record.plugin,
+        "server_alias": record.server_alias,
+    }
+
+
+@router.post("/api/sessions/{session_id}/mcp-apps/{source_id}/context")
+async def update_mcp_app_context(
+    session_id: str,
+    source_id: str,
+    body: MCPAppContextUpdateRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """Persist one App's model context. Never appends chat or starts a run."""
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    try:
+        record = engine.mcp_app_context.update(
+            session_id,
+            source_id=source_id,
+            request_id=body.request_id,
+            expected_revision=body.expected_revision,
+            content=body.content,
+        )
+    except MCPAppContextConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except MCPAppContextError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"status": "accepted", "revision": record.revision}

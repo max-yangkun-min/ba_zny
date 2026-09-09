@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path, PurePosixPath
@@ -49,29 +49,15 @@ class AssembleContext:
     headless: bool
     output_schema: dict[str, Any] | None
     workspace: WorkspaceRuntimeContext
-    workspace_tree: str | None
     sandbox_ports: tuple[PortMapping, ...]
     network_env: NetworkEnv
     services: tuple[ServiceInfo, ...]
-    env_keys: tuple[str, ...]
-    user_profile: str | None
     current_date: date
     request_origin: str = ""
     internal_services: tuple[tuple[str, str], ...] = ()
     public_services: tuple[tuple[str, str], ...] = ()
     instruction_config: InstructionDiscoveryConfig | None = None
     instruction_inline_sources: tuple[InlineInstructionSource, ...] = ()
-    project_instruction: tuple[str, str] | None = None
-    sandbox_agents_md: str | None = None
-    # 扫描没完成，因此无法判断工作区是不是空的。和 workspace_tree=None
-    # （确认为空）是两回事：前者降级成 Unavailable 保留上一版，
-    # 后者才允许产出 removed。
-    workspace_tree_scan_failed: bool = False
-    connected_computers: str | None = None
-    knowledge_bases: str | None = None
-    # 会话已启用插件的 MCP 工具索引（自动发现的 tool id + 状态）。内容由
-    # Engine 的 resolver 按“会话选择 + 沙盒 MCP snapshot”生成，不含秘密。
-    plugin_mcp_capabilities: str | None = None
     # Scratch space for one assembly. Atoms that share an expensive pipeline
     # memoize it here; a fresh AssembleContext is built per request, so nothing
     # leaks across turns.
@@ -84,6 +70,69 @@ AsyncContextRenderer: TypeAlias = Callable[
     [AssembleContext], Awaitable["ContextResult"]
 ]
 ContextRenderer: TypeAlias = SyncContextRenderer | AsyncContextRenderer
+ContextLoader: TypeAlias = Callable[["ContextLoadContext"], Awaitable["ContextResult"]]
+ContextFetcher: TypeAlias = Callable[["ContextLoadContext"], Awaitable[Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class ContextServices:
+    """Per-run async fetchers owned by the host and injected into loaders.
+
+    A loader never reaches into the orchestrator; it asks this bag for the one
+    domain value it owns. ``None`` means the host did not wire that source, and
+    the loader must answer ``Unavailable`` instead of guessing.
+    """
+
+    user_profile: ContextFetcher | None = None
+    environment_keys: ContextFetcher | None = None
+    workspace_tree: ContextFetcher | None = None
+    connected_computers: ContextFetcher | None = None
+    knowledge_bases: ContextFetcher | None = None
+    plugin_mcp_capabilities: ContextFetcher | None = None
+    sandbox_agents_md: ContextFetcher | None = None
+    project_instruction: ContextFetcher | None = None
+    # Recall and runtime sources that used to be prefixed onto the user message.
+    memory_recall: ContextFetcher | None = None
+    skill_recommendations: ContextFetcher | None = None
+    application_runtime: ContextFetcher | None = None
+    knowledge_base_notes: ContextFetcher | None = None
+    mcp_app_context: ContextFetcher | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PriorContext:
+    """Latest frozen state of one source on the active branch and loop."""
+
+    value: ContextValue | None = None
+    content: MessageContent | None = None
+    baseline_available: bool = False
+    order: int | None = None
+    update_format: str = "snapshot"
+
+
+@dataclass(frozen=True, slots=True)
+class ContextLoadContext:
+    """Read-only run-start inputs handed to every Context loader.
+
+    Built once when a new logical agent loop starts. Tool rounds, LLM retries,
+    steers, AskUser answers and compaction reuse the assembly produced from it
+    instead of loading again.
+    """
+
+    snapshot: AssembleContext | None
+    session_id: str
+    user_id: str | None
+    loop_name: str
+    start_reason: str
+    run_id: str | None = None
+    branch_tip: str | None = None
+    user_message: MessageContent | None = None
+    user_query: str | None = None
+    previous_value: ContextValue | None = None
+    previous_content: MessageContent | None = None
+    prior: Mapping[str, PriorContext] = field(default_factory=dict)
+    services: ContextServices = field(default_factory=ContextServices)
+    shared: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,7 +181,12 @@ ContextAction: TypeAlias = Literal["published", "retained", "removed"]
 class ContextContribution:
     name: str
     order: int
-    render: ContextRenderer
+    render: ContextRenderer | None = None
+    load: ContextLoader | None = None
+    # How the model should read the source's full state: a complete snapshot or
+    # a unified diff against the previous full state. Sources always return the
+    # complete state; the projector derives the diff.
+    update_format: Literal["snapshot", "diff"] = "snapshot"
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +194,7 @@ class AssembledContext:
     name: str
     order: int
     result: ContextResult
+    update_format: Literal["snapshot", "diff"] = "snapshot"
 
 
 @dataclass(frozen=True, slots=True)

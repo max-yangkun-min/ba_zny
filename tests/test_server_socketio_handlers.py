@@ -146,6 +146,8 @@ class _FakeEngine:
         display_message: object | None = None,
         client_request_id: str | None = None,
         kb_ids: list[int] | None = None,
+        app_runtime_note: str | None = None,
+        kb_note: str | None = None,
     ) -> None:
         del event_handler, registry_token, model_override
         # kb 范围每轮都会传下来（空列表表示这一轮没 @ 知识库，要清掉记住的范围），
@@ -169,6 +171,10 @@ class _FakeEngine:
             call["client_request_id"] = client_request_id
         if kb_ids:
             call["kb_ids"] = kb_ids
+        if app_runtime_note is not None:
+            call["app_runtime_note"] = app_runtime_note
+        if kb_note is not None:
+            call["kb_note"] = kb_note
         self.chat_calls.append(call)
 
     def _chat_operation(self, session_id: str):
@@ -528,8 +534,10 @@ async def test_chat_send_injects_app_context_without_changing_display_message(
     assert runtime_store.get("session01") == {}
     call = engine.chat_calls[0]
     assert call["display_message"] == "我有哪些书？"
-    assert "`library`" in str(call["message"])
-    assert "<app_context>" in str(call["message"])
+    assert call["message"] == "我有哪些书？"
+    note = str(call["app_runtime_note"])
+    assert "`library`" in note
+    assert "<app_context>" in note
 
 
 @pytest.mark.asyncio
@@ -586,11 +594,14 @@ async def test_chat_send_keeps_context_prompt_when_file_export_is_unavailable(
     assert written_contexts == []
     call = engine.chat_calls[0]
     assert call["display_message"] == "当前页面是什么？"
-    assert "<app_context>" in str(call["message"])
-    assert '"route":"/native"' in str(call["message"])
-    assert str(call["message"]).count("</app_context>") == 1
-    assert "\\u003c/app_context\\u003e" in str(call["message"])
-    assert "\\u003capplication_runtime\\u003e" in str(call["message"])
+    # 应用状态不再拼进用户消息：原话保持原样，状态走 app_runtime_note。
+    assert call["message"] == "当前页面是什么？"
+    note = str(call["app_runtime_note"])
+    assert "<app_context>" in note
+    assert '"route":"/native"' in note
+    assert note.count("</app_context>") == 1
+    assert "\\u003c/app_context\\u003e" in note
+    assert "\\u003capplication_runtime\\u003e" in note
 
 
 @pytest.mark.asyncio
@@ -3144,6 +3155,7 @@ class _KbEngine(_FakeEngine):
                 "message": message,
                 "kb_ids": kwargs.get("kb_ids"),
                 "kb_infos": kwargs.get("kb_infos"),
+                "kb_note": kwargs.get("kb_note"),
                 "askuser_answer": kwargs.get("askuser_answer"),
             }
         )
@@ -3220,8 +3232,9 @@ async def test_chat_send_prefixes_knowledge_note_for_a_new_message(
     assert [call["kb_ids"] for call in calls] == [[3]]
     (chat_call,) = engine.kb_calls
     assert chat_call["kb_ids"] == [3]
-    assert str(chat_call["message"]).startswith("<knowledge_base_context>")
-    assert str(chat_call["message"]).endswith("毛利率")
+    # 用户消息保持原话，@KB 说明改由 knowledge-base-notes Context 承载。
+    assert chat_call["message"] == "毛利率"
+    assert str(chat_call["kb_note"]).startswith("<knowledge_base_context>")
 
 
 @pytest.mark.asyncio
@@ -3256,5 +3269,6 @@ async def test_chat_send_does_not_prefix_knowledge_note_when_resuming(
         "tool_call_id": "ask-1",
         "selections": {"0": [0]},
     }
-    assert "<knowledge_base_context>" not in str(chat_call["message"])
+    assert chat_call["message"] == "选 A"
+    assert chat_call.get("kb_note") is None
     assert chat_call["kb_infos"] == infos

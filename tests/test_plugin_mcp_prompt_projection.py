@@ -13,7 +13,6 @@ ContextBuilder 重建（REST/history/刷新/恢复）读到同一份 entry。
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,14 +21,19 @@ from blade_agent.core.events import Event
 from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.prompting.builtin.plugin_mcp import (
     _PLUGIN_MCP_UNAVAILABLE,
-    render_plugin_mcp_capabilities,
+    load_plugin_mcp_capabilities,
 )
-from blade_agent.host.prompting.context_projector import ContextProjector
+from blade_agent.host.prompting.context_projector import (
+    ContextProjector,
+    strip_internal_context_fields,
+)
 from blade_agent.host.prompting.types import (
     Absent,
     AssembledContext,
     AssembledPrompt,
     AssemblyTrace,
+    ContextLoadContext,
+    ContextServices,
     Unavailable,
 )
 from blade_agent.host.resources.plugin_mcp_prompt import render_plugin_mcp_capabilities_prompt
@@ -215,8 +219,22 @@ def test_serverless_plugin_level_error_renders_once() -> None:
 # ---------------------------------------------------------------- 投影语义
 
 
-def _assembly(content: str | None) -> AssembledPrompt:
-    result = render_plugin_mcp_capabilities(SimpleNamespace(plugin_mcp_capabilities=content))
+def _load_context(content: str | None) -> ContextLoadContext:
+    async def load(_ctx: ContextLoadContext) -> str | None:
+        return content
+
+    return ContextLoadContext(
+        snapshot=None,
+        session_id="session-1",
+        user_id=None,
+        loop_name="root",
+        start_reason="direct",
+        services=ContextServices(plugin_mcp_capabilities=load),
+    )
+
+
+async def _assembly(content: str | None) -> AssembledPrompt:
+    result = await load_plugin_mcp_capabilities(_load_context(content))
     return AssembledPrompt(
         system_prompt="",
         contexts=(
@@ -246,10 +264,6 @@ def _context_events(handler: _Handler) -> list[dict[str, Any]]:
     ]
 
 
-async def _assemble(content: str | None) -> AssembledPrompt:
-    return _assembly(content)
-
-
 async def _open(
     store: JsonlHistoryStore,
     projector: ContextProjector,
@@ -259,7 +273,7 @@ async def _open(
 ) -> str | None:
     step = await open_step(
         session_id="session-1",
-        assemble=lambda content=content: _assemble(content),
+        assemble=lambda _ctx, content=content: _assembly(content),
         projector=projector,
         context_builder=ContextBuilder(store),
         history_store=store,
@@ -322,14 +336,15 @@ async def test_repeated_list_and_order_change_do_not_reinject(tmp_path: Path) ->
     tip = await _open(store, projector, handler, tip, None)
     assert len(_context_events(handler)) == 3
 
-    # REST/history/刷新：与 open_step 持久化的 entry 完全一致。
+    # REST/history/刷新：持久化 entry 剥掉内部全量状态后与直播事件完全一致。
     persisted = store.entries(branch_tip=tip)
     assert [entry["id"] for entry in persisted] == [
         entry["id"] for entry in _context_events(handler)
     ]
     for entry, streamed in zip(persisted, _context_events(handler), strict=False):
+        public = strip_internal_context_fields(entry)
         for key in ("kind", "loop_name", "source", "message", "data"):
-            assert entry[key] == streamed[key]
+            assert public[key] == streamed[key]
 
 
 @pytest.mark.asyncio
@@ -380,20 +395,30 @@ async def test_failed_discovery_keeps_selection_and_is_retryable_in_prompt(tmp_p
     assert len(_context_events(handler)) == 2
 
 
-def test_absent_render_for_daemon_style_resolver() -> None:
+@pytest.mark.asyncio
+async def test_absent_render_for_daemon_style_resolver() -> None:
     # daemon-backed session 由 engine resolver 直接返回 None（不投影入口），
-    # contribution 按 Absent 处理：不产生任何“可用入口”的提示词。
+    # 且未接 fetcher 时 contribution 按 Absent 处理：不产生任何“可用入口”的提示词。
     assert isinstance(
-        render_plugin_mcp_capabilities(SimpleNamespace(plugin_mcp_capabilities=None)),
+        await load_plugin_mcp_capabilities(
+            ContextLoadContext(
+                snapshot=None,
+                session_id="session-1",
+                user_id=None,
+                loop_name="root",
+                start_reason="direct",
+            )
+        ),
         Absent,
     )
 
 
-def test_unavailable_sentinel_renders_unavailable() -> None:
+@pytest.mark.asyncio
+async def test_unavailable_sentinel_renders_unavailable() -> None:
     # 瞬时读不到 snapshot 时 resolver 返回哨兵，contribution 输出 Unavailable：
     # 投影器会保留上一版而不是把它当成“已取消”写 removal。
-    result = render_plugin_mcp_capabilities(
-        SimpleNamespace(plugin_mcp_capabilities=_PLUGIN_MCP_UNAVAILABLE)
+    result = await load_plugin_mcp_capabilities(
+        _load_context(_PLUGIN_MCP_UNAVAILABLE)
     )
     assert isinstance(result, Unavailable)
     assert result.error_code == "plugin-mcp-unavailable"
@@ -412,7 +437,7 @@ async def test_transient_unavailable_keeps_last_published_list(tmp_path: Path) -
     # 一轮 snapshot 读不到：不追加、也不移除，模型上一轮看到的清单继续有效。
     step = await open_step(
         session_id="session-1",
-        assemble=lambda: _assemble(_PLUGIN_MCP_UNAVAILABLE),
+        assemble=lambda _ctx: _assembly(_PLUGIN_MCP_UNAVAILABLE),
         projector=projector,
         context_builder=ContextBuilder(store),
         history_store=store,

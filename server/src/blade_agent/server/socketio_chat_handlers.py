@@ -1063,16 +1063,16 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         session_id,
                         referenced_app_context_snapshots(engine, session_id),
                     )
+                # 应用状态不再拼进用户消息：作为 application-runtime Context
+                # 在运行启动时加载，用户原话保持原文。
+                chat_kwargs["app_runtime_note"] = (
+                    "<application_runtime>\n"
+                    + "\n\n".join(runtime_notes)
+                    + "\n</application_runtime>"
+                    if runtime_notes
+                    else None
+                )
                 if runtime_notes:
-                    runtime_prefix = (
-                        "<application_runtime>\n"
-                        + "\n\n".join(runtime_notes)
-                        + "\n</application_runtime>\n\n"
-                    )
-                    if isinstance(message, list):
-                        message = [{"type": "text", "text": runtime_prefix}, *message]
-                    else:
-                        message = f"{runtime_prefix}{message}"
                     chat_kwargs["display_message"] = display_message
                 chat_kwargs["kb_ids"] = kb_ids
                 if kb_ids:
@@ -1088,11 +1088,9 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     )
                     chat_kwargs["kb_infos"] = kb_infos
                     if not has_resume_payload:
-                        kb_prefix = f"{kb_note}\n\n"
-                        if isinstance(message, list):
-                            message = [{"type": "text", "text": kb_prefix}, *message]
-                        else:
-                            message = f"{kb_prefix}{message}"
+                        # @KB 说明同样作为 knowledge-base-notes Context，不再
+                        # 拼进用户消息。
+                        chat_kwargs["kb_note"] = kb_note
                         chat_kwargs["display_message"] = display_message
                     run_prestep_timing["kb_note_ms"] = (
                         time.monotonic() - kb_started

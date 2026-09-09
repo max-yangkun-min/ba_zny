@@ -60,6 +60,19 @@ function render(result: { structuredContent?: Record<string, unknown>; isError?:
     question.value = data.dataset.questions?.[0] ?? ""
   }
   void app.sendSizeChanged({ height: document.documentElement.scrollHeight })
+  void syncModelContext()
+}
+// 当前选择本身就是 App 的模型上下文：保存为会话状态，下一个新运行才读它。
+async function syncModelContext() {
+  if (!snapshot?.dataset) return
+  const table = snapshot.table ? `；数据表：${snapshot.table}` : ""
+  const rows = snapshot.sample ? `；样例行数：${snapshot.sample.row_count}` : ""
+  const text = `当前选择的数据集：${snapshot.dataset.name}（${snapshot.dataset.id}）${table}${rows}`
+  try {
+    await app.updateModelContext({ content: [{ type: "text", text }] })
+  } catch {
+    // 保存失败不影响卡片本身可用；用户仍可继续查看数据或加入待发送区。
+  }
 }
 app.ontoolresult = render
 datasetSelect.onchange = () => {

@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from blade_agent.host.prompting.context_projector import strip_internal_context_fields
 from blade_agent.host.sessions import SessionInfo, SessionStatus
 from blade_agent.host.solutions import Solution, solution_ref_to_dict
 from blade_agent.server.deps import (
@@ -307,15 +308,16 @@ def _get_session_turns(
     include_context_content: bool = True,
 ):
     entries = engine.get_messages(session_id)
-    if include_context_content:
-        return entries
     redacted: list[dict[str, Any]] = []
     for entry in entries:
-        if entry.get("kind") != "context" or "message" not in entry:
-            redacted.append(entry)
-            continue
-        safe_entry = dict(entry)
-        safe_entry.pop("message", None)
+        safe_entry = strip_internal_context_fields(entry)
+        if (
+            not include_context_content
+            and safe_entry.get("kind") == "context"
+            and "message" in safe_entry
+        ):
+            safe_entry = dict(safe_entry)
+            safe_entry.pop("message", None)
         redacted.append(safe_entry)
     return redacted
 

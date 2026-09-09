@@ -5,7 +5,7 @@ from __future__ import annotations
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
-    AssembleContext,
+    ContextLoadContext,
     ContextResult,
     ContextSource,
     ContextValue,
@@ -19,14 +19,7 @@ from blade_agent.host.prompting.types import (
 _PLUGIN_MCP_UNAVAILABLE = "__PLUGIN_MCP_UNAVAILABLE__"
 
 
-def render_plugin_mcp_capabilities(context: AssembleContext) -> ContextResult:
-    """Render the engine-resolved plugin MCP snapshot content if any exists.
-
-    The content is a secret-free, order-stable index (see
-    ``resources.plugin_mcp_prompt``); the projector appends it only when its
-    revision changes and writes a removal entry once it disappears (deselection).
-    """
-    content = context.plugin_mcp_capabilities
+def _plugin_mcp_result(content: str | None) -> ContextResult:
     if content == _PLUGIN_MCP_UNAVAILABLE:
         return Unavailable(error_code="plugin-mcp-unavailable")
     if not content:
@@ -44,9 +37,28 @@ def render_plugin_mcp_capabilities(context: AssembleContext) -> ContextResult:
     )
 
 
+async def load_plugin_mcp_capabilities(
+    context: ContextLoadContext,
+) -> ContextResult:
+    """Load the engine-resolved plugin MCP snapshot content if any exists.
+
+    The content is a secret-free, order-stable index (see
+    ``resources.plugin_mcp_prompt``); the projector appends it only when its
+    revision changes and writes a removal entry once it disappears (deselection).
+    """
+    fetcher = context.services.plugin_mcp_capabilities
+    if fetcher is None:
+        return Absent()
+    try:
+        content = await fetcher(context)
+    except Exception:
+        return Unavailable(error_code="plugin-mcp-unavailable")
+    return _plugin_mcp_result(content)
+
+
 def register_prompt_sections(registry: PromptRegistry) -> None:
     registry.context(
         name="runtime-plugin-mcp-capabilities",
         order=362,
-        render=render_plugin_mcp_capabilities,
+        load=load_plugin_mcp_capabilities,
     )

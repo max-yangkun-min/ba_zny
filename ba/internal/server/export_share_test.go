@@ -181,6 +181,40 @@ func TestRedactSharedContextRemovesPrivateMessages(t *testing.T) {
 	}
 }
 
+func TestRedactSharedContextStripsInternalFullState(t *testing.T) {
+	value, err := redactSharedContext([]any{
+		map[string]any{"kind": "context", "data": map[string]any{
+			"revision":          "sha256:x",
+			"full_content":      "secret complete state",
+			"update_format":     "diff",
+			"baseline_revision": "sha256:y",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := value.([]any)[0].(map[string]any)["data"].(map[string]any)
+	if data["revision"] != "sha256:x" {
+		t.Fatalf("revision lost: %#v", data)
+	}
+	for _, field := range []string{"full_content", "update_format", "baseline_revision"} {
+		if _, ok := data[field]; ok {
+			t.Fatalf("internal field %s leaked into share", field)
+		}
+	}
+}
+
+func TestStripInternalContextDataOnlyTouchesContextEntries(t *testing.T) {
+	value := map[string]any{
+		"kind": "message",
+		"data": map[string]any{"full_content": "ordinary"},
+	}
+	stripInternalContextData(value)
+	if _, ok := value["data"].(map[string]any)["full_content"]; !ok {
+		t.Fatal("non-context entry data was stripped")
+	}
+}
+
 func TestRedactSharedContextOnlyTouchesTopLevelEntries(t *testing.T) {
 	value, err := redactSharedContext([]any{
 		map[string]any{"kind": "message", "message": map[string]any{

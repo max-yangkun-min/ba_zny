@@ -1213,7 +1213,23 @@ func entryMap(entry sessions.Entry) (map[string]any, error) {
 		}
 		return nil, err
 	}
+	stripInternalContextData(value)
 	return value, nil
+}
+
+// stripInternalContextData removes the complete source state kept for diff
+// baselines and run recovery. It is durable history state, never client data.
+func stripInternalContextData(value map[string]any) {
+	if value["kind"] != "context" {
+		return
+	}
+	data, ok := value["data"].(map[string]any)
+	if !ok {
+		return
+	}
+	delete(data, "full_content")
+	delete(data, "update_format")
+	delete(data, "baseline_revision")
 }
 
 func snapshotFromEntries(entries []sessions.Entry) HistorySnapshot {

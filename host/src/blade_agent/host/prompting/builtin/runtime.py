@@ -18,6 +18,7 @@ from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
     AssembleContext,
+    ContextLoadContext,
     ContextResult,
     ContextSource,
     ContextValue,
@@ -226,10 +227,9 @@ render_web_capabilities = _atom(
     error_code="web-capabilities-render-failed",
 )
 
-def render_environment_variables(context: AssembleContext) -> ContextResult:
-    """Render environment key changes; unchanged snapshots stay out of history."""
+def _environment_variables_result(env_keys: Sequence[str]) -> ContextResult:
     try:
-        content = build_env_keys_hint(context.env_keys)
+        content = build_env_keys_hint(env_keys)
     except Exception:
         return Unavailable(error_code="environment-variables-render-failed")
     if content == "__UNCHANGED__":
@@ -247,6 +247,20 @@ def render_environment_variables(context: AssembleContext) -> ContextResult:
     )
 
 
+async def load_environment_variables(
+    context: ContextLoadContext,
+) -> ContextResult:
+    """Fetch environment keys once per run; the loader owns the read."""
+    fetcher = context.services.environment_keys
+    if fetcher is None:
+        return Absent()
+    try:
+        env_keys = await fetcher(context)
+    except Exception:
+        return Unavailable(error_code="environment-variables-render-failed")
+    return _environment_variables_result(list(env_keys))
+
+
 def _build_working_directory(context: AssembleContext) -> str:
     from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 
@@ -257,18 +271,32 @@ def _build_working_directory(context: AssembleContext) -> str:
     )
 
 
-class _WorkspaceTreeScanFailed(Exception):
-    """让 _atom 的兜底把扫描失败翻译成 Unavailable，保留上一版可见目录树。"""
-
-
-def _build_directory_tree(context: AssembleContext) -> str:
+async def load_directory_tree(context: ContextLoadContext) -> ContextResult:
+    """Scan the workspace once per run; a failed scan keeps the previous tree."""
+    fetcher = context.services.workspace_tree
+    if fetcher is None:
+        return Absent()
+    try:
+        scan = await fetcher(context)
+    except Exception:
+        return Unavailable(error_code="directory-tree-render-failed")
+    # 扫描没完成 ≠ 工作区为空：前者保留上一版可见目录树，后者才允许 removed。
+    if bool(getattr(scan, "scan_failed", False)):
+        return Unavailable(error_code="directory-tree-render-failed")
     from blade_agent.host.prompting.builtin.workspace import (
         build_workspace_tree_reminder,
     )
 
-    if context.workspace_tree_scan_failed:
-        raise _WorkspaceTreeScanFailed
-    return build_workspace_tree_reminder(context.workspace_tree)
+    content = build_workspace_tree_reminder(getattr(scan, "tree", None))
+    if not content:
+        return Absent()
+    return _context(
+        content,
+        kind="workspace-context",
+        form="snapshot",
+        key="directory-tree",
+        title="工作区目录",
+    )
 
 
 render_working_directory = _atom(
@@ -279,16 +307,6 @@ render_working_directory = _atom(
     title="当前工作目录",
     error_code="working-directory-render-failed",
 )
-
-render_directory_tree = _atom(
-    _build_directory_tree,
-    kind="workspace-context",
-    form="snapshot",
-    key="directory-tree",
-    title="工作区目录",
-    error_code="directory-tree-render-failed",
-)
-
 
 def register_prompt_sections(registry: PromptRegistry) -> None:
     # Order bands encode how fast each atom changes: 100s barely move within a
@@ -304,7 +322,7 @@ def register_prompt_sections(registry: PromptRegistry) -> None:
     registry.context(
         name="runtime-environment-variables",
         order=330,
-        render=render_environment_variables,
+        load=load_environment_variables,
     )
     registry.context(
         name="runtime-working-directory",
@@ -314,5 +332,6 @@ def register_prompt_sections(registry: PromptRegistry) -> None:
     registry.context(
         name="workspace-directory-tree",
         order=540,
-        render=render_directory_tree,
+        load=load_directory_tree,
+        update_format="diff",
     )
