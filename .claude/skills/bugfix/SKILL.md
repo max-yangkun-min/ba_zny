@@ -131,7 +131,7 @@ Claude 最终审查，关注：
 
 ### PR 阶段（简单/复杂共用）
 
-创建 PR 前必须使用 Codex 5.6、high reasoning 对完整 diff 做本地 Code Review，修复并验证真实问题。PR body 必须写清需求背景、实现方案、验证方式和本 PR 不做什么；有 spec 时可以引用并简写，没有 spec 时必须详细展开。
+PR body 必须写清需求背景、实现方案、验证方式和本 PR 不做什么；有 spec 时可以引用并简写，没有 spec 时必须详细展开。
 
 **第一步：生成 PR 内容**
 

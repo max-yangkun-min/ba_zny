@@ -66,7 +66,7 @@ description: 持续监控 PR 的 review、CI 和合并状态，判断反馈、�
 
 ### 4. 自动合并与架构审计
 
-本地 Codex 5.6 high review 必须在创建 PR 前完成。线上 babysit 满足项目规则中的自动合并门槛后直接 squash merge；用户明确要求保持 OPEN、不要合并或只观察时除外。超出门槛时继续处理并报告，不自动合并。
+线上 Codex review 完成后，满足项目规则中的自动合并门槛即可直接 squash merge；用户明确要求保持 OPEN、不要合并或只观察时除外。超出门槛时继续处理并报告，不自动合并。
 
 ### 5. Codex review 意见超过 20 条先停
 

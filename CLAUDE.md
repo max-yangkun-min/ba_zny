@@ -143,11 +143,11 @@ uv run python scripts/check_test_shards.py
 ## Git 与 PR
 
 - **禁止直接推 main**，一律走 PR。
-- **改动完成并验证通过（相关 lint/测试跑过）后，自行走完 commit → push 分支 → `gh pr create` → babysit 这一整条链，不用等用户开口。** 创建 PR 前必须用 Codex 5.6、high reasoning 做一次本地 Code Review，修复并验证其中的问题后再提 PR。 提交前确认不在 main 分支。`git add` / `git commit` 保持小而聚焦，一个阶段性改动一次提交。不确定该不该入库时（实验性代码、用户手改过的文件）先问。
+- **改动完成并验证通过（相关 lint/测试跑过）后，自行走完 commit → push 分支 → `gh pr create` → babysit 这一整条链，不用等用户开口。** 提交前确认不在 main 分支。`git add` / `git commit` 保持小而聚焦，一个阶段性改动一次提交。不确定该不该入库时（实验性代码、用户手改过的文件）先问。
 - **PR 开出来之后用 `.claude/skills/babysit-pr/SKILL.md` 跟到底**：盯 review 和 CI，判断反馈该不该修，逐条回复。
 - **Codex review 意见数（不含作者自己的回复）超过 20 条，不再逐条打补丁，先停下来重新审视架构、必要时重写这部分改动。** 意见数这么多通常说明问题出在设计层面，逐条按评论修只是在一个不合适的架构上不断打补丁，改的越多、结构越乱，用不了多久就会垮掉；这时候该做的是回到设计本身重新想一遍，而不是继续对着 20+ 条意见一条条改。
 - **`rebase`、`reset --hard`、打 tag、release、部署仍需用户明确指示**；merge 不再默认需要确认。
-- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。本地 review、线上 babysit 和合并门槛全部满足后自主合并；用户明确要求保持 OPEN、不要合并或只观察时除外。
+- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。线上 babysit 和合并门槛全部满足后自主合并；用户明确要求保持 OPEN、不要合并或只观察时除外。
 - **所有 GitHub 操作走本地 `gh` CLI**，不要用 Codex 内置的 GitHub 工具或连接器——多人可能共用同一个 Codex 账号，内置工具可能以错误的 GitHub 身份执行。直接执行命令即可，不要预先检查 `gh` 是否安装或登录，等它真的失败了再处理。
 - **PR 描述里写明"本 PR 不做什么"**。未修复 review 意见的第一大原因（24.8%）是"真问题但超出本 PR 范围"，提前划清范围能省掉一轮拉扯。
 - **创建 PR 前必须先检查相关 GitHub issue**：除确实没有产品 issue 的纯文档、依赖升级、CI/构建和内部工具维护外，优先复用已有 issue；找不到合适的 issue 时先创建，再提交 PR。PR body 必须明确列出本次工作的 issue 关联：完整解决的 issue 使用 GitHub closing keyword（`Closes #N`、`Fixes #N` 或 `Resolves #N`），相关但未完全解决的 issue 使用 `Related to #N`（或等价的非关闭表述），不能只放普通链接。
@@ -172,4 +172,4 @@ uv run python scripts/check_test_shards.py
 
 ## 自动合并门槛
 
-本地 Codex 5.6 high review 和线上 Codex review 完成后，满足以下条件即可自主 squash merge：base 为 main；当前 head 的 CI 全绿、状态为 MERGEABLE 且无冲突；Codex 对当前 head 已终审通过；unresolved review threads 为 0；changed files 不超过 8 个、净新增不超过 300 行、threads 不超过 10、review 轮次不超过 3；且不涉及认证/凭据/密钥、sandbox/Docker/exec、数据库/迁移/schema、部署/nginx/镜像/release/manifest、fixtures/redaction、大规模删除或重命名等高风险领域。超出门槛时继续 babysit 和报告，不自动合并；review 意见超过 20 条时先做架构审计。
+线上 Codex review 完成后，满足以下条件即可自主 squash merge：base 为 main；当前 head 的 CI 全绿、状态为 MERGEABLE 且无冲突；Codex 对当前 head 已终审通过；unresolved review threads 为 0；changed files 不超过 8 个、净新增不超过 300 行、threads 不超过 10、review 轮次不超过 3；且不涉及认证/凭据/密钥、sandbox/Docker/exec、数据库/迁移/schema、部署/nginx/镜像/release/manifest、fixtures/redaction、大规模删除或重命名等高风险领域。超出门槛时继续 babysit 和报告，不自动合并；review 意见超过 20 条时先做架构审计。
