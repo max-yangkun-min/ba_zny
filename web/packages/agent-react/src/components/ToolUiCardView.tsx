@@ -1,15 +1,12 @@
 import { resolveToolUiCardContent, type ToolUiCard } from "@blade-hq/agent-client"
+import { McpAppCard } from "./McpAppCard"
 
 /**
- * MCP App 卡片的 SDK 渲染组件：静态 sandbox iframe。
- *
- * 卡片的实例、守卫、内容解析与终态规则统一由 agent-client 的 shared/tool-ui-card
- * 判定（判定逻辑不许各写一份）；本组件只负责 SDK 自己的样式。archived 卡片按留档
- * HTML 静态渲染，绝不回退 resourceUri（刷新不重放 MCP 资源读取）。
- *
- * 不实现 `__resourceBridge` 动作分发——AppBridge 交互仍只在内置 Web（#2285 非目标）。
+ * MCP Apps 使用 SDK/Web 共享的 AppBridge；恢复只消费留档，不重读资源。
+ * 普通资源卡片仍使用 agent-client 的共享内容判定。
  */
-export function ToolUiCardView({ card }: { card: ToolUiCard }) {
+export function ToolUiCardView({ card, sessionId }: { card: ToolUiCard; sessionId?: string }) {
+  if (card.mcpApp) return sessionId ? <McpAppCard sessionId={sessionId} sourceId={card.mcpApp.sourceId} /> : null
   const resolved = resolveToolUiCardContent(card)
   if (!resolved) return null
 

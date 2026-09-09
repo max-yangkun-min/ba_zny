@@ -81,7 +81,7 @@ from .orchestrator import (
     load_tasks_from_plan_yaml,
 )
 from .paths import to_display_cwd
-from .resources.mcp_apps import MCPAppResources
+from .resources.mcp_apps import MCPAppResources, MCPAppToolCalls
 from .resources.plugin_mcp_prompt import render_plugin_mcp_capabilities_prompt
 from .resources.plugin_mcp_runtime import (
     PluginMCPRuntime,
@@ -288,6 +288,11 @@ class Engine(
             mutation=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
         )
         self._mcp_app_resources = MCPAppResources(
+            mcp_runtime=self._plugin_mcp,
+            state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "mcp-apps",
+            mutate_state=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
+        )
+        self.mcp_app_tool_calls = MCPAppToolCalls(
             mcp_runtime=self._plugin_mcp,
             state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "mcp-apps",
             mutate_state=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),

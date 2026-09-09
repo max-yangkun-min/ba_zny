@@ -10,6 +10,14 @@ export interface McpAppData {
   toolResult: Record<string, unknown>
 }
 
+export interface McpAppArchive extends McpAppData {
+  html: string
+  plugin: string
+  /** Restore the last successful view before delivering a saved failure. */
+  previousToolInput?: Record<string, unknown>
+  previousToolResult?: Record<string, unknown>
+}
+
 export function isMcpAppData(value: unknown): value is McpAppData {
   return (
     isRecord(value) &&

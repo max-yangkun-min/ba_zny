@@ -6,7 +6,9 @@ import type {
 } from "@blade-hq/agent-client"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { CircleAlert } from "lucide-react"
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
+import { X } from "lucide-react"
+import { McpAppMessageContext, type McpAppMessage } from "./McpAppCard"
 import { cn } from "../lib/utils"
 import { ChatInput } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
@@ -128,7 +130,22 @@ export function ChatSurface({
   historyPaging,
   banner,
 }: ChatSurfaceProps) {
+  const [pending, setPending] = useState<Array<McpAppMessage & { sessionId: string; id: string }>>([])
+  const currentPending = pending.filter((item) => item.sessionId === sessionId)
+  const sendWithApps = async (text: string) => {
+    const content = [...currentPending.map((item) => `[${item.label}]\n${item.content}`), text].filter(Boolean).join("\n\n")
+    const accepted = await onSend(content)
+    if (accepted) {
+      const sent = new Set(currentPending.map((item) => item.id))
+      setPending((items) => items.filter((item) => !sent.has(item.id)))
+    }
+    return accepted
+  }
   return (
+    <McpAppMessageContext.Provider value={(message) => {
+      if (!sessionId || message.sessionId !== sessionId || isViewer) throw new Error("当前会话不能接收应用消息")
+      setPending((items) => [...items, { ...message, sessionId, id: crypto.randomUUID() }])
+    }}>
     <div
       data-theme={themeAttr(theme)}
       className={cn(
@@ -178,10 +195,15 @@ export function ChatSurface({
         />
       ) : null}
       {beforeInput}
+      {currentPending.map((item) => <div key={item.id} style={{ display: "flex", gap: 8, padding: "8px 16px" }}>
+        <details style={{ flex: 1, minWidth: 0 }}><summary>{item.label}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.content}</pre></details>
+        <button type="button" aria-label="移除待发送内容" title="移除" onClick={() => setPending((items) => items.filter((other) => other.id !== item.id))}><X size={16} /></button>
+      </div>)}
       <ChatInput
         value={inputText}
         onValueChange={onInputChange}
-        onSend={onSend}
+        onSend={sendWithApps}
+        hasAttachments={currentPending.length > 0}
         onAppend={onAppend}
         onStop={onStop}
         isStreaming={isStreaming}
@@ -192,5 +214,6 @@ export function ChatSurface({
       />
       {slots?.footer}
     </div>
+    </McpAppMessageContext.Provider>
   )
 }

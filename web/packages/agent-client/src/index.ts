@@ -25,7 +25,7 @@ export { SessionHub } from "./session/hub"
 export type { SessionConnectOptions } from "./session/hub"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
 export { isMcpAppData } from "./schemas/mcp-app"
-export type { McpAppData } from "./schemas/mcp-app"
+export type { McpAppData, McpAppArchive } from "./schemas/mcp-app"
 export { SessionSetupError } from "./session/definition"
 export type {
   SessionConfig,

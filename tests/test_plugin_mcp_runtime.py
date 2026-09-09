@@ -156,7 +156,7 @@ async def test_discovery_restores_source_and_full_metadata_without_execution(tmp
     states = await prepared.prepare_plugin("session", "plugin", source)
     assert states[0]["tools"] == TOOLS
     alias = states[0]["alias"]
-    assert "--list --json" in runtime.commands[0]
+    assert "--discover --json" in runtime.commands[0]
     assert len(runtime.writes) == 1
     restored = service(tmp_path, runtime)
     assert restored.snapshot("session") == states
@@ -553,9 +553,11 @@ async def test_source_requires_registered_entry_and_receipt_tool_name(tmp_path):
     }))
     command = states[0]["command"] + " --input-file /runtime/session/mcp/requests/id.json --call get_customer --stdin"
     assert prepared.source_for_command("session", command, "get_customer")[0]["alias"] == states[0]["alias"]
+    assert prepared.source_for_command("session", command + " 2>&1", "get_customer")[0]["alias"] == states[0]["alias"]
     assert prepared.source_for_command("session", command, "other") is None
     assert prepared.source_for_command("other", command, "get_customer") is None
-    for compound in (command + " &", command + " ; true", "echo anything | " + command, command + " $(echo bad)"):
+    for compound in (command + " &", command + " ; true", "echo anything | " + command, command + " $(echo bad)",
+                     command + " > /tmp/result 2>&1", command + " 2>&1; echo forged", command + " 'unterminated 2>&1"):
         assert prepared.source_for_command("session", compound, "get_customer") is None
 
     windows = PluginMCPRuntime(

@@ -505,7 +505,7 @@ export function AssistantTurnBlock({
         {inlineToolUiCards.length > 0 ? (
           <div className="flex flex-col gap-3">
             {inlineToolUiCards.map((entry) => (
-              <ToolUiCardView key={entry.key} card={entry.card} />
+              <ToolUiCardView key={entry.key} card={entry.card} sessionId={sessionId} />
             ))}
           </div>
         ) : null}
@@ -644,7 +644,7 @@ export function AssistantTurnBlock({
                   </div>
                 ) : null}
                 {messageToolUiCards.map((entry) => (
-                  <ToolUiCardView key={entry.key} card={entry.card} />
+                  <ToolUiCardView key={entry.key} card={entry.card} sessionId={sessionId} />
                 ))}
               </div>
             )
@@ -654,7 +654,7 @@ export function AssistantTurnBlock({
       {effectiveMode === "compact" && inlineToolUiCards.length > 0 ? (
         <div className="ml-10 flex flex-col gap-3">
           {inlineToolUiCards.map((entry) => (
-            <ToolUiCardView key={entry.key} card={entry.card} />
+            <ToolUiCardView key={entry.key} card={entry.card} sessionId={sessionId} />
           ))}
         </div>
       ) : null}

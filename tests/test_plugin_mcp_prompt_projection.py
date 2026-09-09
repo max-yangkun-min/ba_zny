@@ -37,6 +37,18 @@ from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
 
 TOOL_A = {"name": "contact-query", "toolName": "contact_query", "description": "查询联系人"}
 TOOL_B = {"name": "sales-query", "toolName": "sales_query", "description": "查询销售额"}
+
+
+def test_app_only_and_invalid_visibility_do_not_reach_model_prompt():
+    tools = [
+        TOOL_A,
+        {"name": "app-secret", "toolName": "app_secret", "_meta": {"ui": {"visibility": ["app"]}}},
+        {"name": "invalid", "toolName": "invalid", "meta": {"ui": {"visibility": ["unknown"]}}},
+    ]
+    text = render_plugin_mcp_capabilities_prompt([state(tools=tools)], selected={"acme-crm"})
+    assert text and "contact_query" in text
+    assert "app_secret" not in text and "invalid" not in text
+
 SECRETS = {
     "config": {
         "type": "streamable-http",

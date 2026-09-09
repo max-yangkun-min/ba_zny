@@ -45,6 +45,7 @@ packages = ["src/blade_agent"]
 include = ["src/blade_agent/host/py.typed"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"src/blade_agent/host/resources/builtin/mock-center" = "blade_agent/host/resources/builtin/mock-center"
 "src/blade_agent/host/sandbox/_bg_wrapper.sh" = "blade_agent/host/sandbox/_bg_wrapper.sh"
 "src/blade_agent/host/sandbox/_fg_wrapper.sh" = "blade_agent/host/sandbox/_fg_wrapper.sh"
 "src/blade_agent/host/resources/plugin.schema.json" = "blade_agent/host/resources/plugin.schema.json"

@@ -18,6 +18,7 @@ from .._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
 from ..sandbox.daemon_provider import DaemonSandboxProvider
 from .plugin_mcp import PluginMCPConfig, PluginMCPServer, load_plugin_mcp
 from .plugin_mcp_command import build_mcp_script
+from .mcp_visibility import tool_visible_to
 
 PLUGIN_MCP_UNSUPPORTED_RUNTIME = "plugin_mcp_unsupported_runtime"
 
@@ -200,6 +201,7 @@ class PluginMCPRuntime:
                 runtime_path(root, "plugin-data", state["plugin"]),
                 runtime_root=root,
                 tool_aliases={tool["toolName"]: tool["name"] for tool in state["tools"]},
+                model_tools=[tool for tool in state["tools"] if tool_visible_to(tool, "model")],
             ),
             root=root,
         )
@@ -272,7 +274,7 @@ class PluginMCPRuntime:
                     await self._save(session_id, state)
                     try:
                         await self._materialize(session_id, state)
-                        result = await self.execute(session_id, state["alias"], ["--list", "--json"])
+                        result = await self.execute(session_id, state["alias"], ["--discover", "--json"])
                         try:
                             tools = json.loads(result.output)
                         except json.JSONDecodeError as exc:
@@ -463,6 +465,9 @@ class PluginMCPRuntime:
                     continue
             else:
                 try:
+                    # Merging stderr into stdout does not replace the registered
+                    # process or its output source. Other shell syntax stays rejected.
+                    remaining = re.sub(r"\s+2>&1$", "", remaining)
                     lexer = shlex.shlex(remaining, posix=True, punctuation_chars=";&|()<>")
                     lexer.whitespace_split = True
                     lexer.commenters = ""

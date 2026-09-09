@@ -11,7 +11,18 @@ from blade_agent.host.resources.mcp_apps import (
     MCPAppCallbackError,
     MCPAppResources,
     MCPAppToolCalls,
+    _wire_tool_result,
 )
+
+
+def test_app_wire_result_omits_absent_protocol_fields_but_keeps_business_nulls():
+    result = _wire_tool_result({
+        "content": [{"type": "text", "text": "sample", "annotations": None, "meta": None}],
+        "structuredContent": {"rows": [[None]], "optional": None}, "meta": None,
+    })
+    assert result["content"] == [{"type": "text", "text": "sample"}]
+    assert result["structuredContent"] == {"rows": [[None]], "optional": None}
+    assert "_meta" not in result
 
 
 class Runtime:
@@ -207,6 +218,23 @@ async def test_archived_card_call_uses_saved_source_and_replays_completed_respon
     assert replay.replayed is True
     saved = next((tmp_path / "session" / "requests").glob("*.json"))
     assert json.loads(saved.read_text())["state"] == "completed"
+    restored = calls.restore("session", source_id)
+    assert restored["toolResult"] == first.response
+    assert restored["toolInput"] == {"choice": "one"}
+    assert len(runtime.calls) == 1
+    original = json.loads((tmp_path / "session" / f"{source_id}.json").read_text())
+    assert original["toolInput"] == {"nested": {"items": [1, True]}}
+
+    runtime.call_response = {"content": [{"type": "text", "text": "unavailable"}], "isError": True}
+    await calls.call_tool(
+        "session", source_id=source_id, request_id="frame-1:8",
+        tool_name="show_card", arguments={"choice": "two"},
+    )
+    restored = calls.restore("session", source_id)
+    assert restored["toolResult"]["isError"] is True
+    assert restored["previousToolResult"] == first.response
+    assert restored["previousToolInput"] == {"choice": "one"}
+    assert len(runtime.calls) == 2
 
 
 @pytest.mark.asyncio

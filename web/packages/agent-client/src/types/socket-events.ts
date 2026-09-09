@@ -257,6 +257,18 @@ export namespace WorkspaceFilesChangedPayloadSchema {
 }
 export type WorkspaceFilesChangedPayload = WorkspaceFilesChangedPayloadSchema.WorkspaceFilesChangedPayload
 
+export namespace MCPAppChangedPayloadSchema {
+  export type SessionId = string
+  export type SourceId = string
+
+  export interface MCPAppChangedPayload {
+  session_id: SessionId
+  source_id: SourceId
+  [k: string]: unknown
+  }
+}
+export type MCPAppChangedPayload = MCPAppChangedPayloadSchema.MCPAppChangedPayload
+
 export namespace SystemErrorPayloadSchema {
   export type Message = string
   export type SessionId = (string | null)
@@ -493,6 +505,7 @@ export interface ServerToClientEvents {
   "session:created": (payload: SessionCreatedPayload) => void
   "session:updated": (payload: SessionUpdatedPayload) => void
   "workspace:files_changed": (payload: WorkspaceFilesChangedPayload) => void
+  "mcp-app:changed": (payload: MCPAppChangedPayload) => void
   "system:error": (payload: SystemErrorPayload) => void
   "system:notification": (payload: SystemNotificationPayload) => void
   "turn:events": (payload: TurnEventsPayload) => void

@@ -1,5 +1,6 @@
 import type { BackgroundTask, BackgroundTaskStopResult } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
+import type { McpAppArchive } from "../schemas/mcp-app"
 import { DEFAULT_REPLAY_SPEED } from "../schemas/session"
 import type {
   PublishedSolutionRef,
@@ -314,6 +315,39 @@ function externalSolutionRef(
 
 export class SessionsResource {
   constructor(private client: BladeClient) {}
+
+  getMcpApp(sessionId: string, sourceId: string, init?: RequestInit): Promise<McpAppArchive> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/mcp-apps/${encodeURIComponent(sourceId)}`, init)
+  }
+
+  onMcpAppChanged(sessionId: string, sourceId: string, listener: () => void): () => void {
+    let socket = this.client.socket()
+    const changed = (payload: { session_id: string; source_id: string }) => {
+      if (payload.session_id === sessionId && payload.source_id === sourceId) listener()
+    }
+    socket.on("mcp-app:changed", changed)
+    socket.on("connect", listener)
+    const off = this.client.onSocketReplaced(() => {
+      socket.off("mcp-app:changed", changed)
+      socket.off("connect", listener)
+      socket = this.client.socket()
+      socket.on("mcp-app:changed", changed)
+      socket.on("connect", listener)
+    })
+    return () => {
+      off()
+      socket.off("mcp-app:changed", changed)
+      socket.off("connect", listener)
+    }
+  }
+
+  callMcpApp(sessionId: string, sourceId: string, request: {
+    request_id: string; name: string; arguments: Record<string, unknown>
+  }, init?: RequestInit): Promise<{ response: Record<string, unknown>; replayed: boolean }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/mcp-apps/${encodeURIComponent(sourceId)}/calls`, {
+      ...init, method: "POST", body: JSON.stringify(request),
+    })
+  }
 
   /**
    * 连接一个已存在的会话，返回实时会话对象 AgentSession

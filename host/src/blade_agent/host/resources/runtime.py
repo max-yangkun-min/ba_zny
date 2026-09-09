@@ -53,6 +53,10 @@ SpawnFork = Callable[..., Awaitable[ToolResult]]
 # readiness transition or resurrect a plugin in the prompt projection.
 _PLUGIN_ACTIVATION_STALE = "plugin_activation_stale"
 
+
+class InvalidPluginListError(HubError):
+    """An invalid remote identity is not a recoverable Hub outage."""
+
 async def _drain(fut: "asyncio.Future") -> bool:
     """等一个 future 真正结束,吞掉结果/异常;取消风暴中反复被打断也收敛。
 
@@ -182,7 +186,7 @@ class ResourceRuntime:
             for item in items:
                 store.dir("plugins", item.name)
         except PackageError as exc:
-            raise HubError("installed 响应插件名称非法") from exc
+            raise InvalidPluginListError("installed 响应插件名称非法") from exc
         return items
 
     def _plugin_status(
@@ -270,9 +274,9 @@ class ResourceRuntime:
         statuses = {item.name: item for item in store.plugin_statuses()}
         try:
             installed = {item.name for item in await self._installed_plugins(session_id, registry_token_for)}
+        except InvalidPluginListError:
+            raise
         except HubError:
-            if not selected:
-                raise
             # Keep the persisted choices operable while BH is down. An active
             # local entry remains enabled in the selector, so it can still be
             # deselected without waiting for network recovery.
@@ -282,8 +286,9 @@ class ResourceRuntime:
                     "status": "error",
                     "reason": "插件列表暂不可用，请重试",
                 }
-                for name in sorted(selected)
-            ]
+                for name in sorted(selected - {"mock-center"})
+            ] + [self._plugin_status(session_id, "mock-center", installed=True, store=store, statuses=statuses, selected=selected)]
+        installed.add("mock-center")
         return [
             self._plugin_status(session_id, name, installed=name in installed, store=store, statuses=statuses, selected=selected)
             for name in sorted(installed | selected)
@@ -353,8 +358,11 @@ class ResourceRuntime:
                     if self._prepare_session is not None:
                         await self._prepare_session(session_id)
                         home_prepared = True
-                    item = next((item for item in await self._installed_plugins(session_id, registry_token_for)
-                                 if item.name == name), None)
+                    from .builtin_plugins import MOCK_CENTER, mock_center_item
+
+                    item = mock_center_item() if name == MOCK_CENTER else next(
+                        (item for item in await self._installed_plugins(session_id, registry_token_for) if item.name == name), None
+                    )
                     if item is None:
                         raise HubError("插件已不在用户的安装列表中")
                     async with self._activation_locks.setdefault((session_id, name), asyncio.Lock()):
@@ -434,10 +442,15 @@ class ResourceRuntime:
                         # cache miss may not refill its missing targets, even
                         # if Hub currently reports the same digest.
                         raise PackageError("插件暂存包不可用")
-                    token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
-                    if not token:
-                        raise HubError("请先登录插件商店")
-                    raw = await self.sync._client_factory(token).download("plugins", item.name)
+                    from .builtin_plugins import MOCK_CENTER, mock_center_package
+
+                    if item.name == MOCK_CENTER and item.extras.get("source") == "builtin":
+                        raw = mock_center_package()
+                    else:
+                        token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
+                        if not token:
+                            raise HubError("请先登录插件商店")
+                        raw = await self.sync._client_factory(token).download("plugins", item.name)
                 def install() -> bool:
                     # Check quota and existence under the shared session lock
                     # before persisting either the cache or prepared content.

@@ -138,6 +138,11 @@ class WorkspaceFilesChanged(_AllowExtraModel):
     file_path: str | None = None
 
 
+class MCPAppChanged(_AllowExtraModel):
+    session_id: str
+    source_id: str
+
+
 class SystemError(_AllowExtraModel):
     message: str
     session_id: str | None = None
@@ -239,6 +244,7 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "session:created": SessionCreated,
     "session:updated": SessionUpdated,
     "workspace:files_changed": WorkspaceFilesChanged,
+    "mcp-app:changed": MCPAppChanged,
     "system:error": SystemError,
     "system:notification": SystemNotification,
     "turn:events": TurnEvents,

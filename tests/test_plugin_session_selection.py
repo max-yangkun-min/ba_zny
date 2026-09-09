@@ -137,6 +137,27 @@ def test_session_deletion_forgets_mcp_preparation_locks(tmp_path, index):
 
 
 @pytest.mark.asyncio
+async def test_builtin_connector_activates_without_hub_and_keeps_data_source(tmp_path, index, monkeypatch):
+    monkeypatch.setenv("MOCK_CENTER_URL", "http://mock-center:8080")
+    prepared = []
+
+    async def prepare_mcp(session_id, name, package):
+        config = json.loads((package / "mcp.json").read_text())
+        assert config["mcpServers"][name]["args"][-2:] == ["--url", "http://mock-center:8080"]
+        assert (package / "app.html").is_file()
+        prepared.append(name)
+
+    hub = Hub()
+    hub.fail = True
+    runtime = runtime_for(tmp_path, index, hub, prepare_mcp=prepare_mcp)
+    result = await runtime.set_plugin_active("s1", "mock-center", True)
+    assert result["status"] == "valid"
+    assert prepared == ["mock-center"]
+    assert hub.downloads == 0
+    assert index.get_plugin_selection("s2") == set()
+
+
+@pytest.mark.asyncio
 async def test_picker_sync_and_deselection_do_not_download_or_delete(tmp_path, index):
     hub = Hub()
     runtime = runtime_for(tmp_path, index, hub)
@@ -400,7 +421,7 @@ async def test_listing_reads_plugin_status_ledger_once_for_all_rows(tmp_path, in
     monkeypatch.setattr(ResourceStore, "plugin_statuses", counted)
     runtime = runtime_for(tmp_path, index, TwoPluginHub())
 
-    assert [item["name"] for item in await runtime.list_plugins("s1")] == ["demo", "other"]
+    assert [item["name"] for item in await runtime.list_plugins("s1")] == ["demo", "mock-center", "other"]
     assert calls == 1
 
 
@@ -450,7 +471,7 @@ async def test_hub_outage_keeps_selected_plugin_available_for_deselection(tmp_pa
 
     hub.installed = unavailable
     listed = await runtime.list_plugins("s1")
-    assert listed == [
+    assert [item for item in listed if item["name"] != "mock-center"] == [
         {
             "name": "demo", "installed": None, "active": True,
             "projected": True, "projection_source": "session_activation",

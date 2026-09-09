@@ -201,6 +201,11 @@ def main():
             fail("MCP 工具调用入口无效")
     if not args:
         args = ["--help"]
+    if args[0] in {"--list", "--help"} and descriptor.get("model_tools") is not None:
+        emit(json.dumps(descriptor["model_tools"], ensure_ascii=False))
+        return
+    if args[0] == "--discover":
+        args[0] = "--list"
     if args[0] == "--call":
         if len(args) < 2:
             fail("MCP 工具名称缺失")
@@ -344,7 +349,7 @@ except (OSError, ValueError):
 '''
 
 
-def build_mcp_script(server: PluginMCPServer, plugin_root: str, plugin_data: str, *, runtime_root: str, tool_aliases: dict[str, str] | None = None) -> str:
+def build_mcp_script(server: PluginMCPServer, plugin_root: str, plugin_data: str, *, runtime_root: str, tool_aliases: dict[str, str] | None = None, model_tools: list[dict] | None = None) -> str:
     descriptor = json.dumps({
         "config": server.config,
         "auth": server.auth,
@@ -352,5 +357,6 @@ def build_mcp_script(server: PluginMCPServer, plugin_root: str, plugin_data: str
         "plugin_data": plugin_data,
         "runtime_root": runtime_root,
         "tool_aliases": tool_aliases or {},
+        "model_tools": model_tools,
     }, ensure_ascii=False)
     return _SCRIPT.replace("DESCRIPTOR_JSON", repr(descriptor), 1)

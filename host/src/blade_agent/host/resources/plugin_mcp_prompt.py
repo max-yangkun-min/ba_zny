@@ -23,6 +23,8 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
+from .mcp_visibility import tool_visible_to
+
 # Tool/server/plugin 名称里的控制字符会破坏行式 diff 语义,统一折叠掉。
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _MAX_TOKEN = 200
@@ -31,7 +33,10 @@ _MAX_TOOL_IDS = 50
 
 _HEADER = (
     "本会话已启用插件的 MCP 工具清单（沙盒自动发现，只做索引；"
-    "工具参数等细节在需要时用对应入口的 --help/--list 获取）:"
+    "调用使用入口 --call 原工具名；参数等细节用入口 --list 获取。"
+    "每次调用直接执行完整入口 --call 原工具名，不追加 head、管道、重定向或其它命令；"
+    "平台需要完整输出绑定工具来源，截断会导致界面卡片无法显示。"
+    "带 ui.resourceUri 的工具成功后平台自动展示可交互卡片，数据选择由用户在卡片中完成）:"
 )
 
 
@@ -65,6 +70,8 @@ def _tool_ids(tools: Any) -> list[str]:
     result: list[str] = []
     for tool in tools:
         if not isinstance(tool, dict):
+            continue
+        if not tool_visible_to(tool, "model"):
             continue
         entry = _tool_entry(tool)
         if entry is None or entry in seen:

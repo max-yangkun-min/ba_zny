@@ -6,21 +6,84 @@
 from __future__ import annotations
 
 from typing import Any
+import asyncio
+import json
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Header
+from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
 
 from blade_agent.host.resources.hub import HubError
+from blade_agent.host.resources.mcp_apps import MCPAppCallbackError
+from blade_agent.host.resources.plugin_mcp_runtime import PluginMCPUnsupportedRuntimeError
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.deps import get_current_auth, get_engine, get_registry_pat_for_user_async
+from blade_agent.server.deps import get_current_auth, get_engine, get_registry_pat_for_user_async, get_socketio_server
 
 from .registry import _proxy, _registry_token
 from .sessions_helpers import _get_owned_session
 
 router = APIRouter(tags=["resources"])
+
+
+class MCPAppCallRequest(BaseModel):
+    request_id: str = Field(min_length=1, max_length=512)
+    name: str = Field(min_length=1, max_length=256)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/api/sessions/{session_id}/mcp-apps/{source_id}")
+async def get_mcp_app(session_id: str, source_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    try:
+        return await asyncio.to_thread(engine.mcp_app_tool_calls.restore, session_id, source_id)
+    except MCPAppCallbackError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/api/sessions/{session_id}/mcp-apps/{source_id}/calls")
+async def call_mcp_app(
+    session_id: str, source_id: str, body: MCPAppCallRequest, request: Request,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    if len(json.dumps(body.arguments).encode()) > 64 * 1024:
+        raise HTTPException(413, "应用请求内容过大")
+    operation = asyncio.create_task(engine.mcp_app_tool_calls.call_tool(
+            session_id, source_id=source_id, request_id=body.request_id,
+            tool_name=body.name, arguments=body.arguments,
+    ))
+
+    async def wait_disconnect():
+        # The body has been parsed. Await the ASGI disconnect directly: polling
+        # is_disconnected can cancel middleware's receive before it reads it.
+        while True:
+            if (await request.receive())["type"] == "http.disconnect":
+                return
+
+    disconnected = asyncio.create_task(wait_disconnect())
+    try:
+        completed, _ = await asyncio.wait({operation, disconnected}, return_when=asyncio.FIRST_COMPLETED)
+        if operation not in completed:
+            raise HTTPException(499, "应用请求已取消")
+        result = await operation
+    except MCPAppCallbackError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except PluginMCPUnsupportedRuntimeError as exc:
+        raise HTTPException(422, exc.code) from exc
+    finally:
+        for task in (operation, disconnected):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(operation, disconnected, return_exceptions=True)
+    if not result.replayed:
+        await get_socketio_server().emit(
+            "mcp-app:changed", {"session_id": session_id, "source_id": source_id}, room=session_id,
+        )
+    return {"response": result.response, "replayed": result.replayed}
 
 
 @router.get("/api/sessions/{session_id}/workflows")

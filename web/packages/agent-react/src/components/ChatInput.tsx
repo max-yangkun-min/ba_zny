@@ -16,6 +16,7 @@ interface Props {
   placeholder?: string
   className?: string
   queueKey?: string
+  hasAttachments?: boolean
 }
 
 interface ChatInputKeyboardEvent {
@@ -54,11 +55,12 @@ export function ChatInput({
   placeholder = "输入消息…",
   className,
   queueKey,
+  hasAttachments = false,
 }: Props) {
   const trimmed = value.trim()
   const [sendMode, setSendMode] = useState<"direct" | "queue">("queue")
   void queueKey
-  const canSend = trimmed.length > 0 && (!isStreaming || (!isStopping && sendMode === "queue" && !!onAppend))
+  const canSend = (trimmed.length > 0 || hasAttachments) && (!isStreaming || (!hasAttachments && !isStopping && sendMode === "queue" && !!onAppend))
 
   const handleSend = async () => {
     if (!canSend) return

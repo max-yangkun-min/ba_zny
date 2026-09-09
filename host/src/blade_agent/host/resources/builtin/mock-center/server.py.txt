@@ -1,0 +1,66 @@
+"""MCP App connector for the existing Mock Center data service."""
+
+import argparse
+import json
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+import httpx
+from mcp.server.fastmcp import FastMCP
+from mcp.types import CallToolResult, TextContent
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--url", default="")
+parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
+parser.add_argument("--port", type=int, default=8765)
+options = parser.parse_args()
+mcp = FastMCP("Mock Center", host="127.0.0.1", port=options.port, stateless_http=True)
+URI = "ui://mock-center/app.html"
+
+
+async def request(path: str, payload: dict | None = None) -> dict:
+    base = urlsplit(options.url)
+    if base.scheme not in ("http", "https") or not base.hostname or base.username or base.password or base.query or base.fragment:
+        raise ValueError("演示数据中心地址未配置或无效，请联系管理员检查 MOCK_CENTER_URL")
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+        response = await client.request("GET" if payload is None else "POST", options.url.rstrip("/") + path, json=payload)
+        if not response.is_success:
+            raise ValueError(f"演示数据中心请求失败（{response.status_code}），请稍后重试")
+        return response.json()
+
+
+@mcp.tool(meta={"ui": {"resourceUri": URI, "visibility": ["model", "app"]}})
+async def open_mock_center() -> CallToolResult:
+    """Browse the existing Mock Center's business demonstration datasets."""
+    return result(await request("/api/datasets"))
+
+
+@mcp.tool(meta={"ui": {"visibility": ["app"]}})
+async def inspect_dataset(dataset_id: str, table: str = "") -> CallToolResult:
+    """Inspect a dataset and a small sample from one of its tables."""
+    catalog = await request("/api/datasets")
+    dataset = next((item for item in catalog["datasets"] if item["id"] == dataset_id), None)
+    if dataset is None:
+        raise ValueError("数据集不存在，请重新选择")
+    path = "/api/datasets/" + quote(dataset_id, safe="")
+    schema = await request(path + "/schema")
+    tables = [item["name"] for item in schema["tables"]]
+    selected = table or next(iter(tables), "")
+    if selected not in tables:
+        raise ValueError("数据表不存在，请重新选择")
+    identifier = '"' + selected.replace('"', '""') + '"'
+    sample = await request(path + "/sql", {"sql": f"SELECT * FROM {identifier} LIMIT 6", "max_rows": 6})
+    return result({**catalog, "dataset": dataset, "tables": tables, "table": selected, "sample": sample})
+
+
+def result(data: dict) -> CallToolResult:
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(data, ensure_ascii=False))], structuredContent=data)
+
+
+@mcp.resource(URI, mime_type="text/html;profile=mcp-app", meta={"ui": {"csp": {"connectDomains": [], "resourceDomains": []}, "permissions": {}}})
+def app_html() -> str:
+    return Path(__file__).with_name("app.html").read_text("utf-8")
+
+
+if __name__ == "__main__":
+    mcp.run(transport=options.transport)

@@ -330,6 +330,23 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 
 	state := b.ActiveTurns[loopID]
 	if state == nil {
+		// Tool UI is emitted after tool:result:done, which may have finalized
+		// the owning turn already. Preserve its terminal status in that case.
+		if event.Type == "loop:tool_ui" {
+			toolID := asString(event.Payload["tool_call_id"])
+			ui := mapValue(event.Payload["ui"])
+			if latest := b.LatestTurns[loopID]; latest != nil && toolID != "" && ui != nil {
+				for _, call := range latest.ToolCalls {
+					if call.ID == toolID {
+						turn := cloneProjection(*latest)
+						AttachToolUIToProjection(&turn, toolID, ui)
+						turn.Sequence = b.nextSequence()
+						b.rememberProjection(loopID, &turn)
+						return turn, nil
+					}
+				}
+			}
+		}
 		if event.Type == "chat:end" {
 			delete(b.PendingMemoryInject, loopID)
 		}
@@ -379,6 +396,11 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 		return b.syncPatch(state)
 	case "tool:result:done":
 		return b.handleToolResultDone(loopID, state, event)
+	case "loop:tool_ui":
+		if toolID := asString(event.Payload["tool_call_id"]); toolID != "" {
+			AttachToolUIBlock(state, toolID, mapValue(event.Payload["ui"]))
+		}
+		return b.syncPatch(state)
 	case "loop:child_pause":
 		return b.handleChildPause(loopID, state, event)
 	case "chat:end":
@@ -1484,6 +1506,10 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				marker.ClientRequestID = optionalStringValue(entry["client_request_id"])
 			}
 			projections = append(projections, marker)
+			continue
+		}
+		if kind == "tool_ui" {
+			ApplyHistoryToolUIEntry(&projections, entry, b.nextSequence)
 			continue
 		}
 		if kind != "" && kind != "message" && kind != "planning_summary" && kind != "tool_result" {

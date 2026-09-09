@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import copy
 from dataclasses import dataclass
 from email.message import Message
 import hashlib
@@ -15,13 +14,24 @@ import re
 from typing import Any, Callable
 import uuid
 
+from mcp.types import CallToolResult
+
 from blade_agent.core.runtime.types import ToolCallContext
 
 from .plugin_mcp_runtime import PluginMCPUnsupportedRuntimeError
+from .mcp_visibility import tool_visible_to
 
 MAX_APP_HTML_BYTES = 2 * 1024 * 1024
 _SOURCE_ID = re.compile(r"[0-9a-f]{32}")
 _REQUEST_ID = re.compile(r"[!-~]{1,512}")
+
+
+def _wire_tool_result(result: dict[str, Any]) -> dict[str, Any]:
+    # Python's default model_dump includes absent protocol fields as null;
+    # the App SDK requires them omitted. Nested business nulls stay intact.
+    return CallToolResult.model_validate(result).model_dump(
+        mode="json", by_alias=True, exclude_none=True, exclude_unset=True,
+    )
 
 
 def ui_metadata(value: dict[str, Any]) -> dict[str, Any]:
@@ -64,14 +74,6 @@ def _resource_html(resource: dict[str, Any]) -> str:
     return text
 
 
-def _tool_visibility(tool: dict[str, Any]) -> Any:
-    for key in ("_meta", "meta"):
-        meta = tool.get(key)
-        if isinstance(meta, dict) and isinstance(meta.get("ui"), dict):
-            return meta["ui"].get("visibility")
-    return None
-
-
 def app_visible_tool_names(state: dict[str, Any]) -> list[str]:
     """Sign the original server's App-visible tool set into an archive card."""
     tools = state.get("tools")
@@ -84,9 +86,7 @@ def app_visible_tool_names(state: dict[str, Any]) -> list[str]:
         name = tool.get("toolName")
         if not isinstance(name, str) or not name:
             continue
-        visibility = _tool_visibility(tool)
-        # MCP Apps defaults to both model and App visibility when omitted.
-        if visibility is None or (isinstance(visibility, list) and "app" in visibility):
+        if tool_visible_to(tool, "app"):
             names.add(name)
     return sorted(names)
 
@@ -175,7 +175,7 @@ class MCPAppResources:
         uri = ui.get("resourceUri") or ui.get("resourceURI")
         if not isinstance(uri, str) or not uri.startswith("ui://"):
             return
-        original_result = copy.deepcopy(result)
+        original_result = _wire_tool_result(result)
         if "_meta" not in original_result and isinstance(original_result.get("meta"), dict):
             original_result["_meta"] = original_result.pop("meta")
         _remove_ui(result)
@@ -295,6 +295,30 @@ class MCPAppToolCalls:
         digest = hashlib.sha256(f"{source_id}\0{request_id}".encode()).hexdigest()
         return self._state_dir(session_id) / "requests" / f"{digest}.json"
 
+    def restore(self, session_id: str, source_id: str) -> dict[str, Any]:
+        card = self._card(session_id, source_id)
+        restored = {
+            key: card[key] for key in (
+                "sourceId", "html", "resourceUri", "mimeType", "resourceMeta",
+                "toolInput", "toolResult", "plugin",
+            )
+        }
+        request_id = card.get("lastRequestId")
+        if isinstance(request_id, str):
+            try:
+                record = json.loads(self._request_path(session_id, source_id, request_id).read_text("utf-8"))
+            except (OSError, ValueError) as exc:
+                raise MCPAppCallbackError("应用请求留档不可用，平台不会自动重放") from exc
+            if not isinstance(record, dict) or record.get("sourceId") != source_id or record.get("requestId") != request_id:
+                raise MCPAppCallbackError("应用请求留档无效，平台不会自动重放")
+            restored["toolInput"] = record["arguments"]
+            restored["toolResult"] = record.get("response") or self._error("应用请求完成状态未知，平台不会自动重放")
+        restored["toolResult"] = _wire_tool_result(restored["toolResult"])
+        if restored["toolResult"].get("isError") is True:
+            restored["previousToolInput"] = card.get("lastSuccessfulInput", card["toolInput"])
+            restored["previousToolResult"] = _wire_tool_result(card.get("lastSuccessfulResult", card["toolResult"]))
+        return restored
+
     @staticmethod
     def _write_json(path: Path, value: dict[str, Any]) -> None:
         temporary = path.with_suffix(".tmp")
@@ -332,6 +356,10 @@ class MCPAppToolCalls:
                 "started": True,
             }
             self._write_json(path, record)
+            card_path = self._state_dir(session_id) / f"{source_id}.json"
+            card = self._card(session_id, source_id)
+            card["lastRequestId"] = request_id
+            self._write_json(card_path, card)
             return record, True
 
         return self._mutate_state(session_id, claim)
@@ -364,6 +392,12 @@ class MCPAppToolCalls:
             if response is not None:
                 record["response"] = response
             self._write_json(path, record)
+            if response is not None and response.get("isError") is not True:
+                card = self._card(session_id, source_id)
+                if card.get("lastRequestId") == request_id:
+                    card["lastSuccessfulInput"] = record["arguments"]
+                    card["lastSuccessfulResult"] = response
+                    self._write_json(self._state_dir(session_id) / f"{source_id}.json", card)
 
         self._mutate_state(session_id, finish)
 
@@ -380,6 +414,8 @@ class MCPAppToolCalls:
         if not isinstance(tool_name, str) or not tool_name or not isinstance(arguments, dict):
             raise MCPAppCallbackError("应用工具请求无效")
         card = await asyncio.to_thread(self._card, session_id, source_id)
+        # Reject an unsupported current runtime before claiming an App action.
+        await asyncio.to_thread(self._mcp.snapshot, session_id)
         allowed_tool_names = card["appToolNames"]
         if tool_name not in allowed_tool_names:
             raise MCPAppCallbackError("该卡片无权调用此工具")
@@ -407,6 +443,10 @@ class MCPAppToolCalls:
             )
             if not isinstance(result, dict):
                 raise ValueError("MCP 工具返回无效")
+            receipt = result.get("mcp2cliCall")
+            if isinstance(receipt, dict) and set(receipt) == {"toolName", "arguments"}:
+                result.pop("mcp2cliCall")
+            result = _wire_tool_result(result)
         except asyncio.CancelledError:
             await asyncio.shield(asyncio.to_thread(
                 self._finish, session_id, source_id, request_id, tool_name, state="unknown",
