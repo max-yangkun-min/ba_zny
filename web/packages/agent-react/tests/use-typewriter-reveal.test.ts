@@ -110,6 +110,26 @@ describe("useTypewriterReveal", () => {
     expect(b.result.current.displayedText).toBe("子任务已完成")
   })
 
+  it("标签页从后台切回可见时立即整段显示，不用等按限速慢慢追平", async () => {
+    const { result, rerender } = renderHook(
+      ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),
+      { initialProps: { text: "第" } },
+    )
+    rerender({ text: "第一段很长的回复内容" })
+    expect(result.current.displayedText).not.toBe("第一段很长的回复内容")
+    expect(result.current.isRevealing).toBe(true)
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    })
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    expect(result.current.displayedText).toBe("第一段很长的回复内容")
+    expect(result.current.isRevealing).toBe(false)
+  })
+
   it("组件卸载时停止播放循环，不残留定时器", async () => {
     const { result, rerender, unmount } = renderHook(
       ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),

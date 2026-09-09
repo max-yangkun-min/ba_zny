@@ -192,6 +192,21 @@ export function useTypewriterReveal(
     return stopTicking
   }, [targetText, isLive, stopTicking])
 
+  // 标签页切到后台时，浏览器会暂停/严重限流 requestAnimationFrame——内容其实
+  // 还在正常从服务端到达，只是"播放"这个动作被浏览器挂起了，回来一看像是
+  // "卡住了"；就算恢复调度，积压的这一大段还是会按限速慢慢播，感觉必须一直
+  // 盯着才正常。用户不在看的这段时间里播不播、播多快根本没有观众，没有理由
+  // 让它按平时的速度慢慢追——标签页重新可见时直接整段贴平当前已到达内容，
+  // 之后到达的新内容再正常进入播放。
+  useEffect(() => {
+    if (typeof document === "undefined") return
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") flushNow()
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange)
+  }, [flushNow])
+
   // 组件卸载时停止定时器/rAF，不留悬空回调。
   useEffect(() => stopTicking, [stopTicking])
 
