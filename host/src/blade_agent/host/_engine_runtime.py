@@ -508,6 +508,7 @@ class EngineRuntimeMixin:
                     runtime,
                     on_bg_complete=self._on_background_task_completed,
                     env_resolver=self._resolve_tool_env,
+                    result_enricher=self._mcp_app_resources.enrich_bash_result,
                 )
             )
         if isinstance(runtime, FileSystem):

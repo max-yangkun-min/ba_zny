@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 247 个公开声明。
+共 261 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -128,7 +128,7 @@ sandboxOom: { toolCallId: string; }
 sessionUpdated: { intent?: string; status?: SessionStatus; model?: string | null; boundSkillId?: string | null; replayState?: Record<string, unknown> | null; }
 taskListUpdated: { tasks: unknown[]; }
 toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
-toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; }
+toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; mcpApp?: McpAppData; }
 toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
 workspaceChanged: { filePath?: string; }
 ```
@@ -326,6 +326,12 @@ client: BladeClient
 buildMessageContent: (text: string, attachments: Array<{ kind: "file"; name: string; uploadedPath?: string; textContent?: string | null; mimeType?: string; }>) => MessageContent
 ```
 
+## `buildToolUiCardKey` (function)
+
+```ts
+buildToolUiCardKey: (toolCallId: string, type: ToolUiCardContentType, content: string) => string
+```
+
 ## `canToggleComputer` (function)
 
 ```ts
@@ -450,10 +456,22 @@ reset: () => void
 seedSequence: (maxSeq: number) => void
 ```
 
+## `collectInlineToolUiCards` (function)
+
+```ts
+collectInlineToolUiCards: (messages: ChatMessage[]) => InlineToolUiCardEntry[]
+```
+
 ## `collectMemoryRefs` (function)
 
 ```ts
 collectMemoryRefs: (messages: ChatMessage[]) => MemoryRefInfo[]
+```
+
+## `collectPreviewToolUiCards` (function)
+
+```ts
+collectPreviewToolUiCards: (messages: ChatMessage[]) => PreviewToolUiCardEntry[]
 ```
 
 ## `CommandEnvelope` (interface)
@@ -963,6 +981,14 @@ direction: "host-to-agent"
 payload: unknown
 ```
 
+## `InlineToolUiCardEntry` (interface)
+
+```ts
+card: ToolUiCard
+key: string
+toolCallId: string
+```
+
 ## `isAgentComputerCommand` (function)
 
 ```ts
@@ -973,6 +999,12 @@ isAgentComputerCommand: (command: string) => boolean
 
 ```ts
 isAgentComputerToolCall: (argumentsJson: string | null | undefined) => boolean
+```
+
+## `isAppDevToolUiCard` (function)
+
+```ts
+isAppDevToolUiCard: (card: ToolUiCard, isAppDev: boolean) => boolean
 ```
 
 ## `isCommandEnvelope` (function)
@@ -993,10 +1025,28 @@ isHiddenInternalMessage: (message: Pick<ChatMessage, "role" | "content">, option
 isInboundEnvelope: (value: unknown) => value is InboundEnvelope
 ```
 
+## `isInternalStatusToolUiCard` (function)
+
+```ts
+isInternalStatusToolUiCard: (card: { title?: string | null; } | null) => boolean
+```
+
+## `isMcpAppData` (function)
+
+```ts
+isMcpAppData: (value: unknown) => value is McpAppData
+```
+
 ## `isPlanUpdateTool` (function)
 
 ```ts
 isPlanUpdateTool: (toolCall: Pick<ToolCallInfo, "name">) => boolean
+```
+
+## `isToolUiCard` (function)
+
+```ts
+isToolUiCard: (value: unknown) => value is ToolUiCard
 ```
 
 ## `latestPostChatFollowup` (function)
@@ -1152,6 +1202,17 @@ children: string
 className: string | undefined
 mode: "streaming" | "static" | undefined
 sessionId: string | undefined
+```
+
+## `McpAppData` (interface)
+
+```ts
+mimeType: string
+resourceMeta: Record<string, unknown>
+resourceUri: string
+sourceId: string
+toolInput: Record<string, unknown>
+toolResult: Record<string, unknown>
 ```
 
 ## `MemoryRef` (interface)
@@ -1378,6 +1439,15 @@ kind: "prepared"
 prependOlder: (current: TurnProjection[], page: TurnProjection[]) => TurnProjection[]
 ```
 
+## `PreviewToolUiCardEntry` (interface)
+
+```ts
+blocks: ContentBlock[]
+card: ToolUiCard
+key: string
+toolCall: ToolCallInfo
+```
+
 ## `PrimarySkillParallelMode` (interface)
 
 ```ts
@@ -1514,6 +1584,12 @@ status: "replay" | "autonomous" | undefined
 
 ```ts
 resolveServiceUrl: (endpoints: PlatformEndpoints, name: PlatformServiceName, path?: string) => string | null
+```
+
+## `resolveToolUiCardContent` (function)
+
+```ts
+resolveToolUiCardContent: (card: ToolUiCard) => { type: ToolUiCardContentType; content: string; } | null
 ```
 
 ## `ResultFeedback` (interface)
@@ -2127,6 +2203,31 @@ status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefin
 
 ```ts
 export type ToolCallRenderer = (info: ToolCallInfo) => ReactNode | null
+```
+
+## `ToolUiCard` (interface)
+
+```ts
+archived: boolean | undefined
+height: number
+mcpApp: McpAppData | undefined
+resourceHTML: string | undefined
+resourceUri: string | undefined
+resourceURI: string | undefined
+target: "inline" | "preview"
+title: string | undefined
+```
+
+## `ToolUiCardContentType` (type)
+
+```ts
+export type ToolUiCardContentType = "resource-html" | "resource-uri"
+```
+
+## `ToolUiCardView` (function)
+
+```ts
+ToolUiCardView: ({ card }: { card: ToolUiCard; }) => JSX.Element | null
 ```
 
 ## `toReplaySnapshot` (function)

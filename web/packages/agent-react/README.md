@@ -187,6 +187,8 @@ await replay.exitToAutonomous()                // 退出回放，之后真的运
 
 记忆引用提示可通过 `MemoryRefsHint` 展示，`collectMemoryRefs` 用于从一轮消息中聚合引用，保证宿主自定义消息布局与 SDK 默认界面保持一致。
 
+MCP App 卡片（`tool_ui` block）在默认消息流里自动渲染，无需配置；自建消息布局时可用 `ToolUiCardView` 渲染单个卡片——它是静态 sandbox iframe，卡片的实例、内容解析与终态（archived 留档不重放）判定全部来自 agent-client 的共享层（`collectInlineToolUiCards` / `resolveToolUiCardContent` 等），与内置 Web 看到的是同一批卡片。preview 卡片不进消息流，由 `toolPreview` 事件推给宿主自建面板。
+
 `onFollowupInteraction` 使用 `FollowupInteractionEvent`，覆盖下一步建议展示/采纳、成果展示/打开/下载以及结果评分。SDK 不内置分析服务；宿主回调抛错也不会中断用户点击或下载。
 文件成果以文件名为文本的标准下载链接展示；Vue / 纯 HTML 使用的 `<blade-chat>` 与 `ChatView` 行为一致。
 

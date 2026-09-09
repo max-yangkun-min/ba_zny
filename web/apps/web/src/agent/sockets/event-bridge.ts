@@ -6,15 +6,16 @@ import { contentPreview } from "../lib/chat"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { toSessionRelativeFilePath } from "../lib/session-file-preview"
-import { buildToolPreviewKey } from "../lib/tool-preview"
 import { isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
 import {
   acceptedPostChatFollowupCompletesLatestRun,
   acknowledgeTurnEvents,
   AuthBusyReconnect,
+  buildToolUiCardKey,
   ClientProjectionBuilder,
   hasChatRunEvent,
   type RawEvent,
+  resolveToolUiCardContent,
 } from "@blade-hq/agent-client"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
@@ -1401,12 +1402,13 @@ export class AgentSocket {
       if (ui.target !== "preview") {
         continue
       }
-      const previewType: PreviewTarget["type"] = ui.resourceHTML ? "resource-html" : "resource-uri"
-      const previewContent = ui.resourceHTML ?? ui.resourceUri ?? ui.resourceURI
-      if (!previewContent) {
+      const resolved = resolveToolUiCardContent(ui)
+      if (!resolved) {
         continue
       }
-      const previewKey = buildToolPreviewKey(previewContent, previewType, block.tool_call_id)
+      const previewType: PreviewTarget["type"] = resolved.type
+      const previewContent = resolved.content
+      const previewKey = buildToolUiCardKey(block.tool_call_id, resolved.type, resolved.content)
       const signature = buildToolPreviewSignature(previewContent, previewType)
       if (this.previewArtifactsByToolCall.get(previewKey) === signature) {
         continue

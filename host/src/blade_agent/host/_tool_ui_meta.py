@@ -71,6 +71,8 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
             title = _non_empty_string(raw_ui.get("title"))
             if title:
                 ui["title"] = title
+            if isinstance(raw_ui.get("mcpApp"), dict):
+                ui["mcpApp"] = raw_ui["mcpApp"]
             if resource_html:
                 ui["resourceHTML"] = resource_html
             else:

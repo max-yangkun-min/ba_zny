@@ -61,6 +61,7 @@ export type {
 export { ContextCard, ContextGroupCard } from "./components/ContextCard"
 export type { ContextCardProps, ContextGroupCardProps } from "./components/ContextCard"
 export { collectMemoryRefs, MemoryRefsHint } from "./components/AssistantTurnBlock"
+export { ToolUiCardView } from "./components/ToolUiCardView"
 export { SessionMemoryToggle } from "./components/SessionMemoryToggle"
 export type { SessionMemoryToggleProps } from "./components/SessionMemoryToggle"
 

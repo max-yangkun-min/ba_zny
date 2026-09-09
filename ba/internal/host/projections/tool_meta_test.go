@@ -362,6 +362,17 @@ func TestExtractToolUIPayloadNormalizesResourceAndDefaults(t *testing.T) {
 	}
 }
 
+func TestExtractToolUIPayloadKeepsMCPAppArchive(t *testing.T) {
+	sanitized, ui := ExtractToolUIPayload(`{"_meta":{"ui":{"resourceHTML":"<main>card</main>","mcpApp":{"sourceId":"original","resourceMeta":{"ui":{"csp":{"connectDomains":[]}}},"toolInput":{"nested":[1,true]}}}}}`)
+	app, ok := ui["mcpApp"].(map[string]any)
+	if !ok || app["sourceId"] != "original" || app["resourceMeta"] == nil || app["toolInput"] == nil {
+		t.Fatalf("MCP App archive lost during projection: %#v", ui)
+	}
+	if strings.Contains(sanitized, "<main>") || strings.Contains(sanitized, "sourceId") {
+		t.Fatalf("UI archive leaked into model content: %s", sanitized)
+	}
+}
+
 func TestSanitizeHelpersDoNotChangePlainText(t *testing.T) {
 	if got := SanitizeToolBridgeContent("plain"); got != "plain" {
 		t.Fatalf("bridge=%q", got)

@@ -19,6 +19,11 @@ import type {
 import { prependOlder, replaceWindow } from "./history-page"
 import { isRecord } from "../shared/type-guards"
 import {
+  buildToolUiCardKey,
+  isToolUiCard,
+  resolveToolUiCardContent,
+} from "../shared/tool-ui-card"
+import {
   addErrorMessage,
   addUserMessage,
   applyTurnPatch,
@@ -185,19 +190,6 @@ function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
     return typeof status === "string" ? status : "completed"
   }
   return null
-}
-
-interface UiMetaLike {
-  target?: string
-  title?: string
-  resourceHTML?: string
-  resourceUri?: string
-  resourceURI?: string
-  archived?: boolean
-}
-
-function isUiMetaLike(value: unknown): value is UiMetaLike {
-  return isRecord(value) && ("resourceHTML" in value || "resourceUri" in value || "resourceURI" in value)
 }
 
 /**
@@ -1257,21 +1249,21 @@ export class AgentSession {
         this.dispatchCommand(turn, block)
         continue
       }
-      if (block.type === "tool_ui" && block.tool_call_id && isUiMetaLike(block.content)) {
+      if (block.type === "tool_ui" && block.tool_call_id && isToolUiCard(block.content)) {
         const ui = block.content
         if (ui.target !== "preview") continue
-        const previewType = ui.resourceHTML ? ("resource-html" as const) : ("resource-uri" as const)
-        const previewContent = ui.resourceHTML ?? (ui.archived ? undefined : ui.resourceUri ?? ui.resourceURI)
-        if (!previewContent) continue
-        if (!previewContent) continue
-        const key = `${block.tool_call_id}:${previewType}`
-        if (this.deliveredToolPreviews.get(key) === previewContent) continue
-        this.deliveredToolPreviews.set(key, previewContent)
+        const resolved = resolveToolUiCardContent(ui)
+        if (!resolved) continue
+        const key = buildToolUiCardKey(block.tool_call_id, resolved.type, resolved.content)
+        const fingerprint = JSON.stringify([resolved.content, ui.mcpApp?.sourceId])
+        if (this.deliveredToolPreviews.get(key) === fingerprint) continue
+        this.deliveredToolPreviews.set(key, fingerprint)
         this.emitter.emit("toolPreview", {
           toolCallId: block.tool_call_id,
-          type: previewType,
-          content: previewContent,
+          type: resolved.type,
+          content: resolved.content,
           title: ui.title ?? "工具预览",
+          ...(ui.mcpApp ? { mcpApp: ui.mcpApp } : {}),
         })
       }
       if (block.type === "system_notification" && isRecord(block.content)) {

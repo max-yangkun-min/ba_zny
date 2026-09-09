@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import shlex
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from blade_agent.core.events import emit
@@ -235,11 +235,13 @@ class BashToolProvider:
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         env_resolver: EnvResolver | None = None,
         background_handle_allocator: Callable[[str, str, str], str | None] | None = None,
+        result_enricher: Callable[[ToolCallContext, str, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         del background_handle_allocator
         self._command_runner = command_runner
         self._on_bg_complete = on_bg_complete
         self._env_resolver = env_resolver
+        self._result_enricher = result_enricher
 
     def activate_session(self, session_id: str):
         return activation_scope(self._command_runner, session_id)
@@ -440,6 +442,11 @@ class BashToolProvider:
             if current_workspace != context.cwd:
                 metadata["workspace_changed"] = True
                 metadata["workspace_path_changed"] = True
+            if self._result_enricher is not None:
+                try:
+                    await self._result_enricher(context, command, payload)
+                except Exception:
+                    payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
             return ToolResult(
                 output=json.dumps(payload, ensure_ascii=False),
                 is_error=bool(result.timed_out or (result.exit_code not in (0, None))),

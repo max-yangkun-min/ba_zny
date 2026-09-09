@@ -1,7 +1,11 @@
 import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
+import {
+  buildToolUiCardKey,
+  isInternalStatusToolUiCard,
+  resolveToolUiCardContent,
+} from "@blade-hq/agent-client"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
-import { buildToolPreviewKey } from "../../lib/tool-preview"
 import { isAppDevApplicationPreview, isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
@@ -130,7 +134,7 @@ export function ToolPreviewAction({
   )
   const displayName = getToolDisplayLabel(toolCall)
 
-  if (!uiMeta || uiMeta.target !== "preview" || !resolvedSessionId || isInternalStatusPreview(uiMeta)) {
+  if (!uiMeta || uiMeta.target !== "preview" || !resolvedSessionId || isInternalStatusToolUiCard(uiMeta)) {
     return null
   }
 
@@ -143,14 +147,14 @@ export function ToolPreviewAction({
           useUiStore.getState().setActiveRightTab("vibe-preview")
           return
         }
-        const type = uiMeta.resourceHTML ? "resource-html" : "resource-uri"
-        const content = uiMeta.resourceHTML ?? uiMeta.resourceUri ?? uiMeta.resourceURI ?? ""
+        const resolved = resolveToolUiCardContent(uiMeta)
+        if (!resolved) return
         pushArtifact(
           {
-            type,
-            content,
+            type: resolved.type,
+            content: resolved.content,
             title: label,
-            key: buildToolPreviewKey(content, type, toolCall.id),
+            key: buildToolUiCardKey(toolCall.id, resolved.type, resolved.content),
             bridgeSessionId: resolvedSessionId,
           },
           "user",
@@ -433,10 +437,6 @@ export function ToolCallBlock({
 
 
 
-
-function isInternalStatusPreview(uiMeta: { title?: string | null } | null): boolean {
-  return uiMeta?.title?.trim() === "阶段进度"
-}
 
 function formatToolDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`

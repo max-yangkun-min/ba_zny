@@ -24,6 +24,8 @@ export type { AttachAppOptions, SendOptions } from "./session/agent-session"
 export { SessionHub } from "./session/hub"
 export type { SessionConnectOptions } from "./session/hub"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
+export { isMcpAppData } from "./schemas/mcp-app"
+export type { McpAppData } from "./schemas/mcp-app"
 export { SessionSetupError } from "./session/definition"
 export type {
   SessionConfig,
@@ -167,6 +169,23 @@ export type {
   TurnProjection,
 } from "./schemas/projection"
 export { latestPostChatFollowup } from "./schemas/projection-utils"
+// MCP App 卡片（tool_ui）共享判定：SDK UI 与 apps/web 用同一份实例、可见性、
+// 身份和终态规则；样式与侧栏状态容器各自实现。
+export {
+  buildToolUiCardKey,
+  collectInlineToolUiCards,
+  collectPreviewToolUiCards,
+  isAppDevToolUiCard,
+  isInternalStatusToolUiCard,
+  isToolUiCard,
+  resolveToolUiCardContent,
+} from "./shared/tool-ui-card"
+export type {
+  InlineToolUiCardEntry,
+  PreviewToolUiCardEntry,
+  ToolUiCard,
+  ToolUiCardContentType,
+} from "./shared/tool-ui-card"
 export { prependOlder, replaceWindow } from "./session/history-page"
 export type { LiveRevisionState } from "./session/history-page"
 export { DEFAULT_REPLAY_SPEED } from "./schemas/session"

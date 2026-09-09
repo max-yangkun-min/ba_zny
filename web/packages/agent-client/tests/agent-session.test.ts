@@ -1418,6 +1418,64 @@ describe("AgentSession + SessionHub", () => {
     expect(handler).toHaveBeenCalledTimes(1)
   })
 
+  it("MCP App 预览在流式和历史保留相同来源、参数和安全元数据", async () => {
+    const app = {
+      sourceId: "saved-source", resourceUri: "ui://demo/card.html",
+      mimeType: "text/html;profile=mcp-app",
+      resourceMeta: { ui: { csp: { connectDomains: [] } } },
+      toolInput: { rows: [1, 2] }, toolResult: { content: [] },
+    }
+    const turn = makeTurn({
+      turn_id: "app-turn", sequence: 1,
+      blocks: [{ type: "tool_ui", tool_call_id: "app-call", content: {
+        target: "preview", resourceHTML: "<main>card</main>", height: 240, mcpApp: app,
+      } }],
+    })
+    const liveSocket = new FakeSocket()
+    const live = await new SessionHub(makeClient(liveSocket)).connect("s1")
+    const onPreview = vi.fn()
+    live.on("toolPreview", onPreview)
+    liveSocket.fire("turn:start", { ...turn, session_id: "s1" })
+    liveSocket.fire("turn:end", { ...turn, session_id: "s1" })
+    expect(onPreview).toHaveBeenCalledTimes(1)
+    expect(onPreview.mock.calls[0][0].mcpApp).toEqual(app)
+
+    const historical = await new SessionHub(makeClient(new FakeSocket(), { s1: [turn] })).connect("s1")
+    const block = historical.getState().turns[0].blocks[0]
+    expect(block.content).toEqual(turn.blocks[0].content)
+  })
+
+  it("畸形 tool_ui 卡片不发 toolPreview，与界面可见性一致降级", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const onPreview = vi.fn()
+    session.on("toolPreview", onPreview)
+
+    const malformed = makeTurn({
+      turn_id: "bad-ui", sequence: 1,
+      blocks: [
+        // 缺 height：渲染守卫同样不收，事件层不得单独放行
+        { type: "tool_ui", tool_call_id: "c1", content: { target: "preview", resourceHTML: "<p>x</p>" } },
+        // target 非法
+        { type: "tool_ui", tool_call_id: "c2", content: { target: "sidebar", height: 240, resourceHTML: "<p>x</p>" } },
+        // mcpApp 来源身份残缺
+        { type: "tool_ui", tool_call_id: "c3", content: { target: "preview", height: 240, resourceHTML: "<p>x</p>", mcpApp: { sourceId: "x" } } },
+      ],
+    })
+    socket.fire("turn:start", { ...malformed, session_id: "s1" })
+    expect(onPreview).not.toHaveBeenCalled()
+
+    const valid = makeTurn({
+      turn_id: "good-ui", sequence: 2,
+      blocks: [{ type: "tool_ui", tool_call_id: "c4", content: { target: "preview", height: 240, resourceHTML: "<p>ok</p>" } }],
+    })
+    socket.fire("turn:start", { ...valid, session_id: "s1" })
+    expect(onPreview).toHaveBeenCalledTimes(1)
+    expect(onPreview.mock.calls[0][0]).toMatchObject({
+      toolCallId: "c4", type: "resource-html", content: "<p>ok</p>",
+    })
+  })
+
   it("onCommand 注册前到达的指令被缓冲补投", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
