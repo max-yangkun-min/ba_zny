@@ -44,6 +44,12 @@ vi.mock("../src/components/session/useResyncSessionSkills", () => ({
   useResyncSessionSkills: () => ({ isResyncing: false, resync: vi.fn() }),
 }))
 
+// 建后台任务的弹层宿主跟着 CenterPanel 走（要 react-query 的 provider），
+// 这个用例只关心回溯入口，直接替掉。
+vi.mock("../src/components/layout/SessionTaskCreateHost", () => ({
+  SessionTaskCreateHost: () => null,
+}))
+
 const { CenterPanel } = await import("../src/components/layout/CenterPanel")
 
 describe("CenterPanel 的历史回溯入口", () => {

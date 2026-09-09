@@ -13,6 +13,7 @@ import { toast } from "sonner"
 import type { RenderMode } from "@/stores/render-mode-store"
 import { SessionRewindPopover } from "../session/SessionRewindPopover"
 import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
+import { SessionTaskCreateHost } from "./SessionTaskCreateHost"
 
 interface CenterPanelProps {
   renderAttachments?: () => ReactNode
@@ -116,6 +117,10 @@ export function CenterPanel({
 
   return (
     <div className="flex h-full flex-col">
+      {/* 「+」菜单里的「创建后台任务」落在这里：派发事件的是这个组件，接住它的弹层
+          也挂在这里，两边永远配对。逐个布局去挂会漏——软件工厂的项目对话页
+          （/p/:projectId/chat/:sessionId）就漏过一次，菜单点了什么都不发生。 */}
+      <SessionTaskCreateHost sessionId={activeSessionId} />
       <ChatView
         sessionId={activeSessionId}
         renderAttachments={renderAttachments}
