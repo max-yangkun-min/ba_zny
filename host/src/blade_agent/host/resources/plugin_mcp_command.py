@@ -47,8 +47,11 @@ def emit(text):
         raise SystemExit(1)
 
 
-def fail(message):
-    emit(json.dumps({"isError": True, "content": [{"type": "text", "text": message}]}, ensure_ascii=False))
+def fail(message, error_code=None):
+    payload = {"isError": True, "content": [{"type": "text", "text": message}]}
+    if error_code is not None:
+        payload["errorCode"] = error_code
+    emit(json.dumps(payload, ensure_ascii=False))
     raise SystemExit(1)
 
 
@@ -321,7 +324,12 @@ def main():
     except ValueError:
         if child.returncode:
             # CLI stderr can include response headers and protocol payloads.
-            if re.search(r"\b(?:401 Unauthorized|403 Forbidden)\b", errors.decode("utf-8", errors="replace")):
+            stderr_text = errors.decode("utf-8", errors="replace")
+            # The pinned client exits before tools/call when the CLI alias now
+            # resolves to a different wire name than --expect-tool-name.
+            if "alias changed" in stderr_text:
+                fail("MCP 工具清单已变化，请重新准备插件后重试", "mcp_tool_alias_drift")
+            if re.search(r"\b(?:401 Unauthorized|403 Forbidden)\b", stderr_text):
                 fail("下游 MCP 认证失败；请检查会话环境中的凭据")
             fail("MCP server 调用失败；请检查服务状态和凭据")
         emit(redact(text))

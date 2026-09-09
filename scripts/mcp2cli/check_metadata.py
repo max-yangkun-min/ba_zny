@@ -22,6 +22,9 @@ UI = {
 
 def serve():
     calls = Path(sys.argv[sys.argv.index("--server") + 1])
+    drift = (
+        Path(sys.argv[sys.argv.index("--drift") + 1]) if "--drift" in sys.argv else None
+    )
     for line in sys.stdin:
         request = json.loads(line)
         if "id" not in request:
@@ -34,16 +37,28 @@ def serve():
                 "serverInfo": {"name": "metadata-fixture", "version": "1"},
             }
         elif method == "tools/list":
-            result = {
-                "tools": [
+            tools = [
+                {
+                    "name": "card_tool",
+                    "description": "fixture",
+                    "inputSchema": {"type": "object", "properties": {}},
+                    "_meta": {"ui": UI},
+                }
+            ]
+            if drift is not None and drift.exists():
+                # A natural ``card-tool`` name collides with the kebab-case
+                # alias of ``card_tool``.  mcp2cli then resolves the stale
+                # ``card-tool`` alias to this tool and renames ``card_tool``
+                # to ``card-tool-2``; the expect-tool-name guard must stop the
+                # stale alias before tools/call.
+                tools.append(
                     {
-                        "name": "card_tool",
-                        "description": "fixture",
+                        "name": "card-tool",
+                        "description": "collision fixture",
                         "inputSchema": {"type": "object", "properties": {}},
-                        "_meta": {"ui": UI},
                     }
-                ]
-            }
+                )
+            result = {"tools": tools}
         elif method == "tools/call":
             with calls.open("a") as stream:
                 stream.write(request["params"]["name"] + "\n")
@@ -97,8 +112,16 @@ def check():
         env = dict(os.environ, MCP2CLI_CACHE_DIR=home)
         cli = [sys.executable, "-m", "mcp2cli"]
         calls = Path(home) / "calls"
+        drift = Path(home) / "drift"
         server = shlex.join(
-            [sys.executable, str(Path(__file__).resolve()), "--server", str(calls)]
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--server",
+                str(calls),
+                "--drift",
+                str(drift),
+            ]
         )
 
         def run(*args, stdin=None, expected=0):
@@ -160,14 +183,50 @@ def check():
             assert read["contents"][0]["mimeType"] == "text/html;profile=mcp-app"
             assert read["contents"][1]["blob"] == "b2s="
 
+        def verify_drift(prefix):
+            """A changed inventory must not redirect a stale CLI alias."""
+            before = calls.read_text() if calls.exists() else ""
+            run(
+                *prefix,
+                "--expect-tool-name",
+                "card_tool",
+                "--json",
+                "card-tool",
+                "--stdin",
+                stdin="{}",
+                expected=2,
+            )
+            assert (calls.read_text() if calls.exists() else "") == before, (
+                "stale alias reached tools/call"
+            )
+
+            called = json.loads(
+                run(
+                    *prefix,
+                    "--expect-tool-name",
+                    "card_tool",
+                    "--json",
+                    "card-tool-2",
+                    "--stdin",
+                    stdin=json.dumps(INPUT),
+                )
+            )
+            assert called["mcp2cliCall"] == {
+                "toolName": "card_tool",
+                "arguments": INPUT,
+            }, called
+
         verify(["--mcp-stdio", server, "--refresh"])
         name = "metadata-" + str(os.getpid())
         try:
             run("--mcp-stdio", server, "--session-start", name)
             verify(["--session", name])
+            drift.write_text("drift", encoding="utf-8")
+            verify_drift(["--mcp-stdio", server, "--refresh"])
+            verify_drift(["--session", name])
         finally:
             run("--session-stop", name)
-    print("metadata fixture: 4 commands x direct/session passed")
+    print("metadata fixture: 4 commands x direct/session, alias drift passed")
 
 
 if __name__ == "__main__":

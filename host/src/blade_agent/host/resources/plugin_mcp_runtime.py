@@ -31,6 +31,9 @@ MCP_ERROR_MALFORMED = "mcp_malformed_response"
 MCP_ERROR_TIMEOUT = "mcp_timeout"
 MCP_ERROR_CANCELLED = "mcp_cancelled"
 MCP_ERROR_DISCOVERY = "mcp_discovery_failed"
+# The saved CLI alias now resolves to a different wire tool; callers must
+# refresh the inventory instead of retrying the same command.
+MCP_ERROR_ALIAS_DRIFT = "mcp_tool_alias_drift"
 
 
 class PluginMCPUnsupportedRuntimeError(ValueError):
