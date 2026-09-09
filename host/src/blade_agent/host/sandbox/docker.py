@@ -75,6 +75,7 @@ from .docker_bg import DockerBackgroundMixin, read_last_active
 from .docker_container_create import DockerContainerCreateMixin
 from .docker_exec import DockerExecMixin
 from ..container_paths import container_workspace_path
+from blade_agent.core.protocols.execution import ExecuteResult
 from .docker_runtime import (
     current_container_id,
     load_current_container_mounts,
@@ -395,6 +396,52 @@ class DockerSandboxProvider(
                     else f"{CONTAINER_HOME}/{relative.as_posix()}"
                 )
         return container_workspace_path(self._session_id)
+
+    async def probe_existing_container(
+        self, command: str, *, cwd: str = ".", env: Mapping[str, str] | None = None
+    ) -> tuple[str, ExecuteResult | None]:
+        """Run a read-only probe in an already-running container.
+
+        Unlike ``run_command``, this never calls the container ensure/start path.
+        It is used by background reconciliation where waking an idle sandbox would
+        defeat the orphan reaper.
+        """
+        import docker.errors
+
+        container = self._containers.get("default")
+        if container is None:
+            try:
+                container = await _to_thread(
+                    self._get_client().containers.get,
+                    self._build_container_name("default"),
+                )
+            except docker.errors.NotFound:
+                return "stopped", None
+            except Exception:
+                logger.debug("读取现有沙盒容器失败", exc_info=True)
+                return "unknown", None
+            self._containers["default"] = container
+        try:
+            await _to_thread(container.reload)
+            if getattr(container, "status", None) != "running":
+                return "stopped", None
+            workdir = self.CONTAINER_SESSION_DIR if cwd in {"", "."} else cwd
+            result = await _to_thread(
+                container.exec_run,
+                ["/bin/sh", "-lc", command],
+                workdir=workdir,
+                environment=dict(env or {}),
+                demux=False,
+            )
+        except (docker.errors.NotFound, OSError):
+            return "unknown", None
+        except Exception:
+            logger.debug("现有沙盒探测失败", exc_info=True)
+            return "unknown", None
+        output = result.output
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        return "running", ExecuteResult(output=str(output or ""), exit_code=result.exit_code)
 
     def _validate_workspace_root(self, resolved: Path) -> None:
         """Never use the read-only global builtin-skill mount as a project cwd."""
