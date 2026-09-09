@@ -36,6 +36,7 @@ type heldPort struct {
 type acquiredPort struct {
 	Port      int        `json:"port"`
 	AccessURL string     `json:"access_url,omitempty"`
+	LocalURL  string     `json:"local_url,omitempty"`
 	HeldPorts []heldPort `json:"held_ports,omitempty"`
 	Message   string     `json:"message"`
 }
@@ -202,7 +203,21 @@ func renderAcquiredPort(data any) string {
 	}
 	output := fmt.Sprintf("已分配端口：%d\n", response.Port)
 	if response.AccessURL != "" {
-		output += fmt.Sprintf("访问地址：%s\n", response.AccessURL)
+		output += fmt.Sprintf(
+			"用户访问地址：%s\n"+
+				"这是平台按当前环境算好的对外入口；交给用户和 blade ui --url 都用它，"+
+				"不要自己拼 host:port。\n",
+			response.AccessURL,
+		)
+	} else {
+		output += "平台暂时算不出对外访问地址；按角色提示里没有访问地址时的说明处理。\n"
+	}
+	if response.LocalURL != "" {
+		output += fmt.Sprintf(
+			"沙盒内自测地址：%s\n"+
+				"它只在沙盒内可达；你自己用浏览器或 curl 验证时用它，不要发给用户。\n",
+			response.LocalURL,
+		)
 	}
 	if len(response.HeldPorts) > 0 {
 		var held []string

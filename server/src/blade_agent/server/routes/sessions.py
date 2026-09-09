@@ -1761,7 +1761,22 @@ async def acquire_session_port(
         session.user_id,
         lease.host_port,
     )
+    # 沙盒里服务监听的端口号和 host_port 一致，所以智能体在沙盒内自测就用回环地址。
+    # 它和给用户的访问地址是两个用途：回环地址只在沙盒里可达，对外地址由平台按当前
+    # 环境算好，智能体不该自己拼。
+    local_url = f"http://127.0.0.1:{lease.host_port}"
     message = f"这个应用可以使用端口 {lease.host_port}。"
+    if access_url:
+        message += (
+            f"给用户看的访问地址是 {access_url}，它由平台按当前环境算好；"
+            "交给用户和 blade ui --url 都用它，不要自己拼 host:port。"
+        )
+    else:
+        message += "平台暂时算不出对外访问地址，按角色提示里没有访问地址时的说明处理。"
+    message += (
+        f"你自己在沙盒里用浏览器或 curl 自测时用 {local_url}，"
+        "这个地址只在沙盒内可达，不要发给用户。"
+    )
     if held:
         # 智能体想重启已有服务时也可能来申请。把它已经持有的端口摆出来，让它
         # 自己判断该复用哪个，而不是拿着新端口把老服务再起一份。
@@ -1772,6 +1787,7 @@ async def acquire_session_port(
     return {
         "port": lease.host_port,
         "access_url": access_url,
+        "local_url": local_url,
         "held_ports": held,
         "message": message,
     }

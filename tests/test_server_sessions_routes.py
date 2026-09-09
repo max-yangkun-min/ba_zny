@@ -966,6 +966,10 @@ async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
     assert result["port"] == 21000
     assert result["held_ports"] == []
     assert result["access_url"] is None
+    # 沙盒内自测走回环地址,和给用户的对外地址是两个用途。
+    assert result["local_url"] == "http://127.0.0.1:21000"
+    assert "http://127.0.0.1:21000" in result["message"]
+    assert "不要发给用户" in result["message"]
 
     # 配了对外域名:access_url 用域名地址(nginx 反代到沙盒端口)
     monkeypatch.setenv("BLADE_APP_DOMAIN", "app.localhost")
@@ -973,6 +977,9 @@ async def test_acquire_app_dev_port_returns_a_port_without_a_service_name(
     assert (
         domain_result["access_url"] == "http://21000-session-1-test.app.localhost"
     )
+    assert domain_result["local_url"] == "http://127.0.0.1:21000"
+    assert "http://21000-session-1-test.app.localhost" in domain_result["message"]
+    assert "不要自己拼 host:port" in domain_result["message"]
 
 
 def test_port_acquire_removes_new_draft_lease_if_session_was_deleted(
