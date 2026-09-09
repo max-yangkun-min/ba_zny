@@ -409,3 +409,23 @@ func TestExtractToolUIStripsCLIReceiptWithoutUI(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractToolUIPreservesStructuredContent(t *testing.T) {
+	input := `{"_meta":{"ui":{"resourceUri":"ui://demo"}},"structuredContent":{"business":{"status":"ok"}}}`
+	sanitized, ui := ExtractToolUIPayload(input)
+	if ui["resourceUri"] != "ui://demo" {
+		t.Fatalf("ui=%#v", ui)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(sanitized), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	structured, ok := parsed["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("structuredContent=%#v", parsed["structuredContent"])
+	}
+	business, ok := structured["business"].(map[string]any)
+	if !ok || business["status"] != "ok" {
+		t.Fatalf("structuredContent lost: %#v", structured)
+	}
+}
