@@ -14,11 +14,14 @@ import { SessionActionDialogs } from "./SessionActionDialogs"
 
 interface UnifiedHeaderProps {
   centerContent?: ReactNode
+  /** 右侧操作区最前面的附加内容（例如站点访问统计）。 */
+  trailingContent?: ReactNode
   onRightPanelCollapsedChange?: (collapsed: boolean, source: "user" | "system") => void
 }
 
 export function UnifiedHeader({
   centerContent,
+  trailingContent,
   onRightPanelCollapsedChange,
 }: UnifiedHeaderProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -94,6 +97,7 @@ export function UnifiedHeader({
         </div>
 
         <div className="flex items-center gap-1 text-[13px] text-[hsl(var(--foreground))]">
+          {trailingContent}
           {activeSessionId && session && isOwner ? (
             <SessionSettingsMenu session={session} side="bottom" />
           ) : null}

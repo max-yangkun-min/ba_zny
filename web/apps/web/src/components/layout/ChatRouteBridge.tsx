@@ -17,6 +17,7 @@ import { PageLoadingSkeleton } from "./PageLoadingSkeleton"
 import { MobileChatPage } from "../mobile/MobileChatPage"
 import { isGeneralChatSolutionId } from "../session/session-list-utils"
 import { solutionRouteSegment } from "@/lib/solution-route"
+import { markHopNavigation } from "@/lib/site-visits"
 import { useRenderModeStore } from "@/stores/render-mode-store"
 import { useOpenSessionFileQuery } from "../session/use-open-session-file-query"
 
@@ -33,7 +34,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
   const isMobile = useIsMobile()
   const renderMode = useRenderModeStore((state) => state.renderMode)
   const [isReady, setIsReady] = useState(false)
-  const [, navigate] = useLocation()
+  const [location, navigate] = useLocation()
   useOpenSessionFileQuery(sessionId)
 
   useEffect(() => {
@@ -79,6 +80,8 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
         if (!redirectSolutionSessions || !solutionId || isGeneralChatSolutionId(solutionId)) {
           return false
         }
+        // 把 /chat/<id> 改写成它的规范地址：中间路径不计 PV，只计最终落地页。
+        markHopNavigation(location)
         navigate(`/sol/${solutionRouteSegment(solutionId)}/sess/${sessionId}${window.location.search}`)
         return true
       }
@@ -137,7 +140,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
     return () => {
       cancelled = true
     }
-  }, [navigate, redirectSolutionSessions, sessionId])
+  }, [location, navigate, redirectSolutionSessions, sessionId])
 
   useEffect(() => {
     if (renderMode === "lite") return

@@ -62,3 +62,15 @@ export interface BladeFetchInit {
   headers?: HeadersInit
   signal?: AbortSignal | null
 }
+
+/**
+ * 按客户端规则把后端路径拼成绝对 URL：`baseUrl` 自带路径前缀时保留前缀，
+ * 路径里的前导 `/` 只表示"从后端根开始"，不会被解释成站点根目录。
+ *
+ * 单独放在传输层，是为了让不走 `fetch()` 鉴权通道的资源（例如匿名的站点统计）
+ * 落到同一个后端地址上，不必各自再写一份 URL 规则。
+ */
+export function buildBackendUrl(baseUrl: string, path: string): URL {
+  const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`
+  return new URL(path.startsWith("/") ? path.slice(1) : path, base)
+}

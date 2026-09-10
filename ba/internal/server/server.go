@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -25,6 +26,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
+	"github.com/blade-hq/blade-agent/ba/internal/visits"
 )
 
 type notFound struct {
@@ -187,6 +189,20 @@ var routes = []route{
 	{name: "session_share_create", path: "/api/sessions/{session_id}/share", methods: []string{http.MethodPost}, publicSharing: true},
 	{name: "session_share_revoke", path: "/api/sessions/{session_id}/share/{token}", methods: []string{http.MethodDelete}, publicSharing: true},
 	{name: "public_share", path: "/api/share/{token}", methods: []string{http.MethodGet}, publicSharing: true},
+	// The anonymous statistics endpoint is registered here for one reason: it
+	// makes nginx dispatch the path to Go instead of Python. The request itself
+	// is answered by visits.Gateway in front of owner routing, admission and the
+	// fallback, so the endpoint never enters the authentication chain (see Run).
+	//
+	// Every method is dispatched to Go — Python has no such route, and an
+	// unsupported method has to be a 405 from the handler that owns the path
+	// instead of a 404 from the fallback.
+	{
+		name:         "site_visits",
+		path:         visits.Path,
+		methods:      []string{http.MethodGet, http.MethodPost},
+		nginxMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions},
+	},
 }
 
 func routeMatch(pattern, path string) (map[string]string, bool) {
@@ -921,9 +937,28 @@ func Run(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Anonymous whole-site page views. A failure to open the statistics file is
+	// reported and degraded to a 503 on that one endpoint: it must never stop the
+	// gateway from serving sessions. Close runs after the HTTP server stopped
+	// accepting requests, so the last batch is drained and committed first.
+	visitsService, visitsErr := visits.Open(visits.Options{Workspace: configuration.Workspace})
+	if visitsErr != nil {
+		log.Printf("site visits are disabled: %v", visitsErr)
+	} else {
+		defer visitsService.Close()
+	}
 	srv := &http.Server{
-		Addr:              *listen,
-		Handler:           gatewayCORS(routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy)),
+		Addr: *listen,
+		// visits.Gateway sits outside owner routing, admission budgets and the
+		// Python fallback. The statistics endpoint is anonymous by design, and
+		// routing it through the authentication chain would make a page view
+		// depend on login state and on the OAuth SDK.
+		Handler: gatewayCORS(
+			visits.Gateway(
+				visitsService,
+				routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy),
+			),
+		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

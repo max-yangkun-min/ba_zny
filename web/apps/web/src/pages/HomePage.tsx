@@ -3,6 +3,7 @@ import { useEffect } from "react"
 import { HomeContent } from "../components/home/HomeContent"
 import { useCreateSession } from "../components/home/use-create-session"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
+import { SiteVisitsBadge } from "../components/layout/SiteVisitsBadge"
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
 import { MobileHomePage } from "../components/mobile/MobileHomePage"
 import { useIsMobile } from "../hooks/use-is-mobile"
@@ -47,6 +48,8 @@ export function HomePage() {
       onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
     >
       <main className="relative flex h-full min-w-0 flex-1 items-center justify-center bg-[hsl(var(--background))] px-6 py-8">
+        {/* 顶部右侧：落在 main 的上内边距里，不挤占中间的问候语与输入框 */}
+        <SiteVisitsBadge className="absolute top-3 right-4" />
         <HomeContent
           lite={lite}
           onSendMessage={(

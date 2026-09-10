@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 297 个公开声明。
+共 299 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -293,6 +293,7 @@ responseFromInit: (path: string, init?: RequestInit) => Promise<Response>
 sessions: SessionsResource
 setBaseUrl: (baseUrl: string) => void
 setToken: (token: string | null) => void
+siteVisits: SiteVisitsResource
 socket: () => TypedSocket
 text: (method: HttpMethod, path: string) => Promise<string>
 textFromInit: (path: string, init?: RequestInit) => Promise<string>
@@ -2339,6 +2340,24 @@ url: string
 
 ```ts
 shouldApplySnapshot: (current: SessionQueueSnapshot | undefined, next: SessionQueueSnapshot) => boolean
+```
+
+## `SiteVisitsResource` (class)
+
+```ts
+record: () => Promise<SiteVisitsSummary>
+summary: () => Promise<SiteVisitsSummary>
+```
+
+## `SiteVisitsSummary` (interface)
+
+```ts
+as_of: string
+date: string
+timezone: string
+today_pv: number
+today_uv: number
+total_pv: number
 ```
 
 ## `SkillDefinition` (interface)

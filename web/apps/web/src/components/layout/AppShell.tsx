@@ -1,5 +1,6 @@
 import { useConfigStore } from "@/stores/config-store"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { showsSiteVisits } from "@/lib/site-visits"
 import {
   type PreviewTarget,
   useChatStore,
@@ -17,6 +18,7 @@ import { ResizeHandle } from "./ResizeHandle"
 import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
 import { SessionTitleBar } from "./SessionTitleBar"
+import { SiteVisitsBadge } from "./SiteVisitsBadge"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedShell } from "./UnifiedShell"
 import { useSessionLayoutController } from "./use-session-layout-controller"
@@ -171,6 +173,8 @@ export function AppShell() {
   const chatHeader = (
     <UnifiedHeader
       centerContent={<SessionTitleBar />}
+      // ChatRouteBridge 也被方案会话布局复用：统计条只在 /chat/:sessionId 展示。
+      trailingContent={showsSiteVisits(location) ? <SiteVisitsBadge /> : null}
       onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
     />
   )

@@ -1,4 +1,5 @@
 import { useSceneBranding } from "@/hooks/use-scene-branding"
+import { usePageViewTracking } from "@/hooks/use-page-view-tracking"
 import { useConfigStore } from "@/stores/config-store"
 import { syncRenderModeFromUrl } from "@/stores/render-mode-store"
 import { sessionsApi, useAuthStore, useSessionStore } from "@/agent"
@@ -138,6 +139,10 @@ export function App() {
   const hydrateFromCookie = useAuthStore((s) => s.hydrateFromCookie)
   const [bootstrapped, setBootstrapped] = useState(false)
   const bootStartedRef = useRef(false)
+
+  // 全站访问统计的唯一入口：首屏加载与客户端导航共用；不等登录 bootstrap，
+  // 分享页、登录页这类入口也必须计入。
+  usePageViewTracking()
 
   useEffect(() => {
     syncRenderModeFromUrl(search)

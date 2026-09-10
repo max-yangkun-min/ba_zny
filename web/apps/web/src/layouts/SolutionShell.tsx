@@ -1,8 +1,8 @@
 import { apiFetch, getSocket, sessionsApi, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import type { ReactNode } from "react"
-import { useEffect, useMemo, useRef, useState } from "react"
-import { Redirect, useParams } from "wouter"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { Redirect, useLocation, useParams } from "wouter"
 import { AppDevDraftLayout } from "./AppDevDraftLayout"
 import { SolutionRuntimeLayout } from "./SolutionRuntimeLayout"
 import {
@@ -10,6 +10,7 @@ import {
   fetchAppDevBoardProject,
 } from "@/components/layout/app-dev-board-project"
 import { solutionIdFromRoute } from "@/lib/solution-route"
+import { markHopNavigation } from "@/lib/site-visits"
 
 type FileSourceSolutionInfo = {
   solution_id?: string
@@ -197,7 +198,27 @@ function AppDevProjectRedirect({
     return fallback
   }
 
-  return <Redirect to={`/p/${projectQuery.data.id}/chat/${sessionId}`} />
+  return (
+    <>
+      <AppDevRewriteMarker />
+      <Redirect to={`/p/${projectQuery.data.id}/chat/${sessionId}`} />
+    </>
+  )
+}
+
+/**
+ * 把草稿会话的地址改写成它的项目会话地址时，声明这一跳是应用内部的改写：
+ * 中间路径不计 PV，只计最终落地的项目会话页。
+ *
+ * 单独做成组件是为了时序：布局 effect 按树序执行，这个标记一定早于同一层里
+ * `Redirect` 真正改写地址；写在父组件的 effect 里会晚于子组件的 Redirect。
+ */
+function AppDevRewriteMarker() {
+  const [location] = useLocation()
+  useLayoutEffect(() => {
+    markHopNavigation(location)
+  }, [location])
+  return null
 }
 
 function RouteLoading() {

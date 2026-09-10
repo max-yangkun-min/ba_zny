@@ -123,6 +123,7 @@ export type {
 } from "./resources/sessions"
 export { ChatProjectsResource } from "./resources/chat-projects"
 export type { ChatProject } from "./resources/chat-projects"
+export type { SiteVisitsResource, SiteVisitsSummary } from "./resources/site-visits"
 export { hasChatRunEvent } from "./shared/projection"
 export type {
   CreateSessionRequest,

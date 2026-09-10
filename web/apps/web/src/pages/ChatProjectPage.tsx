@@ -21,6 +21,7 @@ import {
 import { HomeSessionItem } from "../components/home/HomeSessionItem";
 import { useCreateSession } from "../components/home/use-create-session";
 import { UnifiedShell } from "../components/layout/UnifiedShell";
+import { SiteVisitsBadge } from "../components/layout/SiteVisitsBadge";
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference";
 import type { QuickScenario } from "@/agent";
 
@@ -233,126 +234,130 @@ export function ChatProjectPage() {
       onSidebarModeChange={handleSidebarModeChange}
       onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
     >
-      <main className="flex h-full min-w-0 flex-1 flex-col overflow-y-auto bg-[hsl(var(--background))] px-6 py-8">
-        <section className="mx-auto w-full max-w-4xl space-y-6">
-          <header className="flex items-center gap-3">
-            <div className="grid h-11 w-11 place-items-center rounded-xl bg-[hsl(var(--muted))]">
-              <Folder size={20} />
-            </div>
-            <button type="button" aria-label="永久删除项目" title="永久删除项目" onClick={() => void deleteProject()} className="rounded-md p-2 text-destructive hover:bg-destructive/10"><Trash2 size={18} /></button>
-            <input
-              aria-label="项目名称"
-              value={name}
-              disabled={projectNameSaving}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={() => void saveProjectName()}
-              className="min-w-0 flex-1 bg-transparent text-2xl font-semibold outline-none"
-            />
-          </header>
-          <section className="rounded-xl border p-4">
-            <div className="mb-2 flex items-center justify-between">
-              <h2 className="font-semibold">项目指令</h2>
-              <button
-                type="button"
-                onClick={() => void saveInstructions()}
-                disabled={instructionsSaving}
-                className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-sm"
-              >
-                <Save size={14} />
-                {instructionsSaving ? "保存中…" : "保存"}
-              </button>
-            </div>
-            <textarea
-              aria-label="项目指令"
-              value={instructions}
-              disabled={instructionsSaving}
-              onChange={(event) => {
-                setInstructions(event.target.value);
-                setInstructionsDirty(true);
-              }}
-              placeholder="告诉智能体在这个项目中需要遵循的规则"
-              maxLength={2000}
-              className="min-h-32 w-full resize-y rounded-md border bg-transparent p-2 text-sm outline-none"
-            />
-            <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-              留空并保存即可清空。
-            </p>
-          </section>
-          <HomeInput onSend={send} />
-          <div>
-            <h2 className="mb-3 text-lg font-semibold">会话</h2>
-            {sessionsQuery.isPending ? (
-              <Loader2 className="animate-spin" />
-            ) : sessionsQuery.isError ? (
-              <div className="space-y-2 text-sm">
-                <p>会话加载失败，请检查网络</p>
+      <div className="relative flex h-full min-w-0 flex-1 flex-col">
+        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-[hsl(var(--background))] px-6 py-8">
+          <section className="mx-auto w-full max-w-4xl space-y-6">
+            <header className="flex items-center gap-3">
+              <div className="grid h-11 w-11 place-items-center rounded-xl bg-[hsl(var(--muted))]">
+                <Folder size={20} />
+              </div>
+              <button type="button" aria-label="永久删除项目" title="永久删除项目" onClick={() => void deleteProject()} className="rounded-md p-2 text-destructive hover:bg-destructive/10"><Trash2 size={18} /></button>
+              <input
+                aria-label="项目名称"
+                value={name}
+                disabled={projectNameSaving}
+                onChange={(event) => setName(event.target.value)}
+                onBlur={() => void saveProjectName()}
+                className="min-w-0 flex-1 bg-transparent text-2xl font-semibold outline-none"
+              />
+            </header>
+            <section className="rounded-xl border p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <h2 className="font-semibold">项目指令</h2>
                 <button
                   type="button"
-                  onClick={() => void sessionsQuery.refetch()}
-                  className="rounded-md border px-3 py-1.5"
+                  onClick={() => void saveInstructions()}
+                  disabled={instructionsSaving}
+                  className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-sm"
                 >
-                  重试
+                  <Save size={14} />
+                  {instructionsSaving ? "保存中…" : "保存"}
                 </button>
               </div>
-            ) : projectSessions.length ? (
-              <div className="space-y-1">
-                {projectSessions.map((session) => (
-                  <HomeSessionItem
-                    key={session.id}
-                    session={session}
-                    isActive={false}
-                    isEditing={editingSessionId === session.id}
-                    titleDraft={titleDraft}
-                    titleSaving={titleSavingId === session.id}
-                    onNavigate={() => navigate(`/chat/${session.id}`)}
-                    onBeginEdit={() => {
-                      setEditingSessionId(session.id);
-                      setTitleDraft(session.intent ?? "");
-                    }}
-                    onCancelEdit={() => setEditingSessionId(null)}
-                    onDraftChange={setTitleDraft}
-                    onSaveTitle={() => saveSessionTitle(session)}
-                    onTogglePin={async () => {
-                      await useSessionStore
-                        .getState()
-                        .pinSession(session.id, !session.is_pinned);
-                      await queryClient.invalidateQueries({
-                        queryKey: ["chat-projects", "sessions", projectId],
-                      });
-                    }}
-                    onConfirmDelete={async (deleteWorkspace) => {
-                      await useSessionStore
-                        .getState()
-                        .deleteSession(session.id, { deleteWorkspace });
-                      await queryClient.invalidateQueries({
-                        queryKey: ["chat-projects", "sessions", projectId],
-                      });
-                      await queryClient.invalidateQueries({
-                        queryKey: ["chat-projects"],
-                      });
-                    }}
-                    currentProjectId={projectId}
-                    onMove={(target) => moveSession(session, target)}
-                  />
-                ))}
-                {sessionsQuery.hasNextPage ? (
+              <textarea
+                aria-label="项目指令"
+                value={instructions}
+                disabled={instructionsSaving}
+                onChange={(event) => {
+                  setInstructions(event.target.value);
+                  setInstructionsDirty(true);
+                }}
+                placeholder="告诉智能体在这个项目中需要遵循的规则"
+                maxLength={2000}
+                className="min-h-32 w-full resize-y rounded-md border bg-transparent p-2 text-sm outline-none"
+              />
+              <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                留空并保存即可清空。
+              </p>
+            </section>
+            <HomeInput onSend={send} />
+            <div>
+              <h2 className="mb-3 text-lg font-semibold">会话</h2>
+              {sessionsQuery.isPending ? (
+                <Loader2 className="animate-spin" />
+              ) : sessionsQuery.isError ? (
+                <div className="space-y-2 text-sm">
+                  <p>会话加载失败，请检查网络</p>
                   <button
                     type="button"
-                    onClick={() => void sessionsQuery.fetchNextPage()}
-                    className="mt-2 w-full rounded-md border px-3 py-2 text-sm"
+                    onClick={() => void sessionsQuery.refetch()}
+                    className="rounded-md border px-3 py-1.5"
                   >
-                    加载更多
+                    重试
                   </button>
-                ) : null}
-              </div>
-            ) : (
-              <p className="text-sm text-[hsl(var(--muted-foreground))]">
-                还没有会话，从上面的输入框开始
-              </p>
-            )}
-          </div>
-        </section>
-      </main>
+                </div>
+              ) : projectSessions.length ? (
+                <div className="space-y-1">
+                  {projectSessions.map((session) => (
+                    <HomeSessionItem
+                      key={session.id}
+                      session={session}
+                      isActive={false}
+                      isEditing={editingSessionId === session.id}
+                      titleDraft={titleDraft}
+                      titleSaving={titleSavingId === session.id}
+                      onNavigate={() => navigate(`/chat/${session.id}`)}
+                      onBeginEdit={() => {
+                        setEditingSessionId(session.id);
+                        setTitleDraft(session.intent ?? "");
+                      }}
+                      onCancelEdit={() => setEditingSessionId(null)}
+                      onDraftChange={setTitleDraft}
+                      onSaveTitle={() => saveSessionTitle(session)}
+                      onTogglePin={async () => {
+                        await useSessionStore
+                          .getState()
+                          .pinSession(session.id, !session.is_pinned);
+                        await queryClient.invalidateQueries({
+                          queryKey: ["chat-projects", "sessions", projectId],
+                        });
+                      }}
+                      onConfirmDelete={async (deleteWorkspace) => {
+                        await useSessionStore
+                          .getState()
+                          .deleteSession(session.id, { deleteWorkspace });
+                        await queryClient.invalidateQueries({
+                          queryKey: ["chat-projects", "sessions", projectId],
+                        });
+                        await queryClient.invalidateQueries({
+                          queryKey: ["chat-projects"],
+                        });
+                      }}
+                      currentProjectId={projectId}
+                      onMove={(target) => moveSession(session, target)}
+                    />
+                  ))}
+                  {sessionsQuery.hasNextPage ? (
+                    <button
+                      type="button"
+                      onClick={() => void sessionsQuery.fetchNextPage()}
+                      className="mt-2 w-full rounded-md border px-3 py-2 text-sm"
+                    >
+                      加载更多
+                    </button>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                  还没有会话，从上面的输入框开始
+                </p>
+              )}
+            </div>
+          </section>
+        </main>
+        {/* 顶部右侧：贴在面板顶部的留白里，不随内容滚动，也不挤占项目名 */}
+        <SiteVisitsBadge className="absolute top-3 right-4" />
+      </div>
     </UnifiedShell>
   );
 }
