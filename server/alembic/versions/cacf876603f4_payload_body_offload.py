@@ -6,7 +6,7 @@
 把主库 WAL 顶到追不上 checkpoint。老行的正文留在原地，详情页仍回落读它。
 
 Revision ID: cacf876603f4
-Revises: d9e0f1a2b3c4
+Revises: a1c2e3f40517
 Create Date: 2026-09-10
 """
 
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "cacf876603f4"
-down_revision: str | None = "d9e0f1a2b3c4"
+down_revision: str | None = "a1c2e3f40517"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
