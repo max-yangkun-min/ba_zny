@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import db
 from ..session_skill_mutation import SessionSkillMutationCoordinator
+from ._payload_bodies import PayloadBodyStore
 from ..db_models import LlmCallMetric, LlmPayload, ResultFeedbackRow
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import (
@@ -1498,6 +1499,8 @@ class SessionIndex:
                 )
             )
             s.commit()
+        # 正文不在库里（见 sessions/_payload_bodies.py），删行删不掉它们。
+        PayloadBodyStore.for_workspace(self._workspace).purge_session(session_id)
         return db.rowcount(result) > 0
 
     def close(self) -> None:

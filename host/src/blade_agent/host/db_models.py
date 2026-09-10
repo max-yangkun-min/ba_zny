@@ -287,7 +287,12 @@ class LlmPayload(Base):
     chat_run_id = sa.Column(sa.Text, nullable=True)
     seq = sa.Column(sa.Integer, nullable=False)
     model = sa.Column(sa.Text, nullable=False)
-    request_body_json = sa.Column(sa.Text, nullable=False)
+    # 正文搬到 workspace/.payloads 下的文件（见 sessions/_payload_bodies.py）。
+    # 这一列只为老库保留，新写入一律为 NULL——每轮重写全量消息历史会把主库 WAL 顶爆。
+    request_body_json = sa.Column(sa.Text, nullable=True)
+    # 列表视图只要这两个计数；此前它为了算这两个整数把每行完整正文都捞出来解析一遍。
+    message_count = sa.Column(sa.Integer, nullable=True)
+    tools_count = sa.Column(sa.Integer, nullable=True)
     response_summary_json = sa.Column(sa.Text, nullable=True)
     started_at = sa.Column(sa.Text, nullable=False)
     finished_at = sa.Column(sa.Text, nullable=True)
@@ -630,6 +635,9 @@ class AppDevPortLeaseRow(Base):
     last_active_at = sa.Column(sa.Text, nullable=True)
     # 最近一次观测到的命令行摘要，服务停止后保留，用来说明这个端口上跑过什么。
     last_command = sa.Column(sa.Text, nullable=True)
+    # 最近一次观测到的监听进程工作目录。同一个项目下的并行任务各有自己的 worktree，
+    # 端口归属只到项目一级，靠这个目录才说得清这个端口是哪个任务在用。
+    last_cwd = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
 
