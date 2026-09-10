@@ -482,7 +482,7 @@ jobs:
             BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
             PYTHON_IMAGE=python:3.12-slim
             DOCKER_CLI_IMAGE=docker:27-cli
-            GOLANG_IMAGE=golang:1.23-alpine
+            GOLANG_IMAGE=golang:1.24-alpine
             SOURCE_DATE_EPOCH=1704067200
 
   publish-manifest:
