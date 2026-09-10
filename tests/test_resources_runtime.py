@@ -754,6 +754,9 @@ async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert task.cancelled()
+    sync.forget("s1")
+    sync.forget("s1")
+    assert "s1" not in sync._sessions
 
 
 @pytest.mark.asyncio

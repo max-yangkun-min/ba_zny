@@ -132,10 +132,7 @@ class AccountSync:
                 pass
 
     def forget(self, session_id: str) -> None:
-        st = self._sessions.pop(session_id, None)
-        if st is not None and st.retry_handle is not None:
-            st.retry_handle.cancel()
-            st.retry_handle = None
+        self._sessions.pop(session_id, None)
 
     async def _store_io(self, st: _SessionSync, fn, /, *args):
         """线程级 store 读写统一入口:登记到 st.io,供 cancel() 等待收尾。

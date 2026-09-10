@@ -40,7 +40,10 @@
   },
   "dependencies": {
     "@blade-hq/agent-client": "workspace:*",
+    "@cfworker/json-schema": "^4.1.1",
     "@modelcontextprotocol/ext-apps": "^2.0.0",
+    "@rjsf/core": "^6.10.0",
+    "@rjsf/utils": "^6.10.0",
     "clsx": "^2.1.0",
     "lucide-react": "^0.468.0",
     "streamdown": "^2.0.0",

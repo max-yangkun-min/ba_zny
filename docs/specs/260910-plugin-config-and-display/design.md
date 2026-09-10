@@ -156,28 +156,26 @@ host/src/blade_agent/host/resources/plugin_config.py
 
 ### 3.4 表单支持范围
 
-平台表单（`agent-react`）按同一 dialect 支持下列构造，其余明确报错：
+平台共享表单（`agent-react`）使用 react-jsonschema-form 与 `@cfworker/json-schema`（2020-12），按同一 dialect 支持下列构造，其余明确报错：
 
 - 类型：`string` / `number` / `integer` / `boolean` / `null` / `object` / `array`
 - `properties`、`required`、`items`、嵌套对象与数组、枚举（`enum`/`const`）
-- `writeOnly`（密码框 + 已填标记）、`title`、`description`、`default`（仅作占位提示）
+- `writeOnly`（密码框 + 已填标记）、`title`、`description`；不自动填入 `default`
 - 同一份声明内的 `#/` `$ref`
-- `oneOf`：每个分支都用同一个字段的 `const` 固定取值时，渲染成一组单选，必填集合跟着
-  当前分支走（账号密码 / 访问令牌二选一就是这个形状）。分支无法这样表达时不猜，明确报错。
+- `oneOf` / `anyOf` 选择分支，支持分支独有字段；`allOf` 由库合并展示。公共字段放入各分支的交集，避免重复控件。
 - 约束：`minLength`/`maxLength`/`pattern`/`minimum`/`maximum`/`minItems`/`maxItems`
   作为表单提示与逐字段错误落点，最终判定以服务端校验为准
 
-不支持：`allOf`/`anyOf`/`not`/`if`-`then`-`else`/`patternProperties`/`additionalProperties`
+不支持：`not`/`if`-`then`-`else`/`patternProperties`/`additionalProperties`
 （schema 形式）/`$dynamicRef`。包内文件 `$ref` 由服务端先展开。表单遇到不支持的构造时给出可定位原因并收起
 编辑入口，不降级成手写 JSON、不静默丢字段。
 
-提交语义严格对齐服务端：表单提交它渲染出来的每一个叶子路径，没渲染的字段保持原值；
+提交语义严格对齐服务端：表单比较编辑前后的叶子路径，只提交变化；
 `writeOnly` 字段只在用户重新输入时提交，显式「清除」才转成 `remove`。含 `writeOnly`
-的数组按项逐路径提交并禁用单项删除——整体替换数组会把没有回显的秘密静默丢掉。
+的数组按项逐路径提交，记录删除前的原始下标，先 set 再倒序 remove；禁用排序与复制，保留剩余项未回显的秘密。
 
-服务端返回的 `schema` 与校验、掩码使用同一份引用展开结果。表单暂要求 oneOf 字段在公共
-properties 中声明，不支持复合类型（可空字符串/数值除外）、非文本秘密和 prefixItems；这些写法明确报错。
-当前仍为手写表单，并未完成 #2552 约定的成熟表单实现替换；该项继续跟踪，不以局部测试代替验收。
+服务端返回的 `schema` 与校验、掩码使用同一份引用展开结果。支持单一类型与 null 的组合（包括对象、数组与布尔）；多种非 null 类型、非文本秘密、递归与 prefixItems 明确报错。
+差异构造、秘密保留及本轮验收见 [表单补齐设计](rjsf-completion.md)。
 
 ### 3.5 显示名称与图标
 

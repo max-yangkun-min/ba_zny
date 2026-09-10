@@ -80,6 +80,10 @@ function PluginSelectorState({ client, sessionId, className, side = "bottom", on
           const desired = desiredActivations.current.get(item.name)
           return pending && desired !== undefined ? { ...item, active: desired } : item
         }))
+        setConfiguring((current) => {
+          const fresh = result.plugins.find((item) => item.name === current?.name)
+          return current && fresh ? { ...current, display_name: fresh.display_name, icon: fresh.icon } : current
+        })
       }
     } catch {
       if (alive.current && current === generation.current && !controller.signal.aborted) setListError(true)

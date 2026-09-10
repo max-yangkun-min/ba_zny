@@ -18,7 +18,9 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
+from pathlib import Path
 import subprocess
 import time
 import urllib.error
@@ -32,7 +34,8 @@ DEMO_USER = os.environ.get("DEMO_USER", "demo")
 RESULTS: list[tuple[str, bool, str]] = []
 
 
-USER_SUB = os.environ.get("DEMO_SUB", "440084ba-45a1-4b01-9b26-cea228432113")
+USER_SUB = os.environ["DEMO_SUB"]
+WORKSPACE = Path(os.environ.get("WORKSPACE_PATH", Path(__file__).resolve().parents[1] / "workspace"))
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -77,6 +80,27 @@ def container_for(user_id: str) -> str | None:
     return names[0] if names else None
 
 
+def docker_counts() -> dict[str, int]:
+    payload = call("GET", "/api/health/docker-client-stats", DEMO_PAT)
+    return {key: item["count"] for key, item in payload["docker_client_stats"].items()}
+
+
+def count_delta(before: dict[str, int]) -> dict[str, int]:
+    return {key: value - before.get(key, 0) for key, value in docker_counts().items() if value != before.get(key, 0)}
+
+
+def tree_fingerprint(path: Path) -> str:
+    files = sorted(item for item in path.rglob("*") if item.is_file())
+    if not files:
+        raise AssertionError(f"MCP 状态目录不存在或为空: {path}")
+    digest = hashlib.sha256()
+    for item in files:
+        digest.update(str(item.relative_to(path)).encode())
+        digest.update(str(item.stat().st_mtime_ns).encode())
+        digest.update(item.read_bytes())
+    return digest.hexdigest()
+
+
 def new_session(pat: str, intent: str) -> str:
     """Create a session, waiting out the per-minute creation limit."""
     for _ in range(60):
@@ -114,6 +138,30 @@ def reset_user_plugin_state(user_sub: str) -> bool:
     print(f"reset plugin state under {home}/.plugin/demo-login", flush=True)
     sh("rm", "-rf", f"{home}/.plugin/demo-login")
     return True
+
+
+def cold_samples(session: str, sandbox: str) -> dict:
+    reads, writes = [], []
+    before = docker_counts()
+    for index in range(5):
+        subprocess.run(["docker", "stop", sandbox], check=True, capture_output=True)
+        # Separate cold lifecycle measurements from the provider's 2s health-cache race.
+        time.sleep(2.1)
+        call("GET", f"/api/sessions/{session}/plugins", DEMO_PAT)
+        assert docker("inspect", sandbox, "--format", "{{.State.Running}}") == "false"
+        started = time.perf_counter()
+        state = call("GET", f"/api/sessions/{session}/plugins/demo-login/config", DEMO_PAT)["config"]
+        reads.append((time.perf_counter() - started) * 1000)
+        started = time.perf_counter()
+        saved = call("PUT", f"/api/sessions/{session}/plugins/demo-login/config", DEMO_PAT,
+                     {"expected_revision": state["revision"], "set": [{"path": "/retry_limit", "value": index + 1}]})["config"]
+        writes.append((time.perf_counter() - started) * 1000)
+        assert saved["state"] == "configured"
+    reads.sort()
+    writes.sort()
+    return {"samples": 5, "read_p50": round(reads[2]), "read_p95": round(reads[-1]),
+            "write_p50": round(writes[2]), "write_p95": round(writes[-1]),
+            "docker_counts": count_delta(before)}
 
 
 def main() -> None:
@@ -250,7 +298,7 @@ def main() -> None:
     check("会话缓存由插件自己写在插件数据目录", "token" in session_file, session_file[:120])
 
     # ---------------------------------------------------------------- 第二次激活完成首次准备
-    mcp_state_dir = f"/opt/box-deploy/e2e/plugin-login/hostdir/workspace/.resource-meta/{session}/plugin-mcp"
+    mcp_state_dir = WORKSPACE / ".resource-meta" / session / "plugin-mcp"
     finished = call("POST", f"/api/sessions/{session}/plugins/demo-login:activation",
                     DEMO_PAT, {"active": True})
     check("保存后再次激活完成首次准备", finished["plugin"]["status"] == "valid",
@@ -260,9 +308,7 @@ def main() -> None:
           listed_after["demo-login"]["status"] == "valid"
           and listed_after["demo-login"]["display_name"] == "示例登录")
 
-    mcp_state_before = sh(
-        "bash", "-lc", f"ls -la --time-style=+%s {mcp_state_dir} 2>/dev/null | md5sum"
-    )
+    mcp_state_before = tree_fingerprint(mcp_state_dir)
 
     history_before = call("GET", f"/api/sessions/{session}/history", DEMO_PAT)
     nodes_before = len(history_before.get("entries") or history_before.get("messages") or [])
@@ -309,9 +355,8 @@ def main() -> None:
 
     history_after = call("GET", f"/api/sessions/{session}/history", DEMO_PAT)
     nodes_after = len(history_after.get("entries") or history_after.get("messages") or [])
-    check("改配置不产生聊天消息", nodes_after == nodes_before, f"{nodes_before} → {nodes_after}")
-    fingerprint_cmd = f"ls -la --time-style=+%s {mcp_state_dir} 2>/dev/null | md5sum"
-    mcp_state_after = sh("bash", "-lc", fingerprint_cmd)
+    check("改配置不产生聊天消息", history_after == history_before, f"{nodes_before} → {nodes_after}")
+    mcp_state_after = tree_fingerprint(mcp_state_dir)
     check("保存配置不重建已准备好的 MCP 状态", mcp_state_before == mcp_state_after,
           "mcp state dir mtime/hash 未变" if mcp_state_before == mcp_state_after else mcp_state_after)
     data_file = docker("exec", sandbox, "sh", "-c",
@@ -343,16 +388,18 @@ def main() -> None:
 
     # ---------------------------------------------------------------- 性能：列表不读钥匙串、写一次
     listing_times = []
+    list_counts_before = docker_counts()
     for _ in range(20):
         started = time.perf_counter()
         call("GET", f"/api/sessions/{session}/plugins", DEMO_PAT)
         listing_times.append((time.perf_counter() - started) * 1000)
     listing_times.sort()
-    check("列表查询不打开钥匙串（p95 仍在毫秒级）",
-          listing_times[int(len(listing_times) * 0.95) - 1] < 1500,
-          f"p50={listing_times[len(listing_times)//2]:.0f}ms p95={listing_times[int(len(listing_times)*0.95)-1]:.0f}ms")
+    list_counts = count_delta(list_counts_before)
+    check("列表查询不增加沙盒文件 RPC", not any("daemon.rpc" in key or "archive" in key for key in list_counts),
+          f"p50={listing_times[len(listing_times)//2]:.0f}ms p95={listing_times[-1]:.0f}ms counts={list_counts}")
 
     write_times = []
+    write_counts_before = docker_counts()
     revision = call("GET", f"/api/sessions/{session}/plugins/demo-login/config", DEMO_PAT)["config"]["revision"]
     for index in range(10):
         started = time.perf_counter()
@@ -362,9 +409,10 @@ def main() -> None:
         write_times.append((time.perf_counter() - started) * 1000)
         revision = result["revision"]
     write_times.sort()
-    check("单次保存只写一次（热路径 p95 有界）",
-          write_times[int(len(write_times) * 0.95) - 1] < 2000,
-          f"p50={write_times[len(write_times)//2]:.0f}ms p95={write_times[int(len(write_times)*0.95)-1]:.0f}ms")
+    write_counts = count_delta(write_counts_before)
+    writes = write_counts.get("daemon.rpc.write_file", 0) + write_counts.get("containers.put_archive.write_file_fallback", 0)
+    check("每次保存写一次，热保存使用真实调用计数", writes == 10,
+          f"p50={write_times[len(write_times)//2]:.0f}ms p95={write_times[-1]:.0f}ms counts={write_counts}")
 
     # ---------------------------------------------------------------- 冷启动与 1/10/50 会话
     def inode_of(path: str) -> str:
@@ -379,14 +427,20 @@ def main() -> None:
           bool(before_inode) and before_inode != after_inode and saved_once["state"] == "configured",
           f"inode {before_inode} → {after_inode}")
 
+    for extra_session in (prime, session_b):
+        call("DELETE", f"/api/sessions/{extra_session}", DEMO_PAT, want=None)
+    check("删除会话保留用户配置", call("GET", f"/api/sessions/{session}/plugins/demo-login/config", DEMO_PAT)["config"]["state"] == "configured")
     buckets = {}
+    total_sessions = 1
     for label, count in (("1", 0), ("10", 9), ("50", 40)):
         created_extra = []
         for index in range(count):
             created_extra.append(new_session(DEMO_PAT, f"plugin-e2e-{label}-{stamp}-{index}"))
+        total_sessions += len(created_extra)
         listing = []
         reads = []
         writes = []
+        before_counts = docker_counts()
         for _ in range(10):
             started = time.perf_counter()
             call("GET", f"/api/sessions/{session}/plugins", DEMO_PAT)
@@ -403,33 +457,44 @@ def main() -> None:
         reads.sort()
         writes.sort()
         buckets[label] = {
-            "sessions": len(created_extra) + 1,
-            "list_p50": round(listing[len(listing)//2]), "list_p95": round(listing[int(len(listing)*0.95)-1]),
-            "read_p50": round(reads[len(reads)//2]), "read_p95": round(reads[int(len(reads)*0.95)-1]),
-            "write_p50": round(writes[len(writes)//2]), "write_p95": round(writes[int(len(writes)*0.95)-1]),
+            "sessions": total_sessions,
+            "list_p50": round(listing[len(listing)//2]), "list_p95": round(listing[-1]),
+            "read_p50": round(reads[len(reads)//2]), "read_p95": round(reads[-1]),
+            "write_p50": round(writes[len(writes)//2]), "write_p95": round(writes[-1]),
+            "docker_counts": count_delta(before_counts),
+            "fd_count": call("GET", "/api/health/runtime", DEMO_PAT)["fd_count"],
         }
+        if sandbox:
+            buckets[label]["cold"] = cold_samples(session, sandbox)
     check("1/10/50 会话下状态读取与保存不随会话数线性增长",
-          max(b["write_p95"] for b in buckets.values()) < 3000
-          and max(b["list_p95"] for b in buckets.values()) < 2000,
+          all(b["docker_counts"].get("daemon.rpc.write_file", 0) + b["docker_counts"].get("containers.put_archive.write_file_fallback", 0) == 10 for b in buckets.values()),
           json.dumps(buckets, ensure_ascii=False))
 
-    # 冷启动：把该用户的持久沙盒停掉，第一次配置读取要把它拉起来，之后的读走热路径。
+    # Docker archive 可直接读取停止的容器；冷读不强制启动，冷保存必须真实发布。
     cold_ms = None
     if sandbox:
         docker("stop", sandbox)
-        time.sleep(2)
+        time.sleep(2.1)
+        call("GET", f"/api/sessions/{session}/plugins", DEMO_PAT)
+        check("冷列表不启动已停止沙盒", docker("inspect", sandbox, "--format", "{{.State.Running}}") == "false")
         started = time.perf_counter()
-        call("GET", f"/api/sessions/{session}/plugins/demo-login/config", DEMO_PAT)
+        cold_state = call("GET", f"/api/sessions/{session}/plugins/demo-login/config", DEMO_PAT)["config"]
         cold_ms = (time.perf_counter() - started) * 1000
+        started = time.perf_counter()
+        cold_saved = call("PUT", f"/api/sessions/{session}/plugins/demo-login/config", DEMO_PAT,
+                          {"expected_revision": cold_state["revision"],
+                           "set": [{"path": "/retry_limit", "value": 7}]})["config"]
+        cold_write_ms = (time.perf_counter() - started) * 1000
         hot = []
         for _ in range(5):
             started = time.perf_counter()
             call("GET", f"/api/sessions/{session}/plugins/demo-login/config", DEMO_PAT)
             hot.append((time.perf_counter() - started) * 1000)
         hot.sort()
-        check("冷读要拉起沙盒、热读有界，且列表不承担这段成本",
-              cold_ms > 0 and hot[len(hot)//2] < 500,
-              f"cold={cold_ms:.0f}ms hot_p50={hot[len(hot)//2]:.0f}ms")
+        check("冷读保持配置、冷保存发布到真实沙盒，且列表不承担这段成本",
+              cold_state["state"] == "configured" and cold_saved["values"]["retry_limit"] == 7
+              and json.loads(docker("exec", sandbox, "cat", path_in_container))["retry_limit"] == 7,
+              f"cold_read={cold_ms:.0f}ms cold_write={cold_write_ms:.0f}ms hot_read_p50={hot[len(hot)//2]:.0f}ms")
 
     failed = [name for name, ok, _ in RESULTS if not ok]
     print(f"\n=== {len(RESULTS) - len(failed)}/{len(RESULTS)} 通过 ===", flush=True)
@@ -437,6 +502,8 @@ def main() -> None:
         print("未通过:", failed, flush=True)
     print(json.dumps({"session": session, "session_b": session_b, "session_other": session_other,
                       "sandbox": sandbox}, ensure_ascii=False), flush=True)
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

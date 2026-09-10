@@ -7,7 +7,7 @@ import { SessionPluginSelector } from "../src/components/SessionPluginSelector"
 
 // 内置示例插件的声明就是这份表单的真实输入：契约漂移时这里先红。
 import demoLoginSchema from "../../../../host/src/blade_agent/host/resources/builtin/demo-login/cn.com.bladeai.agent/config.schema.json"
-import { discriminatorOf, formSupport } from "../src/components/plugin-config-schema"
+import { formSupport } from "../src/components/plugin-config-schema"
 
 const DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
@@ -74,7 +74,6 @@ function renderForm(
 describe("内置示例插件的配置声明", () => {
   it("可以被共享表单完整呈现，且有可用的分支切换", () => {
     expect(formSupport(demoLoginSchema)).toBeNull()
-    expect(discriminatorOf(demoLoginSchema, demoLoginSchema)?.key).toBe("mode")
   })
 
   it("渲染出账号、令牌与其余业务字段", async () => {
@@ -83,11 +82,98 @@ describe("内置示例插件的配置声明", () => {
     expect(screen.getByLabelText("密码")).toBeTruthy()
     expect(screen.getByLabelText("访问令牌")).toBeTruthy()
     expect(screen.getByText("权限范围")).toBeTruthy()
-    expect(screen.getByRole("group", { name: "登录方式" })).toBeTruthy()
+    expect(screen.getByRole("combobox", { name: "配置方式" })).toBeTruthy()
   })
 })
 
 describe("SessionPluginConfigForm", () => {
+  it("allOf 公共字段与 anyOf 分支只呈现一套可填写字段", () => {
+    const { onSubmit } = renderForm(state({ schema: { type: "object",
+      allOf: [{ properties: { name: { type: "string", title: "名称" } } }],
+      anyOf: [
+        { title: "短名称", properties: { mode: { const: "short" }, name: { maxLength: 8 } } },
+        { title: "长名称", properties: { mode: { const: "long" }, name: { maxLength: 80 } } },
+      ],
+    } }))
+    expect(screen.getAllByLabelText("名称")).toHaveLength(1)
+    fireEvent.change(screen.getByRole("combobox", { name: "配置方式" }), { target: { value: "1" } })
+    fireEvent.change(screen.getByLabelText("名称"), { target: { value: "alice" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    expect(onSubmit.mock.calls[0][0].set).toContainEqual({ path: "/name", value: "alice" })
+    expect(onSubmit.mock.calls[0][0].set).toContainEqual({ path: "/mode", value: "long" })
+  })
+
+  it("连续删除秘密数组项后仍保留剩余秘密，并可追加新项", () => {
+    const { onSubmit } = renderForm(state({
+      schema: { type: "object", properties: {
+        accounts: { type: "array", items: { type: "object", properties: {
+          name: { type: "string", title: "名称" }, token: { type: "string", title: "令牌", writeOnly: true },
+        } } },
+      } },
+      values: { accounts: [{ name: "a" }, { name: "b" }, { name: "c" }] },
+      write_only: ["/accounts/0/token", "/accounts/1/token", "/accounts/2/token"],
+    }))
+    fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0])
+    fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0])
+    expect((screen.getByLabelText("令牌") as HTMLInputElement).placeholder).toBe("已填写，留空保持不变")
+    fireEvent.change(screen.getByLabelText("名称"), { target: { value: "updated" } })
+    fireEvent.click(screen.getByRole("button", { name: "添加一项" }))
+    fireEvent.change(screen.getAllByLabelText("令牌")[1], { target: { value: "new-token" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    expect(onSubmit.mock.calls[0][0]).toEqual({ set: [{ path: "/accounts/2/name", value: "updated" }, { path: "/accounts/3/token", value: "new-token" }], remove: ["/accounts/1", "/accounts/0"] })
+    expect(JSON.stringify(onSubmit.mock.calls)).not.toContain("blade-retained-")
+  })
+
+  it("删除尚未保存的新项不会留下数组下标缺口", () => {
+    const { onSubmit } = renderForm(state({ schema: { type: "object", properties: { entries: { type: "array", items: { type: "string", title: "内容" } } } } }))
+    fireEvent.click(screen.getByRole("button", { name: "添加一项" }))
+    fireEvent.change(screen.getByLabelText("内容"), { target: { value: "discarded" } })
+    fireEvent.click(screen.getByRole("button", { name: "删除" }))
+    fireEvent.click(screen.getByRole("button", { name: "添加一项" }))
+    fireEvent.change(screen.getByLabelText("内容"), { target: { value: "kept" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    expect(onSubmit.mock.calls[0][0]).toEqual({ set: [{ path: "/entries/0", value: "kept" }], remove: [] })
+  })
+
+  it("切换独有字段分支会删除旧秘密并提交新秘密", () => {
+    const { onSubmit } = renderForm(state({ schema: { type: "object", oneOf: [
+      { title: "账号密码", properties: { mode: { const: "password" }, password: { type: "string", title: "密码", writeOnly: true } }, required: ["mode", "password"] },
+      { title: "令牌", properties: { mode: { const: "token" }, token: { type: "string", title: "令牌", writeOnly: true } }, required: ["mode", "token"] },
+    ] }, values: { mode: "password" }, write_only: ["/password"] }))
+    fireEvent.change(screen.getByRole("combobox", { name: "配置方式" }), { target: { value: "1" } })
+    expect(screen.queryByLabelText("密码")).toBeNull()
+    fireEvent.change(screen.getByLabelText("令牌"), { target: { value: "fresh-token" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    expect(onSubmit.mock.calls[0][0]).toEqual({ set: [{ path: "/mode", value: "token" }, { path: "/token", value: "fresh-token" }], remove: ["/password"] })
+  })
+
+  it("可空对象、数组、布尔保留 null 类型并支持恢复编辑", () => {
+    const { onSubmit } = renderForm(state({ schema: { type: "object", properties: {
+      profile: { type: ["object", "null"], title: "账号", properties: { name: { type: "string", title: "名称" } } },
+      flags: { type: ["array", "null"], title: "选项", items: { type: "string" } },
+      enabled: { type: ["boolean", "null"], title: "启用" },
+    } } }))
+    for (const name of ["账号", "选项", "启用"]) fireEvent.click(screen.getByLabelText(`${name}：置为空值`))
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    expect(onSubmit.mock.calls[0][0].set).toHaveLength(3)
+    expect(onSubmit.mock.calls[0][0].set).toEqual(expect.arrayContaining([{ path: "/profile", value: null }, { path: "/flags", value: null }, { path: "/enabled", value: null }]))
+    fireEvent.click(screen.getByLabelText("账号：置为空值"))
+    fireEvent.change(screen.getByLabelText("名称"), { target: { value: "alice" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    expect(onSubmit.mock.calls[1][0].set).toContainEqual({ path: "/profile/name", value: "alice" })
+  })
+
+  it("已保存的 null 对象可以改为空对象，秘密也可以显式设为 null", () => {
+    const { onSubmit } = renderForm(state({ schema: { type: "object", properties: {
+      profile: { type: ["object", "null"], title: "账号", properties: { name: { type: "string", title: "名称" } } },
+      token: { type: ["string", "null"], title: "令牌", writeOnly: true },
+    } }, values: { profile: null }, write_only: ["/token"] }))
+    fireEvent.click(screen.getByLabelText("账号：置为空值"))
+    fireEvent.click(screen.getByLabelText("令牌：置为空值"))
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    expect(onSubmit.mock.calls[0][0]).toEqual({ set: [{ path: "/profile", value: {} }, { path: "/token", value: null }], remove: [] })
+  })
+
   it("保留转义、空字段名和数字对象键，并能提交未勾选的必填布尔值", () => {
     const { onSubmit } = renderForm(state({ schema: { type: "object", properties: {
       "a/b~c": { type: "object", properties: { "0": { type: "string", title: "编号" } } },
@@ -102,9 +188,9 @@ describe("SessionPluginConfigForm", () => {
     ])
   })
 
-  it("递归声明和分支独有字段明确报错，不静默丢字段", () => {
+  it("拒绝递归声明，允许分支独有字段", () => {
     expect(formSupport({ type: "object", properties: { nested: { $ref: "#/$defs/node" } }, $defs: { node: { type: "object", properties: { child: { $ref: "#/$defs/node" } } } } })).toMatch(/递归/)
-    expect(formSupport({ ...SCHEMA, oneOf: [{ properties: { mode: { const: "token" }, hidden: { type: "string" } } }] })).toMatch(/公共 properties/)
+    expect(formSupport({ ...SCHEMA, oneOf: [{ properties: { mode: { const: "token" }, hidden: { type: "string" } } }] })).toBeNull()
   })
 
   it("含秘密字段的列表追加只提交新叶子，保留旧秘密", () => {
@@ -118,7 +204,7 @@ describe("SessionPluginConfigForm", () => {
   it("按声明渲染字段，写入的 set 保留类型与路径", () => {
     const { onSubmit } = renderForm(state())
 
-    fireEvent.click(screen.getByRole("radio", { name: "token" }))
+    fireEvent.change(screen.getByRole("combobox", { name: "配置方式" }), { target: { value: "1" } })
     fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "alice" } })
     fireEvent.change(screen.getByLabelText("重试次数"), { target: { value: "7" } })
     fireEvent.click(screen.getByLabelText(/记住登录状态/))
@@ -160,19 +246,20 @@ describe("SessionPluginConfigForm", () => {
     renderForm(state())
     expect(screen.getByLabelText("密码").getAttribute("aria-required")).toBe("true")
     expect(screen.getByLabelText("访问令牌").getAttribute("aria-required")).toBe("false")
-    fireEvent.click(screen.getByRole("radio", { name: "token" }))
+    fireEvent.change(screen.getByRole("combobox", { name: "配置方式" }), { target: { value: "1" } })
     expect(screen.getByLabelText("密码").getAttribute("aria-required")).toBe("false")
     expect(screen.getByLabelText("访问令牌").getAttribute("aria-required")).toBe("true")
   })
 
-  it("列表按项编辑，没有密钥的列表整体替换", () => {
+  it("列表追加只提交新增项，保留已有值", () => {
     const { onSubmit } = renderForm(state({ values: { scopes: ["read"] } }))
     fireEvent.click(screen.getByRole("button", { name: "添加一项" }))
+    fireEvent.change(screen.getAllByRole("combobox").at(-1)!, { target: { value: "1" } })
     fireEvent.click(screen.getByRole("button", { name: "保存" }))
     const scopes = onSubmit.mock.calls[0][0].set.find(
-      (item: { path: string }) => item.path === "/scopes",
+      (item: { path: string }) => item.path === "/scopes/1",
     )
-    expect(scopes.value).toEqual(["read", "read"])
+    expect(scopes.value).toBe("write")
   })
 
   it("服务端逐项错误落到对应字段", () => {
@@ -242,8 +329,8 @@ describe("SessionPluginConfigDialog", () => {
     render(
       <SessionPluginConfigDialog client={client} sessionId="s1" plugin={plugin} onSaved={onSaved} onClose={vi.fn()} />,
     )
-    await screen.findByRole("group", { name: "登录方式" })
-    fireEvent.click(screen.getByRole("radio", { name: "token" }))
+    await screen.findByRole("combobox", { name: "配置方式" })
+    fireEvent.change(screen.getByRole("combobox", { name: "配置方式" }), { target: { value: "1" } })
     fireEvent.change(screen.getByLabelText("访问令牌"), { target: { value: "t-1" } })
     fireEvent.click(screen.getByRole("button", { name: "保存" }))
 
@@ -251,6 +338,19 @@ describe("SessionPluginConfigDialog", () => {
     const body = updateSessionPluginConfig.mock.calls[0][2]
     expect(body.expected_revision).toBeNull()
     expect(body.set).toContainEqual({ path: "/account/token", value: "t-1" })
+  })
+
+  it("保存相同秘密且 revision 不变时也清空编辑态秘密", async () => {
+    const saved = state({ state: "configured", revision: "sha256:1", values: { mode: "token" }, write_only: ["/account/token"] })
+    const updateSessionPluginConfig = vi.fn().mockResolvedValue({ config: saved })
+    const client = clientWith({ getSessionPluginConfig: vi.fn().mockResolvedValue({ config: saved }), updateSessionPluginConfig })
+    render(<SessionPluginConfigDialog client={client} sessionId="s1" plugin={plugin} onClose={vi.fn()} />)
+    const input = await screen.findByLabelText("访问令牌")
+    fireEvent.change(input, { target: { value: "same-secret" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect((screen.getByLabelText("访问令牌") as HTMLInputElement).value).toBe(""))
+    expect(updateSessionPluginConfig).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText("访问令牌").getAttribute("placeholder")).toContain("已填写")
   })
 
   it("校验失败时按字段展示服务端理由，且不关闭对话框", async () => {
@@ -272,7 +372,7 @@ describe("SessionPluginConfigDialog", () => {
     render(
       <SessionPluginConfigDialog client={client} sessionId="s1" plugin={plugin} onSaved={onSaved} onClose={vi.fn()} />,
     )
-    await screen.findByRole("group", { name: "登录方式" })
+    await screen.findByRole("combobox", { name: "配置方式" })
     fireEvent.click(screen.getByRole("button", { name: "保存" }))
 
     await screen.findByText("配置未通过校验")
@@ -297,7 +397,7 @@ describe("SessionPluginConfigDialog", () => {
     render(
       <SessionPluginConfigDialog client={client} sessionId="s1" plugin={plugin} onClose={vi.fn()} />,
     )
-    await screen.findByRole("group", { name: "登录方式" })
+    await screen.findByRole("combobox", { name: "配置方式" })
     fireEvent.click(screen.getByRole("button", { name: "保存" }))
 
     await screen.findByText("配置已被其他修改更新")
@@ -313,7 +413,7 @@ describe("SessionPluginConfigDialog", () => {
 
     render(<SessionPluginConfigDialog client={client} sessionId="s1" plugin={plugin} onClose={vi.fn()} />)
     fireEvent.click(await screen.findByRole("button", { name: "重试" }))
-    await screen.findByRole("group", { name: "登录方式" })
+    await screen.findByRole("combobox", { name: "配置方式" })
   })
 })
 
@@ -370,7 +470,7 @@ describe("SessionPluginSelector 与配置", () => {
     render(<SessionPluginSelector client={client} sessionId="s1" />)
     fireEvent.click(screen.getByRole("button", { name: "会话插件" }))
     fireEvent.click(await screen.findByRole("button", { name: "填写配置" }))
-    await screen.findByRole("group", { name: "登录方式" })
+    await screen.findByRole("combobox", { name: "配置方式" })
     fireEvent.click(screen.getByRole("button", { name: "取消" }))
 
     expect(await screen.findByRole("button", { name: "填写配置" })).toBeTruthy()

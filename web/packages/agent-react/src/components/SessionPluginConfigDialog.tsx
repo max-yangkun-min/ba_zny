@@ -52,7 +52,15 @@ export function SessionPluginConfigDialog({
   plugin,
   ...props
 }: SessionPluginConfigDialogProps) {
-  return <ConfigDialogState key={`${sessionId}:${plugin.name}`} client={client} sessionId={sessionId} plugin={plugin} {...props} />
+  return (
+    <ConfigDialogState
+      key={`${sessionId}:${plugin.name}`}
+      client={client}
+      sessionId={sessionId}
+      plugin={plugin}
+      {...props}
+    />
+  )
 }
 
 function ConfigDialogState({
@@ -68,8 +76,17 @@ function ConfigDialogState({
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<SessionPluginConfigError[]>([])
+  const [formVersion, setFormVersion] = useState(0)
   const alive = useRef(true)
   const generation = useRef(0)
+  const dialog = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const element = dialog.current
+    if (!element || element.open) return
+    if (typeof element.showModal === "function") element.showModal()
+    else element.setAttribute("open", "")
+  }, [])
 
   const load = async () => {
     const current = ++generation.current
@@ -79,6 +96,7 @@ function ConfigDialogState({
       const { config: state } = await client.sessions.getSessionPluginConfig(sessionId, plugin.name)
       if (!alive.current || generation.current !== current) return
       setConfig(state)
+      setFormVersion((value) => value + 1)
     } catch (error) {
       if (!alive.current || generation.current !== current) return
       const detail = await readFailure(error)
@@ -102,14 +120,6 @@ function ConfigDialogState({
     }
   }, [client, sessionId, plugin.name])
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose()
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [onClose])
-
   const save = async (draft: SessionPluginConfigDraft) => {
     if (!config) return
     const current = generation.current
@@ -117,13 +127,18 @@ function ConfigDialogState({
     setFailure(null)
     setFieldErrors([])
     try {
-      const { config: state } = await client.sessions.updateSessionPluginConfig(sessionId, plugin.name, {
-        expected_revision: config.revision,
-        set: draft.set,
-        remove: draft.remove,
-      })
+      const { config: state } = await client.sessions.updateSessionPluginConfig(
+        sessionId,
+        plugin.name,
+        {
+          expected_revision: config.revision,
+          set: draft.set,
+          remove: draft.remove,
+        },
+      )
       if (!alive.current || generation.current !== current) return
       setConfig(state)
+      setFormVersion((value) => value + 1)
       onSaved?.(state)
     } catch (error) {
       if (!alive.current || generation.current !== current) return
@@ -138,37 +153,60 @@ function ConfigDialogState({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      {/* 原生 dialog 满足语义要求；用非模态的 open + 静态定位，让它像普通块一样
-          参与外层 flex 居中，外观与遮罩都由这一层控制，不依赖 UA 的模态层。 */}
+    <>
+      <style>{".blade-plugin-dialog::backdrop { background: rgb(0 0 0 / 40%); }"}</style>
       <dialog
-        open
+        ref={dialog}
         aria-modal="true"
         aria-label={`${sessionPluginLabel(plugin)} 配置`}
-        style={{ position: "static" }}
-        className="max-h-[80vh] w-full max-w-md overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-4 text-[hsl(var(--popover-foreground))] shadow-lg"
+        onCancel={(event) => {
+          event.preventDefault()
+          onClose()
+        }}
+        style={{
+          position: "fixed",
+          inset: 0,
+          margin: "auto",
+          boxSizing: "border-box",
+          width: "min(448px, calc(100% - 32px))",
+        }}
+        className="blade-plugin-dialog max-h-[80vh] overflow-y-auto rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-4 text-[hsl(var(--popover-foreground))] shadow-lg"
       >
         <div className="mb-3 flex items-center gap-2">
           <SessionPluginIcon client={client} sessionId={sessionId} plugin={plugin} />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium" title={sessionPluginLabel(plugin)}>
+          <span
+            className="min-w-0 flex-1 truncate text-sm font-medium"
+            title={sessionPluginLabel(plugin)}
+          >
             {sessionPluginLabel(plugin)}
           </span>
-          <button type="button" aria-label="关闭" className="shrink-0 text-xs underline" onClick={onClose}>
+          <button
+            type="button"
+            aria-label="关闭"
+            className="shrink-0 text-xs underline"
+            onClick={onClose}
+          >
             关闭
           </button>
         </div>
-        {loading ? <p className="text-xs text-[hsl(var(--muted-foreground))]">正在读取配置…</p> : null}
+        {loading ? (
+          <p className="text-xs text-[hsl(var(--muted-foreground))]">正在读取配置…</p>
+        ) : null}
         {loadFailure ? (
           <div className="space-y-2 text-xs">
             <p>{loadFailure}</p>
-            <button type="button" className="rounded-full border border-[hsl(var(--border))] px-2.5 py-1" onClick={() => void load()}>
+            <button
+              type="button"
+              className="rounded-full border border-[hsl(var(--border))] px-2.5 py-1"
+              onClick={() => void load()}
+            >
               重试
             </button>
           </div>
         ) : null}
         {config && !loading ? (
           <SessionPluginConfigForm
-            key={config.revision ?? "unconfigured"}
+            key={formVersion}
             config={config}
             submitting={saving}
             errors={fieldErrors}
@@ -178,6 +216,6 @@ function ConfigDialogState({
           />
         ) : null}
       </dialog>
-    </div>
+    </>
   )
 }

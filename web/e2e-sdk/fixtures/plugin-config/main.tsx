@@ -4,7 +4,7 @@ import { StrictMode, useState } from "react"
 import { createRoot } from "react-dom/client"
 
 const params = new URLSearchParams(location.search)
-const token = params.get("token") ?? ""
+const token = new URLSearchParams(location.hash.slice(1)).get("token") ?? ""
 const sessionId = params.get("session") ?? ""
 const client = new BladeClient({ baseUrl: location.origin, token })
 

@@ -3,27 +3,37 @@ import type {
   SessionPluginConfigSet,
   SessionPluginConfigState,
 } from "@blade-hq/agent-client"
-import { useMemo, useState } from "react"
+import { Validator as JsonSchemaValidator, type Schema } from "@cfworker/json-schema"
+// The root barrel also loads RJSF's AJV-based test registry; use the exported runtime entries.
+import Form from "@rjsf/core/lib/components/Form.js"
+import getDefaultRegistry from "@rjsf/core/lib/getDefaultRegistry.js"
+import type {
+  ArrayFieldItemTemplateProps,
+  FieldProps,
+  FieldTemplateProps,
+  RJSFSchema,
+  ValidatorType,
+} from "@rjsf/utils"
 import {
-  type JsonSchema,
-  containsSecret,
-  discriminatorOf,
-  formSupport,
-  hintOf,
-  labelOf,
-  nodeTypes,
-  optionsOf,
-  pointerOf,
-  pointerParts,
-  requiredPointers,
-  resolveNode,
-} from "./plugin-config-schema"
+  createSchemaUtils,
+  ROOT_SCHEMA_PREFIX,
+  TranslatableString,
+  withIdRefPrefix,
+} from "@rjsf/utils"
+import { Plus, Trash2 } from "lucide-react"
+import { isValidElement, useMemo, useState } from "react"
+import {
+  type ConfigValues,
+  configDraftOperations,
+  createConfigDraft,
+  originalConfigPath,
+} from "./plugin-config-draft"
+import { formSupport, pointerOf } from "./plugin-config-schema"
 
 export interface SessionPluginConfigDraft {
   set: SessionPluginConfigSet[]
   remove: string[]
 }
-
 export interface SessionPluginConfigFormProps {
   config: SessionPluginConfigState
   submitting: boolean
@@ -33,94 +43,254 @@ export interface SessionPluginConfigFormProps {
   onCancel: () => void
 }
 
-type Values = Record<string, unknown>
-
-const INPUT_CLASS =
-  "box-border min-w-0 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-xs"
-
-function splitPointer(pointer: string): string[] {
-  return pointerParts(pointer)
+interface ConfigFormContext {
+  initial: ConfigValues
+  values: ConfigValues
+  changeRoot: (values: ConfigValues) => void
+  retained: Map<string, string>
+  removed: Set<string>
+  errors: SessionPluginConfigError[]
 }
-
-function assignAt(target: Values, pointer: string, value: unknown, root: JsonSchema) {
-  const parts = splitPointer(pointer)
-  let current: unknown = target
-  let node = root
-  for (const part of parts.slice(0, -1)) {
-    if (!current || typeof current !== "object") return
-    const resolved = resolveNode(root, node) ?? {}
-    node = (Array.isArray(current) ? resolved.items : (resolved.properties as Values | undefined)?.[part]) as JsonSchema ?? {}
-    const container = current as Values
-    if (!Object.hasOwn(container, part) || container[part] === null || typeof container[part] !== "object") {
-      const child = resolveNode(root, node) ?? {}
-      Object.defineProperty(container, part, { value: nodeTypes(child).includes("array") ? [] : {}, enumerable: true, configurable: true, writable: true })
+const defaults = getDefaultRegistry<unknown, RJSFSchema, ConfigFormContext>()
+// RJSF needs validation to select branches. Interpret schemas so extension CSP never needs eval.
+// Form submission deliberately uses server validation: required secrets are redacted in formData.
+const validator: ValidatorType<unknown, RJSFSchema, ConfigFormContext> = {
+  isValid(schema, data, rootSchema) {
+    try {
+      const candidate = new JsonSchemaValidator(withIdRefPrefix(schema) as Schema, "2020-12")
+      candidate.addSchema(structuredClone(rootSchema) as Schema, ROOT_SCHEMA_PREFIX)
+      // RJSF represents blank optional fields as undefined; JSON omits those properties.
+      return candidate.validate(data === undefined ? undefined : JSON.parse(JSON.stringify(data))).valid
+    } catch {
+      return false
     }
-    current = container[part]
-  }
-  const last = parts[parts.length - 1]
-  if (Array.isArray(current)) {
-    current[Number(last)] = value
-  } else if (current && typeof current === "object") {
-    Object.defineProperty(current, last, { value, enumerable: true, configurable: true, writable: true })
-  }
+  },
+  validateFormData() {
+    throw new Error("插件配置必须由服务端校验")
+  },
+  rawValidation() {
+    throw new Error("插件配置必须由服务端校验")
+  },
 }
 
-function emptyValueFor(root: JsonSchema, node: JsonSchema): unknown {
-  const resolved = resolveNode(root, node) ?? {}
-  if (resolved.default !== undefined) return structuredClone(resolved.default)
-  const enumOptions = optionsOf(resolved)
-  if (enumOptions?.length) return enumOptions[0].value
-  const types = nodeTypes(resolved)
-  if (types.includes("boolean")) return false
-  if (types.length === 1 && types[0] === "null") return null
-  if (types.includes("integer") || types.includes("number")) return 0
-  if (types.includes("array")) return []
-  if (types.includes("object")) {
-    const result: Values = {}
-    for (const [name, child] of Object.entries((resolved.properties ?? {}) as Record<string, JsonSchema>)) {
-      result[name] = emptyValueFor(root, child)
-    }
-    return result
+// Move shared object fields into each alternative to avoid duplicate controls and IDs in RJSF.
+function presentationSchema(schema: RJSFSchema): RJSFSchema {
+  const { default: _default, ...withoutDefault } = schema
+  let result = withoutDefault
+  if (result.properties)
+    result.properties = Object.fromEntries(
+      Object.entries(result.properties).map(([key, child]) => [
+        key,
+        typeof child === "boolean" ? child : presentationSchema(child),
+      ]),
+    )
+  if (result.items && !Array.isArray(result.items) && typeof result.items !== "boolean")
+    result.items = presentationSchema(result.items)
+  if (result.allOf) {
+    result.allOf = result.allOf.map((branch) =>
+      typeof branch === "boolean" ? branch : presentationSchema(branch),
+    )
+    result = createSchemaUtils(validator, result).retrieveSchema(result)
   }
-  return ""
-}
-
-/** Emit every rendered leaf, so fields the form does not render keep their value. */
-function collectLeaves(
-  root: JsonSchema,
-  node: JsonSchema,
-  value: unknown,
-  parts: string[],
-  out: SessionPluginConfigSet[],
-) {
-  const resolved = resolveNode(root, node) ?? {}
-  if (resolved.writeOnly === true) {
-    // 秘密只在用户重新输入时提交，这里永不回传。
-    return
-  }
-  if (Array.isArray(value)) {
-    const itemSchema = (resolved.items ?? null) as JsonSchema | null
-    if (itemSchema && containsSecret(root, itemSchema)) {
-      value.forEach((item, index) =>
-        collectLeaves(root, itemSchema, item, [...parts, String(index)], out),
+  for (const keyword of ["oneOf", "anyOf"] as const) {
+    const branches = result[keyword]
+    if (!branches) continue
+    result[keyword] = branches.map((branch) =>
+      typeof branch === "boolean" ? branch : presentationSchema(branch),
+    )
+    if (result.properties) {
+      const common = { type: "object" as const, properties: result.properties }
+      const utils = createSchemaUtils(validator, result)
+      result[keyword] = result[keyword]!.map((branch) =>
+        typeof branch === "boolean"
+          ? branch
+          : utils.retrieveSchema({ title: branch.title, allOf: [common, branch] }),
       )
-      return
+      const { properties: _properties, ...withoutProperties } = result
+      result = withoutProperties
     }
-    out.push({ path: pointerOf(parts), value })
-    return
   }
-  if (value !== null && typeof value === "object") {
-    const properties = (resolved.properties ?? {}) as Record<string, JsonSchema>
-    for (const [name, child] of Object.entries(properties)) {
-      collectLeaves(root, child, (value as Values)[name], [...parts, name], out)
-    }
-    return
+  return result
+}
+
+function ConfigSchemaField(inputProps: FieldProps<unknown, RJSFSchema, ConfigFormContext>) {
+  const path =
+    inputProps.name === "" && inputProps.onKeyRename
+      ? [...inputProps.fieldPathId.path, ""]
+      : inputProps.fieldPathId.path
+  const props = {
+    ...inputProps,
+    fieldPathId: {
+      ...inputProps.fieldPathId,
+      path,
+      $id: `plugin-config-${path.map((part) => `${String(part).length}:${part}`).join("-")}`,
+    },
+    onChange: ((value, changedPath, ...rest) => {
+      if (changedPath.length === 1 && changedPath[0] === "")
+        inputProps.registry.formContext.changeRoot({
+          ...inputProps.registry.formContext.values,
+          "": value,
+        })
+      else inputProps.onChange(value, changedPath, ...rest)
+    }) as typeof inputProps.onChange,
   }
-  if (value === undefined) {
-    if (nodeTypes(resolved).includes("boolean")) out.push({ path: pointerOf(parts), value: false })
-    return
+  const { schema, registry, fieldPathId, formData, onChange, disabled, readonly } = props
+  const context = registry.formContext
+  const pointer = pointerOf(originalConfigPath(fieldPathId.path, context.removed))
+  const originalMarker = [...context.retained].find(([, path]) => path === pointer)?.[0]
+  if (schema.const !== undefined && schema.writeOnly !== true)
+    return (
+      <>
+        {context.errors
+          .filter((error) => error.path === pointer)
+          .map((error) => (
+            <p role="alert" key={error.message}>
+              {error.message}
+            </p>
+          ))}
+      </>
+    )
+  if (schema.writeOnly === true) {
+    const kept = typeof formData === "string" && context.retained.has(formData)
+    return (
+      <div className="rjsf-field">
+        {Array.isArray(schema.type) && schema.type.includes("null") ? (
+          <label>
+            <input
+              type="checkbox"
+              checked={formData === null}
+              disabled={disabled || readonly}
+              onChange={(event) =>
+                onChange(event.target.checked ? null : undefined, fieldPathId.path)
+              }
+            />
+            {schema.title ?? props.name}：置为空值
+          </label>
+        ) : null}
+        <label htmlFor={fieldPathId.$id} data-required={props.required}>
+          {schema.title ?? props.name}
+        </label>
+        <input
+          id={fieldPathId.$id}
+          type="password"
+          autoComplete="new-password"
+          aria-required={props.required ?? false}
+          disabled={disabled || readonly || formData === null}
+          value={kept ? "" : String(formData ?? "")}
+          placeholder={kept ? "已填写，留空保持不变" : "尚未填写"}
+          onChange={(event) => onChange(event.target.value || originalMarker, fieldPathId.path)}
+        />
+        {kept ? <p>已保存，留空保持不变</p> : null}
+        {formData !== undefined ? (
+          <button
+            type="button"
+            disabled={disabled || readonly}
+            onClick={() => onChange(undefined, fieldPathId.path)}
+          >
+            清除已保存的值
+          </button>
+        ) : null}
+        {schema.description ? <p>{schema.description}</p> : null}
+        {context.errors
+          .filter((error) => error.path === pointer)
+          .map((error) => (
+            <p role="alert" key={error.message}>
+              {error.message}
+            </p>
+          ))}
+      </div>
+    )
   }
-  out.push({ path: pointerOf(parts), value })
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type]
+  if (types.includes("null")) {
+    const nonNull = types.filter((type) => type !== "null")
+    const inner = { ...schema, type: nonNull[0] } as RJSFSchema
+    return (
+      <div className="rjsf-field">
+        <label>
+          <input
+            type="checkbox"
+            checked={formData === null}
+            disabled={disabled || readonly}
+            onChange={(event) =>
+              onChange(
+                event.target.checked
+                  ? null
+                  : nonNull[0] === "object"
+                    ? {}
+                    : nonNull[0] === "array"
+                      ? []
+                      : undefined,
+                fieldPathId.path,
+              )
+            }
+          />
+          {schema.title ?? props.name}：置为空值
+        </label>
+        {nonNull.length && formData !== null ? (
+          <defaults.fields.SchemaField {...props} schema={inner} />
+        ) : null}
+      </div>
+    )
+  }
+  return <defaults.fields.SchemaField {...props} />
+}
+
+function ConfigFieldTemplate(props: FieldTemplateProps<unknown, RJSFSchema, ConfigFormContext>) {
+  const pointer = pointerOf(
+    originalConfigPath(props.fieldPathId.path, props.registry.formContext.removed),
+  )
+  return (
+    <div className={props.classNames} hidden={props.hidden}>
+      {props.displayLabel ? (
+        <label htmlFor={props.id} data-required={props.required}>
+          {props.label}
+        </label>
+      ) : null}
+      {props.displayLabel ? props.description : null}
+      {props.children}
+      {props.help}
+      {props.registry.formContext.errors
+        .filter((error) => error.path === pointer)
+        .map((error) => (
+          <p role="alert" key={error.message}>
+            {error.message}
+          </p>
+        ))}
+    </div>
+  )
+}
+
+function ConfigArrayItem(
+  props: ArrayFieldItemTemplateProps<unknown, RJSFSchema, ConfigFormContext>,
+) {
+  const { buttonsProps: buttons, registry } = props
+  return (
+    <div className="rjsf-array-item">
+      {props.children}
+      {buttons.hasRemove ? (
+        <button
+          type="button"
+          title="删除"
+          aria-label="删除"
+          disabled={buttons.disabled || buttons.readonly}
+          onClick={(event) => {
+            const path = originalConfigPath(buttons.fieldPathId.path, registry.formContext.removed)
+            let previous: unknown = registry.formContext.initial
+            for (const part of path)
+              previous =
+                previous && typeof previous === "object"
+                  ? (previous as ConfigValues)[part]
+                  : undefined
+            if (previous !== undefined) registry.formContext.removed.add(pointerOf(path))
+            buttons.onRemoveItem(event)
+          }}
+        >
+          <Trash2 size={14} />
+        </button>
+      ) : null}
+    </div>
+  )
 }
 
 export function SessionPluginConfigForm({
@@ -131,391 +301,139 @@ export function SessionPluginConfigForm({
   onSubmit,
   onCancel,
 }: SessionPluginConfigFormProps) {
-  const schema = config.schema
-  const [values, setValues] = useState<Values>(() => {
-    const draft = structuredClone(config.values) as Values
-    // 分支选择器需要一开始就有值：否则界面显示不出当前分支，必填提示与
-    // 保存内容也会自相矛盾。默认值只是呈现，用户不点保存就仍然是未配置。
-    const switcher = config.schema ? discriminatorOf(config.schema, config.schema) : null
-    if (switcher && draft[switcher.key] === undefined) {
-      const declared = (resolveNode(config.schema as JsonSchema, config.schema as JsonSchema)?.properties ??
-        {}) as Record<string, JsonSchema>
-      const fallback = (declared[switcher.key] as JsonSchema | undefined)?.default
-      if (fallback !== undefined) draft[switcher.key] = fallback
+  const [initial] = useState(() => createConfigDraft(config))
+  const [values, setValues] = useState(initial.values)
+  const [removed] = useState(() => new Set<string>())
+  const [draftFailure, setDraftFailure] = useState<string | null>(null)
+  const support = useMemo(() => formSupport(config.schema), [config.schema])
+  const schema = useMemo(() => {
+    try {
+      return config.schema ? presentationSchema(config.schema as RJSFSchema) : null
+    } catch {
+      return null
     }
-    return draft
-  })
-  const [secrets, setSecrets] = useState<Record<string, string>>({})
-  const [cleared, setCleared] = useState<string[]>([])
-
-  const filled = useMemo(() => new Set(config.write_only), [config.write_only])
-  const required = useMemo(
-    () => (schema ? requiredPointers(schema, values) : new Set<string>()),
-    [schema, values],
-  )
-  const errorAt = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const item of errors) map.set(item.path, item.message)
-    return map
-  }, [errors])
-
-  const support = useMemo(() => formSupport(schema), [schema])
-  if (!schema || support) {
+  }, [config.schema])
+  const context = {
+    retained: initial.retained,
+    removed,
+    errors,
+    initial: initial.values,
+    values,
+    changeRoot: setValues,
+  }
+  if (!schema || support)
     return (
       <div className="space-y-3 text-xs">
-        <p className="text-[hsl(var(--muted-foreground))]">{support}</p>
-        <div className="flex justify-end">
-          <button type="button" className="rounded-full border border-[hsl(var(--border))] px-2.5 py-1" onClick={onCancel}>
-            关闭
+        <p>{support ?? "配置声明的组合无法呈现，请联系插件提供方"}</p>
+        <button type="button" onClick={onCancel}>
+          关闭
+        </button>
+      </div>
+    )
+  return (
+    <div className="blade-plugin-config text-xs">
+      <style>{`
+      .blade-plugin-config .rjsf-field, .blade-plugin-config fieldset { min-width:0; margin:0 0 10px; padding:0; border:0 }
+      .blade-plugin-config label, .blade-plugin-config legend { display:block; font-size:12px; font-weight:500; overflow-wrap:anywhere; margin-bottom:4px }
+      .blade-plugin-config label[data-required=true]::after { content:' *'; color:hsl(var(--destructive)) }
+      .blade-plugin-config input:not([type=checkbox]):not([type=radio]), .blade-plugin-config select { box-sizing:border-box; width:100%; min-width:0; padding:6px 8px; border:1px solid hsl(var(--border)); border-radius:6px; background:hsl(var(--background)); color:inherit }
+      .blade-plugin-config input[type=checkbox] { margin-right:6px }
+      .blade-plugin-config p { overflow-wrap:anywhere; margin:4px 0; color:hsl(var(--muted-foreground)) }
+      .blade-plugin-config [role=alert] { color:hsl(var(--destructive)) }
+      .blade-plugin-config .rjsf-array-item { border-left:2px solid hsl(var(--border)); padding-left:10px; margin-bottom:10px }
+      .blade-plugin-config button { padding:5px 8px; border:1px solid hsl(var(--border)); border-radius:6px }
+      .blade-plugin-config button:disabled { opacity:.5 }
+      .blade-plugin-config .control-label { display:block }
+    `}</style>
+      {failure || draftFailure ? <p role="alert">{failure ?? draftFailure}</p> : null}
+      <Form<unknown, RJSFSchema, ConfigFormContext>
+        schema={schema!}
+        validator={validator}
+        formData={values}
+        formContext={context}
+        fields={{ SchemaField: ConfigSchemaField }}
+        templates={{
+          FieldTemplate: ConfigFieldTemplate,
+          ArrayFieldItemTemplate: ConfigArrayItem,
+          MultiSchemaFieldTemplate: (props) => (
+            <div className="rjsf-field">
+              <label
+                htmlFor={
+                  isValidElement<{ id?: string }>(props.selector)
+                    ? props.selector.props.id
+                    : undefined
+                }
+              >
+                配置方式
+              </label>
+              {props.selector}
+              {props.optionSchemaField}
+            </div>
+          ),
+          ButtonTemplates: {
+            ...defaults.templates.ButtonTemplates,
+            AddButton: (props) => (
+              <button
+                type="button"
+                title="添加一项"
+                aria-label="添加一项"
+                disabled={props.disabled}
+                onClick={props.onClick}
+              >
+                <Plus size={14} />
+              </button>
+            ),
+          },
+        }}
+        uiSchema={{
+          "ui:globalOptions": { orderable: false, copyable: false, addable: true },
+          "ui:submitButtonOptions": { norender: true },
+        }}
+        experimental_defaultFormStateBehavior={{
+          emptyObjectFields: "populateAllDefaults",
+          arrayMinItems: { populate: "never" },
+          constAsDefaults: "always",
+          allOf: "populateDefaults",
+        }}
+        disabled={submitting}
+        noHtml5Validate
+        noValidate
+        showErrorList={false}
+        translateString={(key, params = []) => {
+          if (
+            key === TranslatableString.OptionPrefix ||
+            key === TranslatableString.TitleOptionPrefix
+          )
+            return `方式 ${params.at(-1)}`
+          if (key === TranslatableString.ArrayItemTitle) return "项目"
+          if (key === TranslatableString.EmptyArray) return "暂无项目"
+          return defaults.translateString(key, params)
+        }}
+        onChange={(event) => setValues((event.formData ?? {}) as ConfigValues)}
+        onSubmit={(event) => {
+          try {
+            onSubmit(
+              configDraftOperations(
+                initial.values,
+                (event.formData ?? {}) as ConfigValues,
+                initial.retained,
+                removed,
+              ),
+            )
+          } catch (error) {
+            setDraftFailure((error as Error).message)
+          }
+        }}
+      >
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onCancel}>
+            取消
+          </button>
+          <button type="submit" disabled={submitting}>
+            {submitting ? "保存中…" : "保存"}
           </button>
         </div>
-      </div>
-    )
-  }
-
-  const change = (pointer: string, value: unknown) => {
-    setValues((current) => {
-      const next = structuredClone(current)
-      assignAt(next, pointer, value, schema)
-      return next
-    })
-    setCleared((current) => current.filter((item) => item !== pointer))
-  }
-
-  const submit = () => {
-    const set: SessionPluginConfigSet[] = []
-    collectLeaves(schema, schema, values, [], set)
-    for (const [path, value] of Object.entries(secrets)) {
-      if (value.length) set.push({ path, value })
-    }
-    onSubmit({ set, remove: cleared })
-  }
-
-  const branch = discriminatorOf(schema, schema)
-  const properties = (resolveNode(schema, schema)?.properties ?? {}) as Record<string, JsonSchema>
-
-  return (
-    <div className="space-y-3 text-xs">
-      {failure ? (
-        <p className="rounded-md border border-[hsl(var(--destructive))] px-2 py-1 text-[hsl(var(--destructive))]">
-          {failure}
-        </p>
-      ) : null}
-      {branch ? (
-        <fieldset className="space-y-1">
-          <legend className="font-medium">{branch.label}</legend>
-          <div className="flex flex-wrap gap-3">
-            {branch.options.map((option) => (
-              <label key={option.value} className="flex items-center gap-1">
-                <input
-                  type="radio"
-                  name={pointerOf([branch.key])}
-                  checked={String(values[branch.key] ?? "") === option.value}
-                  onChange={() => change(pointerOf([branch.key]), option.value)}
-                />
-                <span>{option.label}</span>
-              </label>
-            ))}
-          </div>
-          {errorAt.get(pointerOf([branch.key])) ? (
-            <p className="text-[hsl(var(--destructive))]">{errorAt.get(pointerOf([branch.key]))}</p>
-          ) : null}
-        </fieldset>
-      ) : null}
-      {Object.entries(properties)
-        .filter(([name]) => name !== branch?.key)
-        .map(([name, child]) => (
-          <Field
-            key={name}
-            root={schema}
-            node={child}
-            pointer={pointerOf([name])}
-            name={name}
-            value={values[name]}
-            requiredPointers={required}
-            filled={filled}
-            secrets={secrets}
-            cleared={cleared}
-            errorAt={errorAt}
-            onChange={change}
-            onSecret={(path, value) => {
-              setCleared((current) => current.filter((item) => item !== path))
-              setSecrets((current) => ({ ...current, [path]: value }))
-            }}
-            onClear={(path) => {
-              setSecrets((current) => {
-                const next = { ...current }
-                delete next[path]
-                return next
-              })
-              setCleared((current) => (current.includes(path) ? current : [...current, path]))
-            }}
-          />
-        ))}
-      <div className="flex items-center justify-end gap-2 pt-1">
-        <button type="button" className="rounded-full border border-[hsl(var(--border))] px-2.5 py-1" onClick={onCancel}>
-          取消
-        </button>
-        <button
-          type="button"
-          disabled={submitting}
-          className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--primary))] px-2.5 py-1 text-[hsl(var(--primary-foreground))]"
-          onClick={submit}
-        >
-          {submitting ? "保存中…" : "保存"}
-        </button>
-      </div>
+      </Form>
     </div>
   )
-}
-
-interface FieldProps {
-  root: JsonSchema
-  node: JsonSchema
-  pointer: string
-  name: string
-  value: unknown
-  requiredPointers: Set<string>
-  filled: Set<string>
-  secrets: Record<string, string>
-  cleared: string[]
-  errorAt: Map<string, string>
-  onChange: (pointer: string, value: unknown) => void
-  onSecret: (path: string, value: string) => void
-  onClear: (path: string) => void
-}
-
-function Field(props: FieldProps) {
-  const { root, node, pointer, name, value, errorAt, requiredPointers } = props
-  const resolved = resolveNode(root, node) ?? {}
-  const hint = hintOf(resolved)
-  const error = errorAt.get(pointer)
-  const types = nodeTypes(resolved)
-  const required = requiredPointers.has(pointer)
-  const singleControl =
-    resolved.writeOnly === true ||
-    types.includes("boolean") ||
-    (!types.includes("object") &&
-      !types.includes("array") &&
-      !(types.length === 1 && types[0] === "null"))
-  const labelText = labelOf(resolved, name)
-  const secretState =
-    resolved.writeOnly === true
-      ? props.secrets[pointer]
-        ? "待保存"
-        : props.filled.has(pointer) && !props.cleared.includes(pointer)
-          ? "已保存，留空保持不变"
-          : null
-      : null
-
-  return (
-    <div className="space-y-1">
-      <div className="flex items-baseline gap-1">
-        {singleControl ? (
-          <label htmlFor={pointer} className="font-medium">
-            {labelText}
-          </label>
-        ) : (
-          <span className="font-medium">{labelText}</span>
-        )}
-        {required ? <span className="text-[hsl(var(--destructive))]">* 必填</span> : null}
-      </div>
-      <FieldInput {...props} node={resolved} value={value} types={types} />
-      {hint ? <p className="text-[hsl(var(--muted-foreground))]">{hint}</p> : null}
-      {secretState ? <p className="text-[hsl(var(--muted-foreground))]">{secretState}</p> : null}
-      {error ? <p className="text-[hsl(var(--destructive))]">{error}</p> : null}
-    </div>
-  )
-}
-
-function FieldInput(props: FieldProps & { types: string[] }) {
-  const { root, node, pointer, name, value, requiredPointers, types } = props
-  const required = requiredPointers.has(pointer)
-
-  if (node.writeOnly === true) {
-    return (
-      <div className="space-y-1">
-        <input
-          id={pointer}
-          aria-required={required}
-          type="password"
-          autoComplete="new-password"
-          className={INPUT_CLASS}
-          value={props.secrets[pointer] ?? ""}
-          placeholder={props.filled.has(pointer) && !props.cleared.includes(pointer) ? "已填写，留空保持不变" : "尚未填写"}
-          onChange={(event) => props.onSecret(pointer, event.target.value)}
-        />
-        {props.filled.has(pointer) || props.secrets[pointer] ? (
-          <button
-            type="button"
-            className="mt-1 block text-left underline text-[hsl(var(--muted-foreground))]"
-            onClick={() => props.onClear(pointer)}
-          >
-            清除已保存的值
-          </button>
-        ) : null}
-      </div>
-    )
-  }
-
-  const enumOptions = optionsOf(node)
-  if (enumOptions && !types.includes("object") && !types.includes("array")) {
-    const raw = value === undefined || value === null ? "" : String(value)
-    return (
-      <select
-        id={pointer}
-        aria-required={required}
-        className={INPUT_CLASS}
-        value={raw}
-        onChange={(event) => props.onChange(pointer, optionValue(enumOptions, event.target.value))}
-      >
-        <option value="">{required ? "请选择" : "（未设置）"}</option>
-        {enumOptions.map((option) => (
-          <option key={String(option.value)} value={String(option.value)}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    )
-  }
-
-  if (types.includes("boolean")) {
-    return (
-      <label className="flex items-center gap-2">
-        <input
-          id={pointer}
-          aria-required={required}
-          type="checkbox"
-          checked={value === true}
-          onChange={(event) => props.onChange(pointer, event.target.checked)}
-        />
-        <span className="text-[hsl(var(--muted-foreground))]">{value === true ? "已开启" : "已关闭"}</span>
-      </label>
-    )
-  }
-
-  if (types.includes("array")) {
-    const items = (node.items ?? {}) as JsonSchema
-    const itemHasSecret = containsSecret(root, items)
-    const list = Array.isArray(value) ? value : []
-    return (
-      <div className="space-y-2">
-        {list.map((item, index) => (
-          <div key={index} className="space-y-1 rounded-md border border-[hsl(var(--border))] p-2">
-            <Field
-              {...props}
-              node={items}
-              pointer={pointerOf([...splitPointer(pointer), String(index)])}
-              name={`${labelOf(node, name)} ${index + 1}`}
-              value={item}
-            />
-            {!itemHasSecret ? <button
-                type="button"
-                className="underline"
-                onClick={() => props.onChange(pointer, list.filter((_, at) => at !== index))}
-              >
-                删除
-            </button> : null}
-          </div>
-        ))}
-        {itemHasSecret ? <p className="text-[hsl(var(--muted-foreground))]">含秘密字段的列表暂不支持删除单项</p> : null}
-        <button
-          type="button"
-          className="rounded-full border border-[hsl(var(--border))] px-2.5 py-1"
-          onClick={() => {
-            if (itemHasSecret) {
-              // 含密钥的列表按项提交：整体替换会静默丢掉没回显的秘密。
-              props.onChange(pointerOf([...splitPointer(pointer), String(list.length)]), emptyValueFor(root, items))
-              return
-            }
-            props.onChange(pointer, [...list, emptyValueFor(root, items)])
-          }}
-        >
-          添加一项
-        </button>
-      </div>
-    )
-  }
-
-  if (types.includes("object")) {
-    const properties = (node.properties ?? {}) as Record<string, JsonSchema>
-    const nested = discriminatorOf(root, node)
-    return (
-      <div className="space-y-2 rounded-md border border-[hsl(var(--border))] p-2">
-        {nested ? (
-          <div className="flex flex-wrap gap-3">
-            {nested.options.map((option) => (
-              <label key={option.value} className="flex items-center gap-1">
-                <input
-                  type="radio"
-                  name={pointerOf([...splitPointer(pointer), nested.key])}
-                  checked={String((value as Values | undefined)?.[nested.key] ?? "") === option.value}
-                  onChange={() => props.onChange(pointerOf([...splitPointer(pointer), nested.key]), option.value)}
-                />
-                <span>{option.label}</span>
-              </label>
-            ))}
-          </div>
-        ) : null}
-        {Object.entries(properties)
-          .filter(([childName]) => childName !== nested?.key)
-          .map(([childName, child]) => (
-            <Field
-              key={childName}
-              {...props}
-              node={child}
-              pointer={pointerOf([...splitPointer(pointer), childName])}
-              name={childName}
-              value={(value as Values | undefined)?.[childName]}
-            />
-          ))}
-      </div>
-    )
-  }
-
-  if (types.length === 1 && types[0] === "null") {
-    return <label className="flex items-center gap-2"><input type="checkbox" checked={value === null} onChange={(event) => props.onChange(pointer, event.target.checked ? null : undefined)} />置为空值</label>
-  }
-
-  const numeric = types.includes("number") || types.includes("integer")
-  const nullable = types.includes("null")
-  const isNull = value === null
-  return (
-    <div className="space-y-1">
-      <input
-        id={pointer}
-        aria-required={required}
-        type={numeric ? "number" : "text"}
-        className={INPUT_CLASS}
-        value={isNull ? "" : String(value ?? "")}
-        placeholder={placeholderFor(node, nullable)}
-        disabled={isNull}
-        onChange={(event) => {
-          const raw = event.target.value
-          if (!raw && nullable) {
-            props.onChange(pointer, null)
-            return
-          }
-          props.onChange(pointer, numeric ? Number(raw) : raw)
-        }}
-      />
-      {nullable ? (
-        <label className="flex items-center gap-2 text-[hsl(var(--muted-foreground))]">
-          <input type="checkbox" checked={isNull} onChange={(event) => props.onChange(pointer, event.target.checked ? null : "")} />
-          <span>置为空值</span>
-        </label>
-      ) : null}
-    </div>
-  )
-}
-
-function placeholderFor(node: JsonSchema, nullable: boolean): string {
-  if (node.default !== undefined) return `默认 ${String(node.default)}（不会自动保存）`
-  return nullable ? "留空表示空值" : ""
-}
-
-function optionValue(options: { value: unknown }[], raw: string): unknown {
-  if (raw === "") return ""
-  const found = options.find((option) => String(option.value) === raw)
-  return found ? found.value : raw
 }
