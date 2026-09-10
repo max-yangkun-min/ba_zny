@@ -297,6 +297,26 @@ def configure_test_memory_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def isolated_session_message_queue(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """给每个用例一个独立的会话消息队列。
+
+    ``register_handlers`` 会把队列服务接到 socket 层，``chat:stop`` 与运行收尾也
+    都用它；不隔离的话用例会共用仓库工作区的 ``.sessions.db``，既互相干扰又会往
+    仓库里写状态。连接是按需建立的，不用队列的用例不会因此变慢。
+    """
+    import blade_agent.server.deps as deps_module
+    from blade_agent.server.session_message_queue import (
+        SessionMessageQueueService,
+        SessionMessageQueueStore,
+    )
+
+    service = SessionMessageQueueService(
+        SessionMessageQueueStore(tmp_path / "session-message-queue.db")
+    )
+    monkeypatch.setattr(deps_module, "_session_message_queue", service)
+
+
 @pytest.fixture
 def user_db(tmp_path) -> UserDB:
     db_path = tmp_path / "test-oauth.db"

@@ -4,6 +4,7 @@ import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/pro
 import { contextProjectionData } from "../schemas/context"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 import { isRecord } from "../shared/type-guards"
+import { EMPTY_SESSION_QUEUE, shouldApplySnapshot, type SessionQueueSnapshot } from "./queue"
 
 /** 一次 AskUserQuestion 的用户作答（选项选择 + 自定义输入 + 可选补充）。 */
 export interface AskUserAnswerData {
@@ -51,6 +52,8 @@ export interface SessionState {
   activeCompaction: ActiveCompactionState | null
   /** 回放（演示 / 彩排）状态；不是回放会话时为 null。 */
   replay: ReplaySnapshot | null
+  /** 服务端持久化的等待消息队列快照；只在 revision 更新时替换。 */
+  queue: SessionQueueSnapshot
   /** 当前身份对这个会话的权限；"viewer" 表示只读（分享链接打开的）。 */
   viewerRole: "owner" | "viewer" | null
   /** Stable anchor for the next older projected page. */
@@ -90,6 +93,7 @@ export function createInitialSessionState(sessionId: string): SessionState {
     agentLoops: {},
     activeCompaction: null,
     replay: null,
+    queue: EMPTY_SESSION_QUEUE,
     viewerRole: null,
     nextBefore: null,
     loadingOlder: false,
@@ -675,6 +679,15 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
     // awaiting_answer 是投影里的持久权威状态，必须据此恢复问答交互。
     status: isWaitingForInput ? "waiting_for_input" : state.status,
   }
+}
+
+/**
+ * 安装一份服务端权威队列快照。旧 revision、别的会话或结构不合法的快照一律不采纳，
+ * 直接返回原 state——引用不变，订阅者不会收到多余通知。
+ */
+export function withQueue(state: SessionState, snapshot: SessionQueueSnapshot): SessionState {
+  if (!shouldApplySnapshot(state.queue, snapshot)) return state
+  return { ...state, queue: snapshot }
 }
 
 let localTurnCounter = 0

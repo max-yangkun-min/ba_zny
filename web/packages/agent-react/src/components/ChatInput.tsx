@@ -1,6 +1,5 @@
 import { ArrowUp, Loader2, Square } from "lucide-react"
-import type { KeyboardEvent } from "react"
-import { useState } from "react"
+import { useRef, useState, type KeyboardEvent } from "react"
 import { cn } from "../lib/utils"
 
 interface Props {
@@ -8,8 +7,8 @@ interface Props {
   value: string
   onValueChange: (value: string) => void
   onSend: (text: string) => boolean | Promise<boolean>
-  /** Optional direct insertion path used while another response streams. */
-  onAppend?: (text: string) => void
+  /** 运行中提交：把消息交给服务端队列（入队）。 */
+  onAppend?: (text: string) => boolean | undefined | Promise<boolean>
   onStop: () => void
   isStreaming: boolean
   isStopping?: boolean
@@ -58,26 +57,27 @@ export function ChatInput({
   hasAttachments = false,
 }: Props) {
   const trimmed = value.trim()
-  const [sendMode, setSendMode] = useState<"direct" | "queue">("queue")
+  const latestValue = useRef(value)
+  latestValue.current = value
+  const sending = useRef(false)
+  const [isSending, setIsSending] = useState(false)
   void queueKey
-  const canSend = (trimmed.length > 0 || hasAttachments) && (!isStreaming || (!hasAttachments && !isStopping && sendMode === "queue" && !!onAppend))
+  // 运行中只有在有入队通道、没在停止、且没有附件时才允许提交；其余情况只能等本轮结束。
+  const canSend = !isSending && (trimmed.length > 0 || hasAttachments) && (!isStreaming || (!hasAttachments && !isStopping && !!onAppend))
 
   const handleSend = async () => {
-    if (!canSend) return
-    if (isStreaming && sendMode === "queue") {
-      if (onAppend) onAppend(trimmed)
-      onValueChange("")
-      return
+    if (!canSend || sending.current) return
+    sending.current = true
+    setIsSending(true)
+    const submitted = value
+    try {
+      const accepted = isStreaming ? await onAppend?.(trimmed) : await onSend(trimmed)
+      if (accepted === false) return
+      if (latestValue.current === submitted) onValueChange("")
+    } finally {
+      sending.current = false
+      setIsSending(false)
     }
-    if (isStreaming && sendMode === "direct") {
-      if (!onAppend) return
-      onAppend(trimmed)
-      onValueChange("")
-      return
-    }
-    const accepted = await onSend(trimmed)
-    if (!accepted) return
-    onValueChange("")
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -95,13 +95,6 @@ export function ChatInput({
 
   return (
     <div className={cn("blade-chat-input border-t border-[hsl(var(--border))] py-3", className)}>
-      <div className="mx-auto mb-2 flex max-w-[748px] items-center justify-between px-1 text-xs text-[hsl(var(--muted-foreground))]">
-        <fieldset className="flex items-center gap-1 rounded-md border border-[hsl(var(--border))] p-0.5">
-          <legend className="sr-only">发送方式</legend>
-          <button type="button" onClick={() => setSendMode("direct")} aria-pressed={sendMode === "direct"} disabled={isStreaming && !onAppend} className={`rounded px-2 py-1 ${sendMode === "direct" ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]" : ""}`}>直接插入</button>
-          <button type="button" onClick={() => setSendMode("queue")} aria-pressed={sendMode === "queue"} className={`rounded px-2 py-1 ${sendMode === "queue" ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]" : ""}`}>排队执行</button>
-        </fieldset>
-      </div>
       <div className="blade-chat-input-inner mx-auto flex max-w-[748px] items-end gap-2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
         <textarea
           value={value}
@@ -120,7 +113,7 @@ export function ChatInput({
         />
         {isStreaming ? (
           <>
-            {sendMode === "queue" ? <button type="button" onClick={handleSend} disabled={!canSend} aria-label="加入排队" title="加入排队" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-40"><ArrowUp size={15} /></button> : null}
+            <button type="button" onClick={handleSend} disabled={!canSend} aria-label="加入排队" title="加入排队" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-40"><ArrowUp size={15} /></button>
             <button type="button" onClick={onStop} disabled={isStopping} aria-label={isStopping ? "正在停止" : "停止回复"} title={isStopping ? "正在停止" : "停止回复"} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] transition-opacity hover:opacity-90 disabled:opacity-60">{isStopping ? <Loader2 size={14} className="animate-spin" /> : <Square size={12} fill="currentColor" />}</button>
           </>
         ) : (

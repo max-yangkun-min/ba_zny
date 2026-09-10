@@ -115,6 +115,70 @@ class ChatEnd(_AllowExtraModel):
     chat_run_id: str | None = None
 
 
+class ChatQueueList(BaseModel):
+    session_id: str = Field(min_length=1)
+
+
+class ChatQueueUpdate(BaseModel):
+    session_id: str = Field(min_length=1)
+    item_id: str = Field(min_length=1)
+    expected_version: int = Field(ge=1)
+    message: str = Field(min_length=1)
+
+
+class ChatQueueReorder(BaseModel):
+    session_id: str = Field(min_length=1)
+    expected_revision: int = Field(ge=0)
+    ordered_ids: list[str]
+
+
+class ChatQueueCancel(BaseModel):
+    session_id: str = Field(min_length=1)
+    item_id: str = Field(min_length=1)
+    expected_version: int | None = Field(default=None, ge=1)
+
+
+class ChatQueueDeliver(BaseModel):
+    session_id: str = Field(min_length=1)
+    item_id: str = Field(min_length=1)
+    expected_version: int = Field(ge=1)
+
+
+class ChatQueueResume(BaseModel):
+    session_id: str = Field(min_length=1)
+
+
+class ChatQueueItem(_AllowExtraModel):
+    id: str
+    content: str
+    position: int
+    version: int
+    status: str
+    created_at: str
+    updated_at: str
+    target_run_id: str | None = None
+    error: str | None = None
+
+
+class ChatQueueSnapshot(_AllowExtraModel):
+    """权威队列快照。``revision`` 单调递增，客户端据此丢弃过期快照。"""
+
+    session_id: str
+    revision: int
+    paused: bool = False
+    pause_reason: str | None = None
+    items: list[ChatQueueItem] = Field(default_factory=list)
+
+
+class ChatQueueAck(ChatQueueSnapshot):
+    status: str = "ok"
+    message: str | None = None
+
+
+class ChatQueueUpdated(ChatQueueSnapshot):
+    pass
+
+
 class ChatStart(_AllowExtraModel):
     session_id: str | None = None
     chat_run_id: str | None = None
@@ -225,6 +289,12 @@ CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
     "chat:stop": ChatStop,
     "chat:append": ChatAppend,
     "chat:compact": ChatCompact,
+    "chat:queue:list": ChatQueueList,
+    "chat:queue:update": ChatQueueUpdate,
+    "chat:queue:reorder": ChatQueueReorder,
+    "chat:queue:cancel": ChatQueueCancel,
+    "chat:queue:deliver": ChatQueueDeliver,
+    "chat:queue:resume": ChatQueueResume,
     "session:subscribe": SessionSubscribe,
     "session:subscribe_batch": SessionSubscribeBatch,
     "session:unsubscribe": SessionUnsubscribe,
@@ -240,7 +310,7 @@ CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
 SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "chat:start": ChatStart,
     "chat:end": ChatEnd,
-    "chat:append:ack": None,
+    "chat:queue:updated": ChatQueueUpdated,
     "session:created": SessionCreated,
     "session:updated": SessionUpdated,
     "workspace:files_changed": WorkspaceFilesChanged,
@@ -272,6 +342,13 @@ ACK_EVENTS: dict[str, type[BaseModel] | None] = {
     "chat:send": ChatSendAck,
     "chat:stop": ChatStopAck,
     "chat:compact": ChatCompactAck,
+    "chat:append": ChatQueueAck,
+    "chat:queue:list": ChatQueueAck,
+    "chat:queue:update": ChatQueueAck,
+    "chat:queue:reorder": ChatQueueAck,
+    "chat:queue:cancel": ChatQueueAck,
+    "chat:queue:deliver": ChatQueueAck,
+    "chat:queue:resume": ChatQueueAck,
     "gis.event.analysis.request": None,
 }
 
@@ -288,6 +365,16 @@ __all__ = [
     "ChatSend",
     "ChatStart",
     "ChatStop",
+    "ChatQueueAck",
+    "ChatQueueCancel",
+    "ChatQueueDeliver",
+    "ChatQueueItem",
+    "ChatQueueList",
+    "ChatQueueReorder",
+    "ChatQueueResume",
+    "ChatQueueSnapshot",
+    "ChatQueueUpdate",
+    "ChatQueueUpdated",
     "AsrClosed",
     "AsrError",
     "AsrReady",

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { EMPTY_SESSION_QUEUE, type QueueOperationResult } from "@blade-hq/agent-client"
 import { getSocket } from "../api/socket"
 import type { ChatMessage, MessageContent } from "../schemas/message"
 import { useAnswerCallbackStore } from "../stores/answer-callback-store"
@@ -10,9 +11,12 @@ const EMPTY_MESSAGES: ChatMessage[] = []
 export function useChat(sessionId: string) {
   const messages = useChatStore((s) => s.messages[sessionId] ?? EMPTY_MESSAGES)
   const isStreaming = useChatStore((s) => s.isStreaming[sessionId] ?? false)
+  const queue = useChatStore((s) => s.queues[sessionId] ?? EMPTY_SESSION_QUEUE)
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
   const setAnswerCallback = useAnswerCallbackStore((s) => s.setAnswerCallback)
   const [isStopping, setIsStopping] = useState(false)
+  const [queueNotice, setQueueNotice] = useState<string | null>(null)
+  const [pendingQueueItemId, setPendingQueueItemId] = useState<string | null>(null)
   const previousSessionIdRef = useRef(sessionId)
 
   const send = useCallback(
@@ -34,11 +38,74 @@ export function useChat(sessionId: string) {
     [sessionId],
   )
 
-  const append = useCallback(
-    (msg: string) => {
-      getSocket().append(sessionId, msg)
+  /**
+   * 队列命令的统一入口：冲突时用服务端快照刷新（ack 已带，桥接层已装入 store；
+   * 缺失时再拉一次），并把可展示的原因写进 `queueNotice`。返回是否成功——
+   * 提交方据此决定要不要保留用户草稿。
+   */
+  const runQueueCommand = useCallback(
+    async (
+      itemId: string | null,
+      command: () => Promise<QueueOperationResult>,
+    ): Promise<boolean> => {
+      setQueueNotice(null)
+      setPendingQueueItemId(itemId)
+      try {
+        const result = await command()
+        if (result.conflict) {
+          if (!result.snapshot) void getSocket().queueSnapshot(sessionId)
+          setQueueNotice(result.message ?? "队列已在服务端更新，请重试")
+        } else if (!result.ok) {
+          setQueueNotice(result.message ?? "队列操作失败")
+        }
+        return result.ok
+      } finally {
+        setPendingQueueItemId(null)
+      }
     },
     [sessionId],
+  )
+
+  const queueMessage = useCallback(
+    (content: string) => runQueueCommand(null, () => getSocket().queueMessage(sessionId, content)),
+    [runQueueCommand, sessionId],
+  )
+
+  const updateQueuedMessage = useCallback(
+    (itemId: string, expectedVersion: number, content: string) =>
+      runQueueCommand(itemId, () =>
+        getSocket().updateQueuedMessage(sessionId, itemId, expectedVersion, content),
+      ),
+    [runQueueCommand, sessionId],
+  )
+
+  const reorderQueuedMessages = useCallback(
+    (expectedRevision: number, orderedIds: string[]) =>
+      runQueueCommand(null, () =>
+        getSocket().reorderQueuedMessages(sessionId, expectedRevision, orderedIds),
+      ),
+    [runQueueCommand, sessionId],
+  )
+
+  const cancelQueuedMessage = useCallback(
+    (itemId: string, expectedVersion?: number) =>
+      runQueueCommand(itemId, () =>
+        getSocket().cancelQueuedMessage(sessionId, itemId, expectedVersion),
+      ),
+    [runQueueCommand, sessionId],
+  )
+
+  const deliverQueuedMessage = useCallback(
+    (itemId: string, expectedVersion: number) =>
+      runQueueCommand(itemId, () =>
+        getSocket().deliverQueuedMessage(sessionId, itemId, expectedVersion),
+      ),
+    [runQueueCommand, sessionId],
+  )
+
+  const resumeQueue = useCallback(
+    () => runQueueCommand(null, () => getSocket().resumeQueue(sessionId)),
+    [runQueueCommand, sessionId],
   )
 
   const stop = useCallback(async () => {
@@ -57,6 +124,9 @@ export function useChat(sessionId: string) {
     if (previousSessionIdRef.current !== sessionId) {
       previousSessionIdRef.current = sessionId
       setIsStopping(false)
+      // 提示与进行中条目都属于上一个会话的队列，换会话即失效。
+      setQueueNotice(null)
+      setPendingQueueItemId(null)
       return
     }
     if (!isStreaming) {
@@ -76,7 +146,22 @@ export function useChat(sessionId: string) {
     return () => setAnswerCallback(sessionId, undefined)
   }, [answer, sessionId, setAnswerCallback])
 
-  return { messages, isStreaming, isStopping, send, append, stop }
+  return {
+    messages,
+    isStreaming,
+    isStopping,
+    send,
+    stop,
+    queue,
+    queueNotice,
+    pendingQueueItemId,
+    queueMessage,
+    updateQueuedMessage,
+    reorderQueuedMessages,
+    cancelQueuedMessage,
+    deliverQueuedMessage,
+    resumeQueue,
+  }
 }
 
 export function buildPendingAskUserAnswer(

@@ -17,6 +17,7 @@ from blade_agent.host.projections._context import emit_context_entry
 from blade_agent.server.app import create_app
 from blade_agent.server.bridge import SocketBridge
 from blade_agent.server import socketio_handlers
+from blade_agent.server import deps as deps_module
 from blade_agent.server import socket_session_route_proxy
 from blade_agent.server.deps import get_engine, get_user_db
 
@@ -24,34 +25,38 @@ from tests.projection_fixtures import event
 
 
 @pytest.mark.asyncio
-async def test_chat_append_proxies_to_session_owner_before_local_downgrade(
+async def test_chat_append_proxies_to_session_owner_before_local_enqueue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
+    queue_service = deps_module.get_session_message_queue()
 
     background_sessions: dict[str, object] = {}
     emitted: list[tuple[str, dict[str, object]]] = []
     calls: list[dict[str, object]] = []
 
     class FakeSocketSessionRouteProxy:
-        async def chat_append(
+        async def queue_command(
             self,
             *,
             sio: socketio.AsyncServer,
             sid: str,
+            event: str,
             payload: dict[str, Any],
             session_id: str,
             service_url: str,
-        ) -> None:
+        ) -> dict[str, Any]:
             calls.append(
                 {
                     "sid": sid,
+                    "event": event,
                     "payload": payload,
                     "session_id": session_id,
                     "service_url": service_url,
                 }
             )
+            return {"status": "ok", "session_id": session_id, "revision": 1, "items": []}
 
     monkeypatch.setattr(socketio_handlers, "_require_session_owner", _return_true)
     monkeypatch.setattr(socketio_handlers, "_license_ok", _return_true)
@@ -76,13 +81,14 @@ async def test_chat_append_proxies_to_session_owner_before_local_downgrade(
         data: dict[str, object],
         to: str | None = None,
         room: str | None = None,
+        callback: object = None,
     ) -> None:
-        del to, room
+        del to, room, callback
         emitted.append((event, data))
 
     sio.emit = fake_emit  # type: ignore[method-assign]
 
-    await sio.handlers["/"]["chat:append"](
+    ack = await sio.handlers["/"]["chat:append"](
         "sid-1",
         {"session_id": "session01", "message": "补充说明"},
     )
@@ -90,12 +96,16 @@ async def test_chat_append_proxies_to_session_owner_before_local_downgrade(
     assert calls == [
         {
             "sid": "sid-1",
+            "event": "chat:append",
             "payload": {"session_id": "session01", "message": "补充说明"},
             "session_id": "session01",
             "service_url": "http://localhost:8022",
         }
     ]
+    # 会话不归本实例：没有本地入队、没有本地运行，ack 直接回传 owner 的结果。
     assert background_sessions == {}
+    assert queue_service.snapshot("session01").items == []
+    assert isinstance(ack, dict) and ack["status"] == "ok"
     assert not any(event == "system:error" for event, _ in emitted)
 
 

@@ -150,9 +150,14 @@ export interface EnsureSessionResult {
 
 interface Props {
   onSend: (message: MessageContent, options?: ChatSendOptions) => boolean | Promise<boolean>
-  onAppend?: (message: string) => void
+  /**
+   * 运行中提交：把正文交给服务端等待队列（带 ack 的 chat:append）。
+   * 返回 false 表示未入队（超时/冲突），调用方保留输入框草稿让用户重试。
+   */
+  onAppend?: (message: string) => boolean | Promise<boolean>
   onStop: () => void | Promise<void>
   isStreaming: boolean
+  queueWhileIdle?: boolean
   isCompacting?: boolean
   isStopping?: boolean
   mode?: SessionMode
@@ -463,18 +468,6 @@ export async function buildSubmitPayload(
         : [...contextParts, ...payload]
 
   return onBeforeSend ? await onBeforeSend(mergedPayload) : mergedPayload
-}
-
-export function buildAppendPayload(
-  text: string,
-  attachments: ComposerAttachment[],
-): string {
-  const validAttachments = attachments.filter((attachment) => attachment.status !== "failed")
-  const payload = buildMessageContent(text, validAttachments)
-  if (typeof payload !== "string") {
-    throw new Error("Steer message payload must be text")
-  }
-  return payload
 }
 
 export function isSubmittedComposerStillCurrent(
@@ -989,6 +982,7 @@ export function ChatInput({
   onAppend,
   onStop,
   isStreaming,
+  queueWhileIdle = false,
   isCompacting = false,
   isStopping = false,
   mode = "executing",
@@ -1665,10 +1659,7 @@ export function ChatInput({
 
   const submittingRef = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  // Queueing is the safe default while a response is in flight. Direct
-  // insertion remains available as an explicit opt-in.
-  const [sendMode, setSendMode] = useState<"direct" | "queue">("queue")
-  // Queue ownership lives on the server; this composer only submits prompts.
+  // 等待消息的归属与顺序都在服务端；这里只负责提交。
 
   useEffect(() => {
     let changed = false
@@ -1799,42 +1790,42 @@ export function ChatInput({
       toast.info("对话正在整理中，请稍后再发送")
       return
     }
-    // During streaming, send through chat:append instead of starting a new chat.
-    // Attachment validation, uploads and payload construction below are shared
-    // with regular messages so files cannot silently disappear.
-    const appendWhileStreaming = isStreaming
-    if (appendWhileStreaming) {
+    // 运行中提交一律进服务端等待队列（chat:append，带 ack）：队列条目由队列面板
+    // 展示，不再伪装成已发送的聊天记录。附件与 @ 知识库目前没有排队语义，
+    // 挡在提交前并保留输入框，避免字段被悄悄丢掉。
+    if (isStreaming || queueWhileIdle) {
       const json = editor?.getJSON()
       const text = serializeEditorContent(json)
-      if (!text.trim() && composerAttachments.length === 0) return
-      if (sendMode === "queue") {
-        if (!onAppend || isStopping) return
-        if (composerAttachments.length > 0 || collectKbMentions(json).length > 0) {
-          toast.info("排队发送暂不支持附件或知识库引用，请等待本轮结束后再发送")
-          return
+      if (!onAppend || isStopping || submittingRef.current) return
+      if (composerAttachments.length > 0 || collectKbMentions(json).length > 0) {
+        toast.info("排队发送暂不支持附件或知识库引用，请等待本轮结束后再发送")
+        return
+      }
+      if (!text.trim()) return
+      const skill = findLeadingSkillMention(json)
+      const queuedText = skill
+        ? transformSlashCommand(skill.skillId, text.trim(), {
+            local: skill.local,
+            installed: skill.installed,
+          })
+        : text.trim()
+      submittingRef.current = true
+      setIsSubmitting(true)
+      try {
+        // 入队失败（超时 / 冲突）时保留草稿，用户可以原样重试。
+        if (await onAppend(queuedText) && JSON.stringify(editor?.getJSON()) === JSON.stringify(json)) {
+          resetComposer()
         }
-        const skill = findLeadingSkillMention(json)
-        const queuedText = skill
-          ? transformSlashCommand(skill.skillId, text.trim(), { local: skill.local, installed: skill.installed })
-          : text.trim()
-        onAppend(queuedText)
-        resetComposer()
-        return
+      } finally {
+        submittingRef.current = false
+        setIsSubmitting(false)
       }
-      if (!onAppend) return
-      // 追加消息目前不走 kb_ids 这条管线，
-      // 本轮 kb_search 的默认范围早在这轮开始时就锁定了，这里插入的
-      // @知识库只会在文本里留下一句模型当真、后端却不生效的提示，
-      // 比不让插还糟——所以直接挡在发送前，而不是悄悄丢掉 kb_ids。
-      if (collectKbMentions(json).length > 0) {
-        toast.info("回答生成过程中暂不支持 @ 知识库，请等待本轮结束后再提问")
-        return
-      }
-    }
-    if (!appendWhileStreaming && isModelLoading) {
       return
     }
-    if (!appendWhileStreaming && !hasAvailableModel) {
+    if (isModelLoading) {
+      return
+    }
+    if (!hasAvailableModel) {
       toast.error(modelAvailabilityMessage)
       return
     }
@@ -2008,21 +1999,15 @@ export function ChatInput({
         }
       }
 
-      // Preserve existing steer text semantics: supplemental messages do not
-      // expand skills, consume pending contexts or pass through onBeforeSend.
-      // Only attachment upload and attachment payload construction are shared.
+      // Supplemental (steer) text is no longer merged here: streaming submissions
+      // go to the server queue above, so this path only builds regular sends.
       const activePendingContexts = pendingContexts ?? []
-      const appendPayload = appendWhileStreaming
-        ? buildAppendPayload(rawText, updatedAttachments)
-        : null
-      const nextPayload =
-        appendPayload ??
-        (await buildSubmitPayload(
-          text,
-          updatedAttachments,
-          activePendingContexts,
-          onBeforeSend,
-        ))
+      const nextPayload = await buildSubmitPayload(
+        text,
+        updatedAttachments,
+        activePendingContexts,
+        onBeforeSend,
+      )
       if (isMessageContentEmpty(nextPayload)) {
         return
       }
@@ -2046,18 +2031,6 @@ export function ChatInput({
         }
         resetComposer()
         return true
-      }
-      if (appendWhileStreaming && appendPayload !== null) {
-        try {
-          onAppend?.(appendPayload)
-        } catch (error) {
-          toast.error(error instanceof Error ? error.message : "发送失败，请重试")
-          return
-        }
-        // chat:append is emitted synchronously. Clear only after it succeeds and
-        // only if the user has not changed or switched the live composer.
-        resetSubmittedComposer()
-        return
       }
       // 乐观清空：消息离手立即清空输入框，不等服务端 ack（弱网/握手慢时
       // ack 可达数秒，旧文本滞留会让用户以为没发出去）。失败时用提交时的
@@ -2195,7 +2168,8 @@ export function ChatInput({
     (attachment) => attachment.status === "uploading",
   )
   const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
-  const canQueueWhileStreaming = isStreaming && !isStopping && sendMode === "queue" && !!onAppend
+  // 运行中提交 = 入队：只有宿主接了 onAppend 且不在停止流程中才给排队按钮。
+  const canQueueWhileStreaming = isStreaming && !isStopping && !!onAppend
   // 输入框有没有"可发送的东西"，跟发不发得出去（连接/模型/上传状态）是两回事——
   // 只用这个决定发送区显示麦克风还是发送按钮，isSendDisabled 那些原因不该让
   // 已经打了字的用户又看回麦克风。
@@ -2214,15 +2188,6 @@ export function ChatInput({
       {/* 输入区不自己刷底色，直接透出所在面板的背景，跟上面的消息区保持同色 */}
       <div className={`px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
-          <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-            <fieldset className="flex items-center gap-0.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--sidebar-item-hover))] p-0.5">
-              <legend className="sr-only">发送方式</legend>
-              <button type="button" onClick={() => setSendMode("direct")} aria-pressed={sendMode === "direct"}
-                className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${sendMode === "direct" ? "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]" : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"}`}>直接插入</button>
-              <button type="button" onClick={() => setSendMode("queue")} aria-pressed={sendMode === "queue"}
-                className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${sendMode === "queue" ? "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]" : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"}`}>排队执行</button>
-            </fieldset>
-          </div>
           {statusBarAddon ? (
             <div className="mb-2 flex flex-wrap items-center gap-2">{statusBarAddon}</div>
           ) : null}

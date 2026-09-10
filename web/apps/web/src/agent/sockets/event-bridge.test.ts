@@ -1518,3 +1518,117 @@ describe("computer launch 只有真的启动成功才展示/跳转电脑镜像�
     expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("app-mirror")
   })
 })
+
+describe("会话消息队列命令", () => {
+  function queueItem(id: string, content: string) {
+    return {
+      id,
+      content,
+      position: 0,
+      version: 1,
+      status: "pending" as const,
+      created_at: "2026-09-10T00:00:00Z",
+      updated_at: "2026-09-10T00:00:00Z",
+    }
+  }
+
+  it("conflict ack 用 ack 里的服务端快照刷新本地队列", async () => {
+    const sessionId = "session-queue-conflict"
+    useChatStore.setState({ queues: {} })
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const socket = new AgentSocket(
+      fakeClient(
+        () => Promise.resolve([]),
+        false,
+        (event, _payload, respond) => {
+          if (event !== "chat:append") return undefined
+          respond(null, {
+            status: "conflict",
+            message: "该消息已开始执行",
+            session_id: sessionId,
+            revision: 7,
+            paused: true,
+            pause_reason: "user_stop",
+            items: [queueItem("item-1", "排队中的消息")],
+          })
+          return true
+        },
+        handlers,
+      ),
+    )
+
+    const result = await socket.queueMessage(sessionId, "排队这条")
+
+    expect(result.ok).toBe(false)
+    expect(result.conflict).toBe(true)
+    expect(result.message).toBe("该消息已开始执行")
+    const applied = useChatStore.getState().queues[sessionId]
+    expect(applied?.revision).toBe(7)
+    expect(applied?.paused).toBe(true)
+    expect(applied?.items.map((item) => item.id)).toEqual(["item-1"])
+  })
+
+  it("入队传输失败后用同一个 client_request_id 重试一次", async () => {
+    const sessionId = "session-queue-retry"
+    useChatStore.setState({ queues: {} })
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const requestIds: string[] = []
+    let attempts = 0
+    const socket = new AgentSocket(
+      fakeClient(
+        () => Promise.resolve([]),
+        false,
+        (event, payload, respond) => {
+          if (event !== "chat:append") return undefined
+          attempts += 1
+          requestIds.push(String((payload as { client_request_id?: string }).client_request_id))
+          if (attempts === 1) {
+            respond(new Error("timeout"), undefined)
+            return true
+          }
+          respond(null, {
+            status: "ok",
+            session_id: sessionId,
+            revision: 2,
+            paused: false,
+            pause_reason: null,
+            items: [queueItem("item-2", "排队这条")],
+          })
+          return true
+        },
+        handlers,
+      ),
+    )
+
+    const result = await socket.queueMessage(sessionId, "排队这条")
+
+    expect(attempts).toBe(2)
+    expect(requestIds[0]).toBeTruthy()
+    // 幂等键必须复用，否则重试会在服务端制造第二条等待消息。
+    expect(requestIds[1]).toBe(requestIds[0])
+    expect(result.ok).toBe(true)
+    expect(useChatStore.getState().queues[sessionId]?.revision).toBe(2)
+  })
+
+  it("chat:queue:updated 广播忽略旧 revision 与不合法载荷", () => {
+    const sessionId = "session-queue-broadcast"
+    useChatStore.setState({ queues: {} })
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    new AgentSocket(fakeClient(() => Promise.resolve([]), false, undefined, handlers))
+    const broadcast = handlers.get("chat:queue:updated")
+    expect(broadcast).toBeTypeOf("function")
+
+    broadcast?.({ session_id: sessionId, revision: 4, paused: false, pause_reason: null, items: [] })
+    broadcast?.({
+      session_id: sessionId,
+      revision: 2,
+      paused: false,
+      pause_reason: null,
+      items: [queueItem("stale", "旧快照")],
+    })
+    broadcast?.({ session_id: sessionId, revision: 9, paused: "no", items: [] })
+
+    expect(useChatStore.getState().queues[sessionId]?.revision).toBe(4)
+    expect(useChatStore.getState().queues[sessionId]?.items).toEqual([])
+  })
+})

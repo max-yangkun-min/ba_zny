@@ -75,6 +75,8 @@ export { McpAppCard } from "./components/McpAppCard"
 export type { McpAppMessage } from "./components/McpAppCard"
 export { SessionMemoryToggle } from "./components/SessionMemoryToggle"
 export type { SessionMemoryToggleProps } from "./components/SessionMemoryToggle"
+export { SessionQueuePanel } from "./components/SessionQueuePanel"
+export type { SessionQueuePanelProps } from "./components/SessionQueuePanel"
 
 // ============================== 判定逻辑（不许各写一份） ==============================
 // apps/web 已开始按能力逐步消费这个包（见仓库 CLAUDE.md「聊天界面的能力先进

@@ -1,0 +1,1122 @@
+"""会话消息队列：后端持久化的等待消息、逐条接续与立即补充。
+
+设计见 ``docs/specs/260910-session-message-queue/design.md``（issue #2529）。
+三个关键约定：
+
+1. **两条消费路径互相独立**。普通等待消息只由 :meth:`SessionMessageQueueService.dispatch_next`
+   领取并作为新一轮任务启动；「立即补充」消息走 ``delivering`` 状态，由当前运行
+   agent loop 的接收点消费（``consume_supplements``）。普通等待消息永远不会被
+   loop 的 drain 拿走。
+2. **先提交后广播**。每个变更在一个事务里写库并提升 ``revision``，提交成功后才广播
+   权威快照；广播失败不回滚已经成立的事实。
+3. **没有内存兜底**。写库失败就是失败，不允许"写库失败仍算入队成功"——那会让用户
+   以为消息已经排上队，而服务重启后它根本不存在。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import cast
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session, sessionmaker
+
+from blade_agent.host import db
+from blade_agent.host.db_models import SessionServiceRoute
+
+from .db_models import QueuedChatMessageRow, SessionMessageQueueRow
+
+log = logging.getLogger(__name__)
+
+STATUS_PENDING = "pending"
+STATUS_DELIVERING = "delivering"
+STATUS_CLAIMED = "claimed"
+STATUS_CONSUMED = "consumed"
+STATUS_CANCELLED = "cancelled"
+
+# 队列视图（用户看到的"待执行"）里的状态；其余状态已经退出队列。
+ACTIVE_STATUSES = (STATUS_PENDING, STATUS_DELIVERING)
+
+PAUSE_REASON_USER_STOP = "user_stop"
+PAUSE_REASON_RUN_FAILED = "run_failed"
+PAUSE_REASON_SERVER_RESTART = "server_restart"
+# 这一轮没有留下终态（chat:end 丢失等）：不知道它算不算正常结束，暂停等用户确认。
+PAUSE_REASON_RUN_UNKNOWN = "run_unknown"
+
+RunStarter = Callable[
+    [str | None, dict[str, object]], Awaitable[dict[str, object] | None]
+]
+SnapshotBroadcaster = Callable[["QueueSnapshot"], Awaitable[None]]
+
+# 本实例上正在运行的 chat 的运行标识。补充投递用它绑定目标运行，避免"投递给旧运行
+# 的补充被后一轮误消费"。只记本进程发起的运行——跨实例的运行各自由自己的实例记账。
+_active_chat_runs: dict[str, str] = {}
+
+
+def new_chat_run_id() -> str:
+    return f"run_{uuid.uuid4().hex[:12]}"
+
+
+def register_active_chat_run(session_id: str, run_id: str) -> None:
+    _active_chat_runs[session_id] = run_id
+
+
+def clear_active_chat_run(session_id: str, run_id: str) -> None:
+    if _active_chat_runs.get(session_id) == run_id:
+        _active_chat_runs.pop(session_id, None)
+
+
+def active_chat_run_id(session_id: str) -> str | None:
+    return _active_chat_runs.get(session_id)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _new_item_id() -> str:
+    return f"qm_{uuid.uuid4().hex[:12]}"
+
+
+def _new_execution_id() -> str:
+    return f"ex_{uuid.uuid4().hex[:12]}"
+
+
+class QueueConflict(Exception):
+    """乐观并发或状态校验失败。``snapshot`` 是服务端当下的权威状态。"""
+
+    def __init__(self, message: str, snapshot: "QueueSnapshot") -> None:
+        super().__init__(message)
+        self.message = message
+        self.snapshot = snapshot
+
+
+@dataclass(frozen=True)
+class QueuedMessage:
+    id: str
+    session_id: str
+    content: str
+    position: int
+    version: int
+    status: str
+    client_request_id: str | None = None
+    target_run_id: str | None = None
+    execution_id: str | None = None
+    error: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+
+    def to_payload(self) -> dict[str, object]:
+        """对外载荷。``client_request_id`` 与 ``execution_id`` 是内部记账字段，不外发。"""
+        payload: dict[str, object] = {
+            "id": self.id,
+            "content": self.content,
+            "position": self.position,
+            "version": self.version,
+            "status": self.status,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+        if self.target_run_id is not None:
+            payload["target_run_id"] = self.target_run_id
+        if self.error is not None:
+            payload["error"] = self.error
+        return payload
+
+
+@dataclass(frozen=True)
+class QueueSnapshot:
+    session_id: str
+    revision: int
+    paused: bool
+    pause_reason: str | None
+    items: list[QueuedMessage] = field(default_factory=list)
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "session_id": self.session_id,
+            "revision": self.revision,
+            "paused": self.paused,
+            "pause_reason": self.pause_reason,
+            "items": [item.to_payload() for item in self.items],
+        }
+
+    def pending_ids(self) -> list[str]:
+        return [item.id for item in self.items if item.status == STATUS_PENDING]
+
+
+def _to_message(row: QueuedChatMessageRow) -> QueuedMessage:
+    # ORM 列在类型上是 Column[T]，读出来必须显式收窄（与 auth.py 同样的写法）。
+    return QueuedMessage(
+        id=str(row.id),
+        session_id=str(row.session_id),
+        content=str(row.content),
+        position=cast(int, row.position),
+        version=cast(int, row.version),
+        status=str(row.status),
+        client_request_id=(
+            str(row.client_request_id) if row.client_request_id is not None else None
+        ),
+        target_run_id=str(row.target_run_id) if row.target_run_id is not None else None,
+        execution_id=str(row.execution_id) if row.execution_id is not None else None,
+        error=str(row.error) if row.error is not None else None,
+        created_at=str(row.created_at),
+        updated_at=str(row.updated_at),
+    )
+
+
+class SessionMessageQueueStore:
+    """队列两表的读写与并发约束。业务判定不在这里。"""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self._db_path = db_path
+        self._sessionmaker: sessionmaker[Session] | None = None
+
+    @property
+    def _sessions(self) -> sessionmaker[Session]:
+        """数据库连接按需建立：没有等待消息的进程不该在启动时打开这张表。"""
+        if self._sessionmaker is None:
+            self._sessionmaker = db.get_sessionmaker(self._db_path)
+        return self._sessionmaker
+
+    # —— 读取 ——
+
+    def _snapshot(self, session: Session, session_id: str) -> QueueSnapshot:
+        queue_row = session.get(SessionMessageQueueRow, session_id)
+        rows = list(
+            session.query(QueuedChatMessageRow)
+            .filter(
+                QueuedChatMessageRow.session_id == session_id,
+                QueuedChatMessageRow.status.in_(ACTIVE_STATUSES),
+            )
+            .order_by(
+                QueuedChatMessageRow.position.asc(),
+                QueuedChatMessageRow.created_at.asc(),
+                QueuedChatMessageRow.id.asc(),
+            )
+            .all()
+        )
+        return QueueSnapshot(
+            session_id=session_id,
+            revision=cast(int, queue_row.revision) if queue_row is not None else 0,
+            paused=bool(queue_row.paused) if queue_row is not None else False,
+            pause_reason=(
+                str(queue_row.pause_reason)
+                if queue_row is not None and queue_row.pause_reason is not None
+                else None
+            ),
+            items=[_to_message(row) for row in rows],
+        )
+
+    def snapshot(self, session_id: str) -> QueueSnapshot:
+        with self._sessions() as session:
+            return self._snapshot(session, session_id)
+
+    def is_paused(self, session_id: str) -> bool:
+        with self._sessions() as session:
+            queue_row = session.get(SessionMessageQueueRow, session_id)
+            return bool(queue_row.paused) if queue_row is not None else False
+
+    def item(self, session_id: str, item_id: str) -> QueuedMessage | None:
+        with self._sessions() as session:
+            row = (
+                session.query(QueuedChatMessageRow)
+                .filter(
+                    QueuedChatMessageRow.id == item_id,
+                    QueuedChatMessageRow.session_id == session_id,
+                )
+                .one_or_none()
+            )
+            return _to_message(row) if row is not None else None
+
+    # —— 写入辅助 ——
+
+    def _queue_row(self, session: Session, session_id: str, now: str) -> None:
+        """确保队列行存在。改字段一律用 UPDATE 语句，不依赖这里的对象状态。"""
+        if session.get(SessionMessageQueueRow, session_id) is None:
+            session.add(
+                SessionMessageQueueRow(
+                    session_id=session_id,
+                    revision=0,
+                    paused=False,
+                    pause_reason=None,
+                    updated_at=now,
+                )
+            )
+            session.flush()
+
+    def _bump_revision(self, session: Session, session_id: str, now: str) -> None:
+        self._queue_row(session, session_id, now)
+        session.execute(
+            sa.update(SessionMessageQueueRow)
+            .where(SessionMessageQueueRow.session_id == session_id)
+            .values(
+                revision=SessionMessageQueueRow.revision + 1,
+                updated_at=now,
+            )
+        )
+
+    def _next_position(self, session: Session, session_id: str) -> int:
+        current = session.execute(
+            sa.select(sa.func.max(QueuedChatMessageRow.position)).where(
+                QueuedChatMessageRow.session_id == session_id,
+                QueuedChatMessageRow.status.in_(ACTIVE_STATUSES),
+            )
+        ).scalar()
+        return (int(current) if current is not None else -1) + 1
+
+    @staticmethod
+    def _lock(session: Session, session_id: str) -> None:
+        """在读取版本前取得写锁，避免 SQLite 的延迟事务覆盖并发修改。"""
+        if db.is_postgresql(session):
+            db.lock_session_transaction(session, session_id)
+        else:
+            session.execute(sa.text("BEGIN IMMEDIATE"))
+
+    def _insert(
+        self,
+        session: Session,
+        *,
+        session_id: str,
+        content: str,
+        status: str,
+        client_request_id: str | None,
+        now: str,
+        target_run_id: str | None = None,
+    ) -> QueuedChatMessageRow:
+        row = QueuedChatMessageRow(
+            id=_new_item_id(),
+            session_id=session_id,
+            client_request_id=client_request_id,
+            position=self._next_position(session, session_id),
+            content=content,
+            version=1,
+            status=status,
+            target_run_id=target_run_id,
+            execution_id=None,
+            error=None,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        return row
+
+    # —— 写入 ——
+
+    def enqueue(
+        self,
+        session_id: str,
+        content: str,
+        *,
+        client_request_id: str | None = None,
+    ) -> QueueSnapshot:
+        """入队一条普通等待消息。同 ``(session_id, client_request_id)`` 幂等。"""
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            if client_request_id:
+                existing = (
+                    session.query(QueuedChatMessageRow)
+                    .filter(
+                        QueuedChatMessageRow.session_id == session_id,
+                        QueuedChatMessageRow.client_request_id == client_request_id,
+                    )
+                    .one_or_none()
+                )
+                if existing is not None:
+                    return self._snapshot(session, session_id)
+            self._insert(
+                session,
+                session_id=session_id,
+                content=content,
+                status=STATUS_PENDING,
+                client_request_id=client_request_id,
+                now=now,
+            )
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def enqueue_supplement(self, session_id: str, content: str) -> QueueSnapshot:
+        """内部通知等来源的补充消息：进入补充通道，由当前运行的接收点消费。"""
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            self._insert(
+                session,
+                session_id=session_id,
+                content=content,
+                status=STATUS_DELIVERING,
+                client_request_id=None,
+                now=now,
+            )
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def claim_next(self, session_id: str) -> QueuedMessage | None:
+        """原子领取顺序最前的一条等待消息。返回 None 表示没有可领取的条目。"""
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            queue = session.get(SessionMessageQueueRow, session_id)
+            if queue is not None and bool(queue.paused):
+                return None
+            head = (
+                session.query(QueuedChatMessageRow)
+                .filter(
+                    QueuedChatMessageRow.session_id == session_id,
+                    QueuedChatMessageRow.status == STATUS_PENDING,
+                )
+                .order_by(
+                    QueuedChatMessageRow.position.asc(),
+                    QueuedChatMessageRow.created_at.asc(),
+                    QueuedChatMessageRow.id.asc(),
+                )
+                .first()
+            )
+            if head is None:
+                return None
+            execution_id = _new_execution_id()
+            result = session.execute(
+                sa.update(QueuedChatMessageRow)
+                .where(
+                    QueuedChatMessageRow.id == head.id,
+                    QueuedChatMessageRow.status == STATUS_PENDING,
+                )
+                .values(
+                    status=STATUS_CLAIMED,
+                    execution_id=execution_id,
+                    error=None,
+                    version=QueuedChatMessageRow.version + 1,
+                    updated_at=now,
+                )
+            )
+            if db.rowcount(result) != 1:
+                session.rollback()
+                return None
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            claimed = self.item(session_id, str(head.id))
+            if claimed is not None:
+                return claimed
+            return QueuedMessage(
+                id=str(head.id),
+                session_id=session_id,
+                content=str(head.content),
+                position=cast(int, head.position),
+                version=cast(int, head.version) + 1,
+                status=STATUS_CLAIMED,
+                client_request_id=(
+                    str(head.client_request_id)
+                    if head.client_request_id is not None
+                    else None
+                ),
+                execution_id=execution_id,
+                created_at=str(head.created_at),
+                updated_at=now,
+            )
+
+    def update_content(
+        self,
+        session_id: str,
+        item_id: str,
+        *,
+        expected_version: int,
+        content: str,
+    ) -> QueueSnapshot:
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            self._require_pending(
+                session, session_id, item_id, expected_version, action="修改"
+            )
+            session.execute(
+                sa.update(QueuedChatMessageRow)
+                .where(
+                    QueuedChatMessageRow.id == item_id,
+                    QueuedChatMessageRow.session_id == session_id,
+                    QueuedChatMessageRow.status == STATUS_PENDING,
+                )
+                .values(
+                    content=content,
+                    version=QueuedChatMessageRow.version + 1,
+                    updated_at=now,
+                )
+            )
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def reorder(
+        self,
+        session_id: str,
+        *,
+        expected_revision: int,
+        ordered_ids: list[str],
+    ) -> QueueSnapshot:
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            snapshot = self._snapshot(session, session_id)
+            if snapshot.revision != expected_revision:
+                raise QueueConflict(
+                    "队列已被其他操作更新，请按最新顺序重试",
+                    snapshot,
+                )
+            current_ids = snapshot.pending_ids()
+            if sorted(ordered_ids) != sorted(current_ids):
+                raise QueueConflict(
+                    "队列内容已变化，请刷新后重试",
+                    snapshot,
+                )
+            position = 0
+            for item_id in ordered_ids:
+                session.execute(
+                    sa.update(QueuedChatMessageRow)
+                    .where(
+                        QueuedChatMessageRow.id == item_id,
+                        QueuedChatMessageRow.session_id == session_id,
+                        QueuedChatMessageRow.status == STATUS_PENDING,
+                    )
+                    .values(position=position, updated_at=now)
+                )
+                position += 1
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def cancel(
+        self,
+        session_id: str,
+        item_id: str,
+        *,
+        expected_version: int | None = None,
+    ) -> QueueSnapshot:
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            self._require_pending(
+                session,
+                session_id,
+                item_id,
+                expected_version,
+                action="删除",
+                check_version=expected_version is not None,
+            )
+            session.execute(
+                sa.update(QueuedChatMessageRow)
+                .where(
+                    QueuedChatMessageRow.id == item_id,
+                    QueuedChatMessageRow.status == STATUS_PENDING,
+                )
+                .values(
+                    status=STATUS_CANCELLED,
+                    version=QueuedChatMessageRow.version + 1,
+                    updated_at=now,
+                )
+            )
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def deliver(
+        self,
+        session_id: str,
+        item_id: str,
+        *,
+        expected_version: int,
+        target_run_id: str | None,
+    ) -> QueueSnapshot:
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            self._require_pending(
+                session, session_id, item_id, expected_version, action="立即补充"
+            )
+            session.execute(
+                sa.update(QueuedChatMessageRow)
+                .where(
+                    QueuedChatMessageRow.id == item_id,
+                    QueuedChatMessageRow.status == STATUS_PENDING,
+                )
+                .values(
+                    status=STATUS_DELIVERING,
+                    target_run_id=target_run_id,
+                    version=QueuedChatMessageRow.version + 1,
+                    updated_at=now,
+                )
+            )
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def revert_claim(
+        self, session_id: str, item_id: str, *, error: str
+    ) -> QueueSnapshot:
+        """领取后启动失败：把条目退回等待，并保留失败原因。"""
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            session.execute(
+                sa.update(QueuedChatMessageRow)
+                .where(
+                    QueuedChatMessageRow.id == item_id,
+                    QueuedChatMessageRow.session_id == session_id,
+                    QueuedChatMessageRow.status == STATUS_CLAIMED,
+                )
+                .values(
+                    status=STATUS_PENDING,
+                    execution_id=None,
+                    error=error,
+                    version=QueuedChatMessageRow.version + 1,
+                    updated_at=now,
+                )
+            )
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def finish_claim(self, session_id: str, item_id: str) -> None:
+        """已运行条目退出恢复集合，无论成功或失败都不能在重启后重跑。"""
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            session.execute(
+                sa.update(QueuedChatMessageRow)
+                .where(
+                    QueuedChatMessageRow.session_id == session_id,
+                    QueuedChatMessageRow.id == item_id,
+                    QueuedChatMessageRow.status == STATUS_CLAIMED,
+                )
+                .values(status=STATUS_CONSUMED, updated_at=_now_iso())
+            )
+            session.commit()
+
+    def release_claimed(self, session_id: str) -> QueueSnapshot:
+        """把"已领取但运行已经不在"的条目退回等待（进程重启后的恢复）。
+
+        只用于重启恢复：一轮正常收尾时 ``claimed`` 就是这一轮正在执行的那条消息，
+        退回它会重复执行。
+        """
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            result = session.execute(
+                sa.update(QueuedChatMessageRow)
+                .where(
+                    QueuedChatMessageRow.session_id == session_id,
+                    QueuedChatMessageRow.status == STATUS_CLAIMED,
+                )
+                .values(
+                    status=STATUS_PENDING,
+                    execution_id=None,
+                    target_run_id=None,
+                    version=QueuedChatMessageRow.version + 1,
+                    updated_at=now,
+                )
+            )
+            if db.rowcount(result) == 0:
+                return self._snapshot(session, session_id)
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def release_deliveries(self, session_id: str, run_id: str | None) -> QueueSnapshot:
+        """运行结束时把未被接收的补充条目退回等待，正文不丢。"""
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            conditions = [
+                QueuedChatMessageRow.session_id == session_id,
+                QueuedChatMessageRow.status == STATUS_DELIVERING,
+            ]
+            if run_id is not None:
+                conditions.append(sa.or_(
+                    QueuedChatMessageRow.target_run_id == run_id,
+                    QueuedChatMessageRow.target_run_id.is_(None),
+                ))
+            result = session.execute(
+                sa.update(QueuedChatMessageRow)
+                .where(*conditions)
+                .values(
+                    status=STATUS_PENDING,
+                    target_run_id=None,
+                    version=QueuedChatMessageRow.version + 1,
+                    updated_at=now,
+                )
+            )
+            if db.rowcount(result) == 0:
+                return self._snapshot(session, session_id)
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def consume_supplements(self, session_id: str, run_id: str | None) -> list[str]:
+        """补充接收点：取走属于当前运行的补充条目并标记已消费。"""
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            conditions = [
+                QueuedChatMessageRow.session_id == session_id,
+                QueuedChatMessageRow.status == STATUS_DELIVERING,
+            ]
+            if run_id is not None:
+                conditions.append(
+                    sa.or_(
+                        QueuedChatMessageRow.target_run_id.is_(None),
+                        QueuedChatMessageRow.target_run_id == run_id,
+                    )
+                )
+            rows = (
+                session.query(QueuedChatMessageRow)
+                .filter(*conditions)
+                .order_by(
+                    QueuedChatMessageRow.position.asc(),
+                    QueuedChatMessageRow.created_at.asc(),
+                )
+                .all()
+            )
+            if not rows:
+                return []
+            contents = [str(row.content) for row in rows]
+            session.execute(
+                sa.update(QueuedChatMessageRow)
+                .where(
+                    QueuedChatMessageRow.session_id == session_id,
+                    QueuedChatMessageRow.id.in_([str(row.id) for row in rows]),
+                )
+                .values(
+                    status=STATUS_CONSUMED,
+                    version=QueuedChatMessageRow.version + 1,
+                    updated_at=now,
+                )
+            )
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return contents
+
+    def set_paused(
+        self,
+        session_id: str,
+        *,
+        paused: bool,
+        reason: str | None,
+        only_if_active: bool = False,
+    ) -> QueueSnapshot:
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            snapshot = self._snapshot(session, session_id)
+            if only_if_active and not snapshot.items:
+                claimed = session.query(QueuedChatMessageRow.id).filter(
+                    QueuedChatMessageRow.session_id == session_id,
+                    QueuedChatMessageRow.status == STATUS_CLAIMED,
+                ).first()
+                if claimed is None:
+                    return snapshot
+            if paused and snapshot.paused and snapshot.pause_reason == reason:
+                return snapshot
+            if not paused and not snapshot.paused and not snapshot.items:
+                return snapshot
+            self._queue_row(session, session_id, now)
+            session.execute(
+                sa.update(SessionMessageQueueRow)
+                .where(SessionMessageQueueRow.session_id == session_id)
+                .values(paused=paused, pause_reason=reason if paused else None)
+            )
+            self._bump_revision(session, session_id, now)
+            session.commit()
+            return self._snapshot(session, session_id)
+
+    def delete_session(self, session_id: str) -> int:
+        with self._sessions() as session:
+            self._lock(session, session_id)
+            result = session.execute(
+                sa.delete(QueuedChatMessageRow).where(
+                    QueuedChatMessageRow.session_id == session_id
+                )
+            )
+            session.execute(
+                sa.delete(SessionMessageQueueRow).where(
+                    SessionMessageQueueRow.session_id == session_id
+                )
+            )
+            session.commit()
+            return db.rowcount(result)
+
+    def recoverable_session_ids(self, *, service_url: str | None) -> list[str]:
+        """重启恢复要处理的会话：还有等待中、投递中或已领取的条目。
+
+        已领取也要算进来——进程重启后它的运行已经不存在，不退回去这条消息就永远
+        不会被执行，也不会出现在用户能看到的队列里。
+
+        ``service_url`` 非空时只取本实例拥有的会话。
+        """
+        with self._sessions() as session:
+            statement = sa.select(QueuedChatMessageRow.session_id).where(
+                QueuedChatMessageRow.status.in_((*ACTIVE_STATUSES, STATUS_CLAIMED))
+            )
+            if service_url is not None:
+                statement = statement.where(
+                    sa.exists(
+                        sa.select(1).where(
+                            SessionServiceRoute.session_id
+                            == QueuedChatMessageRow.session_id,
+                            SessionServiceRoute.service_url == service_url,
+                        )
+                    )
+                )
+            rows = session.execute(statement.distinct()).all()
+            return [str(row[0]) for row in rows]
+
+    def _require_pending(
+        self,
+        session: Session,
+        session_id: str,
+        item_id: str,
+        expected_version: int | None,
+        *,
+        action: str,
+        check_version: bool = True,
+    ) -> QueuedChatMessageRow:
+        row = (
+            session.query(QueuedChatMessageRow)
+            .filter(
+                QueuedChatMessageRow.id == item_id,
+                QueuedChatMessageRow.session_id == session_id,
+            )
+            .one_or_none()
+        )
+        snapshot = self._snapshot(session, session_id)
+        if row is None:
+            raise QueueConflict(f"该消息已不在队列中，无法{action}", snapshot)
+        if str(row.status) != STATUS_PENDING:
+            raise QueueConflict(f"该消息已开始执行，无法{action}", snapshot)
+        if (
+            check_version
+            and expected_version is not None
+            and cast(int, row.version) != expected_version
+        ):
+            raise QueueConflict(f"该消息已被其他操作更新，无法{action}", snapshot)
+        return row
+
+
+class SessionMessageQueueService:
+    """队列领域服务：状态机、冲突判定、调度触发，以及权威快照的广播。"""
+
+    def __init__(self, store: SessionMessageQueueStore) -> None:
+        self._store = store
+        self._run_starter: RunStarter | None = None
+        self._broadcaster: SnapshotBroadcaster | None = None
+        self._run_active: Callable[[str], bool] = lambda _session_id: False
+        self._dispatch_tasks: set[asyncio.Task[None]] = set()
+        self._dispatching: set[str] = set()
+
+    # —— 组合期注入（避免领域模块反向依赖 socket 层）——
+
+    def set_run_starter(self, starter: RunStarter | None) -> None:
+        self._run_starter = starter
+
+    def set_broadcaster(self, broadcaster: SnapshotBroadcaster | None) -> None:
+        self._broadcaster = broadcaster
+
+    def set_run_active_resolver(self, resolver: Callable[[str], bool]) -> None:
+        self._run_active = resolver
+
+    @property
+    def store(self) -> SessionMessageQueueStore:
+        return self._store
+
+    # —— 广播 ——
+
+    async def _broadcast(self, snapshot: QueueSnapshot) -> None:
+        if self._broadcaster is None:
+            return
+        try:
+            await self._broadcaster(snapshot)
+        except Exception:
+            log.warning(
+                "failed to broadcast queue snapshot for %s",
+                snapshot.session_id,
+                exc_info=True,
+            )
+
+    def _schedule_broadcast(self, snapshot: QueueSnapshot) -> None:
+        """在同步调用点（agent loop 的接收点）安排的广播。"""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._broadcast(snapshot))
+
+    # —— 查询与变更 ——
+
+    def snapshot(self, session_id: str) -> QueueSnapshot:
+        return self._store.snapshot(session_id)
+
+    async def enqueue(
+        self,
+        session_id: str,
+        content: str,
+        *,
+        client_request_id: str | None = None,
+        dispatch: bool = True,
+    ) -> QueueSnapshot:
+        snapshot = self._store.enqueue(
+            session_id, content, client_request_id=client_request_id
+        )
+        await self._broadcast(snapshot)
+        if dispatch:
+            self.request_dispatch(session_id)
+        return snapshot
+
+    def append_supplement_now(self, session_id: str, content: str) -> None:
+        """同步版本的补充投递，供内部通知等同步调用点使用。
+
+        有活动运行时进入补充通道；否则退化为普通等待消息并尝试调度——既有的
+        "写库失败仍算成功"的内存兜底被去掉，写不进去就抛给调用方。
+        """
+        if self._run_active(session_id) or active_chat_run_id(session_id) is not None:
+            snapshot = self._store.enqueue_supplement(session_id, content)
+            self._schedule_broadcast(snapshot)
+            return
+        snapshot = self._store.enqueue(session_id, content)
+        self._schedule_broadcast(snapshot)
+        self.request_dispatch(session_id)
+
+    async def update_content(
+        self,
+        session_id: str,
+        item_id: str,
+        *,
+        expected_version: int,
+        content: str,
+    ) -> QueueSnapshot:
+        snapshot = self._store.update_content(
+            session_id, item_id, expected_version=expected_version, content=content
+        )
+        await self._broadcast(snapshot)
+        return snapshot
+
+    async def reorder(
+        self,
+        session_id: str,
+        *,
+        expected_revision: int,
+        ordered_ids: list[str],
+    ) -> QueueSnapshot:
+        snapshot = self._store.reorder(
+            session_id, expected_revision=expected_revision, ordered_ids=ordered_ids
+        )
+        await self._broadcast(snapshot)
+        return snapshot
+
+    async def cancel(
+        self,
+        session_id: str,
+        item_id: str,
+        *,
+        expected_version: int | None = None,
+    ) -> QueueSnapshot:
+        snapshot = self._store.cancel(
+            session_id, item_id, expected_version=expected_version
+        )
+        await self._broadcast(snapshot)
+        return snapshot
+
+    async def deliver(
+        self,
+        session_id: str,
+        item_id: str,
+        *,
+        expected_version: int,
+    ) -> QueueSnapshot:
+        """立即补充：把等待消息交给当前运行，不停止任务、不另起一轮。"""
+        run_id = active_chat_run_id(session_id)
+        if run_id is None and not self._run_active(session_id):
+            raise QueueConflict(
+                "当前没有正在执行的任务，无法立即补充",
+                self._store.snapshot(session_id),
+            )
+        snapshot = self._store.deliver(
+            session_id,
+            item_id,
+            expected_version=expected_version,
+            target_run_id=run_id,
+        )
+        await self._broadcast(snapshot)
+        return snapshot
+
+    async def pause(self, session_id: str, *, reason: str) -> QueueSnapshot:
+        snapshot = self._store.set_paused(session_id, paused=True, reason=reason)
+        await self._broadcast(snapshot)
+        return snapshot
+
+    async def pause_if_active(self, session_id: str, *, reason: str) -> QueueSnapshot:
+        """只在还有等待条目时暂停：空队列的正常停止不该显示成"已暂停"。"""
+        snapshot = self._store.set_paused(
+            session_id, paused=True, reason=reason, only_if_active=True
+        )
+        if snapshot.paused and snapshot.pause_reason == reason:
+            await self._broadcast(snapshot)
+        return snapshot
+
+    async def resume(self, session_id: str) -> QueueSnapshot:
+        snapshot = self._store.set_paused(session_id, paused=False, reason=None)
+        await self._broadcast(snapshot)
+        self.request_dispatch(session_id)
+        return snapshot
+
+    # —— 调度 ——
+
+    def request_dispatch(self, session_id: str) -> None:
+        """请求一次"空闲就启动下一条"的尝试。同步调用点也可安全调用。"""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._dispatch(session_id))
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_tasks.discard)
+
+    async def _dispatch(self, session_id: str) -> None:
+        try:
+            await self.dispatch_next(session_id)
+        except Exception:
+            log.warning("queue dispatch failed for %s", session_id, exc_info=True)
+
+    async def dispatch_next(self, session_id: str) -> QueuedMessage | None:
+        """队列未暂停且会话空闲时，领取并启动顺序最前的一条等待消息。"""
+        if session_id in self._dispatching:
+            return None
+        self._dispatching.add(session_id)
+        try:
+            return await self._dispatch_next(session_id)
+        finally:
+            self._dispatching.discard(session_id)
+
+    async def _dispatch_next(self, session_id: str) -> QueuedMessage | None:
+        if self._run_starter is None:
+            return None
+        if self._store.is_paused(session_id):
+            return None
+        if self._run_active(session_id):
+            return None
+        item = self._store.claim_next(session_id)
+        if item is None:
+            return None
+        try:
+            await self._broadcast(self._store.snapshot(session_id))
+            if self._store.is_paused(session_id):
+                self._store.revert_claim(session_id, item.id, error="")
+                await self._broadcast(self._store.snapshot(session_id))
+                return None
+            result = await self._run_starter(
+                None,
+                {
+                    "session_id": session_id,
+                    "message": item.content,
+                    "queue_item_id": item.id,
+                    **(
+                        {"client_request_id": item.client_request_id}
+                        if item.client_request_id
+                        else {}
+                    ),
+                },
+            )
+        except asyncio.CancelledError:
+            self._store.revert_claim(session_id, item.id, error="")
+            self._store.set_paused(session_id, paused=True, reason=PAUSE_REASON_USER_STOP)
+            raise
+        except Exception as exc:
+            log.warning(
+                "failed to start queued message for %s", session_id, exc_info=True
+            )
+            result = {"status": "error", "message": str(exc)}
+        if isinstance(result, dict) and result.get("status") == "accepted":
+            return item
+        # 没启动起来：把条目退回等待，不能让等待消息消失。
+        reason = ""
+        if isinstance(result, dict):
+            reason = str(result.get("message") or "")
+        if not reason:
+            # ``chat:send`` 在会话已被占用时返回 None：这是并发争用，不是失败，
+            # 不暂停队列——占用方结束时还会再触发一次调度。
+            snapshot = self._store.revert_claim(session_id, item.id, error="")
+            await self._broadcast(snapshot)
+            return None
+        snapshot = self._store.revert_claim(session_id, item.id, error=reason)
+        log.warning("queued message %s failed to start: %s", item.id, reason)
+        await self._broadcast(snapshot)
+        await self.pause_if_active(session_id, reason=PAUSE_REASON_RUN_FAILED)
+        return None
+
+    async def on_run_finished(
+        self,
+        session_id: str,
+        *,
+        run_id: str | None,
+        status: str | None,
+    ) -> None:
+        """运行收尾：未被接收的补充退回等待，然后按终态决定是否接续下一条。"""
+        snapshot = self._store.release_deliveries(session_id, run_id)
+        if status in ("interrupted", "failed") or status is None:
+            reason = (
+                PAUSE_REASON_USER_STOP if status == "interrupted"
+                else PAUSE_REASON_RUN_FAILED if status == "failed"
+                else PAUSE_REASON_RUN_UNKNOWN
+            )
+            await self.pause_if_active(session_id, reason=reason)
+            return
+        if snapshot.items or snapshot.paused:
+            await self._broadcast(snapshot)
+        if status == "completed":
+            self.request_dispatch(session_id)
+            return
+        # ``paused``（等待用户回答）等中间状态不接续也不暂停。
+
+    # —— 补充接收点 ——
+
+    def consume_supplements(self, session_id: str) -> list[str]:
+        """agent loop 的接收点。只取补充条目，普通等待消息不在此消费。"""
+        try:
+            contents = self._store.consume_supplements(
+                session_id, active_chat_run_id(session_id)
+            )
+        except Exception:
+            log.warning(
+                "failed to consume queue supplements for %s", session_id, exc_info=True
+            )
+            return []
+        if contents:
+            self._schedule_broadcast(self._store.snapshot(session_id))
+        return contents
+
+    # —— 启动恢复与会话删除 ——
+
+    async def recover_after_restart(self, *, service_url: str | None) -> int:
+        """服务重启后的恢复：保留等待消息与暂停状态，不自动续跑。
+
+        重启前``delivering``的条目无法确认是否已被接收，退回等待并保持暂停，
+        由用户决定是否继续。
+        """
+        sessions = self._store.recoverable_session_ids(service_url=service_url)
+        for session_id in sessions:
+            self._store.release_deliveries(session_id, run_id=None)
+            self._store.release_claimed(session_id)
+            self._store.set_paused(
+                session_id,
+                paused=True,
+                reason=PAUSE_REASON_SERVER_RESTART,
+                only_if_active=True,
+            )
+        return len(sessions)
+
+    async def delete_session_queue(self, session_id: str) -> int:
+        return self._store.delete_session(session_id)

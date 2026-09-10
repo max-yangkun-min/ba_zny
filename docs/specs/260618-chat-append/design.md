@@ -1,5 +1,9 @@
 # 技术设计 - Chat Append（Loop 期间用户追加消息）
 
+> **已被取代（2026-09-10，#2529 / 260910-session-message-queue）**：`chat:append` 现在是
+> 会话等待队列的入队命令，不再由 agent loop 的 drain 消费普通消息——那个接收点只处理
+> 「立即补充」条目，`chat:append:ack` 事件也已移除。本文件的其余部分保留为历史记录。
+
 ## 架构概览
 
 本方案在现有 chat 消息流中新增一个轻量旁路：用户发送的补充消息通过 `chat:append` Socket.IO 事件入队，agent loop 在每轮工具执行完成后、下一轮 LLM 调用前检查队列并注入。

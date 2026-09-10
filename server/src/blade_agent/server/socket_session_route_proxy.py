@@ -19,8 +19,8 @@ _FORWARDED_EVENTS = (
     "artifact:updated",
     "bg:started",
     "bg:tasks_completed",
-    "chat:append:ack",
     "chat:end",
+    "chat:queue:updated",
     "chat:start",
     "replay:input_mismatch",
     "session:rewind",
@@ -109,25 +109,6 @@ class SocketSessionRouteProxy:
             await self._ensure_subscribed_locked(route)
             return await route.client.call("chat:send", payload, timeout=30)
 
-    async def chat_append(
-        self,
-        *,
-        sio: socketio.AsyncServer,
-        sid: str,
-        payload: dict[str, Any],
-        session_id: str,
-        service_url: str,
-    ) -> None:
-        route = await self._ensure_route(
-            sio=sio,
-            sid=sid,
-            session_id=session_id,
-            service_url=service_url,
-        )
-        async with route.lock:
-            await self._ensure_subscribed_locked(route)
-            await route.client.emit("chat:append", payload)
-
     async def chat_stop(
         self,
         *,
@@ -145,6 +126,31 @@ class SocketSessionRouteProxy:
         )
         async with route.lock:
             return await route.client.call("chat:stop", payload, timeout=30)
+
+    async def queue_command(
+        self,
+        *,
+        sio: socketio.AsyncServer,
+        sid: str,
+        event: str,
+        payload: dict[str, Any],
+        session_id: str,
+        service_url: str,
+    ) -> Any:
+        """把一条 ``chat:queue:*`` 命令转发给会话 owner 并返回它的 ack。
+
+        队列命令都是"校验 + 委托同一个服务"，逐个写一份转发方法只会让新增命令
+        必须记得同时改两处。
+        """
+        route = await self._ensure_route(
+            sio=sio,
+            sid=sid,
+            session_id=session_id,
+            service_url=service_url,
+        )
+        async with route.lock:
+            await self._ensure_subscribed_locked(route)
+            return await route.client.call(event, payload, timeout=30)
 
     async def _ensure_subscribed(self, route: _RouteClient) -> None:
         async with route.lock:

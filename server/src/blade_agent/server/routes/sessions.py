@@ -85,6 +85,7 @@ from blade_agent.server.deps import (
     get_engine,
     get_registry_pat_for_user_async,
     get_runtime_env_store,
+    get_session_message_queue,
     get_socketio_server,
     get_session_access_host_store,
     get_sandbox_port_pool,
@@ -2062,6 +2063,9 @@ async def delete_session(
         # A failed close leaves the session usable; do not revoke its runtime
         # inputs before the database deletion has actually committed.
         get_runtime_env_store().clear(session_id)
+        # 会话没了，等待消息也不能留下：它们再也不会被执行，留着只会让队列快照
+        # 指向一个不存在的会话。
+        await get_session_message_queue().delete_session_queue(session_id)
     if deleted and session.solution_id == "app-dev":
         get_agent_board_store().delete_session_port_leases(
             host_id=get_host_id(),

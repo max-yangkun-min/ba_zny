@@ -54,6 +54,26 @@ export type {
   ReplaySnapshot,
   SessionState,
 } from "./session/state"
+// 会话消息队列（issue #2529）：类型、快照合并规则与文案由这一个模块定义，
+// SDK 状态机、agent-react 与内置 Web 共用同一份判定。
+export {
+  EMPTY_SESSION_QUEUE,
+  canCancelQueuedMessage,
+  canDeliverQueuedMessage,
+  canEditQueuedMessage,
+  isSessionQueueSnapshot,
+  parseQueueAck,
+  queuePauseReasonLabel,
+  queuedMessageStatusLabel,
+  shouldApplySnapshot,
+} from "./session/queue"
+export type {
+  QueueAck,
+  QueueOperationResult,
+  QueuedMessage,
+  QueuedMessageStatus,
+  SessionQueueSnapshot,
+} from "./session/queue"
 
 // ============================== 页面协作 ==============================
 export { connectEmbedded } from "./commands/embedded"

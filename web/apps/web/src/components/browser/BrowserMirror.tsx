@@ -440,18 +440,20 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   }, [isStreaming])
   // 信号二：用户往这个会话追加了一条新消息（不管是不是开新一轮）。用户在 agent
   // 还在跑的时候接管（确认弹窗本来就支持这个场景），再往这一轮里追加消息时走的
-  // 是 ChatView 的 append 路径，不是 send——isStreaming 全程保持 true 不会跳变，
-  // 信号一完全感知不到（Codex review 抓到的真实 bug）。addUserMessage 不管走
-  // send 还是 append，都会往 turns 里加一条 role==="user"、turn_id 形如
+  // 是 ChatView 的 append 路径（现在入的是服务端等待队列），不是 send——
+  // isStreaming 全程保持 true 不会跳变，信号一完全感知不到（Codex review 抓到的
+  // 真实 bug）。队列条目起跑时 chat:end → chat:start 会让 isStreaming 翻一次，
+  // 那时信号一照常生效。这个计数只覆盖 send 的乐观占位：
+  // addUserMessage 会往 turns 里加一条 role==="user"、turn_id 形如
   // local-user-* 的乐观占位记录，等服务端确认后再被换成真实 turn_id——这个
-  // 前缀是本地这次发送/追加动作独有的标记，只在"这个用户 turn 数量有没有增加"
+  // 前缀是本地这次发送动作独有的标记，只在"这个用户 turn 数量有没有增加"
   // 上判断不够精确：REST 历史加载（applySessionHistory）或断线重连补齐漏收的
   // 事件（_syncSessionTurnsFromHistory）用 setTurns 整体灌入 turns，同样会让
   // 用户 turn 数量增加，但那不是用户刚发的新指令，是把本来就存在只是本地还没
   // 加载到的历史数据补齐——用户接管发生在历史加载完成之前时会被这种灌入误判成
   // "用户发新消息了"，接管被平白无故解除（Codex review 二轮又抓到的真实
   // bug）。改成只数 local-user- 前缀的乐观占位记录：这个前缀只有本地这次
-  // send/append 调用会产生，历史/重连补齐灌入的都是服务端已确认的真实
+  // send 调用会产生，历史/重连补齐灌入的都是服务端已确认的真实
   // turn_id，不会被计入。
   const optimisticUserTurnCount = useChatStore((state) =>
     (state.turns[sessionId] ?? []).reduce(

@@ -381,11 +381,43 @@ class MulticaUserTokenMap(Base):
     updated_at = sa.Column(sa.Text, nullable=False)
 
 
-class PendingChatMessage(Base):
-    __tablename__ = "pending_chat_messages"
-    __table_args__ = (sa.Index("idx_pending_chat_messages_session", "session_id", "id"),)
+class SessionMessageQueueRow(Base):
+    """会话消息队列的头部状态：revision 用于乐观并发，paused 冻结逐条接续。
 
-    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    见 docs/specs/260910-session-message-queue/。没有行等价于 revision=0、未暂停；
+    行按需在第一次变更时创建，不为每个会话预建。
+    """
+
+    __tablename__ = "session_message_queues"
+
+    session_id = sa.Column(sa.Text, primary_key=True)
+    revision = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    paused = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    pause_reason = sa.Column(sa.Text, nullable=True)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
+class QueuedChatMessageRow(Base):
+    """一条等待消息。领取与消费都保留记录，只改状态——不先删行再执行。"""
+
+    __tablename__ = "queued_chat_messages"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "session_id", "client_request_id", name="uq_queued_chat_messages_request"
+        ),
+        sa.Index("idx_queued_chat_messages_session", "session_id", "status", "position"),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)  # qm_{uuid4hex[:12]}
     session_id = sa.Column(sa.Text, nullable=False)
-    message = sa.Column(sa.Text, nullable=False)
+    client_request_id = sa.Column(sa.Text, nullable=True)
+    position = sa.Column(sa.Integer, nullable=False)
+    content = sa.Column(sa.Text, nullable=False)
+    version = sa.Column(sa.Integer, nullable=False, server_default=sa.text("1"))
+    # pending | delivering | claimed | consumed | cancelled
+    status = sa.Column(sa.Text, nullable=False)
+    target_run_id = sa.Column(sa.Text, nullable=True)
+    execution_id = sa.Column(sa.Text, nullable=True)
+    error = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)

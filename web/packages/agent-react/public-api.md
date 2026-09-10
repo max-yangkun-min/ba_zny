@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 281 个公开声明。
+共 297 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -76,12 +76,12 @@ toolCallId: string
 ## `AgentSession` (class)
 
 ```ts
-append: (text: string) => void
 attach: (label: string, data: unknown) => void
 attachApp: (options: AttachAppOptions) => Promise<AppCliAttachment | null>
-cancelQueued: (id: number) => Promise<boolean>
+cancelQueuedMessage: (itemId: string, expectedVersion?: number) => Promise<QueueOperationResult>
 compact: () => Promise<Record<string, unknown>>
 countFiles: (dirPath?: string) => Promise<number>
+deliverQueuedMessage: (itemId: string, expectedVersion: number) => Promise<QueueOperationResult>
 dispose: () => void
 downloadFile: (filePath: string, downloadName?: string) => Promise<void>
 exitReplay: () => Promise<void>
@@ -90,17 +90,20 @@ hasOlderHistory: boolean
 insertText: (text: string) => void
 isDisposed: boolean
 listDir: (dirPath?: string) => Promise<FileEntry[]>
-listQueue: () => Promise<Array<{ id: number; message: string; }>>
 loadOlderHistory: (options?: { beforeCommit?: () => void; }) => Promise<void>
 off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => void
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
-queue: (content: string) => Promise<boolean>
+queueMessage: (content: string) => Promise<QueueOperationResult>
+refreshQueue: () => Promise<QueueOperationResult>
+reorderQueuedMessages: (expectedRevision: number, orderedIds: string[]) => Promise<QueueOperationResult>
+resumeQueue: () => Promise<QueueOperationResult>
 send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
 sessionId: string
 setReplaySpeed: (speed: ReplaySpeed) => Promise<void>
 stop: () => Promise<Record<string, unknown>>
 subscribe: (listener: () => void) => () => void
+updateQueuedMessage: (itemId: string, expectedVersion: number, content: string) => Promise<QueueOperationResult>
 ```
 
 ## `AgentSessionEventName` (type)
@@ -330,6 +333,24 @@ buildMessageContent: (text: string, attachments: Array<{ kind: "file"; name: str
 
 ```ts
 buildToolUiCardKey: (toolCallId: string, type: ToolUiCardContentType, content: string) => string
+```
+
+## `canCancelQueuedMessage` (function)
+
+```ts
+canCancelQueuedMessage: (item: QueuedMessage) => boolean
+```
+
+## `canDeliverQueuedMessage` (function)
+
+```ts
+canDeliverQueuedMessage: (item: QueuedMessage) => boolean
+```
+
+## `canEditQueuedMessage` (function)
+
+```ts
+canEditQueuedMessage: (item: QueuedMessage) => boolean
 ```
 
 ## `canToggleComputer` (function)
@@ -745,6 +766,12 @@ iframe: HTMLIFrameElement | undefined
 EMPTY_PLATFORM_ENDPOINTS: PlatformEndpoints
 ```
 
+## `EMPTY_SESSION_QUEUE` (const)
+
+```ts
+EMPTY_SESSION_QUEUE: SessionQueueSnapshot
+```
+
 ## `ExchangeCodeParams` (interface)
 
 ```ts
@@ -1041,6 +1068,12 @@ isMcpAppData: (value: unknown) => value is McpAppData
 
 ```ts
 isPlanUpdateTool: (toolCall: Pick<ToolCallInfo, "name">) => boolean
+```
+
+## `isSessionQueueSnapshot` (function)
+
+```ts
+isSessionQueueSnapshot: (value: unknown) => value is SessionQueueSnapshot
 ```
 
 ## `isToolUiCard` (function)
@@ -1377,6 +1410,12 @@ userText: string
 parsePlanUpdate: (argumentsJson: string) => PlanUpdateData | null
 ```
 
+## `parseQueueAck` (function)
+
+```ts
+parseQueueAck: (response: unknown, fallbackSessionId: string) => QueueOperationResult
+```
+
 ## `parseWhatIfPrompt` (function)
 
 ```ts
@@ -1528,6 +1567,59 @@ providers: { name: string; authorize_url: string; }[]
 export type PublishedSolutionRef =
   | { source: "builtin"; name: string }
   | { source: "hub"; org: string; name: string }
+```
+
+## `QueueAck` (interface)
+
+```ts
+items: QueuedMessage[] | undefined
+message: string | null | undefined
+pause_reason: string | null | undefined
+paused: boolean | undefined
+revision: number | undefined
+session_id: string | undefined
+status: "error" | "ok" | "conflict"
+```
+
+## `QueuedMessage` (interface)
+
+```ts
+content: string
+created_at: string
+error: string | undefined
+id: string
+position: number
+status: QueuedMessageStatus
+target_run_id: string | undefined
+updated_at: string
+version: number
+```
+
+## `QueuedMessageStatus` (type)
+
+```ts
+export type QueuedMessageStatus = "pending" | "delivering" | "claimed" | "consumed" | "cancelled"
+```
+
+## `queuedMessageStatusLabel` (function)
+
+```ts
+queuedMessageStatusLabel: (status: QueuedMessageStatus) => string
+```
+
+## `QueueOperationResult` (interface)
+
+```ts
+conflict: boolean
+message: string | null
+ok: boolean
+snapshot: SessionQueueSnapshot | null
+```
+
+## `queuePauseReasonLabel` (function)
+
+```ts
+queuePauseReasonLabel: (reason: string | null | undefined) => string | null
 ```
 
 ## `RawEvent` (interface)
@@ -2079,6 +2171,38 @@ model: string | undefined
 solution: SolutionRef | undefined
 ```
 
+## `SessionQueuePanel` (function)
+
+```ts
+SessionQueuePanel: ({ snapshot, canDeliver, pendingItemId, notice, onResume, onCancel, onEdit, onRequeue, onMove, onReorder, onDeliver, }: SessionQueuePanelProps) => JSX.Element | null
+```
+
+## `SessionQueuePanelProps` (interface)
+
+```ts
+canDeliver: boolean
+notice: string | null | undefined
+onCancel: (item: QueuedMessage) => void
+onDeliver: (item: QueuedMessage) => void
+onEdit: (item: QueuedMessage, content: string) => boolean | undefined | Promise<boolean>
+onMove: (item: QueuedMessage, delta: -1 | 1) => void
+onReorder: (orderedIds: string[]) => void
+onRequeue: ((content: string) => Promise<boolean>) | undefined
+onResume: () => void
+pendingItemId: string | null | undefined
+snapshot: SessionQueueSnapshot
+```
+
+## `SessionQueueSnapshot` (interface)
+
+```ts
+items: QueuedMessage[]
+pause_reason: string | null
+paused: boolean
+revision: number
+session_id: string
+```
+
 ## `SessionSetupError` (class)
 
 ```ts
@@ -2179,6 +2303,7 @@ loadingOlder: boolean
 messages: ChatMessage[]
 mode: "planning" | "executing" | null
 nextBefore: string | null
+queue: SessionQueueSnapshot
 replay: ReplaySnapshot | null
 sessionId: string
 status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
@@ -2208,6 +2333,12 @@ turns: TurnProjection[]
 expires_at: string | null
 token: string
 url: string
+```
+
+## `shouldApplySnapshot` (function)
+
+```ts
+shouldApplySnapshot: (current: SessionQueueSnapshot | undefined, next: SessionQueueSnapshot) => boolean
 ```
 
 ## `SkillDefinition` (interface)

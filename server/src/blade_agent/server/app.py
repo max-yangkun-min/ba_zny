@@ -60,6 +60,7 @@ from .deps import (
     get_scheduler,
     get_operations_analytics_scheduler,
     get_search_index_runtime,
+    get_session_message_queue,
     get_session_service_route_store,
     set_socketio_server,
     get_user_db,
@@ -761,6 +762,17 @@ def create_app(
                 interrupted,
             )
         mark_lifespan_stage("stale_chat_recovery")
+        # 队列恢复：保留等待消息与暂停状态，不自动续跑。重启前无法确认是否已被
+        # 智能体接收的补充条目退回等待，由用户决定是否继续。
+        try:
+            restored = await get_session_message_queue().recover_after_restart(
+                service_url=current_service_url_from_env(),
+            )
+            if restored:
+                logger.info("startup session queue recovery finished: sessions=%d", restored)
+        except Exception:
+            logger.warning("startup session queue recovery failed (non-fatal)", exc_info=True)
+        mark_lifespan_stage("session_queue_recovery")
         # Recovery jobs may execute sandbox commands immediately. Establish the
         # process-wide registry snapshot before any background task can run.
         await engine._network_monitor.start()

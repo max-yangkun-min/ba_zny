@@ -67,7 +67,7 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   onInputChange: (value: string) => void
   onSuggestion?: (value: string) => void
   onSend: (text: string) => Promise<boolean>
-  onAppend?: (text: string) => void
+  onAppend?: (text: string) => boolean | undefined | Promise<boolean>
   onStop: () => void
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
@@ -78,6 +78,8 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   onResultFeedbackSaved?: (feedback: ResultFeedback) => void
   /** 输入框上方的内部区域（纯 LLM 模式的高级设置用）。不传时不渲染任何节点。 */
   beforeInput?: ReactNode
+  /** 输入框上方的会话队列面板（智能体模式用）。不传时不渲染任何节点。 */
+  queuePanel?: ReactNode
   /** 仅 Agent 模式启用 Blade 的 update_plan 面板。 */
   showPlanUpdates?: boolean
   /** 仅实时成功的 update_plan 递增；历史 hydration 不得改变。 */
@@ -125,6 +127,7 @@ export function ChatSurface({
   onResultFeedbackSaved,
   onFollowupInteraction,
   beforeInput,
+  queuePanel,
   showPlanUpdates = false,
   planRevealRevision = 0,
   historyPaging,
@@ -195,6 +198,7 @@ export function ChatSurface({
         />
       ) : null}
       {beforeInput}
+      {queuePanel}
       {currentPending.map((item) => <div key={item.id} style={{ display: "flex", gap: 8, padding: "8px 16px" }}>
         <details style={{ flex: 1, minWidth: 0 }}><summary>{item.label}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.content}</pre></details>
         <button type="button" aria-label="移除待发送内容" title="移除" onClick={() => setPending((items) => items.filter((other) => other.id !== item.id))}><X size={16} /></button>

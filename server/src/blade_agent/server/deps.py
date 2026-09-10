@@ -64,6 +64,10 @@ from .session_service_routes import (
     SessionServiceRouteStore,
     current_service_url_from_env,
 )
+from .session_message_queue import (
+    SessionMessageQueueService,
+    SessionMessageQueueStore,
+)
 from .workspace_assistant_store import WorkspaceAssistantSessionStore
 from .model_catalog import (
     EffectiveModelCatalog,
@@ -116,7 +120,7 @@ _agent_biz_role_store: AgentBizRoleStore | None = None
 _agent_platform_service: AgentPlatformService | None = None
 _workspace_assistant_session_store: WorkspaceAssistantSessionStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
-_pending_user_messages: dict[str, list[str]] = {}
+_session_message_queue: "SessionMessageQueueService | None" = None
 _connected_computer_snapshots: dict[str, tuple[str, ...]] = {}
 _environment_key_snapshots: dict[str, tuple[str, ...]] = {}
 _environment_context_force_full: set[str] = set()
@@ -400,6 +404,7 @@ def init_deps(
         _quick_scenario_store, \
         _agent_board_store
     global _runtime_env_store, _session_access_host_store, _session_service_route_store
+    global _session_message_queue
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
     global _daemon_store, _daemon_registry, _session_runtime_index
@@ -503,12 +508,16 @@ def init_deps(
     runtime_env_store = RuntimeEnvStore()
     session_access_host_store = SessionAccessHostStore()
     session_service_route_store = SessionServiceRouteStore(workspace / ".sessions.db")
+    session_message_queue = SessionMessageQueueService(
+        SessionMessageQueueStore(workspace / ".sessions.db")
+    )
     _engine = engine
     _user_db = user_db
     _user_profile_provider = user_profile_provider
     _runtime_env_store = runtime_env_store
     _session_access_host_store = session_access_host_store
     _session_service_route_store = session_service_route_store
+    _session_message_queue = session_message_queue
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
     agent_board_store = AgentBoardStore(workspace / ".sessions.db")
     _agent_board_store = agent_board_store
@@ -873,32 +882,18 @@ def get_background_sessions() -> dict[str, asyncio.Task]:
     return _background_sessions
 
 
-def get_pending_user_messages() -> dict[str, list[str]]:
-    return _pending_user_messages
-
-
 def drain_pending_user_messages(session_id: str) -> list[str]:
-    """取出并清空指定 session 的所有待处理用户补充消息。"""
-    fallback = _pending_user_messages.pop(session_id, [])
-    try:
-        durable = get_user_db().drain_chat_messages(session_id)
-        return [*durable, *fallback]
-    except Exception:
-        logger.warning(
-            "failed to drain durable chat queue for %s", session_id, exc_info=True
-        )
-        return fallback
+    """agent loop 的补充接收点：只消费"立即补充"条目。
+
+    普通等待消息不在这里消费——它们由队列调度器在当前任务结束后整条领取，
+    所以运行中的补充不会被误当成普通排队任务。
+    """
+    return get_session_message_queue().consume_supplements(session_id)
 
 
 def append_pending_user_message(session_id: str, message: str) -> None:
-    """追加一条用户补充消息到指定 session 的待处理队列。"""
-    try:
-        get_user_db().enqueue_chat_message(session_id, message)
-    except Exception:
-        logger.warning(
-            "failed to persist chat queue entry for %s", session_id, exc_info=True
-        )
-        _pending_user_messages.setdefault(session_id, []).append(message)
+    """内部通知等来源的补充消息：交给当前运行消费，不转化为普通排队任务。"""
+    get_session_message_queue().append_supplement_now(session_id, message)
 
 
 def get_runtime_env_store() -> RuntimeEnvStore:
@@ -915,6 +910,13 @@ def get_session_access_host_store() -> SessionAccessHostStore:
 
 def get_session_service_route_store() -> SessionServiceRouteStore | None:
     return _session_service_route_store
+
+
+def get_session_message_queue() -> "SessionMessageQueueService":
+    assert _session_message_queue is not None, (
+        "SessionMessageQueueService not initialized"
+    )
+    return _session_message_queue
 
 
 def set_socketio_server(sio: "socketio.AsyncServer") -> None:
