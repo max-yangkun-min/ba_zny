@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -59,6 +60,10 @@ def _clean_db(db_path: Path, *, yes: bool, vacuum: bool) -> bool:
                 conn.execute(f"DELETE FROM {table}")
         conn.commit()
 
+    removed = _clean_bodies(db_path.parent)
+    if removed:
+        print(f"removed payload bodies: {removed}")
+
     if vacuum:
         with _connect(db_path) as conn:
             conn.execute("VACUUM")
@@ -66,6 +71,15 @@ def _clean_db(db_path: Path, *, yes: bool, vacuum: bool) -> bool:
     else:
         print(f"cleaned: {db_path}")
     return True
+
+
+def _clean_bodies(workspace: Path) -> Path | None:
+    """请求正文自 260910 起存在 workspace/.payloads 下，删表删不到它们。"""
+    bodies = workspace / ".payloads"
+    if not bodies.is_dir():
+        return None
+    shutil.rmtree(bodies, ignore_errors=True)
+    return bodies
 
 
 def main() -> int:

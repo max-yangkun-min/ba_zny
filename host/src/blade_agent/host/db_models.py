@@ -287,7 +287,12 @@ class LlmPayload(Base):
     chat_run_id = sa.Column(sa.Text, nullable=True)
     seq = sa.Column(sa.Integer, nullable=False)
     model = sa.Column(sa.Text, nullable=False)
-    request_body_json = sa.Column(sa.Text, nullable=False)
+    # 正文搬到 workspace/.payloads 下的文件（见 sessions/_payload_bodies.py）。
+    # 这一列只为老库保留，新写入一律为 NULL——每轮重写全量消息历史会把主库 WAL 顶爆。
+    request_body_json = sa.Column(sa.Text, nullable=True)
+    # 列表视图只要这两个计数；此前它为了算这两个整数把每行完整正文都捞出来解析一遍。
+    message_count = sa.Column(sa.Integer, nullable=True)
+    tools_count = sa.Column(sa.Integer, nullable=True)
     response_summary_json = sa.Column(sa.Text, nullable=True)
     started_at = sa.Column(sa.Text, nullable=False)
     finished_at = sa.Column(sa.Text, nullable=True)
