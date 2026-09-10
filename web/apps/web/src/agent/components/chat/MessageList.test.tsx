@@ -913,6 +913,63 @@ describe("MessageList 新发言滚动", () => {
     expect(scrollContainer.scrollTop).toBeLessThanOrEqual(ANCHORED_SCROLL_TOP)
   })
 
+  it("乐观用户消息被服务端确认（entry_id 变化但 render_id 不变）时不释放顶置——回归用例，真实浏览器复现过这个 bug", () => {
+    // 根因：判断"顶置目标是不是同一条发言"之前用的是 anchorId（`chat-entry-${entry_id}`）。
+    // 但乐观发言被服务端确认时，entry_id 会从 local-user-xxx 换成正式 ID——
+    // anchorId 跟着变，导致这个判断把"正常确认"误判成"目标变了/被回滚"，
+    // 在助手还没开始生成任何内容之前就把顶置提前释放掉。用 render_id（确认
+    // 前后不变）才是正确的稳定标识。
+    virtualState.indexes = []
+    let frameClock = 0
+    vi.spyOn(performance, "now").mockImplementation(() => frameClock)
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      window.setTimeout(() => {
+        frameClock += 16
+        callback(frameClock)
+      }, 16),
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 800)
+      if (this.dataset.entryId === "local-user-1" || this.dataset.entryId === "server-user-1") {
+        const scrollTop =
+          (document.querySelector("[data-test-scroll-container='true']") as HTMLElement | null)
+            ?.scrollTop ?? 0
+        return rect(1000 - scrollTop, 1100 - scrollTop)
+      }
+      return rect(2000, 2100)
+    })
+
+    const view = renderMessageList(
+      [...completeTurns(3), message("user", "local-user-1", { render_id: "stable-render-1" })],
+    )
+    mountedRoots.push(view)
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1200 })
+
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
+    const spacer = view.container.querySelector(
+      "[data-test-scroll-content='true'] > [aria-hidden='true']",
+    ) as HTMLElement
+    expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
+
+    // 服务端确认：entry_id 换成正式 ID，render_id 不变，回复仍在生成
+    // （sessionIsStreaming 还是 true）——顶置不该被释放。
+    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    view.render([
+      ...completeTurns(3),
+      message("user", "server-user-1", { render_id: "stable-render-1" }),
+    ])
+    act(() => vi.runAllTimers())
+
+    expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
+    expect(scrollContainer.scrollTop).toBeGreaterThan(0)
+  })
+
   it("打字机式显示节流逐帧推进时，spacer 跟着每一帧收缩，不用等到真正换行才更新", () => {
     // 打字机节流是逐字增量、多数帧都不会让内容真正换行（ResizeObserver 不触发），
     // 也不会改变 messages 这个 prop 本身（layoutSignature 不变）——只有专门盯着

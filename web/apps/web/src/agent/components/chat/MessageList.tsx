@@ -360,6 +360,15 @@ export function MessageList({
     return null
   }, [renderBlocks])
   const latestUserAnchorId = latestUserBlock?.anchorId ?? null
+  // anchorId 是 `chat-entry-${entry_id}`——乐观发言被服务端确认时 entry_id 会
+  // 从 local-user-xxx 换成正式 ID，anchorId（连带它对应的 DOM id）跟着变,这是
+  // 故意的（下面 DOM 查找需要跟着这个变化去找同一行现在的新 id）。但"这一轮
+  // 顶置的目标是不是还是同一条发言"这件事不能用会变的 anchorId 判断,要用
+  // render_id——它是这一行消息的稳定标识,乐观态和确认态之间不会变
+  // （跟 SDK 的 useMessagePin targetKey、这个文件里 revealTargetKey 用的是
+  // 同一个稳定性假设）。用 anchorId 兜底只是为了纯 LLM 消息这种没有 render_id
+  // 的场景。
+  const latestUserStableId = latestUserBlock?.message.render_id ?? latestUserAnchorId
   const latestUserIsOptimistic = latestUserBlock?.message.entry_id?.startsWith("local-user-") ?? false
   const effectiveNewUserMessageKey = latestUserIsOptimistic
     ? latestUserBlock?.key ?? latestUserAnchorId
@@ -413,6 +422,16 @@ export function MessageList({
   const appliedNewUserMessageKeyRef = useRef<string | null>(null)
   const observedLatestUserAnchorRef = useRef<string | null>(
     latestUserIsOptimistic ? null : latestUserAnchorId,
+  )
+  // 专门跟踪"这一轮顶置的目标发言，本身有没有真的换成另一条"——不能复用
+  // observedLatestUserAnchorRef，那个存的是会随 entry_id 确认而改变的 anchorId，
+  // 乐观态确认成服务端态这个完全正常的过程本身就会让它"看起来变了"，导致
+  // 下面 acknowledgedSameTarget 的判断把"确认"误判成"回滚/换了新发言"，
+  // 顶置在发言刚被服务端确认的那一刻（往往在助手还没开始生成任何内容之前）
+  // 就被提前释放掉——这正是"发出去顶到最上面、确认成功后又弹回去"这个 bug
+  // 的根因。
+  const observedLatestUserStableIdRef = useRef<string | null>(
+    latestUserIsOptimistic ? null : latestUserStableId,
   )
   const [activeTurnId, setActiveTurnId] = useState<string | null>(lastTurnId)
   const [virtualScrollMargin, setVirtualScrollMargin] = useState(0)
@@ -1096,6 +1115,7 @@ export function MessageList({
     if (hadPending) {
       appliedNewUserMessageKeyRef.current = null
       observedLatestUserAnchorRef.current = null
+      observedLatestUserStableIdRef.current = null
     }
   }, [])
 
@@ -1140,13 +1160,16 @@ export function MessageList({
   // biome-ignore lint/correctness/useExhaustiveDependencies: placeLatestUserAtTop 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
     if (!effectiveNewUserMessageKey) {
-      // 服务端确认会把 local-user 行替换成同一个 render_id 的服务端行。
-      // 只要锚点没有消失或换成另一行，就继续维护已有顶置；真正回滚时
-      // latestUserAnchorId 会退回上一行，才释放 spacer。
+      // 服务端确认会把 local-user 行替换成同一个 render_id 的服务端行，但
+      // anchorId（`chat-entry-${entry_id}`）本身会跟着 entry_id 一起变——用
+      // anchorId 判断"是不是同一条发言"，会把"确认"误判成"回滚/换了新发言"：
+      // 这个判断要用 render_id（latestUserStableId），确认前后不变；真正回滚
+      // 时 latestUserStableId 才会退回上一行，才释放 spacer。
       const acknowledgedSameTarget =
         newTurnPinActiveRef.current &&
-        latestUserAnchorId != null &&
-        observedLatestUserAnchorRef.current === latestUserAnchorId
+        latestUserStableId != null &&
+        observedLatestUserStableIdRef.current === latestUserStableId
+      observedLatestUserStableIdRef.current = latestUserStableId
       observedLatestUserAnchorRef.current = latestUserAnchorId
       // 用户发言被服务端确认/替换的时机跟"回复是不是还在生成"是两条独立的时间线——
       // 之前只看前者，回复其实还在流式往下写的时候就把顶置释放掉了：spacer 被
@@ -1170,6 +1193,7 @@ export function MessageList({
     }
     if (appliedNewUserMessageKeyRef.current === effectiveNewUserMessageKey) {
       observedLatestUserAnchorRef.current = latestUserAnchorId
+      observedLatestUserStableIdRef.current = latestUserStableId
       return
     }
     if (!latestUserAnchorId || observedLatestUserAnchorRef.current === latestUserAnchorId) return
@@ -1178,6 +1202,7 @@ export function MessageList({
     cancelPendingNewTurnScroll()
     appliedNewUserMessageKeyRef.current = effectiveNewUserMessageKey
     observedLatestUserAnchorRef.current = latestUserAnchorId
+    observedLatestUserStableIdRef.current = latestUserStableId
     newTurnPinActiveRef.current = true
     newTurnScrollFrameRef.current = window.requestAnimationFrame(() => {
       newTurnScrollFrameRef.current = null
@@ -1192,6 +1217,7 @@ export function MessageList({
     effectiveNewUserMessageKey,
     isRevealingAny,
     latestUserAnchorId,
+    latestUserStableId,
     releaseNewTurnPin,
     sessionIsStreaming,
   ])

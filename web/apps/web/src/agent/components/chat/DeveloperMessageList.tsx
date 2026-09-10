@@ -337,9 +337,17 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   const latestTurn = turns.at(-1)
   useLayoutEffect(() => {
     if (!isBusy || !latestTurn || latestTurn.role !== "user") return
-    if (lastUserTurnIdRef.current === latestTurn.turn_id) return
-    lastUserTurnIdRef.current = latestTurn.turn_id
+    // 乐观发言被服务端确认时 turn_id 会从本地临时 id 换成正式 id（DOM 元素
+    // 没变,只是它的 id 属性变了）——pinnedAnchorIdRef 要跟着这个变化更新,
+    // 不然下面的漂移纠正 effect 会拿着一个已经不存在的旧 id 去找元素,直接
+    // 失效。但"是不是真的来了一条新发言、要不要重新走一遍建立顶置的流程
+    // （重置 followBottom、重新播放 scrollIntoView 动画）"不能用这个会变的
+    // turn_id 判断,要用确认前后不变的 client_render_id——不然每次确认都会
+    // 被误判成"新发言来了",把还在播的平滑滚动动画打断重放一次。
     pinnedAnchorIdRef.current = latestTurn.turn_id
+    const stableId = latestTurn.client_render_id ?? latestTurn.turn_id
+    if (lastUserTurnIdRef.current === stableId) return
+    lastUserTurnIdRef.current = stableId
     followBottom.current = false
     document
       .getElementById(`developer-entry-${latestTurn.turn_id}`)
