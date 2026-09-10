@@ -175,7 +175,10 @@ interface AgentBoardGitStatus {
   project_repo: string
   branch: string
   remote_url: string
+  /** 服务端截断后的变更列表，总数看 total_count */
   changes: AgentBoardGitChange[]
+  total_count?: number
+  truncated?: boolean
 }
 
 const BIZ_ROLE_DISPLAY_NAME: Record<string, string> = {
@@ -1412,6 +1415,7 @@ function ProjectOverview({
     tasks,
     publishedApps,
     gitChanges: gitStatus?.changes ?? [],
+    gitChangeTotal: gitStatus?.total_count,
   })
   const myTodoCount =
     tasks.filter(
@@ -1658,7 +1662,8 @@ function ProjectOverview({
                   当前分支：<strong>{gitStatus.branch || "HEAD"}</strong>
                 </span>
                 <span className="rounded-[8px] border border-[hsl(var(--border))] px-3 py-1.5">
-                  待确认文件：<strong>{gitStatus.changes.length}</strong>
+                  待确认文件：
+                  <strong>{gitStatus.total_count ?? gitStatus.changes.length}</strong>
                 </span>
               </div>
             ) : null}
@@ -2834,6 +2839,7 @@ export function GitHistoryPanel({
         <GitGraphSection
           projectId={projectId}
           changes={gitStatus?.changes ?? []}
+          changeTotal={gitStatus?.total_count}
           onRefresh={refreshGit}
           onRestore={handleRestore}
           restoreDisabledReason={restoreDisabledReason}

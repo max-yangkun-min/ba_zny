@@ -20,6 +20,15 @@ export interface GitWorkingChange {
   binary: boolean
 }
 
+/** 变更条数文案。服务端会截断列表，被截断时要如实显示「已显示 / 总数」。
+ *
+ * 只有这一个实现：图上的虚节点和右侧详情头都用它，两边各写一份必然会分叉。
+ */
+export function formatChangeCount(shown: number, total?: number): string {
+  if (total !== undefined && total > shown) return `${shown} / ${total} 个文件`
+  return `${shown} 个文件`
+}
+
 export function formatGitError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   try {
@@ -74,11 +83,14 @@ async function fetchWorkingFileDiff(projectId: string, path: string) {
 export function WorkingTreeDetail({
   projectId,
   changes,
+  changeTotal,
   onClose,
   onRefresh,
 }: {
   projectId: string
   changes: GitWorkingChange[]
+  /** 服务端截断前的变更总数 */
+  changeTotal?: number
   onClose: () => void
   /** 提交/暂存成功后刷新 status 与版本记录 */
   onRefresh: () => void
@@ -170,7 +182,7 @@ export function WorkingTreeDetail({
           <span className="truncate text-xs font-semibold">
             未提交的变更
             <span className="ml-2 text-[hsl(var(--muted-foreground))]">
-              {changes.length} 个文件
+              {formatChangeCount(changes.length, changeTotal)}
             </span>
           </span>
         )}
@@ -243,6 +255,13 @@ export function WorkingTreeDetail({
 
             {/* grid item 默认 min-width:auto，长路径会把整行撑出面板，
                 省略号也就永远不触发——这一层和下面的行都必须显式 min-w-0 */}
+            {changeTotal !== undefined && changeTotal > changes.length ? (
+              <p className="border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+                变更太多，只列出前 {changes.length} 个。「添加全部变更」和「提交」仍然覆盖
+                全部 {changeTotal} 个。
+              </p>
+            ) : null}
+
             <div className="grid min-w-0 gap-1">
               {changes.map((change) => {
                 const label = gitChangeLabel(change)
