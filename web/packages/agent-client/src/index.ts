@@ -93,6 +93,14 @@ export { ModelsResource } from "./resources/models"
 export type { ModelCatalog, ModelOption } from "./resources/models"
 export type { SessionsResource } from "./resources/sessions"
 export type { SessionPlugin, SessionPluginActivation } from "./resources/sessions"
+export type {
+  SessionPluginConfigError,
+  SessionPluginConfigSet,
+  SessionPluginConfigState,
+  SessionPluginConfigStateName,
+  SessionPluginConfigSummary,
+  SessionPluginConfigUpdate,
+} from "./resources/sessions"
 export { ChatProjectsResource } from "./resources/chat-projects"
 export type { ChatProject } from "./resources/chat-projects"
 export { hasChatRunEvent } from "./shared/projection"

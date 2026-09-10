@@ -386,6 +386,17 @@ class SessionIndex:
         key = str(int.from_bytes(hashlib.sha256(session_id.encode("utf-8")).digest()[:4], "big") % 1024)
         return self._workspace / ".plugin-mutations" / key
 
+    def user_plugin_lock_root(self, user_id: str) -> Path:
+        """Cross-worker mutex root for one user's plugin configuration.
+
+        Plugin configuration belongs to the user, not to a session: a single
+        hashed slot per user keeps lock files bounded while making two workers
+        publishing the same user's ``config.json`` serialize instead of
+        interleaving a read-compare-write.
+        """
+        key = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:16]
+        return self._workspace / ".plugin-mutations" / f"user-{key}"
+
     def run_plugin_mutation(self, session_id: str, mutation: Callable[[], Any]) -> Any:
         """Serialize local plugin writes with session deletion across workers.
 

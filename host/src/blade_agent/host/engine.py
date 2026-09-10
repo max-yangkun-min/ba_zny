@@ -84,6 +84,7 @@ from .paths import to_display_cwd
 from .resources.mcp_app_context import MCPAppContextStore
 from .resources.mcp_apps import MCPAppResources, MCPAppToolCalls
 from .resources.plugin_mcp_prompt import render_plugin_mcp_capabilities_prompt
+from .resources.plugin_config import SandboxUserHomeChannel
 from .resources.plugin_mcp_runtime import (
     PluginMCPRuntime,
     PluginMCPUnsupportedRuntimeError,
@@ -276,6 +277,8 @@ class Engine(
             prepare_session=self._prepare_plugin_session,
             prepare_mcp=lambda sid, name, package: self._plugin_mcp.prepare_plugin(sid, name, package),
             forget_mcp=lambda sid: self._plugin_mcp.forget_session(sid),
+            plugin_config_channel=self._plugin_config_channel,
+            plugin_config_lock_root=self._plugin_config_lock_root,
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
             spawn_fork=self._spawn_fork_agent,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
@@ -458,6 +461,7 @@ class Engine(
             workspace_runtime_rebinder=self.rebind_session_workspace,
             session_skill_root_resolver=self._session_manager.sandbox_skill_root,
             plugin_skill_names_resolver=self._resources.plugin_skill_names,
+            pending_plugin_config_resolver=self._resources.pending_plugin_config,
             session_skill_display_root_resolver=self._session_skill_display_root,
             user_profile_provider=self._user_profile_provider,
             user_profile_subject_resolver=self._resolve_user_profile_subject,
@@ -741,6 +745,34 @@ class Engine(
         if not user_id:
             raise ValueError("会话不存在")
         await self.ensure_user_home_async(user_id)
+
+    def _plugin_config_channel(self, session_id: str) -> SandboxUserHomeChannel | None:
+        """The session's real Home file channel, or None when it has none.
+
+        Plugin configuration lives in the user's Home as the *sandbox* sees it:
+        a container-absolute path through the session runtime works whether that
+        Home is a host bind mount or a persistent volume, and never falls back
+        to a same-named host directory the container cannot see.
+        """
+        runtime_index = getattr(self, "_session_runtime_index", None)
+        binding = runtime_index.get(session_id) if runtime_index is not None else None
+        if binding is not None and is_daemon_backed(binding.runtime_type):
+            # 插件 MCP 本身在 daemon 会话上就是 unsupported,配置沿用同一结论。
+            return None
+        try:
+            runtime = self._execution_runtime.runtime_for_session(session_id)
+        except Exception:
+            logger.warning(
+                "plugin config channel unavailable for session %s", session_id, exc_info=True
+            )
+            return None
+        return SandboxUserHomeChannel(runtime)
+
+    def _plugin_config_lock_root(self, session_id: str) -> Path | None:
+        user_id = self._resolve_session_user_id(session_id)
+        if not user_id:
+            return None
+        return self._session_manager.index.user_plugin_lock_root(user_id)
 
     async def _pre_chat_resource_sync(self, session_id: str) -> None:
         """每轮开始触发账号资源同步。

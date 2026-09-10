@@ -11,15 +11,25 @@ import json
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Header, Request
+from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response
 from pydantic import BaseModel, Field
 
+from blade_agent.host.resources.fetch import PackageError
 from blade_agent.host.resources.hub import HubError
 from blade_agent.host.resources.mcp_app_context import (
     MCPAppContextConflict,
     MCPAppContextError,
 )
 from blade_agent.host.resources.mcp_apps import MCPAppCallbackError
+from blade_agent.host.resources.plugin_config import (
+    PluginConfigChannelError,
+    PluginConfigConflict,
+    PluginConfigError,
+    PluginConfigInvalid,
+    PluginConfigUnavailable,
+    PluginConfigUnsupported,
+)
+from blade_agent.host.resources.plugin_display import PluginDisplayError
 from blade_agent.host.resources.plugin_mcp_runtime import PluginMCPUnsupportedRuntimeError
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
@@ -137,6 +147,110 @@ async def set_session_plugin_activation(
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"plugin": plugin, "sync_version": engine.resources.sync.version(session_id)}
+
+
+class PluginConfigSetOperation(BaseModel):
+    """One explicit set: JSON Pointer path plus the value to publish there."""
+
+    path: str = Field(min_length=1, max_length=4096)
+    value: Any
+
+
+class PluginConfigUpdateRequest(BaseModel):
+    # 保留语义的载体：没出现在 set/remove 里的字段保持原值，未提交的秘密继续
+    # 保留。null 是一个合法值，不等于删除。
+    expected_revision: str | None = None
+    set: list[PluginConfigSetOperation] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
+
+
+def _plugin_config_error(exc: PluginConfigError) -> HTTPException:
+    """Map configuration failures to REST without echoing user input."""
+    if isinstance(exc, PluginConfigConflict):
+        return HTTPException(
+            409, {"message": exc.message, "revision": exc.revision, "code": exc.code}
+        )
+    if isinstance(exc, PluginConfigInvalid):
+        return HTTPException(
+            422, {"message": exc.message, "errors": exc.errors, "code": exc.code}
+        )
+    if isinstance(exc, PluginConfigUnsupported):
+        return HTTPException(422, {"message": exc.message, "code": exc.code})
+    if isinstance(exc, PluginConfigUnavailable):
+        return HTTPException(404, {"message": exc.message, "code": exc.code})
+    if isinstance(exc, PluginConfigChannelError):
+        return HTTPException(503, {"message": exc.message, "code": exc.code})
+    return HTTPException(400, {"message": exc.message, "code": exc.code})
+
+
+@router.get("/api/sessions/{session_id}/plugins/{name}/config")
+async def get_session_plugin_config(
+    session_id: str,
+    name: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """Read one plugin's configuration contract and user value, secrets removed."""
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    try:
+        state = await engine.resources.config.read(session_id, name)
+    except PluginConfigError as exc:
+        raise _plugin_config_error(exc) from exc
+    return {"plugin": name, "config": state.as_dict()}
+
+
+@router.put("/api/sessions/{session_id}/plugins/{name}/config")
+async def update_session_plugin_config(
+    session_id: str,
+    name: str,
+    body: PluginConfigUpdateRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """Publish explicit set/remove operations to the user's keychain file.
+
+    Never restarts MCP servers, clears plugin data or refreshes tokens: the
+    plugin re-reads the file itself. A rejected update leaves the previous file
+    untouched.
+    """
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    try:
+        state = await engine.resources.config.update(
+            session_id,
+            name,
+            expected_revision=body.expected_revision,
+            set_values=[operation.model_dump() for operation in body.set],
+            remove=body.remove,
+        )
+    except PluginConfigError as exc:
+        raise _plugin_config_error(exc) from exc
+    return {"plugin": name, "config": state.as_dict()}
+
+
+@router.get("/api/sessions/{session_id}/plugins/{name}/icon")
+async def get_session_plugin_icon(
+    session_id: str,
+    name: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """Serve a prepared plugin's package-local icon through authenticated access.
+
+    Images are delivered as bytes so the SDK can fetch them with its own bearer
+    credentials and hand out an object URL; nothing here assumes an ``<img>``
+    request carries a token, and nothing is ever loaded from the public network.
+    """
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    try:
+        icon = await asyncio.to_thread(engine.resources.plugin_icon, session_id, name)
+    except (PluginDisplayError, PackageError) as exc:
+        raise HTTPException(404, "插件没有可用的图标") from exc
+    return Response(
+        content=icon.content,
+        media_type=icon.content_type,
+        # The URL is stable across package updates; the SDK caches by digest.
+        headers={"Cache-Control": "private, no-cache"},
+    )
 
 
 class AgentRunRequest(BaseModel):

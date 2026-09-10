@@ -27,9 +27,22 @@ import type { SessionProfile } from "../types/sdk-profile"
 import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 
 export interface SessionPlugin {
+  /** Technical ID: always used for paths, authorization, caching and calls. */
   name: string
+  /** Business name declared by the package; null falls back to `name`. */
+  display_name?: string | null
+  /**
+   * Opaque content token for the package-local icon, or null when the plugin
+   * ships none. Pass it to `fetchSessionPluginIcon`; never used as a path.
+   */
+  icon?: string | null
   /** Whether BH lists this plugin for the current user; null means BH was unavailable. */
   installed: boolean | null
+  /**
+   * Configuration standing as the list could determine it without reading the
+   * user's Home: `unchecked` means nobody has looked yet, never "configured".
+   */
+  config?: SessionPluginConfigSummary
   /** Persisted session choice, independent of preparation success. */
   active: boolean
   /** Previously prepared skills may remain after deselection. */
@@ -41,6 +54,55 @@ export interface SessionPlugin {
 
 /** Selection/preparation result; installed facts are obtained from the BH-backed list. */
 export type SessionPluginActivation = Pick<SessionPlugin, "name" | "active" | "status" | "reason">
+
+/**
+ * How a plugin's user configuration stands.
+ *
+ * `not_required` — the package ships no config schema, the plugin keeps its old
+ * behaviour. `required` — a schema exists but the stored configuration is
+ * missing or does not validate. `configured` — stored configuration validates.
+ * `error` — the declaration itself is unusable.
+ */
+export type SessionPluginConfigStateName = "not_required" | "required" | "configured" | "error"
+
+/** List-level view: `unchecked` means nobody has read this user's file yet. */
+export type SessionPluginConfigSummary =
+  | SessionPluginConfigStateName
+  | "unchecked"
+
+export interface SessionPluginConfigError {
+  /** JSON Pointer of the offending field. */
+  path: string
+  /** Value-free message; the platform never echoes submitted secrets. */
+  message: string
+}
+
+export interface SessionPluginConfigState {
+  state: SessionPluginConfigStateName
+  reason: string | null
+  /** The package-declared JSON Schema (Draft 2020-12), or null. */
+  schema: Record<string, unknown> | null
+  /** Stored values with `writeOnly` properties removed. */
+  values: Record<string, unknown>
+  /** JSON Pointers of `writeOnly` properties that currently hold a value. */
+  write_only: string[]
+  /** Opaque revision for optimistic concurrency; null when nothing is stored. */
+  revision: string | null
+  errors: SessionPluginConfigError[]
+}
+
+export interface SessionPluginConfigSet {
+  /** JSON Pointer; arrays are replaced as a whole. */
+  path: string
+  value: unknown
+}
+
+export interface SessionPluginConfigUpdate {
+  /** Omit (or pass null) to publish unconditionally. */
+  expected_revision?: string | null
+  set?: SessionPluginConfigSet[]
+  remove?: string[]
+}
 
 export interface CreateSessionRequest {
   intent?: string
@@ -367,6 +429,42 @@ export class SessionsResource {
 
   setSessionPluginActivation(sessionId: string, name: string, active: boolean, init?: RequestInit): Promise<{ plugin: SessionPluginActivation; sync_version: number }> {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}:activation`, { method: "POST", body: JSON.stringify({ active }), ...init })
+  }
+
+  /**
+   * Fetch a plugin's package-local icon as bytes.
+   *
+   * The request carries the client's own bearer credentials, so callers turn
+   * the blob into an object URL instead of pointing `<img>` at an API path and
+   * hoping the request is authenticated.
+   */
+  fetchSessionPluginIcon(sessionId: string, name: string): Promise<Blob> {
+    return this.client.blob("GET", `/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/icon`)
+  }
+
+  /** Authenticated URL for the icon; useful where a blob URL cannot be used. */
+  sessionPluginIconUrl(sessionId: string, name: string): string {
+    return this.client.buildAuthedUrl(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/icon`)
+  }
+
+  /**
+   * Read a plugin's configuration contract and the user's stored values.
+   *
+   * Secrets are never returned: `write_only` lists the pointers that hold one.
+   */
+  getSessionPluginConfig(sessionId: string, name: string, init?: RequestInit): Promise<{ plugin: string; config: SessionPluginConfigState }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config`, init)
+  }
+
+  /**
+   * Publish explicit set/remove operations to the user's keychain file.
+   *
+   * Fields absent from both lists keep their stored value, so a form never has
+   * to round-trip a secret. Rejections leave the previous file untouched; the
+   * call never restarts MCP servers.
+   */
+  updateSessionPluginConfig(sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit): Promise<{ plugin: string; config: SessionPluginConfigState }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config`, { method: "PUT", body: JSON.stringify(update), ...init })
   }
 
   /** 创建新会话并直接连接，返回可收发消息的 AgentSession。 */

@@ -41,6 +41,12 @@ KINDS = ("plugins", "workflows", "hooks")
 # 否则 cache_root/kind/name/digest 拼路径可被绝对路径或 .. 带出根目录。
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
+# Linux linkat(2) flags. `os` does not export them on every platform, and the
+# code path that uses them is only reachable where O_TMPFILE exists (Linux).
+_AT_FDCWD = -100
+_AT_SYMLINK_FOLLOW = 0x400
+_AT_EMPTY_PATH = 0x1000
+
 
 def _safe_segment(value: str, *, what: str) -> str:
     if not _SAFE_SEGMENT_RE.fullmatch(value) or ".." in value:
@@ -460,22 +466,39 @@ class ResourceStore:
             with source.open("rb") as source_file, os.fdopen(descriptor, "wb", closefd=False) as destination:
                 shutil.copyfileobj(source_file, destination)
             os.fchmod(descriptor, source_mode)
-            libc = ctypes.CDLL(None, use_errno=True)
-            result = libc.linkat(
-                descriptor,
-                ctypes.c_char_p(b""),
-                directory_fd,
-                ctypes.c_char_p(os.fsencode(leaf)),
-                0x1000,  # AT_EMPTY_PATH: link the unnamed descriptor, not a path.
-            )
-            if result == 0:
+            if ResourceStore._link_unnamed(descriptor, leaf, directory_fd):
                 return True
-            error = ctypes.get_errno()
-            if error == errno.EEXIST:
-                return False
-            raise OSError(error, os.strerror(error))
+            return False
         finally:
             os.close(descriptor)
+
+    @staticmethod
+    def _link_unnamed(descriptor: int, leaf: str, directory_fd: int) -> bool:
+        """Link an unnamed inode into place; False when one is already there.
+
+        ``linkat(fd, "", …, AT_EMPTY_PATH)`` needs ``CAP_DAC_READ_SEARCH``, which
+        ordinary deployment containers do not have — and without it the kernel
+        reports ENOENT, so 插件包发布在容器里会静默失败。Reaching the same
+        unnamed inode through ``/proc/self/fd/<fd>`` with AT_SYMLINK_FOLLOW
+        publishes it unprivileged, and it creates the final name in one step, so
+        no half-written file is ever visible under the sandbox-writable root.
+        """
+        libc = ctypes.CDLL(None, use_errno=True)
+        encoded_leaf = ctypes.c_char_p(os.fsencode(leaf))
+        # Prefer the unprivileged route; keep AT_EMPTY_PATH as a fallback for
+        # environments without a mounted /proc.
+        attempts = (
+            (_AT_FDCWD, ctypes.c_char_p(os.fsencode(f"/proc/self/fd/{descriptor}")), _AT_SYMLINK_FOLLOW),
+            (descriptor, ctypes.c_char_p(b""), _AT_EMPTY_PATH),
+        )
+        last_error = 0
+        for source_dir_fd, source_path, flags in attempts:
+            if libc.linkat(source_dir_fd, source_path, directory_fd, encoded_leaf, flags) == 0:
+                return True
+            last_error = ctypes.get_errno()
+            if last_error == errno.EEXIST:
+                return False
+        raise OSError(last_error, os.strerror(last_error))
 
 
     def _stage_plugin_file(self, package: Path, plugin: str, relative: str) -> Path:

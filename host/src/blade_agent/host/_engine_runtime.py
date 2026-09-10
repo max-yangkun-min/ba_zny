@@ -779,6 +779,7 @@ class EngineRuntimeMixin:
             knowledge_bases_resolver=self.render_session_knowledge_bases,
             plugin_mcp_capabilities_resolver=self.render_session_plugin_mcp_capabilities,
             plugin_skill_names_resolver=self._resources.plugin_skill_names,
+            pending_plugin_config_resolver=self._resources.pending_plugin_config,
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:

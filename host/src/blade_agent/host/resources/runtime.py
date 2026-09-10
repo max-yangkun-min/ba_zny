@@ -28,6 +28,7 @@ from ..sandbox import SandboxCreateError
 from .hooks import SandboxHookExecutor, discover_hook_files
 from .hub import HubError, InstalledItem
 from .limits import LIMITS
+from .builtin_plugins import BUILTIN_PLUGIN_NAMES
 from .store import PackageError, ResourceStore, validate_plugin_manifest_bytes
 from .sync import AccountSync
 from .workflow import (
@@ -43,6 +44,18 @@ from .plugin_mcp_runtime import (
     PLUGIN_MCP_UNSUPPORTED_RUNTIME,
     PluginMCPUnsupportedRuntimeError,
 )
+from .plugin_config import (
+    PluginConfigChannel,
+    PluginConfigService,
+)
+from .plugin_display import (
+    PluginDisplay,
+    PluginDisplayError,
+    PluginIcon,
+    icon_token,
+    read_plugin_display,
+    read_plugin_icon,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +65,20 @@ SpawnFork = Callable[..., Awaitable[ToolResult]]
 # (or re-selection) committed.  It must never be exposed as a successful
 # readiness transition or resurrect a plugin in the prompt projection.
 _PLUGIN_ACTIVATION_STALE = "plugin_activation_stale"
+
+# Internal result used when a plugin declares configuration the user has not
+# provided yet.  The package and its Skills are prepared and the choice stays
+# committed, but no MCP connection is opened: the user fills the form first.
+_PLUGIN_ACTIVATION_NEEDS_CONFIG = "plugin_activation_needs_config"
+_PLUGIN_CONFIG_REQUIRED_STATUS = "config-required"
+_PLUGIN_CONFIG_REQUIRED_REASON = "插件需要先填写配置"
+#: Public status vocabulary. The stored marker stays internal so a future
+#: readiness concept can reuse the slot without leaking into the SDK.
+_PUBLIC_PLUGIN_STATUS = {_PLUGIN_CONFIG_REQUIRED_STATUS: "required"}
+
+
+def _public_plugin_status(stored: str) -> str:
+    return _PUBLIC_PLUGIN_STATUS.get(stored, stored)
 
 
 class InvalidPluginListError(HubError):
@@ -96,6 +123,8 @@ class ResourceRuntime:
         prepare_session: Callable[[str], Awaitable[None]] | None = None,
         prepare_mcp: Callable[[str, str, Path], Awaitable[Any]] | None = None,
         forget_mcp: Callable[[str], None] | None = None,
+        plugin_config_channel: Callable[[str], PluginConfigChannel | None] | None = None,
+        plugin_config_lock_root: Callable[[str], Path | None] | None = None,
     ) -> None:
         self._runtime_state_dir = runtime_state_dir
         self._display_path = runtime_state_display_path
@@ -121,6 +150,15 @@ class ResourceRuntime:
         self._activation_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._activation_epochs: dict[tuple[str, str], int] = {}
         self._activation_tasks: dict[str, set[asyncio.Task]] = {}
+        # 展示元数据只随包 digest 变化，进程内按 "最后一个包" 缓存即可。
+        self._display_cache: dict[tuple[str, str, str], tuple[PluginDisplay, PluginIcon | None]] = {}
+        # 插件配置的唯一权威位置是用户 Home，与"哪个会话在跑"无关：服务只拿
+        # store_for（读包内声明）和 Engine 注入的文件通道与用户级互斥。
+        self.config = PluginConfigService(
+            store_for=lambda session_id: self.store_for(session_id),
+            channel_for=plugin_config_channel or (lambda session_id: None),
+            lock_root_for=plugin_config_lock_root or (lambda session_id: None),
+        )
 
         async def _changed(session_id: str, kind: str, name: str, action: str) -> None:
             if self._invalidate_skills is not None:
@@ -165,9 +203,19 @@ class ResourceRuntime:
         """Return trusted plugin projection namespaces for a session.
 
         Ownership comes from the server-only publication inventory, never from
-        files under the sandbox-visible ``skills`` tree.
+        files under the sandbox-visible ``skills`` tree. Readiness is separate
+        from ownership so native runtimes still exclude all plugin projections.
         """
-        return self.store_for(session_id).plugin_skill_names()
+        store = self.store_for(session_id)
+        return store.plugin_skill_names()
+
+    def pending_plugin_config(self, session_id: str) -> set[str]:
+        """Projection namespaces hidden from prompts until configuration is ready."""
+        return {
+            status.name
+            for status in self.store_for(session_id).plugin_statuses()
+            if status.status == _PLUGIN_CONFIG_REQUIRED_STATUS
+        }
 
     async def _plugin_store_io(self, session_id: str, fn, /, *args):
         if self._plugin_mutation is None:
@@ -239,8 +287,18 @@ class ResourceRuntime:
                 # the selector can offer retry, but never restore or overwrite
                 # sandbox edits behind the user's back.
                 readiness_error = "插件暂不可用，请重试"
+        display, icon = self._plugin_display(store, name) if prepared else (PluginDisplay(), None)
+        digest = str(getattr(publication, "digest", "") or "")
         return {
             "name": name,
+            # 列表只报本地已知事实：没有读过用户文件时是 unchecked，绝不用旧
+            # 缓存伪报 configured，也不为它启动沙盒或下载整包。
+            "config": self.config.declare(session_id, name),
+            # 展示字段与技术 ID 分开：ID 仍然用于路径、授权、缓存与调用。
+            "display_name": display.display_name,
+            # 只有图标真的可读才给 token：缺图/坏图直接回退通用图标，不让前端
+            # 为一个注定 404 的请求白跑一趟。
+            "icon": icon_token(display, digest) if icon is not None else None,
             "installed": installed,
             "active": name in (selected if selected is not None else self.selected_plugins(session_id)),
             # The runtime tree is writable by the sandbox. Do not follow a
@@ -248,7 +306,7 @@ class ResourceRuntime:
             "projected": projected,
             "projection_source": "session_activation" if prepared else None,
             "status": "error" if readiness_error else (
-                status.status if prepared and status else (
+                _public_plugin_status(status.status) if prepared and status else (
                     "error" if status is not None and status.status == "error" else "not_prepared"
                 )
             ),
@@ -280,19 +338,64 @@ class ResourceRuntime:
             # Keep the persisted choices operable while BH is down. An active
             # local entry remains enabled in the selector, so it can still be
             # deselected without waiting for network recovery.
-            return [
+            return await asyncio.to_thread(lambda: [
                 {
                     **self._plugin_status(session_id, name, installed=None, store=store, statuses=statuses, selected=selected),
                     "status": "error",
                     "reason": "插件列表暂不可用，请重试",
                 }
-                for name in sorted(selected - {"mock-center"})
-            ] + [self._plugin_status(session_id, "mock-center", installed=True, store=store, statuses=statuses, selected=selected)]
-        installed.add("mock-center")
-        return [
+                for name in sorted(selected - BUILTIN_PLUGIN_NAMES)
+            ] + [
+                self._plugin_status(session_id, name, installed=True, store=store, statuses=statuses, selected=selected)
+                for name in sorted(BUILTIN_PLUGIN_NAMES)
+            ])
+        installed.update(BUILTIN_PLUGIN_NAMES)
+        return await asyncio.to_thread(lambda: [
             self._plugin_status(session_id, name, installed=name in installed, store=store, statuses=statuses, selected=selected)
             for name in sorted(installed | selected)
-        ]
+        ])
+
+    def _plugin_display(
+        self, store: ResourceStore, name: str
+    ) -> tuple[PluginDisplay, PluginIcon | None]:
+        """Optional display metadata plus the resolved icon, cached by digest.
+
+        Both are optional: a missing or broken declaration degrades to the
+        technical ID and the shared placeholder without touching the plugin's
+        configuration or readiness.
+        """
+        record = store._plugin_record(name)
+        digest = str((record or {}).get("digest") or "")
+        key = (str(store.dir("plugins", name)), name, digest)
+        cached = self._display_cache.get(key)
+        if cached is not None:
+            return cached
+        display = PluginDisplay()
+        icon: PluginIcon | None = None
+        try:
+            display = read_plugin_display(self._read_plugin_manifest(store, name))
+        except (PackageError, OSError, NotImplementedError):
+            logger.warning("plugin %s display metadata unreadable", name, exc_info=True)
+        if display.icon is not None:
+            try:
+                icon = read_plugin_icon(store.dir("plugins", name), display.icon)
+            except (PluginDisplayError, PackageError, OSError):
+                logger.warning("plugin %s icon unusable", name, exc_info=True)
+        if len(self._display_cache) > 256:
+            self._display_cache.clear()
+        self._display_cache[key] = (display, icon)
+        return display, icon
+
+    def plugin_icon(self, session_id: str, name: str) -> PluginIcon:
+        """Serve one prepared plugin's package-local icon to the caller."""
+        store = self.store_for(session_id)
+        store.validate_resource_name("plugins", name)
+        if store.get("plugins", name) is None:
+            raise PluginDisplayError("插件尚未准备")
+        _, icon = self._plugin_display(store, name)
+        if icon is None:
+            raise PluginDisplayError("插件没有可用的图标")
+        return icon
 
     @staticmethod
     def _projected_plugin_namespace(store: ResourceStore, name: str) -> bool:
@@ -318,7 +421,8 @@ class ResourceRuntime:
     def _unavailable_selected(selected: set[str]) -> list[dict[str, Any]]:
         """Keep database choices cancellable when authoritative HOME is unavailable."""
         return [
-            {"name": name, "installed": None, "active": True,
+            {"name": name, "display_name": None, "icon": None, "config": "unchecked",
+             "installed": None, "active": True,
              "projected": False, "projection_source": None,
              "status": "error", "reason": "插件列表暂不可用，请重试"}
             for name in sorted(selected)
@@ -358,9 +462,9 @@ class ResourceRuntime:
                     if self._prepare_session is not None:
                         await self._prepare_session(session_id)
                         home_prepared = True
-                    from .builtin_plugins import MOCK_CENTER, mock_center_item
+                    from .builtin_plugins import builtin_item
 
-                    item = mock_center_item() if name == MOCK_CENTER else next(
+                    item = builtin_item(name) or next(
                         (item for item in await self._installed_plugins(session_id, registry_token_for) if item.name == name), None
                     )
                     if item is None:
@@ -380,6 +484,11 @@ class ResourceRuntime:
                 current = name in self.selected_plugins(session_id)
                 if failure == _PLUGIN_ACTIVATION_STALE:
                     return {"name": name, "active": current, "status": "not_prepared", "reason": None}
+                if failure == _PLUGIN_ACTIVATION_NEEDS_CONFIG:
+                    return {
+                        "name": name, "active": current,
+                        "status": "required", "reason": _PLUGIN_CONFIG_REQUIRED_REASON,
+                    }
                 return {
                     "name": name, "active": current,
                     "status": (PLUGIN_MCP_UNSUPPORTED_RUNTIME if failure == PLUGIN_MCP_UNSUPPORTED_RUNTIME
@@ -442,11 +551,11 @@ class ResourceRuntime:
                         # cache miss may not refill its missing targets, even
                         # if Hub currently reports the same digest.
                         raise PackageError("插件暂存包不可用")
-                    from .builtin_plugins import MOCK_CENTER, mock_center_package
+                    from .builtin_plugins import builtin_package
 
-                    if item.name == MOCK_CENTER and item.extras.get("source") == "builtin":
-                        raw = mock_center_package()
-                    else:
+                    if item.extras.get("source") == "builtin":
+                        raw = builtin_package(item.name)
+                    if raw is None:
                         token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
                         if not token:
                             raise HubError("请先登录插件商店")
@@ -481,6 +590,21 @@ class ResourceRuntime:
             )
             if self._invalidate_skills is not None:
                 self._invalidate_skills(store.skill_root())
+            # 配置闸门在 MCP 之前、Skill 投影之后：包与 Skill 已经准备好，选择也
+            # 已经提交，但缺配置的插件不建立 MCP 连接，也不把 Skill 当作可用能力
+            # 广播出去（见 pending_plugin_config）。
+            config_state = await self.config.state_for_activation(session_id, item.name)
+            if not self._activation_is_current(session_id, item.name, activation_epoch):
+                return _PLUGIN_ACTIVATION_STALE
+            if config_state not in {"not_required", "configured"}:
+                await self._plugin_store_io(
+                    session_id,
+                    store.set_plugin_status,
+                    item.name,
+                    _PLUGIN_CONFIG_REQUIRED_STATUS,
+                    _PLUGIN_CONFIG_REQUIRED_REASON if config_state == "required" else "插件配置暂不可用，请检查后重试",
+                )
+                return _PLUGIN_ACTIVATION_NEEDS_CONFIG
             if self._prepare_mcp is not None:
                 # MCP readiness is durable per-server state. A failed server
                 # remains visible and retryable without reversing DB selection
@@ -500,6 +624,7 @@ class ResourceRuntime:
                 return _PLUGIN_ACTIVATION_STALE
             # Package errors may contain untrusted URLs or runtime details.
             # Keep user intent and return a stable, non-secret failure message.
+            logger.warning("plugin %s preparation failed", item.name, exc_info=True)
             return await self._record_plugin_error(session_id, item.name, "插件暂不可用，请重试")
         return None
 

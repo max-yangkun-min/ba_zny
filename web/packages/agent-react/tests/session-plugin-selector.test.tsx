@@ -6,6 +6,29 @@ import { SessionPluginSelector } from "../src/components/SessionPluginSelector"
 const plugin: SessionPlugin = { name: "demo", installed: true, active: false, projected: false, status: "not_prepared" }
 
 describe("SessionPluginSelector", () => {
+  it("列表用显示名配图标，勾选仍然按技术 ID 生效", async () => {
+    const listed: SessionPlugin = { ...plugin, display_name: "客户系统", icon: null }
+    const listSessionPlugins = vi.fn().mockResolvedValue({ plugins: [listed] })
+    const setSessionPluginActivation = vi.fn()
+    const client = { sessions: { listSessionPlugins, setSessionPluginActivation } } as unknown as BladeClient
+
+    render(<SessionPluginSelector client={client} sessionId="s1" />)
+    fireEvent.click(screen.getByRole("button", { name: "会话插件" }))
+    expect(await screen.findByText("客户系统")).toBeTruthy()
+    expect(screen.queryByText("demo")).toBeNull()
+    expect(screen.getByTitle("客户系统")).toBeTruthy()
+    fireEvent.click(screen.getByRole("checkbox", { name: "demo 会话激活" }))
+    await waitFor(() => expect(setSessionPluginActivation).toHaveBeenCalledWith("s1", "demo", true))
+  })
+
+  it("没有显示名时回退技术 ID", async () => {
+    const listSessionPlugins = vi.fn().mockResolvedValue({ plugins: [plugin] })
+    const client = { sessions: { listSessionPlugins } } as unknown as BladeClient
+    render(<SessionPluginSelector client={client} sessionId="s1" />)
+    fireEvent.click(screen.getByRole("button", { name: "会话插件" }))
+    expect(await screen.findByText("demo")).toBeTruthy()
+  })
+
   it("只在展开时查询，并在 BH 刷新失败后保留已提交的选择和重试入口", async () => {
     const listSessionPlugins = vi.fn().mockResolvedValueOnce({ plugins: [plugin] }).mockRejectedValue(new Error("BH offline"))
     const setSessionPluginActivation = vi.fn().mockResolvedValue({ plugin: { name: "demo", active: true, status: "error", reason: "插件暂不可用" } })

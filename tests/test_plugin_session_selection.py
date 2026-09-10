@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from blade_agent.core.runtime.types import ToolResult
+from blade_agent.host.resources.builtin_plugins import BUILTIN_PLUGIN_NAMES
 from blade_agent.host.resources.hub import HubError, InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.sandbox import SandboxCreateError
@@ -421,7 +422,7 @@ async def test_listing_reads_plugin_status_ledger_once_for_all_rows(tmp_path, in
     monkeypatch.setattr(ResourceStore, "plugin_statuses", counted)
     runtime = runtime_for(tmp_path, index, TwoPluginHub())
 
-    assert [item["name"] for item in await runtime.list_plugins("s1")] == ["demo", "mock-center", "other"]
+    assert [item["name"] for item in await runtime.list_plugins("s1")] == ["demo", "demo-login", "mock-center", "other"]
     assert calls == 1
 
 
@@ -471,9 +472,10 @@ async def test_hub_outage_keeps_selected_plugin_available_for_deselection(tmp_pa
 
     hub.installed = unavailable
     listed = await runtime.list_plugins("s1")
-    assert [item for item in listed if item["name"] != "mock-center"] == [
+    assert [item for item in listed if item["name"] not in BUILTIN_PLUGIN_NAMES] == [
         {
-            "name": "demo", "installed": None, "active": True,
+            "name": "demo", "display_name": None, "icon": None, "config": "not_required",
+            "installed": None, "active": True,
             "projected": True, "projection_source": "session_activation",
             "status": "error", "reason": "插件列表暂不可用，请重试",
         }

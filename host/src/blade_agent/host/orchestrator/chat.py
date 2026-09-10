@@ -285,6 +285,7 @@ class ChatOrchestrator:
         session_skill_root_resolver: Callable[[str], Path] | None = None,
         session_skill_display_root_resolver: Callable[[str], str | Path] | None = None,
         plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
+        pending_plugin_config_resolver: Callable[[str], set[str]] | None = None,
         user_profile_provider: UserProfileProvider | None = None,
         user_profile_subject_resolver: Callable[[str], str | None] | None = None,
         instruction_runtime_resolver: Callable[[str], Any] | None = None,
@@ -309,6 +310,7 @@ class ChatOrchestrator:
         self._session_skill_root_resolver = session_skill_root_resolver
         self._session_skill_display_root_resolver = session_skill_display_root_resolver
         self._plugin_skill_names_resolver = plugin_skill_names_resolver
+        self._pending_plugin_config_resolver = pending_plugin_config_resolver
         self._user_profile_provider = user_profile_provider
         self._user_profile_subject_resolver = user_profile_subject_resolver
         self._instruction_runtime_resolver = instruction_runtime_resolver
@@ -1951,6 +1953,9 @@ class ChatOrchestrator:
                 m for m in session_skills if m.skill_id not in seen_ids
             ]
         workspace_context = self._workspace_context(session_id)
+        pending = self._pending_plugin_config_resolver(session_id) if self._pending_plugin_config_resolver else set()
+        if pending:
+            session_skills = [meta for meta in session_skills if not _is_plugin_projected_skill(meta, session_skill_root, pending)]
         if workspace_context.path_namespace == "native":
             trusted_plugin_names = (
                 self._plugin_skill_names_resolver(session_id)

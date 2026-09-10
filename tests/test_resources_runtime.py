@@ -290,6 +290,47 @@ def test_plugin_missing_status_write_is_best_effort(store: ResourceStore, monkey
     assert store.get("plugins", "demo") is None
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "O_TMPFILE") or os.name != "posix",
+    reason="unnamed-inode publication is a Linux path",
+)
+def test_unnamed_publish_does_not_require_extra_capabilities(tmp_path: Path):
+    """跨设备发布必须走不需要 CAP_DAC_READ_SEARCH 的路径。
+
+    `linkat(fd, "", …, AT_EMPTY_PATH)` 在没有该 capability 的容器里返回 ENOENT，
+    插件包发布会因此静默失败；`/proc/self/fd` 路线在普通容器里可用，且同样只把
+    最终的完整文件暴露出来。
+    """
+    target = tmp_path / "target"
+    target.mkdir()
+    descriptor_dir = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+    source = tmp_path / "payload.bin"
+    source.write_bytes(b"plugin-package")
+    try:
+        descriptor = os.open(
+            ".", os.O_WRONLY | os.O_TMPFILE, 0o644, dir_fd=descriptor_dir
+        )
+        try:
+            os.write(descriptor, source.read_bytes())
+            assert ResourceStore._link_unnamed(descriptor, "plugin.json", descriptor_dir) is True
+        finally:
+            os.close(descriptor)
+        assert (target / "plugin.json").read_bytes() == b"plugin-package"
+        assert sorted(path.name for path in target.iterdir()) == ["plugin.json"]
+
+        descriptor = os.open(
+            ".", os.O_WRONLY | os.O_TMPFILE, 0o644, dir_fd=descriptor_dir
+        )
+        try:
+            os.write(descriptor, b"other")
+            assert ResourceStore._link_unnamed(descriptor, "plugin.json", descriptor_dir) is False
+        finally:
+            os.close(descriptor)
+        assert (target / "plugin.json").read_bytes() == b"plugin-package"
+    finally:
+        os.close(descriptor_dir)
+
+
 def test_plugin_staging_failure_keeps_visible_targets_and_cleans_only_private_staging(
     store: ResourceStore, monkeypatch: pytest.MonkeyPatch
 ):

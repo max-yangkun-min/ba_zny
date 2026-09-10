@@ -27,6 +27,15 @@ export type {
 // 下层组件：已经确定要哪种模式的可以直接用，不必经 ChatView 分流
 export { SessionPluginSelector } from "./components/SessionPluginSelector"
 export type { SessionPluginSelectorProps } from "./components/SessionPluginSelector"
+export { SessionPluginIcon, sessionPluginLabel } from "./components/SessionPluginIcon"
+export type { SessionPluginIconProps, SessionPluginLabelProps } from "./components/SessionPluginIcon"
+export { SessionPluginConfigDialog } from "./components/SessionPluginConfigDialog"
+export type { SessionPluginConfigDialogProps } from "./components/SessionPluginConfigDialog"
+export { SessionPluginConfigForm } from "./components/SessionPluginConfigForm"
+export type {
+  SessionPluginConfigDraft,
+  SessionPluginConfigFormProps,
+} from "./components/SessionPluginConfigForm"
 export { AgentChat } from "./components/AgentChat"
 export type { AgentChatProps } from "./components/AgentChat"
 export { LlmChat } from "./components/LlmChat"

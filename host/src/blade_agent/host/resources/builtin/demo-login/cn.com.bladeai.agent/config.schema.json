@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "示例登录",
+  "description": "演示插件如何用标准 JSON Schema 声明账号配置：密码或访问令牌二选一。平台只保存你填写的内容，登录与缓存由插件自己完成。",
+  "type": "object",
+  "required": [
+    "mode"
+  ],
+  "properties": {
+    "mode": {
+      "title": "登录方式",
+      "type": "string",
+      "enum": [
+        "password",
+        "token"
+      ],
+      "default": "password",
+      "description": "选择后只需要填写对应那一组字段。"
+    },
+    "account": {
+      "title": "账号信息",
+      "type": "object",
+      "properties": {
+        "username": {
+          "title": "用户名",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "password": {
+          "title": "密码",
+          "type": "string",
+          "writeOnly": true,
+          "minLength": 1,
+          "description": "保存后不再回显；留空表示保持原密码。"
+        },
+        "token": {
+          "title": "访问令牌",
+          "type": "string",
+          "writeOnly": true,
+          "minLength": 1,
+          "description": "保存后不再回显；留空表示保持原令牌。"
+        }
+      }
+    },
+    "remember": {
+      "title": "记住登录状态",
+      "type": "boolean",
+      "default": true,
+      "description": "关闭后每次调用都会重新登录。"
+    },
+    "scopes": {
+      "title": "权限范围",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "read",
+          "write",
+          "admin"
+        ]
+      },
+      "description": "可多选；数组整体替换。"
+    },
+    "retry_limit": {
+      "title": "重试次数",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10,
+      "default": 3
+    },
+    "note": {
+      "title": "备注",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "accounts": {
+      "title": "多账号（示例）",
+      "type": "array",
+      "description": "列表里每一项都可能含密钥，所以按项填写，不做整体替换。",
+      "items": {
+        "type": "object",
+        "properties": {
+          "alias": {
+            "title": "别名",
+            "type": "string",
+            "minLength": 1
+          },
+          "token": {
+            "title": "该账号的令牌",
+            "type": "string",
+            "writeOnly": true
+          }
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "mode": {
+          "const": "password"
+        },
+        "account": {
+          "required": [
+            "username",
+            "password"
+          ]
+        }
+      },
+      "required": [
+        "account"
+      ]
+    },
+    {
+      "properties": {
+        "mode": {
+          "const": "token"
+        },
+        "account": {
+          "required": [
+            "token"
+          ]
+        }
+      },
+      "required": [
+        "account"
+      ]
+    }
+  ]
+}

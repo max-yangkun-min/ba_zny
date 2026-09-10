@@ -3,5 +3,11 @@
   "name": "mock-center",
   "version": "1.0.0",
   "description": "Mock Center：选择演示数据集、查看样例并交给智能体分析",
-  "author": {"name": "Blade"}
+  "author": {"name": "Blade"},
+  "extensions": {
+    "cn.com.bladeai.agent": {
+      "display_name": "演示数据中心",
+      "icon": "icon.png"
+    }
+  }
 }

@@ -173,6 +173,7 @@ async def spawn_fork_agent(
     knowledge_bases_resolver: Callable[[str], str | None] | None = None,
     plugin_mcp_capabilities_resolver: Callable[[str], str | None] | None = None,
     plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
+    pending_plugin_config_resolver: Callable[[str], set[str]] | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -290,6 +291,13 @@ async def spawn_fork_agent(
     skills = list(builtin_skills or []) + [
         meta for meta in skills if meta.skill_id not in seen_skill_ids
     ]
+    if pending_plugin_config_resolver is not None and callable(get_skill_root):
+        from .orchestrator.chat import _is_plugin_projected_skill
+
+        pending = pending_plugin_config_resolver(session_id)
+        pending_root = get_skill_root(session_id)
+        if pending and isinstance(pending_root, (str, Path)):
+            skills = [meta for meta in skills if not _is_plugin_projected_skill(meta, Path(pending_root), pending)]
     # Native/daemon child agents cannot execute plugin MCP. Keep their prompt
     # truthful by omitting plugin-owned projections, just like the parent chat.
     if request.context.path_namespace == "native":

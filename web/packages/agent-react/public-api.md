@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 266 个公开声明。
+共 281 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -1912,6 +1912,9 @@ sessionId: string
 
 ```ts
 active: boolean
+config: SessionPluginConfigSummary | undefined
+display_name: string | null | undefined
+icon: string | null | undefined
 installed: boolean | null
 name: string
 projected: boolean
@@ -1924,6 +1927,121 @@ status: string
 
 ```ts
 export type SessionPluginActivation = Pick<SessionPlugin, "name" | "active" | "status" | "reason">
+```
+
+## `SessionPluginConfigDialog` (function)
+
+```ts
+SessionPluginConfigDialog: ({ client, sessionId, plugin, ...props }: SessionPluginConfigDialogProps) => JSX.Element
+```
+
+## `SessionPluginConfigDialogProps` (interface)
+
+```ts
+client: BladeClient
+onClose: () => void
+onSaved: ((state: SessionPluginConfigState) => void) | undefined
+plugin: Pick<SessionPlugin, "name" | "display_name" | "icon">
+sessionId: string
+```
+
+## `SessionPluginConfigDraft` (interface)
+
+```ts
+remove: string[]
+set: SessionPluginConfigSet[]
+```
+
+## `SessionPluginConfigError` (interface)
+
+```ts
+message: string
+path: string
+```
+
+## `SessionPluginConfigForm` (function)
+
+```ts
+SessionPluginConfigForm: ({ config, submitting, errors, failure, onSubmit, onCancel, }: SessionPluginConfigFormProps) => JSX.Element
+```
+
+## `SessionPluginConfigFormProps` (interface)
+
+```ts
+config: SessionPluginConfigState
+errors: SessionPluginConfigError[]
+failure: string | null
+onCancel: () => void
+onSubmit: (draft: SessionPluginConfigDraft) => void
+submitting: boolean
+```
+
+## `SessionPluginConfigSet` (interface)
+
+```ts
+path: string
+value: unknown
+```
+
+## `SessionPluginConfigState` (interface)
+
+```ts
+errors: SessionPluginConfigError[]
+reason: string | null
+revision: string | null
+schema: Record<string, unknown> | null
+state: SessionPluginConfigStateName
+values: Record<string, unknown>
+write_only: string[]
+```
+
+## `SessionPluginConfigStateName` (type)
+
+```ts
+export type SessionPluginConfigStateName = "not_required" | "required" | "configured" | "error"
+```
+
+## `SessionPluginConfigSummary` (type)
+
+```ts
+export type SessionPluginConfigSummary =
+  | SessionPluginConfigStateName
+  | "unchecked"
+```
+
+## `SessionPluginConfigUpdate` (interface)
+
+```ts
+expected_revision: string | null | undefined
+remove: string[] | undefined
+set: SessionPluginConfigSet[] | undefined
+```
+
+## `SessionPluginIcon` (function)
+
+```ts
+SessionPluginIcon: ({ client, sessionId, plugin, className }: SessionPluginIconProps) => JSX.Element
+```
+
+## `SessionPluginIconProps` (interface)
+
+```ts
+className: string | undefined
+client: BladeClient
+plugin: Pick<SessionPlugin, "name" | "icon">
+sessionId: string
+```
+
+## `sessionPluginLabel` (function)
+
+```ts
+sessionPluginLabel: (plugin: Pick<SessionPlugin, "name" | "display_name">) => string
+```
+
+## `SessionPluginLabelProps` (interface)
+
+```ts
+plugin: Pick<SessionPlugin, "name" | "display_name">
 ```
 
 ## `SessionPluginSelector` (function)
@@ -1996,6 +2114,7 @@ deleteFile: (sessionId: string, filePath: string) => Promise<void>
 deleteSession: (sessionId: string, options?: { deleteWorkspace?: boolean; }) => Promise<{ deleted: boolean; workspace_deleted?: boolean; }>
 downloadFile: (sessionId: string, filePath: string, downloadName?: string) => Promise<void>
 exportSession: (sessionId: string) => Promise<void>
+fetchSessionPluginIcon: (sessionId: string, name: string) => Promise<Blob>
 getBackgroundTask: (sessionId: string, taskId: string, tail?: number, init?: RequestInit) => Promise<BackgroundTask>
 getDownloadDirUrl: (sessionId: string, dirPath: string) => string
 getMcpApp: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppArchive>
@@ -2005,6 +2124,7 @@ getSession: (sessionId: string, init?: RequestInit) => Promise<SessionDetail>
 getSessionCheckpoints: (sessionId: string, init?: RequestInit) => Promise<{ nodes: CheckpointNode[]; leaf_id: string | null; }>
 getSessionContextStats: (sessionId: string, init?: RequestInit) => Promise<SessionContextStats>
 getSessionHistory: (sessionId: string, init?: RequestInit) => Promise<SessionHistory>
+getSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 getSessionTasks: (sessionId: string) => Promise<Task[]>
 getSessionTurnCommands: (sessionId: string) => Promise<HistoricalCommand[]>
 getSessionTurns: (sessionId: string) => Promise<TurnProjection[]>
@@ -2027,6 +2147,7 @@ renameFile: (sessionId: string, filePath: string, newName: string) => Promise<{ 
 revokeShare: (sessionId: string, token: string) => Promise<{ revoked: boolean; }>
 rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string; content: string; }>
 searchOwnedContent: (params: { q: string; limit?: number; }) => Promise<GlobalSearchResult>
+sessionPluginIconUrl: (sessionId: string, name: string) => string
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
 setSessionPluginActivation: (sessionId: string, name: string, active: boolean, init?: RequestInit) => Promise<{ plugin: SessionPluginActivation; sync_version: number; }>
 shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolder?: string) => Promise<{ path: string; target: string; }>
@@ -2039,6 +2160,7 @@ updateMcpAppContext: (sessionId: string, sourceId: string, body: McpAppContextUp
 updateReplaySession: (sessionId: string, payload: { speed?: ReplaySpeed; status?: "autonomous"; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
 updateSession: (sessionId: string, payload: { intent?: string; chat_project_id?: string | null; }) => Promise<SessionDetail>
 updateSessionMemory: (sessionId: string, memoryEnabled: boolean) => Promise<{ memory_enabled: boolean; }>
+updateSessionPluginConfig: (sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 updateSharing: (sessionId: string, shared: boolean) => Promise<{ shared: boolean; }>
 uploadFiles: (sessionId: string, dirPath: string, files: FileList | File[] | UploadFileEntry[], options?: UploadFilesOptions) => Promise<{ uploaded: string[]; failed: string[]; }>
 writeFile: (sessionId: string, filePath: string, content: string) => Promise<{ success: boolean; }>
