@@ -997,6 +997,56 @@ describe("MessageList 新发言滚动", () => {
       expect(heights[i]).toBeLessThanOrEqual(heights[i - 1])
     }
   })
+
+  it("锚点上方内容的高度被重新测量修正时，重新纠正滚动位置而不是只收尾部 spacer", () => {
+    // 模拟"上面已经有很多历史"场景下的一种真实情况：长历史压缩进虚拟前缀，
+    // 用估算高度占位；顶置把锚点滚到视口顶部附近后，前缀边界附近的行第一次
+    // 真实挂载测量，估算值被修正，前缀总高度一变，锚点在容器里的绝对位置就
+    // 跟着挪了——这时候只收尾部 spacer 没用，因为问题出在锚点"上方"，不是
+    // "下方"。这里不依赖真实的虚拟器实现（测试里 @tanstack/react-virtual 整个
+    // 是 mock 的），直接用 getBoundingClientRect 模拟"锚点上方内容变高了"这个
+    // 后果本身：同一个 scrollTop 下，锚点的绝对位置从 1000 变成 1400。
+    virtualState.indexes = []
+    let prefixHeight = 1000
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 800)
+      if (this.dataset.entryId === "local-user-1") {
+        const scrollTop =
+          (document.querySelector("[data-test-scroll-container='true']") as HTMLElement | null)
+            ?.scrollTop ?? 0
+        return rect(prefixHeight - scrollTop, prefixHeight + 100 - scrollTop)
+      }
+      return rect(2000, 2100)
+    })
+
+    const view = renderMessageList([...completeTurns(3), message("user", "local-user-1")])
+    mountedRoots.push(view)
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 3000 })
+
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
+    const pinnedScrollTop = scrollContainer.scrollTop
+    expect(pinnedScrollTop).toBe(ANCHORED_SCROLL_TOP)
+
+    // 上方内容的估算高度被真实测量修正——锚点的绝对位置往下挪了 400px，
+    // scrollTop 还没变，锚点在屏幕上的位置会跟着往下漂移。触发 ResizeObserver
+    // （对应真实场景里某一行第一次真实挂载测量时触发的回调），验证顶置会重新
+    // 核对锚点当前位置、把 scrollTop 也跟着纠正过去，而不是放任锚点漂走。
+    prefixHeight = 1400
+    act(() => {
+      for (const observer of FakeResizeObserver.instances) observer.trigger([scrollContainer])
+    })
+    // 400px 的纠正距离超过了动画的最小触发阈值，会走跟建立顶置时同一条自驱动
+    // 动画路径（而不是瞬间跳过去）——等动画跑完再断言最终落点。
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
+
+    expect(scrollContainer.scrollTop).toBe(pinnedScrollTop + 400)
+  })
 })
 
 describe("MessageList resident-to-virtual anchor", () => {

@@ -863,7 +863,17 @@ export function MessageList({
     }
     newTurnSpacerFrameRef.current = window.requestAnimationFrame(() => {
       newTurnSpacerFrameRef.current = null
-      updateNewTurnSpacer(anchorId)
+      // 这里不能只调 updateNewTurnSpacer——那个只负责收缩锚点"下方"的尾部
+      // spacer，补偿的是"回复内容变多了"这种增长。锚点"上方"如果还压着一大段
+      // 虚拟压缩的历史（stablePrefix，用 estimateSize 估算高度占位、还没真实
+      // 挂载测量过），一旦顶置把锚点滚到视口顶部附近、这些历史行的边界几行
+      // 因为落进 overscan 范围而第一次真实挂载测量，估算值被修正，虚拟列表
+      // 总高度一变，锚点在容器里的真实位置也会跟着挪——这时候只收尾部 spacer
+      // 完全没用，因为问题出在锚点上方，不是下方。必须重新用 placeLatestUserAtTop
+      // 找锚点当前的真实位置、重新把滚动条钉过去；锚点位置没变时这就是个
+      // 无害的空操作（目标值等于当前值），不会在正常的尾部内容增长时多余地
+      // 重新滚动或播放动画。
+      placeLatestUserAtTop(anchorId)
     })
   })
 
