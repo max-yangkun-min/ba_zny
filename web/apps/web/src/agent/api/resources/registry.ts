@@ -3,7 +3,9 @@ import type { DatabaseResource } from "../../schemas/studio/database"
 import type {
   KnowledgeBase,
   KnowledgeBaseDocument,
+  KnowledgeBasePlatform,
   KnowledgeBaseSettings,
+  KnowledgeBaseSettingsInput,
   NetdiskFileItem,
   NetdiskImportResult,
   NetdiskRefreshSummary,
@@ -65,10 +67,11 @@ type KnowledgeBaseListResponse = KnowledgeBase[] | { items?: KnowledgeBase[] }
 export type KnowledgeBaseApi = {
   list(init?: RequestInit): Promise<KnowledgeBase[]>
   listMarket(init?: RequestInit): Promise<KnowledgeBase[]>
+  listPlatforms(init?: RequestInit): Promise<KnowledgeBasePlatform[]>
   install(id: number, init?: RequestInit): Promise<void>
   uninstall(id: number, init?: RequestInit): Promise<void>
   get(id: number, init?: RequestInit): Promise<KnowledgeBase>
-  create(settings: KnowledgeBaseSettings): Promise<KnowledgeBase>
+  create(settings: KnowledgeBaseSettingsInput): Promise<KnowledgeBase>
   update(id: number, settings: Partial<KnowledgeBaseSettings>): Promise<KnowledgeBase>
   remove(id: number): Promise<void>
   publish(id: number): Promise<void>
@@ -117,6 +120,11 @@ export class RegistryResource {
         this.client
           .jsonFromInit<KnowledgeBaseListResponse>(`${REGISTRY_PREFIX}/kb?scope=market`, init)
           .then(parseKbList),
+      listPlatforms: (init?: RequestInit) =>
+        this.client.jsonFromInit<KnowledgeBasePlatform[]>(
+          `${REGISTRY_PREFIX}/kb/platforms`,
+          init,
+        ),
       install: (id: number, init?: RequestInit) =>
         this.client
           .jsonFromInit<{ ok: boolean }>(`${REGISTRY_PREFIX}/kb/${id}/install`, {
@@ -133,7 +141,7 @@ export class RegistryResource {
           .then(() => undefined),
       get: (id: number, init?: RequestInit) =>
         this.client.jsonFromInit<KnowledgeBase>(`${REGISTRY_PREFIX}/kb/${id}`, init),
-      create: (settings: KnowledgeBaseSettings) =>
+      create: (settings: KnowledgeBaseSettingsInput) =>
         this.client.jsonFromInit<KnowledgeBase>(`${REGISTRY_PREFIX}/kb`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },

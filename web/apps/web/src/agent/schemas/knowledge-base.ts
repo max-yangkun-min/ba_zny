@@ -23,8 +23,27 @@ export const KnowledgeBase = type({
   "user_dict?": "string | null",
   // 上架申请被驳回时 bh 记录的原因（回到 private 后仍保留展示）。
   "reject_reason?": "string | null",
+  // 存放位置：local=Blade 本机索引；其余是外部知识库平台的引擎名（weknora…）。
+  // 外部库的文档在平台侧解析检索，没有本机的切片 / 词典设置，也不能上架到市场。
+  "engine?": "string",
+  "platform_id?": "number | null",
+  "platform_name?": "string | null",
+  // 这个库能收的扩展名（本机按解析器，外部按引擎能力表）。只有详情接口返回，
+  // 列表不带；空数组表示这一侧没给出限制，前端就不要自己拦。
+  "supported_ext?": "string[]",
 })
 export type KnowledgeBase = typeof KnowledgeBase.infer
+
+/** 库是否存放在外部平台。engine 缺省（老 bh 不返回这个字段）按本机算。 */
+export const isExternalKb = (kb?: Pick<KnowledgeBase, "engine"> | null) =>
+  (kb?.engine ?? "local") !== "local"
+
+/** bh GET /kb/platforms 的条目：管理员登记并探测通过的外部平台，不含配置。 */
+export interface KnowledgeBasePlatform {
+  id: number
+  engine: string
+  name: string
+}
 
 /** 新建/更新库设置的请求体（bh CollectionCreate/CollectionUpdate 的公共子集）。 */
 export interface KnowledgeBaseSettings {
@@ -34,7 +53,16 @@ export interface KnowledgeBaseSettings {
   agent_hint: string
   chunk_mode: "section" | "fixed"
   user_dict: string
+  /** 只在新建时有意义：给了就把库建到这个外部平台上（bh CollectionUpdate 不收这个字段）。 */
+  platform_id?: number | null
 }
+
+/**
+ * 建库 / 改设置的请求体：除名称外都可选。
+ * 外部库没有本机的切片方式和词典，那两个字段整个不传，让 bh 用默认值。
+ */
+export type KnowledgeBaseSettingsInput = Partial<KnowledgeBaseSettings> &
+  Pick<KnowledgeBaseSettings, "name">
 
 /** bh GET /kb/bos/files 返回的网盘条目。 */
 export interface NetdiskFileItem {
