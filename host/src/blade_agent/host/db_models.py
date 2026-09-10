@@ -635,9 +635,6 @@ class AppDevPortLeaseRow(Base):
     last_active_at = sa.Column(sa.Text, nullable=True)
     # 最近一次观测到的命令行摘要，服务停止后保留，用来说明这个端口上跑过什么。
     last_command = sa.Column(sa.Text, nullable=True)
-    # 最近一次观测到的监听进程工作目录。同一个项目下的并行任务各有自己的 worktree，
-    # 端口归属只到项目一级，靠这个目录才说得清这个端口是哪个任务在用。
-    last_cwd = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
 
