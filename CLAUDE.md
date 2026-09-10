@@ -163,6 +163,7 @@ uv run python scripts/check_test_shards.py
 
 - **改 feature 前先读 `.claude/skills/coverage-scan/SKILL.md`**。本仓库最高频的缺陷类型是"改了一个入口漏了另一个"。
 - **写 spec（需求/设计/任务）时读 `.claude/skills/spec/SKILL.md`**。
+- **设计开发方案、创建或重整 GitHub issue / sub-issue 时读 `.claude/skills/design-issues/SKILL.md`**。按本期整体交付组织 PR，子任务默认各一个实现 commit；正文须包含代码设计与可核验的验收证据要求。
 - **一切发版相关操作读 `.claude/skills/release/SKILL.md`**——用户提到发版、alpha/beta、正式版、hotfix、版本号、打 tag、GitHub Release 时都算。它是分支与发版规则的唯一完整来源。两条硬规则先记住：功能只进 main；正式版、RC 和 LTS fix 发版前必须让用户明确确认完整 tag；“发送下一个 beta 版本”按 release Skill 的真实序号递增规则直接执行。
 
 
