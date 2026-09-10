@@ -83,6 +83,7 @@ from .orchestrator import (
 from .paths import to_display_cwd
 from .resources.mcp_app_context import MCPAppContextStore
 from .resources.mcp_apps import MCPAppResources, MCPAppToolCalls
+from .resources.plugin_catalog import PluginCatalog
 from .resources.plugin_mcp_prompt import render_plugin_mcp_capabilities_prompt
 from .resources.plugin_config import SandboxUserHomeChannel
 from .resources.plugin_mcp_runtime import (
@@ -279,6 +280,9 @@ class Engine(
             forget_mcp=lambda sid: self._plugin_mcp.forget_session(sid),
             plugin_config_channel=self._plugin_config_channel,
             plugin_config_lock_root=self._plugin_config_lock_root,
+            plugin_catalog=PluginCatalog(
+                cache_root_for=self._plugin_catalog_cache_root,
+            ),
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
             spawn_fork=self._spawn_fork_agent,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
@@ -773,6 +777,14 @@ class Engine(
         if not user_id:
             return None
         return self._session_manager.index.user_plugin_lock_root(user_id)
+
+    def _plugin_catalog_cache_root(self, user_id: str) -> Path:
+        """账号级插件包缓存根:目录不依赖会话,所以按用户 Home 归置。
+
+        catalog 只用它的缓存侧(``plugin_cache_root``),不会解析会话 store、
+        不会启动沙盒或读用户配置。
+        """
+        return self._session_manager.local_user_home(user_id) / ".blade" / "plugin-cache"
 
     async def _pre_chat_resource_sync(self, session_id: str) -> None:
         """每轮开始触发账号资源同步。

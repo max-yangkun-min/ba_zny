@@ -19,6 +19,7 @@ import { HeadlessResource } from "./resources/headless"
 import { ComputersResource } from "./resources/computers"
 import { ModelsResource } from "./resources/models"
 import { SessionsResource } from "./resources/sessions"
+import { PluginsResource } from "./resources/plugins"
 import { ChatProjectsResource } from "./resources/chat-projects"
 import { SiteVisitsResource } from "./resources/site-visits"
 import { SessionHub } from "./session/hub"
@@ -57,6 +58,8 @@ export class BladeClient {
   readonly computers: ComputersResource
   readonly models: ModelsResource
   readonly sessions: SessionsResource
+  /** 按用户读取的插件目录与图标；没有会话时也能用。 */
+  readonly plugins: PluginsResource
   readonly chatProjects: ChatProjectsResource
   /**
    * 全站访问统计：匿名读写，不带 bearer 也不触发登录刷新。
@@ -76,6 +79,7 @@ export class BladeClient {
     this.computers = new ComputersResource(this)
     this.models = new ModelsResource(this)
     this.sessions = new SessionsResource(this)
+    this.plugins = new PluginsResource(this)
     this.chatProjects = new ChatProjectsResource(this)
     this.siteVisits = new SiteVisitsResource(this)
     this.hub = new SessionHub(this)

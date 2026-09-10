@@ -1,0 +1,146 @@
+import type { BladeClient, PluginCatalogEntry, SessionPlugin } from "@blade-hq/agent-client"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { describe, expect, it, vi } from "vitest"
+import { ConnectorPanel } from "../src/components/ConnectorPanel"
+
+const catalog: PluginCatalogEntry[] = [
+  { name: "demo-login", display_name: "示例登录", icon: null, installed: true },
+  { name: "crm-a", display_name: null, icon: null, installed: true },
+]
+
+const plugins: SessionPlugin[] = [
+  { name: "demo-login", display_name: "示例登录", icon: null, installed: true, active: false, projected: false, status: "not_prepared", config: "unchecked" },
+]
+
+function clientWith(overrides: Record<string, unknown>, catalogImpl?: () => Promise<{ plugins: PluginCatalogEntry[] }>) {
+  return {
+    sessions: { listSessionPlugins: vi.fn().mockResolvedValue({ plugins, sync_version: 1, sync_pending: false }), ...overrides },
+    plugins: { catalog: vi.fn(catalogImpl ?? (() => Promise.resolve({ plugins: catalog }))) },
+  } as unknown as BladeClient
+}
+
+describe("ConnectorPanel 首页（没有 sessionId）", () => {
+  it("开关措辞是「待选」而不是「启用」，并说明发送时才生效", async () => {
+    const client = clientWith({})
+    render(<ConnectorPanel client={client} sessionId={null} pendingPlugins={[]} onPendingPluginsChange={vi.fn()} />)
+
+    await screen.findByRole("switch", { name: "示例登录 待选" })
+    expect(screen.getByText("先选中，发送这条消息时会一并启用")).toBeTruthy()
+    expect(screen.queryByRole("switch", { name: "示例登录 启用" })).toBeNull()
+  })
+
+  it("会话内同一行的开关措辞是「启用」", async () => {
+    const client = clientWith({})
+    render(<ConnectorPanel client={client} sessionId="s1" />)
+
+    expect(await screen.findByRole("switch", { name: "示例登录 启用" })).toBeTruthy()
+  })
+
+  it("开关只记下待选，不调用任何会话接口", async () => {
+    const listSessionPlugins = vi.fn()
+    const setSessionPluginActivation = vi.fn()
+    const prepareSessionPluginConfig = vi.fn()
+    const client = clientWith({ listSessionPlugins, setSessionPluginActivation, prepareSessionPluginConfig })
+    const onChange = vi.fn()
+
+    render(<ConnectorPanel client={client} sessionId={null} pendingPlugins={[]} onPendingPluginsChange={onChange} />)
+    fireEvent.click(await screen.findByRole("switch", { name: "示例登录 待选" }))
+
+    expect(onChange).toHaveBeenCalledWith([
+      { name: "demo-login", displayName: "示例登录", icon: null, iconSource: "account" },
+    ])
+    expect(listSessionPlugins).not.toHaveBeenCalled()
+    expect(setSessionPluginActivation).not.toHaveBeenCalled()
+    expect(prepareSessionPluginConfig).not.toHaveBeenCalled()
+  })
+
+  it("已选中的待选项显示为已选，取消后从待选里移除", async () => {
+    const client = clientWith({})
+    const onChange = vi.fn()
+
+    render(
+      <ConnectorPanel
+        client={client}
+        sessionId={null}
+        pendingPlugins={[{ name: "demo-login", displayName: "示例登录", icon: null, iconSource: "account" }]}
+        onPendingPluginsChange={onChange}
+      />,
+    )
+    const toggle = await screen.findByRole("switch", { name: "示例登录 待选" })
+    expect(toggle.getAttribute("aria-checked")).toBe("true")
+    fireEvent.click(toggle)
+    expect(onChange).toHaveBeenCalledWith([])
+  })
+
+  it("没有显示名时用技术 ID，未安装的插件开关不可用", async () => {
+    const client = clientWith({}, () => Promise.resolve({
+      plugins: [
+        ...catalog,
+        { name: "not-installed", display_name: "装不上", icon: null, installed: false },
+      ],
+    }))
+    render(<ConnectorPanel client={client} sessionId={null} />)
+
+    expect(await screen.findByText("crm-a")).toBeTruthy()
+    expect(screen.getByRole("switch", { name: "crm-a 待选" })).toBeTruthy()
+    expect(screen.getByRole("switch", { name: "装不上 待选" }).hasAttribute("disabled")).toBe(true)
+  })
+
+  it("目录读取失败给出重试入口，不是伪装成没有插件", async () => {
+    const catalogFn = vi.fn()
+      .mockRejectedValueOnce(new Error("hub down"))
+      .mockResolvedValue({ plugins: catalog })
+    const client = clientWith({}, catalogFn as unknown as () => Promise<{ plugins: PluginCatalogEntry[] }>)
+
+    render(<ConnectorPanel client={client} sessionId={null} />)
+    const retry = await screen.findByRole("button", { name: "插件列表暂不可用，点击重试" })
+    fireEvent.click(retry)
+    expect(await screen.findByText("示例登录")).toBeTruthy()
+  })
+
+  it("待选开关不可用时的说明会显示出来，而不是静默禁用", async () => {
+    const client = clientWith({})
+    render(
+      <ConnectorPanel
+        client={client}
+        sessionId={null}
+        pendingPlugins={[]}
+        pendingDisabledReason="软件工厂会先启动项目，本次用不了待选插件"
+      />,
+    )
+    expect(await screen.findByText("软件工厂会先启动项目，本次用不了待选插件")).toBeTruthy()
+  })
+})
+
+describe("ConnectorPanel 会话内", () => {
+  it("展开时读取会话插件，开关走配置前置的启用链路", async () => {
+    const prepareSessionPluginConfig = vi.fn().mockResolvedValue({
+      plugin: "demo-login",
+      config: { state: "not_required", reason: null, schema: null, values: {}, write_only: [], revision: null, errors: [] },
+    })
+    const setSessionPluginActivation = vi.fn().mockResolvedValue({ plugin: { name: "demo-login", active: true, status: "valid", reason: null }, sync_version: 1 })
+    const client = clientWith({ setSessionPluginActivation, prepareSessionPluginConfig })
+
+    render(<ConnectorPanel client={client} sessionId="s1" />)
+    const listSessionPlugins = (client.sessions.listSessionPlugins as ReturnType<typeof vi.fn>)
+    await waitFor(() => expect(listSessionPlugins).toHaveBeenCalled())
+    fireEvent.click(await screen.findByRole("switch", { name: "示例登录 启用" }))
+
+    await waitFor(() => expect(setSessionPluginActivation).toHaveBeenCalledWith("s1", "demo-login", true))
+    expect(prepareSessionPluginConfig.mock.invocationCallOrder[0]).toBeLessThan(
+      setSessionPluginActivation.mock.invocationCallOrder[0],
+    )
+  })
+
+  it("宿主没给搜索框输入时也能按名称过滤本地面板", async () => {
+    const client = clientWith({}, () => Promise.resolve({ plugins: [...catalog, { name: "zeta", display_name: "泽塔", icon: null, installed: true }] }))
+    const onChange = vi.fn()
+    render(<ConnectorPanel client={client} sessionId={null} pendingPlugins={[]} onPendingPluginsChange={onChange} />)
+
+    const search = await screen.findByLabelText("搜索连接器")
+    fireEvent.change(search, { target: { value: "泽" } })
+    await act(async () => {})
+    expect(screen.getByRole("switch", { name: "泽塔 待选" })).toBeTruthy()
+    expect(screen.queryByRole("switch", { name: "示例登录 待选" })).toBeNull()
+  })
+})

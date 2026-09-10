@@ -174,6 +174,32 @@ await client.sessions.getSessionTurnsPage(id, { before: page.nextBefore! })
 会话插件可通过 `client.sessions.listSessionPlugins(id)` 查询，并用
 `client.sessions.setSessionPluginActivation(id, name, active)` 切换当前会话。列表项为 `SessionPlugin`；修改结果为 `SessionPluginActivation`，只返回选择和准备状态，安装事实需从列表获取。
 
+账号级目录是 `client.plugins.catalog()`（`PluginsResource` 是 `client.plugins`
+的类型）。它**不依赖任何会话**，返回 `PluginCatalogEntry[]`：`name`、`display_name`、
+`icon`、`installed`。没有会话也要展示插件名称与图标的界面（例如首页的输入框连接器）
+用它，而不是先建一个会话。
+
+`icon` 是不透明的缓存 token（当前是包内容摘要），**不是路径**：把它交给
+`client.plugins.fetchIcon(name)` 取字节再转 object URL，不要拿它拼 URL，也不要把
+`<img>` 指向接口路径（token 用户会拿到 401/403）。
+
+```ts
+const { plugins } = await client.plugins.catalog()
+// plugins: PluginCatalogEntry[]
+//   name          技术 ID：路径、授权、缓存与调用一律用它
+//   display_name  包声明的业务名；null 时界面回退到 name
+//   icon          包内图标的 opaque token；null 表示没有可用图标
+//   installed     当前用户是否安装了它
+
+const blob = await client.plugins.fetchIcon(plugins[0].name)
+const url = URL.createObjectURL(blob)
+```
+
+账号电脑目录是 `client.computers.listAccount()`，返回 `AccountComputerList`。它只回答
+账号事实（登记过哪些电脑、此刻在不在线，`AccountComputer`），**不含**"本次会话能不能
+用它"——那是会话接口 (`client.computers.list`) 的回答。两者混着说，用户就会把在线当成
+已授权。
+
 插件可以在包内 `cn.com.bladeai.agent/config.schema.json` 用标准 JSON Schema
 （Draft 2020-12）声明账号、token 或任意业务配置。声明了配置的插件用
 `client.sessions.getSessionPluginConfig(id, name)` 读取声明与当前值，用
@@ -707,6 +733,8 @@ HTML 一律判无效）；`isInternalStatusToolUiCard` 识别内部「阶段进�
 - **声明式会话**：`SessionDefinition`、`SolutionDefinition`、`SkillDefinition`、`SessionConfig`、`TextFile`、`SessionSetupError`、`SessionSetupStage`
 - **模型目录**：`ModelsResource`、`ModelCatalog`、`ModelOption`
 - **聊天项目资源（REST）**：`ChatProjectsResource`、`ChatProject`（含 `delete` 永久删除）
+- **插件目录（REST，无会话）**：`PluginsResource`、`PluginCatalogEntry`（`client.plugins`）。首页这类还没有会话的界面用它读名称、业务名与图标 token
+- **账号电脑目录**：`AccountComputer`、`AccountComputerList`（`client.computers.listAccount()`，只读账号事实，不含会话授权）
 - **全站访问统计（REST）**：`SiteVisitsResource`、`SiteVisitsSummary`（`client.siteVisits.record()` 上报一次页面访问、`client.siteVisits.summary()` 只读快照）。这两个操作走独立匿名传输：不带 bearer、不触发 401 登录刷新，只依赖匿名访客 Cookie，供内置 Web 同源使用。
 - **会话资源（REST）**：`SessionsResource`、`CreateSessionRequest`、`ImportSessionOptions`、`AppCliDefinition`、`AppCliAttachment`、`AttachAppOptions`、`PaginatedSessionsResult`、`GlobalSearchResult`、`GlobalSearchResultItem`、`GlobalSearchConversationResult`、`GlobalSearchFileResult`、`SessionHistory`、`SessionContextStats`、`ResultFeedback`、`ResultFeedbackReason`、`ShareLinkResult`、`FileEntry`、`UploadFileEntry`、`UploadFilesOptions`、`SessionProfile`、`SessionDetail`、`SessionInfo`、`SessionStatus`、`SessionPortMapping`、`ModeId`、`TemplateId`、`PrimarySkillSnapshot`、`PrimarySkillParallelMode`
 - **会话回放**：`ReplayState`、`ReplaySpeed`、`ReplayPreview`、`ReplaySnapshot`、`toReplaySnapshot`、`DEFAULT_REPLAY_SPEED`

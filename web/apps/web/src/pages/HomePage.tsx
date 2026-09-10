@@ -1,6 +1,7 @@
 import { useSessionStore } from "@/agent"
 import { useEffect } from "react"
 import { HomeContent } from "../components/home/HomeContent"
+import { PendingConnectorConfigHost } from "../components/home/PendingConnectorConfigHost"
 import { useCreateSession } from "../components/home/use-create-session"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
 import { SiteVisitsBadge } from "../components/layout/SiteVisitsBadge"
@@ -79,6 +80,8 @@ export function HomePage() {
           }
         />
       </main>
+      {/* 首条消息前缺配置时的表单宿主；草稿状态在 store 里，挂哪一层都一样。 */}
+      <PendingConnectorConfigHost />
     </UnifiedShell>
   )
 }

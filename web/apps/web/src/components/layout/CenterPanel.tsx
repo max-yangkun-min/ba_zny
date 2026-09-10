@@ -10,6 +10,7 @@ import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { MessageSquare } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { toast } from "sonner"
+import { useLocation } from "wouter"
 import type { RenderMode } from "@/stores/render-mode-store"
 import { SessionRewindPopover } from "../session/SessionRewindPopover"
 import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
@@ -61,6 +62,7 @@ export function CenterPanel({
     activeSessionId ? (s.isStreaming[activeSessionId] ?? false) : false,
   )
   const { isResyncing, resync } = useResyncSessionSkills(activeSessionId)
+  const [, navigate] = useLocation()
 
   // 历史回溯入口：对话页和软件工厂都是走这条路径拿到入口的。
   // 状态里记住是哪个会话打开的，切换会话时弹层自然消失，不用副作用去关。
@@ -143,6 +145,7 @@ export function CenterPanel({
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}
+        onOpenSkills={() => navigate("/skills")}
         canShareSession={
           publicSharingEnabled
           && activeSession?.viewer_role !== "viewer"

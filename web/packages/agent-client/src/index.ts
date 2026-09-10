@@ -104,6 +104,8 @@ export {
   sortComputers,
 } from "./resources/computers"
 export type {
+  AccountComputer,
+  AccountComputerList,
   ComputerOS,
   ComputerState,
   SessionComputer,
@@ -123,6 +125,8 @@ export type {
 } from "./resources/sessions"
 export { ChatProjectsResource } from "./resources/chat-projects"
 export type { ChatProject } from "./resources/chat-projects"
+export { PluginsResource } from "./resources/plugins"
+export type { PluginCatalogEntry } from "./resources/plugins"
 export type { SiteVisitsResource, SiteVisitsSummary } from "./resources/site-visits"
 export { hasChatRunEvent } from "./shared/projection"
 export type {

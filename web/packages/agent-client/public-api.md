@@ -3,12 +3,34 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 219 个公开声明。
+共 223 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
 ```ts
 acceptedPostChatFollowupCompletesLatestRun: (events: RawEvent[], updates: ProjectionUpdate[]) => boolean
+```
+
+## `AccountComputer` (interface)
+
+```ts
+arch: string | null | undefined
+blade_home: string | null | undefined
+created_at: string
+daemon_version: string | null | undefined
+hostname: string | null | undefined
+id: string
+label: string
+last_seen_at: string | null | undefined
+online: boolean
+os: string | null | undefined
+workspace: string | null | undefined
+```
+
+## `AccountComputerList` (interface)
+
+```ts
+computers: AccountComputer[]
 ```
 
 ## `acknowledgeTurnEvents` (function)
@@ -260,6 +282,7 @@ logoutToken: () => void
 models: ModelsResource
 onSocketReplaced: (listener: () => void) => () => void
 options: BladeClientOptions
+plugins: PluginsResource
 responseFromInit: (path: string, init?: RequestInit) => Promise<Response>
 sessions: SessionsResource
 setBaseUrl: (baseUrl: string) => void
@@ -446,6 +469,7 @@ computerPlatformLabel: (computer: SessionComputer) => string
 
 ```ts
 list: (sessionId: string) => Promise<SessionComputerList>
+listAccount: () => Promise<AccountComputerList>
 setEnabled: (sessionId: string, computer: string, enabled: boolean) => Promise<SessionComputer>
 ```
 
@@ -1090,6 +1114,23 @@ services: Partial<Record<"os" | "hub" | "agent" | "oauth" | "llmGateway" | "gite
 export type PlatformServiceName = (typeof PLATFORM_SERVICE_NAMES)[number]
 ```
 
+## `PluginCatalogEntry` (interface)
+
+```ts
+display_name: string | null
+icon: string | null
+installed: boolean
+name: string
+```
+
+## `PluginsResource` (class)
+
+```ts
+catalog: (init?: RequestInit) => Promise<{ plugins: PluginCatalogEntry[]; }>
+fetchIcon: (name: string) => Promise<Blob>
+iconUrl: (name: string) => string
+```
+
 ## `PollingBackoff` (class)
 
 ```ts
@@ -1709,6 +1750,7 @@ listSessionsPaginated: (params: { limit: number; offset: number; template_id_pre
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
 onMcpAppChanged: (sessionId: string, sourceId: string, listener: () => void) => () => void
 pinSession: (sessionId: string, pinned: boolean) => Promise<SessionInfo>
+prepareSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 previewImport: (file: File) => Promise<ImportPreview>
 probeSessionUrl: (sessionId: string, url: string) => Promise<{ reachable: boolean; requires_proxy: boolean; }>
 putResultFeedback: (sessionId: string, assistantEntryId: string, feedback: { helpful: boolean; reason?: ResultFeedbackReason | null; }) => Promise<ResultFeedback>

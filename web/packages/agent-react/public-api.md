@@ -3,12 +3,34 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 299 个公开声明。
+共 320 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
 ```ts
 acceptedPostChatFollowupCompletesLatestRun: (events: RawEvent[], updates: ProjectionUpdate[]) => boolean
+```
+
+## `AccountComputer` (interface)
+
+```ts
+arch: string | null | undefined
+blade_home: string | null | undefined
+created_at: string
+daemon_version: string | null | undefined
+hostname: string | null | undefined
+id: string
+label: string
+last_seen_at: string | null | undefined
+online: boolean
+os: string | null | undefined
+workspace: string | null | undefined
+```
+
+## `AccountComputerList` (interface)
+
+```ts
+computers: AccountComputer[]
 ```
 
 ## `acknowledgeTurnEvents` (function)
@@ -289,6 +311,7 @@ logoutToken: () => void
 models: ModelsResource
 onSocketReplaced: (listener: () => void) => () => void
 options: BladeClientOptions
+plugins: PluginsResource
 responseFromInit: (path: string, init?: RequestInit) => Promise<Response>
 sessions: SessionsResource
 setBaseUrl: (baseUrl: string) => void
@@ -358,6 +381,12 @@ canEditQueuedMessage: (item: QueuedMessage) => boolean
 
 ```ts
 canToggleComputer: (computer: SessionComputer) => boolean
+```
+
+## `catalogToConnectorItems` (function)
+
+```ts
+catalogToConnectorItems: (catalog: PluginCatalogEntry[]) => PluginConnectorItem[]
 ```
 
 ## `ChatCompletionTool` (interface)
@@ -556,6 +585,7 @@ computerPlatformLabel: (computer: SessionComputer) => string
 
 ```ts
 list: (sessionId: string) => Promise<SessionComputerList>
+listAccount: () => Promise<AccountComputerList>
 setEnabled: (sessionId: string, computer: string, enabled: boolean) => Promise<SessionComputer>
 ```
 
@@ -571,6 +601,13 @@ computerState: (computer: SessionComputer) => ComputerState
 export type ComputerState = "primary" | "enabled" | "offline" | "idle"
 ```
 
+## `ConfiguringPlugin` (interface)
+
+```ts
+name: string
+pendingActivation: boolean
+```
+
 ## `connectEmbedded` (function)
 
 ```ts
@@ -581,6 +618,28 @@ connectEmbedded: (options: EmbeddedChatOptions) => EmbeddedChat
 
 ```ts
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected"
+```
+
+## `ConnectorPanel` (function)
+
+```ts
+ConnectorPanel: ({ client, sessionId, pendingPlugins, onPendingPluginsChange, pendingDisabledReason, onPluginsChanged, onSelectedChange, renderComputerSection, renderExternalAccounts, renderFooterActions, className, }: ConnectorPanelProps) => JSX.Element
+```
+
+## `ConnectorPanelProps` (interface)
+
+```ts
+className: string | undefined
+client: BladeClient
+onPendingPluginsChange: ((next: PluginConnectorSelection[]) => void) | undefined
+onPluginsChanged: ((plugin: SessionPluginActivation) => void) | undefined
+onSelectedChange: ((items: PluginConnectorItem[]) => void) | undefined
+pendingDisabledReason: string | null | undefined
+pendingPlugins: PluginConnectorSelection[] | undefined
+renderComputerSection: ((query: string) => ReactNode) | undefined
+renderExternalAccounts: ((query: string) => ReactNode) | undefined
+renderFooterActions: (() => ReactNode) | undefined
+sessionId: string | null
 ```
 
 ## `ContentBlock` (interface)
@@ -819,6 +878,12 @@ is_dir: boolean
 name: string
 path: string
 tags: string[] | undefined
+```
+
+## `filterConnectorItems` (function)
+
+```ts
+filterConnectorItems: (items: PluginConnectorItem[], query: string) => PluginConnectorItem[]
 ```
 
 ## `FinalArtifact` (interface)
@@ -1318,6 +1383,12 @@ skill_name: string | null | undefined
 MemoryRefsHint: ({ refs }: { refs: MemoryRefInfo[]; }) => JSX.Element
 ```
 
+## `mergeConnectorItems` (function)
+
+```ts
+mergeConnectorItems: (sessionPlugins: SessionPlugin[], catalog: PluginCatalogEntry[] | null) => PluginConnectorItem[]
+```
+
 ## `MessageContent` (type)
 
 ```ts
@@ -1480,6 +1551,80 @@ services: Partial<Record<"agent" | "os" | "hub" | "oauth" | "llmGateway" | "gite
 
 ```ts
 export type PlatformServiceName = (typeof PLATFORM_SERVICE_NAMES)[number]
+```
+
+## `PluginCatalogEntry` (interface)
+
+```ts
+display_name: string | null
+icon: string | null
+installed: boolean
+name: string
+```
+
+## `PluginConnectorItem` (interface)
+
+```ts
+active: boolean
+config: SessionPluginConfigSummary | undefined
+display_name: string | null
+icon: string | null
+iconSource: "account" | "session"
+installed: boolean | null
+name: string
+projected: boolean
+reason: string | null | undefined
+status: string
+```
+
+## `PluginConnectorList` (function)
+
+```ts
+PluginConnectorList: ({ client, sessionId, items, inFlight, busy, mutationError, onToggle, onRetry, onEditConfig, configuring, onConfigSaved, onConfigClose, disabledReason, unavailableText, emptyText, draft, }: PluginConnectorListProps) => JSX.Element
+```
+
+## `PluginConnectorListProps` (interface)
+
+```ts
+busy: boolean
+client: BladeClient
+configuring: ConfiguringPlugin | null
+disabledReason: string | null | undefined
+draft: boolean | undefined
+emptyText: string
+inFlight: Record<string, true>
+items: PluginConnectorItem[]
+mutationError: boolean
+onConfigClose: () => void
+onConfigSaved: (state: SessionPluginConfigState) => void
+onEditConfig: (item: PluginConnectorItem) => void
+onRetry: (item: PluginConnectorItem) => void
+onToggle: (item: PluginConnectorItem, next: boolean) => void
+sessionId: string | null
+unavailableText: string | null | undefined
+```
+
+## `PluginConnectorSelection` (interface)
+
+```ts
+displayName: string | null
+icon: string | null
+iconSource: "account" | "session"
+name: string
+```
+
+## `pluginConnectorSummary` (function)
+
+```ts
+pluginConnectorSummary: (state: string | undefined) => string | null
+```
+
+## `PluginsResource` (class)
+
+```ts
+catalog: (init?: RequestInit) => Promise<{ plugins: PluginCatalogEntry[]; }>
+fetchIcon: (name: string) => Promise<Blob>
+iconUrl: (name: string) => string
 ```
 
 ## `PollingBackoff` (class)
@@ -1797,6 +1942,12 @@ SDK_NAME: "agent-client"
 
 ```ts
 SDK_VERSION: string
+```
+
+## `selectionFromItem` (function)
+
+```ts
+selectionFromItem: (item: PluginConnectorItem) => PluginConnectorSelection
 ```
 
 ## `SendOptions` (interface)
@@ -2122,7 +2273,7 @@ SessionPluginIcon: ({ client, sessionId, plugin, className }: SessionPluginIconP
 className: string | undefined
 client: BladeClient
 plugin: Pick<SessionPlugin, "name" | "icon">
-sessionId: string
+sessionId: string | null
 ```
 
 ## `sessionPluginLabel` (function)
@@ -2265,6 +2416,7 @@ listSessionsPaginated: (params: { limit: number; offset: number; template_id_pre
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
 onMcpAppChanged: (sessionId: string, sourceId: string, listener: () => void) => () => void
 pinSession: (sessionId: string, pinned: boolean) => Promise<SessionInfo>
+prepareSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 previewImport: (file: File) => Promise<ImportPreview>
 probeSessionUrl: (sessionId: string, url: string) => Promise<{ reachable: boolean; requires_proxy: boolean; }>
 putResultFeedback: (sessionId: string, assistantEntryId: string, feedback: { helpful: boolean; reason?: ResultFeedbackReason | null; }) => Promise<ResultFeedback>
@@ -2566,6 +2718,26 @@ toReplaySnapshot: (raw: ReplayState | null | undefined) => ReplaySnapshot | null
 transformSlashCommand: (skillName: string, rawInput: string, { local, installed }?: SkillMentionAvailability) => string
 ```
 
+## `TRIGGER_ICON_LIMIT` (const)
+
+```ts
+TRIGGER_ICON_LIMIT: 3
+```
+
+## `triggerSummary` (function)
+
+```ts
+triggerSummary: (items: Array<Pick<PluginConnectorSelection, "name" | "icon" | "iconSource">>) => TriggerSummary
+```
+
+## `TriggerSummary` (interface)
+
+```ts
+icons: Pick<PluginConnectorSelection, "name" | "iconSource" | "icon">[]
+overflow: number
+total: number
+```
+
 ## `TurnProjection` (interface)
 
 ```ts
@@ -2742,6 +2914,30 @@ id: string
 is_admin: boolean | undefined
 token: string
 username: string
+```
+
+## `useSessionPluginActivation` (function)
+
+```ts
+useSessionPluginActivation: ({ client, sessionId, onChange, }: { client: BladeClient; sessionId: string; onChange?: (plugin: SessionPluginActivation) => void; }) => UseSessionPluginActivationResult
+```
+
+## `UseSessionPluginActivationResult` (interface)
+
+```ts
+busy: boolean
+configuring: ConfiguringPlugin | null
+editConfig: (item: PluginConnectorItem) => void
+inFlight: Record<string, true>
+items: PluginConnectorItem[]
+listError: boolean
+loading: boolean
+mutationError: boolean
+onConfigClose: () => void
+onConfigSaved: (state: SessionPluginConfigState) => void
+reload: () => void
+retry: (item: PluginConnectorItem) => void
+toggle: (item: PluginConnectorItem, next: boolean) => void
 ```
 
 ## `WhatIfQuote` (interface)

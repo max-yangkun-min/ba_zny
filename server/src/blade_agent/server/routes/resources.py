@@ -125,6 +125,45 @@ async def list_session_plugins(session_id: str, auth: AuthenticatedUser = Depend
     }
 
 
+@router.get("/api/plugins/catalog")
+async def list_plugin_catalog(auth: AuthenticatedUser = Depends(get_current_auth)):
+    """账号级插件目录:首页连接器面板没有 session_id 也要显示名称与图标。
+
+    目录只依赖用户身份:惰性复用/补齐账号级包缓存,不激活插件、不启动沙盒、
+    不读用户配置。单个插件的展示元数据读不出来只会降级它自己。
+    """
+    engine = get_engine()
+    try:
+        plugins = await engine.resources.plugin_catalog.list_for_user(
+            auth.user_id, token=await _registry_token(auth)
+        )
+    except HubError as exc:
+        raise HTTPException(503, "插件商店暂不可用，请重试") from exc
+    return {"plugins": [plugin.as_dict() for plugin in plugins]}
+
+
+@router.get("/api/plugins/{name}/icon")
+async def get_plugin_icon(name: str, auth: AuthenticatedUser = Depends(get_current_auth)):
+    """Serve one plugin's package-local icon for the whole account.
+
+    Images are delivered as bytes so the SDK can fetch them with its own bearer
+    credentials; nothing here assumes an ``<img>`` request carries a token, and
+    nothing is ever loaded from the public network.
+    """
+    engine = get_engine()
+    try:
+        icon = await asyncio.to_thread(
+            engine.resources.plugin_catalog.icon_for_user, auth.user_id, name
+        )
+    except (PluginDisplayError, PackageError) as exc:
+        raise HTTPException(404, "插件没有可用的图标") from exc
+    return Response(
+        content=icon.content,
+        media_type=icon.content_type,
+        headers={"Cache-Control": "private, no-cache"},
+    )
+
+
 class PluginActivationRequest(BaseModel):
     active: bool
 
@@ -222,6 +261,29 @@ async def update_session_plugin_config(
             set_values=[operation.model_dump() for operation in body.set],
             remove=body.remove,
         )
+    except PluginConfigError as exc:
+        raise _plugin_config_error(exc) from exc
+    return {"plugin": name, "config": state.as_dict()}
+
+
+@router.post("/api/sessions/{session_id}/plugins/{name}:prepare-config")
+async def prepare_session_plugin_config(
+    session_id: str,
+    name: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """为「尚未激活」的插件准备包与配置,供前端在开启前读取配置表单。
+
+    只准备,不激活:不改 selected plugins、不写 plugin status、不连接 MCP。
+    """
+    engine = get_engine()
+    _get_owned_session(engine, session_id, auth.user_id)
+    try:
+        state = await engine.resources.prepare_plugin_config(
+            session_id, name, registry_token_for=lambda: _registry_token(auth)
+        )
+    except HubError as exc:
+        raise HTTPException(503, "插件商店暂不可用，请重试") from exc
     except PluginConfigError as exc:
         raise _plugin_config_error(exc) from exc
     return {"plugin": name, "config": state.as_dict()}

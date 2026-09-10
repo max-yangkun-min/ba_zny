@@ -1,4 +1,4 @@
-import { SettingsDialog } from "@/components/settings/SettingsDialog"
+import { useSettingsDialog } from "@/components/settings/settings-dialog-store"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
   resolveEffectiveTheme,
@@ -24,7 +24,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
   const effectiveTheme = resolveEffectiveTheme(theme)
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const { openSettings } = useSettingsDialog()
 
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录"
   const userInitial = displayName.charAt(0).toUpperCase() || "?"
@@ -53,7 +53,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
         type="button"
         onClick={() => {
           setMenuOpen(false)
-          setSettingsOpen(true)
+          openSettings()
         }}
         className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
       >
@@ -99,45 +99,38 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
   )
 
   return (
-    <div className="contents">
-      <Popover open={menuOpen} onOpenChange={setMenuOpen}>
-        {variant === "rail" ? (
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              className="grid h-8 w-8 place-items-center overflow-hidden rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
-              title={displayName}
-              aria-label={`用户菜单：${displayName}`}
-            >
-              {avatar}
-            </button>
-          </PopoverTrigger>
-        ) : (
-          // 原型形态：头像 + 名字 + 「⋯」，整行都可点击打开账号菜单。
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              className="group/account flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
-              title="账号详情"
-              aria-label={`账号详情：${displayName}`}
-            >
-              {avatar}
-              <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
-                {displayName}
-              </span>
-              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors group-hover/account:text-[hsl(var(--foreground))]">
-                <MoreHorizontal size={18} aria-hidden="true" />
-              </span>
-            </button>
-          </PopoverTrigger>
-        )}
-        {menu}
-      </Popover>
-
-      <SettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-      />
-    </div>
+    <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+      {variant === "rail" ? (
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className="grid h-8 w-8 place-items-center overflow-hidden rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+            title={displayName}
+            aria-label={`用户菜单：${displayName}`}
+          >
+            {avatar}
+          </button>
+        </PopoverTrigger>
+      ) : (
+        // 原型形态：头像 + 名字 + 「⋯」，整行都可点击打开账号菜单。
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className="group/account flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+            title="账号详情"
+            aria-label={`账号详情：${displayName}`}
+          >
+            {avatar}
+            <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
+              {displayName}
+            </span>
+            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors group-hover/account:text-[hsl(var(--foreground))]">
+              <MoreHorizontal size={18} aria-hidden="true" />
+            </span>
+          </button>
+        </PopoverTrigger>
+      )}
+      {menu}
+    </Popover>
   )
 }

@@ -2,6 +2,11 @@ import { renderToStaticMarkup } from "react-dom/server"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 
+// CenterPanel 用 wouter 做「已安装技能 → /skills」的导航；这两个用例是 SSR 渲染，
+// 没有真实路由环境，只给一个不跳转的桩。
+vi.mock("wouter", () => ({ useLocation: () => ["/", () => {}], useSearch: () => "", useParams: () => ({}) }))
+
+
 const uiState = vi.hoisted(() => ({
   rightPanelCollapsed: true,
   setRightPanelCollapsed: vi.fn(),

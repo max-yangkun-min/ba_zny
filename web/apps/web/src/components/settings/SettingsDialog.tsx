@@ -22,7 +22,7 @@ import {
   Wrench,
   X,
 } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { useRenderModeStore } from "@/stores/render-mode-store"
@@ -44,11 +44,17 @@ export type SettingsTab =
 interface SettingsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** 打开目标 tab；变化时切过去并聚焦该 tab。 */
+  tab?: SettingsTab
+  /** 每次「连接电脑」都递增，用于在同一 tab 下也重新聚焦。 */
+  focusNonce?: number
 }
 
 export function SettingsDialog({
   open,
   onOpenChange,
+  tab: requestedTab,
+  focusNonce,
 }: SettingsDialogProps) {
   const backendUrl = useConfigStore((state) => state.backendUrl)
   const browserUrl = useConfigStore((state) => state.browserUrl)
@@ -73,6 +79,20 @@ export function SettingsDialog({
   const [upgradeConfirmOpen, setUpgradeConfirmOpen] = useState(false)
   const [upgradeTargetVersion, setUpgradeTargetVersion] = useState<string | null>(null)
   const queryClient = useQueryClient()
+  const tabButtonRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({})
+
+  // 外部入口（如「连接电脑」）指定 tab：弹窗首次打开、或已打开停在别的 tab 时，
+  // 都要切过去并把焦点落到该 tab 的按钮上，键盘用户能直接继续操作。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: focusNonce 是有意的重聚焦触发信号，body 内不读取
+  useEffect(() => {
+    if (!open || !requestedTab) return
+    setTab(requestedTab)
+    // 关闭 Popover 时 radix 会把焦点还给触发按钮，晚一帧再抢回来。
+    const frame = requestAnimationFrame(() => {
+      tabButtonRefs.current[requestedTab]?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [open, requestedTab, focusNonce])
 
   useEffect(() => {
     if (!open) return
@@ -202,36 +222,54 @@ export function SettingsDialog({
               icon={<Settings size={13} />}
               label="偏好"
               active={tab === "general"}
+              buttonRef={(element) => {
+                tabButtonRefs.current.general = element
+              }}
               onClick={() => setTab("general")}
             />
             <TabButton
               icon={<UserRound size={13} />}
               label="我的资料"
               active={tab === "profile"}
+              buttonRef={(element) => {
+                tabButtonRefs.current.profile = element
+              }}
               onClick={() => setTab("profile")}
             />
             <TabButton
               icon={<Monitor size={13} />}
               label="设备与连接"
               active={tab === "runtime"}
+              buttonRef={(element) => {
+                tabButtonRefs.current.runtime = element
+              }}
               onClick={() => setTab("runtime")}
             />
             <TabButton
               icon={<Variable size={13} />}
               label="环境变量"
               active={tab === "env-buckets"}
+              buttonRef={(element) => {
+                tabButtonRefs.current["env-buckets"] = element
+              }}
               onClick={() => setTab("env-buckets")}
             />
             <TabButton
               icon={<KeyRound size={13} />}
               label="API Keys"
               active={tab === "api-keys"}
+              buttonRef={(element) => {
+                tabButtonRefs.current["api-keys"] = element
+              }}
               onClick={() => setTab("api-keys")}
             />
             <TabButton
               icon={<Wrench size={13} />}
               label="关于"
               active={tab === "advanced"}
+              buttonRef={(element) => {
+                tabButtonRefs.current.advanced = element
+              }}
               onClick={() => setTab("advanced")}
             />
           </nav>
@@ -507,15 +545,18 @@ function TabButton({
   label,
   active,
   onClick,
+  buttonRef,
 }: {
   icon: React.ReactNode
   label: string
   active: boolean
   onClick: () => void
+  buttonRef?: (element: HTMLButtonElement | null) => void
 }) {
   return (
     <button
       type="button"
+      ref={buttonRef}
       onClick={onClick}
       className={`flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
         active

@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { SessionPluginConfigDialog } from "../src/components/SessionPluginConfigDialog"
 import { SessionPluginConfigForm } from "../src/components/SessionPluginConfigForm"
-import { SessionPluginSelector } from "../src/components/SessionPluginSelector"
 
 // 内置示例插件的声明就是这份表单的真实输入：契约漂移时这里先红。
 import demoLoginSchema from "../../../../host/src/blade_agent/host/resources/builtin/demo-login/cn.com.bladeai.agent/config.schema.json"
@@ -428,107 +427,5 @@ describe("SessionPluginConfigDialog", () => {
     render(<SessionPluginConfigDialog client={client} sessionId="s1" plugin={plugin} onClose={vi.fn()} />)
     fireEvent.click(await screen.findByRole("button", { name: "重试" }))
     await screen.findByRole("combobox", { name: "配置方式" })
-  })
-})
-
-const activePlugin: SessionPlugin = {
-  ...plugin,
-  status: "valid",
-  config: "configured",
-}
-
-describe("SessionPluginSelector 与配置", () => {
-  it("首次激活要求配置时自动打开表单，保存后继续首次准备", async () => {
-    const listSessionPlugins = vi
-      .fn()
-      .mockResolvedValueOnce({ plugins: [{ ...plugin, active: false, status: "not_prepared" }] })
-      .mockResolvedValue({ plugins: [plugin] })
-    const setSessionPluginActivation = vi
-      .fn()
-      .mockResolvedValueOnce({ plugin: { name: "demo-login", active: true, status: "required", reason: "插件需要先填写配置" } })
-      .mockResolvedValue({ plugin: { name: "demo-login", active: true, status: "valid", reason: null } })
-    const getSessionPluginConfig = vi.fn().mockResolvedValue({ plugin: "demo-login", config: state() })
-    const updateSessionPluginConfig = vi
-      .fn()
-      .mockResolvedValue({ plugin: "demo-login", config: state({ state: "configured", revision: "sha256:1" }) })
-    const client = clientWith({
-      listSessionPlugins,
-      setSessionPluginActivation,
-      getSessionPluginConfig,
-      updateSessionPluginConfig,
-    })
-
-    render(<SessionPluginSelector client={client} sessionId="s1" />)
-    fireEvent.click(screen.getByRole("button", { name: "会话插件" }))
-    fireEvent.click(await screen.findByRole("checkbox", { name: "demo-login 会话激活" }))
-
-    fireEvent.change(await screen.findByLabelText("访问令牌"), { target: { value: "t-1" } })
-    fireEvent.click(screen.getByRole("button", { name: "保存" }))
-
-    await waitFor(() => expect(setSessionPluginActivation).toHaveBeenCalledTimes(2))
-    expect(setSessionPluginActivation).toHaveBeenLastCalledWith("s1", "demo-login", true)
-  })
-
-  it("取消弹窗保留待配置状态，不偷偷改选择", async () => {
-    const listSessionPlugins = vi.fn().mockResolvedValue({ plugins: [plugin] })
-    const setSessionPluginActivation = vi.fn()
-    const getSessionPluginConfig = vi.fn().mockResolvedValue({ plugin: "demo-login", config: state() })
-    const updateSessionPluginConfig = vi.fn()
-    const client = clientWith({
-      listSessionPlugins,
-      setSessionPluginActivation,
-      getSessionPluginConfig,
-      updateSessionPluginConfig,
-    })
-
-    render(<SessionPluginSelector client={client} sessionId="s1" />)
-    fireEvent.click(screen.getByRole("button", { name: "会话插件" }))
-    fireEvent.click(await screen.findByRole("button", { name: "填写配置" }))
-    await screen.findByRole("combobox", { name: "配置方式" })
-    fireEvent.click(screen.getByRole("button", { name: "取消" }))
-
-    expect(await screen.findByRole("button", { name: "填写配置" })).toBeTruthy()
-    expect(setSessionPluginActivation).not.toHaveBeenCalled()
-    expect(updateSessionPluginConfig).not.toHaveBeenCalled()
-  })
-
-  it("长显示名截断但可查到完整名称，勾选框不挤占文字", async () => {
-    const longName = "企业客户关系管理与演示数据中心插件（测试环境）"
-    const listSessionPlugins = vi.fn().mockResolvedValue({
-      plugins: [{ ...plugin, display_name: longName }],
-    })
-    const client = clientWith({ listSessionPlugins })
-    render(<SessionPluginSelector client={client} sessionId="s1" />)
-    fireEvent.click(screen.getByRole("button", { name: "会话插件" }))
-
-    const label = await screen.findByTitle(longName)
-    expect(label.className).toContain("truncate")
-    expect(label.className).toContain("min-w-0")
-    expect(screen.getByRole("checkbox", { name: "demo-login 会话激活" }).className).toContain("shrink-0")
-  })
-
-  it("已运行的插件保存配置不会顺手重新激活", async () => {
-    const listSessionPlugins = vi.fn().mockResolvedValue({ plugins: [activePlugin] })
-    const setSessionPluginActivation = vi.fn()
-    const getSessionPluginConfig = vi.fn().mockResolvedValue({ plugin: "demo-login", config: state({ state: "configured" }) })
-    const updateSessionPluginConfig = vi
-      .fn()
-      .mockResolvedValue({ plugin: "demo-login", config: state({ state: "configured", revision: "sha256:2" }) })
-    const client = clientWith({
-      listSessionPlugins,
-      setSessionPluginActivation,
-      getSessionPluginConfig,
-      updateSessionPluginConfig,
-    })
-
-    render(<SessionPluginSelector client={client} sessionId="s1" />)
-    fireEvent.click(screen.getByRole("button", { name: "会话插件" }))
-    fireEvent.click(await screen.findByRole("button", { name: "配置" }))
-    await screen.findByLabelText("访问令牌")
-    fireEvent.click(screen.getByRole("button", { name: "保存" }))
-
-    await waitFor(() => expect(updateSessionPluginConfig).toHaveBeenCalledTimes(1))
-    expect(setSessionPluginActivation).not.toHaveBeenCalled()
-    expect(await screen.findByText("配置已保存")).toBeTruthy()
   })
 })

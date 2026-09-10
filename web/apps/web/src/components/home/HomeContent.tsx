@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
 import { HomeInput, type HomeAttachment, type HomeSendExtras } from "./HomeInput"
+import type { CreateSessionOutcome } from "./use-create-session"
 import { QuickScenarioCards } from "./QuickScenarioCards"
 
 interface HomeContentProps {
@@ -19,7 +20,7 @@ interface HomeContentProps {
     reasoningLevel: string | undefined,
     onUploadProgress?: (progress: number) => void,
     extras?: HomeSendExtras,
-  ) => Promise<void> | void
+  ) => Promise<CreateSessionOutcome | undefined> | undefined
 }
 
 export function HomeContent({ launcher, lite = false, onSendMessage }: HomeContentProps) {

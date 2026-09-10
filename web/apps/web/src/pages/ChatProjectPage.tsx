@@ -20,6 +20,7 @@ import {
 } from "../components/home/HomeInput";
 import { HomeSessionItem } from "../components/home/HomeSessionItem";
 import { useCreateSession } from "../components/home/use-create-session";
+import { PendingConnectorConfigHost } from "../components/home/PendingConnectorConfigHost";
 import { UnifiedShell } from "../components/layout/UnifiedShell";
 import { SiteVisitsBadge } from "../components/layout/SiteVisitsBadge";
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference";
@@ -281,6 +282,7 @@ export function ChatProjectPage() {
               </p>
             </section>
             <HomeInput onSend={send} />
+            <PendingConnectorConfigHost />
             <div>
               <h2 className="mb-3 text-lg font-semibold">会话</h2>
               {sessionsQuery.isPending ? (

@@ -1,6 +1,11 @@
 import { useSceneBranding } from "@/hooks/use-scene-branding"
 import { usePageViewTracking } from "@/hooks/use-page-view-tracking"
 import { useConfigStore } from "@/stores/config-store"
+import { useSettingsDialogStore } from "@/components/settings/settings-dialog-store"
+import {
+  ConnectorActionsProvider,
+  type ConnectorActions,
+} from "@/agent/components/chat/connector-actions"
 import { syncRenderModeFromUrl } from "@/stores/render-mode-store"
 import { sessionsApi, useAuthStore, useSessionStore } from "@/agent"
 import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
@@ -131,9 +136,26 @@ const AgentBoardProjectPage = lazyNamed(
 const AgentCliPage = lazyNamed(() => import("./pages/AgentCliPage"), "AgentCliPage")
 const AgentMonitorPage = lazyNamed(() => import("./pages/AgentMonitorPage"), "AgentMonitorPage")
 const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
+// 设置弹窗的唯一宿主。懒加载避免把设置面板塞进首屏主包；打开时若 chunk 未就绪，
+// 入口先把 store 置为 open，宿主挂载后照常按请求的 tab 展开并聚焦。
+const SettingsDialogHost = lazyNamed(
+  () => import("./components/settings/SettingsDialogHost"),
+  "SettingsDialogHost",
+)
 
 export function App() {
   useSceneBranding()
+  const [, navigate] = useLocation()
+  const openSettings = useSettingsDialogStore((state) => state.openSettings)
+  const connectorActions = useMemo<ConnectorActions>(
+    () => ({
+      // 「连接电脑」直接落到设置里的「设备与连接」，不去应用市场。
+      onConnectComputer: () => openSettings("runtime"),
+      // 添加 / 管理连接器都去应用市场。本期该页仍是应用市场，不声称已有卸载与凭据管理。
+      onOpenAppMarket: () => navigate("/app-market"),
+    }),
+    [navigate, openSettings],
+  )
   const search = useSearch()
   const configInitialized = useConfigStore((s) => s.initialized)
   const hydrateFromCookie = useAuthStore((s) => s.hydrateFromCookie)
@@ -173,7 +195,10 @@ export function App() {
   }, [configInitialized, hydrateFromCookie])
 
   return (
-    <>
+    // 连接器面板里的「连接电脑 / 添加连接器」需要宿主的路由和设置弹窗：面板本身
+    // 在 agent/ 里，扩展也编译同一份代码，不能反向 import Web 路由。挂在这里，
+    // 首页、对话页、移动端共用同一套动作。
+    <ConnectorActionsProvider value={connectorActions}>
       {/* 挂在路由外层,分享页等所有入口都能提示换用 Chrome / Edge */}
       <WeChatBrowserGuide />
       {bootstrapped ? (
@@ -194,7 +219,11 @@ export function App() {
       ) : (
         <AppLoading />
       )}
-    </>
+      {/* 路由外层：首页、对话页、移动端抽屉等各种入口共用同一个设置弹窗实例。 */}
+      <Suspense fallback={null}>
+        <SettingsDialogHost />
+      </Suspense>
+    </ConnectorActionsProvider>
   )
 }
 

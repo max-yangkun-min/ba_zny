@@ -163,6 +163,15 @@ function ConfigDialogState({
           event.preventDefault()
           onClose()
         }}
+        // 原生 <dialog> 的 Esc 只在它自己拿到按键时才发 cancel；嵌在 Popover 里时
+        // 上层的关闭逻辑会先吃掉这次按键，于是"按 Esc 什么也没发生"。模态框必须能
+        // 用 Esc 关掉，所以这里自己接一次（重复触发无害，onClose 是幂等的）。
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return
+          event.preventDefault()
+          event.stopPropagation()
+          onClose()
+        }}
         style={{
           position: "fixed",
           inset: 0,

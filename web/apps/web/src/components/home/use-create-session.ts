@@ -8,10 +8,11 @@ import {
   useSessionStore,
 } from "@/agent"
 import { invalidateChatProjectQueries } from "../../agent/stores/session-store"
-import { useCallback } from "react"
+import { useCallback, useRef } from "react"
 import { useLocation } from "wouter"
 import { GENERAL_CHAT_SOLUTION_ID } from "../session/session-list-utils"
 import type { HomeAttachment } from "./HomeInput"
+import { usePendingConnectorsStore } from "./pending-connectors"
 
 interface InternalCreateSessionRequest {
   intent: string
@@ -42,6 +43,28 @@ export interface CreateSessionParams {
   /** 输入框里 @ 的知识库 id，随首条消息发给后端做预检索。 */
   kbIds?: number[]
   chatProjectId?: string
+}
+
+/**
+ * 一次「发送」的结果。
+ *
+ * `deferred` 表示会话已经建好、但首条消息被暂停了（缺必填配置且用户还没填完）：
+ * 调用方必须保留草稿，绝不能清空输入或再建第二个会话。
+ */
+export type CreateSessionOutcome =
+  | { status: "sent"; sessionId: string }
+  | { status: "deferred"; sessionId: string }
+
+/** 暂存一次已经建好的会话与上传结果，重试时不重复建会话、不重复上传。 */
+interface StagedSend {
+  key: string
+  sessionId: string
+  sessionPath: string
+  uploadedFilePaths: Map<string, string>
+}
+
+function draftKey(text: string, attachments: HomeAttachment[]): string {
+  return `${text}\u0000${attachments.map((attachment) => attachment.id).join(",")}`
 }
 
 function createBladeFrontendSession(request: InternalCreateSessionRequest) {
@@ -87,6 +110,10 @@ export function useCreateSession() {
   const setMode = useSessionStore((state) => state.setMode)
   const [, navigate] = useLocation()
 
+  // 一次「会话已建好、首条消息还没发出」的暂存：配置取消后用户再点发送，
+  // 复用同一个会话与同一批上传结果，而不是又建一个会话、又传一遍文件。
+  const staged = useRef<StagedSend | null>(null)
+
   return useCallback(
     async ({
       text,
@@ -111,13 +138,19 @@ export function useCreateSession() {
       ).catch(() => undefined)
       const intent = ""
       const mode = isPlanningMode ? "planning" : "executing"
+      const key = draftKey(text, attachments)
+      const reusable = staged.current?.key === key ? staged.current : null
 
       try {
         let sessionId: string
         let sessionPath: string
         let bootstrapStarted = false
 
-        if (isAppDevMode) {
+        if (reusable) {
+          // 上一次卡在配置上的草稿：会话与上传都已经就绪，只补做未完成的部分。
+          sessionId = reusable.sessionId
+          sessionPath = reusable.sessionPath
+        } else if (isAppDevMode) {
           const finalText = renderScenarioPrompt(selectedScenario, text)
           const form = new FormData()
           form.set("description", "")
@@ -177,9 +210,9 @@ export function useCreateSession() {
           )
         }
 
-        let uploadedFilePaths = new Map<string, string>()
+        let uploadedFilePaths = reusable?.uploadedFilePaths ?? new Map<string, string>()
 
-        if (!bootstrapStarted && attachments.length > 0) {
+        if (!reusable && !bootstrapStarted && attachments.length > 0) {
           const result = await uploadFiles(
             sessionId,
             ".",
@@ -210,7 +243,7 @@ export function useCreateSession() {
           )
         }
 
-        if (selectedScenario) {
+        if (!reusable && selectedScenario) {
           await writeSupportedSkillsFile(sessionId, selectedScenario)
         }
 
@@ -226,15 +259,51 @@ export function useCreateSession() {
         )
         updateSessionIntent(sessionId, intent)
         setMode(sessionId, mode)
+
+        if (!reusable) {
+          staged.current = { key, sessionId, sessionPath, uploadedFilePaths }
+          await usePendingConnectorsStore.getState().applyPendingComputers(sessionId)
+        }
+
+        // 首条消息前的最后一道关卡：待选插件先把配置准备好。缺必填项时这里会停下
+        // 来等用户填，填完才提交激活——绝不先发消息再补配置，也不先写 active=true。
+        // 草稿与编排都在 store 里（本 hook 在页面组件顶层被调用，拿不到只向下传的
+        // context）。**必须在发送这一刻读**，不能在渲染期抓一份快照：页面组件并不
+        // 订阅这个 store，用户「选插件 → 打字 → 发送」之间不一定有一次重渲染。
+        const connectors = usePendingConnectorsStore.getState()
+        const pendingPluginsToApply = bootstrapStarted ? [] : connectors.pendingPlugins
+        if (pendingPluginsToApply.length > 0) {
+          const ready = await connectors.prepareForFirstMessage(sessionId, pendingPluginsToApply)
+          if (!ready) {
+            // 保留草稿与已建好的会话，不发送首条消息；用户可以在连接器里移除待选项
+            // 后直接再点发送，那时不会重复建会话。
+            return { status: "deferred" as const, sessionId }
+          }
+        }
+
         await destinationRouteReady
         navigate(sessionPath)
-        if (bootstrapStarted) return
+        if (bootstrapStarted) {
+          // 软件工厂入口会在建项目时就把任务启动起来，没有"配置完再发首条消息"的位置。
+          // 待选项在那边一律不可选（面板给出说明），所以这里不会静默丢东西。
+          staged.current = null
+          return { status: "sent" as const, sessionId }
+        }
+        if (pendingPluginsToApply.length > 0) {
+          await connectors.activateForFirstMessage(
+            sessionId,
+            pendingPluginsToApply.map((entry) => entry.name),
+          )
+          connectors.setPendingPlugins([])
+        }
+        staged.current = null
         getSocket().send(sessionId, message, mode, undefined, {
           model: model || undefined,
           thinkingOverride: thinkingEnabled,
           reasoningLevel,
           kbIds,
         })
+        return { status: "sent" as const, sessionId }
       } catch (error) {
         console.error("[home] failed to create session", error)
         throw error

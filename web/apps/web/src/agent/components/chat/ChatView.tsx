@@ -70,6 +70,8 @@ export interface ChatViewProps extends ChatViewCustomization {
   canShareSession?: boolean
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
+  /** 打开技能页；由宿主导航。 */
+  onOpenSkills?: () => void
   inputLabel?: string
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   composerHint?: ReactNode
@@ -90,6 +92,7 @@ export function ChatView({
   canShareSession = false,
   onResyncSkills,
   isResyncingSkills = false,
+  onOpenSkills,
   inputLabel,
   onDoubleEscape,
   composerHint,
@@ -397,6 +400,7 @@ export function ChatView({
             skillStatusBarInnerClassName={classNames?.skillStatusBarInner}
             onResyncSkills={onResyncSkills}
             isResyncingSkills={isResyncingSkills}
+            onOpenSkills={onOpenSkills}
             inputLabel={inputLabel}
             onDoubleEscape={onDoubleEscape}
             composerHint={composerHint}

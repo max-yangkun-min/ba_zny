@@ -25,6 +25,24 @@ export type {
   FollowupInteractionEvent,
 } from "./components/ChatView"
 // 下层组件：已经确定要哪种模式的可以直接用，不必经 ChatView 分流
+export { ConnectorPanel } from "./components/ConnectorPanel"
+export type { ConnectorPanelProps } from "./components/ConnectorPanel"
+export { PluginConnectorList } from "./components/PluginConnectorList"
+export type { ConfiguringPlugin, PluginConnectorListProps } from "./components/PluginConnectorList"
+export { useSessionPluginActivation } from "./components/use-session-plugin-activation"
+export type { UseSessionPluginActivationResult } from "./components/use-session-plugin-activation"
+export {
+  catalogToConnectorItems,
+  filterConnectorItems,
+  mergeConnectorItems,
+  pluginConnectorSummary,
+} from "./components/plugin-connector"
+export type { PluginConnectorItem } from "./components/plugin-connector"
+export { selectionFromItem, triggerSummary, TRIGGER_ICON_LIMIT } from "./components/connector-panel-types"
+export type {
+  PluginConnectorSelection,
+  TriggerSummary,
+} from "./components/connector-panel-types"
 export { SessionPluginSelector } from "./components/SessionPluginSelector"
 export type { SessionPluginSelectorProps } from "./components/SessionPluginSelector"
 export { SessionPluginIcon, sessionPluginLabel } from "./components/SessionPluginIcon"

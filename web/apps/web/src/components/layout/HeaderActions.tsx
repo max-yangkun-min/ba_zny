@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import { SettingsDialog } from "@/components/settings/SettingsDialog"
+import { useSettingsDialog } from "@/components/settings/settings-dialog-store"
 import {
   resolveEffectiveTheme,
   useRuntimeFeaturesStore,
@@ -38,7 +38,7 @@ export function HeaderActions({
   const effectiveTheme = resolveEffectiveTheme(theme)
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const { openSettings } = useSettingsDialog()
   const menuRef = useRef<HTMLDivElement>(null)
   const userDisplayName = displayName?.trim() || "未登录"
   const rawRoleLabel = bizRoleName?.trim() || null
@@ -106,7 +106,7 @@ export function HeaderActions({
               type="button"
               onClick={() => {
                 setMenuOpen(false)
-                setSettingsOpen(true)
+                openSettings()
               }}
               className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
               role="menuitem"
@@ -155,11 +155,6 @@ export function HeaderActions({
           </div>
         )}
       </div>
-
-      <SettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-      />
     </>
   )
 }

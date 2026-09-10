@@ -20,7 +20,6 @@ import {
   ListPlus,
   Loader2,
   Mic,
-  MicOff,
   Music,
   Paperclip,
   Play,
@@ -221,6 +220,8 @@ interface Props {
   skillStatusBarInnerClassName?: string
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
+  /** 打开技能页；由宿主导航，agent/ 层不硬编码内部路由。 */
+  onOpenSkills?: () => void
   inputLabel?: string
   placeholderText?: string
   /** 首屏打字机效果：占位符挂载后逐字打出一遍，只在真正的"首页入口"用（比如软件工厂
@@ -1005,6 +1006,7 @@ export function ChatInput({
   skillStatusBarInnerClassName,
   onResyncSkills,
   isResyncingSkills = false,
+  onOpenSkills,
   inputLabel = "输入消息",
   placeholderText,
   typewriterPlaceholder = false,
@@ -1764,9 +1766,6 @@ export function ChatInput({
     onError: showVoiceInputErrorToast,
   })
   const { isRecording, level: voiceLevel } = voice
-  const handleMicDisabledClick = () =>
-    toast.info("语音输入功能未开启，请联系管理员配置")
-
   // session 切换时强制停录音，避免回调打到错会话。
   // 流式生成期间允许继续录音，语音结果会照常写入当前输入框。
   const voiceStopRef = useRef(voice.stop)
@@ -2581,6 +2580,7 @@ export function ChatInput({
                           sessionId={activeSessionId}
                           onResync={onResyncSkills}
                           isResyncing={isResyncingSkills}
+                          onOpenSkills={onOpenSkills}
                           vertical
                           className={skillStatusBarClassName}
                           innerClassName={skillStatusBarInnerClassName}
@@ -2598,6 +2598,13 @@ export function ChatInput({
                 <ConnectButton
                   sessionId={activeSessionId}
                   open={connectMenuOpen}
+                  // 插件开关会改变「本次已加载技能」，面板收起后这些查询还在缓存里：
+                  // 不失效的话数字和悬停列表会最多陈旧到下一次轮询，而窗口聚焦刷新
+                  // 在全站是关掉的，用户没有别的入口看到变化。
+                  onPluginsChanged={() => {
+                    void queryClient.invalidateQueries({ queryKey: ["session-skills", activeSessionId] })
+                    void queryClient.invalidateQueries({ queryKey: ["skill-stats", activeSessionId] })
+                  }}
                   onOpenChange={(open) => {
                     setConnectMenuOpen(open)
                     if (open) {
@@ -2612,28 +2619,24 @@ export function ChatInput({
               <div className="flex items-center gap-1.5">
                 {slotBeforeSend}
                 {/* 没在流式/整理/录音时，输入框空着就是麦克风、有内容就是发送——
-                    跟麦克风合并成一个槽位，不常驻两个按钮并排。 */}
-                {!isStreaming && !isCompacting && (isRecording || !hasComposerContent) ? (
+                    跟麦克风合并成一个槽位，不常驻两个按钮并排。
+
+                    语音未配置时这里什么都不渲染：不给禁用图标、不给斜线、不留空位。
+                    一个永远点不动的按钮只是噪音，点一下还弹"请联系管理员"，那是把
+                    配置问题丢给用户。 */}
+                {!isStreaming && !isCompacting && asrEnabled && (isRecording || !hasComposerContent) ? (
                   <button
                     type="button"
-                    onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
-                    aria-label={
-                      !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
-                    }
-                    title={
-                      !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"
-                    }
+                    onClick={voice.toggle}
+                    aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
+                    title={isRecording ? "停止语音输入" : "语音输入"}
                     className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
-                      !asrEnabled
-                        ? "h-10 w-10 bg-[hsl(213_94%_60%/0.08)] text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(213_94%_60%/0.14)] hover:text-[hsl(var(--muted-foreground))]"
-                        : isRecording
-                          ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                          : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
+                      isRecording
+                        ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                        : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
                     }`}
                   >
-                    {!asrEnabled ? (
-                      <MicOff size={20} />
-                    ) : isRecording ? (
+                    {isRecording ? (
                       <VoiceWaveform level={voiceLevel} size={20} />
                     ) : (
                       <Mic size={20} />

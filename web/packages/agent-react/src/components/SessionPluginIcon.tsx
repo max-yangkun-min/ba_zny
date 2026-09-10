@@ -4,7 +4,11 @@ import { useEffect, useState } from "react"
 
 export interface SessionPluginIconProps {
   client: BladeClient
-  sessionId: string
+  /**
+   * 会话内已准备的包。传 `null` 时改用账号级目录图标（`/api/plugins/{name}/icon`），
+   * 这样首页这种还没有会话的地方也能显示包内图标。
+   */
+  sessionId: string | null
   plugin: Pick<SessionPlugin, "name" | "icon">
   className?: string
 }
@@ -30,22 +34,23 @@ export function sessionPluginLabel(plugin: Pick<SessionPlugin, "name" | "display
 const clientCaches = new WeakMap<BladeClient, Map<string, Promise<Blob | null>>>()
 const BLOB_CACHE_LIMIT = 64
 
-function iconBlob(client: BladeClient, sessionId: string, name: string, token: string): Promise<Blob | null> {
+function iconBlob(client: BladeClient, sessionId: string | null, name: string, token: string): Promise<Blob | null> {
   let blobCache = clientCaches.get(client)
   if (!blobCache) {
     blobCache = new Map()
     clientCaches.set(client, blobCache)
   }
-  const key = `${sessionId}:${name}:${token}`
+  const key = sessionId ? `${sessionId}:${name}:${token}` : `account:${name}:${token}`
   const cached = blobCache.get(key)
   if (cached) return cached
-  const pending = client.sessions
-    .fetchSessionPluginIcon(sessionId, name)
-    .catch(() => {
-      // 失败不进缓存：网络抖动或插件刚准备好时，下次挂载应该能重试。
-      blobCache?.delete(key)
-      return null
-    })
+  const pending = (sessionId
+    ? client.sessions.fetchSessionPluginIcon(sessionId, name)
+    : client.plugins.fetchIcon(name)
+  ).catch(() => {
+    // 失败不进缓存：网络抖动或插件刚准备好时，下次挂载应该能重试。
+    blobCache?.delete(key)
+    return null
+  })
   if (blobCache.size >= BLOB_CACHE_LIMIT) blobCache.clear()
   blobCache.set(key, pending)
   return pending
@@ -58,7 +63,7 @@ export function SessionPluginIcon({ client, sessionId, plugin, className }: Sess
 
   useEffect(() => {
     setUrl(null)
-    if (!token || !sessionId) return
+    if (!token) return
     let alive = true
     let objectUrl: string | null = null
     void iconBlob(client, sessionId, plugin.name, token).then((blob) => {

@@ -44,9 +44,12 @@ from .plugin_mcp_runtime import (
     PLUGIN_MCP_UNSUPPORTED_RUNTIME,
     PluginMCPUnsupportedRuntimeError,
 )
+from .plugin_catalog import PluginCatalog
 from .plugin_config import (
     PluginConfigChannel,
     PluginConfigService,
+    PluginConfigState,
+    PluginConfigUnavailable,
 )
 from .plugin_display import (
     PluginDisplay,
@@ -125,6 +128,7 @@ class ResourceRuntime:
         forget_mcp: Callable[[str], None] | None = None,
         plugin_config_channel: Callable[[str], PluginConfigChannel | None] | None = None,
         plugin_config_lock_root: Callable[[str], Path | None] | None = None,
+        plugin_catalog: PluginCatalog | None = None,
     ) -> None:
         self._runtime_state_dir = runtime_state_dir
         self._display_path = runtime_state_display_path
@@ -145,6 +149,9 @@ class ResourceRuntime:
         self._prepare_session = prepare_session
         self._prepare_mcp = prepare_mcp
         self._forget_mcp = forget_mcp
+        # 账号级插件目录:只依赖用户身份,不依赖会话激活(首页连接器面板要用)。
+        # 未注入时为 None:Host 单独使用时没有 server 组合层的用户缓存根。
+        self.plugin_catalog = plugin_catalog
         self._closing_sessions: set[str] = set()
         self._closing_counts: dict[str, int] = {}
         self._activation_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -522,6 +529,142 @@ class ResourceRuntime:
             and session_id not in self._closing_sessions
         )
 
+    async def _prepare_plugin_package(
+        self,
+        session_id: str,
+        item: InstalledItem,
+        registry_token_for: Callable[[], Awaitable[str | None]] | None = None,
+    ) -> str | None:
+        """下载(或复用缓存)、安装包并校验 readiness,返回失败原因或 None。
+
+        只准备包本身:不提交选择、不写 plugin status、不连接 MCP。失败原因由
+        调用方决定是记进会话状态(激活)还是回报给用户(配置准备)。
+        """
+        store = self.store_for(session_id)
+        limit_reason = "此会话的插件准备数量已达上限，请新建会话使用其他插件"
+        if store.get("plugins", item.name) is None:
+            staging_digest = store.plugin_staging_digest(item.name)
+            if (
+                staging_digest is None
+                and store.plugin_preparation_count() >= LIMITS.account_resources_per_kind
+            ):
+                return limit_reason
+            prepared_digest = staging_digest if staging_digest is not None else item.digest
+            package = store.cached("plugins", item.name, prepared_digest)
+            raw = None
+            if package is None:
+                if staging_digest is not None:
+                    # The Host staging record binds the trusted source. A
+                    # cache miss may not refill its missing targets, even
+                    # if Hub currently reports the same digest.
+                    raise PackageError("插件暂存包不可用")
+                from .builtin_plugins import builtin_package
+
+                if item.extras.get("source") == "builtin":
+                    raw = builtin_package(item.name)
+                if raw is None:
+                    token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
+                    if not token:
+                        raise HubError("请先登录插件商店")
+                    raw = await self.sync._client_factory(token).download("plugins", item.name)
+            def install() -> bool:
+                # Check quota and existence under the shared session lock
+                # before persisting either the cache or prepared content.
+                if store.get("plugins", item.name) is not None:
+                    return True
+                retry_staging = store.plugin_staging_digest(item.name) is not None
+                if (
+                    not retry_staging
+                    and store.plugin_preparation_count() >= LIMITS.account_resources_per_kind
+                ):
+                    return False
+                prepared_package = package
+                if prepared_package is None:
+                    assert raw is not None
+                    prepared_package = store.cache_put("plugins", item.name, prepared_digest, raw)
+                def mutate() -> None:
+                    store.install("plugins", item.name, prepared_digest, prepared_package)
+                if self._session_skill_mutation is not None:
+                    self._session_skill_mutation(session_id, mutate)
+                else:
+                    mutate()
+                return True
+            if not await self._plugin_store_io(session_id, install):
+                return limit_reason
+        await self._plugin_store_io(
+            session_id,
+            lambda: self._validate_plugin_readiness(store, item.name),
+        )
+        if self._invalidate_skills is not None:
+            self._invalidate_skills(store.skill_root())
+        return None
+
+    async def prepare_plugin_config(
+        self,
+        session_id: str,
+        name: str,
+        *,
+        registry_token_for: Callable[[], Awaitable[str | None]] | None = None,
+    ) -> PluginConfigState:
+        """准备一个插件的包与配置,但绝不激活它。
+
+        用户的启用意图仍然只在 ``set_plugin_active`` 提交:这里不改 selected
+        plugins、不写 plugin status、不连接 MCP,只把包(含 Skill 投影)准备好,
+        并只读地返回现有配置状态,供前端在开关打开前决定是否弹配置表单。
+        """
+        try:
+            ResourceStore.validate_resource_name("plugins", name)
+        except PackageError as exc:
+            # 不回声原始输入,也不与"插件不存在"区分为不同的外部语义。
+            raise PluginConfigUnavailable("插件暂不可用，请重试") from exc
+        from .builtin_plugins import builtin_item
+
+        item = builtin_item(name) or next(
+            (
+                candidate
+                for candidate in await self._installed_plugins(session_id, registry_token_for)
+                if candidate.name == name
+            ),
+            None,
+        )
+        if item is None:
+            raise PluginConfigUnavailable("插件不在安装列表中")
+        # 与 set_plugin_active 同一条前置:包和配置都落在用户 HOME 下的会话目录里,
+        # 首页新会话在首条消息前走到这里时 HOME 可能还没建,先按权威 HOME 准备好,
+        # 否则第一次启用会在一个还不存在的目录上失败。
+        if self._prepare_session is not None:
+            try:
+                await self._prepare_session(session_id)
+            except (OSError, SandboxCreateError) as exc:
+                logger.warning("plugin %s prepare-config home unavailable", name, exc_info=True)
+                raise PluginConfigUnavailable("插件暂不可用，请重试") from exc
+        try:
+            failure = await self._prepare_plugin_package(session_id, item, registry_token_for)
+        except HubError:
+            raise
+        except (PackageError, OSError, ValueError, SessionSkillMutationLockError) as exc:
+            # 包准备失败的原因可能带 URL 或运行时细节,对外只给稳定文案。
+            logger.warning("plugin %s prepare-config failed", name, exc_info=True)
+            raise PluginConfigUnavailable("插件暂不可用，请重试") from exc
+        if failure is not None:
+            raise PluginConfigUnavailable("插件暂不可用，请重试")
+        state = await self.config.read(session_id, name)
+        # 准备会把包和 Skill 投影落进会话运行目录，而「这次会话的已加载技能」只看这
+        # 棵树。缺配置的插件此刻没有也不该有 MCP 连接，所以必须用与激活路径同一个
+        # config-required 标记把它的投影挡住；否则用户一旦取消配置，那些技能就留在
+        # 模型的能力清单里，而插件其实没有被启用。
+        #
+        # 反过来，准备之后配置是完整的（含"不需要配置"）就把这个标记清掉：同一个包
+        # 可能因为之前的失败留下过标记，留着它会让一个本来可用的插件一直被隐藏。
+        await self._plugin_store_io(
+            session_id,
+            self.store_for(session_id).set_plugin_status,
+            name,
+            _PLUGIN_CONFIG_REQUIRED_STATUS if state.state == "required" else "not_prepared",
+            _PLUGIN_CONFIG_REQUIRED_REASON if state.state == "required" else None,
+        )
+        return state
+
     async def _prepare_plugin(
         self,
         session_id: str,
@@ -533,63 +676,10 @@ class ResourceRuntime:
         store = self.store_for(session_id)
         if session_id in self._closing_sessions:
             raise asyncio.CancelledError
-        limit_reason = "此会话的插件准备数量已达上限，请新建会话使用其他插件"
         try:
-            if store.get("plugins", item.name) is None:
-                staging_digest = store.plugin_staging_digest(item.name)
-                if (
-                    staging_digest is None
-                    and store.plugin_preparation_count() >= LIMITS.account_resources_per_kind
-                ):
-                    return await self._record_plugin_error(session_id, item.name, limit_reason)
-                prepared_digest = staging_digest if staging_digest is not None else item.digest
-                package = store.cached("plugins", item.name, prepared_digest)
-                raw = None
-                if package is None:
-                    if staging_digest is not None:
-                        # The Host staging record binds the trusted source. A
-                        # cache miss may not refill its missing targets, even
-                        # if Hub currently reports the same digest.
-                        raise PackageError("插件暂存包不可用")
-                    from .builtin_plugins import builtin_package
-
-                    if item.extras.get("source") == "builtin":
-                        raw = builtin_package(item.name)
-                    if raw is None:
-                        token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
-                        if not token:
-                            raise HubError("请先登录插件商店")
-                        raw = await self.sync._client_factory(token).download("plugins", item.name)
-                def install() -> bool:
-                    # Check quota and existence under the shared session lock
-                    # before persisting either the cache or prepared content.
-                    if store.get("plugins", item.name) is not None:
-                        return True
-                    retry_staging = store.plugin_staging_digest(item.name) is not None
-                    if (
-                        not retry_staging
-                        and store.plugin_preparation_count() >= LIMITS.account_resources_per_kind
-                    ):
-                        return False
-                    prepared_package = package
-                    if prepared_package is None:
-                        assert raw is not None
-                        prepared_package = store.cache_put("plugins", item.name, prepared_digest, raw)
-                    def mutate() -> None:
-                        store.install("plugins", item.name, prepared_digest, prepared_package)
-                    if self._session_skill_mutation is not None:
-                        self._session_skill_mutation(session_id, mutate)
-                    else:
-                        mutate()
-                    return True
-                if not await self._plugin_store_io(session_id, install):
-                    return await self._record_plugin_error(session_id, item.name, limit_reason)
-            await self._plugin_store_io(
-                session_id,
-                lambda: self._validate_plugin_readiness(store, item.name),
-            )
-            if self._invalidate_skills is not None:
-                self._invalidate_skills(store.skill_root())
+            failure = await self._prepare_plugin_package(session_id, item, registry_token_for)
+            if failure is not None:
+                return await self._record_plugin_error(session_id, item.name, failure)
             # 配置闸门在 MCP 之前、Skill 投影之后：包与 Skill 已经准备好，选择也
             # 已经提交，但缺配置的插件不建立 MCP 连接，也不把 Skill 当作可用能力
             # 广播出去（见 pending_plugin_config）。

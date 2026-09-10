@@ -91,6 +91,8 @@ export interface SkillStatusBarComponentProps {
   vertical?: boolean
   className?: string
   innerClassName?: string
+  /** 打开技能页；只作用于「已安装 N 个技能」这一条。 */
+  onOpenSkills?: () => void
 }
 
 export function renderOptionalComponent<TProps extends object>(

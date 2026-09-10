@@ -24,6 +24,10 @@ const sessionState = vi.hoisted(() => ({
 
 const chatViewProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }))
 
+// CenterPanel 用 wouter 做「已安装技能 → /skills」的导航；这两个用例是 SSR 渲染，
+// 没有真实路由环境，只给一个不跳转的桩。
+vi.mock("wouter", () => ({ useLocation: () => ["/", () => {}] }))
+
 vi.mock("@/agent", () => ({
   getSocket: () => ({ compact: vi.fn() }),
   useChatStore: (selector: (state: Record<string, object>) => unknown) =>

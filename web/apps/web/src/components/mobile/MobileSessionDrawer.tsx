@@ -12,7 +12,7 @@ import {
   getSessionRoute,
   groupSessionsByTime,
 } from "../session/session-list-utils"
-import { SettingsDialog } from "../settings/SettingsDialog"
+import { useSettingsDialog } from "../settings/settings-dialog-store"
 import { CreateChatProjectDialog } from "../chat-projects/create-chat-project"
 
 const DRAWER_SESSION_PAGE_SIZE = 30
@@ -28,7 +28,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const { openSettings } = useSettingsDialog()
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [movingSessionIds, setMovingSessionIds] = useState<Set<string>>(new Set())
   const { data: chatProjects = [], isPending: projectsPending, isError: projectsError, refetch: refetchProjects } = useQuery({
@@ -97,7 +97,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 aria-label="设置"
                 onClick={() => {
                   onOpenChange(false)
-                  setSettingsOpen(true)
+                  openSettings()
                 }}
                 className="grid h-11 w-11 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
               >
@@ -217,10 +217,6 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
         onCreated={async () => {
           await refetchProjects()
         }}
-      />
-      <SettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
       />
     </>
   )

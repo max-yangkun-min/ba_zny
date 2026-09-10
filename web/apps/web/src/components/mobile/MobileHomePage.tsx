@@ -2,6 +2,7 @@ import { type QuickScenario, useSessionStore } from "@/agent"
 import { useEffect, useState } from "react"
 import { GreetingHeader } from "../home/GreetingHeader"
 import { HomeInput } from "../home/HomeInput"
+import { PendingConnectorConfigHost } from "../home/PendingConnectorConfigHost"
 import { useCreateSession } from "../home/use-create-session"
 import { MobileScenarioCards } from "./MobileScenarioCards"
 import { MobileShell } from "./MobileShell"
@@ -77,6 +78,7 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
           }
         />
       </div>
+      <PendingConnectorConfigHost />
     </MobileShell>
   )
 }
