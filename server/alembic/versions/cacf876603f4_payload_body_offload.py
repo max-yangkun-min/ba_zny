@@ -5,7 +5,7 @@
 ``request_body_json`` 放宽为可空并停止写入——它每轮重写全量消息历史，
 把主库 WAL 顶到追不上 checkpoint。老行的正文留在原地，详情页仍回落读它。
 
-Revision ID: e1f2a3b4c5d6
+Revision ID: cacf876603f4
 Revises: d9e0f1a2b3c4
 Create Date: 2026-09-10
 """
@@ -15,7 +15,7 @@ from typing import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "e1f2a3b4c5d6"
+revision: str = "cacf876603f4"
 down_revision: str | None = "d9e0f1a2b3c4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
