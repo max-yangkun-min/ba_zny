@@ -333,18 +333,38 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const followBottom = useRef(true)
   const lastUserTurnIdRef = useRef<string | null>(null)
+  const pinnedAnchorIdRef = useRef<string | null>(null)
   const latestTurn = turns.at(-1)
   useLayoutEffect(() => {
     if (!isBusy || !latestTurn || latestTurn.role !== "user") return
     if (lastUserTurnIdRef.current === latestTurn.turn_id) return
     lastUserTurnIdRef.current = latestTurn.turn_id
+    pinnedAnchorIdRef.current = latestTurn.turn_id
     followBottom.current = false
     document
       .getElementById(`developer-entry-${latestTurn.turn_id}`)
       ?.scrollIntoView({ behavior: "smooth", block: "start" })
   }, [isBusy, latestTurn])
+  // 上面那次定位只是"这一刻"贴顶——这个视图没有虚拟列表，但历史很长时整段
+  // 未做窗口化的 turns 都要重新渲染，原生 scrollIntoView 的平滑动画、乐观
+  // 消息换成正式 turn_id 之类的时机都可能让锚点实际位置跟目标产生偏差，只
+  // 定位一次扛不住这些扰动。这里每次内容变化（含打字机节流的每一帧推进）
+  // 都重新核对一次锚点当前是否还贴着顶部，不是就直接纠正回去（不用动画,
+  // 避免连续纠正时反复播放动画），不依赖"只信第一次定位"这个脆弱假设。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: turns 只是用来在每次内容变化时重新触发这次核对，effect 内部并不直接读它。
+  useLayoutEffect(() => {
+    if (!isBusy || !pinnedAnchorIdRef.current) return
+    const container = scrollRef.current
+    const anchor = document.getElementById(`developer-entry-${pinnedAnchorIdRef.current}`)
+    if (!container || !anchor) return
+    const drift = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top
+    if (Math.abs(drift) > 4) container.scrollTop += drift
+  }, [isBusy, turns])
   useEffect(() => {
-    if (!isBusy) followBottom.current = true
+    if (!isBusy) {
+      followBottom.current = true
+      pinnedAnchorIdRef.current = null
+    }
   }, [isBusy])
   useLayoutEffect(() => {
     if (!turns.length || !scrollRef.current || !followBottom.current) return

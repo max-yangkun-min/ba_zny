@@ -886,4 +886,112 @@ describe("开发者模式新发言顶置", () => {
       window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
     }
   })
+
+  it("上面已经有大量历史时，顶置期间同样不会被拉回去（这个组件没有虚拟列表，历史长度不影响这条防护）", () => {
+    const scrollIntoViewSpy = vi.fn()
+    const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy
+
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    try {
+      // 模拟"上面已经有很多回复了"——60 轮历史对话。
+      const historyTurns: TurnProjection[] = []
+      for (let i = 0; i < 30; i += 1) {
+        historyTurns.push(
+          turn({
+            turn_id: `history-user-${i}`,
+            id: `history-user-${i}`,
+            sequence: i * 2 + 1,
+            role: "user",
+            blocks: [{ type: "text", content: `历史问题 ${i}` }],
+          }),
+        )
+        historyTurns.push(
+          turn({
+            turn_id: `history-assistant-${i}`,
+            id: `history-assistant-${i}`,
+            sequence: i * 2 + 2,
+            role: "assistant",
+            blocks: [{ type: "text", content: `历史回复 ${i}`.repeat(20) }],
+          }),
+        )
+      }
+
+      const optimisticUserTurn = turn({
+        turn_id: "local-user-1",
+        role: "user",
+        status: "streaming",
+        sequence: 1000,
+        blocks: [{ type: "text", content: "解释一下 electron 怎么和后端通信的" }],
+      })
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-pin-long-history",
+            turns: [...historyTurns, optimisticUserTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      const scrollElement = container.querySelector(".overflow-y-auto") as HTMLDivElement | null
+      expect(scrollElement).not.toBeNull()
+      if (!scrollElement) return
+
+      // 长历史场景下，发消息那一刻实际内容（scrollHeight）本来就很大——不是
+      // 靠"顶部/底部几何重合"这个巧合去防护，直接给一个跟"贴底"完全不沾边
+      // 的初始滚动状态，验证防护不依赖这个巧合。
+      const geometry = defineScrollGeometry(scrollElement, {
+        scrollTop: 0,
+        scrollHeight: 8000,
+        clientHeight: 600,
+      })
+
+      act(() => {
+        scrollElement.dispatchEvent(new Event("scroll"))
+      })
+
+      const confirmedUserTurn = turn({
+        ...optimisticUserTurn,
+        turn_id: "turn-1000",
+        id: "turn-1000",
+        status: "completed",
+      })
+      const assistantTurn = turn({
+        turn_id: "assistant-1000",
+        id: "assistant-1000",
+        sequence: 1001,
+        role: "assistant",
+        status: "streaming",
+        blocks: [{ type: "text", content: "Electron 用 Node.js + Chromium……" }],
+      })
+      geometry.setScrollHeight(8200)
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-pin-long-history",
+            turns: [...historyTurns, confirmedUserTurn, assistantTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      expect(scrollElement.scrollTop).toBe(0)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+      window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+    }
+  })
 })
