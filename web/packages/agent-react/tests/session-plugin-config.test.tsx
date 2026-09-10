@@ -87,6 +87,20 @@ describe("内置示例插件的配置声明", () => {
 })
 
 describe("SessionPluginConfigForm", () => {
+  it("连续输入时保留分支字段的 DOM 和焦点", () => {
+    renderForm(state({ schema: demoLoginSchema as Record<string, unknown> }))
+    for (const label of ["用户名", "密码"]) {
+      const input = screen.getByLabelText(label) as HTMLInputElement
+      input.focus()
+      for (const value of ["a", "ab", "abc"]) {
+        fireEvent.change(input, { target: { value } })
+        expect(screen.getByLabelText(label)).toBe(input)
+        expect(document.activeElement).toBe(input)
+        expect(input.value).toBe(value)
+      }
+    }
+  })
+
   it("allOf 公共字段与 anyOf 分支只呈现一套可填写字段", () => {
     const { onSubmit } = renderForm(state({ schema: { type: "object",
       allOf: [{ properties: { name: { type: "string", title: "名称" } } }],

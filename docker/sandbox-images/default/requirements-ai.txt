@@ -25,4 +25,5 @@ faiss-cpu
 # ---- 文本切分 / 工具 ----
 sentence-splitter
 # mcp2cli is installed from the verified local wheel by the Dockerfile.
-mcp==2.1.1
+# Builtin plugin servers use mcp.server.fastmcp, removed in MCP SDK 2.x.
+mcp==1.30.0

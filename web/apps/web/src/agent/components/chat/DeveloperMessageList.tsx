@@ -619,98 +619,6 @@ function ToolEventWithAnswer({
   )
 }
 
-type WaterfallPhase = "wait" | "stream" | "tool" | "delivery"
-type WaterfallItem = { id: string; phase: WaterfallPhase; label: string; duration: number; start: number; toolId?: string }
-
-const WATERFALL_META: Record<WaterfallPhase, { label: string; color: string }> = {
-  wait: { label: "等待首 token", color: "bg-amber-400" },
-  stream: { label: "流式吐 token", color: "bg-sky-500" },
-  tool: { label: "工具执行", color: "bg-violet-500" },
-  delivery: { label: "首 token 全链路", color: "bg-emerald-500" },
-}
-
-function formatWaterfallDuration(ms: number) {
-  if (ms < 1000) return `${Math.round(ms)} ms`
-  return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)} s`
-}
-
-function buildWaterfallItems(turns: TurnProjection[]): WaterfallItem[] {
-  const items: WaterfallItem[] = []
-  let fallbackStart = 0
-  const assistantTurns = turns.filter((item) => item.role === "assistant" && item.kind !== "context")
-  for (const [index, turn] of assistantTurns.entries()) {
-    const parsedStart = turn.started_at ? Date.parse(turn.started_at) : Number.NaN
-    const turnStart = Number.isFinite(parsedStart) ? parsedStart : fallbackStart
-    const firstToken = Math.max(0, turn.first_token_ms ?? 0)
-    const stream = Math.max(0, turn.stream_duration_ms ?? 0)
-    const turnLabel = `第 ${index + 1} 轮`
-    if (turn.first_token_ms != null) items.push({ id: `${turn.turn_id}-wait`, phase: "wait", label: `${turnLabel} · 等待首 token`, duration: firstToken, start: turnStart })
-    if (turn.stream_duration_ms != null) items.push({ id: `${turn.turn_id}-stream`, phase: "stream", label: `${turnLabel} · 流式吐 token`, duration: stream, start: turnStart + firstToken })
-    if (turn.first_token_delivery_ms != null) items.push({ id: `${turn.turn_id}-delivery`, phase: "delivery", label: `${turnLabel} · provider 到客户端确认`, duration: Math.max(0, turn.first_token_delivery_ms), start: turnStart + firstToken })
-    const toolStart = turnStart + firstToken + stream
-    let nextToolStart = toolStart
-    let parallelToolStart = toolStart
-    let parallelToolSpan = 0
-    let inParallelToolGroup = false
-    for (const tool of turn.tool_calls) {
-      const toolMs = Math.max(0, tool.duration_ms ?? 0)
-      if (!toolMs) continue
-      const ranInParallel = tool.ran_in_parallel === true
-      if (ranInParallel) {
-        if (!inParallelToolGroup) {
-          parallelToolStart = nextToolStart
-          parallelToolSpan = 0
-          inParallelToolGroup = true
-        }
-        parallelToolSpan = Math.max(parallelToolSpan, toolMs)
-        nextToolStart = parallelToolStart + parallelToolSpan
-      } else {
-        inParallelToolGroup = false
-      }
-      const start = ranInParallel ? parallelToolStart : nextToolStart
-      items.push({ id: `${turn.turn_id}-${tool.id}`, phase: "tool", label: `${turnLabel} · ${formatToolName(tool.tool_name)} · ${tool.display_name}`, duration: toolMs, start, toolId: tool.id })
-      if (!ranInParallel) nextToolStart += toolMs
-    }
-    fallbackStart = turnStart + Math.max(turn.duration_ms ?? 0, nextToolStart - turnStart)
-  }
-  return items
-}
-
-function layoutWaterfallRow(items: WaterfallItem[]) {
-  const laneEnds: number[] = []
-  const positioned = [...items].sort((a, b) => a.start - b.start).map((item) => {
-    let lane = laneEnds.findIndex((end) => end <= item.start)
-    if (lane < 0) lane = laneEnds.length
-    laneEnds[lane] = item.start + item.duration
-    return { ...item, lane }
-  })
-  return { items: positioned, laneCount: Math.max(laneEnds.length, 1) }
-}
-
-function DurationWaterfall({ turns }: { turns: TurnProjection[] }) {
-  const items = buildWaterfallItems(turns)
-  if (items.length === 0) return null
-  const minStart = Math.min(...items.map((item) => item.start))
-  const maxEnd = Math.max(...items.map((item) => item.start + item.duration), minStart + 1)
-  const span = maxEnd - minStart
-  const rows = (Object.entries(WATERFALL_META) as [WaterfallPhase, { label: string; color: string }][])
-    .map(([phase, meta]) => ({ phase, meta, ...layoutWaterfallRow(items.filter((item) => item.phase === phase)) }))
-    .filter((row) => row.items.length > 0)
-  return (
-    <section aria-label="耗时瀑布图" className="mb-5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.25)] p-3">
-      <h2 className="mb-2 text-xs font-semibold text-[hsl(var(--foreground))]">耗时瀑布图</h2>
-      <div className="space-y-1.5">
-        {rows.map(({ phase, meta, items: rowItems, laneCount }) => <div key={phase} aria-label={`${meta.label}行`} className="flex items-center gap-2 text-[11px]">
-          <span className="flex w-28 shrink-0 items-center gap-1 truncate text-[hsl(var(--muted-foreground))]"><i className={`h-2 w-2 shrink-0 rounded-sm ${meta.color}`} />{meta.label}</span>
-          <span className="relative min-w-0 flex-1 rounded-sm bg-[hsl(var(--border)/0.3)]" style={{ height: `${Math.max(20, laneCount * 10 + 4)}px` }}>
-            {rowItems.map((item) => <button key={item.id} type="button" aria-label={`${item.label}，${formatWaterfallDuration(item.duration)}`} title={`${item.label} · ${formatWaterfallDuration(item.duration)}`} onClick={() => item.toolId && document.getElementById(`tool-${item.toolId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })} className={`absolute h-2 rounded-sm ${meta.color} transition-opacity hover:opacity-80`} style={{ left: `${((item.start - minStart) / span) * 100}%`, top: `${item.lane * 10 + 2}px`, width: `${Math.max((item.duration / span) * 100, 0.6)}%` }} />)}
-          </span>
-        </div>)}
-      </div>
-    </section>
-  )
-}
-
 function GenericEvent({ block }: { block: ContentBlock }) {
   const Icon = block.type === "plan_status" ? ClipboardList : block.type === "system_notification" ? MessageSquare : HelpCircle
   return (
@@ -887,7 +795,6 @@ export function DeveloperMessageList({
       <TurnNavRail items={promptNavItems} activeTurnId={null} onSelectTurn={handleSelectPrompt} />
       <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain px-5 py-6">
       <div className="mx-auto w-full max-w-3xl">
-        <DurationWaterfall turns={rootTurns} />
         {rootTurns.length === 0 ? (
           <div className="grid min-h-[240px] place-items-center text-sm text-[hsl(var(--muted-foreground))]">{isLoadingHistory ? "正在加载消息…" : "开始新的对话吧"}</div>
         ) : (

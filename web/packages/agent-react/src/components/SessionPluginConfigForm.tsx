@@ -11,6 +11,7 @@ import type {
   ArrayFieldItemTemplateProps,
   FieldProps,
   FieldTemplateProps,
+  MultiSchemaFieldTemplateProps,
   RJSFSchema,
   ValidatorType,
 } from "@rjsf/utils"
@@ -111,6 +112,19 @@ function presentationSchema(schema: RJSFSchema): RJSFSchema {
     }
   }
   return result
+}
+
+// Keep template identity stable so edits do not remount the branch inputs.
+function ConfigMultiSchemaField(props: MultiSchemaFieldTemplateProps<unknown, RJSFSchema, ConfigFormContext>) {
+  return (
+    <div className="rjsf-field">
+      <label htmlFor={isValidElement<{ id?: string }>(props.selector) ? props.selector.props.id : undefined}>
+        配置方式
+      </label>
+      {props.selector}
+      {props.optionSchemaField}
+    </div>
+  )
 }
 
 function ConfigSchemaField(inputProps: FieldProps<unknown, RJSFSchema, ConfigFormContext>) {
@@ -355,21 +369,7 @@ export function SessionPluginConfigForm({
         templates={{
           FieldTemplate: ConfigFieldTemplate,
           ArrayFieldItemTemplate: ConfigArrayItem,
-          MultiSchemaFieldTemplate: (props) => (
-            <div className="rjsf-field">
-              <label
-                htmlFor={
-                  isValidElement<{ id?: string }>(props.selector)
-                    ? props.selector.props.id
-                    : undefined
-                }
-              >
-                配置方式
-              </label>
-              {props.selector}
-              {props.optionSchemaField}
-            </div>
-          ),
+          MultiSchemaFieldTemplate: ConfigMultiSchemaField,
           ButtonTemplates: {
             ...defaults.templates.ButtonTemplates,
             AddButton: (props) => (
