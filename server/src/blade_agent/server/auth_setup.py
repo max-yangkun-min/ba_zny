@@ -18,7 +18,7 @@ import math
 import time
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -99,6 +99,102 @@ _VERIFY_PROVISION_REFRESH_CAPACITY = 20
 _verify_provision_inflight: dict[str, _VerifyProvisionWork] = {}
 _verify_provision_lock = threading.Lock()
 
+# Long enough that a steady-state request never reaches the user database,
+# short enough that editing a row by hand still takes effect on its own.
+_PROVISION_CACHE_TTL_SECONDS = 300.0
+_PROVISION_CACHE_MAX_ENTRIES = 4096
+
+ProvisionFingerprint = tuple[str, str, str | None, str | None]
+
+
+def _provision_username(claims: CasdoorClaims) -> str:
+    return (
+        claims.preferred_username
+        or claims.name
+        or claims.email
+        or claims.sub
+    )
+
+
+def _provision_fingerprint(claims: CasdoorClaims) -> ProvisionFingerprint | None:
+    """The identity fields provisioning writes; everything else it only reads.
+
+    Keeping the key in step with ``UserDB._provision_changes`` is what makes the
+    cache safe: any claim the provisioner would have written back changes the
+    key, so the stale entry is never the one that gets served.
+    """
+    if not claims.sub:
+        return None
+    return (claims.sub, _provision_username(claims), claims.picture, claims.name)
+
+
+class ProvisionCache:
+    """Memoize "verified claims -> local user" so steady traffic skips the database.
+
+    This is **not** the packaged verify+provision cache #2486 removed. That one
+    also froze credential validity for 60-120s, which pushed revocation past its
+    5s budget. Here only the ``sub -> local user`` mapping is remembered — a
+    binding ``uq_oauth_provider_sub`` keeps immutable. Validity, local revocation
+    and license are all decided outside this cache and stay per-request.
+
+    Keyed by verified claims rather than by the token, so nothing here holds a
+    credential and one entry serves every token the same person presents.
+    """
+
+    def __init__(
+        self,
+        ttl_seconds: float = _PROVISION_CACHE_TTL_SECONDS,
+        max_entries: int = _PROVISION_CACHE_MAX_ENTRIES,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._max_entries = max_entries
+        self._clock = clock
+        self._entries: dict[ProvisionFingerprint, tuple[float, User]] = {}
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self._ttl > 0 and self._max_entries > 0
+
+    def get(self, key: ProvisionFingerprint | None) -> User | None:
+        if key is None or not self.enabled:
+            return None
+        now = self._clock()
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None or now >= entry[0]:
+                self.misses += 1
+                return None
+            self.hits += 1
+            return entry[1]
+
+    def put(self, key: ProvisionFingerprint | None, user: User) -> None:
+        if key is None or not self.enabled:
+            return
+        with self._lock:
+            self._entries[key] = (self._clock() + self._ttl, user)
+            self._prune_locked()
+
+    def _prune_locked(self) -> None:
+        if len(self._entries) <= self._max_entries:
+            return
+        now = self._clock()
+        for key in [k for k, (expires, _) in self._entries.items() if expires <= now]:
+            del self._entries[key]
+        if len(self._entries) <= self._max_entries:
+            return
+        oldest = sorted(self._entries.items(), key=lambda item: item[1][0])
+        for key, _ in oldest[: len(self._entries) - self._max_entries]:
+            del self._entries[key]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
 
 class BladeAgentProvisioner(LazyProvisioner[User]):
     """按 CasdoorClaims 在本地 users / oauth_accounts 表做 idempotent upsert。
@@ -112,8 +208,16 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         self._api_key_store = ApiKeyStore(user_db._db_path)
         self._is_mock_mode = is_mock_mode
         self._provision_lock = asyncio.Lock()
+        self.cache = ProvisionCache()
 
     async def provision_user(self, claims: CasdoorClaims) -> User:
+        fingerprint = _provision_fingerprint(claims)
+        cached = self.cache.get(fingerprint)
+        if cached is not None:
+            # Nothing below would have written anything for these claims, so the
+            # domain lock, the shared thread pool and the connection pool all go
+            # untouched. That is the whole point of the cache.
+            return cached
         deadline = time.monotonic() + 0.5
         cancelled = threading.Event()
         acquired = False
@@ -128,7 +232,9 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
                 work.add_done_callback(self._finish_provision)
                 # Keep the slot until the synchronous worker exits, including
                 # an in-progress commit. A retry then sees the stable binding.
-                return await asyncio.shield(work)
+                user = await asyncio.shield(work)
+                self.cache.put(fingerprint, user)
+                return user
         except (TimeoutError, UserProvisionBusy) as exc:
             cancelled.set()
             raise HTTPException(503, "user database is busy", headers={"Retry-After": "1"}) from exc
@@ -156,15 +262,9 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
         # 不再自签 blade-agent 自己的 PAT —— 用户凭证统一由 blade-oauth 签发的
         # sk-blade-v3- PAT 提供，blade-agent 通过 blade-oauth 中心化校验即可。
         # 唯一例外是 mock 模式：本地开发没有 blade-oauth，需要一个本地 key 供 blade deploy 使用。
-        username = (
-            claims.preferred_username
-            or claims.name
-            or claims.email
-            or claims.sub
-        )
         result = self._user_db.ensure_casdoor_user_with_result(
             claims.sub,
-            username,
+            _provision_username(claims),
             claims.picture,
             display_name=claims.name,
             deadline=deadline,
