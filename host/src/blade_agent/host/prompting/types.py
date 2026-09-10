@@ -195,6 +195,8 @@ class AssembledContext:
     order: int
     result: ContextResult
     update_format: Literal["snapshot", "diff"] = "snapshot"
+    # Freeze the last successful value even when this run's load failed.
+    retained_value: ContextValue | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -125,6 +125,11 @@ class PromptAssembler:
                     order=contribution.order,
                     result=result,
                     update_format=contribution.update_format,
+                    retained_value=(
+                        load_context.prior.get(contribution.name, PriorContext()).value
+                        if isinstance(result, Unavailable)
+                        else None
+                    ),
                 )
             )
             traces.append(

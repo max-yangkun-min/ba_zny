@@ -200,3 +200,26 @@ def test_snapshot_is_sorted_and_keeps_provenance(tmp_path: Path) -> None:
 
 def test_snapshot_is_empty_without_saved_state(tmp_path: Path) -> None:
     assert _store(tmp_path).snapshot("session-empty") == ""
+
+
+def test_source_limit_rejects_new_card_without_hiding_saved_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("blade_agent.host.resources.mcp_app_context.MAX_SOURCES", 1)
+    store = _store(tmp_path)
+    first = store.update(
+        "s1", source_id=_SOURCE_B, request_id="first",
+        expected_revision=None, content="saved B",
+    )
+    with pytest.raises(MCPAppContextError, match="数量"):
+        store.update(
+            "s1", source_id=_SOURCE_A, request_id="overflow",
+            expected_revision=None, content="new A",
+        )
+    assert store.get("s1", _SOURCE_A) is None
+    assert "saved B" in store.snapshot("s1")
+    store.update(
+        "s1", source_id=_SOURCE_B, request_id="second",
+        expected_revision=first.revision, content="updated B",
+    )
+    assert "updated B" in store.snapshot("s1")

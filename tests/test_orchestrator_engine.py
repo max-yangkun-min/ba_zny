@@ -845,26 +845,11 @@ async def test_engine_persists_askuser_answer_before_chat(
     )
 
     entries = engine.session_manager.history_store(session_id).entries()
-    context_names = [
-        entry["data"]["contribution_name"]
-        for entry in entries
-        if entry["kind"] == "context"
-    ]
+    # AskUser 续跑只落库答案并继续；即使冻结集合为空，也不能重新加载 Context。
     assert [entry["kind"] for entry in entries] == [
         "ask_user_answer",
-        *["context"] * len(context_names),
         "message",
         "message",
-    ]
-    # 关键不变量：ask_user_answer 先落库，Context 全部排在它之后、用户消息之前。
-    assert context_names == [
-        "platform-network-reach",
-        "date-info",
-        "runtime-web-capabilities",
-        "runtime-working-directory",
-        "skill-catalog",
-        "memory",
-        "skill-recommendations",
     ]
     assert entries[0]["data"] == {"tool_call_id": "ask-1", "answer": "yes"}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from blade_agent.host.prompting.types import (
     AssembledContext,
     AssembledPrompt,
     AssemblyTrace,
+    Absent,
     ContextLoadContext,
     ContextSource,
     ContextValue,
@@ -349,15 +351,19 @@ def test_emit_context_entry_strips_internal_state() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [False, True], ids=["present", "empty"])
 async def test_continuation_reuses_frozen_contexts_without_loading(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    empty: bool,
 ) -> None:
     registry = PromptRegistry()
     load_calls: list[str] = []
 
-    async def load_context(_ctx: ContextLoadContext) -> Present:
+    async def load_context(_ctx: ContextLoadContext) -> Present | Absent:
         load_calls.append("load")
+        if empty:
+            return Absent()
         return _present("frozen baseline", kind="run", key="run")
 
     registry.context(name="run-context", order=100, load=load_context)
@@ -385,7 +391,7 @@ async def test_continuation_reuses_frozen_contexts_without_loading(
     assert load_calls == ["load"]
     store = session_manager.history_store(session_id)
     after_first = [entry["kind"] for entry in store.entries()]
-    assert after_first.count("context") == 1
+    assert after_first.count("context") == (0 if empty else 1)
 
     await orchestrator.chat(
         ChatRequest(
@@ -397,7 +403,9 @@ async def test_continuation_reuses_frozen_contexts_without_loading(
 
     assert load_calls == ["load"], "continuation must not load again"
     entries = store.entries()
-    assert [entry["kind"] for entry in entries].count("context") == 1
+    assert [entry["kind"] for entry in entries].count("context") == (0 if empty else 1)
+    if empty:
+        return
     context_entry = next(entry for entry in entries if entry["kind"] == "context")
     assert context_entry["data"]["action"] == "published"
 
@@ -463,3 +471,76 @@ async def test_open_step_continuation_adds_no_context_entries(tmp_path: Path) ->
     assert [entry["kind"] for entry in store.entries()] == ["context"]
     assert second.projection.projected[0].action == "retained"
     assert loaded == ["first"]
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["same-revision", "new-revision"])
+def test_compacted_diff_without_baseline_is_replaced_by_full_snapshot(
+    tmp_path: Path, changed: bool,
+) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    builder = ContextBuilder(store)
+    projector = ContextProjector()
+    original = "\n".join(f"line {index}" for index in range(20))
+    updated = original.replace("line 10", "updated 10")
+    expected = AssembledContext(
+        name="doc", order=100, result=_present(original), update_format="diff",
+    )
+
+    def publish(item: AssembledContext) -> dict[str, Any]:
+        projection = projector.project(
+            session_id="s1", context_builder=builder, expected=(item,),
+            branch_tip=store.active_branch, raw_entries=store.entries(),
+        )
+        entry = projection.history_entries[0]
+        store.append(entry, branch_tip=store.active_branch)
+        return entry
+
+    publish(expected)
+    baseline_id = store.active_branch
+    expected = replace(expected, result=_present(updated))
+    patch = publish(expected)
+    assert patch["data"]["update_format"] == "diff"
+    assert "line 0\n" not in patch["message"]["content"]
+    store.append({
+        "kind": "compaction", "loop_name": "root",
+        "message": {"role": "user", "content": "summary"},
+        "data": {"trigger": "auto", "summary_range": {
+            "start_entry_id": baseline_id, "end_entry_id": baseline_id,
+        }},
+    }, branch_tip=store.active_branch)
+
+    full = updated.replace("line 15", "updated 15") if changed else updated
+    restored = publish(replace(expected, result=_present(full)))
+
+    assert restored["data"]["update_format"] == "snapshot"
+    assert full in restored["message"]["content"]
+
+
+@pytest.mark.asyncio
+async def test_failed_load_freezes_previous_value_for_compaction_recovery() -> None:
+    registry = PromptRegistry()
+    calls = 0
+
+    async def unavailable(_ctx: ContextLoadContext) -> Unavailable:
+        nonlocal calls
+        calls += 1
+        return Unavailable(error_code="offline")
+
+    registry.context(name="doc", order=100, load=unavailable)
+    previous = _value("last successful full content")
+    assembly = await PromptAssembler(registry).assemble_contexts(
+        replace(_load_context(), prior={"doc": PriorContext(
+            value=previous, content=previous.content, baseline_available=True, order=100,
+        )}), system=_system(),
+    )
+    # Compaction removed the visible entry. Recovery only has the frozen assembly.
+    projection = ContextProjector().project(
+        session_id="s1", context_builder=_VisibleHistory(),
+        expected=assembly.contexts, branch_tip=None,
+    )
+
+    assert calls == 1
+    assert assembly.trace.contexts[0].error_code == "offline"
+    assert projection.errors[0].error_code == "offline"
+    assert projection.history_entries[0]["data"]["full_content"] == previous.content
+    assert projection.history_entries[0]["data"]["update_format"] == "snapshot"

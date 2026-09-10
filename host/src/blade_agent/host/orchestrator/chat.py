@@ -236,10 +236,7 @@ _CONTINUATION_START_REASONS = frozenset({"ask-user-resume", "parent-continuation
 
 
 def _reuses_frozen_run_context(load_context: ContextLoadContext) -> bool:
-    if load_context.start_reason not in _CONTINUATION_START_REASONS:
-        return False
-    # 进程重启后历史里可能没有可恢复的完整状态，那时退回一次全新 load。
-    return any(item.baseline_available for item in load_context.prior.values())
+    return load_context.start_reason in _CONTINUATION_START_REASONS
 
 
 class ChatOrchestrator:
@@ -619,15 +616,14 @@ class ChatOrchestrator:
             )
         if load_context is not None and _reuses_frozen_run_context(load_context):
             frozen = frozen_contexts_from_values(load_context.prior)
-            if frozen:
-                return AssembledPrompt(
-                    system_prompt=system.system_prompt,
-                    contexts=frozen,
-                    trace=AssemblyTrace(
-                        system_sections=system.trace.system_sections,
-                        contexts=(),
-                    ),
-                )
+            return AssembledPrompt(
+                system_prompt=system.system_prompt,
+                contexts=frozen,
+                trace=AssemblyTrace(
+                    system_sections=system.trace.system_sections,
+                    contexts=(),
+                ),
+            )
         assemble_contexts = getattr(self._prompt_builder, "assemble_contexts", None)
         if callable(assemble_contexts):
             return await assemble_contexts(

@@ -144,7 +144,7 @@ class MCPAppContextStore:
         except OSError:
             return []
         records = []
-        for name in names[:MAX_SOURCES]:
+        for name in names:
             record = self._read_record(session_id, name)
             if record is not None:
                 records.append(record)
@@ -192,6 +192,8 @@ class MCPAppContextStore:
             current_revision = current.revision if current is not None else None
             if (expected_revision or None) != current_revision:
                 raise MCPAppContextConflict("应用上下文已被更新，请重新读取后提交")
+            if current is None and len(self._all_records(session_id)) >= MAX_SOURCES:
+                raise MCPAppContextError("应用上下文来源数量已达上限")
             record = MCPAppContextRecord(
                 source_id=source_id,
                 revision=revision,

@@ -161,6 +161,7 @@ export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMess
       }
       // App 保存的状态只落库，不追加聊天、不触发 agent turn；下一个新的运行才读它。
       const deliveredContextUpdates = new Set<string>()
+      let contextUpdates: Promise<unknown> = Promise.resolve()
       bridge.onupdatemodelcontext = async ({ content, structuredContent }, extra) => {
         if (disposed) throw new Error("应用已关闭")
         const requestId = `${instance}:${String(extra.mcpReq.id)}`
@@ -168,9 +169,9 @@ export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMess
         const parts = content ?? []
         if (parts.some((part) => part.type !== "text")) throw new Error("应用上下文仅支持文本")
         const text = parts.map((part) => part.type === "text" ? part.text : "").join("\n").trim()
-        const body = text || (structuredContent ? JSON.stringify(structuredContent) : "")
+        const body = [text, structuredContent ? JSON.stringify(structuredContent) : ""].filter(Boolean).join("\n\n")
         if (!body.trim()) throw new Error("应用上下文为空")
-        if (body.length > 65536) throw new Error("应用上下文仅支持不超过 64 KiB 的文本")
+        if (new TextEncoder().encode(body).length > 65536) throw new Error("应用上下文仅支持不超过 64 KiB 的文本")
         const submit = async () => {
           const current = await client.sessions
             .getMcpAppContext(sessionId, sourceId, { signal: controller.signal })
@@ -181,15 +182,22 @@ export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMess
             content: body,
           }, { signal: controller.signal })
         }
-        try {
-          await submit()
-        } catch (error) {
-          // 冲突只重读一次最新 revision 后重提同一份当前状态，不重放历史队列。
-          if (!(error instanceof BladeApiError) || error.status !== 409) throw error
-          await submit()
-        }
-        deliveredContextUpdates.add(requestId)
-        return {}
+        // 同一卡片按接收顺序提交，避免旧请求的 CAS 重试覆盖后到的新状态。
+        const update = contextUpdates.then(async () => {
+          if (disposed) throw new Error("应用已关闭")
+          if (deliveredContextUpdates.has(requestId)) return {}
+          try {
+            await submit()
+          } catch (error) {
+            if (!(error instanceof BladeApiError) || error.status !== 409) throw error
+            await submit()
+          }
+          deliveredContextUpdates.add(requestId)
+          return {}
+        })
+        // 单次失败仍返回给 App，但不能阻塞后续状态更新。
+        contextUpdates = update.catch(() => undefined)
+        return update
       }
       bridge.onrequestdisplaymode = async ({ mode }) => {
         const next = mode === "fullscreen" ? "fullscreen" : "inline"

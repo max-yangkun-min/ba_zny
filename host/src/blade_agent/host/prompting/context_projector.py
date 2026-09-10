@@ -75,6 +75,7 @@ class PriorContextState:
     )
     by_contribution: Mapping[str, dict[str, Any]] = field(default_factory=dict)
     values: Mapping[str, PriorContext] = field(default_factory=dict)
+    usable_revisions: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
     def for_contribution(self, name: str) -> PriorContext:
         return self.values.get(name, PriorContext())
@@ -266,10 +267,31 @@ def prior_context_state(
         name: _context_value_from_entry(entry)
         for name, entry in baseline_by_contribution.items()
     }
+    # A surviving patch is not a baseline unless its entire chain is visible.
+    usable_revisions: dict[tuple[str, str], str] = {}
+    for entry in visible_entries:
+        if entry.get("kind") != "context" or _entry_loop_name(entry) != loop_name:
+            continue
+        source = entry.get("source")
+        if not isinstance(source, dict):
+            continue
+        identity = _source_identity(source)
+        data = _entry_data(entry)
+        if data.get("action") == "removed" or (
+            data.get(UPDATE_FORMAT_FIELD) == "diff"
+            and (
+                identity not in usable_revisions
+                or data.get(BASELINE_REVISION_FIELD) != usable_revisions[identity]
+            )
+        ):
+            usable_revisions.pop(identity, None)
+        else:
+            usable_revisions[identity] = str(data.get("revision") or "")
     return PriorContextState(
         by_identity=by_identity,
         by_contribution=by_contribution,
         values=values,
+        usable_revisions=usable_revisions,
     )
 
 
@@ -280,8 +302,8 @@ def frozen_contexts_from_values(
 
     Used by AskUser/child continuations so they reuse the state loaded at the
     original run start instead of loading again. Sources without a recoverable
-    complete state are dropped; the caller decides whether to fall back to a
-    fresh load.
+    complete state are dropped. An empty frozen set is valid and must not
+    trigger a fresh load during continuation.
     """
     items: list[AssembledContext] = []
     for name, state in prior.items():
@@ -390,12 +412,21 @@ class ContextProjector:
                         error_code=result.error_code,
                     )
                 )
+                if assembled.retained_value is not None:
+                    assembled = replace(assembled, result=Present(assembled.retained_value))
             visible = self._visible_for_result(assembled, prior=prior)
+            source = visible.get("source") if visible is not None else None
+            baseline_visible = (
+                isinstance(source, dict)
+                and prior.usable_revisions.get(_source_identity(source))
+                == _entry_data(visible).get("revision")
+            )
             item, history_entry = self._project_one(
                 session_id=session_id,
                 assembled=assembled,
                 visible=visible,
                 prior=prior.for_contribution(assembled.name),
+                baseline_visible=baseline_visible,
                 loop_name=loop_name,
             )
             if item is not None:
@@ -429,6 +460,7 @@ class ContextProjector:
         assembled: AssembledContext,
         visible: dict[str, Any] | None,
         prior: PriorContext,
+        baseline_visible: bool,
         loop_name: str,
     ) -> tuple[ProjectedContext | None, dict[str, Any] | None]:
         result = assembled.result
@@ -496,7 +528,7 @@ class ContextProjector:
         value = result.value
         full_content = value.content
         revision = context_revision(value.source, full_content)
-        if visible is not None and not visible_removed and visible_revision == revision:
+        if baseline_visible and visible is not None and not visible_removed and visible_revision == revision:
             return (
                 ProjectedContext(
                     name=assembled.name,
@@ -518,9 +550,12 @@ class ContextProjector:
         # 切片后必须恢复全量，否则模型会拿着一个它已经没有的基线去应用差异。
         if (
             assembled.update_format == "diff"
+            and baseline_visible
             and visible is not None
             and not visible_removed
             and prior.baseline_available
+            and prior.value is not None
+            and context_revision(prior.value.source, prior.content) == visible_revision
             and isinstance(prior.content, str)
             and isinstance(full_content, str)
         ):
