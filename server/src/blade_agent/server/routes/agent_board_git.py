@@ -24,6 +24,7 @@ from blade_agent.host.sandbox._docker_agent_home import (
 
 from ..deps import get_agent_board_store, get_current_user_id, get_engine, get_user_db
 from .agent_board import (
+    STATUS_CHANGES_LIMIT,
     _get_project_or_404,
     _is_git_worktree,
     _parse_porcelain_status,
@@ -140,8 +141,9 @@ async def _daemon_git(
 
 
 async def _daemon_project(project_id: int, user_id: str):
+    # 只查一次成员校验的 JOIN，再把同一行交给 project_runtime 复用。
     project = _get_project_or_404(project_id, user_id)
-    runtime = await project_runtime(project_id, user_id)
+    runtime = await project_runtime(project_id, user_id, project=project)
     return project, runtime
 
 
@@ -463,6 +465,38 @@ def _parse_numstat(output: str) -> tuple[list[dict], int]:
             }
         )
     return files, max(0, total - len(files))
+
+
+# `--no-optional-locks` 让 status 不再顺手重写 `.git/index`。这个接口被前端持续
+# 轮询，而智能体自己也在同一个仓库上跑 git：不加的话双方反复抢 index 锁、反复
+# 写盘，尾延迟会被拉长，也在和 sqlite 抢同一块盘。它是 git 层的开关，必须排在
+# 子命令前面。
+_NO_OPTIONAL_LOCKS = "--no-optional-locks"
+
+# 工作区整体状态：两种运行时读的是同一份东西，参数只写一份，避免只改一边。
+_STATUS_ARGS = (
+    _NO_OPTIONAL_LOCKS,
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+    "--",
+    ".",
+)
+
+
+def _not_a_repo_status() -> dict:
+    """项目还没被 Git 管理时的空状态。两个运行时分支共用，字段形状必须一致。"""
+    return {
+        "is_git": False,
+        "has_project_repo": False,
+        "project_repo": "",
+        "branch": "",
+        "remote_url": "",
+        "changes": [],
+        "total_count": 0,
+        "truncated": False,
+    }
 
 
 # 未提交变更的增删行数：与提交详情的文件清单显示同一套 +x -y。
@@ -936,14 +970,7 @@ async def get_project_git_status(
             timeout=5,
         )
         if code != 0:
-            return {
-                "is_git": False,
-                "has_project_repo": False,
-                "project_repo": "",
-                "branch": "",
-                "remote_url": "",
-                "changes": [],
-            }
+            return _not_a_repo_status()
         _, branch = await _daemon_git(
             runtime,
             remote_project.workspace_path,
@@ -976,15 +1003,12 @@ async def get_project_git_status(
         _, status_output = await _daemon_git(
             runtime,
             remote_project.workspace_path,
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--",
-            ".",
+            *_STATUS_ARGS,
             timeout=10,
         )
-        changes = _parse_porcelain_status(status_output, path_prefix=path_prefix)
+        changes, total_count = _parse_porcelain_status(
+            status_output, path_prefix=path_prefix, limit=STATUS_CHANGES_LIMIT
+        )
         numstat_output = ""
         if _needs_change_stats(changes):
             try:
@@ -1006,20 +1030,17 @@ async def get_project_git_status(
             "branch": branch or "HEAD",
             "remote_url": display_remote_url,
             "changes": _attach_change_stats(changes, numstat_output),
+            "total_count": total_count,
+            "truncated": total_count > len(changes),
         }
-    project, _, project_root = _resolve_project_root(project_id, user_id)
+    # 复用上面已经查到的 project：不传的话这里会把成员校验的 JOIN 再执行一遍，
+    # 而这个接口是被前端持续轮询的。
+    _, _, project_root = _resolve_project_root(project_id, user_id, remote_project)
     if not project_root.exists() or not project_root.is_dir():
         raise HTTPException(404, "项目目录不存在")
 
     if not await _is_git_worktree(project_root):
-        return {
-            "is_git": False,
-            "has_project_repo": False,
-            "project_repo": "",
-            "branch": "",
-            "remote_url": "",
-            "changes": [],
-        }
+        return _not_a_repo_status()
 
     _, branch, _ = await _run_git(
         project_root, "branch", "--show-current", check=False, timeout=5
@@ -1032,15 +1053,12 @@ async def get_project_git_status(
     )
     _, status_output, _ = await _run_git(
         project_root,
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=all",
-        "--",
-        ".",
+        *_STATUS_ARGS,
         timeout=10,
     )
-    changes = _parse_porcelain_status(status_output, path_prefix=path_prefix)
+    changes, total_count = _parse_porcelain_status(
+        status_output, path_prefix=path_prefix, limit=STATUS_CHANGES_LIMIT
+    )
     numstat_output = ""
     if _needs_change_stats(changes):
         try:
@@ -1059,6 +1077,8 @@ async def get_project_git_status(
         "branch": branch or "HEAD",
         "remote_url": display_remote_url,
         "changes": _attach_change_stats(changes, numstat_output),
+        "total_count": total_count,
+        "truncated": total_count > len(changes),
     }
 
 
@@ -1347,6 +1367,7 @@ async def get_project_git_diff(
         _, status_output = await _daemon_git(
             runtime,
             project.workspace_path,
+            _NO_OPTIONAL_LOCKS,
             "status",
             "--porcelain=v1",
             "--",
@@ -1459,6 +1480,7 @@ async def get_project_git_diff(
 
     _, status_output, _ = await _run_git(
         project_root,
+        _NO_OPTIONAL_LOCKS,
         "status",
         "--porcelain=v1",
         "--",

@@ -429,9 +429,17 @@ async def _start_project_bootstrap(
 
 
 def _resolve_project_root(
-    project_id: int, user_id: str
+    project_id: int,
+    user_id: str,
+    project: AgentBoardProject | None = None,
 ) -> tuple[AgentBoardProject, Path, Path]:
-    project = _get_project_or_404(project_id, user_id)
+    """Resolve a project's host paths.
+
+    ``project`` 是调用方已经查到的同一行——传进来就跳过成员校验那次 JOIN。位置
+    参数而不是关键字参数：测试里普遍用 `lambda *_args` 桩住这个函数。
+    """
+    if project is None:
+        project = _get_project_or_404(project_id, user_id)
     user_home = _get_user_home_or_raise(user_id)
     project_root = _resolve_dir_path(project.workspace_path, user_home).resolve()
     return project, user_home, project_root
@@ -509,12 +517,32 @@ async def _is_git_worktree(project_root: Path) -> bool:
     return code == 0 and output.strip() == "true"
 
 
+# 变更列表一次最多返回多少条。工作区里有没进 `.gitignore` 的 node_modules 或
+# 构建产物时，`status --untracked-files=all` 会展开成几十万条记录。代价不在 git
+# 本身，而在同步序列化：实测 24 万条要 1.30s 的 jsonable_encoder + json.dumps，
+# body 54MB。这段是跑在事件循环线程上的，三个项目各轮询 1/s 就足以让循环饱和，
+# 于是别的接口也跟着 hang。变更面板是个不做虚拟化的普通列表，本来也渲染不了这
+# 个量级，所以在服务端就截断，只把总数带回去让前端如实显示。
+STATUS_CHANGES_LIMIT = 500
+
+
 def _parse_porcelain_status(
     output: str,
     *,
     path_prefix: str = "",
-) -> list[dict[str, str]]:
+    limit: int | None = None,
+) -> tuple[list[dict[str, str]], int]:
+    """Parse porcelain v1 records, keeping at most ``limit`` of them.
+
+    返回 (变更列表, 匹配到的总条数)。超过上限的部分只计数不构造——几十万个 dict
+    光是建出来就要几百 MB，而调用方拿它也只是丢掉。
+
+    截断只会丢未跟踪文件：git 先输出已跟踪的变更、再输出未跟踪的，所以按顺序截
+    断之后，"有没有已跟踪的变更"（`_needs_change_stats`）在截断后的列表上判断仍
+    然准确。
+    """
     changes: list[dict[str, str]] = []
+    total = 0
     normalized_prefix = path_prefix.replace("\\", "/").strip("/")
     nul_delimited = "\0" in output
     records = output.split("\0") if nul_delimited else output.splitlines()
@@ -547,6 +575,9 @@ def _parse_porcelain_status(
             if staged and not worktree
             else "modified"
         )
+        total += 1
+        if limit is not None and len(changes) >= limit:
+            continue
         changes.append(
             {
                 "path": raw_path,
@@ -555,7 +586,7 @@ def _parse_porcelain_status(
                 "status": status,
             }
         )
-    return changes
+    return changes, total
 
 
 # ── directory browsing ──────────────────────────────────────────────────────

@@ -9,7 +9,11 @@ import { ArrowLeft, Loader2, Undo2, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { DiffView } from "./DiffView"
 import { layoutGraphRows, type GraphRowLayout } from "./lanes"
-import { WorkingTreeDetail, type GitWorkingChange } from "./WorkingTreeDetail"
+import {
+  WorkingTreeDetail,
+  formatChangeCount,
+  type GitWorkingChange,
+} from "./WorkingTreeDetail"
 
 const API = "/api/agent-board"
 const PAGE_SIZE = 100
@@ -388,13 +392,16 @@ function CommitDetail({
 export function GitGraphSection({
   projectId,
   changes,
+  changeTotal,
   onRefresh,
   onRestore,
   restoreDisabledReason,
 }: {
   projectId: string
-  /** 未提交的变更；非空时图顶多出一个虚节点 */
+  /** 未提交的变更；非空时图顶多出一个虚节点。服务端会截断，总数看 changeTotal */
   changes: GitWorkingChange[]
+  /** 服务端截断前的变更总数 */
+  changeTotal?: number
   /** 提交/暂存后刷新 status 与版本记录 */
   onRefresh: () => void
   onRestore: (shortSha: string) => void
@@ -581,7 +588,7 @@ export function GitGraphSection({
             />
             <span className="min-w-0 flex-1 truncate font-semibold">未提交的变更</span>
             <span className="shrink-0 border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-1.5 py-0.5 text-[10px] font-semibold text-[hsl(var(--swf-warning))]">
-              {changes.length} 个文件
+              {formatChangeCount(changes.length, changeTotal)}
             </span>
           </button>
         ) : null}
@@ -672,6 +679,7 @@ export function GitGraphSection({
               <WorkingTreeDetail
                 projectId={projectId}
                 changes={changes}
+                changeTotal={changeTotal}
                 onClose={() => setWorkingSelected(false)}
                 onRefresh={onRefresh}
               />

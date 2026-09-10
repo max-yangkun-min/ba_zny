@@ -279,10 +279,13 @@ def test_porcelain_z_paths_keep_unicode_and_project_prefix() -> None:
         " M app/中文 文档.txt\0?? app/未跟踪.txt\0R  app/新名称.txt\0app/旧名称.txt\0"
     )
 
-    assert agent_board_routes._parse_porcelain_status(
+    changes, total = agent_board_routes._parse_porcelain_status(
         output,
         path_prefix="app/",
-    ) == [
+    )
+
+    assert total == 3
+    assert changes == [
         {
             "path": "中文 文档.txt",
             "index_status": " ",
@@ -302,6 +305,29 @@ def test_porcelain_z_paths_keep_unicode_and_project_prefix() -> None:
             "status": "staged",
         },
     ]
+
+
+def test_porcelain_status_caps_changes_but_still_counts_everything() -> None:
+    """未跟踪文件几十万条时，只返回上限内的部分，总数照实给。"""
+    output = "\0".join([" M tracked.txt"] + [f"?? u{i}.txt" for i in range(50)])
+
+    changes, total = agent_board_routes._parse_porcelain_status(output, limit=10)
+
+    assert total == 51
+    assert len(changes) == 10
+    # git 先输出已跟踪的变更再输出未跟踪的，所以截断只会丢未跟踪文件，
+    # `_needs_change_stats` 在截断后的列表上判断仍然准确。
+    assert changes[0]["path"] == "tracked.txt"
+    assert agent_board_git_routes._needs_change_stats(changes) is True
+
+
+def test_porcelain_status_without_limit_keeps_every_record() -> None:
+    output = "\0".join(f"?? u{i}.txt" for i in range(50))
+
+    changes, total = agent_board_routes._parse_porcelain_status(output)
+
+    assert total == 50
+    assert len(changes) == 50
 
 
 @pytest.mark.asyncio
