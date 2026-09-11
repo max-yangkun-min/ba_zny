@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -183,5 +185,49 @@ func TestProfileWhitespaceMatchesPython(t *testing.T) {
 	}
 	if u.Username != "Alice" || u.DisplayName == nil || *u.DisplayName != "名字" {
 		t.Fatalf("Python strip mismatch: %+v", u)
+	}
+}
+
+// Twenty first-time identities arriving together is the contract's cold-start
+// target (#2467 §8.1). They contend for one SQLite write lock, so without
+// jittered backoff the losers wake in step, collide again and exhaust the eight
+// attempts — the failure looks like "user database is busy" rather than a
+// deadline, and it reached the HTTP acceptance run before this test existed.
+func TestConcurrentFirstLandingsStayWithinTheRetryBudget(t *testing.T) {
+	s := sqliteStore(t)
+	const concurrency = 20
+	ids := make([]string, concurrency)
+	errs := make([]error, concurrency)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	done.Add(concurrency)
+	for i := range ids {
+		go func() {
+			defer done.Done()
+			start.Wait()
+			subject := fmt.Sprintf("cold-%02d", i)
+			user, err := s.Resolve(context.Background(), Identity{
+				Provider: "casdoor", Subject: subject, Username: subject,
+				DisplayName: textPtr(subject + " display"), SyncDisplayName: true,
+			})
+			ids[i], errs[i] = user.ID, err
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	seen := map[string]bool{}
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("landing %d failed: %v", i, err)
+		}
+		if seen[ids[i]] {
+			t.Fatalf("landing %d reused id %q", i, ids[i])
+		}
+		seen[ids[i]] = true
+	}
+	var rows int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&rows); err != nil || rows != concurrency {
+		t.Fatalf("users rows = %d err = %v, want %d", rows, err, concurrency)
 	}
 }
