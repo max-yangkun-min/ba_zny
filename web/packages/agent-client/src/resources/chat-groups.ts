@@ -29,9 +29,3 @@ export class ChatGroupsResource {
   }
 
 }
-
-/** @deprecated 旧名，改用 ChatGroup。 */
-export type ChatProject = ChatGroup
-
-/** @deprecated 旧名，改用 ChatGroupsResource。 */
-export { ChatGroupsResource as ChatProjectsResource }

@@ -125,10 +125,6 @@ export type {
 } from "./resources/sessions"
 export { ChatGroupsResource } from "./resources/chat-groups"
 export type { ChatGroup } from "./resources/chat-groups"
-/** @deprecated 旧名，改用 ChatGroupsResource。 */
-export { ChatGroupsResource as ChatProjectsResource } from "./resources/chat-groups"
-/** @deprecated 旧名，改用 ChatGroup。 */
-export type { ChatProject } from "./resources/chat-groups"
 export { PluginsResource } from "./resources/plugins"
 export type { PluginCatalogEntry } from "./resources/plugins"
 export type { SiteVisitsResource, SiteVisitsSummary } from "./resources/site-visits"

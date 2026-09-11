@@ -78,7 +78,7 @@ func requestRouteFamily(r *http.Request) string {
 	}
 	if len(parts) >= 2 && parts[0] == "api" {
 		switch parts[1] {
-		case "observability", "search", "sessions", "agent-board", "auth", "version", "chat-groups", "chat-projects", "projects", "daemon", "scheduled-tasks":
+		case "observability", "search", "sessions", "agent-board", "auth", "version", "chat-groups", "projects", "daemon", "scheduled-tasks":
 			return parts[1]
 		}
 	}

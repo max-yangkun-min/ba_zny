@@ -427,10 +427,6 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	registryRaw, _ := queryValue(r, "solution_registry_id")
 	searchRaw, _ := queryValue(r, "q")
 	chatRaw, chatPresent := queryValue(r, "chat_group_id")
-	if !chatPresent {
-		// 旧查询参数名保留可用：老版本 Web/SDK 仍按 chat_project_id 过滤。
-		chatRaw, chatPresent = queryValue(r, "chat_project_id")
-	}
 	templatePrefix := optionalQuery(templateRaw, templatePresent)
 	solutionID := optionalTrimmedQuery(solutionRaw, solutionPresent)
 	registryID := strings.TrimSpace(registryRaw)
@@ -597,8 +593,6 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 		"ba_version":       stringPtrAny(session.BAVersion),
 		"sandbox_version":  stringPtrAny(session.SandboxVersion),
 		"chat_group_id":    stringPtrAny(session.ChatGroupID),
-		// 旧字段名保留可用：老版本 Web/SDK 仍读 chat_project_id。
-		"chat_project_id":  stringPtrAny(session.ChatGroupID),
 		"runtime_type":     runtimeType,
 		"daemon_id":        daemonID,
 		"agent_runtime_id": agentRuntimeID,

@@ -78,8 +78,6 @@ export const SessionInfo = type({
   "daemon_id?": "string | null",
   "agent_runtime_id?": "string | null",
   "chat_group_id?": "string | null",
-  /** 旧字段名，服务端仍同值下发；老接入方还在读。 */
-  "chat_project_id?": "string | null",
   "workspace_path?": "string | null",
   "match?": "unknown",
 })
@@ -97,8 +95,6 @@ export type SessionInfo = Omit<
   enable_thinking?: boolean | null
   solution_id?: string | null
   chat_group_id?: string | null
-  /** @deprecated 旧字段名，语义同 chat_group_id；服务端仍同值下发。 */
-  chat_project_id?: string | null
   solution_ref?: PublishedSolutionRef | null
   biz_role_id?: string | null
   solution?: Solution | null

@@ -230,17 +230,7 @@ class CreateSessionRequest(BaseModel):
     daemon_id: str | None = None  # runtime_type=daemon 时的实例 ID
     agent_runtime_id: str | None = None  # runtime_type=native 时的 daemon runtime ID
     chat_group_id: str | None = None
-    # 旧字段名，语义同 chat_group_id；老版本 Web/SDK 还在用，保留接受。
-    chat_project_id: str | None = None
     parent_session_id: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _accept_legacy_chat_project_id(cls, data: Any) -> Any:
-        """把旧字段名归一到 chat_group_id，下游只认新名字。"""
-        if isinstance(data, dict) and "chat_project_id" in data and "chat_group_id" not in data:
-            return {**data, "chat_group_id": data["chat_project_id"]}
-        return data
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -351,18 +341,11 @@ class ShareFileRequest(BaseModel):
 
 
 class UpdateSessionRequest(BaseModel):
+    # 旧字段名 `chat_project_id` 已清理。之前这里没有 extra=forbid，老接入方带上它
+    # 会拿到 200 但什么都没改——静默失效比报错难查，所以现在多余字段一律 422。
+    model_config = {"extra": "forbid"}
     intent: str | None = None
     chat_group_id: str | None = None
-    # 旧字段名，语义同 chat_group_id；老版本 Web/SDK 还在用，保留接受。
-    chat_project_id: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _accept_legacy_chat_project_id(cls, data: Any) -> Any:
-        """把旧字段名归一到 chat_group_id，fields_set 与下游判定只看新名字。"""
-        if isinstance(data, dict) and "chat_project_id" in data and "chat_group_id" not in data:
-            return {**data, "chat_group_id": data["chat_project_id"]}
-        return data
 
 
 class UpdateSessionEnvRequest(BaseModel):
@@ -782,12 +765,8 @@ def list_sessions(
     limit: int = Query(20, ge=1),
     offset: int = Query(0, ge=0),
     chat_group_id: str | None = Query(None),
-    chat_project_id: str | None = Query(None, deprecated=True),
     user_id: str = Depends(get_current_user_id),
 ):
-    # 旧查询参数名保留可用：老版本 Web/SDK 仍按 chat_project_id 过滤。
-    if chat_group_id is None:
-        chat_group_id = chat_project_id
     engine = get_engine()
     ensure_user_examples_imported(
         user_id=user_id,

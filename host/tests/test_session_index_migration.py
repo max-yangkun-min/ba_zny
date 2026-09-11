@@ -177,17 +177,40 @@ def test_legacy_chat_projects_are_renamed_to_chat_groups(tmp_path: Path) -> None
             "WHERE name IN ('chat_groups', 'chat_projects')"
         ).fetchall()
     )
-    # 旧表名保留成只读视图：旧二进制仍能按旧名读到同一份数据。
-    legacy_rows = raw.execute(
-        "SELECT name, instructions FROM chat_projects"
-    ).fetchall()
+    groups = raw.execute("SELECT id, name, instructions FROM chat_groups").fetchall()
     columns = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
     raw.close()
 
-    assert objects == {"chat_groups": "table", "chat_projects": "view"}
-    assert legacy_rows == [("营销", "只看中文")]
+    assert groups == [("grp-1", "营销", "只看中文")]
+    # 旧表名不再留兼容视图：列名已经变了，视图保护不到旧镜像。
+    assert objects == {"chat_groups": "table"}
     assert "chat_group_id" in columns
     assert "chat_project_id" not in columns
+
+
+def test_existing_chat_projects_view_is_dropped(tmp_path: Path) -> None:
+    """已经升过级的库上那个只读视图要被清掉，而不是继续留着。"""
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    raw.execute(
+        "CREATE TABLE chat_groups ("
+        "id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, "
+        "instructions TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    raw.execute("CREATE VIEW chat_projects AS SELECT * FROM chat_groups")
+    raw.commit()
+    raw.close()
+
+    SessionIndex(tmp_path)
+
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    objects = dict(
+        raw.execute(
+            "SELECT name, type FROM sqlite_master WHERE name = 'chat_projects'"
+        ).fetchall()
+    )
+    raw.close()
+
+    assert objects == {}
 
 
 def test_existing_table_is_altered_with_solution_id(tmp_path: Path) -> None:

@@ -127,8 +127,6 @@ export interface CreateSessionRequest {
   /** runtime_type 为 "native" 时必填：daemon 上要用哪个原生智能体（如 rt_codex）。 */
   agent_runtime_id?: string | null
   chat_group_id?: string | null
-  /** @deprecated 旧字段名，语义同 chat_group_id；只有老接入方还在用。 */
-  chat_project_id?: string | null
 }
 
 export interface CheckpointNode {
@@ -220,8 +218,6 @@ interface ListSessionsPageParams {
   solution_registry_id?: string
   q?: string
   chat_group_id?: string
-  /** @deprecated 旧查询参数名，语义同 chat_group_id；只有老接入方还在用。 */
-  chat_project_id?: string
 }
 
 export interface SkillDevSession {
@@ -334,11 +330,6 @@ export interface ImportSessionOptions {
   solution_snapshot_session_id?: string
 }
 
-/** 新旧字段名都接受，新名优先。见 CreateSessionRequest.chat_project_id。 */
-function chatGroupId(request: CreateSessionRequest): string | null | undefined {
-  return request.chat_group_id ?? request.chat_project_id
-}
-
 function toCreateSessionPayload(request: CreateSessionRequest) {
   const solutionRef = request.solution_ref ?? externalSolutionRef(request.solution_id)
   return {
@@ -359,7 +350,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     ...(request.runtime_type ? { runtime_type: request.runtime_type } : {}),
     ...(request.daemon_id ? { daemon_id: request.daemon_id } : {}),
     ...(request.agent_runtime_id ? { agent_runtime_id: request.agent_runtime_id } : {}),
-    ...(chatGroupId(request) ? { chat_group_id: chatGroupId(request) } : {}),
+    ...(request.chat_group_id ? { chat_group_id: request.chat_group_id } : {}),
   }
 }
 
@@ -603,9 +594,7 @@ export class SessionsResource {
     solution_registry_id,
     q,
     chat_group_id,
-    chat_project_id,
   }: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
-    const groupId = chat_group_id ?? chat_project_id
     const searchParams = new URLSearchParams()
     searchParams.set("limit", String(limit))
     searchParams.set("offset", String(offset))
@@ -617,7 +606,7 @@ export class SessionsResource {
     }
     const trimmedQuery = q?.trim()
     if (trimmedQuery) searchParams.set("q", trimmedQuery)
-    if (groupId) searchParams.set("chat_group_id", groupId)
+    if (chat_group_id) searchParams.set("chat_group_id", chat_group_id)
     return this.client.json("GET", `/api/sessions?${searchParams.toString()}`)
   }
 
@@ -641,8 +630,6 @@ export class SessionsResource {
     solution_registry_id?: string
     q?: string
     chat_group_id?: string
-    /** @deprecated 旧查询参数名，语义同 chat_group_id；只有老接入方还在用。 */
-    chat_project_id?: string
   }): Promise<PaginatedSessionsResult> {
     return this.fetchSessionsPage(params)
   }
@@ -684,21 +671,8 @@ export class SessionsResource {
     return this.client.jsonFromInit(`/api/sessions/${sessionId}`, init)
   }
 
-  updateSession(
-    sessionId: string,
-    payload: {
-      intent?: string
-      chat_group_id?: string | null
-      /** @deprecated 旧字段名，语义同 chat_group_id；只有老接入方还在用。 */
-      chat_project_id?: string | null
-    },
-  ): Promise<SessionDetail> {
-    const { chat_project_id, ...rest } = payload
-    const body =
-      rest.chat_group_id === undefined && chat_project_id !== undefined
-        ? { ...rest, chat_group_id: chat_project_id }
-        : rest
-    return this.client.json("PATCH", `/api/sessions/${sessionId}`, body)
+  updateSession(sessionId: string, payload: { intent?: string; chat_group_id?: string | null }): Promise<SessionDetail> {
+    return this.client.json("PATCH", `/api/sessions/${sessionId}`, payload)
   }
 
   setSessionEnv(sessionId: string, env: Record<string, string>): Promise<SessionDetail> {

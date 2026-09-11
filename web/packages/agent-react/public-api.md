@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 322 个公开声明。
+共 320 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -298,7 +298,6 @@ auth: AuthResource
 blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
 chatGroups: ChatGroupsResource
-chatProjects: ChatGroupsResource
 computers: ComputersResource
 fetch: (method: HttpMethod, path: string, init?: BladeFetchInit, isRetry?: boolean) => Promise<Response>
 formData: (method: HttpMethod, path: string, form: FormData, options?: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void; }) => Promise<Response>
@@ -442,21 +441,6 @@ role: "error" | "user" | "assistant" | "tool"
 status: "streaming" | "completed" | "paused" | "failed" | "interrupted" | undefined
 timestamp: string | undefined
 tool_calls: ToolCallInfo[] | undefined
-```
-
-## `ChatProject` (type)
-
-```ts
-export type ChatProject = ChatGroup
-```
-
-## `ChatProjectsResource` (class)
-
-```ts
-create: (payload: { name: string; instructions?: string; }) => Promise<ChatGroup>
-delete: (groupId: string) => Promise<{ deleted: boolean; deleted_sessions: number; }>
-list: () => Promise<ChatGroup[]>
-update: (groupId: string, payload: { name?: string; instructions?: string; }) => Promise<ChatGroup>
 ```
 
 ## `ChatView` (function)
@@ -776,7 +760,6 @@ createInitialSessionState: (sessionId: string) => SessionState
 agent_runtime_id: string | null | undefined
 biz_role_id: string | null | undefined
 chat_group_id: string | null | undefined
-chat_project_id: string | null | undefined
 compaction_ratio: number | null | undefined
 daemon_id: string | null | undefined
 disable_tools: string[] | null | undefined
@@ -2048,7 +2031,6 @@ ba_version: string | null | undefined
 biz_role_id: string | null | undefined
 bound_skill_id: string | null | undefined
 chat_group_id: string | null | undefined
-chat_project_id: string | null | undefined
 created_at: string
 daemon_id: string | null | undefined
 disable_tools: (string[] & string[]) | undefined
@@ -2145,8 +2127,6 @@ SessionInfo = type({
   "ba_version?": "string | null",
   "sandbox_version?": "string | null",
   "chat_group_id?": "string | null",
-  /** 旧字段名，服务端仍同值下发；老接入方还在读。 */
-  "chat_project_id?": "string | null",
   "match?": "unknown",
 })
 ```
@@ -2432,7 +2412,7 @@ listDir: (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>
 listSessionPlugins: (sessionId: string, init?: RequestInit) => Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean; }>
 listSessions: (template_id_prefix?: string, solution_id?: string) => Promise<SessionInfo[]>
-listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; chat_group_id?: string; chat_project_id?: string; }) => Promise<PaginatedSessionsResult>
+listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; chat_group_id?: string; }) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
 onMcpAppChanged: (sessionId: string, sourceId: string, listener: () => void) => () => void
 pinSession: (sessionId: string, pinned: boolean) => Promise<SessionInfo>
@@ -2455,7 +2435,7 @@ tokenizeMessages: (messages: Array<Record<string, unknown>>, options?: { model?:
 tokenizePrompt: (prompt: string, model?: string) => Promise<TokenizeResult>
 updateMcpAppContext: (sessionId: string, sourceId: string, body: McpAppContextUpdate, init?: RequestInit) => Promise<{ status: "accepted"; revision: string; }>
 updateReplaySession: (sessionId: string, payload: { speed?: ReplaySpeed; status?: "autonomous"; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
-updateSession: (sessionId: string, payload: { intent?: string; chat_group_id?: string | null; chat_project_id?: string | null; }) => Promise<SessionDetail>
+updateSession: (sessionId: string, payload: { intent?: string; chat_group_id?: string | null; }) => Promise<SessionDetail>
 updateSessionMemory: (sessionId: string, memoryEnabled: boolean) => Promise<{ memory_enabled: boolean; }>
 updateSessionPluginConfig: (sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 updateSharing: (sessionId: string, shared: boolean) => Promise<{ shared: boolean; }>

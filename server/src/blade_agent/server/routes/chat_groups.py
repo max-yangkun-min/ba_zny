@@ -21,8 +21,6 @@ from blade_agent.server.session_service_routes import current_service_url_from_e
 from blade_agent.server.session_route_proxy import _same_service
 
 router = APIRouter(prefix="/api/chat-groups", tags=["chat-groups"])
-# 旧名 `/api/chat-projects` 保留为别名，挂在 `legacy_router` 上（见文件末尾）。
-legacy_router = APIRouter(tags=["chat-groups"])
 logger = logging.getLogger(__name__)
 @dataclass
 class _GroupDeleteLock:
@@ -253,18 +251,3 @@ async def _delete_chat_group_locked(group_id: str, user_id: str):
     if not store.delete(group_id, user_id):
         raise HTTPException(409, "分组删除未完成，请重试。")
     return {"deleted": True, "deleted_sessions": deleted_sessions}
-
-
-# 旧名接口保留可调用：老版本 Web、SDK 和 Go 网关仍按 `/api/chat-projects` 发请求。
-# 直接复用上面的 endpoint，避免两条路径的行为漂移。`router.routes` 里的 path 已经
-# 带上本 router 的 prefix，所以这里换成旧前缀再登记。
-_CANONICAL_PREFIX = "/api/chat-groups"
-_LEGACY_PREFIX = "/api/chat-projects"
-for _route in list(router.routes):
-    legacy_router.add_api_route(
-        _LEGACY_PREFIX + _route.path.removeprefix(_CANONICAL_PREFIX),  # type: ignore[attr-defined]
-        _route.endpoint,  # type: ignore[attr-defined]
-        methods=sorted(_route.methods or ()),  # type: ignore[attr-defined]
-        name=f"legacy_{_route.name}",  # type: ignore[attr-defined]
-        deprecated=True,
-    )

@@ -46,9 +46,8 @@ def _ensure_sqlite_chat_groups(
 
     - 只有旧表时整表改名；``create_all`` 已经先建出新空表时把旧表的行搬过来再删旧表。
     - 旧列只在没有新列时改名（SQLite 3.25+ 支持 ``RENAME COLUMN``）。
-
-    改完把旧表名补成只读视图：旧二进制仍能按旧名读到同一份数据。视图不可写，
-    老代码写旧名会立刻报错而不是静默丢数据。
+    - 旧表名的只读视图不再保留：它保护不到旧镜像（列名已经变了，旧查询照样报错），
+      所以这里幂等清掉，不再新建。
     """
     objects = _sqlite_schema_objects(conn)
     if objects.get("chat_projects") == "table":
@@ -62,6 +61,8 @@ def _ensure_sqlite_chat_groups(
             conn.exec_driver_sql("DROP TABLE chat_projects")
         else:
             conn.exec_driver_sql("ALTER TABLE chat_projects RENAME TO chat_groups")
+    elif objects.get("chat_projects") == "view":
+        conn.exec_driver_sql("DROP VIEW IF EXISTS chat_projects")
     conn.exec_driver_sql(
         "CREATE TABLE IF NOT EXISTS chat_groups ("
         "id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, "
@@ -77,8 +78,6 @@ def _ensure_sqlite_chat_groups(
             "ALTER TABLE sessions RENAME COLUMN chat_project_id TO chat_group_id"
         )
         columns = (columns - {"chat_project_id"}) | {"chat_group_id"}
-    if "chat_projects" not in _sqlite_schema_objects(conn):
-        conn.exec_driver_sql("CREATE VIEW chat_projects AS SELECT * FROM chat_groups")
     return columns
 
 

@@ -349,32 +349,53 @@ func TestSessionHandlerRepeatedQueryValuesUseLastValue(t *testing.T) {
 	}
 }
 
-func TestSessionHandlerAcceptsLegacyChatProjectIdFilter(t *testing.T) {
+func TestSessionHandlerChatGroupPayloadAndLegacyQuery(t *testing.T) {
 	db := sessionHandlerDB(t)
+	// u1 名下两条会话分属两个分组，用来区分"按新名过滤"和"旧名被忽略"。
 	if _, err := db.Exec(`UPDATE sessions SET chat_group_id='grp-1' WHERE id='owned'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sessions (id,intent,status,created_at,updated_at,user_id,chat_group_id,disable_tools_json) VALUES ('other','other title','completed','2026-01-03T00:00:00Z','2026-01-04T00:00:00Z','u1','grp-2','[]')`); err != nil {
 		t.Fatal(err)
 	}
 	h := NewSessionHandler(db, sessionHandlerAuth(t, "u1"))
 
-	for _, query := range []string{"chat_group_id=grp-1", "chat_project_id=grp-1"} {
-		response := httptest.NewRecorder()
-		h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions?"+query, nil))
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s status=%d body=%s", query, response.Code, response.Body.String())
-		}
-		value := decodeSessionHandlerJSON(t, response)
-		if value["total"] != float64(1) {
-			t.Fatalf("%s total=%v body=%s", query, value["total"], response.Body.String())
-		}
-		items, ok := value["items"].([]any)
-		if !ok || len(items) != 1 {
-			t.Fatalf("%s items=%#v", query, value["items"])
-		}
-		item := items[0].(map[string]any)
-		// 新旧字段名同值下发，老 Web/SDK 仍读得到分组归属。
-		if item["chat_group_id"] != "grp-1" || item["chat_project_id"] != "grp-1" {
-			t.Fatalf("%s item=%#v", query, item)
-		}
+	unfiltered := httptest.NewRecorder()
+	h.ServeHTTP(unfiltered, httptest.NewRequest(http.MethodGet, "/api/sessions", nil))
+	if total := decodeSessionHandlerJSON(t, unfiltered)["total"]; total != float64(2) {
+		t.Fatalf("unfiltered total=%v body=%s", total, unfiltered.Body.String())
+	}
+
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions?chat_group_id=grp-1", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	value := decodeSessionHandlerJSON(t, response)
+	if value["total"] != float64(1) {
+		t.Fatalf("total=%v body=%s", value["total"], response.Body.String())
+	}
+	items, ok := value["items"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("items=%#v", value["items"])
+	}
+	item := items[0].(map[string]any)
+	if item["chat_group_id"] != "grp-1" {
+		t.Fatalf("item=%#v", item)
+	}
+	// 旧字段名已清理：不再下发。
+	if _, exists := item["chat_project_id"]; exists {
+		t.Fatalf("legacy field still emitted: %#v", item)
+	}
+
+	legacy := httptest.NewRecorder()
+	h.ServeHTTP(legacy, httptest.NewRequest(http.MethodGet, "/api/sessions?chat_project_id=grp-1", nil))
+	if legacy.Code != http.StatusOK {
+		t.Fatalf("legacy status=%d body=%s", legacy.Code, legacy.Body.String())
+	}
+	// 旧参数名现在是未知参数、被忽略：不再过滤，所以 u1 的两条会话都返回。
+	if total := decodeSessionHandlerJSON(t, legacy)["total"]; total != float64(2) {
+		t.Fatalf("legacy total=%v body=%s", total, legacy.Body.String())
 	}
 }
 

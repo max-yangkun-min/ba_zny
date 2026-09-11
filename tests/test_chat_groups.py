@@ -42,8 +42,7 @@ def test_chat_group_name_is_bounded():
         ChatGroupCreate(name="x" * 81)
 
 
-def test_chat_group_crud_and_legacy_route_alias(tmp_path: Path) -> None:
-    """旧名 `/api/chat-projects` 与 `/api/chat-groups` 必须是同一份数据。"""
+def test_chat_group_crud(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     headers = _auth()
 
@@ -57,12 +56,8 @@ def test_chat_group_crud_and_legacy_route_alias(tmp_path: Path) -> None:
     assert canonical.status_code == 200
     assert canonical.json()[0]["name"] == "市场"
 
-    legacy = client.get("/api/chat-projects", headers=headers)
-    assert legacy.status_code == 200
-    assert legacy.json()[0]["id"] == group_id
-
     renamed = client.patch(
-        f"/api/chat-projects/{group_id}", headers=headers, json={"name": "市场部"}
+        f"/api/chat-groups/{group_id}", headers=headers, json={"name": "市场部"}
     )
     assert renamed.status_code == 200
     assert renamed.json()["name"] == "市场部"
@@ -70,25 +65,37 @@ def test_chat_group_crud_and_legacy_route_alias(tmp_path: Path) -> None:
 
     deleted = client.delete(f"/api/chat-groups/{group_id}", headers=headers)
     assert deleted.status_code == 200
-    assert client.get("/api/chat-projects", headers=headers).json() == []
+    assert client.get("/api/chat-groups", headers=headers).json() == []
 
 
-def test_session_requests_accept_legacy_chat_project_id() -> None:
-    """旧字段名归一到 chat_group_id；显式传旧名等于显式移动到该分组。"""
-    create = CreateSessionRequest(chat_project_id="grp-1")
-    assert create.chat_group_id == "grp-1"
+def test_legacy_chat_projects_route_is_gone(tmp_path: Path) -> None:
+    """旧路由别名已清理：它不再注册，因此是 404 而不是另一条可用路径。"""
+    client = _make_client(tmp_path)
+    headers = _auth()
 
-    update = UpdateSessionRequest(chat_project_id="grp-2")
-    assert update.chat_group_id == "grp-2"
+    assert client.get("/api/chat-projects", headers=headers).status_code == 404
+    assert client.post(
+        "/api/chat-projects", headers=headers, json={"name": "市场"}
+    ).status_code == 404
+    assert client.delete("/api/chat-projects/grp-1", headers=headers).status_code == 404
+
+
+def test_session_requests_reject_legacy_chat_project_id() -> None:
+    """旧字段名已清理：请求里带它会被 extra=forbid 挡下来，不会静默写错字段。"""
+    with pytest.raises(ValueError):
+        CreateSessionRequest(chat_project_id="grp-1")
+
+    with pytest.raises(ValueError):
+        UpdateSessionRequest(chat_project_id="grp-2")
+
+    # 新字段名照常可用，语义不变：显式传 null 仍是"移出分组"。
+    update = UpdateSessionRequest(chat_group_id=None)
+    assert update.chat_group_id is None
     assert "chat_group_id" in update.model_fields_set
 
-    moved_out = UpdateSessionRequest(chat_project_id=None)
-    assert moved_out.chat_group_id is None
-    assert "chat_group_id" in moved_out.model_fields_set
 
-
-def test_session_payload_keeps_legacy_chat_project_id(tmp_path: Path) -> None:
-    """响应同值下发新旧两个字段名：老 Web/SDK 仍读 chat_project_id。"""
+def test_session_payload_omits_legacy_chat_project_id(tmp_path: Path) -> None:
+    """响应只下发 chat_group_id，不再同值多发一份旧字段名。"""
     from blade_agent.host.sessions._index_models import SessionInfo, SessionStatus
     from blade_agent.server.routes.sessions_helpers import _session_to_dict
 
@@ -107,4 +114,4 @@ def test_session_payload_keeps_legacy_chat_project_id(tmp_path: Path) -> None:
     payload = _session_to_dict(info, "u1")
 
     assert payload["chat_group_id"] == "grp-1"
-    assert payload["chat_project_id"] == "grp-1"
+    assert "chat_project_id" not in payload
