@@ -5,7 +5,7 @@
     "preinstall": "npx only-allow pnpm",
     "dev": "pnpm --filter @agent/web dev",
     "build": "pnpm -r build",
-    "test": "pnpm --filter @blade-hq/agent-client test && pnpm --filter @blade-hq/agent-react test && pnpm --filter @blade-hq/app-preview test && pnpm --filter @agent/web exec vitest run src/agent/lib/page-source-location.test.ts src/components/layout/AppDevPreviewPanel.test.ts src/components/browser/BrowserMirror.test.ts src/components/layout/ResizeHandle.test.tsx src/components/chat-groups/create-chat-group.test.tsx src/lib/design-sessions.test.ts src/lib/site-visits.test.ts src/components/layout/ChatRouteBridge.visits.test.tsx src/components/layout/SidebarUserFooter.test.tsx src/components/layout/right-panel-tab.test.ts tests/factory-sidebar-hierarchy.test.tsx src/components/knowledge/KbSettingsDialog.test.tsx",
+    "test": "pnpm --filter @blade-hq/agent-client test && pnpm --filter @blade-hq/agent-react test && pnpm --filter @blade-hq/app-preview test && pnpm --filter @agent/web exec vitest run src/agent/lib/page-source-location.test.ts src/components/layout/AppDevPreviewPanel.test.ts src/components/browser/BrowserMirror.test.ts src/components/layout/ResizeHandle.test.tsx src/components/layout/SiteVisitsBadge.test.tsx src/components/chat-groups/create-chat-group.test.tsx src/lib/design-sessions.test.ts src/lib/site-visits.test.ts src/components/layout/ChatRouteBridge.visits.test.tsx src/components/layout/SidebarUserFooter.test.tsx src/components/layout/right-panel-tab.test.ts tests/factory-sidebar-hierarchy.test.tsx src/components/knowledge/KbSettingsDialog.test.tsx",
     "lint": "biome lint .",
     "lint:compat": "eslint .",
     "typecheck": "pnpm -r typecheck",

@@ -24,6 +24,8 @@ interface RuntimeFeaturesState extends ClientAwareState {
   navTabs: NavTabSetting[]
   hubEnabled: boolean
   osEnabled: boolean
+  /** Chat 顶部统计条是否展示（`/api/config` 下发）。默认不展示，记录始终开启。 */
+  siteVisitsVisible: boolean
   setFeatures: (features: {
     asrEnabled?: boolean
     asrProvider?: AsrProvider
@@ -33,6 +35,7 @@ interface RuntimeFeaturesState extends ClientAwareState {
     navTabs?: NavTabSetting[]
     hubEnabled?: boolean
     osEnabled?: boolean
+    siteVisitsVisible?: boolean
   }) => void
 }
 
@@ -49,6 +52,7 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
   navTabs: [],
   hubEnabled: false,
   osEnabled: false,
+  siteVisitsVisible: false,
   setFeatures: (features) =>
     set((prev) => ({
       asrEnabled: features.asrEnabled ?? prev.asrEnabled,
@@ -60,5 +64,6 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
       navTabs: features.navTabs ?? prev.navTabs,
       hubEnabled: features.hubEnabled ?? prev.hubEnabled,
       osEnabled: features.osEnabled ?? prev.osEnabled,
+      siteVisitsVisible: features.siteVisitsVisible ?? prev.siteVisitsVisible,
     })),
 }))

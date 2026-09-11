@@ -7,6 +7,7 @@ import { WebAccessCard } from "@/components/settings/WebAccessCard"
 import { useAuthStore } from "@/agent"
 import { apiFetch } from "@/agent/api/client"
 import { NavConfigPanel } from "@/components/settings/NavConfigPanel"
+import { SiteVisitsCard } from "@/components/settings/SiteVisitsCard"
 import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft, LayoutDashboard, TrendingUp } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { useLocation, useSearch } from "wouter"
@@ -72,7 +73,7 @@ function SectionContent({ section }: { section: Section }) {
   if (section === "sessions") return <SessionsConsolePage />
   if (section === "env") return <div className="mx-auto max-w-3xl p-4"><PlatformEnvPanel active /></div>
   if (section === "runtime") return <div className="mx-auto max-w-3xl p-4"><SandboxLimitsPanel /></div>
-  if (section === "capabilities") return <div className="mx-auto max-w-3xl space-y-4 p-4"><WebAccessCard /><AsrCard /><SentryCard /></div>
+  if (section === "capabilities") return <div className="mx-auto max-w-3xl space-y-4 p-4"><WebAccessCard /><AsrCard /><SentryCard /><SiteVisitsCard /></div>
   if (section === "nav") return <div className="mx-auto max-w-3xl p-6"><NavConfigPanel /></div>
   if (section === "trends") return <AdminTrendsPage />
   if (section === "insights") return <OpsDashboard />

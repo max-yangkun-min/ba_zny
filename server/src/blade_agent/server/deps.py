@@ -85,6 +85,7 @@ from .runtime_sandbox_limits import RuntimeSandboxLimitsStore
 from .sdk_authorization import SdkAuthorizationStore
 from .nav_config import NavSettingsStore
 from .sentry_config import SentrySettingsStore
+from .site_visits_config import SiteVisitsSettingsStore
 from .web_access_config import WebAccessSettingsStore
 from .sdk_version import server_version
 
@@ -241,6 +242,7 @@ _runtime_model_config_store: RuntimeModelSettingsStore | None = None
 _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
 _web_access_store: WebAccessSettingsStore | None = None
 _sentry_store: SentrySettingsStore | None = None
+_site_visits_store: SiteVisitsSettingsStore | None = None
 _nav_store: NavSettingsStore | None = None
 _search_index_runtime: "SearchIndexRuntime | None" = None
 _model_catalog_service: ModelCatalogService | None = None
@@ -419,6 +421,7 @@ def init_deps(
         _runtime_sandbox_limits_store, \
         _web_access_store, \
         _sentry_store, \
+        _site_visits_store, \
         _search_index_runtime
     global _nav_store
     _pat_synced_at.clear()
@@ -440,6 +443,7 @@ def init_deps(
     user_db = UserDB(workspace / ".sessions.db")
     _nav_store = NavSettingsStore(user_db)
     _sentry_store = SentrySettingsStore(user_db)
+    _site_visits_store = SiteVisitsSettingsStore(user_db)
     # 管理员保存过的 DSN 覆盖环境变量；没保存过就继续用环境变量。
     # 必须在引擎构造前装好：启动早期的异常也要按当前配置上报或关闭。
     # 坏配置不能挡启动，否则设置页也进不去。
@@ -761,6 +765,11 @@ def get_nav_store() -> NavSettingsStore:
 def get_sentry_store() -> SentrySettingsStore:
     assert _sentry_store is not None, "SentrySettingsStore not initialized"
     return _sentry_store
+
+
+def get_site_visits_store() -> SiteVisitsSettingsStore:
+    assert _site_visits_store is not None, "SiteVisitsSettingsStore not initialized"
+    return _site_visits_store
 
 
 def get_runtime_model_config_store() -> RuntimeModelSettingsStore:
