@@ -145,16 +145,13 @@ const SettingsDialogHost = lazyNamed(
 
 export function App() {
   useSceneBranding()
-  const [, navigate] = useLocation()
   const openSettings = useSettingsDialogStore((state) => state.openSettings)
   const connectorActions = useMemo<ConnectorActions>(
     () => ({
       // 「连接电脑」直接落到设置里的「设备与连接」，不去应用市场。
       onConnectComputer: () => openSettings("runtime"),
-      // 添加 / 管理连接器都去应用市场。本期该页仍是应用市场，不声称已有卸载与凭据管理。
-      onOpenAppMarket: () => navigate("/app-market"),
     }),
-    [navigate, openSettings],
+    [openSettings],
   )
   const search = useSearch()
   const configInitialized = useConfigStore((s) => s.initialized)

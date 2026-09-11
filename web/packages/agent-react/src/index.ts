@@ -35,7 +35,6 @@ export {
   catalogToConnectorItems,
   filterConnectorItems,
   mergeConnectorItems,
-  pluginConnectorSummary,
 } from "./components/plugin-connector"
 export type { PluginConnectorItem } from "./components/plugin-connector"
 export { selectionFromItem, triggerSummary, TRIGGER_ICON_LIMIT } from "./components/connector-panel-types"
@@ -47,6 +46,8 @@ export { SessionPluginSelector } from "./components/SessionPluginSelector"
 export type { SessionPluginSelectorProps } from "./components/SessionPluginSelector"
 export { SessionPluginIcon, sessionPluginLabel } from "./components/SessionPluginIcon"
 export type { SessionPluginIconProps, SessionPluginLabelProps } from "./components/SessionPluginIcon"
+export { PluginTriggerStack } from "./components/PluginTriggerStack"
+export type { PluginTriggerStackProps } from "./components/PluginTriggerStack"
 export { SessionPluginConfigDialog } from "./components/SessionPluginConfigDialog"
 export type { SessionPluginConfigDialogProps } from "./components/SessionPluginConfigDialog"
 export { SessionPluginConfigForm } from "./components/SessionPluginConfigForm"

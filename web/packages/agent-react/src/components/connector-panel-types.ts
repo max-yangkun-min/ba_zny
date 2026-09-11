@@ -26,31 +26,33 @@ export function selectionFromItem(item: PluginConnectorItem): PluginConnectorSel
   }
 }
 
-/** 触发器上最多直接显示几个插件图标，其余折成数量。 */
+/** 触发器上最多直接显示几个插件头像，其余折成数量。 */
 export const TRIGGER_ICON_LIMIT = 3
 
-/** 触发器要显示的内容：要么是若干图标加一个数量，要么是一个通用图标。 */
+/** 触发器上的头像堆叠内容：前三个 + 折起来的数量。 */
 export interface TriggerSummary {
-  icons: Array<Pick<PluginConnectorSelection, "name" | "icon" | "iconSource">>
-  /** 超出 TRIGGER_ICON_LIMIT 的数量；0 表示不显示角标。 */
+  /** 前 TRIGGER_ICON_LIMIT 个选中项，**不管有没有图标 token**。 */
+  visible: Array<Pick<PluginConnectorSelection, "name" | "displayName" | "icon" | "iconSource">>
+  /** 超出 TRIGGER_ICON_LIMIT 的数量；0 表示不显示 `+N`。 */
   overflow: number
   /** 已选/已启用的总数，用于无障碍标签与提示。 */
   total: number
 }
 
 /**
- * 把一份插件列表折成触发器上的显示内容。
+ * 把一份插件列表折成触发器上的头像堆叠。
  *
- * 图标 token 为空的项不占图标位——占位图标连成一排只会让人误以为自己选了三个
- * 不同的东西；它们仍计入数量。
+ * 前三项都占位，**不管有没有图标 token**：没有图标的用显示名首字起头的圆形占位，
+ * 「选了哪个」照样看得见。早先的实现把无图标的项从图标位里剔掉、还把它们算进
+ * `overflow`，于是选中一个没有图标的插件时触发器毫无变化——选择在入口上不可见。
  */
 export function triggerSummary(
-  items: Array<Pick<PluginConnectorSelection, "name" | "icon" | "iconSource">>,
+  items: Array<Pick<PluginConnectorSelection, "name" | "displayName" | "icon" | "iconSource">>,
 ): TriggerSummary {
-  const withIcon = items.filter((item) => Boolean(item.icon))
+  const visible = items.slice(0, TRIGGER_ICON_LIMIT)
   return {
-    icons: withIcon.slice(0, TRIGGER_ICON_LIMIT),
-    overflow: Math.max(0, items.length - Math.min(withIcon.length, TRIGGER_ICON_LIMIT)),
+    visible,
+    overflow: items.length - visible.length,
     total: items.length,
   }
 }

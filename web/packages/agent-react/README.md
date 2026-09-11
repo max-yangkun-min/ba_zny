@@ -387,7 +387,8 @@ blade-chat { --primary: 262 83% 58%; height: 640px; }
 ## 附录：连接器与插件选择
 
 - **连接器面板**：`ConnectorPanel`、`ConnectorPanelProps`、`PluginConnectorList`、`PluginConnectorListProps`、`ConfiguringPlugin`
-- **插件行与触发器**：`PluginConnectorItem`、`PluginConnectorSelection`、`selectionFromItem`、`triggerSummary`、`TriggerSummary`、`TRIGGER_ICON_LIMIT`、`mergeConnectorItems`、`catalogToConnectorItems`、`filterConnectorItems`、`pluginConnectorSummary`
+- **插件行与触发器**：`PluginConnectorItem`、`PluginConnectorSelection`、`selectionFromItem`、`triggerSummary`、`TriggerSummary`、`TRIGGER_ICON_LIMIT`、`mergeConnectorItems`、`catalogToConnectorItems`、`filterConnectorItems`
+- **触发器上的头像堆叠**：`PluginTriggerStack`、`PluginTriggerStackProps`（前三枚插件头像 + `+N`，宿主自己画触发器时用它，不要另写一份折叠）
 - **启用时序**：`useSessionPluginActivation`、`UseSessionPluginActivationResult`
 
 ## 附录：re-export 自 @blade-hq/agent-client
@@ -424,7 +425,7 @@ blade-chat { --primary: 262 83% 58%; height: 640px; }
 
 插件行的渲染交给 `<PluginConnectorList>`（`PluginConnectorListProps`），它只负责样式与排版：
 "该显示成什么"全部来自 `PluginConnectorItem`、`mergeConnectorItems`、`catalogToConnectorItems`、
-`filterConnectorItems` 与 `pluginConnectorSummary`，判定不各写一份。`sessionPluginLabel` 决定
+`filterConnectorItems`，判定不各写一份。`sessionPluginLabel` 决定
 一行读起来是什么名字。
 
 启用时序由 `useSessionPluginActivation` 收口（返回值类型 `UseSessionPluginActivationResult`）：

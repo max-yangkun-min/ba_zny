@@ -79,6 +79,27 @@ function scenarioEntranceStyle(index: number): CSSProperties {
   return { animationDelay: `calc(150ms + var(--motion-stagger) * ${index})` }
 }
 
+/**
+ * 用户自己收起来的内置场景，只存本机（localStorage）。
+ *
+ * 内置场景是代码里的常量，不该被用户改到服务端——那是所有人的默认值。用户想眼不见
+ * 为净的只是自己这一份列表，所以按「标签」记在本地，过滤渲染即可；下方给一条
+ * 「恢复默认场景」，否则收起来就再也找不回来。
+ */
+const HIDDEN_BUILTIN_KEY = "blade.home.hidden-builtin-scenarios"
+
+function readHiddenBuiltins(): string[] {
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_BUILTIN_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((label): label is string => typeof label === "string")
+  } catch {
+    // 读到坏数据就当没收起来过：这里没有值得打断用户的失败。
+    return []
+  }
+}
+
 const DEFAULT_PROMPT_TEMPLATE = '{user_input}'
 
 type CustomIconOption = {
@@ -380,7 +401,7 @@ function CustomScenarioModal({
         >
           <div className="mb-4 flex items-center justify-between gap-3">
             <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">
-              {isEditMode ? "编辑自定义场景" : "新增自定义场景"}
+              {isEditMode ? "编辑自定义常用语" : "新增自定义常用语"}
             </DialogTitle>
             <button
               type="button"
@@ -433,7 +454,7 @@ function CustomScenarioModal({
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="scenario-name" className="text-sm text-[hsl(var(--muted-foreground))]">
-                场景名称
+                常用语名称
               </label>
               <input
                 id="scenario-name"
@@ -464,7 +485,7 @@ function CustomScenarioModal({
           <div className="flex flex-col gap-1.5">
             <LabelWithTip
               htmlFor="skill-search"
-              label="场景Skills"
+              label="常用语Skills"
               tip="输入关键词搜索已安装技能，点击即可加入。下方以标签组展示已选技能。"
             />
             <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] p-2">
@@ -626,7 +647,7 @@ function CustomScenarioModal({
               disabled={submitting}
               className="rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-60"
             >
-              {submitting ? "提交中..." : isEditMode ? "保存修改" : "新增场景"}
+              {submitting ? "提交中..." : isEditMode ? "保存修改" : "新增常用语"}
             </button>
           </div>
         </form>
@@ -737,8 +758,8 @@ function CustomScenarioCard({
         type="button"
         onClick={() => onDelete(scenario.id, scenario.name)}
         disabled={deleting}
-        title="删除该场景"
-        className="absolute -right-1 -top-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--accent))] group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-40"
+        title="删除该常用语"
+        className="absolute -right-1 -top-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--accent))] focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
       >
         <Trash2 size={10} aria-hidden="true" />
       </button>
@@ -747,8 +768,8 @@ function CustomScenarioCard({
         type="button"
         onClick={() => onEdit(scenario)}
         disabled={deleting}
-        title="编辑该场景"
-        className="absolute -bottom-1 -right-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--accent))] group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-40"
+        title="编辑该常用语"
+        className="absolute -bottom-1 -right-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--accent))] focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
       >
         <SquarePen size={10} aria-hidden="true" />
       </button>
@@ -764,6 +785,18 @@ export function QuickScenarioCards({
   const queryClient = useQueryClient()
   const [showModal, setShowModal] = useState(false)
   const [editingScenario, setEditingScenario] = useState<QuickScenario | null>(null)
+  const [hiddenBuiltins, setHiddenBuiltins] = useState<string[]>(() => readHiddenBuiltins())
+
+  const rememberHiddenBuiltins = (next: string[]) => {
+    setHiddenBuiltins(next)
+    try {
+      window.localStorage.setItem(HIDDEN_BUILTIN_KEY, JSON.stringify(next))
+    } catch {
+      // 隐私模式下写不进去：本次仍然生效，只是下次打开又会回来。
+    }
+  }
+
+  const visibleBuiltins = BUILTIN_SCENARIOS.filter(({ label }) => !hiddenBuiltins.includes(label))
 
   const { data: customScenarios = [] } = useQuery({
     queryKey: ["quick-scenarios"],
@@ -805,33 +838,44 @@ export function QuickScenarioCards({
     <>
       <div className="flex w-full flex-col items-center gap-2">
         <div className="flex w-full flex-wrap items-center justify-center gap-2">
-          {BUILTIN_SCENARIOS.map(({ icon: Icon, label, prompt }, index) => (
-            <button
-              key={label}
-              type="button"
-              onClick={() => onSelectScenarioPrompt(prompt)}
-              style={scenarioEntranceStyle(index)}
-              className="home-scenario-in flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
-            >
-              <Icon size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-              <span className="text-[12px] font-medium text-[hsl(var(--secondary-foreground))]">
-                {label}
-              </span>
-            </button>
+          {visibleBuiltins.map(({ icon: Icon, label, prompt }, index) => (
+            // 悬停才出现的移除键，形态与自定义卡片的删除键一致（绝对定位浮在角上，
+            // 不占布局宽度——否则那一角在不悬停时也是空的，把标题挤窄）。
+            <div key={label} style={scenarioEntranceStyle(index)} className="home-scenario-in group relative inline-flex">
+              <button
+                type="button"
+                onClick={() => onSelectScenarioPrompt(prompt)}
+                className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
+              >
+                <Icon size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                <span className="text-[12px] font-medium text-[hsl(var(--secondary-foreground))]">
+                  {label}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => rememberHiddenBuiltins([...hiddenBuiltins, label])}
+                title="从我的列表里移除（只影响你自己，可恢复）"
+                aria-label={`移除内置场景 ${label}`}
+                className="absolute -right-1 -top-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--accent))] focus-visible:opacity-100 group-hover:opacity-100"
+              >
+                <X size={10} aria-hidden="true" />
+              </button>
+            </div>
           ))}
 
           {customScenarios.map((scenario, index) => (
             <CustomScenarioCard
               key={scenario.id}
               scenario={scenario}
-              entranceIndex={BUILTIN_SCENARIOS.length + index}
+              entranceIndex={visibleBuiltins.length + index}
               onSelect={onSelectCustomScenario}
               onEdit={(target) => {
                 setEditingScenario(target)
                 setShowModal(true)
               }}
               onDelete={(scenarioId, scenarioName) => {
-                const confirmed = window.confirm(`确认删除场景「${scenarioName}」吗？`)
+                const confirmed = window.confirm(`确认删除常用语「${scenarioName}」吗？`)
                 if (!confirmed) return
                 deleteMutation.mutate(scenarioId)
               }}
@@ -842,7 +886,7 @@ export function QuickScenarioCards({
           <button
             type="button"
             onClick={onSelectAppDev}
-            style={scenarioEntranceStyle(BUILTIN_SCENARIOS.length + customScenarios.length)}
+            style={scenarioEntranceStyle(visibleBuiltins.length + customScenarios.length)}
             className="home-scenario-in flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
           >
             <Code2 size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
@@ -855,25 +899,36 @@ export function QuickScenarioCards({
               setEditingScenario(null)
               setShowModal(true)
             }}
-            style={scenarioEntranceStyle(BUILTIN_SCENARIOS.length + customScenarios.length + 1)}
+            style={scenarioEntranceStyle(visibleBuiltins.length + customScenarios.length + 1)}
             className="home-scenario-in flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
           >
             <Plus size={16} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
             <span className="text-[12px] font-medium text-[hsl(var(--secondary-foreground))]">
-              自定义
+              自定义常用语
             </span>
           </button>
         </div>
-        <a
-          href="/solutions"
-          onClick={(event) => {
-            event.preventDefault()
-            window.location.assign("/solutions")
-          }}
-          className="rounded-full px-2 py-1 text-[12px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-        >
-          更多场景 →
-        </a>
+        <div className="flex items-center gap-1">
+          <a
+            href="/solutions"
+            onClick={(event) => {
+              event.preventDefault()
+              window.location.assign("/solutions")
+            }}
+            className="rounded-full px-2 py-1 text-[12px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          >
+            更多场景 →
+          </a>
+          {hiddenBuiltins.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => rememberHiddenBuiltins([])}
+              className="rounded-full px-2 py-1 text-[12px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            >
+              恢复默认场景（{hiddenBuiltins.length}）
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {showModal && (

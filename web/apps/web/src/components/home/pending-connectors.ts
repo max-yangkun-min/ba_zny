@@ -2,6 +2,7 @@ import { getClient } from "@/agent/api/client"
 import type { SessionPluginConfigState } from "@blade-hq/agent-client"
 import type { PluginConnectorSelection } from "@blade-hq/agent-react"
 import { create } from "zustand"
+import { createJSONStorage, persist } from "zustand/middleware"
 import { toast } from "sonner"
 
 /**
@@ -49,8 +50,41 @@ interface PendingConnectorsState {
 /** 弹窗的保存/取消要把等待解开，所以兑现函数放在闭包里。 */
 let settleConfig: ((configured: boolean) => void) | null = null
 
-export const usePendingConnectorsStore = create<PendingConnectorsState>((set, get) => ({
-  pendingPlugins: [],
+/**
+ * 待选项落 localStorage 的键（与仓库里其它持久化 store 同一命名风格）。
+ *
+ * 存的是「用户上次选了什么控件」，刷新或下次打开还在，不用重选一遍；发出去之后
+ * 会清空（见 use-create-session 里 setPendingPlugins([])），所以它不会变成粘住的默认值。
+ */
+const PENDING_STORAGE_KEY = "blade.pending-connectors"
+
+/** localStorage 里的东西可能被手改或是旧版本写的，读回来必须逐条过一遍形状。 */
+function sanitizeSelections(raw: unknown): PluginConnectorSelection[] {
+  if (!Array.isArray(raw)) return []
+  const out: PluginConnectorSelection[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue
+    const { name, displayName, icon, iconSource } = entry as Record<string, unknown>
+    if (typeof name !== "string" || !name.trim()) continue
+    out.push({
+      name,
+      displayName: typeof displayName === "string" ? displayName : null,
+      icon: typeof icon === "string" ? icon : null,
+      iconSource: iconSource === "session" ? "session" : "account",
+    })
+  }
+  return out
+}
+
+function sanitizeComputers(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+}
+
+export const usePendingConnectorsStore = create<PendingConnectorsState>()(
+  persist(
+    (set, get) => ({
+      pendingPlugins: [],
   pendingComputers: [],
   configuring: null,
 
@@ -112,7 +146,27 @@ export const usePendingConnectorsStore = create<PendingConnectorsState>((set, ge
       }),
     )
   },
-}))
+}),
+  {
+    name: PENDING_STORAGE_KEY,
+    storage: createJSONStorage(() => localStorage),
+    // 只存这两个草稿；configuring（正在等用户填配置的插件）是瞬时的，不落盘。
+    partialize: (state) => ({
+      pendingPlugins: state.pendingPlugins,
+      pendingComputers: state.pendingComputers,
+    }),
+    // 读回来的东西不可信（手改、旧版本写的），一律过一遍形状再进 store。
+    merge: (persisted, current) => {
+      const saved = persisted as Partial<PendingConnectorsState> | undefined
+      return {
+        ...current,
+        pendingPlugins: sanitizeSelections(saved?.pendingPlugins),
+        pendingComputers: sanitizeComputers(saved?.pendingComputers),
+      }
+    },
+  },
+),
+)
 
 /** 弹窗宿主用：当前是否要弹配置，以及用户填完/关掉之后怎么落地。 */
 export function useConfiguringPlugin(): ConfiguringPlugin | null {

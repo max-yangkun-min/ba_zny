@@ -103,12 +103,13 @@ export function isCountedPage(pathname: string): boolean {
   return matchesAny(COUNTED_PAGES, pathname)
 }
 
-/** 统计条只在 Chat 的三个入口展示：全站计数、Chat 展示。 */
-const SITE_VISITS_PAGES: readonly string[] = [
-  "/chat",
-  "/chat/:sessionId",
-  "/chat/groups/:groupId",
-]
+/**
+ * 统计条只在「新建会话」页展示（`/chat`，也就是首页那个还没进对话的输入框）。
+ *
+ * 会话页与分组页不展示：那两处是用户在干活的地方，全站计数对他没用，只是噪声。
+ * 移动端同理——`MobileHomePage` 就是这一页的窄屏形态。
+ */
+const SITE_VISITS_PAGES: readonly string[] = ["/chat"]
 
 export function showsSiteVisits(pathname: string): boolean {
   return matchesAny(SITE_VISITS_PAGES, pathname)

@@ -67,13 +67,13 @@ describe("SessionQueuePanel", () => {
     expect(container.innerHTML).toBe("")
   })
 
-  it("按快照顺序展示条目与数量", () => {
+  it("按快照顺序展示条目", () => {
     const first = makeItem({ content: "第一条" })
     const second = makeItem({ content: "第二条" })
     const third = makeItem({ content: "第三条" })
     renderPanel({ snapshot: makeSnapshot([first, second, third]) })
 
-    expect(screen.getByText("待执行 · 3")).toBeTruthy()
+    // 常驻的「待执行 · N」标题行去掉了：条数与顺序看列表本身。
     const rows = screen.getAllByRole("listitem")
     expect(rows).toHaveLength(3)
     expect(rows.map((row) => row.textContent)).toEqual([
@@ -83,19 +83,65 @@ describe("SessionQueuePanel", () => {
     ])
   })
 
-  it("上移/下移把条目和方向交给调用方，边界方向禁用", () => {
+  it("拖动整行调整顺序：落到哪一条上就排到它的位置", () => {
     const first = makeItem({ content: "第一条" })
     const second = makeItem({ content: "第二条" })
     const props = renderPanel({ snapshot: makeSnapshot([first, second]) })
 
-    fireEvent.click(screen.getByRole("button", { name: "上移第 2 条" }))
-    expect(props.onMove).toHaveBeenCalledWith(second, -1)
+    const rows = screen.getAllByRole("listitem")
+    fireEvent.dragStart(rows[1])
+    fireEvent.dragOver(rows[0])
+    fireEvent.drop(rows[0])
 
-    fireEvent.click(screen.getByRole("button", { name: "下移第 1 条" }))
-    expect(props.onMove).toHaveBeenCalledWith(first, 1)
+    // 第二条拖到第一条的位置：提交完整 pending 顺序，第一条顺延。
+    expect(props.onReorder).toHaveBeenCalledWith([second.id, first.id])
+  })
 
-    expect((screen.getByRole<HTMLButtonElement>("button", { name: "上移第 1 条" })).disabled).toBe(true)
-    expect((screen.getByRole<HTMLButtonElement>("button", { name: "下移第 2 条" })).disabled).toBe(true)
+  it("拖到某一条的下半就插到它后面（跟插入线说的是同一件事）", () => {
+    const first = makeItem({ content: "第一条" })
+    const second = makeItem({ content: "第二条" })
+    const props = renderPanel({ snapshot: makeSnapshot([first, second]) })
+
+    const rows = screen.getAllByRole("listitem")
+    fireEvent.dragStart(rows[0])
+    // jsdom 里 getBoundingClientRect 全是 0：clientY 落在中位线（0）之下即「下半」。
+    // 用 MouseEvent 派发 dragover：jsdom 没有 DragEvent，构造器拿不到 clientY。
+    fireEvent(rows[1], new MouseEvent("dragover", { clientY: 1, bubbles: true, cancelable: true }))
+    fireEvent.drop(rows[1])
+
+    expect(props.onReorder).toHaveBeenCalledWith([second.id, first.id])
+  })
+
+  it("顺序调整交给调用方：键盘 Alt+上/下 提交，两端不发请求", () => {
+    const first = makeItem({ content: "第一条" })
+    const second = makeItem({ content: "第二条" })
+    const onMove = vi.fn()
+    renderPanel({ snapshot: makeSnapshot([first, second]), onMove })
+
+    fireEvent.keyDown(screen.getByRole("button", { name: /调整第 2 条的顺序/ }), {
+      key: "ArrowUp",
+      altKey: true,
+    })
+    expect(onMove).toHaveBeenCalledWith(second, -1)
+
+    fireEvent.keyDown(screen.getByRole("button", { name: /调整第 1 条的顺序/ }), {
+      key: "ArrowDown",
+      altKey: true,
+    })
+    expect(onMove).toHaveBeenCalledWith(first, 1)
+
+    // 两端没有可换的位置：不按上下箭头，也照样不提交请求。
+    onMove.mockClear()
+    fireEvent.keyDown(screen.getByRole("button", { name: /调整第 1 条的顺序/ }), {
+      key: "ArrowUp",
+      altKey: true,
+    })
+    fireEvent.keyDown(screen.getByRole("button", { name: /调整第 2 条的顺序/ }), {
+      key: "ArrowDown",
+      altKey: true,
+    })
+    fireEvent.keyDown(screen.getByRole("button", { name: /调整第 1 条的顺序/ }), { key: "ArrowUp" })
+    expect(onMove).not.toHaveBeenCalled()
   })
 
   it("删除把条目交给调用方", () => {
@@ -127,27 +173,32 @@ describe("SessionQueuePanel", () => {
     })
 
     const row = screen.getByRole("listitem")
-    for (const label of ["上移第 1 条", "下移第 1 条", "编辑第 1 条", "删除第 1 条", "立即补充第 1 条"]) {
+    for (const label of [
+      /调整第 1 条的顺序/,
+      "编辑第 1 条",
+      "删除第 1 条",
+      "立刻发送第 1 条",
+    ]) {
       expect((within(row).getByRole<HTMLButtonElement>("button", { name: label })).disabled).toBe(true)
     }
     expect(screen.getByText("等待接收")).toBeTruthy()
   })
 
-  it("没有运行任务时「立即补充」禁用", () => {
+  it("没有运行任务时「立刻发送」禁用", () => {
     const item = makeItem({ content: "补充这条" })
     const props = renderPanel({ snapshot: makeSnapshot([item]), canDeliver: false })
 
-    const button = screen.getByRole<HTMLButtonElement>("button", { name: "立即补充第 1 条" })
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "立刻发送第 1 条" })
     expect(button.disabled).toBe(true)
     fireEvent.click(button)
     expect(props.onDeliver).not.toHaveBeenCalled()
   })
 
-  it("有运行任务时「立即补充」把条目交给调用方", () => {
+  it("有运行任务时「立刻发送」把条目交给调用方", () => {
     const item = makeItem({ content: "补充这条" })
     const props = renderPanel({ snapshot: makeSnapshot([item]), canDeliver: true })
 
-    fireEvent.click(screen.getByRole("button", { name: "立即补充第 1 条" }))
+    fireEvent.click(screen.getByRole("button", { name: "立刻发送第 1 条" }))
     expect(props.onDeliver).toHaveBeenCalledWith(item)
   })
 

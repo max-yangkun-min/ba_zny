@@ -108,10 +108,11 @@ describe("SessionPluginIcon", () => {
     )
 
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
-    const placeholder = container.querySelector('[data-plugin-icon="placeholder"]')
+    const placeholder = container.querySelector<HTMLElement>('[data-plugin-icon="placeholder"]')
     expect(placeholder).toBeTruthy()
-    expect(placeholder?.className).toContain("h-5")
-    expect(placeholder?.className).toContain("w-5")
+    // 尺寸是内联的（默认 20×20）：失败路径照样要保持这个固定尺寸，不能塌成 0。
+    expect(placeholder?.style.width).toBe("20px")
+    expect(placeholder?.style.height).toBe("20px")
     expect(placeholder?.className).toContain("extra")
     expect(container.querySelector("img")).toBeNull()
   })

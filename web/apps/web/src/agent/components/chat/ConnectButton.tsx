@@ -4,7 +4,8 @@ import { useState } from "react"
 import * as sessionsApi from "../../api/sessions"
 import {
   ConnectorPanel,
-  SessionPluginIcon,
+  PluginTriggerStack,
+  selectionFromItem,
   triggerSummary,
   type PluginConnectorItem,
   type PluginConnectorSelection,
@@ -81,7 +82,6 @@ export function ConnectButton({
   open,
   onOpenChange,
   onConnectComputer: onConnectComputerProp,
-  onOpenAppMarket: onOpenAppMarketProp,
   pendingPlugins,
   onPendingPluginsChange,
   pendingPluginsDisabledReason,
@@ -94,8 +94,6 @@ export function ConnectButton({
   onOpenChange?: (open: boolean) => void
   /** 打开设置里的「设备与连接」；不传时从宿主上下文读，仍没有就不渲染该入口。 */
   onConnectComputer?: () => void
-  /** 宿主导航：添加/管理连接器都去应用市场。SDK 不硬编码这条路径。 */
-  onOpenAppMarket?: () => void
   /** 首页待选插件：只记下本次输入的待选，不激活任何东西。 */
   pendingPlugins?: PluginConnectorSelection[]
   onPendingPluginsChange?: (next: PluginConnectorSelection[]) => void
@@ -117,7 +115,6 @@ export function ConnectButton({
     onOpenChange?.(next)
   }
   const onConnectComputer = onConnectComputerProp ?? hostActions.onConnectComputer
-  const onOpenAppMarket = onOpenAppMarketProp ?? hostActions.onOpenAppMarket
   // 触发器要显示「选了哪几个、几个」。会话内的启用状态只有面板知道，所以这里收下
   // 面板的汇报；面板收起后（它在关闭动画结束时卸载）这份结果继续留着。
   const [selectedItems, setSelectedItems] = useState<PluginConnectorItem[]>([])
@@ -165,12 +162,16 @@ export function ConnectButton({
       : connectors
     if (visible.length === 0) return null
     return (
-      <div className="flex items-center gap-1 px-3 py-1">
-        <div className="flex shrink-0 items-center gap-1.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+      // 标题一行、入口一行，不并排：并排时上面那行是 `shrink-0`+`justify-end`，
+      // 三个入口（「连接 / 管理」81px、「敬请期待」72px）在 294px 内容宽里放不下，
+      // 溢出方向朝左，直接压在标题上——不报错，只是图标盖住「办公应用」的字。
+      // 入口行允许换行，窄面板（手机）下也只是多一行，不会再互相压。
+      <div className="px-3 py-1">
+        <div className="flex items-center gap-1.5 text-[10px] text-[hsl(var(--muted-foreground))]">
           <Icon size={14} aria-hidden="true" />
           <span>{title}</span>
         </div>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
+        <div className="mt-0.5 flex flex-wrap items-center gap-1">
           {visible.map((connector) => {
             const available = Boolean(connector.provider)
             const busy = connector.provider === openingProvider
@@ -220,15 +221,18 @@ export function ConnectButton({
 
   // 首页的待选是宿主持有的草稿，不必等面板汇报：第一眼（还没打开过面板）就要能看到
   // 自己选了什么。会话内的启用状态只有面板知道，用它的汇报。
-  const triggerItems: Array<Pick<PluginConnectorSelection, "name" | "icon" | "iconSource">> =
-    sessionId === null
-      ? pendingPlugins ?? []
-      : selectedItems.map((item) => ({
-          name: item.name,
-          icon: item.icon,
-          iconSource: item.iconSource,
-        }))
+  const triggerItems: PluginConnectorSelection[] =
+    sessionId === null ? pendingPlugins ?? [] : selectedItems.map(selectionFromItem)
   const summary = triggerSummary(triggerItems)
+  // 输入框工具条上这三个入口（「+」「连接器」「已安装 N 个技能」）是同一套观感：
+  // h-9、rounded-full、1px `--border` 描边、无底色（露出输入卡的白底）——基准是
+  // 左边的「+」。连接器只在选中后变宽（头像摆得下），高与描边始终一致。
+  const triggerCls =
+    summary.total === 0
+      ? "w-9 p-0 text-[hsl(var(--muted-foreground))]"
+      : summary.total === 1
+        ? "w-9 p-0"
+        : "px-1"
   const selectedLabels = (sessionId === null
     ? (pendingPlugins ?? []).map((item) => item.displayName?.trim() || item.name)
     : selectedItems.map((item) => item.display_name?.trim() || item.name))
@@ -240,30 +244,15 @@ export function ConnectButton({
           type="button"
           aria-label={summary.total > 0 ? `连接器：已选 ${summary.total} 个插件` : "连接器"}
           title={selectedLabels.length > 0 ? `连接器：${selectedLabels.join("、")}` : "连接器"}
-          className={`flex h-9 shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-full border px-2 text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] ${
-            summary.total > 0
-              ? "border-[hsl(var(--ring))] text-[hsl(var(--foreground))]"
-              : "border-[hsl(var(--border))]"
-          }`}
+          className={`flex h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[hsl(var(--border))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] ${triggerCls}`}
         >
-          {/* 没有选择时就是一个通用连接器图标；有选择时最多摆 3 个，其余折成数量，
-              这样用户在输入框上就能看出自己选过东西，不用每次开面板确认。 */}
-          {summary.icons.length === 0 ? (
+          {/* 未选中是一个通用连接器图标；选中后交给共享的头像堆叠（前三枚 +
+              `+N`），没有图标的插件用显示名首字占一枚圆——入口上就能看出选过什么，
+              不用每次开面板确认。 */}
+          {summary.total === 0 ? (
             <Plug size={14} aria-hidden="true" />
           ) : (
-            <>
-              {summary.icons.map((item) => (
-                <SessionPluginIcon
-                  key={item.name}
-                  client={getClient()}
-                  sessionId={item.iconSource === "account" ? null : sessionId}
-                  plugin={item}
-                />
-              ))}
-              {summary.overflow > 0 ? (
-                <span className="text-[10px] font-medium">+{summary.overflow}</span>
-              ) : null}
-            </>
+            <PluginTriggerStack client={getClient()} sessionId={sessionId} summary={summary} />
           )}
         </button>
       </PopoverPrimitive.Trigger>
@@ -307,32 +296,6 @@ export function ConnectButton({
                   {connectionError ? (
                     <div className="px-3 pb-1 text-[10px] text-[hsl(var(--destructive))]">{connectionError}</div>
                   ) : null}
-                </div>
-              )}
-              renderFooterActions={isBrowserExtension || !onOpenAppMarket ? undefined : () => (
-                <div className="py-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false)
-                      onOpenAppMarket()
-                    }}
-                    className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[11px] transition-colors hover:bg-[hsl(var(--accent))]"
-                  >
-                    添加连接器
-                    <span aria-hidden="true">→</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false)
-                      onOpenAppMarket()
-                    }}
-                    className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[11px] transition-colors hover:bg-[hsl(var(--accent))]"
-                  >
-                    管理连接器
-                    <span aria-hidden="true">→</span>
-                  </button>
                 </div>
               )}
             />

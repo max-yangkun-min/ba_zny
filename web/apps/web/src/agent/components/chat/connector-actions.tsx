@@ -12,8 +12,6 @@ import { createContext, useContext, type ReactNode } from "react"
 export interface ConnectorActions {
   /** 打开设置里的「设备与连接」。 */
   onConnectComputer?: () => void
-  /** 添加 / 管理连接器：都去宿主自己的插件市场页。 */
-  onOpenAppMarket?: () => void
 }
 
 const ConnectorActionsContext = createContext<ConnectorActions>({})

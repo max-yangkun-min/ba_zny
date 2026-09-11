@@ -297,6 +297,77 @@ describe("队列命令", () => {
     expect(emitWithAck).toHaveBeenCalledTimes(2)
   })
 
+  it("重排撞上版本冲突：用冲突响应里的最新快照重排一次，不甩「刷新后重试」", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    let attempt = 0
+    const runtime = makeRuntime({
+      emitWithAck: vi.fn(async (event: string, data: unknown) => {
+        expect(event).toBe("chat:queue:reorder")
+        sent.push(data as Record<string, unknown>)
+        attempt += 1
+        if (attempt === 1) {
+          // 服务端冲突时会带回最新快照（revision 已经前进），客户端据此重排。
+          return {
+            status: "conflict",
+            message: "队列内容已变化，请刷新后重试",
+            ...queueSnapshot(7, [queueItem("a"), queueItem("b"), queueItem("c")]),
+          }
+        }
+        return okAck(queueSnapshot(8, [queueItem("c"), queueItem("a"), queueItem("b")]))
+      }),
+    })
+    const session = new AgentSession("s1", runtime, "connected")
+
+    const result = await session.reorderQueuedMessages(6, ["c", "a", "b"])
+
+    expect(result.ok).toBe(true)
+    expect(sent).toHaveLength(2)
+    expect(sent[0]).toMatchObject({ session_id: "s1", expected_revision: 6, ordered_ids: ["c", "a", "b"] })
+    expect(sent[1]).toMatchObject({ expected_revision: 7, ordered_ids: ["c", "a", "b"] })
+    expect(session.getState().queue.revision).toBe(8)
+  })
+
+  it("重排时已被领走的条目自动剔除，剩下的保持用户拖出来的次序", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    let attempt = 0
+    const runtime = makeRuntime({
+      emitWithAck: vi.fn(async (_event: string, data: unknown) => {
+        sent.push(data as Record<string, unknown>)
+        attempt += 1
+        if (attempt === 1) {
+          // b 已经被运行领走：最新的 pending 只剩 a 与 c。
+          return {
+            status: "conflict",
+            message: "队列内容已变化，请刷新后重试",
+            ...queueSnapshot(9, [queueItem("a"), queueItem("c")]),
+          }
+        }
+        return okAck(queueSnapshot(10, [queueItem("c"), queueItem("a")]))
+      }),
+    })
+    const session = new AgentSession("s1", runtime, "connected")
+
+    const result = await session.reorderQueuedMessages(8, ["c", "b", "a"])
+
+    expect(result.ok).toBe(true)
+    expect(sent[1]).toMatchObject({ expected_revision: 9, ordered_ids: ["c", "a"] })
+  })
+
+  it("队列已被清空时拖动不算失败：返回最新快照让界面同步", async () => {
+    const emitWithAck = vi.fn(async () => ({
+      status: "conflict",
+      message: "队列内容已变化，请刷新后重试",
+      ...queueSnapshot(11, []),
+    }))
+    const session = new AgentSession("s1", makeRuntime({ emitWithAck }), "connected")
+
+    const result = await session.reorderQueuedMessages(10, ["a"])
+
+    expect(result).toMatchObject({ ok: true, conflict: false, message: null })
+    // 没有可排的东西就不发第二次请求。
+    expect(emitWithAck).toHaveBeenCalledTimes(1)
+  })
+
   it("入队不伪造本地乐观用户消息：等待消息只从队列快照投影", async () => {
     const socket = new QueueSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")

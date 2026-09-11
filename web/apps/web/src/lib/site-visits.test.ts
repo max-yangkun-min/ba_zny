@@ -99,13 +99,17 @@ describe("计入访问的落地页清单", () => {
     }
   })
 
-  it("统计条只在 Chat 的三个入口展示", async () => {
+  it("统计条只在新建会话页展示", async () => {
     const { showsSiteVisits } = await loadModule()
 
-    for (const path of ["/chat", "/chat/s1", "/chat/groups/86"]) {
-      expect(showsSiteVisits(path), path).toBe(true)
-    }
-    for (const path of ["/skills", "/sol/app-dev/sess/s1", "/p/86/chat/s1"]) {
+    expect(showsSiteVisits("/chat")).toBe(true)
+    for (const path of [
+      "/chat/s1",
+      "/chat/groups/86",
+      "/skills",
+      "/sol/app-dev/sess/s1",
+      "/p/86/chat/s1",
+    ]) {
       expect(showsSiteVisits(path), path).toBe(false)
     }
   })

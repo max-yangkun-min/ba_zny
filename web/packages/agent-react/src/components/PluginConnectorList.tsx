@@ -3,7 +3,6 @@ import { Loader2 } from "lucide-react"
 import { SessionPluginConfigDialog } from "./SessionPluginConfigDialog"
 import { SessionPluginIcon, sessionPluginLabel } from "./SessionPluginIcon"
 import type { PluginConnectorItem } from "./plugin-connector"
-import { pluginConnectorSummary } from "./plugin-connector"
 
 export interface ConfiguringPlugin {
   name: string
@@ -129,14 +128,13 @@ export function PluginConnectorList({
       ) : null}
       {items.map((item) => {
         const label = sessionPluginLabel(item)
-        const summary = pluginConnectorSummary(item.config)
         // 已经启用的行永远可以关掉：包被卸载/不在安装列表里时也得让用户收回授权，
         // 否则他只能带着一个已经不可用的启用态，还看不到任何解释。
         const actionable = (!disabledReason && item.installed !== false) || item.active
         const pending = Boolean(inFlight[item.name])
         const checked = item.active
         return (
-          <div key={item.name} className="px-3 py-1">
+          <div key={item.name} className="group px-3 py-1">
             <div className="flex items-center gap-2">
               <SessionPluginIcon
                 client={client}
@@ -147,6 +145,34 @@ export function PluginConnectorList({
               <span className="min-w-0 flex-1 truncate text-[11px]" title={label}>
                 {label}
               </span>
+              {/* 配置入口就在这一行里，不另起一行写状态：
+                  已配置的用 hover 才出现的「更新配置」（静态态不摆一个天天点不动的
+                  链接，占位常隐所以行内不跳）；没填完/声明有问题的用常显的
+                  「填写配置」——那是用户此刻必须做的事，不能藏在 hover 里。
+                  配置存在用户 Home、按 user_id + 插件寻址（不按会话复制），填过一次
+                  每个会话都带着它，所以入口要一直找得到。 */}
+              {!draft && item.config === "configured" ? (
+                <button
+                  type="button"
+                  title="更新该插件的配置"
+                  disabled={busy || !sessionId}
+                  onClick={() => onEditConfig(item)}
+                  className="shrink-0 text-[10px] text-[hsl(var(--muted-foreground))] underline opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  更新配置
+                </button>
+              ) : null}
+              {!draft && (item.config === "required" || item.config === "error") ? (
+                <button
+                  type="button"
+                  title="该插件需要填写配置"
+                  disabled={busy || !sessionId}
+                  onClick={() => onEditConfig(item)}
+                  className="shrink-0 text-[10px] text-[hsl(var(--muted-foreground))] underline disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  填写配置
+                </button>
+              ) : null}
               <PluginSwitch
                 label={label}
                 checked={checked}
@@ -157,21 +183,6 @@ export function PluginConnectorList({
                 onToggle={(next) => onToggle(item, next)}
               />
             </div>
-            {!draft && summary && item.config !== "not_required" ? (
-              <div className="mt-0.5 flex items-center gap-2 pl-7 text-[10px] text-[hsl(var(--muted-foreground))]">
-                <span>{summary}</span>
-                {item.config === "configured" ? (
-                  <button
-                    type="button"
-                    disabled={busy || !sessionId}
-                    onClick={() => onEditConfig(item)}
-                    className="underline disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    配置
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
             {/* 待选行没有服务端状态可言：说它「暂不可用」是凭空吓人。这一行只在
                 会话内、且真的有一个已提交但没跑起来的插件时才出现。 */}
             {!draft && item.active && item.status !== "valid" && item.status !== "required" ? (

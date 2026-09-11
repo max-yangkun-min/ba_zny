@@ -1045,7 +1045,7 @@ export function HomeInput({
                 type="button"
                 onClick={() => navigate("/skills")}
                 title="查看已安装的技能"
-                className="home-input-status-chip hidden shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))]/60 px-2.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] sm:inline-flex"
+                className="hidden h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[hsl(var(--border))] px-3 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] sm:inline-flex"
               >
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
                 已安装 {skillStats.installed_skill_count} 个技能

@@ -10,6 +10,13 @@ export interface SessionPluginIconProps {
    */
   sessionId: string | null
   plugin: Pick<SessionPlugin, "name" | "icon">
+  /** 边长，默认 20。 */
+  size?: number
+  /**
+   * 外框形状：`rounded`（默认，面板列表里的小方角）或 `circle`（触发器上的头像堆叠）。
+   * 默认值不动，避免改到列表与第三方接入方的观感。
+   */
+  shape?: "rounded" | "circle"
   className?: string
 }
 
@@ -57,7 +64,7 @@ function iconBlob(client: BladeClient, sessionId: string | null, name: string, t
 }
 
 /** Package-local plugin icon, with a stable generic placeholder. */
-export function SessionPluginIcon({ client, sessionId, plugin, className }: SessionPluginIconProps) {
+export function SessionPluginIcon({ client, sessionId, plugin, size = 20, shape = "rounded", className }: SessionPluginIconProps) {
   const [url, setUrl] = useState<string | null>(null)
   const token = plugin.icon
 
@@ -77,16 +84,17 @@ export function SessionPluginIcon({ client, sessionId, plugin, className }: Sess
     }
   }, [client, sessionId, plugin.name, token])
 
-  const frame = `flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded ${className ?? ""}`
+  const frame = `flex shrink-0 items-center justify-center overflow-hidden ${shape === "circle" ? "rounded-full" : "rounded"} ${className ?? ""}`
+  const frameStyle = { width: size, height: size }
   if (!url) {
     return (
-      <span className={`${frame} bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]`} data-plugin-icon="placeholder">
-        <Puzzle aria-hidden className="h-3.5 w-3.5" />
+      <span className={`${frame} bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]`} style={frameStyle} data-plugin-icon="placeholder">
+        <Puzzle aria-hidden size={Math.round(size * 0.7)} />
       </span>
     )
   }
   return (
-    <span className={frame} data-plugin-icon="image">
+    <span className={frame} style={frameStyle} data-plugin-icon="image">
       {/* Decorative: the plugin name next to it carries the meaning. */}
       <img src={url} alt="" aria-hidden className="h-full w-full object-cover" onError={() => setUrl(null)} />
     </span>

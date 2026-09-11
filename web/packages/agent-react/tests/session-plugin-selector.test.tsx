@@ -348,12 +348,11 @@ describe("SessionPluginSelector", () => {
     })
 
     await openSelector(client)
-    fireEvent.click(await screen.findByRole("button", { name: "配置" }))
+    fireEvent.click(await screen.findByRole("button", { name: "更新配置" }))
     fireEvent.change(await screen.findByLabelText("访问令牌"), { target: { value: "t-2" } })
     fireEvent.click(screen.getByRole("button", { name: "保存" }))
 
     await waitFor(() => expect(updateSessionPluginConfig).toHaveBeenCalledTimes(1))
     expect(setSessionPluginActivation).not.toHaveBeenCalled()
-    expect(await screen.findByText("配置已保存")).toBeTruthy()
   })
 })

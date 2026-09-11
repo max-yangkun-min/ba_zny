@@ -367,7 +367,7 @@ export function ChatView({
           <SessionQueuePanel
             key={sessionId}
             snapshot={queue}
-            // 只有正在运行的任务能接收「立即补充」；服务端在没有可接收任务时返回冲突。
+            // 只有正在运行的任务能接收「立刻发送」；服务端在没有可接收任务时返回冲突。
             canDeliver={isStreaming}
             pendingItemId={pendingQueueItemId}
             notice={queueNotice}

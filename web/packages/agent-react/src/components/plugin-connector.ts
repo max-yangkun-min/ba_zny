@@ -85,13 +85,6 @@ export function mergeConnectorItems(
  * `unchecked` 刻意没有文案：列表没有读过用户的 Home，说任何话都是噪音，
  * 入口是开关本身。
  */
-export function pluginConnectorSummary(state: string | undefined): string | null {
-  if (state === "configured") return "配置已保存"
-  if (state === "required") return "还需要填写配置"
-  if (state === "error") return "配置声明有问题"
-  return null
-}
-
 /** 按名称和显示名做本地过滤；空查询返回全部。 */
 export function filterConnectorItems(
   items: PluginConnectorItem[],

@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 320 个公开声明。
+共 321 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -1613,18 +1613,27 @@ iconSource: "account" | "session"
 name: string
 ```
 
-## `pluginConnectorSummary` (function)
-
-```ts
-pluginConnectorSummary: (state: string | undefined) => string | null
-```
-
 ## `PluginsResource` (class)
 
 ```ts
 catalog: (init?: RequestInit) => Promise<{ plugins: PluginCatalogEntry[]; }>
 fetchIcon: (name: string) => Promise<Blob>
 iconUrl: (name: string) => string
+```
+
+## `PluginTriggerStack` (function)
+
+```ts
+PluginTriggerStack: ({ client, sessionId, summary, className }: PluginTriggerStackProps) => JSX.Element | null
+```
+
+## `PluginTriggerStackProps` (interface)
+
+```ts
+className: string | undefined
+client: BladeClient
+sessionId: string | null
+summary: TriggerSummary
 ```
 
 ## `PollingBackoff` (class)
@@ -2266,7 +2275,7 @@ set: SessionPluginConfigSet[] | undefined
 ## `SessionPluginIcon` (function)
 
 ```ts
-SessionPluginIcon: ({ client, sessionId, plugin, className }: SessionPluginIconProps) => JSX.Element
+SessionPluginIcon: ({ client, sessionId, plugin, size, shape, className }: SessionPluginIconProps) => JSX.Element
 ```
 
 ## `SessionPluginIconProps` (interface)
@@ -2276,6 +2285,8 @@ className: string | undefined
 client: BladeClient
 plugin: Pick<SessionPlugin, "name" | "icon">
 sessionId: string | null
+shape: "rounded" | "circle" | undefined
+size: number | undefined
 ```
 
 ## `sessionPluginLabel` (function)
@@ -2729,15 +2740,15 @@ TRIGGER_ICON_LIMIT: 3
 ## `triggerSummary` (function)
 
 ```ts
-triggerSummary: (items: Array<Pick<PluginConnectorSelection, "name" | "icon" | "iconSource">>) => TriggerSummary
+triggerSummary: (items: Array<Pick<PluginConnectorSelection, "name" | "displayName" | "icon" | "iconSource">>) => TriggerSummary
 ```
 
 ## `TriggerSummary` (interface)
 
 ```ts
-icons: Pick<PluginConnectorSelection, "name" | "iconSource" | "icon">[]
 overflow: number
 total: number
+visible: Pick<PluginConnectorSelection, "name" | "iconSource" | "icon" | "displayName">[]
 ```
 
 ## `TurnProjection` (interface)

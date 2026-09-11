@@ -140,9 +140,26 @@ export function useSessionPluginActivation({
     setListError(false)
     try {
       const result = await client.sessions.listSessionPlugins(sessionId, { signal: controller.signal })
+      // 列表里的 config 通常只会是 `unchecked`——服务器不为了列表去读每个用户的配置文件。
+      // 但行上要显示「配置已保存 / 还需要填写配置」和「更新」入口，靠 unchecked 判断不了，
+      // 所以这里按插件各读一次真实状态。列表已经给出结论的（哪怕结论是 not_required）不覆盖；
+      // 读不到就保持原样，不编造。
+      const withConfig = await Promise.all(
+        result.plugins.map(async (item) => {
+          if (item.config !== undefined && item.config !== "unchecked") return item
+          try {
+            const { config } = await client.sessions.getSessionPluginConfig(sessionId, item.name, {
+              signal: controller.signal,
+            })
+            return { ...item, config: config.state }
+          } catch {
+            return item
+          }
+        }),
+      )
       if (alive.current && current === generation.current) {
-        serverActive.current = new Set(result.plugins.filter((item) => item.active).map((item) => item.name))
-        setPlugins(result.plugins.map((item) => {
+        serverActive.current = new Set(withConfig.filter((item) => item.active).map((item) => item.name))
+        setPlugins(withConfig.map((item) => {
           const desired = desiredActivations.current.get(item.name)
           return desired === undefined ? item : { ...item, active: desired }
         }))

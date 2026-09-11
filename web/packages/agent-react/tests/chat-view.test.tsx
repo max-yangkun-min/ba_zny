@@ -697,7 +697,7 @@ describe("ChatView 页面协作（React）", () => {
       })
     })
 
-    await waitFor(() => expect(screen.getByText("待执行 · 2")).toBeTruthy())
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(2))
 
     // 运行中回车走同一条发送路径：直接执行还是入队由服务端按会话状态决定。
     const textarea = screen.getByLabelText("聊天输入")
@@ -710,8 +710,11 @@ describe("ChatView 页面协作（React）", () => {
       }),
     )
 
-    // 上移按面板顺序算出完整的 pending id 顺序提交
-    fireEvent.click(screen.getByRole("button", { name: "上移第 2 条" }))
+    // 键盘调整顺序：按面板顺序算出完整的 pending id 顺序提交
+    fireEvent.keyDown(screen.getByRole("button", { name: /调整第 2 条的顺序/ }), {
+      key: "ArrowUp",
+      altKey: true,
+    })
     await waitFor(() =>
       expect(reorderQueuedMessages).toHaveBeenCalledWith(1, ["q2", "q1"]),
     )

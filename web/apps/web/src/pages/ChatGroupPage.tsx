@@ -22,7 +22,6 @@ import { HomeSessionItem } from "../components/home/HomeSessionItem";
 import { useCreateSession } from "../components/home/use-create-session";
 import { PendingConnectorConfigHost } from "../components/home/PendingConnectorConfigHost";
 import { UnifiedShell } from "../components/layout/UnifiedShell";
-import { SiteVisitsBadge } from "../components/layout/SiteVisitsBadge";
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference";
 import type { QuickScenario } from "@/agent";
 
@@ -357,8 +356,6 @@ export function ChatGroupPage() {
             </div>
           </section>
         </main>
-        {/* 顶部右侧：贴在面板顶部的留白里，不随内容滚动，也不挤占分组名 */}
-        <SiteVisitsBadge className="absolute top-3 right-4" />
       </div>
     </UnifiedShell>
   );

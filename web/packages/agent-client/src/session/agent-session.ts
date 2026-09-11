@@ -18,6 +18,7 @@ import type {
 } from "../resources/sessions"
 import { prependOlder, replaceWindow } from "./history-page"
 import {
+  canEditQueuedMessage,
   isSessionQueueSnapshot,
   parseQueueAck,
   type QueueOperationResult,
@@ -517,16 +518,45 @@ export class AgentSession {
   /**
    * 重排等待消息。`orderedIds` 必须是当前 pending 条目 id 的**完整集合**（顺序任意），
    * 服务端按 `expectedRevision` 校验后整体替换顺序。
+   *
+   * 拖动排序就该像本地操作一样落地：版本冲突（运行中的任务刚领走一条 / 另一个端也在
+   * 动队列）不甩给用户「刷新后重试」，而是拿冲突响应里那份**最新快照**重算一次再提交
+   * ——掉队的条目（已经被领取执行的）从顺序里剔除，剩下的保持用户拖出来的相对次序。
+   * 最多补两次；仍旧冲突才把结果交回调用方。
    */
   async reorderQueuedMessages(
     expectedRevision: number,
     orderedIds: string[],
   ): Promise<QueueOperationResult> {
-    return this.runQueueCommand("chat:queue:reorder", {
+    let revision = expectedRevision
+    let ids = orderedIds
+    let result = await this.runQueueCommand("chat:queue:reorder", {
       session_id: this.sessionId,
-      expected_revision: expectedRevision,
-      ordered_ids: orderedIds,
+      expected_revision: revision,
+      ordered_ids: ids,
     })
+    for (let attempt = 0; attempt < 2 && !result.ok && result.conflict; attempt++) {
+      const snapshot = result.snapshot
+      if (!snapshot) break
+      const pending = snapshot.items.filter(canEditQueuedMessage)
+      const live = new Set(pending.map((item) => item.id))
+      // 用户拖出来的次序优先，只保留还在队列里的；服务端新出现的条目补在后面。
+      const next = ids.filter((id) => live.has(id))
+      for (const item of pending) if (!next.includes(item.id)) next.push(item.id)
+      if (next.length === 0) {
+        // 队列已经被清空（条目都开始执行了）：这次拖动没有可排的东西，按成功返回
+        // 最新快照让界面同步，而不是给用户报一句他无法处理的「刷新后重试」。
+        return { ok: true, conflict: false, snapshot, message: null }
+      }
+      revision = snapshot.revision
+      ids = next
+      result = await this.runQueueCommand("chat:queue:reorder", {
+        session_id: this.sessionId,
+        expected_revision: revision,
+        ordered_ids: ids,
+      })
+    }
+    return result
   }
 
   /** 删除一条等待消息；不传版本时由服务端自行判定。 */
