@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	mrand "math/rand/v2"
 	"strings"
 	"time"
 	"unicode"
@@ -151,7 +152,12 @@ func (s *Store) Resolve(ctx context.Context, in Identity) (User, error) {
 		if attempt == 7 {
 			return User{}, ErrBusy
 		}
-		delay := min(5*time.Millisecond*time.Duration(1<<attempt), 64*time.Millisecond)
+		// Half the window plus jitter. Without the jitter every loser of a write
+		// race wakes at the same moment and collides again, which is what
+		// exhausts the eight attempts when twenty first-time identities arrive
+		// together on SQLite.
+		window := min(5*time.Millisecond*time.Duration(1<<attempt), 64*time.Millisecond)
+		delay := window/2 + time.Duration(mrand.Int64N(int64(window/2)+1))
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
