@@ -413,7 +413,7 @@ export function UnifiedSidebar({
             ),
           )}
           {isAdmin ? (
-            <a href="/admin" target="_blank" rel="noreferrer" className={railButtonClass} title="管理员配置（仅管理员可见）" aria-label="管理员配置（仅管理员可见）">
+            <a href="/admin" target="_blank" rel="noreferrer" className={railButtonClass} title="运营中心（仅管理员可见）" aria-label="运营中心（仅管理员可见）">
               <ShieldCheck size={16} aria-hidden="true" />
             </a>
           ) : null}
@@ -608,7 +608,7 @@ export function UnifiedSidebar({
             className={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]")}
           >
             <ShieldCheck size={18} aria-hidden="true" />
-            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">管理员配置</span>
+            <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">运营中心</span>
             <span className="@max-[176px]:hidden ml-auto shrink-0 whitespace-nowrap rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
               仅管理员可见
             </span>

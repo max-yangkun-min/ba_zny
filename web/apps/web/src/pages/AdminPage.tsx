@@ -44,7 +44,7 @@ export function AdminPage() {
   return (
     <div className="flex min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <aside className="hidden w-60 shrink-0 border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 sm:block">
-        <div className="mb-6 flex items-center gap-2 px-2 text-sm font-semibold"><ShieldCheck size={18} />{isAdmin ? "管理员面板" : "运行会话"}</div>
+        <div className="mb-6 flex items-center gap-2 px-2 text-sm font-semibold"><ShieldCheck size={18} />{isAdmin ? "运营中心" : "运行会话"}</div>
         <nav className="space-y-1">
           {visibleSections.map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" onClick={() => navigate(`/admin?tab=${id}`)} className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm ${section === id ? "bg-[hsl(var(--accent))]" : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent)/0.6)]"}`}>

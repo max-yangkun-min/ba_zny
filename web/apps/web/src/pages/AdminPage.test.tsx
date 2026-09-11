@@ -44,7 +44,7 @@ beforeEach(() => {
   routeState.search = ""
 })
 
-describe("管理员配置页面", () => {
+describe("运营中心页面", () => {
   it("普通用户只能访问自己的运行会话", () => {
     routeState.isAdmin = false
 
@@ -82,7 +82,7 @@ describe("管理员配置页面", () => {
   it("默认展示管理员总览和权限标识", () => {
     const html = renderPage()
 
-    expect(html).toContain("管理员面板")
+    expect(html).toContain("运营中心")
     expect(html).toContain("仅管理员")
     expect(html).toContain("管理员总览内容")
   })

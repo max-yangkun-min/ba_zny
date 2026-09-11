@@ -147,7 +147,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
               className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
             >
               <ShieldCheck size={14} />
-              <span>管理员配置</span>
+              <span>运营中心</span>
               <span className="ml-auto rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
                 仅管理员可见
               </span>
