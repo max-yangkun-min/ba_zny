@@ -8,6 +8,7 @@ import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { CircleAlert } from "lucide-react"
 import { useState, type ReactNode } from "react"
 import { X } from "lucide-react"
+import { randomId } from "../lib/random-id"
 import { McpAppMessageContext, type McpAppMessage } from "./McpAppCard"
 import { cn } from "../lib/utils"
 import { ChatInput } from "./ChatInput"
@@ -145,7 +146,7 @@ export function ChatSurface({
   return (
     <McpAppMessageContext.Provider value={(message) => {
       if (!sessionId || message.sessionId !== sessionId || isViewer) throw new Error("当前会话不能接收应用消息")
-      setPending((items) => [...items, { ...message, sessionId, id: crypto.randomUUID() }])
+      setPending((items) => [...items, { ...message, sessionId, id: randomId() }])
     }}>
     <div
       data-theme={themeAttr(theme)}

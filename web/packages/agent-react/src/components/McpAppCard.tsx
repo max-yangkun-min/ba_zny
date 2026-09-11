@@ -4,6 +4,7 @@ import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/
 import { Maximize2, Minimize2 } from "lucide-react"
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useOptionalBladeClient } from "../context"
+import { randomId } from "../lib/random-id"
 
 export interface McpAppMessage {
   sessionId: string
@@ -125,7 +126,8 @@ export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMess
         offChanged = client.sessions.onMcpAppChanged(sessionId, sourceId, () => refresh())
         refresh(true)
       }
-      const instance = crypto.randomUUID()
+      // 非安全上下文（http 部署）没有 crypto.randomUUID，必须走兼容实现。
+      const instance = randomId()
       const deliveredMessages = new Set<string>()
       bridge.oncalltool = async (params, extra) => {
         if (disposed) throw new Error("应用已关闭")
