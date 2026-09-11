@@ -1,5 +1,5 @@
-github.com/blade-hq/blade-oauth/sdk/go v0.4.19 h1:9sgH2aooZaYV1AGbV6b9euq2O/DHfFPOpWvImxQ3y+8=
-github.com/blade-hq/blade-oauth/sdk/go v0.4.19/go.mod h1:Nyq6l0Nn+SIxqIYbWXWsc9rtyyQqgzpt0B3XK4UdqcA=
+github.com/blade-hq/blade-oauth/sdk/go v0.4.20 h1:h0q09Qy5Bu4w44Qtub96RThD2y3JWNVm8FDeZkTIuqY=
+github.com/blade-hq/blade-oauth/sdk/go v0.4.20/go.mod h1:Nyq6l0Nn+SIxqIYbWXWsc9rtyyQqgzpt0B3XK4UdqcA=
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=

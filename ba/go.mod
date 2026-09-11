@@ -3,7 +3,7 @@ module github.com/blade-hq/blade-agent/ba
 go 1.24.0
 
 require (
-	github.com/blade-hq/blade-oauth/sdk/go v0.4.19
+	github.com/blade-hq/blade-oauth/sdk/go v0.4.20
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.3.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/jackc/pgx/v5 v5.5.5

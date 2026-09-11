@@ -160,10 +160,8 @@ async def test_sdk_network_and_jwks_overload_mapping(monkeypatch, kind, failure)
         event_hooks={"response": [auth_setup._preserve_auth_upstream_error]},
     ) as client:
         auth = BladeAuth(config, provisioner=SimpleNamespace(), http_client=client)
-        # Facade 0.4.18 does not share its injected client with JWKS. Inject
-        # only a deterministic transport into that real separately owned client.
-        await auth._verifier._jwks_cache._http_client.aclose()
-        auth._verifier._jwks_cache._http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        # 0.4.20 hands the injected client down to JWKS and PAT alike, so both
+        # paths run through this deterministic transport and response hook.
         monkeypatch.setattr(auth_setup, "_auth", auth)
         monkeypatch.setattr(auth_setup, "_verify_provision_inflight", {})
         request = Request({"type": "http", "method": "GET", "path": "/api/sessions", "query_string": b"",
@@ -171,7 +169,6 @@ async def test_sdk_network_and_jwks_overload_mapping(monkeypatch, kind, failure)
         monkeypatch.setattr(deps, "get_api_key_store", lambda: SimpleNamespace(is_revoked_plaintext=lambda value: False))
         with pytest.raises(auth_setup.AuthDependencyUnavailable) as error:
             await auth_setup.authenticate_request(request)
-        await auth._verifier._jwks_cache._http_client.aclose()
     assert error.value.status_code == (502 if failure == "network" else failure)
     headers = {k.lower(): v for k, v in (error.value.headers or {}).items()}
     assert "set-cookie" not in headers

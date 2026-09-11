@@ -366,7 +366,7 @@ class AuthDependencyUnavailable(AuthRefreshBusy):
 
 
 async def _preserve_auth_upstream_error(response: httpx.Response) -> None:
-    # SDK 0.4.18 otherwise classifies PAT 429 as an invalid credential.
+    # blade-auth-client 0.4.20 still classifies PAT 429 as an invalid credential.
     if response.request.url.path.endswith("/oauth/introspect"):
         return  # JWT offline verification keeps the SDK revocation fail-open policy.
     if response.status_code in (429, 503):
@@ -422,8 +422,9 @@ async def _refresh_verify_and_provision(token: str) -> tuple[User, CasdoorClaims
                 cause.status_code, (cause.headers or {}).get("Retry-After"),
             ) from exc
         if isinstance(cause, httpx.HTTPStatusError) and cause.response.status_code in (429, 503):
-            # SDK 0.4.18 owns a separate JWKS client, so its responses do not
-            # pass through the facade's shared HTTPClient hook.
+            # 0.4.20 shares the injected client with JWKS, so overload normally
+            # arrives as the AuthRefreshBusy branch above. Keep this for
+            # transports that carry no response hook.
             raise AuthDependencyUnavailable(
                 cause.response.status_code, cause.response.headers.get("Retry-After"),
             ) from exc

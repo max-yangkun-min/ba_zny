@@ -97,6 +97,7 @@ func TestLoadConfigRejectsPolicyAndIdentityMistakes(t *testing.T) {
 		{"mock_login_password", strings.Replace(base, "mock: true", "mock: true\n  mock_login_page: true", 1)},
 		{"jwks_null", base + "jwks_cache_ttl_seconds: null\n"},
 		{"cookie_null", base + "cookie: null\n"},
+		{"service_key_null", strings.Replace(base, "client_secret: test", "client_secret: test\n  service_key: null", 1)},
 		{"mode", base + "verify: {mode: enforce-typo}\n"},
 		{"revocation", base + "verify: {revocation_check: offline-typo}\n"},
 		{"unknown_verify", base + "verify: {revocation_checks: off}\n"},

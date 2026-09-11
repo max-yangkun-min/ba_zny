@@ -14,7 +14,7 @@ import (
 )
 
 // LoadConfig uses the same deployment file discovery and effective defaults as
-// Python AuthConfig 0.4.18. repoRoot is supplied by the existing BA bootstrap.
+// Python AuthConfig 0.4.20. repoRoot is supplied by the existing BA bootstrap.
 func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 	path := strings.TrimSpace(os.Getenv("OAUTH_CONFIG_YAML_PATH"))
 	if path == "" {
@@ -202,7 +202,7 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 	}
 	for section, fields := range map[string][]string{
 		"":       {"jwks_cache_ttl_seconds"},
-		"oauth":  {"provider", "mock", "mock_users", "deploy_mode", "public_port", "internal_endpoint"},
+		"oauth":  {"provider", "mock", "mock_users", "deploy_mode", "public_port", "internal_endpoint", "service_key"},
 		"cookie": {"name", "refresh_name", "secure", "same_site", "refresh_max_age_seconds"},
 		"verify": {"mode", "revocation_check", "revocation_cache_ttl_seconds", "allowed_clients"},
 	} {
