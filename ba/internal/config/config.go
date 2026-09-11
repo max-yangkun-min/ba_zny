@@ -11,10 +11,11 @@ import (
 )
 
 type Config struct {
-	RepoRoot    string
-	Workspace   string
-	DatabaseURL string
-	SkillPaths  []string
+	RepoRoot     string
+	Workspace    string
+	DatabaseURL  string
+	SkillPaths   []string
+	FrontendDist string
 }
 
 // Load reads the developer .env without overriding explicitly supplied process
@@ -47,7 +48,30 @@ func Load() (Config, error) {
 			skills[i] = p
 		}
 	}
-	return Config{RepoRoot: root, Workspace: filepath.Clean(workspace), DatabaseURL: strings.TrimSpace(os.Getenv("BLADE_AGENT_DATABASE_URL")), SkillPaths: skills}, nil
+	return Config{
+		RepoRoot:     root,
+		Workspace:    filepath.Clean(workspace),
+		DatabaseURL:  strings.TrimSpace(os.Getenv("BLADE_AGENT_DATABASE_URL")),
+		SkillPaths:   skills,
+		FrontendDist: resolveFrontendDist(root),
+	}, nil
+}
+
+// resolveFrontendDist locates the built SPA assets that the Go gateway serves
+// for unresolved deep links. It reuses FRONTEND_DIST_DIR so a deployment keeps
+// one path definition for both processes, and falls back to the repository
+// layout when the variable is unset (local development and the image, whose
+// working directory is the repository root).
+func resolveFrontendDist(root string) string {
+	configured := strings.TrimSpace(os.Getenv("FRONTEND_DIST_DIR"))
+	if configured == "" {
+		return filepath.Join(root, "web", "apps", "web", "dist")
+	}
+	configured = expandUser(configured)
+	if !filepath.IsAbs(configured) {
+		configured = filepath.Join(root, configured)
+	}
+	return filepath.Clean(configured)
 }
 
 func expandUser(path string) string {

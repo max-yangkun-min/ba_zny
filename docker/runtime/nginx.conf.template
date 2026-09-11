@@ -99,11 +99,13 @@ http {
         }
 
         # These prefixes are always dynamic, even if a future frontend build
-        # accidentally creates a file with the same path.
+        # accidentally creates a file with the same path. ^~ is load-bearing:
+        # without it the SPA regex location below would win over these prefixes,
+        # because nginx prefers a regex location over a plain prefix location.
         include /etc/nginx/blade-agent-go-routes.conf;
         # Go's auth bridge is private to the container network.
         location ^~ /api/internal/ { return 404; }
-        location /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /socket.io/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
@@ -123,7 +125,21 @@ http {
         }
 
         # Serve any other real frontend file with a short revalidation window.
-        # Unknown paths go to FastAPI, which owns the SPA/API fallback semantics.
+        #
+        # A path that is not on disk is a client route such as /chat/{id}, and
+        # the application shell answers it. Only that fallback moved to Go: the
+        # try_files hit still serves assets straight from disk without entering
+        # any request loop, and the SPA location below is a regex so nginx
+        # prefers it over this prefix location for unresolved paths.
+        #
+        # This regex must stay in sync with the excluded prefixes of the Go SPA
+        # route (ba/internal/server/server.go). A prefix listed here and not
+        # there (or the reverse) silently changes which backend owns the path.
+        location ~ ^/(?!api/|frontend_config/|static/|socket\.io/|proxy/|app-proxy/|ws/|docs/|assets/).*$ {
+            proxy_pass ${BLADE_AGENT_SPA_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+
         location / {
             try_files $uri @blade_agent_backend;
             add_header Cache-Control "public, max-age=3600" always;

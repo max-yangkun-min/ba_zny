@@ -215,6 +215,12 @@ def test_frontend_dist_serves_assets_and_spa_fallback(
     assert "app" in spa.text
     assert spa.headers["cache-control"] == "no-store"
 
+    # A page probe sending HEAD must not see 405 while GET returns 200.
+    head = client.head("/chat")
+    assert head.status_code == 200
+    assert head.headers["cache-control"] == "no-store"
+    assert head.content == b""
+
     missing_api = client.get("/api/not-found")
     assert missing_api.status_code == 404
 

@@ -122,8 +122,13 @@ type route struct {
 	methods        []string
 	handler        http.Handler
 	excludedValues map[string]map[string]struct{}
-	queryFallback  bool
-	publicSharing  bool
+	// A catch-all route otherwise swallows every dynamic prefix it also
+	// matches. The SPA fallback must never answer /api/, /frontend_config/ or
+	// /static/: those are dynamic endpoints, and a JSON 404 that turns into
+	// HTML makes a mistyped API call look like a successful page load.
+	excludedPrefixes []string
+	queryFallback    bool
+	publicSharing    bool
 	// A few Python endpoints deliberately register both slash spellings. Those
 	// routes must not be canonicalized by the generic trailing-slash redirect.
 	acceptTrailingSlash bool
@@ -221,6 +226,27 @@ var routes = []route{
 		path:         visits.Path,
 		methods:      []string{http.MethodGet, http.MethodPost},
 		nginxMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions},
+	},
+	// SPA deep links (for example /chat/{session_id}) have no file on disk, so
+	// the gateway answers them with the built index.html and the application
+	// routes itself. This entry is last because it matches almost everything;
+	// every specific route above wins by being tested first. The excluded
+	// prefixes keep dynamic endpoints out of it, and HEAD is included because a
+	// page probe that receives 405 while GET returns 200 reads as an outage.
+	//
+	// Keep this list in sync with the exclusion regex in the nginx template
+	// (docker/runtime/nginx.conf.template). nginx sends only non-excluded paths
+	// here, but a direct `ba serve` or a future deployment can reach this route
+	// with any path, and answering a dynamic endpoint with the app shell is a
+	// silent failure: the client sees HTML where it expects JSON.
+	{
+		name:    "spa_fallback",
+		path:    SPAFallbackPath,
+		methods: []string{http.MethodGet, http.MethodHead},
+		excludedPrefixes: []string{
+			"/api", "/frontend_config", "/static", "/socket.io",
+			"/proxy", "/app-proxy", "/ws", "/docs", "/assets",
+		},
 	},
 }
 
@@ -457,6 +483,9 @@ func matchRoute(candidate route, path string) (map[string]string, bool) {
 	if !ok || !routeMatchesValues(candidate, values) {
 		return nil, false
 	}
+	if excludedPrefixMatches(candidate, path, values) {
+		return nil, false
+	}
 	if strings.HasSuffix(path, "/") && !candidate.acceptTrailingSlash && !routeHasFinalCatchAll(candidate.path) {
 		return nil, false
 	}
@@ -479,6 +508,28 @@ func routeMatchesValues(candidate route, values map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// excludedPrefixMatches reports whether the request path belongs to a prefix the
+// candidate must not serve. It inspects the request path rather than a captured
+// value because a prefix exclusion is about the shape of the URL, not about one
+// dynamic segment.
+//
+// The captured value is checked as well: for a final path converter an empty
+// first segment lands inside the value, so `//api/sessions` yields
+// spa_path="/api/sessions" and a prefix test on the URL alone would miss it.
+func excludedPrefixMatches(candidate route, path string, values map[string]string) bool {
+	for _, prefix := range candidate.excludedPrefixes {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+		for _, value := range values {
+			if value == prefix || strings.HasPrefix(value, prefix+"/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // sessionListUsesSearch mirrors the Python/Starlette scalar-query contract:
@@ -902,6 +953,7 @@ func Run(args []string) error {
 		},
 	})
 	activeRoutes := cloneRoutes(routes)
+	frontendHandler := NewFrontendHandler(configuration.FrontendDist)
 	publicSharingEnabled := strings.ToLower(os.Getenv("BLADE_PUBLIC_SHARING")) == "true"
 	if !publicSharingEnabled {
 		activeRoutes = filterPublicSharingRoutes(activeRoutes)
@@ -974,6 +1026,15 @@ func Run(args []string) error {
 			activeRoutes[i].handler = envHandlers.ListHandler()
 		case envBucketPath:
 			activeRoutes[i].handler = envHandlers.BucketHandler()
+		case SPAFallbackPath:
+			// A deployment without a built index must not answer client routes at
+			// all. Leaving the handler nil keeps the route unowned, so the request
+			// falls through to the previous owner instead of returning a 404 for
+			// every page. The entrypoint already refuses to start without a build;
+			// this covers a direct `ba serve` run against a bare tree.
+			if frontendHandler.Available() {
+				activeRoutes[i].handler = frontendHandler
+			}
 		}
 	}
 	sessionOwnerProxy, err := newSessionOwnerProxy(database, driver)
@@ -1113,6 +1174,15 @@ func GenerateRoutes(args []string) error {
 
 func generateNginxLocations() error {
 	for _, route := range mergedNginxRoutes() {
+		// The SPA fallback is not a generated location. It would render as
+		// `location ~ ^/.*$`, which nginx prefers over the plain prefix
+		// locations that own /api/ and the other dynamic prefixes, so it would
+		// answer JSON endpoints with HTML. The template owns that one location
+		// instead, next to the try_files chain it complements; see
+		// docker/runtime/nginx.conf.template.
+		if route.path == SPAFallbackPath {
+			continue
+		}
 		location, err := nginxLocationForRoute(route)
 		if err != nil {
 			return err
@@ -1137,6 +1207,12 @@ func generateNginxLocations() error {
 func generateNginxMaps() error {
 	methodVariables := make(map[string][]string)
 	for _, candidate := range mergedNginxRoutes() {
+		// Keep the maps aligned with the generated locations: the SPA route is
+		// served by the template's own location, so a method map for it would be
+		// emitted and never referenced.
+		if candidate.path == SPAFallbackPath {
+			continue
+		}
 		methodVariable := nginxMethodVariable(candidate)
 		dispatchMethods := nginxDispatchMethods(candidate)
 		if previous, exists := methodVariables[methodVariable]; exists {

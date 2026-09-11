@@ -1171,13 +1171,17 @@ def create_app(
         async def serve_frontend_path(request: Request, full_path: str) -> Response:
             return _serve_frontend(frontend_dist_dir, full_path, request.headers)
 
+        # HEAD is registered alongside GET: a page probe that receives 405 while
+        # GET returns 200 reads as an outage, and the root document already
+        # answers HEAD through its own route. Starlette's FileResponse drops the
+        # body for HEAD, so this returns the same headers with no content.
         app.add_api_route(
-            "/", serve_frontend_root, methods=["GET"], include_in_schema=False
+            "/", serve_frontend_root, methods=["GET", "HEAD"], include_in_schema=False
         )
         app.add_api_route(
             "/{full_path:path}",
             serve_frontend_path,
-            methods=["GET"],
+            methods=["GET", "HEAD"],
             include_in_schema=False,
         )
 

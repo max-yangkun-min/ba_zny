@@ -11,6 +11,12 @@ readonly public_port="${BLADE_AGENT_PORT:-8020}"
 readonly internal_port="${BLADE_AGENT_INTERNAL_PORT:-18020}"
 readonly frontend_dist="${FRONTEND_DIST_DIR:-/app/web/apps/web/dist}"
 
+# Which backend answers a client route such as /chat/{id}. The Go gateway serves
+# the app shell from the same directory nginx reads, so the two always agree on
+# which build is live. The index check below already refuses to start without a
+# build, so this is a plain switch and not a conditional upstream.
+readonly spa_upstream="http://blade_agent_go"
+
 validate_port() {
     local name="$1"
     local value="$2"
@@ -46,9 +52,10 @@ fi
 export BLADE_AGENT_PORT="$public_port"
 export BLADE_AGENT_INTERNAL_PORT="$internal_port"
 export FRONTEND_DIST_DIR="$frontend_dist"
+export BLADE_AGENT_SPA_UPSTREAM="$spa_upstream"
 # The single quotes intentionally pass the variable names to envsubst.
 # shellcheck disable=SC2016
-envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR}' \
+envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR} ${BLADE_AGENT_SPA_UPSTREAM}' \
     <"$nginx_template" >"$nginx_config"
 nginx -t -c "$nginx_config"
 
