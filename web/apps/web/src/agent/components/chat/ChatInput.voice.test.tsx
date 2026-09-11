@@ -75,7 +75,6 @@ function renderInput() {
       <QueryClientProvider client={queryClient}>
         <ChatInput
           onSend={() => true}
-          onAppend={() => true}
           onStop={() => {}}
           isStreaming={false}
           initialDraft=""

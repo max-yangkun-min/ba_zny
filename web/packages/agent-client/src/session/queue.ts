@@ -57,7 +57,13 @@ export const EMPTY_SESSION_QUEUE: SessionQueueSnapshot = {
  * 不改动本地队列。
  */
 export interface QueueAck {
-  status: "ok" | "conflict" | "error"
+  /** `queued` 只出现在 `chat:send` 的运行中改道：消息已进等待队列，不是失败。 */
+  status: "ok" | "conflict" | "error" | "queued"
+  /**
+   * 只有 `queued` 会带：服务端判定这次改道时该会话是否有运行。
+   * 客户端据此对齐流式标记，不用自己的猜测。
+   */
+  running?: boolean
   message?: string | null
   session_id?: string
   revision?: number
@@ -177,7 +183,8 @@ export function shouldApplySnapshot(
 /**
  * 解析 `emitWithAck` 的返回值。
  *
- * - `ok` / `conflict` 且能解析成快照 → `snapshot` 有值；
+ * - `ok` / `queued` / `conflict` 且能解析成快照 → `snapshot` 有值；
+ * - `queued` → `ok=true`：`chat:send` 在运行中改道进了等待队列，调用方要撤掉乐观消息；
  * - `conflict` → `ok=false, conflict=true`（快照可能仍缺失，调用方按 null 处理）；
  * - `error` 或结构不合法 → `ok=false, conflict=false`，`message` 为服务端文案或兜底。
  */
@@ -188,7 +195,7 @@ export function parseQueueAck(response: unknown, fallbackSessionId: string): Que
   const message =
     typeof response.message === "string" && response.message ? response.message : null
   const status = response.status
-  if (status !== "ok" && status !== "conflict") {
+  if (status !== "ok" && status !== "conflict" && status !== "queued") {
     return { ok: false, conflict: false, snapshot: null, message: message ?? QUEUE_FAILURE_MESSAGE }
   }
   const snapshot = toQueueSnapshot(response, fallbackSessionId)

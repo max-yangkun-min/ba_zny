@@ -668,7 +668,7 @@ describe("ChatView 页面协作（React）", () => {
     await waitFor(() => expect(textarea.value).toContain("选中点位"))
   })
 
-  it("运行中提交走队列，面板展示权威快照并按顺序接线", async () => {
+  it("运行中提交走发送路径（排队由服务端判定），面板展示权威快照并按顺序接线", async () => {
     let session: AgentSession | null = null
     const client = makeFakeClient({ turns: [] })
     renderWithClient(
@@ -678,9 +678,7 @@ describe("ChatView 页面协作（React）", () => {
     await waitFor(() => expect(session).not.toBeNull())
     const ready = session as AgentSession | null
     if (!ready) throw new Error("会话未就绪")
-    const queueMessage = vi
-      .spyOn(ready, "queueMessage")
-      .mockResolvedValue({ ok: true, conflict: false, snapshot: null, message: null })
+    const send = vi.spyOn(ready, "send").mockResolvedValue(true)
     const reorderQueuedMessages = vi
       .spyOn(ready, "reorderQueuedMessages")
       .mockResolvedValue({ ok: true, conflict: false, snapshot: null, message: null })
@@ -701,11 +699,16 @@ describe("ChatView 页面协作（React）", () => {
 
     await waitFor(() => expect(screen.getByText("待执行 · 2")).toBeTruthy())
 
-    // 运行中回车默认入队，不另起一轮发送
+    // 运行中回车走同一条发送路径：直接执行还是入队由服务端按会话状态决定。
     const textarea = screen.getByLabelText("聊天输入")
     fireEvent.change(textarea, { target: { value: "排队这条" } })
     fireEvent.keyDown(textarea, { key: "Enter" })
-    await waitFor(() => expect(queueMessage).toHaveBeenCalledWith("排队这条"))
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith("排队这条", {
+        mode: undefined,
+        queueWhenRunning: true,
+      }),
+    )
 
     // 上移按面板顺序算出完整的 pending id 顺序提交
     fireEvent.click(screen.getByRole("button", { name: "上移第 2 条" }))

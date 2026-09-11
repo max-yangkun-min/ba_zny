@@ -650,7 +650,7 @@ function SkillCreatorLeftPanel({
   // 再动态取配置(凭据不落盘到 skill)。资源名是不可信数据(防 prompt 注入):去控制字符/尖
   // 括号 + 截断 + JSON 引号包裹;操作句柄只用不可变的 id。
   const handleSendResourceToAgent = (item: ResourceItem, category: ResourceCategoryConfig) => {
-    // 智能体正在回复(streaming)时起新一轮会被后端拒(Session already has an active chat),
+    // 智能体正在回复(streaming)时起新一轮会被后端拒(「当前回复尚未结束」)，
     // 直接提示用户等它结束再加,不做排队。
     if (useChatStore.getState().isStreaming[sessionId]) {
       toast.error("智能体正在回复中，请等它结束后再添加资源")

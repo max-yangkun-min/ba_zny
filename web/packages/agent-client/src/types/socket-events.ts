@@ -40,6 +40,7 @@ export namespace ChatSendPayloadSchema {
   export type CompactionRatio = (number | null)
   export type NativeApprovalPolicy = (("unlessTrusted" | "never") | null)
   export type KbIds = (number[] | null)
+  export type QueueWhenRunning = boolean
 
   export interface ChatSendPayload {
   session_id: SessionId
@@ -59,6 +60,7 @@ export namespace ChatSendPayloadSchema {
   compaction_ratio?: CompactionRatio
   native_approval_policy?: NativeApprovalPolicy
   kb_ids?: KbIds
+  queue_when_running?: QueueWhenRunning
   [k: string]: unknown
   }
   export interface Message {

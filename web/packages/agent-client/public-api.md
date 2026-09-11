@@ -1227,8 +1227,9 @@ message: string | null | undefined
 pause_reason: string | null | undefined
 paused: boolean | undefined
 revision: number | undefined
+running: boolean | undefined
 session_id: string | undefined
-status: "error" | "ok" | "conflict"
+status: "error" | "ok" | "conflict" | "queued"
 ```
 
 ## `QueuedMessage` (interface)
@@ -1417,6 +1418,7 @@ askUserAnswer: Record<string, unknown> | undefined
 kbIds: number[] | undefined
 mode: string | undefined
 model: string | undefined
+queueWhenRunning: boolean | undefined
 replayDecision: "keep_replay" | "continue_replay" | undefined
 thinkingOverride: boolean | undefined
 whatif: { from_step: number; quotes: Array<Record<string, unknown>>; deprecate_entry_ids: string[]; } | undefined

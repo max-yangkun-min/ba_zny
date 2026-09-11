@@ -37,12 +37,17 @@ const chatQueue = vi.hoisted(() => ({
   },
 }))
 
+const chatWiring = vi.hoisted(() => ({
+  send: vi.fn(),
+  inputProps: undefined as Record<string, unknown> | undefined,
+}))
+
 vi.mock("../../hooks/use-chat", () => ({
   useChat: () => ({
     messages: [],
     isStreaming: false,
     isStopping: false,
-    send: vi.fn(),
+    send: chatWiring.send,
     stop: vi.fn(),
     queue: chatQueue.snapshot,
     queueNotice: null,
@@ -64,7 +69,12 @@ vi.mock("../../provider", () => ({
   useBladeClient: () => mockBladeClient,
 }))
 
-vi.mock("./ChatInput", () => ({ ChatInput: () => <div /> }))
+vi.mock("./ChatInput", () => ({
+  ChatInput: (props: Record<string, unknown>) => {
+    chatWiring.inputProps = props
+    return <div />
+  },
+}))
 vi.mock("./ConnectionBanner", () => ({ ConnectionBanner: () => null }))
 vi.mock("./SessionReplayBar", () => ({ SessionReplayBar: () => null }))
 vi.mock("./CurrentPlanPanel", () => ({ CurrentPlanPanel: () => null }))
@@ -104,6 +114,8 @@ beforeEach(() => {
   useSessionStore.setState({ historyNextBefore: {}, historyWindowRevision: {} })
   liteListState.onLoadOlder = undefined
   liteListState.historyLoadRevision = 0
+  chatWiring.send.mockClear()
+  chatWiring.inputProps = undefined
   chatQueue.snapshot = {
     session_id: "",
     revision: 0,
@@ -237,6 +249,26 @@ describe("ChatView 队列面板", () => {
     expect(container.textContent).toContain("待执行 · 1")
     expect(container.textContent).toContain("补一条日志")
     expect(container.textContent).toContain("已暂停")
+  })
+
+  it("输入框提交声明运行中排队（这个宿主渲染了队列面板）", async () => {
+    act(() => root.render(<ChatView sessionId="queue-session" renderMode="lite" />))
+
+    expect(chatWiring.inputProps?.queueWhileRunning).toBe(true)
+    const onSend = chatWiring.inputProps?.onSend as (
+      message: unknown,
+      options?: unknown,
+    ) => Promise<unknown>
+    await act(async () => {
+      await onSend("排队这条", { model: "m" })
+    })
+
+    expect(chatWiring.send).toHaveBeenCalledWith(
+      "排队这条",
+      "executing",
+      undefined,
+      expect.objectContaining({ model: "m", queueWhenRunning: true }),
+    )
   })
 
   it("空队列不占位", () => {

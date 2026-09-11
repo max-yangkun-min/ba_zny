@@ -865,6 +865,149 @@ describe("AgentSocket running state recovery", () => {
     })
   })
 
+  it("服务端把运行中提交改道排队时撤回乐观消息并装上权威快照", async () => {
+    const sessionId = "session-queued-send"
+    const timedEmits: Array<{ event: string; payload: unknown }> = []
+    const client = fakeClient(
+      async () => [],
+      false,
+      (event, payload, respond) => {
+        if (event !== "chat:send") return
+        timedEmits.push({ event, payload })
+        respond(null, {
+          status: "queued",
+          running: true,
+          session_id: sessionId,
+          revision: 2,
+          paused: false,
+          pause_reason: null,
+          items: [
+            {
+              id: "qm_1",
+              content: "排队这条",
+              position: 0,
+              version: 1,
+              status: "pending",
+              created_at: "2026-09-11T00:00:00Z",
+              updated_at: "2026-09-11T00:00:00Z",
+            },
+          ],
+        })
+        return true
+      },
+    )
+    const agentSocket = new AgentSocket(client)
+
+    await expect(
+      agentSocket.send(sessionId, "排队这条", undefined, undefined, {
+        queueWhenRunning: true,
+      }),
+    ).resolves.toBe(true)
+
+    // 只有声明了 queueWhenRunning 的提交才带这个字段。
+    expect(timedEmits[0]?.payload).toMatchObject({
+      message: "排队这条",
+      queue_when_running: true,
+    })
+    // 正文只出现在队列面板，不伪装成已发送的聊天记录。
+    expect(
+      useChatStore.getState().turns[sessionId]?.some((turn) => turn.role === "user"),
+    ).toBe(false)
+    // 流式标记取自 ack 里的权威运行状态。
+    expect(useChatStore.getState().isStreaming[sessionId] ?? false).toBe(true)
+    expect(
+      useChatStore.getState().queues[sessionId]?.items.map((item) => item.content),
+    ).toEqual(["排队这条"])
+  })
+
+  it("没有声明 queueWhenRunning 时运行中提交在本地被拒，不发 chat:send", async () => {
+    const sessionId = "session-no-opt-in"
+    const timedEmits = vi.fn()
+    const client = fakeClient(async () => [], true, timedEmits)
+    const agentSocket = new AgentSocket(client)
+
+    useChatStore.getState().setStreaming(sessionId, true)
+    await expect(agentSocket.send(sessionId, "不声明的提交")).resolves.toBe(false)
+    useChatStore.getState().setStreaming(sessionId, false)
+
+    expect(
+      timedEmits.mock.calls.filter(([event]) => event === "chat:send"),
+    ).toHaveLength(0)
+    expect(useChatStore.getState().messages[sessionId]?.at(-1)).toMatchObject({
+      role: "error",
+    })
+  })
+
+  it("上一轮刚结束时提交不会发出 chat:stop", async () => {
+    const sessionId = "session-stop-repair"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const timedEmits = vi.fn()
+    const client = fakeClient(async () => [], false, timedEmits, handlers)
+    const agentSocket = new AgentSocket(client)
+
+    // 上一轮刚结束（3 秒窗口内）→ 队列紧接着起下一轮。
+    handlers.get("chat:start")?.({ session_id: sessionId })
+    handlers.get("chat:end")?.({ session_id: sessionId, status: "completed" })
+    handlers.get("chat:start")?.({ session_id: sessionId })
+
+    await expect(
+      agentSocket.send(sessionId, "运行中这条", undefined, undefined, {
+        queueWhenRunning: true,
+      }),
+    ).resolves.toBe(true)
+
+    // 这段"修好上一轮收尾"的等待会发 chat:stop，那会取消正在跑的一轮并暂停队列。
+    expect(
+      timedEmits.mock.calls.filter(([event]) => event === "chat:stop"),
+    ).toHaveLength(0)
+  })
+
+  it("排队 ack 的 running 不会把已经结束的运行重新置为流式中", async () => {
+    const sessionId = "session-stale-running-ack"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const heldAcks: Array<() => void> = []
+    const client = fakeClient(async () => [], false, (event, _payload, respond) => {
+      if (event !== "chat:send") return
+      heldAcks.push(() =>
+        respond(null, {
+          status: "queued",
+          running: true,
+          session_id: sessionId,
+          revision: 6,
+          paused: true,
+          pause_reason: "user_stop",
+          items: [
+            {
+              id: "qm_10",
+              content: "运行中这条",
+              position: 0,
+              version: 1,
+              status: "pending",
+              created_at: "2026-09-11T00:00:00Z",
+              updated_at: "2026-09-11T00:00:00Z",
+            },
+          ],
+        }),
+      )
+      return true
+    }, handlers)
+    const agentSocket = new AgentSocket(client)
+
+    handlers.get("chat:start")?.({ session_id: sessionId })
+    const sending = agentSocket.send(sessionId, "运行中这条", undefined, undefined, {
+      queueWhenRunning: true,
+    })
+    await vi.waitFor(() => expect(heldAcks).toHaveLength(1))
+    // 服务端判定之后、ack 到达之前，这一轮结束了：ack 里的 running 已经过期。
+    handlers.get("chat:end")?.({ session_id: sessionId, status: "interrupted" })
+    heldAcks.shift()?.()
+
+    await expect(sending).resolves.toBe(true)
+
+    expect(useChatStore.getState().isStreaming[sessionId] ?? false).toBe(false)
+    expect(useChatStore.getState().queues[sessionId]?.paused).toBe(true)
+  })
+
   it("服务端未接受发送时回滚乐观消息并返回失败", async () => {
     const sessionId = "session-server-rejected"
     const client = fakeClient(

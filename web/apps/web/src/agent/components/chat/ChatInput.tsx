@@ -140,6 +140,11 @@ export interface ChatSendOptions {
   reasoningLevel?: string
   /** 正文里 @ 的知识库 id（按出现顺序去重）。 */
   kbIds?: number[]
+  /**
+   * 声明"会话在跑就把这条消息放进等待队列"。由渲染了队列面板的宿主设置，
+   * 输入框自身不决定——没有面板的宿主排队等于消息看不见。
+   */
+  queueWhenRunning?: boolean
 }
 
 export interface EnsureSessionResult {
@@ -149,14 +154,13 @@ export interface EnsureSessionResult {
 
 interface Props {
   onSend: (message: MessageContent, options?: ChatSendOptions) => boolean | Promise<boolean>
-  /**
-   * 运行中提交：把正文交给服务端等待队列（带 ack 的 chat:append）。
-   * 返回 false 表示未入队（超时/冲突），调用方保留输入框草稿让用户重试。
-   */
-  onAppend?: (message: string) => boolean | Promise<boolean>
   onStop: () => void | Promise<void>
   isStreaming: boolean
-  queueWhileIdle?: boolean
+  /**
+   * 宿主是否渲染了队列面板。没有面板时不给"运行中提交"入口：消息进了队列却看不见，
+   * 比明确提示用户等一等更糟。主聊天（有面板）传 true。
+   */
+  queueWhileRunning?: boolean
   isCompacting?: boolean
   isStopping?: boolean
   mode?: SessionMode
@@ -987,10 +991,9 @@ function showVoiceInputErrorToast(error: VoiceInputError) {
 
 export function ChatInput({
   onSend,
-  onAppend,
   onStop,
   isStreaming,
-  queueWhileIdle = false,
+  queueWhileRunning = false,
   isCompacting = false,
   isStopping = false,
   mode = "executing",
@@ -1797,44 +1800,32 @@ export function ChatInput({
       toast.info("对话正在整理中，请稍后再发送")
       return
     }
-    // 运行中提交一律进服务端等待队列（chat:append，带 ack）：队列条目由队列面板
-    // 展示，不再伪装成已发送的聊天记录。附件与 @ 知识库目前没有排队语义，
-    // 挡在提交前并保留输入框，避免字段被悄悄丢掉。
-    if (isStreaming || queueWhileIdle) {
+    // 停止还在路上时不再受理提交：服务端的停止会先暂停队列，这时的消息只会被搁置。
+    if (isStopping) {
+      return
+    }
+    // 运行中提交的排队由服务端判定；没有队列面板的宿主不给入口，避免消息进了队列却看不见。
+    if (isStreaming && !queueWhileRunning) {
+      toast.info("当前回复尚未结束，请等待本轮结束后再发送")
+      return
+    }
+    // 附件与 @ 知识库没有排队语义，运行中提交会被服务端拒绝，挡在提交前并保留输入框
+    // 避免字段丢失。
+    if (isStreaming) {
       const json = editor?.getJSON()
-      const text = serializeEditorContent(json)
-      if (!onAppend || isStopping || submittingRef.current) return
       if (composerAttachments.length > 0 || collectKbMentions(json).length > 0) {
-        toast.info("排队发送暂不支持附件或知识库引用，请等待本轮结束后再发送")
+        toast.info("当前回复尚未结束，带附件或知识库引用的消息请等待本轮结束后再发送")
         return
       }
-      if (!text.trim()) return
-      const skill = findLeadingSkillMention(json)
-      const queuedText = skill
-        ? transformSlashCommand(skill.skillId, text.trim(), {
-            local: skill.local,
-            installed: skill.installed,
-          })
-        : text.trim()
-      submittingRef.current = true
-      setIsSubmitting(true)
-      try {
-        // 入队失败（超时 / 冲突）时保留草稿，用户可以原样重试。
-        if (await onAppend(queuedText) && JSON.stringify(editor?.getJSON()) === JSON.stringify(json)) {
-          resetComposer()
-        }
-      } finally {
-        submittingRef.current = false
-        setIsSubmitting(false)
+    }
+    if (!isStreaming) {
+      if (isModelLoading) {
+        return
       }
-      return
-    }
-    if (isModelLoading) {
-      return
-    }
-    if (!hasAvailableModel) {
-      toast.error(modelAvailabilityMessage)
-      return
+      if (!hasAvailableModel) {
+        toast.error(modelAvailabilityMessage)
+        return
+      }
     }
     if (submittingRef.current) {
       return
@@ -2006,8 +1997,8 @@ export function ChatInput({
         }
       }
 
-      // Supplemental (steer) text is no longer merged here: streaming submissions
-      // go to the server queue above, so this path only builds regular sends.
+      // 运行中与空闲走同一条发送路径：直接执行还是进等待队列由服务端按会话状态判定，
+      // 正文里的附件与知识库引用照常交给发送通道。
       const activePendingContexts = pendingContexts ?? []
       const nextPayload = await buildSubmitPayload(
         text,
@@ -2175,8 +2166,8 @@ export function ChatInput({
     (attachment) => attachment.status === "uploading",
   )
   const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
-  // 运行中提交 = 入队：只有宿主接了 onAppend 且不在停止流程中才给排队按钮。
-  const canQueueWhileStreaming = isStreaming && !isStopping && !!onAppend
+  // 运行中提交由服务端决定排队：宿主有队列面板、且不在停止流程中才给入口。
+  const submitWhileRunning = isStreaming && !isStopping && queueWhileRunning
   // 输入框有没有"可发送的东西"，跟发不发得出去（连接/模型/上传状态）是两回事——
   // 只用这个决定发送区显示麦克风还是发送按钮，isSendDisabled 那些原因不该让
   // 已经打了字的用户又看回麦克风。
@@ -2184,8 +2175,8 @@ export function ChatInput({
   const isSendDisabled =
     connectionStatus !== "connected" ||
     isCompacting ||
-    (!canQueueWhileStreaming && isModelLoading) ||
-    (!canQueueWhileStreaming && !hasAvailableModel) ||
+    (!submitWhileRunning && isModelLoading) ||
+    (!submitWhileRunning && !hasAvailableModel) ||
     isSubmitting ||
     hasUploadingFiles ||
     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
@@ -2653,7 +2644,7 @@ export function ChatInput({
                 ) : null}
                 {isStreaming ? (
                   <>
-                    {canQueueWhileStreaming ? (
+                    {submitWhileRunning ? (
                       <button
                         type="button"
                         onClick={handleSubmit}

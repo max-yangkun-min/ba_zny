@@ -51,6 +51,7 @@ from blade_agent.server.routes.app_cli import (
 )
 from blade_agent.server.knowledge_context import build_knowledge_note
 from blade_agent.server.session_message_queue import (
+    active_chat_run_id,
     clear_active_chat_run,
     new_chat_run_id,
     register_active_chat_run,
@@ -437,6 +438,45 @@ async def _run_native_chat(
     ))
 
 
+def _queued_message_text(
+    *,
+    server_initiated: bool,
+    has_resume_payload: bool,
+    waiting_for_input: bool,
+    headless: bool,
+    message: Any,
+    askuser_answer: Any,
+    whatif: Any,
+    replay_decision: Any,
+    kb_ids: list[int],
+    runtime_env: Any,
+    app_context: Any,
+    output_schema: Any,
+) -> str | None:
+    """运行中提交时这条消息能否改成排队，返回可入队的正文，不能则返回 None。
+
+    判定必须留在服务端：客户端只能表达"运行中就排队"的意图（``queue_when_running``），
+    当前会话是否真的在跑、暂停队列该怎么处理，都以服务端的运行状态为准。客户端用
+    本地流式状态自判会在"等待回答/刚结束/刚启动"这些边界上选错命令。
+
+    会话在等待用户回答时一律不排队：这时用户发出的正文就是作答，排进队列（尤其是
+    已暂停的队列）只会让它永远等不到调度。
+
+    队列条目只存正文，所以只有纯文本才能改道：附件、知识库引用、whatif、回放决策、
+    续答载荷、临时环境变量带不过去，静默丢弃比直接拒绝更糟。
+    """
+
+    if server_initiated or has_resume_payload or waiting_for_input or headless:
+        return None
+    if askuser_answer or whatif or replay_decision or runtime_env or app_context:
+        return None
+    if output_schema or kb_ids:
+        return None
+    if not isinstance(message, str) or not message.strip():
+        return None
+    return message
+
+
 def register_chat_send_handler(sio: socketio.AsyncServer):
     """Register the ``chat:send`` Socket.IO event handler.
 
@@ -505,6 +545,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         kb_ids: list[int] = (
             list(dict.fromkeys(raw_kb_ids)) if isinstance(raw_kb_ids, list) else []
         )
+        # 客户端只声明"运行中就排队"；真正入队与否由下面的服务端状态判定。
+        queue_when_running = bool(data.get("queue_when_running", False))
         # chat:send 校验失败的 system:error 一律带上 session_id（即使是空串/非串原值），
         # 让 SDK 端能按 session_id 精确路由到发起者，避免多流并发时归属不明被丢弃或广播。
         err_sid = session_id if isinstance(session_id, str) else ""
@@ -810,24 +852,76 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     pass
 
             active_task = bg.get(session_id)
-            if active_task is not None and not active_task.done():
-                await _reply(sio, "system:error", {"message": "Session already has an active chat", "session_id": session_id}, to=sid)
-                _untrack_pending_chat_send(session_id, request_task)
-                return
-
-            if server_initiated and get_session_message_queue().store.is_paused(session_id):
-                _untrack_pending_chat_send(session_id, request_task)
-                return
-            if not server_initiated and not has_resume_payload and get_session_message_queue().store.is_paused(session_id):
-                await _reply(sio, "system:error", {"session_id": session_id, "message": "队列已暂停，请将消息加入队列或继续执行"}, to=sid)
-                _untrack_pending_chat_send(session_id, request_task)
-                return {"status": "error", "message": "队列已暂停"}
-
-            if server_initiated:
-                session_info = engine.session_manager.index.get(session_id)
-                if session_info is not None and session_info.status == SessionStatus.WAITING_FOR_INPUT:
+            queue_service = get_session_message_queue()
+            bg_active = active_task is not None and not active_task.done()
+            session_info = engine.session_manager.index.get(session_id)
+            waiting_for_input = (
+                session_info is not None
+                and session_info.status == SessionStatus.WAITING_FOR_INPUT
+            )
+            queueable_text = (
+                _queued_message_text(
+                    server_initiated=server_initiated,
+                    has_resume_payload=has_resume_payload,
+                    waiting_for_input=waiting_for_input,
+                    headless=headless,
+                    message=message,
+                    askuser_answer=askuser_answer,
+                    whatif=whatif,
+                    replay_decision=replay_decision,
+                    kb_ids=kb_ids,
+                    runtime_env=runtime_env,
+                    app_context=app_context,
+                    output_schema=output_schema,
+                )
+                if queue_when_running
+                else None
+            )
+            if bg_active or queue_service.is_run_active(session_id):
+                # 只有 chat:send 的运行收尾会推进队列（_handoff_to_queue）。
+                # active_chat_run_id 就是那份交接的凭据：看板引导/任务、扩展聊天、
+                # 恢复会话、GIS 这些生命周期也占会话、也可能登记 bg，但它们结束了
+                # 没人调度队列，排进去就是躺着不动。所以只给有交接的运行排队。
+                if queueable_text is not None and active_chat_run_id(session_id) is not None:
+                    snapshot = await queue_service.enqueue(
+                        session_id, queueable_text, client_request_id=client_request_id
+                    )
                     _untrack_pending_chat_send(session_id, request_task)
+                    # running 就是这次判定用的权威运行状态，客户端据此对齐流式标记。
+                    return {"status": "queued", "running": True, **snapshot.to_payload()}
+                _untrack_pending_chat_send(session_id, request_task)
+                if server_initiated:
+                    # 队列调度发起的这一轮：没有连接可回执，也不能返回错误 dict——
+                    # 那会被调度器当成启动失败并暂停队列。返回 None 即"并发争用"。
                     return
+                # 拒绝只走 ack：额外的 system:error 会被客户端当成整轮失败，
+                # 把一个正在正常运行的会话标成 failed。
+                return {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
+
+            if server_initiated and queue_service.store.is_paused(session_id):
+                _untrack_pending_chat_send(session_id, request_task)
+                return
+            if not server_initiated and not has_resume_payload and queue_service.store.is_paused(session_id):
+                if queueable_text is not None:
+                    snapshot = await queue_service.enqueue(
+                        session_id, queueable_text, client_request_id=client_request_id
+                    )
+                    _untrack_pending_chat_send(session_id, request_task)
+                    return {
+                        "status": "queued",
+                        "running": queue_service.is_run_active(session_id),
+                        **snapshot.to_payload(),
+                    }
+                # 智能体在等回答时正文就是作答，不受暂停影响（设计里"提问回答除外"）；
+                # 其余带附件/引用等不能排队的提交仍然明确拒绝，不放过暂停。拒绝只走 ack，
+                # 不发 system:error——那会把一个正常会话标成 failed。
+                if not waiting_for_input:
+                    _untrack_pending_chat_send(session_id, request_task)
+                    return {"status": "error", "message": "队列已暂停，请将消息加入队列或继续执行"}
+
+            if server_initiated and waiting_for_input:
+                _untrack_pending_chat_send(session_id, request_task)
+                return
 
             async with app_cli_state_lock(session_id):
                 await reconcile_app_background_refs(engine, session_id)

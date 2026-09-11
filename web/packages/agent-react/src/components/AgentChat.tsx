@@ -168,6 +168,8 @@ function ChatSessionView({
   const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
   const resolvedSessionId = session?.sessionId
   const isViewer = state?.viewerRole === "viewer"
+  // 只读身份既看不到队列面板，也不该声明"运行中排队"：两处必须同源，别各写一份。
+  const canUseQueue = !isViewer
   const onSessionReadyRef = useRef(onSessionReady)
   const readySessionRef = useRef<AgentSession | null>(null)
   const hasOnSessionReady = onSessionReady !== undefined
@@ -267,13 +269,12 @@ function ChatSessionView({
 
   const handleSend = (text: string): Promise<boolean> => {
     setStopRequested(false)
-    if (state?.queue.paused || state?.queue.items.length) {
-      return session?.queueMessage(text).then((result) => {
-        setQueueNotice(result.ok ? null : result.message)
-        return result.ok
-      }) ?? Promise.resolve(false)
-    }
-    return session?.send(text, { mode: state?.mode ?? undefined }) ?? Promise.resolve(false)
+    // 运行中提交由服务端按会话运行状态决定直接执行还是入队：客户端不挑命令。
+    // 是否声明入队要看这个身份有没有队列面板——只读身份看不到等待消息，不能排队。
+    return session?.send(text, {
+      mode: state?.mode ?? undefined,
+      queueWhenRunning: canUseQueue,
+    }) ?? Promise.resolve(false)
   }
 
   const handleStop = () => {
@@ -302,14 +303,6 @@ function ChatSessionView({
         return null
       },
     )
-  }
-
-  // 输入框只在服务端确认成功后清理原稿。
-  const handleAppend = (text: string) => {
-    return session?.queueMessage(text).then((result) => {
-      setQueueNotice(result.ok ? null : result.message)
-      return result.ok
-    }) ?? Promise.resolve(false)
   }
 
   const handleQueueEdit = (item: QueuedMessage, content: string) => {
@@ -372,7 +365,7 @@ function ChatSessionView({
       planRevealRevision={planRevealRevision}
       queuePanel={
         // 只读身份不能操作队列，藏起来免得每个按钮都弹冲突。
-        isViewer ? undefined : (
+        canUseQueue ? (
           <SessionQueuePanel
             key={resolvedSessionId}
             snapshot={state?.queue ?? EMPTY_SESSION_QUEUE}
@@ -395,7 +388,7 @@ function ChatSessionView({
               )
             }
           />
-        )
+        ) : undefined
       }
       historyPaging={session && state ? {
         hasOlder: session.hasOlderHistory,
@@ -411,7 +404,6 @@ function ChatSessionView({
       onInputChange={setInputText}
       onSuggestion={setInputText}
       onSend={handleSend}
-      onAppend={handleAppend}
       onStop={handleStop}
       sessionStatus={state?.status ?? undefined}
       askAnswers={state?.askAnswers}

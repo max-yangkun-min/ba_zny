@@ -167,6 +167,7 @@ QueueItem = {id, content, position, version, status, created_at, updated_at, tar
 - `packages/agent-react/src/components/SessionQueuePanel.tsx`：纯展示组件（props = 快照 + 回调 + 冲突提示），折叠、上移/下移、拖动排序、原地编辑、删除、立即补充、已暂停与继续执行。SDK 的 `ChatSurface`/`AgentChat` 与内置 Web 的 `ChatView` 都渲染它。
 - **冲突保留正文**：只有本次保存的成功回执可以清理对应草稿；快照中的条目消失、状态变化或 version 提升不能证明本次保存成功。此时展示独立的保留草稿，允许「作为新消息排队」或放弃修改。
 - **暂停和输入确认**：暂停或仍有等待条目时，空闲输入也走队列，服务端阻止普通 `chat:send` 绕过暂停（提问回答除外）。SDK 输入框等待入队确认期间禁止重复提交；两份输入框只在当前正文仍等于提交时的正文时清理，保留等待确认期间的新修改。
+  - 后续修正：这条"客户端自己挑 `chat:append`"的判定已下沉到服务端——输入框一律走同一条发送路径，由 `chat:send` 按会话运行状态决定直接执行还是入队。见 `docs/specs/260911-queued-send-routing/design.md`。
 - 两份 `ChatInput` 删除 `sendMode` 与「直接插入 / 排队执行」开关：空闲时提交即发送，运行中提交即入队。内置 Web 保留了附件/知识库引用在运行中不可排队的提示（保留输入，不丢字段）。
 
 ## 6. 测试策略

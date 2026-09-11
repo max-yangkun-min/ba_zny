@@ -829,6 +829,13 @@ class SessionMessageQueueService:
     def set_run_active_resolver(self, resolver: Callable[[str], bool]) -> None:
         self._run_active = resolver
 
+    def is_run_active(self, session_id: str) -> bool:
+        """这个会话是否有一轮正在跑的任务。
+
+        socket 层与 chat:send 的排队判定都用这一份，避免两边各写一套后漂移。
+        """
+        return bool(self._run_active(session_id))
+
     @property
     def store(self) -> SessionMessageQueueStore:
         return self._store

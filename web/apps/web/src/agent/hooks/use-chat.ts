@@ -29,6 +29,11 @@ export function useChat(sessionId: string) {
         thinkingOverride?: boolean
         reasoningLevel?: string
         kbIds?: number[]
+        /**
+         * 声明"会话在跑就把这条消息放进等待队列"。只有渲染了队列面板、能展示等待消息的
+         * 宿主才该传：没有面板时排队等于消息凭空消失。默认不传。
+         */
+        queueWhenRunning?: boolean
       },
     ): Promise<boolean> => {
       const synthesizedAnswer =

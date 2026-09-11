@@ -2007,12 +2007,19 @@ export class AgentSocket {
       replay_decision?: "keep_replay" | "continue_replay"
       /** 用户 @ 的知识库；后端据此预检索并限定本轮 kb_search 的默认范围。 */
       kbIds?: number[]
+      /**
+       * 声明"会话在跑就把这条消息放进等待队列"。默认不排队、运行中直接报错：
+       * 是否真的入队由服务端按运行状态判定（等待回答时发送即作答，不会被误排队）。
+       */
+      queueWhenRunning?: boolean
     },
   ): Promise<boolean> {
     this._ensureConnected()
     const initialChatState = useChatStore.getState()
+    // 只有声明了 queueWhenRunning 的调用方才能把运行中提交交给服务端；其余调用方
+    // 维持原有的本地拒绝，不把运行中的一轮打成失败。
     if (
-      initialChatState.isStreaming[sessionId] ||
+      (initialChatState.isStreaming[sessionId] && extras?.queueWhenRunning !== true) ||
       initialChatState.activeCompactions[sessionId] != null ||
       initialChatState.pendingCompactions[sessionId] === true
     ) {
@@ -2022,7 +2029,7 @@ export class AgentSocket {
     await this._ensureSessionIdleBeforeSend(sessionId)
     const currentChatState = useChatStore.getState()
     if (
-      currentChatState.isStreaming[sessionId] ||
+      (currentChatState.isStreaming[sessionId] && extras?.queueWhenRunning !== true) ||
       currentChatState.activeCompactions[sessionId] != null ||
       currentChatState.pendingCompactions[sessionId] === true
     ) {
@@ -2064,6 +2071,8 @@ export class AgentSocket {
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
       kb_ids: extras?.kbIds && extras.kbIds.length > 0 ? extras.kbIds : undefined,
+      // 运行中提交不必由客户端挑命令：服务端按会话运行状态决定直接执行还是入队。
+      queue_when_running: extras?.queueWhenRunning === true,
     }
     try {
       if (this._shouldWaitForJoinBeforeSend(sessionId)) {
@@ -2082,6 +2091,26 @@ export class AgentSocket {
           },
         )
       })
+      if (response.status === "queued") {
+        // 服务端按运行状态把这条消息改道进了等待队列：撤掉乐观消息交给队列面板。
+        // ack 里的 running 是服务端判定那一刻的快照，可能已经被这期间到达的
+        // chat:end 顶掉，所以只拿它撤销我们的乐观流式置位（确认没有运行），
+        // 不用它把流式标记顶上去——那会留下"正在生成"却没有运行可收尾。
+        if (this.pendingChatRequestIds.get(sessionId) === clientRequestId) {
+          this.pendingChatRequestIds.delete(sessionId)
+        }
+        this.pendingReplayMessages.delete(sessionId)
+        this.pendingReplayModes.delete(sessionId)
+        this.pendingReplayKbIds.delete(sessionId)
+        const snapshot = parseQueueAck(response, sessionId).snapshot
+        useChatStore.getState().removeOptimisticUserMessages(sessionId, [clientRequestId])
+        if (response.running !== true) {
+          useChatStore.getState().setStreaming(sessionId, false)
+        }
+        if (snapshot) useChatStore.getState().setQueueSnapshot(sessionId, snapshot)
+        this._applyDesiredStreamTokens(sessionId)
+        return true
+      }
       if (response.status !== "accepted") {
         throw new Error(
           typeof response.message === "string" ? response.message : "消息未被服务端接受",
@@ -2106,6 +2135,9 @@ export class AgentSocket {
   }
 
   private async _ensureSessionIdleBeforeSend(sessionId: string) {
+    // 客户端已知有运行在跑时不能走这段"修好上一轮收尾"的停止逻辑：它发的 chat:stop
+    // 会取消正在跑的那一轮并暂停消息队列。运行中提交交给服务端判定排队即可。
+    if (useChatStore.getState().isStreaming[sessionId] ?? false) return
     const lastEndedAt = this.recentChatEndAt.get(sessionId) ?? 0
     if (Date.now() - lastEndedAt > 3000) {
       return

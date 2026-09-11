@@ -37,6 +37,9 @@ class ChatSend(BaseModel):
     native_approval_policy: Literal["unlessTrusted", "never"] | None = None
     # 用户在输入框里 @ 的知识库；后端据此预检索并把 kb_search 默认范围限定在这些库。
     kb_ids: list[int] | None = None
+    # 客户端声明"会话在跑就把这条消息放进等待队列"。是否入队由服务端按运行状态判定：
+    # 纯文本运行时入队，其他情况（等待回答、空闲、暂停）照常直接执行或按队列语义处理。
+    queue_when_running: bool = False
 
 
 class ChatAppend(BaseModel):

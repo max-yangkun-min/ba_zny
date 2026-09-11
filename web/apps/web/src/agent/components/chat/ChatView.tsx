@@ -229,6 +229,7 @@ export function ChatView({
         thinkingOverride: options?.thinkingOverride,
         reasoningLevel: options?.reasoningLevel,
         kbIds: options?.kbIds,
+        queueWhenRunning: options?.queueWhenRunning,
       })
     },
     [send],
@@ -244,8 +245,9 @@ export function ChatView({
     [sendUserMessage],
   )
   const sendNewUserMessage = useCallback(
+    // 输入框提交走服务端排队；这个宿主渲染了队列面板，等待消息看得见。
     (message: MessageContent, options?: ChatSendOptions) =>
-      sendUserMessage(message, mode, undefined, options),
+      sendUserMessage(message, mode, undefined, { ...options, queueWhenRunning: true }),
     [mode, sendUserMessage],
   )
   const answerQuestion = useCallback(
@@ -379,10 +381,9 @@ export function ChatView({
           />
           <Composer
             onSend={sendNewUserMessage}
-            onAppend={queueMessage}
             onStop={stop}
             isStreaming={isStreaming}
-            queueWhileIdle={queue.paused || queue.items.length > 0}
+            queueWhileRunning
             isCompacting={isCompacting}
             isStopping={isStopping}
             mode={mode}

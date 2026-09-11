@@ -7,11 +7,14 @@ interface Props {
   value: string
   onValueChange: (value: string) => void
   onSend: (text: string) => boolean | Promise<boolean>
-  /** 运行中提交：把消息交给服务端队列（入队）。 */
-  onAppend?: (text: string) => boolean | undefined | Promise<boolean>
   onStop: () => void
   isStreaming: boolean
   isStopping?: boolean
+  /**
+   * 宿主是否渲染了队列面板。没有面板时不给"运行中提交"入口：消息进了队列却看不见，
+   * 比明确提示用户等一等更糟。ChatSurface 按 queuePanel 是否存在传入。
+   */
+  queueWhileRunning?: boolean
   placeholder?: string
   className?: string
   queueKey?: string
@@ -47,10 +50,10 @@ export function ChatInput({
   value,
   onValueChange,
   onSend,
-  onAppend,
   onStop,
   isStreaming,
   isStopping = false,
+  queueWhileRunning = false,
   placeholder = "输入消息…",
   className,
   queueKey,
@@ -62,8 +65,11 @@ export function ChatInput({
   const sending = useRef(false)
   const [isSending, setIsSending] = useState(false)
   void queueKey
-  // 运行中只有在有入队通道、没在停止、且没有附件时才允许提交；其余情况只能等本轮结束。
-  const canSend = !isSending && (trimmed.length > 0 || hasAttachments) && (!isStreaming || (!hasAttachments && !isStopping && !!onAppend))
+  // 运行中提交交给服务端排队：只有宿主有队列面板、且带附件时不能排队（队列条目只存正文）。
+  const canSend =
+    !isSending &&
+    (trimmed.length > 0 || hasAttachments) &&
+    (!isStreaming || (queueWhileRunning && !hasAttachments && !isStopping))
 
   const handleSend = async () => {
     if (!canSend || sending.current) return
@@ -71,7 +77,7 @@ export function ChatInput({
     setIsSending(true)
     const submitted = value
     try {
-      const accepted = isStreaming ? await onAppend?.(trimmed) : await onSend(trimmed)
+      const accepted = await onSend(trimmed)
       if (accepted === false) return
       if (latestValue.current === submitted) onValueChange("")
     } finally {
@@ -113,7 +119,9 @@ export function ChatInput({
         />
         {isStreaming ? (
           <>
-            <button type="button" onClick={handleSend} disabled={!canSend} aria-label="加入排队" title="加入排队" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-40"><ArrowUp size={15} /></button>
+            {queueWhileRunning ? (
+              <button type="button" onClick={handleSend} disabled={!canSend} aria-label="加入排队" title="加入排队" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-40"><ArrowUp size={15} /></button>
+            ) : null}
             <button type="button" onClick={onStop} disabled={isStopping} aria-label={isStopping ? "正在停止" : "停止回复"} title={isStopping ? "正在停止" : "停止回复"} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] transition-opacity hover:opacity-90 disabled:opacity-60">{isStopping ? <Loader2 size={14} className="animate-spin" /> : <Square size={12} fill="currentColor" />}</button>
           </>
         ) : (
