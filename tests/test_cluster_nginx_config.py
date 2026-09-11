@@ -105,6 +105,7 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
     assert "~^1:(https|http)$ $1;" in template
 
     for prefix in (
+        "/api/",
         "/frontend_config/",
         "/socket.io/",
         "/proxy/",
@@ -112,8 +113,10 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
         "/ws/",
         "/static/",
     ):
+        # ^~ is load-bearing: nginx prefers a regex location over a plain
+        # prefix one, so without it the SPA location below would take /api/ and
+        # answer every JSON endpoint with the app shell.
         assert f"location ^~ {prefix}" in template
-    assert "location /api/" in template
 
     assert "proxy_set_header Host $http_host;" in proxy
     assert "proxy_set_header X-Forwarded-Proto $blade_agent_forwarded_proto;" in proxy
@@ -122,6 +125,46 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
     assert "proxy_request_buffering off;" in proxy
     assert "proxy_buffering off;" in proxy
     assert "proxy_read_timeout 3600s;" in proxy
+
+
+def test_runtime_nginx_sends_only_spa_deep_links_to_the_gateway() -> None:
+    """Client routes leave uvicorn; real files and dynamic prefixes do not.
+
+    The three rules below are the ones that fail silently when broken: a wrong
+    prefix list answers a JSON endpoint with HTML, a missing exclusion lets the
+    SPA location swallow an API path, and dropping try_files turns every asset
+    request into the app shell.
+    """
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+
+    # Assets and the root document keep nginx as their owner, so a static
+    # request never enters any backend's request loop.
+    assert "try_files $uri @blade_agent_backend;" in template
+    assert template.count("try_files $uri =404;") >= 1
+
+    spa_start = template.index("location ~ ^/(?!api/")
+    spa_end = template.index("\n        }", spa_start)
+    spa_block = template[spa_start:spa_end]
+    assert "proxy_pass ${BLADE_AGENT_SPA_UPSTREAM};" in spa_block
+    # Every prefix that owns dynamic responses must be excluded here, or the
+    # regex location wins over its plain prefix location and the endpoint
+    # starts returning the app shell.
+    for prefix in (
+        "api/",
+        "frontend_config/",
+        "static/",
+        "socket\\.io/",
+        "proxy/",
+        "app-proxy/",
+        "ws/",
+        "docs/",
+        "assets/",
+    ):
+        assert prefix in spa_block, f"SPA location is missing the {prefix} exclusion"
+
+    entrypoint = RUNTIME_ENTRYPOINT.read_text(encoding="utf-8")
+    assert 'readonly spa_upstream="http://blade_agent_go"' in entrypoint
+    assert "${BLADE_AGENT_SPA_UPSTREAM}" in entrypoint
 
 
 def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:
