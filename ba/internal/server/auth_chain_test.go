@@ -476,13 +476,18 @@ cookie:
 	t.Setenv("OAUTH_CONFIG_YAML_DEFAULT_PATH", "")
 
 	store := authChainStore(t)
-	chain, closeChain, err := buildLocalAuthChain(context.Background(), root, store.DB, sessions.SQLite)
+	chain, oauth, closeChain, err := buildLocalAuthChain(context.Background(), root, store.DB, sessions.SQLite)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeChain()
 	if chain.cookieName == "" {
 		t.Fatal("the chain must read its cookie name from the deployment configuration")
+	}
+	// The assembled configuration is also what routes that call blade-oauth on
+	// the caller's behalf are wired from, so it travels back with the chain.
+	if oauth.OAuth.ClientID != "ba" {
+		t.Fatalf("returned configuration = %+v, want the loaded deployment config", oauth.OAuth)
 	}
 	chain.license = &fakeLicense{}
 

@@ -213,6 +213,9 @@ var routes = []route{
 	{name: "user_env_buckets", path: envBucketsPath, methods: []string{http.MethodGet},
 		nginxMethods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 	{name: "user_env_bucket", path: envBucketPath, methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
+	// Effective user configuration is proxied from blade-oauth rather than read
+	// from this deployment's database; see user_config.go.
+	{name: "user_config", path: userConfigPath, methods: []string{http.MethodGet}},
 	// The anonymous statistics endpoint is registered here for one reason: it
 	// makes nginx dispatch the path to Go instead of Python. The request itself
 	// is answered by visits.Gateway in front of owner routing, admission and the
@@ -752,16 +755,21 @@ func Run(args []string) error {
 	if strings.HasPrefix(configuration.DatabaseURL, "postgres") {
 		driver = sessions.PostgreSQL
 	}
-	// Identity resolution moves off the Python whoami bridge here, in one place,
-	// because every middleware and handler already goes through authClient. See
-	// useLocalAuthChain for why the switch is still closed.
+	// Identity resolution happens here, in one place, because every middleware
+	// and handler already goes through authClient. See useLocalAuthChain.
+	//
+	// oauthEndpoint stays empty when the switch is reverted: routes that act on
+	// the caller's behalf against blade-oauth then have no credential either,
+	// and answer 502 instead of calling an unknown host.
+	var oauthEndpoint string
 	if useLocalAuthChain {
-		chain, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver)
+		chain, oauth, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver)
 		if chainErr != nil {
 			return chainErr
 		}
 		defer closeChain()
 		authClient.UseIdentityResolver(chain)
+		oauthEndpoint = oauth.OAuth.InternalEndpoint
 	}
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
 	// User settings share the gateway's database handle; the store only reads
@@ -769,6 +777,7 @@ func Run(args []string) error {
 	userSettingsStore := userprefs.NewStore(database, driver == sessions.PostgreSQL)
 	preferenceHandlers := NewUserPreferenceHandlers(userSettingsStore, authClient)
 	envHandlers := NewUserEnvHandlers(userSettingsStore, authClient)
+	userConfigHandler := NewUserConfigHandler(authClient, oauthEndpoint)
 	sessionReader := sessions.NewReader(database, driver)
 	versionResolver, err := newSessionVersionPathResolver(sessionReader, configuration.Workspace)
 	if err != nil {
@@ -1035,6 +1044,8 @@ func Run(args []string) error {
 			if frontendHandler.Available() {
 				activeRoutes[i].handler = frontendHandler
 			}
+		case userConfigPath:
+			activeRoutes[i].handler = userConfigHandler.Handler()
 		}
 	}
 	sessionOwnerProxy, err := newSessionOwnerProxy(database, driver)

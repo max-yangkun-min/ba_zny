@@ -42,6 +42,18 @@ type IdentityResolver interface {
 	ResolveUserID(ctx context.Context, r *http.Request, allowQueryToken bool) (string, error)
 }
 
+// CredentialResolver is the optional richer form of IdentityResolver. A route
+// that has to act on the caller's behalf against another service needs the
+// credential itself, not just the resulting BA id. Only the local chain can
+// provide it: the Python bridge answers with an id and nothing else.
+//
+// Nothing receives the credential implicitly. There is no context key for it,
+// so a handler that does not call UserIDWithCredential cannot reach it by
+// accident.
+type CredentialResolver interface {
+	ResolveCredential(ctx context.Context, r *http.Request, allowQueryToken bool) (string, Credential, error)
+}
+
 type Client struct {
 	baseURL  string
 	http     *http.Client
@@ -62,6 +74,19 @@ func NewClient(baseURL string, httpClient *http.Client, ttl time.Duration) (*Cli
 		httpClient = &http.Client{Timeout: 2 * time.Second}
 	}
 	return &Client{baseURL: u.String(), http: httpClient}, nil
+}
+
+// UserIDWithCredential returns the caller's BA id together with the credential
+// that established it. The credential is empty when identity came from the
+// Python bridge, which happens only if the local chain is switched off; a
+// caller that needs it must treat the empty value as "unavailable" rather than
+// falling back to an unauthenticated request.
+func (c *Client) UserIDWithCredential(ctx context.Context, r *http.Request) (string, Credential, error) {
+	if resolver, ok := c.identity.(CredentialResolver); ok {
+		return resolver.ResolveCredential(ctx, r, false)
+	}
+	userID, err := c.userID(ctx, r, false)
+	return userID, Credential{}, err
 }
 
 func (c *Client) UserID(ctx context.Context, r *http.Request) (string, error) {
