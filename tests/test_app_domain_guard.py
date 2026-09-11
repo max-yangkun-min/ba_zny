@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.testclient import TestClient
 
 from blade_agent.server.app_domain_guard import AppDomainOriginGuard
+from blade_agent.server.backend_marker import BackendMarker
 
 APP_ORIGIN = "https://3000-s1-test.apps.example.com"
 
@@ -150,6 +151,7 @@ def test_guard_wraps_socketio_on_full_app(
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    assert isinstance(
-        create_app(workspace=workspace, skills_path=skills), AppDomainOriginGuard
-    )
+    app = create_app(workspace=workspace, skills_path=skills)
+    # BackendMarker 只加一个响应头,守卫仍然在它里面直接包住 socket.io。
+    assert isinstance(app, BackendMarker)
+    assert isinstance(app.app, AppDomainOriginGuard)
