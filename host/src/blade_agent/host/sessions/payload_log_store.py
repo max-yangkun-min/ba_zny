@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import sqlite as sqlite_dialect
+from sqlalchemy.schema import CreateTable
 
 from .. import db
 from ._payload_bodies import PayloadBodyStore
@@ -25,6 +27,16 @@ from ..db_models import (
 logger = logging.getLogger(__name__)
 
 METRICS_RETENTION_DAYS = 30
+
+# 老 SQLite 库的 llm_payloads.request_body_json 曾是 NOT NULL，而正文现在一律写
+# NULL；SQLite 不支持 ALTER COLUMN DROP NOT NULL，只能整表重建。重建用的列清单和
+# 建表 DDL 直接从当前模型派生，避免与 db_models.LlmPayload 分叉。
+_LLM_PAYLOAD_COLUMNS = tuple(column.name for column in LlmPayload.__table__.columns)
+
+
+def _llm_payloads_rebuild_ddl() -> str:
+    table = LlmPayload.__table__.to_metadata(sa.MetaData(), name="llm_payloads_new")
+    return str(CreateTable(table).compile(dialect=sqlite_dialect.dialect()))
 
 
 def _body_counts(body: dict[str, Any] | None) -> tuple[int | None, int | None]:
@@ -119,6 +131,7 @@ class PayloadLogStore:
 
     def _ensure_sqlite_legacy_columns(self) -> None:
         engine = db.get_engine(self._db_path)
+        self._rebuild_llm_payloads_nullable_body(engine)
         with engine.begin() as conn:
             cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(llm_payloads)")}
             for col, col_def in (
@@ -176,6 +189,56 @@ class PayloadLogStore:
                 "ON llm_payloads(session_id, loop_name)"
             )
             self._ensure_annotation_nullable(conn)
+
+    def _rebuild_llm_payloads_nullable_body(self, engine: sa.Engine) -> None:
+        """老库的 ``llm_payloads.request_body_json`` 曾是 NOT NULL，而正文现在一律
+        写 NULL。SQLite 不支持 ALTER COLUMN DROP NOT NULL，只能整表重建；
+        ``payload_annotations`` 有指向本表的 ON DELETE CASCADE 外键，DROP 旧表会
+        连带删掉用户注解，所以整段重建在 foreign_keys=OFF 下完成，重建后再打开。
+        新库（含本次 create_all）建出来就是可空，探测到没有 NOT NULL 残留就跳过。
+        """
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            rows = conn.exec_driver_sql("PRAGMA table_info(llm_payloads)").fetchall()
+            body_column = next(
+                (row for row in rows if row[1] == "request_body_json"), None
+            )
+            if body_column is None or not body_column[3]:
+                return
+            old_columns = {str(row[1]) for row in rows}
+            # 只搬老表已有的列：老库缺的新列（loop_name 等）让 DDL 里的默认值生效。
+            copy_columns = [c for c in _LLM_PAYLOAD_COLUMNS if c in old_columns]
+            column_list = ", ".join(copy_columns)
+            conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            try:
+                conn.exec_driver_sql("BEGIN")
+                try:
+                    conn.exec_driver_sql(_llm_payloads_rebuild_ddl())
+                    conn.exec_driver_sql(
+                        f"INSERT INTO llm_payloads_new ({column_list}) "
+                        f"SELECT {column_list} FROM llm_payloads"
+                    )
+                    conn.exec_driver_sql("DROP TABLE llm_payloads")
+                    conn.exec_driver_sql(
+                        "ALTER TABLE llm_payloads_new RENAME TO llm_payloads"
+                    )
+                    # DROP 旧表会连索引一起删掉，非唯一索引这里补回；
+                    # uq_payloads_session_loop 由调用方在去重之后创建。
+                    conn.exec_driver_sql(
+                        "CREATE INDEX IF NOT EXISTS idx_payloads_session "
+                        "ON llm_payloads (session_id, seq)"
+                    )
+                    conn.exec_driver_sql("COMMIT")
+                except Exception:
+                    conn.exec_driver_sql("ROLLBACK")
+                    raise
+            finally:
+                conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+            orphans = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+            if orphans:
+                logger.warning(
+                    "llm_payloads 重建后存在 %d 条外键孤儿，交由 FK 清理逻辑处理",
+                    len(orphans),
+                )
 
     def _ensure_annotation_nullable(self, conn: sa.Connection) -> None:
         """老库 anchor_offset/anchor_length 曾是 NOT NULL：SQLite 不支持

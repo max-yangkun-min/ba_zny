@@ -71,6 +71,13 @@ SELECT 出来再 JSON 解析一遍**（原 `_payload_summary` 从 `row[5]` 现�
 运维困惑。列表不回落：它本来就只要计数，老行的计数为 NULL，前端已按 `?` 显示
 （`DebugLogPage.tsx:168`）。
 
+放宽为可空在 SQLite 上不是 `ALTER COLUMN` 能做的：SQLite 不支持，而存量 SQLite 部署走
+`create_all` + 启动补列、不跑 Alembic（`cacf876603f4` 只作用于 PG）。所以
+`PayloadLogStore` 启动时探测到 `llm_payloads.request_body_json` 仍有 NOT NULL 残留就整表
+重建；`payload_annotations` 有指向本表的 `ON DELETE CASCADE` 外键，重建在
+`foreign_keys=OFF` 下进行，否则 DROP 旧表会连带删掉用户注解。回归见
+`test_llm_payloads_request_body_not_null_relaxed`。
+
 ## 3. 契约没有变
 
 Web 侧完全不用改：列表读 `message_count` / `tools_count`，详情读 `request_body.messages`，
