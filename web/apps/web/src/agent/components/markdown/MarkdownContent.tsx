@@ -1,4 +1,3 @@
-import { mermaid } from "@streamdown/mermaid"
 import { normalizeAdjacentUrlFormatting } from "@blade-hq/agent-react"
 import { Check, Copy, Download, X } from "lucide-react"
 import {
@@ -12,6 +11,7 @@ import {
 import { type ExtraProps, Streamdown, defaultRehypePlugins } from "streamdown"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
 import { getAuthedUrl } from "../../api/client"
+import { lazyMermaidPlugin } from "../../lib/lazy-mermaid"
 import type { CitationEntry } from "../../lib/citations"
 import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
@@ -24,7 +24,9 @@ type StreamdownProps = ComponentProps<typeof Streamdown>
 /** 外链直接在新标签页打开；URL 仍先经过下方 sanitize 与 harden。 */
 const DIRECT_LINK_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = { enabled: false }
 
-const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["plugins"]>
+const STREAMDOWN_PLUGINS = { mermaid: lazyMermaidPlugin } satisfies NonNullable<
+  StreamdownProps["plugins"]
+>
 
 const SYSTEM_REMINDER_TAG = "system-reminder"
 const TOOL_CALL_TAG = "blade-malformed-tool-call"

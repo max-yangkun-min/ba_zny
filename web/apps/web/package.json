@@ -29,7 +29,6 @@
     "@shikijs/themes": "^4.0.1",
     "@streamdown/cjk": "^1.0.3",
     "@streamdown/math": "^1.0.2",
-    "@streamdown/mermaid": "^1.0.2",
     "@tanstack/react-virtual": "^3.14.9",
     "@tiptap/extension-mention": "^3.20.4",
     "@tiptap/extension-placeholder": "^3.20.4",

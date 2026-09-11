@@ -1,14 +1,15 @@
 import { apiFetch } from "@/agent/api/client"
 import { useQuery } from "@tanstack/react-query"
 import { Loader2, RefreshCw } from "lucide-react"
-import { lazy, Suspense, type ReactNode } from "react"
+import type { ReactNode } from "react"
 import { useLocation, useSearch } from "wouter"
-import type { TrendPoint } from "./AdminTrendCharts"
-
-const UsersChart = lazy(async () => ({ default: (await import("./AdminTrendCharts")).UsersChart }))
-const CallsChart = lazy(async () => ({ default: (await import("./AdminTrendCharts")).CallsChart }))
-const OutcomeChart = lazy(async () => ({ default: (await import("./AdminTrendCharts")).OutcomeChart }))
-const LatencyChart = lazy(async () => ({ default: (await import("./AdminTrendCharts")).LatencyChart }))
+import {
+  CallsChart,
+  LatencyChart,
+  OutcomeChart,
+  UsersChart,
+  type TrendPoint,
+} from "./AdminTrendCharts"
 
 type Range = "7d" | "30d" | "90d"
 type Bucket = "day" | "week" | "month"
@@ -52,7 +53,7 @@ export function AdminTrendsPage() {
       <div className="flex flex-wrap items-center gap-2 text-sm"><Filter label="范围" options={ranges} value={selectedRange} onChange={(value) => setFilter("range", value)} /><Filter label="粒度" options={buckets.filter(([value]) => selectedRange !== "7d" || value === "day")} value={selectedBucket} onChange={(value) => setFilter("bucket", value)} /><button type="button" onClick={() => void query.refetch()} disabled={query.isFetching} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-xs"><RefreshCw className={query.isFetching ? "size-4 animate-spin" : "size-4"} />刷新数据（可能延迟最多 5 分钟）</button></div>
     </header>
     <p className="text-xs text-[hsl(var(--muted-foreground))]">{query.data ? `数据缓存于 ${formatAge(age)}前` : "趋势数据加载中"} · 最多展示 120 个时间点</p>
-    {query.isPending ? <Loading /> : query.isError && !query.data ? <ErrorState onRetry={() => void query.refetch()} /> : query.data?.degraded && !hasAnyValues ? <ErrorState onRetry={() => void query.refetch()} /> : !hasAnyValues ? <Empty /> : <Suspense fallback={<ChartSkeleton />}><div className="grid gap-4 lg:grid-cols-2"><ChartCard bucket={selectedBucket} title="活跃用户与新建会话" primary={byMetric("active_users")} secondary={byMetric("sessions_created")}><UsersChart users={chartPoints("active_users")} sessions={chartPoints("sessions_created")} /></ChartCard><ChartCard bucket={selectedBucket} title="模型调用量与错误数" primary={byMetric("llm_calls")} secondary={byMetric("llm_errors")}><CallsChart calls={chartPoints("llm_calls")} errors={chartPoints("llm_errors")} /></ChartCard><ChartCard bucket={selectedBucket} title="会话结果分布" primary={byMetric("sessions_outcome")}><OutcomeChart data={chartPoints("sessions_outcome")} /></ChartCard><ChartCard bucket={selectedBucket} title="模型响应时间（典型值 / 较慢值）" primary={byMetric("llm_latency")}><LatencyChart data={chartPoints("llm_latency")} /></ChartCard></div></Suspense>}
+    {query.isPending ? <Loading /> : query.isError && !query.data ? <ErrorState onRetry={() => void query.refetch()} /> : query.data?.degraded && !hasAnyValues ? <ErrorState onRetry={() => void query.refetch()} /> : !hasAnyValues ? <Empty /> : <div className="grid gap-4 lg:grid-cols-2"><ChartCard bucket={selectedBucket} title="活跃用户与新建会话" primary={byMetric("active_users")} secondary={byMetric("sessions_created")}><UsersChart users={chartPoints("active_users")} sessions={chartPoints("sessions_created")} /></ChartCard><ChartCard bucket={selectedBucket} title="模型调用量与错误数" primary={byMetric("llm_calls")} secondary={byMetric("llm_errors")}><CallsChart calls={chartPoints("llm_calls")} errors={chartPoints("llm_errors")} /></ChartCard><ChartCard bucket={selectedBucket} title="会话结果分布" primary={byMetric("sessions_outcome")}><OutcomeChart data={chartPoints("sessions_outcome")} /></ChartCard><ChartCard bucket={selectedBucket} title="模型响应时间（典型值 / 较慢值）" primary={byMetric("llm_latency")}><LatencyChart data={chartPoints("llm_latency")} /></ChartCard></div>}
     {query.isError && query.data ? <p className="text-sm text-[hsl(var(--destructive))]">刷新失败，仍显示上次成功数据。</p> : null}
   </div>
 }

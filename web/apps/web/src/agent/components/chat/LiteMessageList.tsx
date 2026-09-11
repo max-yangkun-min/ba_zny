@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { ArrowRight, BookOpen, Download, ExternalLink, FilePenLine, FileText, Loader2, Search, Terminal, Wrench } from "lucide-react"
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   extractTextAttachments,
   getTextContent,
@@ -26,16 +26,11 @@ import { buildMessageListBlocks } from "./message-list-blocks"
 import { ContextGroupCard } from "./ContextCard"
 import { getToolDescription, getToolTone } from "./display-utils"
 import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
+import { ToolCallBlock as QuestionBlock } from "./ToolCallBlock"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 
 // zustand v5 用 Object.is 比较快照，selector 每次返回新对象会导致无限重渲染。
 const EMPTY_AGENT_LOOPS: Record<string, AgentLoopInfo> = {}
-
-// 只有真实存在交互提问时才加载题卡及其工具渲染依赖。
-const QuestionBlock = lazy(async () => {
-  const module = await import("./ToolCallBlock")
-  return { default: module.ToolCallBlock }
-})
 
 type TextRow = {
   type: "text"
@@ -519,22 +514,20 @@ export function LiteMessageList({
                 ) : row.type === "memory-refs" ? (
                   <MemoryRefsHint refs={row.refs} />
                 ) : row.type === "question" ? (
-                  <Suspense fallback={<QuestionLoading />}>
-                    <QuestionBlock
-                      toolCall={row.toolCall}
-                      answerData={askAnswers?.[row.toolCall.id]}
-                      onAnswer={isViewer ? undefined : onAnswer}
-                      answered={toolCallAnswered(
-                        row.toolCall,
-                        sessionStatus,
-                        askAnswers?.[row.toolCall.id],
-                      )}
-                      sessionId={sessionId}
-                      sessionStatus={sessionStatus}
-                      isActiveQuestion={row.toolCall.id === activeQuestionId}
-                      turnBlocks={row.turnBlocks}
-                    />
-                  </Suspense>
+                  <QuestionBlock
+                    toolCall={row.toolCall}
+                    answerData={askAnswers?.[row.toolCall.id]}
+                    onAnswer={isViewer ? undefined : onAnswer}
+                    answered={toolCallAnswered(
+                      row.toolCall,
+                      sessionStatus,
+                      askAnswers?.[row.toolCall.id],
+                    )}
+                    sessionId={sessionId}
+                    sessionStatus={sessionStatus}
+                    isActiveQuestion={row.toolCall.id === activeQuestionId}
+                    turnBlocks={row.turnBlocks}
+                  />
                 ) : row.type === "tool-description" ? (
                   <ToolDescription row={row} />
                 ) : row.type === "context-group" ? (
@@ -585,14 +578,6 @@ function ToolDescription({ row }: { row: ToolDescriptionRow }) {
   return (
     <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]" title={description}>
       <Icon size={14} className={row.running ? "animate-pulse" : "opacity-55"} aria-hidden="true" />
-    </div>
-  )
-}
-
-function QuestionLoading() {
-  return (
-    <div className="ml-4 rounded-xl border border-[hsl(var(--border))] p-4 text-sm text-[hsl(var(--muted-foreground))]">
-      正在加载问题…
     </div>
   )
 }

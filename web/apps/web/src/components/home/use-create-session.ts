@@ -128,14 +128,6 @@ export function useCreateSession() {
       kbIds,
       chatGroupId,
     }: CreateSessionParams) => {
-      // Prepare the destination route while the session and attachments are being
-      // created. Otherwise the first navigation loads a lazy route under the
-      // app-wide Suspense boundary and briefly replaces the home screen.
-      const destinationRouteReady = (
-        isAppDevMode
-          ? import("../../layouts/SolutionShell")
-          : import("../layout/ChatRouteBridge")
-      ).catch(() => undefined)
       const intent = ""
       const mode = isPlanningMode ? "planning" : "executing"
       const key = draftKey(text, attachments)
@@ -281,7 +273,6 @@ export function useCreateSession() {
           }
         }
 
-        await destinationRouteReady
         navigate(sessionPath)
         if (bootstrapStarted) {
           // 软件工厂入口会在建项目时就把任务启动起来，没有"配置完再发首条消息"的位置。

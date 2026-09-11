@@ -1,13 +1,9 @@
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { MyTodosView } from "@/components/agent-board/MyTodosView"
+import { TaskTreeView } from "@/pages/TaskTreePage"
 import { CalendarClock, Kanban, ListTodo, Workflow } from "lucide-react"
-import { Suspense, lazy, useState } from "react"
+import { useState } from "react"
 import { useLocation } from "wouter"
-
-// ReactFlow 较大，任务树按需加载。
-const TaskTreeView = lazy(async () => ({
-  default: (await import("@/pages/TaskTreePage")).TaskTreeView,
-}))
 
 type TaskSubTab = "types" | "tree" | "time-line" | "my-todos"
 
@@ -66,15 +62,7 @@ export function ProjectTasksView({
             hideHeader
           />
         ) : subTab === "tree" ? (
-          <Suspense
-            fallback={
-              <div className="grid flex-1 place-items-center text-sm text-[hsl(var(--muted-foreground))]">
-                加载任务树…
-              </div>
-            }
-          >
-            <TaskTreeView projectId={projectId} onTaskClick={setDialogTaskId} />
-          </Suspense>
+          <TaskTreeView projectId={projectId} onTaskClick={setDialogTaskId} />
         ) : subTab === "time-line" ? (
           <AgentBoardPanel
             projectId={projectId}

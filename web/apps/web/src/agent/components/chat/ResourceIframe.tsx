@@ -170,7 +170,6 @@ function LegacyResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: string
       src={resourceUri}
       srcDoc={srcDoc}
       sandbox={sandbox}
-      loading="lazy"
       scrolling={ui.target === "preview" ? undefined : "no"}
       className="w-full rounded-xl border border-[hsl(var(--border))] bg-white"
       referrerPolicy="no-referrer"

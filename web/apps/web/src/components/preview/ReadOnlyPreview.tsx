@@ -1,33 +1,22 @@
 import type { PreviewTarget } from "@/agent"
-import type { ComponentType } from "react"
-import { Suspense, lazy } from "react"
-
-// biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
-function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName extends keyof TModule>(
-  loader: () => Promise<TModule>,
-  name: TName,
-) {
-  return lazy(async () => ({ default: (await loader())[name] }))
-}
-
-const CardPreview = lazyNamed(() => import("./CardPreview"), "CardPreview")
-const CsvPreview = lazyNamed(() => import("./CsvPreview"), "CsvPreview")
-const SqlitePreview = lazyNamed(() => import("./SqlitePreview"), "SqlitePreview")
-const DiffPreview = lazyNamed(() => import("./DiffPreview"), "DiffPreview")
-const DocxPreview = lazyNamed(() => import("./DocxPreview"), "DocxPreview")
-const FilePreview = lazyNamed(() => import("./FilePreview"), "FilePreview")
-const HtmlPreview = lazyNamed(() => import("./HtmlPreview"), "HtmlPreview")
-const IframePreview = lazyNamed(() => import("./IframePreview"), "IframePreview")
-const DownloadPreview = lazyNamed(() => import("./DownloadPreview"), "DownloadPreview")
-const ImagePreview = lazyNamed(() => import("./ImagePreview"), "ImagePreview")
-const ExcelPreview = lazyNamed(() => import("./ExcelPreview"), "ExcelPreview")
-const MarkdownPreview = lazyNamed(() => import("./MarkdownPreview"), "MarkdownPreview")
-const PdfPreview = lazyNamed(() => import("./PdfPreview"), "PdfPreview")
-const VideoPreview = lazyNamed(() => import("./VideoPreview"), "VideoPreview")
-const AudioPreview = lazyNamed(() => import("./AudioPreview"), "AudioPreview")
-const PptPreview = lazyNamed(() => import("./PptPreview"), "PptPreview")
-const ResourceHtmlPreview = lazyNamed(() => import("./ResourceHtmlPreview"), "ResourceHtmlPreview")
-const ResourceUriPreview = lazyNamed(() => import("./ResourceUriPreview"), "ResourceUriPreview")
+import { AudioPreview } from "./AudioPreview"
+import { CardPreview } from "./CardPreview"
+import { CsvPreview } from "./CsvPreview"
+import { DiffPreview } from "./DiffPreview"
+import { DocxPreview } from "./DocxPreview"
+import { DownloadPreview } from "./DownloadPreview"
+import { ExcelPreview } from "./ExcelPreview"
+import { FilePreview } from "./FilePreview"
+import { HtmlPreview } from "./HtmlPreview"
+import { IframePreview } from "./IframePreview"
+import { ImagePreview } from "./ImagePreview"
+import { MarkdownPreview } from "./MarkdownPreview"
+import { PdfPreview } from "./PdfPreview"
+import { PptPreview } from "./PptPreview"
+import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
+import { ResourceUriPreview } from "./ResourceUriPreview"
+import { SqlitePreview } from "./SqlitePreview"
+import { VideoPreview } from "./VideoPreview"
 
 interface Props {
   target: PreviewTarget
@@ -101,15 +90,7 @@ export function ReadOnlyPreview({ target, className, sessionId }: Props) {
 
   return (
     <div className={`overflow-auto ${className ?? "h-full"}`}>
-      <Suspense
-        fallback={
-          <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
-            加载预览中...
-          </div>
-        }
-      >
-        {content}
-      </Suspense>
+      {content}
     </div>
   )
 }

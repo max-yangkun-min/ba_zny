@@ -1,21 +1,11 @@
 import { useUiStore } from "@/agent"
 import { FolderTree, Monitor, Pin } from "lucide-react"
-import type { ComponentType } from "react"
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Panel, PanelGroup } from "react-resizable-panels"
 import { ResizeHandle } from "./ResizeHandle"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { PreviewPanel } from "../preview/PreviewPanel"
 import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
-
-// biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
-function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName extends keyof TModule>(
-  loader: () => Promise<TModule>,
-  name: TName,
-) {
-  return lazy(async () => ({ default: (await loader())[name] }))
-}
-
-const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
 
 const TREE_CLOSE_DELAY_MS = 220
 type BrowseLocation = "workspace" | "home"
@@ -93,20 +83,12 @@ export function FilePreviewTab({
   const previewPane = (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       {artifacts.length > 0 ? (
-        <Suspense
-          fallback={
-            <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
-              加载预览面板中...
-            </div>
-          }
-        >
-          <PreviewPanel
-            artifacts={artifacts}
-            activeIndex={activeIndex}
-            modeControlledByTabBar={modeControlledByTabBar}
-            compactLayout={compactLayout}
-          />
-        </Suspense>
+        <PreviewPanel
+          artifacts={artifacts}
+          activeIndex={activeIndex}
+          modeControlledByTabBar={modeControlledByTabBar}
+          compactLayout={compactLayout}
+        />
       ) : (
         <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
           请选择文件树中的文件以打开文件。

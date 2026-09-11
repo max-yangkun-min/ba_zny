@@ -1,5 +1,5 @@
 import { CircleAlert, Eye } from "lucide-react"
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import { chatErrorForDisplay, type QueuedMessage, type ResultFeedback } from "@blade-hq/agent-client"
 import { SessionQueuePanel } from "@blade-hq/agent-react"
 import { useChat } from "../../hooks/use-chat"
@@ -17,7 +17,9 @@ import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { SessionReplayBar } from "./SessionReplayBar"
 import { CurrentPlanPanel } from "./CurrentPlanPanel"
+import { DeveloperMessageList } from "./DeveloperMessageList"
 import { LiteMessageList } from "./LiteMessageList"
+import { MessageList as FullMessageList } from "./MessageList"
 import type { ChatViewCustomization } from "./customization"
 import {
   type RenderMode,
@@ -48,17 +50,6 @@ export function nextQueuedOrder(
   ordered.splice(target, 0, moved)
   return ordered.map((item) => item.id)
 }
-
-// 轻量模式不加载完整消息树，避免初始化 Markdown、工具步骤、计划和复杂滚动逻辑。
-const FullMessageList = lazy(async () => {
-  const module = await import("./MessageList")
-  return { default: module.MessageList }
-})
-
-const DeveloperMessageList = lazy(async () => {
-  const module = await import("./DeveloperMessageList")
-  return { default: module.DeveloperMessageList }
-})
 
 export interface ChatViewProps extends ChatViewCustomization {
   sessionId: string
@@ -298,24 +289,22 @@ export function ChatView({
         </div>
       )}
       {developer ? (
-        <Suspense fallback={<ChatHistoryLoading />}>
-          <DeveloperMessageList
-            key={sessionId}
-            sessionId={sessionId}
-            turns={turns}
-            isViewer={isViewer}
-            isLoadingHistory={isLoadingHistory}
-            onLoadOlder={onLoadOlder}
-            historyLoadRevision={historyLoadRevision}
-            isStreaming={isStreaming}
-            sessionStatus={sessionStatus}
-            postChatFollowup={postChatFollowup}
-            resultFeedbackByEntry={resultFeedbackByEntry}
-            onResultFeedbackSaved={handleResultFeedbackSaved}
-            onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
-              send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
-          />
-        </Suspense>
+        <DeveloperMessageList
+          key={sessionId}
+          sessionId={sessionId}
+          turns={turns}
+          isViewer={isViewer}
+          isLoadingHistory={isLoadingHistory}
+          onLoadOlder={onLoadOlder}
+          historyLoadRevision={historyLoadRevision}
+          isStreaming={isStreaming}
+          sessionStatus={sessionStatus}
+          postChatFollowup={postChatFollowup}
+          resultFeedbackByEntry={resultFeedbackByEntry}
+          onResultFeedbackSaved={handleResultFeedbackSaved}
+          onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
+            send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
+        />
       ) : lite ? (
         <LiteMessageList
           key={sessionId}
@@ -333,26 +322,24 @@ export function ChatView({
           onAnswer={isViewer ? undefined : answerQuestion}
         />
       ) : (
-        <Suspense fallback={<ChatHistoryLoading />}>
-          <FullMessageList
-            key={sessionId}
-            sessionId={sessionId}
-            messages={messages}
-            onAnswer={isViewer ? undefined : answerQuestion}
-            sessionStatus={sessionStatus}
-            onConfirmPlan={isViewer ? undefined : onConfirmPlan}
-            customization={customization}
-            scrollToStartKey={scrollToStartKey}
-            scrollToEntryKey={scrollToEntryKey}
-            postChatFollowup={postChatFollowup}
-            resultFeedbackByEntry={resultFeedbackByEntry}
-            onResultFeedbackSaved={handleResultFeedbackSaved}
-            isViewer={isViewer}
-            isLoadingHistory={isLoadingHistory}
-            onLoadOlder={onLoadOlder}
-            historyLoadRevision={historyLoadRevision}
-          />
-        </Suspense>
+        <FullMessageList
+          key={sessionId}
+          sessionId={sessionId}
+          messages={messages}
+          onAnswer={isViewer ? undefined : answerQuestion}
+          sessionStatus={sessionStatus}
+          onConfirmPlan={isViewer ? undefined : onConfirmPlan}
+          customization={customization}
+          scrollToStartKey={scrollToStartKey}
+          scrollToEntryKey={scrollToEntryKey}
+          postChatFollowup={postChatFollowup}
+          resultFeedbackByEntry={resultFeedbackByEntry}
+          onResultFeedbackSaved={handleResultFeedbackSaved}
+          isViewer={isViewer}
+          isLoadingHistory={isLoadingHistory}
+          onLoadOlder={onLoadOlder}
+          historyLoadRevision={historyLoadRevision}
+        />
       )}
       {isViewer && !lite ? (
         <CurrentPlanPanel
@@ -420,14 +407,6 @@ export function ChatView({
           />
         </>
       )}
-    </div>
-  )
-}
-
-function ChatHistoryLoading() {
-  return (
-    <div className="grid min-h-0 flex-1 place-items-center text-sm text-[hsl(var(--muted-foreground))]">
-      正在加载消息…
     </div>
   )
 }

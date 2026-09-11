@@ -26,9 +26,17 @@ import {
   browserHealthShowsTab,
   statusOf,
 } from "@/components/browser/browser-probe"
-import { extractLatestPlanMessages } from "@/agent/components/plan"
+import { extractLatestPlanMessages, PlanVisualization } from "@/agent/components/plan"
+import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
 import { revealWorkspaceArtifact } from "@/agent/lib/artifact-reveal"
+import { AppMirrorViewer } from "../app-mirror/AppMirrorViewer"
+import { BrowserMirror } from "../browser/BrowserMirror"
+import { PreviewPanel } from "../preview/PreviewPanel"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
+import { AppDevBoardPanel } from "./AppDevBoardPanel"
+import { AppDevPreviewPanel } from "./AppDevPreviewPanel"
+import { FilePreviewTab } from "./FilePreviewTab"
+import { SkillTestPanel } from "./SkillTestPanel"
 import {
   FileText,
   Globe,
@@ -41,7 +49,7 @@ import {
   Users,
 } from "lucide-react"
 import type { ComponentType, ReactNode } from "react"
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { BladeApiError, PollingBackoff } from "@blade-hq/agent-client"
 import {
@@ -146,32 +154,6 @@ async function fetchAgentBoardProjectFileContent(projectId: number, filePath: st
   )
   return data.content
 }
-
-function lazyNamed<TName extends string>(
-  // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
-  loader: () => Promise<Record<TName, ComponentType<any>>>,
-  name: TName,
-) {
-  return lazy(async () => ({ default: (await loader())[name] }))
-}
-
-const PlanVisualization = lazyNamed(() => import("@/agent/components/plan"), "PlanVisualization")
-const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
-const BrowserMirror = lazyNamed(() => import("../browser/BrowserMirror"), "BrowserMirror")
-const AppMirrorViewer = lazyNamed(
-  () => import("../app-mirror/AppMirrorViewer"),
-  "AppMirrorViewer",
-)
-const FilePreviewTab = lazyNamed(() => import("./FilePreviewTab"), "FilePreviewTab")
-const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
-const AppDevPreviewPanel = lazyNamed(
-  () => import("./AppDevPreviewPanel"),
-  "AppDevPreviewPanel",
-)
-const AppDevBoardPanel = lazyNamed(
-  () => import("./AppDevBoardPanel"),
-  "AppDevBoardPanel",
-)
 
 function TabBar({
   tabs,
@@ -1066,25 +1048,17 @@ export function RightPanel({
           {activePlainTab === "plan" ? (
             <PlanPanel sessionId={activeSessionId} />
           ) : activePlainTab === "board" ? (
-            <Suspense fallback={<PanelLoading label="加载看板中..." />}>
-              <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
-            </Suspense>
+            <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
           ) : activePlainTab === "browser" ? (
-            <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
-              <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-            </Suspense>
+            <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
           ) : activePlainTab === "app-mirror" ? (
-            <Suspense fallback={<PanelLoading label="加载电脑镜像面板中..." />}>
-              <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
-            </Suspense>
+            <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
           ) : (
-            <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
-              <FilePreviewTab
-                sessionId={activeSessionId}
-                compactLayout={compactLayout}
-                modeControlledByTabBar
-              />
-            </Suspense>
+            <FilePreviewTab
+              sessionId={activeSessionId}
+              compactLayout={compactLayout}
+              modeControlledByTabBar
+            />
           )}
         </div>
       </div>
@@ -1112,40 +1086,26 @@ export function RightPanel({
       )}
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
-          <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
-            <PreviewPanel
-              artifacts={artifacts}
-              activeIndex={activeIndex}
-              compactLayout={compactLayout}
-            />
-          </Suspense>
+          <PreviewPanel
+            artifacts={artifacts}
+            activeIndex={activeIndex}
+            compactLayout={compactLayout}
+          />
         ) : effectiveTab === "vibe-preview" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载应用中..." />}>
-            <AppDevPreviewPanel
-              sessionId={activeSessionId}
-              projectContext={projectMessageContext}
-            />
-          </Suspense>
+          <AppDevPreviewPanel
+            sessionId={activeSessionId}
+            projectContext={projectMessageContext}
+          />
         ) : effectiveTab === "skill-test" ? (
-          <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
-            <SkillTestPanel />
-          </Suspense>
+          <SkillTestPanel />
         ) : effectiveTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载看板中..." />}>
-            <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
-          </Suspense>
+          <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
         ) : effectiveTab === "files" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
-            <FilePreviewTab sessionId={activeSessionId} compactLayout={compactLayout} />
-          </Suspense>
+          <FilePreviewTab sessionId={activeSessionId} compactLayout={compactLayout} />
         ) : effectiveTab === "browser" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
-            <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-          </Suspense>
+          <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
         ) : effectiveTab === "app-mirror" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载电脑镜像面板中..." />}>
-            <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
-          </Suspense>
+          <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>
             {extraTabs.find((t) => t.id === effectiveTab)!.render()}
@@ -1179,7 +1139,7 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
     [allSkills],
   )
   const onAnswer = useCallback(
-    (message: string, toolCallId: string, answerData: Record<string, unknown>) => {
+    (message: string, toolCallId: string, answerData: AskUserAnswerData) => {
       getSocket().send(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
     },
     [mode, sessionId],
@@ -1205,15 +1165,13 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
           {mode === "planning" ? "嵌入式规划视图" : "最新计划"}
         </div>
       </div>
-      <Suspense fallback={<PanelLoading label="加载规划视图中..." />}>
-        <PlanVisualization
-          messages={planMessages}
-          allSkillNames={allSkillNames}
-          onAnswer={onAnswer}
-          sessionStatus={sessionStatus}
-          isStreaming={isStreaming}
-        />
-      </Suspense>
+      <PlanVisualization
+        messages={planMessages}
+        allSkillNames={allSkillNames}
+        onAnswer={onAnswer}
+        sessionStatus={sessionStatus}
+        isStreaming={isStreaming}
+      />
     </div>
   )
 }
