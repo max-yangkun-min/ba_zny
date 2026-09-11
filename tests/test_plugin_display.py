@@ -268,18 +268,6 @@ async def test_same_display_name_different_ids_stay_separate(tmp_path, index):
     assert index.get_plugin_selection("s1") == {"crm-a", "crm-b"}
 
 
-@pytest.mark.asyncio
-async def test_builtin_mock_center_ships_a_chinese_name_and_local_icon(tmp_path, index):
-    runtime = runtime_for(tmp_path, index, Hub(b""))
-    await runtime.set_plugin_active("s1", "mock-center", True)
-
-    listed = {item["name"]: item for item in await runtime.list_plugins("s1")}
-    assert listed["mock-center"]["display_name"] == "演示数据中心"
-    assert listed["mock-center"]["icon"]
-    icon = runtime.plugin_icon("s1", "mock-center")
-    assert icon.content_type == "image/png" and icon.content.startswith(b"\x89PNG")
-
-
 # ------------------------------------------------------------ REST
 
 

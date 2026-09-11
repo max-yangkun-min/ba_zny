@@ -3,13 +3,11 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { SessionPluginConfigDialog } from "../src/components/SessionPluginConfigDialog"
 import { SessionPluginConfigForm } from "../src/components/SessionPluginConfigForm"
-
-// 内置示例插件的声明就是这份表单的真实输入：契约漂移时这里先红。
-import demoLoginSchema from "../../../../host/src/blade_agent/host/resources/builtin/demo-login/cn.com.bladeai.agent/config.schema.json"
 import { formSupport } from "../src/components/plugin-config-schema"
 
 const DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
+// 插件包声明就是这份表单的输入：分支字段、只写秘密、数组与嵌套对象都在这里过一遍。
 const SCHEMA = {
   $schema: DIALECT,
   type: "object",
@@ -70,13 +68,13 @@ function renderForm(
   return { onSubmit, onCancel }
 }
 
-describe("内置示例插件的配置声明", () => {
+describe("插件包声明的配置 Schema", () => {
   it("可以被共享表单完整呈现，且有可用的分支切换", () => {
-    expect(formSupport(demoLoginSchema)).toBeNull()
+    expect(formSupport(SCHEMA)).toBeNull()
   })
 
   it("渲染出账号、令牌与其余业务字段", async () => {
-    renderForm(state({ schema: demoLoginSchema as Record<string, unknown> }))
+    renderForm(state({ schema: SCHEMA }))
     expect(screen.getByLabelText("用户名")).toBeTruthy()
     expect(screen.getByLabelText("密码")).toBeTruthy()
     expect(screen.getByLabelText("访问令牌")).toBeTruthy()
@@ -87,7 +85,7 @@ describe("内置示例插件的配置声明", () => {
 
 describe("SessionPluginConfigForm", () => {
   it("连续输入时保留分支字段的 DOM 和焦点", () => {
-    renderForm(state({ schema: demoLoginSchema as Record<string, unknown> }))
+    renderForm(state({ schema: SCHEMA }))
     for (const label of ["用户名", "密码"]) {
       const input = screen.getByLabelText(label) as HTMLInputElement
       input.focus()

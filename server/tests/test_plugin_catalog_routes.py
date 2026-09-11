@@ -17,7 +17,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from blade_agent.core.runtime.types import ToolResult
-from blade_agent.host.resources.builtin_plugins import BUILTIN_PLUGIN_NAMES
 from blade_agent.host.resources.hub import HubError, InstalledItem
 from blade_agent.host.resources.plugin_catalog import PluginCatalog
 from blade_agent.host.resources.runtime import ResourceRuntime
@@ -165,7 +164,7 @@ def test_catalog_route_returns_plugins_with_exactly_the_locked_shape(monkeypatch
         "icon": digest_of(payload),
         "installed": True,
     }
-    assert {item["name"] for item in plugins} >= {"crm-a"} | BUILTIN_PLUGIN_NAMES
+    assert {item["name"] for item in plugins} == {"crm-a"}
 
 
 def test_catalog_route_maps_a_hub_outage_to_503(monkeypatch, tmp_path):
@@ -180,7 +179,7 @@ def test_catalog_route_maps_a_hub_outage_to_503(monkeypatch, tmp_path):
     assert response.json()["detail"] == "插件商店暂不可用，请重试"
 
 
-def test_catalog_route_lists_builtins_without_a_registry_token(monkeypatch, tmp_path):
+def test_catalog_route_without_a_registry_token_returns_an_empty_list(monkeypatch, tmp_path):
     def explode(token: str) -> Hub:
         raise AssertionError("没有 registry token 时不得联系 Hub")
 
@@ -195,9 +194,7 @@ def test_catalog_route_lists_builtins_without_a_registry_token(monkeypatch, tmp_
     response = client.get("/api/plugins/catalog")
 
     assert response.status_code == 200
-    plugins = response.json()["plugins"]
-    assert {item["name"] for item in plugins} == set(BUILTIN_PLUGIN_NAMES)
-    assert all(item["installed"] for item in plugins)
+    assert response.json()["plugins"] == []
 
 
 # ------------------------------------------------------------ 图标

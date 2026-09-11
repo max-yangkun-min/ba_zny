@@ -16,7 +16,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .builtin_plugins import BUILTIN_PLUGIN_NAMES, builtin_item, builtin_package
 from .fetch import read_manifest_bytes
 from .hub import HubClient, HubError, InstalledItem
 from .limits import LIMITS
@@ -105,13 +104,13 @@ class PluginCatalog:
     async def list_for_user(
         self, user_id: str, *, token: str | None
     ) -> list[CatalogPlugin]:
-        """List this user's installed plugins plus the shipped builtins.
+        """List this user's installed plugins.
 
         ``token`` is the account's registry credential. Without one the Hub is
-        never contacted: builtins must stay listable for a user who has not
-        logged into the plugin store. A Hub that is configured but failing
-        raises :class:`HubError` so the caller can report an outage instead of
-        silently presenting an incomplete list.
+        never contacted and the list is empty: every plugin comes from the
+        store, so a user who has not logged in has nothing to show. A Hub that
+        is configured but failing raises :class:`HubError` so the caller can
+        report an outage instead of silently presenting an incomplete list.
         """
         items = await self._installed_items(token)
         store = self._store_for(user_id)
@@ -131,8 +130,6 @@ class PluginCatalog:
         ResourceStore.validate_resource_name("plugins", name)
         store = self._store_for(user_id)
         package = self._cached_package(store, name)
-        if package is None and name in BUILTIN_PLUGIN_NAMES:
-            package = self._cache_builtin(store, name)
         if package is None:
             raise PluginDisplayError("插件没有可用的图标")
         _, icon = _display_and_icon(package)
@@ -170,12 +167,6 @@ class PluginCatalog:
                     # but it must not be echoed back to the caller either.
                     raise HubError("installed 响应插件名称非法") from exc
                 by_name[item.name] = item
-        for name in sorted(BUILTIN_PLUGIN_NAMES):
-            item = builtin_item(name)
-            if item is not None:
-                # Builtins always win over a same-named account package: they
-                # are local, need no token and follow the activation pipeline.
-                by_name[name] = item
         return list(by_name.values())
 
     async def _entry(
@@ -214,23 +205,12 @@ class PluginCatalog:
             cached = store.cached("plugins", item.name, item.digest)
             if cached is not None:
                 return cached
-            raw = None
-            if item.extras.get("source") == "builtin":
-                raw = builtin_package(item.name)
-            if raw is None:
-                if not token:
-                    raise HubError("请先登录插件商店")
-                raw = await self._client_factory(token).download("plugins", item.name)
+            if not token:
+                raise HubError("请先登录插件商店")
+            raw = await self._client_factory(token).download("plugins", item.name)
             return await asyncio.to_thread(
                 store.cache_put, "plugins", item.name, item.digest, raw
             )
-
-    def _cache_builtin(self, store: ResourceStore, name: str) -> Path | None:
-        item = builtin_item(name)
-        raw = builtin_package(name) if item is not None else None
-        if item is None or raw is None:
-            return None
-        return store.cache_put("plugins", name, item.digest, raw)
 
     @staticmethod
     def _cached_package(store: ResourceStore, name: str) -> Path | None:

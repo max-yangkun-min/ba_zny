@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from blade_agent.core.runtime.types import ToolResult
-from blade_agent.host.resources.builtin_plugins import BUILTIN_PLUGIN_NAMES
 from blade_agent.host.resources.hub import HubError, InstalledItem
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.sandbox import SandboxCreateError
@@ -135,27 +134,6 @@ def test_session_deletion_forgets_mcp_preparation_locks(tmp_path, index):
     runtime.forget_session("s1")
 
     assert forgotten == ["s1"]
-
-
-@pytest.mark.asyncio
-async def test_builtin_connector_activates_without_hub_and_keeps_data_source(tmp_path, index, monkeypatch):
-    monkeypatch.setenv("MOCK_CENTER_URL", "http://mock-center:8080")
-    prepared = []
-
-    async def prepare_mcp(session_id, name, package):
-        config = json.loads((package / "mcp.json").read_text())
-        assert config["mcpServers"][name]["args"][-2:] == ["--url", "http://mock-center:8080"]
-        assert (package / "app.html").is_file()
-        prepared.append(name)
-
-    hub = Hub()
-    hub.fail = True
-    runtime = runtime_for(tmp_path, index, hub, prepare_mcp=prepare_mcp)
-    result = await runtime.set_plugin_active("s1", "mock-center", True)
-    assert result["status"] == "valid"
-    assert prepared == ["mock-center"]
-    assert hub.downloads == 0
-    assert index.get_plugin_selection("s2") == set()
 
 
 @pytest.mark.asyncio
@@ -422,7 +400,7 @@ async def test_listing_reads_plugin_status_ledger_once_for_all_rows(tmp_path, in
     monkeypatch.setattr(ResourceStore, "plugin_statuses", counted)
     runtime = runtime_for(tmp_path, index, TwoPluginHub())
 
-    assert [item["name"] for item in await runtime.list_plugins("s1")] == ["demo", "demo-login", "mock-center", "other"]
+    assert [item["name"] for item in await runtime.list_plugins("s1")] == ["demo", "other"]
     assert calls == 1
 
 
@@ -472,7 +450,7 @@ async def test_hub_outage_keeps_selected_plugin_available_for_deselection(tmp_pa
 
     hub.installed = unavailable
     listed = await runtime.list_plugins("s1")
-    assert [item for item in listed if item["name"] not in BUILTIN_PLUGIN_NAMES] == [
+    assert listed == [
         {
             "name": "demo", "display_name": None, "icon": None, "config": "not_required",
             "installed": None, "active": True,

@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from blade_agent.core.runtime.types import ToolResult
-from blade_agent.host.resources.builtin_plugins import BUILTIN_PLUGIN_NAMES
 from blade_agent.host.resources.hub import HubError, InstalledItem
 from blade_agent.host.resources.plugin_catalog import PluginCatalog
 from blade_agent.host.resources.plugin_config import (
@@ -123,7 +122,7 @@ async def test_catalog_lists_installed_plugins_with_display_metadata(tmp_path):
     listed = {entry.name: entry for entry in entries}
 
     assert [entry.name for entry in entries] == sorted(listed)
-    assert set(listed) == set(packages) | BUILTIN_PLUGIN_NAMES
+    assert set(listed) == set(packages)
 
     assert listed["crm-a"].display_name == "客户系统"
     assert listed["crm-a"].icon == digest_of(packages["crm-a"])
@@ -132,7 +131,7 @@ async def test_catalog_lists_installed_plugins_with_display_metadata(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_catalog_lists_builtins_without_any_registry_token(tmp_path):
+async def test_catalog_without_a_registry_token_lists_nothing_and_never_calls_the_hub(tmp_path):
     def explode(token: str) -> Hub:
         pytest.fail("没有 registry token 时不得联系 Hub")
 
@@ -141,14 +140,7 @@ async def test_catalog_lists_builtins_without_any_registry_token(tmp_path):
         client_factory=explode,
     )
 
-    entries = await catalog.list_for_user("ba-user", token=None)
-
-    assert [entry.name for entry in entries] == sorted(BUILTIN_PLUGIN_NAMES)
-    assert {entry.name for entry in entries} == set(BUILTIN_PLUGIN_NAMES)
-    assert all(entry.installed for entry in entries)
-    mock_center = next(entry for entry in entries if entry.name == "mock-center")
-    assert mock_center.display_name == "演示数据中心"
-    assert mock_center.icon
+    assert await catalog.list_for_user("ba-user", token=None) == []
 
 
 @pytest.mark.asyncio
@@ -164,8 +156,6 @@ async def test_one_broken_package_only_degrades_itself(tmp_path):
 
     assert listed["good"].display_name == "好的" and listed["good"].icon
     assert listed["broken"].display_name is None and listed["broken"].icon is None
-    # 其余条目(含内置)不受影响
-    assert listed["mock-center"].display_name == "演示数据中心"
 
 
 @pytest.mark.asyncio
@@ -187,7 +177,7 @@ async def test_cached_packages_are_never_downloaded_twice(tmp_path):
     assert sorted(hub.downloads) == ["crm-a", "crm-b"]
 
     await catalog.list_for_user("ba-user", token="pat")
-    # 已在本机缓存里的包不再下载;内置插件始终走本地包。
+    # 已在本机缓存里的包不再下载。
     assert sorted(hub.downloads) == ["crm-a", "crm-b"]
 
 
@@ -229,14 +219,6 @@ async def test_icon_is_served_from_the_account_cache(tmp_path):
 
     icon = catalog.icon_for_user("ba-user", "crm-a")
     assert icon.content == PNG
-    assert icon.content_type == "image/png"
-
-
-def test_builtin_icon_works_before_any_catalog_read(tmp_path):
-    catalog = catalog_for(tmp_path, Hub({}))
-
-    icon = catalog.icon_for_user("ba-user", "mock-center")
-    assert icon.content.startswith(b"\x89PNG")
     assert icon.content_type == "image/png"
 
 
@@ -379,23 +361,6 @@ async def test_prepare_config_maps_a_broken_package_without_leaking_details(tmp_
     assert unavailable.value.message == "插件暂不可用，请重试"
     assert runtime.store_for("s1").plugin_statuses() == []
     assert index.get_plugin_selection("s1") == set()
-
-
-@pytest.mark.asyncio
-async def test_prepare_config_for_a_builtin_needs_no_registry_token(tmp_path, index):
-    hub = Hub({}, fail_installed=True)
-    runtime = runtime_for(tmp_path, index, hub, Channel())
-
-    async def no_token() -> str | None:
-        return None
-
-    state = await runtime.prepare_plugin_config("s1", "demo-login", registry_token_for=no_token)
-
-    assert state.state == "required"
-    assert runtime.store_for("s1").get("plugins", "demo-login") is not None
-    assert index.get_plugin_selection("s1") == set()
-    # 缺配置的包其 Skill 投影必须被挡住,直到配置补齐。
-    assert [status.status for status in runtime.store_for("s1").plugin_statuses()] == ["config-required"]
 
 
 @pytest.mark.asyncio

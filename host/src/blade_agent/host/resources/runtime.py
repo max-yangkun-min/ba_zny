@@ -28,7 +28,6 @@ from ..sandbox import SandboxCreateError
 from .hooks import SandboxHookExecutor, discover_hook_files
 from .hub import HubError, InstalledItem
 from .limits import LIMITS
-from .builtin_plugins import BUILTIN_PLUGIN_NAMES
 from .store import PackageError, ResourceStore, validate_plugin_manifest_bytes
 from .sync import AccountSync
 from .workflow import (
@@ -351,12 +350,8 @@ class ResourceRuntime:
                     "status": "error",
                     "reason": "插件列表暂不可用，请重试",
                 }
-                for name in sorted(selected - BUILTIN_PLUGIN_NAMES)
-            ] + [
-                self._plugin_status(session_id, name, installed=True, store=store, statuses=statuses, selected=selected)
-                for name in sorted(BUILTIN_PLUGIN_NAMES)
+                for name in sorted(selected)
             ])
-        installed.update(BUILTIN_PLUGIN_NAMES)
         return await asyncio.to_thread(lambda: [
             self._plugin_status(session_id, name, installed=name in installed, store=store, statuses=statuses, selected=selected)
             for name in sorted(installed | selected)
@@ -469,9 +464,7 @@ class ResourceRuntime:
                     if self._prepare_session is not None:
                         await self._prepare_session(session_id)
                         home_prepared = True
-                    from .builtin_plugins import builtin_item
-
-                    item = builtin_item(name) or next(
+                    item = next(
                         (item for item in await self._installed_plugins(session_id, registry_token_for) if item.name == name), None
                     )
                     if item is None:
@@ -558,15 +551,10 @@ class ResourceRuntime:
                     # cache miss may not refill its missing targets, even
                     # if Hub currently reports the same digest.
                     raise PackageError("插件暂存包不可用")
-                from .builtin_plugins import builtin_package
-
-                if item.extras.get("source") == "builtin":
-                    raw = builtin_package(item.name)
-                if raw is None:
-                    token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
-                    if not token:
-                        raise HubError("请先登录插件商店")
-                    raw = await self.sync._client_factory(token).download("plugins", item.name)
+                token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
+                if not token:
+                    raise HubError("请先登录插件商店")
+                raw = await self.sync._client_factory(token).download("plugins", item.name)
             def install() -> bool:
                 # Check quota and existence under the shared session lock
                 # before persisting either the cache or prepared content.
@@ -617,9 +605,8 @@ class ResourceRuntime:
         except PackageError as exc:
             # 不回声原始输入,也不与"插件不存在"区分为不同的外部语义。
             raise PluginConfigUnavailable("插件暂不可用，请重试") from exc
-        from .builtin_plugins import builtin_item
 
-        item = builtin_item(name) or next(
+        item = next(
             (
                 candidate
                 for candidate in await self._installed_plugins(session_id, registry_token_for)
