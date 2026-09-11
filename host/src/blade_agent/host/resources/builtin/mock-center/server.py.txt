@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent
 
 parser = argparse.ArgumentParser()
@@ -14,7 +14,7 @@ parser.add_argument("--url", default="")
 parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
 parser.add_argument("--port", type=int, default=8765)
 options = parser.parse_args()
-mcp = FastMCP("Mock Center", host="127.0.0.1", port=options.port, stateless_http=True)
+mcp = MCPServer("Mock Center")
 URI = "ui://mock-center/app.html"
 
 
@@ -63,4 +63,8 @@ def app_html() -> str:
 
 
 if __name__ == "__main__":
-    mcp.run(transport=options.transport)
+    # mcp 2.x：传输参数从构造函数移到 run();stdio 不接受 host/port 这些
+    extra = {} if options.transport == "stdio" else {
+        "host": "127.0.0.1", "port": options.port, "stateless_http": True,
+    }
+    mcp.run(transport=options.transport, **extra)

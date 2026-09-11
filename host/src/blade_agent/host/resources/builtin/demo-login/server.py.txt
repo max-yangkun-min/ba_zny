@@ -16,7 +16,7 @@ import stat
 import time
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 CONFIG_PATH = Path.home() / ".plugin" / "demo-login" / "config.json"
 DATA_DIR = Path(os.environ.get("PLUGIN_DATA") or (Path(__file__).resolve().parent / "data"))
@@ -27,7 +27,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
 parser.add_argument("--port", type=int, default=8766)
 options = parser.parse_args()
-mcp = FastMCP("Demo Login", host="127.0.0.1", port=options.port, stateless_http=True)
+mcp = MCPServer("Demo Login")
 
 
 def read_config_file() -> tuple[dict, str]:
@@ -163,4 +163,8 @@ def config_summary() -> dict:
 
 
 if __name__ == "__main__":
-    mcp.run(transport=options.transport)
+    # mcp 2.x：传输参数从构造函数移到 run();stdio 不接受 host/port 这些
+    extra = {} if options.transport == "stdio" else {
+        "host": "127.0.0.1", "port": options.port, "stateless_http": True,
+    }
+    mcp.run(transport=options.transport, **extra)
