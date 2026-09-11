@@ -84,6 +84,16 @@ const casdoorProvider = "casdoor"
 func (c *localAuthChain) ResolveUserID(
 	ctx context.Context, r *http.Request, allowQueryToken bool,
 ) (string, error) {
+	userID, _, err := c.ResolveCredential(ctx, r, allowQueryToken)
+	return userID, err
+}
+
+// ResolveCredential is the same chain, also handing back the credential it
+// verified. A route that calls another service on the caller's behalf needs it;
+// everything else uses ResolveUserID and never sees it.
+func (c *localAuthChain) ResolveCredential(
+	ctx context.Context, r *http.Request, allowQueryToken bool,
+) (string, auth.Credential, error) {
 	// One budget covers verification, user landing and license together. The
 	// verifier applies the same bound internally; taking it here as well is what
 	// keeps the later stages from extending a request past it.
@@ -94,22 +104,22 @@ func (c *localAuthChain) ResolveUserID(
 	if credential.Token == "" {
 		// No usable credential, including an explicitly selected but malformed
 		// one. Selection already refused to fall back to another identity.
-		return "", &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
+		return "", credential, &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
 	}
 
 	// E1/E3/E4 mapping, and the rule that only a failed cookie credential
 	// clears its own cookie, already live in the verifier.
 	verified, err := c.verifier.Verify(ctx, credential)
 	if err != nil {
-		return "", err
+		return "", credential, err
 	}
 	if err := c.checkLocalRevocation(ctx, credential.Token); err != nil {
-		return "", err
+		return "", credential, err
 	}
 
 	user, err := c.users.Resolve(ctx, identityFromClaims(verified.Claims))
 	if err != nil {
-		return "", userResolutionError(err)
+		return "", credential, userResolutionError(err)
 	}
 
 	// The bridge registered the verified user inside Client.userID; moving that
@@ -117,7 +127,7 @@ func (c *localAuthChain) ResolveUserID(
 	// lease is present, so this must run while the router's admission wrapper
 	// still holds the request.
 	if !admission.AdmitVerifiedUser(r.Context(), user.ID) {
-		return "", &auth.UpstreamError{
+		return "", credential, &auth.UpstreamError{
 			Status: http.StatusTooManyRequests,
 			Header: http.Header{"Retry-After": []string{"1"}},
 			Detail: admission.BusyDetail,
@@ -125,9 +135,9 @@ func (c *localAuthChain) ResolveUserID(
 	}
 
 	if err := c.licenseError(ctx, credential.Token); err != nil {
-		return "", err
+		return "", credential, err
 	}
-	return user.ID, nil
+	return user.ID, credential, nil
 }
 
 // checkLocalRevocation applies the local key state to a centrally verified PAT.
@@ -245,14 +255,14 @@ func (c *localAuthChain) licenseError(ctx context.Context, token string) error {
 // function releases the SDK refresh loop and the license client's connections.
 func buildLocalAuthChain(
 	ctx context.Context, repoRoot string, database *sql.DB, driver sessions.Driver,
-) (*localAuthChain, func(), error) {
+) (*localAuthChain, bladeauth.Config, func(), error) {
 	oauth, err := auth.LoadConfig(repoRoot)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load OAuth configuration: %w", err)
+		return nil, oauth, nil, fmt.Errorf("load OAuth configuration: %w", err)
 	}
 	verifier, err := auth.NewCredentialVerifier(oauth)
 	if err != nil {
-		return nil, nil, fmt.Errorf("configure credential verification: %w", err)
+		return nil, oauth, nil, fmt.Errorf("configure credential verification: %w", err)
 	}
 	verifier.Start(ctx)
 	licenses := license.New("", "")
@@ -262,7 +272,7 @@ func buildLocalAuthChain(
 		licenses,
 		oauth.Cookie.CookieName(),
 	)
-	return chain, func() {
+	return chain, oauth, func() {
 		verifier.Close()
 		_ = licenses.Close()
 	}, nil

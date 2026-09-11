@@ -38,21 +38,29 @@ func RequireAuthenticated(client *Client, next http.Handler) http.Handler {
 		ApplyCORS(w, r)
 		userID, err := client.UserID(r.Context(), r)
 		if err != nil {
-			status := http.StatusUnauthorized
-			var upstreamErr *UpstreamError
-			if errors.As(err, &upstreamErr) {
-				status = upstreamErr.Status
-				CopyErrorHeaders(w, upstreamErr.Header, true)
-			}
-			message := http.StatusText(status)
-			if upstreamErr != nil && upstreamErr.Detail != "" {
-				message = upstreamErr.Detail
-			}
-			writeAuthError(w, status, message)
+			WriteAuthFailure(w, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userIDKey, userID)))
 	})
+}
+
+// WriteAuthFailure renders an authentication failure the way every migrated
+// route already does: the upstream status and its headers are preserved, and
+// the body keeps the FastAPI detail envelope. Handlers that resolve identity
+// themselves use it so a new route cannot invent a different error shape.
+func WriteAuthFailure(w http.ResponseWriter, err error) {
+	status := http.StatusUnauthorized
+	var upstreamErr *UpstreamError
+	if errors.As(err, &upstreamErr) {
+		status = upstreamErr.Status
+		CopyErrorHeaders(w, upstreamErr.Header, true)
+	}
+	message := http.StatusText(status)
+	if upstreamErr != nil && upstreamErr.Detail != "" {
+		message = upstreamErr.Detail
+	}
+	writeAuthError(w, status, message)
 }
 
 func RequireReadableSession(client *Client, database *sql.DB, next http.Handler) http.Handler {
