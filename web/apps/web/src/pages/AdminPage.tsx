@@ -55,7 +55,7 @@ export function AdminPage() {
       </aside>
       <main className="min-w-0 flex-1">
         <header className="sticky top-0 z-20 flex h-12 items-center gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--background)/0.96)] px-4 backdrop-blur">
-          <button type="button" onClick={() => navigate("/chat")} aria-label="返回聊天" className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"><ArrowLeft size={18} /></button>
+          <button type="button" onClick={() => navigate("/chat")} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"><ArrowLeft size={16} aria-hidden="true" />返回首页</button>
           <h1 className="text-base font-semibold">{sections.find((item) => item.id === section)?.label}</h1>
           {isAdmin ? <span className="ml-auto flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]"><ShieldCheck size={14} />仅管理员可见</span> : null}
         </header>

@@ -87,6 +87,14 @@ describe("管理员配置页面", () => {
     expect(html).toContain("管理员总览内容")
   })
 
+  it("左上角提供返回首页入口，普通用户也在", () => {
+    expect(renderPage()).toContain("返回首页")
+
+    routeState.isAdmin = false
+
+    expect(renderPage()).toContain("返回首页")
+  })
+
   it("不复制普通设置中的个人观测和诊断入口", () => {
     const html = renderPage()
 

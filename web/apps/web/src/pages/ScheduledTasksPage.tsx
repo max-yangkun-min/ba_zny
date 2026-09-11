@@ -13,7 +13,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  ArrowLeft,
   ListTodo,
   Loader2,
   Pencil,
@@ -28,6 +27,8 @@ import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible"
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog"
+import { UnifiedShell } from "../components/layout/UnifiedShell"
+import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
 
 type ScheduledTab = "calendar" | "tasks"
 type ScheduleKind = "daily" | "weekly" | "monthly"
@@ -274,7 +275,37 @@ function groupOccurrences(items: ScheduledTaskCalendarItemData[]) {
 }
 
 export function ScheduledTasksPage() {
-  const [, navigate] = useLocation()
+  const {
+    isCompactScreen,
+    sidebarMode,
+    desktopSidebarMode,
+    desktopSidebarExpandedSize,
+    handleSidebarModeChange,
+    handleSidebarExpandedSizeChange,
+  } = useSidebarPreference()
+
+  return (
+    <UnifiedShell
+      variant="inner"
+      showHeader={false}
+      // 窄屏传实时 sidebarMode 的理由同 KnowledgeBasesPage：受控值不同步会让
+      // 侧栏塌成不可用窄缝、汉堡按钮不出现。
+      sidebarMode={isCompactScreen ? sidebarMode : desktopSidebarMode}
+      desktopSidebarMode={desktopSidebarMode}
+      desktopSidebarExpandedSize={desktopSidebarExpandedSize}
+      onSidebarModeChange={handleSidebarModeChange}
+      onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
+    >
+      <main className="h-full min-w-0 overflow-y-auto bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+        <div className="mx-auto flex w-full max-w-7xl flex-col px-6 py-8">
+          <ScheduledTasksContent />
+        </div>
+      </main>
+    </UnifiedShell>
+  )
+}
+
+function ScheduledTasksContent() {
   const [tab, setTab] = useState<ScheduledTab>("calendar")
   const [editingTask, setEditingTask] = useState<ScheduledTaskData | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -285,64 +316,53 @@ export function ScheduledTasksPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <div className="mx-auto flex w-full max-w-7xl flex-col px-6 py-8">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[hsl(var(--border))] pb-4">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => navigate("/")}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-              aria-label="返回主页"
-              title="返回主页"
-            >
-              <ArrowLeft size={16} />
-            </button>
-            <div>
-              <h1 className="text-2xl font-semibold">定时任务</h1>
-              <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
-                查看自动运行计划和即将触发的任务。
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={openNewTask}
-            className="inline-flex items-center gap-2 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
-          >
-            <Plus size={16} />
-            新建定时任务
-          </button>
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[hsl(var(--border))] pb-4">
+        <div>
+          <h1 className="text-2xl font-semibold">定时任务</h1>
+          <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+            查看自动运行计划和即将触发的任务。
+          </p>
         </div>
+        <button
+          type="button"
+          onClick={openNewTask}
+          className="inline-flex items-center gap-2 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
+        >
+          <Plus size={16} />
+          新建定时任务
+        </button>
+      </div>
 
-        <div className="mt-6 flex flex-1 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-          <nav className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-[hsl(var(--border))] p-2">
-            <TabButton
-              icon={<CalendarDays size={14} />}
-              label="日历"
-              active={tab === "calendar"}
-              onClick={() => setTab("calendar")}
+      <div className="mt-6 flex flex-1 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+        <nav className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-[hsl(var(--border))] p-2">
+          <TabButton
+            icon={<CalendarDays size={14} />}
+            label="日历"
+            active={tab === "calendar"}
+            onClick={() => setTab("calendar")}
+          />
+          <TabButton
+            icon={<ListTodo size={14} />}
+            label="任务列表"
+            active={tab === "tasks"}
+            onClick={() => setTab("tasks")}
+          />
+        </nav>
+        {/* 壳层已经提供了 <main> 滚动容器，这里再用 <main> 会让辅助技术看到两个
+            main landmark（HTML-AAM 无条件映射 role=main），与其它壳内页面一致用 div。 */}
+        <div className="min-h-[calc(100vh-14rem)] flex-1 overflow-hidden">
+          {tab === "calendar" ? (
+            <CalendarView onCreate={openNewTask} />
+          ) : (
+            <TasksView
+              onCreate={openNewTask}
+              onEdit={(task) => {
+                setEditingTask(task)
+                setDialogOpen(true)
+              }}
             />
-            <TabButton
-              icon={<ListTodo size={14} />}
-              label="任务列表"
-              active={tab === "tasks"}
-              onClick={() => setTab("tasks")}
-            />
-          </nav>
-          <main className="min-h-[calc(100vh-14rem)] flex-1 overflow-hidden">
-            {tab === "calendar" ? (
-              <CalendarView onCreate={openNewTask} />
-            ) : (
-              <TasksView
-                onCreate={openNewTask}
-                onEdit={(task) => {
-                  setEditingTask(task)
-                  setDialogOpen(true)
-                }}
-              />
-            )}
-          </main>
+          )}
         </div>
       </div>
       {dialogOpen ? (
@@ -352,7 +372,7 @@ export function ScheduledTasksPage() {
           onClose={() => setDialogOpen(false)}
         />
       ) : null}
-    </div>
+    </>
   )
 }
 
