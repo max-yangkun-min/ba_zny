@@ -26,6 +26,11 @@ type TurnState struct {
 	FirstTokenMS         *int
 	StreamDurationMS     *int
 	FirstTokenDeliveryMS *float64
+	// ModelStartedAt / ModelDurationMS are the real provider-request timing.
+	// They are filled only from llm:*:done payloads; when absent they stay nil
+	// instead of impersonating the loop's UI lifecycle (#2581 A1/I1).
+	ModelStartedAt       *string
+	ModelDurationMS      *int
 	MemoryRefs           []MemoryRef
 	ParentForkToolCallID *string
 }
@@ -57,12 +62,10 @@ func (s *TurnState) Snapshot(sequence int, status TurnStatus, finishedAt time.Ti
 	if err := ValidateTurnStatus(status); err != nil {
 		return TurnProjection{}, err
 	}
-	duration := 0
-	if !finishedAt.IsZero() {
-		// Match Python's int(total_seconds() * 1000) calculation, including
-		// its truncation at floating-point-sensitive boundaries.
-		duration = max(0, int(finishedAt.Sub(s.StartedAt).Seconds()*1000))
-	}
+	// The model span is only the persisted provider-request timing.  Python
+	// never derives it from the turn's UI lifecycle (finished_at), so a turn
+	// without a real payload keeps duration_ms = null; finishedAt stays in the
+	// signature for callers that pass the loop lifecycle time.
 	blocks := append([]ContentBlock{}, s.Blocks...)
 	tools := append([]ToolCallProjection{}, s.ToolCalls...)
 	for i := range tools {
@@ -79,6 +82,8 @@ func (s *TurnState) Snapshot(sequence int, status TurnStatus, finishedAt time.Ti
 	if s.MemoryRefs != nil {
 		refs = append([]MemoryRef{}, s.MemoryRefs...)
 	}
+	// The real provider-request start wins when a payload supplied one; the
+	// loop:turn timestamp is only the legacy fallback.
 	started := s.StartedAt.Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000")
 	if s.StartedAtHasZone {
 		started = s.StartedAt.Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000-07:00")
@@ -90,7 +95,10 @@ func (s *TurnState) Snapshot(sequence int, status TurnStatus, finishedAt time.Ti
 			started = s.StartedAt.Format("2006-01-02T15:04:05")
 		}
 	}
-	return TurnProjection{ID: s.TurnID, Sequence: sequence, TurnID: s.TurnID, LoopID: s.LoopID, Kind: KindMessage, Role: s.Role, Status: status, Blocks: blocks, ToolCalls: tools, Model: s.Model, Usage: cloneMap(s.Usage), DurationMS: duration, FirstTokenMS: s.FirstTokenMS, StreamDurationMS: s.StreamDurationMS, FirstTokenDeliveryMS: s.FirstTokenDeliveryMS, StartedAt: timePtr(started), ContextWindow: s.ContextWindow, MemoryRefs: refs, ParentForkToolCallID: s.ParentForkToolCallID}, nil
+	if s.ModelStartedAt != nil && *s.ModelStartedAt != "" {
+		started = *s.ModelStartedAt
+	}
+	return TurnProjection{ID: s.TurnID, Sequence: sequence, TurnID: s.TurnID, LoopID: s.LoopID, Kind: KindMessage, Role: s.Role, Status: status, Blocks: blocks, ToolCalls: tools, Model: s.Model, Usage: cloneMap(s.Usage), DurationMS: s.ModelDurationMS, FirstTokenMS: s.FirstTokenMS, StreamDurationMS: s.StreamDurationMS, FirstTokenDeliveryMS: s.FirstTokenDeliveryMS, StartedAt: timePtr(started), ContextWindow: s.ContextWindow, MemoryRefs: refs, ParentForkToolCallID: s.ParentForkToolCallID}, nil
 }
 
 func (s *TurnState) Finalize(sequence int, status TurnStatus, finishedAt time.Time) (TurnProjection, error) {

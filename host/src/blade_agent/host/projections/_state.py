@@ -142,15 +142,14 @@ class TurnState:
     first_token_ms: int | None = None
     stream_duration_ms: int | None = None
     first_token_delivery_ms: float | None = None
+    # 模型请求的真实时序：只由 payload 填充。缺失时保持 None，不用循环的
+    # UI 生命周期时间冒充模型时长（#2581 A1/I1）。
+    model_started_at: str | None = None
+    model_duration_ms: int | None = None
+    model_started_at_reported: bool = False
     memory_refs: list[MemoryRef] | None = None
 
     def snapshot(self, *, sequence: int, status: str, finished_at: datetime | None = None) -> TurnProjection:
-        duration_ms = 0
-        if finished_at is not None:
-            duration_ms = max(
-                0,
-                int((finished_at - self.started_at).total_seconds() * 1000),
-            )
         return TurnProjection(
             id=self.turn_id,
             sequence=sequence,
@@ -165,11 +164,14 @@ class TurnState:
             tool_calls=list(self.tool_calls),
             model=self.model,
             usage=None if self.usage is None else dict(self.usage),
-            duration_ms=duration_ms,
+            duration_ms=self.model_duration_ms,
             first_token_ms=self.first_token_ms,
             stream_duration_ms=self.stream_duration_ms,
             first_token_delivery_ms=self.first_token_delivery_ms,
-            started_at=self.started_at.isoformat(),
+            started_at=self.model_started_at or self.started_at.isoformat(),
+            # 只有 payload 上报过起点才算真实时序；否则用的就是 loop:turn 的
+            # UI 事件时间，标记出来供瀑布区分。
+            has_reported_timing=self.model_started_at_reported,
             context_window=self.context_window,
             memory_refs=self.memory_refs,
         )

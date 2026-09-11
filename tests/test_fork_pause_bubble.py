@@ -185,7 +185,16 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
     history_store = engine.session_manager.history_store(session_id)
     entries = history_store.all_entries()
     child_entries = [entry for entry in entries if entry.get("loop_name") == child_loop_name]
-    assert [entry.get("kind") for entry in child_entries] == ["message", "message"]
+    assert [
+        entry.get("kind") for entry in child_entries if entry.get("kind") == "message"
+    ] == ["message", "message"]
+    # 子运行区间以 run_timing 注解持久化，刷新后仍能恢复外层区间（#2581 A3）。
+    run_timings = [
+        entry for entry in child_entries if entry.get("kind") == "run_timing"
+    ]
+    assert len(run_timings) == 1
+    assert run_timings[0]["data"]["scope"] == "subagent"
+    assert run_timings[0]["data"]["duration_ms"] >= 0
     active_entries = history_store.entries(branch_tip=history_store.active_branch)
     assert any(
         entry.get("loop_name") == child_loop_name and entry.get("kind") == "message"

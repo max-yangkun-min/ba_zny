@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -27,7 +28,9 @@ EXTERNALIZED_MESSAGE_KINDS = frozenset(
 SEARCHABLE_MESSAGE_KINDS = frozenset(
     {"message", "planning_summary", "compaction"}
 )
-DETACHED_ANNOTATION_KINDS = frozenset({"post_chat_followup", "turn_timing"})
+DETACHED_ANNOTATION_KINDS = frozenset(
+    {"post_chat_followup", "turn_timing", "run_timing"}
+)
 _SYSTEM_REMINDER_RE = re.compile(
     r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",
     re.IGNORECASE,
@@ -56,6 +59,24 @@ def history_stat_signature(path: Path) -> str:
     except FileNotFoundError:
         return "missing"
     return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def history_content_digest(path: Path) -> str:
+    """文件内容的短摘要，用于确认缓存确实还对应同一份内容。
+
+    只用 size+mtime 不足以判断"没变"：同尺寸的原地改写如果落在同一时间戳粒度
+    内，签名完全相同，缓存就会继续返回陈旧快照（CI 上已实测复现）。摘要只作缓存
+    失效判据、不用于安全用途，因此取 8 字节；一次顺序读取远比它避免的 JSON 解析
+    便宜，而且只在可能命中缓存时才计算。
+    """
+    digest = hashlib.blake2b(digest_size=8)
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+    except FileNotFoundError:
+        return "missing"
+    return digest.hexdigest()
 
 
 def _generate_id(existing: set[str]) -> str:

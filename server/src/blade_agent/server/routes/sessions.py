@@ -2401,6 +2401,18 @@ def get_session_context_stats(
     return engine.get_context_stats(session_id)
 
 
+@router.get("/{session_id}/stats")
+def get_session_stats(session_id: str, user_id: str = Depends(get_current_user_id)):
+    """开发者视图的全会话耗时与用量统计。
+
+    同步 handler：FastAPI 会把它放到工作线程执行，全历史读取不会阻塞事件循环。
+    授权沿用会话读取规则（owner 或已分享），不因 developer 模式放宽。
+    """
+    engine = get_engine()
+    _get_readable_session(engine, session_id, user_id)
+    return engine.get_session_stats(session_id)
+
+
 @router.get("/{session_id}/history")
 def get_session_history(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()

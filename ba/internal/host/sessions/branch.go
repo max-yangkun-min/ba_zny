@@ -12,7 +12,7 @@ func (h History) ActiveBranchTip() *string {
 	active := ""
 	for _, entry := range h.Entries {
 		switch entry.Kind {
-		case "session_header", "turn_timing", "post_chat_followup":
+		case "session_header", "turn_timing", "post_chat_followup", "run_timing":
 			continue
 		case "rewind_marker":
 			// Entry's typed TargetID is empty for a null or missing target,

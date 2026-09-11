@@ -207,7 +207,7 @@ func ApplyHistoryToolUIEntry(projections *[]TurnProjection, entry map[string]any
 		ID: entryID, Sequence: sequence, TurnID: entryID, LoopID: loopID,
 		Kind: KindMessage, Role: RoleAssistant, Status: StatusCompleted,
 		Blocks:    []ContentBlock{{Type: ContentToolUI, Content: cloneMetaObject(ui), ToolCallID: id}},
-		ToolCalls: []ToolCallProjection{}, Model: nil, Usage: nil, DurationMS: 0,
+		ToolCalls: []ToolCallProjection{}, Model: nil, Usage: nil, DurationMS: nil,
 	})
 }
 

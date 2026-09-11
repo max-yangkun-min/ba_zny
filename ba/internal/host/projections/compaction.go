@@ -43,6 +43,11 @@ type CompactionTurnOptions struct {
 	Trigger           any
 	FailureReason     any
 	FallbackApplied   any
+	// StartedAt / DurationMS are the real compaction span when the caller has
+	// one.  A missing duration stays nil; a missing started_at falls back to
+	// the event timestamp (live) or stays nil (history).
+	StartedAt  any
+	DurationMS any
 }
 
 // CompactionTurnID is the public identity convention used by the Python
@@ -162,6 +167,19 @@ func BuildCompactionTurn(options CompactionTurnOptions) (TurnProjection, error) 
 	}
 	fallback, fallbackOK := options.FallbackApplied.(bool)
 
+	// Compaction is its own span, not a model request.  Prefer the real
+	// started_at over the event timestamp, and keep duration_ms null when the
+	// record has no measurement (#2581 A2/I8).
+	startedAt := compactionTimestamp(options.Timestamp, options.TimestampHasZone)
+	if value, ok := options.StartedAt.(string); ok && value != "" {
+		real := value
+		startedAt = &real
+	}
+	durationMS := (*int)(nil)
+	if value, ok := asInt(options.DurationMS); ok {
+		durationMS = &value
+	}
+
 	turn := TurnProjection{
 		ID:                CompactionTurnID(options.CompactionID),
 		Sequence:          options.Sequence,
@@ -174,8 +192,8 @@ func BuildCompactionTurn(options CompactionTurnOptions) (TurnProjection, error) 
 		ToolCalls:         []ToolCallProjection{},
 		Model:             nil,
 		Usage:             nil,
-		DurationMS:        0,
-		StartedAt:         compactionTimestamp(options.Timestamp, options.TimestampHasZone),
+		DurationMS:        durationMS,
+		StartedAt:         startedAt,
 		CompactionID:      compactionStringPtr(options.CompactionID),
 		SummaryPreview:    CompactionSummaryPreview(options.Content, 200),
 		SummaryFull:       CompactionSummaryFull(options.Content),
@@ -583,6 +601,8 @@ func (tracker *CompactionTracker) project(eventType, loopID string, timestamp ti
 		Trigger:           current["trigger"],
 		FailureReason:     CompactionFailureReason(current),
 		FallbackApplied:   current["fallback_applied"],
+		StartedAt:         current["started_at"],
+		DurationMS:        current["duration_ms"],
 	})
 	if err != nil {
 		return nil, err

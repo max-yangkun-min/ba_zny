@@ -8,6 +8,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable
+from datetime import datetime, timezone
 from typing import Any, Callable, cast
 
 from ..events import EventHandler, emit
@@ -376,7 +377,7 @@ def _synthetic_interrupted_tool_batch_item(
     # projection restore the same tool-call status after a page refresh.
     if tool_result.is_error:
         tool_message["_error"] = True
-    tool_message["_duration_ms"] = 0
+    # 没有真正进入执行的调用不写时长：0ms 是有效观测值，不能拿来冒充未知（#2581 I2）。
     return {
         "tool_call_id": tool_call_id,
         "llm_tool_name": llm_tool_name,
@@ -386,7 +387,8 @@ def _synthetic_interrupted_tool_batch_item(
         "tool_result": tool_result,
         "tool_content": tool_content,
         "tool_message": tool_message,
-        "tool_duration_ms": 0.0,
+        "tool_duration_ms": None,
+        "tool_started_at": None,
         "skill_origin": None,
         "exec_arguments": None,
         "pause_result": None,
@@ -668,7 +670,15 @@ async def agent_loop(
             streamed_content_parts: list[str] = []
             streamed_reasoning_parts: list[str] = []
             streamed_response_blocks: list[dict[str, Any]] = []
+            # 逻辑模型请求的起点：一次 provider 请求（含内部重试与退避）只对应
+            # 一个起点。wall clock 与 monotonic 在同一执行边界采样，时长一律
+            # 由 monotonic 差值得到（#2581 I2）。
             llm_started_at: float | None = None
+            llm_started_at_iso: str | None = None
+            # 非 provider 操作（例如强制压缩）插入请求中间时，这段区间不计入
+            # 模型请求时长。
+            llm_excluded_ms: float = 0.0
+            llm_gap_started_at: float | None = None
             first_token_at: float | None = None
 
             def _first_token_timing() -> dict[str, int]:
@@ -683,8 +693,20 @@ async def agent_loop(
                     )
                 return timing
 
-            def _attach_stream_timing(message: Entry, finished_at: float) -> None:
-                if llm_started_at is None or first_token_at is None:
+            def _excluded_ms(finished_at: float) -> float:
+                if llm_gap_started_at is None:
+                    return llm_excluded_ms
+                return llm_excluded_ms + (finished_at - llm_gap_started_at) * 1000
+
+            def _attach_request_timing(message: Entry, finished_at: float) -> None:
+                """把总时序写回消息；没有首 token 也要有总起点与总时长。"""
+                if llm_started_at is None:
+                    return
+                message["_started_at"] = llm_started_at_iso
+                message["_duration_ms"] = max(
+                    0, round((finished_at - llm_started_at) * 1000 - _excluded_ms(finished_at))
+                )
+                if first_token_at is None:
                     return
                 message["_first_token_ms"] = round(
                     (first_token_at - llm_started_at) * 1000
@@ -730,14 +752,27 @@ async def agent_loop(
             )
 
             def _on_delta(delta: Any) -> None:
-                nonlocal first_token_at, llm_started_at
+                nonlocal first_token_at, llm_gap_started_at, llm_excluded_ms
                 payload = _to_payload(delta)
+                if payload.pop("_timing_gap_start", False):
+                    # 请求中间插入了非 provider 操作（强制压缩）：关闭时长累计。
+                    if llm_gap_started_at is None:
+                        llm_gap_started_at = time.monotonic()
+                    return
+                if payload.pop("_timing_gap_end", False):
+                    if llm_gap_started_at is not None:
+                        llm_excluded_ms += (
+                            time.monotonic() - llm_gap_started_at
+                        ) * 1000
+                        llm_gap_started_at = None
+                    return
                 if payload.pop("_stream_reset", False):
                     streamed_content_parts.clear()
                     streamed_reasoning_parts.clear()
                     streamed_response_blocks.clear()
+                    # 只重置首 token 采样点：重试等待属于首 token 前阶段，而
+                    # 请求起点不能被重试重置，否则总时长会丢掉退避时间。
                     first_token_at = None
-                    llm_started_at = time.monotonic()
                     emit(
                         handler,
                         "llm:stream:reset",
@@ -843,6 +878,7 @@ async def agent_loop(
             )
             try:
                 llm_started_at = time.monotonic()
+                llm_started_at_iso = datetime.now(timezone.utc).isoformat()
                 raw_response = await llm.complete(
                     request_conversation,
                     tools=current_tool_specs or None,
@@ -913,13 +949,16 @@ async def agent_loop(
                             partial_message["_reasoning"] = partial_reasoning
                         if current_turn_id is not None:
                             partial_message["_turn_id"] = current_turn_id
-                        _attach_stream_timing(partial_message, time.monotonic())
+                        llm_failed_at = time.monotonic()
+                        _attach_request_timing(partial_message, llm_failed_at)
                         _append_entry(conversation, partial_message, on_entry)
                         emit(
                             handler,
                             "llm:content:done",
                             context.session_id,
                             loop_name=context.loop_name,
+                            started_at=partial_message.get("_started_at"),
+                            duration_ms=partial_message.get("_duration_ms"),
                             first_token_ms=partial_message.get("_first_token_ms"),
                             stream_duration_ms=partial_message.get(
                                 "_stream_duration_ms"
@@ -931,7 +970,7 @@ async def agent_loop(
                 model=llm_config.model if llm_config is not None else None,
             )
             llm_finished_at = time.monotonic()
-            _attach_stream_timing(assistant_message, llm_finished_at)
+            _attach_request_timing(assistant_message, llm_finished_at)
             if streamed_response_blocks:
                 patched_content = _extract_message_text(assistant_message.get("content"))
                 streamed_content = "".join(
@@ -1083,6 +1122,8 @@ async def agent_loop(
                 "llm:content:done",
                 context.session_id,
                 loop_name=context.loop_name,
+                started_at=assistant_message.get("_started_at"),
+                duration_ms=assistant_message.get("_duration_ms"),
                 first_token_ms=assistant_message.get("_first_token_ms"),
                 stream_duration_ms=assistant_message.get("_stream_duration_ms"),
             )
@@ -1097,6 +1138,9 @@ async def agent_loop(
                 for key, value in assistant_message.items()
                 if not key.startswith("_") and value is not None
             }
+            if "_started_at" in assistant_message:
+                response_payload["started_at"] = assistant_message["_started_at"]
+                response_payload["duration_ms"] = assistant_message["_duration_ms"]
             if "_first_token_ms" in assistant_message:
                 response_payload["first_token_ms"] = assistant_message["_first_token_ms"]
                 response_payload["stream_duration_ms"] = assistant_message[
@@ -1199,7 +1243,10 @@ async def agent_loop(
                     ).strip()
                 tool_result: ToolResult
                 pause_result: AgentLoopResult | None = None
-                tool_duration_ms = 0.0
+                # 没有真正进入执行的调用（未注册、待审批、暂停）没有耗时起点，
+                # 一律为未知，不用 0 冒充（#2581 A2/I2）。
+                tool_duration_ms: float | None = None
+                tool_started_at_iso: str | None = None
                 exec_arguments: dict[str, Any] | None = None
 
                 if resolved_tool_name is None:
@@ -1276,6 +1323,7 @@ async def agent_loop(
 
                     if should_call_tool:
                         tool_started_at = time.monotonic()
+                        tool_started_at_iso = datetime.now(timezone.utc).isoformat()
                         emit(
                             handler,
                             "tool:start",
@@ -1390,6 +1438,9 @@ async def agent_loop(
                     tool_message["_skill_origin"] = skill_origin
                 if tool_duration_ms is not None:
                     tool_message["_duration_ms"] = round(tool_duration_ms)
+                if tool_started_at_iso is not None:
+                    # 工具起点取真正进入执行的位置，不是模型输出 tool call 的时刻。
+                    tool_message["_started_at"] = tool_started_at_iso
                 if ran_in_parallel:
                     tool_message["_ran_in_parallel"] = True
                 return {
@@ -1402,6 +1453,7 @@ async def agent_loop(
                     "tool_content": tool_content,
                     "tool_message": tool_message,
                     "tool_duration_ms": tool_duration_ms,
+                    "tool_started_at": tool_started_at_iso,
                     "skill_origin": skill_origin,
                     "exec_arguments": exec_arguments,
                     "pause_result": None,
@@ -1481,6 +1533,7 @@ async def agent_loop(
                         content=tool_content,
                         is_error=tool_result.is_error,
                         duration_ms=tool_duration_ms,
+                        started_at=item.get("tool_started_at"),
                         skill_origin=skill_origin,
                         ran_in_parallel=(
                             True if item.get("ran_in_parallel") is True else None

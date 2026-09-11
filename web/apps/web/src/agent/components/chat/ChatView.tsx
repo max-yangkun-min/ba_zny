@@ -81,6 +81,12 @@ export interface ChatViewProps extends ChatViewCustomization {
   initialDraft?: string
   initialDraftKey?: string
   renderMode?: RenderMode
+  /**
+   * 开发者视图专用的输入框底部统计插槽。宿主（内置 Web 页面）注入，`agent/`
+   * 不 import 任何 Web 专属的 stats client 或 query hook（#2581 C2/I5）。
+   * 普通与精简视图不会调用它，因此也不会发出统计请求。
+   */
+  renderComposerStats?: (sessionId: string) => ReactNode
 }
 
 export function ChatView({
@@ -102,6 +108,7 @@ export function ChatView({
   initialDraft,
   initialDraftKey,
   renderMode: requestedRenderMode,
+  renderComposerStats,
   classNames,
   components,
   renderers,
@@ -405,6 +412,7 @@ export function ChatView({
             onDoubleEscape={onDoubleEscape}
             composerHint={composerHint}
             statusBarAddon={composerBanner}
+            slotBelowActions={developer ? renderComposerStats?.(sessionId) : null}
             initialDraft={initialDraft}
             initialDraftKey={initialDraftKey}
             lite={lite}

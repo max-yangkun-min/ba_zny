@@ -63,6 +63,7 @@ from .types import (
     ContentBlock,
     MemoryRef,
     PatchEnvelope,
+    RunTiming,
     ToolCallProjection,
     TurnProjection,
 )
@@ -117,6 +118,8 @@ class ProjectionBuilder:
         self._clock = clock or time.monotonic
         self._stream_buffers: dict[str, _StreamBuffer] = {}
         self._last_patch_at: dict[str, float] = {}
+        # loop_name → (run_id, started_at)：正在运行的子智能体起点，agent:end 结算。
+        self._active_subagent_runs: dict[str, tuple[str, str]] = {}
 
     def bootstrap(
         self,
@@ -263,6 +266,12 @@ class ProjectionBuilder:
             description = self._as_optional_str(payload.get("description"))
             if description:
                 self._loop_descriptions[loop_id] = description
+            started_at = self._as_optional_str(payload.get("started_at"))
+            if started_at:
+                self._active_subagent_runs[loop_id] = (
+                    self._as_optional_str(payload.get("run_id")) or loop_id,
+                    started_at,
+                )
             return _build_system_notification_turn(
                 sequence=self._next_sequence(),
                 turn_id=self._next_turn_id("agent:start"),
@@ -404,6 +413,7 @@ class ProjectionBuilder:
                 self._pending_memory_inject.pop(loop_id, None)
                 return None
             if event_type == "agent:end":
+                self._settle_subagent_run(loop_id, payload)
                 return _build_system_notification_turn(
                     sequence=self._next_sequence(),
                     turn_id=self._next_turn_id("agent:end"),
@@ -521,6 +531,7 @@ class ProjectionBuilder:
                 else None
             )
             ran_in_parallel = payload.get("ran_in_parallel")
+            raw_started_at = payload.get("started_at")
             self._apply_tool_result(
                 state,
                 tool_call_id,
@@ -530,6 +541,7 @@ class ProjectionBuilder:
                 ran_in_parallel=(
                     ran_in_parallel if isinstance(ran_in_parallel, bool) else None
                 ),
+                started_at=raw_started_at if isinstance(raw_started_at, str) else None,
             )
             if self._should_finalize_after_tool_results(state):
                 return self._finalize(loop_id, "completed", event.timestamp)
@@ -699,6 +711,7 @@ class ProjectionBuilder:
 
         if event_type == "agent:end":
             ok = bool(payload.get("ok", True))
+            self._settle_subagent_run(loop_id, payload)
             if not ok:
                 self._drop_incomplete_tool_calls(state)
             state.blocks.append(
@@ -724,6 +737,80 @@ class ProjectionBuilder:
             )
 
         return None
+
+    def _attach_subagent_run(
+        self, parent_tool_call_id: str, run: RunTiming
+    ) -> None:
+        """把一次子运行区间挂到父工具调用上；父调用不在当前投影里时丢弃。
+
+        先写回父 loop 的活动 state（后续每次快照都从 state 重建），再同步已经在
+        客户端手里的投影对象，让流式视图立刻能看到区间。
+        """
+        if not parent_tool_call_id:
+            return
+        for state in self._active_turns.values():
+            for index, tool_call in enumerate(state.tool_calls):
+                if tool_call.id != parent_tool_call_id:
+                    continue
+                state.tool_calls[index] = tool_call.model_copy(
+                    update={"subagent_runs": [*tool_call.subagent_runs, run]}
+                )
+                break
+        seen: set[int] = set()
+        for projection in (
+            *self._latest_turns.values(),
+            *self._turns_by_id.values(),
+        ):
+            if id(projection) in seen:
+                continue
+            seen.add(id(projection))
+            matched = next(
+                (
+                    index
+                    for index, tool_call in enumerate(projection.tool_calls)
+                    if tool_call.id == parent_tool_call_id
+                ),
+                None,
+            )
+            if matched is None:
+                continue
+            tool_call = projection.tool_calls[matched]
+            projection.tool_calls[matched] = tool_call.model_copy(
+                update={"subagent_runs": [*tool_call.subagent_runs, run]}
+            )
+
+    def _settle_subagent_run(self, loop_id: str, payload: dict[str, Any]) -> None:
+        started = self._active_subagent_runs.pop(loop_id, None)
+        started_at = started[1] if started else self._as_optional_str(
+            payload.get("run_started_at")
+        )
+        run_id = started[0] if started else (
+            self._as_optional_str(payload.get("run_id")) or loop_id
+        )
+        raw_duration = payload.get("run_duration_ms")
+        duration_ms = (
+            round(raw_duration)
+            if isinstance(raw_duration, (int, float)) and raw_duration >= 0
+            else None
+        )
+        raw_status = self._as_optional_str(payload.get("run_status"))
+        status = (
+            raw_status
+            if raw_status
+            in {"completed", "failed", "cancelled", "paused", "incomplete"}
+            else ("completed" if bool(payload.get("ok", True)) else "failed")
+        )
+        self._attach_subagent_run(
+            self._as_optional_str(payload.get("parent_fork_tool_call_id")) or "",
+            RunTiming(
+                run_id=run_id,
+                scope="subagent",
+                loop_id=loop_id,
+                started_at=started_at,
+                duration_ms=duration_ms,
+                status=status,  # type: ignore[arg-type]
+            ),
+        )
 
     @staticmethod
     def _apply_first_token_delivery(state: _TurnState, payload: dict[str, Any]) -> None:
@@ -789,6 +876,7 @@ class ProjectionBuilder:
         duration_ms: int | None = None,
         ran_in_parallel: bool | None = None,
         is_error: bool = False,
+        started_at: str | None = None,
     ) -> None:
         _attach_tool_result_to_projection(
             projection,
@@ -797,6 +885,7 @@ class ProjectionBuilder:
             duration_ms=duration_ms,
             ran_in_parallel=ran_in_parallel,
             is_error=is_error,
+            started_at=started_at,
             source_loop=self._source_loop_for(projection.loop_id),
         )
 
@@ -894,6 +983,7 @@ class ProjectionBuilder:
         status: str,
         duration_ms: int | None = None,
         ran_in_parallel: bool | None = None,
+        started_at: str | None = None,
     ) -> None:
         _apply_tool_result(
             state,
@@ -902,17 +992,24 @@ class ProjectionBuilder:
             status,
             duration_ms=duration_ms,
             ran_in_parallel=ran_in_parallel,
+            started_at=started_at,
             source_loop=self._source_loop_for(state.loop_id),
         )
 
-    @staticmethod
-    def _apply_stream_timing(state: _TurnState, payload: dict[str, Any]) -> None:
+    def _apply_stream_timing(self, state: _TurnState, payload: dict[str, Any]) -> None:
         first_token_ms = payload.get("first_token_ms")
         stream_duration_ms = payload.get("stream_duration_ms")
         if isinstance(first_token_ms, (int, float)) and first_token_ms >= 0:
             state.first_token_ms = round(first_token_ms)
         if isinstance(stream_duration_ms, (int, float)) and stream_duration_ms >= 0:
             state.stream_duration_ms = round(stream_duration_ms)
+        started_at = payload.get("started_at")
+        duration_ms = payload.get("duration_ms")
+        if isinstance(started_at, str) and started_at:
+            state.model_started_at = started_at
+            state.model_started_at_reported = True
+        if isinstance(duration_ms, (int, float)) and duration_ms >= 0:
+            state.model_duration_ms = round(duration_ms)
 
     def _upsert_tool_call(
         self,
@@ -1304,6 +1401,8 @@ class ProjectionBuilder:
             trigger=current.get("trigger"),
             failure_reason=_compaction_failure_reason(current),
             fallback_applied=current.get("fallback_applied"),
+            started_at=current.get("started_at"),
+            duration_ms=current.get("duration_ms"),
         )
 
     def _collect_loop_updates(self, *loop_ids: str | None) -> ProjectionEventResult:

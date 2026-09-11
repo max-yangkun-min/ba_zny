@@ -163,15 +163,32 @@ type PendingQuestionRef struct {
 	ChildToolCallID string  `json:"child_tool_call_id"`
 	Description     *string `json:"description"`
 }
+
+// RunTiming is the wall-clock span of one run (a user chat turn or a
+// subagent).  It mirrors host/projections/types.py::RunTiming; nil
+// started_at/duration_ms mean unknown rather than zero.
+type RunTiming struct {
+	RunID      string  `json:"run_id"`
+	Scope      string  `json:"scope"`
+	LoopID     string  `json:"loop_id"`
+	StartedAt  *string `json:"started_at"`
+	DurationMS *int    `json:"duration_ms"`
+	Status     string  `json:"status"`
+}
+
 type ToolCallProjection struct {
-	ID                 string              `json:"id"`
-	ToolName           string              `json:"tool_name"`
-	DisplayName        string              `json:"display_name"`
-	Arguments          string              `json:"arguments"`
-	Status             ToolCallStatus      `json:"status"`
-	Result             any                 `json:"result"`
-	DurationMS         *int                `json:"duration_ms"`
-	RanInParallel      bool                `json:"ran_in_parallel"`
+	ID            string         `json:"id"`
+	ToolName      string         `json:"tool_name"`
+	DisplayName   string         `json:"display_name"`
+	Arguments     string         `json:"arguments"`
+	Status        ToolCallStatus `json:"status"`
+	Result        any            `json:"result"`
+	DurationMS    *int           `json:"duration_ms"`
+	StartedAt     *string        `json:"started_at"`
+	RanInParallel bool           `json:"ran_in_parallel"`
+	// SubagentRuns are the child runs this call spawned; they are display-only
+	// and never feed model/tool sampling.
+	SubagentRuns       []RunTiming         `json:"subagent_runs"`
 	PendingQuestionRef *PendingQuestionRef `json:"pending_question_ref"`
 }
 
@@ -180,6 +197,9 @@ func (t ToolCallProjection) MarshalJSON() ([]byte, error) {
 	x := wire(t)
 	if x.Status == "" {
 		x.Status = ToolPending
+	}
+	if x.SubagentRuns == nil {
+		x.SubagentRuns = []RunTiming{}
 	}
 	raw, err := json.Marshal(x)
 	if err != nil {
@@ -254,11 +274,13 @@ type TurnProjection struct {
 	ToolCalls             []ToolCallProjection `json:"tool_calls"`
 	Model                 *string              `json:"model"`
 	Usage                 map[string]any       `json:"usage"`
-	DurationMS            int                  `json:"duration_ms"`
+	DurationMS            *int                 `json:"duration_ms"`
 	FirstTokenMS          *int                 `json:"first_token_ms"`
 	StreamDurationMS      *int                 `json:"stream_duration_ms"`
 	FirstTokenDeliveryMS  *float64             `json:"first_token_delivery_ms"`
 	StartedAt             *string              `json:"started_at"`
+	// StartedAt 是否来自生产者上报（而非旧会话的落盘回落）。
+	HasReportedTiming     bool                 `json:"has_reported_timing"`
 	ContextWindow         int                  `json:"context_window"`
 	MemoryRefs            []MemoryRef          `json:"memory_refs"`
 	ParentForkToolCallID  *string              `json:"parent_fork_tool_call_id"`

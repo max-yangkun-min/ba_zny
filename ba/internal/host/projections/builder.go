@@ -56,6 +56,13 @@ type streamBuffer struct {
 	state      *TurnState
 }
 
+// subagentRunStart is the (run_id, started_at) pair remembered from
+// agent:start until the matching agent:end settles the run.
+type subagentRunStart struct {
+	runID     string
+	startedAt string
+}
+
 // ProjectionBuilder converts runtime events and persisted entries to the
 // public TurnProjection/PatchEnvelope model.  The maps are exported on
 // purpose: later projection slices and server adapters need to inspect the
@@ -85,6 +92,9 @@ type ProjectionBuilder struct {
 	lastPatchAt         map[string]time.Time
 	specialHooks        map[string]EventHook
 	compactionTracker   *CompactionTracker
+	// activeSubagentRuns maps a child loop name to the run started by
+	// agent:start; agent:end settles and removes it.
+	activeSubagentRuns map[string]subagentRunStart
 }
 
 // Builder is a concise alias used by new Go callers.
@@ -141,6 +151,7 @@ func NewBuilder(options BuilderOptions) *ProjectionBuilder {
 		lastPatchAt:         make(map[string]time.Time),
 		specialHooks:        hooks,
 		compactionTracker:   NewCompactionTracker(),
+		activeSubagentRuns:  make(map[string]subagentRunStart),
 	}
 	builder.ActiveCompactions = builder.compactionTracker.active
 	return builder
@@ -538,7 +549,11 @@ func (b *ProjectionBuilder) handleToolResultDone(loopID string, state *TurnState
 			SourceLoopFor(loopID, b.LoopDescriptions),
 		)
 	}
-	ApplyToolResult(state, toolCallID, result, status, duration, parallel)
+	var startedAt *string
+	if value, ok := event.Payload["started_at"].(string); ok {
+		startedAt = &value
+	}
+	ApplyToolResult(state, toolCallID, result, status, duration, parallel, startedAt)
 	if b.shouldFinalizeAfterToolResults(state) {
 		return b.finalize(loopID, StatusCompleted, event.Timestamp)
 	}
@@ -667,6 +682,7 @@ func stringPointerOrNil(value string) *string {
 
 func (b *ProjectionBuilder) handleAgentEnd(loopID string, state *TurnState, event Event) (ProjectionEventResult, error) {
 	ok := agentOK(event.Payload)
+	b.settleSubagentRun(loopID, event.Payload)
 	if !ok {
 		b.dropIncompleteToolCalls(state)
 	}
@@ -690,6 +706,121 @@ func (b *ProjectionBuilder) handleAgentEnd(loopID string, state *TurnState, even
 		status = StatusFailed
 	}
 	return b.finalize(loopID, status, event.Timestamp)
+}
+
+// settleSubagentRun converts one finished child run into a RunTiming attached
+// to the parent tool call. The (run_id, started_at) pair remembered from
+// agent:start wins; the payload fields are the fallback for events replayed
+// without a matching start.
+func (b *ProjectionBuilder) settleSubagentRun(loopID string, payload map[string]any) {
+	started, ok := b.activeSubagentRuns[loopID]
+	if ok {
+		delete(b.activeSubagentRuns, loopID)
+	}
+	runID := loopID
+	var startedAt *string
+	if ok {
+		value := started.startedAt
+		startedAt = &value
+		runID = started.runID
+	} else {
+		if value, hasValue := payload["run_started_at"].(string); hasValue && value != "" {
+			startedAt = &value
+		}
+		if value, hasValue := payload["run_id"].(string); hasValue && value != "" {
+			runID = value
+		}
+	}
+	status := "completed"
+	if value, hasValue := payload["run_status"].(string); hasValue && runStatusIsKnown(value) {
+		status = value
+	} else if !agentOK(payload) {
+		status = "failed"
+	}
+	parentToolCallID := ""
+	if value, hasValue := payload["parent_fork_tool_call_id"].(string); hasValue {
+		parentToolCallID = value
+	}
+	b.attachSubagentRun(parentToolCallID, RunTiming{
+		RunID:      runID,
+		Scope:      "subagent",
+		LoopID:     loopID,
+		StartedAt:  startedAt,
+		DurationMS: roundedNonNegativeIntPtr(payload["run_duration_ms"]),
+		Status:     status,
+	})
+}
+
+func runStatusIsKnown(value string) bool {
+	switch value {
+	case "completed", "failed", "cancelled", "paused", "incomplete":
+		return true
+	}
+	return false
+}
+
+// runTimingFromAnnotation normalizes one detached `kind == "run_timing"`
+// record into a RunTiming plus the parent tool call it belongs to.
+func runTimingFromAnnotation(annotation, data map[string]any) (RunTiming, string, bool) {
+	runID := asString(data["run_id"])
+	scope := asString(data["scope"])
+	if runID == "" || (scope != "chat" && scope != "subagent") {
+		return RunTiming{}, "", false
+	}
+	status := "incomplete"
+	if raw := stringOrDefault(data["status"], "completed"); runStatusIsKnown(raw) {
+		status = raw
+	}
+	var startedAt *string
+	if value, ok := data["started_at"].(string); ok && value != "" {
+		startedAt = &value
+	}
+	return RunTiming{
+		RunID:      runID,
+		Scope:      scope,
+		LoopID:     firstNonEmpty(asString(annotation["loop_name"]), asString(data["loop_id"]), "root"),
+		StartedAt:  startedAt,
+		DurationMS: roundedNonNegativeIntPtr(data["duration_ms"]),
+		Status:     status,
+	}, asString(data["parent_fork_tool_call_id"]), true
+}
+
+// attachSubagentRun appends a child span to the parent tool call. It updates
+// both the authoritative active state (so later snapshots keep the span) and
+// every already-published projection that carries the call. A projection seen
+// through both the latest and the by-id index is only appended once.
+func (b *ProjectionBuilder) attachSubagentRun(parentToolCallID string, run RunTiming) {
+	if parentToolCallID == "" {
+		return
+	}
+	for _, state := range b.ActiveTurns {
+		for i := range state.ToolCalls {
+			if state.ToolCalls[i].ID == parentToolCallID {
+				state.ToolCalls[i].SubagentRuns = append(state.ToolCalls[i].SubagentRuns, run)
+				break
+			}
+		}
+	}
+	seen := make(map[*TurnProjection]bool, len(b.LatestTurns)+len(b.TurnsByID))
+	for _, projection := range b.LatestTurns {
+		appendRunToProjection(projection, parentToolCallID, run, seen)
+	}
+	for _, projection := range b.TurnsByID {
+		appendRunToProjection(projection, parentToolCallID, run, seen)
+	}
+}
+
+func appendRunToProjection(projection *TurnProjection, parentToolCallID string, run RunTiming, seen map[*TurnProjection]bool) {
+	if projection == nil || seen[projection] {
+		return
+	}
+	seen[projection] = true
+	for i := range projection.ToolCalls {
+		if projection.ToolCalls[i].ID == parentToolCallID {
+			projection.ToolCalls[i].SubagentRuns = append(projection.ToolCalls[i].SubagentRuns, run)
+			return
+		}
+	}
 }
 
 func (b *ProjectionBuilder) emitMarker(blockType ContentBlockType, loopID string, content any) TurnProjection {
@@ -912,6 +1043,13 @@ func (b *ProjectionBuilder) applyStreamTiming(state *TurnState, payload map[stri
 	}
 	if value := roundedNonNegativeIntPtr(payload["stream_duration_ms"]); value != nil {
 		state.StreamDurationMS = value
+	}
+	// The done payloads carry the real provider-request span (#2581 A1).
+	if value, ok := payload["started_at"].(string); ok && value != "" {
+		state.ModelStartedAt = &value
+	}
+	if value := roundedNonNegativeIntPtr(payload["duration_ms"]); value != nil {
+		state.ModelDurationMS = value
 	}
 }
 
@@ -1191,6 +1329,7 @@ func (b *ProjectionBuilder) resetTransientState() {
 	b.streamBuffers = make(map[string]*streamBuffer)
 	b.streamBufferOrder = []string{}
 	b.lastPatchAt = make(map[string]time.Time)
+	b.activeSubagentRuns = make(map[string]subagentRunStart)
 }
 
 // BuildTurnsFromHistory is the function-style compatibility API used by
@@ -1397,13 +1536,14 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			turn, err := BuildCompactionTurn(CompactionTurnOptions{
 				Sequence: b.nextSequence(), CompactionID: compactionID,
 				LoopID: stringOrDefault(entry["loop_name"], "root"), Status: status,
-				// History compaction turns intentionally have no started_at.
 				// The persisted entry timestamp is bookkeeping time, not the
-				// runtime event timestamp used by the live reducer.
+				// runtime event timestamp; only a real recorded started_at is
+				// exposed, so legacy records keep started_at = null.
 				Timestamp: nil, Content: content,
 				ArchivedFiles: data["archived_files"], ArchivedToolCalls: data["archived_tool_calls"],
 				ArchivedCount: data["archived_count"], TokensBefore: data["tokens_before"], TokensAfter: data["tokens_after"],
 				SavedRatio: data["saved_ratio"], Trigger: data["trigger"], FailureReason: CompactionFailureReason(data), FallbackApplied: fallbackValue,
+				StartedAt: data["started_at"], DurationMS: data["duration_ms"],
 			})
 			if err != nil {
 				return nil, err
@@ -1432,6 +1572,7 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				Content: content, ArchivedFiles: files, ArchivedToolCalls: data["archived_tool_calls"],
 				ArchivedCount: data["archived_count"], TokensBefore: data["tokens_before"], TokensAfter: data["tokens_after"],
 				SavedRatio: data["saved_ratio"], Trigger: data["trigger"],
+				StartedAt: data["started_at"], DurationMS: data["duration_ms"],
 			})
 			if err != nil {
 				return nil, err
@@ -1535,7 +1676,7 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				if sourceLoop == nil {
 					sourceLoop = SourceLoopFor(loopID, b.LoopDescriptions)
 				}
-				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, truthyValue(data["is_error"]), sourceLoop)
+				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, truthyValue(data["is_error"]), sourceLoop, nil)
 			}
 			continue
 		}
@@ -1559,12 +1700,16 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				if value, ok := message["_ran_in_parallel"].(bool); ok {
 					parallel = &value
 				}
+				var startedAt *string
+				if value, ok := message["_started_at"].(string); ok {
+					startedAt = &value
+				}
 				toolID := asString(message["tool_call_id"])
 				sourceLoop := childPauseSourceLoops[toolID]
 				if sourceLoop == nil {
 					sourceLoop = SourceLoopFor(loopID, b.LoopDescriptions)
 				}
-				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, truthyValue(message["_error"]), sourceLoop)
+				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, truthyValue(message["_error"]), sourceLoop, startedAt)
 			}
 			continue
 		}
@@ -1572,7 +1717,7 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			delete(lastAssistant, loopID)
 			delete(pendingMemory, loopID)
 			display := valueOr(message["_display_content"], valueOr(message["content"], ""))
-			turn := TurnProjection{ID: entryID, Sequence: b.nextSequence(), TurnID: entryID, LoopID: loopID, Kind: KindMessage, Role: RoleUser, Status: StatusCompleted, Blocks: []ContentBlock{{Type: ContentText, Content: display}}, ToolCalls: []ToolCallProjection{}, DurationMS: 0, StartedAt: optionalStringValue(entry["timestamp"]), ClientRequestID: optionalStringValue(entry["client_request_id"])}
+			turn := TurnProjection{ID: entryID, Sequence: b.nextSequence(), TurnID: entryID, LoopID: loopID, Kind: KindMessage, Role: RoleUser, Status: StatusCompleted, Blocks: []ContentBlock{{Type: ContentText, Content: display}}, ToolCalls: []ToolCallProjection{}, DurationMS: nil, StartedAt: optionalStringValue(entry["timestamp"]), ClientRequestID: optionalStringValue(entry["client_request_id"])}
 			projections = append(projections, turn)
 			aliases[entryID] = len(projections) - 1
 			if loopID == "root" {
@@ -1586,7 +1731,7 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			// Keep them as completed system turns instead of dropping them via
 			// the assistant-only branch below.
 			content := valueOr(message["content"], "")
-			turn := TurnProjection{ID: entryID, Sequence: b.nextSequence(), TurnID: entryID, LoopID: loopID, Kind: KindMessage, Role: RoleSystem, Status: StatusCompleted, Blocks: []ContentBlock{{Type: ContentText, Content: content}}, ToolCalls: []ToolCallProjection{}, DurationMS: 0, StartedAt: optionalStringValue(entry["timestamp"])}
+			turn := TurnProjection{ID: entryID, Sequence: b.nextSequence(), TurnID: entryID, LoopID: loopID, Kind: KindMessage, Role: RoleSystem, Status: StatusCompleted, Blocks: []ContentBlock{{Type: ContentText, Content: content}}, ToolCalls: []ToolCallProjection{}, DurationMS: nil, StartedAt: optionalStringValue(entry["timestamp"])}
 			projections = append(projections, turn)
 			aliases[entryID] = len(projections) - 1
 			continue
@@ -1621,7 +1766,9 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				merged.Blocks = append(merged.Blocks, turn.Blocks...)
 				merged.ToolCalls = append(merged.ToolCalls, turn.ToolCalls...)
 				merged.Status = turn.Status
-				if turn.DurationMS != 0 {
+				// Python folds with `projection.duration_ms or previous`, so a
+				// nil (unknown) or zero value never replaces the earlier span.
+				if turn.DurationMS != nil && *turn.DurationMS != 0 {
 					merged.DurationMS = turn.DurationMS
 				}
 				if turn.Model != nil {
@@ -1638,6 +1785,17 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				}
 				if turn.FirstTokenDeliveryMS != nil {
 					merged.FirstTokenDeliveryMS = turn.FirstTokenDeliveryMS
+				}
+				// Producer-reported timing wins; an earlier entry may only
+				// carry the persistence-time fallback, which must not pin the
+				// folded turn to a bookkeeping timestamp.
+				if turn.HasReportedTiming {
+					merged.StartedAt = turn.StartedAt
+					merged.HasReportedTiming = true
+				} else if !merged.HasReportedTiming {
+					if merged.StartedAt == nil || *merged.StartedAt == "" {
+						merged.StartedAt = turn.StartedAt
+					}
 				}
 				if len(turn.MemoryRefs) > 0 {
 					merged.MemoryRefs = cloneMemoryRefs(turn.MemoryRefs)
@@ -1711,6 +1869,27 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			continue
 		}
 		switch kind {
+		case "run_timing":
+			run, parentToolCallID, ok := runTimingFromAnnotation(annotation, data)
+			if !ok || run.Scope != "subagent" {
+				// User-chat spans only feed statistics folding, never the
+				// projection contract.
+				continue
+			}
+			for i := range projections {
+				matched := false
+				for j := range projections[i].ToolCalls {
+					if projections[i].ToolCalls[j].ID != parentToolCallID {
+						continue
+					}
+					projections[i].ToolCalls[j].SubagentRuns = append(projections[i].ToolCalls[j].SubagentRuns, run)
+					matched = true
+					break
+				}
+				if matched {
+					break
+				}
+			}
 		case "turn_timing":
 			turnID := asString(data["turn_id"])
 			index, ok := aliases[turnID]
@@ -2197,7 +2376,7 @@ func detachedAnnotations(entries []map[string]any) []map[string]any {
 	result := make([]map[string]any, 0)
 	for _, entry := range entries {
 		kind := stringOrDefault(entry["kind"], "")
-		if kind == "turn_timing" || kind == "post_chat_followup" {
+		if kind == "turn_timing" || kind == "post_chat_followup" || kind == "run_timing" {
 			result = append(result, cloneMapDeep(entry))
 		}
 	}

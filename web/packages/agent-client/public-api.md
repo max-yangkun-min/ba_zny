@@ -2060,11 +2060,12 @@ context_revision: string | null | undefined
 context_window: number | undefined
 display_summary: string | null | undefined
 display_title: string | null | undefined
-duration_ms: number | undefined
+duration_ms: number | null | undefined
 failure_reason: string | null | undefined
 fallback_applied: boolean | null | undefined
 first_token_delivery_ms: number | null | undefined
 first_token_ms: number | null | undefined
+has_reported_timing: boolean | undefined
 id: string
 kind: "message" | "context" | "compaction" | undefined
 loop_id: string

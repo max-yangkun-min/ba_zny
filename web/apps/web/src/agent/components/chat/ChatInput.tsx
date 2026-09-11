@@ -239,6 +239,13 @@ interface Props {
   composerHint?: ReactNode
   /** Optional compact status rendered beside the background-task pill. */
   statusBarAddon?: ReactNode
+  /**
+   * Optional slot rendered below the action row, inside the composer frame.
+   * The host injects a ReactNode so `agent/` keeps no dependency on Web-only
+   * session statistics (#2581 C2). Renders nothing when omitted, so the frame
+   * gains no extra height by default.
+   */
+  slotBelowActions?: ReactNode
   /** Optional one-shot draft text used when the composer first mounts. */
   initialDraft?: string
   initialDraftKey?: string
@@ -1013,6 +1020,7 @@ export function ChatInput({
   onDoubleEscape,
   composerHint,
   statusBarAddon,
+  slotBelowActions,
   initialDraft,
   initialDraftKey,
   lite = false,
@@ -2702,6 +2710,9 @@ export function ChatInput({
                 ) : null}
               </div>
             </div>
+            {slotBelowActions ? (
+              <div className="border-t border-[hsl(var(--border))] px-4 py-1.5">{slotBelowActions}</div>
+            ) : null}
             </div>
           </div>
         </div>

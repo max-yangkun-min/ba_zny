@@ -1,5 +1,6 @@
 import type {
   ContentBlock,
+  RunTiming,
   ToolCallProjection,
   TurnProjection,
 } from "../../schemas/projection"
@@ -61,6 +62,40 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       if (target && duration !== null) target.first_token_delivery_ms = duration
       continue
     }
+    if (kind === "run_timing" && isRecord(entry.data)) {
+      const data = entry.data
+      // 子运行区间挂在父工具调用上，仅作外层展示；用户轮区间只供统计折叠使用。
+      if (data.scope === "subagent") {
+        const parentToolCallId = String(data.parent_fork_tool_call_id ?? "")
+        const duration = numberOrNull(data.duration_ms)
+        const rawStatus = String(data.status ?? "completed")
+        const status: RunTiming["status"] =
+          rawStatus === "failed" ||
+          rawStatus === "cancelled" ||
+          rawStatus === "paused" ||
+          rawStatus === "incomplete"
+            ? rawStatus
+            : "completed"
+        for (const turn of turns) {
+          const toolCall = turn.tool_calls.find((item) => item.id === parentToolCallId)
+          if (!toolCall) continue
+          toolCall.subagent_runs = [
+            ...(toolCall.subagent_runs ?? []),
+            {
+              run_id: String(data.run_id ?? ""),
+              scope: "subagent",
+              loop_id: loopId,
+              started_at:
+                typeof data.started_at === "string" ? data.started_at : null,
+              duration_ms: duration,
+              status,
+            },
+          ]
+          break
+        }
+      }
+      continue
+    }
     if (kind === "post_chat_followup" && isRecord(entry.data)) {
       const assistantEntryId = String(entry.data.assistant_entry_id ?? "")
       if (
@@ -94,6 +129,9 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
           toolCall.result = message.content ?? ""
           const duration = numberOrNull(message._duration_ms)
           if (duration !== null) toolCall.duration_ms = duration
+          if (typeof message._started_at === "string") {
+            toolCall.started_at = message._started_at
+          }
           if (message._ran_in_parallel === true) toolCall.ran_in_parallel = true
           owner.blocks.push({
             type: "tool_result",
@@ -128,10 +166,17 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         tool_calls: toolCalls,
         model: stringOrNull(message.model),
         usage: isRecord(message._usage) ? { ...message._usage } : null,
-        duration_ms: numberOrZero(message._duration_ms),
+        // 模型请求区间来自持久化字段；旧会话缺失时为 null，不用落盘时刻冒充（#2581 A1）。
+        duration_ms: numberOrNull(message._duration_ms),
         first_token_ms: numberOrNull(message._first_token_ms),
         stream_duration_ms: numberOrNull(message._stream_duration_ms),
-        started_at: typeof entry.timestamp === "string" ? entry.timestamp : undefined,
+        started_at:
+          typeof message._started_at === "string"
+            ? message._started_at
+            : typeof entry.timestamp === "string"
+              ? entry.timestamp
+              : undefined,
+        has_reported_timing: typeof message._started_at === "string",
         // fork 子会话的父锚点:历史里落在消息级 _parent_fork_tool_call_id。丢掉它,
         // 刷新后工作流步骤 fork 就配不回 workflow:run 工具调用(普通 Agent fork 有
         // root Agent 工具调用兜底配对,工作流 fork 没有,子智能体卡会整体消失)。
@@ -157,11 +202,20 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         previousTurn.status = turn.status
         previousTurn.model = turn.model ?? previousTurn.model
         previousTurn.usage = turn.usage ?? previousTurn.usage
-        previousTurn.duration_ms = turn.duration_ms || previousTurn.duration_ms
+        // 与 Python 侧 build_turns_from_history 的折叠规则保持一致，否则流式与
+        // 历史会给出不同的时长和起点。时长用「非空且非 0 才覆盖」，Python/Go 的
+        // `or` 语义如此，`??` 会让一个已测量的 0ms 覆盖掉真实时长。
+        if (turn.duration_ms) previousTurn.duration_ms = turn.duration_ms
         previousTurn.first_token_ms = turn.first_token_ms ?? previousTurn.first_token_ms
         previousTurn.stream_duration_ms =
           turn.stream_duration_ms ?? previousTurn.stream_duration_ms
-        if (turn.started_at) previousTurn.started_at = turn.started_at
+        // 起点优先取生产者上报的真实值；先到的条目可能只有落盘回落。
+        if (turn.has_reported_timing) {
+          previousTurn.started_at = turn.started_at
+          previousTurn.has_reported_timing = true
+        } else if (!previousTurn.has_reported_timing) {
+          previousTurn.started_at = previousTurn.started_at ?? turn.started_at
+        }
         // A folded native turn is identified by its terminal persisted entry,
         // matching post-chat follow-up and feedback keys. Earlier entry IDs
         // stay private aliases for annotations such as turn timing.
@@ -484,10 +538,6 @@ function markerTurn(
 
 function stringOrNull(value: unknown): string | null {
   return typeof value === "string" ? value : null
-}
-
-function numberOrZero(value: unknown): number {
-  return typeof value === "number" ? value : 0
 }
 
 function numberOrNull(value: unknown): number | null {

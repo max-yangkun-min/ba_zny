@@ -20,7 +20,11 @@ import yaml
 from sqlalchemy import exc as sa_exc
 
 from .context import ContextBuilder
-from .history import JsonlHistoryStore
+from .history import (
+    JsonlHistoryStore,
+    history_content_digest,
+    history_stat_signature,
+)
 from .index import SessionIndex, SessionInfo
 from .modes import ModeManager
 from .. import db
@@ -101,8 +105,10 @@ class SessionManager:
         self._default_model = default_model
         # user_id → 用户文件目录的 host 路径（由 engine 注册，server 端路径解析使用）
         self._user_home_paths: dict[str, Path] = {}
-        # LRU cache: session_id → (JsonlHistoryStore, file_size_at_load)
-        self._history_cache: OrderedDict[str, tuple[JsonlHistoryStore, int]] = (
+        # LRU cache: session_id → (store, stat 签名, 内容摘要)
+        self._history_cache: OrderedDict[
+            str, tuple[JsonlHistoryStore, str, str]
+        ] = (
             OrderedDict()
         )
         self._history_cache_max = 32
@@ -568,27 +574,30 @@ class SessionManager:
 
     def history_store(self, session_id: str) -> JsonlHistoryStore:
         session_file = self.history_dir(session_id) / "session.jsonl"
-        try:
-            current_size = session_file.stat().st_size
-        except FileNotFoundError:
-            current_size = -1
+        # 缓存命中要同时确认 stat 与内容：只用文件大小会漏掉同尺寸改写，只用
+        # size+mtime 也会在同一时间戳粒度内漏掉（truncate、导入覆盖、原地改写）。
+        # 摘要在确认命中时才计算，因此追加写入这类未命中路径不会多读文件（#2581 D）。
+        current_signature = history_stat_signature(session_file)
 
         cached = self._history_cache.get(session_id)
         if cached is not None:
-            store, cached_size = cached
-            if cached_size == current_size:
+            store, cached_signature, cached_digest = cached
+            if (
+                cached_signature == current_signature
+                and history_content_digest(session_file) == cached_digest
+            ):
                 self._history_cache.move_to_end(session_id)
                 return store
 
+        # 先取内容摘要再加载：加载与取摘要之间若发生写入，stat 会变化，下一次调用
+        # 依然判定为未命中，不会把陈旧内容当成新快照。
+        loaded_digest = history_content_digest(session_file)
         store = JsonlHistoryStore(
             self.session_root(session_id),
             history_dir=self.history_dir(session_id),
         )
-        try:
-            loaded_size = session_file.stat().st_size
-        except FileNotFoundError:
-            loaded_size = -1
-        self._history_cache[session_id] = (store, loaded_size)
+        loaded_signature = history_stat_signature(session_file)
+        self._history_cache[session_id] = (store, loaded_signature, loaded_digest)
         self._history_cache.move_to_end(session_id)
         while len(self._history_cache) > self._history_cache_max:
             self._history_cache.popitem(last=False)

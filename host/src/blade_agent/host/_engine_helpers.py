@@ -39,6 +39,7 @@ from .orchestrator.chat_history import (
 from .sandbox import SandboxConfig, SandboxResourceLimits
 from .sandbox.io_limits import SandboxIOLimits
 from .sessions.compaction.token_budget import estimate_tokens
+from .sessions.session_stats import fold_session_stats, load_session_stats_snapshot
 from .solutions import GENERAL_CHAT_SOLUTION_ID
 from .skills.registry import copy_skill_common
 
@@ -948,6 +949,24 @@ class EngineHelperMixin(CheckpointHelperMixin):
             "context_window": context_window,
             "compaction_ratio": self._config.compaction_ratio,
         }
+
+    def get_session_stats(
+        self,
+        session_id: str,
+        *,
+        branch_tip: str | None = None,
+    ) -> dict[str, Any]:
+        """全会话耗时与用量统计。
+
+        快照读取会碰磁盘，调用方负责不阻塞事件循环（REST 层是 sync handler，
+        FastAPI 会在工作线程里执行）。折叠本身是纯函数，按查询重算。
+        """
+        self._get_existing_modern_session(session_id)
+        store = self._session_manager.history_store(session_id)
+        # 只读一次 active_branch 并透传，保证统计看到与投影相同的时间线。
+        resolved_tip = branch_tip if branch_tip is not None else store.active_branch
+        snapshot = load_session_stats_snapshot(store, resolved_tip)
+        return fold_session_stats(snapshot)
 
     def resync_session_skills(self, session_id: str) -> dict[str, int]:
         session = self._get_existing_modern_session(session_id)

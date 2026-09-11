@@ -2085,3 +2085,206 @@ describe("原生智能体运行时的双通道一致性", () => {
     },
   )
 })
+
+describe("真实时序的双通道等价（#2581 I1）", () => {
+  it("模型请求区间在流式与历史里相同，且不用事件时间补差值", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const startedAt = "2026-01-01T00:00:00.000000+00:00"
+
+    const liveUpdates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "timed" } },
+      {
+        type: "llm:content:delta",
+        payload: { loop_name: "root", content: "hi", first_token_ms: 250 },
+      },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          started_at: startedAt,
+          duration_ms: 1_800,
+          first_token_ms: 250,
+          stream_duration_ms: 1_500,
+        },
+      },
+    ])
+    const live = [...liveUpdates].reverse().find((update) => update.kind === "upsert")
+
+    const [history] = projectHistory([
+      {
+        id: "timed",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "hi",
+          _started_at: startedAt,
+          _duration_ms: 1_800,
+          _first_token_ms: 250,
+          _stream_duration_ms: 1_500,
+        },
+      },
+    ] as never)
+
+    const liveTurn = live?.kind === "upsert" ? live.turn : null
+    expect(liveTurn?.duration_ms).toBe(1_800)
+    expect(liveTurn?.started_at).toBe(startedAt)
+    expect(liveTurn?.first_token_ms).toBe(250)
+    expect(liveTurn?.stream_duration_ms).toBe(1_500)
+    expect(history.duration_ms).toBe(1_800)
+    expect(history.started_at).toBe(startedAt)
+    expect(history.first_token_ms).toBe(250)
+    expect(history.stream_duration_ms).toBe(1_500)
+  })
+
+  it("没有生产者时序时流式与历史都不编造时长", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const liveUpdates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "untimed" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "hi" } },
+      { type: "llm:response:done", payload: { loop_name: "root" } },
+    ])
+    const live = [...liveUpdates].reverse().find((update) => update.kind === "upsert")
+    const [history] = projectHistory([
+      {
+        id: "untimed",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "assistant", content: "hi" },
+      },
+    ] as never)
+    expect(live?.kind === "upsert" ? live.turn.duration_ms : undefined).toBeNull()
+    expect(history.duration_ms).toBeNull()
+  })
+
+  it("工具起点与子运行区间在流式与历史里一致", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const toolStartedAt = "2026-01-01T00:00:05.000000+00:00"
+    const runStartedAt = "2026-01-01T00:00:06.000000+00:00"
+
+    const liveUpdates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "tools" } },
+      {
+        type: "llm:tool_call:created",
+        payload: { loop_name: "root", id: "call-1", function: { name: "fork:Agent", arguments: "{}" } },
+      },
+      {
+        type: "agent:start",
+        payload: {
+          loop_name: "agent:aa",
+          parent_fork_tool_call_id: "call-1",
+          run_id: "run-1",
+          started_at: runStartedAt,
+        },
+      },
+      {
+        type: "agent:end",
+        payload: {
+          loop_name: "agent:aa",
+          parent_fork_tool_call_id: "call-1",
+          run_started_at: runStartedAt,
+          run_duration_ms: 900,
+          run_status: "completed",
+          ok: true,
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: {
+          loop_name: "root",
+          tool_call_id: "call-1",
+          content: "done",
+          duration_ms: 1_200,
+          started_at: toolStartedAt,
+        },
+      },
+    ])
+    const live = liveUpdates.find(
+      (update) => update.kind === "upsert" && update.turn.turn_id === "tools",
+    )
+
+    const [history] = projectHistory([
+      {
+        id: "tools",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call-1", function: { name: "fork:Agent", arguments: "{}" } }],
+        },
+      },
+      {
+        id: "tool-entry",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "call-1",
+          content: "done",
+          _duration_ms: 1_200,
+          _started_at: toolStartedAt,
+        },
+      },
+      {
+        kind: "run_timing",
+        loop_name: "agent:aa",
+        data: {
+          run_id: "run-1",
+          scope: "subagent",
+          anchor_entry_id: "tool-entry",
+          parent_fork_tool_call_id: "call-1",
+          started_at: runStartedAt,
+          duration_ms: 900,
+          status: "completed",
+        },
+      },
+    ] as never)
+
+    const liveTool = live?.kind === "upsert" ? live.turn.tool_calls[0] : null
+    expect(liveTool?.started_at).toBe(toolStartedAt)
+    expect(liveTool?.duration_ms).toBe(1_200)
+    expect(liveTool?.subagent_runs?.[0]).toMatchObject({
+      run_id: "run-1",
+      started_at: runStartedAt,
+      duration_ms: 900,
+      status: "completed",
+    })
+    const historyTool = history.tool_calls[0]
+    expect(historyTool.started_at).toBe(toolStartedAt)
+    expect(historyTool.duration_ms).toBe(1_200)
+    expect(historyTool.subagent_runs?.[0]).toMatchObject({
+      run_id: "run-1",
+      started_at: runStartedAt,
+      duration_ms: 900,
+      status: "completed",
+    })
+  })
+
+  it("没有实际执行的工具不画跨度", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const liveUpdates = new ClientProjectionBuilder().processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "pending" } },
+      {
+        type: "llm:tool_call:created",
+        payload: { loop_name: "root", id: "call-1", function: { name: "bash:Bash", arguments: "{}" } },
+      },
+    ])
+    const live = [...liveUpdates].reverse().find((update) => update.kind === "upsert")
+    const [history] = projectHistory([
+      {
+        id: "pending",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call-1", function: { name: "bash:Bash", arguments: "{}" } }],
+        },
+      },
+    ] as never)
+    expect(live?.kind === "upsert" ? live.turn.tool_calls[0].duration_ms : 0).toBeUndefined()
+    expect(history.tool_calls[0].started_at).toBeUndefined()
+    expect(history.tool_calls[0].duration_ms).toBeUndefined()
+  })
+})

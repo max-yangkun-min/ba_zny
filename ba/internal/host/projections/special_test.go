@@ -529,8 +529,53 @@ func TestBuilderHistoryCompactionDoesNotUsePersistenceTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(turns) != 1 || turns[0].StartedAt != nil {
-		t.Fatalf("history compaction started_at=%v", turns)
+	if len(turns) != 1 || turns[0].StartedAt != nil || turns[0].DurationMS != nil {
+		t.Fatalf("history compaction timing=%v", turns)
+	}
+}
+
+func TestBuilderHistoryCompactionUsesRecordedTiming(t *testing.T) {
+	entries := []map[string]any{{
+		"id":        "compaction-entry",
+		"kind":      "compaction",
+		"loop_name": "root",
+		"timestamp": "2026-09-05T10:11:12.345000+08:00",
+		"message":   map[string]any{"role": "user", "content": "<compaction-summary>摘要</compaction-summary>"},
+		"data": map[string]any{
+			"compaction_id": "cmp-history",
+			"started_at":    "2026-09-05T10:10:00.000000+00:00",
+			"duration_ms":   json.Number("800"),
+		},
+	}}
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory(entries)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("turns=%v err=%v", turns, err)
+	}
+	if turns[0].StartedAt == nil || *turns[0].StartedAt != "2026-09-05T10:10:00.000000+00:00" {
+		t.Fatalf("recorded started_at not honoured: %v", turns[0].StartedAt)
+	}
+	if turns[0].DurationMS == nil || *turns[0].DurationMS != 800 {
+		t.Fatalf("recorded duration not honoured: %v", turns[0].DurationMS)
+	}
+}
+
+func TestBuilderLiveCompactionUsesRecordedTiming(t *testing.T) {
+	zero := time.Duration(0)
+	b := NewBuilder(BuilderOptions{DeltaFlushInterval: &zero})
+	at := time.Date(2026, 9, 5, 10, 11, 12, 345000000, time.UTC)
+	result := b.OnEvent(Event{Type: "compaction:end", Timestamp: at, Payload: map[string]any{
+		"loop_name": "root", "compaction_id": "cmp-live",
+		"started_at": "2026-09-05T10:11:00.000000+00:00", "duration_ms": 450,
+	}})
+	turn, ok := result.(TurnProjection)
+	if !ok {
+		t.Fatalf("result=%#v", result)
+	}
+	if turn.StartedAt == nil || *turn.StartedAt != "2026-09-05T10:11:00.000000+00:00" {
+		t.Fatalf("real started_at must beat the event timestamp: %v", turn.StartedAt)
+	}
+	if turn.DurationMS == nil || *turn.DurationMS != 450 {
+		t.Fatalf("duration=%v", turn.DurationMS)
 	}
 }
 

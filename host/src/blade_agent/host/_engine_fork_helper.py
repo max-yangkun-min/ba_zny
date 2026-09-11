@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -23,6 +25,7 @@ from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
 from .orchestrator.port_context import build_access_origin, build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
+from .orchestrator.run_timing import record_run_timing
 from .orchestrator.chat_solution_setup import (
     apply_session_setup_snapshot,
     build_virtual_solution_from_session_setup_snapshot,
@@ -471,6 +474,12 @@ async def spawn_fork_agent(
     handler = request.context.event_handler or event_handler
     ok = True
     error: str | None = None
+    # 子运行的真实区间：起点与 agent:start 同一执行边界采样，finally 结算。
+    run_id = uuid.uuid4().hex
+    run_started_monotonic = time.monotonic()
+    run_started_at = datetime.now(timezone.utc).isoformat()
+    run_status = "completed"
+    first_child_entry_id: str = ""
     _, parent_chat_run_id, _ = extract_trace_context(request.context.trace_context)
     child_trace_context = (
         build_trace_headers(
@@ -513,6 +522,8 @@ async def spawn_fork_agent(
         description=request.description,
         prompt=request.prompt,
         parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
+        started_at=run_started_at,
+        run_id=run_id,
     )
     # 会话级 hook 对子智能体同样生效——否则任何被 hook 拦截的操作,换成
     # fork/工作流步骤来做就能绕过。解析失败不阻断 fork,记日志继续。
@@ -535,6 +546,17 @@ async def spawn_fork_agent(
             )
         except Exception:
             logger.warning("fork hook runner 解析失败,子智能体本次无 hook", exc_info=True)
+
+    def _capture_child_entry(entry: dict[str, Any]) -> str:
+        nonlocal first_child_entry_id
+        entry_id = on_entry(  # type: ignore[misc]
+            loop_name,
+            _with_parent_fork_tool_call_id(entry, request.parent_tool_call_id),
+        )
+        if not first_child_entry_id and isinstance(entry_id, str) and entry_id:
+            first_child_entry_id = entry_id
+        return entry_id
+
     try:
         result = await agent_loop(
             llm=llm,
@@ -569,12 +591,7 @@ async def spawn_fork_agent(
             max_turns=request.max_turns,
             hook_runner=child_hook_runner,
             event_handler=handler,
-            on_entry=(
-                lambda entry: on_entry(
-                    loop_name,
-                    _with_parent_fork_tool_call_id(entry, request.parent_tool_call_id),
-                )
-            )
+            on_entry=_capture_child_entry
             if on_entry is not None
             else None,
             plan_progress_tracker=request.plan_progress_tracker,
@@ -583,6 +600,7 @@ async def spawn_fork_agent(
             decision_trace_resolver=lambda: child_decision_trace,
         )
         if result.finish_reason == "paused" and result.pause_tool is not None:
+            run_status = "paused"
             child_pause_tool = dict(result.pause_tool)
             child_pause_tool_call_id = str(child_pause_tool.get("tool_call_id") or "")
             child_pause_entry = build_child_pause_entry(
@@ -675,11 +693,17 @@ async def spawn_fork_agent(
         if result.finish_reason != "completed":
             metadata = {"finish_reason": result.finish_reason}
         return ToolResult(output=result.output, metadata=metadata)
+    except asyncio.CancelledError:
+        # 用户停止：子运行被真实中断，不能记成 completed。
+        run_status = "cancelled"
+        raise
     except Exception as exc:
         ok = False
+        run_status = "failed"
         error = str(exc)
         return ToolResult(output=error, is_error=True)
     finally:
+        run_duration_ms = int((time.monotonic() - run_started_monotonic) * 1000)
         emit(
             handler,
             "agent:end",
@@ -690,4 +714,23 @@ async def spawn_fork_agent(
             parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
             ok=ok,
             error=error,
+            # 子运行区间走既有事件种类，只补时序字段（#2581 I4/A3）。
+            run_started_at=run_started_at,
+            run_duration_ms=run_duration_ms,
+            run_status=run_status,
         )
+        try:
+            record_run_timing(
+                session_manager.history_store(session_id),
+                run_id=run_id,
+                scope="subagent",
+                loop_name=loop_name,
+                started_at=run_started_at,
+                duration_ms=run_duration_ms,
+                status=run_status,  # type: ignore[arg-type]
+                anchor_entry_id=first_child_entry_id,
+                parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
+            )
+        except Exception:
+            # 时序是诊断数据，落盘失败不能影响子智能体的返回结果。
+            logger.warning("记录子智能体运行区间失败", exc_info=True)

@@ -134,6 +134,51 @@ describe("开发者模式消息块", () => {
     }
   })
 
+  it("按真实时序提供三泳道瀑布与四模式切换", () => {
+    const html = renderDeveloperTurns([
+      turn({ turn_id: "assistant-1", started_at: "2026-01-01T00:00:00.000Z", duration_ms: 1_200, first_token_ms: 200, stream_duration_ms: 1_000, first_token_delivery_ms: 18, blocks: [{ type: "text", content: "完成" }] }),
+      turn({ turn_id: "assistant-2", sequence: 2, started_at: "2026-01-01T00:00:02.000Z", duration_ms: 800, first_token_ms: 100, stream_duration_ms: 200, tool_calls: [{ id: "tool-1", tool_name: "fork:Agent", display_name: "子智能体一", arguments: "{}", status: "done", duration_ms: 500, started_at: "2026-01-01T00:00:02.500Z", ran_in_parallel: true, subagent_runs: [{ run_id: "run-1", scope: "subagent", loop_id: "agent:aa", started_at: "2026-01-01T00:00:02.600Z", duration_ms: 400, status: "completed" }] }] }),
+    ])
+    // 默认等宽序列：与时间无关，仍能看到全部记录。
+    expect(html).toContain("耗时瀑布")
+    expect(html).toContain("等宽序列")
+    expect(html).toContain("耗时去空档")
+    expect(html).toContain("时间起点")
+    expect(html).toContain("真实时间轴")
+    expect(html).toContain("输入行")
+    expect(html).toContain("模型行")
+    expect(html).toContain("工具行")
+    // 稳定复合锚点，供深层定位使用；必须是 list 侧属性，不能和瀑布自己的条
+    // 共用（两者在同一个滚动容器里，共用会导致定位到自己）。
+    expect(html).toContain("data-list-record-id=\"model:request:assistant-1\"")
+    expect(html).toContain("data-list-record-id=\"tool:call:assistant-2:tool-1\"")
+  })
+
+  it("未知时序时提示数量并保留等宽浏览", () => {
+    const html = renderDeveloperTurns([
+      turn({ turn_id: "assistant-1", duration_ms: 1_200, first_token_ms: 200, stream_duration_ms: 1_000 }),
+    ])
+    expect(html).toContain("耗时瀑布")
+    expect(html).toContain("1 条记录缺少起点")
+    // 瀑布条用独立属性，避免定位时误命中自己。
+    expect(html).toContain("data-waterfall-record-id=")
+    expect(html).not.toContain("data-record-id=")
+    // 时间模式被排除，但记录仍在等宽模式下可见。
+    expect(html).toContain("data-list-record-id=\"model:request:assistant-1\"")
+  })
+
+  it("工具卡片与子智能体卡片都带复合记录锚点", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        turn_id: "assistant-1",
+        tool_calls: [
+          { id: "tool-1", tool_name: "bash:Bash", display_name: "执行命令", arguments: "{}", status: "done", duration_ms: 10 },
+        ],
+        blocks: [{ type: "text", content: "完成" }],
+      }),
+    ])
+    expect(html).toContain("data-list-record-id=\"tool:call:assistant-1:tool-1\"")
+  })
 
   it("使用投影块的真实内容，不伪造展示文本", () => {
     const payload = { source: "role", content: "实际提示词" }
@@ -238,10 +283,14 @@ describe("开发者模式消息块", () => {
       }),
       turn({ turn_id: "user-next", role: "user", blocks: [{ type: "text", content: "下一条消息" }] }),
     ])
-    expect(html).toContain('aria-hidden="true"')
     expect(html).not.toContain("下一轮上下文")
-    expect(html.indexOf("上一轮最终回复")).toBeLessThan(html.indexOf("aria-hidden=\"true\""))
-    expect(html.indexOf("aria-hidden=\"true\"")).toBeLessThan(html.indexOf("runtime_context"))
+    // 分割线是纯视觉 hairline，位于上一轮回复之后、context 行之前。
+    // 页面上还有瀑布图图例等其他 aria-hidden 元素，因此断言要定位到 hairline 本身。
+    const divider = 'aria-hidden="true" class="my-2 h-px w-full'
+    const dividerIndex = html.indexOf(divider)
+    expect(dividerIndex).toBeGreaterThan(-1)
+    expect(html.indexOf("上一轮最终回复")).toBeLessThan(dividerIndex)
+    expect(dividerIndex).toBeLessThan(html.indexOf("runtime_context"))
   })
 
   it("只读查看者的开发者模式不显示原始上下文", () => {

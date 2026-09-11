@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +87,7 @@ from .chat_compaction import (
     run_manual_compaction,
 )
 from .chat_checkpoints import maybe_snapshot_skill_files
+from .run_timing import record_run_timing
 from .chat_history import (
     ImageAttachmentPolicy,
     _emit_and_persist_tool_bridge,
@@ -1661,10 +1663,33 @@ class ChatOrchestrator:
             )
 
         started = time.monotonic()
+        chat_run_started_at = datetime.now(timezone.utc).isoformat()
         tracker_registered = False
+
+        def _record_chat_run_timing(status: str) -> None:
+            """结算本次用户轮的真实墙钟区间，写进既有注解通道（#2581 A3）。"""
+            try:
+                record_run_timing(
+                    history_store,
+                    run_id=chat_run_id,
+                    scope="chat",
+                    loop_name="root",
+                    started_at=chat_run_started_at,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    status=status,  # type: ignore[arg-type]
+                    anchor_entry_id=first_turn_id,
+                )
+            except Exception:
+                logger.warning(
+                    "记录用户轮运行区间失败 session=%s run=%s",
+                    request.session_id,
+                    chat_run_id,
+                    exc_info=True,
+                )
 
         def _finish_interrupted() -> None:
             duration_ms = int((time.monotonic() - started) * 1000)
+            _record_chat_run_timing("cancelled")
             self._session_manager.index.update_status(
                 request.session_id,
                 SessionStatus.INTERRUPTED,
@@ -1733,6 +1758,7 @@ class ChatOrchestrator:
             raise
         except Exception as exc:
             duration_ms = int((time.monotonic() - started) * 1000)
+            _record_chat_run_timing("failed")
             self._session_manager.index.update_status(
                 request.session_id, SessionStatus.FAILED
             )
@@ -1854,6 +1880,7 @@ class ChatOrchestrator:
             request.session_id,
             **end_payload,
         )
+        _record_chat_run_timing("paused" if paused else "completed")
         if not paused and not headless_outcome.empty_output:
 
             async def _run_exit_auto_compaction() -> None:

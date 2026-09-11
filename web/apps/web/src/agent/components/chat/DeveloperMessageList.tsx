@@ -15,7 +15,7 @@ import {
   Wrench,
   HelpCircle,
 } from "lucide-react"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
@@ -35,6 +35,35 @@ import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { CompactionCard } from "./CompactionCard"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
 import { contentPreview } from "../../lib/chat"
+import {
+  buildDeveloperRowIndex,
+  filterDeveloperRows,
+  openAncestorDetails,
+  type DeveloperRow,
+} from "./developer-row-filter"
+import { LatencyWaterfall } from "./latency-waterfall"
+import {
+  compactionRecordId,
+  inputRecordId,
+  modelRecordId,
+  toolRecordId,
+  type WaterfallRecord,
+} from "./latency-waterfall/records"
+
+/**
+ * 行容器对应的记录锚点。
+ *
+ * context 合并行会在每个 ContextEvent 上单独挂锚点（一行可能对应多个输入点），
+ * 这里对它返回空串。
+ */
+function rowListRecordId(row: DeveloperRow): string {
+  const turn = row.turn
+  if (!turn) return ""
+  if (turn.kind === "context") return inputRecordId(turn.turn_id)
+  if (turn.kind === "compaction") return compactionRecordId(turn.turn_id)
+  if (turn.role === "assistant") return modelRecordId(turn.turn_id)
+  return inputRecordId(turn.turn_id)
+}
 
 const BLOCK_LABELS: Record<ContentBlock["type"], string> = {
   text: "文本",
@@ -198,7 +227,12 @@ function ContextEvent({ turn, showRawContext }: { turn: TurnProjection; showRawC
   const content = showRawContext ? (turn.context_content ?? display.detail) : display.detail
   const Icon = context.context_kind === "skill-catalog" ? ClipboardList : FileText
   return (
-    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1">
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      data-list-record-id={inputRecordId(turn.turn_id)}
+      className="group py-1 scroll-mt-4"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
         <Icon size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
         <span className="min-w-0 truncate text-[hsl(var(--foreground))]">{display.title}</span>
@@ -302,7 +336,12 @@ function UserEvent({ turn }: { turn: TurnProjection }) {
     )
   ) return null
   return (
-    <div id={`developer-entry-${turn.turn_id}`} data-entry-id={turn.turn_id} className="py-3 scroll-mt-6">
+    <div
+      id={`developer-entry-${turn.turn_id}`}
+      data-entry-id={turn.turn_id}
+      data-list-record-id={inputRecordId(turn.turn_id)}
+      className="py-3 scroll-mt-6"
+    >
       <UserMessageBubble
         message={{
           role: "user",
@@ -330,10 +369,6 @@ function useDeveloperScroll(turns: TurnProjection[]) {
   }
   return { scrollRef, onScroll }
 }
-
-type DeveloperRow =
-  | { key: string; showDivider: boolean; contextTurns: TurnProjection[]; turn?: undefined }
-  | { key: string; showDivider: boolean; contextTurns?: undefined; turn: TurnProjection }
 
 /**
  * 把连续的 Context turn 合成一行，其余 turn 各占一行。
@@ -440,6 +475,7 @@ function TurnTimeline({
           childTurns.length > 0 && formatToolName(toolCall.name) === "Agent" ? (
             <DeveloperAgentEvent
               key={`${turn.turn_id}-agent-${toolCall.id}`}
+              turnId={turn.turn_id}
               toolCall={toolCall}
               childTurns={childTurns}
               sessionId={sessionId}
@@ -451,6 +487,7 @@ function TurnTimeline({
             />
           ) : <ToolEventWithAnswer
             key={`${turn.turn_id}-tool-${toolCall.id}`}
+            turnId={turn.turn_id}
             toolCall={toolCall}
             sessionId={sessionId}
             turnBlocks={turn.blocks}
@@ -473,6 +510,7 @@ function TurnTimeline({
       childTurns.length > 0 && formatToolName(toolCall.name) === "Agent" ? (
         <DeveloperAgentEvent
           key={`${turn.turn_id}-agent-${toolCall.id}`}
+          turnId={turn.turn_id}
           toolCall={toolCall}
           childTurns={childTurns}
           sessionId={sessionId}
@@ -484,6 +522,7 @@ function TurnTimeline({
         />
       ) : <ToolEventWithAnswer
         key={`${turn.turn_id}-tool-${toolCall.id}`}
+        turnId={turn.turn_id}
         toolCall={toolCall}
         sessionId={sessionId}
         turnBlocks={turn.blocks}
@@ -499,6 +538,7 @@ function TurnTimeline({
 }
 
 function DeveloperAgentEvent({
+  turnId,
   toolCall,
   childTurns,
   sessionId,
@@ -508,6 +548,7 @@ function DeveloperAgentEvent({
   onAnswer,
   childTurnsByToolCallId,
 }: {
+  turnId: string
   toolCall: ToolCallInfo
   childTurns: TurnProjection[]
   sessionId: string
@@ -530,7 +571,12 @@ function DeveloperAgentEvent({
     if (hasAwaitingAnswer) setOpen(true)
   }, [hasAwaitingAnswer])
   return (
-    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5">
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      data-list-record-id={toolRecordId(turnId, toolCall.id)}
+      className="group py-1.5 scroll-mt-4"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
         <Bot size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
         <span className="min-w-0 truncate font-medium text-[hsl(var(--foreground))]">派生子智能体{hasAwaitingAnswer ? " — 等待回答" : ""}</span>
@@ -555,6 +601,7 @@ function DeveloperAgentEvent({
 }
 
 function ToolEventWithAnswer({
+  turnId,
   toolCall,
   sessionId,
   turnBlocks,
@@ -564,6 +611,7 @@ function ToolEventWithAnswer({
   answerData,
   onAnswer,
 }: {
+  turnId: string
   toolCall: ToolCallInfo
   sessionId: string
   turnBlocks: ContentBlock[]
@@ -594,7 +642,7 @@ function ToolEventWithAnswer({
     setOpen(isAwaitingAnswer)
   }, [isAwaitingAnswer])
   return (
-    <details id={`tool-${toolCall.id}`} open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5 scroll-mt-4">
+    <details id={`tool-${toolCall.id}`} data-list-record-id={toolRecordId(turnId, toolCall.id)} open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group py-1.5 scroll-mt-4">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
         <Icon size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
         <span className="shrink-0 font-medium text-[hsl(var(--foreground))]">{summary}</span>
@@ -773,7 +821,55 @@ export function DeveloperMessageList({
       sentinel.remove()
     }
   }, [onLoadOlder, historyLoadRevision, scrollRef])
-  const renderRows = buildDeveloperRows(rootTurns)
+
+  // 先由未过滤的完整窗口建立行与归属，再按选中记录集合过滤。顺序反了就会破坏
+  // 子智能体归属和 context 分组（#2581 C1/I6）。
+  const allRows = buildDeveloperRows(rootTurns)
+  const rowIndex = buildDeveloperRowIndex({ rows: allRows, childTurnsByToolCallId })
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null)
+  const [hitRecords, setHitRecords] = useState<WaterfallRecord[] | null>(null)
+
+  const handleFilterChange = useCallback(
+    (records: WaterfallRecord[] | null) => setHitRecords(records),
+    [],
+  )
+  const handleWaterfallSelect = useCallback((record: WaterfallRecord | null) => {
+    setSelectedRecordId(record?.id ?? null)
+  }, [])
+  const locateRecord = useCallback(
+    (record: WaterfallRecord) => {
+      const container = scrollRef.current
+      if (!container) return
+      // 只用 list 侧锚点：瀑布自己的条也在同一个滚动容器里，共用属性会把自己
+      // 当成目标，导致深层记录永远展不开、列表也不滚动。
+      const target =
+        container.querySelector<HTMLElement>(
+          `[data-list-record-id="${CSS.escape(record.id)}"]`,
+        ) ??
+        (record.toolCallId
+          ? container.querySelector<HTMLElement>(
+              `[data-list-record-id="${CSS.escape(toolRecordId(record.turnId, record.toolCallId))}"]`,
+            )
+          : null)
+      if (!target) return
+      // 深层记录要逐层展开 <details>，等 DOM 更新后再在列表容器内定位。
+      openAncestorDetails(target)
+      requestAnimationFrame(() => {
+        const top = container.getBoundingClientRect().top
+        const box = target.getBoundingClientRect()
+        container.scrollTop += box.top - top - 16
+      })
+    },
+    [scrollRef],
+  )
+  const rowFilter = filterDeveloperRows(allRows, rowIndex, {
+    turnIds: (hitRecords ?? []).map((record) => record.turnId),
+    toolCallIds: (hitRecords ?? [])
+      .map((record) => record.toolCallId)
+      .filter((toolCallId): toolCallId is string => Boolean(toolCallId)),
+  })
+  const renderRows = allRows.filter((row) => rowFilter.visibleKeys.has(row.key))
+  const hasFilter = hitRecords !== null
   const promptNavItems = rootTurns
     .filter((turn) => {
       if (turn.role !== "user") return false
@@ -788,6 +884,14 @@ export function DeveloperMessageList({
       ) || "用户提问",
     }))
   const handleSelectPrompt = (turnId: string) => {
+    // 导航目标可能正被区间过滤隐藏：先解除过滤，再执行原定位。
+    if (hasFilter) {
+      setHitRecords(null)
+      requestAnimationFrame(() => {
+        document.getElementById(`developer-entry-${turnId}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
+      })
+      return
+    }
     document.getElementById(`developer-entry-${turnId}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
   }
   return (
@@ -795,12 +899,32 @@ export function DeveloperMessageList({
       <TurnNavRail items={promptNavItems} activeTurnId={null} onSelectTurn={handleSelectPrompt} />
       <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain px-5 py-6">
       <div className="mx-auto w-full max-w-3xl">
+        <LatencyWaterfall
+          sessionId={sessionId}
+          turns={turns}
+          selectedRecordId={selectedRecordId}
+          onSelectRecord={handleWaterfallSelect}
+          onFilterChange={handleFilterChange}
+          onLocateRecord={locateRecord}
+        />
+        {hasFilter ? (
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+            <span>已按瀑布选区筛选 {hitRecords?.length ?? 0} 条记录</span>
+            <button type="button" onClick={() => setHitRecords(null)} className="rounded border border-[hsl(var(--border))] px-1.5 py-0.5">
+              清除筛选
+            </button>
+          </div>
+        ) : null}
         {rootTurns.length === 0 ? (
           <div className="grid min-h-[240px] place-items-center text-sm text-[hsl(var(--muted-foreground))]">{isLoadingHistory ? "正在加载消息…" : "开始新的对话吧"}</div>
+        ) : renderRows.length === 0 ? (
+          <div className="grid min-h-[160px] place-items-center text-sm text-[hsl(var(--muted-foreground))]">
+            当前筛选没有匹配的记录。可清除筛选，或用下方按钮继续加载更早的消息。
+          </div>
         ) : (
           <div className="space-y-0">
             {renderRows.map((row) => (
-              <div key={row.key}>
+              <div key={row.key} data-list-record-id={rowListRecordId(row)}>
                 {row.showDivider ? <ContextDivider /> : null}
                 {row.contextTurns ? (
                   <ContextGroup turns={row.contextTurns} showRawContext={!isViewer} />
@@ -821,6 +945,17 @@ export function DeveloperMessageList({
             ))}
           </div>
         )}
+        {hasFilter && onLoadOlder ? (
+          <div className="mt-3 flex justify-center">
+            <button
+              type="button"
+              onClick={() => void onLoadOlder()}
+              className="rounded border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]"
+            >
+              加载更早的消息
+            </button>
+          </div>
+        ) : null}
         {isStreaming ? (
           <output className="mt-3 flex items-center gap-2 pl-1 text-sm text-[hsl(var(--muted-foreground))]">
             <Loader2 size={16} className="animate-spin" aria-hidden="true" />正在生成中…

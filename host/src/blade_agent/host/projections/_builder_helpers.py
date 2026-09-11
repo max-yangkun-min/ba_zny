@@ -50,6 +50,12 @@ def projection_from_assistant_message(
     blocks = blocks_from_history_message(message)
     if message.get("_error"):
         blocks = [block for block in blocks if block.type != "tool_use"]
+    # 真实时序来源：只有消息里带 `_started_at` 才是生产者上报的起点；`started_at`
+    # 参数是旧会话的落盘回落。折叠时必须让真实值优先，否则 native 轮次的起点会
+    # 被第一条（仅有落盘时刻的）条目固定住（#2581 I1/I2）。
+    has_reported_timing = isinstance(message.get("_started_at"), str) and bool(
+        message["_started_at"]
+    )
     return TurnProjection(
         id=entry_id,
         sequence=sequence,
@@ -73,7 +79,7 @@ def projection_from_assistant_message(
             round(message["_duration_ms"])
             if isinstance(message.get("_duration_ms"), (int, float))
             and message["_duration_ms"] >= 0
-            else 0
+            else None
         ),
         first_token_ms=(
             round(message["_first_token_ms"])
@@ -90,7 +96,12 @@ def projection_from_assistant_message(
         parent_fork_tool_call_id=as_optional_str(
             message.get("_parent_fork_tool_call_id")
         ),
-        started_at=started_at,
+        # 真实时序优先：persisted `_started_at` 是 provider 请求起点；`started_at`
+        # 参数只是旧会话的回落（entry 落盘时刻），不得冒充真实起点（#2581 A1）。
+        started_at=(
+            str(message["_started_at"]) if has_reported_timing else started_at
+        ),
+        has_reported_timing=has_reported_timing,
     )
 
 
@@ -103,6 +114,7 @@ def attach_tool_result_to_projection(
     source_loop: dict[str, str] | None,
     ran_in_parallel: bool | None = None,
     is_error: bool = False,
+    started_at: str | None = None,
 ) -> None:
     status = "error" if is_error else _tool_status_from_result(result)
     for index, tool_call in enumerate(projection.tool_calls):
@@ -118,6 +130,8 @@ def attach_tool_result_to_projection(
             update["duration_ms"] = duration_ms
         if ran_in_parallel is not None:
             update["ran_in_parallel"] = ran_in_parallel
+        if started_at is not None:
+            update["started_at"] = started_at
         projection.tool_calls[index] = tool_call.model_copy(update=update)
         result = enriched_result
         break
@@ -146,6 +160,7 @@ def apply_tool_result(
     duration_ms: int | None,
     source_loop: dict[str, str] | None,
     ran_in_parallel: bool | None = None,
+    started_at: str | None = None,
 ) -> None:
     tool_name = ""
     display_name = ""
@@ -162,6 +177,8 @@ def apply_tool_result(
             update["duration_ms"] = duration_ms
         if ran_in_parallel is not None:
             update["ran_in_parallel"] = ran_in_parallel
+        if started_at is not None:
+            update["started_at"] = started_at
         state.tool_calls[index] = tool_call.model_copy(update=update)
         tool_name = tool_call.tool_name
         display_name = tool_call.display_name

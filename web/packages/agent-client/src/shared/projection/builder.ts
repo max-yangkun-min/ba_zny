@@ -1,4 +1,4 @@
-import type { MemoryRef, TurnProjection } from "../../schemas/projection"
+import type { MemoryRef, RunTiming, TurnProjection } from "../../schemas/projection"
 import {
   applyAskUserPauseToTurn,
   applyChildPauseToParent,
@@ -167,6 +167,8 @@ export class ClientProjectionBuilder {
   private latestTurns = new Map<string, TurnProjection>()
   private turnsById = new Map<string, TurnProjection>()
   private loopDescriptions = new Map<string, string>()
+  /** loop_name → 正在运行的子智能体起点，agent:end 结算并挂到父工具调用上。 */
+  private activeSubagentRuns = new Map<string, { runId: string; startedAt: string }>()
   private pendingChildPauses = new Map<string, ChildPauseInfo>()
   private pendingMemoryRefs = new Map<string, { turnId: string; refs: MemoryRef[] }>()
   private activeCompactions = new Map<string, Record<string, unknown>>()
@@ -321,6 +323,7 @@ export class ClientProjectionBuilder {
     this.latestTurns.clear()
     this.turnsById.clear()
     this.loopDescriptions.clear()
+    this.activeSubagentRuns.clear()
     this.pendingChildPauses.clear()
     this.pendingMemoryRefs.clear()
     this.activeCompactions.clear()
@@ -511,6 +514,13 @@ export class ClientProjectionBuilder {
   ): ProjectionUpdate[] {
     const description = optStr(payload.description)
     if (description) this.loopDescriptions.set(loopId, description)
+    const subagentStartedAt = optStr(payload.started_at)
+    if (subagentStartedAt) {
+      this.activeSubagentRuns.set(loopId, {
+        runId: optStr(payload.run_id) ?? loopId,
+        startedAt: subagentStartedAt,
+      })
+    }
     const turn = buildSystemNotificationTurn(
       this.nextSeq(),
       this.nextTurnId("agent:start"),
@@ -787,6 +797,14 @@ export class ClientProjectionBuilder {
     ) {
       state.streamDurationMs = Math.round(payload.stream_duration_ms)
     }
+    // 只有生产者上报的真实请求区间才写进投影；缺失时保持 null（#2581 A1/I1）。
+    if (typeof payload.started_at === "string" && payload.started_at) {
+      state.modelStartedAt = payload.started_at
+      state.modelStartedAtReported = true
+    }
+    if (typeof payload.duration_ms === "number" && payload.duration_ms >= 0) {
+      state.modelDurationMs = Math.round(payload.duration_ms)
+    }
   }
 
   private onToolResultDone(
@@ -808,7 +826,8 @@ export class ClientProjectionBuilder {
       typeof payload.ran_in_parallel === "boolean" ? payload.ran_in_parallel : null
 
     const sl = sourceLoopFor(state.loopId, this.loopDescriptions)
-    applyToolResult(state, toolCallId, content, status, durationMs, ranInParallel, sl)
+    const startedAt = typeof payload.started_at === "string" && payload.started_at ? payload.started_at : null
+    applyToolResult(state, toolCallId, content, status, durationMs, ranInParallel, sl, startedAt)
 
     // Native providers may emit a completed tool item before the final text
     // item of the same turn. Their explicit llm:response:done is the terminal
@@ -1024,6 +1043,7 @@ export class ClientProjectionBuilder {
     payload: Record<string, unknown>,
   ): ProjectionUpdate[] | null {
     const ok = payload.ok !== false
+    this.settleSubagentRun(loopId, payload)
     const status = ok ? "done" : "error"
     const title = `Agent: ${payload.description ?? payload.skill_id ?? "agent"}`
     const detail = optStr(payload.error)
@@ -1042,6 +1062,45 @@ export class ClientProjectionBuilder {
       this.nextSeq(), this.nextTurnId("agent:end"), loopId, "agent:end", status, title, detail, metadata,
     )
     return [{ kind: "upsert", turn }]
+  }
+
+  private settleSubagentRun(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): void {
+    const active = this.activeSubagentRuns.get(loopId)
+    this.activeSubagentRuns.delete(loopId)
+    const parentToolCallId = optStr(payload.parent_fork_tool_call_id)
+    if (!parentToolCallId) return
+    const rawDuration = payload.run_duration_ms
+    const durationMs =
+      typeof rawDuration === "number" && rawDuration >= 0 ? Math.round(rawDuration) : null
+    const rawStatus = optStr(payload.run_status)
+    const status: RunTiming["status"] =
+      rawStatus === "failed" ||
+      rawStatus === "cancelled" ||
+      rawStatus === "paused" ||
+      rawStatus === "incomplete"
+        ? rawStatus
+        : payload.ok === false
+          ? "failed"
+          : "completed"
+    const run: RunTiming = {
+      run_id: active?.runId ?? optStr(payload.run_id) ?? loopId,
+      scope: "subagent",
+      loop_id: loopId,
+      started_at: active?.startedAt ?? optStr(payload.run_started_at),
+      duration_ms: durationMs,
+      status,
+    }
+    const seen = new Set<TurnProjection>()
+    for (const turn of [...this.latestTurns.values(), ...this.turnsById.values()]) {
+      if (seen.has(turn)) continue
+      seen.add(turn)
+      const toolCall = turn.tool_calls.find((item) => item.id === parentToolCallId)
+      if (!toolCall) continue
+      toolCall.subagent_runs = [...(toolCall.subagent_runs ?? []), run]
+    }
   }
 
   private dropIncompleteToolCalls(state: TurnState): void {

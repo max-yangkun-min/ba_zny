@@ -15,6 +15,7 @@ import type { RenderMode } from "@/stores/render-mode-store"
 import { SessionRewindPopover } from "../session/SessionRewindPopover"
 import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
 import { SessionTaskCreateHost } from "./SessionTaskCreateHost"
+import { SessionStatsSlot } from "../chat/SessionStatsSlot"
 
 interface CenterPanelProps {
   renderAttachments?: () => ReactNode
@@ -141,6 +142,11 @@ export function CenterPanel({
         initialDraft={initialDraft}
         initialDraftKey={initialDraftKey}
         renderMode={renderMode}
+        renderComposerStats={
+          activeSessionId
+            ? (statsSessionId) => <SessionStatsSlot sessionId={statsSessionId} />
+            : undefined
+        }
         classNames={chatClassNames}
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
         onResyncSkills={() => void resync()}

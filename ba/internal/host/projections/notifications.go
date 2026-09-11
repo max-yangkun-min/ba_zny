@@ -43,7 +43,7 @@ func BuildSystemNotificationTurn(sequence int, turnID, loopID, notificationType,
 		ToolCalls:  []ToolCallProjection{},
 		Model:      nil,
 		Usage:      nil,
-		DurationMS: 0,
+		DurationMS: nil,
 	}
 }
 
@@ -101,6 +101,15 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 		if description != nil {
 			b.LoopDescriptions[loopID] = *description
 		}
+		// Remember the child run so the matching agent:end can attach a real
+		// RunTiming even though the end payload carries no run_id.
+		if startedAt := notificationOptionalString(payload["started_at"]); startedAt != nil {
+			runID := loopID
+			if value := notificationOptionalString(payload["run_id"]); value != nil {
+				runID = *value
+			}
+			b.activeSubagentRuns[loopID] = subagentRunStart{runID: runID, startedAt: *startedAt}
+		}
 		skillID := notificationOptionalString(payload["skill_id"])
 		title := "agent"
 		if description != nil {
@@ -145,8 +154,12 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("bg:tasks_completed"), loopID, eventType, "done", "Background tasks completed ("+itoa(count)+")", detail, map[string]any{"task_ids": taskIDs, "count": count})
 	case "agent:end":
 		if b.ActiveTurns[loopID] != nil {
+			// The active-turn branch (handleAgentEnd) settles the run.
 			return nil
 		}
+		// A child log can end after its parent turn was already finalized;
+		// still settle the run onto whatever parent tool call is published.
+		b.settleSubagentRun(loopID, payload)
 		ok := agentOK(payload)
 		description := notificationOptionalString(payload["description"])
 		skillID := notificationOptionalString(payload["skill_id"])

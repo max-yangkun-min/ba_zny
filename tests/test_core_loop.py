@@ -1753,6 +1753,8 @@ async def test_agent_loop_persists_streamed_text_when_llm_fails() -> None:
     partial_entry = entries[0]
     assert partial_entry.pop("_first_token_ms") >= 0
     assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry.pop("_duration_ms") >= 0
+    assert isinstance(partial_entry.pop("_started_at"), str)
     assert partial_entry == {
         "role": "assistant",
         "content": "已经处理了一半",
@@ -1908,6 +1910,8 @@ async def test_agent_loop_persists_streamed_text_when_user_stops() -> None:
     partial_entry = entries[0]
     assert partial_entry.pop("_first_token_ms") >= 0
     assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry.pop("_duration_ms") >= 0
+    assert isinstance(partial_entry.pop("_started_at"), str)
     assert partial_entry == {
         "role": "assistant",
         "content": "已经处理了一半",
@@ -1984,6 +1988,8 @@ async def test_agent_loop_discards_previous_attempt_after_stream_retry() -> None
     partial_entry = entries[0]
     assert partial_entry.pop("_first_token_ms") >= 0
     assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry.pop("_duration_ms") >= 0
+    assert isinstance(partial_entry.pop("_started_at"), str)
     assert partial_entry == {
         "role": "assistant",
         "content": "第二次仍失败",
@@ -2034,6 +2040,8 @@ async def test_agent_loop_persists_streamed_reasoning_when_llm_fails() -> None:
     partial_entry = entries[0]
     assert partial_entry.pop("_first_token_ms") >= 0
     assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry.pop("_duration_ms") >= 0
+    assert isinstance(partial_entry.pop("_started_at"), str)
     assert partial_entry == {
         "role": "assistant",
         "content": "",
@@ -2101,6 +2109,8 @@ async def test_agent_loop_persists_tool_call_only_partial_when_llm_fails() -> No
     partial_entry = entries[0]
     assert partial_entry.pop("_first_token_ms") >= 0
     assert partial_entry.pop("_stream_duration_ms") >= 0
+    assert partial_entry.pop("_duration_ms") >= 0
+    assert isinstance(partial_entry.pop("_started_at"), str)
     assert partial_entry == {
         "role": "assistant",
         "content": "",
