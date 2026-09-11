@@ -136,7 +136,6 @@ from .routes import (
     solutions,
     swagger,
     system_info,
-    user_config,
     user_profile,
     user_preferences,
 )
@@ -1081,7 +1080,6 @@ def create_app(
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
     app.include_router(user_profile.router)
-    app.include_router(user_config.router)
     app.include_router(admin_env.router)
     app.include_router(admin_asr.router)
     app.include_router(admin_model_config.router)

@@ -48,6 +48,7 @@ def test_migrated_user_settings_routes_fail_closed() -> None:
             ("GET", "/api/user/env-buckets/global"),
             ("PUT", "/api/user/env-buckets/global"),
             ("DELETE", "/api/user/env-buckets/global"),
+            ("GET", "/api/users/me/config/logos"),
         ):
             response = client.request(method, path, json={"value": "true", "env": {}})
             assert response.status_code == 404, (method, path, response.text)

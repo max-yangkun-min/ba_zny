@@ -9,7 +9,7 @@ Python request must never accidentally revive the removed implementation.
 
 from __future__ import annotations
 
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
@@ -277,4 +277,13 @@ def delete_env_bucket(
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, str]:
     """Delete one environment bucket."""
+    _go_owned_route()
+
+
+@user_settings_router.get("/api/users/me/config/{key}")
+async def get_user_config_value(
+    key: str,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """Read one key of the current user's effective Blade OAuth configuration."""
     _go_owned_route()

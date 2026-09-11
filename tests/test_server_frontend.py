@@ -58,6 +58,7 @@ def test_go_migrated_routes_remain_in_openapi(tmp_path: Path, monkeypatch) -> No
         ("/api/user/env-buckets/{bucket}", "get"),
         ("/api/user/env-buckets/{bucket}", "put"),
         ("/api/user/env-buckets/{bucket}", "delete"),
+        ("/api/users/me/config/{key}", "get"),
     }
     assert {(path, method) for path, item in paths.items() for method in item} >= expected
 
