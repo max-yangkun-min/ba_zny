@@ -50,6 +50,14 @@ def test_go_migrated_routes_remain_in_openapi(tmp_path: Path, monkeypatch) -> No
         ("/api/sessions/{session_id}/share", "post"),
         ("/api/sessions/{session_id}/share/{token}", "delete"),
         ("/api/share/{token}", "get"),
+        ("/api/user/preferences/{key}", "get"),
+        ("/api/user/preferences/{key}", "put"),
+        ("/api/users/me/preferences/sandbox.persistent_default", "get"),
+        ("/api/users/me/preferences/sandbox.persistent_default", "put"),
+        ("/api/user/env-buckets", "get"),
+        ("/api/user/env-buckets/{bucket}", "get"),
+        ("/api/user/env-buckets/{bucket}", "put"),
+        ("/api/user/env-buckets/{bucket}", "delete"),
     }
     assert {(path, method) for path, item in paths.items() for method in item} >= expected
 

@@ -22,6 +22,9 @@ from blade_agent.server.deps import (
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 public_router = APIRouter(tags=["share"])
+# User settings address a user rather than a session, so they need their own
+# router: the prefix above does not apply to them.
+user_settings_router = APIRouter(tags=["user-settings"])
 
 
 class RenameFileRequest(BaseModel):
@@ -36,6 +39,23 @@ class ShareFileRequest(BaseModel):
 
 class CreateShareRequest(BaseModel):
     ttl_seconds: int | None = Field(default=None, ge=1)
+
+
+class UserPreferenceValue(BaseModel):
+    value: str | None
+
+
+class SetUserPreferenceRequest(BaseModel):
+    value: str
+
+
+class EnvBucket(BaseModel):
+    bucket: str
+    env: dict[str, str]
+
+
+class SetEnvBucketRequest(BaseModel):
+    env: dict[str, str]
 
 
 def _go_owned_route() -> NoReturn:
@@ -185,4 +205,76 @@ def revoke_share(
 
 @public_router.get("/api/share/{token}")
 def get_shared_session(token: str):
+    _go_owned_route()
+
+
+@user_settings_router.get("/api/user/preferences/{key}")
+def get_user_preference(
+    key: str,
+    user_id: str = Depends(get_current_user_id),
+) -> UserPreferenceValue:
+    """Read one preference of the current user."""
+    _go_owned_route()
+
+
+@user_settings_router.put("/api/user/preferences/{key}")
+def set_user_preference(
+    key: str,
+    body: SetUserPreferenceRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> UserPreferenceValue:
+    """Write one preference of the current user."""
+    _go_owned_route()
+
+
+@user_settings_router.get("/api/users/me/preferences/sandbox.persistent_default")
+def get_persistent_default_preference(
+    user_id: str = Depends(get_current_user_id),
+) -> UserPreferenceValue:
+    """Read whether new sandboxes default to persistent."""
+    _go_owned_route()
+
+
+@user_settings_router.put("/api/users/me/preferences/sandbox.persistent_default")
+def set_persistent_default_preference(
+    body: SetUserPreferenceRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> UserPreferenceValue:
+    """Write whether new sandboxes default to persistent."""
+    _go_owned_route()
+
+
+@user_settings_router.get("/api/user/env-buckets")
+def list_env_buckets(
+    user_id: str = Depends(get_current_user_id),
+) -> list[EnvBucket]:
+    """List the current user's environment buckets."""
+    _go_owned_route()
+
+
+@user_settings_router.get("/api/user/env-buckets/{bucket:path}")
+def get_env_bucket(
+    bucket: str,
+    user_id: str = Depends(get_current_user_id),
+) -> EnvBucket:
+    """Read one environment bucket."""
+    _go_owned_route()
+
+
+@user_settings_router.put("/api/user/env-buckets/{bucket:path}")
+def set_env_bucket(
+    bucket: str,
+    body: SetEnvBucketRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> EnvBucket:
+    """Replace one environment bucket."""
+    _go_owned_route()
+
+
+@user_settings_router.delete("/api/user/env-buckets/{bucket:path}")
+def delete_env_bucket(
+    bucket: str,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, str]:
+    """Delete one environment bucket."""
     _go_owned_route()

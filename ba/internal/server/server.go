@@ -25,6 +25,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
 )
@@ -133,6 +134,13 @@ type route struct {
 	nginxMethods []string
 }
 
+const (
+	userPreferencePath    = "/api/user/preferences/{key}"
+	persistentDefaultPath = "/api/users/me/preferences/sandbox.persistent_default"
+	envBucketsPath        = "/api/user/env-buckets"
+	envBucketPath         = "/api/user/env-buckets/{bucket...}"
+)
+
 var routes = []route{
 	{
 		name:    "sessions_extra_info_by_task",
@@ -189,6 +197,17 @@ var routes = []route{
 	{name: "session_share_create", path: "/api/sessions/{session_id}/share", methods: []string{http.MethodPost}, publicSharing: true},
 	{name: "session_share_revoke", path: "/api/sessions/{session_id}/share/{token}", methods: []string{http.MethodDelete}, publicSharing: true},
 	{name: "public_share", path: "/api/share/{token}", methods: []string{http.MethodGet}, publicSharing: true},
+	// User settings address a user, not a session, so they never enter owner
+	// routing. Both spellings of the preference path stay separate routes:
+	// "/api/user/..." and "/api/users/me/..." are different paths in Python.
+	{name: "user_preference", path: userPreferencePath, methods: []string{http.MethodGet, http.MethodPut}},
+	{name: "user_persistent_default", path: persistentDefaultPath, methods: []string{http.MethodGet, http.MethodPut}},
+	// The collection location also matches the trailing-slash spelling, which
+	// Python routes to its bucket handler with an empty name. Without the write
+	// methods here, nginx would send those two to the removed Python route.
+	{name: "user_env_buckets", path: envBucketsPath, methods: []string{http.MethodGet},
+		nginxMethods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
+	{name: "user_env_bucket", path: envBucketPath, methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 	// The anonymous statistics endpoint is registered here for one reason: it
 	// makes nginx dispatch the path to Go instead of Python. The request itself
 	// is answered by visits.Gateway in front of owner routing, admission and the
@@ -694,6 +713,11 @@ func Run(args []string) error {
 		authClient.UseIdentityResolver(chain)
 	}
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
+	// User settings share the gateway's database handle; the store only reads
+	// and writes existing tables (#2201 forbids migrations on the Go side).
+	userSettingsStore := userprefs.NewStore(database, driver == sessions.PostgreSQL)
+	preferenceHandlers := NewUserPreferenceHandlers(userSettingsStore, authClient)
+	envHandlers := NewUserEnvHandlers(userSettingsStore, authClient)
 	sessionReader := sessions.NewReader(database, driver)
 	versionResolver, err := newSessionVersionPathResolver(sessionReader, configuration.Workspace)
 	if err != nil {
@@ -942,6 +966,14 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.RevokeShareHandler()
 		case "/api/share/{token}":
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
+		case userPreferencePath:
+			activeRoutes[i].handler = preferenceHandlers.PreferenceHandler()
+		case persistentDefaultPath:
+			activeRoutes[i].handler = preferenceHandlers.PersistentDefaultHandler()
+		case envBucketsPath:
+			activeRoutes[i].handler = envHandlers.ListHandler()
+		case envBucketPath:
+			activeRoutes[i].handler = envHandlers.BucketHandler()
 		}
 	}
 	sessionOwnerProxy, err := newSessionOwnerProxy(database, driver)
@@ -1343,7 +1375,12 @@ func nginxLocationForRoute(candidate route) (string, error) {
 			b.WriteString("[^/]+")
 			continue
 		}
-		if strings.ContainsAny(part, `\\.^$*+?()[{|`) {
+		// A literal dot is a real path segment in Python
+		// (/preferences/sandbox.persistent_default) and QuoteMeta escapes it, so
+		// it is allowed. The remaining metacharacters stay rejected: they would
+		// mean the author wrote a pattern where a literal was expected, and
+		// quoting that silently is worse than refusing to generate.
+		if strings.ContainsAny(part, `\\^$*+?()[{|`) {
 			return "", fmt.Errorf("invalid route segment %q", part)
 		}
 		b.WriteString(regexp.QuoteMeta(part))

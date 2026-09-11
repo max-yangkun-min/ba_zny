@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from blade_agent.server import deps
 from blade_agent.server.auth import UserDB
-from blade_agent.server.routes import user_preferences
+from blade_agent.server.routes import go_schema, user_preferences
 
 
 def _client(user_db: UserDB, engine: object | None = None) -> TestClient:
@@ -19,29 +19,6 @@ def _client(user_db: UserDB, engine: object | None = None) -> TestClient:
     return TestClient(app)
 
 
-def test_user_preferences_crud(user_db: UserDB) -> None:
-    with _client(user_db) as client:
-        missing = client.get("/api/user/preferences/preferred_model")
-        created = client.put(
-            "/api/user/preferences/preferred_model",
-            json={"value": "provider/model-a"},
-        )
-        loaded = client.get("/api/user/preferences/preferred_model")
-        updated = client.put(
-            "/api/user/preferences/preferred_model",
-            json={"value": "provider/model-b"},
-        )
-        reloaded = client.get("/api/user/preferences/preferred_model")
-
-    assert missing.status_code == 200
-    assert missing.json() == {"value": None}
-    assert created.status_code == 200
-    assert created.json() == {"value": "provider/model-a"}
-    assert loaded.json() == {"value": "provider/model-a"}
-    assert updated.json() == {"value": "provider/model-b"}
-    assert reloaded.json() == {"value": "provider/model-b"}
-
-
 def test_restart_sandbox_route(user_db: UserDB) -> None:
     class _Engine:
         async def restart_user_sandbox(self, _user_id: str) -> SimpleNamespace:
@@ -52,3 +29,25 @@ def test_restart_sandbox_route(user_db: UserDB) -> None:
 
     assert response.status_code == 200
     assert response.json() == {"removed_containers": 1, "cleared_memo": 2}
+
+
+def test_migrated_user_settings_routes_fail_closed() -> None:
+    """生产 nginx 把这 8 条送 Go。直连 Python 的请求不能复活已删除的实现，
+    所以声明只是 stub——它在碰到任何存储之前就抛 404。"""
+    app = FastAPI()
+    app.include_router(go_schema.user_settings_router)
+    app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
+
+    with TestClient(app) as client:
+        for method, path in (
+            ("GET", "/api/user/preferences/preferred_model"),
+            ("PUT", "/api/user/preferences/preferred_model"),
+            ("GET", "/api/users/me/preferences/sandbox.persistent_default"),
+            ("PUT", "/api/users/me/preferences/sandbox.persistent_default"),
+            ("GET", "/api/user/env-buckets"),
+            ("GET", "/api/user/env-buckets/global"),
+            ("PUT", "/api/user/env-buckets/global"),
+            ("DELETE", "/api/user/env-buckets/global"),
+        ):
+            response = client.request(method, path, json={"value": "true", "env": {}})
+            assert response.status_code == 404, (method, path, response.text)

@@ -137,7 +137,6 @@ from .routes import (
     swagger,
     system_info,
     user_config,
-    user_env,
     user_profile,
     user_preferences,
 )
@@ -1067,6 +1066,7 @@ def create_app(
     # declarations only for the published OpenAPI contract; the stubs fail
     # closed if a direct Python request reaches them.
     app.include_router(go_schema.router)
+    app.include_router(go_schema.user_settings_router)
     if os.environ.get("BLADE_PUBLIC_SHARING", "").lower() == "true":
         app.include_router(go_schema.public_router)
     app.include_router(app_cli.router)
@@ -1082,7 +1082,6 @@ def create_app(
     app.include_router(user_preferences.router)
     app.include_router(user_profile.router)
     app.include_router(user_config.router)
-    app.include_router(user_env.router)
     app.include_router(admin_env.router)
     app.include_router(admin_asr.router)
     app.include_router(admin_model_config.router)
