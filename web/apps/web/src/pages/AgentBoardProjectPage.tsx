@@ -444,7 +444,10 @@ export function AgentBoardProjectPage() {
   const headerGitQuery = useQuery({
     queryKey: ["agent-board", "git-status", projectId],
     queryFn: () => fetchGitStatus(projectId),
-    enabled: !!projectId,
+    // 只有明确访问 git tab 或项目首页（首页展示「待确认文件」卡片与 Git 仓库区块）
+    // 才拉这份数据；chat/board/code/publish 页都不发，避免为不展示的数据白跑这个
+    // 昂贵的接口。git tab 自身的查询由 GitHistoryPanel 挂载时负责。
+    enabled: !!projectId && (activeTab === "git" || isProjectHome),
     staleTime: 30_000,
   })
   const headerGit = headerGitQuery.data
