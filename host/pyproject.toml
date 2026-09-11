@@ -14,8 +14,9 @@ dependencies = [
     "langchain-community>=0.3.0",
     "langchain-openai>=1.0.1",
     # MCP pins follow blade-agent LangChain 1.x + uv.lock; not the multi-agent LangChain 0.3-era floor.
-    "langchain-mcp-adapters>=0.2.2,<0.3",
-    "mcp>=1.26.0,<2",
+    # langchain-mcp-adapters 已移除：host 侧 MCP 注入链路在 skill-cli 重构中删除，
+    # 且上游（0.3.2）仍锁 mcp<2.0.0，与沙盒基线不一致。
+    "mcp>=2.1.1,<2.2",
     "openai>=1.109.1",
     "pydantic-settings>=2.11.0",
     "python-dotenv>=1.1.1",

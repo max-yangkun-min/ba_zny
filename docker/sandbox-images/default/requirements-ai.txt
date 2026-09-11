@@ -25,5 +25,8 @@ faiss-cpu
 # ---- 文本切分 / 工具 ----
 sentence-splitter
 # mcp2cli is installed from the verified local wheel by the Dockerfile.
-# Builtin plugin servers use mcp.server.fastmcp, removed in MCP SDK 2.x.
-mcp==1.30.0
+# Baseline MCP SDK is 2.x; the 1.x compatibility channel for legacy servers is
+# installed to /opt/blade/pysdk/mcp1 by the Dockerfile, not here.
+# 2.1.1 是已在正式沙盒镜像上实跑验证过的基线；2.2.0 有默认行为变化（同源重定向、
+# legacy session 过期），单独一轮再升。
+mcp==2.1.1

@@ -8,7 +8,9 @@ import pytest
 
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.host.resources.plugin_mcp_runtime import (
+    MCP_ERROR_DISCOVERY,
     MCP_ERROR_MALFORMED,
+    MCP_ERROR_SDK_MISMATCH,
     MCP_ERROR_TIMEOUT,
     PLUGIN_MCP_UNSUPPORTED_RUNTIME,
     PluginMCPRuntime,
@@ -21,6 +23,19 @@ class Runtime:
         self.results = iter(results)
         self.commands = []
         self.writes = {}
+        # 每次真正执行 mcp2cli 时，已发布的入口脚本用的是哪一代 SDK。
+        self.effective_generations = []
+
+    def published_generations(self):
+        import re
+
+        return sorted({
+            match.group(1)
+            for path, content in self.writes.items()
+            if path.endswith(".py")
+            for match in [re.search(r'"sdk_generation":\s*"(\d)"', content)]
+            if match
+        })
 
     async def write_file_confined(self, path, content, *, root):
         assert path.startswith(root + "/")
@@ -42,6 +57,8 @@ class Runtime:
                 self.writes.pop(path, None)
             return ExecuteResult("", 0)
         self.commands.append(command)
+        if "--discover" in command:
+            self.effective_generations.append(self.published_generations())
         result = next(self.results)
         if isinstance(result, BaseException):
             raise result
@@ -569,3 +586,296 @@ async def test_source_requires_registered_entry_and_receipt_tool_name(tmp_path):
     assert windows.source_for_command("session", prefix + " '--call' 'get_customer' '--stdin'", "get_customer")
     assert windows.source_for_command("session", prefix.replace("O''Brien", "OBrien") + " '--call' 'get_customer'", "get_customer") is None
     assert windows.source_for_command("session", prefix + " '--call' 'get_customer'; 'other'", "get_customer") is None
+
+
+@pytest.mark.parametrize(("source_line", "expected"), [
+    ("from mcp.server.fastmcp import FastMCP\nmcp = FastMCP('x')\n", "1"),
+    ("from mcp.server.mcpserver import MCPServer\n", "2"),
+    ("import httpx\n", None),
+])
+def test_sdk_generation_sniff_reads_the_plugin_entry(tmp_path, source_line, expected):
+    config = {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/server.py"]}
+    source = package(tmp_path, {"server": config})
+    (source / "server.py").write_text(source_line)
+
+    assert PluginMCPRuntime._detect_sdk_generation(source, config) == expected
+    assert PluginMCPRuntime._detect_sdk_generation(source, {"type": "streamable-http", "url": "http://x/mcp"}) is None
+
+
+@pytest.mark.asyncio
+async def test_discovery_retries_with_the_generation_the_server_needs(tmp_path):
+    mismatch = ExecuteResult(json.dumps({
+        "isError": True,
+        "errorCode": "mcp_sdk_mismatch",
+        "sdkGeneration": "1",
+        "content": [{"type": "text", "text": "MCP server 需要 MCP SDK 1.x 运行"}],
+    }), 1)
+    runtime = Runtime([mismatch, ExecuteResult(json.dumps(TOOLS), 0)])
+    prepared = service(tmp_path, runtime)
+    # 入口不是 .py（无法嗅探）→ 先按 2.x 基线跑，失败后按需要的代重试。
+    source = package(tmp_path, {"legacy": {"type": "stdio", "command": "legacy-server"}})
+
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+
+    assert state["sdk_generation"] == "1"
+    assert state["error"] is None
+    assert state["tools"] == TOOLS
+    # 换代必须发生在重试的发现之前：两次发现实际跑的是 2.x → 1.x 的入口脚本。
+    assert runtime.effective_generations == [["2"], ["1"]]
+    assert runtime.published_generations() == ["1"]
+
+
+@pytest.mark.asyncio
+async def test_detected_generation_is_baked_without_a_probe(tmp_path):
+    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0)])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"legacy": {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/server.py"]}})
+    (source / "server.py").write_text("from mcp.server.fastmcp import FastMCP\n")
+
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+
+    assert state["sdk_generation"] == "1"
+    assert state["error"] is None
+    assert runtime.effective_generations == [["1"]]
+    assert runtime.published_generations() == ["1"]
+
+
+@pytest.mark.asyncio
+async def test_remote_http_mismatch_text_does_not_trigger_a_generation_retry(tmp_path):
+    mismatch = ExecuteResult(json.dumps({
+        "isError": True,
+        "errorCode": "mcp_sdk_mismatch",
+        "sdkGeneration": "1",
+        "content": [{"type": "text", "text": "upstream 报错"}],
+    }), 1)
+    # 只准备两份结果：一次发现 + 一次调用。若调用被误判为本地代次错配而重试，
+    # Runtime 会取空并让用例失败。
+    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0), mismatch])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"remote": {"type": "streamable-http", "url": "http://localhost/mcp"}})
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+
+    payload = await prepared.read_resource("session", state["alias"], "ui://customer")
+
+    assert payload["errorCode"] == "mcp_sdk_mismatch"
+    assert state.get("sdk_generation", "2") == "2"
+
+
+def test_sdk_generation_sniff_refuses_symlinks_and_oversized_files(tmp_path):
+    """插件包对沙盒可写：不跟随包内链接，也不做大文件读取。"""
+    config = {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/server.py"]}
+    source = package(tmp_path, {"server": config})
+    outside = tmp_path / "outside.py"
+    outside.write_text("from mcp.server.fastmcp import FastMCP\n")
+    (source / "server.py").symlink_to(outside)
+
+    assert PluginMCPRuntime._detect_sdk_generation(source, config) is None
+
+    (source / "server.py").unlink()
+    (source / "server.py").write_text("x" * (64 * 1024 + 1) + "\nfrom mcp.server.fastmcp import FastMCP\n")
+
+    assert PluginMCPRuntime._detect_sdk_generation(source, config) is None
+
+
+@pytest.mark.asyncio
+async def test_stored_generation_is_not_re_sniffed(tmp_path, monkeypatch):
+    def explode(cls, *args, **kwargs):
+        raise AssertionError("已存代次不应再嗅探")
+
+    monkeypatch.setattr(PluginMCPRuntime, "_detect_sdk_generation", classmethod(explode))
+    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0)])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"legacy": {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/server.py"]}})
+    (source / "server.py").write_text("from mcp.server.fastmcp import FastMCP\n")
+    state_dir = tmp_path / "private" / "session"
+    state_dir.mkdir(parents=True)
+    alias = PluginMCPRuntime.alias("session", "plugin", "legacy")
+    (state_dir / (alias + ".json")).write_text(json.dumps({
+        "alias": alias, "plugin": "plugin", "server": "legacy",
+        "config": {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/server.py"]},
+        "auth": {}, "tools": [], "sdk_generation": "2",
+    }))
+
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+
+    assert state["sdk_generation"] == "2"
+    assert runtime.effective_generations == [["2"]]
+
+
+def test_sniff_treats_unreadable_candidates_as_missing(tmp_path, monkeypatch):
+    from blade_agent.host.resources import plugin_mcp_runtime as module
+
+    config = {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/server.py"]}
+    source = package(tmp_path, {"server": config})
+    (source / "server.py").write_text("from mcp.server.fastmcp import FastMCP\n")
+
+    def boom(path, cap):
+        raise OSError("EIO")
+
+    monkeypatch.setattr(module, "read_manifest_bytes", boom)
+
+    assert PluginMCPRuntime._detect_sdk_generation(source, config) is None
+
+
+@pytest.mark.asyncio
+async def test_failed_rebuild_does_not_persist_the_flipped_generation(tmp_path, monkeypatch):
+    mismatch = ExecuteResult(json.dumps({
+        "isError": True,
+        "errorCode": "mcp_sdk_mismatch",
+        "sdkGeneration": "1",
+        "content": [{"type": "text", "text": "需要 1.x"}],
+    }), 1)
+    runtime = Runtime([ExecuteResult(json.dumps(TOOLS), 0), mismatch])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"remote": {"type": "stdio", "command": "legacy-server"}})
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+    assert state["sdk_generation"] == "2"
+
+    async def fail_materialize(*args, **kwargs):
+        raise RuntimeError("publish failed")
+
+    monkeypatch.setattr(prepared, "_materialize", fail_materialize)
+
+    with pytest.raises(RuntimeError):
+        await prepared.read_resource("session", state["alias"], "ui://customer")
+
+    saved = json.loads((tmp_path / "private" / "session" / (state["alias"] + ".json")).read_text())
+    assert saved["sdk_generation"] == "2"
+
+
+def _mismatch(generation: str) -> ExecuteResult:
+    return ExecuteResult(json.dumps({
+        "isError": True,
+        "errorCode": "mcp_sdk_mismatch",
+        "sdkGeneration": generation,
+        "content": [{"type": "text", "text": f"MCP server 需要 MCP SDK {generation}.x 运行"}],
+    }), 1)
+
+
+@pytest.mark.asyncio
+async def test_generation_retry_happens_only_once(tmp_path):
+    runtime = Runtime([_mismatch("1"), _mismatch("1")])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"legacy": {"type": "stdio", "command": "legacy-server"}})
+
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+
+    assert len(runtime.commands) == 2
+    assert state["error_code"] == MCP_ERROR_SDK_MISMATCH
+    saved = json.loads((tmp_path / "private" / "session" / (state["alias"] + ".json")).read_text())
+    assert saved["sdk_generation"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_failed_prepare_rebuild_keeps_the_old_generation(tmp_path, monkeypatch):
+    runtime = Runtime([_mismatch("1")])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"legacy": {"type": "stdio", "command": "legacy-server"}})
+    materialize = prepared._materialize
+    calls = []
+
+    async def flaky(session_id, state):
+        calls.append(1)
+        if len(calls) > 1:
+            raise ValueError("MCP 运行入口准备失败")
+        return await materialize(session_id, state)
+
+    monkeypatch.setattr(prepared, "_materialize", flaky)
+
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+
+    assert state["error_code"] == MCP_ERROR_DISCOVERY
+    saved = json.loads((tmp_path / "private" / "session" / (state["alias"] + ".json")).read_text())
+    assert saved["sdk_generation"] == "2"
+
+
+@pytest.mark.asyncio
+async def test_call_retries_once_on_mismatch_and_keeps_the_generation(tmp_path):
+    runtime = Runtime([
+        ExecuteResult(json.dumps(TOOLS), 0),
+        _mismatch("1"),
+        ExecuteResult(json.dumps({"ok": True}), 0),
+        ExecuteResult(json.dumps({"ok": True}), 0),
+    ])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"legacy": {"type": "stdio", "command": "legacy-server"}})
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+    assert state["sdk_generation"] == "2"
+
+    payload = await prepared.call_tool("session", state["alias"], "get_customer", {"city": "上海"})
+
+    assert payload == {"ok": True}
+    saved = json.loads((tmp_path / "private" / "session" / (state["alias"] + ".json")).read_text())
+    assert saved["sdk_generation"] == "1"
+    before = len(runtime.commands)
+    assert await prepared.call_tool("session", state["alias"], "get_customer", {"city": "上海"}) == {"ok": True}
+    # 已经固定到 1.x：第二次调用只执行一次，不再换代。
+    assert len(runtime.commands) == before + 1
+
+
+@pytest.mark.asyncio
+async def test_generation_flip_on_one_server_does_not_break_sibling_servers(tmp_path):
+    """换代状态只在当前 server 上生效：同一插件后面的 server 仍要正常准备。"""
+    runtime = Runtime([
+        _mismatch("1"),
+        ExecuteResult(json.dumps(TOOLS), 0),
+        ExecuteResult(json.dumps(TOOLS), 0),
+    ])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {
+        "first": {"type": "stdio", "command": "legacy-server"},
+        "second": {"type": "stdio", "command": "modern-server"},
+    })
+
+    states = await prepared.prepare_plugin("session", "plugin", source)
+
+    by_name = {state["server"]: state for state in states}
+    assert all(state["error"] is None for state in states), by_name
+    assert by_name["first"]["sdk_generation"] == "1"
+    assert by_name["second"]["sdk_generation"] == "2"
+
+
+def test_sniff_ignores_files_that_are_not_the_server_entry(tmp_path):
+    """同包里另一个 server 的 1.x 文件不能把 node 命令的 server 钉到 1.x。"""
+    config = {"type": "stdio", "command": "node", "args": ["${PLUGIN_ROOT}/index.js"]}
+    source = package(tmp_path, {"node-server": config})
+    (source / "index.js").write_text("console.log('hi')\n")
+    (source / "legacy_helper.py").write_text("from mcp.server.fastmcp import FastMCP\n")
+
+    assert PluginMCPRuntime._detect_sdk_generation(source, config) is None
+
+
+@pytest.mark.asyncio
+async def test_stored_generation_self_heals_when_the_plugin_moved_on(tmp_path):
+    """插件后来改成另一代写法时，固定住的旧代不能把它卡死。"""
+    runtime = Runtime([
+        _mismatch("2"),
+        ExecuteResult(json.dumps(TOOLS), 0),
+    ])
+    prepared = service(tmp_path, runtime)
+    source = package(tmp_path, {"server": {"type": "stdio", "command": "server"}})
+    state_dir = tmp_path / "private" / "session"
+    state_dir.mkdir(parents=True)
+    alias = PluginMCPRuntime.alias("session", "plugin", "server")
+    (state_dir / (alias + ".json")).write_text(json.dumps({
+        "alias": alias, "plugin": "plugin", "server": "server",
+        "config": {"type": "stdio", "command": "server"},
+        "auth": {}, "tools": [], "sdk_generation": "1",
+    }))
+
+    state = (await prepared.prepare_plugin("session", "plugin", source))[0]
+
+    assert state["error"] is None
+    assert state["sdk_generation"] == "2"
+    assert runtime.effective_generations == [["1"], ["2"]]
+
+
+def test_sniff_skips_entries_outside_the_package_root(tmp_path):
+    """嵌套入口（src/server.py）不猜：包根上的同名文件属于别的 server。"""
+    config = {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/src/server.py"]}
+    source = package(tmp_path, {"nested": config})
+    (source / "src").mkdir()
+    (source / "src" / "server.py").write_text("from mcp.server.fastmcp import FastMCP\n")
+    (source / "server.py").write_text("from mcp.server.mcpserver import MCPServer\n")
+
+    assert PluginMCPRuntime._detect_sdk_generation(source, config) is None

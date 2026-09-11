@@ -16,6 +16,7 @@ from blade_agent.core.protocols.execution import ExecuteResult
 
 from .._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
 from ..sandbox.daemon_provider import DaemonSandboxProvider
+from .fetch import read_manifest_bytes
 from .plugin_mcp import PluginMCPConfig, PluginMCPServer, load_plugin_mcp
 from .plugin_mcp_command import build_mcp_script
 from .mcp_visibility import tool_visible_to
@@ -35,6 +36,9 @@ MCP_ERROR_DISCOVERY = "mcp_discovery_failed"
 # The saved CLI alias now resolves to a different wire tool; callers must
 # refresh the inventory instead of retrying the same command.
 MCP_ERROR_ALIAS_DRIFT = "mcp_tool_alias_drift"
+# The plugin's server code was written against the other MCP SDK major; retry it
+# on the matching interpreter channel instead of asking the author to migrate.
+MCP_ERROR_SDK_MISMATCH = "mcp_sdk_mismatch"
 
 
 class PluginMCPUnsupportedRuntimeError(ValueError):
@@ -49,8 +53,10 @@ class PluginMCPUnsupportedRuntimeError(ValueError):
 class PluginMCPPreparationError(ValueError):
     """A redacted, machine-identifiable discovery/preparation failure."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, sdk_generation: str | None = None) -> None:
         self.code = code
+        # Only set for MCP_ERROR_SDK_MISMATCH: the major the server needs.
+        self.sdk_generation = sdk_generation
         super().__init__(message)
 
 
@@ -202,6 +208,7 @@ class PluginMCPRuntime:
                 runtime_root=root,
                 tool_aliases={tool["toolName"]: tool["name"] for tool in state["tools"]},
                 model_tools=[tool for tool in state["tools"] if tool_visible_to(tool, "model")],
+                sdk_generation=state.get("sdk_generation", "2"),
             ),
             root=root,
         )
@@ -235,6 +242,80 @@ class PluginMCPRuntime:
             except Exception:
                 # A deleted session must stay deleted, and cancellation must win.
                 break
+
+    #: 插件包里的 2.x / 1.x 导入签名，用于发现前静态判定 SDK 代次。
+    #: 只做文本嗅探，不执行插件代码；未命中时按 2.x 基线跑，由 mcp_sdk_mismatch 兜底。
+    _SDK_SIGNATURES = (("mcp.server.mcpserver", "2"), ("mcp.server.fastmcp", "1"))
+    _SDK_SNIFF_BYTES = 64 * 1024
+
+    @classmethod
+    def _detect_sdk_generation(cls, package: Path, config: Mapping[str, Any]) -> str | None:
+        """Best-effort guess of the MCP SDK major a stdio plugin server targets.
+
+        插件包树对沙盒可写，所以读取必须按不可信输入处理：路径要 confine 回包内、
+        拒绝符号链接、并按字节上限读（见 ``read_manifest_bytes``）。任何异常都当成
+        「没嗅探到」，交给运行期的 mcp_sdk_mismatch 兜底。
+        """
+        if config.get("type") != "stdio":
+            return None
+        try:
+            root = package.resolve(strict=True)
+            # 只看这个 server 自己声明的包根入口文件：包内其它 .py 可能属于同包另一个
+            # server（甚至另一种语言的项目），按它猜代次会把无关 server 钉到 1.x。
+            # 入口不在包根（node 命令、`python3 -m pkg`、`src/server.py`…）就不猜。
+            candidates: list[Path] = []
+            for value in (config.get("command"), *config.get("args", [])):
+                if not isinstance(value, str) or not value.endswith(".py"):
+                    continue
+                relative = value.replace("${PLUGIN_ROOT}", "").lstrip("/\\")
+                if relative != Path(relative).name:
+                    continue
+                candidates.append(root / relative)
+        except (OSError, ValueError, RuntimeError):
+            return None
+        seen: set[Path] = set()
+        for path in candidates:
+            if path.is_symlink():
+                continue
+            try:
+                resolved = path.resolve(strict=True)
+                resolved.relative_to(root)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            try:
+                content = read_manifest_bytes(resolved, cls._SDK_SNIFF_BYTES)
+            except OSError:
+                # 不可读的候选（socket、权限、EMFILE…）只跳过这一个文件：
+                # 嗅探是尽力而为，不能把整个插件的准备拖累成失败。
+                continue
+            if content is None:
+                continue
+            text = content.decode("utf-8", errors="replace")
+            for signature, generation in cls._SDK_SIGNATURES:
+                if signature in text:
+                    return generation
+        return None
+
+    async def _discover_tools(self, session_id: str, state: dict[str, Any]) -> list[dict[str, Any]]:
+        result = await self.execute(session_id, state["alias"], ["--discover", "--json"])
+        try:
+            tools = json.loads(result.output)
+        except json.JSONDecodeError as exc:
+            raise PluginMCPPreparationError(
+                MCP_ERROR_MALFORMED, "MCP 工具列表格式无效"
+            ) from exc
+        if isinstance(tools, dict) and tools.get("isError") is True:
+            raise self._protocol_failure(tools)
+        if result.exit_code != 0 or result.timed_out or result.truncated or not isinstance(tools, list):
+            if result.timed_out:
+                raise PluginMCPPreparationError(MCP_ERROR_TIMEOUT, "MCP 工具发现超时，请重试")
+            raise PluginMCPPreparationError(MCP_ERROR_MALFORMED, "MCP 工具列表格式无效")
+        if not all(isinstance(tool, dict) and isinstance(tool.get("name"), str) and isinstance(tool.get("toolName"), str) for tool in tools):
+            raise PluginMCPPreparationError(MCP_ERROR_MALFORMED, "MCP 工具列表格式无效")
+        return tools
 
     async def prepare_plugin(self, session_id: str, plugin: str, package: Path) -> list[dict[str, Any]]:
         config = PluginMCPConfig()
@@ -271,24 +352,34 @@ class PluginMCPRuntime:
                         }
                     state["command"] = self._command(session_id, state)
                     state["status"] = "preparing"
+                    if "sdk_generation" not in state:
+                        state["sdk_generation"] = self._detect_sdk_generation(package, server.config) or "2"
                     await self._save(session_id, state)
                     try:
                         await self._materialize(session_id, state)
-                        result = await self.execute(session_id, state["alias"], ["--discover", "--json"])
                         try:
-                            tools = json.loads(result.output)
-                        except json.JSONDecodeError as exc:
-                            raise PluginMCPPreparationError(
-                                MCP_ERROR_MALFORMED, "MCP 工具列表格式无效"
-                            ) from exc
-                        if isinstance(tools, dict) and tools.get("isError") is True:
-                            raise self._protocol_failure(tools)
-                        if result.exit_code != 0 or result.timed_out or result.truncated or not isinstance(tools, list):
-                            if result.timed_out:
-                                raise PluginMCPPreparationError(MCP_ERROR_TIMEOUT, "MCP 工具发现超时，请重试")
-                            raise PluginMCPPreparationError(MCP_ERROR_MALFORMED, "MCP 工具列表格式无效")
-                        if not all(isinstance(tool, dict) and isinstance(tool.get("name"), str) and isinstance(tool.get("toolName"), str) for tool in tools):
-                            raise PluginMCPPreparationError(MCP_ERROR_MALFORMED, "MCP 工具列表格式无效")
+                            tools = await self._discover_tools(session_id, state)
+                        except PluginMCPPreparationError as exc:
+                            # 客户历史 server 可能按另一个 SDK 代写：换到它需要的代重试一次。
+                            # 命中后固定在 state，后续调用不再探测；两次都不通则保留错误。
+                            needed = exc.sdk_generation
+                            if (
+                                exc.code != MCP_ERROR_SDK_MISMATCH
+                                or needed not in {"1", "2"}
+                                or needed == state["sdk_generation"]
+                            ):
+                                raise
+                            # 先按新一代重建入口脚本，成功了才把代次写回 state：重建失败
+                            # （含取消）就地回滚，避免「state 记了新代、脚本还是旧代」把
+                            # 后续的换代重试挡死。发现重试失败则保留新代——脚本已经是它了。
+                            previous_generation = state["sdk_generation"]
+                            state["sdk_generation"] = needed
+                            try:
+                                await self._materialize(session_id, state)
+                            except BaseException:
+                                state["sdk_generation"] = previous_generation
+                                raise
+                            tools = await self._discover_tools(session_id, state)
                         revision = self._revision(plugin, name, tools)
                         history = list(state.get("revision_history") or [])
                         if state.get("revision") != revision:
@@ -396,6 +487,14 @@ class PluginMCPRuntime:
     @classmethod
     def _protocol_failure(cls, payload: dict[str, Any]) -> PluginMCPPreparationError:
         declared = payload.get("errorCode")
+        if declared == MCP_ERROR_SDK_MISMATCH:
+            generation = payload.get("sdkGeneration")
+            text = cls._protocol_error(payload)
+            return PluginMCPPreparationError(
+                declared,
+                text,
+                generation if generation in {"1", "2"} else None,
+            )
         if isinstance(declared, str) and declared in {
             MCP_ERROR_MISSING_CREDENTIALS,
             MCP_ERROR_AUTHENTICATION,
@@ -420,11 +519,8 @@ class PluginMCPRuntime:
             code = MCP_ERROR_DISCOVERY
         return PluginMCPPreparationError(code, text)
 
-    async def _json_operation(
-        self, session_id: str, alias: str, arguments: Sequence[str], *,
-        stdin: Mapping[str, Any] | None = None,
-    ) -> Any:
-        result = await self.execute(session_id, alias, arguments, stdin=stdin)
+    @staticmethod
+    def _parse_operation(result: ExecuteResult) -> Any:
         if result.timed_out or result.truncated:
             raise ValueError("MCP 调用超时或返回内容不完整")
         try:
@@ -433,6 +529,36 @@ class PluginMCPRuntime:
             raise ValueError("MCP 返回格式无效") from exc
         if result.exit_code != 0 and not (isinstance(payload, dict) and payload.get("isError") is True):
             raise ValueError("MCP 调用失败，请检查执行环境、服务和凭据")
+        return payload
+
+    async def _json_operation(
+        self, session_id: str, alias: str, arguments: Sequence[str], *,
+        stdin: Mapping[str, Any] | None = None,
+    ) -> Any:
+        result = await self.execute(session_id, alias, arguments, stdin=stdin)
+        payload = self._parse_operation(result)
+        # 懒加载的 1.x/2.x 代码可能在发现阶段不报错、调用时才暴露；换代重试一次。
+        # 只有本地 stdio server 才由我们决定用哪个 SDK 代次。
+        if (
+            isinstance(payload, dict)
+            and payload.get("errorCode") == MCP_ERROR_SDK_MISMATCH
+            and self._get(session_id, alias).get("config", {}).get("type") == "stdio"
+        ):
+            needed = payload.get("sdkGeneration")
+            state = self._get(session_id, alias)
+            if needed in {"1", "2"}:
+                # 与 prepare_plugin 共用同一把插件锁：换代要重建入口脚本 + 落盘，两步都在
+                # await 点，与并发 prepare 交错会变成「state 一代、磁盘脚本另一代」。
+                # 锁内重读一次：等锁期间别人可能已经换好了。
+                async with self._locks.setdefault((session_id, state["plugin"]), asyncio.Lock()):
+                    state = self._get(session_id, alias)
+                    if state.get("sdk_generation") != needed:
+                        state["sdk_generation"] = needed
+                        # 先重建入口脚本再落盘：重建失败就不写 state，下一次调用仍会尝试换代。
+                        await self._materialize(session_id, state)
+                        await self._save(session_id, state)
+                result = await self.execute(session_id, alias, arguments, stdin=stdin)
+                payload = self._parse_operation(result)
         return payload
 
     def source_for_command(

@@ -317,6 +317,23 @@ RUN cd /tmp/mcp2cli && sha256sum -c SHA256SUMS \
     && pip install --no-index --no-deps mcp2cli-3.7.0+blade.2-py3-none-any.whl \
     && rm -rf /tmp/mcp2cli
 
+# ---- MCP SDK 1.x 兼容层 ----------------------------------------------------
+# 场内历史代码（技能自带 MCP server、自研插件、客户脚本）按 1.x 写：
+# FastMCP / streamablehttp_client / ClientSession。1.x 已进维护态但已冻结，
+# 直接装一份真 SDK 比在 2.x 上复刻 API 可靠。
+# 只装 mcp 本身：它的依赖与 2.x 的交集镜像里都有（pydantic / anyio /
+# sse-starlette / httpx / httpx-sse / starlette / uvicorn / pyjwt / jsonschema）。
+# 这个目录不在默认 sys.path 上，只有显式 PYTHONPATH 的执行环境才会看到它。
+# 用法与判定见 builtin/skills/mcp2cli/SKILL.md 与 host/resources/plugin_mcp_command.py。
+RUN set -e; \
+    step_start="$(date +%s)"; \
+    echo "sandbox build step start: mcp1 channel $(date -Is)"; \
+    pip install --no-cache-dir --no-deps --target /opt/blade/pysdk/mcp1 "mcp==1.30.0"; \
+    chmod -R a+rX /opt/blade/pysdk; \
+    PYTHONPATH=/opt/blade/pysdk/mcp1 python3 -c "import mcp, mcp.server.fastmcp, mcp.client.sse, mcp.client.streamable_http"; \
+    step_end="$(date +%s)"; \
+    echo "sandbox build step done: mcp1 channel $(date -Is) elapsed=$((step_end - step_start))s"
+
 # ---- 清理 apt 缓存 ------------------------------------------------------
 RUN set -e; \
     step_start="$(date +%s)"; \

@@ -6,6 +6,12 @@ import json
 
 from .plugin_mcp import PluginMCPServer
 
+# MCP SDK 1.x compatibility channel baked into the sandbox image (see
+# docker/sandbox-images/default/Dockerfile). It is deliberately absent from the
+# default ``sys.path``; only plugin servers we launch with this directory on
+# ``PYTHONPATH`` see the 1.x SDK.
+MCP1_SDK_DIR = "/opt/blade/pysdk/mcp1"
+
 # This runs inside the session runtime, never in the Host process. Keeping the
 # source as data also works when the Host package is compiled to native modules.
 _SCRIPT = r'''
@@ -47,12 +53,44 @@ def emit(text):
         raise SystemExit(1)
 
 
-def fail(message, error_code=None):
+def fail(message, error_code=None, sdk_generation=None):
     payload = {"isError": True, "content": [{"type": "text", "text": message}]}
     if error_code is not None:
         payload["errorCode"] = error_code
+    if sdk_generation is not None:
+        payload["sdkGeneration"] = sdk_generation
     emit(json.dumps(payload, ensure_ascii=False))
     raise SystemExit(1)
+
+
+def sdk_generation_required(text, current="2"):
+    """Return the MCP SDK major the failing server needs, if identifiable.
+
+    两个方向都靠解释器的报错文本判定，先用**带引号的精确符号**匹配：2.x 的弃用桩在报
+    `No module named 'mcp.server.fastmcp'` 的同时会顺带提到 ``mcp.server.mcpserver``
+    （建议的替代写法），只按裸子串匹配会判反。rich 会按终端宽度把 traceback 折行，
+    所以先把空白折叠再匹配。
+
+    精确串只是常见形态；1.x 还有一批专有符号（``McpError``、``mcp.shared.progress``
+    等）在 2.x 里是裸 ImportError、在 1.x 里是裸 ModuleNotFoundError，列不完。因此
+    最后兜底：只要失败指向 **mcp 包自身**的 import，就按「另一代」再试一次——换代重试
+    本身是单次有界的，猜错的代价只是一次注定失败的启动，好过永久钉死在错误的一代。
+    """
+    text = " ".join(text.split())
+    if "No module named 'mcp.server.mcpserver'" in text:
+        return "2"
+    if "No module named 'mcp.server.fastmcp'" in text:
+        return "1"
+    # 1.x 独有的客户端/入口符号：2.x 改成 Client / streamable_http_client。
+    if "cannot import name 'streamablehttp_client'" in text or "cannot import name 'FastMCP'" in text:
+        return "1"
+    # 2.x 包里重新导出的名字在 1.x 通道下不存在（from mcp.server import MCPServer /
+    # from mcp import Client），是「代次被钉在 1.x 而插件已经升到 2.x」的信号。
+    if "cannot import name 'MCPServer'" in text or "cannot import name 'Client'" in text:
+        return "2"
+    if re.search(r"(?:No module named|cannot import name) 'mcp(?:\.|')", text):
+        return "1" if current == "2" else "2"
+    return None
 
 
 def confined(root, path):
@@ -264,6 +302,14 @@ def main():
             fail("PLUGIN_ROOT 和 PLUGIN_DATA 由运行时提供")
         env = {normalize(key): expand(value) for key, value in config.get("env", {}).items()}
         env.update(values)
+        if descriptor.get("sdk_generation") == "1":
+            # 客户历史 server 按 MCP SDK 1.x 写；给它真 1.x，而不是改写它的代码。
+            channel = descriptor.get("mcp1_sdk_dir") or ""
+            if not channel or not os.path.isdir(channel):
+                fail("当前运行环境缺少 MCP 1.x 兼容层，请更新运行环境")
+            key = normalize("PYTHONPATH")
+            parts = [channel, env.get(key, ""), os.environ.get(key, "")]
+            env[key] = os.pathsep.join(part for part in parts if part)
         for key, value in env.items():
             command += ["--env", key + "=" + value]
     else:
@@ -325,7 +371,30 @@ def main():
             if isinstance(value, dict):
                 return {redact(key): clean(item) for key, item in value.items()}
             return value
-        emit(json.dumps(clean(payload), ensure_ascii=False))
+        cleaned = clean(payload)
+        rendered = json.dumps(cleaned, ensure_ascii=False)
+        # 工具体内部的 import 失败也会走成功返回；按同一签名识别并给出可执行的错误码。
+        # 只有本地 stdio server 的 SDK 代次才由我们决定，远程 HTTP server 不参与。
+        if (
+            descriptor["config"].get("type") == "stdio"
+            and isinstance(payload, dict)
+            and payload.get("isError") is True
+        ):
+            # 工具体里的 import 失败：2.x 只把 “Error executing tool …” 交给客户端，
+            # 真正的 traceback 留在 server 的 stderr，所以两边都要看（只在 isError
+            # 分支解码 stderr，不进热路径；匹配用固定文案，不把 stderr 回传）。
+            stderr_text = errors.decode("utf-8", errors="replace")
+            required = sdk_generation_required(
+                rendered + " " + stderr_text, descriptor.get("sdk_generation", "2")
+            )
+            if required is not None and required != descriptor.get("sdk_generation", "2"):
+                rendered = json.dumps({
+                    "isError": True,
+                    "errorCode": "mcp_sdk_mismatch",
+                    "sdkGeneration": required,
+                    "content": [{"type": "text", "text": "MCP server 需要 MCP SDK " + required + ".x 运行"}],
+                }, ensure_ascii=False)
+        emit(rendered)
     except ValueError:
         if child.returncode:
             # CLI stderr can include response headers and protocol payloads.
@@ -334,6 +403,10 @@ def main():
             # resolves to a different wire name than --expect-tool-name.
             if "alias changed" in stderr_text:
                 fail("MCP 工具清单已变化，请重新准备插件后重试", "mcp_tool_alias_drift")
+            if descriptor["config"].get("type") == "stdio":
+                required = sdk_generation_required(stderr_text, descriptor.get("sdk_generation", "2"))
+                if required is not None and required != descriptor.get("sdk_generation", "2"):
+                    fail("MCP server 需要 MCP SDK " + required + ".x 运行", "mcp_sdk_mismatch", required)
             if re.search(r"\b(?:401 Unauthorized|403 Forbidden)\b", stderr_text):
                 fail("下游 MCP 认证失败；请检查会话环境中的凭据")
             fail("MCP server 调用失败；请检查服务状态和凭据")
@@ -349,7 +422,17 @@ except (OSError, ValueError):
 '''
 
 
-def build_mcp_script(server: PluginMCPServer, plugin_root: str, plugin_data: str, *, runtime_root: str, tool_aliases: dict[str, str] | None = None, model_tools: list[dict] | None = None) -> str:
+def build_mcp_script(
+    server: PluginMCPServer,
+    plugin_root: str,
+    plugin_data: str,
+    *,
+    runtime_root: str,
+    tool_aliases: dict[str, str] | None = None,
+    model_tools: list[dict] | None = None,
+    sdk_generation: str = "2",
+    mcp1_sdk_dir: str = MCP1_SDK_DIR,
+) -> str:
     descriptor = json.dumps({
         "config": server.config,
         "auth": server.auth,
@@ -358,5 +441,7 @@ def build_mcp_script(server: PluginMCPServer, plugin_root: str, plugin_data: str
         "runtime_root": runtime_root,
         "tool_aliases": tool_aliases or {},
         "model_tools": model_tools,
+        "sdk_generation": sdk_generation,
+        "mcp1_sdk_dir": mcp1_sdk_dir,
     }, ensure_ascii=False)
     return _SCRIPT.replace("DESCRIPTOR_JSON", repr(descriptor), 1)
