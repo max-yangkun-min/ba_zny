@@ -31,10 +31,27 @@ func (e *UpstreamError) Error() string {
 
 func (e *UpstreamError) Unwrap() error { return e.Cause }
 
-type Client struct {
-	baseURL string
-	http    *http.Client
+// IdentityResolver performs the complete local authentication chain that
+// replaces the Python whoami bridge: credential selection and verification,
+// local revocation, BA user resolution, verified-user admission and license.
+//
+// Client keeps both paths behind one method so the cut-over (#2466, gated on
+// the #2467 acceptance) is a single change at assembly instead of an edit in
+// every middleware and handler.
+type IdentityResolver interface {
+	ResolveUserID(ctx context.Context, r *http.Request, allowQueryToken bool) (string, error)
 }
+
+type Client struct {
+	baseURL  string
+	http     *http.Client
+	identity IdentityResolver
+}
+
+// UseIdentityResolver switches this client off the Python bridge. The resolver
+// owns AdmitVerifiedUser from that point on: the bridge call below registers
+// the verified user itself, and exactly one of the two paths must do it.
+func (c *Client) UseIdentityResolver(resolver IdentityResolver) { c.identity = resolver }
 
 func NewClient(baseURL string, httpClient *http.Client, ttl time.Duration) (*Client, error) {
 	u, err := url.Parse(strings.TrimRight(baseURL, "/"))
@@ -57,6 +74,9 @@ func (c *Client) UserIDWithQueryToken(ctx context.Context, r *http.Request) (str
 }
 
 func (c *Client) userID(ctx context.Context, r *http.Request, allowQueryToken bool) (string, error) {
+	if c.identity != nil {
+		return c.identity.ResolveUserID(ctx, r, allowQueryToken)
+	}
 	r = WithoutAppDomainCookies(r)
 	auth, cookie := r.Header.Get("Authorization"), r.Header.Get("Cookie")
 	query := r.URL.Query().Get("token")

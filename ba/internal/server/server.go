@@ -682,6 +682,17 @@ func Run(args []string) error {
 	if strings.HasPrefix(configuration.DatabaseURL, "postgres") {
 		driver = sessions.PostgreSQL
 	}
+	// Identity resolution moves off the Python whoami bridge here, in one place,
+	// because every middleware and handler already goes through authClient. See
+	// useLocalAuthChain for why the switch is still closed.
+	if useLocalAuthChain {
+		chain, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver)
+		if chainErr != nil {
+			return chainErr
+		}
+		defer closeChain()
+		authClient.UseIdentityResolver(chain)
+	}
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
 	sessionReader := sessions.NewReader(database, driver)
 	versionResolver, err := newSessionVersionPathResolver(sessionReader, configuration.Workspace)
