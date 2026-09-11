@@ -516,7 +516,7 @@ func routerWithOwner(table []route, fallback *httputil.ReverseProxy, publicShari
 			return
 		}
 		if fallback != nil && !ownsRouteIn(table, r) {
-			fallback.ServeHTTP(w, r)
+			serveUpstream(fallback, w, r)
 			return
 		}
 		if handler := goHandlerIn(table, r); handler != nil {
@@ -672,10 +672,10 @@ func Run(args []string) error {
 		// intentionally carry a path prefix); silently rebuilding 127.0.0.1 here
 		// would send example imports to the wrong Python process.
 		if fallback != nil {
-			sessionListHandler = fallback
+			sessionListHandler = upstreamHandler(fallback)
 		} else {
 			exampleProxyURL := &url.URL{Scheme: "http", Host: "127.0.0.1:" + pythonPort}
-			sessionListHandler = newCORSStrippingReverseProxy(exampleProxyURL)
+			sessionListHandler = upstreamHandler(newCORSStrippingReverseProxy(exampleProxyURL))
 		}
 	}
 	driver := sessions.SQLite
@@ -953,12 +953,12 @@ func Run(args []string) error {
 		// Python fallback. The statistics endpoint is anonymous by design, and
 		// routing it through the authentication chain would make a page view
 		// depend on login state and on the OAuth SDK.
-		Handler: gatewayCORS(
+		Handler: markBackend(gatewayCORS(
 			visits.Gateway(
 				visitsService,
 				routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy),
 			),
-		),
+		)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

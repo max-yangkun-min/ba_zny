@@ -111,7 +111,7 @@ func (p *sessionOwnerProxy) proxyTo(w http.ResponseWriter, r *http.Request, sess
 	proxy.ErrorHandler = func(response http.ResponseWriter, _ *http.Request, _ error) {
 		writeSessionRouteError(response, http.StatusBadGateway, "session owner service unavailable")
 	}
-	proxy.ServeHTTP(w, r)
+	serveUpstream(proxy, w, r)
 }
 
 func sessionRouteBind(driver sessions.Driver, index int) string {
