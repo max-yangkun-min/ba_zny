@@ -147,6 +147,8 @@ const historyModeRevision = new Map<string, number>()
 const olderHistoryGenerations = new Map<string, number>()
 const olderHistoryRequests = new Map<string, Promise<boolean>>()
 const historyReplaceQueues = new Map<string, Promise<void>>()
+// 详情请求按「会话 + 世代」复用：同一世代里重复的 setActiveSession 不该各发一次。
+const sessionDetailInFlight = new Map<string, { generation: number; task: Promise<void> }>()
 let sessionListGeneration = 0
 // 只有成功提交的更新世代才能淘汰更旧响应；后发请求失败时，旧成功结果仍可落地。
 let committedSessionListGeneration = 0
@@ -322,13 +324,21 @@ function startHistoryLoad(
  * 切换会话时后端可能已经走完了一轮对话但前端没订阅，sessions 列表里的 status
  * 还停留在旧值（running / waiting_for_input 混乱），最小会话也可能缺少记忆配置。
  * 异步详情只刷新激活所需字段；记忆只补缺失值，避免旧请求覆盖刚完成的保存。
+ *
+ * 同一个世代内的重复调用复用同一个在途请求：进入一个会话时 setActiveSession 会被
+ * 多个渲染路径各调一次（页面级 effect + 会话级 effect），这些都想要同一份详情，
+ * 不该各发一次。世代变化说明调用方要求改写后的新状态（reloadSessionHistory 会先
+ * 推进世代），此时必须重新发请求，所以去重键带上世代而不是只按会话。
  */
 function refreshSessionDetail(
   set: SessionSet,
   sessionId: string,
   generation = currentHistoryGeneration(sessionId),
 ): void {
-  void Promise.resolve()
+  const pending = sessionDetailInFlight.get(sessionId)
+  if (pending && pending.generation === generation) return
+
+  const task = Promise.resolve()
     .then(() => sessionsApi.getSession(sessionId))
     .then((detail) => {
       if (currentHistoryGeneration(sessionId) !== generation) return
@@ -352,6 +362,14 @@ function refreshSessionDetail(
       }))
     })
     .catch(() => {})
+    .finally(() => {
+      // 只有仍属于本次请求的条目才清理：并发的更新世代不能被旧请求摘掉。
+      if (sessionDetailInFlight.get(sessionId)?.task === task) {
+        sessionDetailInFlight.delete(sessionId)
+      }
+    })
+
+  sessionDetailInFlight.set(sessionId, { generation, task })
 }
 
 function isSessionAccessRevoked(error: unknown) {

@@ -673,6 +673,44 @@ describe("setActiveSession", () => {
     })
     vi.restoreAllMocks()
   })
+
+  it("同一世代的重复激活复用一次详情请求", async () => {
+    let resolveDetail: (value: SessionInfo) => void = () => undefined
+    const getSession = vi.spyOn(sessionsApi, "getSession").mockReturnValue(
+      new Promise<SessionInfo>((resolve) => {
+        resolveDetail = resolve
+      }),
+    )
+    vi.spyOn(sessionsApi, "getSessionTurns").mockResolvedValue([])
+    vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    useSessionStore.setState({ sessions: [session({ id: "sess-dedupe" })] })
+
+    // 进入一个会话时页面级 effect 和会话级 effect 会各调一次，两次都想要
+    // 同一份详情，不该各发一次请求。
+    useSessionStore.getState().setActiveSession("sess-dedupe")
+    useSessionStore.getState().setActiveSession("sess-dedupe")
+    useSessionStore.getState().setActiveSession("sess-dedupe")
+
+    // 详情请求在微任务里发起，先让第一个请求出队再断言后续调用没有额外请求。
+    await Promise.resolve()
+    expect(getSession).toHaveBeenCalledTimes(1)
+
+    resolveDetail(session({ id: "sess-dedupe" }))
+    await vi.waitFor(() => {
+      expect(useSessionStore.getState().activeSessionId).toBe("sess-dedupe")
+      // 请求结束后 in-flight 条目会被清掉，再去重就不成立了：
+      // 下一次激活代表新的刷新意图。
+      expect(getSession).toHaveBeenCalledTimes(1)
+    })
+
+    useSessionStore.getState().setActiveSession("sess-dedupe")
+    // 让 .finally 里的 in-flight 清理先跑完，再见下一个激活。
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    useSessionStore.getState().setActiveSession("sess-dedupe")
+    await Promise.resolve()
+    expect(getSession).toHaveBeenCalledTimes(2)
+    vi.restoreAllMocks()
+  })
 })
 
 describe("registerCreatedSession", () => {
