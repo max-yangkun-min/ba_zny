@@ -64,15 +64,15 @@ func newLocalAuthChain(
 
 // useLocalAuthChain switches the Go gateway off the Python whoami bridge.
 //
-// It stays false until #2467 (A6) completes the fixed-combination acceptance
-// and a deployment is authorized — behavior contract §8.2 makes that the
-// precondition for cut-over, and #2466 is scoped to wiring and tests. Flipping
-// this one constant is the entire switch, so it can be reviewed and reverted on
-// its own without touching any middleware or handler.
+// It is true as of the A6 acceptance (#2467): the fixed-combination results are
+// recorded in docs/specs/260908-go-http-auth/a6-acceptance.md. Flipping this one
+// constant is the entire switch, which is why it can be reverted on its own
+// without touching any middleware or handler — a revert restores the bridge and
+// nothing else, and the Python side of the bridge is deliberately still here.
 //
-// While it is false the chain is exercised by tests only, and the process does
-// not pay for the SDK refresh loop or the license client.
-const useLocalAuthChain = false
+// Turning it on also starts the SDK refresh loop and the license client, so the
+// process only pays for them once identity actually runs here.
+const useLocalAuthChain = true
 
 // casdoorProvider is the only identity provider in use. The contract pins the
 // binding key as (provider, provider_user_id), so this value is part of which
