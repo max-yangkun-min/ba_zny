@@ -363,6 +363,80 @@ def test_payload_annotations_not_null_anchor_columns_relaxed(tmp_path: Path) -> 
     _reset_db_cache()
 
 
+def test_llm_payloads_request_body_not_null_relaxed(tmp_path: Path) -> None:
+    # 老库 request_body_json 曾是 NOT NULL，而正文现在一律写 NULL。SQLite 不支持
+    # ALTER COLUMN DROP NOT NULL，只能整表重建；payload_annotations 有指向本表的
+    # ON DELETE CASCADE 外键，重建时若不断开外键会连带删掉用户注解。这里验证：
+    # 列变成可空、旧行与注解都保留、写 NULL 不再报 NOT NULL。
+    _reset_db_cache()
+    db_path = tmp_path / "old-payload-body.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE llm_payloads (id TEXT PRIMARY KEY, session_id TEXT NOT NULL,"
+        " chat_run_id TEXT, seq INTEGER NOT NULL, model TEXT NOT NULL,"
+        " request_body_json TEXT NOT NULL, response_summary_json TEXT, started_at TEXT NOT NULL,"
+        " finished_at TEXT, duration_ms INTEGER, error TEXT, source TEXT DEFAULT 'ui',"
+        " prompt_tokens INTEGER, completion_tokens INTEGER, cached_tokens INTEGER)"
+    )
+    conn.execute(
+        "CREATE TABLE payload_annotations (id TEXT PRIMARY KEY,"
+        " payload_id TEXT NOT NULL REFERENCES llm_payloads(id) ON DELETE CASCADE,"
+        " session_id TEXT NOT NULL, message_index INTEGER, anchor_text TEXT NOT NULL,"
+        " anchor_offset INTEGER, anchor_length INTEGER,"
+        " comment TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO llm_payloads (id, session_id, seq, model, request_body_json, started_at)"
+        " VALUES ('p1', 's1', 1, 'm', '{}', 't0')"
+    )
+    conn.execute(
+        "INSERT INTO payload_annotations (id, payload_id, session_id, anchor_text,"
+        " anchor_offset, anchor_length, comment, created_at, updated_at)"
+        " VALUES ('a1', 'p1', 's1', 'old text', 0, 8, 'old comment', 't0', 't0')"
+    )
+    conn.commit()
+    conn.close()
+
+    from blade_agent.host.sessions import PayloadRecord
+    from blade_agent.host.sessions.payload_log_store import PayloadLogStore
+
+    store = PayloadLogStore(db_path)  # 应整表重建：列可空、旧数据保留
+
+    with sqlite3.connect(str(db_path)) as raw:
+        schema = raw.execute("PRAGMA table_info(llm_payloads)").fetchall()
+        body = next(row for row in schema if row[1] == "request_body_json")
+        assert body[3] == 0  # notnull 已放开
+        assert raw.execute(
+            "SELECT anchor_text FROM payload_annotations WHERE id='a1'"
+        ).fetchone() == ("old text",)  # 外键未被 CASCADE 清掉
+        assert raw.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert raw.execute(
+            "SELECT request_body_json FROM llm_payloads WHERE id='p1'"
+        ).fetchone() == ("{}",)  # 旧正文原样保留
+
+    store._apply(
+        "completed",
+        (
+            PayloadRecord(
+                id="p2",
+                session_id="s2",
+                chat_run_id="r",
+                model="m",
+                request_body={"messages": [{"role": "user", "content": "hi"}]},
+                started_at="2026-09-10T00:00:00+00:00",
+            ),
+            None,
+            5,
+            None,
+        ),
+    )
+    with sqlite3.connect(str(db_path)) as raw:
+        assert raw.execute(
+            "SELECT request_body_json FROM llm_payloads WHERE id='p2'"
+        ).fetchone() == (None,)  # 写 NULL 不再报 NOT NULL 违例
+    _reset_db_cache()
+
+
 def test_sessions_repairs_missing_runtime_version_columns(tmp_path: Path) -> None:
     _reset_db_cache()
     db_path = tmp_path / "old-sessions.db"
