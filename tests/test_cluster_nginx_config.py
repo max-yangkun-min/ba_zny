@@ -87,7 +87,7 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
     assert "listen ${BLADE_AGENT_PORT};" in template
     assert "server 127.0.0.1:${BLADE_AGENT_INTERNAL_PORT};" in template
     assert 'root "${FRONTEND_DIST_DIR}";' in template
-    assert "try_files $uri @blade_agent_backend;" in template
+    assert "try_files $uri @blade_agent_spa;" in template
     assert 'add_header Cache-Control "no-store" always;' in template
     assert 'add_header Cache-Control "public, max-age=31536000, immutable";' in template
     assert "client_max_body_size 0;" in template
@@ -127,40 +127,51 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
     assert "proxy_read_timeout 3600s;" in proxy
 
 
-def test_runtime_nginx_sends_only_spa_deep_links_to_the_gateway() -> None:
-    """Client routes leave uvicorn; real files and dynamic prefixes do not.
+def test_runtime_nginx_checks_files_before_the_spa_gateway() -> None:
+    """Real files stay on disk; only file-less paths reach Go's app shell.
 
-    The three rules below are the ones that fail silently when broken: a wrong
-    prefix list answers a JSON endpoint with HTML, a missing exclusion lets the
-    SPA location swallow an API path, and dropping try_files turns every asset
-    request into the app shell.
+    The SPA fallback must not be a regex location. nginx prefers a regex
+    location over a plain prefix location for every path it matches, so a regex
+    fallback answers /images/*, /fonts/* and /tailwindcss.js with index.html
+    while still returning 200: the files are on disk, nothing errors, and the
+    page quietly loses its brand assets. That failure only shows up on a running
+    deployment, so the location shape is pinned here.
     """
     template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
 
+    # The file check runs first, and only its miss reaches the fallback.
+    assert "try_files $uri @blade_agent_spa;" in _location_block(
+        template, "location / {"
+    )
+    assert "proxy_pass ${BLADE_AGENT_SPA_UPSTREAM};" in _location_block(
+        template, "location @blade_agent_spa {"
+    )
+    # The upstream is referenced exactly once, from that named location; a
+    # second reference is how a regex location would take the assets back.
+    assert template.count("${BLADE_AGENT_SPA_UPSTREAM}") == 1
+
+    # No regex location may own the fallback: any regex location it lives in
+    # outranks `location /` above and turns every static asset into the shell.
+    for line in template.splitlines():
+        opener = line.strip()
+        if opener.startswith("location ~"):
+            assert "${BLADE_AGENT_SPA_UPSTREAM}" not in _location_block(
+                template, opener
+            ), opener
+
+    # Dynamic prefixes own their paths whatever a future build contains.
+    for prefix in (
+        "/api/",
+        "/frontend_config/",
+        "/static/",
+        "/socket.io/",
+        "/docs/",
+    ):
+        assert f"location ^~ {prefix} {{" in template
+
     # Assets and the root document keep nginx as their owner, so a static
     # request never enters any backend's request loop.
-    assert "try_files $uri @blade_agent_backend;" in template
     assert template.count("try_files $uri =404;") >= 1
-
-    spa_start = template.index("location ~ ^/(?!api/")
-    spa_end = template.index("\n        }", spa_start)
-    spa_block = template[spa_start:spa_end]
-    assert "proxy_pass ${BLADE_AGENT_SPA_UPSTREAM};" in spa_block
-    # Every prefix that owns dynamic responses must be excluded here, or the
-    # regex location wins over its plain prefix location and the endpoint
-    # starts returning the app shell.
-    for prefix in (
-        "api/",
-        "frontend_config/",
-        "static/",
-        "socket\\.io/",
-        "proxy/",
-        "app-proxy/",
-        "ws/",
-        "docs/",
-        "assets/",
-    ):
-        assert prefix in spa_block, f"SPA location is missing the {prefix} exclusion"
 
     entrypoint = RUNTIME_ENTRYPOINT.read_text(encoding="utf-8")
     assert 'readonly spa_upstream="http://blade_agent_go"' in entrypoint
@@ -231,7 +242,11 @@ def test_direct_python_workers_keep_history_and_extra_info_fallback() -> None:
     assert "session_extra_info" in route_source
     assert "session_extra_info," in app_source
     assert "app.include_router(session_extra_info.router)" in app_source
-    for path in ("/{session_id}/messages", "/{session_id}/turns", "/{session_id}/history"):
+    for path in (
+        "/{session_id}/messages",
+        "/{session_id}/turns",
+        "/{session_id}/history",
+    ):
         assert f'@router.get("{path}"' in sessions_source
 
 
@@ -383,14 +398,10 @@ wait "$child"
         text=True,
     )
     try:
-        _wait_for_files(
-            [state_dir / "uv.child.ready", state_dir / "go.child.ready"]
-        )
+        _wait_for_files([state_dir / "uv.child.ready", state_dir / "go.child.ready"])
         process.send_signal(shutdown_signal)
         process.communicate(timeout=5)
-        _wait_for_files(
-            [state_dir / "uv.child.term", state_dir / "go.child.term"]
-        )
+        _wait_for_files([state_dir / "uv.child.term", state_dir / "go.child.term"])
     finally:
         if process.poll() is None:
             process.kill()
@@ -565,7 +576,9 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
     # 不带 next 的登录页回落到应用代理:目标必须跟该 server 的 location / 完全一致,
     # 沙盒走 /proxy/<session>/<port>,已发布应用走 /app-proxy/<label>。
     expected_fallback = {
-        id(sandbox_block): "rewrite ^ /proxy/$session_id/$app_port/api/auth/login break;",
+        id(
+            sandbox_block
+        ): "rewrite ^ /proxy/$session_id/$app_port/api/auth/login break;",
         id(published_block): "rewrite ^ /app-proxy/$app_label/api/auth/login break;",
     }
     expected_proxy = {
@@ -587,7 +600,9 @@ def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:
         assert 'if ($arg_blade_login != "1") { return 418; }' in login
         assert "error_page 418 = @app_proxy_login;" in login
 
-        callback = _location_block(block, "location = /api/auth/oauth/casdoor/callback {")
+        callback = _location_block(
+            block, "location = /api/auth/oauth/casdoor/callback {"
+        )
         assert "proxy_pass http://blade_agent_uvicorn;" in callback
         assert "proxy_set_header Host $http_host;" in callback
 

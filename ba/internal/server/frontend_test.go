@@ -173,54 +173,6 @@ func TestSPAFallbackRejectsMalformedExcludedPaths(t *testing.T) {
 	}
 }
 
-// The nginx template sends only non-excluded paths to this route, but a direct
-// `ba serve` reaches it with any path. If the two exclusion lists drift, a
-// dynamic endpoint ends up answering with the app shell on one entry point and
-// not the other, which is exactly the kind of difference nobody notices until a
-// client parses HTML as JSON.
-func TestSPAFallbackExclusionsMatchNginxTemplate(t *testing.T) {
-	templatePath := filepath.Join("..", "..", "..", "docker", "runtime", "nginx.conf.template")
-	content, err := os.ReadFile(templatePath)
-	if err != nil {
-		t.Fatalf("read nginx template: %v", err)
-	}
-	// Anchor on the SPA location's own text. Searching for the bare prefix would
-	// match the hidden-file location first, which also starts with ^/(?! .
-	const marker = "location ~ ^/(?!api/|"
-	start := strings.Index(string(content), marker)
-	if start < 0 {
-		t.Fatal("SPA location not found in the nginx template")
-	}
-	line := string(content)[start:]
-	line = line[:strings.IndexByte(line, '\n')]
-	// The location line continues with " {" after the regex, so cut at the
-	// closing parenthesis of the negative lookahead rather than trimming a suffix.
-	close := strings.Index(line, ").*$")
-	if close < 0 {
-		t.Fatalf("unexpected SPA location line: %q", line)
-	}
-	inner := strings.TrimPrefix(line[:close], "location ~ ^/(?!")
-	prefixes := strings.Split(inner, "|")
-
-	candidate := routeByName(t, "spa_fallback")
-	normalized := make(map[string]bool, len(prefixes))
-	for _, prefix := range prefixes {
-		// The template spells each exclusion with a trailing separator and
-		// escapes the dot; Go stores it as a path prefix without one.
-		value := "/" + strings.TrimSuffix(strings.ReplaceAll(prefix, "\\.", "."), "/")
-		normalized[value] = true
-	}
-	for _, excluded := range candidate.excludedPrefixes {
-		if !normalized[excluded] {
-			t.Fatalf("Go excludes %q but the nginx template does not", excluded)
-		}
-		delete(normalized, excluded)
-	}
-	if len(normalized) != 0 {
-		t.Fatalf("nginx template excludes prefixes Go does not: %v", normalized)
-	}
-}
-
 // The generated nginx locations must not contain a catch-all. It would render
 // as a regex location, and nginx prefers a regex location over the plain prefix
 // locations that own /api/, so every JSON endpoint would start answering HTML.

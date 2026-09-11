@@ -237,11 +237,11 @@ var routes = []route{
 	// prefixes keep dynamic endpoints out of it, and HEAD is included because a
 	// page probe that receives 405 while GET returns 200 reads as an outage.
 	//
-	// Keep this list in sync with the exclusion regex in the nginx template
-	// (docker/runtime/nginx.conf.template). nginx sends only non-excluded paths
-	// here, but a direct `ba serve` or a future deployment can reach this route
-	// with any path, and answering a dynamic endpoint with the app shell is a
-	// silent failure: the client sees HTML where it expects JSON.
+	// nginx sends only paths with no file behind them here, but a direct
+	// `ba serve` or a future deployment can reach this route with any path, and
+	// answering a dynamic endpoint with the app shell is a silent failure: the
+	// client sees HTML where it expects JSON. The list therefore stands on its
+	// own; nothing outside this file mirrors it.
 	{
 		name:    "spa_fallback",
 		path:    SPAFallbackPath,
@@ -1185,12 +1185,13 @@ func GenerateRoutes(args []string) error {
 
 func generateNginxLocations() error {
 	for _, route := range mergedNginxRoutes() {
-		// The SPA fallback is not a generated location. It would render as
-		// `location ~ ^/.*$`, which nginx prefers over the plain prefix
-		// locations that own /api/ and the other dynamic prefixes, so it would
-		// answer JSON endpoints with HTML. The template owns that one location
-		// instead, next to the try_files chain it complements; see
-		// docker/runtime/nginx.conf.template.
+		// The SPA fallback is not a generated location. A generated one would
+		// render as `location ~ ^/.*$`, which nginx prefers over the plain
+		// prefix locations that own /api/ and the other dynamic prefixes, so it
+		// would answer JSON endpoints with HTML — and over `location /` as
+		// well, so it would answer every static asset with the app shell. The
+		// template owns the fallback itself, as a named location that only the
+		// try_files chain reaches; see docker/runtime/nginx.conf.template.
 		if route.path == SPAFallbackPath {
 			continue
 		}

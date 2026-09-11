@@ -27,9 +27,8 @@ const indexPath = "index.html"
 const frontendHTMLCacheControl = "no-store"
 
 // FrontendHandler serves the application shell for unresolved deep links. Real
-// assets, the root document, and the nginx try_files fast path keep their
-// current owners, because those are already answered without entering a request
-// loop.
+// assets and the root document keep their current owners, because nginx answers
+// them from disk before this handler is ever reached.
 type FrontendHandler struct {
 	distDir string
 	// available is resolved once at assembly. A build appearing or disappearing
