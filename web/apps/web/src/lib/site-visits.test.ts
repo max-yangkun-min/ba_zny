@@ -49,7 +49,7 @@ describe("计入访问的落地页清单", () => {
       "/chat",
       "/chat/",
       "/chat/2026-0907-1022-dgg6gfb1",
-      "/chat/projects/86",
+      "/chat/groups/86",
       "/sessions",
       "/skills",
       "/knowledge/kb-1",
@@ -79,6 +79,8 @@ describe("计入访问的落地页清单", () => {
       "/p/86/services",
       "/agent-board/86/chat/s1",
       "/open-solution",
+      // 旧名分组路由已改成重定向，只算落地页那一次
+      "/chat/projects/86",
       "/open-solution/app-dev",
       "/sess/s1/replay/new",
       "/sol/app-dev/sess/s1/replay/new",
@@ -100,7 +102,7 @@ describe("计入访问的落地页清单", () => {
   it("统计条只在 Chat 的三个入口展示", async () => {
     const { showsSiteVisits } = await loadModule()
 
-    for (const path of ["/chat", "/chat/s1", "/chat/projects/86"]) {
+    for (const path of ["/chat", "/chat/s1", "/chat/groups/86"]) {
       expect(showsSiteVisits(path), path).toBe(true)
     }
     for (const path of ["/skills", "/sol/app-dev/sess/s1", "/p/86/chat/s1"]) {

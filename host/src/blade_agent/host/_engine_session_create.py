@@ -127,7 +127,7 @@ class EngineSessionCreateMixin:
         solution_input: SessionSolutionInput | None = None,
         defer_solution_init: bool = False,
         sandbox_version: str | None | object = _SANDBOX_VERSION_UNSET,
-        chat_project_id: str | None = None,
+        chat_group_id: str | None = None,
     ) -> str:
         legacy_solution_inputs = sum(
             value is not None for value in (solution_ref, solution_id, session_solution)
@@ -317,7 +317,7 @@ class EngineSessionCreateMixin:
                             if recorded_sandbox_version is None
                             else str(recorded_sandbox_version)
                         ),
-                        chat_project_id=chat_project_id,
+                        chat_group_id=chat_group_id,
                     )
                 except IntegrityError as exc:
                     # sessions 表除 id 主键外无其它约束，这里的 IntegrityError

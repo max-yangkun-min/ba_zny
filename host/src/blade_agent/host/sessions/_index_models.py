@@ -55,7 +55,7 @@ class SessionInfo:
     disable_tools: tuple[str, ...] = ()
     ba_version: str | None = None
     sandbox_version: str | None = None
-    chat_project_id: str | None = None
+    chat_group_id: str | None = None
 
     @property
     def solution_id(self) -> str | None:
@@ -69,7 +69,7 @@ class SessionInfo:
 
 
 @dataclass(frozen=True, slots=True)
-class ChatProject:
+class ChatGroup:
     id: str
     user_id: str
     name: str

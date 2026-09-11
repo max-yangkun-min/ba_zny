@@ -775,7 +775,7 @@ class EngineRuntimeMixin:
             ),
             # 会话级 hook 同样约束子智能体(fork:Agent 与工作流步骤都走这里)
             hook_runner_resolver=self._resources.hook_runner_for,
-            project_instruction_resolver=self._project_instruction_for_session,
+            group_instruction_resolver=self._group_instruction_for_session,
             knowledge_bases_resolver=self.render_session_knowledge_bases,
             plugin_mcp_capabilities_resolver=self.render_session_plugin_mcp_capabilities,
             plugin_skill_names_resolver=self._resources.plugin_skill_names,

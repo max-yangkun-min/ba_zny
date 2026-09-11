@@ -23,7 +23,7 @@ type Session struct {
 	CompactionRatio                                               *float64
 	WorkspaceID, WorkspacePath                                    *string
 	DisableTools                                                  []string
-	BAVersion, SandboxVersion, ChatProjectID                      *string
+	BAVersion, SandboxVersion, ChatGroupID                        *string
 }
 
 type Share struct {
@@ -53,7 +53,7 @@ type IndexMigration struct {
 }
 
 type ListOptions struct {
-	UserID, ChatProjectID, TemplatePrefix, SolutionID *string
+	UserID, ChatGroupID, TemplatePrefix, SolutionID *string
 	// SolutionIdentityJSON is an exact source-backed identity filter used by
 	// the ``solution_registry_id`` API parameter.  It is deliberately kept
 	// separate from SolutionID, which is the snapshot/manifest-id filter.

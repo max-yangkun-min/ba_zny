@@ -131,6 +131,65 @@ def test_startup_migrates_plain_chat_rows_to_general_chat(
     SessionIndex(tmp_path)
 
 
+def test_legacy_chat_projects_are_renamed_to_chat_groups(tmp_path: Path) -> None:
+    """升级前的 chat_projects/chat_project_id 原地改名成分组命名，数据不丢。"""
+    now = "2026-09-11T00:00:00+00:00"
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    raw.execute(
+        "CREATE TABLE sessions ("
+        "id TEXT PRIMARY KEY, intent TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'created', "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, plan_summary TEXT, "
+        "user_id TEXT, chat_project_id TEXT)"
+    )
+    raw.execute(
+        "CREATE TABLE chat_projects ("
+        "id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, "
+        "instructions TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    raw.execute(
+        "INSERT INTO chat_projects VALUES ('grp-1', 'user-1', '营销', '只看中文', ?, ?)",
+        (now, now),
+    )
+    raw.execute(
+        "INSERT INTO sessions "
+        "(id, intent, status, created_at, updated_at, user_id, chat_project_id) "
+        "VALUES ('s1', 'intent', 'created', ?, ?, 'user-1', 'grp-1')",
+        (now, now),
+    )
+    raw.commit()
+    raw.close()
+
+    index = SessionIndex(tmp_path)
+    # 老库可能先被 create_all 建出空 chat_groups，所以两个顺序都要保住数据。
+    SessionIndex(tmp_path)
+
+    info = index.get("s1")
+    assert info is not None
+    assert info.chat_group_id == "grp-1"
+    assert [item.id for item in index.list(user_id="user-1", chat_group_id="grp-1")] == [
+        "s1"
+    ]
+
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    objects = dict(
+        raw.execute(
+            "SELECT name, type FROM sqlite_master "
+            "WHERE name IN ('chat_groups', 'chat_projects')"
+        ).fetchall()
+    )
+    # 旧表名保留成只读视图：旧二进制仍能按旧名读到同一份数据。
+    legacy_rows = raw.execute(
+        "SELECT name, instructions FROM chat_projects"
+    ).fetchall()
+    columns = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
+    raw.close()
+
+    assert objects == {"chat_groups": "table", "chat_projects": "view"}
+    assert legacy_rows == [("营销", "只看中文")]
+    assert "chat_group_id" in columns
+    assert "chat_project_id" not in columns
+
+
 def test_existing_table_is_altered_with_solution_id(tmp_path: Path) -> None:
     conn = sqlite3.connect(tmp_path / ".sessions.db")
     conn.execute(

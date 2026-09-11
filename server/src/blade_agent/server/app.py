@@ -83,7 +83,7 @@ from .routes import (
     api_keys,
     blade_os_deploy,
     config,
-    chat_projects,
+    chat_groups,
     daemon,
     env,
     endpoints,
@@ -1059,7 +1059,8 @@ def create_app(
     app.include_router(skill_data.router)
     app.include_router(solution_name.router)
     app.include_router(sessions.router)
-    app.include_router(chat_projects.router)
+    app.include_router(chat_groups.router)
+    app.include_router(chat_groups.legacy_router)
     app.include_router(sessions_files.router)
     # The migrated handlers run in the Go gateway. Keep their FastAPI
     # declarations only for the published OpenAPI contract; the stubs fail

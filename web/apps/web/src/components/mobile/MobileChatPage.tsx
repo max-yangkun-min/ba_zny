@@ -5,7 +5,7 @@ import { FolderClosed } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
-import { SessionProjectBreadcrumb } from "../layout/SessionProjectBreadcrumb"
+import { SessionGroupBreadcrumb } from "../layout/SessionGroupBreadcrumb"
 import { SiteVisitsBadge } from "../layout/SiteVisitsBadge"
 import { showsSiteVisits } from "@/lib/site-visits"
 import { MobileFileDrawer } from "./MobileFileDrawer"
@@ -47,7 +47,7 @@ export function MobileChatPage() {
     <MobileShell
       title={
         <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1">
-          <SessionProjectBreadcrumb />
+          <SessionGroupBreadcrumb />
           <span className="min-w-0 truncate">{session?.intent?.trim() || "新会话"}</span>
         </span>
       }

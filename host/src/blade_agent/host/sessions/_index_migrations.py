@@ -28,18 +28,64 @@ _SOLUTION_IDENTITY_MIGRATION = "migrate_session_solution_identity"
 _SOLUTION_IDENTITY_MIGRATION_VERSION = 1
 
 
-def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
-    """Add columns missing from old SQLite databases without deleting data."""
+def _sqlite_schema_objects(conn: sa.Connection) -> dict[str, str]:
+    return {
+        str(row[0]): str(row[1])
+        for row in conn.exec_driver_sql(
+            "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view')"
+        )
+    }
+
+
+def _ensure_sqlite_chat_groups(
+    conn: sa.Connection, columns: set[str]
+) -> set[str]:
+    """把旧 SQLite 库的 ``chat_projects``/``chat_project_id`` 改成分组命名。
+
+    分组和分组指令是用户数据，这里只改名或搬行，不重建、不丢弃：
+
+    - 只有旧表时整表改名；``create_all`` 已经先建出新空表时把旧表的行搬过来再删旧表。
+    - 旧列只在没有新列时改名（SQLite 3.25+ 支持 ``RENAME COLUMN``）。
+
+    改完把旧表名补成只读视图：旧二进制仍能按旧名读到同一份数据。视图不可写，
+    老代码写旧名会立刻报错而不是静默丢数据。
+    """
+    objects = _sqlite_schema_objects(conn)
+    if objects.get("chat_projects") == "table":
+        if "chat_groups" in objects:
+            conn.exec_driver_sql(
+                "INSERT OR IGNORE INTO chat_groups "
+                "(id, user_id, name, instructions, created_at, updated_at) "
+                "SELECT id, user_id, name, instructions, created_at, updated_at "
+                "FROM chat_projects"
+            )
+            conn.exec_driver_sql("DROP TABLE chat_projects")
+        else:
+            conn.exec_driver_sql("ALTER TABLE chat_projects RENAME TO chat_groups")
     conn.exec_driver_sql(
-        "CREATE TABLE IF NOT EXISTS chat_projects ("
+        "CREATE TABLE IF NOT EXISTS chat_groups ("
         "id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, "
         "instructions TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
     )
     conn.exec_driver_sql(
-        "CREATE INDEX IF NOT EXISTS idx_chat_projects_user_updated "
-        "ON chat_projects (user_id, updated_at)"
+        "CREATE INDEX IF NOT EXISTS idx_chat_groups_user_updated "
+        "ON chat_groups (user_id, updated_at)"
     )
+    conn.exec_driver_sql("DROP INDEX IF EXISTS idx_chat_projects_user_updated")
+    if "chat_group_id" not in columns and "chat_project_id" in columns:
+        conn.exec_driver_sql(
+            "ALTER TABLE sessions RENAME COLUMN chat_project_id TO chat_group_id"
+        )
+        columns = (columns - {"chat_project_id"}) | {"chat_group_id"}
+    if "chat_projects" not in _sqlite_schema_objects(conn):
+        conn.exec_driver_sql("CREATE VIEW chat_projects AS SELECT * FROM chat_groups")
+    return columns
+
+
+def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
+    """Add columns missing from old SQLite databases without deleting data."""
     columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sessions)")}
+    columns = _ensure_sqlite_chat_groups(conn, columns)
     needs_workspace_path_backfill = "workspace_path" not in columns
     for name, declaration in (
         ("user_id", "TEXT"),
@@ -69,15 +115,17 @@ def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
         ("feedback_eligible_entry_id", "TEXT"),
         ("ba_version", "TEXT"),
         ("sandbox_version", "TEXT"),
-        ("chat_project_id", "TEXT"),
+        ("chat_group_id", "TEXT"),
     ):
         if name not in columns:
             conn.exec_driver_sql(
                 f"ALTER TABLE sessions ADD COLUMN {name} {declaration}"
             )
+    # 索引必须在补列之后建：老库的 sessions 表可能连 chat_project_id 都没有。
     conn.exec_driver_sql(
-        "CREATE INDEX IF NOT EXISTS idx_sessions_chat_project ON sessions (chat_project_id)"
+        "CREATE INDEX IF NOT EXISTS idx_sessions_chat_group ON sessions (chat_group_id)"
     )
+    conn.exec_driver_sql("DROP INDEX IF EXISTS idx_sessions_chat_project")
 
     if needs_workspace_path_backfill:
         conn.exec_driver_sql(

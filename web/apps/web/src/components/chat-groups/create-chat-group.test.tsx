@@ -5,14 +5,14 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  createChatProject: vi.fn(),
+  createChatGroup: vi.fn(),
 }))
 
 vi.mock("@/agent", () => ({
-  chatProjectsApi: { createChatProject: mocks.createChatProject },
+  chatGroupsApi: { createChatGroup: mocks.createChatGroup },
 }))
 
-import { CreateChatProjectDialog } from "./create-chat-project"
+import { CreateChatGroupDialog } from "./create-chat-group"
 
 let container: HTMLDivElement
 let root: Root
@@ -31,7 +31,7 @@ function setInput(input: HTMLInputElement | HTMLTextAreaElement, value: string) 
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   vi.clearAllMocks()
-  mocks.createChatProject.mockResolvedValue({ id: "project-1" })
+  mocks.createChatGroup.mockResolvedValue({ id: "group-1" })
   container = document.createElement("div")
   document.body.appendChild(container)
   root = createRoot(container)
@@ -42,13 +42,13 @@ afterEach(() => {
   container.remove()
 })
 
-describe("创建聊天项目", () => {
+describe("创建聊天分组", () => {
   it("提交名称和可选指令，并明示指令对全部会话可见", async () => {
     const onOpenChange = vi.fn()
     const onCreated = vi.fn().mockResolvedValue(undefined)
     act(() => {
       root.render(
-        <CreateChatProjectDialog
+        <CreateChatGroupDialog
           open
           onOpenChange={onOpenChange}
           onCreated={onCreated}
@@ -56,11 +56,11 @@ describe("创建聊天项目", () => {
       )
     })
 
-    expect(document.body.textContent).toContain("项目指令会被该项目下的全部会话看到")
+    expect(document.body.textContent).toContain("分组指令会被该分组下的全部会话看到")
     const name = document.body.querySelector<HTMLInputElement>('input[maxlength="80"]')
     const instructions = document.body.querySelector<HTMLTextAreaElement>("textarea")
     const form = document.body.querySelector<HTMLFormElement>("form")
-    if (!name || !instructions || !form) throw new Error("create project form not found")
+    if (!name || !instructions || !form) throw new Error("create group form not found")
 
     setInput(name, "  客户续约  ")
     setInput(instructions, "  所有回复使用中文。  ")
@@ -68,7 +68,7 @@ describe("创建聊天项目", () => {
       form.requestSubmit()
     })
 
-    expect(mocks.createChatProject).toHaveBeenCalledWith({
+    expect(mocks.createChatGroup).toHaveBeenCalledWith({
       name: "客户续约",
       instructions: "所有回复使用中文。",
     })

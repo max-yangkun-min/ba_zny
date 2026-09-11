@@ -20,7 +20,7 @@ import { ComputersResource } from "./resources/computers"
 import { ModelsResource } from "./resources/models"
 import { SessionsResource } from "./resources/sessions"
 import { PluginsResource } from "./resources/plugins"
-import { ChatProjectsResource } from "./resources/chat-projects"
+import { ChatGroupsResource } from "./resources/chat-groups"
 import { SiteVisitsResource } from "./resources/site-visits"
 import { SessionHub } from "./session/hub"
 import { createSocket, type TypedSocket } from "./socket"
@@ -60,7 +60,9 @@ export class BladeClient {
   readonly sessions: SessionsResource
   /** 按用户读取的插件目录与图标；没有会话时也能用。 */
   readonly plugins: PluginsResource
-  readonly chatProjects: ChatProjectsResource
+  readonly chatGroups: ChatGroupsResource
+  /** @deprecated 旧名，改用 chatGroups。 */
+  readonly chatProjects: ChatGroupsResource
   /**
    * 全站访问统计：匿名读写，不带 bearer 也不触发登录刷新。
    * 只有内置 Web 的同源页面使用，第三方宿主页面不会被自动统计。
@@ -80,7 +82,8 @@ export class BladeClient {
     this.models = new ModelsResource(this)
     this.sessions = new SessionsResource(this)
     this.plugins = new PluginsResource(this)
-    this.chatProjects = new ChatProjectsResource(this)
+    this.chatGroups = new ChatGroupsResource(this)
+    this.chatProjects = this.chatGroups
     this.siteVisits = new SiteVisitsResource(this)
     this.hub = new SessionHub(this)
     if (this.options.token === undefined) {

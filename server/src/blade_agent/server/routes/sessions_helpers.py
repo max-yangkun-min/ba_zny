@@ -181,7 +181,9 @@ def _session_to_dict(
         "disable_tools": list(getattr(session, "disable_tools", ()) or ()),
         "ba_version": getattr(session, "ba_version", None),
         "sandbox_version": getattr(session, "sandbox_version", None),
-        "chat_project_id": getattr(session, "chat_project_id", None),
+        "chat_group_id": getattr(session, "chat_group_id", None),
+        # 旧字段名同值再发一份：老版本 Web/SDK 仍读 chat_project_id。
+        "chat_project_id": getattr(session, "chat_group_id", None),
     }
     try:
         # Keep the runtime identity truthful while deletion is draining. This

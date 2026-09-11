@@ -47,7 +47,7 @@ const ChatRouteBridge = lazyNamed(
   () => import("./components/layout/ChatRouteBridge"),
   "ChatRouteBridge",
 )
-const ChatProjectPage = lazyNamed(() => import("./pages/ChatProjectPage"), "ChatProjectPage")
+const ChatGroupPage = lazyNamed(() => import("./pages/ChatGroupPage"), "ChatGroupPage")
 const AppMirrorPage = lazyNamed(() => import("./pages/AppMirrorPage"), "AppMirrorPage")
 const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage")
 const EliteDesignStudioPage = lazy(() => import("./pages/EliteDesignStudioPage"))
@@ -366,7 +366,12 @@ function MainApp() {
       <Route path="/sol/:solutionId/new" component={SolutionAppCreateRoute} />
       <Route path="/sol/:solutionId/sess/:sessionId" component={SolutionShell} />
       <Route path="/sol/:solutionId" component={SolutionAppListRoute} />
-      <Route path="/chat/projects/:projectId" component={ChatProjectPage} />
+      <Route path="/chat/groups/:groupId" component={ChatGroupPage} />
+      <Route path="/chat/projects/:projectId">
+        {(params) => (
+          <Redirect to={`/chat/groups/${params.projectId}${window.location.search}`} />
+        )}
+      </Route>
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePageRoute} />
       <Route path="/">

@@ -675,7 +675,7 @@ class SessionManager:
         materialize_workspace: bool = True,
         ba_version: str | None = None,
         sandbox_version: str | None = None,
-        chat_project_id: str | None = None,
+        chat_group_id: str | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         # SessionIndex needs the two top-level directories to exist when it
         # computes the legacy flag. Runtime state, however, depends on the
@@ -707,7 +707,7 @@ class SessionManager:
             disable_tools=disable_tools,
             ba_version=ba_version,
             sandbox_version=sandbox_version,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
         self.heal_session_layout(session_id)
         if materialize_workspace:
@@ -951,8 +951,8 @@ class SessionManager:
     def update_intent(self, session_id: str, intent: str) -> None:
         self._index.update_intent(session_id, intent)
 
-    def update_chat_project_id(self, session_id: str, chat_project_id: str | None) -> SessionInfo | None:
-        return self._index.update_chat_project_id(session_id, chat_project_id)
+    def update_chat_group_id(self, session_id: str, chat_group_id: str | None) -> SessionInfo | None:
+        return self._index.update_chat_group_id(session_id, chat_group_id)
 
     def update_model(self, session_id: str, model: str) -> None:
         self._index.update_model(session_id, model)

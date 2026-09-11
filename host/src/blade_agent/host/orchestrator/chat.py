@@ -301,7 +301,7 @@ class ChatOrchestrator:
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         environment_context_commit: Callable[[str], None] | None = None,
         kb_citation_range_allocator: Callable[[str, int], int] | None = None,
-        project_instruction_resolver: Callable[[str], tuple[str, str] | None]
+        group_instruction_resolver: Callable[[str], tuple[str, str] | None]
         | None = None,
     ) -> None:
         self._llm = llm
@@ -316,7 +316,7 @@ class ChatOrchestrator:
         self._user_profile_provider = user_profile_provider
         self._user_profile_subject_resolver = user_profile_subject_resolver
         self._instruction_runtime_resolver = instruction_runtime_resolver
-        self._project_instruction_resolver = project_instruction_resolver
+        self._group_instruction_resolver = group_instruction_resolver
         self._display_name_resolver = display_name_resolver
         # hook_runner_factory(session_id, cwd, llm_request_hooks) → 已安装 hook + 沙盒执行器
         self._hook_runner_factory = hook_runner_factory
@@ -508,16 +508,16 @@ class ChatOrchestrator:
                 return await agents_md(session_id)
 
             services = replace(services, sandbox_agents_md=load_agents_md)
-        project_instruction = self._project_instruction_resolver
-        if project_instruction is not None:
+        group_instruction = self._group_instruction_resolver
+        if group_instruction is not None:
 
-            async def load_project_instruction(
+            async def load_group_instruction(
                 _ctx: ContextLoadContext,
             ) -> tuple[str, str] | None:
-                return await asyncio.to_thread(project_instruction, session_id)
+                return await asyncio.to_thread(group_instruction, session_id)
 
             services = replace(
-                services, project_instruction=load_project_instruction
+                services, group_instruction=load_group_instruction
             )
         if (
             memory_enabled

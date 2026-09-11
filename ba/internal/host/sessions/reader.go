@@ -108,7 +108,7 @@ func boolValue(v any) bool {
 	return false
 }
 
-const sessionColumns = `id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,template_id,model,shared,primary_skill_id,bound_skill_id,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_project_id`
+const sessionColumns = `id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,template_id,model,shared,primary_skill_id,bound_skill_id,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_group_id`
 
 type sessionScanDest struct {
 	x                                                         Session
@@ -121,7 +121,7 @@ type sessionScanDest struct {
 
 func newSessionScanDest(extras ...any) *sessionScanDest {
 	d := &sessionScanDest{}
-	d.values = []any{&d.x.ID, &d.x.Intent, &d.x.Status, &d.created, &d.updated, &d.x.PlanSummary, &d.x.UserID, &d.x.SolutionID, &d.identity, &d.x.BizRoleID, &d.x.TemplateID, &d.x.Model, &d.shared, &d.x.PrimarySkillID, &d.x.BoundSkillID, &d.replay, &d.pinnedFlag, &d.pinned, &d.example, &d.memory, &d.persistent, &d.headless, &d.env, &d.ratio, &d.x.WorkspaceID, &d.x.WorkspacePath, &d.tools, &d.x.BAVersion, &d.x.SandboxVersion, &d.x.ChatProjectID}
+	d.values = []any{&d.x.ID, &d.x.Intent, &d.x.Status, &d.created, &d.updated, &d.x.PlanSummary, &d.x.UserID, &d.x.SolutionID, &d.identity, &d.x.BizRoleID, &d.x.TemplateID, &d.x.Model, &d.shared, &d.x.PrimarySkillID, &d.x.BoundSkillID, &d.replay, &d.pinnedFlag, &d.pinned, &d.example, &d.memory, &d.persistent, &d.headless, &d.env, &d.ratio, &d.x.WorkspaceID, &d.x.WorkspacePath, &d.tools, &d.x.BAVersion, &d.x.SandboxVersion, &d.x.ChatGroupID}
 	d.values = append(d.values, extras...)
 	return d
 }
@@ -260,11 +260,11 @@ func (r *Reader) sessionFilters(o ListOptions) ([]string, []any) {
 	} else if o.UserID != nil {
 		add("user_id = ", *o.UserID)
 	}
-	if o.ChatProjectID != nil {
-		if *o.ChatProjectID == "none" {
-			w = append(w, "chat_project_id IS NULL")
+	if o.ChatGroupID != nil {
+		if *o.ChatGroupID == "none" {
+			w = append(w, "chat_group_id IS NULL")
 		} else {
-			add("chat_project_id = ", *o.ChatProjectID)
+			add("chat_group_id = ", *o.ChatGroupID)
 		}
 	}
 	p, ok := normalizedPrefix(o.TemplatePrefix)

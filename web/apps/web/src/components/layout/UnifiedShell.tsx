@@ -14,9 +14,9 @@ import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedSidebar } from "./UnifiedSidebar"
 import {
   getBrowserLocalStorage,
-  readExpandedProjectIds,
-  writeExpandedProjectIds,
-} from "./sidebar-project-drag"
+  readExpandedGroupIds,
+  writeExpandedGroupIds,
+} from "./sidebar-group-drag"
 
 /** 鼠标移开多久后收起悬浮展开的侧栏——留一点余量，避免划过去时手一抖就收了。 */
 const HOVER_PEEK_CLOSE_DELAY_MS = 150
@@ -126,12 +126,12 @@ export function UnifiedShell({
   // 的状态——用 state 是因为 Context 的值要在这个节点真正挂载后才更新
   // 重渲染，纯 ref 不会触发依赖它的组件重渲染。
   const [hoverPeekOverlayNode, setHoverPeekOverlayNode] = useState<HTMLDivElement | null>(null)
-  const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(() =>
-    readExpandedProjectIds(getBrowserLocalStorage()),
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(() =>
+    readExpandedGroupIds(getBrowserLocalStorage()),
   )
   useEffect(() => {
-    writeExpandedProjectIds(getBrowserLocalStorage(), expandedProjectIds)
-  }, [expandedProjectIds])
+    writeExpandedGroupIds(getBrowserLocalStorage(), expandedGroupIds)
+  }, [expandedGroupIds])
 
   const cancelHoverPeekClose = useCallback(() => {
     if (hoverPeekCloseTimeoutRef.current !== null) {
@@ -339,8 +339,8 @@ export function UnifiedShell({
               variant={variant}
               mode={sidebarMode}
               onToggleMode={toggleSidebar}
-              expandedProjectIds={expandedProjectIds}
-              onExpandedProjectIdsChange={setExpandedProjectIds}
+              expandedGroupIds={expandedGroupIds}
+              onExpandedGroupIdsChange={setExpandedGroupIds}
             />
           </div>
         </Panel>
@@ -418,8 +418,8 @@ export function UnifiedShell({
               onToggleMode={toggleSidebar}
               installGlobalShortcuts={false}
               isHoverPeekOverlay
-              expandedProjectIds={expandedProjectIds}
-              onExpandedProjectIdsChange={setExpandedProjectIds}
+              expandedGroupIds={expandedGroupIds}
+              onExpandedGroupIdsChange={setExpandedGroupIds}
             />
           </PortalContainerProvider>
         </div>

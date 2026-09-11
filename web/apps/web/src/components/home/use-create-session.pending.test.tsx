@@ -53,7 +53,7 @@ vi.mock("@/agent/api/client", () => ({
   }),
 }))
 
-vi.mock("../../agent/stores/session-store", () => ({ invalidateChatProjectQueries: vi.fn() }))
+vi.mock("../../agent/stores/session-store", () => ({ invalidateChatGroupQueries: vi.fn() }))
 vi.mock("wouter", () => ({ useLocation: () => ["/", navigate] }))
 
 import { useCreateSession } from "./use-create-session"

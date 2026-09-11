@@ -102,7 +102,7 @@ from .sessions import (
     SessionManager,
     is_daemon_backed,
 )
-from .sessions.chat_projects import ChatProjectStore
+from .sessions.chat_groups import ChatGroupStore
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
 from .skills.builtin_source import builtin_skill_metas
@@ -200,7 +200,7 @@ class Engine(
         self._session_manager = session_manager or SessionManager(
             self._workspace, default_model=profile.config_id or profile.model
         )
-        self._chat_project_store = ChatProjectStore(self._workspace)
+        self._chat_group_store = ChatGroupStore(self._workspace)
         self._payload_log_store = PayloadLogStore.for_workspace(self._workspace)
         mark_stage("session_and_payload_stores")
         self._llm = llm_client or self._build_runtime_llm()
@@ -474,7 +474,7 @@ class Engine(
             hook_runner_factory=self._resources.hook_runner_for,
             pre_chat_hook=self._pre_chat_resource_sync,
             kb_citation_range_allocator=self.allocate_kb_citation_range,
-            project_instruction_resolver=self._project_instruction_for_session,
+            group_instruction_resolver=self._group_instruction_for_session,
         )
         if chat_orchestrator is None:
             self._chat_orchestrator.set_knowledge_bases_resolver(
@@ -517,21 +517,21 @@ class Engine(
         )
         return runtime if callable(getattr(runtime, "run_command", None)) else None
 
-    def _project_instruction_for_session(
+    def _group_instruction_for_session(
         self, session_id: str
     ) -> tuple[str, str] | None:
         info = self._session_manager.index.get(session_id)
-        project_id = (
-            getattr(info, "chat_project_id", None) if info is not None else None
+        group_id = (
+            getattr(info, "chat_group_id", None) if info is not None else None
         )
-        if not project_id:
+        if not group_id:
             return None
-        project = self._chat_project_store.get(
-            str(project_id), getattr(info, "user_id", None)
+        group = self._chat_group_store.get(
+            str(group_id), getattr(info, "user_id", None)
         )
-        if project is None:
+        if group is None:
             return None
-        return project.id, project.instructions
+        return group.id, group.instructions
 
     @property
     def resources(self) -> ResourceRuntime:

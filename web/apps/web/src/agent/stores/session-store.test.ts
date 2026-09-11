@@ -587,7 +587,7 @@ describe("updateSessionStatus", () => {
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions", "home-sidebar"] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions", "mobile-drawer"] })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["chat-projects", "sessions"] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["chat-groups", "sessions"] })
     expect(useSessionStore.getState().sessions[0].status).toBe("running")
   })
 
@@ -600,14 +600,14 @@ describe("updateSessionStatus", () => {
     expect(invalidateSpy).toHaveBeenCalledTimes(6)
   })
 
-  it("通过通用 patch 写入状态时也失效项目侧栏缓存", () => {
+  it("通过通用 patch 写入状态时也失效分组侧栏缓存", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
 
     useSessionStore.getState().patchSession("sess-1", { status: "completed" })
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions", "home-sidebar"] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions", "mobile-drawer"] })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["chat-projects", "sessions"] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["chat-groups", "sessions"] })
     expect(useSessionStore.getState().sessions[0].status).toBe("completed")
   })
 })

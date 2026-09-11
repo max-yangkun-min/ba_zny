@@ -572,14 +572,16 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     assert len(rendered) == 10
     assert all(getattr(section.render, "__closure__", None) is None for section in sections)
     context_names = [item.name for item in registry.contexts()]
-    # 前三个是拆分前身份的墓碑：老会话据此撤回混合快照，新会话下它们恒为
-    # Absent、不产生任何条目。见 builtin/retired_contexts.py。
-    assert context_names[:3] == [
+    # 前四个是历史身份的墓碑：老会话据此撤回旧快照，新会话下它们恒为
+    # Absent、不产生任何条目。前三个是拆分前的混合快照，最后一个是聊天项目
+    # 改名分组之前的名字。见 builtin/retired_contexts.py。
+    assert context_names[:4] == [
         "agent-instructions",
         "runtime-context",
         "workspace-context",
+        "agent-instructions-chat-project",
     ]
-    assert context_names[3:] == [
+    assert context_names[4:] == [
         "platform-services",
         "platform-network-reach",
         "platform-online-services",
@@ -598,7 +600,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
             "agent-instructions-home",
         "agent-instructions-workspace",
         "agent-instructions-workspace-files",
-        "agent-instructions-chat-project",
+        "agent-instructions-chat-group",
         "skill-catalog",
         "workspace-directory-tree",
         "memory",
@@ -610,7 +612,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
     # 新增原子选错号段会让稳定内容跟着快变化的一起挪位置，前缀缓存失效。
     bands = [
         item.order // 100
-        for item in registry.contexts()[3:]
+        for item in registry.contexts()[4:]
     ]
     assert bands == sorted(bands)
     assert set(bands) <= {1, 3, 5, 14}

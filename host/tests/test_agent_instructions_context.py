@@ -84,7 +84,7 @@ def _constant_fetcher(value: Any) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_project_instructions_and_skills_are_independent_contexts(
+async def test_group_instructions_and_skills_are_independent_contexts(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -117,7 +117,7 @@ async def test_project_instructions_and_skills_are_independent_contexts(
     assembly = await builder.assemble(
         result.assemble_context,
         services=ContextServices(
-            project_instruction=_constant_fetcher(
+            group_instruction=_constant_fetcher(
                 ("project-1", "所有交付物使用中文。")
             ),
         ),
@@ -126,10 +126,10 @@ async def test_project_instructions_and_skills_are_independent_contexts(
 
     assert isinstance(contexts["skill-catalog"], Present)
     assert "hub/document-editor" in contexts["skill-catalog"].value.content
-    assert isinstance(contexts["agent-instructions-chat-project"], Present)
+    assert isinstance(contexts["agent-instructions-chat-group"], Present)
     assert (
         "所有交付物使用中文。"
-        in contexts["agent-instructions-chat-project"].value.content
+        in contexts["agent-instructions-chat-group"].value.content
     )
     assert isinstance(contexts["agent-instructions-workspace"], Unavailable)
     assert isinstance(contexts["agent-instructions-workspace-files"], Unavailable)

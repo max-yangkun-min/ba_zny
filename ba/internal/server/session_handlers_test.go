@@ -35,7 +35,7 @@ func sessionHandlerDB(t *testing.T) *sql.DB {
 			is_example INTEGER, memory_enabled INTEGER, is_persistent INTEGER,
 			is_headless INTEGER, session_env TEXT, compaction_ratio REAL,
 			workspace_id TEXT, workspace_path TEXT, disable_tools_json TEXT,
-			ba_version TEXT, sandbox_version TEXT, chat_project_id TEXT
+			ba_version TEXT, sandbox_version TEXT, chat_group_id TEXT
 		);
 	`)
 	if err != nil {
@@ -346,6 +346,35 @@ func TestSessionHandlerRepeatedQueryValuesUseLastValue(t *testing.T) {
 	value := decodeSessionHandlerJSON(t, response)
 	if value["limit"] != float64(1) || value["offset"] != float64(0) {
 		t.Fatalf("pagination=%#v body=%s", value, response.Body.String())
+	}
+}
+
+func TestSessionHandlerAcceptsLegacyChatProjectIdFilter(t *testing.T) {
+	db := sessionHandlerDB(t)
+	if _, err := db.Exec(`UPDATE sessions SET chat_group_id='grp-1' WHERE id='owned'`); err != nil {
+		t.Fatal(err)
+	}
+	h := NewSessionHandler(db, sessionHandlerAuth(t, "u1"))
+
+	for _, query := range []string{"chat_group_id=grp-1", "chat_project_id=grp-1"} {
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions?"+query, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", query, response.Code, response.Body.String())
+		}
+		value := decodeSessionHandlerJSON(t, response)
+		if value["total"] != float64(1) {
+			t.Fatalf("%s total=%v body=%s", query, value["total"], response.Body.String())
+		}
+		items, ok := value["items"].([]any)
+		if !ok || len(items) != 1 {
+			t.Fatalf("%s items=%#v", query, value["items"])
+		}
+		item := items[0].(map[string]any)
+		// 新旧字段名同值下发，老 Web/SDK 仍读得到分组归属。
+		if item["chat_group_id"] != "grp-1" || item["chat_project_id"] != "grp-1" {
+			t.Fatalf("%s item=%#v", query, item)
+		}
 	}
 }
 

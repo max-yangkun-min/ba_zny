@@ -2,8 +2,8 @@ import { cn, isMacPlatform } from "@/lib/utils"
 import {
   type SessionInfo,
   sessionsApi,
-  chatProjectsApi,
-  chatProjectSidebarSessionsQueryKey,
+  chatGroupsApi,
+  chatGroupSidebarSessionsQueryKey,
   useAuthStore,
   useSessionStore,
 } from "@/agent"
@@ -37,13 +37,13 @@ import { SidebarUserFooter } from "./SidebarUserFooter"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
-import { CreateChatProjectDialog } from "../chat-projects/create-chat-project"
+import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 import {
-  readExpandedProjectIds,
+  readExpandedGroupIds,
   SESSION_DRAG_TYPE,
-  writeExpandedProjectIds,
+  writeExpandedGroupIds,
   getBrowserLocalStorage,
-} from "./sidebar-project-drag"
+} from "./sidebar-group-drag"
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
@@ -51,8 +51,8 @@ const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[12px]"
 /** 导航项：原型为 14px / 图标 18px / padding 9px / radius 9px。 */
 const SIDEBAR_NAV_ITEM_CLASS =
   "flex items-center gap-[11px] rounded-[9px] px-[9px] py-[9px] text-[14px] transition-colors"
-interface ProjectSidebarItemProps {
-  project: { id: string; name: string; session_count: number }
+interface GroupSidebarItemProps {
+  group: { id: string; name: string; session_count: number }
   expanded: boolean
   onToggle: () => void
   onDropSession: (sessionId: string) => Promise<void>
@@ -60,12 +60,12 @@ interface ProjectSidebarItemProps {
   renderSession: (session: SessionInfo) => ReactNode
 }
 
-function ProjectSidebarItem({ project, expanded, onToggle, onDropSession, active, renderSession }: ProjectSidebarItemProps) {
+function GroupSidebarItem({ group, expanded, onToggle, onDropSession, active, renderSession }: GroupSidebarItemProps) {
   const [draggingOver, setDraggingOver] = useState(false)
   const [loading, setLoading] = useState(false)
   const sessionsQuery = useInfiniteQuery({
-    queryKey: chatProjectSidebarSessionsQueryKey(project.id),
-    queryFn: ({ pageParam }) => sessionsApi.listSessionsPaginated({ limit: 20, offset: pageParam, chat_project_id: project.id }),
+    queryKey: chatGroupSidebarSessionsQueryKey(group.id),
+    queryFn: ({ pageParam }) => sessionsApi.listSessionsPaginated({ limit: 20, offset: pageParam, chat_group_id: group.id }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, pages) => {
       const loaded = pages.reduce((total, page) => total + page.items.length, 0)
@@ -102,13 +102,13 @@ function ProjectSidebarItem({ project, expanded, onToggle, onDropSession, active
             .finally(() => setLoading(false))
         }}
       >
-        <button type="button" onClick={onToggle} aria-label={expanded ? `收起项目 ${project.name}` : `展开项目 ${project.name}`} aria-expanded={expanded} className="grid h-8 w-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-item-active">
+        <button type="button" onClick={onToggle} aria-label={expanded ? `收起分组 ${group.name}` : `展开分组 ${group.name}`} aria-expanded={expanded} className="grid h-8 w-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-item-active">
           <ChevronRight size={13} className={cn("transition-transform", expanded && "rotate-90")} />
         </button>
-        <Link href={`/chat/projects/${project.id}`} className="flex min-w-0 flex-1 items-center gap-2 px-1 py-2">
+        <Link href={`/chat/groups/${group.id}`} className="flex min-w-0 flex-1 items-center gap-2 px-1 py-2">
           <Folder size={15} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{project.name}</span>
-          <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">{project.session_count}</span>
+          <span className="min-w-0 flex-1 truncate">{group.name}</span>
+          <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">{group.session_count}</span>
         </Link>
       </div>
       {expanded ? <div className="ml-5 mt-0.5 space-y-0.5 border-l border-sidebar-border pl-1">
@@ -137,8 +137,8 @@ interface UnifiedSidebarProps {
    * 于把悬浮"钉"住），跟按钮上写的"收起"正好相反，所以这份实例要把文案换成
    * 如实描述这个动作的"固定展开"。 */
   isHoverPeekOverlay?: boolean
-  expandedProjectIds?: Set<string>
-  onExpandedProjectIdsChange?: (value: Set<string> | ((current: Set<string>) => Set<string>)) => void
+  expandedGroupIds?: Set<string>
+  onExpandedGroupIdsChange?: (value: Set<string> | ((current: Set<string>) => Set<string>)) => void
 }
 
 export function UnifiedSidebar({
@@ -146,8 +146,8 @@ export function UnifiedSidebar({
   onToggleMode,
   installGlobalShortcuts = true,
   isHoverPeekOverlay = false,
-  expandedProjectIds: controlledExpandedProjectIds,
-  onExpandedProjectIdsChange,
+  expandedGroupIds: controlledExpandedGroupIds,
+  onExpandedGroupIdsChange,
 }: UnifiedSidebarProps) {
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
@@ -160,28 +160,28 @@ export function UnifiedSidebar({
   const deleteSessionAction = useSessionStore((state) => state.deleteSession)
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
-  const [createProjectOpen, setCreateProjectOpen] = useState(false)
+  const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
   // 只用点击开合（不挂 hover），跟 rail 悬浮展开整条侧栏是两套不冲突的交互——
   // 之前挂过 onMouseEnter 自动展开，会跟悬浮展开同时触发，两层悬浮内容叠在一起。
   const [historyOpen, setHistoryOpen] = useState(false)
-  const { data: chatProjectsData, isPending: chatProjectsPending, isError: chatProjectsError, refetch: refetchChatProjects } = useQuery({
-    queryKey: ["chat-projects"],
-    queryFn: chatProjectsApi.listChatProjects,
+  const { data: chatGroupsData, isPending: chatGroupsPending, isError: chatGroupsError, refetch: refetchChatGroups } = useQuery({
+    queryKey: ["chat-groups"],
+    queryFn: chatGroupsApi.listChatGroups,
     enabled: Boolean(user),
   })
-  const chatProjects = chatProjectsData ?? []
-  const [internalExpandedProjectIds, setInternalExpandedProjectIds] = useState<Set<string>>(() =>
-    readExpandedProjectIds(getBrowserLocalStorage()),
+  const chatGroups = chatGroupsData ?? []
+  const [internalExpandedGroupIds, setInternalExpandedGroupIds] = useState<Set<string>>(() =>
+    readExpandedGroupIds(getBrowserLocalStorage()),
   )
-  const expandedProjectIds = controlledExpandedProjectIds ?? internalExpandedProjectIds
-  const setExpandedProjectIds = onExpandedProjectIdsChange ?? setInternalExpandedProjectIds
+  const expandedGroupIds = controlledExpandedGroupIds ?? internalExpandedGroupIds
+  const setExpandedGroupIds = onExpandedGroupIdsChange ?? setInternalExpandedGroupIds
   useEffect(() => {
-    if (controlledExpandedProjectIds) return
-    writeExpandedProjectIds(getBrowserLocalStorage(), expandedProjectIds)
-  }, [controlledExpandedProjectIds, expandedProjectIds])
+    if (controlledExpandedGroupIds) return
+    writeExpandedGroupIds(getBrowserLocalStorage(), expandedGroupIds)
+  }, [controlledExpandedGroupIds, expandedGroupIds])
   const sessionImport = useSessionImport()
   const { ref: loadMoreRef, inView } = useInView({
     root: scrollRoot,
@@ -196,7 +196,7 @@ export function UnifiedSidebar({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
           template_id_prefix: "default",
-          chat_project_id: "none",
+          chat_group_id: "none",
         }),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
@@ -236,7 +236,7 @@ export function UnifiedSidebar({
   // 之前不能等滚动触发懒加载，否则侧栏一直找不到当前会话。找到后就交还给正常
   // 的滚动加载节奏；这个会话仍只出现在自己的时间分组里，不做摘取或置顶。
   const routedSessionId =
-    location.startsWith("/chat/") && !location.startsWith("/chat/projects/")
+    location.startsWith("/chat/") && !location.startsWith("/chat/groups/")
       ? location.slice("/chat/".length)
       : null
   const routedSessionMissing =
@@ -247,8 +247,8 @@ export function UnifiedSidebar({
     if (!hasNextPage || isFetchingNextPage || isError) return
     // 直接从 URL 进来的会话还没加载到时不受 inView 限制——用户不是在滚动翻历史，
     // 是被链接直接带到这个会话；找到之前都得继续拉页。
-    const routedSessionHasProject = routedSessionId !== null && sessionStoreSessions.some((item) => item.id === routedSessionId && (item as SessionInfo & { chat_project_id?: string | null }).chat_project_id != null)
-    if (routedSessionMissing && !routedSessionHasProject) {
+    const routedSessionHasGroup = routedSessionId !== null && sessionStoreSessions.some((item) => item.id === routedSessionId && (item as SessionInfo & { chat_group_id?: string | null }).chat_group_id != null)
+    if (routedSessionMissing && !routedSessionHasGroup) {
       void fetchNextPage()
       return
     }
@@ -290,7 +290,7 @@ export function UnifiedSidebar({
         updated_at: updated.updated_at,
       })
       await queryClient.invalidateQueries({ queryKey: ["sessions"] })
-      await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
+      await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions"] })
       cancelEditTitle()
     } finally {
       setTitleSaving(false)
@@ -300,29 +300,29 @@ export function UnifiedSidebar({
   async function handleTogglePin(session: SessionInfo) {
     await pinSessionAction(session.id, !session.is_pinned)
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
-    await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
-    await queryClient.invalidateQueries({ queryKey: ["chat-projects"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })
   }
 
-  async function moveSessionToProject(sessionId: string, projectId: string | null) {
-    const updated = await sessionsApi.updateSession(sessionId, { chat_project_id: projectId })
-    patchSession(sessionId, { chat_project_id: updated.chat_project_id })
+  async function moveSessionToGroup(sessionId: string, groupId: string | null) {
+    const updated = await sessionsApi.updateSession(sessionId, { chat_group_id: groupId })
+    patchSession(sessionId, { chat_group_id: updated.chat_group_id })
     await queryClient.invalidateQueries({ queryKey: ["sessions"] })
-    await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
-    await queryClient.invalidateQueries({ queryKey: ["chat-projects"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })
   }
 
-  async function handleMoveSession(session: SessionInfo, projectId: string | null) {
-    await moveSessionToProject(session.id, projectId)
+  async function handleMoveSession(session: SessionInfo, groupId: string | null) {
+    await moveSessionToGroup(session.id, groupId)
   }
 
-  async function handleDropSession(sessionId: string, projectId: string) {
+  async function handleDropSession(sessionId: string, groupId: string) {
     const session = sessionStoreSessions.find((item) => item.id === sessionId)
-    if (session?.chat_project_id === projectId) return
-    await moveSessionToProject(sessionId, projectId)
+    if (session?.chat_group_id === groupId) return
+    await moveSessionToGroup(sessionId, groupId)
   }
 
-  function renderProjectSession(session: SessionInfo) {
+  function renderGroupSession(session: SessionInfo) {
     const liveSession = sessionStoreSessions.find((item) => item.id === session.id)
     const displaySession = liveSession ? { ...session, ...liveSession } : session
     return <HomeSessionItem
@@ -339,9 +339,9 @@ export function UnifiedSidebar({
       onSaveTitle={() => saveTitle(displaySession)}
       onTogglePin={() => handleTogglePin(displaySession)}
       onConfirmDelete={(deleteWorkspace) => handleConfirmDelete(displaySession, deleteWorkspace)}
-      moveOptions={chatProjects}
-      currentProjectId={displaySession.chat_project_id}
-      onMove={(projectId) => handleMoveSession(displaySession, projectId)}
+      moveOptions={chatGroups}
+      currentGroupId={displaySession.chat_group_id}
+      onMove={(groupId) => handleMoveSession(displaySession, groupId)}
     />
   }
 
@@ -352,8 +352,8 @@ export function UnifiedSidebar({
     const wasActive = location === `/chat/${session.id}`
     await deleteSessionAction(session.id, { deleteWorkspace })
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
-    await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
-    await queryClient.invalidateQueries({ queryKey: ["chat-projects"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions"] })
+    await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })
     if (wasActive) {
       navigate("/chat")
     }
@@ -482,9 +482,9 @@ export function UnifiedSidebar({
                             onConfirmDelete={(deleteWorkspace) =>
                               handleConfirmDelete(session, deleteWorkspace)
                             }
-                            moveOptions={chatProjects}
-                            currentProjectId={session.chat_project_id}
-                            onMove={(projectId) => handleMoveSession(session, projectId)}
+                            moveOptions={chatGroups}
+                            currentGroupId={session.chat_group_id}
+                            onMove={(groupId) => handleMoveSession(session, groupId)}
                           />
                         ))}
                       </div>
@@ -506,7 +506,7 @@ export function UnifiedSidebar({
     // @container：面板拖到极窄时，文字截断到只剩一两像素会裂成看不出字形的残片
     // （比整行换行更难看）。低于阈值直接不渲染文字/徽标，只留图标，跟折叠态的
     // 纯图标 rail 视觉呼应，而不是硬挤出截断到快消失的文字。挂在整个侧栏根节点，
-    // 下面 nav 的导航项、项目区块的错误态文案都吃同一个容器宽度。
+    // 下面 nav 的导航项、分组区块的错误态文案都吃同一个容器宽度。
     <aside className="@container flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
       <div className="flex items-center justify-between gap-2 px-1 pb-3">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -616,40 +616,40 @@ export function UnifiedSidebar({
         ) : null}
       </nav>
 
-      {/* 窄于阈值时整块隐藏，不让"项目加载失败"/"重试"这类错误态文案在极窄宽度下
+      {/* 窄于阈值时整块隐藏，不让"分组加载失败"/"重试"这类错误态文案在极窄宽度下
           硬挤裂开——跟上面导航项、下面 nav 是同一个 @container 阈值。 */}
       <section className="@max-[176px]:hidden mb-2 px-1">
         <div className="flex h-8 items-center justify-between px-2 text-[12px] font-semibold text-[hsl(var(--muted-foreground))]">
-          <span>项目</span>
+          <span>分组</span>
           <button
             type="button"
             className="rounded p-1 hover:bg-sidebar-item-hover"
-            title="新建项目"
-            onClick={() => setCreateProjectOpen(true)}
+            title="新建分组"
+            onClick={() => setCreateGroupOpen(true)}
           ><Plus size={14} /></button>
         </div>
-        {chatProjectsPending ? <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">加载项目中…</p> : chatProjectsError ? <div className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]"><p>项目加载失败</p><button type="button" onClick={() => void refetchChatProjects()} className="mt-1 rounded border border-[hsl(var(--border))] px-2 py-1">重试</button></div> : chatProjects.length ? <div className="max-h-64 space-y-0.5 overflow-y-auto">
-          {chatProjects.map((project) => <ProjectSidebarItem
-            key={project.id}
-            project={project}
-            expanded={expandedProjectIds.has(project.id)}
-            onToggle={() => setExpandedProjectIds((current) => {
+        {chatGroupsPending ? <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">加载分组中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]"><p>分组加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-[hsl(var(--border))] px-2 py-1">重试</button></div> : chatGroups.length ? <div className="max-h-64 space-y-0.5 overflow-y-auto">
+          {chatGroups.map((group) => <GroupSidebarItem
+            key={group.id}
+            group={group}
+            expanded={expandedGroupIds.has(group.id)}
+            onToggle={() => setExpandedGroupIds((current) => {
               const next = new Set(current)
-              if (next.has(project.id)) next.delete(project.id)
-              else next.add(project.id)
+              if (next.has(group.id)) next.delete(group.id)
+              else next.add(group.id)
               return next
             })}
-            onDropSession={(sessionId) => handleDropSession(sessionId, project.id)}
-            active={location === `/chat/projects/${project.id}`}
-            renderSession={renderProjectSession}
+            onDropSession={(sessionId) => handleDropSession(sessionId, group.id)}
+            active={location === `/chat/groups/${group.id}`}
+            renderSession={renderGroupSession}
           />)}
-        </div> : <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">暂无项目</p>}
+        </div> : <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">暂无分组</p>}
       </section>
 
-      <CreateChatProjectDialog
-        open={createProjectOpen}
-        onOpenChange={setCreateProjectOpen}
-        onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-projects"] })}
+      <CreateChatGroupDialog
+        open={createGroupOpen}
+        onOpenChange={setCreateGroupOpen}
+        onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })}
       />
 
       <section className="group/history flex min-h-0 flex-1 flex-col">
@@ -716,9 +716,9 @@ export function UnifiedSidebar({
                             onConfirmDelete={(deleteWorkspace) =>
                               handleConfirmDelete(session, deleteWorkspace)
                             }
-                            moveOptions={chatProjects}
-                            currentProjectId={session.chat_project_id}
-                            onMove={(projectId) => handleMoveSession(session, projectId)}
+                            moveOptions={chatGroups}
+                            currentGroupId={session.chat_group_id}
+                            onMove={(groupId) => handleMoveSession(session, groupId)}
                           />
                         ))}
                       </div>

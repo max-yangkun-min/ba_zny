@@ -7,7 +7,7 @@ import {
   uploadFiles,
   useSessionStore,
 } from "@/agent"
-import { invalidateChatProjectQueries } from "../../agent/stores/session-store"
+import { invalidateChatGroupQueries } from "../../agent/stores/session-store"
 import { useCallback, useRef } from "react"
 import { useLocation } from "wouter"
 import { GENERAL_CHAT_SOLUTION_ID } from "../session/session-list-utils"
@@ -19,7 +19,7 @@ interface InternalCreateSessionRequest {
   model: string | null
   enable_thinking?: boolean
   solution_id: string
-  chat_project_id?: string
+  chat_group_id?: string
 }
 
 interface CreateSessionResponse {
@@ -42,7 +42,7 @@ export interface CreateSessionParams {
   onUploadProgress?: (progress: number) => void
   /** 输入框里 @ 的知识库 id，随首条消息发给后端做预检索。 */
   kbIds?: number[]
-  chatProjectId?: string
+  chatGroupId?: string
 }
 
 /**
@@ -126,7 +126,7 @@ export function useCreateSession() {
       reasoningLevel,
       onUploadProgress,
       kbIds,
-      chatProjectId,
+      chatGroupId,
     }: CreateSessionParams) => {
       // Prepare the destination route while the session and attachments are being
       // created. Otherwise the first navigation loads a lazy route under the
@@ -188,10 +188,10 @@ export function useCreateSession() {
             model,
             enable_thinking: thinkingEnabled,
           solution_id: GENERAL_CHAT_SOLUTION_ID,
-          chat_project_id: chatProjectId,
+          chat_group_id: chatGroupId,
           })
           sessionId = result.session_id
-          invalidateChatProjectQueries(chatProjectId)
+          invalidateChatGroupQueries(chatGroupId)
           sessionPath = `/chat/${sessionId}`
           const now = new Date().toISOString()
           registerCreatedSession(
@@ -203,7 +203,7 @@ export function useCreateSession() {
               updated_at: now,
               is_persistent: true,
               solution_id: GENERAL_CHAT_SOLUTION_ID,
-              chat_project_id: chatProjectId,
+              chat_group_id: chatGroupId,
               enable_thinking: thinkingEnabled,
             },
             mode,

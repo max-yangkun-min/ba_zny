@@ -14,7 +14,7 @@ const COUNTED_PAGES: readonly string[] = [
   // 对话与新会话
   "/chat",
   "/chat/:sessionId",
-  "/chat/projects/:projectId",
+  "/chat/groups/:groupId",
   // 会话、记忆与历史
   "/sessions",
   "/memories",
@@ -107,7 +107,7 @@ export function isCountedPage(pathname: string): boolean {
 const SITE_VISITS_PAGES: readonly string[] = [
   "/chat",
   "/chat/:sessionId",
-  "/chat/projects/:projectId",
+  "/chat/groups/:groupId",
 ]
 
 export function showsSiteVisits(pathname: string): boolean {

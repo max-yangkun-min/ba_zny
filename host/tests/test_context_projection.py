@@ -1517,7 +1517,7 @@ async def test_legacy_workspace_snapshot_is_preserved_when_discovery_fails(
             result=Unavailable(error_code="agent-instructions-discovery-failed"),
         ),
         AssembledContext(
-            name="agent-instructions-chat-project",
+            name="agent-instructions-chat-group",
             order=525,
             result=Present(
                 ContextValue(
@@ -1525,7 +1525,7 @@ async def test_legacy_workspace_snapshot_is_preserved_when_discovery_fails(
                     source=ContextSource(
                         kind="agent-instructions",
                         form="instructions",
-                        key="chat-project",
+                        key="chat-group",
                     ),
                     display={},
                 )
@@ -1543,10 +1543,10 @@ async def test_legacy_workspace_snapshot_is_preserved_when_discovery_fails(
     assert [(item.name, item.action) for item in projection.projected] == [
         ("agent-instructions-workspace", "retained"),
         ("agent-instructions-workspace-files", "retained"),
-        ("agent-instructions-chat-project", "published"),
+        ("agent-instructions-chat-group", "published"),
     ]
     assert [entry["data"]["contribution_name"] for entry in projection.history_entries] == [
-        "agent-instructions-chat-project",
+        "agent-instructions-chat-group",
     ]
 
 

@@ -172,7 +172,7 @@ async def spawn_fork_agent(
     instruction_runtime_resolver: Callable[[str], Any] | None = None,
     sandbox_agents_md_resolver: Callable[[str], Any] | None = None,
     hook_runner_resolver: Callable[[str, str], Any] | None = None,
-    project_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
+    group_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
     knowledge_bases_resolver: Callable[[str], str | None] | None = None,
     plugin_mcp_capabilities_resolver: Callable[[str], str | None] | None = None,
     plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
@@ -359,8 +359,8 @@ async def spawn_fork_agent(
             session_id,
         )
 
-    async def _load_child_project_instruction(_ctx: Any) -> tuple[str, str] | None:
-        return await asyncio.to_thread(project_instruction_resolver, session_id)
+    async def _load_child_group_instruction(_ctx: Any) -> tuple[str, str] | None:
+        return await asyncio.to_thread(group_instruction_resolver, session_id)
 
     async def _load_child_knowledge_bases(_ctx: Any) -> str | None:
         # 子智能体与父级共用 session_id：@ 的知识库范围 / agent_hint 同样投影给子智能体，
@@ -384,9 +384,9 @@ async def spawn_fork_agent(
         sandbox_agents_md=(
             _load_child_agents_md if sandbox_agents_md_resolver is not None else None
         ),
-        project_instruction=(
-            _load_child_project_instruction
-            if project_instruction_resolver is not None
+        group_instruction=(
+            _load_child_group_instruction
+            if group_instruction_resolver is not None
             else None
         ),
         knowledge_bases=(

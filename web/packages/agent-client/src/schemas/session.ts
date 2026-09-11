@@ -100,6 +100,8 @@ export const SessionInfo = type({
   "workspace_path?": "string | null",
   "ba_version?": "string | null",
   "sandbox_version?": "string | null",
+  "chat_group_id?": "string | null",
+  /** 旧字段名，服务端仍同值下发；老接入方还在读。 */
   "chat_project_id?": "string | null",
   "match?": "unknown",
 })
@@ -133,6 +135,8 @@ export type SessionInfo = Omit<
   workspace_path?: string | null
   ba_version?: string | null
   sandbox_version?: string | null
+  chat_group_id?: string | null
+  /** @deprecated 旧字段名，语义同 chat_group_id；服务端仍同值下发。 */
   chat_project_id?: string | null
   /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
   match?: SessionSearchMatch | null

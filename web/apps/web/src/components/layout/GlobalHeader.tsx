@@ -18,7 +18,7 @@ import { SessionActionDialogs } from "./SessionActionDialogs"
 import { VersionBadge } from "./VersionBadge"
 import { BrandLogos } from "./BrandLogos"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
-import { SessionProjectBreadcrumb } from "./SessionProjectBreadcrumb"
+import { SessionGroupBreadcrumb } from "./SessionGroupBreadcrumb"
 
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -169,7 +169,7 @@ export function GlobalHeader() {
         </div>
 
         <div className="flex min-w-0 items-center gap-2 px-4">
-          <SessionProjectBreadcrumb />
+          <SessionGroupBreadcrumb />
           {activeSessionId && mode === "planning" && (
             <span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-3 font-mono text-[11px] text-[hsl(var(--swf-warning))]">
               <Lightbulb size={12} />

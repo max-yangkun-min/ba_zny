@@ -1,5 +1,5 @@
 import {
-  chatProjectsApi,
+  chatGroupsApi,
   sessionsApi,
   useSessionStore,
   type SessionInfo,
@@ -26,8 +26,8 @@ import { SiteVisitsBadge } from "../components/layout/SiteVisitsBadge";
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference";
 import type { QuickScenario } from "@/agent";
 
-export function ChatProjectPage() {
-  const { projectId = "" } = useParams<{ projectId: string }>();
+export function ChatGroupPage() {
+  const { groupId = "" } = useParams<{ groupId: string }>();
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const createSession = useCreateSession();
@@ -39,21 +39,21 @@ export function ChatProjectPage() {
     handleSidebarModeChange,
     handleSidebarExpandedSizeChange,
   } = useSidebarPreference();
-  const projectQuery = useQuery({
-    queryKey: ["chat-projects", projectId],
+  const groupQuery = useQuery({
+    queryKey: ["chat-groups", groupId],
     queryFn: () =>
-      chatProjectsApi
-        .listChatProjects()
-        .then((items) => items.find((item) => item.id === projectId) ?? null),
-    enabled: Boolean(projectId),
+      chatGroupsApi
+        .listChatGroups()
+        .then((items) => items.find((item) => item.id === groupId) ?? null),
+    enabled: Boolean(groupId),
   });
   const sessionsQuery = useInfiniteQuery({
-    queryKey: ["chat-projects", "sessions", projectId],
+    queryKey: ["chat-groups", "sessions", groupId],
     queryFn: ({ pageParam }) =>
       sessionsApi.listSessionsPaginated({
         limit: 50,
         offset: pageParam,
-        chat_project_id: projectId,
+        chat_group_id: groupId,
       }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, pages) => {
@@ -63,61 +63,61 @@ export function ChatProjectPage() {
       );
       return loaded < lastPage.total ? loaded : undefined;
     },
-    enabled: Boolean(projectId),
+    enabled: Boolean(groupId),
   });
   const [name, setName] = useState("");
-  const [projectNameSaving, setProjectNameSaving] = useState(false);
+  const [groupNameSaving, setGroupNameSaving] = useState(false);
   const [instructions, setInstructions] = useState("");
   const [instructionsSaving, setInstructionsSaving] = useState(false);
   const [instructionsDirty, setInstructionsDirty] = useState(false);
-  const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
+  const [draftGroupId, setDraftGroupId] = useState<string | null>(null);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [titleSavingId, setTitleSavingId] = useState<string | null>(null);
   useEffect(() => {
-    if (!projectQuery.data) return;
-    if (draftProjectId !== projectId) {
-      setName(projectQuery.data.name);
-      setInstructions(projectQuery.data.instructions ?? "");
+    if (!groupQuery.data) return;
+    if (draftGroupId !== groupId) {
+      setName(groupQuery.data.name);
+      setInstructions(groupQuery.data.instructions ?? "");
       setInstructionsDirty(false);
-      setDraftProjectId(projectId);
+      setDraftGroupId(groupId);
     } else if (!instructionsDirty) {
-      setName(projectQuery.data.name);
-      setInstructions(projectQuery.data.instructions ?? "");
+      setName(groupQuery.data.name);
+      setInstructions(groupQuery.data.instructions ?? "");
     }
-  }, [projectId, projectQuery.data, instructionsDirty, draftProjectId]);
+  }, [groupId, groupQuery.data, instructionsDirty, draftGroupId]);
   async function saveInstructions() {
-    const project = projectQuery.data;
-    const savingProjectId = projectId;
-    if (!project || instructionsSaving) return;
+    const group = groupQuery.data;
+    const savingGroupId = groupId;
+    if (!group || instructionsSaving) return;
     const next = instructions.trim();
-    if (next === (project.instructions ?? "").trim()) return;
+    if (next === (group.instructions ?? "").trim()) return;
     setInstructionsSaving(true);
     try {
-      const updated = await chatProjectsApi.updateChatProject(projectId, {
+      const updated = await chatGroupsApi.updateChatGroup(groupId, {
         instructions: next,
       });
-      queryClient.setQueryData(["chat-projects", projectId], updated);
+      queryClient.setQueryData(["chat-groups", groupId], updated);
       setInstructionsDirty(false);
-      await queryClient.invalidateQueries({ queryKey: ["chat-projects"] });
+      await queryClient.invalidateQueries({ queryKey: ["chat-groups"] });
     } catch (error) {
-      if (projectId === savingProjectId) setInstructions(project.instructions ?? "");
+      if (groupId === savingGroupId) setInstructions(group.instructions ?? "");
       toast.error(
-        `保存项目指令失败：${error instanceof Error ? error.message : "请稍后再试"}`,
+        `保存分组指令失败：${error instanceof Error ? error.message : "请稍后再试"}`,
       );
     } finally {
       setInstructionsSaving(false);
     }
   }
-  async function deleteProject() {
-    const project = projectQuery.data;
-    if (!project || !window.confirm(`确定永久删除项目“${project.name}”及其中的全部会话和工作文件夹吗？此操作不可恢复。`)) return;
+  async function deleteGroup() {
+    const group = groupQuery.data;
+    if (!group || !window.confirm(`确定永久删除分组“${group.name}”及其中的全部会话和工作文件夹吗？此操作不可恢复。`)) return;
     try {
-      await chatProjectsApi.deleteChatProject(projectId);
-      await queryClient.invalidateQueries({ queryKey: ["chat-projects"] });
+      await chatGroupsApi.deleteChatGroup(groupId);
+      await queryClient.invalidateQueries({ queryKey: ["chat-groups"] });
       navigate("/chat");
     } catch (error) {
-      toast.error(`删除项目失败：${error instanceof Error ? error.message : "请先停止运行中的对话后重试"}`);
+      toast.error(`删除分组失败：${error instanceof Error ? error.message : "请先停止运行中的对话后重试"}`);
     }
   }
   const send = (
@@ -143,30 +143,30 @@ export function ChatProjectPage() {
       reasoningLevel,
       onUploadProgress,
       kbIds: extras?.kbIds,
-      chatProjectId: projectId,
+      chatGroupId: groupId,
     });
-  async function saveProjectName() {
-    const project = projectQuery.data;
+  async function saveGroupName() {
+    const group = groupQuery.data;
     const next = name.trim();
-    if (!project || projectNameSaving) return;
-    if (!next || next === project.name) {
-      setName(project.name);
+    if (!group || groupNameSaving) return;
+    if (!next || next === group.name) {
+      setName(group.name);
       return;
     }
-    setProjectNameSaving(true);
+    setGroupNameSaving(true);
     try {
-      const updated = await chatProjectsApi.updateChatProject(projectId, {
+      const updated = await chatGroupsApi.updateChatGroup(groupId, {
         name: next,
       });
-      queryClient.setQueryData(["chat-projects", projectId], updated);
-      await queryClient.invalidateQueries({ queryKey: ["chat-projects"] });
+      queryClient.setQueryData(["chat-groups", groupId], updated);
+      await queryClient.invalidateQueries({ queryKey: ["chat-groups"] });
     } catch (error) {
-      setName(project.name);
+      setName(group.name);
       toast.error(
-        `保存项目名称失败：${error instanceof Error ? error.message : "请稍后再试"}`,
+        `保存分组名称失败：${error instanceof Error ? error.message : "请稍后再试"}`,
       );
     } finally {
-      setProjectNameSaving(false);
+      setGroupNameSaving(false);
     }
   }
   async function saveSessionTitle(session: SessionInfo) {
@@ -181,7 +181,7 @@ export function ChatProjectPage() {
       await sessionsApi.updateSession(session.id, { intent: next });
       useSessionStore.getState().updateSessionIntent(session.id, next);
       await queryClient.invalidateQueries({
-        queryKey: ["chat-projects", "sessions", projectId],
+        queryKey: ["chat-groups", "sessions", groupId],
       });
       setEditingSessionId(null);
     } catch (error) {
@@ -192,38 +192,38 @@ export function ChatProjectPage() {
       setTitleSavingId(null);
     }
   }
-  async function moveSession(session: SessionInfo, targetProjectId: string | null) {
-    await sessionsApi.updateSession(session.id, { chat_project_id: targetProjectId });
-    useSessionStore.getState().patchSession(session.id, { chat_project_id: targetProjectId });
-    await queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions", projectId] });
-    await queryClient.invalidateQueries({ queryKey: ["chat-projects"] });
+  async function moveSession(session: SessionInfo, targetGroupId: string | null) {
+    await sessionsApi.updateSession(session.id, { chat_group_id: targetGroupId });
+    useSessionStore.getState().patchSession(session.id, { chat_group_id: targetGroupId });
+    await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions", groupId] });
+    await queryClient.invalidateQueries({ queryKey: ["chat-groups"] });
     await queryClient.invalidateQueries({ queryKey: ["sessions"] });
   }
-  if (projectQuery.isPending)
+  if (groupQuery.isPending)
     return (
       <div className="flex h-screen items-center justify-center">
         <Loader2 className="animate-spin" />
       </div>
     );
-  if (projectQuery.isError)
+  if (groupQuery.isError)
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-3">
-        <p>项目加载失败，请检查网络</p>
-        <button type="button" onClick={() => void projectQuery.refetch()}>
+        <p>分组加载失败，请检查网络</p>
+        <button type="button" onClick={() => void groupQuery.refetch()}>
           重试
         </button>
       </div>
     );
-  if (!projectQuery.data)
+  if (!groupQuery.data)
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-3">
-        <p>项目不存在</p>
+        <p>分组不存在</p>
         <button type="button" onClick={() => navigate("/chat")}>
           返回对话
         </button>
       </div>
     );
-  const projectSessions =
+  const groupSessions =
     sessionsQuery.data?.pages.flatMap((page) => page.items) ?? [];
   return (
     <UnifiedShell
@@ -242,19 +242,19 @@ export function ChatProjectPage() {
               <div className="grid h-11 w-11 place-items-center rounded-xl bg-[hsl(var(--muted))]">
                 <Folder size={20} />
               </div>
-              <button type="button" aria-label="永久删除项目" title="永久删除项目" onClick={() => void deleteProject()} className="rounded-md p-2 text-destructive hover:bg-destructive/10"><Trash2 size={18} /></button>
+              <button type="button" aria-label="永久删除分组" title="永久删除分组" onClick={() => void deleteGroup()} className="rounded-md p-2 text-destructive hover:bg-destructive/10"><Trash2 size={18} /></button>
               <input
-                aria-label="项目名称"
+                aria-label="分组名称"
                 value={name}
-                disabled={projectNameSaving}
+                disabled={groupNameSaving}
                 onChange={(event) => setName(event.target.value)}
-                onBlur={() => void saveProjectName()}
+                onBlur={() => void saveGroupName()}
                 className="min-w-0 flex-1 bg-transparent text-2xl font-semibold outline-none"
               />
             </header>
             <section className="rounded-xl border p-4">
               <div className="mb-2 flex items-center justify-between">
-                <h2 className="font-semibold">项目指令</h2>
+                <h2 className="font-semibold">分组指令</h2>
                 <button
                   type="button"
                   onClick={() => void saveInstructions()}
@@ -266,14 +266,14 @@ export function ChatProjectPage() {
                 </button>
               </div>
               <textarea
-                aria-label="项目指令"
+                aria-label="分组指令"
                 value={instructions}
                 disabled={instructionsSaving}
                 onChange={(event) => {
                   setInstructions(event.target.value);
                   setInstructionsDirty(true);
                 }}
-                placeholder="告诉智能体在这个项目中需要遵循的规则"
+                placeholder="告诉智能体在这个分组中需要遵循的规则"
                 maxLength={2000}
                 className="min-h-32 w-full resize-y rounded-md border bg-transparent p-2 text-sm outline-none"
               />
@@ -298,9 +298,9 @@ export function ChatProjectPage() {
                     重试
                   </button>
                 </div>
-              ) : projectSessions.length ? (
+              ) : groupSessions.length ? (
                 <div className="space-y-1">
-                  {projectSessions.map((session) => (
+                  {groupSessions.map((session) => (
                     <HomeSessionItem
                       key={session.id}
                       session={session}
@@ -321,7 +321,7 @@ export function ChatProjectPage() {
                           .getState()
                           .pinSession(session.id, !session.is_pinned);
                         await queryClient.invalidateQueries({
-                          queryKey: ["chat-projects", "sessions", projectId],
+                          queryKey: ["chat-groups", "sessions", groupId],
                         });
                       }}
                       onConfirmDelete={async (deleteWorkspace) => {
@@ -329,13 +329,13 @@ export function ChatProjectPage() {
                           .getState()
                           .deleteSession(session.id, { deleteWorkspace });
                         await queryClient.invalidateQueries({
-                          queryKey: ["chat-projects", "sessions", projectId],
+                          queryKey: ["chat-groups", "sessions", groupId],
                         });
                         await queryClient.invalidateQueries({
-                          queryKey: ["chat-projects"],
+                          queryKey: ["chat-groups"],
                         });
                       }}
-                      currentProjectId={projectId}
+                      currentGroupId={groupId}
                       onMove={(target) => moveSession(session, target)}
                     />
                   ))}
@@ -357,7 +357,7 @@ export function ChatProjectPage() {
             </div>
           </section>
         </main>
-        {/* 顶部右侧：贴在面板顶部的留白里，不随内容滚动，也不挤占项目名 */}
+        {/* 顶部右侧：贴在面板顶部的留白里，不随内容滚动，也不挤占分组名 */}
         <SiteVisitsBadge className="absolute top-3 right-4" />
       </div>
     </UnifiedShell>

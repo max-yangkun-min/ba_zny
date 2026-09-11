@@ -229,8 +229,18 @@ class CreateSessionRequest(BaseModel):
     runtime_type: str | None = None  # "sandbox" | "daemon"，默认取用户偏好
     daemon_id: str | None = None  # runtime_type=daemon 时的实例 ID
     agent_runtime_id: str | None = None  # runtime_type=native 时的 daemon runtime ID
+    chat_group_id: str | None = None
+    # 旧字段名，语义同 chat_group_id；老版本 Web/SDK 还在用，保留接受。
     chat_project_id: str | None = None
     parent_session_id: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_legacy_chat_project_id(cls, data: Any) -> Any:
+        """把旧字段名归一到 chat_group_id，下游只认新名字。"""
+        if isinstance(data, dict) and "chat_project_id" in data and "chat_group_id" not in data:
+            return {**data, "chat_group_id": data["chat_project_id"]}
+        return data
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -342,7 +352,17 @@ class ShareFileRequest(BaseModel):
 
 class UpdateSessionRequest(BaseModel):
     intent: str | None = None
+    chat_group_id: str | None = None
+    # 旧字段名，语义同 chat_group_id；老版本 Web/SDK 还在用，保留接受。
     chat_project_id: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_legacy_chat_project_id(cls, data: Any) -> Any:
+        """把旧字段名归一到 chat_group_id，fields_set 与下游判定只看新名字。"""
+        if isinstance(data, dict) and "chat_project_id" in data and "chat_group_id" not in data:
+            return {**data, "chat_group_id": data["chat_project_id"]}
+        return data
 
 
 class UpdateSessionEnvRequest(BaseModel):
@@ -761,9 +781,13 @@ def list_sessions(
     q: str | None = Query(None),
     limit: int = Query(20, ge=1),
     offset: int = Query(0, ge=0),
-    chat_project_id: str | None = Query(None),
+    chat_group_id: str | None = Query(None),
+    chat_project_id: str | None = Query(None, deprecated=True),
     user_id: str = Depends(get_current_user_id),
 ):
+    # 旧查询参数名保留可用：老版本 Web/SDK 仍按 chat_project_id 过滤。
+    if chat_group_id is None:
+        chat_group_id = chat_project_id
     engine = get_engine()
     ensure_user_examples_imported(
         user_id=user_id,
@@ -772,8 +796,8 @@ def list_sessions(
         import_session_zip=import_session_zip,
     )
     normalized_q = (q or "").strip()
-    if normalized_q and chat_project_id is not None:
-        raise HTTPException(422, "q and chat_project_id cannot be combined")
+    if normalized_q and chat_group_id is not None:
+        raise HTTPException(422, "q and chat_group_id cannot be combined")
     hub_solution_id = (solution_registry_id or "").strip()
     if normalized_q and hub_solution_id:
         raise HTTPException(422, "q and solution_registry_id cannot be combined")
@@ -794,7 +818,7 @@ def list_sessions(
             user_id=user_id,
             template_id_prefix=template_id_prefix or None,
             solution_filter=source_filter,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
         page = engine.list_sessions(
             user_id=user_id,
@@ -802,7 +826,7 @@ def list_sessions(
             limit=limit,
             offset=offset,
             solution_filter=source_filter,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
         return {
             "items": [_session_to_dict(session, user_id) for session in page],
@@ -832,7 +856,7 @@ def list_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix or None,
         solution_filter=snapshot_filter,
-        chat_project_id=chat_project_id,
+        chat_group_id=chat_group_id,
     )
     sessions = engine.list_sessions(
         user_id=user_id,
@@ -840,7 +864,7 @@ def list_sessions(
         limit=limit,
         offset=offset,
         solution_filter=snapshot_filter,
-        chat_project_id=chat_project_id,
+        chat_group_id=chat_group_id,
     )
     return {
         "items": [_session_to_dict(session, user_id) for session in sessions],
@@ -1016,10 +1040,10 @@ async def create_session(
     body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
-    if body.chat_project_id is not None:
-        project_store = getattr(engine, "_chat_project_store", None)
-        if project_store is None or project_store.get(body.chat_project_id, user_id) is None:
-            raise HTTPException(404, "聊天项目不存在")
+    if body.chat_group_id is not None:
+        group_store = getattr(engine, "_chat_group_store", None)
+        if group_store is None or group_store.get(body.chat_group_id, user_id) is None:
+            raise HTTPException(404, "聊天分组不存在")
 
     async def _create_off_loop(*args: Any, **kwargs: Any) -> Any:
         """Finish a worker-thread create even if request cancellation arrives."""
@@ -1060,7 +1084,7 @@ async def create_session(
             else None,
             "disable_tools": body.disable_tools,
             "compaction_ratio": body.compaction_ratio,
-            "chat_project_id": body.chat_project_id,
+            "chat_group_id": body.chat_group_id,
         }
         if resolved_solution.session_input is not None:
             create_kwargs["solution_input"] = resolved_solution.session_input
@@ -1946,23 +1970,23 @@ def update_session(
     current = engine.get_session(session_id)
     if current is None:
         raise HTTPException(404, "Session not found")
-    if "chat_project_id" in body.model_fields_set:
-        if body.chat_project_id is not None and get_agent_board_store().get_by_session(session_id) is not None:
-            raise HTTPException(409, "工厂项目会话不能移动到聊天项目")
+    if "chat_group_id" in body.model_fields_set:
+        if body.chat_group_id is not None and get_agent_board_store().get_by_session(session_id) is not None:
+            raise HTTPException(409, "工厂项目会话不能移动到聊天分组")
         # Factory/solution sessions have their own project scope and cannot be
-        # mixed with ordinary chat projects.
-        if body.chat_project_id is not None and (current.solution_id not in (None, "", GENERAL_CHAT_SOLUTION_ID) or (
+        # mixed with ordinary chat groups.
+        if body.chat_group_id is not None and (current.solution_id not in (None, "", GENERAL_CHAT_SOLUTION_ID) or (
             current.template_id not in (None, "", "default")
         )):
-            raise HTTPException(409, "工厂会话不能移动到聊天项目")
-        if body.chat_project_id is not None:
-            project_store = getattr(engine, "_chat_project_store", None)
-            if project_store is None or project_store.get(body.chat_project_id, user_id) is None:
-                raise HTTPException(404, "聊天项目不存在")
+            raise HTTPException(409, "工厂会话不能移动到聊天分组")
+        if body.chat_group_id is not None:
+            group_store = getattr(engine, "_chat_group_store", None)
+            if group_store is None or group_store.get(body.chat_group_id, user_id) is None:
+                raise HTTPException(404, "聊天分组不存在")
     if body.intent is not None:
         engine.session_manager.update_intent(session_id, body.intent.strip())
-    if "chat_project_id" in body.model_fields_set:
-        updated = engine.session_manager.update_chat_project_id(session_id, body.chat_project_id)
+    if "chat_group_id" in body.model_fields_set:
+        updated = engine.session_manager.update_chat_group_id(session_id, body.chat_group_id)
         if updated is None:
             raise HTTPException(404, "Session not found")
     session = _get_session_or_404(engine, session_id)

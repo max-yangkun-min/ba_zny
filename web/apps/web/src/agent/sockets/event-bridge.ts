@@ -200,7 +200,7 @@ async function refreshSessionListsOnce(includeStore = true) {
       ?.invalidateQueries({ queryKey: ["sessions", "mobile-drawer"] })
       .catch(() => undefined),
     queryClient
-      ?.invalidateQueries({ queryKey: ["chat-projects"] })
+      ?.invalidateQueries({ queryKey: ["chat-groups"] })
       .catch(() => undefined),
   ])
 }
