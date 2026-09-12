@@ -201,15 +201,18 @@ func TestConcurrentFirstLandingsStayWithinTheRetryBudget(t *testing.T) {
 	var start, done sync.WaitGroup
 	start.Add(1)
 	done.Add(concurrency)
+	elapsed := make([]time.Duration, concurrency)
 	for i := range ids {
 		go func() {
 			defer done.Done()
 			start.Wait()
 			subject := fmt.Sprintf("cold-%02d", i)
+			began := time.Now()
 			user, err := s.Resolve(context.Background(), Identity{
 				Provider: "casdoor", Subject: subject, Username: subject,
 				DisplayName: textPtr(subject + " display"), SyncDisplayName: true,
 			})
+			elapsed[i] = time.Since(began)
 			ids[i], errs[i] = user.ID, err
 		}()
 	}
@@ -219,7 +222,12 @@ func TestConcurrentFirstLandingsStayWithinTheRetryBudget(t *testing.T) {
 	seen := map[string]bool{}
 	for i, err := range errs {
 		if err != nil {
-			t.Fatalf("landing %d failed: %v", i, err)
+			// ErrBusy has two causes and the store cannot tell them apart for
+			// the caller: the eight attempts ran out (roughly 130ms of backoff)
+			// or the 500ms budget expired. The elapsed time separates them, and
+			// a failure here is rare enough that the next one has to be
+			// diagnosable from the log alone.
+			t.Fatalf("landing %d failed after %s: %v", i, elapsed[i].Round(time.Millisecond), err)
 		}
 		if seen[ids[i]] {
 			t.Fatalf("landing %d reused id %q", i, ids[i])
@@ -229,5 +237,52 @@ func TestConcurrentFirstLandingsStayWithinTheRetryBudget(t *testing.T) {
 	var rows int
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&rows); err != nil || rows != concurrency {
 		t.Fatalf("users rows = %d err = %v, want %d", rows, err, concurrency)
+	}
+}
+
+// Landing has to stay index-backed as the deployment grows. The write
+// transaction looks up whether a candidate id is already taken, which scans
+// oauth_accounts by user_id; production indexes that column, and losing the
+// index turns every landing into a full scan while the single SQLite write lock
+// is held. Forty thousand rows make that difference obvious — without the index
+// this test spends its whole 500ms budget queueing behind other writers.
+func TestConcurrentFirstLandingsStayIndexBackedOnALargeTable(t *testing.T) {
+	s := sqliteStore(t)
+	if _, err := s.DB.Exec(`CREATE INDEX idx_oauth_accounts_user_id ON oauth_accounts(user_id)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`
+		WITH RECURSIVE padding(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM padding WHERE n < 40000)
+		INSERT INTO oauth_accounts(user_id,provider,provider_user_id,created_at)
+		SELECT 'pad-' || n, 'casdoor', 'pad-sub-' || n, '2026-01-01' FROM padding`); err != nil {
+		t.Fatal(err)
+	}
+
+	const concurrency = 20
+	errs := make([]error, concurrency)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	done.Add(concurrency)
+	elapsed := make([]time.Duration, concurrency)
+	for i := range errs {
+		go func() {
+			defer done.Done()
+			start.Wait()
+			subject := fmt.Sprintf("slow-%02d", i)
+			began := time.Now()
+			_, errs[i] = s.Resolve(context.Background(), Identity{
+				Provider: "casdoor", Subject: subject, Username: subject,
+				DisplayName: textPtr(subject + " display"), SyncDisplayName: true,
+			})
+			elapsed[i] = time.Since(began)
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("landing %d failed after %s: %v", i, elapsed[i].Round(time.Millisecond), err)
+		}
 	}
 }
