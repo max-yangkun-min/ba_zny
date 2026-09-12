@@ -334,6 +334,10 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   const followBottom = useRef(true)
   const lastUserTurnIdRef = useRef<string | null>(null)
   const pinnedAnchorIdRef = useRef<string | null>(null)
+  /** 漂移纠正是不是曾经真的需要挪动过——只有"曾经需要、现在不需要了"这个
+   *  转折点才该释放顶置，不能只看"这一帧算出来要不要挪"：详见下面纠正
+   *  effect 里的说明。 */
+  const pinDriftHeldRef = useRef(false)
   const latestTurn = turns.at(-1)
   useLayoutEffect(() => {
     if (!isBusy || !latestTurn || latestTurn.role !== "user") return
@@ -349,6 +353,7 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     if (lastUserTurnIdRef.current === stableId) return
     lastUserTurnIdRef.current = stableId
     followBottom.current = false
+    pinDriftHeldRef.current = false
     document
       .getElementById(`developer-entry-${latestTurn.turn_id}`)
       ?.scrollIntoView({ behavior: "smooth", block: "start" })
@@ -359,6 +364,18 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
   // 定位一次扛不住这些扰动。这里每次内容变化（含打字机节流的每一帧推进）
   // 都重新核对一次锚点当前是否还贴着顶部，不是就直接纠正回去（不用动画,
   // 避免连续纠正时反复播放动画），不依赖"只信第一次定位"这个脆弱假设。
+  //
+  // 但回复一旦长过一屏（比如一张大表格，生成耗时十几秒），锚点下方的内容
+  // 早早就填满/超出视口——这时候继续每帧都把 scrollTop 拽回锚点位置，
+  // 用户想手动往下滚看后面还在生成的内容会立刻被弹回去，观感就是"生成
+  // 过程中滑不下去、也不跟着生成节奏走"（跟 MessageList.tsx 那套 spacer
+  // 顶置机制曾经犯过的是同一个 bug：只有 spacerHeight 收到 0 才代表"回复
+  // 已经填满屏幕，顶置任务完成"，不是"这一帧算出来的漂移是不是 0"）。这里
+  // 用等价的量重新表达同一个判据：锚点纠正到位后,它下方还剩多少可滚动的
+  // 空间（scrollHeight - 纠正后的锚点 scrollTop）,如果已经够填满一屏
+  // （>= clientHeight）,说明不用再靠我们把锚点摁在原位——新长出来的内容
+  // 直接在下面继续长,当前视口看到的东西不会被打扰,用户想不想滚下去看
+  // 交给他自己。
   // biome-ignore lint/correctness/useExhaustiveDependencies: turns 只是用来在每次内容变化时重新触发这次核对，effect 内部并不直接读它。
   useLayoutEffect(() => {
     if (!isBusy || !pinnedAnchorIdRef.current) return
@@ -366,12 +383,25 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     const anchor = document.getElementById(`developer-entry-${pinnedAnchorIdRef.current}`)
     if (!container || !anchor) return
     const drift = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top
-    if (Math.abs(drift) > 4) container.scrollTop += drift
+    const anchoredScrollTop = container.scrollTop + drift
+    const spaceBelowAnchor = container.scrollHeight - anchoredScrollTop
+    if (spaceBelowAnchor < container.clientHeight) {
+      pinDriftHeldRef.current = true
+      if (Math.abs(drift) > 4) container.scrollTop += drift
+      return
+    }
+    if (!pinDriftHeldRef.current) return
+    // 转折点：曾经需要靠纠正把锚点摁住，现在回复已经长到填满一屏了——
+    // 真正释放，把 pinnedAnchorIdRef 清空，让这个 effect 后续调用直接
+    // 在最前面短路，不用等到 isBusy 变 false 才停手。
+    pinDriftHeldRef.current = false
+    pinnedAnchorIdRef.current = null
   }, [isBusy, turns])
   useEffect(() => {
     if (!isBusy) {
       followBottom.current = true
       pinnedAnchorIdRef.current = null
+      pinDriftHeldRef.current = false
     }
   }, [isBusy])
   useLayoutEffect(() => {

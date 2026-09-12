@@ -1055,6 +1055,89 @@ describe("MessageList 新发言滚动", () => {
     }
   })
 
+  it("回复长到超出一屏、空白收完后顶置真正释放——不再没完没了地把手动滚动纠正回去", () => {
+    // 回归用例：真实场景是一张很长的表格（生成耗时十几秒），内容早早超出
+    // 一屏，spacer 很快收到 0。旧实现只清了 heldStickToBottomRef，
+    // newTurnPinActiveRef 还是 true——scheduleNewTurnSpacerUpdate 在打字机
+    // 节流的每一帧都会重新调用 placeLatestUserAtTop，把 scrollTop 强制纠正
+    // 回锚点位置：用户想手动往下滚看后面还在生成的内容，会在下一帧就被弹
+    // 回去，观感就是"生成过程中滑不下去、也不跟着生成节奏走"。这里验证：
+    // spacer 收到 0 之后，即使内容还在继续增长、用户把 scrollTop 改到别处，
+    // 也不会再被强制纠正回去。
+    virtualState.indexes = []
+    let frameClock = 0
+    vi.spyOn(performance, "now").mockImplementation(() => frameClock)
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      window.setTimeout(() => {
+        frameClock += 16
+        callback(frameClock)
+      }, 16),
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 800)
+      if (this.dataset.entryId === "local-user-1") {
+        const scrollTop =
+          (document.querySelector("[data-test-scroll-container='true']") as HTMLElement | null)
+            ?.scrollTop ?? 0
+        return rect(1000 - scrollTop, 1100 - scrollTop)
+      }
+      return rect(2000, 2100)
+    })
+
+    const longReply = "回".repeat(400)
+    const view = renderMessageList([
+      ...completeTurns(3),
+      message("user", "local-user-1"),
+      message("assistant", "a1", { content: "第", status: "streaming" }),
+    ])
+    mountedRoots.push(view)
+    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    act(() => {
+      view.render([
+        ...completeTurns(3),
+        message("user", "local-user-1"),
+        message("assistant", "a1", { content: longReply, status: "streaming" }),
+      ])
+    })
+
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
+    // 跟前一个用例故意封顶在"远小于一屏"不同：这里让它涨过
+    // targetScrollTop(976) + clientHeight(800) = 1776，模拟"一张大表格，内容
+    // 早早超出一屏"。
+    let mockedScrollHeight = 1200
+    Object.defineProperty(scrollContainer, "scrollHeight", {
+      configurable: true,
+      get: () => mockedScrollHeight,
+    })
+
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
+    const spacer = view.container.querySelector(
+      "[data-test-scroll-content='true'] > [aria-hidden='true']",
+    ) as HTMLElement
+    expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
+
+    // 内容长成一张大表格，一下子超出一屏——spacer 应该收到 0。
+    mockedScrollHeight = 3000
+    act(() => vi.advanceTimersByTime(300))
+    expect(spacer.style.height).toBe("0px")
+
+    // 用户手动往下滚，看后面还在生成的内容。
+    scrollContainer.scrollTop = 50
+
+    // 内容继续增长（还在流式生成），但顶置应该已经真正释放——不能把用户
+    // 刚才的手动滚动纠正回去。
+    mockedScrollHeight = 4000
+    act(() => vi.advanceTimersByTime(300))
+    act(() => vi.advanceTimersByTime(300))
+
+    expect(scrollContainer.scrollTop).toBe(50)
+  })
+
   it("锚点上方内容的高度被重新测量修正时，重新纠正滚动位置而不是只收尾部 spacer", () => {
     // 模拟"上面已经有很多历史"场景下的一种真实情况：长历史压缩进虚拟前缀，
     // 用估算高度占位；顶置把锚点滚到视口顶部附近后，前缀边界附近的行第一次

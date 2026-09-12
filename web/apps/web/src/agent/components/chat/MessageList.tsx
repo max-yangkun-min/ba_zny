@@ -864,11 +864,24 @@ export function MessageList({
       if (stick?.state.isAtBottom) stick.stopScroll()
       heldStickToBottomRef.current = true
     } else if (heldStickToBottomRef.current) {
-      // 空白收完说明回复已经填满屏幕，顶置这轮的空白维护结束——但不再主动把
-      // 页面弹去底部：那一下跳动就是"顶到最上面又弹下来"的来源。就地交还
-      // 控制权，用户停在哪就停在哪，之后新增内容要不要跟着滚交给用户自己
-      // 滚动/或者 use-stick-to-bottom 原生的贴底判定决定。
+      // 空白从"有"收到"没有"——回复内容已经长到填满/超出一屏，顶置这轮的
+      // 任务完成，真正释放顶置（releaseNewTurnPin），不能只清
+      // heldStickToBottomRef：调用方 scheduleNewTurnSpacerUpdate 在打字机
+      // 节流的每一帧都会重新调用这个函数，只要 newTurnPinActiveRef 还是
+      // true 就会继续把 targetScrollTop 算出来并强制 scrollTo 回锚点位置——
+      // 回复一旦比一屏长（比如一张大表格），空白早早收完之后这个强制回位
+      // 每帧都在触发，用户想手动往下滚看后面的内容会被立刻纠正回去，观感
+      // 就是"生成过程中滑不下去、也不跟着生成节奏走"。真正释放之后
+      // newTurnPinActiveRef 变 false，scheduleNewTurnSpacerUpdate 下一次调用
+      // 会在最前面直接短路，不再打扰用户接下来的手动滚动——用户停在哪就
+      // 停在哪，之后新增内容要不要跟着滚交给用户自己滚动/或者
+      // use-stick-to-bottom 原生的贴底判定决定。
+      // 只在这个"曾经顶住、现在收完"的转折点触发一次，不能只看
+      // "spacerHeight 当前是不是 0"：刚建立顶置的第一帧，历史内容本来就
+      // 可能已经让整份文档够长（spacerHeight 天然就是 0），这时候还没有
+      // 真的把新发言滚上去过，不能提前放弃这一次的落位。
       heldStickToBottomRef.current = false
+      releaseNewTurnPin()
     }
     return { container, targetScrollTop }
   })
