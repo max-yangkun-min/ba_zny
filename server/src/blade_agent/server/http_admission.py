@@ -52,25 +52,31 @@ def worker_count() -> int:
 
 
 def scaled_limits(workers: int | None = None) -> dict[str, Limits]:
-    """把默认配额按 worker 数均分，保持部署级总容量不变。
+    """把池总量按 worker 数均分；每用户上限原样保留。
 
-    ``HTTPBudgets`` 的计数器在进程内。多 worker 下每个进程各有一份，
-    若不均分，实际容量会静默放大到 N 倍，限流形同失效。
+    ``HTTPBudgets`` 的计数器在进程内。``total`` 是部署级容量，多 worker 下
+    每个进程各有一份，不均分实际容量就会静默放大到 N 倍，限流形同失效。
 
-    每个池至少留 1，否则 worker 数超过该池容量时会把该池降到 0，
-    导致所有请求被拒而不是均分。
+    ``per_user`` 不能同样处理。nginx 按 ``blade_token`` 一致性 hash 分流，
+    同一个用户的请求永远落在同一个 worker 上——那个进程的计数器看到的就是
+    他的全部并发。再除以 N 等于把这个用户的限额凭空收紧 N 倍：4 worker 下
+    ordinary 从 20 掉到 5，而前端打开一个项目页就会并发发十几个请求，于是
+    正常使用被判成 "request capacity is busy"。
+
+    均分的前提是负载会摊到 N 个 worker，而 hash 分流恰恰保证了单个用户不会
+    被摊开。``total`` 满足这个前提，``per_user`` 不满足。
+
+    每个池至少留 1，否则 worker 数超过该池容量时会把该池降到 0，导致所有
+    请求被拒而不是均分。``per_user`` 超过所在池的 ``total`` 时自然被它封顶，
+    不需要额外裁剪。
     """
     count = workers if workers is not None else worker_count()
     if count <= 1:
         return dict(_DEFAULT_LIMITS)
-    scaled: dict[str, Limits] = {}
-    for name, limit in _DEFAULT_LIMITS.items():
-        per_user = limit.per_user
-        scaled[name] = Limits(
-            total=max(1, limit.total // count),
-            per_user=None if per_user is None else max(1, per_user // count),
-        )
-    return scaled
+    return {
+        name: Limits(total=max(1, limit.total // count), per_user=limit.per_user)
+        for name, limit in _DEFAULT_LIMITS.items()
+    }
 
 
 def overload_response() -> JSONResponse:

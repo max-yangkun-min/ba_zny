@@ -12,7 +12,13 @@ from fastapi.testclient import TestClient
 from blade_agent.server import daemon_forward
 from blade_agent.server.backend_marker import BackendMarker, backend_name, worker_id
 from blade_agent.server.daemon_registry import DaemonDisconnected, DaemonRegistry, DaemonVersionError
-from blade_agent.server.http_admission import HTTPBudgets, Limits, scaled_limits, worker_count
+from blade_agent.server.http_admission import (
+    _DEFAULT_LIMITS,
+    HTTPBudgets,
+    Limits,
+    scaled_limits,
+    worker_count,
+)
 
 
 def _client() -> TestClient:
@@ -42,25 +48,42 @@ def test_limits_are_unchanged_for_a_single_worker(monkeypatch: pytest.MonkeyPatc
     assert HTTPBudgets().limits["ordinary"] == Limits(64, 20)
 
 
-def test_limits_are_divided_across_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pool_totals_are_divided_across_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "4")
     assert worker_count() == 4
     limits = scaled_limits()
-    # 全局与每用户容量都按 worker 数均分，总和回到部署级默认值。
-    assert limits["ordinary"] == Limits(16, 5)
-    assert limits["control"] == Limits(2, 1)
-    assert limits["auth"] == Limits(5, None)
-    assert limits["transport"] == Limits(16, None)
+    # 池总量是部署级容量，每个进程各持一份，必须均分才不会放大 N 倍。
+    assert limits["ordinary"].total == 16
+    assert limits["control"].total == 2
+    assert limits["auth"].total == 5
+    assert limits["transport"].total == 16
 
 
-def test_limits_never_scale_to_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_per_user_limits_survive_the_split(monkeypatch: pytest.MonkeyPatch) -> None:
+    """每用户上限不随 worker 数缩小。
+
+    nginx 按 blade_token 一致性 hash 分流，同一用户永远落在同一个 worker
+    上，那个进程看到的就是他的全部并发。再除以 N 会把限额凭空收紧 N 倍——
+    线上实测 4 worker 下 ordinary 从 20 掉到 5，打开一个项目页就被判成
+    "request capacity is busy"。
+    """
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "4")
+    limits = scaled_limits()
+    assert limits["ordinary"].per_user == _DEFAULT_LIMITS["ordinary"].per_user == 20
+    assert limits["control"].per_user == _DEFAULT_LIMITS["control"].per_user == 2
+    assert limits["auth"].per_user is None
+    assert limits["transport"].per_user is None
+
+
+def test_pool_totals_never_scale_to_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     # worker 数超过 control 池的容量时，整除会得到 0，那样所有请求都会被拒，
     # 而不是被均分。每个池至少留 1。
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "32")
     limits = scaled_limits()
     assert limits["control"].total == 1
-    assert limits["control"].per_user == 1
     assert all(limit.total >= 1 for limit in limits.values())
+    # per_user 超过所在池的 total 时由 total 封顶，不需要额外裁剪。
+    assert limits["control"].per_user == 2
 
 
 @pytest.mark.parametrize("raw", ["", "  ", "abc", "0", "-2"])
@@ -260,3 +283,36 @@ async def test_online_probe_failure_reads_as_offline(monkeypatch: pytest.MonkeyP
     patch_async_client(monkeypatch, transport)
     registry = DaemonRegistry()
     assert await registry.is_online_async("d-1") is False
+
+
+@pytest.mark.asyncio
+async def test_one_user_is_not_throttled_to_a_quarter_of_the_deployment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hash-pinned user keeps the full per-user allowance on their worker.
+
+    Reproduces the production symptom: on 192.168.120.73 with four workers a
+    single browser opening one project page was answered with
+    "request capacity is busy; retry later", because per_user had been divided
+    down to 5 while the page fans out well past that. The pool total still
+    binds, which is the backstop that keeps one user from taking the process.
+    """
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "4")
+    pools = HTTPBudgets()
+    ceiling = pools.limits["ordinary"].total  # 16: the surviving backstop
+    assert pools.limits["ordinary"].per_user == 20
+
+    leases = []
+    for _ in range(ceiling):
+        lease = pools.begin("ordinary", route_family="agent-board")
+        assert lease is not None, "the pool total must not reject below its own limit"
+        assert lease.admit("u1"), "per_user must not reject a single user before then"
+        leases.append(lease)
+
+    # Beyond the pool total the request is refused -- by total, not per_user.
+    # Rejection arms a flush timer, so this half needs a running loop.
+    assert pools.begin("ordinary", route_family="agent-board") is None
+    pools.flush_rejections()
+    for lease in leases:
+        lease.close()
+    assert pools.begin("ordinary", route_family="agent-board") is not None
