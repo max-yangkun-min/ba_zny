@@ -18,6 +18,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/admission"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/users"
 	"github.com/blade-hq/blade-agent/ba/internal/license"
@@ -29,13 +30,20 @@ import (
 // connection for the write transaction.
 func authChainStore(t *testing.T) *users.Store {
 	t.Helper()
-	database, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "users.db"))
+	// Open it the way the server does. A fixture on the SQLite defaults runs
+	// with synchronous=FULL — an fsync per commit — which makes the landing
+	// transaction slower here than in production and turns a loaded CI runner
+	// into spurious "user database is busy" failures.
+	dsn, err := db.SQLiteDSN(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { database.Close() })
 	for _, statement := range []string{
-		`PRAGMA journal_mode=WAL`,
 		`CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL DEFAULT '',avatar_url TEXT,display_name TEXT,org_id TEXT,created_at TEXT NOT NULL)`,
 		`CREATE TABLE oauth_accounts(id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,provider TEXT NOT NULL,provider_user_id TEXT NOT NULL,union_id TEXT,provider_username TEXT,avatar_url TEXT,created_at TEXT NOT NULL,UNIQUE(provider,provider_user_id))`,
 		`CREATE TABLE user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT)`,

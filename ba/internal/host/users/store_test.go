@@ -12,18 +12,26 @@ import (
 	"testing"
 	"time"
 
+	badb "github.com/blade-hq/blade-agent/ba/internal/db"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func sqliteStore(t *testing.T) *Store {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "users.db"))
+	// Same connection settings the server uses; see db.SQLiteDSN. The write
+	// transaction sets busy_timeout=0 for itself either way, so the contention
+	// these tests exercise is unchanged — what changes is that a commit no
+	// longer costs an extra fsync that production does not pay.
+	dsn, err := badb.SQLiteDSN(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
 	for _, stmt := range []string{
-		`PRAGMA journal_mode=WAL`,
 		`CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL DEFAULT '',avatar_url TEXT,display_name TEXT,org_id TEXT,created_at TEXT NOT NULL)`,
 		`CREATE TABLE oauth_accounts(id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,provider TEXT NOT NULL,provider_user_id TEXT NOT NULL,union_id TEXT,provider_username TEXT,avatar_url TEXT,created_at TEXT NOT NULL,UNIQUE(provider,provider_user_id))`,
 		`CREATE TABLE user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT)`,

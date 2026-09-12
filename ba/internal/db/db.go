@@ -46,26 +46,42 @@ func ResolveURL(workspace, configured string) (driver, dsn string, err error) {
 	return "", "", fmt.Errorf("unsupported database URL scheme")
 }
 
+// SQLiteDSN returns the connection string this deployment uses for a SQLite
+// file, including the pragmas every physical connection needs.
+//
+// It is exported so tests open their fixtures the same way the server does.
+// A fixture that leaves the defaults runs with synchronous=FULL — an fsync per
+// commit — which is slower than production rather than equivalent to it, and a
+// test that is slower than production fails for reasons production does not
+// have. The pragmas mirror the Python side (host/db.py `_sqlite_pragmas_listener`).
+//
+// database/sql may replace even a single pooled connection, so these travel in
+// the driver's initialization params rather than being executed once.
+func SQLiteDSN(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve SQLite path: %w", err)
+	}
+	absolute = filepath.ToSlash(absolute)
+	if !strings.HasPrefix(absolute, "/") {
+		absolute = "/" + absolute
+	}
+	params := url.Values{"_pragma": {
+		"busy_timeout=5000", "journal_mode=WAL", "synchronous=NORMAL", "foreign_keys=ON",
+	}}
+	return (&url.URL{Scheme: "file", Path: absolute, RawQuery: params.Encode()}).String(), nil
+}
+
 func Open(ctx context.Context, opts Options) (*sql.DB, error) {
 	driver, dsn, err := ResolveURL(opts.Workspace, opts.DatabaseURL)
 	if err != nil {
 		return nil, err
 	}
 	if driver == "sqlite" {
-		// database/sql may replace even a single pooled connection. Configure
-		// every physical connection through the driver's initialization params.
-		path, pathErr := filepath.Abs(dsn)
-		if pathErr != nil {
-			return nil, fmt.Errorf("resolve SQLite path: %w", pathErr)
+		dsn, err = SQLiteDSN(dsn)
+		if err != nil {
+			return nil, err
 		}
-		path = filepath.ToSlash(path)
-		if !strings.HasPrefix(path, "/") {
-			path = "/" + path
-		}
-		params := url.Values{"_pragma": {
-			"busy_timeout=5000", "journal_mode=WAL", "synchronous=NORMAL", "foreign_keys=ON",
-		}}
-		dsn = (&url.URL{Scheme: "file", Path: path, RawQuery: params.Encode()}).String()
 	}
 	database, err := sql.Open(driver, dsn)
 	if err != nil {

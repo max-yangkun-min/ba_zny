@@ -320,8 +320,13 @@ func TestAcceptanceIdentityNeverWaitsForPython(t *testing.T) {
 	}
 
 	existing := oauth.issuePAT(t, "isolation-existing")
-	if code := gateway.do(acceptanceRequest(existing)).Code; code != http.StatusOK {
-		t.Fatalf("warm-up status = %d", code)
+	warmUpStarted := time.Now()
+	if warmUp := gateway.do(acceptanceRequest(existing)); warmUp.Code != http.StatusOK {
+		// The elapsed time is what tells a 503 apart: the database phase gives
+		// up at 500ms and the whole chain at 2s, so a failure at either bound
+		// points at a different cause. Without it a CI failure here is a guess.
+		t.Fatalf("warm-up status = %d after %s: %s",
+			warmUp.Code, time.Since(warmUpStarted).Round(time.Millisecond), warmUp.Body.String())
 	}
 	for name, token := range map[string]string{
 		// Same subject, same SDK cache entry: the warmest possible request.
