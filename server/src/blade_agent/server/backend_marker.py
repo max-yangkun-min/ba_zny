@@ -10,11 +10,31 @@ side without the two ever colliding.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 BACKEND_HEADER = b"x-blade-backend"
-BACKEND_NAME = b"python"
+
+
+def worker_id() -> str:
+    """当前进程的 worker 标识；单实例部署为空字符串。
+
+    entrypoint 在单容器内起多个 uvicorn 时注入 ``BLADE_AGENT_WORKER_ID``。
+    未注入时保持原来的 ``python``，所以单实例部署的行为一字不变。
+    """
+    return (os.environ.get("BLADE_AGENT_WORKER_ID") or "").strip()
+
+
+def backend_name() -> bytes:
+    """上报的后端名：``python`` 或 ``python-<worker id>``。
+
+    多 worker 下不带标识就只能知道“是 Python 答的”，无法判断请求落在哪个
+    worker；排查分流与单实例故障时这是最缺的一条信息。
+    """
+    worker = worker_id()
+    return b"python" if not worker else f"python-{worker}".encode()
+
 
 Scope = dict[str, Any]
 Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -39,7 +59,7 @@ class BackendMarker:
                 # marker of whoever produced it; overwriting it here would name
                 # the wrong backend.
                 if not any(name.lower() == BACKEND_HEADER for name, _ in headers):
-                    headers.append((BACKEND_HEADER, BACKEND_NAME))
+                    headers.append((BACKEND_HEADER, backend_name()))
                     message = {**message, "headers": headers}
             await send(message)
 

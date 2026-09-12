@@ -67,6 +67,32 @@ http {
         keepalive 32;
     }
 
+    # 单容器多 uvicorn 时，/api/ 与 /socket.io/ 按 blade_token 一致性 hash 到
+    # 固定的 worker。两者必须用同一个 hash key：同一用户的 HTTP 与长连接落在
+    # 不同 worker 会让会话状态分裂。
+    #
+    # 故意不配 max_fails：worker 退出时保持 hash ring 稳定，由 entrypoint
+    # 带退避拉起。摘除节点会触发大规模 rehash，把长连接打散、制造热点，
+    # 比短暂 5xx 的代价更大。
+    map $cookie_blade_token $blade_agent_worker_hash {
+        "" $remote_addr;
+        default $cookie_blade_token;
+    }
+
+    upstream blade_agent_http_workers {
+        hash $blade_agent_worker_hash consistent;
+${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
+        keepalive 32;
+    }
+
+    # daemon 连接固定在专属 worker 上：连接表是进程内的，分散到多个 worker
+    # 会让其他 worker 判定 daemon 离线。客户端（blade-cli）指数退避重连
+    # （1s→60s 封顶），所以这个 worker 重启后 daemon 会自动恢复。
+    upstream blade_agent_daemon_worker {
+        server 127.0.0.1:${BLADE_AGENT_DAEMON_WORKER_PORT};
+        keepalive 32;
+    }
+
     upstream blade_agent_go {
         server 127.0.0.1:18021;
         keepalive 32;
@@ -105,6 +131,12 @@ http {
         include /etc/nginx/blade-agent-go-routes.conf;
         # Go's auth bridge is private to the container network.
         location ^~ /api/internal/ { return 404; }
+        # 多 worker 之间的 daemon 转发端点只在容器内可达。
+        location ^~ /internal/ { return 404; }
+        location = /ws/daemon {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
         # /api/ must stay a plain prefix location: `ba routes --nginx` writes
         # one regex location per migrated route into the include above, and a
         # `^~` here outranks every regex, which silently sends each migrated
@@ -115,9 +147,12 @@ http {
         # while no other regex claims /api/*. The hidden-file rule below
         # excludes /api(?:/|$) for exactly that reason, and
         # tests/test_cluster_nginx_config.py pins both properties.
-        location /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location /api/ { proxy_pass ${BLADE_AGENT_API_UPSTREAM}; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
-        location ^~ /socket.io/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /socket.io/ {
+            proxy_pass ${BLADE_AGENT_SOCKET_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
         # The sandbox port proxy is served by Go. `^~` keeps this prefix ahead
         # of the go-routes regex locations included above, which must not claim
         # /proxy/*. The Go route table owns these paths but generates no

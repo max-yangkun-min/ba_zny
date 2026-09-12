@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 
 from starlette.websockets import WebSocket
 
+from . import daemon_forward
+
 logger = logging.getLogger(__name__)
 
 
@@ -156,6 +158,20 @@ class DaemonRegistry:
     def is_online(self, daemon_id: str) -> bool:
         return daemon_id in self._connections
 
+    async def is_online_async(self, daemon_id: str) -> bool:
+        """跨 worker 的在线判定。
+
+        ``is_online`` 只能看到本进程的连接表。多 worker 下 daemon 连接在
+        daemon worker 手里，其他 worker 直接调 ``is_online`` 会把在线误判成
+        离线；异步版本先查本地，再向 daemon worker 确认。调用方在异步
+        上下文里应优先用它。
+        """
+        if daemon_id in self._connections:
+            return True
+        if not daemon_forward.is_forwarding_enabled():
+            return False
+        return await daemon_forward.forward_online(daemon_id)
+
     def get_user_online_daemons(self, user_id: str) -> list[str]:
         return list(self._user_daemons.get(user_id, set()))
 
@@ -184,6 +200,10 @@ class DaemonRegistry:
     ) -> dict:
         conn = self.get(daemon_id)
         if conn is None:
+            # 多 worker 下连接可能在本进程之外：转给持有它的 daemon worker，
+            # 而不是直接报“未连接”。本地命中时下面的路径不变。
+            if daemon_forward.is_forwarding_enabled():
+                return await daemon_forward.forward_rpc(daemon_id, method, params, timeout)
             raise DaemonDisconnected(f"daemon {daemon_id} not connected")
         # 只有较新的 daemon 才实现这些方法。是否支持由 daemon 自己的应答决定
         # （下面的 unknown_method 分支），不看它自报的版本号：按版本号预判会把

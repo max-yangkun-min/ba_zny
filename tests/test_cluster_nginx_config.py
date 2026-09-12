@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 import re
@@ -243,7 +244,10 @@ def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:
     entrypoint = RUNTIME_ENTRYPOINT.read_text(encoding="utf-8")
     assert 'if (($# > 0)); then\n    exec "$@"' in entrypoint
     assert "trap 'handle_signal 143' TERM" in entrypoint
-    assert 'wait -n "$uvicorn_pid" "$go_pid" "$nginx_pid"' in entrypoint
+    # 单容器多 uvicorn 由 entrypoint 监督：只处理进程退出，带退避重启，
+    # 超过上限整体退出让容器重启策略接手。
+    assert "max_worker_restarts=" in entrypoint
+    assert "http_worker_pids[exited_index]=" in entrypoint
     assert "--host 127.0.0.1" in entrypoint
 
     healthcheck = RUNTIME_HEALTHCHECK.read_text(encoding="utf-8")
@@ -360,6 +364,12 @@ if [[ -n "${FAKE_UVICORN_EXIT_STATUS:-}" ]]; then
     exit "$FAKE_UVICORN_EXIT_STATUS"
 fi
 trap 'echo term >"$FAKE_STATE/uvicorn.term"; exit 0' TERM INT QUIT
+for ((i = 1; i <= $#; i++)); do
+    if [[ "${!i}" == "--port" ]]; then
+        j=$((i + 1))
+        echo "${!j}" >>"$FAKE_STATE/uvicorn.ports"
+    fi
+done
 echo ready >"$FAKE_STATE/uvicorn.ready"
 while :; do sleep 0.05; done
 """,
@@ -680,3 +690,58 @@ def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
     assert "location ^~ /api/auth/ {" not in config
     # 认证路径整体透传给 BA(proxy_pass 不带 URI,原样带上 /api/auth/...)
     assert "proxy_pass http://blade_agent_uvicorn;" in config
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("workers", ["1", "2", "4"])
+def test_daemon_worker_only_exists_for_multiple_workers(tmp_path: Path, workers: str) -> None:
+    # 单 worker 必须还是一个进程。daemon worker 一旦拆出去，DaemonRegistry 的
+    # 每一处进程内读取都会跨进程——终端订阅、在线判定、密钥吊销都在那条路径
+    # 上。所以"不设 BLADE_AGENT_PYTHON_WORKERS 的部署行为不变"这句话，靠的就
+    # 是这里不多起那个进程。
+    env, state_dir = _fake_runtime_env(tmp_path)
+    env["BLADE_AGENT_PYTHON_WORKERS"] = workers
+    count = int(workers)
+    base = int(env["BLADE_AGENT_INTERNAL_PORT"])
+    expected_ports = {str(base + 2 * i) for i in range(count)}
+    if count > 1:
+        expected_ports.add(str(base + 2 * count))
+
+    # 自己一个进程组：收尾时整组一起杀，不依赖 entrypoint 的信号转发——
+    # 本用例断言的是启动拓扑，不该被关闭语义的平台差异带偏。
+    process = subprocess.Popen([str(RUNTIME_ENTRYPOINT)], env=env, start_new_session=True)
+    try:
+        ports_file = state_dir / "uvicorn.ports"
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if ports_file.exists():
+                seen = {
+                    line.strip()
+                    for line in ports_file.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                }
+                if seen == expected_ports:
+                    break
+            time.sleep(0.05)
+        else:
+            seen = set()
+            if ports_file.exists():
+                seen = {
+                    line.strip()
+                    for line in ports_file.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                }
+            pytest.fail(f"workers={workers} started ports {sorted(seen)}, want {sorted(expected_ports)}")
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        process.wait(timeout=10)
+
+
+def test_runtime_nginx_routes_ws_daemon_through_a_substituted_upstream() -> None:
+    # 单 worker 时 /ws/daemon 必须能指回业务进程，所以这里不能写死
+    # blade_agent_daemon_worker——写死就等于强制拆进程。
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    location = template.split("location = /ws/daemon", 1)[1].split("\n        }", 1)[0]
+    assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location
+    assert "blade_agent_daemon_worker" not in location

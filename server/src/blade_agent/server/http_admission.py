@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
@@ -24,12 +25,52 @@ class Limits:
     per_user: int | None
 
 
+# 这些池的总量和每用户上限都是部署级容量：多 worker 时必须均分，
+# 否则每个进程各拿一整份，实际容量静默放大 N 倍。
 _DEFAULT_LIMITS = {
     "ordinary": Limits(64, 20),
     "control": Limits(8, 2),
     "auth": Limits(20, None),
     "transport": Limits(64, None),
 }
+
+
+def worker_count() -> int:
+    """读当前部署的 Python worker 数；未设置或非法时为 1。
+
+    单进程部署不设这个变量，行为与原来完全一致。
+    """
+    raw = (os.environ.get("BLADE_AGENT_PYTHON_WORKERS") or "").strip()
+    if not raw:
+        return 1
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("ignoring non-numeric BLADE_AGENT_PYTHON_WORKERS=%r", raw)
+        return 1
+    return value if value > 0 else 1
+
+
+def scaled_limits(workers: int | None = None) -> dict[str, Limits]:
+    """把默认配额按 worker 数均分，保持部署级总容量不变。
+
+    ``HTTPBudgets`` 的计数器在进程内。多 worker 下每个进程各有一份，
+    若不均分，实际容量会静默放大到 N 倍，限流形同失效。
+
+    每个池至少留 1，否则 worker 数超过该池容量时会把该池降到 0，
+    导致所有请求被拒而不是均分。
+    """
+    count = workers if workers is not None else worker_count()
+    if count <= 1:
+        return dict(_DEFAULT_LIMITS)
+    scaled: dict[str, Limits] = {}
+    for name, limit in _DEFAULT_LIMITS.items():
+        per_user = limit.per_user
+        scaled[name] = Limits(
+            total=max(1, limit.total // count),
+            per_user=None if per_user is None else max(1, per_user // count),
+        )
+    return scaled
 
 
 def overload_response() -> JSONResponse:
@@ -169,7 +210,8 @@ def request_route_family(scope: Scope) -> str:
 
 class HTTPBudgets:
     def __init__(self, limits: dict[str, Limits] | None = None) -> None:
-        self.limits = dict(limits or _DEFAULT_LIMITS)
+        # 默认按 worker 数均分，保持部署级总容量不变（见 scaled_limits）。
+        self.limits = dict(limits or scaled_limits())
         self.active: dict[str, int] = {}
         self.users: dict[tuple[str, str], int] = {}
         self._rejections: dict[str, int] = {}

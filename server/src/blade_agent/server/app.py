@@ -142,6 +142,7 @@ from .routes import (
 from .browser import BrowserChannelManager
 from .browser import routes as browser_routes
 from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
+from .daemon_registry import DaemonDisconnected, DaemonVersionError
 from .socketio_daemon import daemon_websocket_handler
 from .socketio_handlers import register_handlers
 from .session_route_proxy import SessionRouteProxy
@@ -1148,6 +1149,38 @@ def create_app(
             daemon_registry=get_daemon_registry(),
             daemon_store=get_daemon_store(),
         )
+
+    # 单容器多 uvicorn 时，其他 worker 通过这两个端点和 daemon worker 通信。
+    # daemon RPC 从业务逻辑内部发起，不是独立 URL，nginx 无法按路径分流，
+    # 所以转发必须在应用层做。两个端点都只在容器内可达：nginx 对
+    # /internal/ 直接 404（见 docker/runtime/nginx.conf.template）。
+    @app.post("/internal/daemon/rpc", include_in_schema=False)
+    async def internal_daemon_rpc(payload: dict) -> JSONResponse:
+        registry = get_daemon_registry()
+        daemon_id = str(payload.get("daemon_id") or "")
+        method = str(payload.get("method") or "")
+        if not daemon_id or not method:
+            return JSONResponse(status_code=400, content={"detail": "daemon_id and method are required"})
+        params = payload.get("params")
+        try:
+            timeout = float(payload.get("timeout", 120))
+        except (TypeError, ValueError):
+            return JSONResponse(status_code=400, content={"detail": "timeout must be a number"})
+        try:
+            result = await registry.send_request(daemon_id, method, params, timeout=timeout)
+        except DaemonVersionError as exc:
+            return JSONResponse(status_code=410, content={"detail": str(exc)})
+        except DaemonDisconnected as exc:
+            return JSONResponse(status_code=409, content={"detail": str(exc)})
+        except TimeoutError as exc:
+            return JSONResponse(status_code=504, content={"detail": str(exc)})
+        return JSONResponse({"result": result})
+
+    @app.get("/internal/daemon/online", include_in_schema=False)
+    async def internal_daemon_online(daemon_id: str) -> JSONResponse:
+        # 这里故意用同步的本地判定：本进程就是 daemon worker，转发已关闭，
+        # 不需要也不能再转一次（那会形成环路）。
+        return JSONResponse({"online": get_daemon_registry().is_online(daemon_id)})
 
     async def api_not_found(full_path: str) -> JSONResponse:
         del full_path
