@@ -83,7 +83,13 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 
 这些是踩过的坑。共同点是：**违反之后不会报错，只会安静地不工作。**
 
-- **不区分用户的共享路径，只能由一个 worker 准备**。单容器跑多个 uvicorn 时每个进程都会走完启动链路，凡是按 workspace 而非 user/session 分目录的资源（`.builtin-skills/`、`.sandbox-skill-sources/`、共享缓存与挂载），多进程同时"删了重建"会互相删掉对方正在写的内容——worker 因此崩在 `FileNotFoundError`、绑不上端口，entrypoint 判定启动失败后循环重启，**nginx 永远等不到所以整个容器不服务**，而日志里只有一条看似无关的文件错误。约定与实现见 `host/worker_roles.py`：**单点准备归 daemon worker，其余 worker 用 `prepare_once()` 等它发布的 ready 标记**，等待有超时兜底（超时宁可自己准备也不卡住）。相反，按 `user_id` / `session_id` 分目录的路径天然隔离，不需要协调；共享数据库用事务/幂等 UPDATE/原子认领，也不要在这里加锁。新增单点准备时先问"这个路径区分用户吗"，不区分就必须走 `prepare_once()`。
+- **不区分用户的共享路径，只能由一个 worker 准备**。单容器跑多个 uvicorn 时每个进程都会走完启动链路，凡是按 workspace 而非 user/session 分目录的资源（`.builtin-skills/`、`.sandbox-skill-sources/`、共享缓存与挂载），多进程同时"删了重建"会互相删掉对方正在写的内容——worker 因此崩在 `FileNotFoundError`、绑不上端口，entrypoint 判定启动失败后循环重启，**nginx 永远等不到所以整个容器不服务**，而日志里只有一条看似无关的文件错误。约定与实现见 `host/worker_roles.py`：**单点准备归 daemon worker，其余 worker 用 `prepare_once()` 等它发布的 ready 标记**，等待有超时兜底（超时宁可自己准备也不卡住）。相反，按 `user_id` / `session_id` 分目录的路径天然隔离，不需要协调。
+
+  **这条同样适用于不区分用户的共享表，"是数据库"不等于安全。** 启动期回填/迁移如果对同一批行并发写，PostgreSQL 会行级互锁直接死锁（实测 `agent_board_project` 的 `workspace_key` 回填，5 个 worker 21 次 `DeadlockDetected`、容器重启 4 次）。SQLite 掩盖了这一点——它的写是全局串行的，所以**这类缺陷只在 PG 上炸，SQLite 环境怎么测都测不出来**，而生产是 PG。判据不是"路径还是表"，是"这个资源区分用户吗"；不区分就走 `prepare_once()`。
+
+  写回填时还要让它真的只填缺口：值没变就不要 UPDATE。全量重写在单 worker 下只是浪费，多 worker 下就是死锁的来源。
+
+  **`threading.Lock` 在多 worker 下不再是单点保证。** 每个进程各持一把，跨进程等于没有。既有代码里用 `self._lock` 保护共享写的地方，多 worker 之后语义都变了，不能想当然沿用。
 - **内置 SKILL.md 必须控制在 Read 的 20000 字符阈值内**。`host/tool_host/_file_read_guidance.py` 的 `_LARGE_TEXT_THRESHOLD = 20_000` 按 **Unicode 字符数**计（一个汉字和一个字母都算 1），且比较的是**加了行号前缀之后**的输出（每行多 7 字符）。超标时智能体永远拿不到正文，只会收到"文件较大请用 rg 查询"。写内置技能文档时用中文更省字符。目前 `user-browser`（23236）仍然超标。
 - **`GET /api/version` 不能动，也不能挪到鉴权后面**。`connect-blade-agent-frontend` 技能要求智能体先读它的 `version`，再按这个号装 `@blade-hq/agent-client` 并在 `package.json` 里钉死（NPM 的 `latest` 常落后于 Server）。改字段名、下线接口或加上鉴权，智能体都不会报错，只会装错版本，等接入方跑起来才暴露。它在鉴权白名单里，保持公开可读。
 - **流式与历史必须产生相同结果**。WebSocket 流式输出与 REST 历史加载要产出相同的事件序列和渲染结果，唯一例外是流式时 LLM token 逐字到达、历史加载时合并为完整消息。新增任何前端事件路径，两个通道都要验证。这是本仓库返工最多的一类缺陷。

@@ -24,6 +24,7 @@ from ..db_models import AgentBoardTask as AgentBoardTaskRow
 from ..db_models import AppDevPortLeaseRow
 from ..db_models import Base
 from ..db_models import SessionRuntimeRow
+from ..worker_roles import prepare_once
 from ..sessions import is_daemon_backed
 from ._agent_config_store import AgentConfigStoreMixin
 from ._member_store import MemberStoreMixin
@@ -208,9 +209,58 @@ class AgentBoardStore(
             self._sessionmaker = db.get_sessionmaker(db_path)
             if db.is_sqlite(db_path):
                 ensure_sqlite_legacy_columns(db_path)
+        # These rewrite rows in tables shared by every user, so they are
+        # single-point work: with several workers each process ran them at the
+        # same time and PostgreSQL deadlocked them against each other, which
+        # killed the worker before it could bind its port.
+        #
+        # The key is the database rather than a path, but the rule from
+        # host/worker_roles.py is the same one.
+        prepare_once(
+            workspace_root=self._db_path.parent,
+            key="agent-board-backfills",
+            prepare=self._run_startup_backfills,
+            fingerprint_of=self._startup_backfill_fingerprint,
+        )
+
+    def _run_startup_backfills(self) -> None:
         self._backfill_project_runtime_bindings()
         self._backfill_project_workspace_keys()
         self._backfill_project_owner_members()
+
+    def _startup_backfill_fingerprint(self) -> str:
+        """What these backfills still owe the database, as a digest.
+
+        Derived from live rows, not from the marker. A marker left in the
+        workspace volume by an earlier container run therefore cannot make a
+        worker skip work that is still outstanding: the digest only matches
+        once the database actually says there is nothing left. When the
+        backfills are done every worker computes the same "0-0-0" and none of
+        them waits.
+        """
+        with self._sessionmaker() as s:
+            runtime = s.execute(
+                sa.select(sa.func.count())
+                .select_from(AgentBoardProjectRow)
+                .where(
+                    ~sa.exists().where(
+                        AgentBoardProjectRuntimeRow.project_id
+                        == AgentBoardProjectRow.id
+                    )
+                )
+            ).scalar_one()
+            members = s.execute(
+                sa.select(sa.func.count())
+                .select_from(AgentBoardProjectRow)
+                .where(
+                    ~sa.exists().where(
+                        AgentBoardProjectMemberRow.project_id
+                        == AgentBoardProjectRow.id
+                    )
+                )
+            ).scalar_one()
+            keys = len(self._outstanding_workspace_key_updates(s))
+        return f"{runtime}-{keys}-{members}"
 
     def _backfill_project_runtime_bindings(self) -> None:
         """Give existing projects one durable binding, then stop inferring at runtime."""
@@ -262,33 +312,52 @@ class AgentBoardStore(
                 )
             s.commit()
 
+    @staticmethod
+    def _outstanding_workspace_key_updates(s: Session) -> list[tuple[int, str]]:
+        """Projects whose stored ``workspace_key`` differs from the computed one.
+
+        The backfill and the "is there anything left to do" check share this
+        one definition on purpose: two copies of the predicate drift, and the
+        way that failure shows up is a worker skipping work the database still
+        needs, or waiting for work nobody is doing.
+
+        Recomputing every project unconditionally -- what this used to do --
+        meant every worker rewrote every row on every boot. With one worker
+        that was merely wasteful; with several it is how they deadlocked,
+        because each held rows the next one wanted.
+        """
+        rows = s.execute(
+            sa.select(
+                AgentBoardProjectRow.id,
+                AgentBoardProjectRow.workspace_path,
+                AgentBoardProjectRow.workspace_key,
+                AgentBoardProjectRuntimeRow.runtime_type,
+                AgentBoardProjectRuntimeRow.daemon_id,
+            )
+            .join(
+                AgentBoardProjectRuntimeRow,
+                AgentBoardProjectRuntimeRow.project_id == AgentBoardProjectRow.id,
+            )
+            .where(AgentBoardProjectRow.owner_session_id.is_(None))
+        ).all()
+        outstanding: list[tuple[int, str]] = []
+        for project_id, workspace_path, stored_key, runtime_type, daemon_id in rows:
+            desired = _project_workspace_key(
+                str(runtime_type),
+                str(daemon_id) if daemon_id else None,
+                str(workspace_path),
+            )
+            if stored_key != desired:
+                outstanding.append((project_id, desired))
+        return outstanding
+
     def _backfill_project_workspace_keys(self) -> None:
         with self._lock, self._sessionmaker() as s:
-            rows = s.execute(
-                sa.select(
-                    AgentBoardProjectRow.id,
-                    AgentBoardProjectRow.workspace_path,
-                    AgentBoardProjectRuntimeRow.runtime_type,
-                    AgentBoardProjectRuntimeRow.daemon_id,
-                )
-                .join(
-                    AgentBoardProjectRuntimeRow,
-                    AgentBoardProjectRuntimeRow.project_id
-                    == AgentBoardProjectRow.id,
-                )
-                .where(AgentBoardProjectRow.owner_session_id.is_(None))
-            ).all()
-            for project_id, workspace_path, runtime_type, daemon_id in rows:
+            for project_id, workspace_key in self._outstanding_workspace_key_updates(s):
                 s.execute(
                     sa.update(AgentBoardProjectRow)
                     .where(AgentBoardProjectRow.id == project_id)
-                    .values(
-                        workspace_key=_project_workspace_key(
-                            str(runtime_type),
-                            str(daemon_id) if daemon_id else None,
-                            str(workspace_path),
-                        )
-                    )
+                    .values(workspace_key=workspace_key)
                 )
             s.flush()
             s.execute(
