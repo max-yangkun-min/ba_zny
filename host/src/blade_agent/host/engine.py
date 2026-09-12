@@ -50,6 +50,7 @@ from ._engine_helpers import (
 from .network_env import NetworkEnvMonitor
 from .sandbox import SandboxResourceLimits
 from .sandbox.io_limits import SandboxIOLimits
+from .worker_roles import prepare_once, sources_fingerprint
 from ._engine_memory import EngineMemoryMixin
 from ._engine_model_config import EngineModelConfigMixin
 from ._engine_replay import EngineReplayMixin
@@ -231,18 +232,37 @@ class Engine(
             self._solution_registry.ids(),
         )
         mark_stage("solution_registry")
-        self._sandbox_skills_root = prepare_sandbox_skill_mount(
-            self._workspace,
-            self._skill_source_paths,
-            self._skill_registry,
-        )
-        self._sandbox_builtin_skills_root = prepare_builtin_skill_mount(
-            self._workspace,
-            (
-                meta.source_dir
-                for meta in self._builtin_skills
-                if meta.source_dir is not None
+        # Shared, user-independent mounts: exactly one worker prepares each and
+        # the rest reuse its result. See host/worker_roles.py for why. The
+        # assignment is what every worker needs, so it reads the return value
+        # rather than relying on `prepare` running here -- a non-owner never
+        # runs it, and a field left unset would fail far from this line.
+        # Both preparations are keyed on their sources. Without that key a
+        # marker left in the workspace volume by an earlier container run would
+        # satisfy every worker on the next start, so nobody would wait while
+        # the owner rebuilt from changed sources.
+        self._sandbox_skills_root = prepare_once(
+            workspace_root=self._workspace,
+            key="sandbox-skill-sources",
+            prepare=lambda: prepare_sandbox_skill_mount(
+                self._workspace,
+                self._skill_source_paths,
+                self._skill_registry,
             ),
+            fingerprint_of=lambda: sources_fingerprint(self._skill_source_paths),
+        )
+        builtin_skill_sources = tuple(
+            meta.source_dir
+            for meta in self._builtin_skills
+            if meta.source_dir is not None
+        )
+        self._sandbox_builtin_skills_root = prepare_once(
+            workspace_root=self._workspace,
+            key="builtin-skills",
+            prepare=lambda: prepare_builtin_skill_mount(
+                self._workspace, builtin_skill_sources
+            ),
+            fingerprint_of=lambda: sources_fingerprint(builtin_skill_sources),
         )
         mark_stage("prepare_sandbox_skill_mount")
         self._execution_runtime: ExecutionRuntime = (

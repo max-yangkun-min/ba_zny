@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import errno
 import logging
 import os
 import shutil
@@ -42,6 +43,8 @@ from .sessions.compaction.token_budget import estimate_tokens
 from .sessions.session_stats import fold_session_stats, load_session_stats_snapshot
 from .solutions import GENERAL_CHAT_SOLUTION_ID
 from .skills.registry import copy_skill_common
+
+from .worker_roles import unreadable_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -303,26 +306,49 @@ def prepare_sandbox_skill_mount(
         return skill_source_paths[0]
 
     mount_root = workspace_root / ".sandbox-skill-sources"
-    if mount_root.exists():
-        shutil.rmtree(mount_root)
-    mount_root.mkdir(parents=True, exist_ok=True)
-    copied_src: set[Path] = set()
-    for meta in registry.all_unique():
-        src_dir = getattr(meta, "source_dir", None)
-        if src_dir is None:
-            continue
-        src = Path(src_dir).resolve()
-        if src in copied_src:
-            continue
-        dest = mount_root / meta.dir_name
-        if dest.exists():
-            continue
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        copy_skill_common(src, mount_root, meta.dir_name)
-        # Always copy: Docker sandbox only mounts mount_root, so absolute
-        # symlinks to host paths become dangling inside the container.
-        shutil.copytree(src, dest)
-        copied_src.add(src)
+    # Built in a staging directory and swapped in whole. Several workers can run
+    # this at once, and the previous "rmtree the mount then refill it" made them
+    # delete each other's copies -- the same failure that took the builtin mount
+    # down. A staging tree published with os.replace is invisible to peers until
+    # it is complete.
+    staging = workspace_root / f".sandbox-skill-sources.staging-{os.getpid()}"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        copied_src: set[Path] = set()
+        for meta in registry.all_unique():
+            src_dir = getattr(meta, "source_dir", None)
+            if src_dir is None:
+                continue
+            src = Path(src_dir).resolve()
+            if src in copied_src:
+                continue
+            dest = staging / meta.dir_name
+            if dest.exists():
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            copy_skill_common(src, staging, meta.dir_name)
+            # Always copy: Docker sandbox only mounts the published root, so
+            # absolute symlinks to host paths become dangling in the container.
+            shutil.copytree(src, dest)
+            copied_src.add(src)
+
+        retired = workspace_root / f".sandbox-skill-sources.retired-{os.getpid()}"
+        shutil.rmtree(retired, ignore_errors=True)
+        try:
+            os.replace(mount_root, retired)
+        except FileNotFoundError:
+            # A peer published first and there was nothing to move aside.
+            pass
+        else:
+            shutil.rmtree(retired, ignore_errors=True)
+        try:
+            os.replace(staging, mount_root)
+        except (FileNotFoundError, OSError):
+            # A peer published between the two steps. Its tree is equivalent.
+            pass
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     return mount_root
 
 
@@ -337,28 +363,172 @@ def directory_content_fingerprint(root: Path) -> str:
         for path in sorted(root.rglob("*")):
             if path.is_dir() or "__pycache__" in path.parts:
                 continue
+            try:
+                body = path.read_bytes()
+            except OSError:
+                # A peer may be swapping this tree right now. Report the
+                # unreadable sentinel instead of raising: callers compare
+                # fingerprints for equality, and a sentinel that matches
+                # nothing makes them republish, which is the safe answer.
+                return unreadable_fingerprint()
             digest.update(path.relative_to(root).as_posix().encode("utf-8"))
             digest.update(b"\0")
-            digest.update(path.read_bytes())
+            digest.update(body)
             digest.update(b"\0")
     return digest.hexdigest()
+
+
+def _tree_matches_published(destination: Path, source: Path) -> bool:
+    """True when ``destination`` already holds ``source``'s exact content."""
+    if not destination.is_dir():
+        return False
+    published = directory_content_fingerprint(destination)
+    if published == unreadable_fingerprint():
+        # A peer is swapping the tree right now. Treat it as a miss and let the
+        # caller republish; the content it computes is the same.
+        return False
+    return published == directory_content_fingerprint(source)
+
+
+# ``os.replace`` onto a directory a peer just filled in. ENOTEMPTY/EEXIST is
+# the peer-won-the-race case; ENOENT means our staging tree is already gone.
+_PEER_PUBLISHED_ERRNOS = frozenset({errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT})
+
+
+def _publish_tree(
+    source: Path,
+    destination: Path,
+    staging_parent: Path,
+    name: str,
+) -> None:
+    """Publish ``source`` at ``destination`` so peers never see a partial tree.
+
+    Concurrent workers all run this for the same destination, so every step has
+    to tolerate a peer getting there first:
+
+    - The tree is built in a pid-suffixed staging directory, so two workers
+      never write the same files. ``staging_parent`` must sit outside the
+      published directory: a peer scanning that directory for stale entries
+      would otherwise delete this worker's staging tree mid-copy, which is the
+      very failure this function exists to prevent.
+    - ``os.replace`` onto an existing non-empty directory fails on POSIX, so the
+      current tree is moved aside first. If a peer already moved it, the move
+      fails with ``FileNotFoundError`` and that is fine -- the peer's tree is
+      equally valid.
+    - If the final swap loses the race because a peer just published, the
+      staging tree is dropped. Its content matches what is now in place.
+    """
+    staging_parent.mkdir(parents=True, exist_ok=True)
+    staging = staging_parent / f".{name}.staging-{os.getpid()}"
+    retired = staging_parent / f".{name}.retired-{os.getpid()}"
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        # Inside the try so a copy that fails part way still cleans up after
+        # itself rather than leaving a partial tree for the next reaper.
+        shutil.copytree(source, staging)
+        if _tree_matches_published(destination, source):
+            return
+        shutil.rmtree(retired, ignore_errors=True)
+        try:
+            os.replace(destination, retired)
+        except FileNotFoundError:
+            # A peer already moved the old tree out of the way.
+            pass
+        else:
+            shutil.rmtree(retired, ignore_errors=True)
+        try:
+            os.replace(staging, destination)
+        except OSError as error:
+            if error.errno not in _PEER_PUBLISHED_ERRNOS:
+                # Out of space, a cross-device parent, a permission problem:
+                # silence here means the skill simply never appears, with
+                # nothing in the log to say why.
+                raise
+            # A peer published between the check and the swap. Its copy is as
+            # good as ours.
+            logger.debug(
+                "builtin skill %r was published by a peer during the swap", name
+            )
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(retired, ignore_errors=True)
 
 
 def prepare_builtin_skill_mount(
     workspace_root: Path,
     source_dirs: Iterable[Path],
 ) -> Path:
-    """Materialize builtin Skills once under the host-visible workspace mount."""
+    """Materialize builtin Skills once under the host-visible workspace mount.
+
+    Several worker processes run this concurrently, so it must be safe to enter
+    from more than one at a time. Rebuilding in place (delete every child, then
+    copy) made them delete each other's work: one worker removed a skill tree
+    while another was still copying into it, and the copy died with
+    ``FileNotFoundError`` on a path that existed a moment earlier. That left the
+    worker unable to bind its port, which the entrypoint treats as a startup
+    failure and restarts the whole container.
+
+    Each skill is therefore published independently through ``_publish_tree``:
+    unchanged content is left alone, changed content is staged outside the
+    mount and swapped in. A concurrent worker sees either the old tree or the
+    new one, never a half-copied one.
+
+    Staging lives in a sibling directory rather than inside the mount. Keeping
+    it inside would put it in the path of the sweep below, and a worker that
+    reached the sweep first would delete a peer's staging tree while that peer
+    was still copying into it -- reintroducing the crash from the other side.
+    """
     mount_root = workspace_root / ".builtin-skills"
     mount_root.mkdir(parents=True, exist_ok=True)
-    for existing in mount_root.iterdir():
-        if existing.is_dir():
-            shutil.rmtree(existing)
-        else:
-            existing.unlink()
+    staging_root = workspace_root / ".builtin-skills.staging"
+    managed: set[str] = set()
+
     for source in source_dirs:
-        shutil.copytree(source, mount_root / source.name)
+        name = source.name
+        managed.add(name)
+        destination = mount_root / name
+        if _tree_matches_published(destination, source):
+            continue
+        _publish_tree(source, destination, staging_root, name)
+
+    # Drop skills this build no longer ships. Every remaining entry here is a
+    # published skill tree, so unlike the staging directory this sweep needs no
+    # liveness check.
+    for existing in mount_root.iterdir():
+        if existing.name in managed:
+            continue
+        if existing.is_dir():
+            shutil.rmtree(existing, ignore_errors=True)
+        else:
+            existing.unlink(missing_ok=True)
+    _reap_dead_staging(staging_root)
     return mount_root
+
+
+def _reap_dead_staging(staging_root: Path) -> None:
+    """Remove staging trees left by workers that died mid-publish.
+
+    Entries are named with the owning pid precisely so this sweep can tell a
+    peer that is still copying from one that will never finish. Age would not
+    work: a slow copy on a cold disk looks exactly like an abandoned one.
+    """
+    if not staging_root.is_dir():
+        return
+    for entry in staging_root.iterdir():
+        _, _, suffix = entry.name.rpartition("-")
+        if not suffix.isdigit():
+            continue
+        pid = int(suffix)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            # Alive but not ours to signal; leave it to its owner.
+            continue
 
 
 def short_session_id() -> str:
