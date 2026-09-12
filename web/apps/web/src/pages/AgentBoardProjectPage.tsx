@@ -175,7 +175,10 @@ interface AgentBoardGitStatus {
   project_repo: string
   branch: string
   remote_url: string
+  /** 服务端截断后的变更列表，总数看 total_count */
   changes: AgentBoardGitChange[]
+  total_count?: number
+  truncated?: boolean
 }
 
 const BIZ_ROLE_DISPLAY_NAME: Record<string, string> = {
@@ -441,7 +444,10 @@ export function AgentBoardProjectPage() {
   const headerGitQuery = useQuery({
     queryKey: ["agent-board", "git-status", projectId],
     queryFn: () => fetchGitStatus(projectId),
-    enabled: !!projectId,
+    // 只有明确访问 git tab 或项目首页（首页展示「待确认文件」卡片与 Git 仓库区块）
+    // 才拉这份数据；chat/board/code/publish 页都不发，避免为不展示的数据白跑这个
+    // 昂贵的接口。git tab 自身的查询由 GitHistoryPanel 挂载时负责。
+    enabled: !!projectId && (activeTab === "git" || isProjectHome),
     staleTime: 30_000,
   })
   const headerGit = headerGitQuery.data
@@ -648,22 +654,12 @@ function ChatPanel({
     enabled: !!projectId,
   })
 
-  // 后台智能体会话不属于项目里的人工对话。即使有人直接分享了旧的
-  // /p/:projectId/chat/:sessionId 地址，也应落到通用会话页，避免项目页把它
-  // 当成普通对话加载后又从侧栏隐藏，造成“链接打不开”的错觉。
-  // 专业设计任务例外：它是前台会话，但有自己的工作台整页，落到那里。
+  // 专业设计任务仍使用自己的工作台整页。
   useEffect(() => {
     if (!urlSessionId || !sessionsQuery.data || !projectId) return
     const requested = sessionsQuery.data.find((session) => session.session_id === urlSessionId)
-    if (!requested) return
-    const isBackgroundBoardSession =
-      requested.session_type === "agent_board_task" && requested.is_headless === true
-    if (!isEliteDesignSession(requested) && !isBackgroundBoardSession) return
-    const target = isEliteDesignSession(requested)
-      ? eliteDesignStudioPath(urlSessionId, projectId)
-      : `/chat/${encodeURIComponent(urlSessionId)}`
-    // 这是从项目地址误进入的后台会话：优先在新标签页打开，项目页仍保留在原窗口。
-    // 若浏览器拦截了非用户手势触发的新窗口，则在当前页打开作为可靠兜底。
+    if (!requested || !isEliteDesignSession(requested)) return
+    const target = eliteDesignStudioPath(urlSessionId, projectId)
     const opened = window.open(target, "_blank", "noopener,noreferrer")
     if (!opened) navigate(target, { replace: true })
   }, [navigate, projectId, sessionsQuery.data, urlSessionId])
@@ -1422,6 +1418,7 @@ function ProjectOverview({
     tasks,
     publishedApps,
     gitChanges: gitStatus?.changes ?? [],
+    gitChangeTotal: gitStatus?.total_count,
   })
   const myTodoCount =
     tasks.filter(
@@ -1668,7 +1665,8 @@ function ProjectOverview({
                   当前分支：<strong>{gitStatus.branch || "HEAD"}</strong>
                 </span>
                 <span className="rounded-[8px] border border-[hsl(var(--border))] px-3 py-1.5">
-                  待确认文件：<strong>{gitStatus.changes.length}</strong>
+                  待确认文件：
+                  <strong>{gitStatus.total_count ?? gitStatus.changes.length}</strong>
                 </span>
               </div>
             ) : null}
@@ -2844,6 +2842,7 @@ export function GitHistoryPanel({
         <GitGraphSection
           projectId={projectId}
           changes={gitStatus?.changes ?? []}
+          changeTotal={gitStatus?.total_count}
           onRefresh={refreshGit}
           onRestore={handleRestore}
           restoreDisabledReason={restoreDisabledReason}

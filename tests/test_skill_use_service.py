@@ -11,6 +11,7 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.skills import SkillMeta, SkillRegistry
 from blade_agent.host.skills.tools_ast import summarize_tools_source
 from blade_agent.host.skills.use_service import SkillArgumentError, SkillUseService
+from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
 from blade_agent.host.paths import register_daemon_session_path
 from tests._helpers import make_skill_disk_path
 
@@ -334,6 +335,106 @@ async def test_hub_use_registers_legacy_tools_runtime(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_hub_use_marks_plugin_mcp_unsupported_on_daemon_runtime(
+    tmp_path: Path,
+) -> None:
+    session_root = tmp_path / ".agents" / "skills"
+    _write_skill(session_root, Path("org") / "demo", "org/demo")
+    registry = SkillRegistry((), registry_url="https://skills.example")
+    daemon_runtime = type(
+        "Runtime",
+        (),
+        {"sandbox": type("Sandbox", (), {"provider": DaemonSandboxProvider.__new__(DaemonSandboxProvider)})()},
+    )()
+    sync_calls: list[str] = []
+
+    async def sync(session_id: str) -> None:
+        sync_calls.append(session_id)
+
+    payload = await _service(
+        tmp_path,
+        registry,
+        runtime_resolver=lambda _sid: daemon_runtime,
+        session_skill_sync=sync,
+    ).use_hub_skill("s1", "org/demo")
+
+    assert payload["mcp"] == {
+        "type": "unsupported",
+        "error": "plugin_mcp_unsupported_runtime",
+    }
+    assert sync_calls == []
+
+
+@pytest.mark.asyncio
+async def test_hub_use_marks_plugin_mcp_unsupported_when_runtime_unavailable(
+    tmp_path: Path,
+) -> None:
+    session_root = tmp_path / ".agents" / "skills"
+    _write_skill(session_root, Path("org") / "demo", "org/demo")
+    payload = await _service(
+        tmp_path,
+        SkillRegistry((), registry_url="https://skills.example"),
+        runtime_resolver=lambda _sid: None,
+    ).use_hub_skill("s1", "org/demo")
+
+    assert payload["mcp"]["error"] == "plugin_mcp_unsupported_runtime"
+
+
+@pytest.mark.asyncio
+async def test_hub_use_keeps_daemon_sync_for_document_skill(tmp_path: Path) -> None:
+    session_root = tmp_path / ".agents" / "skills" / "org" / "doc"
+    session_root.mkdir(parents=True)
+    (session_root / "SKILL.md").write_text(
+        "---\nname: org/doc\ndescription: document\n---\n",
+        encoding="utf-8",
+    )
+    sync_calls: list[str] = []
+
+    async def sync(session_id: str) -> None:
+        sync_calls.append(session_id)
+
+    daemon_runtime = type(
+        "Runtime",
+        (),
+        {"sandbox": type("Sandbox", (), {"provider": DaemonSandboxProvider.__new__(DaemonSandboxProvider)})()},
+    )()
+    payload = await _service(
+        tmp_path,
+        SkillRegistry((), registry_url="https://skills.example"),
+        runtime_resolver=lambda _sid: daemon_runtime,
+        session_skill_sync=sync,
+    ).use_hub_skill("s1", "org/doc")
+
+    assert payload["skill_id"] == "org/doc"
+    assert sync_calls == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_list_mcp_tools_keeps_document_skill_on_daemon_runtime(
+    tmp_path: Path,
+) -> None:
+    session_root = tmp_path / ".agents" / "skills" / "org" / "doc"
+    session_root.mkdir(parents=True)
+    (session_root / "SKILL.md").write_text(
+        "---\nname: org/doc\ndescription: document\n---\n",
+        encoding="utf-8",
+    )
+    daemon_runtime = type(
+        "Runtime",
+        (),
+        {"sandbox": type("Sandbox", (), {"provider": DaemonSandboxProvider.__new__(DaemonSandboxProvider)})()},
+    )()
+
+    result = await _service(
+        tmp_path,
+        SkillRegistry((), registry_url="https://skills.example"),
+        runtime_resolver=lambda _sid: daemon_runtime,
+    ).list_mcp_tools("s1", "org/doc")
+
+    assert result == {"skill_id": "org/doc", "tools": []}
+
+
+@pytest.mark.asyncio
 async def test_hub_use_returns_registered_daemon_skill_path(tmp_path: Path) -> None:
     session_id = "daemon-hub-session"
     register_daemon_session_path(session_id, "/home/user/.blade/workspaces/session")
@@ -508,6 +609,41 @@ async def test_update_skill_only_replaces_existing_session_skill(
     assert captured["current"].skill_id == "org/demo"
     assert captured["root"] == session_root
     assert captured["token"] == "session-token"
+
+
+@pytest.mark.asyncio
+async def test_update_plugin_mcp_does_not_sync_daemon_skill_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_root = tmp_path / ".agents" / "skills"
+    _write_skill(session_root, Path("org") / "demo", "org/demo")
+    registry = SkillRegistry((), registry_url="https://skills.example")
+
+    def update(current, root, *, registry_token=None):  # noqa: ANN001
+        del current, root, registry_token
+        return registry.get_session_skills(session_root)[0]
+
+    monkeypatch.setattr(registry, "update_session_skill", update)
+    daemon_runtime = type(
+        "Runtime",
+        (),
+        {"sandbox": type("Sandbox", (), {"provider": DaemonSandboxProvider.__new__(DaemonSandboxProvider)})()},
+    )()
+    sync_calls: list[str] = []
+
+    async def sync(session_id: str) -> None:
+        sync_calls.append(session_id)
+
+    payload = await _service(
+        tmp_path,
+        registry,
+        runtime_resolver=lambda _sid: daemon_runtime,
+        session_skill_sync=sync,
+    ).update_skill("s1", "org/demo")
+
+    assert payload["mcp"]["error"] == "plugin_mcp_unsupported_runtime"
+    assert sync_calls == []
 
 
 @pytest.mark.asyncio

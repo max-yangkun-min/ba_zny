@@ -157,7 +157,7 @@ def request_route_family(scope: Scope) -> str:
             "agent-board",
             "auth",
             "version",
-            "chat-projects",
+            "chat-groups",
             "projects",
             "daemon",
             "scheduled-tasks",

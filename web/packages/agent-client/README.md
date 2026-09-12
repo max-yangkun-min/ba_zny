@@ -174,6 +174,67 @@ await client.sessions.getSessionTurnsPage(id, { before: page.nextBefore! })
 会话插件可通过 `client.sessions.listSessionPlugins(id)` 查询，并用
 `client.sessions.setSessionPluginActivation(id, name, active)` 切换当前会话。列表项为 `SessionPlugin`；修改结果为 `SessionPluginActivation`，只返回选择和准备状态，安装事实需从列表获取。
 
+账号级目录是 `client.plugins.catalog()`（`PluginsResource` 是 `client.plugins`
+的类型）。它**不依赖任何会话**，返回 `PluginCatalogEntry[]`：`name`、`display_name`、
+`icon`、`installed`。没有会话也要展示插件名称与图标的界面（例如首页的输入框连接器）
+用它，而不是先建一个会话。
+
+`icon` 是不透明的缓存 token（当前是包内容摘要），**不是路径**：把它交给
+`client.plugins.fetchIcon(name)` 取字节再转 object URL，不要拿它拼 URL，也不要把
+`<img>` 指向接口路径（token 用户会拿到 401/403）。
+
+```ts
+const { plugins } = await client.plugins.catalog()
+// plugins: PluginCatalogEntry[]
+//   name          技术 ID：路径、授权、缓存与调用一律用它
+//   display_name  包声明的业务名；null 时界面回退到 name
+//   icon          包内图标的 opaque token；null 表示没有可用图标
+//   installed     当前用户是否安装了它
+
+const blob = await client.plugins.fetchIcon(plugins[0].name)
+const url = URL.createObjectURL(blob)
+```
+
+账号电脑目录是 `client.computers.listAccount()`，返回 `AccountComputerList`。它只回答
+账号事实（登记过哪些电脑、此刻在不在线，`AccountComputer`），**不含**"本次会话能不能
+用它"——那是会话接口 (`client.computers.list`) 的回答。两者混着说，用户就会把在线当成
+已授权。
+
+插件可以在包内 `cn.com.bladeai.agent/config.schema.json` 用标准 JSON Schema
+（Draft 2020-12）声明账号、token 或任意业务配置。声明了配置的插件用
+`client.sessions.getSessionPluginConfig(id, name)` 读取声明与当前值，用
+`client.sessions.updateSessionPluginConfig(id, name, { expected_revision, set, remove })`
+保存；两者都要等到插件包已准备（即已激活过）才有内容，没有声明的插件返回
+`state: "not_required"`。
+
+```ts
+const { config } = await client.sessions.getSessionPluginConfig(id, "crm")
+// config: SessionPluginConfigState
+//   state       "not_required" | "required" | "configured" | "error"
+//   schema      包内声明的 JSON Schema（Draft 2020-12）
+//   values      已存值，writeOnly 字段已被平台剔除
+//   write_only  当前有值的秘密字段 JSON Pointer
+//   revision    乐观并发用的版本号
+//   errors      SessionPluginConfigError[]，逐条 { path, message }，不含用户输入
+// 列表项 SessionPlugin.config 是 SessionPluginConfigSummary
+// （SessionPluginConfigStateName 之外多一个 "unchecked"：列表只报本地已知事实，
+// 不伪报已配置）
+
+await client.sessions.updateSessionPluginConfig(id, "crm", {
+  expected_revision: config.revision,
+  set: [{ path: "/login/password", value: password }], // SessionPluginConfigSet[]
+  remove: [],
+} satisfies SessionPluginConfigUpdate)
+```
+
+图标用 `client.sessions.fetchSessionPluginIcon(id, name)` 取 `Blob`（自带凭据），
+或 `client.sessions.sessionPluginIconUrl(id, name)` 取已鉴权 URL。
+
+`set`/`remove` 只表达显式改动：没出现的字段保持原值，因此表单不需要回传秘密；
+`null` 是一个合法值，不是删除。校验不通过或版本过期时请求被拒绝，磁盘上的旧
+配置保持不变。平台只写用户 Home 下的 `~/.plugin/<plugin_id>/config.json`，不会
+重启 MCP、清缓存或刷新 token。
+
 ### 会话回放（演示 / 彩排）
 
 拿一个已经聊完的会话当素材，重现当时的回复和工具调用，**完全不调用模型**。
@@ -362,6 +423,7 @@ chat.getState()
 //   connection,      连接状态："connected" | "connecting" | "reconnecting" | "disconnected"
 //   errorMessage,    最近一次运行错误
 //   replay,          回放状态：{ isReplay, speed, sourceSessionId } | null
+//   queue,           等待消息队列快照：{ session_id, revision, paused, pause_reason, items }
 //   viewerRole,      "owner" | "viewer" | null（只读身份改不动会话）
 //   nextBefore, loadingOlder,  历史分页游标与加载状态
 //   turns, askAnswers, agentLoops, activeCompaction   进阶字段
@@ -377,8 +439,8 @@ const unsubscribe = chat.subscribe(() => rerender(chat.getState()))
 ```ts
 const accepted = await chat.send("你好")         // 服务端接受后为 true；拒绝时为 false
 await chat.send("换个方案", { mode: "planning" }) // 指定模式/模型等选项
-chat.append("补充：预算不超过 5 万")              // 智能体运行中追加说明
-await chat.stop()                                // 停止当前回复
+await chat.queueMessage("补充：预算不超过 5 万")   // 运行中入队；返回服务端确认结果与冲突原因
+await chat.stop()                                // 停止当前回复（同时暂停队列，需 resumeQueue 继续）
 await chat.compact()                             // 手动压缩上下文
 if (chat.hasOlderHistory) await chat.loadOlderHistory()
 chat.dispose()                                   // 彻底释放（什么时候该调见下方说明）
@@ -387,6 +449,28 @@ chat.dispose()                                   // 彻底释放（什么时候�
 > **什么时候调 `dispose()`？** 组件卸载时**不要**调 —— 会话实例由 client 缓存着，用户切走再切回来能直接复用，历史消息不用重新加载。只有这两种情况才调：
 > 1. 用户明确关闭或删除了这个会话，之后不会再回来；
 > 2. 页面长期开着并且会不断创建一次性会话（比如批量任务面板），需要主动回收。
+
+### 等待消息队列
+
+队列由服务端持久化：运行中发送、暂停期间发送都进入队尾，按顺序逐条执行；关掉页面不影响已确认的入队，重新打开恢复真实状态。等待消息**不会**提前伪装成聊天记录——它只在队列区域展示，真正被接收后才进入消息流。
+
+```ts
+const result = await chat.queueMessage("顺便看下这个报错") // 入队（运行中排队 / 暂停期间照常入队）
+// result: { ok, conflict, snapshot, message }
+
+await chat.updateQueuedMessage(item.id, item.version, "改好的正文")
+await chat.reorderQueuedMessages(queue.revision, pendingIdsInNewOrder) // ordered_ids 必须是当前 pending 条目 id 的完整集合
+await chat.cancelQueuedMessage(item.id, item.version)
+await chat.deliverQueuedMessage(item.id, item.version) // 立即补充：交给当前运行在下一个接收点消费
+await chat.resumeQueue()   // 暂停后继续执行
+await chat.refreshQueue()  // 手动拉一份权威快照（首次连接与每次重连已自动拉取）
+```
+
+`chat.getState().queue` 是 `SessionQueueSnapshot`：`{ session_id, revision, paused, pause_reason, items }`。它只会被 revision 更新的快照替换——乱序到达的旧广播不会把新状态顶回去。`items` 只包含 `pending`（待执行）与 `delivering`（等待接收）。
+
+- **冲突处理**：`conflict` 表示乐观并发或状态校验失败，服务端快照已自动刷新到本地，此时保留用户草稿并说明原因即可；`ok=false` 且 `snapshot` 为 null（例如鉴权失败）时不要改动本地队列。`queueMessage` 结果未知（ack 超时）时会用同一个 `client_request_id` 重试一次，不会制造第二条。
+- **可操作性判定**：`canEditQueuedMessage` / `canCancelQueuedMessage` / `canDeliverQueuedMessage` 只对 `pending` 返回 true；文案用 `queuedMessageStatusLabel` 与 `queuePauseReasonLabel`。
+- **自己处理广播**：需要绕过状态机时用 `isSessionQueueSnapshot` + `shouldApplySnapshot` + `EMPTY_SESSION_QUEUE`；解析自定义 ack 用 `parseQueueAck`，返回统一的 `QueueOperationResult`（`QueueAck` 是 ack 的线格式）。
 
 ### 页面协作：让智能体和你的页面互动
 
@@ -596,6 +680,38 @@ transformSlashCommand(skillId, prompt, { local: false, installed: false })
 
 不传第三个参数时按本地已有处理，和不带这个参数的老用法结果一致。
 
+### MCP App 卡片
+
+MCP 工具可以通过 `_meta.ui` 在消息流里产出交互卡片（`tool_ui` block）。卡片的
+实例、守卫、可见性、身份和终态规则全部收敛在这一份共享判定里——内置 Web 与
+SDK 渲染的是同一批卡片，不要自己再写一份判断：
+
+```ts
+import {
+  collectInlineToolUiCards,
+  collectPreviewToolUiCards,
+  resolveToolUiCardContent,
+  buildToolUiCardKey,
+  isToolUiCard,
+} from "@blade-hq/agent-client"
+
+// 按可见性分类：inline 进消息流，preview 交给你的侧栏/面板（也随 toolPreview 事件推送）
+const inlineCards = collectInlineToolUiCards(messages)   // [{ key, toolCallId, card }]
+const previewCards = collectPreviewToolUiCards(messages) // [{ key, toolCall, card, blocks }]
+
+// 渲染前解析实际内容；archived 留档卡片只用留档 HTML，绝不回退 resourceUri
+// （历史恢复/刷新不会因此重放一次 MCP 资源读取）
+const resolved = resolveToolUiCardContent(card) // { type: "resource-html" | "resource-uri", content } | null
+
+// 实例去重键：uri 卡片按内容、html 卡片按 toolCallId，与 toolPreview 事件、内置侧栏一致
+const key = buildToolUiCardKey(toolCallId, resolved.type, resolved.content)
+```
+
+单个 block 判有效用 `isToolUiCard`（严格守卫：`target`/`height` 缺失、archived 无留档
+HTML 一律判无效）；`isInternalStatusToolUiCard` 识别内部「阶段进度」卡片（不对用户展示），
+`isAppDevToolUiCard` 识别应用开发会话的预览卡。相关类型：`ToolUiCard`、
+`ToolUiCardContentType`、`InlineToolUiCardEntry`、`PreviewToolUiCardEntry`。
+
 ## 常见问题
 
 | 现象 | 原因与解法 |
@@ -616,12 +732,22 @@ transformSlashCommand(skillId, prompt, { local: false, installed: false })
 - **SDK 身份**：`SDK_NAME`、`SDK_VERSION`
 - **声明式会话**：`SessionDefinition`、`SolutionDefinition`、`SkillDefinition`、`SessionConfig`、`TextFile`、`SessionSetupError`、`SessionSetupStage`
 - **模型目录**：`ModelsResource`、`ModelCatalog`、`ModelOption`
-- **聊天项目资源（REST）**：`ChatProjectsResource`、`ChatProject`（含 `delete` 永久删除）
+- **聊天分组资源（REST）**：`ChatGroupsResource`、`ChatGroup`（含 `delete` 永久删除）；`client.chatGroups`。旧名 `ChatProjectsResource`、`ChatProject`、`client.chatProjects` 与 `chat_project_id` 字段已随分组改名一并移除，接入方请改用 `chatGroups` 与 `chat_group_id`
+- **插件目录（REST，无会话）**：`PluginsResource`、`PluginCatalogEntry`（`client.plugins`）。首页这类还没有会话的界面用它读名称、业务名与图标 token
+- **账号电脑目录**：`AccountComputer`、`AccountComputerList`（`client.computers.listAccount()`，只读账号事实，不含会话授权）
+- **全站访问统计（REST）**：`SiteVisitsResource`、`SiteVisitsSummary`（`client.siteVisits.record()` 上报一次页面访问、`client.siteVisits.summary()` 只读快照）。这两个操作走独立匿名传输：不带 bearer、不触发 401 登录刷新，只依赖匿名访客 Cookie，供内置 Web 同源使用。
 - **会话资源（REST）**：`SessionsResource`、`CreateSessionRequest`、`ImportSessionOptions`、`AppCliDefinition`、`AppCliAttachment`、`AttachAppOptions`、`PaginatedSessionsResult`、`GlobalSearchResult`、`GlobalSearchResultItem`、`GlobalSearchConversationResult`、`GlobalSearchFileResult`、`SessionHistory`、`SessionContextStats`、`ResultFeedback`、`ResultFeedbackReason`、`ShareLinkResult`、`FileEntry`、`UploadFileEntry`、`UploadFilesOptions`、`SessionProfile`、`SessionDetail`、`SessionInfo`、`SessionStatus`、`SessionPortMapping`、`ModeId`、`TemplateId`、`PrimarySkillSnapshot`、`PrimarySkillParallelMode`
 - **会话回放**：`ReplayState`、`ReplaySpeed`、`ReplayPreview`、`ReplaySnapshot`、`toReplaySnapshot`、`DEFAULT_REPLAY_SPEED`
 - **会话状态机**：`SessionHub`、`SessionConnectOptions`、`SessionState`、`SendOptions`、`ConnectionStatus`、`AskUserAnswerData`、`AgentLoopInfo`、`ActiveCompactionState`、`createInitialSessionState`、`AgentSessionEventName`
+- **会话消息队列**：`SessionQueueSnapshot`、`QueuedMessage`、`QueuedMessageStatus`、`QueueAck`、`QueueOperationResult`、`EMPTY_SESSION_QUEUE`、`isSessionQueueSnapshot`、`shouldApplySnapshot`、`parseQueueAck`、`canEditQueuedMessage`、`canCancelQueuedMessage`、`canDeliverQueuedMessage`、`queuedMessageStatusLabel`、`queuePauseReasonLabel`
 - **页面协作**：`EmbeddedChat`、`EmbeddedChatOptions`、`CommandHandler`、`CommandEnvelope`、`InboundAction`、`InboundEnvelope`、`isCommandEnvelope`、`isInboundEnvelope`
 - **消息与投影协议**：`MessageContent`、`MessageContentPart`、`TextContentPart`、`ImageUrlContentPart`、`FileContentPart`、`ToolCallInfo`、`ToolBridgeContent`、`CompactionInfo`、`ContextProjectionData`、`ContextProjectionFields`、`ContextDisplayState`、`ContextGroupDisplayState`、`ContextAction`、`ContextSourceInfo`、`MemoryRefInfo`、`ArchivedFileInfo`、`ArchivedToolCallInfo`、`TurnProjection`、`ContentBlock`、`PatchEnvelope`、`MemoryRef`、`PostChatFollowup`、`FinalArtifact`、`contextProjectionData`、`getContextDisplayState`、`getContextGroupDisplayState`、`groupAdjacentContextRuns`、`latestPostChatFollowup`、`buildMessageContent`、`normalizeMessageContent`、`isHiddenInternalMessage`、`transformSlashCommand`、`SkillMentionAvailability`、`extractTextAttachments`、`ParsedTextAttachment`、`ParsedTextContext`
+- **MCP Apps 留档与卡片判定**：`McpAppData`、`isMcpAppData`、`McpAppContextState`、`McpAppContextUpdate`、`ToolUiCard`、`ToolUiCardContentType`、`InlineToolUiCardEntry`、`PreviewToolUiCardEntry`、`isToolUiCard`、`resolveToolUiCardContent`、`buildToolUiCardKey`、`isInternalStatusToolUiCard`、`isAppDevToolUiCard`、`collectInlineToolUiCards`、`collectPreviewToolUiCards`（`McpAppContextState` / `McpAppContextUpdate` 配合 `sessions.getMcpAppContext` / `sessions.updateMcpAppContext`：App 保存的状态在下一个新运行才进入模型上下文）
 - **Solution / 任务协议**：`Solution`、`SolutionAppField`、`SolutionAppState`、`SolutionAppUiConfig`、`SolutionRef`、`PublishedSolutionRef`、`ExistingSolutionRef`、`PreparedSolution`、`PreparedSolutionAsset`、`LayoutType`、`BizRole`、`TaskStatus`、`BackgroundTask`、`BackgroundTaskStopResult`
 - **Headless**：`HeadlessResource`、`RunOptions`、`RunResult`、`RunTrace`
 - **低层通道（apps/web 等高级集成）**：`createSocket`、`CreateSocketOptions`、`TypedSocket`、`AsrAudioPayload`、`AuthBusyReconnect`、`authBusyRetryDelayMs`、`ClientProjectionBuilder`、`RawEvent`、`acknowledgeTurnEvents`、`hasChatRunEvent`、`acceptedPostChatFollowupCompletesLatestRun`、`reconcileOptimisticUserTurns`、`reconcileHistoricalUserTurns`
+### MCP App 留档
+
+`McpAppArchive` 是 `client.sessions.getMcpApp(sessionId, sourceId)` 经鉴权返回的归档，包含保存的 HTML 与最新留档输入/结果。`callMcpApp` 在会话 sandbox 内调用该卡片的归档能力；`onMcpAppChanged` 订阅结果变化，返回取消订阅函数。
+
+最新调用失败或完成状态未知时，归档同时提供 `previousToolInput` / `previousToolResult`，用于先恢复最后成功的界面再展示错误。读取这些留档不会重新执行工具。

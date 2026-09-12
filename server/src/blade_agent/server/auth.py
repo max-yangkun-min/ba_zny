@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal, cast
+from typing import Any, Callable, Literal
 
 import sqlalchemy as sa
 from pydantic import BaseModel
@@ -36,7 +36,6 @@ from .db_models import (
     UserEnvBucket,
     UserProfile,
     UserPreference,
-    PendingChatMessage,
 )
 from .oauth.models import OAuthUserInfo
 
@@ -250,57 +249,6 @@ class UserDB:
         if seconds <= 0:
             raise ValueError("user transaction budget must be positive")
         self._provision_budget_seconds = seconds
-
-    def enqueue_chat_message(self, session_id: str, message: str) -> int:
-        """Persist one prompt queue entry and return its stable id."""
-        row = PendingChatMessage(
-            session_id=session_id,
-            message=message,
-            created_at=datetime.now(timezone.utc).isoformat(),
-        )
-        with self._session() as session:
-            session.add(row)
-            session.commit()
-            session.refresh(row)
-            return int(cast(int, row.id))
-
-    def drain_chat_messages(self, session_id: str) -> list[str]:
-        """Atomically claim and remove queued prompts in FIFO order."""
-        with self._session() as session:
-            rows = list(
-                session.query(PendingChatMessage)
-                .filter(PendingChatMessage.session_id == session_id)
-                .order_by(PendingChatMessage.id.asc())
-                .limit(1)
-                .all()
-            )
-            messages = [str(row.message) for row in rows]
-            for row in rows:
-                session.delete(row)
-            session.commit()
-            return messages
-
-    def list_chat_messages(self, session_id: str) -> list[dict[str, object]]:
-        with self._session() as session:
-            rows = (
-                session.query(PendingChatMessage)
-                .filter(PendingChatMessage.session_id == session_id)
-                .order_by(PendingChatMessage.id.asc())
-                .all()
-            )
-            return [{"id": int(cast(int, row.id)), "message": str(row.message)} for row in rows]
-
-    def cancel_chat_message(self, session_id: str, message_id: int) -> bool:
-        with self._session() as session:
-            row = session.query(PendingChatMessage).filter(
-                PendingChatMessage.id == message_id,
-                PendingChatMessage.session_id == session_id,
-            ).one_or_none()
-            if row is None:
-                return False
-            session.delete(row)
-            session.commit()
-            return True
 
     def _ensure_sqlite_legacy_columns(self) -> None:
         """给存量 SQLite 库补历史 ALTER 加的列。``create_all`` 不会给已存在的

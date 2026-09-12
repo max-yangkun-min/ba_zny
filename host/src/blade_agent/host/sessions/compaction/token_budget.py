@@ -22,6 +22,7 @@ _COUNT_INTERNAL_FIELDS = frozenset(
         "_blocks",
         "_display_content",
         "_duration_ms",
+        "_started_at",
         "_first_token_ms",
         "_stream_duration_ms",
         "_finish_reason",

@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -35,18 +36,27 @@ from .._engine_compaction import resolve_compaction_ratio
 from ..execution.workspace_lease import MovableWorkspaceLease, WorkspaceLeaseRegistry
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
 from ..memory import (
-    InjectionResult,
     MemoryInjectionCoordinator,
     MemoryService,
     MemoryStore,
 )
 from ..paths import with_home_alias
-from ..prompting.context_projector import ContextProjector
+from ..prompting.assembler import load_context_for_snapshot
+from ..prompting.context_projector import (
+    ContextProjector,
+    frozen_contexts_from_values,
+)
+from ..prompting.query import user_query
 from ..prompting.diagnostics import (
     assembly_trace_as_dict,
     context_projection_trace_as_dict,
 )
-from ..prompting.types import AssemblyTrace, AssembledPrompt
+from ..prompting.types import (
+    AssemblyTrace,
+    AssembledPrompt,
+    ContextLoadContext,
+    ContextServices,
+)
 from ..sessions import (
     ContextBuilder,
     ModeId,
@@ -77,6 +87,7 @@ from .chat_compaction import (
     run_manual_compaction,
 )
 from .chat_checkpoints import maybe_snapshot_skill_files
+from .run_timing import record_run_timing
 from .chat_history import (
     ImageAttachmentPolicy,
     _emit_and_persist_tool_bridge,
@@ -87,6 +98,8 @@ from .chat_history import (
     normalize_runtime_entry_in_place,
     with_persisted_tool_display_names,
 )
+
+
 from .chat_hooks import (
     CompressLlmRequestHook,
     ForcedCompactionContextRehydrator,
@@ -94,7 +107,6 @@ from .chat_hooks import (
 )
 from .chat_llm_config import build_llm_config
 from .chat_messages import (
-    inject_user_message,
     message_preview,
     message_text_for_memory,
 )
@@ -131,6 +143,34 @@ from .tool_registry_setup import (
     USER_HIDDEN_TODO_TOOL,
     build_mode_tool_registry as _build_mode_tool_registry,
 )
+
+
+def _is_plugin_projected_skill(
+    meta: Any,
+    session_skill_root: Path,
+    trusted_plugin_names: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """Whether a session Skill belongs to a plugin projection.
+
+    Production callers pass the server-owned plugin inventory.  The marker
+    fallback is retained only for isolated legacy callers that do not have a
+    session inventory (and is never used by the Engine wiring).
+    """
+    if getattr(meta, "source_kind", "host") != "host":
+        return False
+    try:
+        relative = Path(meta.md_path).resolve().relative_to(session_skill_root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if not relative.parts:
+        return False
+    namespace = session_skill_root / relative.parts[0]
+    if trusted_plugin_names is not None:
+        return relative.parts[0] in trusted_plugin_names
+    try:
+        return any(namespace.rglob(".plugin-owner"))
+    except OSError:
+        return False
 
 
 def _resolve_session_solution(
@@ -192,6 +232,15 @@ def _scan_workspace_tree(session_dir: Any) -> WorkspaceTreeScan:
         return WorkspaceTreeScan(None, True)
 
 
+# AskUser 作答续跑和父级等待子智能体后的续跑都属于同一次逻辑运行：它们必须复用
+# 启动时固定的 Context，而不是重新 load。后台唤醒与新的用户任务才是新运行。
+_CONTINUATION_START_REASONS = frozenset({"ask-user-resume", "parent-continuation"})
+
+
+def _reuses_frozen_run_context(load_context: ContextLoadContext) -> bool:
+    return load_context.start_reason in _CONTINUATION_START_REASONS
+
+
 class ChatOrchestrator:
     def __init__(
         self,
@@ -237,6 +286,8 @@ class ChatOrchestrator:
         workspace_runtime_rebinder: Callable[[str], bool] | None = None,
         session_skill_root_resolver: Callable[[str], Path] | None = None,
         session_skill_display_root_resolver: Callable[[str], str | Path] | None = None,
+        plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
+        pending_plugin_config_resolver: Callable[[str], set[str]] | None = None,
         user_profile_provider: UserProfileProvider | None = None,
         user_profile_subject_resolver: Callable[[str], str | None] | None = None,
         instruction_runtime_resolver: Callable[[str], Any] | None = None,
@@ -245,10 +296,12 @@ class ChatOrchestrator:
         pre_chat_hook: Callable[[str], None] | None = None,
         connected_computers_resolver: Callable[[str], str | None] | None = None,
         knowledge_bases_resolver: Callable[[str], str | None] | None = None,
+        plugin_mcp_capabilities_resolver: Callable[[str], str | None] | None = None,
+        mcp_app_context_resolver: Callable[[str], str | None] | None = None,
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         environment_context_commit: Callable[[str], None] | None = None,
         kb_citation_range_allocator: Callable[[str, int], int] | None = None,
-        project_instruction_resolver: Callable[[str], tuple[str, str] | None]
+        group_instruction_resolver: Callable[[str], tuple[str, str] | None]
         | None = None,
     ) -> None:
         self._llm = llm
@@ -258,10 +311,12 @@ class ChatOrchestrator:
         self._workspace_runtime_rebinder = workspace_runtime_rebinder
         self._session_skill_root_resolver = session_skill_root_resolver
         self._session_skill_display_root_resolver = session_skill_display_root_resolver
+        self._plugin_skill_names_resolver = plugin_skill_names_resolver
+        self._pending_plugin_config_resolver = pending_plugin_config_resolver
         self._user_profile_provider = user_profile_provider
         self._user_profile_subject_resolver = user_profile_subject_resolver
         self._instruction_runtime_resolver = instruction_runtime_resolver
-        self._project_instruction_resolver = project_instruction_resolver
+        self._group_instruction_resolver = group_instruction_resolver
         self._display_name_resolver = display_name_resolver
         # hook_runner_factory(session_id, cwd, llm_request_hooks) → 已安装 hook + 沙盒执行器
         self._hook_runner_factory = hook_runner_factory
@@ -269,6 +324,8 @@ class ChatOrchestrator:
         self._pre_chat_hook = pre_chat_hook
         self._connected_computers_resolver = connected_computers_resolver
         self._knowledge_bases_resolver = knowledge_bases_resolver
+        self._plugin_mcp_capabilities_resolver = plugin_mcp_capabilities_resolver
+        self._mcp_app_context_resolver = mcp_app_context_resolver
         self._environment_context_resolver = environment_context_resolver
         self._environment_context_commit = environment_context_commit
         self._environment_context_reset: Callable[[str], None] | None = None
@@ -333,6 +390,16 @@ class ChatOrchestrator:
     ) -> None:
         self._knowledge_bases_resolver = resolver
 
+    def set_plugin_mcp_capabilities_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
+        self._plugin_mcp_capabilities_resolver = resolver
+
+    def set_mcp_app_context_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
+        self._mcp_app_context_resolver = resolver
+
     def set_environment_context_resolver(
         self, resolver: Callable[[str], Sequence[str]] | None
     ) -> None:
@@ -359,24 +426,218 @@ class ChatOrchestrator:
             validate_host_path=True,
         )
 
+    def _build_context_services(
+        self,
+        *,
+        session_id: str,
+        user_workspace: Any,
+        user_id: str | None = None,
+        message: Any | None = None,
+        memory_enabled: bool = False,
+        biz_role_owner: str | None = None,
+        registry_token: str | None = None,
+        registry_allowed: bool = True,
+        memory_state: dict[str, Any] | None = None,
+        memory_commit_ref: list[Callable[[], None]] | None = None,
+        app_runtime_note: str | None = None,
+        kb_note: str | None = None,
+        runtime_notes_active: bool = False,
+    ) -> ContextServices:
+        """Expose the host's domain reads to Context loaders, once per run.
+
+        Loaders never reach into the orchestrator; they call exactly one
+        fetcher from this bag. Blocking reads are offloaded so the parallel
+        gather stays on the event loop.
+        """
+
+        async def load_profile(_ctx: ContextLoadContext) -> str:
+            return await asyncio.to_thread(
+                resolve_user_profile_prompt,
+                self._user_profile_provider,
+                self._user_profile_subject_resolver,
+                session_id,
+            )
+
+        async def load_env_keys(_ctx: ContextLoadContext) -> list[str]:
+            return await asyncio.to_thread(self._resolve_env_keys, session_id)
+
+        async def load_tree(_ctx: ContextLoadContext) -> WorkspaceTreeScan:
+            return await asyncio.to_thread(_scan_workspace_tree, user_workspace)
+
+        services = ContextServices(
+            user_profile=load_profile,
+            environment_keys=load_env_keys,
+            workspace_tree=load_tree,
+        )
+        connected = self._connected_computers_resolver
+        if connected is not None:
+
+            async def load_connected(_ctx: ContextLoadContext) -> str | None:
+                return await asyncio.to_thread(connected, session_id)
+
+            services = replace(services, connected_computers=load_connected)
+        knowledge = self._knowledge_bases_resolver
+        if knowledge is not None:
+
+            async def load_knowledge(_ctx: ContextLoadContext) -> str | None:
+                return await asyncio.to_thread(knowledge, session_id)
+
+            services = replace(services, knowledge_bases=load_knowledge)
+        plugin_mcp = self._plugin_mcp_capabilities_resolver
+        if plugin_mcp is not None:
+
+            async def load_plugin_mcp(_ctx: ContextLoadContext) -> str | None:
+                return await asyncio.to_thread(plugin_mcp, session_id)
+
+            services = replace(services, plugin_mcp_capabilities=load_plugin_mcp)
+        mcp_app_context = self._mcp_app_context_resolver
+        if mcp_app_context is not None:
+
+            async def load_mcp_app_context(
+                _ctx: ContextLoadContext,
+            ) -> str | None:
+                return await asyncio.to_thread(mcp_app_context, session_id)
+
+            services = replace(
+                services, mcp_app_context=load_mcp_app_context
+            )
+        agents_md = self._sandbox_agents_md_resolver
+        if agents_md is not None:
+
+            async def load_agents_md(_ctx: ContextLoadContext) -> str | None:
+                return await agents_md(session_id)
+
+            services = replace(services, sandbox_agents_md=load_agents_md)
+        group_instruction = self._group_instruction_resolver
+        if group_instruction is not None:
+
+            async def load_group_instruction(
+                _ctx: ContextLoadContext,
+            ) -> tuple[str, str] | None:
+                return await asyncio.to_thread(group_instruction, session_id)
+
+            services = replace(
+                services, group_instruction=load_group_instruction
+            )
+        if (
+            memory_enabled
+            and message is not None
+            and self._memory_store is not None
+        ):
+
+            async def load_memory(ctx: ContextLoadContext) -> Any:
+                coordinator = MemoryInjectionCoordinator(
+                    self._memory_store, self._memory_service
+                )
+                query = ctx.user_query or ""
+                result = await asyncio.to_thread(
+                    coordinator.inject_for_chat,
+                    user_id=user_id,
+                    query=query,
+                    biz_role_owner=biz_role_owner,
+                    update_hit_count=False,
+                )
+                if memory_state is not None:
+                    memory_state["injection_result"] = result
+                if memory_commit_ref is not None and result["injected"]:
+                    memory_commit_ref[:] = [
+                        lambda: coordinator.commit_hit_count(result)
+                    ]
+                return result
+
+            services = replace(services, memory_recall=load_memory)
+        if (
+            self._skill_registry is not None
+            and message is not None
+            and registry_allowed
+        ):
+
+            async def load_skill_recommendations(
+                ctx: ContextLoadContext,
+            ) -> list[Any]:
+                if ctx.user_query is None:
+                    return []
+                results = await asyncio.to_thread(
+                    self._skill_registry.auto_search,
+                    message,
+                    session_dir=user_workspace,
+                    registry_token=registry_token,
+                )
+                return [item for item in results if not item.local]
+
+            services = replace(
+                services, skill_recommendations=load_skill_recommendations
+            )
+        if runtime_notes_active:
+
+            async def load_app_runtime(_ctx: ContextLoadContext) -> str | None:
+                return app_runtime_note
+
+            services = replace(
+                services, application_runtime=load_app_runtime
+            )
+
+            async def load_kb_notes(_ctx: ContextLoadContext) -> str | None:
+                return kb_note
+
+            services = replace(
+                services, knowledge_base_notes=load_kb_notes
+            )
+        return services
+
+    def _resolve_env_keys(self, session_id: str) -> list[str]:
+        """仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）。"""
+        if self._environment_context_resolver is not None:
+            try:
+                return list(self._environment_context_resolver(session_id))
+            except Exception:
+                return ["__UNAVAILABLE__"]
+        if self._env_resolver is not None:
+            try:
+                keys = list(self._env_resolver(session_id, None).keys())
+                keys.insert(0, "__FULL_BASELINE__")
+                return keys
+            except Exception:
+                logger.warning(
+                    "env resolver failed while building prompt", exc_info=True
+                )
+        return []
+
     async def _complete_prompt_assembly(
         self,
         prompt: PromptBuildResult,
+        load_context: ContextLoadContext | None = None,
     ) -> AssembledPrompt:
         context = prompt.assemble_context
+        system = prompt.assembly
+        if context is None or system is None:
+            if system is not None:
+                return system
+            return AssembledPrompt(
+                system_prompt=prompt.system_prompt,
+                contexts=(),
+                trace=AssemblyTrace(system_sections=(), contexts=()),
+            )
+        if load_context is not None and _reuses_frozen_run_context(load_context):
+            frozen = frozen_contexts_from_values(load_context.prior)
+            return AssembledPrompt(
+                system_prompt=system.system_prompt,
+                contexts=frozen,
+                trace=AssemblyTrace(
+                    system_sections=system.trace.system_sections,
+                    contexts=(),
+                ),
+            )
+        assemble_contexts = getattr(self._prompt_builder, "assemble_contexts", None)
+        if callable(assemble_contexts):
+            return await assemble_contexts(
+                load_context or load_context_for_snapshot(context),
+                system=system,
+            )
         assemble = getattr(self._prompt_builder, "assemble", None)
-        if context is not None and callable(assemble):
-            assemble_contexts = getattr(self._prompt_builder, "assemble_contexts", None)
-            if prompt.assembly is not None and callable(assemble_contexts):
-                return await assemble_contexts(context, system=prompt.assembly)
+        if callable(assemble):
             return await assemble(context)
-        if prompt.assembly is not None:
-            return prompt.assembly
-        return AssembledPrompt(
-            system_prompt=prompt.system_prompt,
-            contexts=(),
-            trace=AssemblyTrace(system_sections=(), contexts=()),
-        )
+        return system
 
     def apply_model_config(
         self,
@@ -790,33 +1051,23 @@ class ChatOrchestrator:
             if self._compactor_factory is not None
             else None
         )
-        # Skill 记忆随本地读取或 Hub use 返回，不再扫描历史工具调用归因
-        current_skill: str | None = None
         memory_enabled = bool(getattr(session_info, "memory_enabled", True))
         registry_allowed = (
             solution.skill_tools_enabled if solution is not None else True
         )
-        agents_md_task = (
-            asyncio.create_task(self._sandbox_agents_md_resolver(session_info.id))
-            if self._sandbox_agents_md_resolver is not None
-            else None
-        )
-        sandbox_agents_md = await agents_md_task if agents_md_task is not None else None
         prompt_builtin_skills = (
             self._builtin_skills_resolver(session_info.id)
             if self._builtin_skills_resolver is not None
             else self._builtin_skills
         )
-        # _build_prompt 内部含 mem0 向量检索（embedding 推理 + Chroma 查询）、技能语义
-        # 搜索、Jinja2 渲染，均为同步 CPU/IO 操作，包一层线程池避免卡住事件循环。
+        # 记忆/技能推荐现在随 Context 在运行启动时并行加载；这里只保留
+        # 命中计数的一次性提交位，等 ChatStart 放行、首次 dispatch 前才提交。
+        memory_state: dict[str, Any] = {}
+        memory_commit_ref: list[Callable[[], None]] = []
+        # _build_prompt 内部含技能语义搜索、Jinja2 渲染，均为同步 CPU/IO 操作，
+        # 包一层线程池避免卡住事件循环。
         stage_started = time.monotonic()
-        # 扫描要 stat 每个条目，工作区在慢速 bind mount 或网络盘上时会卡住；
-        # 留在事件循环线程会连累同进程里其它会话，所以和 _build_prompt 一样丢线程池。
-        initial_tree_scan = await asyncio.to_thread(
-            _scan_workspace_tree,
-            user_workspace,
-        )
-        prompt, injection_result = await asyncio.to_thread(
+        prompt = await asyncio.to_thread(
             self._build_prompt,
             message=request.message,
             template=template,
@@ -827,16 +1078,11 @@ class ChatOrchestrator:
             session_user_id=session_info.user_id,
             session_dir=user_workspace,
             tools=available_tools,
-            current_skill=current_skill,
-            memory_enabled=memory_enabled,
-            registry_token=request.registry_token,
             registry_allowed=registry_allowed,
-            sandbox_agents_md=sandbox_agents_md,
             builtin_skills=prompt_builtin_skills,
             headless=request.headless,
             output_schema=request.output_schema,
             compaction_enabled=compaction_enabled,
-            workspace_tree_scan=initial_tree_scan,
         )
         prestart_timing["build_prompt_ms"] = (time.monotonic() - stage_started) * 1000.0
         prestart_timing["total_pre_chat_start_ms"] = sum(prestart_timing.values())
@@ -853,32 +1099,6 @@ class ChatOrchestrator:
         first_turn_id = str(uuid.uuid4())
 
         # Emit memory injection event per task-18 spec
-        if injection_result and injection_result["injected"]:
-            memory_refs = [
-                {
-                    "id": m["id"],
-                    "content_preview": m.get("content", "")[:80],
-                    "skill_name": m.get("skill_name"),
-                }
-                for m in injection_result["injected"]
-            ]
-            emit(
-                handler,
-                "memory:inject:done",
-                session_id=request.session_id,
-                chat_run_id=chat_run_id,
-                turn_id=first_turn_id,
-                memory_refs=memory_refs,
-            )
-        else:
-            memory_refs = []
-            emit(
-                handler,
-                "memory:inject:none",
-                session_id=request.session_id,
-                chat_run_id=chat_run_id,
-                turn_id=first_turn_id,
-            )
         # trace headers 始终注入：PayloadLoggingLLMClient（无论是否启用 tracing
         # provider）都靠 X-Trace-Session-Id 提取 session_id 来落盘 debug log。
         # 装饰器链内部会把 trace header 在 outbound 时 strip 掉，不会泄漏到 LLM provider。
@@ -933,17 +1153,11 @@ class ChatOrchestrator:
             )
             runtime_user_message = {
                 "role": "user",
-                "content": inject_user_message(
-                    runtime_message,
-                    prompt.user_message_injections,
-                ),
+                "content": runtime_message,
             }
             annotate_image_part_indices(runtime_user_message)
-            # 落库的就是发给模型的那一份，含本轮的 user_message_injections（记忆、
-            # 技能提醒）。剔除注入确实能省下历轮旧提醒的 token，但代价是下一轮从历史
-            # 重建出的这条消息和上一轮真正发出去的内容对不上，provider 的前缀缓存从
-            # 这里往后全部失效。命中缓存的价格只有未命中的十分之一，多留这点 token
-            # 更划算。图片下标按同一份内容算，注入的前缀会让下标整体后移。
+            # 用户 entry 就是用户原话：记忆、技能推荐、应用状态和知识库说明
+            # 现在都是 Context，不再改写这条消息。
             stored_runtime_message: dict[str, Any] = dict(runtime_user_message)
             display_content = (
                 request.display_message
@@ -1014,9 +1228,46 @@ class ChatOrchestrator:
                 current_branch_tip = compacted_tip
         prestart_timing["compaction_ms"] = (time.monotonic() - stage_started) * 1000.0
 
+        biz_role_owner = build_biz_role_owner(
+            solution_ref_manifest_id(solution.ref)
+            if solution is not None and solution.ref is not None
+            else (solution.id if solution is not None else None),
+            prompt_biz_role_id,
+        )
+        runtime_notes_active = (
+            request.start_reason not in _CONTINUATION_START_REASONS
+        )
+        load_context = ContextLoadContext(
+            snapshot=prompt.assemble_context,
+            session_id=request.session_id,
+            user_id=session_info.user_id,
+            loop_name="root",
+            start_reason=request.start_reason,
+            run_id=chat_run_id,
+            branch_tip=current_branch_tip,
+            user_message=request.message,
+            user_query=user_query(request.message),
+            services=self._build_context_services(
+                session_id=session_info.id,
+                user_workspace=user_workspace,
+                user_id=session_info.user_id,
+                message=request.message,
+                memory_enabled=memory_enabled,
+                biz_role_owner=biz_role_owner,
+                registry_token=request.registry_token,
+                registry_allowed=registry_allowed,
+                memory_state=memory_state,
+                memory_commit_ref=memory_commit_ref,
+                app_runtime_note=request.app_runtime_note,
+                kb_note=request.kb_note,
+                runtime_notes_active=runtime_notes_active,
+            ),
+            shared=prompt.assemble_context.shared,
+        )
         opened_step = await open_step(
             session_id=request.session_id,
-            assemble=lambda: self._complete_prompt_assembly(prompt),
+            load_context=load_context,
+            assemble=lambda context: self._complete_prompt_assembly(prompt, context),
             projector=self._context_projector,
             context_builder=context_builder,
             history_store=history_store,
@@ -1026,6 +1277,33 @@ class ChatOrchestrator:
         )
         if self._environment_context_commit is not None:
             self._environment_context_commit(request.session_id)
+        injection_result = memory_state.get("injection_result")
+        if injection_result and injection_result["injected"]:
+            memory_refs = [
+                {
+                    "id": m["id"],
+                    "content_preview": m.get("content", "")[:80],
+                    "skill_name": m.get("skill_name"),
+                }
+                for m in injection_result["injected"]
+            ]
+            emit(
+                handler,
+                "memory:inject:done",
+                session_id=request.session_id,
+                chat_run_id=chat_run_id,
+                turn_id=first_turn_id,
+                memory_refs=memory_refs,
+            )
+        else:
+            memory_refs = []
+            emit(
+                handler,
+                "memory:inject:none",
+                session_id=request.session_id,
+                chat_run_id=chat_run_id,
+                turn_id=first_turn_id,
+            )
         prompt_assembly = opened_step.assembly
         current_branch_tip = opened_step.branch_tip
         current_branch_tip_ref[0] = current_branch_tip
@@ -1131,7 +1409,6 @@ class ChatOrchestrator:
             return entry_id
 
         on_no_tool_call = make_no_tool_call_retry() if request.headless else None
-        loop_tree_scan = initial_tree_scan
         latest_request_assembly_trace = assembly_trace_as_dict(prompt_assembly.trace)
         latest_request_projection_trace = context_projection_trace_as_dict(
             opened_step.projection
@@ -1162,11 +1439,10 @@ class ChatOrchestrator:
 
         async def _build_current_system_assembly() -> AssembledPrompt:
             refreshed_workspace = self._workspace_context(request.session_id).host_path
-            refreshed_prompt, _ = await asyncio.to_thread(
+            refreshed_prompt = await asyncio.to_thread(
                 self._build_prompt,
-                # The original message injections were already constructed and
-                # persisted for this turn. Refreshing the system prompt must not
-                # repeat memory/skill search on every tool round.
+                # 动态来源已迁入 Context，system sections 只含固定规则；刷新
+                # system prompt 不会重新读取偏好、记忆或环境。
                 message=None,
                 template=template,
                 solution=solution,
@@ -1176,18 +1452,11 @@ class ChatOrchestrator:
                 session_user_id=session_info.user_id,
                 session_dir=refreshed_workspace,
                 tools=available_tools,
-                current_skill=current_skill,
-                # 记忆走 user message 的 system-reminder，不进 system prompt，
-                # 刷新时再检索一次只会白跑一遍召回并把 hit_count 记重。
-                memory_enabled=False,
-                registry_token=request.registry_token,
                 registry_allowed=registry_allowed,
-                sandbox_agents_md=sandbox_agents_md,
                 builtin_skills=prompt_builtin_skills,
                 headless=request.headless,
                 output_schema=request.output_schema,
                 compaction_enabled=compaction_enabled,
-                workspace_tree_scan=loop_tree_scan,
             )
             if refreshed_prompt.assembly is not None:
                 return refreshed_prompt.assembly
@@ -1244,7 +1513,8 @@ class ChatOrchestrator:
                 on_projection=_record_request_projection,
             )
             hook_runner = (
-                self._hook_runner_factory(
+                await asyncio.to_thread(
+                    self._hook_runner_factory,
                     request.session_id,
                     # callable:同一轮里工作区可能被 cd/切项目改掉,hook 执行时现取
                     lambda: self._workspace_context(request.session_id).tool_cwd,
@@ -1317,6 +1587,12 @@ class ChatOrchestrator:
                         handler,
                     ),
                 )
+            # ChatStart 已放行，本次准备的 Context 即将进入首次 LLM dispatch：
+            # 此时才提交记忆命中计数（Steer/AskUser/工具轮次/重试都不再增加）。
+            if memory_commit_ref:
+                commit = memory_commit_ref[0]
+                memory_commit_ref.clear()
+                await asyncio.to_thread(commit)
             return await agent_loop(
                 llm=active_llm,
                 llm_config=llm_config,
@@ -1387,10 +1663,33 @@ class ChatOrchestrator:
             )
 
         started = time.monotonic()
+        chat_run_started_at = datetime.now(timezone.utc).isoformat()
         tracker_registered = False
+
+        def _record_chat_run_timing(status: str) -> None:
+            """结算本次用户轮的真实墙钟区间，写进既有注解通道（#2581 A3）。"""
+            try:
+                record_run_timing(
+                    history_store,
+                    run_id=chat_run_id,
+                    scope="chat",
+                    loop_name="root",
+                    started_at=chat_run_started_at,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    status=status,  # type: ignore[arg-type]
+                    anchor_entry_id=first_turn_id,
+                )
+            except Exception:
+                logger.warning(
+                    "记录用户轮运行区间失败 session=%s run=%s",
+                    request.session_id,
+                    chat_run_id,
+                    exc_info=True,
+                )
 
         def _finish_interrupted() -> None:
             duration_ms = int((time.monotonic() - started) * 1000)
+            _record_chat_run_timing("cancelled")
             self._session_manager.index.update_status(
                 request.session_id,
                 SessionStatus.INTERRUPTED,
@@ -1459,6 +1758,7 @@ class ChatOrchestrator:
             raise
         except Exception as exc:
             duration_ms = int((time.monotonic() - started) * 1000)
+            _record_chat_run_timing("failed")
             self._session_manager.index.update_status(
                 request.session_id, SessionStatus.FAILED
             )
@@ -1580,6 +1880,7 @@ class ChatOrchestrator:
             request.session_id,
             **end_payload,
         )
+        _record_chat_run_timing("paused" if paused else "completed")
         if not paused and not headless_outcome.empty_output:
 
             async def _run_exit_auto_compaction() -> None:
@@ -1634,7 +1935,6 @@ class ChatOrchestrator:
             finish_reason=loop_result.finish_reason,
             pause_tool=loop_result.pause_tool,
             system_prompt=prompt.system_prompt,
-            user_message_injections=prompt.user_message_injections,
             interaction_messages=tuple(interaction_messages),
             trace_context=dict(tracing_headers) if tracing_headers else None,
             llm_config=llm_config,
@@ -1653,39 +1953,12 @@ class ChatOrchestrator:
         session_user_id: str | None,
         session_dir: Any,
         tools: list[Any],
-        current_skill: str | None = None,
-        memory_enabled: bool = True,
-        registry_token: str | None = None,
         registry_allowed: bool = True,
-        sandbox_agents_md: str | None = None,
         builtin_skills: list | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         compaction_enabled: bool = False,
-        workspace_tree_scan: WorkspaceTreeScan | None = None,
-    ) -> tuple[PromptBuildResult, InjectionResult | None]:
-        memories_text = ""
-        injection_result: InjectionResult | None = None
-        # 没有 user message 就没有承载记忆的地方（fork 暂停恢复、后台唤醒都是
-        # message=None）。此时仍去召回只会白记 hit_count 并发出一个模型根本没收到的
-        # 注入事件。
-        if memory_enabled and message is not None and self._memory_store is not None:
-            coordinator = MemoryInjectionCoordinator(
-                self._memory_store, self._memory_service
-            )
-            biz_role_owner = build_biz_role_owner(
-                solution_ref_manifest_id(solution.ref)
-                if solution is not None and solution.ref is not None
-                else (solution.id if solution is not None else None),
-                biz_role_id,
-            )
-            injection_result = coordinator.inject_for_chat(
-                user_id=session_user_id,
-                query=message_text_for_memory(message),
-                biz_role_owner=biz_role_owner,
-            )
-            memories_text = injection_result["text"]
-
+    ) -> PromptBuildResult:
         session_skill_root = (
             self._session_skill_root_resolver(session_id)
             if self._session_skill_root_resolver is not None
@@ -1706,38 +1979,24 @@ class ChatOrchestrator:
             session_skills = list(builtin_skills) + [
                 m for m in session_skills if m.skill_id not in seen_ids
             ]
-        auto_search_results = (
-            self._skill_registry.auto_search(
-                message,
-                session_dir=session_dir,
-                registry_token=registry_token,
-            )
-            if self._skill_registry is not None
-            and message is not None
-            and registry_allowed
-            else []
-        )
-        remote_auto_search = [item for item in auto_search_results if not item.local]
         workspace_context = self._workspace_context(session_id)
+        pending = self._pending_plugin_config_resolver(session_id) if self._pending_plugin_config_resolver else set()
+        if pending:
+            session_skills = [meta for meta in session_skills if not _is_plugin_projected_skill(meta, session_skill_root, pending)]
+        if workspace_context.path_namespace == "native":
+            trusted_plugin_names = (
+                self._plugin_skill_names_resolver(session_id)
+                if self._plugin_skill_names_resolver is not None
+                else None
+            )
+            session_skills = [
+                meta
+                for meta in session_skills
+                if not _is_plugin_projected_skill(
+                    meta, session_skill_root, trusted_plugin_names
+                )
+            ]
         cwd_display = with_home_alias(workspace_context.tool_cwd)
-        # 仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）；
-        # skill 桶的 key 不暴露——LLM 不编写 skill 代码，无需知道。
-        available_env_keys: list[str] = []
-        if self._environment_context_resolver is not None:
-            try:
-                available_env_keys = list(
-                    self._environment_context_resolver(session_id)
-                )
-            except Exception:
-                available_env_keys = ["__UNAVAILABLE__"]
-        elif self._env_resolver is not None:
-            try:
-                available_env_keys = list(self._env_resolver(session_id, None).keys())
-                available_env_keys.insert(0, "__FULL_BASELINE__")
-            except Exception:
-                logger.warning(
-                    "env resolver failed while building prompt", exc_info=True
-                )
         resolver = self._session_access_host_resolver
         access_host = resolver(session_id) if resolver is not None else None
         sandbox_ports = build_ports(
@@ -1759,14 +2018,6 @@ class ChatOrchestrator:
                 else None
             ),
         )
-        project_instruction = (
-            self._project_instruction_resolver(session_id)
-            if self._project_instruction_resolver is not None
-            else None
-        )
-        # None 才表示"调用方没扫过"。用 tree is None 判断会把"确认为空"当成没扫，
-        # 每个工具往返都重扫一遍，工作区在网络盘上时会反复拖慢 agent loop。
-        tree_scan = workspace_tree_scan or _scan_workspace_tree(session_dir)
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -1779,43 +2030,21 @@ class ChatOrchestrator:
             else DEFAULT_NO_SKILL_BASE_PROMPT,
             tools=tools,
             skills=session_skills,
-            memory=memories_text,
-            auto_search_skills=remote_auto_search,
             cwd=cwd_display,
             runtime_home=workspace_context.runtime_home,
             path_namespace=workspace_context.path_namespace,
             user_workspace=Path(session_dir),
             session_skill_root=session_skill_root,
             session_skill_display_root=session_skill_display_root,
-            workspace_tree=tree_scan.tree,
-            workspace_tree_scan_failed=tree_scan.scan_failed,
             compaction_enabled=compaction_enabled,
-            available_env_keys=available_env_keys,
-            sandbox_agents_md=sandbox_agents_md,
             sandbox_ports=sandbox_ports,
             request_origin=build_access_origin(access_host),
             headless=headless,
             output_schema=output_schema,
-            user_profile=resolve_user_profile_prompt(
-                self._user_profile_provider,
-                self._user_profile_subject_resolver,
-                session_id,
-            ),
             instruction_config=instruction_config,
             instruction_inline_sources=instruction_inline_sources,
-            connected_computers=(
-                self._connected_computers_resolver(session_id)
-                if self._connected_computers_resolver is not None
-                else None
-            ),
-            knowledge_bases=(
-                self._knowledge_bases_resolver(session_id)
-                if self._knowledge_bases_resolver is not None
-                else None
-            ),
-            project_instruction=project_instruction,
         )
-        return prompt, injection_result
+        return prompt
 
     async def _maybe_snapshot_skill_files(
         self,

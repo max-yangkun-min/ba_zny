@@ -116,19 +116,12 @@ def test_only_plugin_cache_is_session_scoped(tmp_path, index):
 
 
 @pytest.mark.asyncio
-async def test_mcp_preparation_runs_after_activation_notification(tmp_path, index):
-    events: list[tuple[str, str, str]] = []
-
-    async def notified(session_id, kind, name, action, state):
-        events.append((kind, name, action))
-
+async def test_mcp_preparation_runs_after_sandbox_package_is_ready(tmp_path, index):
     async def prepare_mcp(session_id, name, package):
-        assert events == [("plugins", "demo", "activated")]
         assert index.get_plugin_selection(session_id) == {"demo"}
         assert package == runtime.store_for(session_id).dir("plugins", name)
 
     runtime = runtime_for(tmp_path, index, Hub(), prepare_mcp=prepare_mcp)
-    runtime.sync._notify = notified
     result = await runtime.set_plugin_active("s1", "demo", True)
 
     assert result["active"] and result["status"] == "valid"
@@ -315,42 +308,6 @@ async def test_session_delete_cancels_pending_preparation(tmp_path, index):
 
 
 @pytest.mark.asyncio
-async def test_daemon_preparation_failure_does_not_report_ready(tmp_path, index):
-    runtime = runtime_for(tmp_path, index, Hub())
-
-    async def offline(*args):
-        raise OSError("daemon offline")
-
-    runtime.set_on_change(offline)
-    result = await runtime.set_plugin_active("s1", "demo", True)
-    assert result["active"] and result["status"] == "error"
-    assert runtime.store_for("s1").plugin_statuses()[0].status == "error"
-    runtime.set_on_change(None)
-    # A successful explicit retry must clear the old failed notification.
-    async def online(*args):
-        pass
-    runtime.set_on_change(online)
-    result = await runtime.set_plugin_active("s1", "demo", True)
-    assert result["active"] and result["status"] == "valid"
-
-
-@pytest.mark.asyncio
-async def test_plugin_status_becomes_valid_only_after_daemon_activation(tmp_path, index):
-    runtime = runtime_for(tmp_path, index, Hub())
-    observed_statuses = []
-
-    async def activated(*args):
-        observed_statuses.extend(runtime.store_for("s1").plugin_statuses())
-
-    runtime.set_on_change(activated)
-    result = await runtime.set_plugin_active("s1", "demo", True)
-
-    assert result["status"] == "valid"
-    assert [status.status for status in observed_statuses] == ["not_prepared"]
-    assert runtime.store_for("s1").plugin_statuses()[0].status == "valid"
-
-
-@pytest.mark.asyncio
 async def test_slow_bh_list_cannot_restore_a_cancelled_selection(tmp_path, index):
     hub = Hub()
     started, release = asyncio.Event(), asyncio.Event()
@@ -495,7 +452,8 @@ async def test_hub_outage_keeps_selected_plugin_available_for_deselection(tmp_pa
     listed = await runtime.list_plugins("s1")
     assert listed == [
         {
-            "name": "demo", "installed": None, "active": True,
+            "name": "demo", "display_name": None, "icon": None, "config": "not_required",
+            "installed": None, "active": True,
             "projected": True, "projection_source": "session_activation",
             "status": "error", "reason": "插件列表暂不可用，请重试",
         }

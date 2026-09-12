@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
-from dataclasses import asdict, dataclass, replace
-from typing import Any, Mapping
+from dataclasses import asdict, dataclass, field, replace
+from typing import Any, Mapping, Sequence
 
 from blade_agent.host.prompting.types import (
     Absent,
     AssembledContext,
     ContextSource,
+    ContextValue,
+    MessageContent,
     Present,
+    PriorContext,
     ProjectedContext,
     Unavailable,
 )
@@ -32,6 +36,18 @@ REMOVED_CONTEXT_TEMPLATE = (
     "key no longer apply."
 )
 
+# Internal history fields. They carry the complete source state so a later run
+# can rebuild a diff baseline and recover the frozen snapshot; they are never
+# broadcast or shared.
+FULL_CONTENT_FIELD = "full_content"
+UPDATE_FORMAT_FIELD = "update_format"
+BASELINE_REVISION_FIELD = "baseline_revision"
+_INTERNAL_DATA_FIELDS = (
+    FULL_CONTENT_FIELD,
+    UPDATE_FORMAT_FIELD,
+    BASELINE_REVISION_FIELD,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ContextProjectionError:
@@ -44,6 +60,25 @@ class ContextProjection:
     projected: tuple[ProjectedContext, ...]
     history_entries: tuple[dict[str, Any], ...]
     errors: tuple[ContextProjectionError, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PriorContextState:
+    """Latest frozen state per source on one branch and loop.
+
+    Built from raw history, not the compacted model-visible slice, so a folded
+    Context entry still yields its complete ``full_content`` baseline.
+    """
+
+    by_identity: Mapping[tuple[str, str], dict[str, Any]] = field(
+        default_factory=dict
+    )
+    by_contribution: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    values: Mapping[str, PriorContext] = field(default_factory=dict)
+    usable_revisions: Mapping[tuple[str, str], str] = field(default_factory=dict)
+
+    def for_contribution(self, name: str) -> PriorContext:
+        return self.values.get(name, PriorContext())
 
 
 def with_persisted_entry_ids(
@@ -71,6 +106,7 @@ def canonical_json(value: Any) -> str:
 
 
 def context_revision(source: ContextSource | dict[str, Any], content: Any) -> str:
+    """Revision of the source's complete state, never of a derived patch."""
     source_dict = asdict(source) if isinstance(source, ContextSource) else source
     payload = {
         "source": {
@@ -91,7 +127,10 @@ def _published_content(content: Any, *, is_diff: bool = False) -> Any:
         return f"{prefix}\n\n{content}"
     if isinstance(content, list):
         return [
-            {"type": "text", "text": PUBLISHED_DIFF_PREFIX if is_diff else PUBLISHED_CONTEXT_PREFIX},
+            {
+                "type": "text",
+                "text": PUBLISHED_DIFF_PREFIX if is_diff else PUBLISHED_CONTEXT_PREFIX,
+            },
             *content,
         ]
     return f"{PUBLISHED_CONTEXT_PREFIX}\n\n{content}"
@@ -130,6 +169,188 @@ def latest_visible_context_entries(
     return result
 
 
+def _entry_data(entry: dict[str, Any] | None) -> dict[str, Any]:
+    if entry is None:
+        return {}
+    data = entry.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _entry_loop_name(entry: dict[str, Any]) -> str:
+    return str(entry.get("loop_name") or "root")
+
+
+def _context_value_from_entry(entry: dict[str, Any]) -> PriorContext:
+    source = entry.get("source")
+    data = _entry_data(entry)
+    order = data.get("order")
+    order = order if isinstance(order, int) and not isinstance(order, bool) else None
+    update_format = data.get(UPDATE_FORMAT_FIELD)
+    if update_format not in ("snapshot", "diff"):
+        update_format = "snapshot"
+    common = {"order": order, "update_format": update_format}
+    if not isinstance(source, dict):
+        return PriorContext(**common)
+    if data.get("action") == "removed":
+        return PriorContext(**common)
+    full_content = data.get(FULL_CONTENT_FIELD)
+    if full_content is None:
+        # Legacy entry: the stored message may be a patch, so the complete
+        # state cannot be reconstructed. Callers fall back to a full snapshot.
+        return PriorContext(baseline_available=False, **common)
+    try:
+        value = ContextValue(
+            content=full_content,
+            source=ContextSource(**source),
+            display=_visible_display(data),
+        )
+    except TypeError:
+        return PriorContext(baseline_available=False, **common)
+    return PriorContext(
+        value=value,
+        content=full_content,
+        baseline_available=True,
+        **common,
+    )
+
+
+def _index_context_entries(
+    entries: list[dict[str, Any]],
+    loop_name: str,
+) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, dict[str, Any]]]:
+    by_identity: dict[tuple[str, str], dict[str, Any]] = {}
+    by_contribution: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if entry.get("kind") != "context":
+            continue
+        if _entry_loop_name(entry) != loop_name:
+            continue
+        source = entry.get("source")
+        data = entry.get("data")
+        if not isinstance(source, dict) or not isinstance(data, dict):
+            continue
+        by_identity[_source_identity(source)] = entry
+        name = data.get("contribution_name")
+        if isinstance(name, str):
+            by_contribution[name] = entry
+    return by_identity, by_contribution
+
+
+def prior_context_state(
+    *,
+    context_builder: Any | None = None,
+    branch_tip: str | None,
+    loop_name: str = "root",
+    raw_entries: list[dict[str, Any]] | None = None,
+) -> PriorContextState:
+    """Scan the active branch for the latest Context state of each source.
+
+    Visibility (what the model can currently see) comes from the LLM-visible
+    slice; diff baselines come from raw history so a compacted-away entry still
+    yields its complete ``full_content``. The two differ after compaction, and
+    conflating them would either lose the baseline or wrongly retain a source
+    the model can no longer see.
+    """
+    if context_builder is None and raw_entries is None:
+        return PriorContextState()
+    visible_entries = (
+        context_builder.build_llm_context_entries(branch_tip=branch_tip)
+        if context_builder is not None
+        else []
+    )
+    by_identity, by_contribution = _index_context_entries(visible_entries, loop_name)
+    if raw_entries is None:
+        baseline_by_contribution = by_contribution
+    else:
+        _, baseline_by_contribution = _index_context_entries(raw_entries, loop_name)
+    values = {
+        name: _context_value_from_entry(entry)
+        for name, entry in baseline_by_contribution.items()
+    }
+    # A surviving patch is not a baseline unless its entire chain is visible.
+    usable_revisions: dict[tuple[str, str], str] = {}
+    for entry in visible_entries:
+        if entry.get("kind") != "context" or _entry_loop_name(entry) != loop_name:
+            continue
+        source = entry.get("source")
+        if not isinstance(source, dict):
+            continue
+        identity = _source_identity(source)
+        data = _entry_data(entry)
+        if data.get("action") == "removed" or (
+            data.get(UPDATE_FORMAT_FIELD) == "diff"
+            and (
+                identity not in usable_revisions
+                or data.get(BASELINE_REVISION_FIELD) != usable_revisions[identity]
+            )
+        ):
+            usable_revisions.pop(identity, None)
+        else:
+            usable_revisions[identity] = str(data.get("revision") or "")
+    return PriorContextState(
+        by_identity=by_identity,
+        by_contribution=by_contribution,
+        values=values,
+        usable_revisions=usable_revisions,
+    )
+
+
+def frozen_contexts_from_values(
+    prior: Mapping[str, PriorContext],
+) -> tuple[AssembledContext, ...]:
+    """Rebuild the run's frozen Context list from persisted history.
+
+    Used by AskUser/child continuations so they reuse the state loaded at the
+    original run start instead of loading again. Sources without a recoverable
+    complete state are dropped. An empty frozen set is valid and must not
+    trigger a fresh load during continuation.
+    """
+    items: list[AssembledContext] = []
+    for name, state in prior.items():
+        if state.value is None or state.order is None:
+            continue
+        update_format = state.update_format if state.update_format in ("snapshot", "diff") else "snapshot"
+        items.append(
+            AssembledContext(
+                name=name,
+                order=state.order,
+                result=Present(state.value),
+                update_format=update_format,
+            )
+        )
+    return tuple(sorted(items, key=lambda item: (item.order, item.name)))
+
+
+def frozen_contexts(prior: PriorContextState) -> tuple[AssembledContext, ...]:
+    return frozen_contexts_from_values(prior.values)
+
+
+def _unified_diff(
+    previous: str,
+    current: str,
+    *,
+    source: ContextSource,
+    from_revision: str,
+    to_revision: str,
+) -> str | None:
+    if previous == current:
+        return None
+    label = f"{source.kind}/{source.key}"
+    lines = list(
+        difflib.unified_diff(
+            previous.splitlines(),
+            current.splitlines(),
+            fromfile=f"{label}@{from_revision[:19]}",
+            tofile=f"{label}@{to_revision[:19]}",
+            lineterm="",
+            n=2,
+        )
+    )
+    if not lines:
+        return None
+    return "\n".join(lines)
+
+
 class ContextProjector:
     """Three-action Context state machine backed only by visible history."""
 
@@ -139,34 +360,45 @@ class ContextProjector:
     def clear_session(self, session_id: str) -> None:
         self._seen_by_session.pop(session_id, None)
 
+    def prior_state(
+        self,
+        *,
+        context_builder: Any | None = None,
+        branch_tip: str | None,
+        loop_name: str = "root",
+        raw_entries: list[dict[str, Any]] | None = None,
+    ) -> PriorContextState:
+        return prior_context_state(
+            context_builder=context_builder,
+            branch_tip=branch_tip,
+            loop_name=loop_name,
+            raw_entries=raw_entries,
+        )
+
     def project(
         self,
         *,
         session_id: str,
-        context_builder: Any,
+        context_builder: Any | None = None,
         expected: tuple[AssembledContext, ...],
         branch_tip: str | None,
+        loop_name: str = "root",
+        prior: PriorContextState | None = None,
+        raw_entries: list[dict[str, Any]] | None = None,
     ) -> ContextProjection:
         if not expected:
             return ContextProjection(projected=(), history_entries=(), errors=())
 
-        visible_entries = context_builder.build_llm_context_entries(
-            branch_tip=branch_tip
-        )
-        by_source_identity = latest_visible_context_entries(visible_entries)
-        by_contribution: dict[str, dict[str, Any]] = {}
+        if prior is None:
+            prior = self.prior_state(
+                context_builder=context_builder,
+                branch_tip=branch_tip,
+                loop_name=loop_name,
+                raw_entries=raw_entries,
+            )
         seen = self._seen_by_session.setdefault(session_id, set())
-        for entry in visible_entries:
-            if entry.get("kind") != "context":
-                continue
-            source = entry.get("source")
-            data = entry.get("data")
-            if not isinstance(source, dict) or not isinstance(data, dict):
-                continue
-            contribution_name = data.get("contribution_name")
-            if isinstance(contribution_name, str):
-                by_contribution[contribution_name] = entry
-            seen.add(_source_identity(source))
+        for identity in prior.by_identity:
+            seen.add(identity)
 
         projected: list[ProjectedContext] = []
         history_entries: list[dict[str, Any]] = []
@@ -180,15 +412,22 @@ class ContextProjector:
                         error_code=result.error_code,
                     )
                 )
-            visible = self._visible_for_result(
-                assembled,
-                by_source_identity=by_source_identity,
-                by_contribution=by_contribution,
+                if assembled.retained_value is not None:
+                    assembled = replace(assembled, result=Present(assembled.retained_value))
+            visible = self._visible_for_result(assembled, prior=prior)
+            source = visible.get("source") if visible is not None else None
+            baseline_visible = (
+                isinstance(source, dict)
+                and prior.usable_revisions.get(_source_identity(source))
+                == _entry_data(visible).get("revision")
             )
             item, history_entry = self._project_one(
                 session_id=session_id,
                 assembled=assembled,
                 visible=visible,
+                prior=prior.for_contribution(assembled.name),
+                baseline_visible=baseline_visible,
+                loop_name=loop_name,
             )
             if item is not None:
                 projected.append(item)
@@ -207,13 +446,12 @@ class ContextProjector:
     def _visible_for_result(
         assembled: AssembledContext,
         *,
-        by_source_identity: dict[tuple[str, str], dict[str, Any]],
-        by_contribution: dict[str, dict[str, Any]],
+        prior: PriorContextState,
     ) -> dict[str, Any] | None:
         if isinstance(assembled.result, Present):
             source = assembled.result.value.source
-            return by_source_identity.get(_source_identity(source))
-        return by_contribution.get(assembled.name)
+            return prior.by_identity.get(_source_identity(source))
+        return prior.by_contribution.get(assembled.name)
 
     def _project_one(
         self,
@@ -221,6 +459,9 @@ class ContextProjector:
         session_id: str,
         assembled: AssembledContext,
         visible: dict[str, Any] | None,
+        prior: PriorContext,
+        baseline_visible: bool,
+        loop_name: str,
     ) -> tuple[ProjectedContext | None, dict[str, Any] | None]:
         result = assembled.result
         visible_id = _entry_id(visible)
@@ -281,14 +522,13 @@ class ContextProjector:
                 source=source,
                 display=_visible_display(visible_data),
                 projected=projected,
+                loop_name=loop_name,
             )
 
         value = result.value
-        published_content = _published_content(
-            value.content, is_diff=value.source.form == "diff"
-        )
-        revision = context_revision(value.source, published_content)
-        if visible is not None and not visible_removed and visible_revision == revision:
+        full_content = value.content
+        revision = context_revision(value.source, full_content)
+        if baseline_visible and visible is not None and not visible_removed and visible_revision == revision:
             return (
                 ProjectedContext(
                     name=assembled.name,
@@ -302,6 +542,34 @@ class ContextProjector:
                 ),
                 None,
             )
+
+        published_format = "snapshot"
+        published_content = _published_content(full_content)
+        baseline_revision: str | None = None
+        # 只有当前模型上下文里仍能看到基线时才发 patch；压缩把基线移出可见
+        # 切片后必须恢复全量，否则模型会拿着一个它已经没有的基线去应用差异。
+        if (
+            assembled.update_format == "diff"
+            and baseline_visible
+            and visible is not None
+            and not visible_removed
+            and prior.baseline_available
+            and prior.value is not None
+            and context_revision(prior.value.source, prior.content) == visible_revision
+            and isinstance(prior.content, str)
+            and isinstance(full_content, str)
+        ):
+            baseline_revision = str(visible_data.get("revision") or "") or None
+            patch = _unified_diff(
+                prior.content,
+                full_content,
+                source=value.source,
+                from_revision=baseline_revision or "",
+                to_revision=revision,
+            )
+            if patch is not None:
+                published_format = "diff"
+                published_content = _published_content(patch, is_diff=True)
 
         identity = _source_identity(value.source)
         reason = (
@@ -329,6 +597,10 @@ class ContextProjector:
             source=asdict(value.source),
             display=value.display,
             projected=projected,
+            loop_name=loop_name,
+            full_content=full_content,
+            published_format=published_format,
+            baseline_revision=baseline_revision,
         )
 
 
@@ -337,13 +609,6 @@ def _entry_id(entry: dict[str, Any] | None) -> str | None:
         return None
     entry_id = entry.get("id")
     return entry_id if isinstance(entry_id, str) else None
-
-
-def _entry_data(entry: dict[str, Any] | None) -> dict[str, Any]:
-    if entry is None:
-        return {}
-    data = entry.get("data")
-    return data if isinstance(data, dict) else {}
 
 
 def _visible_display(data: dict[str, Any]) -> dict[str, Any]:
@@ -357,19 +622,53 @@ def _history_entry(
     source: dict[str, Any],
     display: dict[str, Any],
     projected: ProjectedContext,
+    loop_name: str,
+    full_content: MessageContent | None = None,
+    published_format: str | None = None,
+    baseline_revision: str | None = None,
 ) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "contribution_name": assembled.name,
+        "order": assembled.order,
+        "revision": projected.revision,
+        "action": projected.action,
+        "reason": projected.reason,
+        "supersedes_entry_id": projected.supersedes_entry_id,
+        "display": dict(display),
+    }
+    if full_content is not None:
+        data[FULL_CONTENT_FIELD] = full_content
+        data[UPDATE_FORMAT_FIELD] = published_format or "snapshot"
+        if baseline_revision is not None:
+            data[BASELINE_REVISION_FIELD] = baseline_revision
     return {
         "kind": "context",
-        "loop_name": "root",
+        "loop_name": loop_name,
         "source": dict(source),
         "message": dict(projected.message or {}),
+        "data": data,
+    }
+
+
+def strip_internal_context_fields(entry: dict[str, Any]) -> dict[str, Any]:
+    """Remove internal full-state fields before broadcasting or sharing."""
+    data = entry.get("data")
+    if not isinstance(data, dict):
+        return entry
+    if not any(field in data for field in _INTERNAL_DATA_FIELDS):
+        return entry
+    return {
+        **entry,
         "data": {
-            "contribution_name": assembled.name,
-            "order": assembled.order,
-            "revision": projected.revision,
-            "action": projected.action,
-            "reason": projected.reason,
-            "supersedes_entry_id": projected.supersedes_entry_id,
-            "display": dict(display),
+            key: value
+            for key, value in data.items()
+            if key not in _INTERNAL_DATA_FIELDS
         },
     }
+
+
+def frozen_context_sequence(
+    prior: PriorContextState,
+) -> Sequence[AssembledContext]:
+    """Alias kept for readability at continuation call sites."""
+    return frozen_contexts(prior)

@@ -23,10 +23,13 @@ from blade_agent.host.prompting.types import Absent, AssembleContext, ContextRes
 
 # 拆分前的 contribution 名。投影器按 contribution 名找旧条目，所以这里必须
 # 逐字用当时的名字，不能改成新的原子名。
+# `agent-instructions-chat-project` 是聊天项目改名分组之前的名字，同一个道理：
+# 旧会话按旧名发过的快照必须能被撤回。
 RETIRED_CONTRIBUTION_NAMES = (
     "agent-instructions",
     "runtime-context",
     "workspace-context",
+    "agent-instructions-chat-project",
 )
 
 

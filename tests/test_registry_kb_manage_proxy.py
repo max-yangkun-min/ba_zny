@@ -109,3 +109,57 @@ async def test_netdisk_listing_percent_encodes_path(
     tricky = "项目资料/a b&c#d"
     await reg.list_kb_netdisk_files(path=tricky, auth=object())
     assert seen["target"] == f"kb/bos/files?path={quote(tricky, safe='')}"
+
+
+@pytest.mark.asyncio
+async def test_external_create_gets_the_slow_timeout(
+    hub: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 带 platform_id 的建库，bh 会同步去外部平台建远端库（WeKnora 客户端单次就允许
+    # 30s）。默认 10s 会让我们先 504，而 bh 那边库已经建好并落库了——用户看到"创建
+    # 失败"，重试又撞重名。本机建库不碰外部服务，维持默认超时。
+    seen: list[float] = []
+
+    async def spy(method, target, *, registry_token=None, json_body=None, timeout=reg._TIMEOUT_SECONDS):
+        seen.append(timeout)
+        return None
+
+    async def fake_token(auth):
+        return "tok"
+
+    monkeypatch.setattr(reg, "_proxy_json_write", spy)
+    monkeypatch.setattr(reg, "_registry_token", fake_token)
+    await reg.create_knowledge_base({"name": "外部库", "platform_id": 3}, auth=object())
+    await reg.create_knowledge_base({"name": "本机库"}, auth=object())
+    await reg.create_knowledge_base({"name": "显式本机", "platform_id": None}, auth=object())
+    assert seen == [reg._UPLOAD_TIMEOUT_SECONDS, reg._TIMEOUT_SECONDS, reg._TIMEOUT_SECONDS]
+
+
+@pytest.mark.asyncio
+async def test_external_delete_and_reindex_get_the_slow_timeout(
+    hub: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 外部库的删库 / 删文档 / 重建，bh 都要等平台侧真的删掉才返回（WeKnora 一直轮询
+    # 到远端 404，上限 20s）。默认 10s 会让我们先 504，而 bh 那边其实删成功了——页面
+    # 还留着已经不存在的库或文档。端点拿不到库的引擎，所以统一按慢转发给足时间。
+    json_seen: list[float] = []
+    write_seen: list[float] = []
+
+    async def spy_json(method, target, *, registry_token=None, json_body=None, timeout=reg._TIMEOUT_SECONDS):
+        json_seen.append(timeout)
+        return None
+
+    async def spy_write(method, target, *, registry_token=None, timeout=reg._TIMEOUT_SECONDS):
+        write_seen.append(timeout)
+
+    async def fake_token(auth):
+        return "tok"
+
+    monkeypatch.setattr(reg, "_proxy_json_write", spy_json)
+    monkeypatch.setattr(reg, "_proxy_write", spy_write)
+    monkeypatch.setattr(reg, "_registry_token", fake_token)
+    await reg.delete_knowledge_base(3, auth=object())
+    await reg.reindex_knowledge_base_document(3, 5, auth=object())
+    await reg.delete_knowledge_base_document(3, 5, auth=object())
+    assert json_seen == [reg._UPLOAD_TIMEOUT_SECONDS] * 2
+    assert write_seen == [reg._UPLOAD_TIMEOUT_SECONDS]

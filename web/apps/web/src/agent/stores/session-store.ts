@@ -92,34 +92,34 @@ export function invalidateMobileSidebarSessions() {
   void queryClient.invalidateQueries({ queryKey: ["sessions", "mobile-drawer"] })
 }
 
-/** 项目侧栏子会话使用的 query 前缀；状态事件不能只刷新普通历史。 */
-export function invalidateChatProjectSidebarSessions() {
+/** 分组侧栏子会话使用的 query 前缀；状态事件不能只刷新普通历史。 */
+export function invalidateChatGroupSidebarSessions() {
   const queryClient = getQueryClient()
   if (!queryClient) return
-  void queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions"] })
+  void queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions"] })
 }
 
 /** 所有会话侧栏都读独立缓存，统一从共享 mutation/status 路径失效。 */
 function invalidateSessionSidebarQueries() {
   invalidateHomeSidebarSessions()
   invalidateMobileSidebarSessions()
-  invalidateChatProjectSidebarSessions()
+  invalidateChatGroupSidebarSessions()
 }
 
-export function chatProjectSidebarSessionsQueryKey(projectId: string) {
-  // Keep the project ID directly after "sessions" so the project page's
+export function chatGroupSidebarSessionsQueryKey(groupId: string) {
+  // Keep the group ID directly after "sessions" so the group page's
   // existing prefix invalidation also reaches the sidebar cache.
-  return ["chat-projects", "sessions", projectId, "sidebar"] as const
+  return ["chat-groups", "sessions", groupId, "sidebar"] as const
 }
 
-/** 项目会话发生变化时，同时刷新项目列表、详情和成员列表。 */
-export function invalidateChatProjectQueries(projectId?: string) {
+/** 分组会话发生变化时，同时刷新分组列表、详情和成员列表。 */
+export function invalidateChatGroupQueries(groupId?: string) {
   const queryClient = getQueryClient()
   if (!queryClient) return
-  void queryClient.invalidateQueries({ queryKey: ["chat-projects"], exact: true })
-  if (projectId) {
-    void queryClient.invalidateQueries({ queryKey: ["chat-projects", projectId] })
-    void queryClient.invalidateQueries({ queryKey: ["chat-projects", "sessions", projectId] })
+  void queryClient.invalidateQueries({ queryKey: ["chat-groups"], exact: true })
+  if (groupId) {
+    void queryClient.invalidateQueries({ queryKey: ["chat-groups", groupId] })
+    void queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions", groupId] })
   }
 }
 
@@ -147,6 +147,8 @@ const historyModeRevision = new Map<string, number>()
 const olderHistoryGenerations = new Map<string, number>()
 const olderHistoryRequests = new Map<string, Promise<boolean>>()
 const historyReplaceQueues = new Map<string, Promise<void>>()
+// 详情请求按「会话 + 世代」复用：同一世代里重复的 setActiveSession 不该各发一次。
+const sessionDetailInFlight = new Map<string, { generation: number; task: Promise<void> }>()
 let sessionListGeneration = 0
 // 只有成功提交的更新世代才能淘汰更旧响应；后发请求失败时，旧成功结果仍可落地。
 let committedSessionListGeneration = 0
@@ -322,13 +324,21 @@ function startHistoryLoad(
  * 切换会话时后端可能已经走完了一轮对话但前端没订阅，sessions 列表里的 status
  * 还停留在旧值（running / waiting_for_input 混乱），最小会话也可能缺少记忆配置。
  * 异步详情只刷新激活所需字段；记忆只补缺失值，避免旧请求覆盖刚完成的保存。
+ *
+ * 同一个世代内的重复调用复用同一个在途请求：进入一个会话时 setActiveSession 会被
+ * 多个渲染路径各调一次（页面级 effect + 会话级 effect），这些都想要同一份详情，
+ * 不该各发一次。世代变化说明调用方要求改写后的新状态（reloadSessionHistory 会先
+ * 推进世代），此时必须重新发请求，所以去重键带上世代而不是只按会话。
  */
 function refreshSessionDetail(
   set: SessionSet,
   sessionId: string,
   generation = currentHistoryGeneration(sessionId),
 ): void {
-  void Promise.resolve()
+  const pending = sessionDetailInFlight.get(sessionId)
+  if (pending && pending.generation === generation) return
+
+  const task = Promise.resolve()
     .then(() => sessionsApi.getSession(sessionId))
     .then((detail) => {
       if (currentHistoryGeneration(sessionId) !== generation) return
@@ -341,9 +351,9 @@ function refreshSessionDetail(
                     status: detail.status,
                     updated_at: detail.updated_at,
                     memory_enabled: s.memory_enabled ?? detail.memory_enabled,
-                    // A detail request may have started before a project
+                    // A detail request may have started before a chat group
                     // binding and return the old standalone path. Keep an
-                    // already-authoritative project path from the store.
+                    // already-authoritative path from the store.
                     workspace_path: s.workspace_path ?? detail.workspace_path,
                   }
                 : s,
@@ -352,6 +362,14 @@ function refreshSessionDetail(
       }))
     })
     .catch(() => {})
+    .finally(() => {
+      // 只有仍属于本次请求的条目才清理：并发的更新世代不能被旧请求摘掉。
+      if (sessionDetailInFlight.get(sessionId)?.task === task) {
+        sessionDetailInFlight.delete(sessionId)
+      }
+    })
+
+  sessionDetailInFlight.set(sessionId, { generation, task })
 }
 
 function isSessionAccessRevoked(error: unknown) {
@@ -575,7 +593,7 @@ async function revalidateViewerSessions(existingSessions: SessionInfo[]): Promis
         return {
           ...refreshed,
           // Viewer details intentionally omit owner-only workspace paths. Keep
-          // project metadata hydrated by the project page across global refreshes.
+          // workspace metadata hydrated by the group page across global refreshes.
           workspace_path: session.workspace_path ?? refreshed.workspace_path,
           viewer_role: refreshed.viewer_role ?? session.viewer_role,
         }
@@ -627,7 +645,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
           .filter((session) => session.viewer_role === "viewer")
           .map((session) => [session.id, session]),
       )
-      // A project page can hydrate viewer metadata while this refresh is in
+      // A group page can hydrate viewer metadata while this refresh is in
       // flight. Keep the newer current-state path/role over the old snapshot.
       const viewerSessionsWithCurrentMetadata = viewerSessions.map((session) => {
         const current = currentViewerById.get(session.id)
@@ -849,8 +867,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     await sessionsApi.deleteSession(id, options)
     invalidateSessionHistory(id)
     invalidateSessionSidebarQueries()
-    // 删除项目会话还会改变项目计数；列表查询没有 session 前缀，单独失效。
-    invalidateChatProjectQueries()
+    // 删除分组会话还会改变分组计数；列表查询没有 session 前缀，单独失效。
+    invalidateChatGroupQueries()
     const wasActive = get().activeSessionId === id
     await get().fetchAllSessions()
     if (!wasActive) {
@@ -903,7 +921,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       ),
     }))
     // session:updated 和断线后的状态修复都通过 patchSession 写入状态；
-    // 项目侧栏使用独立的 React Query 缓存，不能只更新 Zustand。
+    // 分组侧栏使用独立的 React Query 缓存，不能只更新 Zustand。
     if (patch.status !== undefined) {
       invalidateSessionSidebarQueries()
     }

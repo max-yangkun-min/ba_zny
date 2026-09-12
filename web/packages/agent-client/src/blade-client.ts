@@ -10,6 +10,7 @@ import {
   BladeApiError,
   type BladeFetchInit,
   type HttpMethod,
+  buildBackendUrl,
   decorateAuthError,
   extractErrorDetail,
 } from "./rest"
@@ -18,7 +19,9 @@ import { HeadlessResource } from "./resources/headless"
 import { ComputersResource } from "./resources/computers"
 import { ModelsResource } from "./resources/models"
 import { SessionsResource } from "./resources/sessions"
-import { ChatProjectsResource } from "./resources/chat-projects"
+import { PluginsResource } from "./resources/plugins"
+import { ChatGroupsResource } from "./resources/chat-groups"
+import { SiteVisitsResource } from "./resources/site-visits"
 import { SessionHub } from "./session/hub"
 import { createSocket, type TypedSocket } from "./socket"
 
@@ -55,7 +58,14 @@ export class BladeClient {
   readonly computers: ComputersResource
   readonly models: ModelsResource
   readonly sessions: SessionsResource
-  readonly chatProjects: ChatProjectsResource
+  /** 按用户读取的插件目录与图标；没有会话时也能用。 */
+  readonly plugins: PluginsResource
+  readonly chatGroups: ChatGroupsResource
+  /**
+   * 全站访问统计：匿名读写，不带 bearer 也不触发登录刷新。
+   * 只有内置 Web 的同源页面使用，第三方宿主页面不会被自动统计。
+   */
+  readonly siteVisits: SiteVisitsResource
   /** 实时会话中枢：client.sessions.connect() 内部使用，一般不直接访问。 */
   readonly hub: SessionHub
 
@@ -69,7 +79,9 @@ export class BladeClient {
     this.computers = new ComputersResource(this)
     this.models = new ModelsResource(this)
     this.sessions = new SessionsResource(this)
-    this.chatProjects = new ChatProjectsResource(this)
+    this.plugins = new PluginsResource(this)
+    this.chatGroups = new ChatGroupsResource(this)
+    this.siteVisits = new SiteVisitsResource(this)
     this.hub = new SessionHub(this)
     if (this.options.token === undefined) {
       this.runtimeToken = readStoredToken(this.options.baseUrl)
@@ -273,7 +285,7 @@ export class BladeClient {
   }
 
   buildAuthedUrl(path: string): string {
-    const url = new URL(this.toBaseRelativePath(path), this.baseUrlWithTrailingSlash())
+    const url = buildBackendUrl(this.options.baseUrl, path)
     const token = this.resolveTokenForUrl(url)
     if (token) {
       url.searchParams.set("token", token)
@@ -296,15 +308,11 @@ export class BladeClient {
   }
 
   private buildUrl(path: string): URL {
-    return new URL(this.toBaseRelativePath(path), this.baseUrlWithTrailingSlash())
+    return buildBackendUrl(this.options.baseUrl, path)
   }
 
   private baseUrlWithTrailingSlash(): string {
     return this.options.baseUrl.endsWith("/") ? this.options.baseUrl : `${this.options.baseUrl}/`
-  }
-
-  private toBaseRelativePath(path: string): string {
-    return path.startsWith("/") ? path.slice(1) : path
   }
 
   private isSameBackendUrl(url: URL): boolean {

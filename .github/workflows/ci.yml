@@ -119,6 +119,8 @@ jobs:
               - '.github/actions/private-go/**'
               - 'cicd/github-known-hosts'
               - 'ba/**'
+              # RequiredRevision 把 Go 绑在 Alembic head 上，改迁移必须跑 ba 的测试
+              - 'server/alembic/versions/**'
               - 'docker/runtime/blade-agent-go-routes.conf'
               - 'docker/runtime/blade-agent-go-route-maps.conf'
               - 'docker/runtime/entrypoint.sh'

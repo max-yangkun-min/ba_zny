@@ -12,8 +12,11 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import sqlite as sqlite_dialect
+from sqlalchemy.schema import CreateTable
 
 from .. import db
+from ._payload_bodies import PayloadBodyStore
 from ..db_models import (
     LlmCallMetric,
     LlmPayload,
@@ -24,6 +27,28 @@ from ..db_models import (
 logger = logging.getLogger(__name__)
 
 METRICS_RETENTION_DAYS = 30
+
+# 老 SQLite 库的 llm_payloads.request_body_json 曾是 NOT NULL，而正文现在一律写
+# NULL；SQLite 不支持 ALTER COLUMN DROP NOT NULL，只能整表重建。重建用的列清单和
+# 建表 DDL 直接从当前模型派生，避免与 db_models.LlmPayload 分叉。
+_LLM_PAYLOAD_COLUMNS = tuple(column.name for column in LlmPayload.__table__.columns)
+
+
+def _llm_payloads_rebuild_ddl() -> str:
+    table = LlmPayload.__table__.to_metadata(sa.MetaData(), name="llm_payloads_new")
+    return str(CreateTable(table).compile(dialect=sqlite_dialect.dialect()))
+
+
+def _body_counts(body: dict[str, Any] | None) -> tuple[int | None, int | None]:
+    """列表视图要的两个整数。在写入时算一次，省得读的时候把正文全捞回来解析。"""
+    if not isinstance(body, dict):
+        return None, None
+    messages = body.get("messages")
+    tools = body.get("tools")
+    return (
+        len(messages) if isinstance(messages, (list, tuple)) else 0,
+        len(tools) if isinstance(tools, (list, tuple)) else 0,
+    )
 
 
 def _trace_field(raw: Any, key: str) -> Any:
@@ -94,6 +119,9 @@ class PayloadLogStore:
         self._block_counts: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self._sessionmaker = db.get_sessionmaker(self._db_path)
+        # db_path 恒为 <workspace>/.sessions.db，配了 PG 时也一样——正文始终落在
+        # workspace 旁边，不跟着数据库后端走。
+        self._bodies = PayloadBodyStore.for_workspace(self._db_path.parent)
         if db.is_sqlite(self._db_path):
             self._ensure_sqlite_legacy_columns()
 
@@ -103,6 +131,7 @@ class PayloadLogStore:
 
     def _ensure_sqlite_legacy_columns(self) -> None:
         engine = db.get_engine(self._db_path)
+        self._rebuild_llm_payloads_nullable_body(engine)
         with engine.begin() as conn:
             cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(llm_payloads)")}
             for col, col_def in (
@@ -113,6 +142,8 @@ class PayloadLogStore:
                 ("loop_name", "TEXT NOT NULL DEFAULT 'root'"),
                 ("request_url", "TEXT"),
                 ("decision_trace_json", "TEXT"),
+                ("message_count", "INTEGER"),
+                ("tools_count", "INTEGER"),
             ):
                 if col not in cols:
                     conn.exec_driver_sql(f"ALTER TABLE llm_payloads ADD COLUMN {col} {col_def}")
@@ -158,6 +189,56 @@ class PayloadLogStore:
                 "ON llm_payloads(session_id, loop_name)"
             )
             self._ensure_annotation_nullable(conn)
+
+    def _rebuild_llm_payloads_nullable_body(self, engine: sa.Engine) -> None:
+        """老库的 ``llm_payloads.request_body_json`` 曾是 NOT NULL，而正文现在一律
+        写 NULL。SQLite 不支持 ALTER COLUMN DROP NOT NULL，只能整表重建；
+        ``payload_annotations`` 有指向本表的 ON DELETE CASCADE 外键，DROP 旧表会
+        连带删掉用户注解，所以整段重建在 foreign_keys=OFF 下完成，重建后再打开。
+        新库（含本次 create_all）建出来就是可空，探测到没有 NOT NULL 残留就跳过。
+        """
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            rows = conn.exec_driver_sql("PRAGMA table_info(llm_payloads)").fetchall()
+            body_column = next(
+                (row for row in rows if row[1] == "request_body_json"), None
+            )
+            if body_column is None or not body_column[3]:
+                return
+            old_columns = {str(row[1]) for row in rows}
+            # 只搬老表已有的列：老库缺的新列（loop_name 等）让 DDL 里的默认值生效。
+            copy_columns = [c for c in _LLM_PAYLOAD_COLUMNS if c in old_columns]
+            column_list = ", ".join(copy_columns)
+            conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            try:
+                conn.exec_driver_sql("BEGIN")
+                try:
+                    conn.exec_driver_sql(_llm_payloads_rebuild_ddl())
+                    conn.exec_driver_sql(
+                        f"INSERT INTO llm_payloads_new ({column_list}) "
+                        f"SELECT {column_list} FROM llm_payloads"
+                    )
+                    conn.exec_driver_sql("DROP TABLE llm_payloads")
+                    conn.exec_driver_sql(
+                        "ALTER TABLE llm_payloads_new RENAME TO llm_payloads"
+                    )
+                    # DROP 旧表会连索引一起删掉，非唯一索引这里补回；
+                    # uq_payloads_session_loop 由调用方在去重之后创建。
+                    conn.exec_driver_sql(
+                        "CREATE INDEX IF NOT EXISTS idx_payloads_session "
+                        "ON llm_payloads (session_id, seq)"
+                    )
+                    conn.exec_driver_sql("COMMIT")
+                except Exception:
+                    conn.exec_driver_sql("ROLLBACK")
+                    raise
+            finally:
+                conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+            orphans = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+            if orphans:
+                logger.warning(
+                    "llm_payloads 重建后存在 %d 条外键孤儿，交由 FK 清理逻辑处理",
+                    len(orphans),
+                )
 
     def _ensure_annotation_nullable(self, conn: sa.Connection) -> None:
         """老库 anchor_offset/anchor_length 曾是 NOT NULL：SQLite 不支持
@@ -343,10 +424,15 @@ class PayloadLogStore:
         *,
         include_body_counts: bool = True,
     ) -> list[dict[str, Any]]:
-        request_body = (
-            LlmPayload.request_body_json
+        message_count = (
+            LlmPayload.message_count
             if include_body_counts
-            else sa.null().label("request_body_json")
+            else sa.null().label("message_count")
+        )
+        tools_count = (
+            LlmPayload.tools_count
+            if include_body_counts
+            else sa.null().label("tools_count")
         )
         annotation_count = (
             sa.select(sa.func.count(PayloadAnnotationRow.id))
@@ -362,7 +448,8 @@ class PayloadLogStore:
                     LlmPayload.loop_name,
                     LlmPayload.chat_run_id,
                     LlmPayload.model,
-                    request_body,
+                    message_count,
+                    tools_count,
                     LlmPayload.response_summary_json,
                     LlmPayload.started_at,
                     LlmPayload.finished_at,
@@ -408,7 +495,15 @@ class PayloadLogStore:
             ).first()
         if row is None:
             return None
-        payload = self._payload_detail(row)
+        # 正文的真源是文件；老行的正文还在库里，回落读它，免得历史记录变成空白页。
+        body = self._bodies.read(session_id, payload_id)
+        if body is None and row[6] is not None:
+            try:
+                legacy = json.loads(str(row[6]))
+            except ValueError:
+                legacy = None
+            body = legacy if isinstance(legacy, dict) else None
+        payload = self._payload_detail(row, body)
         payload["annotations"] = [
             self._annotation_to_dict(a) for a in self.list_annotations(payload_id)
         ]
@@ -589,6 +684,13 @@ class PayloadLogStore:
                         PayloadAnnotationRow.payload_id == existing_id
                     )
                 )
+            # 正文写文件，库里只留计数：每轮重写全量消息历史会把主库 WAL 顶爆，
+            # 而列表视图要的本来就只是这两个整数。
+            self._bodies.write(record.session_id, record.id, record.request_body)
+            if existing_id is not None and existing_id != record.id:
+                # upsert 会把这一行的 id 换成本次的，旧正文文件不再有行指向它。
+                self._bodies.delete(record.session_id, str(existing_id))
+            message_count, tools_count = _body_counts(record.request_body)
             insert_stmt = db.dialect_insert(s)(LlmPayload).values(
                 id=record.id,
                 session_id=record.session_id,
@@ -596,7 +698,9 @@ class PayloadLogStore:
                 chat_run_id=record.chat_run_id,
                 seq=next_seq,
                 model=record.model,
-                request_body_json=json.dumps(record.request_body, ensure_ascii=False),
+                request_body_json=None,
+                message_count=message_count,
+                tools_count=tools_count,
                 response_summary_json=summary_json,
                 started_at=record.started_at,
                 finished_at=finished_at,
@@ -695,11 +799,13 @@ class PayloadLogStore:
                 sa.delete(LlmCallMetric).where(LlmCallMetric.session_id == session_id)
             )
             s.commit()
+        self._bodies.purge_session(session_id)
 
     def _purge_snapshots_sync(self, session_id: str) -> None:
         with self._sessionmaker() as s:
             s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
             s.commit()
+        self._bodies.purge_session(session_id)
 
     def _purge_snapshots_if_stale_sync(self, session_id: str, cutoff: str) -> bool:
         session_is_stale = sa.exists(
@@ -717,7 +823,10 @@ class PayloadLogStore:
                 )
             )
             s.commit()
-            return db.rowcount(result) > 0
+            purged = db.rowcount(result) > 0
+        if purged:
+            self._bodies.purge_session(session_id)
+        return purged
 
     def _purge_metrics_before_sync(self, cutoff: str) -> None:
         with self._sessionmaker() as s:
@@ -831,29 +940,28 @@ class PayloadLogStore:
 
     @staticmethod
     def _payload_summary(row: Any) -> dict[str, Any]:
-        request_body = json.loads(str(row[5])) if row[5] is not None else None
-        response = json.loads(str(row[6])) if row[6] else {}
+        response = json.loads(str(row[7])) if row[7] else {}
         return {
             "id": row[0],
             "seq": row[1],
             "loop_name": row[2],
             "chat_run_id": row[3],
             "model": row[4],
-            "started_at": row[7],
-            "finished_at": row[8],
-            "duration_ms": row[9],
-            "error": row[10],
-            "request_url": row[11],
-            "message_count": len(request_body.get("messages") or []) if request_body is not None else None,
-            "tools_count": len(request_body.get("tools") or []) if request_body is not None else None,
+            "started_at": row[8],
+            "finished_at": row[9],
+            "duration_ms": row[10],
+            "error": row[11],
+            "request_url": row[12],
+            "message_count": row[5],
+            "tools_count": row[6],
             "finish_reason": response.get("finish_reason"),
-            "dialect": _trace_field(row[12], "dialect"),
-            "repair_count": len(_trace_field(row[12], "repairs") or []),
-            "annotation_count": row[13],
+            "dialect": _trace_field(row[13], "dialect"),
+            "repair_count": len(_trace_field(row[13], "repairs") or []),
+            "annotation_count": row[14],
         }
 
     @staticmethod
-    def _payload_detail(row: Any) -> dict[str, Any]:
+    def _payload_detail(row: Any, body: dict[str, Any] | None) -> dict[str, Any]:
         return {
             "id": row[0],
             "session_id": row[1],
@@ -861,7 +969,7 @@ class PayloadLogStore:
             "chat_run_id": row[3],
             "seq": row[4],
             "model": row[5],
-            "request_body": json.loads(str(row[6])),
+            "request_body": body if body is not None else {},
             "response_summary": json.loads(str(row[7])) if row[7] else None,
             "started_at": row[8],
             "finished_at": row[9],

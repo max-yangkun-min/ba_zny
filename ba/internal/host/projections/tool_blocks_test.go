@@ -2,9 +2,39 @@ package projections
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestBuilderPreservesMCPAppAcrossLiveAndHistory(t *testing.T) {
+	ui := map[string]any{"resourceHTML": "<main>Mock Center</main>", "target": "inline", "height": 320,
+		"mcpApp": map[string]any{"sourceId": "app-1", "toolInput": map[string]any{}}}
+	b := NewBuilder(BuilderOptions{})
+	now := time.Now()
+	b.OnEvent(testEvent("loop:turn", now, map[string]any{"turn_id": "a1"}))
+	b.OnEvent(testEvent("llm:tool_call:created", now, map[string]any{"id": "call-1", "function": map[string]any{"name": "Bash", "arguments": "{}"}}))
+	b.OnEvent(testEvent("tool:result:done", now, map[string]any{"tool_call_id": "call-1", "content": "ok"}))
+	result := b.OnEvent(testEvent("loop:tool_ui", now, map[string]any{"tool_call_id": "call-1", "ui": ui}))
+	live, ok := result.(TurnProjection)
+	if !ok || live.Status != StatusCompleted {
+		t.Fatalf("UI after completion must retain terminal status: %#v", result)
+	}
+	history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{
+		{"kind": "message", "id": "a1", "message": map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "call-1", "type": "function", "function": map[string]any{"name": "Bash", "arguments": "{}"}}}}},
+		{"kind": "message", "id": "r1", "parent_id": "a1", "message": map[string]any{"role": "tool", "tool_call_id": "call-1", "content": "ok"}},
+		{"kind": "tool_ui", "id": "u1", "parent_id": "r1", "data": map[string]any{"tool_call_id": "call-1", "ui": ui}},
+	})
+	if err != nil || len(history) != 1 {
+		t.Fatalf("history=%#v err=%v", history, err)
+	}
+	liveUI := live.Blocks[len(live.Blocks)-1]
+	historyUI := history[0].Blocks[len(history[0].Blocks)-1]
+	if liveUI.Type != ContentToolUI || !reflect.DeepEqual(liveUI, historyUI) {
+		t.Fatalf("UI lost or changed on reload: live=%#v history=%#v", liveUI, historyUI)
+	}
+}
 
 func TestToolBridgeAttachmentRequiresOwner(t *testing.T) {
 	state := &TurnState{Blocks: []ContentBlock{}, ToolCalls: []ToolCallProjection{{ID: "call-1", ToolName: "Map"}}}

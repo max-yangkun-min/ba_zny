@@ -861,6 +861,92 @@ def test_chrome_cli_mutating_verbs_are_not_read_only() -> None:
     )
 
 
+def test_chrome_cli_chrome_paths_match_browserd() -> None:
+    """chrome CLI 和 browserd 必须认同一批 Playwright 目录布局。
+
+    Playwright 的目录名按架构分叉：arm64 装成 `chrome-linux/`（`headless_shell`
+    带下划线），amd64 装成 `chrome-headless-shell-linux64/` 与 `chrome-linux64/`。
+    browserd 的 chromeExecutable() 四条都探，chrome CLI 之前只探 `-linux64` 那两条，
+    于是 arm64 沙盒上 `chrome --fresh` 一路落到 shutil.which()，而镜像里 chromium
+    并不在 PATH 上（playwright install 装进 /opt/blade/playwright），最终报"找不到
+    Chrome 可执行文件"——共享实例照常能用，只有 --fresh 这一条路不通，是典型的
+    "改了一个入口漏了另一个"。这里直接对着 browserd 的源码比，两边加路径时不会
+    再各加各的。
+    """
+    assert CHROME_CLI is not None
+    cli_source = CHROME_CLI.read_text(encoding="utf-8")
+    browserd_source = (
+        Path(__file__).parents[1] / "browserd" / "browser.go"
+    ).read_text(encoding="utf-8")
+
+    # browserd 用 filepath.Join("chromium_headless_shell-*", "chrome-linux", ...) 拼，
+    # chrome CLI 用完整 glob 字符串，比不了字面量，改成比"目录段 + 文件名"这组元组。
+    browserd_layouts = set(
+        re.findall(
+            r'filepath\.Join\(playwrightRoot, "([^"]+)", "([^"]+)", "([^"]+)"\)',
+            browserd_source,
+        )
+    )
+    assert browserd_layouts, "没能从 browserd/browser.go 里解析出 Chrome 候选路径"
+
+    cli_layouts = set(
+        re.findall(
+            r'"/opt/blade/playwright/([^/"]+)/([^/"]+)/([^/"]+)"',
+            cli_source,
+        )
+    )
+    missing = sorted(browserd_layouts - cli_layouts)
+    assert not missing, (
+        "chrome CLI 的 chrome_executable() 少了 browserd 支持的 Chrome 目录布局，"
+        f"这些架构上 --fresh 会报找不到 Chrome: {missing}"
+    )
+
+
+def test_chrome_cli_fresh_screenshot_ignores_https_errors() -> None:
+    """`--fresh` 那台一次性私有 Chrome 也要能截自签名 HTTPS 的图。
+
+    共享实例靠 browserd launchArgs 的 --ignore-certificate-errors 解决，
+    fresh_screenshot 是另一条自己 launch 的入口——漏了它的症状不是报错而是
+    "共享实例打得开、--fresh 截图报 net::ERR_CERT_AUTHORITY_INVALID"，属于本仓库
+    最高频的"改了一个入口漏了另一个"。这里用假 playwright 抓 new_context 的入参，
+    直接锁住 ignore_https_errors 真的传下去了。
+    """
+    out = _run_snippet(
+        "import sys, types\n"
+        "seen = {}\n"
+        "class FakePage:\n"
+        "    def goto(self, *a, **k): pass\n"
+        "    def wait_for_timeout(self, *a, **k): pass\n"
+        "    def screenshot(self, *a, **k): pass\n"
+        "class FakeContext:\n"
+        "    def new_page(self): return FakePage()\n"
+        "class FakeBrowser:\n"
+        "    def new_context(self, **kwargs):\n"
+        "        seen.update(kwargs)\n"
+        "        return FakeContext()\n"
+        "    def close(self): pass\n"
+        "class FakeChromium:\n"
+        "    def launch(self, **kwargs): return FakeBrowser()\n"
+        "class FakePW:\n"
+        "    chromium = FakeChromium()\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): return False\n"
+        "mod = types.ModuleType('playwright.sync_api')\n"
+        "mod.sync_playwright = lambda: FakePW()\n"
+        "pkg = types.ModuleType('playwright'); pkg.sync_api = mod\n"
+        "sys.modules['playwright'] = pkg; sys.modules['playwright.sync_api'] = mod\n"
+        "m.chrome_executable = lambda: '/fake/chrome'\n"
+        "m.log = lambda *a, **k: None\n"
+        "m.fresh_screenshot({'goto': 'https://intranet.example/'}, ['/tmp/x.png'], 5000)\n"
+        "print(seen.get('ignore_https_errors'))",
+        None,
+    )
+    assert out == "True", (
+        "fresh_screenshot 必须给 new_context 传 ignore_https_errors=True，"
+        f"否则自签名 HTTPS 截不了图；实际拿到 {out!r}"
+    )
+
+
 def test_chrome_cli_focus_skips_activation_during_takeover() -> None:
     """复现 Codex review 抓到的真实 bug：_focus() 之前不管接管与否都会
     activate_tab_id 把标签顶到前台——读动词（text/screenshot/pdf）完全不挡，

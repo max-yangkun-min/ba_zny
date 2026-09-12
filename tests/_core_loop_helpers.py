@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -234,3 +236,17 @@ class _BackgroundFollowUpManager:
         self._pending = list(self._completed_tasks)
         self._completed_tasks = []
         return bool(self._pending)
+
+
+async def wait_until(predicate: Callable[[], bool], timeout_s: float = 5.0) -> bool:
+    """有上限的条件轮询：满足即返回，最多等 ``timeout_s``。
+
+    调度在事件循环里异步发生，有时还牵涉线程池里的工作，所以既不能假定"再让一次
+    就绪"，也不能用固定 sleep 等状态；满足条件就立刻返回，不满足也有上限。
+    """
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.01)
+    return predicate()

@@ -29,6 +29,16 @@ export interface PendingQuestionRef {
   description?: string | null
 }
 
+/** 一次运行（用户轮或子智能体）的实际墙钟区间。 */
+export interface RunTiming {
+  run_id: string
+  scope: "chat" | "subagent"
+  loop_id: string
+  started_at?: string | null
+  duration_ms?: number | null
+  status: "completed" | "failed" | "cancelled" | "paused" | "incomplete"
+}
+
 export interface ToolCallProjection {
   id: string
   tool_name: string
@@ -37,7 +47,11 @@ export interface ToolCallProjection {
   status: "pending" | "done" | "error" | "cancelled" | "awaiting_answer" | string
   result?: unknown
   duration_ms?: number | null
+  /** 工具真正进入执行的墙钟起点；排队/待审批的调用没有该值。 */
+  started_at?: string | null
   ran_in_parallel?: boolean
+  /** 该工具派生的子智能体运行区间，仅作外层展示。 */
+  subagent_runs?: RunTiming[]
   pending_question_ref?: PendingQuestionRef | null
 }
 
@@ -76,11 +90,14 @@ export interface TurnProjection {
   tool_calls: ToolCallProjection[]
   model?: string | null
   usage?: Record<string, unknown> | null
-  duration_ms?: number
+  /** 模型请求区间（不含后续工具）；未知时为 null，不用 0 冒充。 */
+  duration_ms?: number | null
   first_token_ms?: number | null
   stream_duration_ms?: number | null
   first_token_delivery_ms?: number | null
   started_at?: string | null
+  /** started_at 是否来自生产者上报（而非旧会话的落盘回落）。瀑布只承认前者。 */
+  has_reported_timing?: boolean
   context_window?: number
   memory_refs?: MemoryRef[] | null
   post_chat_followup?: PostChatFollowup | null

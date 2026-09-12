@@ -865,6 +865,149 @@ describe("AgentSocket running state recovery", () => {
     })
   })
 
+  it("服务端把运行中提交改道排队时撤回乐观消息并装上权威快照", async () => {
+    const sessionId = "session-queued-send"
+    const timedEmits: Array<{ event: string; payload: unknown }> = []
+    const client = fakeClient(
+      async () => [],
+      false,
+      (event, payload, respond) => {
+        if (event !== "chat:send") return
+        timedEmits.push({ event, payload })
+        respond(null, {
+          status: "queued",
+          running: true,
+          session_id: sessionId,
+          revision: 2,
+          paused: false,
+          pause_reason: null,
+          items: [
+            {
+              id: "qm_1",
+              content: "排队这条",
+              position: 0,
+              version: 1,
+              status: "pending",
+              created_at: "2026-09-11T00:00:00Z",
+              updated_at: "2026-09-11T00:00:00Z",
+            },
+          ],
+        })
+        return true
+      },
+    )
+    const agentSocket = new AgentSocket(client)
+
+    await expect(
+      agentSocket.send(sessionId, "排队这条", undefined, undefined, {
+        queueWhenRunning: true,
+      }),
+    ).resolves.toBe(true)
+
+    // 只有声明了 queueWhenRunning 的提交才带这个字段。
+    expect(timedEmits[0]?.payload).toMatchObject({
+      message: "排队这条",
+      queue_when_running: true,
+    })
+    // 正文只出现在队列面板，不伪装成已发送的聊天记录。
+    expect(
+      useChatStore.getState().turns[sessionId]?.some((turn) => turn.role === "user"),
+    ).toBe(false)
+    // 流式标记取自 ack 里的权威运行状态。
+    expect(useChatStore.getState().isStreaming[sessionId] ?? false).toBe(true)
+    expect(
+      useChatStore.getState().queues[sessionId]?.items.map((item) => item.content),
+    ).toEqual(["排队这条"])
+  })
+
+  it("没有声明 queueWhenRunning 时运行中提交在本地被拒，不发 chat:send", async () => {
+    const sessionId = "session-no-opt-in"
+    const timedEmits = vi.fn()
+    const client = fakeClient(async () => [], true, timedEmits)
+    const agentSocket = new AgentSocket(client)
+
+    useChatStore.getState().setStreaming(sessionId, true)
+    await expect(agentSocket.send(sessionId, "不声明的提交")).resolves.toBe(false)
+    useChatStore.getState().setStreaming(sessionId, false)
+
+    expect(
+      timedEmits.mock.calls.filter(([event]) => event === "chat:send"),
+    ).toHaveLength(0)
+    expect(useChatStore.getState().messages[sessionId]?.at(-1)).toMatchObject({
+      role: "error",
+    })
+  })
+
+  it("上一轮刚结束时提交不会发出 chat:stop", async () => {
+    const sessionId = "session-stop-repair"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const timedEmits = vi.fn()
+    const client = fakeClient(async () => [], false, timedEmits, handlers)
+    const agentSocket = new AgentSocket(client)
+
+    // 上一轮刚结束（3 秒窗口内）→ 队列紧接着起下一轮。
+    handlers.get("chat:start")?.({ session_id: sessionId })
+    handlers.get("chat:end")?.({ session_id: sessionId, status: "completed" })
+    handlers.get("chat:start")?.({ session_id: sessionId })
+
+    await expect(
+      agentSocket.send(sessionId, "运行中这条", undefined, undefined, {
+        queueWhenRunning: true,
+      }),
+    ).resolves.toBe(true)
+
+    // 这段"修好上一轮收尾"的等待会发 chat:stop，那会取消正在跑的一轮并暂停队列。
+    expect(
+      timedEmits.mock.calls.filter(([event]) => event === "chat:stop"),
+    ).toHaveLength(0)
+  })
+
+  it("排队 ack 的 running 不会把已经结束的运行重新置为流式中", async () => {
+    const sessionId = "session-stale-running-ack"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const heldAcks: Array<() => void> = []
+    const client = fakeClient(async () => [], false, (event, _payload, respond) => {
+      if (event !== "chat:send") return
+      heldAcks.push(() =>
+        respond(null, {
+          status: "queued",
+          running: true,
+          session_id: sessionId,
+          revision: 6,
+          paused: true,
+          pause_reason: "user_stop",
+          items: [
+            {
+              id: "qm_10",
+              content: "运行中这条",
+              position: 0,
+              version: 1,
+              status: "pending",
+              created_at: "2026-09-11T00:00:00Z",
+              updated_at: "2026-09-11T00:00:00Z",
+            },
+          ],
+        }),
+      )
+      return true
+    }, handlers)
+    const agentSocket = new AgentSocket(client)
+
+    handlers.get("chat:start")?.({ session_id: sessionId })
+    const sending = agentSocket.send(sessionId, "运行中这条", undefined, undefined, {
+      queueWhenRunning: true,
+    })
+    await vi.waitFor(() => expect(heldAcks).toHaveLength(1))
+    // 服务端判定之后、ack 到达之前，这一轮结束了：ack 里的 running 已经过期。
+    handlers.get("chat:end")?.({ session_id: sessionId, status: "interrupted" })
+    heldAcks.shift()?.()
+
+    await expect(sending).resolves.toBe(true)
+
+    expect(useChatStore.getState().isStreaming[sessionId] ?? false).toBe(false)
+    expect(useChatStore.getState().queues[sessionId]?.paused).toBe(true)
+  })
+
   it("服务端未接受发送时回滚乐观消息并返回失败", async () => {
     const sessionId = "session-server-rejected"
     const client = fakeClient(
@@ -1516,5 +1659,119 @@ describe("computer launch 只有真的启动成功才展示/跳转电脑镜像�
 
     expect(useUiStore.getState().activeRightTab).toBe("situation")
     expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("app-mirror")
+  })
+})
+
+describe("会话消息队列命令", () => {
+  function queueItem(id: string, content: string) {
+    return {
+      id,
+      content,
+      position: 0,
+      version: 1,
+      status: "pending" as const,
+      created_at: "2026-09-10T00:00:00Z",
+      updated_at: "2026-09-10T00:00:00Z",
+    }
+  }
+
+  it("conflict ack 用 ack 里的服务端快照刷新本地队列", async () => {
+    const sessionId = "session-queue-conflict"
+    useChatStore.setState({ queues: {} })
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const socket = new AgentSocket(
+      fakeClient(
+        () => Promise.resolve([]),
+        false,
+        (event, _payload, respond) => {
+          if (event !== "chat:append") return undefined
+          respond(null, {
+            status: "conflict",
+            message: "该消息已开始执行",
+            session_id: sessionId,
+            revision: 7,
+            paused: true,
+            pause_reason: "user_stop",
+            items: [queueItem("item-1", "排队中的消息")],
+          })
+          return true
+        },
+        handlers,
+      ),
+    )
+
+    const result = await socket.queueMessage(sessionId, "排队这条")
+
+    expect(result.ok).toBe(false)
+    expect(result.conflict).toBe(true)
+    expect(result.message).toBe("该消息已开始执行")
+    const applied = useChatStore.getState().queues[sessionId]
+    expect(applied?.revision).toBe(7)
+    expect(applied?.paused).toBe(true)
+    expect(applied?.items.map((item) => item.id)).toEqual(["item-1"])
+  })
+
+  it("入队传输失败后用同一个 client_request_id 重试一次", async () => {
+    const sessionId = "session-queue-retry"
+    useChatStore.setState({ queues: {} })
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const requestIds: string[] = []
+    let attempts = 0
+    const socket = new AgentSocket(
+      fakeClient(
+        () => Promise.resolve([]),
+        false,
+        (event, payload, respond) => {
+          if (event !== "chat:append") return undefined
+          attempts += 1
+          requestIds.push(String((payload as { client_request_id?: string }).client_request_id))
+          if (attempts === 1) {
+            respond(new Error("timeout"), undefined)
+            return true
+          }
+          respond(null, {
+            status: "ok",
+            session_id: sessionId,
+            revision: 2,
+            paused: false,
+            pause_reason: null,
+            items: [queueItem("item-2", "排队这条")],
+          })
+          return true
+        },
+        handlers,
+      ),
+    )
+
+    const result = await socket.queueMessage(sessionId, "排队这条")
+
+    expect(attempts).toBe(2)
+    expect(requestIds[0]).toBeTruthy()
+    // 幂等键必须复用，否则重试会在服务端制造第二条等待消息。
+    expect(requestIds[1]).toBe(requestIds[0])
+    expect(result.ok).toBe(true)
+    expect(useChatStore.getState().queues[sessionId]?.revision).toBe(2)
+  })
+
+  it("chat:queue:updated 广播忽略旧 revision 与不合法载荷", () => {
+    const sessionId = "session-queue-broadcast"
+    useChatStore.setState({ queues: {} })
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    new AgentSocket(fakeClient(() => Promise.resolve([]), false, undefined, handlers))
+    const broadcast = handlers.get("chat:queue:updated")
+    expect(broadcast).toBeTypeOf("function")
+
+    broadcast?.({ session_id: sessionId, revision: 4, paused: false, pause_reason: null, items: [] })
+    broadcast?.({
+      session_id: sessionId,
+      revision: 2,
+      paused: false,
+      pause_reason: null,
+      items: [queueItem("stale", "旧快照")],
+    })
+    broadcast?.({ session_id: sessionId, revision: 9, paused: "no", items: [] })
+
+    expect(useChatStore.getState().queues[sessionId]?.revision).toBe(4)
+    expect(useChatStore.getState().queues[sessionId]?.items).toEqual([])
   })
 })

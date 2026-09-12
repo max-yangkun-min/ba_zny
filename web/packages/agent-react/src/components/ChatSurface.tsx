@@ -6,7 +6,10 @@ import type {
 } from "@blade-hq/agent-client"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { CircleAlert } from "lucide-react"
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
+import { X } from "lucide-react"
+import { randomId } from "../lib/random-id"
+import { McpAppMessageContext, type McpAppMessage } from "./McpAppCard"
 import { cn } from "../lib/utils"
 import { ChatInput } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
@@ -65,7 +68,6 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   onInputChange: (value: string) => void
   onSuggestion?: (value: string) => void
   onSend: (text: string) => Promise<boolean>
-  onAppend?: (text: string) => void
   onStop: () => void
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
@@ -76,6 +78,8 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   onResultFeedbackSaved?: (feedback: ResultFeedback) => void
   /** 输入框上方的内部区域（纯 LLM 模式的高级设置用）。不传时不渲染任何节点。 */
   beforeInput?: ReactNode
+  /** 输入框上方的会话队列面板（智能体模式用）。不传时不渲染任何节点。 */
+  queuePanel?: ReactNode
   /** 仅 Agent 模式启用 Blade 的 update_plan 面板。 */
   showPlanUpdates?: boolean
   /** 仅实时成功的 update_plan 递增；历史 hydration 不得改变。 */
@@ -119,7 +123,6 @@ export function ChatSurface({
   onInputChange,
   onSuggestion,
   onSend,
-  onAppend,
   onStop,
   sessionStatus,
   askAnswers,
@@ -130,6 +133,7 @@ export function ChatSurface({
   onResultFeedbackSaved,
   onFollowupInteraction,
   beforeInput,
+  queuePanel,
   showPlanUpdates = false,
   planRevealRevision = 0,
   historyPaging,
@@ -137,7 +141,22 @@ export function ChatSurface({
   onRevealingChange,
   isReplay,
 }: ChatSurfaceProps) {
+  const [pending, setPending] = useState<Array<McpAppMessage & { sessionId: string; id: string }>>([])
+  const currentPending = pending.filter((item) => item.sessionId === sessionId)
+  const sendWithApps = async (text: string) => {
+    const content = [...currentPending.map((item) => `[${item.label}]\n${item.content}`), text].filter(Boolean).join("\n\n")
+    const accepted = await onSend(content)
+    if (accepted) {
+      const sent = new Set(currentPending.map((item) => item.id))
+      setPending((items) => items.filter((item) => !sent.has(item.id)))
+    }
+    return accepted
+  }
   return (
+    <McpAppMessageContext.Provider value={(message) => {
+      if (!sessionId || message.sessionId !== sessionId || isViewer) throw new Error("当前会话不能接收应用消息")
+      setPending((items) => [...items, { ...message, sessionId, id: randomId() }])
+    }}>
     <div
       data-theme={themeAttr(theme)}
       className={cn(
@@ -190,19 +209,26 @@ export function ChatSurface({
         />
       ) : null}
       {beforeInput}
+      {queuePanel}
+      {currentPending.map((item) => <div key={item.id} style={{ display: "flex", gap: 8, padding: "8px 16px" }}>
+        <details style={{ flex: 1, minWidth: 0 }}><summary>{item.label}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.content}</pre></details>
+        <button type="button" aria-label="移除待发送内容" title="移除" onClick={() => setPending((items) => items.filter((other) => other.id !== item.id))}><X size={16} /></button>
+      </div>)}
       <ChatInput
         value={inputText}
         onValueChange={onInputChange}
-        onSend={onSend}
-        onAppend={onAppend}
+        onSend={sendWithApps}
+        hasAttachments={currentPending.length > 0}
         onStop={onStop}
         isStreaming={isStreaming}
         isStopping={isStopping}
+        queueWhileRunning={queuePanel != null}
         placeholder={placeholder}
         queueKey={sessionId}
         className={classNames?.chatInput}
       />
       {slots?.footer}
     </div>
+    </McpAppMessageContext.Provider>
   )
 }

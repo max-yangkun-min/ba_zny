@@ -31,6 +31,7 @@ import asyncio
 import json
 import logging
 import os
+from typing import Literal
 from urllib.parse import parse_qsl, urlencode
 
 import httpx
@@ -40,6 +41,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSoc
 from blade_agent.host.sandbox._docker_appmirrord import (
     read_appmirrord_host_port,
     read_appmirrord_token,
+    rotate_appmirrord_token,
 )
 from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.server.auth_setup import authenticate_request
@@ -60,6 +62,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["session-app-mirror"])
 
 _TIMEOUT = httpx.Timeout(10.0)
+_SELF_HEAL_TIMEOUT_SECONDS = 15.0
+_RECOVERY_HEADER = "X-Blade-Appmirrord-Recovery"
+_heal_tasks: dict[str, asyncio.Task[None]] = {}
 
 #: appmirrord 宿主端口的可达地址，约定与 _PROXY_HOST（browserd）一致，见其头注释
 #: 的部署拓扑说明；bridge 部署时用该环境变量改指宿主。
@@ -74,7 +79,9 @@ def _is_daemon_session(session_id: str) -> bool:
         binding = get_session_runtime_index().get_including_closed(session_id)
     except Exception:
         return False
-    return binding is not None and is_daemon_backed(getattr(binding, "runtime_type", ""))
+    return binding is not None and is_daemon_backed(
+        getattr(binding, "runtime_type", "")
+    )
 
 
 def _strip_extra_params(raw_query: str) -> str:
@@ -135,6 +142,127 @@ async def _passthrough(
     )
 
 
+def _is_global_token_rejection(resp: Response) -> bool:
+    return resp.status_code == 403 and bytes(resp.body).strip().lower() == b"forbidden"
+
+
+async def _self_heal_appmirrord(
+    session_id: str, user_id: str, rejected_token: str | None
+) -> Literal["healed", "recovering", "failed"]:
+    """轮换被拒绝的全局 token，并通过 provider 的强制探活安全重启 daemon。"""
+    existing = _heal_tasks.get(user_id)
+    if existing is None:
+        # 一个较慢的请求可能在前一轮自愈已经完成、单飞 task 已移除后才带着旧
+        # token 返回 403。此时权威 token 已经换代，直接让调用方用新 token 重试；
+        # 再轮换一次会无故重启同一用户的 daemon，并终止其中所有镜像目标。
+        current_token = read_appmirrord_token(session_id, user_id)
+        if current_token is not None and current_token != rejected_token:
+            return "healed"
+
+        async def _heal() -> None:
+            from blade_agent.server.deps import get_sandbox_port_pool
+
+            rotate_appmirrord_token(session_id, user_id)
+            bindings = await asyncio.to_thread(
+                get_sandbox_port_pool().ensure_user_block, user_id
+            )
+            await get_engine().warmup_user_sandbox(
+                user_id,
+                source="app-mirror:global-token-self-heal",
+                port_bindings=bindings,
+                force=True,
+            )
+
+        existing = asyncio.create_task(_heal())
+        _heal_tasks[user_id] = existing
+
+        def _forget(task: asyncio.Task[None]) -> None:
+            if _heal_tasks.get(user_id) is task:
+                _heal_tasks.pop(user_id, None)
+            if not task.cancelled() and task.exception() is not None:
+                logger.warning(
+                    "appmirrord 全局 token 自愈最终失败 session=%s user=%s "
+                    "reason=global_token_rejected",
+                    session_id,
+                    user_id,
+                    exc_info=task.exception(),
+                )
+
+        existing.add_done_callback(_forget)
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(existing), timeout=_SELF_HEAL_TIMEOUT_SECONDS
+        )
+        return "healed"
+    except TimeoutError:
+        logger.warning(
+            "appmirrord 全局 token 自愈仍在进行 session=%s user=%s "
+            "reason=global_token_rejected",
+            session_id,
+            user_id,
+        )
+        return "recovering"
+    except Exception:
+        return "failed"
+
+
+def _recovery_response(detail: str) -> Response:
+    """明确标记后台恢复仍在进行，避免前端把普通 503 当成无限恢复。"""
+    response = ProbeError(503, detail).to_response()
+    response.headers[_RECOVERY_HEADER] = "in-progress"
+    return response
+
+
+async def _proxy_with_token_self_heal(
+    session_id: str,
+    user_id: str,
+    method: str,
+    path: str,
+    request: Request | None = None,
+) -> Response:
+    try:
+        base, headers = _appmirrord_base(get_engine(), session_id, user_id)
+    except ProbeError as exc:
+        return exc.to_response()
+    resp = await _passthrough(method, f"{base}{path}", request, headers)
+    if not _is_global_token_rejection(resp):
+        return resp
+    logger.warning(
+        "appmirrord 拒绝宿主全局 token，触发一次受控自愈 "
+        "session=%s user=%s reason=global_token_rejected",
+        session_id,
+        user_id,
+    )
+    outcome = await _self_heal_appmirrord(
+        session_id, user_id, headers.get("X-Appmirrord-Token")
+    )
+    if outcome == "recovering":
+        return _recovery_response("电脑镜像正在恢复，请稍后重试")
+    if outcome == "failed":
+        return ProbeError(503, "电脑镜像恢复失败，请稍后重试").to_response()
+    try:
+        base, headers = _appmirrord_base(get_engine(), session_id, user_id)
+    except ProbeError as exc:
+        return exc.to_response()
+    retry = await _passthrough(method, f"{base}{path}", request, headers)
+    if _is_global_token_rejection(retry):
+        # warmup 内部对增值能力采用 fail-open，任务结束不等于新进程一定采用了
+        # 新 token。继续返回 403 会让前端把它当成永久错误并停止轮询。
+        return ProbeError(503, "电脑镜像仍在恢复，请稍后重试").to_response()
+    return retry
+
+
+def _is_ws_global_token_rejection(exc: BaseException) -> bool:
+    response = getattr(exc, "response", None)
+    return getattr(response, "status_code", None) == 403
+
+
+def _appmirrord_ws_url(base: str, session_id: str, raw_query: str) -> str:
+    query = _strip_extra_params(raw_query)
+    query = urlencode([("session", session_id), *parse_qsl(query)])
+    return base.replace("http://", "ws://") + "/stream" + f"?{query}"
+
+
 async def _appmirrord_target_running(
     base: str, headers: dict[str, str], session_id: str
 ) -> bool:
@@ -178,7 +306,7 @@ async def app_mirror_health(
     # 丢弃、按错误响应返回，那次 /internal/status 请求算是提前预支的成本，
     # 换来的是成功路径下延迟减半，这笔账划算。
     health_resp, running = await asyncio.gather(
-        _passthrough("GET", f"{base}/health", None, headers),
+        _proxy_with_token_self_heal(session_id, user_id, "GET", "/health"),
         _appmirrord_target_running(base, headers, session_id),
     )
     if health_resp.status_code != 200:
@@ -217,9 +345,8 @@ async def app_mirror_stream(websocket: WebSocket, session_id: str) -> None:
     # 那个，不能采信 websocket.url.query 里客户端可能带的同名参数（那个已经
     # 被 _strip_extra_params 丢弃）——appmirrord 现在按 session 隔离目标，
     # 用客户端自己声明的 session 会绕过会话归属校验，读到别的会话的画面。
-    query = _strip_extra_params(websocket.url.query or "")
-    query = urlencode([("session", session_id), *parse_qsl(query)])
-    ws_url = base.replace("http://", "ws://") + "/stream" + f"?{query}"
+    raw_query = websocket.url.query or ""
+    ws_url = _appmirrord_ws_url(base, session_id, raw_query)
 
     await websocket.accept()
     try:
@@ -227,8 +354,50 @@ async def app_mirror_stream(websocket: WebSocket, session_id: str) -> None:
             ws_url, max_size=None, open_timeout=10, additional_headers=headers
         ) as upstream:
             await pump_bidirectional(websocket, upstream)
+        return
     except (OSError, websockets.WebSocketException) as exc:
+        if not _is_ws_global_token_rejection(exc):
+            logger.warning(
+                "app-mirror stream 连接 appmirrord 失败 session=%s: %s",
+                session_id,
+                exc,
+            )
+            await safe_close_websocket(websocket, 1011, "appmirrord 连接失败")
+            return
         logger.warning(
-            "app-mirror stream 连接 appmirrord 失败 session=%s: %s", session_id, exc
+            "appmirrord stream 拒绝宿主全局 token，触发一次受控自愈 "
+            "session=%s user=%s reason=global_token_rejected",
+            session_id,
+            auth.user_id,
         )
-        await safe_close_websocket(websocket, 1011, "appmirrord 连接失败")
+
+    # 客户端连接已经 accept；用同一连接等待一次单飞自愈，并刷新端口/token 后
+    # 只重试一次上游握手。自愈未完成或重试仍被拒时用 Try Again Later，保留
+    # 前端已有的退避重连语义。
+    outcome = await _self_heal_appmirrord(
+        session_id, auth.user_id, headers.get("X-Appmirrord-Token")
+    )
+    if outcome != "healed":
+        await safe_close_websocket(websocket, 1013, "电脑镜像正在恢复，请稍后重试")
+        return
+    try:
+        base, headers = _appmirrord_base(engine, session_id, auth.user_id)
+        retry_url = _appmirrord_ws_url(base, session_id, raw_query)
+        async with websockets.connect(
+            retry_url, max_size=None, open_timeout=10, additional_headers=headers
+        ) as upstream:
+            await pump_bidirectional(websocket, upstream)
+        return
+    except (OSError, websockets.WebSocketException, HTTPException, ProbeError) as exc:
+        retryable = _is_ws_global_token_rejection(exc)
+        logger.warning(
+            "app-mirror stream 自愈后仍连接失败 session=%s retryable=%s: %s",
+            session_id,
+            retryable,
+            exc,
+        )
+        await safe_close_websocket(
+            websocket,
+            1013 if retryable else 1011,
+            "电脑镜像仍在恢复，请稍后重试" if retryable else "appmirrord 连接失败",
+        )

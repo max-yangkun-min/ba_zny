@@ -22,7 +22,7 @@ from ..session_skill_mutation import SessionSkillMutationLockError
 
 logger = logging.getLogger(__name__)
 
-# 安装/卸载后的通知(供 daemon 物化、技能目录失效等)
+# 安装/卸载后的通知(供技能目录失效和非插件运行时投影等)
 Materialized = Callable[[str, str, str, str], Awaitable[None]]  # (session_id, kind, name, "installed"|"removed")
 
 
@@ -30,8 +30,7 @@ Materialized = Callable[[str, str, str, str], Awaitable[None]]  # (session_id, k
 class _SessionSync:
     task: asyncio.Task | None = None
     io: asyncio.Future | None = None  # 在飞的线程级 store 读写(to_thread 不可取消)
-    # 通知(如 daemon 投影同步)失败的资源 → 待补发动作:digest 已落盘/资源已删,
-    # 下轮对账的主循环碰不到它们——不记「动作」的话安装与卸载的通知都永远不会补发
+    # 非插件运行时投影通知失败的资源 -> 待补发动作。插件选择不走通知路径。
     dirty_notify: dict[tuple[str, str], str] = field(default_factory=dict)
     last_run: float = 0.0
     failures: int = 0
@@ -133,10 +132,7 @@ class AccountSync:
                 pass
 
     def forget(self, session_id: str) -> None:
-        st = self._sessions.pop(session_id, None)
-        if st is not None and st.retry_handle is not None:
-            st.retry_handle.cancel()
-            st.retry_handle = None
+        self._sessions.pop(session_id, None)
 
     async def _store_io(self, st: _SessionSync, fn, /, *args):
         """线程级 store 读写统一入口:登记到 st.io,供 cancel() 等待收尾。
@@ -180,8 +176,7 @@ class AccountSync:
 
     async def _reconcile(self, session_id: str, st: _SessionSync) -> bool:
         store = self._store_for(session_id)
-        # 脏通知补发放在 Hub 请求之前:目标是本地 last-good 状态,与 Hub 可达无关。
-        # 放在成功路径末尾的话,daemon 瞬断叠加 Hub 离线,投影通知永远补不上。
+        # 脏通知补发放在 Hub 请求之前；它只服务工作流/Hook 等非插件投影。
         for (k, n), action in list(st.dirty_notify.items()):
             cur = store.get(k, n)
             if action == "session-reconciled" or (action in {"removed", "deactivated"} and cur is None) or (action in {"installed", "installed-new", "activated", "deactivated"} and cur is not None):
@@ -276,7 +271,7 @@ class AccountSync:
             await self._on_change(session_id, kind, name, action)
             if st is not None:
                 st.dirty_notify.pop((kind, name), None)
-        except Exception:  # noqa: BLE001 — 通知失败不影响对账,但要留脏标记下轮补发
+        except Exception:  # noqa: BLE001 — 通知失败不影响对账
             logger.exception("资源变更通知失败(留待下轮重试): %s/%s %s", kind, name, action)
             if st is not None:
                 st.dirty_notify[(kind, name)] = action

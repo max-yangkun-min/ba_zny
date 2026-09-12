@@ -20,6 +20,10 @@ export interface TurnState {
   firstTokenMs: number | null
   streamDurationMs: number | null
   firstTokenDeliveryMs: number | null
+  /** 生产者上报的模型请求时序；缺失时保持 null，不用浏览器时间补（#2581 A1/I1）。 */
+  modelStartedAt: string | null
+  modelDurationMs: number | null
+  modelStartedAtReported: boolean
   memoryRefs: MemoryRef[] | null
   parentForkToolCallId: string | null
 }
@@ -47,6 +51,9 @@ export function createTurnState(
     firstTokenMs: null,
     streamDurationMs: null,
     firstTokenDeliveryMs: null,
+    modelStartedAt: null,
+    modelDurationMs: null,
+    modelStartedAtReported: false,
     memoryRefs: opts.memoryRefs ?? null,
     parentForkToolCallId: null,
   }
@@ -69,11 +76,13 @@ export function snapshot(
     tool_calls: [...state.toolCalls],
     model: state.model,
     usage: state.usage ? { ...state.usage } : null,
-    duration_ms: Math.max(0, Date.now() - state.startedAt),
+    duration_ms: state.modelDurationMs,
     first_token_ms: state.firstTokenMs,
     stream_duration_ms: state.streamDurationMs,
     first_token_delivery_ms: state.firstTokenDeliveryMs,
-    started_at: new Date(state.startedAt).toISOString(),
+    started_at: state.modelStartedAt ?? new Date(state.startedAt).toISOString(),
+    // 没有 payload 上报时用的是 loop:turn 的浏览器事件时间，标记出来供瀑布区分。
+    has_reported_timing: state.modelStartedAtReported,
     context_window: state.contextWindow,
     memory_refs: state.memoryRefs,
     parent_fork_tool_call_id: state.parentForkToolCallId,

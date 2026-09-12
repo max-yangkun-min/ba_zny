@@ -59,6 +59,8 @@ class RuntimeConfig(BaseModel):
     checkpointsEnabled: bool = False
     # 管理员配置的导航页签（空 = 全用前端默认）。页签语义由前端注册表定义。
     navTabs: list[NavTabSetting] = Field(default_factory=list)
+    # Chat 顶部统计条是否展示。默认不展示；访问记录始终开启，不受它影响。
+    siteVisitsVisible: bool = False
     # 是否接入了能力中心（blade_hub）。没接入的部署里，依赖它的导航页签
     # （知识库等）不渲染，避免用户看到一个永远打不开的页面。
     hubEnabled: bool = False
@@ -103,6 +105,13 @@ def _public_nav_tabs() -> list[NavTabSetting]:
         return []
 
 
+def _public_site_visits_visible() -> bool:
+    try:
+        return deps.get_site_visits_store().load().visible
+    except AssertionError:
+        return False
+
+
 def _public_sentry_settings() -> SentrySettings:
     try:
         return deps.get_sentry_store().load()
@@ -133,6 +142,7 @@ def get_runtime_config() -> RuntimeConfig:
         memoryEnabled=True,
         checkpointsEnabled=is_file_checkpoints_enabled(),
         navTabs=_public_nav_tabs(),
+        siteVisitsVisible=_public_site_visits_visible(),
         hubEnabled=registry_enabled(),
         osEnabled=bool(optional_service_url("os")),
     )

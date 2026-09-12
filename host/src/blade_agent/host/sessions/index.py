@@ -16,10 +16,11 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import db
 from ..session_skill_mutation import SessionSkillMutationCoordinator
+from ._payload_bodies import PayloadBodyStore
 from ..db_models import LlmCallMetric, LlmPayload, ResultFeedbackRow
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import (
-    ChatProjectRow,
+    ChatGroupRow,
     SessionExtraTaskIndex,
     SessionRow,
     SessionRuntimeRow,
@@ -97,7 +98,7 @@ _SELECT_COLUMNS = (
     SessionRow.disable_tools_json,
     SessionRow.ba_version,
     SessionRow.sandbox_version,
-    SessionRow.chat_project_id,
+    SessionRow.chat_group_id,
 )
 
 # 序号块大小：见 next_sequence 落库预留策略（02 §3）。
@@ -215,7 +216,7 @@ class SessionIndex:
         workspace_id: str | None = None,
         workspace_path: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
-        chat_project_id: str | None = None,
+        chat_group_id: str | None = None,
         ba_version: str | None = None,
         sandbox_version: str | None = None,
     ) -> SessionInfo:
@@ -277,17 +278,17 @@ class SessionIndex:
         )
         serialized_session_env = _dump_session_env(session_env)
         with self._lock, self._sessionmaker() as s:
-            chat_project_value: str | None = _clean_optional(chat_project_id)
-            if chat_project_value is not None:
-                project = s.execute(
-                    sa.select(ChatProjectRow.id).where(
-                        ChatProjectRow.id == chat_project_value,
-                        ChatProjectRow.user_id == user_id,
+            chat_group_value: str | None = _clean_optional(chat_group_id)
+            if chat_group_value is not None:
+                group = s.execute(
+                    sa.select(ChatGroupRow.id).where(
+                        ChatGroupRow.id == chat_group_value,
+                        ChatGroupRow.user_id == user_id,
                     )
                 ).scalar_one_or_none()
-                if project is None:
-                    raise ValueError("聊天项目不存在或正在删除")
-                chat_project_value = str(project)
+                if group is None:
+                    raise ValueError("聊天分组不存在或正在删除")
+                chat_group_value = str(group)
             s.execute(
                 sa.insert(SessionRow).values(
                     id=session_id,
@@ -316,7 +317,7 @@ class SessionIndex:
                     disable_tools_json=disable_tools_json,
                     ba_version=_clean_optional(ba_version),
                     sandbox_version=_clean_optional(sandbox_version),
-                    chat_project_id=chat_project_value,
+                    chat_group_id=chat_group_value,
                 )
             )
             s.commit()
@@ -344,7 +345,7 @@ class SessionIndex:
             ),
             ba_version=_clean_optional(ba_version),
             sandbox_version=_clean_optional(sandbox_version),
-            chat_project_id=chat_project_value,
+            chat_group_id=chat_group_value,
         )
         return info
 
@@ -385,6 +386,17 @@ class SessionIndex:
         # directories. Collisions only serialize unrelated resource mutations.
         key = str(int.from_bytes(hashlib.sha256(session_id.encode("utf-8")).digest()[:4], "big") % 1024)
         return self._workspace / ".plugin-mutations" / key
+
+    def user_plugin_lock_root(self, user_id: str) -> Path:
+        """Cross-worker mutex root for one user's plugin configuration.
+
+        Plugin configuration belongs to the user, not to a session: a single
+        hashed slot per user keeps lock files bounded while making two workers
+        publishing the same user's ``config.json`` serialize instead of
+        interleaving a read-compare-write.
+        """
+        key = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:16]
+        return self._workspace / ".plugin-mutations" / f"user-{key}"
 
     def run_plugin_mutation(self, session_id: str, mutation: Callable[[], Any]) -> Any:
         """Serialize local plugin writes with session deletion across workers.
@@ -545,12 +557,12 @@ class SessionIndex:
             )
             s.commit()
 
-    def update_chat_project_id(self, session_id: str, chat_project_id: str | None) -> SessionInfo | None:
+    def update_chat_group_id(self, session_id: str, chat_group_id: str | None) -> SessionInfo | None:
         with self._lock, self._sessionmaker() as s:
             result = s.execute(
                 sa.update(SessionRow)
                 .where(SessionRow.id == session_id)
-                .values(chat_project_id=chat_project_id)
+                .values(chat_group_id=chat_group_id)
             )
             if db.rowcount(result) == 0:
                 s.rollback()
@@ -747,16 +759,16 @@ class SessionIndex:
         user_id: str | None = None,
         template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
-        chat_project_id: str | None = None,
+        chat_group_id: str | None = None,
     ) -> list[Any]:
         conditions: list[Any] = []
         if user_id is not None:
             conditions.append(SessionRow.user_id == user_id)
-        if chat_project_id is not None:
+        if chat_group_id is not None:
             conditions.append(
-                SessionRow.chat_project_id.is_(None)
-                if chat_project_id == "none"
-                else SessionRow.chat_project_id == chat_project_id
+                SessionRow.chat_group_id.is_(None)
+                if chat_group_id == "none"
+                else SessionRow.chat_group_id == chat_group_id
             )
         if isinstance(solution_filter, SolutionSourceFilter):
             source_identity = SessionSolutionIdentity.from_source_ref(
@@ -825,11 +837,11 @@ class SessionIndex:
         limit: int | None = None,
         offset: int = 0,
         solution_filter: SessionSolutionFilter | None = None,
-        chat_project_id: str | None = None,
+        chat_group_id: str | None = None,
     ) -> list[SessionInfo]:
         conditions = self._build_filters(
             user_id, template_id_prefix, solution_filter=solution_filter,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
         stmt = sa.select(*_SELECT_COLUMNS)
         if conditions:
@@ -850,11 +862,11 @@ class SessionIndex:
         user_id: str | None = None,
         template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
-        chat_project_id: str | None = None,
+        chat_group_id: str | None = None,
     ) -> int:
         conditions = self._build_filters(
             user_id, template_id_prefix, solution_filter=solution_filter,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
         stmt = sa.select(sa.func.count()).select_from(SessionRow)
         if conditions:
@@ -992,13 +1004,13 @@ class SessionIndex:
         user_id: str | None = None,
         template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
-        chat_project_id: str | None = None,
+        chat_group_id: str | None = None,
     ) -> list[SessionInfo]:
         return self.list(
             user_id=user_id,
             template_id_prefix=template_id_prefix,
             solution_filter=solution_filter,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
 
     def list_resumable(self) -> list[SessionInfo]:
@@ -1498,6 +1510,8 @@ class SessionIndex:
                 )
             )
             s.commit()
+        # 正文不在库里（见 sessions/_payload_bodies.py），删行删不掉它们。
+        PayloadBodyStore.for_workspace(self._workspace).purge_session(session_id)
         return db.rowcount(result) > 0
 
     def close(self) -> None:

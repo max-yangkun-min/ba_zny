@@ -30,6 +30,31 @@ export interface SessionComputerList {
 }
 
 /**
+ * 账号级电脑目录里的一台机器。
+ *
+ * 只有「这台机器登记过、此刻在不在线」这类账号事实，**没有**会话授权状态——
+ * 「本次会话能不能用它」是另一件事，由会话接口回答。两者混在一起说，用户就会
+ * 把「在线」当成「已授权」，或者反过来。
+ */
+export interface AccountComputer {
+  id: string
+  label: string
+  hostname?: string | null
+  os?: string | null
+  arch?: string | null
+  blade_home?: string | null
+  workspace?: string | null
+  daemon_version?: string | null
+  created_at: string
+  last_seen_at?: string | null
+  online: boolean
+}
+
+export interface AccountComputerList {
+  computers: AccountComputer[]
+}
+
+/**
  * 一台电脑在界面上该显示成什么状态。
  *
  * - `primary` 会话自己就住在这台机器上，恒为可用且不能停用
@@ -108,6 +133,24 @@ export function sortComputers(computers: SessionComputer[]): SessionComputer[] {
 /** 会话可以操作哪些远程电脑。 */
 export class ComputersResource {
   constructor(private client: BladeClient) {}
+
+  /**
+   * 列出当前账号登记过的全部电脑及其在线状态。
+   *
+   * 首页还没有会话，也要能看到同一份清单——判定各写一份必然分叉，一边的兜底会把
+   * 另一边的错误盖住（#1597）。所以账号事实只从这一个接口读。
+   */
+  async listAccount(): Promise<AccountComputerList> {
+    const data = await this.client.json<{
+      instances: Array<Omit<AccountComputer, "online"> & { online?: boolean }>
+    }>("GET", "/api/daemon/instances")
+    return {
+      computers: (data.instances ?? []).map((instance) => ({
+        ...instance,
+        online: Boolean(instance.online),
+      })),
+    }
+  }
 
   /**
    * 列出当前用户的全部电脑，带上"在不在线"和"这次会话能不能用"。

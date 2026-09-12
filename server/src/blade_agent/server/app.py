@@ -40,6 +40,7 @@ from blade_agent.host.tool_host._document_reader_config import describe_document
 from blade_agent.services.license_client import close_license_client
 
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
+from .backend_marker import BackendMarker
 from .auth_bridge_admission import AuthBridgeAdmission
 from .http_admission import HTTPAdmission, HTTPBudgets, overload_response
 from .app_domain_guard import AppDomainOriginGuard
@@ -60,6 +61,7 @@ from .deps import (
     get_scheduler,
     get_operations_analytics_scheduler,
     get_search_index_runtime,
+    get_session_message_queue,
     get_session_service_route_store,
     set_socketio_server,
     get_user_db,
@@ -76,13 +78,14 @@ from .routes import (
     admin_nav,
     admin_web_access,
     admin_sentry,
+    admin_site_visits,
     admin_ops,
     app_analytics,
     authoring_validation,
     api_keys,
     blade_os_deploy,
     config,
-    chat_projects,
+    chat_groups,
     daemon,
     env,
     endpoints,
@@ -133,8 +136,6 @@ from .routes import (
     solutions,
     swagger,
     system_info,
-    user_config,
-    user_env,
     user_profile,
     user_preferences,
 )
@@ -157,7 +158,12 @@ class _CorsOptions(TypedDict):
     expose_headers: list[str]
 
 
-_SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
+# "proxy" is here because the sandbox port proxy moved to Go: without it a
+# request that reaches uvicorn directly would be answered with the app shell
+# instead of a 404, which reads as "the preview works" while nothing is
+# proxied. The list stays narrower than the Go router's because nginx has an
+# explicit prefix location for every other dynamic path.
+_SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static", "proxy"}
 _FRONTEND_HTML_CACHE_CONTROL = "no-store"
 _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 # 非 hash 命名的前端静态文件（fonts/、images/、tailwindcss.js 等）：短缓存 + ETag 复验
@@ -665,13 +671,6 @@ def create_app(
         session_runtime_index=get_session_runtime_index(),
         native_pending_request_invalidator=invalidate_native_pending_request,
     )
-    from .routes._daemon_session_assets import prepare_plugin_on_daemon
-
-    _engine_for_daemon.plugin_mcp.set_prepare_package(
-        lambda sid, plugin, package: prepare_plugin_on_daemon(
-            _engine_for_daemon, sid, plugin, package
-        )
-    )
     # 运行中安装/使用技能后，把会话 skill_root 同步到绑定的 daemon
     if _engine_for_daemon.skill_use_service is not None:
         from .routes._daemon_session_assets import sync_session_skills_to_daemon
@@ -680,13 +679,16 @@ def create_app(
             lambda sid: sync_session_skills_to_daemon(_engine_for_daemon, sid)
         )
 
-        # 账号对账装/卸插件会改会话技能树投影——daemon 会话的技能树在用户机器上,
-        # 不接这条同步,提示词已宣传的投影技能在远端并不存在,读 SKILL.md 即失败
+        # 账号对账仍需把工作流/Hook 投影同步到 daemon；插件选择属于 sandbox-only
+        # 运行时，不能把插件资源变更发布到 daemon。
         async def _resource_changed_daemon_sync(sid: str, kind: str, name: str, action: str) -> None:
-            del kind, name, action
+            del name, action
+            if kind == "plugins":
+                return
             await sync_session_skills_to_daemon(_engine_for_daemon, sid)
 
         _engine_for_daemon.resources.set_on_change(_resource_changed_daemon_sync)
+
     mark_startup_stage("socketio_setup")
 
     static_dir = Path(__file__).resolve().parent / "static"
@@ -765,6 +767,17 @@ def create_app(
                 interrupted,
             )
         mark_lifespan_stage("stale_chat_recovery")
+        # 队列恢复：保留等待消息与暂停状态，不自动续跑。重启前无法确认是否已被
+        # 智能体接收的补充条目退回等待，由用户决定是否继续。
+        try:
+            restored = await get_session_message_queue().recover_after_restart(
+                service_url=current_service_url_from_env(),
+            )
+            if restored:
+                logger.info("startup session queue recovery finished: sessions=%d", restored)
+        except Exception:
+            logger.warning("startup session queue recovery failed (non-fatal)", exc_info=True)
+        mark_lifespan_stage("session_queue_recovery")
         # Recovery jobs may execute sandbox commands immediately. Establish the
         # process-wide registry snapshot before any background task can run.
         await engine._network_monitor.start()
@@ -965,7 +978,7 @@ def create_app(
         "allow_credentials": True,
         "allow_methods": ["*"],
         "allow_headers": ["*"],
-        "expose_headers": ["Retry-After"],
+        "expose_headers": ["Retry-After", "X-Blade-Appmirrord-Recovery"],
     }
     app.add_middleware(CORSMiddleware, **cors_options)
     http_budgets = HTTPBudgets()
@@ -1051,12 +1064,13 @@ def create_app(
     app.include_router(skill_data.router)
     app.include_router(solution_name.router)
     app.include_router(sessions.router)
-    app.include_router(chat_projects.router)
+    app.include_router(chat_groups.router)
     app.include_router(sessions_files.router)
     # The migrated handlers run in the Go gateway. Keep their FastAPI
     # declarations only for the published OpenAPI contract; the stubs fail
     # closed if a direct Python request reaches them.
     app.include_router(go_schema.router)
+    app.include_router(go_schema.user_settings_router)
     if os.environ.get("BLADE_PUBLIC_SHARING", "").lower() == "true":
         app.include_router(go_schema.public_router)
     app.include_router(app_cli.router)
@@ -1071,8 +1085,6 @@ def create_app(
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
     app.include_router(user_profile.router)
-    app.include_router(user_config.router)
-    app.include_router(user_env.router)
     app.include_router(admin_env.router)
     app.include_router(admin_asr.router)
     app.include_router(admin_model_config.router)
@@ -1080,6 +1092,7 @@ def create_app(
     app.include_router(admin_nav.router)
     app.include_router(admin_web_access.router)
     app.include_router(admin_sentry.router)
+    app.include_router(admin_site_visits.router)
     app.include_router(admin_ops.router)
     app.include_router(admin_dashboard.router)
     app.include_router(admin_model_probe.router)
@@ -1161,13 +1174,17 @@ def create_app(
         async def serve_frontend_path(request: Request, full_path: str) -> Response:
             return _serve_frontend(frontend_dist_dir, full_path, request.headers)
 
+        # HEAD is registered alongside GET: a page probe that receives 405 while
+        # GET returns 200 reads as an outage, and the root document already
+        # answers HEAD through its own route. Starlette's FileResponse drops the
+        # body for HEAD, so this returns the same headers with no content.
         app.add_api_route(
-            "/", serve_frontend_root, methods=["GET"], include_in_schema=False
+            "/", serve_frontend_root, methods=["GET", "HEAD"], include_in_schema=False
         )
         app.add_api_route(
             "/{full_path:path}",
             serve_frontend_path,
-            methods=["GET"],
+            methods=["GET", "HEAD"],
             include_in_schema=False,
         )
 
@@ -1181,6 +1198,7 @@ def create_app(
     # 直接分发、不经过 FastAPI 中间件,而它的 connect 同样接受 cookie 登录态。
     # 应用子域页面发往平台主站的跨源请求(HTTP / WebSocket / Socket.IO)在这里剥掉 cookie,
     # 只剩 bearer 一条路(见 app_domain_guard 模块说明)。
-    return AppDomainOriginGuard(HTTPAdmission(
+    # BackendMarker 在最外层:HTTP 准入拒绝和 Socket.IO 轮询同样要带上后端标识。
+    return BackendMarker(AppDomainOriginGuard(HTTPAdmission(
         asgi_app, budgets=http_budgets, rejection_app=admission_rejection, socketio_only=True,
-    ))  # type: ignore[return-value]
+    )))  # type: ignore[return-value]

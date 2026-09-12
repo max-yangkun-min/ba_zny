@@ -707,7 +707,7 @@ class EngineSessionStateMixin:
         limit: int | None = None,
         offset: int = 0,
         solution_filter: SessionSolutionFilter | None = None,
-        chat_project_id: str | None = None,
+        chat_group_id: str | None = None,
     ) -> list[SessionInfo]:
         return self._session_manager.index.list(
             user_id=user_id,
@@ -715,7 +715,7 @@ class EngineSessionStateMixin:
             limit=limit,
             offset=offset,
             solution_filter=solution_filter,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
 
     def count_sessions(
@@ -724,13 +724,13 @@ class EngineSessionStateMixin:
         user_id: str | None = None,
         template_id_prefix: str | None = None,
         solution_filter: SessionSolutionFilter | None = None,
-        chat_project_id: str | None = None,
+        chat_group_id: str | None = None,
     ) -> int:
         return self._session_manager.index.count(
             user_id=user_id,
             template_id_prefix=template_id_prefix,
             solution_filter=solution_filter,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
 
     def list_console_sessions(

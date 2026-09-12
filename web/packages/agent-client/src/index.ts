@@ -24,6 +24,13 @@ export type { AttachAppOptions, SendOptions } from "./session/agent-session"
 export { SessionHub } from "./session/hub"
 export type { SessionConnectOptions } from "./session/hub"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
+export { isMcpAppData } from "./schemas/mcp-app"
+export type {
+  McpAppArchive,
+  McpAppContextState,
+  McpAppContextUpdate,
+  McpAppData,
+} from "./schemas/mcp-app"
 export { SessionSetupError } from "./session/definition"
 export type {
   SessionConfig,
@@ -47,6 +54,26 @@ export type {
   ReplaySnapshot,
   SessionState,
 } from "./session/state"
+// 会话消息队列（issue #2529）：类型、快照合并规则与文案由这一个模块定义，
+// SDK 状态机、agent-react 与内置 Web 共用同一份判定。
+export {
+  EMPTY_SESSION_QUEUE,
+  canCancelQueuedMessage,
+  canDeliverQueuedMessage,
+  canEditQueuedMessage,
+  isSessionQueueSnapshot,
+  parseQueueAck,
+  queuePauseReasonLabel,
+  queuedMessageStatusLabel,
+  shouldApplySnapshot,
+} from "./session/queue"
+export type {
+  QueueAck,
+  QueueOperationResult,
+  QueuedMessage,
+  QueuedMessageStatus,
+  SessionQueueSnapshot,
+} from "./session/queue"
 
 // ============================== 页面协作 ==============================
 export { connectEmbedded } from "./commands/embedded"
@@ -77,6 +104,8 @@ export {
   sortComputers,
 } from "./resources/computers"
 export type {
+  AccountComputer,
+  AccountComputerList,
   ComputerOS,
   ComputerState,
   SessionComputer,
@@ -86,8 +115,19 @@ export { ModelsResource } from "./resources/models"
 export type { ModelCatalog, ModelOption } from "./resources/models"
 export type { SessionsResource } from "./resources/sessions"
 export type { SessionPlugin, SessionPluginActivation } from "./resources/sessions"
-export { ChatProjectsResource } from "./resources/chat-projects"
-export type { ChatProject } from "./resources/chat-projects"
+export type {
+  SessionPluginConfigError,
+  SessionPluginConfigSet,
+  SessionPluginConfigState,
+  SessionPluginConfigStateName,
+  SessionPluginConfigSummary,
+  SessionPluginConfigUpdate,
+} from "./resources/sessions"
+export { ChatGroupsResource } from "./resources/chat-groups"
+export type { ChatGroup } from "./resources/chat-groups"
+export { PluginsResource } from "./resources/plugins"
+export type { PluginCatalogEntry } from "./resources/plugins"
+export type { SiteVisitsResource, SiteVisitsSummary } from "./resources/site-visits"
 export { hasChatRunEvent } from "./shared/projection"
 export type {
   CreateSessionRequest,
@@ -167,6 +207,23 @@ export type {
   TurnProjection,
 } from "./schemas/projection"
 export { latestPostChatFollowup } from "./schemas/projection-utils"
+// MCP App 卡片（tool_ui）共享判定：SDK UI 与 apps/web 用同一份实例、可见性、
+// 身份和终态规则；样式与侧栏状态容器各自实现。
+export {
+  buildToolUiCardKey,
+  collectInlineToolUiCards,
+  collectPreviewToolUiCards,
+  isAppDevToolUiCard,
+  isInternalStatusToolUiCard,
+  isToolUiCard,
+  resolveToolUiCardContent,
+} from "./shared/tool-ui-card"
+export type {
+  InlineToolUiCardEntry,
+  PreviewToolUiCardEntry,
+  ToolUiCard,
+  ToolUiCardContentType,
+} from "./shared/tool-ui-card"
 export { prependOlder, replaceWindow } from "./session/history-page"
 export type { LiveRevisionState } from "./session/history-page"
 export { DEFAULT_REPLAY_SPEED } from "./schemas/session"

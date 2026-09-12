@@ -148,3 +148,13 @@ def test_call_receipt_removed_without_ui_and_business_payload_preserved() -> Non
     for malformed in ({"toolName": "tool_name"}, {"toolName": "tool_name", "arguments": {}, "business": True}):
         sanitized, _ = extract_tool_ui_payload(json.dumps({"mcp2cliCall": malformed}))
         assert json.loads(sanitized)["mcp2cliCall"] == malformed
+
+
+def test_ui_sanitization_preserves_structured_content() -> None:
+    payload = {
+        "_meta": {"ui": {"resourceUri": "ui://demo"}},
+        "structuredContent": {"business": {"status": "ok"}},
+    }
+    sanitized, ui = extract_tool_ui_payload(json.dumps(payload))
+    assert ui == {"resourceUri": "ui://demo", "target": "preview", "height": 240}
+    assert json.loads(sanitized)["structuredContent"] == {"business": {"status": "ok"}}

@@ -144,11 +144,11 @@ describe("HomeSessionItem", () => {
     expect(container.querySelector('[aria-label="已置顶"]')).not.toBeNull()
   })
 
-  it("项目内会话的操作按钮仍沿用悬停显示，不因项目归属而常驻", () => {
+  it("分组内会话的操作按钮仍沿用悬停显示，不因分组归属而常驻", () => {
     act(() => {
       root.render(
         <HomeSessionItem
-          session={baseSession({ intent: "项目会话", chat_project_id: "project-1" })}
+          session={baseSession({ intent: "分组会话", chat_group_id: "group-1" })}
           isActive={false}
           isEditing={false}
           titleDraft=""
@@ -160,7 +160,7 @@ describe("HomeSessionItem", () => {
           onSaveTitle={() => {}}
           onTogglePin={() => {}}
           onConfirmDelete={async () => {}}
-          currentProjectId="project-1"
+          currentGroupId="group-1"
           onMove={async () => {}}
         />,
       )

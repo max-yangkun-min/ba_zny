@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from blade_agent.host.prompting.types import (
         Absent,
         AssembleContext,
+        ContextLoadContext,
         Present,
         Unavailable,
     )
@@ -434,8 +435,23 @@ async def render_legacy_workspace_instructions_context(
     return Absent()
 
 
-def render_chat_project_instructions_context(
-    context: AssembleContext,
+async def load_chat_group_instructions_context(
+    context: ContextLoadContext,
+) -> Present | Absent | Unavailable:
+    fetcher = context.services.group_instruction
+    if fetcher is None:
+        return _chat_group_instructions_result(None)
+    try:
+        group_instruction = await fetcher(context)
+    except Exception:
+        from blade_agent.host.prompting.types import Unavailable
+
+        return Unavailable(error_code="chat-group-instructions-read-failed")
+    return _chat_group_instructions_result(group_instruction)
+
+
+def _chat_group_instructions_result(
+    group_instruction: tuple[str, str] | None,
 ) -> Present | Absent:
     from blade_agent.host.prompting.types import (
         Absent,
@@ -444,9 +460,9 @@ def render_chat_project_instructions_context(
         Present,
     )
 
-    if context.project_instruction is None:
+    if group_instruction is None:
         return Absent()
-    project_id, instructions = context.project_instruction
+    group_id, instructions = group_instruction
     if not instructions.strip():
         return Absent()
     content = wrap_instruction_blocks(
@@ -455,7 +471,7 @@ def render_chat_project_instructions_context(
                 scope="workspace",
                 diagnostic_index=0,
                 body=(
-                    '  <instruction_file scope="workspace" path="项目指令">\n'
+                    '  <instruction_file scope="workspace" path="分组指令">\n'
                     f"{instructions}\n"
                     "  </instruction_file>\n"
                 ),
@@ -468,14 +484,14 @@ def render_chat_project_instructions_context(
             source=ContextSource(
                 kind="agent-instructions",
                 form="instructions",
-                key="chat-project",
-                data={"project_id": project_id},
+                key="chat-group",
+                data={"group_id": group_id},
             ),
             display={
-                "title": "项目指令",
+                "title": "分组指令",
                 "sources": [
                     {
-                        "agent_visible_path": "项目指令",
+                        "agent_visible_path": "分组指令",
                         "scope": "workspace",
                         "adopted": True,
                         "truncated": False,
@@ -636,7 +652,7 @@ def register_prompt_sections(registry: PromptRegistry) -> None:
         render=render_workspace_instructions_context,
     )
     registry.context(
-        name="agent-instructions-chat-project",
+        name="agent-instructions-chat-group",
         order=525,
-        render=render_chat_project_instructions_context,
+        load=load_chat_group_instructions_context,
     )

@@ -164,74 +164,6 @@ def test_as_websocket_url_matches_scheme(url: str, expected: str) -> None:
     assert session_port_proxy._as_websocket_url(url) == expected
 
 
-def test_require_owned_sandbox_port_accepts_user_block(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    engine = SimpleNamespace(
-        get_session=lambda session_id: SimpleNamespace(
-            id=session_id,
-            user_id="user-1",
-        )
-    )
-    pool = SimpleNamespace(
-        list_user_block=lambda user_id: [
-            SimpleNamespace(host_port=3000),
-            SimpleNamespace(host_port=3001),
-        ]
-    )
-
-    monkeypatch.setattr(session_port_proxy, "get_engine", lambda: engine)
-    monkeypatch.setattr(session_port_proxy, "get_sandbox_port_pool", lambda: pool)
-    monkeypatch.setattr(session_port_proxy, "_is_daemon_session", lambda _sid: False)
-
-    session_port_proxy._require_owned_sandbox_port("session-1", 3000, _auth())
-
-
-def test_require_owned_sandbox_port_rejects_other_user(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    engine = SimpleNamespace(
-        get_session=lambda session_id: SimpleNamespace(
-            id=session_id,
-            user_id="user-2",
-        )
-    )
-
-    monkeypatch.setattr(session_port_proxy, "get_engine", lambda: engine)
-    monkeypatch.setattr(session_port_proxy, "_is_daemon_session", lambda _sid: False)
-
-    with pytest.raises(HTTPException) as exc_info:
-        session_port_proxy._require_owned_sandbox_port("session-1", 3000, _auth())
-
-    assert exc_info.value.status_code == 403
-
-
-def test_require_owned_sandbox_port_rejects_port_outside_user_block(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    engine = SimpleNamespace(
-        get_session=lambda session_id: SimpleNamespace(
-            id=session_id,
-            user_id="user-1",
-        )
-    )
-    pool = SimpleNamespace(
-        list_user_block=lambda user_id: [SimpleNamespace(host_port=3001)]
-    )
-
-    monkeypatch.setattr(session_port_proxy, "get_engine", lambda: engine)
-    monkeypatch.setattr(session_port_proxy, "get_sandbox_port_pool", lambda: pool)
-    monkeypatch.setattr(session_port_proxy, "_is_daemon_session", lambda _sid: False)
-
-    with pytest.raises(HTTPException) as exc_info:
-        session_port_proxy._require_owned_sandbox_port("session-1", 3000, _auth())
-
-    assert exc_info.value.status_code == 403
-
-
-# --- 已发布应用域名代理 -------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "service_url,expected",
     [
@@ -503,31 +435,6 @@ def test_response_set_cookie_cannot_plant_platform_refresh_cookie(
     )
     assert session_port_proxy._is_platform_set_cookie(f"{SDK_PAT_COOKIE_NAME}=x; Path=/")
     assert not session_port_proxy._is_platform_set_cookie("theme=dark; Path=/")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("platform_bearer", [True, False], ids=["platform", "app"])
-async def test_sandbox_proxy_propagates_strip_flag(
-    monkeypatch: pytest.MonkeyPatch, platform_bearer: bool
-) -> None:
-    """gate 判出来的归属必须传到转发那一层,否则剥不剥就成了摆设。"""
-    captured: dict[str, object] = {}
-
-    async def _gate(request: Request, next_url: str):
-        return session_port_proxy._AppVisitor(_auth(), platform_bearer), None
-
-    async def _forward_http(request, port, path, *, strip_authorization=False, **_kw):
-        captured["strip_authorization"] = strip_authorization
-        return StreamingResponse(iter([b"ok"]))
-
-    monkeypatch.setattr(session_port_proxy, "_proxy_gate", _gate)
-    monkeypatch.setattr(session_port_proxy, "_require_owned_sandbox_port", lambda *a: None)
-    monkeypatch.setattr(session_port_proxy, "_forward_http", _forward_http)
-
-    await session_port_proxy._proxy_sandbox(_make_request(), "session-1", 3000, "")
-
-    assert captured["strip_authorization"] is platform_bearer
-
 
 
 def test_request_headers_strips_authorization_only_when_platform_owned(
@@ -977,10 +884,6 @@ class _FakeWebSocket:
 @pytest.mark.parametrize(
     "call",
     [
-        pytest.param(
-            lambda ws: session_port_proxy._proxy_websocket(ws, "session-1", 3000, ""),
-            id="sandbox-port",
-        ),
         pytest.param(
             lambda ws: session_port_proxy._proxy_published_app_websocket(ws, "app-x", ""),
             id="published-app",

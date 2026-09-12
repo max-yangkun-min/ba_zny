@@ -6,22 +6,32 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	badb "github.com/blade-hq/blade-agent/ba/internal/db"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func sqliteStore(t *testing.T) *Store {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "users.db"))
+	// Same connection settings the server uses; see db.SQLiteDSN. The write
+	// transaction sets busy_timeout=0 for itself either way, so the contention
+	// these tests exercise is unchanged — what changes is that a commit no
+	// longer costs an extra fsync that production does not pay.
+	dsn, err := badb.SQLiteDSN(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
 	for _, stmt := range []string{
-		`PRAGMA journal_mode=WAL`,
 		`CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL DEFAULT '',avatar_url TEXT,display_name TEXT,org_id TEXT,created_at TEXT NOT NULL)`,
 		`CREATE TABLE oauth_accounts(id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,provider TEXT NOT NULL,provider_user_id TEXT NOT NULL,union_id TEXT,provider_username TEXT,avatar_url TEXT,created_at TEXT NOT NULL,UNIQUE(provider,provider_user_id))`,
 		`CREATE TABLE user_api_keys(id TEXT PRIMARY KEY,user_id TEXT,key_hash TEXT UNIQUE,revoked_at TEXT,last_used_at TEXT)`,
@@ -183,5 +193,104 @@ func TestProfileWhitespaceMatchesPython(t *testing.T) {
 	}
 	if u.Username != "Alice" || u.DisplayName == nil || *u.DisplayName != "名字" {
 		t.Fatalf("Python strip mismatch: %+v", u)
+	}
+}
+
+// Twenty first-time identities arriving together is the contract's cold-start
+// target (#2467 §8.1). They contend for one SQLite write lock, so without
+// jittered backoff the losers wake in step, collide again and exhaust the eight
+// attempts — the failure looks like "user database is busy" rather than a
+// deadline, and it reached the HTTP acceptance run before this test existed.
+func TestConcurrentFirstLandingsStayWithinTheRetryBudget(t *testing.T) {
+	s := sqliteStore(t)
+	const concurrency = 20
+	ids := make([]string, concurrency)
+	errs := make([]error, concurrency)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	done.Add(concurrency)
+	elapsed := make([]time.Duration, concurrency)
+	for i := range ids {
+		go func() {
+			defer done.Done()
+			start.Wait()
+			subject := fmt.Sprintf("cold-%02d", i)
+			began := time.Now()
+			user, err := s.Resolve(context.Background(), Identity{
+				Provider: "casdoor", Subject: subject, Username: subject,
+				DisplayName: textPtr(subject + " display"), SyncDisplayName: true,
+			})
+			elapsed[i] = time.Since(began)
+			ids[i], errs[i] = user.ID, err
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	seen := map[string]bool{}
+	for i, err := range errs {
+		if err != nil {
+			// ErrBusy has two causes and the store cannot tell them apart for
+			// the caller: the eight attempts ran out (roughly 130ms of backoff)
+			// or the 500ms budget expired. The elapsed time separates them, and
+			// a failure here is rare enough that the next one has to be
+			// diagnosable from the log alone.
+			t.Fatalf("landing %d failed after %s: %v", i, elapsed[i].Round(time.Millisecond), err)
+		}
+		if seen[ids[i]] {
+			t.Fatalf("landing %d reused id %q", i, ids[i])
+		}
+		seen[ids[i]] = true
+	}
+	var rows int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&rows); err != nil || rows != concurrency {
+		t.Fatalf("users rows = %d err = %v, want %d", rows, err, concurrency)
+	}
+}
+
+// Landing has to stay index-backed as the deployment grows. The write
+// transaction looks up whether a candidate id is already taken, which scans
+// oauth_accounts by user_id; production indexes that column, and losing the
+// index turns every landing into a full scan while the single SQLite write lock
+// is held. Forty thousand rows make that difference obvious — without the index
+// this test spends its whole 500ms budget queueing behind other writers.
+func TestConcurrentFirstLandingsStayIndexBackedOnALargeTable(t *testing.T) {
+	s := sqliteStore(t)
+	if _, err := s.DB.Exec(`CREATE INDEX idx_oauth_accounts_user_id ON oauth_accounts(user_id)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`
+		WITH RECURSIVE padding(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM padding WHERE n < 40000)
+		INSERT INTO oauth_accounts(user_id,provider,provider_user_id,created_at)
+		SELECT 'pad-' || n, 'casdoor', 'pad-sub-' || n, '2026-01-01' FROM padding`); err != nil {
+		t.Fatal(err)
+	}
+
+	const concurrency = 20
+	errs := make([]error, concurrency)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	done.Add(concurrency)
+	elapsed := make([]time.Duration, concurrency)
+	for i := range errs {
+		go func() {
+			defer done.Done()
+			start.Wait()
+			subject := fmt.Sprintf("slow-%02d", i)
+			began := time.Now()
+			_, errs[i] = s.Resolve(context.Background(), Identity{
+				Provider: "casdoor", Subject: subject, Username: subject,
+				DisplayName: textPtr(subject + " display"), SyncDisplayName: true,
+			})
+			elapsed[i] = time.Since(began)
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("landing %d failed after %s: %v", i, elapsed[i].Round(time.Millisecond), err)
+		}
 	}
 }

@@ -426,14 +426,14 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	solutionRaw, solutionPresent := queryValue(r, "solution_id")
 	registryRaw, _ := queryValue(r, "solution_registry_id")
 	searchRaw, _ := queryValue(r, "q")
-	chatRaw, chatPresent := queryValue(r, "chat_project_id")
+	chatRaw, chatPresent := queryValue(r, "chat_group_id")
 	templatePrefix := optionalQuery(templateRaw, templatePresent)
 	solutionID := optionalTrimmedQuery(solutionRaw, solutionPresent)
 	registryID := strings.TrimSpace(registryRaw)
 	search := strings.TrimSpace(searchRaw)
-	chatProjectID := optionalQuery(chatRaw, chatPresent)
+	chatGroupID := optionalQuery(chatRaw, chatPresent)
 	if search != "" && chatPresent {
-		writeProblem(w, http.StatusUnprocessableEntity, "q and chat_project_id cannot be combined")
+		writeProblem(w, http.StatusUnprocessableEntity, "q and chat_group_id cannot be combined")
 		return
 	}
 	if search != "" && registryID != "" {
@@ -450,7 +450,7 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	viewer := userID
 	options := sessions.ListOptions{
 		ViewerUserID:   &viewer,
-		ChatProjectID:  chatProjectID,
+		ChatGroupID:    chatGroupID,
 		TemplatePrefix: templatePrefix,
 		SolutionID:     solutionID,
 		Limit:          limit,
@@ -592,7 +592,7 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 		"disable_tools":    append([]string(nil), session.DisableTools...),
 		"ba_version":       stringPtrAny(session.BAVersion),
 		"sandbox_version":  stringPtrAny(session.SandboxVersion),
-		"chat_project_id":  stringPtrAny(session.ChatProjectID),
+		"chat_group_id":    stringPtrAny(session.ChatGroupID),
 		"runtime_type":     runtimeType,
 		"daemon_id":        daemonID,
 		"agent_runtime_id": agentRuntimeID,

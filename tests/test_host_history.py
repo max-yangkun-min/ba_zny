@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from blade_agent.core.protocols.history import CheckpointGranularity
@@ -789,3 +790,38 @@ def test_normalize_runtime_entry_strips_cli_receipt_without_ui() -> None:
     assert "private-input" not in entry["content"]
     assert "mcp2cliCall" not in entry["content"]
     assert json.loads(json.loads(entry["content"])["output"])["content"][0]["text"] == "ok"
+
+
+def test_history_store_cache_invalidates_on_same_size_rewrite(tmp_path: Path) -> None:
+    """同尺寸原地改写后必须返回新快照：只比文件大小会读到陈旧数据（#2581 D1）。"""
+    from blade_agent.host.sessions.manager import SessionManager
+
+    workspace = tmp_path / "workspace"
+    manager = SessionManager(workspace, default_model="")
+    session_id = "s1"
+    history_dir = manager.history_dir(session_id)
+    history_dir.mkdir(parents=True, exist_ok=True)
+    session_file = history_dir / "session.jsonl"
+
+    first = '{"kind": "message", "id": "a", "message": {"role": "assistant", "content": "AAA"}}\n'
+    second = '{"kind": "message", "id": "a", "message": {"role": "assistant", "content": "BBB"}}\n'
+    assert len(first) == len(second)
+
+    session_file.write_text(first)
+    stamp = session_file.stat().st_mtime_ns
+    store_before = manager.history_store(session_id)
+    assert store_before.entries()[-1]["message"]["content"] == "AAA"
+
+    # 把 mtime 钉回原值：这样 size 与 mtime 都与缓存里的一模一样，
+    # 只有内容摘要能区分——正是 CI 上 size+mtime 签名漏判的那种改写。
+    session_file.write_text(second)
+    os.utime(session_file, ns=(stamp, stamp))
+    assert session_file.stat().st_size == len(first.encode())
+    assert session_file.stat().st_mtime_ns == stamp
+
+    store_after = manager.history_store(session_id)
+    assert store_after is not store_before
+    assert store_after.entries()[-1]["message"]["content"] == "BBB"
+
+    # 内容没变时必须继续命中缓存，不能每次都重建。
+    assert manager.history_store(session_id) is store_after

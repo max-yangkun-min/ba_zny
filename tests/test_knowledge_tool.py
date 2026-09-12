@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from pathlib import Path
 
 import httpx
@@ -308,12 +307,12 @@ def test_knowledge_bases_context_caps_agent_hint_length() -> None:
 
 
 def test_knowledge_bases_context_is_a_diff_contribution() -> None:
-    from blade_agent.host.prompting.builtin.knowledge_bases import render_knowledge_bases
+    from blade_agent.host.prompting.builtin.knowledge_bases import _knowledge_bases_result
     from blade_agent.host.prompting.types import Absent, Present
 
-    # 渲染函数只读 context.knowledge_bases，用 SimpleNamespace 代替完整的 AssembleContext
-    assert isinstance(render_knowledge_bases(SimpleNamespace(knowledge_bases=None)), Absent)
-    result = render_knowledge_bases(SimpleNamespace(knowledge_bases="* 《库》(id=3)：先查这里"))
+    # 纯结果构造器只吃引擎解析好的内容
+    assert isinstance(_knowledge_bases_result(None), Absent)
+    result = _knowledge_bases_result("* 《库》(id=3)：先查这里")
     assert isinstance(result, Present)
     assert result.value.source.form == "diff" and result.value.source.key == "knowledge-bases"
     assert "先查这里" in result.value.content

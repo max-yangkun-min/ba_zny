@@ -200,6 +200,17 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
                 "CREATE INDEX IF NOT EXISTS idx_sessions_status_updated "
                 "ON sessions (status, updated_at)"
             )
+    # The operations analytics time range was added after ops_batch shipped.
+    # Alembic upgrades external databases, but existing SQLite deployments use
+    # create_all above, which does not add columns to an existing table.
+    with engine.begin() as conn:
+        ops_batch_columns = {
+            str(row[1])
+            for row in conn.exec_driver_sql("PRAGMA table_info(ops_batch)").fetchall()
+        }
+        for column in ("analysis_start", "analysis_end"):
+            if column not in ops_batch_columns:
+                conn.exec_driver_sql(f"ALTER TABLE ops_batch ADD COLUMN {column} TEXT")
     _cleanup_sqlite_fk_orphans(engine)
     _SQLITE_SCHEMA_READY.add(url)
 

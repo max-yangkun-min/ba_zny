@@ -5,35 +5,17 @@ import {
   useSessionStore,
   useUiStore,
 } from "@/agent"
-import { extractLatestPlanMessages } from "@/agent/components/plan"
+import { extractLatestPlanMessages, PlanVisualization } from "@/agent/components/plan"
 import { Database, Eye, FileText, Route, Share2 } from "lucide-react"
-import type { ComponentType } from "react"
-import { Suspense, lazy, useEffect, useMemo, useRef } from "react"
+import { useEffect, useMemo, useRef } from "react"
+import { SolutionTextEditor } from "../solution-generate/SolutionTextEditor"
+import { SolutionVisualization } from "../solution-generate/SolutionVisualization"
+import { SolutionFlowView as FlowView } from "../solution-generate/SolutionFlowView"
+import { SolutionResourceView as ResourceView } from "../solution-generate/SolutionResourceView"
+import { SkillTestPanel } from "./SolutionGenerateTestPanel"
 
 const EMPTY_MESSAGES: never[] = []
 
-// Loose lazy helper: returns a component that accepts its own declared props.
-// We cast the default export to `ComponentType<any>` so the call site can pass
-// the right props without TypeScript widening every loadable to `unknown`.
-type AnyComponent = ComponentType<Record<string, unknown>>
-
-function lazyNamed<T extends object>(
-  loader: () => Promise<T>,
-  name: keyof T & string,
-) {
-  return lazy(async () => {
-    const mod = await loader()
-    const Component = mod[name] as unknown as AnyComponent
-    return { default: Component }
-  })
-}
-
-const PlanVisualization = lazyNamed(() => import("@/agent/components/plan"), "PlanVisualization")
-const SkillTestPanel = lazyNamed(() => import("./SolutionGenerateTestPanel"), "SkillTestPanel")
-const SolutionTextEditor = lazyNamed(() => import("../solution-generate/SolutionTextEditor"), "SolutionTextEditor")
-const SolutionVisualization = lazyNamed(() => import("../solution-generate/SolutionVisualization"), "SolutionVisualization")
-const FlowView = lazyNamed(() => import("../solution-generate/SolutionFlowView"), "SolutionFlowView")
-const ResourceView = lazyNamed(() => import("../solution-generate/SolutionResourceView"), "SolutionResourceView")
 type TabId =
   | "text-editor"
   | "structure"
@@ -144,43 +126,33 @@ export function SolutionGeneratePanel({
       <div className="relative min-h-0 flex-1">
         {effectiveTab === "text-editor" ? (
           editorSessionId ? (
-            <Suspense fallback={<PanelLoading label="加载编辑器中..." />}>
-              <SolutionTextEditor
-                sessionId={editorSessionId}
-                defaultFilePath="solution_name/solution.yaml"
-              />
-            </Suspense>
+            <SolutionTextEditor
+              sessionId={editorSessionId}
+              defaultFilePath="solution_name/solution.yaml"
+            />
           ) : (
             <EmptyState icon={FileText} title="选择一个会话" description="选择左侧文件进行编辑。" />
           )
         ) : effectiveTab === "structure" ? (
           editorSessionId ? (
-            <Suspense fallback={<PanelLoading label="加载结构视图中..." />}>
-              <SolutionVisualization sessionId={editorSessionId} />
-            </Suspense>
+            <SolutionVisualization sessionId={editorSessionId} />
           ) : (
             <EmptyState icon={FileText} title="选择一个会话" description="选择会话查看整体结构。" />
           )
         ) : effectiveTab === "resource" ? (
           editorSessionId ? (
-            <Suspense fallback={<PanelLoading label="加载技能管理中..." />}>
-              <ResourceView sessionId={editorSessionId} />
-            </Suspense>
+            <ResourceView sessionId={editorSessionId} />
           ) : (
             <EmptyState icon={Database} title="选择一个会话" description="选择会话管理技能。" />
           )
         ) : effectiveTab === "graph" ? (
           editorSessionId ? (
-            <Suspense fallback={<PanelLoading label="加载关系图中..." />}>
-              <FlowView sessionId={editorSessionId} />
-            </Suspense>
+            <FlowView sessionId={editorSessionId} />
           ) : (
             <EmptyState icon={Share2} title="选择一个会话" description="选择会话查看关系图谱。" />
           )
         ) : effectiveTab === "solution-test" ? (
-          <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
-            <SkillTestPanel editorSessionId={editorSessionId} />
-          </Suspense>
+          <SkillTestPanel editorSessionId={editorSessionId ?? undefined} />
         ) : effectiveTab === "situation" && editorSessionId ? (
           <PlanPanel sessionId={editorSessionId} />
         ) : (
@@ -206,23 +178,13 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="h-full min-h-0 overflow-y-auto p-3">
-      <Suspense fallback={<PanelLoading label="加载规划视图中..." />}>
-        <PlanVisualization
-          messages={planMessages}
-          allSkillNames={[]}
-          onAnswer={() => {}}
-          sessionStatus={sessionStatus}
-          isStreaming={false}
-        />
-      </Suspense>
-    </div>
-  )
-}
-
-function PanelLoading({ label }: { label: string }) {
-  return (
-    <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
-      <p>{label}</p>
+      <PlanVisualization
+        messages={planMessages}
+        allSkillNames={[]}
+        onAnswer={() => {}}
+        sessionStatus={sessionStatus}
+        isStreaming={false}
+      />
     </div>
   )
 }

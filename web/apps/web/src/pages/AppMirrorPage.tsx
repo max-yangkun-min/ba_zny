@@ -8,12 +8,8 @@
 // 路由页——不带 RightPanel/SolutionShell 这些主 UI 外壳，组件自己就是整个页面。
 // 鉴权不需要特殊处理：AppMirrorViewer 内部用的 getAuthedUrl 是从内存态 token
 // 拼 URL query，跟挂在哪个路由无关，只要处于已登录的 MainApp 环境下就天然可用。
-import { Suspense, lazy } from "react"
 import { useRoute } from "wouter"
-
-const AppMirrorViewer = lazy(() =>
-  import("../components/app-mirror/AppMirrorViewer").then((m) => ({ default: m.AppMirrorViewer })),
-)
+import { AppMirrorViewer } from "../components/app-mirror/AppMirrorViewer"
 
 export function AppMirrorPage() {
   const [matched, params] = useRoute("/app-mirror/:sessionId")
@@ -29,15 +25,7 @@ export function AppMirrorPage() {
 
   return (
     <div className="h-screen min-h-0 bg-[#1a1a1a]">
-      <Suspense
-        fallback={
-          <div className="flex h-full items-center justify-center text-[13px] text-[#9aa4ae]">
-            加载电脑镜像中…
-          </div>
-        }
-      >
-        <AppMirrorViewer sessionId={sessionId} standalone />
-      </Suspense>
+      <AppMirrorViewer sessionId={sessionId} standalone />
     </div>
   )
 }

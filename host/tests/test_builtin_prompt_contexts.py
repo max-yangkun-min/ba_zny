@@ -9,13 +9,15 @@ import pytest
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.network_env import NetworkEnv
+from blade_agent.host.orchestrator.chat import WorkspaceTreeScan
 from blade_agent.host.orchestrator.prompt import PromptBuilder
 from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.prompting.types import (
     Absent,
     AssembledContext,
-    Present,
     AssembledPrompt,
+    ContextServices,
+    Present,
     Unavailable,
 )
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore, MODES, ModeId
@@ -30,15 +32,37 @@ def _skill(skill_id: str, path: str) -> Any:
     )
 
 
+def _constant_fetcher(value: Any) -> Any:
+    async def fetch(_context: Any) -> Any:
+        return value
+
+    return fetch
+
+
+def _workspace_tree_fetcher(tree: str | None, scan_failed: bool) -> Any:
+    async def fetch(_context: Any) -> WorkspaceTreeScan:
+        return WorkspaceTreeScan(tree=tree, scan_failed=scan_failed)
+
+    return fetch
+
+
 async def _assemble(builder: PromptBuilder, **kwargs: Any) -> AssembledPrompt:
+    # 动态来源在 #2540 后由 ContextServices 注入；这里把旧的显式参数翻译成 fetcher。
+    services = ContextServices(
+        sandbox_agents_md=_constant_fetcher(kwargs.pop("sandbox_agents_md", None)),
+        workspace_tree=_workspace_tree_fetcher(
+            kwargs.pop("workspace_tree", None),
+            kwargs.pop("workspace_tree_scan_failed", False),
+        ),
+        environment_keys=_constant_fetcher(kwargs.pop("available_env_keys", ())),
+    )
     result = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         base_prompt="base",
-        sandbox_agents_md="stable agents",
         **{"today": date(2026, 8, 17), **kwargs},
     )
     assert result.assemble_context is not None
-    return await builder.assemble(result.assemble_context)
+    return await builder.assemble(result.assemble_context, services=services)
 
 
 def _named_context(

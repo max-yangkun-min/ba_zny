@@ -10,7 +10,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	mrand "math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -33,7 +35,44 @@ type User struct {
 type Store struct {
 	DB         *sql.DB
 	PostgreSQL bool
+
+	// writerOnce/writer serialize this process's own write transactions on
+	// SQLite. See serializeWriter.
+	writerOnce sync.Once
+	writer     chan struct{}
 }
+
+// serializeWriter queues the writers inside this process instead of letting
+// them collide on SQLite's single write lock.
+//
+// Without it, twenty first-time identities arriving together all run
+// BEGIN IMMEDIATE, nineteen get SQLITE_BUSY at once, and each spends one of its
+// eight attempts per collision. The attempts run out after roughly 130ms of
+// backoff while the 500ms budget is still open, so the request fails with "user
+// database is busy" on a host whose commits are merely slow rather than stuck —
+// which is exactly what CI reproduced and a fast development disk hides.
+// Jittered backoff spreads the herd but cannot create write concurrency SQLite
+// does not have.
+//
+// Queueing costs nothing SQLite was not going to serialize anyway, and it is
+// what the Python writers already do with their process-wide lock. The retry
+// loop stays for the contention this cannot see: another process writing the
+// same file.
+//
+// PostgreSQL handles concurrent writers itself and is never queued here.
+func (s *Store) serializeWriter(ctx context.Context) (func(), error) {
+	if s.PostgreSQL {
+		return func() {}, nil
+	}
+	s.writerOnce.Do(func() { s.writer = make(chan struct{}, 1) })
+	select {
+	case s.writer <- struct{}{}:
+		return func() { <-s.writer }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 type queryer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -151,7 +190,12 @@ func (s *Store) Resolve(ctx context.Context, in Identity) (User, error) {
 		if attempt == 7 {
 			return User{}, ErrBusy
 		}
-		delay := min(5*time.Millisecond*time.Duration(1<<attempt), 64*time.Millisecond)
+		// Half the window plus jitter. Without the jitter every loser of a write
+		// race wakes at the same moment and collides again, which is what
+		// exhausts the eight attempts when twenty first-time identities arrive
+		// together on SQLite.
+		window := min(5*time.Millisecond*time.Duration(1<<attempt), 64*time.Millisecond)
+		delay := window/2 + time.Duration(mrand.Int64N(int64(window/2)+1))
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -166,6 +210,11 @@ func (s *Store) Resolve(ctx context.Context, in Identity) (User, error) {
 	return User{}, ErrBusy
 }
 func (s *Store) write(ctx context.Context, in Identity) (*User, error) {
+	release, err := s.serializeWriter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	conn, err := s.DB.Conn(ctx)
 	if err != nil {
 		return nil, err

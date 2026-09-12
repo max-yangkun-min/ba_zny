@@ -25,8 +25,10 @@ import os
 import secrets
 import tarfile
 import tempfile
+import threading
 import time
 from pathlib import Path
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -55,9 +57,8 @@ _PROXY_HOST = os.environ.get("BLADE_APPMIRRORD_PROXY_HOST", "127.0.0.1")
 #: 缓存命中快路径上 appmirrord 存活探测的结果缓存时长（秒），同 browserd 的做法。
 APPMIRRORD_ALIVE_TTL_SEC = 60.0
 #: ensure_appmirrord_session_token 注册失败后的重试冷却时长（秒）。这个函数是
-#: 从 bash.py/skill.py 等异步工具执行路径里被同步调用的（EnvResolver 协议本身
-#: 是同步的，改成 async 要牵动 core 的协议签名和所有实现方，不在这次改动范围
-#: 内），内部的 httpx.post 会真实阻塞共享的 asyncio 事件循环，直到 2 秒超时。
+#: 从 bash.py/skill.py 等异步工具执行路径里通过工作线程调用（EnvResolver 协议
+#: 仍是同步的），因此 httpx.post 的等待不会阻塞共享 asyncio 事件循环。
 #: 不缓存失败结果的话，appmirrord 还没就绪那段窗口内每一次工具调用都会重新
 #: 触发一次同样的阻塞请求（Codex review 指出）。这个冷却时长比 ALIVE_TTL_SEC
 #: 短，是为了 appmirrord 一旦就绪就能较快恢复注册，不用等一整分钟。
@@ -65,6 +66,29 @@ APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC = 15.0
 #: 沙盒内落盘的二进制内容摘要，供 _start_appmirrord_process 判断"这次要注入的
 #: 二进制跟容器里已经在跑的是不是同一份"——见该函数头注释。
 APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH = "/usr/local/bin/.blade-appmirrord.sha256"
+
+# appmirrord 的端口是运行期元数据，仍放系统临时目录；token 必须跟 Server 的
+# workspace 一起持久化，不能再被 tmpfiles 或宿主重启清掉。init_deps 会在创建
+# Engine 前把它指向 workspace 下的私有目录；模块级回退只服务独立 host 使用和测试。
+_appmirrord_token_dir: Path | None = None
+
+
+def configure_appmirrord_token_dir(path: Path) -> None:
+    """配置宿主侧 appmirrord token 的持久目录。"""
+    global _appmirrord_token_dir
+    resolved = path.resolve()
+    resolved.mkdir(parents=True, exist_ok=True, mode=0o700)
+    resolved.chmod(0o700)
+    _appmirrord_token_dir = resolved
+
+
+def _token_dir() -> Path:
+    base = _appmirrord_token_dir
+    if base is None:
+        base = Path(tempfile.gettempdir()) / "blade-appmirrord-tokens"
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    base.chmod(0o700)
+    return base
 
 
 def user_port_key(user_id: str) -> str:
@@ -85,43 +109,46 @@ def appmirrord_port_file(session_id: str) -> Path:
 
 
 def appmirrord_token_file(session_id: str) -> Path:
-    """appmirrord 鉴权 token 的宿主侧落盘路径（与端口文件同目录、同键名规则）。"""
-    return appmirrord_port_file(session_id).with_suffix(".token")
+    """appmirrord 鉴权 token 的宿主侧持久路径。"""
+    safe = safe_endpoint_file_key(session_id)
+    return _token_dir() / f"{safe}.token"
 
 
-def appmirrord_session_token_file(session_id: str) -> Path:
-    """per-session token 的宿主侧落盘路径（与端口/全局 token 文件同目录、同键名
-    规则）。持久化是为了扛住宿主**服务端进程**重启：_session_tokens 只是进程内
+def _session_token_dir(host_port: int) -> Path:
+    """按 daemon 宿主端口分区，失效时只需遍历该实例自己的会话。"""
+    return _token_dir() / "sessions" / str(host_port)
+
+
+def appmirrord_session_token_file(session_id: str, host_port: int) -> Path:
+    """per-session token 的宿主侧持久路径。按 host_port 分区，避免一个 daemon
+    重启时扫描所有用户的历史 token。持久化是为了扛住宿主**服务端进程**重启：
+    _session_tokens 只是进程内
     缓存，服务端重启后这份缓存清空，但服务端重启不代表 appmirrord 进程本身
     也跟着重启（常见场景——appmirrord 在沙盒容器里独立常驻）。appmirrord
     内存里的登记表这时还留着重启前的旧 token，registerSessionToken 会因为
     "已登记过不同的值"拒绝任何新生成的 token（409），会话就此永久不可用，
-    直到 appmirrord 自己也重启（Codex review 指出）。落盘内容带上当时的
-    host_port（格式 "{host_port}:{token}"），读回来时要求端口一致才复用——
-    端口变了说明 appmirrord 实例也换了（容器重建），旧文件天然作废。
+    直到 appmirrord 自己也重启（Codex review 指出）。host_port 直接编码在父目录
+    中；端口变了说明 appmirrord 实例也换了（容器重建），旧文件天然作废。
     """
-    return appmirrord_port_file(session_id).with_suffix(".session-token")
+    safe = safe_endpoint_file_key(session_id)
+    return _session_token_dir(host_port) / f"{safe}.token"
 
 
-def _read_session_token_file(session_id: str) -> tuple[int, str] | None:
+def _read_session_token_file(session_id: str, host_port: int) -> str | None:
     try:
-        raw = appmirrord_session_token_file(session_id).read_text().strip()
+        token = appmirrord_session_token_file(session_id, host_port).read_text().strip()
     except OSError:
         return None
-    host_port_str, sep, token = raw.partition(":")
-    if not sep or not host_port_str.isdigit() or not token:
-        return None
-    return int(host_port_str), token
+    return token or None
 
 
 def _write_session_token_file(session_id: str, host_port: int, token: str) -> None:
-    path = appmirrord_session_token_file(session_id)
-    path.write_text(f"{host_port}:{token}")
-    path.chmod(0o600)
+    path = appmirrord_session_token_file(session_id, host_port)
+    _write_secret_file(path, token)
 
 
-def _delete_session_token_file(session_id: str) -> None:
-    appmirrord_session_token_file(session_id).unlink(missing_ok=True)
+def _delete_session_token_file(session_id: str, host_port: int) -> None:
+    appmirrord_session_token_file(session_id, host_port).unlink(missing_ok=True)
 
 
 def _read_port_file(key: str) -> int | None:
@@ -140,11 +167,47 @@ def _read_token_file(key: str) -> str | None:
         return None
 
 
+def _write_secret_file(path: Path, value: str) -> None:
+    """以 0600 原子替换 token，避免进程退出留下空文件并触发无谓轮换。"""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.chmod(0o700)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(value)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp_path.chmod(0o600)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
 def read_appmirrord_token(session_id: str, user_id: str | None = None) -> str | None:
-    """读取 appmirrord 鉴权 token（后端代理用），读取优先级与端口一致（用户键优先）。"""
-    token = _read_token_file(user_port_key(user_id)) if user_id else None
-    if token is None:
-        token = _read_token_file(session_id)
+    """读取 appmirrord 鉴权 token（后端代理用）。
+
+    持久沙盒只认用户键，不能在用户文件缺失时回退到某个会话的旧副本：那会把
+    “当前 token 已丢失”伪装成正常状态，让仍持有另一值的旧进程继续存活并 403。
+    """
+    key = user_port_key(user_id) if user_id else session_id
+    return _read_token_file(key)
+
+
+def _global_token_fingerprint(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def rotate_appmirrord_token(session_id: str, user_id: str | None = None) -> str:
+    """轮换权威全局 token；调用方随后必须强制探活，让旧进程安全重启。"""
+    token = secrets.token_hex(16)
+    key = user_port_key(user_id) if user_id else session_id
+    path = appmirrord_token_file(key)
+    _write_secret_file(path, token)
     return token
 
 
@@ -177,6 +240,21 @@ _session_tokens: dict[tuple[int, str], str] = {}
 #: 不能让一个用户/容器的失败误伤其它用户/容器的重试时机。
 _session_token_register_cooldown_until: dict[tuple[int, str], float] = {}
 
+# 注册请求在线程池里执行，而 daemon 重启后的失效也会在线程池里执行。同一个
+# host_port 必须共用一把锁，避免旧 daemon 的注册结果越过重启失效写回；不同用户
+# 的端口互不阻塞。缓存总表另用短锁保护，绝不带着它等待网络请求。
+_session_token_locks_guard = threading.Lock()
+_session_token_locks: dict[int, threading.Lock] = {}
+_session_token_cache_lock = threading.Lock()
+_appmirrord_restarting_ports: set[int] = set()
+_appmirrord_force_recovery_ports: set[int] = set()
+
+
+def _session_token_lock_for(host_port: int) -> threading.Lock:
+    with _session_token_locks_guard:
+        return _session_token_locks.setdefault(host_port, threading.Lock())
+
+
 #: host_port -> 上一次探活时看到的 appmirrord boot_id，用于识别"这次探活
 #: 到的是不是同一个 appmirrord 实例"——按 host_port 记而不是 container.id，
 #: 是为了跟 _session_tokens 用同一个维度，清缓存时才能精确按这个维度过滤，
@@ -193,9 +271,30 @@ def _invalidate_session_tokens_for_host_port(host_port: int) -> None:
     下的条目，不清其它 host_port——同一台宿主机上跑着好几个用户各自的持久
     容器，一个用户的 appmirrord 重启不该影响别人（Codex review 指出）。
     """
-    for cache_key in [k for k in _session_tokens if k[0] == host_port]:
-        _delete_session_token_file(cache_key[1])
-        del _session_tokens[cache_key]
+    with _session_token_lock_for(host_port):
+        _invalidate_session_tokens_for_host_port_locked(host_port)
+
+
+def _invalidate_session_tokens_for_host_port_locked(host_port: int) -> None:
+    """调用方已经持有 host_port 注册锁时执行失效。"""
+    with _session_token_cache_lock:
+        for cache_key in [k for k in _session_tokens if k[0] == host_port]:
+            _delete_session_token_file(cache_key[1], host_port)
+            del _session_tokens[cache_key]
+        for cache_key in [
+            k for k in _session_token_register_cooldown_until if k[0] == host_port
+        ]:
+            del _session_token_register_cooldown_until[cache_key]
+    # Server 进程重启后内存缓存为空，但该端口分区里仍可能留有磁盘 token。
+    # 只遍历受影响 daemon 的目录，不扫描其它用户/历史会话。
+    token_dir = _session_token_dir(host_port)
+    try:
+        for path in token_dir.iterdir():
+            if path.is_file():
+                path.unlink(missing_ok=True)
+        token_dir.rmdir()
+    except FileNotFoundError:
+        pass
 
 
 def ensure_appmirrord_session_token(
@@ -216,9 +315,9 @@ def ensure_appmirrord_session_token(
     registerSessionToken）跟其它网络失败一样走下面的 httpx.HTTPError 分支
     优雅降级，不单独处理。
 
-    这个函数被 bash.py/skill.py 等异步工具执行路径同步调用（EnvResolver
-    协议本身是同步的），下面这次 httpx.post 会真实阻塞共享的 asyncio 事件
-    循环。失败结果按 APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC 冷却缓存，
+    这个函数保留同步 EnvResolver 契约，但 bash.py/skill.py 会在线程中调用，
+    下面这次 httpx.post 不再阻塞共享 asyncio 事件循环。失败结果按
+    APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC 冷却缓存，
     避免 appmirrord 还没就绪那段窗口内，每一次工具调用都重新触发一次同样
     的阻塞请求（Codex review 指出）。
 
@@ -228,8 +327,9 @@ def ensure_appmirrord_session_token(
     registerSessionToken 的"不允许覆盖成不同的值"保护，永久收到 409，会话
     就此不可用直到 appmirrord 自己也重启（Codex review 指出）。命中缓存
     未中之后，先尝试从落盘的 .session-token 文件读回上次注册成功的值——
-    host_port 对得上就直接复用（不用重新注册，appmirrord 那边本来就还
-    认得它），对不上说明 appmirrord 实例已经换了（容器重建/self-heal，
+    host_port 对得上就用同一个值做一次幂等重登记：这样既兼容“只有 Server
+    重启、daemon 仍认得旧值”，也兼容两者都重启但端口恰好没变、daemon 的
+    内存登记已经清空。对不上说明 appmirrord 实例已经换了（容器重建/self-heal，
     _ensure_appmirrord_alive 会在这些场景下主动清掉这份持久化文件，见
     _invalidate_session_tokens_for_host_port），落盘的是过期数据，不能用。
     """
@@ -237,19 +337,67 @@ def ensure_appmirrord_session_token(
     if host_port is None:
         return None
     cache_key = (host_port, session_id)
-    if cache_key in _session_tokens:
-        return _session_tokens[cache_key]
+    with _session_token_cache_lock:
+        cached = _session_tokens.get(cache_key)
+        restarting = host_port in _appmirrord_restarting_ports
+    registration_lock = _session_token_lock_for(host_port)
+    # 环境解析本身运行在 asyncio 默认线程池。daemon 重启持锁期间若让每个
+    # session 的解析线程都阻塞等锁，它们可能占满线程池，反过来让重启所需的
+    # container.exec_run 永远排不到工作线程。此时不注入 token 是明确、可重试
+    # 的暂态；下一次环境解析会在重启完成后正常登记。
+    if not registration_lock.acquire(blocking=False):
+        # 普通登记/身份探测占锁时，已有缓存仍属于当前已知实例，继续复用避免
+        # 健康命令丢 token。明确重启会先标记 restarting，此时旧值不可复用。
+        return cached if cached is not None and not restarting else None
+    try:
+        return _ensure_appmirrord_session_token_locked(session_id, user_id, host_port)
+    finally:
+        registration_lock.release()
+
+
+def _ensure_appmirrord_session_token_locked(
+    session_id: str,
+    user_id: str | None,
+    host_port: int,
+    *,
+    revalidate_identity: bool = False,
+) -> str | None:
+    """在注册/失效共享锁内执行完整的读、注册、写事务。"""
+    cache_key = (host_port, session_id)
+    with _session_token_cache_lock:
+        cached = _session_tokens.get(cache_key)
+        cooldown_until = _session_token_register_cooldown_until.get(cache_key, 0.0)
     now = time.monotonic()
-    if now < _session_token_register_cooldown_until.get(cache_key, 0.0):
-        return None
-    persisted = _read_session_token_file(session_id)
-    if persisted is not None and persisted[0] == host_port:
-        _session_tokens[cache_key] = persisted[1]
-        return persisted[1]
+    if now < cooldown_until and not revalidate_identity:
+        return cached
     global_token = read_appmirrord_token(session_id, user_id)
     if not global_token:
+        # 权威 token 文件丢失时，仍在 60 秒 alive cache 内的容器也必须立刻
+        # 进入受控恢复；否则命令环境只会删掉 session token，却不会唤醒
+        # _ensure_appmirrord_alive，当前和后续 computer 命令都会持续 403。
+        with _session_token_cache_lock:
+            _appmirrord_force_recovery_ports.add(host_port)
         return None
-    token = secrets.token_hex(16)
+    identity = _reconcile_appmirrord_boot_id_locked(host_port, global_token)
+    if identity is False:
+        return None
+    if identity is None:
+        with _session_token_cache_lock:
+            _session_token_register_cooldown_until[cache_key] = (
+                now + APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC
+            )
+        return cached
+    with _session_token_cache_lock:
+        cached = _session_tokens.get(cache_key)
+        cooldown_until = _session_token_register_cooldown_until.get(cache_key, 0.0)
+    if cached is not None:
+        return cached
+    # 最终执行边界可以越过冷却核对 daemon generation，但若身份未变化且没有
+    # 可复用 token，仍保留冷却对登记 POST 的抑制。
+    if now < cooldown_until:
+        return None
+    persisted = _read_session_token_file(session_id, host_port)
+    token = persisted or secrets.token_hex(16)
     url = f"http://{_PROXY_HOST}:{host_port}{REGISTER_SESSION_TOKEN_PATH}"
     try:
         resp = httpx.post(
@@ -259,16 +407,131 @@ def ensure_appmirrord_session_token(
             timeout=2.0,
         )
         resp.raise_for_status()
-    except httpx.HTTPError:
-        logger.warning("向 appmirrord 注册 session token 失败，本次先不注入", exc_info=True)
-        _session_token_register_cooldown_until[cache_key] = (
-            now + APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC
+        try:
+            registered_boot_id = str((resp.json().get("data") or {}).get("boot_id") or "")
+        except (ValueError, TypeError, AttributeError):
+            registered_boot_id = ""
+    except httpx.HTTPStatusError as exc:
+        reason = (
+            "global_token_rejected"
+            if exc.response.status_code == 403
+            else "registration_rejected"
         )
+        logger.warning(
+            "向 appmirrord 注册 session token 失败，本次先不注入 "
+            "session=%s user=%s host_port=%s status=%s reason=%s",
+            session_id,
+            user_id,
+            host_port,
+            exc.response.status_code,
+            reason,
+        )
+        with _session_token_cache_lock:
+            _session_token_register_cooldown_until[cache_key] = (
+                now + APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC
+            )
+            if exc.response.status_code == 403:
+                _appmirrord_force_recovery_ports.add(host_port)
         return None
-    _session_tokens[cache_key] = token
-    _session_token_register_cooldown_until.pop(cache_key, None)
+    except httpx.HTTPError:
+        logger.warning(
+            "向 appmirrord 注册 session token 失败，本次先不注入 "
+            "session=%s user=%s host_port=%s reason=transport_error",
+            session_id,
+            user_id,
+            host_port,
+            exc_info=True,
+        )
+        with _session_token_cache_lock:
+            _session_token_register_cooldown_until[cache_key] = (
+                now + APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC
+            )
+        return None
+    known_boot_id = _appmirrord_boot_ids.get(host_port)
+    if registered_boot_id and known_boot_id != registered_boot_id:
+        # 登记响应与接收 token 的 daemon 实例原子绑定。若它在登记前的 health
+        # 之后发生过重启，清掉其它 session 的旧状态，但保留本次刚被新实例接受
+        # 的 token，并在下面重新写回当前 session。
+        # Server 自身重启后 known_boot_id 为空只是首次观察，daemon 可能一直没
+        # 重启；此时其它 session 的持久 token 仍被它接受，不能清整个分区。
+        if known_boot_id is not None:
+            _invalidate_session_tokens_for_host_port_locked(host_port)
+        _appmirrord_boot_ids[host_port] = registered_boot_id
+    with _session_token_cache_lock:
+        _session_tokens[cache_key] = token
+        _session_token_register_cooldown_until.pop(cache_key, None)
     _write_session_token_file(session_id, host_port, token)
     return token
+
+
+def _reconcile_appmirrord_boot_id_locked(
+    host_port: int, global_token: str
+) -> bool | None:
+    """核对 daemon 身份：确认=True，鉴权拒绝=False，暂时未知=None。"""
+    known_boot_id = _appmirrord_boot_ids.get(host_port)
+    if known_boot_id is None:
+        return True
+    url = f"http://{_PROXY_HOST}:{host_port}/health"
+    try:
+        response = httpx.get(
+            url,
+            headers={"X-Appmirrord-Token": global_token},
+            timeout=2.0,
+        )
+        response.raise_for_status()
+        data = response.json().get("data") or {}
+        observed_boot_id = str(data.get("boot_id") or "")
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 403:
+            with _session_token_cache_lock:
+                _appmirrord_force_recovery_ports.add(host_port)
+        logger.warning(
+            "核对 appmirrord 实例身份失败，本次不注入 session token "
+            "host_port=%s status=%s reason=identity_probe_rejected",
+            host_port,
+            exc.response.status_code,
+            exc_info=True,
+        )
+        return False if exc.response.status_code == 403 else None
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        logger.warning(
+            "核对 appmirrord 实例身份失败，本次不注入 session token "
+            "host_port=%s reason=identity_probe_failed",
+            host_port,
+            exc_info=True,
+        )
+        return None
+    if not observed_boot_id:
+        return None
+    if observed_boot_id != known_boot_id:
+        logger.info(
+            "appmirrord 实例已重启，登记前失效旧 session token host_port=%s",
+            host_port,
+        )
+        _invalidate_session_tokens_for_host_port_locked(host_port)
+        _appmirrord_boot_ids[host_port] = observed_boot_id
+    return True
+
+
+def _record_appmirrord_boot_id(
+    host_port: int,
+    observed_boot_id: str,
+    expected_boot_id: str | None,
+) -> None:
+    """仅当实例记录仍是探活前状态时更新，避免晚到结果覆盖新一代。"""
+    with _session_token_lock_for(host_port):
+        known_boot_id = _appmirrord_boot_ids.get(host_port)
+        if known_boot_id == observed_boot_id:
+            return
+        if known_boot_id != expected_boot_id:
+            return
+        if known_boot_id is not None:
+            logger.info(
+                "appmirrord 实例已重启（boot_id 变化），清空 host_port=%s 下缓存的 session token",
+                host_port,
+            )
+            _invalidate_session_tokens_for_host_port_locked(host_port)
+        _appmirrord_boot_ids[host_port] = observed_boot_id
 
 
 class DockerAppmirrordMixin:
@@ -276,6 +539,54 @@ class DockerAppmirrordMixin:
 
     _session_id: str
     CONTAINER_SESSION_DIR: str
+
+    async def _refresh_appmirrord_session_token_env(
+        self,
+        env: Mapping[str, str] | None,
+        sandbox_type: str,
+    ) -> dict[str, str]:
+        """容器探活/自愈完成后刷新命令即将使用的 session token 快照。"""
+        refreshed = dict(env or {})
+        if sandbox_type != "default":
+            return refreshed
+        import asyncio
+
+        user_id = getattr(self, "_user_id", None)
+        host_port = await asyncio.to_thread(
+            read_appmirrord_host_port,
+            self._session_id,
+            user_id,
+        )
+        token: str | None = None
+        if host_port is not None:
+            registration_lock = _session_token_lock_for(host_port)
+            # 这是命令真正执行前的最终快照，必须等并发身份探测完成。非阻塞轮询
+            # 不占默认线程池，因此显式重启即使需要 to_thread 也不会死锁。
+            while not registration_lock.acquire(blocking=False):
+                await asyncio.sleep(0.01)
+            work = asyncio.create_task(
+                asyncio.to_thread(
+                    _ensure_appmirrord_session_token_locked,
+                    self._session_id,
+                    user_id,
+                    host_port,
+                    revalidate_identity=True,
+                )
+            )
+            try:
+                token = await asyncio.shield(work)
+            except asyncio.CancelledError:
+                # to_thread 不会随协程取消而停止；先等线程完成再释放共享锁，避免
+                # 它越过后续重启/登记继续写缓存，然后重新传播取消。
+                await work
+                raise
+            finally:
+                registration_lock.release()
+        if token:
+            refreshed["BLADE_APPMIRRORD_SESSION_TOKEN"] = token
+        else:
+            refreshed.pop("BLADE_APPMIRRORD_SESSION_TOKEN", None)
+        return refreshed
 
     async def _ensure_appmirrord(
         self,
@@ -305,12 +616,50 @@ class DockerAppmirrordMixin:
             previous_digest = await self._read_appmirrord_binary_digest(
                 container, to_thread
             )
+            previous_health = await self._probe_appmirrord_health(container, to_thread)
             digest = await self._inject_appmirrord_binary(container, source, to_thread)
             await self._inject_computer_cli(container, to_thread)
             token = self._ensure_global_token()
-            await self._start_appmirrord_process(
-                container, to_thread, digest, previous_digest, token
+            token_changed = previous_health is not None and previous_health.get(
+                "token_fingerprint"
+            ) != _global_token_fingerprint(token)
+            host_port = read_appmirrord_host_port(
+                self._session_id, getattr(self, "_user_id", None)
             )
+            registration_lock = (
+                _session_token_lock_for(host_port) if host_port is not None else None
+            )
+            if registration_lock is not None:
+                # 不能直接在事件循环里阻塞 acquire，也不能把阻塞 acquire 丢给
+                # to_thread 后直接 await：等待期间协程若被取消，线程仍可能稍后
+                # 拿到锁，但协程已不会进入 finally，锁会永久泄漏。非阻塞轮询只
+                # 在“尚未持锁”时让出事件循环，取消也不会遗留锁。
+                while not registration_lock.acquire(blocking=False):
+                    await asyncio.sleep(0.01)
+                with _session_token_cache_lock:
+                    _appmirrord_restarting_ports.add(host_port)
+            try:
+                restarted = await self._start_appmirrord_process(
+                    container,
+                    to_thread,
+                    digest,
+                    previous_digest,
+                    token,
+                    force_restart=token_changed or previous_health is None,
+                )
+                if restarted and host_port is not None:
+                    # 已持有 registration_lock，必须在当前协程内直接完成失效。
+                    # 如果再把工作投递到默认线程池，线程池里的注册任务可能全部
+                    # 阻塞在同一把锁上，令这个任务永远排不到执行机会而死锁。
+                    _invalidate_session_tokens_for_host_port_locked(host_port)
+                    # 显式重启后旧实例身份也必须失效。否则下一次探活会把同一次
+                    # 重启再识别一遍，并误删恢复期间刚登记成功的 session token。
+                    _appmirrord_boot_ids.pop(host_port, None)
+            finally:
+                if registration_lock is not None:
+                    with _session_token_cache_lock:
+                        _appmirrord_restarting_ports.discard(host_port)
+                    registration_lock.release()
         except Exception:
             # appmirrord 是增值功能，注入/启动失败不应阻断会话创建
             logger.warning(
@@ -321,6 +670,8 @@ class DockerAppmirrordMixin:
         self,
         container: docker.models.containers.Container,
         sandbox_type: str = "default",
+        *,
+        force: bool = False,
     ) -> None:
         """持久容器缓存命中的快路径上确认 appmirrord 存活，掉了就重新注入/启动。
 
@@ -339,11 +690,25 @@ class DockerAppmirrordMixin:
             cache = {}
             self._appmirrord_alive_until = cache
         key = getattr(container, "id", None) or getattr(container, "short_id", "") or ""
+        probe_host_port = read_appmirrord_host_port(
+            self._session_id, getattr(self, "_user_id", None)
+        )
+        with _session_token_cache_lock:
+            recovery_requested = (
+                probe_host_port is not None
+                and probe_host_port in _appmirrord_force_recovery_ports
+            )
         now = time.monotonic()
-        if now < cache.get(key, 0.0):
+        if not force and not recovery_requested and now < cache.get(key, 0.0):
             return
+        expected_boot_id = (
+            _appmirrord_boot_ids.get(probe_host_port)
+            if probe_host_port is not None
+            else None
+        )
         alive = False
         boot_id: str | None = None
+        token_fingerprint: str | None = None
         try:
             # 捕获响应体（不再丢进 /dev/null）——要读里面的 boot_id，见下面
             # 判断 appmirrord 是不是换了个新实例那段。
@@ -359,26 +724,19 @@ class DockerAppmirrordMixin:
             if alive:
                 import json
 
-                output = (getattr(result, "output", b"") or b"").decode(errors="replace")
-                boot_id = ((json.loads(output).get("data") or {}).get("boot_id")) or None
+                output = (getattr(result, "output", b"") or b"").decode(
+                    errors="replace"
+                )
+                data = json.loads(output).get("data") or {}
+                boot_id = data.get("boot_id") or None
+                token_fingerprint = data.get("token_fingerprint") or None
         except Exception:
             alive = False
         if not alive:
             logger.info("appmirrord 存活探测未通过，触发 self-heal 重新注入/启动")
             await self._ensure_appmirrord(container, sandbox_type)
-            # 刚被重新拉起的 appmirrord 内存里的 per-session token 登记表
-            # 必然是空的（新进程，不是原来那个）——这条分支之前完全没有
-            # 清缓存，宿主侧会在接下来最长 60s（下一次探活周期）内一直
-            # 拿着注定被新实例拒绝的旧 token，对应 session 的 computer
-            # 调用全部收到 403（Codex review 指出）。不需要跟"alive 分支"
-            # 那样比对 boot_id 才能判断是不是新实例——这条分支本来就是
-            # "探测到死了、自己重启了它"，直接确定性地清掉这个 host_port
-            # 下的缓存（进程内 + 落盘）。
-            host_port = read_appmirrord_host_port(
-                self._session_id, getattr(self, "_user_id", None)
-            )
-            if host_port is not None:
-                _invalidate_session_tokens_for_host_port(host_port)
+            # _ensure_appmirrord 在同一个 host_port 注册锁里完成重启与 token
+            # 失效；这里不能再清一次，否则恢复期间刚完成的登记会被误删。
         else:
             # 探活通过不代表宿主侧的端口文件（/tmp/blade-appmirrord-ports/
             # 下那个）还在——tmpfiles 清理或运维手动删除会让它消失，之前只有
@@ -388,12 +746,32 @@ class DockerAppmirrordMixin:
             # 这条路径本来就要做一次容器内 exec_run，顺手把发布也做一遍，成本
             # 可忽略（跟 ALIVE_TTL_SEC 一样低频）。
             #
-            # 全局 token 不在这条快路径里处理——它现在是宿主侧自己生成、缓存
-            # 的值（见 _ensure_global_token 头注释），不是从容器里读出来的，
-            # 这条路径没有"重新发布"的动作可做；缓存文件如果意外丢失，是一个
-            # 已知但很窄的残留缺口（需要连端口文件都还在、token 文件单独丢失
-            # 这种巧合），不在这次改动的范围内处理。
+            # 端口恢复后立即对账全局 token 指纹。健康只证明进程在监听，不能
+            # 证明它仍持有宿主当前的权威 token；文件丢失或内容变化都必须把
+            # 健康的旧进程安全重启，不能让 health 快路径掩盖 403。
             await self._publish_appmirrord_host_port(container, to_thread)
+            host_port = read_appmirrord_host_port(
+                self._session_id, getattr(self, "_user_id", None)
+            )
+            expected_fingerprint = _global_token_fingerprint(
+                self._ensure_global_token()
+            )
+            if token_fingerprint != expected_fingerprint:
+                logger.warning(
+                    "appmirrord 全局 token 与宿主持久状态不一致，触发受控自愈 "
+                    "reason=global_token_mismatch session=%s user=%s host_port=%s",
+                    self._session_id,
+                    getattr(self, "_user_id", None),
+                    read_appmirrord_host_port(
+                        self._session_id, getattr(self, "_user_id", None)
+                    ),
+                )
+                await self._ensure_appmirrord(container, sandbox_type)
+                cache[key] = now + APPMIRRORD_ALIVE_TTL_SEC
+                return
+            if host_port is not None:
+                with _session_token_cache_lock:
+                    _appmirrord_force_recovery_ports.discard(host_port)
             # per-session token 是 appmirrord 进程内存里的登记表，appmirrord
             # 自愈重启（或者二进制升级触发的重启）之后这张表是空的——宿主侧
             # 如果继续拿着重启前缓存的 per-session token，会一直被新实例
@@ -405,17 +783,15 @@ class DockerAppmirrordMixin:
             # 清空：那样会误伤其它用户/其它容器还在正常运行的 session（Codex
             # review 指出，同一台宿主机上跑着好几个用户各自的持久容器，
             # 一个用户的 appmirrord 重启不该影响别人）。
-            host_port = read_appmirrord_host_port(
-                self._session_id, getattr(self, "_user_id", None)
-            )
-            if boot_id and host_port is not None and _appmirrord_boot_ids.get(host_port) != boot_id:
-                if host_port in _appmirrord_boot_ids:
-                    logger.info(
-                        "appmirrord 实例已重启（boot_id 变化），清空 host_port=%s 下缓存的 session token",
-                        host_port,
-                    )
-                    _invalidate_session_tokens_for_host_port(host_port)
-                _appmirrord_boot_ids[host_port] = boot_id
+            if boot_id and host_port is not None:
+                # 探活结果可能在等待端口锁期间变旧；锁内重新比较当前记录，若注册
+                # 路径已完成同一代实例的对账，就不能再删除它刚登记的新 token。
+                await to_thread(
+                    _record_appmirrord_boot_id,
+                    host_port,
+                    boot_id,
+                    expected_boot_id if host_port == probe_host_port else None,
+                )
         cache[key] = now + APPMIRRORD_ALIVE_TTL_SEC
 
     async def _publish_appmirrord_host_port(
@@ -452,19 +828,14 @@ class DockerAppmirrordMixin:
         注释：沙盒容器内所有进程都是 root，写进容器文件系统的秘密等于没有
         真正保护）。
         """
-        cached = read_appmirrord_token(self._session_id, getattr(self, "_user_id", None))
+        cached = read_appmirrord_token(
+            self._session_id, getattr(self, "_user_id", None)
+        )
         if cached:
             return cached
-        token = secrets.token_hex(16)
-        for key in filter(None, (self._session_id, self._appmirrord_token_user_key())):
-            path = appmirrord_token_file(key)
-            path.write_text(token)
-            path.chmod(0o600)
-        return token
-
-    def _appmirrord_token_user_key(self) -> str | None:
-        user_id = getattr(self, "_user_id", "") or ""
-        return user_port_key(user_id) if user_id else None
+        return rotate_appmirrord_token(
+            self._session_id, getattr(self, "_user_id", None)
+        )
 
     def _resolve_appmirrord_binary(self) -> Path | None:
         default_path = resolve_appmirrord_binary()
@@ -498,8 +869,45 @@ class DockerAppmirrordMixin:
             return None
         if getattr(result, "exit_code", None) != 0:
             return None
-        output = (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
+        output = (
+            (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
+        )
         return output or None
+
+    async def _probe_appmirrord_health(
+        self,
+        container: docker.models.containers.Container,
+        to_thread: Any,
+    ) -> dict[str, Any] | None:
+        """从容器 loopback 读取实例身份与 token 指纹；失败表示当前没有活进程。"""
+        import json
+
+        try:
+            with docker_operation_source(
+                "containers.exec_run", "probe_appmirrord_identity"
+            ):
+                result = await to_thread(
+                    container.exec_run,
+                    cmd=[
+                        "sh",
+                        "-lc",
+                        f"curl -sf -m 1 http://127.0.0.1:{APPMIRRORD_PORT}/health",
+                    ],
+                    detach=False,
+                    workdir=self.CONTAINER_SESSION_DIR,
+                )
+        except Exception:
+            return None
+        if getattr(result, "exit_code", None) != 0:
+            return None
+        try:
+            payload = json.loads(
+                (getattr(result, "output", b"") or b"").decode(errors="replace")
+            )
+        except (ValueError, AttributeError):
+            return None
+        data = payload.get("data") if isinstance(payload, dict) else None
+        return data if isinstance(data, dict) else None
 
     async def _inject_appmirrord_binary(
         self,
@@ -511,6 +919,7 @@ class DockerAppmirrordMixin:
         供 _start_appmirrord_process 判断这次注入的二进制是不是跟容器里已经在
         跑的那份不一样（后端镜像升级、旧持久沙盒还活着这个场景）。
         """
+
         def build_archive() -> tuple[str, bytes]:
             data = source.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
@@ -574,7 +983,9 @@ class DockerAppmirrordMixin:
         digest: str,
         previous_digest: str | None,
         token: str,
-    ) -> None:
+        *,
+        force_restart: bool = False,
+    ) -> bool:
         # 幂等启动：已在监听则退出；否则 nohup 后台起。appmirrord 自身惰性拉 Xvnc，
         # 空转时只是个几 MB 的 HTTP server。
         #
@@ -588,7 +999,8 @@ class DockerAppmirrordMixin:
         # （见 _inject_appmirrord_binary），跟上一次落盘时留下的 previous_digest
         # 一比对：不一样就说明二进制真的换了，先杀掉可能还在跑的旧进程再起
         # 新的，不能再指望旧进程自己会重启。
-        if previous_digest != digest:
+        restart_required = previous_digest != digest or force_restart
+        if restart_required:
             # 真实复现过的另一个坑：这整条 command 字符串是当 sh -lc 的参数传下去
             # 的，意味着调用它的这个 sh 进程自己的完整命令行里也字面包含了
             # APPMIRRORD_CONTAINER_PATH 这个路径（因为 pkill 的匹配参数本身就在
@@ -667,3 +1079,4 @@ class DockerAppmirrordMixin:
             logger.warning(
                 "appmirrord 启动返回非零: exit=%s output=%r", exit_code, output
             )
+        return restart_required

@@ -31,10 +31,16 @@ _EXPECTED_CONTEXTS = (
     ("runtime-web-capabilities", 320, "runtime-context"),
     ("runtime-working-directory", 340, "runtime-context"),
     ("agent-instructions-solution", 350, "agent-instructions"),
+    ("knowledge-base-notes", 368, "knowledge-base-notes"),
+    ("application-runtime", 370, "application-runtime"),
+    ("mcp-app-context", 372, "mcp-app-context"),
     ("agent-instructions-home", 510, "agent-instructions"),
     ("agent-instructions-workspace-files", 520, "agent-instructions"),
     ("skill-catalog", 530, "skill-catalog"),
     ("workspace-directory-tree", 540, "workspace-context"),
+    ("memory", 560, "memory"),
+    ("skill-recommendations", 565, "skill-recommendations"),
+    ("user-profile", 1400, "user-profile"),
 )
 
 

@@ -50,6 +50,15 @@ def test_go_migrated_routes_remain_in_openapi(tmp_path: Path, monkeypatch) -> No
         ("/api/sessions/{session_id}/share", "post"),
         ("/api/sessions/{session_id}/share/{token}", "delete"),
         ("/api/share/{token}", "get"),
+        ("/api/user/preferences/{key}", "get"),
+        ("/api/user/preferences/{key}", "put"),
+        ("/api/users/me/preferences/sandbox.persistent_default", "get"),
+        ("/api/users/me/preferences/sandbox.persistent_default", "put"),
+        ("/api/user/env-buckets", "get"),
+        ("/api/user/env-buckets/{bucket}", "get"),
+        ("/api/user/env-buckets/{bucket}", "put"),
+        ("/api/user/env-buckets/{bucket}", "delete"),
+        ("/api/users/me/config/{key}", "get"),
     }
     assert {(path, method) for path, item in paths.items() for method in item} >= expected
 
@@ -207,8 +216,22 @@ def test_frontend_dist_serves_assets_and_spa_fallback(
     assert "app" in spa.text
     assert spa.headers["cache-control"] == "no-store"
 
+    # A page probe sending HEAD must not see 405 while GET returns 200.
+    head = client.head("/chat")
+    assert head.status_code == 200
+    assert head.headers["cache-control"] == "no-store"
+    assert head.content == b""
+
     missing_api = client.get("/api/not-found")
     assert missing_api.status_code == 404
+
+    # The sandbox port proxy is served by Go. A request that reaches uvicorn
+    # directly must say so, not hand back the app shell — a 200 with HTML reads
+    # as "the preview works" while nothing was proxied at all.
+    proxied = client.get("/proxy/session-1/3000/index.html")
+    assert proxied.status_code == 404
+    proxied_root = client.get("/proxy/session-1/3000/")
+    assert proxied_root.status_code == 404
 
 
 def test_frontend_dist_conditional_requests_return_304(

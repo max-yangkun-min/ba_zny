@@ -237,6 +237,7 @@ func redactSharedContext(value any) (any, error) {
 		for _, item := range items {
 			if entry, ok := item.(map[string]any); ok && entry["kind"] == "context" {
 				delete(entry, "message")
+				stripInternalContextData(entry)
 			}
 		}
 	}

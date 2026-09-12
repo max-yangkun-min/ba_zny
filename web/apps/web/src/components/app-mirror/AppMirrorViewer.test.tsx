@@ -7,6 +7,8 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+const agentMocks = vi.hoisted(() => ({ apiFetchResponse: vi.fn() }))
+
 type Listener = (event: { detail: Record<string, unknown> }) => void
 
 class FakeRFB {
@@ -39,6 +41,7 @@ class FakeRFB {
 vi.mock("@novnc/novnc", () => ({ default: FakeRFB }))
 vi.mock("@/agent", () => ({
   getAuthedUrl: vi.fn((path: string) => `http://localhost${path}?token=t`),
+  apiFetchResponse: agentMocks.apiFetchResponse,
 }))
 
 const { AppMirrorViewer } = await import("./AppMirrorViewer")
@@ -75,6 +78,8 @@ function reconnectButton(): HTMLButtonElement | undefined {
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   FakeRFB.instances = []
+  agentMocks.apiFetchResponse.mockReset()
+  agentMocks.apiFetchResponse.mockResolvedValue(new Response("", { status: 500 }))
   container = document.createElement("div")
   document.body.appendChild(container)
   root = createRoot(container)
@@ -186,6 +191,63 @@ describe("AppMirrorViewer 连接状态", () => {
     expect(FakeRFB.instances.length).toBe(countAfterLimit)
     expect(text()).toContain("电脑镜像未连接")
     expect(text()).toContain("目标应用可能长时间未使用已被自动回收")
+  })
+
+  it("后端仍在恢复时保留指数退避，但不耗尽有限重连次数", async () => {
+    agentMocks.apiFetchResponse.mockResolvedValue(
+      new Response("", {
+        status: 503,
+        headers: { "X-Blade-Appmirrord-Recovery": "in-progress" },
+      }),
+    )
+    await renderViewer()
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      act(() => latestRFB().emit("disconnect", { clean: false }))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+    }
+
+    expect(FakeRFB.instances.length).toBe(11)
+    expect(text()).not.toContain("电脑镜像未连接")
+    expect(agentMocks.apiFetchResponse).toHaveBeenCalledWith(
+      "/api/sessions/session-1/app-mirror/health",
+      { expectOk: false, signal: expect.anything() },
+    )
+  })
+
+  it("普通 503 仍会耗尽有限重连次数", async () => {
+    agentMocks.apiFetchResponse.mockResolvedValue(new Response("", { status: 503 }))
+    await renderViewer()
+
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      act(() => latestRFB().emit("disconnect", { clean: false }))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+    }
+
+    expect(FakeRFB.instances.length).toBe(9)
+    expect(text()).toContain("电脑镜像未连接")
+  })
+
+  it("健康探测无响应时超时并继续有限重连", async () => {
+    agentMocks.apiFetchResponse.mockImplementation(
+      (_path: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new DOMException("aborted")))
+        }),
+    )
+    await renderViewer()
+
+    act(() => latestRFB().emit("disconnect", { clean: false }))
+    await act(async () => {
+      // 健康探测 20 秒超时，随后按第一次失败的 2 秒退避重新连接。
+      await vi.advanceTimersByTimeAsync(22_100)
+    })
+
+    expect(FakeRFB.instances.length).toBe(2)
   })
 
   it("重试耗尽后展示重新连接按钮，点击后重置计数并重新发起连接", async () => {

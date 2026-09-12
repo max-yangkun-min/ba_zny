@@ -2,15 +2,23 @@ import type {
   AgentSession,
   BladeClient,
   CreateSessionRequest,
+  QueuedMessage,
+  QueueOperationResult,
   ResultFeedback,
 } from "@blade-hq/agent-client"
-import { BladeApiError, latestPostChatFollowup } from "@blade-hq/agent-client"
+import {
+  BladeApiError,
+  canEditQueuedMessage,
+  EMPTY_SESSION_QUEUE,
+  latestPostChatFollowup,
+} from "@blade-hq/agent-client"
 import { LockKeyhole } from "lucide-react"
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useBladeClient } from "../context"
 import { useAgentSession } from "../hooks/use-agent-session"
 import { useReplay } from "../hooks/use-replay"
 import { SessionPluginSelector } from "./SessionPluginSelector"
+import { SessionQueuePanel } from "./SessionQueuePanel"
 import { ReplayBar } from "./ReplayBar"
 import { ReplayMismatchPrompt } from "./ReplayMismatchPrompt"
 import { isPlanUpdateTool, parsePlanUpdate } from "./PlanUpdateBlock"
@@ -156,9 +164,20 @@ function ChatSessionView({
   const [stopRequested, setStopRequested] = useState(false)
   const [isRevealing, setIsRevealing] = useState(false)
   const [inputText, setInputText] = useState("")
+  const [queueNotice, setQueueNotice] = useState<string | null>(null)
+  const [queuePendingItemId, setQueuePendingItemId] = useState<string | null>(null)
   const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
   const resolvedSessionId = session?.sessionId
   const isViewer = state?.viewerRole === "viewer"
+  // 只读身份既看不到队列面板，也不该声明"运行中排队"：两处必须同源，别各写一份。
+  const canUseQueue = !isViewer
+  const onSessionReadyRef = useRef(onSessionReady)
+  const readySessionRef = useRef<AgentSession | null>(null)
+  const hasOnSessionReady = onSessionReady !== undefined
+
+  useEffect(() => {
+    onSessionReadyRef.current = onSessionReady
+  }, [onSessionReady])
 
   useEffect(() => {
     setResultFeedback([])
@@ -197,10 +216,11 @@ function ChatSessionView({
 
   // 会话就绪后交还实例
   useEffect(() => {
-    if (session) {
-      onSessionReady?.(session)
-    }
-  }, [session, onSessionReady])
+    const handler = onSessionReadyRef.current
+    if (!session || !hasOnSessionReady || !handler || readySessionRef.current === session) return
+    readySessionRef.current = session
+    handler(session)
+  }, [session, hasOnSessionReady])
 
   // session.attach() / insertText() 注入到输入框：页面把业务数据（如地图选中
   // 的点位）塞进输入框，随下一条消息发给智能体。
@@ -254,12 +274,66 @@ function ChatSessionView({
 
   const handleSend = (text: string): Promise<boolean> => {
     setStopRequested(false)
-    return session?.send(text, { mode: state?.mode ?? undefined }) ?? Promise.resolve(false)
+    // 运行中提交由服务端按会话运行状态决定直接执行还是入队：客户端不挑命令。
+    // 是否声明入队要看这个身份有没有队列面板——只读身份看不到等待消息，不能排队。
+    return session?.send(text, {
+      mode: state?.mode ?? undefined,
+      queueWhenRunning: canUseQueue,
+    }) ?? Promise.resolve(false)
   }
 
   const handleStop = () => {
     setStopRequested(true)
     void session?.stop()
+  }
+
+  // 队列操作统一收口：进行中的条目禁用按钮，冲突/失败把服务端文案交给面板展示。
+  const runQueueCommand = (
+    itemId: string | null,
+    run: (target: AgentSession) => Promise<QueueOperationResult>,
+  ): Promise<QueueOperationResult | null> => {
+    if (!session) return Promise.resolve(null)
+    if (itemId) setQueuePendingItemId(itemId)
+    return run(session).then(
+      (result) => {
+        setQueuePendingItemId(null)
+        setQueueNotice(result.ok ? null : result.message)
+        return result
+      },
+      (failure: unknown) => {
+        setQueuePendingItemId(null)
+        setQueueNotice(
+          failure instanceof Error && failure.message ? failure.message : "队列操作失败",
+        )
+        return null
+      },
+    )
+  }
+
+  const handleQueueEdit = (item: QueuedMessage, content: string) => {
+    // 冲突时面板会保留用户刚改的正文（条目没变就不收起编辑器），这里只负责把
+    // 服务端的原因显示出来——同一段文字不该同时出现在输入框和面板里。
+    return runQueueCommand(item.id, (target) =>
+      target.updateQueuedMessage(item.id, item.version, content),
+    ).then((result) => result?.ok ?? false)
+  }
+
+  const handleQueueReorder = (orderedIds: string[]) => {
+    void runQueueCommand(null, (target) =>
+      target.reorderQueuedMessages(target.getState().queue.revision, orderedIds),
+    )
+  }
+
+  const handleQueueMove = (item: QueuedMessage, delta: -1 | 1) => {
+    const items = session?.getState().queue.items ?? []
+    const pendingIds = items.filter(canEditQueuedMessage).map((entry) => entry.id)
+    const from = pendingIds.indexOf(item.id)
+    const to = from + delta
+    if (from < 0 || to < 0 || to >= pendingIds.length) return
+    const next = [...pendingIds]
+    next[from] = pendingIds[to]
+    next[to] = item.id
+    handleQueueReorder(next)
   }
 
   return (
@@ -294,6 +368,33 @@ function ChatSessionView({
       isStreaming={isStreaming}
       showPlanUpdates
       planRevealRevision={planRevealRevision}
+      queuePanel={
+        // 只读身份不能操作队列，藏起来免得每个按钮都弹冲突。
+        canUseQueue ? (
+          <SessionQueuePanel
+            key={resolvedSessionId}
+            snapshot={state?.queue ?? EMPTY_SESSION_QUEUE}
+            canDeliver={isStreaming}
+            pendingItemId={queuePendingItemId}
+            notice={queueNotice}
+            onResume={() => void runQueueCommand(null, (target) => target.resumeQueue())}
+            onCancel={(item) =>
+              void runQueueCommand(item.id, (target) =>
+                target.cancelQueuedMessage(item.id, item.version),
+              )
+            }
+            onEdit={handleQueueEdit}
+            onRequeue={(content) => runQueueCommand(null, (target) => target.queueMessage(content)).then((result) => result?.ok ?? false)}
+            onMove={handleQueueMove}
+            onReorder={handleQueueReorder}
+            onDeliver={(item) =>
+              void runQueueCommand(item.id, (target) =>
+                target.deliverQueuedMessage(item.id, item.version),
+              )
+            }
+          />
+        ) : undefined
+      }
       historyPaging={session && state ? {
         hasOlder: session.hasOlderHistory,
         loading: state.loadingOlder,
@@ -310,9 +411,6 @@ function ChatSessionView({
       onInputChange={setInputText}
       onSuggestion={setInputText}
       onSend={handleSend}
-      onAppend={(text) => {
-        void session?.queue(text)
-      }}
       onStop={handleStop}
       sessionStatus={state?.status ?? undefined}
       askAnswers={state?.askAnswers}

@@ -27,8 +27,36 @@ export type {
   FollowupInteractionEvent,
 } from "./components/ChatView"
 // 下层组件：已经确定要哪种模式的可以直接用，不必经 ChatView 分流
+export { ConnectorPanel } from "./components/ConnectorPanel"
+export type { ConnectorPanelProps } from "./components/ConnectorPanel"
+export { PluginConnectorList } from "./components/PluginConnectorList"
+export type { ConfiguringPlugin, PluginConnectorListProps } from "./components/PluginConnectorList"
+export { useSessionPluginActivation } from "./components/use-session-plugin-activation"
+export type { UseSessionPluginActivationResult } from "./components/use-session-plugin-activation"
+export {
+  catalogToConnectorItems,
+  filterConnectorItems,
+  mergeConnectorItems,
+} from "./components/plugin-connector"
+export type { PluginConnectorItem } from "./components/plugin-connector"
+export { selectionFromItem, triggerSummary, TRIGGER_ICON_LIMIT } from "./components/connector-panel-types"
+export type {
+  PluginConnectorSelection,
+  TriggerSummary,
+} from "./components/connector-panel-types"
 export { SessionPluginSelector } from "./components/SessionPluginSelector"
 export type { SessionPluginSelectorProps } from "./components/SessionPluginSelector"
+export { SessionPluginIcon, sessionPluginLabel } from "./components/SessionPluginIcon"
+export type { SessionPluginIconProps, SessionPluginLabelProps } from "./components/SessionPluginIcon"
+export { PluginTriggerStack } from "./components/PluginTriggerStack"
+export type { PluginTriggerStackProps } from "./components/PluginTriggerStack"
+export { SessionPluginConfigDialog } from "./components/SessionPluginConfigDialog"
+export type { SessionPluginConfigDialogProps } from "./components/SessionPluginConfigDialog"
+export { SessionPluginConfigForm } from "./components/SessionPluginConfigForm"
+export type {
+  SessionPluginConfigDraft,
+  SessionPluginConfigFormProps,
+} from "./components/SessionPluginConfigForm"
 export { AgentChat } from "./components/AgentChat"
 export type { AgentChatProps } from "./components/AgentChat"
 export { LlmChat } from "./components/LlmChat"
@@ -63,8 +91,13 @@ export type {
 export { ContextCard, ContextGroupCard } from "./components/ContextCard"
 export type { ContextCardProps, ContextGroupCardProps } from "./components/ContextCard"
 export { collectMemoryRefs, MemoryRefsHint } from "./components/AssistantTurnBlock"
+export { ToolUiCardView } from "./components/ToolUiCardView"
+export { McpAppCard } from "./components/McpAppCard"
+export type { McpAppMessage } from "./components/McpAppCard"
 export { SessionMemoryToggle } from "./components/SessionMemoryToggle"
 export type { SessionMemoryToggleProps } from "./components/SessionMemoryToggle"
+export { SessionQueuePanel } from "./components/SessionQueuePanel"
+export type { SessionQueuePanelProps } from "./components/SessionQueuePanel"
 
 // ============================== 判定逻辑（不许各写一份） ==============================
 // apps/web 已开始按能力逐步消费这个包（见仓库 CLAUDE.md「聊天界面的能力先进

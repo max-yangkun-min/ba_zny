@@ -77,7 +77,7 @@ export const SessionInfo = type({
   "runtime_type?": "string | null",
   "daemon_id?": "string | null",
   "agent_runtime_id?": "string | null",
-  "chat_project_id?": "string | null",
+  "chat_group_id?": "string | null",
   "workspace_path?": "string | null",
   "match?": "unknown",
 })
@@ -94,7 +94,7 @@ export type SessionInfo = Omit<
   model?: string | null
   enable_thinking?: boolean | null
   solution_id?: string | null
-  chat_project_id?: string | null
+  chat_group_id?: string | null
   solution_ref?: PublishedSolutionRef | null
   biz_role_id?: string | null
   solution?: Solution | null

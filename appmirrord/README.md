@@ -39,7 +39,7 @@ daemon 侧（`appmirrord` 进程）：
 | `APPMIRRORD_ADDR` | `:9224` | HTTP 监听地址 |
 | `APPMIRRORD_IDLE_TIMEOUT` | `10m` | 无 launch/status 调用超过此时长后回收虚拟屏幕与目标应用；`0` 关闭 |
 | `APPMIRRORD_APP_ROOT` | `/opt/apps` | `exec` 必须落在这个目录内，防止任意宿主机路径执行任意二进制 |
-| `APPMIRRORD_TOKEN_FILE` | `/tmp/blade-appmirrord.token` | 非 loopback 请求鉴权 token 落盘路径 |
+| `APPMIRRORD_TOKEN` | 随机内存值 | 非 loopback 请求鉴权 token；生产环境由宿主持久保存并在启动时注入，不写入沙盒文件系统 |
 | `APPMIRRORD_DISPLAY_NUM` | `99` | 虚拟屏幕 X display 号（`:99`） |
 | `APPMIRRORD_XVNC_BIN` | `Xtigervnc` | Xvnc 可执行文件名/路径 |
 | `APPMIRRORD_XDOTOOL_BIN` | `xdotool` | 窗口撑满用的 xdotool 路径（daemon 侧，独立于 CLI 侧的同名配置） |

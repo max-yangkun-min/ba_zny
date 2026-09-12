@@ -583,6 +583,62 @@ describe("AskUserQuestion", () => {
 })
 
 describe("ChatView 页面协作（React）", () => {
+  it("同一会话下回调引用变化不会重复触发 onSessionReady", async () => {
+    const firstClient = makeFakeClient({ turns: [] })
+    const secondClient = makeFakeClient({ turns: [] })
+    const onReady = vi.fn()
+    const renderChat = (client: ReturnType<typeof makeFakeClient>, sessionId: string, renderNumber: number) => (
+      <BladeProvider client={client}>
+        <ChatView
+          sessionId={sessionId}
+          onSessionReady={(session) => onReady(session, renderNumber)}
+        />
+      </BladeProvider>
+    )
+    const view = render(renderChat(firstClient, "session-a", 1))
+
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1))
+    const firstSession = onReady.mock.calls[0]?.[0]
+    expect(firstSession.sessionId).toBe("session-a")
+    expect(onReady).toHaveBeenLastCalledWith(firstSession, 1)
+
+    view.rerender(renderChat(firstClient, "session-a", 2))
+    view.rerender(renderChat(firstClient, "session-a", 3))
+    expect(onReady).toHaveBeenCalledTimes(1)
+
+    view.rerender(renderChat(secondClient, "session-a", 4))
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(2))
+    const replacementSession = onReady.mock.calls[1]?.[0]
+    expect(replacementSession.sessionId).toBe("session-a")
+    expect(replacementSession).not.toBe(firstSession)
+    expect(onReady).toHaveBeenLastCalledWith(replacementSession, 4)
+
+    view.rerender(renderChat(secondClient, "session-b", 5))
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(3))
+    expect(onReady.mock.calls[2]?.[0].sessionId).toBe("session-b")
+    expect(onReady.mock.calls[2]?.[1]).toBe(5)
+  })
+
+  it("会话就绪后才传入 onSessionReady 仍会交回当前实例", async () => {
+    const client = makeFakeClient({ turns: [] })
+    const onReady = vi.fn()
+    const view = render(
+      <BladeProvider client={client}>
+        <ChatView sessionId="session-a" />
+      </BladeProvider>,
+    )
+
+    await waitFor(() => expect(screen.getByText("开始对话")).toBeTruthy())
+    view.rerender(
+      <BladeProvider client={client}>
+        <ChatView sessionId="session-a" onSessionReady={onReady} />
+      </BladeProvider>,
+    )
+
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1))
+    expect(onReady.mock.calls[0]?.[0].sessionId).toBe("session-a")
+  })
+
   it("commands prop 会注册到 session.onCommand（消费端未被砍）", async () => {
     const spy = vi.spyOn(AgentSession.prototype, "onCommand")
     const client = makeFakeClient({ turns: [] })
@@ -610,5 +666,57 @@ describe("ChatView 页面协作（React）", () => {
     })
     const textarea = screen.getByLabelText("聊天输入") as HTMLTextAreaElement
     await waitFor(() => expect(textarea.value).toContain("选中点位"))
+  })
+
+  it("运行中提交走发送路径（排队由服务端判定），面板展示权威快照并按顺序接线", async () => {
+    let session: AgentSession | null = null
+    const client = makeFakeClient({ turns: [] })
+    renderWithClient(
+      <ChatView sessionId="s1" onSessionReady={(s) => { session = s }} />,
+      client,
+    )
+    await waitFor(() => expect(session).not.toBeNull())
+    const ready = session as AgentSession | null
+    if (!ready) throw new Error("会话未就绪")
+    const send = vi.spyOn(ready, "send").mockResolvedValue(true)
+    const reorderQueuedMessages = vi
+      .spyOn(ready, "reorderQueuedMessages")
+      .mockResolvedValue({ ok: true, conflict: false, snapshot: null, message: null })
+
+    act(() => {
+      ready._handleChatStart()
+      ready._handleQueueUpdated({
+        session_id: "s1",
+        revision: 1,
+        paused: false,
+        pause_reason: null,
+        items: [
+          { id: "q1", content: "第一条", position: 1, version: 1, status: "pending", created_at: "t", updated_at: "t" },
+          { id: "q2", content: "第二条", position: 2, version: 1, status: "pending", created_at: "t", updated_at: "t" },
+        ],
+      })
+    })
+
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(2))
+
+    // 运行中回车走同一条发送路径：直接执行还是入队由服务端按会话状态决定。
+    const textarea = screen.getByLabelText("聊天输入")
+    fireEvent.change(textarea, { target: { value: "排队这条" } })
+    fireEvent.keyDown(textarea, { key: "Enter" })
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith("排队这条", {
+        mode: undefined,
+        queueWhenRunning: true,
+      }),
+    )
+
+    // 键盘调整顺序：按面板顺序算出完整的 pending id 顺序提交
+    fireEvent.keyDown(screen.getByRole("button", { name: /调整第 2 条的顺序/ }), {
+      key: "ArrowUp",
+      altKey: true,
+    })
+    await waitFor(() =>
+      expect(reorderQueuedMessages).toHaveBeenCalledWith(1, ["q2", "q1"]),
+    )
   })
 })

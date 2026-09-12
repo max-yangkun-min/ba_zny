@@ -1,5 +1,6 @@
 import type { AskUserAnswerData, ChatMessage, MemoryRefInfo, ToolCallInfo } from "@blade-hq/agent-client"
 import {
+  collectInlineToolUiCards,
   getFileParts,
   getImageParts,
   getTextContent,
@@ -25,6 +26,7 @@ import { AgentLoopBlock } from "./AgentLoopBlock"
 import { MarkdownContent } from "./MarkdownContent"
 import { Shimmer } from "./Shimmer"
 import { ToolCallBlock, type ToolCallRenderer } from "./ToolCallBlock"
+import { ToolUiCardView } from "./ToolUiCardView"
 import { isPlanUpdateTool, parsePlanUpdate } from "./PlanUpdateBlock"
 import { formatToolName } from "./display-utils"
 
@@ -465,6 +467,9 @@ export function AssistantTurnBlock({
     ? getExecutionDurationMs({ messages, isStreaming, now: clock })
     : executionDurationMs
   const memoryRefs = collectMemoryRefs(messages)
+  // MCP App inline 卡片：判定（实例、守卫、可见性）统一走 agent-client 共享层，
+  // 与 apps/web 消息流看到的是同一批卡片；preview 卡片不进消息流。
+  const inlineToolUiCards = collectInlineToolUiCards(messages)
 
   if (!hasExecutionProcess) {
     return (
@@ -497,6 +502,13 @@ export function AssistantTurnBlock({
             </div>
           ) : null
         })}
+        {inlineToolUiCards.length > 0 ? (
+          <div className="flex flex-col gap-3">
+            {inlineToolUiCards.map((entry) => (
+              <ToolUiCardView key={entry.key} card={entry.card} sessionId={sessionId} />
+            ))}
+          </div>
+        ) : null}
       </div>
     )
   }
@@ -576,6 +588,7 @@ export function AssistantTurnBlock({
             const orderedParts = getOrderedMessageParts(message, toolCalls)
             const showReasoning =
               !!message.reasoning && isStreaming && index === latestReasoningIndex
+            const messageToolUiCards = collectInlineToolUiCards([message])
 
             return (
               <div
@@ -630,9 +643,19 @@ export function AssistantTurnBlock({
                     })}
                   </div>
                 ) : null}
+                {messageToolUiCards.map((entry) => (
+                  <ToolUiCardView key={entry.key} card={entry.card} sessionId={sessionId} />
+                ))}
               </div>
             )
           })}
+        </div>
+      ) : null}
+      {effectiveMode === "compact" && inlineToolUiCards.length > 0 ? (
+        <div className="ml-10 flex flex-col gap-3">
+          {inlineToolUiCards.map((entry) => (
+            <ToolUiCardView key={entry.key} card={entry.card} sessionId={sessionId} />
+          ))}
         </div>
       ) : null}
       {finalMessage &&

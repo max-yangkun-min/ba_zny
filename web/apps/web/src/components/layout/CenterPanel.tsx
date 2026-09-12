@@ -10,9 +10,12 @@ import type { ChatViewClassNames } from "@/agent/components/chat/customization"
 import { MessageSquare } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { toast } from "sonner"
+import { useLocation } from "wouter"
 import type { RenderMode } from "@/stores/render-mode-store"
 import { SessionRewindPopover } from "../session/SessionRewindPopover"
 import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
+import { SessionTaskCreateHost } from "./SessionTaskCreateHost"
+import { SessionStatsSlot } from "../chat/SessionStatsSlot"
 
 interface CenterPanelProps {
   renderAttachments?: () => ReactNode
@@ -60,6 +63,7 @@ export function CenterPanel({
     activeSessionId ? (s.isStreaming[activeSessionId] ?? false) : false,
   )
   const { isResyncing, resync } = useResyncSessionSkills(activeSessionId)
+  const [, navigate] = useLocation()
 
   // 历史回溯入口：对话页和软件工厂都是走这条路径拿到入口的。
   // 状态里记住是哪个会话打开的，切换会话时弹层自然消失，不用副作用去关。
@@ -116,6 +120,10 @@ export function CenterPanel({
 
   return (
     <div className="flex h-full flex-col">
+      {/* 「+」菜单里的「创建后台任务」落在这里：派发事件的是这个组件，接住它的弹层
+          也挂在这里，两边永远配对。逐个布局去挂会漏——软件工厂的项目对话页
+          （/p/:projectId/chat/:sessionId）就漏过一次，菜单点了什么都不发生。 */}
+      <SessionTaskCreateHost sessionId={activeSessionId} />
       <ChatView
         sessionId={activeSessionId}
         renderAttachments={renderAttachments}
@@ -134,10 +142,16 @@ export function CenterPanel({
         initialDraft={initialDraft}
         initialDraftKey={initialDraftKey}
         renderMode={renderMode}
+        renderComposerStats={
+          activeSessionId
+            ? (statsSessionId) => <SessionStatsSlot sessionId={statsSessionId} />
+            : undefined
+        }
         classNames={chatClassNames}
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}
+        onOpenSkills={() => navigate("/skills")}
         canShareSession={
           publicSharingEnabled
           && activeSession?.viewer_role !== "viewer"

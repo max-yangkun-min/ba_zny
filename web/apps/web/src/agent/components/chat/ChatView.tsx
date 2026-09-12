@@ -1,6 +1,7 @@
 import { CircleAlert, Eye } from "lucide-react"
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
-import { chatErrorForDisplay, type ResultFeedback } from "@blade-hq/agent-client"
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
+import { chatErrorForDisplay, type QueuedMessage, type ResultFeedback } from "@blade-hq/agent-client"
+import { SessionQueuePanel } from "@blade-hq/agent-react"
 import { useChat } from "../../hooks/use-chat"
 import { useSessionReplay } from "../../hooks/use-session-replay"
 import { useIsSessionHistoryLoading } from "../../hooks/use-session-history"
@@ -17,7 +18,9 @@ import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { SessionReplayBar } from "./SessionReplayBar"
 import { CurrentPlanPanel } from "./CurrentPlanPanel"
+import { DeveloperMessageList } from "./DeveloperMessageList"
 import { LiteMessageList } from "./LiteMessageList"
+import { MessageList as FullMessageList } from "./MessageList"
 import type { ChatViewCustomization } from "./customization"
 import {
   type RenderMode,
@@ -28,16 +31,26 @@ import { useBladeClient } from "../../provider"
 // zustand v5 用 Object.is 比较快照，selector 每次返回新数组会导致无限重渲染。
 const EMPTY_TURNS: TurnProjection[] = []
 
-// 轻量模式不加载完整消息树，避免初始化 Markdown、工具步骤、计划和复杂滚动逻辑。
-const FullMessageList = lazy(async () => {
-  const module = await import("./MessageList")
-  return { default: module.MessageList }
-})
-
-const DeveloperMessageList = lazy(async () => {
-  const module = await import("./DeveloperMessageList")
-  return { default: module.DeveloperMessageList }
-})
+/**
+ * 队列条目上移 / 下移后的完整 pending 顺序；越界或条目不在 pending 里返回 null。
+ *
+ * 服务端要求 `ordered_ids` 是当前 pending 条目的完整集合（顺序任意），所以这里
+ * 始终提交全量，而不是只报移动的那一条；`delivering` 条目固定位置、不参与。
+ */
+export function nextQueuedOrder(
+  items: QueuedMessage[],
+  itemId: string,
+  delta: -1 | 1,
+): string[] | null {
+  const pending = items.filter((item) => item.status === "pending")
+  const index = pending.findIndex((item) => item.id === itemId)
+  const target = index + delta
+  if (index < 0 || target < 0 || target >= pending.length) return null
+  const ordered = [...pending]
+  const [moved] = ordered.splice(index, 1)
+  ordered.splice(target, 0, moved)
+  return ordered.map((item) => item.id)
+}
 
 export interface ChatViewProps extends ChatViewCustomization {
   sessionId: string
@@ -49,6 +62,8 @@ export interface ChatViewProps extends ChatViewCustomization {
   canShareSession?: boolean
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
+  /** 打开技能页；由宿主导航。 */
+  onOpenSkills?: () => void
   inputLabel?: string
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   composerHint?: ReactNode
@@ -58,6 +73,12 @@ export interface ChatViewProps extends ChatViewCustomization {
   initialDraft?: string
   initialDraftKey?: string
   renderMode?: RenderMode
+  /**
+   * 开发者视图专用的输入框底部统计插槽。宿主（内置 Web 页面）注入，`agent/`
+   * 不 import 任何 Web 专属的 stats client 或 query hook（#2581 C2/I5）。
+   * 普通与精简视图不会调用它，因此也不会发出统计请求。
+   */
+  renderComposerStats?: (sessionId: string) => ReactNode
 }
 
 export function ChatView({
@@ -69,6 +90,7 @@ export function ChatView({
   canShareSession = false,
   onResyncSkills,
   isResyncingSkills = false,
+  onOpenSkills,
   inputLabel,
   onDoubleEscape,
   composerHint,
@@ -78,6 +100,7 @@ export function ChatView({
   initialDraft,
   initialDraftKey,
   renderMode: requestedRenderMode,
+  renderComposerStats,
   classNames,
   components,
   renderers,
@@ -92,8 +115,16 @@ export function ChatView({
     isStreaming,
     isStopping,
     send,
-    append,
     stop,
+    queue,
+    queueNotice,
+    pendingQueueItemId,
+    queueMessage,
+    updateQueuedMessage,
+    reorderQueuedMessages,
+    cancelQueuedMessage,
+    deliverQueuedMessage,
+    resumeQueue,
   } = useChat(sessionId)
   const [isRevealing, setIsRevealing] = useState(false)
   // 服务端已经说完了（isStreaming 已经是 false），但打字机式显示节流还没把
@@ -200,6 +231,7 @@ export function ChatView({
         thinkingOverride: options?.thinkingOverride,
         reasoningLevel: options?.reasoningLevel,
         kbIds: options?.kbIds,
+        queueWhenRunning: options?.queueWhenRunning,
       })
     },
     [send],
@@ -215,8 +247,9 @@ export function ChatView({
     [sendUserMessage],
   )
   const sendNewUserMessage = useCallback(
+    // 输入框提交走服务端排队；这个宿主渲染了队列面板，等待消息看得见。
     (message: MessageContent, options?: ChatSendOptions) =>
-      sendUserMessage(message, mode, undefined, options),
+      sendUserMessage(message, mode, undefined, { ...options, queueWhenRunning: true }),
     [mode, sendUserMessage],
   )
   const answerQuestion = useCallback(
@@ -228,11 +261,14 @@ export function ChatView({
     },
     [mode, sendUserMessage],
   )
-  const appendNewUserMessage = useCallback(
-    (message: string) => {
-      append(message)
+  // 上移/下移最终都提交完整 pending 顺序（服务端按 ordered_ids 整体替换）。
+  const moveQueuedMessage = useCallback(
+    (item: QueuedMessage, delta: -1 | 1) => {
+      const ordered = nextQueuedOrder(queue.items, item.id, delta)
+      if (!ordered) return
+      void reorderQueuedMessages(queue.revision, ordered)
     },
-    [append],
+    [queue, reorderQueuedMessages],
   )
 
   const customization = useMemo(
@@ -264,27 +300,25 @@ export function ChatView({
         </div>
       )}
       {developer ? (
-        <Suspense fallback={<ChatHistoryLoading />}>
-          <DeveloperMessageList
-            key={sessionId}
-            sessionId={sessionId}
-            turns={turns}
-            isViewer={isViewer}
-            isLoadingHistory={isLoadingHistory}
-            onLoadOlder={onLoadOlder}
-            historyLoadRevision={historyLoadRevision}
-            isStreaming={isStreaming}
-            sessionStatus={sessionStatus}
-            postChatFollowup={postChatFollowup}
-            resultFeedbackByEntry={resultFeedbackByEntry}
-            onResultFeedbackSaved={handleResultFeedbackSaved}
-            onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
-              send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
-            isStopping={isStopping}
-            onRevealingChange={setIsRevealing}
-            isReplay={isReplay}
-          />
-        </Suspense>
+        <DeveloperMessageList
+          key={sessionId}
+          sessionId={sessionId}
+          turns={turns}
+          isViewer={isViewer}
+          isLoadingHistory={isLoadingHistory}
+          onLoadOlder={onLoadOlder}
+          historyLoadRevision={historyLoadRevision}
+          isStreaming={isStreaming}
+          sessionStatus={sessionStatus}
+          postChatFollowup={postChatFollowup}
+          resultFeedbackByEntry={resultFeedbackByEntry}
+          onResultFeedbackSaved={handleResultFeedbackSaved}
+          onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
+            send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
+          isStopping={isStopping}
+          onRevealingChange={setIsRevealing}
+          isReplay={isReplay}
+        />
       ) : lite ? (
         <LiteMessageList
           key={sessionId}
@@ -302,29 +336,27 @@ export function ChatView({
           onAnswer={isViewer ? undefined : answerQuestion}
         />
       ) : (
-        <Suspense fallback={<ChatHistoryLoading />}>
-          <FullMessageList
-            key={sessionId}
-            sessionId={sessionId}
-            messages={messages}
-            onAnswer={isViewer ? undefined : answerQuestion}
-            sessionStatus={sessionStatus}
-            onConfirmPlan={isViewer ? undefined : onConfirmPlan}
-            customization={customization}
-            scrollToStartKey={scrollToStartKey}
-            scrollToEntryKey={scrollToEntryKey}
-            postChatFollowup={postChatFollowup}
-            resultFeedbackByEntry={resultFeedbackByEntry}
-            onResultFeedbackSaved={handleResultFeedbackSaved}
-            isViewer={isViewer}
-            isLoadingHistory={isLoadingHistory}
-            onLoadOlder={onLoadOlder}
-            historyLoadRevision={historyLoadRevision}
-            isStopping={isStopping}
-            onRevealingChange={setIsRevealing}
-            isReplay={isReplay}
-          />
-        </Suspense>
+        <FullMessageList
+          key={sessionId}
+          sessionId={sessionId}
+          messages={messages}
+          onAnswer={isViewer ? undefined : answerQuestion}
+          sessionStatus={sessionStatus}
+          onConfirmPlan={isViewer ? undefined : onConfirmPlan}
+          customization={customization}
+          scrollToStartKey={scrollToStartKey}
+          scrollToEntryKey={scrollToEntryKey}
+          postChatFollowup={postChatFollowup}
+          resultFeedbackByEntry={resultFeedbackByEntry}
+          onResultFeedbackSaved={handleResultFeedbackSaved}
+          isViewer={isViewer}
+          isLoadingHistory={isLoadingHistory}
+          onLoadOlder={onLoadOlder}
+          historyLoadRevision={historyLoadRevision}
+          isStopping={isStopping}
+          onRevealingChange={setIsRevealing}
+          isReplay={isReplay}
+        />
       )}
       {isViewer && !lite ? (
         <CurrentPlanPanel
@@ -333,52 +365,65 @@ export function ChatView({
         />
       ) : null}
       {!isViewer && (
-        <Composer
-          onSend={sendNewUserMessage}
-          onAppend={appendNewUserMessage}
-          onStop={stop}
-          isStreaming={isStreamingDisplay}
-          isCompacting={isCompacting}
-          isStopping={isStopping}
-          mode={mode}
-          onToggleMode={toggleMode}
-          renderAttachments={renderAttachments}
-          onBeforeSend={onBeforeSend}
-          onCommand={onCommand}
-          canCreateBoardTask={canCreateBoardTask}
-          canShareSession={canShareSession}
-          planPanel={
-            sessionId && !lite ? (
-              <CurrentPlanPanel
-                sessionId={sessionId}
-                className="border-b border-[hsl(var(--border))] px-4"
-              />
-            ) : null
-          }
-          className={classNames?.chatInputRoot}
-          innerClassName={classNames?.chatInputInner}
-          SkillStatusBarComponent={SkillStatus}
-          skillStatusBarClassName={classNames?.skillStatusBarRoot}
-          skillStatusBarInnerClassName={classNames?.skillStatusBarInner}
-          onResyncSkills={onResyncSkills}
-          isResyncingSkills={isResyncingSkills}
-          inputLabel={inputLabel}
-          onDoubleEscape={onDoubleEscape}
-          composerHint={composerHint}
-          statusBarAddon={composerBanner}
-          initialDraft={initialDraft}
-          initialDraftKey={initialDraftKey}
-          lite={lite}
-        />
+        <>
+          {/* 队列面板贴在输入框上方：等待消息只在这里呈现，不再混进聊天记录。
+              面板自带 border-top 与居中容器（与 SDK 侧的用法一致）。 */}
+          <SessionQueuePanel
+            key={sessionId}
+            snapshot={queue}
+            // 只有正在运行的任务能接收「立刻发送」；服务端在没有可接收任务时返回冲突。
+            canDeliver={isStreaming}
+            pendingItemId={pendingQueueItemId}
+            notice={queueNotice}
+            onResume={() => void resumeQueue()}
+            onCancel={(item) => void cancelQueuedMessage(item.id, item.version)}
+            onEdit={(item, content) => updateQueuedMessage(item.id, item.version, content)}
+            onRequeue={queueMessage}
+            onMove={moveQueuedMessage}
+            onReorder={(orderedIds) => void reorderQueuedMessages(queue.revision, orderedIds)}
+            onDeliver={(item) => void deliverQueuedMessage(item.id, item.version)}
+          />
+          <Composer
+            onSend={sendNewUserMessage}
+            onStop={stop}
+            isStreaming={isStreamingDisplay}
+            queueWhileRunning
+            isCompacting={isCompacting}
+            isStopping={isStopping}
+            mode={mode}
+            onToggleMode={toggleMode}
+            renderAttachments={renderAttachments}
+            onBeforeSend={onBeforeSend}
+            onCommand={onCommand}
+            canCreateBoardTask={canCreateBoardTask}
+            canShareSession={canShareSession}
+            planPanel={
+              sessionId && !lite ? (
+                <CurrentPlanPanel
+                  sessionId={sessionId}
+                  className="border-b border-[hsl(var(--border))] px-4"
+                />
+              ) : null
+            }
+            className={classNames?.chatInputRoot}
+            innerClassName={classNames?.chatInputInner}
+            SkillStatusBarComponent={SkillStatus}
+            skillStatusBarClassName={classNames?.skillStatusBarRoot}
+            skillStatusBarInnerClassName={classNames?.skillStatusBarInner}
+            onResyncSkills={onResyncSkills}
+            isResyncingSkills={isResyncingSkills}
+            onOpenSkills={onOpenSkills}
+            inputLabel={inputLabel}
+            onDoubleEscape={onDoubleEscape}
+            composerHint={composerHint}
+            statusBarAddon={composerBanner}
+            slotBelowActions={developer ? renderComposerStats?.(sessionId) : null}
+            initialDraft={initialDraft}
+            initialDraftKey={initialDraftKey}
+            lite={lite}
+          />
+        </>
       )}
-    </div>
-  )
-}
-
-function ChatHistoryLoading() {
-  return (
-    <div className="grid min-h-0 flex-1 place-items-center text-sm text-[hsl(var(--muted-foreground))]">
-      正在加载消息…
     </div>
   )
 }

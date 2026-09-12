@@ -6,6 +6,8 @@ from typing import Any, Callable
 
 from blade_agent.core.events import EventHandler, emit
 
+from blade_agent.host.prompting.context_projector import strip_internal_context_fields
+
 from .types import TurnProjection
 
 CONTEXT_ENTRY_EVENT = "context:entry"
@@ -20,14 +22,16 @@ def emit_context_entry(
     entry: dict[str, Any],
 ) -> None:
     """Emit the persisted Context entry used by live and history projections."""
-    persisted_entry = {
-        "id": entry_id,
-        "kind": entry.get("kind"),
-        "loop_name": entry.get("loop_name"),
-        "source": entry.get("source"),
-        "message": entry.get("message"),
-        "data": entry.get("data"),
-    }
+    persisted_entry = strip_internal_context_fields(
+        {
+            "id": entry_id,
+            "kind": entry.get("kind"),
+            "loop_name": entry.get("loop_name"),
+            "source": entry.get("source"),
+            "message": entry.get("message"),
+            "data": entry.get("data"),
+        }
+    )
     emit(
         event_handler,
         CONTEXT_ENTRY_EVENT,

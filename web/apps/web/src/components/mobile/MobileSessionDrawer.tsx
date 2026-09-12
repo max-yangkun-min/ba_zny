@@ -1,4 +1,4 @@
-import { chatProjectsApi, sessionsApi, useAuthStore, useSessionStore } from "@/agent"
+import { chatGroupsApi, sessionsApi, useAuthStore, useSessionStore } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Folder, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
@@ -12,8 +12,8 @@ import {
   getSessionRoute,
   groupSessionsByTime,
 } from "../session/session-list-utils"
-import { SettingsDialog } from "../settings/SettingsDialog"
-import { CreateChatProjectDialog } from "../chat-projects/create-chat-project"
+import { useSettingsDialog } from "../settings/settings-dialog-store"
+import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 
 const DRAWER_SESSION_PAGE_SIZE = 30
 
@@ -28,12 +28,12 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [createProjectOpen, setCreateProjectOpen] = useState(false)
+  const { openSettings } = useSettingsDialog()
+  const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const [movingSessionIds, setMovingSessionIds] = useState<Set<string>>(new Set())
-  const { data: chatProjects = [], isPending: projectsPending, isError: projectsError, refetch: refetchProjects } = useQuery({
-    queryKey: ["chat-projects"],
-    queryFn: chatProjectsApi.listChatProjects,
+  const { data: chatGroups = [], isPending: groupsPending, isError: groupsError, refetch: refetchGroups } = useQuery({
+    queryKey: ["chat-groups"],
+    queryFn: chatGroupsApi.listChatGroups,
     enabled: Boolean(user) && open,
   })
   const { ref: loadMoreRef, inView } = useInView({ root: scrollRoot, rootMargin: "120px 0px" })
@@ -46,7 +46,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
         limit: DRAWER_SESSION_PAGE_SIZE,
         offset: pageParam,
         template_id_prefix: "default",
-        chat_project_id: "none",
+        chat_group_id: "none",
       }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => {
@@ -97,7 +97,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 aria-label="设置"
                 onClick={() => {
                   onOpenChange(false)
-                  setSettingsOpen(true)
+                  openSettings()
                 }}
                 className="grid h-11 w-11 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
               >
@@ -147,7 +147,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
               className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
             >
               <ShieldCheck size={14} />
-              <span>管理员配置</span>
+              <span>运营中心</span>
               <span className="ml-auto rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
                 仅管理员可见
               </span>
@@ -155,14 +155,14 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
           ) : null}
 
           <div className="mt-3 max-h-48 overflow-y-auto px-3">
-            <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-[hsl(var(--muted-foreground))]"><span>项目</span><button type="button" aria-label="新建项目" title="新建项目" className="rounded p-1" onClick={() => setCreateProjectOpen(true)}><Plus size={14} /></button></div>
-            {projectsPending ? <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">加载项目中…</p> : projectsError ? (
-              <div className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]"><p>项目加载失败</p><button type="button" onClick={() => void refetchProjects()} className="mt-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[hsl(var(--foreground))]">重试</button></div>
-            ) : chatProjects.length ? chatProjects.map((project) => (
-              <button key={project.id} type="button" onClick={() => go(`/chat/projects/${project.id}`)} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[hsl(var(--foreground))] active:bg-[hsl(var(--accent))]">
-                <Folder size={14} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{project.name}</span><span className="text-[11px] text-[hsl(var(--muted-foreground))]">{project.session_count}</span>
+            <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-[hsl(var(--muted-foreground))]"><span>分组</span><button type="button" aria-label="新建分组" title="新建分组" className="rounded p-1" onClick={() => setCreateGroupOpen(true)}><Plus size={14} /></button></div>
+            {groupsPending ? <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">加载分组中…</p> : groupsError ? (
+              <div className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]"><p>分组加载失败</p><button type="button" onClick={() => void refetchGroups()} className="mt-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[hsl(var(--foreground))]">重试</button></div>
+            ) : chatGroups.length ? chatGroups.map((group) => (
+              <button key={group.id} type="button" onClick={() => go(`/chat/groups/${group.id}`)} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[hsl(var(--foreground))] active:bg-[hsl(var(--accent))]">
+                <Folder size={14} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{group.name}</span><span className="text-[11px] text-[hsl(var(--muted-foreground))]">{group.session_count}</span>
               </button>
-            )) : <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">暂无项目</p>}
+            )) : <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">暂无分组</p>}
           </div>
 
           <div ref={setScrollRoot} className="mt-3 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
@@ -196,7 +196,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 {group.sessions.map((session) => (
                   <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-[hsl(var(--accent))]">
                     <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-[hsl(var(--foreground))]">{session.intent?.trim() || "新会话"}</button>
-                    <select aria-label="移动对话" defaultValue="" disabled={movingSessionIds.has(session.id)} onChange={async (event) => { const target = event.target.value; if (!target || movingSessionIds.has(session.id)) return; setMovingSessionIds((current) => new Set(current).add(session.id)); try { await sessionsApi.updateSession(session.id, { chat_project_id: target }); useSessionStore.getState().patchSession(session.id, { chat_project_id: target }); await queryClient.invalidateQueries({ queryKey: ["sessions"] }); await queryClient.invalidateQueries({ queryKey: ["chat-projects"] }) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { event.target.value = ""; setMovingSessionIds((current) => { const next = new Set(current); next.delete(session.id); return next }) } }} className="max-w-20 bg-transparent text-[11px] text-[hsl(var(--muted-foreground))]"><option value="">移动</option>{chatProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select>
+                    <select aria-label="移动对话" defaultValue="" disabled={movingSessionIds.has(session.id)} onChange={async (event) => { const target = event.target.value; if (!target || movingSessionIds.has(session.id)) return; setMovingSessionIds((current) => new Set(current).add(session.id)); try { await sessionsApi.updateSession(session.id, { chat_group_id: target }); useSessionStore.getState().patchSession(session.id, { chat_group_id: target }); await queryClient.invalidateQueries({ queryKey: ["sessions"] }); await queryClient.invalidateQueries({ queryKey: ["chat-groups"] }) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { event.target.value = ""; setMovingSessionIds((current) => { const next = new Set(current); next.delete(session.id); return next }) } }} className="max-w-20 bg-transparent text-[11px] text-[hsl(var(--muted-foreground))]"><option value="">移动</option>{chatGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select>
                   </div>
                 ))}
               </section>
@@ -211,16 +211,12 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
-      <CreateChatProjectDialog
-        open={createProjectOpen}
-        onOpenChange={setCreateProjectOpen}
+      <CreateChatGroupDialog
+        open={createGroupOpen}
+        onOpenChange={setCreateGroupOpen}
         onCreated={async () => {
-          await refetchProjects()
+          await refetchGroups()
         }}
-      />
-      <SettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
       />
     </>
   )

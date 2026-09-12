@@ -362,6 +362,17 @@ func TestExtractToolUIPayloadNormalizesResourceAndDefaults(t *testing.T) {
 	}
 }
 
+func TestExtractToolUIPayloadKeepsMCPAppArchive(t *testing.T) {
+	sanitized, ui := ExtractToolUIPayload(`{"_meta":{"ui":{"resourceHTML":"<main>card</main>","mcpApp":{"sourceId":"original","resourceMeta":{"ui":{"csp":{"connectDomains":[]}}},"toolInput":{"nested":[1,true]}}}}}`)
+	app, ok := ui["mcpApp"].(map[string]any)
+	if !ok || app["sourceId"] != "original" || app["resourceMeta"] == nil || app["toolInput"] == nil {
+		t.Fatalf("MCP App archive lost during projection: %#v", ui)
+	}
+	if strings.Contains(sanitized, "<main>") || strings.Contains(sanitized, "sourceId") {
+		t.Fatalf("UI archive leaked into model content: %s", sanitized)
+	}
+}
+
 func TestSanitizeHelpersDoNotChangePlainText(t *testing.T) {
 	if got := SanitizeToolBridgeContent("plain"); got != "plain" {
 		t.Fatalf("bridge=%q", got)
@@ -407,5 +418,25 @@ func TestExtractToolUIStripsCLIReceiptWithoutUI(t *testing.T) {
 		if !strings.Contains(sanitized, "mcp2cliCall") {
 			t.Fatalf("business content removed: %s", sanitized)
 		}
+	}
+}
+
+func TestExtractToolUIPreservesStructuredContent(t *testing.T) {
+	input := `{"_meta":{"ui":{"resourceUri":"ui://demo"}},"structuredContent":{"business":{"status":"ok"}}}`
+	sanitized, ui := ExtractToolUIPayload(input)
+	if ui["resourceUri"] != "ui://demo" {
+		t.Fatalf("ui=%#v", ui)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(sanitized), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	structured, ok := parsed["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("structuredContent=%#v", parsed["structuredContent"])
+	}
+	business, ok := structured["business"].(map[string]any)
+	if !ok || business["status"] != "ok" {
+		t.Fatalf("structuredContent lost: %#v", structured)
 	}
 }

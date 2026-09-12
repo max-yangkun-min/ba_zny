@@ -7,8 +7,14 @@ from types import SimpleNamespace
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
+from blade_agent.host.orchestrator.chat import WorkspaceTreeScan, _is_plugin_projected_skill
 from blade_agent.host.prompting.builtin.platform import build_agent_identity
 from blade_agent.host.prompting.builtin.workspace import build_cwd_info
+from blade_agent.host.prompting.types import (
+    Absent,
+    ContextLoadContext,
+    ContextServices,
+)
 from blade_agent.host.sessions import MODES, ModeId
 from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
 from blade_agent.host.skills.prompt_contribution import build_skills_prompt
@@ -17,10 +23,32 @@ from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host.prompt_contribution import build_tool_guidance
 
 
-def _context_text(builder: PromptBuilder, result, name: str) -> str:
+def _context_item(
+    builder: PromptBuilder,
+    result,
+    name: str,
+    services: ContextServices | None = None,
+    user_query: str | None = None,
+):
     assert result.assemble_context is not None
-    assembly = asyncio.run(builder.assemble(result.assemble_context))
-    item = next(item for item in assembly.contexts if item.name == name)
+    assembly = asyncio.run(
+        builder.assemble(
+            result.assemble_context,
+            services=services,
+            user_query=user_query,
+        )
+    )
+    return next(item for item in assembly.contexts if item.name == name)
+
+
+def _context_text(
+    builder: PromptBuilder,
+    result,
+    name: str,
+    services: ContextServices | None = None,
+    user_query: str | None = None,
+) -> str:
+    item = _context_item(builder, result, name, services, user_query)
     return str(item.result.value.content)
 
 
@@ -55,9 +83,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
             )
         ],
         skills=[skill],
-        memory="memory",
         today=date(2026, 4, 8),
-        auto_search_skills=[remote_skill],
     )
 
     expected_system_parts = [
@@ -78,12 +104,32 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)
     # 记忆每轮召回结果都不同，留在 system prompt 会让前缀缓存持续失效，
-    # 所以它作为 user message 的 system-reminder 注入。
+    # 所以它作为独立 Context 投影，不再注入用户消息。
     assert "memory" not in result.system_prompt
-    assert result.user_message_injections[0] == (
-        "<system-reminder>\nmemory\n</system-reminder>"
+    assert "以下资料根据 query" not in result.system_prompt
+
+    async def load_memory(_ctx: ContextLoadContext) -> dict[str, str]:
+        return {"text": "memory"}
+
+    async def load_recommendations(_ctx: ContextLoadContext) -> list[object]:
+        return [remote_skill]
+
+    services = ContextServices(
+        memory_recall=load_memory,
+        skill_recommendations=load_recommendations,
     )
-    assert "remote-skill" in result.user_message_injections[1]
+    memory_text = _context_text(
+        builder, result, "memory", services, user_query="帮我查一下"
+    )
+    assert "「帮我查一下」" in memory_text
+    assert "memory" in memory_text
+    assert "memory" not in result.system_prompt
+
+    recommendations = _context_text(
+        builder, result, "skill-recommendations", services, user_query="帮我查一下"
+    )
+    assert 'id="remote-skill"' in recommendations
+    assert "remote-skill" not in result.system_prompt
 
 
 def test_build_skills_prompt_renders_container_skill_path() -> None:
@@ -134,6 +180,44 @@ def test_build_skills_prompt_exposes_native_mcp_command(tmp_path: Path) -> None:
     assert "mcp2cli --mcp-stdio" in prompt
     assert "/.agents/skills/native/server.py" in prompt
     assert "STATE=" in prompt
+
+
+def test_build_skills_prompt_does_not_expose_mcp_command_for_native_runtime(
+    tmp_path: Path,
+) -> None:
+    skill_dir = tmp_path / ".agents" / "skills" / "native"
+    skill_dir.mkdir(parents=True)
+    md_path = skill_dir / "SKILL.md"
+    md_path.write_text("---\nname: native\ndescription: demo\n---\n", encoding="utf-8")
+    (skill_dir / "mcp.json").write_text(
+        '{"command":"python3","args":["${SKILL_DIR}/server.py"]}',
+        encoding="utf-8",
+    )
+
+    prompt = build_skills_prompt(
+        [
+            SimpleNamespace(
+                skill_id="native",
+                description="Native MCP",
+                md_path=md_path,
+            )
+        ],
+        user_workspace=tmp_path,
+        path_namespace="native",
+    )
+
+    assert '<skill id="native" path=' in prompt
+    assert "tool_command=" not in prompt
+
+
+def test_plugin_projected_skill_is_not_available_to_native_prompt(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "plugin" / "mcp-foo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: mcp-foo\n---\n", encoding="utf-8")
+    (skill_dir / ".plugin-owner").write_text("plugin", encoding="utf-8")
+    meta = SimpleNamespace(md_path=skill_dir / "SKILL.md", source_kind="host")
+
+    assert _is_plugin_projected_skill(meta, tmp_path)
 
 
 def test_build_skills_prompt_keeps_invalid_native_mcp_skill_readable(
@@ -557,24 +641,38 @@ def test_platform_services_context_separates_projections_and_refreshes() -> None
 def test_workspace_tree_reminder_injected_into_prompt(tmp_path: Path) -> None:
     (tmp_path / "data.csv").write_text("a", encoding="utf-8")
     tree = "工作区目录树占位"
+    builder = PromptBuilder()
 
-    result = PromptBuilder().build_prompt(
+    result = builder.build_prompt(
         mode=MODES[ModeId.PLANNING],
         base_prompt="base",
         cwd=str(tmp_path),
         user_workspace=tmp_path,
-        workspace_tree=tree,
     )
 
+    async def load_tree(_ctx: ContextLoadContext) -> WorkspaceTreeScan:
+        return WorkspaceTreeScan(tree=tree, scan_failed=False)
+
+    rendered = _context_text(
+        builder,
+        result,
+        "workspace-directory-tree",
+        ContextServices(workspace_tree=load_tree),
+    )
+
+    assert tree in rendered
+    assert "# 工作区目录结构" in rendered
     assert "# 工作区目录结构" not in result.system_prompt
     assert tree not in result.system_prompt
 
 
 def test_workspace_tree_reminder_absent_when_none() -> None:
-    result = PromptBuilder().build_prompt(
+    builder = PromptBuilder()
+    result = builder.build_prompt(
         mode=MODES[ModeId.PLANNING],
         base_prompt="base",
-        workspace_tree=None,
     )
 
+    item = _context_item(builder, result, "workspace-directory-tree")
+    assert isinstance(item.result, Absent)
     assert "# 工作区目录结构" not in result.system_prompt

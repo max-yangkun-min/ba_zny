@@ -100,7 +100,7 @@ export const SessionInfo = type({
   "workspace_path?": "string | null",
   "ba_version?": "string | null",
   "sandbox_version?": "string | null",
-  "chat_project_id?": "string | null",
+  "chat_group_id?": "string | null",
   "match?": "unknown",
 })
 export type SessionInfo = Omit<
@@ -133,7 +133,7 @@ export type SessionInfo = Omit<
   workspace_path?: string | null
   ba_version?: string | null
   sandbox_version?: string | null
-  chat_project_id?: string | null
+  chat_group_id?: string | null
   /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
   match?: SessionSearchMatch | null
 }

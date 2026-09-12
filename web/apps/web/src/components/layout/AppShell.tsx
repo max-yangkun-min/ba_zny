@@ -1,5 +1,6 @@
 import { useConfigStore } from "@/stores/config-store"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { showsSiteVisits } from "@/lib/site-visits"
 import {
   type PreviewTarget,
   useChatStore,
@@ -16,8 +17,8 @@ import {
 import { ResizeHandle } from "./ResizeHandle"
 import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
-import { SessionTaskCreateHost } from "./SessionTaskCreateHost"
 import { SessionTitleBar } from "./SessionTitleBar"
+import { SiteVisitsBadge } from "./SiteVisitsBadge"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedShell } from "./UnifiedShell"
 import { useSessionLayoutController } from "./use-session-layout-controller"
@@ -172,6 +173,8 @@ export function AppShell() {
   const chatHeader = (
     <UnifiedHeader
       centerContent={<SessionTitleBar />}
+      // ChatRouteBridge 也被方案会话布局复用：统计条只在 /chat/:sessionId 展示。
+      trailingContent={showsSiteVisits(location) ? <SiteVisitsBadge /> : null}
       onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
     />
   )
@@ -188,8 +191,6 @@ export function AppShell() {
       onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
     >
       <FixedBrowserPreviewSync />
-      {/* 「+」菜单里的「后台创建衍生任务」落在这里：弹层要能在看板页签没打开时也弹出来。 */}
-      <SessionTaskCreateHost sessionId={activeSessionId} />
       {isCompactScreen ? (
         // 窄屏只有一列：顶栏必须常驻，否则没有入口收起文件区。
         <div className="flex h-full min-w-0 flex-col overflow-hidden">

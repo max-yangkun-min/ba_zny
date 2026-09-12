@@ -20,19 +20,26 @@ describe("resolveNavTabs", () => {
     expect(tabs[0].Icon).not.toBe(NAV_TABS.find((def) => def.id === "scheduled")!.defaultIcon)
   })
 
-  it("打开方式：全屏页默认新开标签，右侧页默认切换，配置可覆盖", () => {
+  it("打开方式：全屏页默认新开标签，聊天壳内的页面默认切换，配置可覆盖", () => {
     const defaults = resolveNavTabs([])
     expect(defaults.find((tab) => tab.id === "factory")!.openMode).toBe("window")
     expect(defaults.find((tab) => tab.id === "skills")!.openMode).toBe("panel")
+    // 定时任务页在聊天壳内渲染，左侧导航常驻，所以默认也是切换。
+    expect(defaults.find((tab) => tab.id === "scheduled")!.openMode).toBe("panel")
 
     const overridden = resolveNavTabs([
       { id: "factory", visible: true, open_mode: "panel" },
       { id: "skills", visible: true, open_mode: "window" },
-      { id: "scheduled", visible: true, open_mode: "not-a-mode" },
     ])
     expect(overridden.find((tab) => tab.id === "factory")!.openMode).toBe("panel")
     expect(overridden.find((tab) => tab.id === "skills")!.openMode).toBe("window")
-    expect(overridden.find((tab) => tab.id === "scheduled")!.openMode).toBe("window")
+
+    // 认不出的 open_mode 要回落到该页签自己的默认值。拿默认是「新开标签」的
+    // factory 验：改用默认也是 panel 的页签，断言就分不清"回落默认"和"写死 panel"。
+    const unknownMode = resolveNavTabs([
+      { id: "factory", visible: true, open_mode: "not-a-mode" },
+    ])
+    expect(unknownMode.find((tab) => tab.id === "factory")!.openMode).toBe("window")
   })
 
   it("链接页签一律新开标签直指目标；伪协议和隐藏项被拒", () => {

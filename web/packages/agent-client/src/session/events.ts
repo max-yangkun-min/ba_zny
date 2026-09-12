@@ -1,4 +1,5 @@
 import type { ChatMessage, ToolCallInfo } from "../schemas/message"
+import type { McpAppData } from "../schemas/mcp-app"
 import type { TurnProjection } from "../schemas/projection"
 import type { SessionStatus } from "../schemas/session"
 
@@ -63,6 +64,7 @@ export interface AgentSessionEvents {
     type: "resource-html" | "resource-uri"
     content: string
     title: string
+    mcpApp?: McpAppData
   }
   /** 任务清单（TaskCreate 等）更新。 */
   taskListUpdated: { tasks: unknown[] }

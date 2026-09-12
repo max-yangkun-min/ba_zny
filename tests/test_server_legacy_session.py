@@ -62,6 +62,8 @@ def test_file_routes_are_removed_from_python_after_go_cutover(tmp_path: Path) ->
 
 class _LegacyChatEngine:
     def __init__(self) -> None:
+        # chat:send 的排队判定会读会话状态（是否在等待回答），最小假引擎也要有这个契约。
+        self.session_manager = SimpleNamespace(index=SimpleNamespace(get=lambda _sid: None))
         self._session = SimpleNamespace(
             user_id="user-1",
             shared=False,

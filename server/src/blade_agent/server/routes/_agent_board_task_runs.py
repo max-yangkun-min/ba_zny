@@ -46,9 +46,11 @@ from ..deps import (
     get_background_sessions,
     get_engine,
     get_sandbox_port_pool,
+    get_session_message_queue,
     get_session_service_route_store,
     get_socketio_server,
 )
+from ..session_message_queue import PAUSE_REASON_USER_STOP
 from ..session_service_routes import current_service_url_from_env
 from ._agent_board_bootstrap import resolve_bootstrap_model
 from ._agent_board_messages import build_headless_message
@@ -822,6 +824,11 @@ async def stop_task_run(
 
     if run.session_id:
         engine = get_engine()
+        # 用户/来源会话要求停止这个 run：同样暂停该会话的等待消息队列，
+        # 不能让队列在任务被停掉之后接着把下一条跑起来。
+        await get_session_message_queue().pause_if_active(
+            run.session_id, reason=PAUSE_REASON_USER_STOP
+        )
         engine.stop(run.session_id)
         background = get_background_sessions().get(run.session_id)
         if background is not None and not background.done():

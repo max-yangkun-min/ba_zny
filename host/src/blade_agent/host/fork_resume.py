@@ -23,7 +23,6 @@ from .knowledge_base import KnowledgeBaseInfo
 from .orchestrator import ChatRequest, ChatResult
 from .sessions import SessionStatus, is_daemon_backed
 from .tool_host import MutableLoopToolRegistry
-from .user_profile import replace_user_profile_prompt, resolve_user_profile_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +70,9 @@ class ForkResumeMixin:
         compaction_ratio: float | None = None,
         kb_ids: list[int] | None = None,
         kb_infos: dict[int, KnowledgeBaseInfo] | None = None,
+        start_reason: str = "user",
+        app_runtime_note: str | None = None,
+        kb_note: str | None = None,
     ) -> ChatResult:
         self.ensure_daemon_session_path(session_id)
         session = self._get_existing_modern_session(session_id)
@@ -240,6 +242,13 @@ class ForkResumeMixin:
                     output_schema=output_schema,
                     submit_result_validator=submit_result_validator,
                     compaction_ratio=compaction_ratio,
+                    start_reason=(
+                        "ask-user-resume"
+                        if normalized_askuser_answer is not None
+                        else start_reason
+                    ),
+                    app_runtime_note=app_runtime_note,
+                    kb_note=kb_note,
                 ),
                 event_handler=event_handler,
             )
@@ -341,17 +350,9 @@ class ForkResumeMixin:
             pause_state.tool_registry_token or registry_token,
         ):
             async def _resolve_child_system_prompt() -> str:
-                def _resolve() -> str:
-                    return replace_user_profile_prompt(
-                        pause_state.system_prompt,
-                        resolve_user_profile_prompt(
-                            getattr(self, "_user_profile_provider", None),
-                            self._resolve_user_profile_subject,
-                            session_id,
-                        ),
-                    )
-
-                return await asyncio.to_thread(_resolve)
+                # 续跑复用派生时冻结的系统提示词。用户偏好已随 Context 固化在
+                # initial_user_prompt 里，这里再读一次会让同一次运行中途变脸。
+                return pause_state.system_prompt
 
             child_result = await agent_loop(
                 llm=self._get_session_llm(session_id, child_llm_config.model),
@@ -512,6 +513,7 @@ class ForkResumeMixin:
                 headless=headless,
                 output_schema=output_schema,
                 compaction_ratio=compaction_ratio,
+                start_reason="parent-continuation",
             ),
             event_handler=event_handler,
         )

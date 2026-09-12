@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -20,6 +22,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
+	"github.com/blade-hq/blade-agent/ba/internal/visits"
 	_ "modernc.org/sqlite"
 )
 
@@ -367,6 +370,61 @@ func TestRouterDoesNotRedirectUnknownTrailingSlash(t *testing.T) {
 	router(nil).ServeHTTP(resp, req)
 	if resp.Code != http.StatusNotFound {
 		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+// The statistics endpoint is anonymous by design, so it has to answer before
+// owner routing, admission budgets and the Python fallback. This test wires no
+// auth client at all: a request that entered the authentication chain would
+// fail loudly instead of silently counting a page view.
+func TestRouterServesSiteVisitsBeforeFallbackAndAuthentication(t *testing.T) {
+	var calls atomic.Int32
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer python.Close()
+	proxy, _, err := fallbackTarget(python.URL, "18020")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := visits.Open(visits.Options{Workspace: t.TempDir(), Logger: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	// This is the same composition Run builds around the business gateway.
+	h := gatewayCORS(visits.Gateway(service, routerWithRoutes(cloneRoutes(routes), proxy)))
+
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodPost, "/api/site-visits", http.StatusAccepted},
+		{http.MethodPost, "/api/site-visits/", http.StatusAccepted},
+		// No login cookie, and an unrelated one the endpoint must ignore.
+		{http.MethodGet, "/api/site-visits", http.StatusOK},
+		{http.MethodPut, "/api/site-visits", http.StatusMethodNotAllowed},
+		{http.MethodOptions, "/api/site-visits", http.StatusMethodNotAllowed},
+	} {
+		request := httptest.NewRequest(tc.method, tc.path, nil)
+		request.Header.Set("Cookie", "session=expired-unrelated-value")
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, request)
+		if response.Code != tc.want {
+			t.Fatalf("%s %s status=%d body=%s", tc.method, tc.path, response.Code, response.Body.String())
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("the statistics endpoint reached the Python fallback %d times", got)
+	}
+
+	// The fallback still answers what it owns, so the assertions above prove the
+	// dispatch order rather than a server that never proxies anything.
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/unmigrated-route", nil))
+	if response.Code != http.StatusOK || calls.Load() != 1 {
+		t.Fatalf("status=%d calls=%d, want the fallback to serve an unmigrated path", response.Code, calls.Load())
 	}
 }
 

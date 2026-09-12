@@ -11,14 +11,32 @@ def build_prompt_registry(
     agent_identity: str = "",
 ) -> PromptRegistry:
     """Register every built-in contribution and freeze the application registry."""
+    from blade_agent.host.prompting.builtin.application_runtime import (
+        register_prompt_sections as register_application_runtime_sections,
+    )
     from blade_agent.host.prompting.builtin.headless import (
         register_prompt_sections as register_headless_sections,
+    )
+    from blade_agent.host.prompting.builtin.knowledge_base_notes import (
+        register_prompt_sections as register_knowledge_base_notes_sections,
+    )
+    from blade_agent.host.prompting.builtin.mcp_app_context import (
+        register_prompt_sections as register_mcp_app_context_sections,
+    )
+    from blade_agent.host.prompting.builtin.memory import (
+        register_prompt_sections as register_memory_sections,
+    )
+    from blade_agent.host.prompting.builtin.skill_recommendations import (
+        register_prompt_sections as register_skill_recommendations_sections,
     )
     from blade_agent.host.prompting.builtin.connected_computers import (
         register_prompt_sections as register_connected_computers_sections,
     )
     from blade_agent.host.prompting.builtin.knowledge_bases import (
         register_prompt_sections as register_knowledge_bases_sections,
+    )
+    from blade_agent.host.prompting.builtin.plugin_mcp import (
+        register_prompt_sections as register_plugin_mcp_sections,
     )
     from blade_agent.host.prompting.builtin.platform import (
         register_prompt_sections as register_platform_sections,
@@ -62,7 +80,13 @@ def build_prompt_registry(
     register_runtime_sections(registry)
     register_connected_computers_sections(registry)
     register_knowledge_bases_sections(registry)
+    register_plugin_mcp_sections(registry)
     register_sandbox_description_sections(registry)
     register_retired_context_sections(registry)
+    register_application_runtime_sections(registry)
+    register_knowledge_base_notes_sections(registry)
+    register_mcp_app_context_sections(registry)
+    register_memory_sections(registry)
+    register_skill_recommendations_sections(registry)
     register_headless_sections(registry)
     return registry.freeze()

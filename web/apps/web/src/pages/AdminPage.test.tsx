@@ -19,6 +19,9 @@ vi.mock("@/components/settings/RuntimePanel", () => ({
   SandboxLimitsPanel: () => <p>沙盒资源限制配置</p>,
 }))
 vi.mock("@/components/settings/SentryCard", () => ({ SentryCard: () => <p>Sentry DSN 配置</p> }))
+vi.mock("@/components/settings/SiteVisitsCard", () => ({
+  SiteVisitsCard: () => <p>访问统计展示配置</p>,
+}))
 vi.mock("@/components/settings/WebAccessCard", () => ({ WebAccessCard: () => <p>联网检索配置</p> }))
 vi.mock("@/components/settings/NavConfigPanel", () => ({
   NavConfigPanel: () => <p>导航页签配置</p>,
@@ -44,7 +47,7 @@ beforeEach(() => {
   routeState.search = ""
 })
 
-describe("管理员配置页面", () => {
+describe("运营中心页面", () => {
   it("普通用户只能访问自己的运行会话", () => {
     routeState.isAdmin = false
 
@@ -61,6 +64,7 @@ describe("管理员配置页面", () => {
     expect(capabilities).toContain("联网检索配置")
     expect(capabilities).toContain("语音识别配置")
     expect(capabilities).toContain("Sentry DSN 配置")
+    expect(capabilities).toContain("访问统计展示配置")
 
     routeState.search = "tab=env"
     expect(renderPage()).toContain("平台环境变量配置")
@@ -82,9 +86,17 @@ describe("管理员配置页面", () => {
   it("默认展示管理员总览和权限标识", () => {
     const html = renderPage()
 
-    expect(html).toContain("管理员面板")
+    expect(html).toContain("运营中心")
     expect(html).toContain("仅管理员")
     expect(html).toContain("管理员总览内容")
+  })
+
+  it("左上角提供返回首页入口，普通用户也在", () => {
+    expect(renderPage()).toContain("返回首页")
+
+    routeState.isAdmin = false
+
+    expect(renderPage()).toContain("返回首页")
   })
 
   it("不复制普通设置中的个人观测和诊断入口", () => {

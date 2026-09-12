@@ -137,6 +137,33 @@ def test_native_mcp2cli_command_is_directly_invokable(tmp_path: Path) -> None:
     assert "/workspace/.agents/skills/demo/server.py" in command
     assert "--env STATE=/workspace/state" in command
 
+
+def test_native_mcp2cli_command_rejects_non_sandbox_runtime(tmp_path: Path) -> None:
+    manifest = tmp_path / "mcp.json"
+    manifest.write_text('{"command":"python3"}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="session sandbox"):
+        native_mcp2cli_command(
+            manifest,
+            skill_dir="/workspace/.agents/skills/demo",
+            session_dir="/workspace",
+            path_namespace="native",
+        )
+
+
+def test_build_mcp_runtime_rejects_non_sandbox_runtime(tmp_path: Path) -> None:
+    skill_dir = _write_skill(tmp_path)
+    (skill_dir / "mcp.json").write_text('{"command":"python3"}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="session sandbox"):
+        build_mcp_runtime(
+            session_id="s1",
+            skill_id="org/demo",
+            workspace=tmp_path,
+            skill_dir=skill_dir,
+            path_namespace="native",
+        )
+
 def test_streamable_http_runtime_uses_transport_and_secret_references(tmp_path: Path) -> None:
     skill_dir = _write_skill(tmp_path)
     (skill_dir / "mcp.json").write_text(json.dumps({"type":"streamable-http","url":"https://mcp.example/mcp","headers":{"Authorization":"env:MCP_TOKEN","X-Key":"file:/run/secrets/key"}}), encoding="utf-8")

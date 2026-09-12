@@ -48,6 +48,19 @@ class PendingQuestionRef(BaseModel):
     description: str | None = None
 
 
+class RunTiming(BaseModel):
+    """一次运行（用户轮或子智能体）的实际墙钟区间。"""
+
+    run_id: str
+    scope: Literal["chat", "subagent"]
+    loop_id: str
+    started_at: str | None = None
+    duration_ms: int | None = None
+    status: Literal["completed", "failed", "cancelled", "paused", "incomplete"] = (
+        "completed"
+    )
+
+
 class ToolCallProjection(BaseModel):
     id: str
     tool_name: str
@@ -56,7 +69,11 @@ class ToolCallProjection(BaseModel):
     status: ToolCallStatus = "pending"
     result: Any = None
     duration_ms: int | None = None
+    # 工具真正进入执行的墙钟起点。排队/待审批的调用没有该值（#2581 A2）。
+    started_at: str | None = None
     ran_in_parallel: bool = False
+    # 该工具派生的子智能体运行区间，仅作外层展示，不参与模型/工具样本累加。
+    subagent_runs: list[RunTiming] = Field(default_factory=list)
     pending_question_ref: PendingQuestionRef | None = None
 
 
@@ -93,11 +110,15 @@ class TurnProjection(BaseModel):
     tool_calls: list[ToolCallProjection] = Field(default_factory=list)
     model: str | None = None
     usage: dict[str, Any] | None = None
-    duration_ms: int = 0
+    # 模型请求区间：provider 请求起止，不含后续工具。None 表示未知，不用 0 冒充。
+    duration_ms: int | None = None
     first_token_ms: int | None = None
     stream_duration_ms: int | None = None
     first_token_delivery_ms: float | None = None
+    # 模型请求墙钟起点；进行中的轮次只有该值，没有跨度。
     started_at: str | None = None
+    # `started_at` 是否来自生产者上报（而非旧会话的落盘回落）。瀑布只承认前者。
+    has_reported_timing: bool = False
     context_window: int = 0
     memory_refs: list[MemoryRef] | None = None
     parent_fork_tool_call_id: str | None = None

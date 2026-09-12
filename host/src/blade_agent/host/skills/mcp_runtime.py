@@ -72,8 +72,11 @@ def native_mcp2cli_command(
     skill_dir: str,
     session_dir: str,
     plugin_scope: bool = False,
+    path_namespace: str = "sandbox",
 ) -> str:
     """Build the direct mcp2cli command shown for an already-local Skill."""
+    if path_namespace != "sandbox":
+        raise ValueError("plugin MCP requires a session sandbox runtime")
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if isinstance(payload, dict) and payload.get("type") == "streamable-http":
         url = payload.get("url")
@@ -115,8 +118,11 @@ def build_mcp_runtime(
     skill_id: str,
     workspace: Path,
     skill_dir: Path,
+    path_namespace: str = "sandbox",
 ) -> dict[str, Any] | None:
     """Return a baked mcp2cli descriptor, or ``None`` for document-only Skills."""
+    if path_namespace != "sandbox":
+        raise ValueError("plugin MCP requires a session sandbox runtime")
     manifest = skill_dir / "mcp.json"
     if manifest.is_file():
         container_skill_dir = _container_skill_dir(

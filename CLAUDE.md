@@ -23,6 +23,8 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 
 三个 Python 模块通过 namespace package `blade_agent` 共享命名空间——`blade_agent/` 目录下**没有** `__init__.py`，这是故意的，不要补。
 
+内置资源统一放仓库根目录的 `builtin/`（`builtin/skills/`、`builtin/clis/`、`builtin/templates/`）；以后要加内置插件也放这里，与 `builtin/skills/` 平级，不要藏进 `host/` 的深层包目录。
+
 - **目标用户是财务、法务、市场、产品经理等非技术人员**。UI、功能命名、提示文案一律用业务语言，不要技术术语和开发者视角。
 - **支持两类部署环境：离线断网的计划部署，以及可访问公网的联网部署。** 产品核心运行链路不得默认依赖公网；需要联网的能力（例如用户行为埋点）应支持按部署环境启用或关闭，且不能影响离线部署。
 - **智能体的主运行环境是沙盒。** 运行时能力、工具行为和资源边界默认以沙盒为准；Demon 不是默认等价的运行环境。
@@ -46,6 +48,11 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 - 发现智能体偶尔选了不同路径时，先改提示、环境反馈和工具设计，不要加服务端分支去强制它。
 - 通用能力（文档处理、数据分析、媒体转换）优先预装成熟的独立 CLI 让智能体直接调用，不要在 `blade` 下重复实现解析器、查询引擎或纯透传包装。什么该进 `blade`、什么不该，判据见下面「平台边界」。
 - 一项选择会显著影响架构、产品边界、安全或数据语义，且无法从现有需求可靠判断时，先跟用户确认边界，不要直接堆代码；普通实现细节自行判断并推进。
+
+### 性能
+
+- **Go 接口尽量在 Go 内完成处理，避免再调用 Python。** 只把入口搬到 Go、实际工作仍转发给 Python，性能瓶颈仍会留在 Python。确实需要调用 Python 时，应说明必要性及其对请求链路和 Python 负载的影响。
+- **每次涉及 Python 的 Code Review，都必须严格检查是否拖慢 Python 协程的 event loop。** 当前 Python 协程的 event loop 已经负载较重，新增逻辑要避免增加热路径耗时或阻塞事件循环，尤其注意同步 IO、重复计算和额外的串行等待。涉及热路径的改动应提供有针对性的性能证据，不能只凭功能测试通过就认定没有性能回退。
 
 ### 兼容性
 
@@ -143,11 +150,11 @@ uv run python scripts/check_test_shards.py
 ## Git 与 PR
 
 - **禁止直接推 main**，一律走 PR。
-- **改动完成并验证通过（相关 lint/测试跑过）后，自行走完 commit → push 分支 → `gh pr create` → babysit 这一整条链，不用等用户开口。** 创建 PR 前必须用 Codex 5.6、high reasoning 做一次本地 Code Review，修复并验证其中的问题后再提 PR。 提交前确认不在 main 分支。`git add` / `git commit` 保持小而聚焦，一个阶段性改动一次提交。不确定该不该入库时（实验性代码、用户手改过的文件）先问。
+- **改动完成并验证通过（相关 lint/测试跑过）后，自行走完 commit → push 分支 → `gh pr create` → babysit 这一整条链，不用等用户开口。** 提交前确认不在 main 分支。`git add` / `git commit` 保持小而聚焦，一个阶段性改动一次提交。不确定该不该入库时（实验性代码、用户手改过的文件）先问。
 - **PR 开出来之后用 `.claude/skills/babysit-pr/SKILL.md` 跟到底**：盯 review 和 CI，判断反馈该不该修，逐条回复。
 - **Codex review 意见数（不含作者自己的回复）超过 20 条，不再逐条打补丁，先停下来重新审视架构、必要时重写这部分改动。** 意见数这么多通常说明问题出在设计层面，逐条按评论修只是在一个不合适的架构上不断打补丁，改的越多、结构越乱，用不了多久就会垮掉；这时候该做的是回到设计本身重新想一遍，而不是继续对着 20+ 条意见一条条改。
 - **`rebase`、`reset --hard`、打 tag、release、部署仍需用户明确指示**；merge 不再默认需要确认。
-- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。本地 review、线上 babysit 和合并门槛全部满足后自主合并；用户明确要求保持 OPEN、不要合并或只观察时除外。
+- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。线上 babysit 和合并门槛全部满足后自主合并；用户明确要求保持 OPEN、不要合并或只观察时除外。
 - **所有 GitHub 操作走本地 `gh` CLI**，不要用 Codex 内置的 GitHub 工具或连接器——多人可能共用同一个 Codex 账号，内置工具可能以错误的 GitHub 身份执行。直接执行命令即可，不要预先检查 `gh` 是否安装或登录，等它真的失败了再处理。
 - **PR 描述里写明"本 PR 不做什么"**。未修复 review 意见的第一大原因（24.8%）是"真问题但超出本 PR 范围"，提前划清范围能省掉一轮拉扯。
 - **创建 PR 前必须先检查相关 GitHub issue**：除确实没有产品 issue 的纯文档、依赖升级、CI/构建和内部工具维护外，优先复用已有 issue；找不到合适的 issue 时先创建，再提交 PR。PR body 必须明确列出本次工作的 issue 关联：完整解决的 issue 使用 GitHub closing keyword（`Closes #N`、`Fixes #N` 或 `Resolves #N`），相关但未完全解决的 issue 使用 `Related to #N`（或等价的非关闭表述），不能只放普通链接。
@@ -163,6 +170,7 @@ uv run python scripts/check_test_shards.py
 
 - **改 feature 前先读 `.claude/skills/coverage-scan/SKILL.md`**。本仓库最高频的缺陷类型是"改了一个入口漏了另一个"。
 - **写 spec（需求/设计/任务）时读 `.claude/skills/spec/SKILL.md`**。
+- **设计开发方案、创建或重整 GitHub issue / sub-issue 时读 `.claude/skills/design-issues/SKILL.md`**。按本期整体交付组织 PR，子任务默认各一个实现 commit；正文须包含代码设计与可核验的验收证据要求。
 - **一切发版相关操作读 `.claude/skills/release/SKILL.md`**——用户提到发版、alpha/beta、正式版、hotfix、版本号、打 tag、GitHub Release 时都算。它是分支与发版规则的唯一完整来源。两条硬规则先记住：功能只进 main；正式版、RC 和 LTS fix 发版前必须让用户明确确认完整 tag；“发送下一个 beta 版本”按 release Skill 的真实序号递增规则直接执行。
 
 
@@ -172,4 +180,4 @@ uv run python scripts/check_test_shards.py
 
 ## 自动合并门槛
 
-本地 Codex 5.6 high review 和线上 Codex review 完成后，满足以下条件即可自主 squash merge：base 为 main；当前 head 的 CI 全绿、状态为 MERGEABLE 且无冲突；Codex 对当前 head 已终审通过；unresolved review threads 为 0；changed files 不超过 8 个、净新增不超过 300 行、threads 不超过 10、review 轮次不超过 3；且不涉及认证/凭据/密钥、sandbox/Docker/exec、数据库/迁移/schema、部署/nginx/镜像/release/manifest、fixtures/redaction、大规模删除或重命名等高风险领域。超出门槛时继续 babysit 和报告，不自动合并；review 意见超过 20 条时先做架构审计。
+线上 Codex review 完成后，满足以下条件即可自主 squash merge：base 为 main；当前 head 的 CI 全绿、状态为 MERGEABLE 且无冲突；Codex 对当前 head 已终审通过；unresolved review threads 为 0；changed files 不超过 8 个、净新增不超过 300 行、threads 不超过 10、review 轮次不超过 3；且不涉及认证/凭据/密钥、sandbox/Docker/exec、数据库/迁移/schema、部署/nginx/镜像/release/manifest、fixtures/redaction、大规模删除或重命名等高风险领域。超出门槛时继续 babysit 和报告，不自动合并；review 意见超过 20 条时先做架构审计。

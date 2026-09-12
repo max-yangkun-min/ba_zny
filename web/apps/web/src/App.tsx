@@ -1,19 +1,70 @@
 import { useSceneBranding } from "@/hooks/use-scene-branding"
+import { usePageViewTracking } from "@/hooks/use-page-view-tracking"
 import { useConfigStore } from "@/stores/config-store"
+import { useSettingsDialogStore } from "@/components/settings/settings-dialog-store"
+import {
+  ConnectorActionsProvider,
+  type ConnectorActions,
+} from "@/agent/components/chat/connector-actions"
 import { syncRenderModeFromUrl } from "@/stores/render-mode-store"
 import { sessionsApi, useAuthStore, useSessionStore } from "@/agent"
 import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
 import { useQuery } from "@tanstack/react-query"
-import type { ComponentType } from "react"
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Redirect, Route, Switch, useLocation, useParams, useSearch } from "wouter"
 import { WeChatBrowserGuide } from "./components/browser-guard/WeChatBrowserGuide"
+import { ChatRouteBridge } from "./components/layout/ChatRouteBridge"
 import { PageLoadingSkeleton } from "./components/layout/PageLoadingSkeleton"
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
+import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
+import { AppDevPage } from "./components/studio/app-dev/AppDevPage"
+import { LLMObservationPage } from "./components/studio/llm-observation/LLMObservationPage"
+import { ProdAgentPage } from "./components/studio/prod-agent/ProdAgentPage"
+import { ProdSolutionPage } from "./components/studio/prod-solution/ProdSolutionPage"
+import { ProdUserPage } from "./components/studio/prod-user/ProdUserPage"
+import { SkillsPage } from "./components/studio/skills/SkillsPage"
+import { SkillEditorLanding as SolutionsGeneratePage } from "./components/studio/solutions/SolutionsGeneratePage"
+import { SolutionShell } from "./layouts/SolutionShell"
+import {
+  SolutionAppCreateRoute,
+  SolutionAppListRoute,
+} from "./layouts/solution-app/SolutionAppLayout"
 import { solutionIdFromRoute } from "./lib/solution-route"
-import { HomePageRoute } from "./pages/HomePageRoute"
+import { AdminPage } from "./pages/AdminPage"
+import { AgentBoardPage } from "./pages/AgentBoardPage"
+import { AgentBoardProjectPage } from "./pages/AgentBoardProjectPage"
+import { AgentCliPage } from "./pages/AgentCliPage"
+import { AgentMonitorPage } from "./pages/AgentMonitorPage"
+import { AppMirrorPage } from "./pages/AppMirrorPage"
+import { AppsMarketPage } from "./pages/AppsMarketPage"
+import { ChatDevPage } from "./pages/ChatDevPage"
+import { ChatGroupPage } from "./pages/ChatGroupPage"
+import { DebugLogPage } from "./pages/DebugLogPage"
+import EliteDesignStudioPage from "./pages/EliteDesignStudioPage"
+import { EmbedView } from "./pages/EmbedView"
+import { EnvPage } from "./pages/EnvPage"
+import {
+  GisLandingRoute as GisLandingRouteComponent,
+  GisSessionRoute as GisSessionRouteComponent,
+} from "./pages/GisPage"
+import { HistoryPage } from "./pages/HistoryPage"
+import { HomePage } from "./pages/HomePage"
+import { KnowledgeBaseDetailPage } from "./pages/KnowledgeBaseDetailPage"
+import { KnowledgeBasesPage } from "./pages/KnowledgeBasesPage"
+import { LoginPage } from "./pages/LoginPage"
+import { MemoriesPage } from "./pages/MemoriesPage"
+import { OpenSolutionRoute } from "./pages/OpenSolutionRoute"
+import { PlanDevPage } from "./pages/PlanDevPage"
+import { PublishedAppsPage } from "./pages/PublishedAppsPage"
 import { RoamPage } from "./pages/RoamPage"
+import { ScheduledTasksPage } from "./pages/ScheduledTasksPage"
+import { SessionsConsolePage } from "./pages/SessionsConsolePage"
+import { SharePage } from "./pages/SharePage"
+import { ShipAttackPage } from "./pages/ShipAttackPage"
+import { SkillTestPage } from "./pages/SkillTestPage"
+import { SkillsCatalogPage } from "./pages/SkillsCatalogPage"
+import { SolutionsPage } from "./pages/SolutionsPage"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -29,115 +80,27 @@ const LEGACY_PROJECT_TAB_PATHS: Record<string, string> = {
   services: "publish",
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
-function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName extends keyof TModule>(
-  loader: () => Promise<TModule>,
-  name: TName,
-) {
-  return lazy(async () => ({ default: (await loader())[name] }))
-}
-
-const ChatRouteBridge = lazyNamed(
-  () => import("./components/layout/ChatRouteBridge"),
-  "ChatRouteBridge",
-)
-const ChatProjectPage = lazyNamed(() => import("./pages/ChatProjectPage"), "ChatProjectPage")
-const AppMirrorPage = lazyNamed(() => import("./pages/AppMirrorPage"), "AppMirrorPage")
-const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage")
-const EliteDesignStudioPage = lazy(() => import("./pages/EliteDesignStudioPage"))
-const DebugLogPage = lazyNamed(() => import("./pages/DebugLogPage"), "DebugLogPage")
-const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
-const GisSessionRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisSessionRoute")
-const GisLandingRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisLandingRoute")
-const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
-const SolutionShell = lazyNamed(() => import("./layouts/SolutionShell"), "SolutionShell")
-const SolutionAppListRoute = lazyNamed(
-  () => import("./layouts/solution-app/SolutionAppLayout"),
-  "SolutionAppListRoute",
-)
-const SolutionAppCreateRoute = lazyNamed(
-  () => import("./layouts/solution-app/SolutionAppLayout"),
-  "SolutionAppCreateRoute",
-)
-const OpenSolutionRoute = lazyNamed(
-  () => import("./pages/OpenSolutionRoute"),
-  "OpenSolutionRoute",
-)
-const SkillsPage = lazyNamed(
-  () => import("./components/studio/skills/SkillsPage"),
-  "SkillsPage",
-)
-const SolutionsGeneratePage = lazyNamed(
-  () => import("./components/studio/solutions/SolutionsGeneratePage"),
-  "SkillEditorLanding",
-)
-const ProdSolutionPage = lazyNamed(
-  () => import("./components/studio/prod-solution/ProdSolutionPage"),
-  "ProdSolutionPage",
-)
-const ProdAgentPage = lazyNamed(
-  () => import("./components/studio/prod-agent/ProdAgentPage"),
-  "ProdAgentPage",
-)
-const ProdUserPage = lazyNamed(
-  () => import("./components/studio/prod-user/ProdUserPage"),
-  "ProdUserPage",
-)
-const AppDevPage = lazyNamed(
-  () => import("./components/studio/app-dev/AppDevPage"),
-  "AppDevPage",
-)
-const LLMObservationPage = lazyNamed(
-  () => import("./components/studio/llm-observation/LLMObservationPage"),
-  "LLMObservationPage",
-)
-const AdminPage = lazyNamed(() => import("./pages/AdminPage"), "AdminPage")
-const MemoriesPage = lazyNamed(() => import("./pages/MemoriesPage"), "MemoriesPage")
-const SessionsConsolePage = lazyNamed(() => import("./pages/SessionsConsolePage"), "SessionsConsolePage")
-const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
-const PublishedAppsPage = lazyNamed(
-  () => import("./pages/PublishedAppsPage"),
-  "PublishedAppsPage",
-)
-const SharePage = lazyNamed(() => import("./pages/SharePage"), "SharePage")
-const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
-const SolutionsPage = lazyNamed(() => import("./pages/SolutionsPage"), "SolutionsPage")
-const ScheduledTasksPage = lazyNamed(
-  () => import("./pages/ScheduledTasksPage"),
-  "ScheduledTasksPage",
-)
-const KnowledgeBasesPage = lazyNamed(
-  () => import("./pages/KnowledgeBasesPage"),
-  "KnowledgeBasesPage",
-)
-const KnowledgeBaseDetailPage = lazyNamed(
-  () => import("./pages/KnowledgeBaseDetailPage"),
-  "KnowledgeBaseDetailPage",
-)
-const SkillsCatalogPage = lazyNamed(
-  () => import("./pages/SkillsCatalogPage"),
-  "SkillsCatalogPage",
-)
-const AppsMarketPage = lazyNamed(() => import("./pages/AppsMarketPage"), "AppsMarketPage")
-const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
-const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
 const isSharePath = location.pathname.startsWith("/share/")
-const AgentBoardPage = lazyNamed(() => import("./pages/AgentBoardPage"), "AgentBoardPage")
-const AgentBoardProjectPage = lazyNamed(
-  () => import("./pages/AgentBoardProjectPage"),
-  "AgentBoardProjectPage",
-)
-const AgentCliPage = lazyNamed(() => import("./pages/AgentCliPage"), "AgentCliPage")
-const AgentMonitorPage = lazyNamed(() => import("./pages/AgentMonitorPage"), "AgentMonitorPage")
-const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
 
 export function App() {
   useSceneBranding()
+  const openSettings = useSettingsDialogStore((state) => state.openSettings)
+  const connectorActions = useMemo<ConnectorActions>(
+    () => ({
+      // 「连接电脑」直接落到设置里的「设备与连接」，不去应用市场。
+      onConnectComputer: () => openSettings("runtime"),
+    }),
+    [openSettings],
+  )
   const search = useSearch()
   const configInitialized = useConfigStore((s) => s.initialized)
   const hydrateFromCookie = useAuthStore((s) => s.hydrateFromCookie)
   const [bootstrapped, setBootstrapped] = useState(false)
   const bootStartedRef = useRef(false)
+
+  // 全站访问统计的唯一入口：首屏加载与客户端导航共用；不等登录 bootstrap，
+  // 分享页、登录页这类入口也必须计入。
+  usePageViewTracking()
 
   useEffect(() => {
     syncRenderModeFromUrl(search)
@@ -168,28 +131,31 @@ export function App() {
   }, [configInitialized, hydrateFromCookie])
 
   return (
-    <>
+    // 连接器面板里的「连接电脑 / 添加连接器」需要宿主的路由和设置弹窗：面板本身
+    // 在 agent/ 里，扩展也编译同一份代码，不能反向 import Web 路由。挂在这里，
+    // 首页、对话页、移动端共用同一套动作。
+    <ConnectorActionsProvider value={connectorActions}>
       {/* 挂在路由外层,分享页等所有入口都能提示换用 Chrome / Edge */}
       <WeChatBrowserGuide />
       {bootstrapped ? (
-        <Suspense fallback={<AppLoading />}>
-          <Switch>
-            <Route path="/share/:token" component={ShareRoute} />
-            <Route path="/plan-dev" component={PlanDevPage} />
-            <Route path="/chat-dev" component={ChatDevPage} />
-            <Route
-              path="/p/:projectId/elite-design/:sessionId"
-              component={EliteDesignStudioPage}
-            />
-            <Route path="/elite-design/:sessionId" component={EliteDesignStudioPage} />
-            <Route path="/sol/elite-design/sess/:sessionId" component={EliteDesignStudioPage} />
-            <Route>{() => <MainApp />}</Route>
-          </Switch>
-        </Suspense>
+        <Switch>
+          <Route path="/share/:token" component={ShareRoute} />
+          <Route path="/plan-dev" component={PlanDevPage} />
+          <Route path="/chat-dev" component={ChatDevPage} />
+          <Route
+            path="/p/:projectId/elite-design/:sessionId"
+            component={EliteDesignStudioPage}
+          />
+          <Route path="/elite-design/:sessionId" component={EliteDesignStudioPage} />
+          <Route path="/sol/elite-design/sess/:sessionId" component={EliteDesignStudioPage} />
+          <Route>{() => <MainApp />}</Route>
+        </Switch>
       ) : (
         <AppLoading />
       )}
-    </>
+      {/* 路由外层：首页、对话页、移动端抽屉等各种入口共用同一个设置弹窗实例。 */}
+      <SettingsDialogHost />
+    </ConnectorActionsProvider>
   )
 }
 
@@ -332,9 +298,14 @@ function MainApp() {
       <Route path="/sol/:solutionId/new" component={SolutionAppCreateRoute} />
       <Route path="/sol/:solutionId/sess/:sessionId" component={SolutionShell} />
       <Route path="/sol/:solutionId" component={SolutionAppListRoute} />
-      <Route path="/chat/projects/:projectId" component={ChatProjectPage} />
+      <Route path="/chat/groups/:groupId" component={ChatGroupPage} />
+      <Route path="/chat/projects/:projectId">
+        {(params) => (
+          <Redirect to={`/chat/groups/${params.projectId}${window.location.search}`} />
+        )}
+      </Route>
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
-      <Route path="/chat" component={HomePageRoute} />
+      <Route path="/chat" component={HomePage} />
       <Route path="/">
         {/* 保留查询串：blade-os 用 `/?kb=<id>` 跳过来预填 @知识库。 */}
         <Redirect to={`/chat${window.location.search}`} />

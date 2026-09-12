@@ -17,6 +17,7 @@ from blade_agent.core.protocols.execution import EnvResolver, SkillRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from ..memory import MemoryStore
+from ..sandbox.daemon_provider import DaemonSandboxProvider
 from ..tool_host.langchain import LangChainToolAdapter
 from ..tool_host._skill_sandbox_tools import install_skill_deps, scrub_sandbox_error
 from ..tool_host.skill import (
@@ -114,6 +115,16 @@ class SkillExecutionError(SkillUseError):
         super().__init__(message)
 
 
+class SkillMcpUnsupportedRuntimeError(SkillUseError):
+    """Plugin MCP is only available in a session sandbox."""
+
+    status_code = 409
+    message = "plugin_mcp_unsupported_runtime"
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
 class SkillNotInstalledError(SkillUseError):
     """模型点名用一个未安装(未 star)的市场 skill：registry 回「未安装」占位，download
     短路不落盘，抛此异常 → 各 dispatcher 的 ``except SkillUseError`` 统一转成提示，
@@ -198,13 +209,57 @@ class SkillUseService:
     ) -> None:
         self._session_skill_sync = sync
 
-    async def _sync_materialized_skills(self, session_id: str) -> None:
+    @staticmethod
+    def _has_mcp_runtime(meta: SkillMeta) -> bool:
+        if getattr(meta, "source_kind", "host") != "host":
+            return False
+        skill_dir = Path(meta.md_path).parent
+        return (
+            (skill_dir / "mcp.json").is_file()
+            or (skill_dir / "tools.py").is_file()
+            or (skill_dir / "tools" / "__init__.py").is_file()
+        )
+
+    async def _sync_materialized_skills(
+        self,
+        session_id: str,
+        meta: SkillMeta,
+    ) -> None:
         if self._session_skill_sync is None:
+            return
+        # Document-only Skills remain readable on daemon sessions, so their
+        # existing mirror sync stays intact. Plugin MCP is sandbox-only: do not
+        # send even its files through the daemon callback before reporting the
+        # unsupported runtime.
+        if self._has_mcp_runtime(meta) and not self._plugin_mcp_supported(session_id):
             return
         try:
             await self._session_skill_sync(session_id)
         except Exception as exc:
             raise SkillExecutionError(f"同步 Skill 到 daemon 失败：{exc}") from exc
+
+    def _plugin_mcp_supported(self, session_id: str) -> bool:
+        """Whether plugin MCP may execute through this session's runtime.
+
+        A daemon-backed runtime still implements the generic execution protocol,
+        but 2270 deliberately does not make it a plugin execution backend. Keep
+        this guard beside the MCP service so legacy REST/stdio adapters cannot
+        accidentally bypass the sandbox-only prompt projection.
+        """
+        if self._kernel._runtime_resolver is None:
+            # Lightweight callers/tests without a runtime resolver retain the
+            # historical descriptor-only behavior; no command is executed here.
+            return True
+        try:
+            runtime = self._kernel._resolve_runtime(session_id)
+        except Exception:
+            # A disconnected or expired daemon must fail closed. Do not let a
+            # transient runtime lookup error turn into a host-side MCP command.
+            return False
+        if runtime is None:
+            return False
+        provider = getattr(getattr(runtime, "sandbox", None), "provider", None)
+        return not isinstance(provider, DaemonSandboxProvider)
 
     async def _mutate_session_skills(
         self,
@@ -424,7 +479,7 @@ class SkillUseService:
                 loop_name=context.loop_name,
                 skill_ids=[meta.skill_id],
             )
-        await self._sync_materialized_skills(session_id)
+        await self._sync_materialized_skills(session_id, meta)
         try:
             return await self._use_payload(
                 session_id=session_id,
@@ -500,7 +555,7 @@ class SkillUseService:
                 f"无法从 Blade Hub 获取 Skill '{requested}' 的最新版本"
             )
 
-        await self._sync_materialized_skills(session_id)
+        await self._sync_materialized_skills(session_id, updated)
 
         emit(
             context.event_handler,
@@ -640,6 +695,18 @@ class SkillUseService:
         if include_mcp:
             if getattr(meta, "source_kind", "host") != "host":
                 return payload
+            has_mcp = (skill_dir / "mcp.json").is_file() or (
+                (skill_dir / "tools.py").is_file()
+                or (skill_dir / "tools" / "__init__.py").is_file()
+            )
+            if not has_mcp:
+                return payload
+            if not self._plugin_mcp_supported(session_id):
+                payload["mcp"] = {
+                    "type": "unsupported",
+                    "error": "plugin_mcp_unsupported_runtime",
+                }
+                return payload
             if (skill_dir / "mcp.json").is_file():
                 runtime = self._kernel._resolve_runtime(session_id)
                 try:
@@ -697,6 +764,8 @@ class SkillUseService:
             raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
         if meta is None:
             raise SkillNotFoundError(requested, [])
+        if self._has_mcp_runtime(meta) and not self._plugin_mcp_supported(session_id):
+            raise SkillMcpUnsupportedRuntimeError
         tools = await self._tool_summaries(
             session_id, meta, Path(meta.md_path).parent
         )
@@ -750,6 +819,8 @@ class SkillUseService:
             available = self._kernel._available_local_skill_ids(session_skill_root)
             raise SkillNotFoundError(skill, available)
         skill_dir = Path(meta.md_path).parent
+        if self._has_mcp_runtime(meta) and not self._plugin_mcp_supported(session_id):
+            raise SkillMcpUnsupportedRuntimeError
         result = await self._kernel._invoke_skill_tool(
             meta=meta,
             skill_dir=skill_dir,

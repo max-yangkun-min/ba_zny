@@ -26,6 +26,8 @@ _WIRE_INTERNAL_FIELDS = frozenset(
         "_entry_id",
         "_context",
         "_decision_trace",
+        "_started_at",
+        "_duration_ms",
         "_first_token_ms",
         "_stream_duration_ms",
         "_ran_in_parallel",

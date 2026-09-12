@@ -199,6 +199,7 @@ class DockerExecMixin:
             daemon = await daemon_getter()
             if daemon is not None:
                 try:
+                    env = await self._refresh_command_session_env(env, sandbox_type)
                     exec_env = merge_package_registry_env(
                         getattr(self, "_config", None),
                         dict(env) if env else None,
@@ -236,6 +237,16 @@ class DockerExecMixin:
                         timed_out=False,
                     )
         return None
+
+    async def _refresh_command_session_env(
+        self,
+        env: Mapping[str, str] | None,
+        sandbox_type: str,
+    ) -> Mapping[str, str] | None:
+        refresher = getattr(self, "_refresh_appmirrord_session_token_env", None)
+        if callable(refresher):
+            return await refresher(env, sandbox_type)
+        return env
 
     async def execute_stream(
         self,
@@ -282,6 +293,7 @@ class DockerExecMixin:
         sandbox_type: str = "default",
     ) -> AsyncIterator[SandboxExecChunk]:
         container = await self._ensure_container(sandbox_type)
+        env = await self._refresh_command_session_env(env, sandbox_type)
         container_session_dir = self.CONTAINER_SESSION_DIR
         if cwd and cwd != ".":
             workdir = cwd if cwd.startswith("/") else f"{container_session_dir}/{cwd}"

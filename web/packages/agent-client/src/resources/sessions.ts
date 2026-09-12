@@ -1,5 +1,6 @@
 import type { BackgroundTask, BackgroundTaskStopResult } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
+import type { McpAppArchive } from "../schemas/mcp-app"
 import { DEFAULT_REPLAY_SPEED } from "../schemas/session"
 import type {
   PublishedSolutionRef,
@@ -9,6 +10,10 @@ import type {
   SessionInfo,
   TemplateId,
 } from "../schemas/session"
+import type {
+  McpAppContextState,
+  McpAppContextUpdate,
+} from "../schemas/mcp-app"
 import type { Task } from "../schemas/task"
 import type { BladeClient, UploadProgress } from "../blade-client"
 import type { AgentSession } from "../session/agent-session"
@@ -22,9 +27,22 @@ import type { SessionProfile } from "../types/sdk-profile"
 import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 
 export interface SessionPlugin {
+  /** Technical ID: always used for paths, authorization, caching and calls. */
   name: string
+  /** Business name declared by the package; null falls back to `name`. */
+  display_name?: string | null
+  /**
+   * Opaque content token for the package-local icon, or null when the plugin
+   * ships none. Pass it to `fetchSessionPluginIcon`; never used as a path.
+   */
+  icon?: string | null
   /** Whether BH lists this plugin for the current user; null means BH was unavailable. */
   installed: boolean | null
+  /**
+   * Configuration standing as the list could determine it without reading the
+   * user's Home: `unchecked` means nobody has looked yet, never "configured".
+   */
+  config?: SessionPluginConfigSummary
   /** Persisted session choice, independent of preparation success. */
   active: boolean
   /** Previously prepared skills may remain after deselection. */
@@ -36,6 +54,55 @@ export interface SessionPlugin {
 
 /** Selection/preparation result; installed facts are obtained from the BH-backed list. */
 export type SessionPluginActivation = Pick<SessionPlugin, "name" | "active" | "status" | "reason">
+
+/**
+ * How a plugin's user configuration stands.
+ *
+ * `not_required` — the package ships no config schema, the plugin keeps its old
+ * behaviour. `required` — a schema exists but the stored configuration is
+ * missing or does not validate. `configured` — stored configuration validates.
+ * `error` — the declaration itself is unusable.
+ */
+export type SessionPluginConfigStateName = "not_required" | "required" | "configured" | "error"
+
+/** List-level view: `unchecked` means nobody has read this user's file yet. */
+export type SessionPluginConfigSummary =
+  | SessionPluginConfigStateName
+  | "unchecked"
+
+export interface SessionPluginConfigError {
+  /** JSON Pointer of the offending field. */
+  path: string
+  /** Value-free message; the platform never echoes submitted secrets. */
+  message: string
+}
+
+export interface SessionPluginConfigState {
+  state: SessionPluginConfigStateName
+  reason: string | null
+  /** The package-declared JSON Schema (Draft 2020-12), or null. */
+  schema: Record<string, unknown> | null
+  /** Stored values with `writeOnly` properties removed. */
+  values: Record<string, unknown>
+  /** JSON Pointers of `writeOnly` properties that currently hold a value. */
+  write_only: string[]
+  /** Opaque revision for optimistic concurrency; null when nothing is stored. */
+  revision: string | null
+  errors: SessionPluginConfigError[]
+}
+
+export interface SessionPluginConfigSet {
+  /** JSON Pointer; arrays are replaced as a whole. */
+  path: string
+  value: unknown
+}
+
+export interface SessionPluginConfigUpdate {
+  /** Omit (or pass null) to publish unconditionally. */
+  expected_revision?: string | null
+  set?: SessionPluginConfigSet[]
+  remove?: string[]
+}
 
 export interface CreateSessionRequest {
   intent?: string
@@ -59,7 +126,7 @@ export interface CreateSessionRequest {
   daemon_id?: string | null
   /** runtime_type 为 "native" 时必填：daemon 上要用哪个原生智能体（如 rt_codex）。 */
   agent_runtime_id?: string | null
-  chat_project_id?: string | null
+  chat_group_id?: string | null
 }
 
 export interface CheckpointNode {
@@ -150,7 +217,7 @@ interface ListSessionsPageParams {
   solution_id?: string
   solution_registry_id?: string
   q?: string
-  chat_project_id?: string
+  chat_group_id?: string
 }
 
 export interface SkillDevSession {
@@ -283,7 +350,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     ...(request.runtime_type ? { runtime_type: request.runtime_type } : {}),
     ...(request.daemon_id ? { daemon_id: request.daemon_id } : {}),
     ...(request.agent_runtime_id ? { agent_runtime_id: request.agent_runtime_id } : {}),
-    ...(request.chat_project_id ? { chat_project_id: request.chat_project_id } : {}),
+    ...(request.chat_group_id ? { chat_group_id: request.chat_group_id } : {}),
   }
 }
 
@@ -315,6 +382,39 @@ function externalSolutionRef(
 export class SessionsResource {
   constructor(private client: BladeClient) {}
 
+  getMcpApp(sessionId: string, sourceId: string, init?: RequestInit): Promise<McpAppArchive> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/mcp-apps/${encodeURIComponent(sourceId)}`, init)
+  }
+
+  onMcpAppChanged(sessionId: string, sourceId: string, listener: () => void): () => void {
+    let socket = this.client.socket()
+    const changed = (payload: { session_id: string; source_id: string }) => {
+      if (payload.session_id === sessionId && payload.source_id === sourceId) listener()
+    }
+    socket.on("mcp-app:changed", changed)
+    socket.on("connect", listener)
+    const off = this.client.onSocketReplaced(() => {
+      socket.off("mcp-app:changed", changed)
+      socket.off("connect", listener)
+      socket = this.client.socket()
+      socket.on("mcp-app:changed", changed)
+      socket.on("connect", listener)
+    })
+    return () => {
+      off()
+      socket.off("mcp-app:changed", changed)
+      socket.off("connect", listener)
+    }
+  }
+
+  callMcpApp(sessionId: string, sourceId: string, request: {
+    request_id: string; name: string; arguments: Record<string, unknown>
+  }, init?: RequestInit): Promise<{ response: Record<string, unknown>; replayed: boolean }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/mcp-apps/${encodeURIComponent(sourceId)}/calls`, {
+      ...init, method: "POST", body: JSON.stringify(request),
+    })
+  }
+
   /**
    * 连接一个已存在的会话，返回实时会话对象 AgentSession
    * （自动完成历史加载、Socket.IO 订阅、断线重连补数）。
@@ -329,6 +429,55 @@ export class SessionsResource {
 
   setSessionPluginActivation(sessionId: string, name: string, active: boolean, init?: RequestInit): Promise<{ plugin: SessionPluginActivation; sync_version: number }> {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}:activation`, { method: "POST", body: JSON.stringify({ active }), ...init })
+  }
+
+  /**
+   * Fetch a plugin's package-local icon as bytes.
+   *
+   * The request carries the client's own bearer credentials, so callers turn
+   * the blob into an object URL instead of pointing `<img>` at an API path and
+   * hoping the request is authenticated.
+   */
+  fetchSessionPluginIcon(sessionId: string, name: string): Promise<Blob> {
+    return this.client.blob("GET", `/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/icon`)
+  }
+
+  /** Authenticated URL for the icon; useful where a blob URL cannot be used. */
+  sessionPluginIconUrl(sessionId: string, name: string): string {
+    return this.client.buildAuthedUrl(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/icon`)
+  }
+
+  /**
+   * 准备一个插件的配置：把包准备好并读出用户的配置契约，**不启用**它。
+   *
+   * 开启插件前必须先走这一步：缺配置时用户只会看到配置表单，服务端不会先把
+   * active 持久化成 true 再靠补偿关掉。它不修改会话的插件选择、不连接 MCP。
+   */
+  prepareSessionPluginConfig(sessionId: string, name: string, init?: RequestInit): Promise<{ plugin: string; config: SessionPluginConfigState }> {
+    return this.client.jsonFromInit(
+      `/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}:prepare-config`,
+      { method: "POST", ...init },
+    )
+  }
+
+  /**
+   * Read a plugin's configuration contract and the user's stored values.
+   *
+   * Secrets are never returned: `write_only` lists the pointers that hold one.
+   */
+  getSessionPluginConfig(sessionId: string, name: string, init?: RequestInit): Promise<{ plugin: string; config: SessionPluginConfigState }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config`, init)
+  }
+
+  /**
+   * Publish explicit set/remove operations to the user's keychain file.
+   *
+   * Fields absent from both lists keep their stored value, so a form never has
+   * to round-trip a secret. Rejections leave the previous file untouched; the
+   * call never restarts MCP servers.
+   */
+  updateSessionPluginConfig(sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit): Promise<{ plugin: string; config: SessionPluginConfigState }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config`, { method: "PUT", body: JSON.stringify(update), ...init })
   }
 
   /** 创建新会话并直接连接，返回可收发消息的 AgentSession。 */
@@ -444,7 +593,7 @@ export class SessionsResource {
     solution_id,
     solution_registry_id,
     q,
-    chat_project_id,
+    chat_group_id,
   }: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
     const searchParams = new URLSearchParams()
     searchParams.set("limit", String(limit))
@@ -457,7 +606,7 @@ export class SessionsResource {
     }
     const trimmedQuery = q?.trim()
     if (trimmedQuery) searchParams.set("q", trimmedQuery)
-    if (chat_project_id) searchParams.set("chat_project_id", chat_project_id)
+    if (chat_group_id) searchParams.set("chat_group_id", chat_group_id)
     return this.client.json("GET", `/api/sessions?${searchParams.toString()}`)
   }
 
@@ -480,7 +629,7 @@ export class SessionsResource {
     solution_id?: string
     solution_registry_id?: string
     q?: string
-    chat_project_id?: string
+    chat_group_id?: string
   }): Promise<PaginatedSessionsResult> {
     return this.fetchSessionsPage(params)
   }
@@ -522,7 +671,7 @@ export class SessionsResource {
     return this.client.jsonFromInit(`/api/sessions/${sessionId}`, init)
   }
 
-  updateSession(sessionId: string, payload: { intent?: string; chat_project_id?: string | null }): Promise<SessionDetail> {
+  updateSession(sessionId: string, payload: { intent?: string; chat_group_id?: string | null }): Promise<SessionDetail> {
     return this.client.json("PATCH", `/api/sessions/${sessionId}`, payload)
   }
 
@@ -609,6 +758,16 @@ export class SessionsResource {
       nextBefore: page.next_before,
       currentMode: page.current_mode,
     }
+  }
+
+  getMcpAppContext(sessionId: string, sourceId: string, init?: RequestInit): Promise<McpAppContextState> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/mcp-apps/${encodeURIComponent(sourceId)}/context`, init)
+  }
+
+  updateMcpAppContext(sessionId: string, sourceId: string, body: McpAppContextUpdate, init?: RequestInit): Promise<{ status: "accepted"; revision: string }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/mcp-apps/${encodeURIComponent(sourceId)}/context`, {
+      ...init, method: "POST", body: JSON.stringify(body),
+    })
   }
 
   async getSessionTurnCommands(sessionId: string): Promise<HistoricalCommand[]> {

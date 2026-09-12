@@ -26,6 +26,13 @@ class ChatRequest:
     output_schema: dict[str, Any] | None = None
     submit_result_validator: Any | None = None
     compaction_ratio: float | None = None
+    # Resolved by the host start/resume entry, never by callers guessing whether
+    # context was already loaded. Continuations reuse the frozen run snapshot.
+    start_reason: str = "user"
+    # Server-rendered runtime notes that used to be prefixed onto the user
+    # message. They become Context contributions instead.
+    app_runtime_note: str | None = None
+    kb_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +47,6 @@ class ChatResult:
     pause_tool: dict[str, Any] | None = None
     stable_prefix_length: int = 0
     system_prompt: str = ""
-    user_message_injections: tuple[str, ...] = ()
     interaction_messages: tuple[dict[str, Any], ...] = ()
     trace_context: dict[str, str] | None = None
     llm_config: LLMRequestConfig | None = None

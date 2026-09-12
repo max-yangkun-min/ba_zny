@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from blade_agent.core.protocols.history import HistoryStore
 
@@ -31,6 +31,7 @@ from .types import (
     FinalArtifact,
     MemoryRef,
     PostChatFollowup,
+    RunTiming,
     TurnProjection,
 )
 
@@ -94,10 +95,39 @@ def build_turns_from_history(
             entry
             for entry in annotations()
             if isinstance(entry, dict)
-            and entry.get("kind") in {"turn_timing", "post_chat_followup"}
+            and entry.get("kind")
+            in {"turn_timing", "post_chat_followup", "run_timing"}
         )
     for entry in entries:
         kind = str(entry.get("kind") or "message")
+        if kind == "run_timing":
+            data = entry.get("data")
+            if not isinstance(data, dict):
+                continue
+            run = _run_timing_from_annotation(data, entry)
+            if run is None:
+                continue
+            if run.timing.scope != "subagent":
+                # 用户轮运行区间只供统计折叠使用，不进投影契约。
+                continue
+            # 子运行区间挂在父工具调用上，仅作外层展示。
+            for projection in projections:
+                matched = next(
+                    (
+                        index
+                        for index, tool_call in enumerate(projection.tool_calls)
+                        if tool_call.id == run.parent_tool_call_id
+                    ),
+                    None,
+                )
+                if matched is None:
+                    continue
+                tool_call = projection.tool_calls[matched]
+                projection.tool_calls[matched] = tool_call.model_copy(
+                    update={"subagent_runs": [*tool_call.subagent_runs, run.timing]}
+                )
+                break
+            continue
         if kind == "turn_timing":
             data = entry.get("data")
             if not isinstance(data, dict):
@@ -383,6 +413,8 @@ def build_turns_from_history(
                         if failed or "fallback_applied" in data
                         else data.get("fallback_applied")
                     ),
+                    started_at=data.get("started_at"),
+                    duration_ms=data.get("duration_ms"),
                 )
             )
             continue
@@ -412,6 +444,8 @@ def build_turns_from_history(
                     tokens_after=data.get("tokens_after"),
                     saved_ratio=data.get("saved_ratio"),
                     trigger=data.get("trigger"),
+                    started_at=data.get("started_at"),
+                    duration_ms=data.get("duration_ms"),
                 )
             )
             continue
@@ -438,6 +472,7 @@ def build_turns_from_history(
                 if isinstance(raw_dur, (int, float)) and raw_dur >= 0
                 else None
             )
+            raw_started = message.get("_started_at")
             builder._attach_tool_result_to_projection(
                 projection,
                 tool_call_id,
@@ -445,6 +480,7 @@ def build_turns_from_history(
                 tool_dur,
                 ran_in_parallel=message.get("_ran_in_parallel") is True,
                 is_error=message.get("_error") is True,
+                started_at=raw_started if isinstance(raw_started, str) else None,
             )
             continue
 
@@ -465,7 +501,8 @@ def build_turns_from_history(
                 tool_calls=[],
                 model=None,
                 usage=None,
-                duration_ms=0,
+                # 用户消息是输入点，没有模型请求跨度。
+                duration_ms=None,
                 started_at=(
                     str(entry["timestamp"])
                     if isinstance(entry.get("timestamp"), str)
@@ -538,9 +575,13 @@ def build_turns_from_history(
                 previous.first_token_ms = projection.first_token_ms
             if projection.stream_duration_ms is not None:
                 previous.stream_duration_ms = projection.stream_duration_ms
-            # A folded native turn keeps the first (actual loop start) time;
-            # the terminal entry's persistence timestamp is not a new start.
-            previous.started_at = previous.started_at or projection.started_at
+            # 折叠后的起点优先取生产者上报的真实值：先到的那条可能只有落盘回落，
+            # 让回落固定住会得到与 live 不同的起点（#2581 I1）。
+            if projection.has_reported_timing:
+                previous.started_at = projection.started_at
+                previous.has_reported_timing = True
+            elif not previous.has_reported_timing:
+                previous.started_at = previous.started_at or projection.started_at
             # Native providers persist tool items and final text as separate
             # assistant entries. The folded turn uses the terminal entry as
             # its public identity (follow-up/feedback/cursor key), while every
@@ -596,6 +637,44 @@ def build_turns_from_history(
             ", ".join(sorted(pending_memory_inject)),
         )
     return projections
+
+
+class _ParsedRun(NamedTuple):
+    timing: RunTiming
+    parent_tool_call_id: str
+
+
+def _run_timing_from_annotation(
+    data: dict[str, Any], entry: dict[str, Any]
+) -> _ParsedRun | None:
+    run_id = str(data.get("run_id") or "")
+    scope = str(data.get("scope") or "")
+    if not run_id or scope not in {"chat", "subagent"}:
+        return None
+    started_at = data.get("started_at")
+    duration_ms = data.get("duration_ms")
+    raw_status = str(data.get("status") or "completed")
+    status = (
+        raw_status
+        if raw_status in {"completed", "failed", "cancelled", "paused", "incomplete"}
+        else "incomplete"
+    )
+    timing = RunTiming(
+        run_id=run_id,
+        scope=scope,  # type: ignore[arg-type]
+        loop_id=str(entry.get("loop_name") or data.get("loop_id") or "root"),
+        started_at=started_at if isinstance(started_at, str) and started_at else None,
+        duration_ms=(
+            round(duration_ms)
+            if isinstance(duration_ms, (int, float)) and duration_ms >= 0
+            else None
+        ),
+        status=status,  # type: ignore[arg-type]
+    )
+    return _ParsedRun(
+        timing=timing,
+        parent_tool_call_id=str(data.get("parent_fork_tool_call_id") or ""),
+    )
 
 
 def visible_history_entries(

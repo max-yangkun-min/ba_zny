@@ -20,7 +20,6 @@ import {
   ListPlus,
   Loader2,
   Mic,
-  MicOff,
   Music,
   Paperclip,
   Play,
@@ -141,6 +140,11 @@ export interface ChatSendOptions {
   reasoningLevel?: string
   /** 正文里 @ 的知识库 id（按出现顺序去重）。 */
   kbIds?: number[]
+  /**
+   * 声明"会话在跑就把这条消息放进等待队列"。由渲染了队列面板的宿主设置，
+   * 输入框自身不决定——没有面板的宿主排队等于消息看不见。
+   */
+  queueWhenRunning?: boolean
 }
 
 export interface EnsureSessionResult {
@@ -150,9 +154,13 @@ export interface EnsureSessionResult {
 
 interface Props {
   onSend: (message: MessageContent, options?: ChatSendOptions) => boolean | Promise<boolean>
-  onAppend?: (message: string) => void
   onStop: () => void | Promise<void>
   isStreaming: boolean
+  /**
+   * 宿主是否渲染了队列面板。没有面板时不给"运行中提交"入口：消息进了队列却看不见，
+   * 比明确提示用户等一等更糟。主聊天（有面板）传 true。
+   */
+  queueWhileRunning?: boolean
   isCompacting?: boolean
   isStopping?: boolean
   mode?: SessionMode
@@ -216,6 +224,8 @@ interface Props {
   skillStatusBarInnerClassName?: string
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
+  /** 打开技能页；由宿主导航，agent/ 层不硬编码内部路由。 */
+  onOpenSkills?: () => void
   inputLabel?: string
   placeholderText?: string
   /** 首屏打字机效果：占位符挂载后逐字打出一遍，只在真正的"首页入口"用（比如软件工厂
@@ -233,6 +243,13 @@ interface Props {
   composerHint?: ReactNode
   /** Optional compact status rendered beside the background-task pill. */
   statusBarAddon?: ReactNode
+  /**
+   * Optional slot rendered below the action row, inside the composer frame.
+   * The host injects a ReactNode so `agent/` keeps no dependency on Web-only
+   * session statistics (#2581 C2). Renders nothing when omitted, so the frame
+   * gains no extra height by default.
+   */
+  slotBelowActions?: ReactNode
   /** Optional one-shot draft text used when the composer first mounts. */
   initialDraft?: string
   initialDraftKey?: string
@@ -463,18 +480,6 @@ export async function buildSubmitPayload(
         : [...contextParts, ...payload]
 
   return onBeforeSend ? await onBeforeSend(mergedPayload) : mergedPayload
-}
-
-export function buildAppendPayload(
-  text: string,
-  attachments: ComposerAttachment[],
-): string {
-  const validAttachments = attachments.filter((attachment) => attachment.status !== "failed")
-  const payload = buildMessageContent(text, validAttachments)
-  if (typeof payload !== "string") {
-    throw new Error("Steer message payload must be text")
-  }
-  return payload
 }
 
 export function isSubmittedComposerStillCurrent(
@@ -986,9 +991,9 @@ function showVoiceInputErrorToast(error: VoiceInputError) {
 
 export function ChatInput({
   onSend,
-  onAppend,
   onStop,
   isStreaming,
+  queueWhileRunning = false,
   isCompacting = false,
   isStopping = false,
   mode = "executing",
@@ -1011,12 +1016,14 @@ export function ChatInput({
   skillStatusBarInnerClassName,
   onResyncSkills,
   isResyncingSkills = false,
+  onOpenSkills,
   inputLabel = "输入消息",
   placeholderText,
   typewriterPlaceholder = false,
   onDoubleEscape,
   composerHint,
   statusBarAddon,
+  slotBelowActions,
   initialDraft,
   initialDraftKey,
   lite = false,
@@ -1665,10 +1672,7 @@ export function ChatInput({
 
   const submittingRef = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  // Queueing is the safe default while a response is in flight. Direct
-  // insertion remains available as an explicit opt-in.
-  const [sendMode, setSendMode] = useState<"direct" | "queue">("queue")
-  // Queue ownership lives on the server; this composer only submits prompts.
+  // 等待消息的归属与顺序都在服务端；这里只负责提交。
 
   useEffect(() => {
     let changed = false
@@ -1773,9 +1777,6 @@ export function ChatInput({
     onError: showVoiceInputErrorToast,
   })
   const { isRecording, level: voiceLevel } = voice
-  const handleMicDisabledClick = () =>
-    toast.info("语音输入功能未开启，请联系管理员配置")
-
   // session 切换时强制停录音，避免回调打到错会话。
   // 流式生成期间允许继续录音，语音结果会照常写入当前输入框。
   const voiceStopRef = useRef(voice.stop)
@@ -1799,44 +1800,32 @@ export function ChatInput({
       toast.info("对话正在整理中，请稍后再发送")
       return
     }
-    // During streaming, send through chat:append instead of starting a new chat.
-    // Attachment validation, uploads and payload construction below are shared
-    // with regular messages so files cannot silently disappear.
-    const appendWhileStreaming = isStreaming
-    if (appendWhileStreaming) {
+    // 停止还在路上时不再受理提交：服务端的停止会先暂停队列，这时的消息只会被搁置。
+    if (isStopping) {
+      return
+    }
+    // 运行中提交的排队由服务端判定；没有队列面板的宿主不给入口，避免消息进了队列却看不见。
+    if (isStreaming && !queueWhileRunning) {
+      toast.info("当前回复尚未结束，请等待本轮结束后再发送")
+      return
+    }
+    // 附件与 @ 知识库没有排队语义，运行中提交会被服务端拒绝，挡在提交前并保留输入框
+    // 避免字段丢失。
+    if (isStreaming) {
       const json = editor?.getJSON()
-      const text = serializeEditorContent(json)
-      if (!text.trim() && composerAttachments.length === 0) return
-      if (sendMode === "queue") {
-        if (!onAppend || isStopping) return
-        if (composerAttachments.length > 0 || collectKbMentions(json).length > 0) {
-          toast.info("排队发送暂不支持附件或知识库引用，请等待本轮结束后再发送")
-          return
-        }
-        const skill = findLeadingSkillMention(json)
-        const queuedText = skill
-          ? transformSlashCommand(skill.skillId, text.trim(), { local: skill.local, installed: skill.installed })
-          : text.trim()
-        onAppend(queuedText)
-        resetComposer()
-        return
-      }
-      if (!onAppend) return
-      // 追加消息目前不走 kb_ids 这条管线，
-      // 本轮 kb_search 的默认范围早在这轮开始时就锁定了，这里插入的
-      // @知识库只会在文本里留下一句模型当真、后端却不生效的提示，
-      // 比不让插还糟——所以直接挡在发送前，而不是悄悄丢掉 kb_ids。
-      if (collectKbMentions(json).length > 0) {
-        toast.info("回答生成过程中暂不支持 @ 知识库，请等待本轮结束后再提问")
+      if (composerAttachments.length > 0 || collectKbMentions(json).length > 0) {
+        toast.info("当前回复尚未结束，带附件或知识库引用的消息请等待本轮结束后再发送")
         return
       }
     }
-    if (!appendWhileStreaming && isModelLoading) {
-      return
-    }
-    if (!appendWhileStreaming && !hasAvailableModel) {
-      toast.error(modelAvailabilityMessage)
-      return
+    if (!isStreaming) {
+      if (isModelLoading) {
+        return
+      }
+      if (!hasAvailableModel) {
+        toast.error(modelAvailabilityMessage)
+        return
+      }
     }
     if (submittingRef.current) {
       return
@@ -2008,21 +1997,15 @@ export function ChatInput({
         }
       }
 
-      // Preserve existing steer text semantics: supplemental messages do not
-      // expand skills, consume pending contexts or pass through onBeforeSend.
-      // Only attachment upload and attachment payload construction are shared.
+      // 运行中与空闲走同一条发送路径：直接执行还是进等待队列由服务端按会话状态判定，
+      // 正文里的附件与知识库引用照常交给发送通道。
       const activePendingContexts = pendingContexts ?? []
-      const appendPayload = appendWhileStreaming
-        ? buildAppendPayload(rawText, updatedAttachments)
-        : null
-      const nextPayload =
-        appendPayload ??
-        (await buildSubmitPayload(
-          text,
-          updatedAttachments,
-          activePendingContexts,
-          onBeforeSend,
-        ))
+      const nextPayload = await buildSubmitPayload(
+        text,
+        updatedAttachments,
+        activePendingContexts,
+        onBeforeSend,
+      )
       if (isMessageContentEmpty(nextPayload)) {
         return
       }
@@ -2046,18 +2029,6 @@ export function ChatInput({
         }
         resetComposer()
         return true
-      }
-      if (appendWhileStreaming && appendPayload !== null) {
-        try {
-          onAppend?.(appendPayload)
-        } catch (error) {
-          toast.error(error instanceof Error ? error.message : "发送失败，请重试")
-          return
-        }
-        // chat:append is emitted synchronously. Clear only after it succeeds and
-        // only if the user has not changed or switched the live composer.
-        resetSubmittedComposer()
-        return
       }
       // 乐观清空：消息离手立即清空输入框，不等服务端 ack（弱网/握手慢时
       // ack 可达数秒，旧文本滞留会让用户以为没发出去）。失败时用提交时的
@@ -2195,7 +2166,8 @@ export function ChatInput({
     (attachment) => attachment.status === "uploading",
   )
   const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
-  const canQueueWhileStreaming = isStreaming && !isStopping && sendMode === "queue" && !!onAppend
+  // 运行中提交由服务端决定排队：宿主有队列面板、且不在停止流程中才给入口。
+  const submitWhileRunning = isStreaming && !isStopping && queueWhileRunning
   // 输入框有没有"可发送的东西"，跟发不发得出去（连接/模型/上传状态）是两回事——
   // 只用这个决定发送区显示麦克风还是发送按钮，isSendDisabled 那些原因不该让
   // 已经打了字的用户又看回麦克风。
@@ -2203,8 +2175,8 @@ export function ChatInput({
   const isSendDisabled =
     connectionStatus !== "connected" ||
     isCompacting ||
-    (!canQueueWhileStreaming && isModelLoading) ||
-    (!canQueueWhileStreaming && !hasAvailableModel) ||
+    (!submitWhileRunning && isModelLoading) ||
+    (!submitWhileRunning && !hasAvailableModel) ||
     isSubmitting ||
     hasUploadingFiles ||
     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
@@ -2214,15 +2186,6 @@ export function ChatInput({
       {/* 输入区不自己刷底色，直接透出所在面板的背景，跟上面的消息区保持同色 */}
       <div className={`px-5 pb-3 pt-0 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
-          <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-            <fieldset className="flex items-center gap-0.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--sidebar-item-hover))] p-0.5">
-              <legend className="sr-only">发送方式</legend>
-              <button type="button" onClick={() => setSendMode("direct")} aria-pressed={sendMode === "direct"}
-                className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${sendMode === "direct" ? "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]" : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"}`}>直接插入</button>
-              <button type="button" onClick={() => setSendMode("queue")} aria-pressed={sendMode === "queue"}
-                className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${sendMode === "queue" ? "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]" : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"}`}>排队执行</button>
-            </fieldset>
-          </div>
           {statusBarAddon ? (
             <div className="mb-2 flex flex-wrap items-center gap-2">{statusBarAddon}</div>
           ) : null}
@@ -2616,6 +2579,7 @@ export function ChatInput({
                           sessionId={activeSessionId}
                           onResync={onResyncSkills}
                           isResyncing={isResyncingSkills}
+                          onOpenSkills={onOpenSkills}
                           vertical
                           className={skillStatusBarClassName}
                           innerClassName={skillStatusBarInnerClassName}
@@ -2633,6 +2597,13 @@ export function ChatInput({
                 <ConnectButton
                   sessionId={activeSessionId}
                   open={connectMenuOpen}
+                  // 插件开关会改变「本次已加载技能」，面板收起后这些查询还在缓存里：
+                  // 不失效的话数字和悬停列表会最多陈旧到下一次轮询，而窗口聚焦刷新
+                  // 在全站是关掉的，用户没有别的入口看到变化。
+                  onPluginsChanged={() => {
+                    void queryClient.invalidateQueries({ queryKey: ["session-skills", activeSessionId] })
+                    void queryClient.invalidateQueries({ queryKey: ["skill-stats", activeSessionId] })
+                  }}
                   onOpenChange={(open) => {
                     setConnectMenuOpen(open)
                     if (open) {
@@ -2647,28 +2618,24 @@ export function ChatInput({
               <div className="flex items-center gap-1.5">
                 {slotBeforeSend}
                 {/* 没在流式/整理/录音时，输入框空着就是麦克风、有内容就是发送——
-                    跟麦克风合并成一个槽位，不常驻两个按钮并排。 */}
-                {!isStreaming && !isCompacting && (isRecording || !hasComposerContent) ? (
+                    跟麦克风合并成一个槽位，不常驻两个按钮并排。
+
+                    语音未配置时这里什么都不渲染：不给禁用图标、不给斜线、不留空位。
+                    一个永远点不动的按钮只是噪音，点一下还弹"请联系管理员"，那是把
+                    配置问题丢给用户。 */}
+                {!isStreaming && !isCompacting && asrEnabled && (isRecording || !hasComposerContent) ? (
                   <button
                     type="button"
-                    onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
-                    aria-label={
-                      !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
-                    }
-                    title={
-                      !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"
-                    }
+                    onClick={voice.toggle}
+                    aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
+                    title={isRecording ? "停止语音输入" : "语音输入"}
                     className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
-                      !asrEnabled
-                        ? "h-10 w-10 bg-[hsl(213_94%_60%/0.08)] text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(213_94%_60%/0.14)] hover:text-[hsl(var(--muted-foreground))]"
-                        : isRecording
-                          ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                          : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
+                      isRecording
+                        ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                        : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
                     }`}
                   >
-                    {!asrEnabled ? (
-                      <MicOff size={20} />
-                    ) : isRecording ? (
+                    {isRecording ? (
                       <VoiceWaveform level={voiceLevel} size={20} />
                     ) : (
                       <Mic size={20} />
@@ -2677,7 +2644,7 @@ export function ChatInput({
                 ) : null}
                 {isStreaming ? (
                   <>
-                    {canQueueWhileStreaming ? (
+                    {submitWhileRunning ? (
                       <button
                         type="button"
                         onClick={handleSubmit}
@@ -2734,6 +2701,9 @@ export function ChatInput({
                 ) : null}
               </div>
             </div>
+            {slotBelowActions ? (
+              <div className="border-t border-[hsl(var(--border))] px-4 py-1.5">{slotBelowActions}</div>
+            ) : null}
             </div>
           </div>
         </div>

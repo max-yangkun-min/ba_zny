@@ -27,6 +27,33 @@ func TestPortAcquireTakesNoServiceName(t *testing.T) {
 	}
 }
 
+func TestPortAcquireSeparatesUserAddressFromSandboxAddress(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, acquiredPort{
+			Port:      21003,
+			AccessURL: "http://21003-session-1.app.example.com",
+			LocalURL:  "http://127.0.0.1:21003",
+		})
+	}))
+	defer server.Close()
+
+	t.Setenv(envSessionID, "session-1")
+	output, err := runRootForTest(t, server.URL, "port", "acquire")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"用户访问地址：http://21003-session-1.app.example.com",
+		"不要自己拼 host:port",
+		"沙盒内自测地址：http://127.0.0.1:21003",
+		"不要发给用户",
+	} {
+		if !strings.Contains(output, expected) {
+			t.Fatalf("output missing %q: %s", expected, output)
+		}
+	}
+}
+
 func TestPortAcquireShowsPortsTheAppAlreadyHolds(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, acquiredPort{

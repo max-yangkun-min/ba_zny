@@ -488,7 +488,9 @@ class SkillKernel:
         # SkillStart 必须先于依赖安装:策略 hook 要拦的调用,不能先替它联网装完
         # requirements 再问 hook——被拒的调用不应留下任何安装副作用
         hook_runner = (
-            self._hook_runner_resolver(context.session_id, context.cwd)
+            await asyncio.to_thread(
+                self._hook_runner_resolver, context.session_id, context.cwd
+            )
             if self._hook_runner_resolver is not None
             else None
         )
@@ -558,7 +560,9 @@ class SkillKernel:
                 "skill_state_dir": str(skill_state_dir),
             }
             skill_env = (
-                self._env_resolver(context.session_id, meta.skill_id)
+                await asyncio.to_thread(
+                    self._env_resolver, context.session_id, meta.skill_id
+                )
                 if self._env_resolver is not None
                 else {}
             )

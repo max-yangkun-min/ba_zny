@@ -20,6 +20,7 @@ from starlette.responses import PlainTextResponse
 
 from blade_agent.host import app_domain
 from blade_agent.host.projections import ProjectionBuilder, visible_history_entries
+from blade_agent.host.prompting.context_projector import strip_internal_context_fields
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.db import get_host_id
@@ -84,6 +85,7 @@ from blade_agent.server.deps import (
     get_engine,
     get_registry_pat_for_user_async,
     get_runtime_env_store,
+    get_session_message_queue,
     get_socketio_server,
     get_session_access_host_store,
     get_sandbox_port_pool,
@@ -143,15 +145,16 @@ class _ReadableHistoryView:
         self._include_context_content = include_context_content
 
     def _safe(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if self._include_context_content:
-            return entries
         result: list[dict[str, Any]] = []
         for entry in entries:
-            if entry.get("kind") != "context" or "message" not in entry:
-                result.append(entry)
-                continue
-            safe = dict(entry)
-            safe.pop("message", None)
+            safe = strip_internal_context_fields(entry)
+            if (
+                not self._include_context_content
+                and safe.get("kind") == "context"
+                and "message" in safe
+            ):
+                safe = dict(safe)
+                safe.pop("message", None)
             result.append(safe)
         return result
 
@@ -226,7 +229,7 @@ class CreateSessionRequest(BaseModel):
     runtime_type: str | None = None  # "sandbox" | "daemon"，默认取用户偏好
     daemon_id: str | None = None  # runtime_type=daemon 时的实例 ID
     agent_runtime_id: str | None = None  # runtime_type=native 时的 daemon runtime ID
-    chat_project_id: str | None = None
+    chat_group_id: str | None = None
     parent_session_id: str | None = None
 
     @model_validator(mode="after")
@@ -338,8 +341,11 @@ class ShareFileRequest(BaseModel):
 
 
 class UpdateSessionRequest(BaseModel):
+    # 旧字段名 `chat_project_id` 已清理。之前这里没有 extra=forbid，老接入方带上它
+    # 会拿到 200 但什么都没改——静默失效比报错难查，所以现在多余字段一律 422。
+    model_config = {"extra": "forbid"}
     intent: str | None = None
-    chat_project_id: str | None = None
+    chat_group_id: str | None = None
 
 
 class UpdateSessionEnvRequest(BaseModel):
@@ -758,7 +764,7 @@ def list_sessions(
     q: str | None = Query(None),
     limit: int = Query(20, ge=1),
     offset: int = Query(0, ge=0),
-    chat_project_id: str | None = Query(None),
+    chat_group_id: str | None = Query(None),
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
@@ -769,8 +775,8 @@ def list_sessions(
         import_session_zip=import_session_zip,
     )
     normalized_q = (q or "").strip()
-    if normalized_q and chat_project_id is not None:
-        raise HTTPException(422, "q and chat_project_id cannot be combined")
+    if normalized_q and chat_group_id is not None:
+        raise HTTPException(422, "q and chat_group_id cannot be combined")
     hub_solution_id = (solution_registry_id or "").strip()
     if normalized_q and hub_solution_id:
         raise HTTPException(422, "q and solution_registry_id cannot be combined")
@@ -791,7 +797,7 @@ def list_sessions(
             user_id=user_id,
             template_id_prefix=template_id_prefix or None,
             solution_filter=source_filter,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
         page = engine.list_sessions(
             user_id=user_id,
@@ -799,7 +805,7 @@ def list_sessions(
             limit=limit,
             offset=offset,
             solution_filter=source_filter,
-            chat_project_id=chat_project_id,
+            chat_group_id=chat_group_id,
         )
         return {
             "items": [_session_to_dict(session, user_id) for session in page],
@@ -829,7 +835,7 @@ def list_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix or None,
         solution_filter=snapshot_filter,
-        chat_project_id=chat_project_id,
+        chat_group_id=chat_group_id,
     )
     sessions = engine.list_sessions(
         user_id=user_id,
@@ -837,7 +843,7 @@ def list_sessions(
         limit=limit,
         offset=offset,
         solution_filter=snapshot_filter,
-        chat_project_id=chat_project_id,
+        chat_group_id=chat_group_id,
     )
     return {
         "items": [_session_to_dict(session, user_id) for session in sessions],
@@ -1013,10 +1019,10 @@ async def create_session(
     body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
-    if body.chat_project_id is not None:
-        project_store = getattr(engine, "_chat_project_store", None)
-        if project_store is None or project_store.get(body.chat_project_id, user_id) is None:
-            raise HTTPException(404, "聊天项目不存在")
+    if body.chat_group_id is not None:
+        group_store = getattr(engine, "_chat_group_store", None)
+        if group_store is None or group_store.get(body.chat_group_id, user_id) is None:
+            raise HTTPException(404, "聊天分组不存在")
 
     async def _create_off_loop(*args: Any, **kwargs: Any) -> Any:
         """Finish a worker-thread create even if request cancellation arrives."""
@@ -1057,7 +1063,7 @@ async def create_session(
             else None,
             "disable_tools": body.disable_tools,
             "compaction_ratio": body.compaction_ratio,
-            "chat_project_id": body.chat_project_id,
+            "chat_group_id": body.chat_group_id,
         }
         if resolved_solution.session_input is not None:
             create_kwargs["solution_input"] = resolved_solution.session_input
@@ -1761,7 +1767,22 @@ async def acquire_session_port(
         session.user_id,
         lease.host_port,
     )
+    # 沙盒里服务监听的端口号和 host_port 一致，所以智能体在沙盒内自测就用回环地址。
+    # 它和给用户的访问地址是两个用途：回环地址只在沙盒里可达，对外地址由平台按当前
+    # 环境算好，智能体不该自己拼。
+    local_url = f"http://127.0.0.1:{lease.host_port}"
     message = f"这个应用可以使用端口 {lease.host_port}。"
+    if access_url:
+        message += (
+            f"给用户看的访问地址是 {access_url}，它由平台按当前环境算好；"
+            "交给用户和 blade ui --url 都用它，不要自己拼 host:port。"
+        )
+    else:
+        message += "平台暂时算不出对外访问地址，按角色提示里没有访问地址时的说明处理。"
+    message += (
+        f"你自己在沙盒里用浏览器或 curl 自测时用 {local_url}，"
+        "这个地址只在沙盒内可达，不要发给用户。"
+    )
     if held:
         # 智能体想重启已有服务时也可能来申请。把它已经持有的端口摆出来，让它
         # 自己判断该复用哪个，而不是拿着新端口把老服务再起一份。
@@ -1772,6 +1793,7 @@ async def acquire_session_port(
     return {
         "port": lease.host_port,
         "access_url": access_url,
+        "local_url": local_url,
         "held_ports": held,
         "message": message,
     }
@@ -1927,23 +1949,23 @@ def update_session(
     current = engine.get_session(session_id)
     if current is None:
         raise HTTPException(404, "Session not found")
-    if "chat_project_id" in body.model_fields_set:
-        if body.chat_project_id is not None and get_agent_board_store().get_by_session(session_id) is not None:
-            raise HTTPException(409, "工厂项目会话不能移动到聊天项目")
+    if "chat_group_id" in body.model_fields_set:
+        if body.chat_group_id is not None and get_agent_board_store().get_by_session(session_id) is not None:
+            raise HTTPException(409, "工厂项目会话不能移动到聊天分组")
         # Factory/solution sessions have their own project scope and cannot be
-        # mixed with ordinary chat projects.
-        if body.chat_project_id is not None and (current.solution_id not in (None, "", GENERAL_CHAT_SOLUTION_ID) or (
+        # mixed with ordinary chat groups.
+        if body.chat_group_id is not None and (current.solution_id not in (None, "", GENERAL_CHAT_SOLUTION_ID) or (
             current.template_id not in (None, "", "default")
         )):
-            raise HTTPException(409, "工厂会话不能移动到聊天项目")
-        if body.chat_project_id is not None:
-            project_store = getattr(engine, "_chat_project_store", None)
-            if project_store is None or project_store.get(body.chat_project_id, user_id) is None:
-                raise HTTPException(404, "聊天项目不存在")
+            raise HTTPException(409, "工厂会话不能移动到聊天分组")
+        if body.chat_group_id is not None:
+            group_store = getattr(engine, "_chat_group_store", None)
+            if group_store is None or group_store.get(body.chat_group_id, user_id) is None:
+                raise HTTPException(404, "聊天分组不存在")
     if body.intent is not None:
         engine.session_manager.update_intent(session_id, body.intent.strip())
-    if "chat_project_id" in body.model_fields_set:
-        updated = engine.session_manager.update_chat_project_id(session_id, body.chat_project_id)
+    if "chat_group_id" in body.model_fields_set:
+        updated = engine.session_manager.update_chat_group_id(session_id, body.chat_group_id)
         if updated is None:
             raise HTTPException(404, "Session not found")
     session = _get_session_or_404(engine, session_id)
@@ -2044,6 +2066,9 @@ async def delete_session(
         # A failed close leaves the session usable; do not revoke its runtime
         # inputs before the database deletion has actually committed.
         get_runtime_env_store().clear(session_id)
+        # 会话没了，等待消息也不能留下：它们再也不会被执行，留着只会让队列快照
+        # 指向一个不存在的会话。
+        await get_session_message_queue().delete_session_queue(session_id)
     if deleted and session.solution_id == "app-dev":
         get_agent_board_store().delete_session_port_leases(
             host_id=get_host_id(),
@@ -2377,6 +2402,18 @@ def get_session_context_stats(
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     return engine.get_context_stats(session_id)
+
+
+@router.get("/{session_id}/stats")
+def get_session_stats(session_id: str, user_id: str = Depends(get_current_user_id)):
+    """开发者视图的全会话耗时与用量统计。
+
+    同步 handler：FastAPI 会把它放到工作线程执行，全历史读取不会阻塞事件循环。
+    授权沿用会话读取规则（owner 或已分享），不因 developer 模式放宽。
+    """
+    engine = get_engine()
+    _get_readable_session(engine, session_id, user_id)
+    return engine.get_session_stats(session_id)
 
 
 @router.get("/{session_id}/history")

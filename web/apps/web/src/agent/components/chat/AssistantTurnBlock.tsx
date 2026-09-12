@@ -9,6 +9,7 @@ import { getSocket } from "../../api/socket"
 import { buildCitationsFromToolCalls } from "../../lib/citations"
 import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "../../lib/chat"
 import { isUiMeta } from "../../lib/ui-meta"
+import { collectInlineToolUiCards, collectPreviewToolUiCards } from "@blade-hq/agent-client"
 import { cn } from "../../lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
 import type { ChatMessage, MemoryRefInfo, ToolCallInfo } from "../../schemas/message"
@@ -282,52 +283,6 @@ function getLastContentMessage(messages: ChatMessage[]) {
   return null
 }
 
-function getInlineResourceBlocks(messages: ChatMessage[]) {
-  return messages.flatMap((message) =>
-    (message.blocks ?? []).flatMap((block, index) =>
-      block.type === "tool_ui" &&
-      block.tool_call_id &&
-      isUiMeta(block.content) &&
-      block.content.target === "inline"
-        ? [
-            {
-              key: `${message.entry_id ?? message.timestamp ?? "message"}-${block.tool_call_id}-${index}`,
-              toolCallId: block.tool_call_id,
-              ui: block.content,
-            },
-          ]
-        : [],
-    ),
-  )
-}
-
-function getPreviewToolCalls(messages: ChatMessage[]) {
-  return messages.flatMap((message) =>
-    (message.blocks ?? []).flatMap((block, index) => {
-      if (
-        block.type !== "tool_ui" ||
-        !block.tool_call_id ||
-        !isUiMeta(block.content) ||
-        block.content.target !== "preview"
-      ) {
-        return []
-      }
-      const toolCall = (message.tool_calls ?? []).find(
-        (candidate) => candidate.id === block.tool_call_id,
-      )
-      return toolCall
-        ? [
-            {
-              key: `${message.entry_id ?? message.timestamp ?? "message"}-${block.tool_call_id}-${index}`,
-              toolCall,
-              turnBlocks: message.blocks,
-            },
-          ]
-        : []
-    }),
-  )
-}
-
 function getSuccessfulFileOutputToolCalls(toolCalls: ToolCallInfo[]) {
   const outputsByPath = new Map<string, ToolCallInfo>()
   for (const toolCall of toolCalls) {
@@ -501,11 +456,11 @@ function AssistantTurnBlockBase({
     [turnToolCalls],
   )
   const resourceBlocks = useMemo(
-    () => getInlineResourceBlocks(assistantTurnMessages),
+    () => collectInlineToolUiCards(assistantTurnMessages),
     [assistantTurnMessages],
   )
   const previewToolCalls = useMemo(
-    () => getPreviewToolCalls(assistantTurnMessages),
+    () => collectPreviewToolUiCards(assistantTurnMessages),
     [assistantTurnMessages],
   )
   // 本轮触发的工作流运行:块渲染在执行过程折叠区之后、总结文本之前——
@@ -686,18 +641,18 @@ function AssistantTurnBlockBase({
       {resourceBlocks.some((block) => !compactOrderedToolIds.has(block.toolCallId)) ? (
         <div className="ml-10 flex flex-col gap-3">
           {resourceBlocks.filter((block) => !compactOrderedToolIds.has(block.toolCallId)).map((block) => (
-            <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
+            <ResourceIframe key={block.key} ui={block.card} sessionId={sessionId} />
           ))}
         </div>
       ) : null}
       {previewToolCalls.some(({ toolCall }) => !compactOrderedToolIds.has(toolCall.id)) ? (
         <div className="ml-10 flex flex-wrap gap-x-3 gap-y-1">
-          {previewToolCalls.filter(({ toolCall }) => !compactOrderedToolIds.has(toolCall.id)).map(({ key, toolCall, turnBlocks }) => (
+          {previewToolCalls.filter(({ toolCall }) => !compactOrderedToolIds.has(toolCall.id)).map(({ key, toolCall, blocks }) => (
             <ToolPreviewAction
               key={key}
               toolCall={toolCall}
               sessionId={sessionId}
-              turnBlocks={turnBlocks}
+              turnBlocks={blocks}
               className="text-xs leading-[22px]"
             />
           ))}
@@ -731,10 +686,10 @@ function AssistantTurnBlockBase({
             <div key={part.key} className="flex flex-col gap-3">
               {part.toolCalls.flatMap((toolCall) => [
                 ...resourceBlocks.filter((block) => block.toolCallId === toolCall.id).map((block) => (
-                  <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
+                  <ResourceIframe key={block.key} ui={block.card} sessionId={sessionId} />
                 )),
-                ...previewToolCalls.filter((item) => item.toolCall.id === toolCall.id).map(({ key, toolCall: previewToolCall, turnBlocks }) => (
-                  <ToolPreviewAction key={key} toolCall={previewToolCall} sessionId={sessionId} turnBlocks={turnBlocks} className="text-xs leading-[22px]" />
+                ...previewToolCalls.filter((item) => item.toolCall.id === toolCall.id).map(({ key, toolCall: previewToolCall, blocks }) => (
+                  <ToolPreviewAction key={key} toolCall={previewToolCall} sessionId={sessionId} turnBlocks={blocks} className="text-xs leading-[22px]" />
                 )),
                 ...fileToolCalls.filter((fileToolCall) => fileToolCall.id === toolCall.id).map((fileToolCall) => (
                   <ToolFilePreviewAction key={fileToolCall.id} toolCall={fileToolCall} sessionId={sessionId} className="max-w-full text-xs leading-[22px] text-[hsl(var(--swf-link-text))]" />

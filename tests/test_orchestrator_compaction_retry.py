@@ -11,8 +11,14 @@ import pytest
 
 from blade_agent.core.runtime.types import AgentLoopResult
 from blade_agent.host.llm import ContextLengthExceeded
-from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuildResult
+from blade_agent.host.orchestrator import (
+    ChatOrchestrator,
+    ChatRequest,
+    PromptBuildResult,
+    PromptBuilder,
+)
 from blade_agent.host.orchestrator.chat_compaction import run_forced_retry_compaction
+from blade_agent.host.prompting.types import AssembledPrompt, AssemblyTrace
 from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
 from blade_agent.host.sessions.modes import ToolFilter
 
@@ -213,17 +219,26 @@ class _ToolRegistry:
 
 
 class _PromptBuilder:
-    def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
-        del kwargs
-        return PromptBuildResult(system_prompt="system-prompt", user_message_injections=())
+    """Real snapshot, stubbed system prompt.
 
+    ``build_prompt`` no longer carries dynamic Context, but the orchestrator
+    still needs a genuine ``AssembleContext`` to open the run step.
+    """
 
-class _InjectingPromptBuilder:
-    def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
-        del kwargs
-        return PromptBuildResult(
+    def __init__(self) -> None:
+        self._delegate = PromptBuilder()
+        self._system = AssembledPrompt(
             system_prompt="system-prompt",
-            user_message_injections=("请严格遵守审查要求。",),
+            contexts=(),
+            trace=AssemblyTrace(system_sections=(), contexts=()),
+        )
+
+    def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
+        snapshot = self._delegate.build_prompt(**kwargs)
+        return PromptBuildResult(
+            system_prompt=self._system.system_prompt,
+            assembly=self._system,
+            assemble_context=snapshot.assemble_context,
         )
 
 
@@ -332,14 +347,13 @@ async def test_chat_orchestrator_does_not_retry_core_loop_after_provider_overflo
                 {"role": "user", "content": "<compaction-summary>summary</compaction-summary>"},
                 {
                     "role": "user",
-                    "content": "请严格遵守审查要求。\n\nhello",
+                    "content": "hello",
                     "_entry_id": "entry-1",
                 },
             ],
             "entry-2": [{"role": "assistant", "content": "ignored"}],
         },
         compactor=compactor,
-        prompt_builder=_InjectingPromptBuilder(),
     )
 
     with pytest.raises(ContextLengthExceeded, match="too long"):

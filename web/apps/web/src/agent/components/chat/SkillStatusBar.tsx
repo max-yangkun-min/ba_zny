@@ -1,9 +1,7 @@
-import { SessionPluginSelector } from "@blade-hq/agent-react"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
 import { type ReactNode, useMemo } from "react"
 import { listSessionSkills } from "../../api/skills"
-import { getClient } from "../../api/client"
 import { useContextStats } from "../../hooks/use-context-stats"
 import { useSkillStats } from "../../hooks/use-skill-stats"
 import { useTokenPressure } from "../../hooks/use-token-pressure"
@@ -93,6 +91,7 @@ export function SkillStatusBar({
   vertical = false,
   className,
   innerClassName,
+  onOpenSkills,
 }: {
   sessionId: string
   onResync?: () => void
@@ -100,6 +99,13 @@ export function SkillStatusBar({
   vertical?: boolean
   className?: string
   innerClassName?: string
+  /**
+   * 打开技能页。「已安装 N 个技能」是一条可点的导航，不是状态。
+   *
+   * 只有「已安装」可点：「已加载 N 个技能」是本次会话实际生效的技能，它的
+   * 详情与同步是另一件事，两者不能因为长得像就合成同一个动作。
+   */
+  onOpenSkills?: () => void
 }) {
   const { data: skillStats, error, loading } = useSkillStats(sessionId)
   const { data: sessionSkills = [] } = useQuery({
@@ -107,7 +113,6 @@ export function SkillStatusBar({
     queryFn: ({ signal }) => listSessionSkills(sessionId, { signal }),
     enabled: Boolean(sessionId),
   })
-  const queryClient = useQueryClient()
   const {
     data: contextStats,
     loading: contextStatsLoading,
@@ -199,10 +204,6 @@ export function SkillStatusBar({
     <div className={cn(containerClass, className)}>
       <div className={cn(innerClass, innerClassName)}>
         <div className={listClass}>
-          <SessionPluginSelector client={getClient()} sessionId={sessionId} side="top" onChange={() => {
-            void queryClient.invalidateQueries({ queryKey: ["session-skills", sessionId] })
-            void queryClient.invalidateQueries({ queryKey: ["skill-stats", sessionId] })
-          }} />
           {tokenSummary ? (
             <div className="flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1">
               <ProgressCircle
@@ -266,7 +267,20 @@ export function SkillStatusBar({
                   ) : null}
                 </div>
               ) : (
-                <span className="font-mono">{item.text}</span>
+                // 「已安装」是可点的导航：用户看到数字会想去看是哪些技能。
+                // 改的是「已加载」那一行就会变成另一个功能，所以只动这一条。
+                onOpenSkills ? (
+                  <button
+                    type="button"
+                    onClick={onOpenSkills}
+                    title="查看已安装的技能"
+                    className="cursor-pointer font-mono underline decoration-dotted underline-offset-2 transition-colors hover:text-[hsl(var(--foreground))]"
+                  >
+                    {item.text}
+                  </button>
+                ) : (
+                  <span className="font-mono">{item.text}</span>
+                )
               )}
             </div>
           ))}

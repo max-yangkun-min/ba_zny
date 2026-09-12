@@ -73,6 +73,17 @@ func registerTestSessionToken(t *testing.T, srv *httptest.Server, sessionID stri
 		b, _ := io.ReadAll(resp.Body)
 		t.Fatalf("注册 session token 应该成功，实际 status=%d body=%q", resp.StatusCode, b)
 	}
+	var payload struct {
+		Data struct {
+			BootID string `json:"boot_id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("解析 session token 注册响应失败: %v", err)
+	}
+	if payload.Data.BootID != bootID {
+		t.Fatalf("注册响应必须绑定当前 boot_id: got=%q want=%q", payload.Data.BootID, bootID)
+	}
 	return token
 }
 
@@ -91,6 +102,32 @@ func runCLI(t *testing.T, bin string, env []string, args ...string) (stdout, std
 		t.Fatalf("运行 computer CLI 失败: %v", err)
 	}
 	return outBuf.String(), errBuf.String(), 0
+}
+
+func TestHealthExposesTokenFingerprintWithoutToken(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+
+	handleHealth(rec, req)
+
+	var payload struct {
+		Data struct {
+			BootID           string `json:"boot_id"`
+			TokenFingerprint string `json:"token_fingerprint"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("解析 health 响应失败: %v", err)
+	}
+	if payload.Data.BootID == "" {
+		t.Fatal("health 必须保留 boot_id")
+	}
+	if payload.Data.TokenFingerprint != globalTokenFingerprint() {
+		t.Fatalf("health token 指纹不匹配: got=%q", payload.Data.TokenFingerprint)
+	}
+	if strings.Contains(rec.Body.String(), globalToken) {
+		t.Fatal("health 不能泄露全局 token 原文")
+	}
 }
 
 func TestEndToEndSmoke(t *testing.T) {

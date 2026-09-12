@@ -52,7 +52,6 @@ from blade_agent.server.gis_analysis import (
     validate_gis_analysis_request_payload as _validate_gis_analysis_request_payload,
 )
 from blade_agent.server.deps import (
-    append_pending_user_message,
     get_api_key_store,
     get_background_sessions,
     get_daemon_registry,
@@ -60,6 +59,7 @@ from blade_agent.server.deps import (
     get_registry_pat_for_user,
     get_sandbox_port_pool,
     get_session_access_host_store,
+    get_session_message_queue,
     get_session_runtime_index,
     get_session_service_route_store,
     get_user_db,
@@ -71,6 +71,7 @@ from blade_agent.server.routes._agent_board_task_runs import (
     request_task_session_stop,
 )
 from blade_agent.server.session_service_routes import current_service_url_from_env
+from blade_agent.server.session_message_queue import PAUSE_REASON_USER_STOP
 from blade_agent.server.search_index_runtime import (
     schedule_search_index_rebuild_async,
 )
@@ -80,7 +81,6 @@ from blade_agent.server.routes.sessions_helpers import (
     ensure_session_user_home,
 )
 from blade_agent.server.socket_schemas import (
-    ChatAppend,
     ChatCompact,
     ChatStop,
     InternalSessionSubscribe,
@@ -538,6 +538,9 @@ async def stop_session(
     callers have already completed HTTP authorization.
     """
     is_rest_call = sid is None
+    # 主动停止同时暂停队列：先持久化暂停，再取消当前任务。之后的任何调度尝试
+    # （包括本轮 finally 触发的）都会看到暂停而放弃领取下一条。
+    await get_session_message_queue().pause_if_active(session_id, reason=PAUSE_REASON_USER_STOP)
     bg = get_background_sessions()
     task = bg.get(session_id)
     queued_tasks = _queued_chat_send_tasks.pop(session_id, set()).copy()
@@ -670,6 +673,7 @@ async def stop_session(
 def register_handlers(sio: socketio.AsyncServer) -> None:
     """Register all Socket.IO event handlers."""
     from blade_agent.server.socketio_chat_handlers import register_chat_send_handler
+    from blade_agent.server.socketio_queue_handlers import register_queue_handlers
 
     workspace_watchers = WorkspaceWatcherRegistry(
         sio,
@@ -1062,121 +1066,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     register_agent_board_socket_handlers(sio, validate_socket_payload)
     chat_send = register_chat_send_handler(sio)
-
-    @sio.on("chat:queue:list")  # type: ignore[misc]
-    async def chat_queue_list(sid: str, data: dict[str, Any]) -> dict[str, Any]:
-        session_id = data.get("session_id") if isinstance(data, dict) else None
-        if not isinstance(session_id, str) or not await _require_session_owner(sio, sid, session_id):
-            return {"status": "error", "message": "Access denied"}
-        items = get_user_db().list_chat_messages(session_id)
-        payload = {"session_id": session_id, "items": items}
-        await sio.emit("chat:queue", payload, to=sid)
-        return payload
-
-    @sio.on("chat:queue:cancel")  # type: ignore[misc]
-    async def chat_queue_cancel(sid: str, data: dict[str, Any]) -> dict[str, Any]:
-        session_id = data.get("session_id") if isinstance(data, dict) else None
-        message_id = data.get("id") if isinstance(data, dict) else None
-        if not isinstance(session_id, str) or not await _require_session_owner(sio, sid, session_id):
-            return {"status": "error", "message": "Access denied"}
-        if isinstance(message_id, bool) or not isinstance(message_id, (int, str)):
-            return {"status": "error", "message": "Invalid queue id"}
-        try:
-            message_id = int(message_id)
-        except ValueError:
-            return {"status": "error", "message": "Invalid queue id"}
-        cancelled = get_user_db().cancel_chat_message(session_id, message_id)
-        payload = {"session_id": session_id, "id": message_id, "cancelled": cancelled}
-        await sio.emit("chat:queue:updated", payload, to=sid)
-        return payload
-
-    @sio.on("chat:append")  # type: ignore[misc]
-    async def chat_append(sid: str, data: dict[str, Any]) -> None:
-        payload = await validate_socket_payload(sio, sid, ChatAppend, data)
-        if payload is None:
-            return
-        sid_val, msg = payload.session_id, payload.message
-        client_request_id = payload.client_request_id
-        if not isinstance(sid_val, str) or not await _require_session_owner(sio, sid, sid_val):
-            await sio.emit("system:error", {"message": "Access denied", "session_id": sid_val}, to=sid)
-            return
-        if not await _license_ok(sio, sid):
-            await sio.emit("system:error", {"message": "证书校验失败：证书无效或已过期", "session_id": sid_val}, to=sid)
-            return
-        owned_here, owner_service_url = _is_session_owned_by_current_service(sid_val)
-        if not owned_here:
-            log_socket_session_route(
-                event="chat:append",
-                session_id=sid_val,
-                owner_service_url=owner_service_url,
-                action="proxy",
-                sid=sid,
-            )
-            if owner_service_url is None:
-                await sio.emit(
-                    "system:error",
-                    {
-                        "message": "Session route owner is unknown",
-                        "session_id": sid_val,
-                        "route": {"session_id": sid_val, "service_url": owner_service_url},
-                    },
-                    to=sid,
-                )
-                return
-            try:
-                await get_socket_session_route_proxy().chat_append(
-                    sio=sio,
-                    sid=sid,
-                    payload=data,
-                    session_id=sid_val,
-                    service_url=owner_service_url,
-                )
-            except Exception as exc:
-                log.warning(
-                    "socket session route chat_append failed: sid=%s session=%s owner=%s error=%s",
-                    sid,
-                    sid_val,
-                    owner_service_url,
-                    exc,
-                    exc_info=True,
-                )
-                await sio.emit(
-                    "system:error",
-                    {
-                        "message": "Session owner service unavailable",
-                        "session_id": sid_val,
-                        "route": {"session_id": sid_val, "service_url": owner_service_url},
-                    },
-                    to=sid,
-                )
-            return
-        log_socket_session_route(
-            event="chat:append",
-            session_id=sid_val,
-            owner_service_url=owner_service_url,
-            action="local",
-            sid=sid,
-        )
-        bg_task = get_background_sessions().get(sid_val)
-        if bg_task is None or bg_task.done():
-            # 前端依据本地 isStreaming 决定走 append 还是 send，该状态可能过期
-            # （chat:end 事件丢失、服务重启等）。此时降级为一次新的 chat:send，
-            # 保证用户消息不丢，而不是报 "No active chat" 把会话打成失败态。
-            log.info(
-                "chat:append downgraded to chat:send for session %s (no active chat)",
-                sid_val,
-            )
-            await chat_send(
-                sid,
-                {
-                    "session_id": sid_val,
-                    "message": msg,
-                    **({"client_request_id": client_request_id} if client_request_id else {}),
-                },
-            )
-            return
-        append_pending_user_message(sid_val, msg)
-        await sio.emit("chat:append:ack", {"session_id": sid_val}, to=sid)
+    # 队列调度用同一个 chat:send 处理器在无连接（sid=None）下启动下一轮，
+    # 运行生命周期只有这一份实现。
+    get_session_message_queue().set_run_starter(chat_send)
+    register_queue_handlers(sio, validate_socket_payload=validate_socket_payload)
 
     @sio.on("gis.event.analysis.request")  # type: ignore[misc]
     async def gis_event_analysis_request(sid: str, data: dict[str, Any]) -> dict[str, Any]:

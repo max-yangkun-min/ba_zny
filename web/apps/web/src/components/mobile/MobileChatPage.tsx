@@ -3,8 +3,11 @@ import { ChatView } from "@/agent/components/chat"
 import { openSessionFileInPreview } from "@/agent/lib/open-session-file"
 import { FolderClosed } from "lucide-react"
 import { useState } from "react"
+import { useLocation } from "wouter"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
-import { SessionProjectBreadcrumb } from "../layout/SessionProjectBreadcrumb"
+import { SessionGroupBreadcrumb } from "../layout/SessionGroupBreadcrumb"
+import { SiteVisitsBadge } from "../layout/SiteVisitsBadge"
+import { showsSiteVisits } from "@/lib/site-visits"
 import { MobileFileDrawer } from "./MobileFileDrawer"
 import { MobileFilePreview } from "./MobileFilePreview"
 import { MobileShell } from "./MobileShell"
@@ -12,6 +15,7 @@ import { useRenderModeStore } from "@/stores/render-mode-store"
 
 export function MobileChatPage() {
   const renderMode = useRenderModeStore((state) => state.renderMode)
+  const [location] = useLocation()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const session = useSessionStore(
     (state) => state.sessions.find((item) => item.id === state.activeSessionId),
@@ -43,7 +47,7 @@ export function MobileChatPage() {
     <MobileShell
       title={
         <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1">
-          <SessionProjectBreadcrumb />
+          <SessionGroupBreadcrumb />
           <span className="min-w-0 truncate">{session?.intent?.trim() || "新会话"}</span>
         </span>
       }
@@ -63,6 +67,10 @@ export function MobileChatPage() {
         </>
       }
     >
+      {/* 移动端顶栏放不下三项统计，改为标题栏下一行紧凑统计行（见 SiteVisitsBadge）。
+          MobileChatPage 也被方案会话布局复用（ChatRouteBridge），所以和桌面端
+          用同一个展示判据，只在 Chat 三处展示。 */}
+      {showsSiteVisits(location) ? <SiteVisitsBadge className="shrink-0 justify-end px-3 pt-1" /> : null}
       {/* 共用网页版 ChatInput；轻量模式只收起附加控件，仍保留语音、上传、@ 和 /。 */}
       <ChatView
         sessionId={activeSessionId}

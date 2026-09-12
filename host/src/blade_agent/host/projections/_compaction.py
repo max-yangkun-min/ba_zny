@@ -61,6 +61,8 @@ def build_compaction_turn(
     trigger: Any = None,
     failure_reason: Any = None,
     fallback_applied: Any = None,
+    started_at: Any = None,
+    duration_ms: Any = None,
 ) -> TurnProjection:
     before = _as_int(tokens_before)
     after = _as_int(tokens_after)
@@ -71,6 +73,10 @@ def build_compaction_turn(
     count = _as_int(archived_count)
     if count is None and isinstance(archived_files, list):
         count = len(archived_files)
+    real_started_at = (
+        str(started_at) if isinstance(started_at, str) and started_at else None
+    )
+    real_duration_ms = _as_int(duration_ms)
     return TurnProjection(
         id=compaction_turn_id(compaction_id),
         sequence=sequence,
@@ -83,8 +89,13 @@ def build_compaction_turn(
         tool_calls=[],
         model=None,
         usage=None,
-        duration_ms=0,
-        started_at=timestamp.isoformat() if timestamp is not None else None,
+        # 压缩是独立区间，不是模型请求；没有真实记录时为 None（#2581 A2/I8）。
+        duration_ms=real_duration_ms,
+        started_at=(
+            real_started_at
+            if real_started_at is not None
+            else (timestamp.isoformat() if timestamp is not None else None)
+        ),
         compaction_id=compaction_id,
         summary_preview=compaction_summary_preview(content),
         summary_full=compaction_summary_full(content),

@@ -27,6 +27,19 @@ describe("project home model", () => {
     })
   })
 
+  it("counts every change even when the server truncated the list", () => {
+    // 服务端只返回上限内的变更，统计卡要显示截断前的总数
+    expect(
+      buildProjectHomeStats({
+        sessions: [],
+        tasks: [],
+        publishedApps: [],
+        gitChanges: [{}, {}, {}],
+        gitChangeTotal: 240122,
+      }).gitChangeCount,
+    ).toBe(240122)
+  })
+
   it("distinguishes repository loading, error, non-git, local and remote states", () => {
     expect(getRepositoryState({ loading: true, error: false })).toBe("loading")
     expect(getRepositoryState({ loading: false, error: true })).toBe("error")

@@ -1380,6 +1380,9 @@ func ExtractToolUIPayload(output string) (string, map[string]any) {
 			if title, ok := trimmedStringValue(rawUI["title"]); ok {
 				ui["title"] = title.value
 			}
+			if app, ok := rawUI["mcpApp"].(map[string]any); ok {
+				ui["mcpApp"] = app
+			}
 			if html != "" {
 				ui["resourceHTML"] = htmlValue.value
 			} else {

@@ -40,6 +40,7 @@ export namespace ChatSendPayloadSchema {
   export type CompactionRatio = (number | null)
   export type NativeApprovalPolicy = (("unlessTrusted" | "never") | null)
   export type KbIds = (number[] | null)
+  export type QueueWhenRunning = boolean
 
   export interface ChatSendPayload {
   session_id: SessionId
@@ -59,6 +60,7 @@ export namespace ChatSendPayloadSchema {
   compaction_ratio?: CompactionRatio
   native_approval_policy?: NativeApprovalPolicy
   kb_ids?: KbIds
+  queue_when_running?: QueueWhenRunning
   [k: string]: unknown
   }
   export interface Message {
@@ -106,6 +108,84 @@ export namespace ChatCompactPayloadSchema {
   }
 }
 export type ChatCompactPayload = ChatCompactPayloadSchema.ChatCompactPayload
+
+export namespace ChatQueueListPayloadSchema {
+  export type SessionId = string
+
+  export interface ChatQueueListPayload {
+  session_id: SessionId
+  [k: string]: unknown
+  }
+}
+export type ChatQueueListPayload = ChatQueueListPayloadSchema.ChatQueueListPayload
+
+export namespace ChatQueueUpdatePayloadSchema {
+  export type SessionId = string
+  export type ItemId = string
+  export type ExpectedVersion = number
+  export type Message = string
+
+  export interface ChatQueueUpdatePayload {
+  session_id: SessionId
+  item_id: ItemId
+  expected_version: ExpectedVersion
+  message: Message
+  [k: string]: unknown
+  }
+}
+export type ChatQueueUpdatePayload = ChatQueueUpdatePayloadSchema.ChatQueueUpdatePayload
+
+export namespace ChatQueueReorderPayloadSchema {
+  export type SessionId = string
+  export type ExpectedRevision = number
+  export type OrderedIds = string[]
+
+  export interface ChatQueueReorderPayload {
+  session_id: SessionId
+  expected_revision: ExpectedRevision
+  ordered_ids: OrderedIds
+  [k: string]: unknown
+  }
+}
+export type ChatQueueReorderPayload = ChatQueueReorderPayloadSchema.ChatQueueReorderPayload
+
+export namespace ChatQueueCancelPayloadSchema {
+  export type SessionId = string
+  export type ItemId = string
+  export type ExpectedVersion = (number | null)
+
+  export interface ChatQueueCancelPayload {
+  session_id: SessionId
+  item_id: ItemId
+  expected_version?: ExpectedVersion
+  [k: string]: unknown
+  }
+}
+export type ChatQueueCancelPayload = ChatQueueCancelPayloadSchema.ChatQueueCancelPayload
+
+export namespace ChatQueueDeliverPayloadSchema {
+  export type SessionId = string
+  export type ItemId = string
+  export type ExpectedVersion = number
+
+  export interface ChatQueueDeliverPayload {
+  session_id: SessionId
+  item_id: ItemId
+  expected_version: ExpectedVersion
+  [k: string]: unknown
+  }
+}
+export type ChatQueueDeliverPayload = ChatQueueDeliverPayloadSchema.ChatQueueDeliverPayload
+
+export namespace ChatQueueResumePayloadSchema {
+  export type SessionId = string
+
+  export interface ChatQueueResumePayload {
+  session_id: SessionId
+  [k: string]: unknown
+  }
+}
+export type ChatQueueResumePayload = ChatQueueResumePayloadSchema.ChatQueueResumePayload
 
 export namespace SessionSubscribePayloadSchema {
   export type SessionId = string
@@ -213,6 +293,45 @@ export namespace ChatEndPayloadSchema {
 }
 export type ChatEndPayload = ChatEndPayloadSchema.ChatEndPayload
 
+export namespace ChatQueueUpdatedPayloadSchema {
+  export type SessionId = string
+  export type Revision = number
+  export type Paused = boolean
+  export type PauseReason = (string | null)
+  export type Id = string
+  export type Content = string
+  export type Position = number
+  export type Version = number
+  export type Status = string
+  export type CreatedAt = string
+  export type UpdatedAt = string
+  export type TargetRunId = (string | null)
+  export type Error = (string | null)
+  export type Items = ChatQueueItem[]
+
+  export interface ChatQueueUpdatedPayload {
+  session_id: SessionId
+  revision: Revision
+  paused?: Paused
+  pause_reason?: PauseReason
+  items?: Items
+  [k: string]: unknown
+  }
+  export interface ChatQueueItem {
+  id: Id
+  content: Content
+  position: Position
+  version: Version
+  status: Status
+  created_at: CreatedAt
+  updated_at: UpdatedAt
+  target_run_id?: TargetRunId
+  error?: Error
+  [k: string]: unknown
+  }
+}
+export type ChatQueueUpdatedPayload = ChatQueueUpdatedPayloadSchema.ChatQueueUpdatedPayload
+
 export namespace SessionCreatedPayloadSchema {
   export type SessionId = string
 
@@ -256,6 +375,18 @@ export namespace WorkspaceFilesChangedPayloadSchema {
   }
 }
 export type WorkspaceFilesChangedPayload = WorkspaceFilesChangedPayloadSchema.WorkspaceFilesChangedPayload
+
+export namespace MCPAppChangedPayloadSchema {
+  export type SessionId = string
+  export type SourceId = string
+
+  export interface MCPAppChangedPayload {
+  session_id: SessionId
+  source_id: SourceId
+  [k: string]: unknown
+  }
+}
+export type MCPAppChangedPayload = MCPAppChangedPayloadSchema.MCPAppChangedPayload
 
 export namespace SystemErrorPayloadSchema {
   export type Message = string
@@ -470,11 +601,60 @@ export namespace ChatCompactAckSchema {
 }
 export type ChatCompactAck = ChatCompactAckSchema.ChatCompactAck
 
+export namespace ChatQueueAckSchema {
+  export type SessionId = string
+  export type Revision = number
+  export type Paused = boolean
+  export type PauseReason = (string | null)
+  export type Id = string
+  export type Content = string
+  export type Position = number
+  export type Version = number
+  export type Status = string
+  export type CreatedAt = string
+  export type UpdatedAt = string
+  export type TargetRunId = (string | null)
+  export type Error = (string | null)
+  export type Items = ChatQueueItem[]
+  export type Status1 = string
+  export type Message = (string | null)
+
+  export interface ChatQueueAck {
+  session_id: SessionId
+  revision: Revision
+  paused?: Paused
+  pause_reason?: PauseReason
+  items?: Items
+  status?: Status1
+  message?: Message
+  [k: string]: unknown
+  }
+  export interface ChatQueueItem {
+  id: Id
+  content: Content
+  position: Position
+  version: Version
+  status: Status
+  created_at: CreatedAt
+  updated_at: UpdatedAt
+  target_run_id?: TargetRunId
+  error?: Error
+  [k: string]: unknown
+  }
+}
+export type ChatQueueAck = ChatQueueAckSchema.ChatQueueAck
+
 export interface ClientToServerEvents {
   "chat:send": (payload: ChatSendPayload, ack: (response: ChatSendAck) => void) => void
   "chat:stop": (payload: ChatStopPayload, ack: (response: ChatStopAck) => void) => void
-  "chat:append": (payload: ChatAppendPayload) => void
+  "chat:append": (payload: ChatAppendPayload, ack: (response: ChatQueueAck) => void) => void
   "chat:compact": (payload: ChatCompactPayload, ack: (response: ChatCompactAck) => void) => void
+  "chat:queue:list": (payload: ChatQueueListPayload, ack: (response: ChatQueueAck) => void) => void
+  "chat:queue:update": (payload: ChatQueueUpdatePayload, ack: (response: ChatQueueAck) => void) => void
+  "chat:queue:reorder": (payload: ChatQueueReorderPayload, ack: (response: ChatQueueAck) => void) => void
+  "chat:queue:cancel": (payload: ChatQueueCancelPayload, ack: (response: ChatQueueAck) => void) => void
+  "chat:queue:deliver": (payload: ChatQueueDeliverPayload, ack: (response: ChatQueueAck) => void) => void
+  "chat:queue:resume": (payload: ChatQueueResumePayload, ack: (response: ChatQueueAck) => void) => void
   "session:subscribe": (payload: SessionSubscribePayload) => void
   "session:subscribe_batch": (payload: SessionSubscribeBatchPayload) => void
   "session:unsubscribe": (payload: SessionUnsubscribePayload) => void
@@ -489,10 +669,11 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   "chat:start": (payload: ChatStartPayload) => void
   "chat:end": (payload: ChatEndPayload) => void
-  "chat:append:ack": (payload: unknown) => void
+  "chat:queue:updated": (payload: ChatQueueUpdatedPayload) => void
   "session:created": (payload: SessionCreatedPayload) => void
   "session:updated": (payload: SessionUpdatedPayload) => void
   "workspace:files_changed": (payload: WorkspaceFilesChangedPayload) => void
+  "mcp-app:changed": (payload: MCPAppChangedPayload) => void
   "system:error": (payload: SystemErrorPayload) => void
   "system:notification": (payload: SystemNotificationPayload) => void
   "turn:events": (payload: TurnEventsPayload) => void

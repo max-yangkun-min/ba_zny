@@ -74,6 +74,7 @@ export function applyToolResult(
   durationMs: number | null,
   ranInParallel: boolean | null,
   sourceLoop: { loop_name: string; description: string } | null,
+  startedAt: string | null = null,
 ): void {
   let toolName = ""
   let displayName = ""
@@ -90,6 +91,7 @@ export function applyToolResult(
     const update: Partial<ToolCallProjection> = { status, result: finalResult }
     if (durationMs != null) update.duration_ms = durationMs
     if (ranInParallel != null) update.ran_in_parallel = ranInParallel
+    if (startedAt != null) update.started_at = startedAt
     state.toolCalls[i] = { ...tc, ...update }
     toolName = tc.tool_name
     displayName = tc.display_name

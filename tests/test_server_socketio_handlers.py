@@ -5,12 +5,12 @@ import contextlib
 import logging
 import time
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import pytest
 import socketio
 
-from blade_agent.core.events import emit
+from blade_agent.core.events import Event, emit
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.host.sessions import SessionStatus
@@ -22,11 +22,17 @@ from blade_agent.server.bridge import (
     user_room,
 )
 from blade_agent.server import socketio_handlers
+from blade_agent.server import deps as deps_module
 from blade_agent.host.knowledge_base import KnowledgeBaseInfo
 from blade_agent.server import socketio_chat_handlers
 from blade_agent.server.deps import RuntimeEnvStore
+from blade_agent.server.session_message_queue import (
+    active_chat_run_id,
+    clear_active_chat_run,
+    register_active_chat_run,
+)
 from blade_agent.server.socket_schemas import ChatEnd, ChatSend
-from _core_loop_helpers import _FakeLLM, _tool_call
+from _core_loop_helpers import _FakeLLM, _tool_call, wait_until
 
 
 def _socket_auth(token: str) -> dict[str, str]:
@@ -92,6 +98,7 @@ class _FakeEngine:
         self.chat_calls: list[dict[str, object]] = []
         self.switch_mode_calls: list[tuple[str, str]] = []
         self.call_order: list[str] = []
+        self.session_manager = SimpleNamespace(index=SimpleNamespace(get=lambda _sid: None))
         self._session = SimpleNamespace(
             user_id="user-1",
             shared=False,
@@ -146,6 +153,8 @@ class _FakeEngine:
         display_message: object | None = None,
         client_request_id: str | None = None,
         kb_ids: list[int] | None = None,
+        app_runtime_note: str | None = None,
+        kb_note: str | None = None,
     ) -> None:
         del event_handler, registry_token, model_override
         # kb 范围每轮都会传下来（空列表表示这一轮没 @ 知识库，要清掉记住的范围），
@@ -169,6 +178,10 @@ class _FakeEngine:
             call["client_request_id"] = client_request_id
         if kb_ids:
             call["kb_ids"] = kb_ids
+        if app_runtime_note is not None:
+            call["app_runtime_note"] = app_runtime_note
+        if kb_note is not None:
+            call["kb_note"] = kb_note
         self.chat_calls.append(call)
 
     def _chat_operation(self, session_id: str):
@@ -403,6 +416,16 @@ def _no_native_runtime_binding(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
 
+@pytest.fixture(autouse=True)
+def _clean_active_chat_runs() -> Iterator[None]:
+    """用例之间清掉进程级的 active chat run 登记（本文件只跑 session01）。"""
+
+    yield
+    run_id = active_chat_run_id("session01")
+    if run_id is not None:
+        clear_active_chat_run("session01", run_id)
+
+
 def test_extract_whatif_user_text_from_canonical_prompt() -> None:
     text = "\n".join(
         [
@@ -528,8 +551,10 @@ async def test_chat_send_injects_app_context_without_changing_display_message(
     assert runtime_store.get("session01") == {}
     call = engine.chat_calls[0]
     assert call["display_message"] == "我有哪些书？"
-    assert "`library`" in str(call["message"])
-    assert "<app_context>" in str(call["message"])
+    assert call["message"] == "我有哪些书？"
+    note = str(call["app_runtime_note"])
+    assert "`library`" in note
+    assert "<app_context>" in note
 
 
 @pytest.mark.asyncio
@@ -586,11 +611,14 @@ async def test_chat_send_keeps_context_prompt_when_file_export_is_unavailable(
     assert written_contexts == []
     call = engine.chat_calls[0]
     assert call["display_message"] == "当前页面是什么？"
-    assert "<app_context>" in str(call["message"])
-    assert '"route":"/native"' in str(call["message"])
-    assert str(call["message"]).count("</app_context>") == 1
-    assert "\\u003c/app_context\\u003e" in str(call["message"])
-    assert "\\u003capplication_runtime\\u003e" in str(call["message"])
+    # 应用状态不再拼进用户消息：原话保持原样，状态走 app_runtime_note。
+    assert call["message"] == "当前页面是什么？"
+    note = str(call["app_runtime_note"])
+    assert "<app_context>" in note
+    assert '"route":"/native"' in note
+    assert note.count("</app_context>") == 1
+    assert "\\u003c/app_context\\u003e" in note
+    assert "\\u003capplication_runtime\\u003e" in note
 
 
 @pytest.mark.asyncio
@@ -960,7 +988,7 @@ async def test_busy_chat_rejects_model_override_without_mutating_session(
     sio.emit = fake_emit  # type: ignore[method-assign]
 
     try:
-        await sio.handlers["/"]["chat:send"](
+        response = await sio.handlers["/"]["chat:send"](
             "sid-1",
             {
                 "session_id": "session01",
@@ -973,13 +1001,9 @@ async def test_busy_chat_rejects_model_override_without_mutating_session(
         running.cancel()
 
     assert engine._session.model == "old-model"
-    assert (
-        "system:error",
-        {
-            "message": "Session already has an active chat",
-            "session_id": "session01",
-        },
-    ) in emitted
+    # 拒绝只走 ack：另发 system:error 会把正常运行的会话标成 failed。
+    assert response == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
+    assert not [data for event, data in emitted if event == "system:error"]
     assert not any(event == "session:updated" for event, _ in emitted)
     assert written_contexts == []
 
@@ -1493,11 +1517,29 @@ async def test_detached_followup_cancellation_does_not_block_cleanup(
 
 
 @pytest.mark.asyncio
-async def test_chat_append_without_active_chat_downgrades_to_chat_send(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_queue_does_not_start_a_turn_while_waiting_for_an_answer(monkeypatch) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine(mode="executing")
+    engine.session_manager.index.get = lambda _sid: SimpleNamespace(status=SessionStatus.WAITING_FOR_INPUT)
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
+    service = deps_module.get_session_message_queue()
+    await service.enqueue("session01", "回答以后再执行", dispatch=False)
+
+    assert await service.dispatch_next("session01") is None
+    assert engine.chat_calls == []
+    assert [item.content for item in service.snapshot("session01").items] == ["回答以后再执行"]
+
+
+@pytest.mark.asyncio
+async def test_chat_append_when_idle_starts_the_queued_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """空闲时入队：消息落库后由调度器立刻启动同一轮，不再有"降级成 chat:send"的隐式分支。"""
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    queue_service = deps_module.get_session_message_queue()
 
     engine = _FakeEngine(mode="executing")
     background_sessions: dict[str, object] = {}
@@ -1519,49 +1561,58 @@ async def test_chat_append_without_active_chat_downgrades_to_chat_send(
         data: dict[str, object],
         to: str | None = None,
         room: str | None = None,
+        callback: object = None,
     ) -> None:
-        del to, room
+        del to, room, callback
         emitted.append((event, data))
 
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.emit = fake_emit  # type: ignore[method-assign]
 
-    await sio.handlers["/"]["chat:append"](
-        "sid-1",
-        {"session_id": "session01", "message": "补充说明"},
-    )
+    async def call(data: dict[str, object]) -> dict[str, object]:
+        result = await sio.handlers["/"]["chat:append"]("sid-1", data)
+        assert isinstance(result, dict)
+        return result
 
-    task = background_sessions["session01"]
-    await task
+    ack = await call({"session_id": "session01", "message": "补充说明"})
+    assert ack["status"] == "ok"
+    assert [item["content"] for item in ack["items"]] == ["补充说明"]
 
-    assert len(engine.chat_calls) == 1
-    assert engine.chat_calls[0]["message"] == "补充说明"
+    # 队列调度是异步的：等它领取并把这一轮跑完。断言只看可观察结果——这一条是否
+    # 真的跑了一轮、队列是否已经空掉，而不是去抓运行中途的 bg 条目。
+    assert await wait_until(lambda: bool(engine.chat_calls))
+    assert [call["message"] for call in engine.chat_calls] == ["补充说明"]
+    assert await wait_until(lambda: not background_sessions)
+    # 已开始的条目退出队列视图，只出现在聊天记录里。
+    assert queue_service.snapshot("session01").items == []
     assert not any(event == "system:error" for event, _ in emitted)
+
+    # 同一条消息用同一请求标识重发不会产生第二条。
+    await call({"session_id": "session01", "message": "补充说明", "client_request_id": "req-1"})
+    await call({"session_id": "session01", "message": "补充说明", "client_request_id": "req-1"})
+    await wait_until(lambda: not background_sessions)
+    assert len(queue_service.snapshot("session01").items) <= 1
 
 
 @pytest.mark.asyncio
 async def test_chat_append_with_active_chat_queues_pending_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """运行中入队：消息留在队列里等本轮结束，当前任务不被打断。"""
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
+    queue_service = deps_module.get_session_message_queue()
 
     engine = _FakeEngine(mode="executing")
     running = asyncio.get_running_loop().create_future()
     background_sessions: dict[str, object] = {"session01": running}
     emitted: list[tuple[str, dict[str, object]]] = []
-    queued: list[tuple[str, str]] = []
 
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(
         socketio_handlers,
         "get_background_sessions",
         lambda: background_sessions,
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "append_pending_user_message",
-        lambda session_id, message: queued.append((session_id, message)),
     )
 
     async def fake_get_session(sid: str) -> dict[str, str]:
@@ -1573,22 +1624,434 @@ async def test_chat_append_with_active_chat_queues_pending_message(
         data: dict[str, object],
         to: str | None = None,
         room: str | None = None,
+        callback: object = None,
     ) -> None:
-        del to, room
+        del to, room, callback
         emitted.append((event, data))
 
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.emit = fake_emit  # type: ignore[method-assign]
 
-    await sio.handlers["/"]["chat:append"](
+    ack = await sio.handlers["/"]["chat:append"](
         "sid-1",
         {"session_id": "session01", "message": "补充说明"},
     )
     running.cancel()
 
-    assert queued == [("session01", "补充说明")]
+    assert isinstance(ack, dict)
+    assert ack["status"] == "ok"
+    assert [(item["content"], item["status"]) for item in ack["items"]] == [
+        ("补充说明", "pending")
+    ]
     assert engine.chat_calls == []
-    assert any(event == "chat:append:ack" for event, _ in emitted)
+    assert [
+        (item.content, item.status) for item in queue_service.snapshot("session01").items
+    ] == [("补充说明", "pending")]
+    # 广播给会话订阅者的权威快照里也带着这条等待消息。
+    assert any(
+        event == "chat:queue:updated" and data["items"] for event, data in emitted
+    )
+
+
+def _chat_send_harness(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    engine: _FakeEngine | None = None,
+    background_sessions: dict[str, object] | None = None,
+) -> tuple[
+    socketio.AsyncServer,
+    _FakeEngine,
+    dict[str, object],
+    list[tuple[str, dict[str, object]]],
+]:
+    """挂上 chat:send 需要的假 socket / 引擎，返回可断言的运行态。"""
+
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    resolved_engine = engine if engine is not None else _FakeEngine(mode="executing")
+    sessions = background_sessions if background_sessions is not None else {}
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: resolved_engine)
+    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: sessions)
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+        callback: object = None,
+    ) -> None:
+        del to, room, callback
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+    return sio, resolved_engine, sessions, emitted
+
+
+@pytest.mark.asyncio
+async def test_chat_send_while_running_queues_when_the_client_opts_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """运行中的纯文本由服务端改道进等待队列：客户端只声明意图，不自己挑命令。"""
+
+    running = asyncio.get_running_loop().create_future()
+    sio, engine, _sessions, emitted = _chat_send_harness(
+        monkeypatch, background_sessions={"session01": running}
+    )
+    queue_service = deps_module.get_session_message_queue()
+    # bg 里必须是会推进队列的那一类运行（chat:send 生命周期登记 active chat run）。
+    register_active_chat_run("session01", "run_test")
+
+    response = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": "补充说明",
+            "client_request_id": "req-1",
+            "queue_when_running": True,
+        },
+    )
+    running.cancel()
+
+    assert isinstance(response, dict)
+    assert response["status"] == "queued"
+    # 服务端一并告知判定时的权威运行状态，客户端据此对齐流式标记。
+    assert response["running"] is True
+    assert [(item["content"], item["status"]) for item in response["items"]] == [
+        ("补充说明", "pending")
+    ]
+    assert [item.content for item in queue_service.snapshot("session01").items] == [
+        "补充说明"
+    ]
+    assert engine.chat_calls == []
+    assert not [data for event, data in emitted if event == "system:error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_while_engine_owned_run_is_active_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """直接调用 engine.chat 的运行（不在 bg 里）结束时不经过队列收尾交接，不能入队。
+
+    这类运行期间提交一律明确拒绝：排进队列也没人再调度它，比拒绝更糟。
+    """
+
+    engine = _FakeEngine(mode="executing")
+    engine.has_running_chat = lambda _session_id: True
+    sio, engine, _sessions, emitted = _chat_send_harness(monkeypatch, engine=engine)
+    queue_service = deps_module.get_session_message_queue()
+
+    response = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "通知期间提交", "queue_when_running": True},
+    )
+
+    assert response == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
+    assert queue_service.snapshot("session01").items == []
+    assert engine.chat_calls == []
+    # 拒绝只走 ack：system:error 会被客户端当成整轮失败，把正常会话标成 failed。
+    assert not [data for event, data in emitted if event == "system:error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_while_non_chat_bg_task_runs_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """bg 里也可能躺着别的生命周期（看板任务、扩展聊天、恢复会话、GIS）。
+
+    它们结束时不经过队列收尾交接，排进去没人再调度——必须拒绝，而不是入队。
+    """
+
+    running = asyncio.get_running_loop().create_future()
+    sio, engine, _sessions, emitted = _chat_send_harness(
+        monkeypatch, background_sessions={"session01": running}
+    )
+    queue_service = deps_module.get_session_message_queue()
+
+    response = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "看板任务期间提交", "queue_when_running": True},
+    )
+    running.cancel()
+
+    assert response == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
+    assert queue_service.snapshot("session01").items == []
+    assert engine.chat_calls == []
+    assert not [data for event, data in emitted if event == "system:error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_while_paused_and_idle_queues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """队列暂停且没有运行时提交：消息进队列等用户继续执行，而不是直接报错。"""
+
+    sio, engine, _sessions, emitted = _chat_send_harness(monkeypatch)
+    queue_service = deps_module.get_session_message_queue()
+    await queue_service.pause("session01", reason="user_stop")
+
+    response = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "暂停期间这条", "queue_when_running": True},
+    )
+
+    assert isinstance(response, dict)
+    assert response["status"] == "queued"
+    assert response["running"] is False
+    assert [(item["content"], item["status"]) for item in response["items"]] == [
+        ("暂停期间这条", "pending")
+    ]
+    assert [item.content for item in queue_service.snapshot("session01").items] == [
+        "暂停期间这条"
+    ]
+    assert engine.chat_calls == []
+    assert not [data for event, data in emitted if event == "system:error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_while_paused_and_waiting_for_input_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """队列暂停 + 智能体在等回答：正文是作答，必须直接执行，排进暂停队列等于永远送不到。"""
+
+    engine = _FakeEngine(mode="executing")
+    engine.session_manager.index.get = lambda _sid: SimpleNamespace(
+        status=SessionStatus.WAITING_FOR_INPUT
+    )
+    sio, engine, sessions, emitted = _chat_send_harness(monkeypatch, engine=engine)
+    queue_service = deps_module.get_session_message_queue()
+    await queue_service.pause("session01", reason="user_stop")
+
+    response = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "第二个选项", "queue_when_running": True},
+    )
+
+    assert response == {"status": "accepted"}
+    assert await wait_until(lambda: bool(engine.chat_calls))
+    assert [call["message"] for call in engine.chat_calls] == ["第二个选项"]
+    assert queue_service.snapshot("session01").items == []
+    task = sessions.get("session01")
+    if task is not None:
+        await task
+    assert not [data for event, data in emitted if event == "system:error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_while_running_without_opt_in_keeps_rejecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旧客户端不声明 queue_when_running：运行中仍然拒绝，绝不悄悄改道。"""
+
+    running = asyncio.get_running_loop().create_future()
+    sio, engine, _sessions, emitted = _chat_send_harness(
+        monkeypatch, background_sessions={"session01": running}
+    )
+    queue_service = deps_module.get_session_message_queue()
+
+    response = await sio.handlers["/"]["chat:send"](
+        "sid-1", {"session_id": "session01", "message": "补充说明"}
+    )
+    running.cancel()
+
+    assert response == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
+    assert queue_service.snapshot("session01").items == []
+    assert engine.chat_calls == []
+    assert not [data for event, data in emitted if event == "system:error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_while_waiting_for_input_runs_instead_of_queueing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """智能体提问后发送就是作答：是否排队由服务端按运行状态判定，不能被塞进队列。"""
+
+    engine = _FakeEngine(mode="executing")
+    engine.session_manager.index.get = lambda _sid: SimpleNamespace(
+        status=SessionStatus.WAITING_FOR_INPUT
+    )
+    sio, engine, sessions, emitted = _chat_send_harness(monkeypatch, engine=engine)
+    queue_service = deps_module.get_session_message_queue()
+
+    response = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "选第二个", "queue_when_running": True},
+    )
+
+    assert response == {"status": "accepted"}
+    assert await wait_until(lambda: bool(engine.chat_calls))
+    assert [call["message"] for call in engine.chat_calls] == ["选第二个"]
+    assert queue_service.snapshot("session01").items == []
+    task = sessions.get("session01")
+    if task is not None:
+        await task
+    assert not [data for event, data in emitted if event == "system:error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_while_waiting_for_input_keeps_older_queue_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """报告的场景：等待回答 + 队列里还有旧条目时提交，正文仍要当成作答直接执行。
+
+    旧实现会因为"队列非空"把这条排进队列，既不作答也没人调度。
+    """
+
+    engine = _FakeEngine(mode="executing")
+    engine.session_manager.index.get = lambda _sid: SimpleNamespace(
+        status=SessionStatus.WAITING_FOR_INPUT
+    )
+    sio, engine, sessions, emitted = _chat_send_harness(monkeypatch, engine=engine)
+    queue_service = deps_module.get_session_message_queue()
+    await queue_service.enqueue("session01", "先排队的旧条目", dispatch=False)
+
+    response = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "选第二个", "queue_when_running": True},
+    )
+
+    assert response == {"status": "accepted"}
+    assert await wait_until(lambda: bool(engine.chat_calls))
+    assert [call["message"] for call in engine.chat_calls] == ["选第二个"]
+    # 旧条目留在队列里等调度，没有被这条作答挤掉、也没被误消费。
+    assert [(item.content, item.status) for item in queue_service.snapshot("session01").items] == [
+        ("先排队的旧条目", "pending")
+    ]
+    task = sessions.get("session01")
+    if task is not None:
+        await task
+    assert not [data for event, data in emitted if event == "system:error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_while_running_rejects_what_the_queue_cannot_carry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """队列条目只存正文：带附件形态或知识库引用的消息仍然明确报错，不静默丢字段。"""
+
+    running = asyncio.get_running_loop().create_future()
+    sio, engine, _sessions, emitted = _chat_send_harness(
+        monkeypatch, background_sessions={"session01": running}
+    )
+    queue_service = deps_module.get_session_message_queue()
+
+    with_kb = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": "看这个",
+            "kb_ids": [7],
+            "queue_when_running": True,
+        },
+    )
+    with_parts = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": [{"type": "text", "text": "看这个"}],
+            "queue_when_running": True,
+        },
+    )
+    running.cancel()
+
+    assert with_kb == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
+    assert with_parts == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
+    assert queue_service.snapshot("session01").items == []
+    assert engine.chat_calls == []
+    assert not [data for event, data in emitted if event == "system:error"]
+
+
+@pytest.mark.asyncio
+async def test_queued_messages_run_one_after_another_when_the_turn_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Q1/Q2：运行中排队的消息在当前任务正常结束后逐条各自跑一轮，不合并、不依赖浏览器。"""
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    queue_service = deps_module.get_session_message_queue()
+
+    release = asyncio.Event()
+
+    class BlockingEngine(_FakeEngine):
+        async def chat(
+            self, session_id: str, message: object, *, event_handler: Any = None, **kwargs: object
+        ) -> None:
+            await super().chat(session_id, message, event_handler=event_handler, **kwargs)
+            if message == "A":
+                await release.wait()
+            # 真实运行由 orchestrator 经 bridge 发出 chat:end；这里照同样的路径收尾，
+            # 否则队列拿不到终态，接续逻辑就不会被走到。
+            if event_handler is not None:
+                event_handler.on_event(
+                    Event(
+                        type="chat:end",
+                        session_id=session_id,
+                        payload={"status": "completed"},
+                    )
+                )
+
+        async def generate_early_session_title(self, *args: object, **kwargs: object):
+            return None
+
+        def stop(self, session_id: str) -> None:
+            del session_id
+
+    engine = BlockingEngine(mode="executing")
+    background_sessions: dict[str, object] = {}
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object] | None = None,
+        to: str | None = None,
+        room: str | None = None,
+        callback: object = None,
+    ) -> None:
+        del event, data, to, room, callback
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"]("sid-1", {"session_id": "session01", "message": "A"})
+    running_a = background_sessions["session01"]
+    await wait_until(lambda: bool(engine.chat_calls))
+    assert [call["message"] for call in engine.chat_calls] == ["A"]
+
+    # A 还在跑：B、C 进入队列，不打断 A。
+    await sio.handlers["/"]["chat:append"]("sid-1", {"session_id": "session01", "message": "B"})
+    ack = await sio.handlers["/"]["chat:append"](
+        "sid-1", {"session_id": "session01", "message": "C"}
+    )
+    assert isinstance(ack, dict)
+    assert [item["content"] for item in ack["items"]] == ["B", "C"]
+    assert [call["message"] for call in engine.chat_calls] == ["A"]
+
+    release.set()
+    await running_a
+
+    # B、C 由运行收尾后的调度接续启动，可能牵涉线程池里的会话准备，用有上限的
+    # 条件轮询等它们各自跑完一轮。
+    assert await wait_until(lambda: len(engine.chat_calls) >= 3)
+
+    assert [call["message"] for call in engine.chat_calls] == ["A", "B", "C"]
+    assert queue_service.snapshot("session01").items == []
+    assert await wait_until(lambda: not background_sessions)
+    # 正常跑完的历史条目不能在重启后重新出现在队列中。
+    assert await queue_service.recover_after_restart(service_url=None) == 0
 
 
 @pytest.mark.asyncio
@@ -1674,6 +2137,7 @@ async def test_headless_chat_end_result_matches_submit_result_history(
             self.history_store = _HistoryStore()
             self._sequence = 0
             self.session_manager = SimpleNamespace(
+                index=SimpleNamespace(get=lambda _sid: None),
                 next_sequence=self._next_sequence,
                 history_store=lambda session_id: self.history_store,
             )
@@ -1814,6 +2278,7 @@ async def test_chat_send_engine_error_emits_failed_assistant_turn(
             self.history_store = _HistoryStore()
             self._sequence = 0
             self.session_manager = SimpleNamespace(
+                index=SimpleNamespace(get=lambda _sid: None),
                 next_sequence=self._next_sequence,
                 history_store=lambda session_id: self.history_store,
             )
@@ -1909,7 +2374,10 @@ async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
             super().__init__(mode="executing")
             self.started: list[tuple[str, float]] = []
             self._sequence = 0
-            self.session_manager = SimpleNamespace(next_sequence=self._next_sequence)
+            self.session_manager = SimpleNamespace(
+                index=SimpleNamespace(get=lambda _sid: None),
+                next_sequence=self._next_sequence,
+            )
 
         def _next_sequence(self, session_id: str) -> int:
             assert session_id == "session01"
@@ -3144,6 +3612,7 @@ class _KbEngine(_FakeEngine):
                 "message": message,
                 "kb_ids": kwargs.get("kb_ids"),
                 "kb_infos": kwargs.get("kb_infos"),
+                "kb_note": kwargs.get("kb_note"),
                 "askuser_answer": kwargs.get("askuser_answer"),
             }
         )
@@ -3220,8 +3689,9 @@ async def test_chat_send_prefixes_knowledge_note_for_a_new_message(
     assert [call["kb_ids"] for call in calls] == [[3]]
     (chat_call,) = engine.kb_calls
     assert chat_call["kb_ids"] == [3]
-    assert str(chat_call["message"]).startswith("<knowledge_base_context>")
-    assert str(chat_call["message"]).endswith("毛利率")
+    # 用户消息保持原话，@KB 说明改由 knowledge-base-notes Context 承载。
+    assert chat_call["message"] == "毛利率"
+    assert str(chat_call["kb_note"]).startswith("<knowledge_base_context>")
 
 
 @pytest.mark.asyncio
@@ -3256,5 +3726,6 @@ async def test_chat_send_does_not_prefix_knowledge_note_when_resuming(
         "tool_call_id": "ask-1",
         "selections": {"0": [0]},
     }
-    assert "<knowledge_base_context>" not in str(chat_call["message"])
+    assert chat_call["message"] == "选 A"
+    assert chat_call.get("kb_note") is None
     assert chat_call["kb_infos"] == infos

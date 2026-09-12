@@ -359,16 +359,32 @@ class EngineRuntimeMixin:
         if force:
             ready_until.pop(key, None)
 
-
         tasks = getattr(self, "_sandbox_warmup_tasks", None)
         if tasks is None:
             tasks = self._sandbox_warmup_tasks = {}
+        force_tasks = getattr(self, "_sandbox_force_warmup_tasks", None)
+        if force_tasks is None:
+            force_tasks = self._sandbox_force_warmup_tasks = set()
         existing = tasks.get(key)
         if existing is not None:
+            existing_is_forced = existing in force_tasks
             logger.debug(
                 "sandbox warmup singleflight hit: user=%s source=%s", user_id, source
             )
             await existing
+            if force and not existing_is_forced:
+                # 普通 warmup 可能已经越过调用方要修复的探活步骤，不能把等待
+                # 它结束误当成强制恢复已完成。清掉已结束的占位，再补跑一次 force；
+                # 并发 force 调用仍会在递归入口合并到同一个新任务。
+                if tasks.get(key) is existing:
+                    tasks.pop(key, None)
+                await self.warmup_user_sandbox(
+                    user_id,
+                    sandbox_type=sandbox_type,
+                    source=source,
+                    port_bindings=port_bindings,
+                    force=True,
+                )
             return
 
         async def _run() -> None:
@@ -414,9 +430,12 @@ class EngineRuntimeMixin:
 
         task = asyncio.create_task(_run())
         tasks[key] = task
+        if force:
+            force_tasks.add(task)
         try:
             await task
         finally:
+            force_tasks.discard(task)
             if tasks.get(key) is task:
                 tasks.pop(key, None)
 
@@ -489,6 +508,7 @@ class EngineRuntimeMixin:
                     runtime,
                     on_bg_complete=self._on_background_task_completed,
                     env_resolver=self._resolve_tool_env,
+                    result_enricher=self._mcp_app_resources.enrich_bash_result,
                 )
             )
         if isinstance(runtime, FileSystem):
@@ -755,8 +775,11 @@ class EngineRuntimeMixin:
             ),
             # 会话级 hook 同样约束子智能体(fork:Agent 与工作流步骤都走这里)
             hook_runner_resolver=self._resources.hook_runner_for,
-            project_instruction_resolver=self._project_instruction_for_session,
+            group_instruction_resolver=self._group_instruction_for_session,
             knowledge_bases_resolver=self.render_session_knowledge_bases,
+            plugin_mcp_capabilities_resolver=self.render_session_plugin_mcp_capabilities,
+            plugin_skill_names_resolver=self._resources.plugin_skill_names,
+            pending_plugin_config_resolver=self._resources.pending_plugin_config,
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:
@@ -847,6 +870,7 @@ class EngineRuntimeMixin:
                         session_id,
                         self._background_wake_prompt(pending),
                         event_handler=self._event_handler_for_session(session_id),
+                        start_reason="background",
                     )
                 except BaseException:
                     # The prompt never made it into the history, so un-claim and

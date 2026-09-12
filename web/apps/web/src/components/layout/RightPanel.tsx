@@ -26,9 +26,17 @@ import {
   browserHealthShowsTab,
   statusOf,
 } from "@/components/browser/browser-probe"
-import { extractLatestPlanMessages } from "@/agent/components/plan"
+import { extractLatestPlanMessages, PlanVisualization } from "@/agent/components/plan"
+import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
 import { revealWorkspaceArtifact } from "@/agent/lib/artifact-reveal"
+import { AppMirrorViewer } from "../app-mirror/AppMirrorViewer"
+import { BrowserMirror } from "../browser/BrowserMirror"
+import { PreviewPanel } from "../preview/PreviewPanel"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
+import { AppDevBoardPanel } from "./AppDevBoardPanel"
+import { AppDevPreviewPanel } from "./AppDevPreviewPanel"
+import { FilePreviewTab } from "./FilePreviewTab"
+import { SkillTestPanel } from "./SkillTestPanel"
 import {
   FileText,
   Globe,
@@ -41,9 +49,9 @@ import {
   Users,
 } from "lucide-react"
 import type { ComponentType, ReactNode } from "react"
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { PollingBackoff } from "@blade-hq/agent-client"
+import { BladeApiError, PollingBackoff } from "@blade-hq/agent-client"
 import {
   appDevBoardProjectQueryKey,
   fetchAppDevBoardProject,
@@ -65,12 +73,42 @@ const EMPTY_MESSAGES: never[] = []
  * 三个分支的注释。 */
 const APP_MIRROR_RUNNING_POLL_MS = 3000
 const APP_MIRROR_RUNNING_POLL_GRACE_TICKS = 5
+function isAppMirrorRecoveryError(error: unknown): boolean {
+  return (
+    error instanceof BladeApiError &&
+    error.response.headers.get("X-Blade-Appmirrord-Recovery") === "in-progress"
+  )
+}
+
+export function appMirrorRunningGraceBaseline(
+  state: { dataUpdateCount: number; error?: unknown; errorUpdateCount?: number },
+  currentBaseline: number,
+): number {
+  // 恢复期间的失败不属于“恢复完成后等目标出现”的普通宽限窗口。每次收到
+  // 恢复标记都把累计计数推进到当前值，使随后第一个 running:false 从零开始
+  // 计算宽限，而不是被之前的恢复 503 立即耗尽。
+  return isAppMirrorRecoveryError(state.error)
+    ? state.dataUpdateCount + (state.errorUpdateCount ?? 0)
+    : currentBaseline
+}
+
 export function appMirrorRunningPollInterval(
-  state: { data?: boolean; dataUpdateCount: number; errorUpdateCount?: number },
+  state: {
+    data?: boolean
+    dataUpdateCount: number
+    error?: unknown
+    errorUpdateCount?: number
+  },
   isStreaming: boolean,
   graceBaseline: number,
 ): number | false {
   if (state.data === true) return false // 已经确认在跑，不需要再查
+  // Server 正在修复 appmirrord 身份时，恢复耗时可能超过普通的五次宽限。
+  // 这个显式响应头只表示可恢复的临时状态；继续轮询仍会经过下方
+  // PollingBackoff，避免恢复期间形成高频请求。普通 503 仍按宽限次数停手。
+  if (isAppMirrorRecoveryError(state.error)) {
+    return APP_MIRROR_RUNNING_POLL_MS
+  }
   // agent 还在流式输出时紧跟着查（它随时可能触发 launch）；流式一结束再宽限
   // 几次（覆盖"消息刚说完，appmirrord 状态还没来得及同步"的短窗口），之后
   // 停手——不用为一个已经说完话、且从没显示过要用这个能力的静态会话无限占用
@@ -116,32 +154,6 @@ async function fetchAgentBoardProjectFileContent(projectId: number, filePath: st
   )
   return data.content
 }
-
-function lazyNamed<TName extends string>(
-  // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
-  loader: () => Promise<Record<TName, ComponentType<any>>>,
-  name: TName,
-) {
-  return lazy(async () => ({ default: (await loader())[name] }))
-}
-
-const PlanVisualization = lazyNamed(() => import("@/agent/components/plan"), "PlanVisualization")
-const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
-const BrowserMirror = lazyNamed(() => import("../browser/BrowserMirror"), "BrowserMirror")
-const AppMirrorViewer = lazyNamed(
-  () => import("../app-mirror/AppMirrorViewer"),
-  "AppMirrorViewer",
-)
-const FilePreviewTab = lazyNamed(() => import("./FilePreviewTab"), "FilePreviewTab")
-const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
-const AppDevPreviewPanel = lazyNamed(
-  () => import("./AppDevPreviewPanel"),
-  "AppDevPreviewPanel",
-)
-const AppDevBoardPanel = lazyNamed(
-  () => import("./AppDevBoardPanel"),
-  "AppDevBoardPanel",
-)
 
 function TabBar({
   tabs,
@@ -473,7 +485,18 @@ export function RightPanel({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 每个会话有独立的退避状态。
   const appMirrorBackoff = useMemo(() => new PollingBackoff(APP_MIRROR_RUNNING_POLL_MS), [activeSessionId])
   const appMirrorRunningRefetchInterval = useCallback(
-    (query: { state: { data?: boolean; dataUpdateCount: number; errorUpdateCount?: number } }): number | false => {
+    (query: {
+      state: {
+        data?: boolean
+        dataUpdateCount: number
+        error?: unknown
+        errorUpdateCount?: number
+      }
+    }): number | false => {
+      appMirrorRunningGraceBaselineRef.current = appMirrorRunningGraceBaseline(
+        query.state,
+        appMirrorRunningGraceBaselineRef.current,
+      )
       const interval = appMirrorRunningPollInterval(
         query.state,
         isStreaming,
@@ -1025,25 +1048,17 @@ export function RightPanel({
           {activePlainTab === "plan" ? (
             <PlanPanel sessionId={activeSessionId} />
           ) : activePlainTab === "board" ? (
-            <Suspense fallback={<PanelLoading label="加载看板中..." />}>
-              <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
-            </Suspense>
+            <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
           ) : activePlainTab === "browser" ? (
-            <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
-              <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-            </Suspense>
+            <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
           ) : activePlainTab === "app-mirror" ? (
-            <Suspense fallback={<PanelLoading label="加载电脑镜像面板中..." />}>
-              <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
-            </Suspense>
+            <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
           ) : (
-            <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
-              <FilePreviewTab
-                sessionId={activeSessionId}
-                compactLayout={compactLayout}
-                modeControlledByTabBar
-              />
-            </Suspense>
+            <FilePreviewTab
+              sessionId={activeSessionId}
+              compactLayout={compactLayout}
+              modeControlledByTabBar
+            />
           )}
         </div>
       </div>
@@ -1071,40 +1086,26 @@ export function RightPanel({
       )}
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
-          <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
-            <PreviewPanel
-              artifacts={artifacts}
-              activeIndex={activeIndex}
-              compactLayout={compactLayout}
-            />
-          </Suspense>
+          <PreviewPanel
+            artifacts={artifacts}
+            activeIndex={activeIndex}
+            compactLayout={compactLayout}
+          />
         ) : effectiveTab === "vibe-preview" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载应用中..." />}>
-            <AppDevPreviewPanel
-              sessionId={activeSessionId}
-              projectContext={projectMessageContext}
-            />
-          </Suspense>
+          <AppDevPreviewPanel
+            sessionId={activeSessionId}
+            projectContext={projectMessageContext}
+          />
         ) : effectiveTab === "skill-test" ? (
-          <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
-            <SkillTestPanel />
-          </Suspense>
+          <SkillTestPanel />
         ) : effectiveTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载看板中..." />}>
-            <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
-          </Suspense>
+          <AppDevBoardPanel sessionId={activeSessionId} taskId={boardTaskId} />
         ) : effectiveTab === "files" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
-            <FilePreviewTab sessionId={activeSessionId} compactLayout={compactLayout} />
-          </Suspense>
+          <FilePreviewTab sessionId={activeSessionId} compactLayout={compactLayout} />
         ) : effectiveTab === "browser" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
-            <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
-          </Suspense>
+          <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
         ) : effectiveTab === "app-mirror" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载电脑镜像面板中..." />}>
-            <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
-          </Suspense>
+          <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>
             {extraTabs.find((t) => t.id === effectiveTab)!.render()}
@@ -1138,7 +1139,7 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
     [allSkills],
   )
   const onAnswer = useCallback(
-    (message: string, toolCallId: string, answerData: Record<string, unknown>) => {
+    (message: string, toolCallId: string, answerData: AskUserAnswerData) => {
       getSocket().send(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
     },
     [mode, sessionId],
@@ -1164,15 +1165,13 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
           {mode === "planning" ? "嵌入式规划视图" : "最新计划"}
         </div>
       </div>
-      <Suspense fallback={<PanelLoading label="加载规划视图中..." />}>
-        <PlanVisualization
-          messages={planMessages}
-          allSkillNames={allSkillNames}
-          onAnswer={onAnswer}
-          sessionStatus={sessionStatus}
-          isStreaming={isStreaming}
-        />
-      </Suspense>
+      <PlanVisualization
+        messages={planMessages}
+        allSkillNames={allSkillNames}
+        onAnswer={onAnswer}
+        sessionStatus={sessionStatus}
+        isStreaming={isStreaming}
+      />
     </div>
   )
 }

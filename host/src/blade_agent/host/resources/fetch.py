@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import errno
+import json
 import os
 import posixpath
 import stat as stat_mod
@@ -17,13 +18,55 @@ class PackageError(ValueError):
     pass
 
 
+class _Missing:
+    """Sentinel for ``read_package_json``: the package does not ship that file."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return "MISSING"
+
+
+MISSING = _Missing()
+
+
+def read_package_json(package: Path, relative: str, *, cap: int) -> object:
+    """Read one JSON file shipped inside a plugin/workflow package.
+
+    The package tree is writable by the sandbox, so the path must not leave the
+    package, must not be reached through a symlink, and must stay within ``cap``
+    bytes. Returns ``MISSING`` when the file is absent; raises ``PackageError``
+    with a located Chinese message for every other failure.
+    """
+    path = package / relative
+    if not path.exists() and not path.is_symlink():
+        return MISSING
+    try:
+        resolved = path.resolve(strict=True)
+        resolved.relative_to(package.resolve(strict=True))
+        if not resolved.is_file():
+            raise ValueError("配置路径不是普通文件")
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise PackageError("配置文件路径超出插件或不可访问") from exc
+    try:
+        payload = read_manifest_bytes(resolved, cap)
+    except OSError as exc:
+        raise PackageError("配置文件不可读") from exc
+    if payload is None:
+        raise PackageError("配置文件不可读或超过大小上限")
+    try:
+        return json.loads(payload)
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise PackageError("配置文件不是合法 JSON") from exc
+
+
 def read_manifest_bytes(path: Path, cap: int) -> bytes | None:
     """安全读沙盒可写树里的 manifest:O_NOFOLLOW(拒符号链接)+ 必须是普通文件
     + 读满 cap+1 判超限。沙盒代码若把 hook.json 换成 /dev/zero 的软链,普通
     open 会从 host 命名空间跟进去无 EOF 读爆内存——这里从源头堵死。
     None = 不存在/非普通文件/超限/是链接,调用方按缺失处理。"""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError as exc:
         if exc.errno in {errno.ENOENT, errno.ELOOP}:
             return None

@@ -99,14 +99,20 @@ http {
         }
 
         # These prefixes are always dynamic, even if a future frontend build
-        # accidentally creates a file with the same path.
+        # accidentally creates a file with the same path. ^~ states that
+        # outright: it keeps the prefix location authoritative however the build
+        # changes, and keeps any later regex location from claiming the path.
         include /etc/nginx/blade-agent-go-routes.conf;
         # Go's auth bridge is private to the container network.
         location ^~ /api/internal/ { return 404; }
-        location /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location ^~ /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /socket.io/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
-        location ^~ /proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        # The sandbox port proxy is served by Go. `^~` is load-bearing here: the
+        # SPA regex location below would otherwise win over this prefix. The Go
+        # route table owns these paths but generates no location for them, so
+        # this line is the whole switch.
+        location ^~ /proxy/ { proxy_pass http://blade_agent_go; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /app-proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /ws/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /static/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
@@ -122,15 +128,27 @@ http {
             return 404;
         }
 
-        # Serve any other real frontend file with a short revalidation window.
-        # Unknown paths go to FastAPI, which owns the SPA/API fallback semantics.
+        # Serve any real frontend file straight from disk with a short
+        # revalidation window. A path with no file behind it is a client route
+        # such as /chat/{id}, and the SPA location below answers it with the app
+        # shell.
+        #
+        # The try_files file check is what keeps the two apart, so the fallback
+        # must not be a regex location: nginx prefers a regex location over a
+        # plain prefix location for every path it matches, which turns /images/*,
+        # /fonts/* and every other real asset into index.html while still
+        # answering 200. A named location is reached only when the check misses,
+        # which is exactly the boundary intended here.
         location / {
-            try_files $uri @blade_agent_backend;
+            try_files $uri @blade_agent_spa;
             add_header Cache-Control "public, max-age=3600" always;
         }
 
-        location @blade_agent_backend {
-            proxy_pass http://blade_agent_uvicorn;
+        # Only file-less paths arrive here. The Go route keeps its own list of
+        # the dynamic prefixes it must never answer (see ba/internal/server),
+        # because a direct `ba serve` reaches it without nginx in front.
+        location @blade_agent_spa {
+            proxy_pass ${BLADE_AGENT_SPA_UPSTREAM};
             include /etc/nginx/blade-agent-proxy.conf;
         }
     }

@@ -10,7 +10,11 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+from blade_agent.server.routes import agent_board as board_routes
 from blade_agent.server.routes import agent_board_git as git_routes
+from blade_agent.server.routes import (
+    _agent_board_runtime_binding as binding_routes,
+)
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
@@ -584,6 +588,114 @@ async def test_status_carries_line_counts(repo: Path) -> None:
     # 未跟踪文件不在 git diff 里，留 None 而不是 +0 -0
     assert by_path["new.txt"]["additions"] is None
     assert by_path["b.bin"]["binary"] is True
+
+
+@pytest.mark.asyncio
+async def test_status_truncates_long_change_list_but_reports_total(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """变更太多时只返回上限内的部分，总数照实给。
+
+    没有上限的话，未跟踪的 node_modules 一来就是几十万条，序列化那一段跑在事件
+    循环上，会把整个后端一起拖住。
+    """
+    monkeypatch.setattr(git_routes, "STATUS_CHANGES_LIMIT", 3)
+    _commit(repo, "tracked.txt", "line1\n", "第一版")
+    (repo / "tracked.txt").write_text("line1\nline2\n", encoding="utf-8")
+    for index in range(10):
+        (repo / f"untracked{index}.txt").write_text("x\n", encoding="utf-8")
+
+    status = await git_routes.get_project_git_status(1, user_id="u1")
+
+    assert status["total_count"] == 11
+    assert status["truncated"] is True
+    assert len(status["changes"]) == 3
+    # git 先输出已跟踪的变更，所以截断丢的只会是未跟踪文件；行数统计仍然照跑
+    assert status["changes"][0]["path"] == "tracked.txt"
+    assert status["changes"][0]["additions"] == 1
+
+
+@pytest.mark.asyncio
+async def test_status_reports_not_truncated_when_under_limit(repo: Path) -> None:
+    (repo / "only.txt").write_text("hello\n", encoding="utf-8")
+
+    status = await git_routes.get_project_git_status(1, user_id="u1")
+
+    assert status["total_count"] == 1
+    assert status["truncated"] is False
+
+
+@pytest.mark.asyncio
+async def test_status_of_non_git_project_keeps_the_same_shape(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """没被 Git 管理时也要给出同样的字段，前端才不用分两套读法。"""
+    monkeypatch.setattr(git_routes, "_is_git_worktree", _false_worktree)
+
+    status = await git_routes.get_project_git_status(1, user_id="u1")
+
+    assert status == {
+        "is_git": False,
+        "has_project_repo": False,
+        "project_repo": "",
+        "branch": "",
+        "remote_url": "",
+        "changes": [],
+        "total_count": 0,
+        "truncated": False,
+    }
+
+
+async def _false_worktree(_project_root: Path) -> bool:
+    return False
+
+
+@pytest.mark.asyncio
+async def test_status_reads_the_project_row_only_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一次 status 只查一次成员校验的 JOIN。
+
+    这个接口被前端持续轮询，之前 `get_for_member`（projects ⋈ members）在一次
+    请求里被重复执行三次，全是同一行，白白压 sqlite。
+    """
+    project_root = tmp_path / "root" / "project"
+    project_root.mkdir(parents=True)
+    _git(project_root, "init", "-b", "main")
+
+    project = SimpleNamespace(workspace_path="/root/project", id=1, user_id="u1")
+    member_calls: list[tuple[int, str]] = []
+
+    class CountingStore:
+        def get_for_member(self, project_id: int, user_id: str):  # noqa: ANN201
+            member_calls.append((project_id, user_id))
+            return project
+
+        def get_runtime(self, project_id: int):  # noqa: ANN201
+            del project_id
+            return SimpleNamespace(runtime_type="sandbox", daemon_id=None)
+
+    store = CountingStore()
+    engine = SimpleNamespace(
+        _ensure_user_home=lambda _uid: tmp_path / "root",
+        ensure_user_home_async=_async_user_home(tmp_path / "root"),
+    )
+    monkeypatch.setattr(board_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(binding_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(board_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(binding_routes, "get_engine", lambda: engine)
+
+    status = await git_routes.get_project_git_status(1, user_id="u1")
+
+    assert status["is_git"] is True
+    assert member_calls == [(1, "u1")]
+
+
+def _async_user_home(home: Path):  # noqa: ANN202
+    async def _resolve(_user_id: str) -> Path:
+        return home
+
+    return _resolve
 
 
 @pytest.mark.asyncio

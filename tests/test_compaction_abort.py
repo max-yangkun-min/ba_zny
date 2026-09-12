@@ -11,7 +11,13 @@ import pytest
 
 from blade_agent.core.events import Event
 from blade_agent.core.runtime.types import AgentLoopResult
-from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuildResult
+from blade_agent.host.orchestrator import (
+    ChatOrchestrator,
+    ChatRequest,
+    PromptBuildResult,
+    PromptBuilder,
+)
+from blade_agent.host.prompting.types import AssembledPrompt, AssemblyTrace
 from blade_agent.host.sessions import (
     ContextBuilder,
     JsonlHistoryStore,
@@ -257,9 +263,27 @@ class _ToolRegistry:
 
 
 class _PromptBuilder:
+    """Real snapshot, stubbed system prompt.
+
+    ``build_prompt`` no longer carries dynamic Context, but the orchestrator
+    still needs a genuine ``AssembleContext`` to open the run step.
+    """
+
+    def __init__(self) -> None:
+        self._delegate = PromptBuilder()
+        self._system = AssembledPrompt(
+            system_prompt="system-prompt",
+            contexts=(),
+            trace=AssemblyTrace(system_sections=(), contexts=()),
+        )
+
     def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
-        del kwargs
-        return PromptBuildResult(system_prompt="system-prompt", user_message_injections=())
+        snapshot = self._delegate.build_prompt(**kwargs)
+        return PromptBuildResult(
+            system_prompt=self._system.system_prompt,
+            assembly=self._system,
+            assemble_context=snapshot.assemble_context,
+        )
 
 
 class _StubLLM:

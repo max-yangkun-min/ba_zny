@@ -3,6 +3,10 @@
 
 # ---- HTTP 客户端 ----
 httpx
+# MCP SDK 1.x 兼容层（/opt/blade/pysdk/mcp1）的依赖：1.x 的 sse /
+# streamable_http 传输 import 它（1.x 的 mcp 顶层包本身不 import）。
+# langchain-community 通常也会带上它，这里显式声明，避免通道依赖别人的传递依赖。
+httpx-sse
 requests
 aiohttp
 urllib3

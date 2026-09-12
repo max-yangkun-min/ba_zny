@@ -1213,7 +1213,23 @@ func entryMap(entry sessions.Entry) (map[string]any, error) {
 		}
 		return nil, err
 	}
+	stripInternalContextData(value)
 	return value, nil
+}
+
+// stripInternalContextData removes the complete source state kept for diff
+// baselines and run recovery. It is durable history state, never client data.
+func stripInternalContextData(value map[string]any) {
+	if value["kind"] != "context" {
+		return
+	}
+	data, ok := value["data"].(map[string]any)
+	if !ok {
+		return
+	}
+	delete(data, "full_content")
+	delete(data, "update_format")
+	delete(data, "baseline_revision")
 }
 
 func snapshotFromEntries(entries []sessions.Entry) HistorySnapshot {
@@ -1423,7 +1439,7 @@ func (BasicHistoryProjector) ProjectHistory(_ context.Context, entries, annotati
 		if kind == "session_header" || kind == "rewind_marker" {
 			continue
 		}
-		if kind == "turn_timing" || kind == "post_chat_followup" {
+		if kind == "turn_timing" || kind == "post_chat_followup" || kind == "run_timing" {
 			continue
 		}
 		id, _ := entry["id"].(string)
@@ -1641,7 +1657,7 @@ func listHistory(snapshot HistorySnapshot) (map[string]any, error) {
 }
 
 func isHistoryAnnotation(kind string) bool {
-	return kind == "post_chat_followup" || kind == "turn_timing"
+	return kind == "post_chat_followup" || kind == "turn_timing" || kind == "run_timing"
 }
 
 func deprecatedIDs(entries []sessions.Entry) map[string]bool {

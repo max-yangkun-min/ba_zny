@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { CardCodeBlock } from "@/agent";
 import { cjk } from "@streamdown/cjk";
 import { math } from "@streamdown/math";
-import { mermaid } from "@streamdown/mermaid";
+import { lazyMermaidPlugin } from "@/agent/lib/lazy-mermaid";
 import { BrainIcon, ChevronDownIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import {
@@ -204,7 +204,7 @@ export type ReasoningContentProps = ComponentProps<
   children: string;
 };
 
-const streamdownPlugins = { cjk, math, mermaid };
+const streamdownPlugins = { cjk, math, mermaid: lazyMermaidPlugin };
 const streamdownComponents = { code: CardCodeBlock };
 
 export const ReasoningContent = memo(

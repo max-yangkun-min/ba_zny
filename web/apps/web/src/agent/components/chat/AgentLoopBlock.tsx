@@ -1,5 +1,6 @@
 import { Ban, Bot, Check, ChevronRight, FileText, Loader2, MessageSquareMore, X } from "lucide-react"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { collectInlineToolUiCards } from "@blade-hq/agent-client"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
@@ -150,17 +151,7 @@ export function AgentLoopBlock({
     [visibleLoopToolCalls],
   )
   const inlineToolUiBlocks = useMemo(
-    () =>
-      childMessages.flatMap((message) =>
-        (message.blocks ?? []).flatMap((block, index) =>
-          block.type === "tool_ui" &&
-          block.tool_call_id &&
-          isUiMeta(block.content) &&
-          block.content.target === "inline"
-            ? [{ key: `${message.entry_id ?? message.timestamp ?? "message"}-${block.tool_call_id}-${index}`, ui: block.content }]
-            : [],
-        ),
-      ),
+    () => collectInlineToolUiCards(childMessages),
     [childMessages],
   )
   useEffect(() => {
@@ -343,7 +334,7 @@ export function AgentLoopBlock({
               {inlineToolUiBlocks.length > 0 ? (
                 <div className="flex flex-col gap-2 px-4 pb-3">
                   {inlineToolUiBlocks.map((block) => (
-                    <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
+                    <ResourceIframe key={block.key} ui={block.card} sessionId={sessionId} />
                   ))}
                 </div>
               ) : null}

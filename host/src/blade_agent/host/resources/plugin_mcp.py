@@ -13,14 +13,13 @@ from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
 
-from .fetch import read_manifest_bytes
+from .fetch import MISSING, read_package_json
 from .limits import LIMITS
 
 AUTH_NAMESPACE = "cn.com.bladeai.agent"
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _PLACEHOLDER = re.compile(r"\$\{(PLUGIN_ROOT|PLUGIN_DATA)\}")
-_MISSING = object()
 
 
 @dataclass(frozen=True)
@@ -35,29 +34,6 @@ class PluginMCPConfig:
     servers: dict[str, PluginMCPServer] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
     error: str | None = None
-
-
-def _read_json(package: Path, relative: str) -> Any:
-    path = package / relative
-    if not path.exists() and not path.is_symlink():
-        return _MISSING
-    try:
-        resolved = path.resolve(strict=True)
-        resolved.relative_to(package.resolve(strict=True))
-        if not resolved.is_file():
-            raise ValueError("配置路径不是普通文件")
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise ValueError("配置文件路径超出插件或不可访问") from exc
-    try:
-        payload = read_manifest_bytes(resolved, LIMITS.mcp_manifest_bytes)
-    except OSError as exc:
-        raise ValueError("配置文件不可读") from exc
-    if payload is None:
-        raise ValueError("配置文件不可读或超过大小上限")
-    try:
-        return json.loads(payload)
-    except (ValueError, UnicodeError, RecursionError) as exc:
-        raise ValueError("配置文件不是合法 JSON") from exc
 
 
 def _headers(headers: dict[str, str]) -> None:
@@ -151,16 +127,18 @@ def load_plugin_mcp(package: Path) -> PluginMCPConfig:
     """Apply component/server failure boundaries and return non-secret descriptors."""
     result = PluginMCPConfig()
     try:
-        data = _read_json(package, "mcp.json")
-        if data is _MISSING:
+        data = read_package_json(package, "mcp.json", cap=LIMITS.mcp_manifest_bytes)
+        if data is MISSING:
             return result
         schema = json.loads(resources.files(__package__).joinpath("mcp.schema.json").read_text("utf-8"))
         if not isinstance(data, dict) or set(data) - {"$schema", "mcpServers"} or data.get("$schema") != schema["$id"] or not isinstance(data.get("mcpServers"), dict):
             raise ValueError("MCP 配置版本或顶层结构无效")
-        extension = _read_json(package, f"{AUTH_NAMESPACE}/mcp-auth.json")
-        if extension is not _MISSING and (not isinstance(extension, dict) or set(extension) != {"mcpServers"} or not isinstance(extension["mcpServers"], dict)):
+        extension = read_package_json(
+            package, f"{AUTH_NAMESPACE}/mcp-auth.json", cap=LIMITS.mcp_manifest_bytes
+        )
+        if extension is not MISSING and (not isinstance(extension, dict) or set(extension) != {"mcpServers"} or not isinstance(extension["mcpServers"], dict)):
             raise ValueError("MCP 认证扩展顶层结构无效")
-        auth_servers = extension["mcpServers"] if extension is not _MISSING else {}
+        auth_servers = extension["mcpServers"] if extension is not MISSING else {}
     except ValueError as exc:
         result.error = str(exc)
         return result

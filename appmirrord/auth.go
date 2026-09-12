@@ -18,17 +18,17 @@
 // 见 AGENTS.md），loopback 网络命名空间是共享的，任意 session 都能在请求里
 // 把 session_id 填成别的 session，冒充它操作目标（Codex review 指出）。
 //
-// per-session token 是宿主侧生成的真随机值，只通过 docker exec 的单次
-// environment 参数交付给对应 session 自己的 computer CLI 执行环境——不落盘、
+// per-session token 是宿主侧生成并持久保存的真随机值，只通过 docker exec 的
+// 单次 environment 参数交付给对应 session 自己的 computer CLI 执行环境——
 // 不写进容器文件系统（沙盒容器内所有进程含项目代码都是 root，任何写进容器
 // 文件里的秘密都能被同容器内别的 session 直接读到，见 server/deps.py 头
 // 注释）。appmirrord 自己不持久化 per-session 状态，靠宿主侧调用下面这个
 // 注册接口显式告知；这个接口本身不走 loopback 白名单，无条件要求全局
 // token，不能被同容器内别的 loopback 调用方冒充宿主抢注。
 //
-// 全局 token 现在也不落盘：宿主侧启动 appmirrord 之前就生成好，通过启动
-// 命令的 environment 参数传入（见 _docker_appmirrord.py），appmirrord 只
-// 读取、不再自己生成或读写文件。残留风险：这个全局 token 是 appmirrord
+// 全局 token 由宿主侧持久保存：启动 appmirrord 之前生成好，通过启动命令的
+// environment 参数传入（见 _docker_appmirrord.py）；它不落到沙盒文件系统，
+// appmirrord 只读取、不再自己生成或读写文件。残留风险：这个全局 token 是 appmirrord
 // 自己的进程环境变量，理论上能被同容器内其它 root 进程通过 /proc/<pid>/
 // environ 读到——这是"同容器所有代码共享一个 root 身份"这个模型本身的
 // 局限，读到它也无法反推出任何具体 session 的 per-session token（不再是
@@ -38,6 +38,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"log"
@@ -47,6 +48,11 @@ import (
 )
 
 var globalToken = loadGlobalToken()
+
+func globalTokenFingerprint() string {
+	sum := sha256.Sum256([]byte(globalToken))
+	return hex.EncodeToString(sum[:])
+}
 
 // loadGlobalToken 优先用宿主侧启动 appmirrord 时传入的 APPMIRRORD_TOKEN——
 // 生产环境下宿主侧总会传（见 _docker_appmirrord.py 头注释），这里不落盘、

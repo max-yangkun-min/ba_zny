@@ -5,7 +5,7 @@
 // 会话级路由 /api/sessions/{sid}/app-mirror/stream，鉴权走 getAuthedUrl（同
 // BrowserMirror 的既有约定）。空状态/连接失败展示复用 BrowserMirror 的视觉语言
 // （见 design-wp2-wp3.md 第 5.3 节），不重新发明一套。
-import { getAuthedUrl } from "@/agent"
+import { apiFetchResponse, getAuthedUrl } from "@/agent"
 import { registerAppMirrorPopup } from "@/components/app-mirror/popup-registry"
 import RFB from "@novnc/novnc"
 import { ExternalLink, Loader2 } from "lucide-react"
@@ -14,6 +14,9 @@ import { useCallback, useEffect, useRef, useState } from "react"
 type ConnState = "connecting" | "connected" | "error"
 
 const MAX_RECONNECT_ATTEMPTS = 8
+// 后端最多等待 15 秒才明确返回“恢复仍在进行”；前端必须给它留出这个窗口，
+// 同时仍用有限超时兜住网络黑洞。
+const HEALTH_CHECK_TIMEOUT_MS = 20_000
 
 export function AppMirrorViewer({
   sessionId,
@@ -52,7 +55,9 @@ export function AppMirrorViewer({
   useEffect(() => {
     let cancelled = false
     let reconnectAttempts = 0
+    let recoveryReconnectAttempts = 0
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let healthController: AbortController | null = null
     // noVNC 内部：安全协商失败时先派发 securityfailure，紧接着在同一次调用里
     // 触发 _fail()，_fail() 又会派发一次 unclean 的 disconnect（Codex review
     // 指出、已用真实 @novnc/novnc 源码验证——见 rfb.js _handleSecurityReason
@@ -91,6 +96,7 @@ export function AppMirrorViewer({
       rfb.addEventListener("connect", () => {
         if (cancelled) return
         reconnectAttempts = 0
+        recoveryReconnectAttempts = 0
         setState("connected")
         // noVNC 首次 autoscale 发生在连接建立那一刻的容器尺寸上——如果此时面板
         // 展开动画/父级 flex 布局还没收敛到最终尺寸，缩放比例会定死在偏小的值，
@@ -114,7 +120,7 @@ export function AppMirrorViewer({
           return
         }
         if (!e.detail.clean) {
-          scheduleReconnect()
+          void scheduleReconnectAfterHealthCheck()
         } else {
           // clean 断开跟"重试耗尽"是同一种终态：继续自动重试没有意义，但用户
           // 手动重连仍然有效（agent 重新 launch 之后）——不能只留一段死文字。
@@ -135,14 +141,48 @@ export function AppMirrorViewer({
       setExhausted(true)
     }
 
-    function scheduleReconnect() {
+    async function scheduleReconnectAfterHealthCheck() {
+      let recovering = false
+      const controller = new AbortController()
+      healthController?.abort()
+      healthController = controller
+      const timeout = setTimeout(() => controller.abort(), HEALTH_CHECK_TIMEOUT_MS)
+      try {
+        const response = await apiFetchResponse(
+          `/api/sessions/${sessionId}/app-mirror/health`,
+          { expectOk: false, signal: controller.signal },
+        )
+        recovering = response.headers.get("X-Blade-Appmirrord-Recovery") === "in-progress"
+      } catch {
+        // 健康请求本身不可达时仍按普通断线计数，避免永久无上限重连。
+      } finally {
+        clearTimeout(timeout)
+        if (healthController === controller) healthController = null
+      }
       if (cancelled) return
-      if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      scheduleReconnect(!recovering)
+    }
+
+    function scheduleReconnect(countAgainstLimit = true) {
+      if (cancelled) return
+      if (countAgainstLimit && reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
         markExhausted("目标应用可能长时间未使用已被自动回收")
         return
       }
-      reconnectAttempts += 1
-      const delay = Math.min(1000 * 2 ** reconnectAttempts, 15_000)
+      if (countAgainstLimit) {
+        reconnectAttempts += 1
+        recoveryReconnectAttempts = 0
+      } else {
+        // 后端用 503 表示 token 自愈仍在后台进行。noVNC 不会把 WebSocket 的
+        // 1013 close code 暴露给组件，只给 clean/unclean；用同一路 health
+        // 状态补回这个信号。仍保持指数退避与 15s 封顶，但不消耗有限次数，
+        // 避免排队较久的 warmup 尚未完成就永久停止自动恢复。
+        recoveryReconnectAttempts += 1
+      }
+      const delayAttempt = countAgainstLimit
+        ? reconnectAttempts
+        : recoveryReconnectAttempts
+      const delay = Math.min(1000 * 2 ** delayAttempt, 15_000)
       reconnectTimer = setTimeout(connect, delay)
     }
 
@@ -150,6 +190,7 @@ export function AppMirrorViewer({
 
     return () => {
       cancelled = true
+      healthController?.abort()
       if (reconnectTimer) clearTimeout(reconnectTimer)
       rfbRef.current?.disconnect()
       rfbRef.current = null

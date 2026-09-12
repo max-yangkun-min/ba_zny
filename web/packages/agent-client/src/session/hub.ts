@@ -295,6 +295,9 @@ export class SessionHub {
       if (isReconnect) {
         for (const session of this.sessions.values()) {
           void session._rejoinAfterReconnect()
+          // 队列广播不会重放：断线期间错过的入队 / 编辑只能主动补一次。
+          // 不放进 _rejoinAfterReconnect 的订阅串行队列，避免慢 ack 拖住重订阅。
+          void session.refreshQueue()
         }
       }
     })
@@ -364,6 +367,10 @@ export class SessionHub {
     })
     socket.on("system:error", (data: { message: string; session_id?: string }) => {
       for (const session of this.route(data.session_id)) session._handleSystemError(data.message)
+    })
+    // 队列广播只发给 owner 房间；快照本体就是载荷，旧 revision 由会话实例丢弃。
+    socket.on("chat:queue:updated", (data: Record<string, unknown> & { session_id?: string }) => {
+      for (const session of this.route(data?.session_id)) session._handleQueueUpdated(data)
     })
     socket.on(
       "system:notification",

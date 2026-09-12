@@ -134,6 +134,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       navTabs,
       hubEnabled,
       osEnabled,
+      siteVisitsVisible,
     } = await client.json<{
       sentryDsn?: string
       sentryEnvironment?: string
@@ -152,6 +153,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       }>
       hubEnabled?: boolean
       osEnabled?: boolean
+      siteVisitsVisible?: boolean
     }>("GET", `${baseUrl.replace(/\/$/, "")}/api/config`)
     if (generation !== runtimeConfigGeneration) return
     if (sentryDsn) {
@@ -172,6 +174,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       navTabs: Array.isArray(navTabs) ? navTabs : [],
       hubEnabled: !!hubEnabled,
       osEnabled: !!osEnabled,
+      siteVisitsVisible: !!siteVisitsVisible,
     })
   } catch {
     // 配置加载失败不影响主流程

@@ -17,7 +17,18 @@ import type {
   SessionTurnsPage,
 } from "../resources/sessions"
 import { prependOlder, replaceWindow } from "./history-page"
+import {
+  canEditQueuedMessage,
+  isSessionQueueSnapshot,
+  parseQueueAck,
+  type QueueOperationResult,
+} from "./queue"
 import { isRecord } from "../shared/type-guards"
+import {
+  buildToolUiCardKey,
+  isToolUiCard,
+  resolveToolUiCardContent,
+} from "../shared/tool-ui-card"
 import {
   addErrorMessage,
   addUserMessage,
@@ -28,6 +39,7 @@ import {
   markInterrupted,
   toReplaySnapshot,
   upsertTurn,
+  withQueue,
   withTurns,
   type AskUserAnswerData,
   type ConnectionStatus,
@@ -88,11 +100,18 @@ export interface SendOptions {
   replayDecision?: "keep_replay" | "continue_replay"
   /** 用户 @ 的知识库 id：后端先用原话在这些库里预检索，本轮 kb_search 也默认限定在这些库。 */
   kbIds?: number[]
+  /**
+   * 声明"会话在跑就把这条消息放进等待队列"。默认不排队、运行中直接报错：
+   * 是否真的入队由服务端按运行状态判定（等待回答时发送即作答，不会被误排队）。
+   */
+  queueWhenRunning?: boolean
 }
 
 const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
 const COMMAND_RESTORE_RETRY_BASE_MS = 1_000
 const COMMAND_RESTORE_RETRY_MAX_MS = 30_000
+/** 队列命令的 ack 超时：操作会改变服务端状态，等太久不如尽早把"结果未知"交给 UI。 */
+const QUEUE_ACK_TIMEOUT_MS = 10_000
 let fallbackRequestCounter = 0
 
 function createClientRequestId(): string {
@@ -159,6 +178,16 @@ function isCursorInvalidError(error: unknown): boolean {
   )
 }
 
+/** 队列命令的传输层失败（超时 / 断线）：结果未知，UI 应保留草稿并提示重试。 */
+function queueRequestFailure(error: unknown): QueueOperationResult {
+  return {
+    ok: false,
+    conflict: false,
+    snapshot: null,
+    message: error instanceof Error && error.message ? error.message : "队列操作失败",
+  }
+}
+
 function commandDeliveryKey(deliveryId: string): string {
   return `tool-command:${deliveryId}`
 }
@@ -185,18 +214,6 @@ function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
     return typeof status === "string" ? status : "completed"
   }
   return null
-}
-
-interface UiMetaLike {
-  target?: string
-  title?: string
-  resourceHTML?: string
-  resourceUri?: string
-  resourceURI?: string
-}
-
-function isUiMetaLike(value: unknown): value is UiMetaLike {
-  return isRecord(value) && ("resourceHTML" in value || "resourceUri" in value || "resourceURI" in value)
 }
 
 /**
@@ -233,8 +250,6 @@ export class AgentSession {
   private modeRevision = 0
   private readonly liveRevisions = new Map<string, number>()
   private readonly pendingOptimisticTurnIds = new Set<string>()
-  /** Consecutive supplements are persisted as one authoritative user turn. */
-  private pendingAppendTurnId: string | null = null
   private olderPending: Promise<void> | null = null
   private replaceInFlight = 0
   // 回放控制请求排成一条队列。连着点"5x"再点"退出回放"时，并发发出去的两个
@@ -438,8 +453,10 @@ export class AgentSession {
   /** 发送一条消息。字符串或多模态内容均可。 */
   async send(content: MessageContent, options: SendOptions = {}): Promise<boolean> {
     this.runtime.ensureConnected()
+    // 只有声明了 queueWhenRunning 的调用方才能把运行中提交交给服务端；其余调用方
+    // 维持原有的本地拒绝，不把运行中的一轮打成失败。
     if (
-      this.state.isStreaming ||
+      (this.state.isStreaming && options.queueWhenRunning !== true) ||
       this.state.activeCompaction ||
       this.sendPending ||
       this.manualCompactionPending
@@ -457,28 +474,160 @@ export class AgentSession {
     }
   }
 
-  /** Queue a plain-text prompt while a turn is streaming. */
-  async queue(content: string): Promise<boolean> {
+  /**
+   * 入队一条等待消息（运行中排队 / 暂停期间照常入队）。
+   *
+   * ack 超时或传输失败时结果未知：用**同一个** `client_request_id` 重试一次，
+   * 服务端按 `(session_id, client_request_id)` 幂等，不会制造第二条。
+   */
+  async queueMessage(content: string): Promise<QueueOperationResult> {
     const text = content.trim()
-    if (!text) return false
+    if (!text) {
+      return { ok: false, conflict: false, snapshot: null, message: "消息不能为空" }
+    }
+    const payload = {
+      session_id: this.sessionId,
+      message: text,
+      client_request_id: createClientRequestId(),
+    }
+    try {
+      return await this.requestQueueAck("chat:append", payload)
+    } catch {
+      try {
+        return await this.requestQueueAck("chat:append", payload)
+      } catch (error) {
+        return queueRequestFailure(error)
+      }
+    }
+  }
+
+  /** 修改一条等待消息的正文；`expectedVersion` 是客户端看到的条目版本。 */
+  async updateQueuedMessage(
+    itemId: string,
+    expectedVersion: number,
+    content: string,
+  ): Promise<QueueOperationResult> {
+    return this.runQueueCommand("chat:queue:update", {
+      session_id: this.sessionId,
+      item_id: itemId,
+      expected_version: expectedVersion,
+      message: content,
+    })
+  }
+
+  /**
+   * 重排等待消息。`orderedIds` 必须是当前 pending 条目 id 的**完整集合**（顺序任意），
+   * 服务端按 `expectedRevision` 校验后整体替换顺序。
+   *
+   * 拖动排序就该像本地操作一样落地：版本冲突（运行中的任务刚领走一条 / 另一个端也在
+   * 动队列）不甩给用户「刷新后重试」，而是拿冲突响应里那份**最新快照**重算一次再提交
+   * ——掉队的条目（已经被领取执行的）从顺序里剔除，剩下的保持用户拖出来的相对次序。
+   * 最多补两次；仍旧冲突才把结果交回调用方。
+   */
+  async reorderQueuedMessages(
+    expectedRevision: number,
+    orderedIds: string[],
+  ): Promise<QueueOperationResult> {
+    let revision = expectedRevision
+    let ids = orderedIds
+    let result = await this.runQueueCommand("chat:queue:reorder", {
+      session_id: this.sessionId,
+      expected_revision: revision,
+      ordered_ids: ids,
+    })
+    for (let attempt = 0; attempt < 2 && !result.ok && result.conflict; attempt++) {
+      const snapshot = result.snapshot
+      if (!snapshot) break
+      const pending = snapshot.items.filter(canEditQueuedMessage)
+      const live = new Set(pending.map((item) => item.id))
+      // 用户拖出来的次序优先，只保留还在队列里的；服务端新出现的条目补在后面。
+      const next = ids.filter((id) => live.has(id))
+      for (const item of pending) if (!next.includes(item.id)) next.push(item.id)
+      if (next.length === 0) {
+        // 队列已经被清空（条目都开始执行了）：这次拖动没有可排的东西，按成功返回
+        // 最新快照让界面同步，而不是给用户报一句他无法处理的「刷新后重试」。
+        return { ok: true, conflict: false, snapshot, message: null }
+      }
+      revision = snapshot.revision
+      ids = next
+      result = await this.runQueueCommand("chat:queue:reorder", {
+        session_id: this.sessionId,
+        expected_revision: revision,
+        ordered_ids: ids,
+      })
+    }
+    return result
+  }
+
+  /** 删除一条等待消息；不传版本时由服务端自行判定。 */
+  async cancelQueuedMessage(
+    itemId: string,
+    expectedVersion?: number,
+  ): Promise<QueueOperationResult> {
+    return this.runQueueCommand("chat:queue:cancel", {
+      session_id: this.sessionId,
+      item_id: itemId,
+      expected_version: expectedVersion,
+    })
+  }
+
+  /** 立即补充：把等待消息交给当前运行，在下一个接收点消费，不停止也不另起一轮。 */
+  async deliverQueuedMessage(
+    itemId: string,
+    expectedVersion: number,
+  ): Promise<QueueOperationResult> {
+    return this.runQueueCommand("chat:queue:deliver", {
+      session_id: this.sessionId,
+      item_id: itemId,
+      expected_version: expectedVersion,
+    })
+  }
+
+  /** 继续执行：清除暂停，并按当前顺序恢复逐条接续。 */
+  async resumeQueue(): Promise<QueueOperationResult> {
+    return this.runQueueCommand("chat:queue:resume", { session_id: this.sessionId })
+  }
+
+  /** 拉取一份权威队列快照。首次连接与每次重连后由实例自动调用，也可以手动刷新。 */
+  async refreshQueue(): Promise<QueueOperationResult> {
+    return this.runQueueCommand("chat:queue:list", { session_id: this.sessionId })
+  }
+
+  /**
+   * 发出一条队列命令并安装 ack 里的快照。
+   * 传输层失败（超时 / 断线）会 reject，由调用方决定是否重试。
+   */
+  private async requestQueueAck(
+    event: string,
+    payload: Record<string, unknown>,
+  ): Promise<QueueOperationResult> {
     this.runtime.ensureConnected()
-    this.runtime.emitEvent("chat:append", { session_id: this.sessionId, message: text })
-    return true
+    const response = await this.runtime.emitWithAck(event, payload, QUEUE_ACK_TIMEOUT_MS)
+    const result = parseQueueAck(response, this.sessionId)
+    const snapshot = result.snapshot
+    if (snapshot) this.update((state) => withQueue(state, snapshot))
+    return result
   }
 
-  async listQueue(): Promise<Array<{ id: number; message: string }>> {
-    const response = await this.runtime.emitWithAck("chat:queue:list", { session_id: this.sessionId }, 10_000)
-    return Array.isArray(response?.items) ? response.items as Array<{ id: number; message: string }> : []
-  }
-
-  async cancelQueued(id: number): Promise<boolean> {
-    const response = await this.runtime.emitWithAck("chat:queue:cancel", { session_id: this.sessionId, id }, 10_000)
-    return response?.cancelled === true
+  /** 队列命令的对外入口：传输失败只体现为失败结果，不向调用方抛异常。 */
+  private async runQueueCommand(
+    event: string,
+    payload: Record<string, unknown>,
+  ): Promise<QueueOperationResult> {
+    try {
+      return await this.requestQueueAck(event, payload)
+    } catch (error) {
+      return queueRequestFailure(error)
+    }
   }
 
   private async sendUnlocked(content: MessageContent, options: SendOptions): Promise<boolean> {
     await this.ensureIdleBeforeSend()
-    if (this.state.isStreaming || this.state.activeCompaction || this.manualCompactionPending) {
+    if (
+      (this.state.isStreaming && options.queueWhenRunning !== true) ||
+      this.state.activeCompaction ||
+      this.manualCompactionPending
+    ) {
       this.update((s) =>
         addErrorMessage(s, "当前回复尚未结束或对话正在整理，请稍后再发送。"),
       )
@@ -547,6 +696,8 @@ export class AgentSession {
       replay_decision: options.replayDecision,
       app_context: appContext,
       kb_ids: options.kbIds && options.kbIds.length > 0 ? options.kbIds : undefined,
+      // 运行中提交不必由客户端挑命令：服务端按会话运行状态决定直接执行还是入队。
+      queue_when_running: options.queueWhenRunning === true,
     }
     try {
       await this.ensureJoined()
@@ -562,6 +713,25 @@ export class AgentSession {
     }
     try {
       const response = await this.runtime.emitWithAck("chat:send", payload, 30_000)
+      if (response?.status === "queued") {
+        // 服务端按运行状态把这条消息改道进了等待队列：撤掉乐观消息交给队列面板。
+        // ack 里的 running 是服务端判定那一刻的快照，可能已经被这期间到达的
+        // chat:end 顶掉，所以只拿它撤销我们的乐观流式置位（确认没有运行），
+        // 不用它把流式标记顶上去——那会留下"正在生成"却没有运行可收尾。
+        this.discardOptimisticSend(
+          optimisticTurnId,
+          askUserAnswer,
+          optimisticAskAnswer,
+          previousAskAnswer,
+        )
+        const snapshot = parseQueueAck(response, this.sessionId).snapshot
+        const running = response.running === true
+        this.update((current) => {
+          const next = running ? current : { ...current, isStreaming: false }
+          return snapshot ? withQueue(next, snapshot) : next
+        })
+        return true
+      }
       if (response?.status !== "accepted") {
         throw new Error(
           typeof response?.message === "string"
@@ -589,6 +759,22 @@ export class AgentSession {
     previousAskAnswer: AskUserAnswerData | undefined,
     message: string,
   ): void {
+    this.discardOptimisticSend(
+      optimisticTurnId,
+      askUserAnswer,
+      optimisticAskAnswer,
+      previousAskAnswer,
+    )
+    this.update((current) => addErrorMessage({ ...current, isStreaming: false }, message))
+  }
+
+  /** 撤回一次乐观提交：移除乐观消息、恢复提问作答、清掉回放草稿。 */
+  private discardOptimisticSend(
+    optimisticTurnId: string | null,
+    askUserAnswer: Record<string, unknown> | undefined,
+    optimisticAskAnswer: AskUserAnswerData | undefined,
+    previousAskAnswer: AskUserAnswerData | undefined,
+  ): void {
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
     this.pendingReplayKbIds = undefined
@@ -612,49 +798,12 @@ export class AgentSession {
         }
         next = { ...next, askAnswers }
       }
-      return addErrorMessage({ ...next, isStreaming: false }, message)
+      return next
     })
     if (optimisticTurnId) {
       this.pendingOptimisticTurnIds.delete(optimisticTurnId)
       this.liveRevisions.delete(optimisticTurnId)
-      if (this.pendingAppendTurnId === optimisticTurnId) this.pendingAppendTurnId = null
     }
-  }
-
-  /** 智能体运行期间追加补充说明（不打断当前回复）。 */
-  append(text: string): void {
-    this.runtime.ensureConnected()
-    const existingAppendId = this.pendingAppendTurnId
-    let optimisticTurnId: string | null = existingAppendId
-    this.update((state) => {
-      const existing = existingAppendId
-        ? state.turns.find((turn) => turn.turn_id === existingAppendId)
-        : undefined
-      if (existing && existing.role === "user") {
-        const blocks = existing.blocks.map((block, index) =>
-          index === 0 && block.type === "text"
-            ? { ...block, content: `${block.content}\n${text}` }
-            : block,
-        )
-        return withTurns(state, state.turns.map((turn) =>
-          turn.turn_id === existingAppendId ? { ...turn, blocks } : turn,
-        ))
-      }
-      const next = addUserMessage(state, text, createClientRequestId())
-      optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
-      return next
-    })
-    if (optimisticTurnId) {
-      this.pendingAppendTurnId = optimisticTurnId
-      if (!this.pendingOptimisticTurnIds.has(optimisticTurnId)) {
-        this.markOptimisticTurnPending(optimisticTurnId)
-      }
-    }
-    this.runtime.emitEvent("chat:append", {
-      session_id: this.sessionId,
-      message: text,
-      ...(optimisticTurnId ? { client_request_id: optimisticTurnId.slice("local-user-".length) } : {}),
-    })
   }
 
   /** 停止当前回复。 */
@@ -766,6 +915,16 @@ export class AgentSession {
     this.update((s) => ({ ...s, connection }))
   }
 
+  /**
+   * @internal 服务端广播的权威队列快照。
+   * 结构不合法或 revision 不新的一律丢弃，绝不用旧快照覆盖新状态。
+   */
+  _handleQueueUpdated(payload: unknown): void {
+    if (!isSessionQueueSnapshot(payload)) return
+    const snapshot = payload
+    this.update((state) => withQueue(state, snapshot))
+  }
+
   /** @internal socket 重连后由 Hub 调用：重新加入房间并补数。 */
   _rejoinAfterReconnect(): Promise<void> {
     // 边界快照必须在收到 connect 时同步取得。队列实际开始前到达的 live turn
@@ -817,7 +976,7 @@ export class AgentSession {
       // 必须在进房间之后再拉回放状态：反过来的话，两者之间别的标签页改了倍速或
       // 退出了回放，那条 session:updated 我们还没订阅、收不到，快照会一直停在旧值。
       // 拉一次而不是等推送，是为了让 connect() 返回时第一帧就知道自己在不在回放。
-      await this.syncReplayFromSession()
+      await Promise.all([this.syncReplayFromSession(), this.refreshQueue()])
     })
   }
 
@@ -1256,20 +1415,21 @@ export class AgentSession {
         this.dispatchCommand(turn, block)
         continue
       }
-      if (block.type === "tool_ui" && block.tool_call_id && isUiMetaLike(block.content)) {
+      if (block.type === "tool_ui" && block.tool_call_id && isToolUiCard(block.content)) {
         const ui = block.content
         if (ui.target !== "preview") continue
-        const previewType = ui.resourceHTML ? ("resource-html" as const) : ("resource-uri" as const)
-        const previewContent = ui.resourceHTML ?? ui.resourceUri ?? ui.resourceURI
-        if (!previewContent) continue
-        const key = `${block.tool_call_id}:${previewType}`
-        if (this.deliveredToolPreviews.get(key) === previewContent) continue
-        this.deliveredToolPreviews.set(key, previewContent)
+        const resolved = resolveToolUiCardContent(ui)
+        if (!resolved) continue
+        const key = buildToolUiCardKey(block.tool_call_id, resolved.type, resolved.content)
+        const fingerprint = JSON.stringify([resolved.content, ui.mcpApp?.sourceId])
+        if (this.deliveredToolPreviews.get(key) === fingerprint) continue
+        this.deliveredToolPreviews.set(key, fingerprint)
         this.emitter.emit("toolPreview", {
           toolCallId: block.tool_call_id,
-          type: previewType,
-          content: previewContent,
+          type: resolved.type,
+          content: resolved.content,
           title: ui.title ?? "工具预览",
+          ...(ui.mcpApp ? { mcpApp: ui.mcpApp } : {}),
         })
       }
       if (block.type === "system_notification" && isRecord(block.content)) {
@@ -1584,6 +1744,9 @@ export class AgentSession {
   }
 
   private async ensureIdleBeforeSend(): Promise<void> {
+    // 客户端已知有运行在跑时不能走这段"修好上一轮收尾"的停止逻辑：它发的 chat:stop
+    // 会取消正在跑的那一轮并暂停消息队列。运行中提交交给服务端判定排队即可。
+    if (this.state.isStreaming) return
     if (Date.now() - this.recentChatEndAt > 3000) return
     const deadline = Date.now() + 3000
     while (Date.now() < deadline) {

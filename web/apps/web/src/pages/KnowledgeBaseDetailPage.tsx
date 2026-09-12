@@ -19,6 +19,7 @@ import {
 import { toast } from "sonner"
 import { Link, useLocation, useParams } from "wouter"
 import { knowledgeApi } from "@/agent/api/registry"
+import { isExternalKb } from "@/agent/schemas/knowledge-base"
 import type { KnowledgeBaseDocument, NetdiskRefreshSummary } from "@/agent/schemas/knowledge-base"
 import {
   DropdownMenu,
@@ -115,15 +116,16 @@ const VISIBILITY_BADGES: Record<string, { label: string; className: string }> = 
   },
 }
 
-function docStatus(doc: KnowledgeBaseDocument) {
+function docStatus(doc: KnowledgeBaseDocument, external = false) {
   const status = (doc.status ?? "").toLowerCase()
-  return (
-    DOC_STATUS[status] ?? {
-      label: "处理中",
-      className:
-        "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))] ring-[hsl(var(--swf-warning)/0.3)]",
-    }
-  )
+  const fallback = {
+    label: "处理中",
+    className:
+      "bg-[hsl(var(--swf-warning-soft))] text-[hsl(var(--swf-warning))] ring-[hsl(var(--swf-warning)/0.3)]",
+  }
+  // 外部库的解析和索引都在平台侧做，说"索引中"会让人以为是 Blade 在忙。
+  if (external && status === "indexing") return { ...(DOC_STATUS[status] ?? fallback), label: "平台解析中" }
+  return DOC_STATUS[status] ?? fallback
 }
 
 /** 直开别人公开库的链接也会看到管理按钮（installed 判不出所有权），403 时说清楚。 */
@@ -327,6 +329,10 @@ export function KnowledgeBaseDetailContent() {
   // 恒 false）——安装是收藏不是所有权，写操作会被 hub 拒绝，这里直接只读。
   // kb 未加载完按只读处理，避免控件先闪出来再消失。
   const canEdit = kb ? kb.installed !== true : false
+  // 存放在外部平台的库：解析检索都在平台侧，也不能上架到市场。
+  const external = isExternalKb(kb)
+  // bh 详情接口按这个库的引擎给出能收的扩展名；没给就不自己拦。
+  const kbSupportedExt = useMemo(() => kb?.supported_ext ?? [], [kb?.supported_ext])
 
   if (!validId || (kbQuery.isError && !kb)) {
     return (
@@ -386,6 +392,14 @@ export function KnowledgeBaseDetailContent() {
                 {typeof kb.ready_count === "number"
                   ? `${kb.ready_count}/${kb.doc_count} 份文档已索引`
                   : `${kb.doc_count} 份文档`}
+              </span>
+            ) : null}
+            {external ? (
+              <span
+                className="ml-2 text-[hsl(var(--swf-disabled-foreground))]"
+                title={`文档在 ${kb?.platform_name ?? kb?.engine} 上解析和检索`}
+              >
+                存放 {kb?.platform_name ?? kb?.engine}
               </span>
             ) : null}
           </p>
@@ -451,7 +465,9 @@ export function KnowledgeBaseDetailContent() {
                     <Settings2 size={13} aria-hidden="true" />
                     设置
                   </DropdownMenuItem>
-                  {kb?.visibility === "private" || kb?.visibility === "pending" || kb?.visibility === "public" ? (
+                  {/* 外部库不进市场（bh publish 返回 409），入口直接不给 */}
+                  {!external &&
+                  (kb?.visibility === "private" || kb?.visibility === "pending" || kb?.visibility === "public") ? (
                     <DropdownMenuItem
                       disabled={publishMutation.isPending}
                       onSelect={() =>
@@ -521,6 +537,9 @@ export function KnowledgeBaseDetailContent() {
         type="file"
         multiple
         hidden
+        // 外部平台的能力表和本机解析器不同，收不了的格式先在选择框里挡住，
+        // 不然要等上传完才被 bh 拒。
+        accept={kbSupportedExt.length ? kbSupportedExt.join(",") : undefined}
         onChange={(event) => {
           onPickFiles(event.target.files)
           event.target.value = ""
@@ -570,7 +589,7 @@ export function KnowledgeBaseDetailContent() {
             </thead>
             <tbody className="divide-y divide-[hsl(var(--border))]">
               {docs.map((doc) => {
-                const status = docStatus(doc)
+                const status = docStatus(doc, external)
                 const confirming = confirmingDocId === doc.id
                 return (
                   <tr key={doc.id}>
@@ -658,6 +677,7 @@ export function KnowledgeBaseDetailContent() {
       <NetdiskFilePicker
         open={pickerOpen}
         busy={importMutation.isPending}
+        supportedExt={kbSupportedExt}
         onClose={() => setPickerOpen(false)}
         onConfirm={(paths) => importMutation.mutate(paths)}
       />

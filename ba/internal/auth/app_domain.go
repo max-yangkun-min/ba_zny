@@ -68,6 +68,12 @@ func hostFromHeader(value string) string {
 
 // isAppHost is the Go counterpart of host.app_domain.is_app_host.  The
 // configured domain itself is not an app host; only a real subdomain is.
+// IsAppHostRequest reports whether the request arrived on a published
+// application subdomain rather than the platform's own host.
+func IsAppHostRequest(r *http.Request) bool {
+	return isAppHost(hostFromHeader(r.Host))
+}
+
 func isAppHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if host == "" {

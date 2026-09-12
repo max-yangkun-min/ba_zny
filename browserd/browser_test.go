@@ -70,6 +70,38 @@ func TestChromeExecutableFindsPlaywrightChromiumLayouts(t *testing.T) {
 	}
 }
 
+// TestLaunchArgsIgnoresCertificateErrors 守住"自签名 HTTPS 打得开"这条线。
+// 少了 --ignore-certificate-errors 不会有任何报错信号：headless_shell 上导航以
+// net::ERR_CERT_AUTHORITY_INVALID 结束、标签页停在纯空白，完整版 Chrome 停在
+// "Privacy error" 拦截页且无头下没人能点"仍要继续"。私有化部署客户内网大量使用
+// 自签名证书，回归掉这行等于内网站点整体打不开。
+//
+// 四条路径就是 chromeExecutable() 会挑出来的那四种 Playwright 目录布局（arm64 的
+// chrome-linux/ 与 amd64 的 *-linux64/），逐条过一遍，确保这个参数不被 launchArgs
+// 里任何按可执行文件名分叉的分支漏掉。
+func TestLaunchArgsIgnoresCertificateErrors(t *testing.T) {
+	for _, exe := range []string{
+		"/opt/blade/playwright/chromium_headless_shell-1228/chrome-linux/headless_shell",
+		"/opt/blade/playwright/chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell",
+		"/opt/blade/playwright/chromium-1228/chrome-linux/chrome",
+		"/opt/blade/playwright/chromium-1228/chrome-linux64/chrome",
+	} {
+		t.Run(filepath.Base(filepath.Dir(exe))+"/"+filepath.Base(exe), func(t *testing.T) {
+			args := launchArgs(exe, t.TempDir())
+			found := false
+			for _, arg := range args {
+				if arg == "--ignore-certificate-errors" {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("launchArgs(%q) 缺少 --ignore-certificate-errors: %v", exe, args)
+			}
+		})
+	}
+}
+
 func TestNewTabURLEscapesFragment(t *testing.T) {
 	// 回归测试：直接拼接 rawURL（不转义）会让 Go 把 # 之后的部分当成本次
 	// HTTP 请求自身的 fragment 处理掉，永远不会出现在发给 Chrome 的请求里——

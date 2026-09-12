@@ -30,12 +30,13 @@ def test_two_workers_share_one_closing_epoch_and_hide_it_from_runtime_queries(tm
 
 
 def test_closing_daemon_session_never_falls_back_to_sandbox_features(monkeypatch):
-    """Browser, app mirror, and port proxy must retain daemon identity while closing."""
-    from blade_agent.server.routes import (
-        session_app_mirror,
-        session_browser,
-        session_port_proxy,
-    )
+    """Browser and app mirror must retain daemon identity while closing.
+
+    The sandbox port proxy used to be checked here too; it is served by the Go
+    gateway now, and the same property is pinned by
+    ``TestPortProxyOwnership`` in ba/internal/server/session_port_proxy_test.go.
+    """
+    from blade_agent.server.routes import session_app_mirror, session_browser
 
     index = type(
         "Index",
@@ -46,7 +47,7 @@ def test_closing_daemon_session_never_falls_back_to_sandbox_features(monkeypatch
             )(),
         },
     )()
-    for module in (session_port_proxy, session_browser, session_app_mirror):
+    for module in (session_browser, session_app_mirror):
         monkeypatch.setattr(module, "get_session_runtime_index", lambda: index)
         assert module._is_daemon_session("closing-session")
 

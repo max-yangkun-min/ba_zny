@@ -4,6 +4,8 @@ import {
   latestPostChatFollowup,
   reconcileHistoricalUserTurns,
   reconcileOptimisticUserTurns,
+  shouldApplySnapshot,
+  type SessionQueueSnapshot,
 } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { formatToolName } from "../components/chat/display-utils"
@@ -64,6 +66,11 @@ interface ChatState extends ClientAwareState {
   workflowRuns: Record<string, Record<string, WorkflowRunState>>
   activeCompactions: Record<string, ActiveCompactionState | null>
   pendingCompactions: Record<string, boolean>
+  /**
+   * 每个会话的服务端等待消息队列快照；没有快照时读取方兜底 EMPTY_SESSION_QUEUE。
+   * 只由服务端快照驱动，客户端不在这里做乐观增删（revision 门控见 setQueueSnapshot）。
+   */
+  queues: Record<string, SessionQueueSnapshot>
 
   addUserMessage: (
     sessionId: string,
@@ -71,6 +78,8 @@ interface ChatState extends ClientAwareState {
     clientRequestId?: string,
   ) => void
   removeOptimisticUserMessages: (sessionId: string, clientRequestIds?: string[]) => void
+  setQueueSnapshot: (sessionId: string, snapshot: SessionQueueSnapshot) => void
+  clearQueue: (sessionId: string) => void
   setTurns: (sessionId: string, turns: TurnProjection[]) => void
   upsertTurn: (sessionId: string, turn: TurnProjection) => void
   applyTurnPatch: (sessionId: string, patch: PatchEnvelope) => boolean
@@ -580,6 +589,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   workflowRuns: {},
   activeCompactions: {},
   pendingCompactions: {},
+  queues: {},
 
   addUserMessage: (sessionId, content, clientRequestId) => {
     set((state) => {
@@ -620,6 +630,23 @@ export const useChatStore = create<ChatState>()((set) => ({
       )
       if (retained.length === existing.length) return state
       return updateSessionState(state, sessionId, retained)
+    })
+  },
+
+  setQueueSnapshot: (sessionId, snapshot) => {
+    set((state) => {
+      // revision 门控只在 agent-client 的 shouldApplySnapshot 里判定一次：
+      // 乱序到达的旧快照不覆盖新状态，会话身份不符的快照直接丢弃。
+      if (!shouldApplySnapshot(state.queues[sessionId], snapshot)) return state
+      return { queues: { ...state.queues, [sessionId]: snapshot } }
+    })
+  },
+
+  clearQueue: (sessionId) => {
+    set((state) => {
+      if (!(sessionId in state.queues)) return state
+      const { [sessionId]: _dropped, ...restQueues } = state.queues
+      return { queues: restQueues }
     })
   },
 
@@ -869,6 +896,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         state.acceptedRunVersion
       const { [sessionId]: _planRevealRevision, ...restPlanRevealRevisions } =
         state.planRevealRevision
+      const { [sessionId]: _queue, ...restQueues } = state.queues
       return {
         turns: restTurns,
         messages: restMessages,
@@ -879,6 +907,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         pendingCompactions: restPendingCompactions,
         acceptedRunVersion: restAcceptedRunVersions,
         planRevealRevision: restPlanRevealRevisions,
+        queues: restQueues,
       }
     })
   },

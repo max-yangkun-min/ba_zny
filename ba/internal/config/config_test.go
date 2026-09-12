@@ -182,3 +182,65 @@ func TestLoadProjectsWorkspaceDatabaseAndSkillPaths(t *testing.T) {
 		t.Fatalf("tilde skill paths=%v, want %v", cfg.SkillPaths, []string{want})
 	}
 }
+
+// The gateway serves the app shell for client routes, so it must resolve the
+// same directory nginx reads. The variable is shared with Python on purpose:
+// one deployment has one build, not one path per process.
+func TestLoadResolvesFrontendDist(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pyproject.toml"), []byte("[project]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(original) })
+	os.Unsetenv("WORKSPACE_PATH")
+	os.Unsetenv("FRONTEND_DIST_DIR")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(cfg.RepoRoot, "web", "apps", "web", "dist"); cfg.FrontendDist != want {
+		t.Fatalf("default frontend dist=%q, want %q", cfg.FrontendDist, want)
+	}
+
+	// A relative override resolves against the repository root, matching how the
+	// workspace and skill paths are handled.
+	t.Setenv("FRONTEND_DIST_DIR", "custom/dist")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(cfg.RepoRoot, "custom", "dist"); cfg.FrontendDist != want {
+		t.Fatalf("relative frontend dist=%q, want %q", cfg.FrontendDist, want)
+	}
+
+	// An absolute override is taken as written, so the image value survives.
+	t.Setenv("FRONTEND_DIST_DIR", "/app/web/apps/web/dist")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FrontendDist != "/app/web/apps/web/dist" {
+		t.Fatalf("absolute frontend dist=%q", cfg.FrontendDist)
+	}
+
+	// Blank means unset; a stray empty variable must not resolve to the repo root.
+	t.Setenv("FRONTEND_DIST_DIR", "   ")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(cfg.RepoRoot, "web", "apps", "web", "dist"); cfg.FrontendDist != want {
+		t.Fatalf("blank frontend dist=%q, want %q", cfg.FrontendDist, want)
+	}
+}

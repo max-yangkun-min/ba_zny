@@ -19,7 +19,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from blade_agent.host.execution import LocalExecutionRuntime
-from blade_agent.host.resources.plugin_mcp_runtime import PluginMCPRuntime
+from blade_agent.host.resources.plugin_mcp_runtime import (
+    MCP_ERROR_ALIAS_DRIFT,
+    PluginMCPRuntime,
+    runtime_command,
+    runtime_path,
+    runtime_python,
+)
 from blade_agent.host.sandbox._docker_file_daemon import DockerFileDaemonMixin
 from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
 from tests._helpers.fake_sandbox import FakeSandboxRuntimeProvider
@@ -247,6 +253,82 @@ async def test_pinned_client_wire_calls_and_large_resource_through_service(tmp_p
     assert len(resource["contents"][0]["text"]) == 535 * 1024
     restored = PluginMCPRuntime(runtime_for=lambda sid: runtime, runtime_root=lambda sid: str(root), state_dir=lambda sid: tmp_path / "private")
     assert (await restored.call_tool("session", state["alias"], "card_tool", {}))["mcp2cliCall"]["toolName"] == "card_tool"
+    assert not list((root / "mcp/requests").iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.process
+async def test_stale_tool_alias_is_blocked_before_tools_call_and_recovers_after_refresh(
+    tmp_path, monkeypatch
+):
+    """A drifted inventory must never turn a saved alias into another tool call.
+
+    The real pinned client runs through the generated session wrapper: both the
+    Host ``call_tool`` service and the direct sandbox command must stop before
+    ``tools/call`` while the saved alias is stale, and succeed again once the
+    inventory is refreshed.
+    """
+    pytest.importorskip("mcp2cli", reason="run with the vendored wheel and MCP SDK installed")
+    import sys
+
+    monkeypatch.setenv("MCP2CLI_CACHE_DIR", str(tmp_path / "cache"))
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    cli = binaries / "mcp2cli"
+    cli.write_text(f"#!{sys.executable}\nfrom mcp2cli import main\nmain()\n")
+    cli.chmod(0o755)
+    root = tmp_path / "runtime"
+    package = root / "plugins" / "fixture"
+    package.mkdir(parents=True)
+    fixture = (Path(__file__).resolve().parents[1] / "scripts/mcp2cli/check_metadata.py").read_text()
+    (package / "server.py").write_text(fixture)
+    (package / "mcp.json").write_text(json.dumps({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {"stdio": {"type": "stdio", "command": "python3", "args": [
+            "${PLUGIN_ROOT}/server.py", "--server", "${PLUGIN_DATA}/calls",
+            "--drift", "${PLUGIN_DATA}/drift",
+        ]}},
+    }))
+
+    class Provider(FakeSandboxRuntimeProvider):
+        async def execute_command(self, command, **kwargs):
+            path = str(binaries) + os.pathsep + os.environ["PATH"]
+            return await super().execute_command("export PATH=" + shlex.quote(path) + "; " + command, **kwargs)
+
+    runtime = LocalExecutionRuntime(root, provider=Provider(root))
+    service = PluginMCPRuntime(runtime_for=lambda sid: runtime, runtime_root=lambda sid: str(root), state_dir=lambda sid: tmp_path / "private")
+    state = (await service.prepare_plugin("session", "fixture", package))[0]
+    assert state["status"] == "ready", state["error"]
+    assert {tool["toolName"]: tool["name"] for tool in state["tools"]} == {"card_tool": "card-tool"}
+    calls = root / "plugin-data" / "fixture" / "calls"
+    drift = root / "plugin-data" / "fixture" / "drift"
+
+    def called():
+        return calls.read_text().split() if calls.exists() else []
+
+    # A natural ``card-tool`` tool now owns the saved CLI alias, so the same
+    # wrapper command would reach a different wire tool without the guard.
+    drift.write_text("drift", encoding="utf-8")
+    wrapper = runtime_command(str(root), [
+        runtime_python(str(root)),
+        runtime_path(str(root), "mcp", state["alias"] + ".py"),
+        "--call", "card_tool",
+    ])
+    for payload in (
+        await service.call_tool("session", state["alias"], "card_tool", {}),
+        json.loads((await runtime.run_command(wrapper, timeout=90)).output),
+    ):
+        assert payload["isError"] is True
+        assert payload["errorCode"] == MCP_ERROR_ALIAS_DRIFT
+        assert called() == [], "stale alias reached tools/call"
+
+    refreshed = (await service.prepare_plugin("session", "fixture", package))[0]
+    assert {tool["toolName"]: tool["name"] for tool in refreshed["tools"]} == {
+        "card_tool": "card-tool-2",
+        "card-tool": "card-tool",
+    }
+    assert (await service.call_tool("session", refreshed["alias"], "card_tool", {}))["mcp2cliCall"]["toolName"] == "card_tool"
+    assert called() == ["card_tool"]
     assert not list((root / "mcp/requests").iterdir())
 
 

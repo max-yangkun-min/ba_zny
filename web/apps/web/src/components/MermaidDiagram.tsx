@@ -1,5 +1,5 @@
 import { resolveEffectiveTheme, useUiStore } from "@/agent"
-import mermaid from "mermaid"
+import { loadMermaid } from "@/agent/lib/lazy-mermaid"
 import { useEffect, useId, useRef, useState } from "react"
 
 interface MermaidDiagramProps {
@@ -17,15 +17,17 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
   useEffect(() => {
     let active = true
     setState("loading")
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: effectiveTheme === "light" ? "default" : "dark",
-      securityLevel: "strict",
-      suppressErrorRendering: true,
-      fontFamily: "inherit",
-    })
-    mermaid
-      .render(`mermaid-${rawId}`, code)
+    void loadMermaid()
+      .then(({ default: mermaid }) => {
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: effectiveTheme === "light" ? "default" : "dark",
+          securityLevel: "strict",
+          suppressErrorRendering: true,
+          fontFamily: "inherit",
+        })
+        return mermaid.render(`mermaid-${rawId}`, code)
+      })
       .then(({ svg }) => {
         if (active && containerRef.current) {
           containerRef.current.innerHTML = svg

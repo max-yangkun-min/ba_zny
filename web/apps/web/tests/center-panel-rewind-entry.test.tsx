@@ -24,6 +24,10 @@ const sessionState = vi.hoisted(() => ({
 
 const chatViewProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }))
 
+// CenterPanel 用 wouter 做「已安装技能 → /skills」的导航；这两个用例是 SSR 渲染，
+// 没有真实路由环境，只给一个不跳转的桩。
+vi.mock("wouter", () => ({ useLocation: () => ["/", () => {}] }))
+
 vi.mock("@/agent", () => ({
   getSocket: () => ({ compact: vi.fn() }),
   useChatStore: (selector: (state: Record<string, object>) => unknown) =>
@@ -42,6 +46,12 @@ vi.mock("@/agent/components/chat", () => ({
 
 vi.mock("../src/components/session/useResyncSessionSkills", () => ({
   useResyncSessionSkills: () => ({ isResyncing: false, resync: vi.fn() }),
+}))
+
+// 建后台任务的弹层宿主跟着 CenterPanel 走（要 react-query 的 provider），
+// 这个用例只关心回溯入口，直接替掉。
+vi.mock("../src/components/layout/SessionTaskCreateHost", () => ({
+  SessionTaskCreateHost: () => null,
 }))
 
 const { CenterPanel } = await import("../src/components/layout/CenterPanel")

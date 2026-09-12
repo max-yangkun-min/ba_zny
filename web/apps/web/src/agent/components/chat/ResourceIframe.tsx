@@ -1,4 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { McpAppCard } from "@blade-hq/agent-react"
+import { getBootstrappedClient } from "../../bootstrap"
+import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import { registerBridgeIframe, tapBridgeEvent } from "../../devtools/bridge-devtools/tap"
 import { resourceBridgeDispatch } from "../../lib/resource-bridge"
 import { resolveBrowserResourceUri, type UiMeta } from "../../lib/ui-meta"
@@ -23,6 +26,15 @@ const INLINE_HEIGHT_MAX = 6000
 const INLINE_HEIGHT_PADDING = 8
 
 export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: string }) {
+  if (ui.mcpApp) return <McpAppCard sessionId={sessionId} sourceId={ui.mcpApp.sourceId}
+    client={getBootstrappedClient()} onMessage={({ label, content }) => {
+      if (useSessionStore.getState().activeSessionId !== sessionId) throw new Error("会话已切换")
+      useUiBridgeStore.getState().addPendingContext(sessionId, { label, content })
+    }} />
+  return <LegacyResourceIframe ui={ui} sessionId={sessionId} />
+}
+
+function LegacyResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: string }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const iframeKeyRef = useRef<string>(
     `iframe-${Math.random().toString(36).slice(2, 10)}`,
@@ -30,7 +42,7 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
   const theme = useUiStore((state) => state.theme)
-  const rawResourceUri = ui.resourceUri ?? ui.resourceURI
+  const rawResourceUri = ui.archived ? undefined : ui.resourceUri ?? ui.resourceURI
   const resourceUri = rawResourceUri ? resolveBrowserResourceUri(rawResourceUri) : undefined
   const iframeLabel = ui.title ?? resourceUri ?? "工具界面"
   // 由 iframe 内容自报的高度（resize 消息）。null 表示沿用工具声明的 ui.height。
@@ -158,7 +170,6 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
       src={resourceUri}
       srcDoc={srcDoc}
       sandbox={sandbox}
-      loading="lazy"
       scrolling={ui.target === "preview" ? undefined : "no"}
       className="w-full rounded-xl border border-[hsl(var(--border))] bg-white"
       referrerPolicy="no-referrer"

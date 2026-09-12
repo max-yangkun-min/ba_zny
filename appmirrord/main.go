@@ -120,5 +120,9 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	// boot_id 供宿主侧判断"这次探活到的是不是同一个 appmirrord 实例"（见
 	// auth.go bootID 头注释）——变了就知道进程重启过，自己缓存的 per-session
 	// token 已经失效，需要重新注册。
-	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"ok": true, "boot_id": bootID}})
+	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{
+		"ok":                true,
+		"boot_id":           bootID,
+		"token_fingerprint": globalTokenFingerprint(),
+	}})
 }

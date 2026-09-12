@@ -3,12 +3,34 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 249 个公开声明。
+共 323 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
 ```ts
 acceptedPostChatFollowupCompletesLatestRun: (events: RawEvent[], updates: ProjectionUpdate[]) => boolean
+```
+
+## `AccountComputer` (interface)
+
+```ts
+arch: string | null | undefined
+blade_home: string | null | undefined
+created_at: string
+daemon_version: string | null | undefined
+hostname: string | null | undefined
+id: string
+label: string
+last_seen_at: string | null | undefined
+online: boolean
+os: string | null | undefined
+workspace: string | null | undefined
+```
+
+## `AccountComputerList` (interface)
+
+```ts
+computers: AccountComputer[]
 ```
 
 ## `acknowledgeTurnEvents` (function)
@@ -76,12 +98,12 @@ toolCallId: string
 ## `AgentSession` (class)
 
 ```ts
-append: (text: string) => void
 attach: (label: string, data: unknown) => void
 attachApp: (options: AttachAppOptions) => Promise<AppCliAttachment | null>
-cancelQueued: (id: number) => Promise<boolean>
+cancelQueuedMessage: (itemId: string, expectedVersion?: number) => Promise<QueueOperationResult>
 compact: () => Promise<Record<string, unknown>>
 countFiles: (dirPath?: string) => Promise<number>
+deliverQueuedMessage: (itemId: string, expectedVersion: number) => Promise<QueueOperationResult>
 dispose: () => void
 downloadFile: (filePath: string, downloadName?: string) => Promise<void>
 exitReplay: () => Promise<void>
@@ -90,17 +112,20 @@ hasOlderHistory: boolean
 insertText: (text: string) => void
 isDisposed: boolean
 listDir: (dirPath?: string) => Promise<FileEntry[]>
-listQueue: () => Promise<Array<{ id: number; message: string; }>>
 loadOlderHistory: (options?: { beforeCommit?: () => void; }) => Promise<void>
 off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => void
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
-queue: (content: string) => Promise<boolean>
+queueMessage: (content: string) => Promise<QueueOperationResult>
+refreshQueue: () => Promise<QueueOperationResult>
+reorderQueuedMessages: (expectedRevision: number, orderedIds: string[]) => Promise<QueueOperationResult>
+resumeQueue: () => Promise<QueueOperationResult>
 send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
 sessionId: string
 setReplaySpeed: (speed: ReplaySpeed) => Promise<void>
 stop: () => Promise<Record<string, unknown>>
 subscribe: (listener: () => void) => () => void
+updateQueuedMessage: (itemId: string, expectedVersion: number, content: string) => Promise<QueueOperationResult>
 ```
 
 ## `AgentSessionEventName` (type)
@@ -128,7 +153,7 @@ sandboxOom: { toolCallId: string; }
 sessionUpdated: { intent?: string; status?: SessionStatus; model?: string | null; boundSkillId?: string | null; replayState?: Record<string, unknown> | null; }
 taskListUpdated: { tasks: unknown[]; }
 toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
-toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; }
+toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; mcpApp?: McpAppData; }
 toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
 workspaceChanged: { filePath?: string; }
 ```
@@ -272,7 +297,7 @@ statusText: string
 auth: AuthResource
 blob: (method: HttpMethod, path: string) => Promise<Blob>
 buildAuthedUrl: (path: string) => string
-chatProjects: ChatProjectsResource
+chatGroups: ChatGroupsResource
 computers: ComputersResource
 fetch: (method: HttpMethod, path: string, init?: BladeFetchInit, isRetry?: boolean) => Promise<Response>
 formData: (method: HttpMethod, path: string, form: FormData, options?: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void; }) => Promise<Response>
@@ -286,10 +311,12 @@ logoutToken: () => void
 models: ModelsResource
 onSocketReplaced: (listener: () => void) => () => void
 options: BladeClientOptions
+plugins: PluginsResource
 responseFromInit: (path: string, init?: RequestInit) => Promise<Response>
 sessions: SessionsResource
 setBaseUrl: (baseUrl: string) => void
 setToken: (token: string | null) => void
+siteVisits: SiteVisitsResource
 socket: () => TypedSocket
 text: (method: HttpMethod, path: string) => Promise<string>
 textFromInit: (path: string, init?: RequestInit) => Promise<string>
@@ -326,10 +353,40 @@ client: BladeClient
 buildMessageContent: (text: string, attachments: Array<{ kind: "file"; name: string; uploadedPath?: string; textContent?: string | null; mimeType?: string; }>) => MessageContent
 ```
 
+## `buildToolUiCardKey` (function)
+
+```ts
+buildToolUiCardKey: (toolCallId: string, type: ToolUiCardContentType, content: string) => string
+```
+
+## `canCancelQueuedMessage` (function)
+
+```ts
+canCancelQueuedMessage: (item: QueuedMessage) => boolean
+```
+
+## `canDeliverQueuedMessage` (function)
+
+```ts
+canDeliverQueuedMessage: (item: QueuedMessage) => boolean
+```
+
+## `canEditQueuedMessage` (function)
+
+```ts
+canEditQueuedMessage: (item: QueuedMessage) => boolean
+```
+
 ## `canToggleComputer` (function)
 
 ```ts
 canToggleComputer: (computer: SessionComputer) => boolean
+```
+
+## `catalogToConnectorItems` (function)
+
+```ts
+catalogToConnectorItems: (catalog: PluginCatalogEntry[]) => PluginConnectorItem[]
 ```
 
 ## `ChatCompletionTool` (interface)
@@ -343,6 +400,26 @@ type: "function"
 
 ```ts
 chatErrorForDisplay: (message: string, developer?: boolean) => string
+```
+
+## `ChatGroup` (interface)
+
+```ts
+created_at: string
+id: string
+instructions: string
+name: string
+session_count: number
+updated_at: string
+```
+
+## `ChatGroupsResource` (class)
+
+```ts
+create: (payload: { name: string; instructions?: string; }) => Promise<ChatGroup>
+delete: (groupId: string) => Promise<{ deleted: boolean; deleted_sessions: number; }>
+list: () => Promise<ChatGroup[]>
+update: (groupId: string, payload: { name?: string; instructions?: string; }) => Promise<ChatGroup>
 ```
 
 ## `ChatMessage` (interface)
@@ -364,26 +441,6 @@ role: "error" | "user" | "assistant" | "tool"
 status: "streaming" | "completed" | "paused" | "failed" | "interrupted" | undefined
 timestamp: string | undefined
 tool_calls: ToolCallInfo[] | undefined
-```
-
-## `ChatProject` (interface)
-
-```ts
-created_at: string
-id: string
-instructions: string
-name: string
-session_count: number
-updated_at: string
-```
-
-## `ChatProjectsResource` (class)
-
-```ts
-create: (payload: { name: string; instructions?: string; }) => Promise<ChatProject>
-delete: (projectId: string) => Promise<{ deleted: boolean; deleted_sessions: number; }>
-list: () => Promise<ChatProject[]>
-update: (projectId: string, payload: { name?: string; instructions?: string; }) => Promise<ChatProject>
 ```
 
 ## `ChatView` (function)
@@ -450,10 +507,22 @@ reset: () => void
 seedSequence: (maxSeq: number) => void
 ```
 
+## `collectInlineToolUiCards` (function)
+
+```ts
+collectInlineToolUiCards: (messages: ChatMessage[]) => InlineToolUiCardEntry[]
+```
+
 ## `collectMemoryRefs` (function)
 
 ```ts
 collectMemoryRefs: (messages: ChatMessage[]) => MemoryRefInfo[]
+```
+
+## `collectPreviewToolUiCards` (function)
+
+```ts
+collectPreviewToolUiCards: (messages: ChatMessage[]) => PreviewToolUiCardEntry[]
 ```
 
 ## `CommandEnvelope` (interface)
@@ -516,6 +585,7 @@ computerPlatformLabel: (computer: SessionComputer) => string
 
 ```ts
 list: (sessionId: string) => Promise<SessionComputerList>
+listAccount: () => Promise<AccountComputerList>
 setEnabled: (sessionId: string, computer: string, enabled: boolean) => Promise<SessionComputer>
 ```
 
@@ -531,6 +601,13 @@ computerState: (computer: SessionComputer) => ComputerState
 export type ComputerState = "primary" | "enabled" | "offline" | "idle"
 ```
 
+## `ConfiguringPlugin` (interface)
+
+```ts
+name: string
+pendingActivation: boolean
+```
+
 ## `connectEmbedded` (function)
 
 ```ts
@@ -541,6 +618,28 @@ connectEmbedded: (options: EmbeddedChatOptions) => EmbeddedChat
 
 ```ts
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected"
+```
+
+## `ConnectorPanel` (function)
+
+```ts
+ConnectorPanel: ({ client, sessionId, pendingPlugins, onPendingPluginsChange, pendingDisabledReason, onPluginsChanged, onSelectedChange, renderComputerSection, renderExternalAccounts, renderFooterActions, className, }: ConnectorPanelProps) => JSX.Element
+```
+
+## `ConnectorPanelProps` (interface)
+
+```ts
+className: string | undefined
+client: BladeClient
+onPendingPluginsChange: ((next: PluginConnectorSelection[]) => void) | undefined
+onPluginsChanged: ((plugin: SessionPluginActivation) => void) | undefined
+onSelectedChange: ((items: PluginConnectorItem[]) => void) | undefined
+pendingDisabledReason: string | null | undefined
+pendingPlugins: PluginConnectorSelection[] | undefined
+renderComputerSection: ((query: string) => ReactNode) | undefined
+renderExternalAccounts: ((query: string) => ReactNode) | undefined
+renderFooterActions: (() => ReactNode) | undefined
+sessionId: string | null
 ```
 
 ## `ContentBlock` (interface)
@@ -660,7 +759,7 @@ createInitialSessionState: (sessionId: string) => SessionState
 ```ts
 agent_runtime_id: string | null | undefined
 biz_role_id: string | null | undefined
-chat_project_id: string | null | undefined
+chat_group_id: string | null | undefined
 compaction_ratio: number | null | undefined
 daemon_id: string | null | undefined
 disable_tools: string[] | null | undefined
@@ -727,6 +826,12 @@ iframe: HTMLIFrameElement | undefined
 EMPTY_PLATFORM_ENDPOINTS: PlatformEndpoints
 ```
 
+## `EMPTY_SESSION_QUEUE` (const)
+
+```ts
+EMPTY_SESSION_QUEUE: SessionQueueSnapshot
+```
+
 ## `ExchangeCodeParams` (interface)
 
 ```ts
@@ -773,6 +878,12 @@ is_dir: boolean
 name: string
 path: string
 tags: string[] | undefined
+```
+
+## `filterConnectorItems` (function)
+
+```ts
+filterConnectorItems: (items: PluginConnectorItem[], query: string) => PluginConnectorItem[]
 ```
 
 ## `FinalArtifact` (interface)
@@ -963,6 +1074,14 @@ direction: "host-to-agent"
 payload: unknown
 ```
 
+## `InlineToolUiCardEntry` (interface)
+
+```ts
+card: ToolUiCard
+key: string
+toolCallId: string
+```
+
 ## `isAgentComputerCommand` (function)
 
 ```ts
@@ -973,6 +1092,12 @@ isAgentComputerCommand: (command: string) => boolean
 
 ```ts
 isAgentComputerToolCall: (argumentsJson: string | null | undefined) => boolean
+```
+
+## `isAppDevToolUiCard` (function)
+
+```ts
+isAppDevToolUiCard: (card: ToolUiCard, isAppDev: boolean) => boolean
 ```
 
 ## `isCommandEnvelope` (function)
@@ -993,10 +1118,34 @@ isHiddenInternalMessage: (message: Pick<ChatMessage, "role" | "content">, option
 isInboundEnvelope: (value: unknown) => value is InboundEnvelope
 ```
 
+## `isInternalStatusToolUiCard` (function)
+
+```ts
+isInternalStatusToolUiCard: (card: { title?: string | null; } | null) => boolean
+```
+
+## `isMcpAppData` (function)
+
+```ts
+isMcpAppData: (value: unknown) => value is McpAppData
+```
+
 ## `isPlanUpdateTool` (function)
 
 ```ts
 isPlanUpdateTool: (toolCall: Pick<ToolCallInfo, "name">) => boolean
+```
+
+## `isSessionQueueSnapshot` (function)
+
+```ts
+isSessionQueueSnapshot: (value: unknown) => value is SessionQueueSnapshot
+```
+
+## `isToolUiCard` (function)
+
+```ts
+isToolUiCard: (value: unknown) => value is ToolUiCard
 ```
 
 ## `latestPostChatFollowup` (function)
@@ -1154,6 +1303,64 @@ mode: "streaming" | "static" | undefined
 sessionId: string | undefined
 ```
 
+## `McpAppArchive` (interface)
+
+```ts
+html: string
+mimeType: string
+plugin: string
+previousToolInput: Record<string, unknown> | undefined
+previousToolResult: Record<string, unknown> | undefined
+resourceMeta: Record<string, unknown>
+resourceUri: string
+sourceId: string
+toolInput: Record<string, unknown>
+toolResult: Record<string, unknown>
+```
+
+## `McpAppCard` (function)
+
+```ts
+McpAppCard: ({ sessionId, sourceId, client: suppliedClient, onMessage: suppliedOnMessage }: { sessionId: string; sourceId: string; client?: BladeClient; onMessage?: (message: McpAppMessage) => void; }) => JSX.Element
+```
+
+## `McpAppContextState` (interface)
+
+```ts
+content: string
+plugin: string | null
+revision: string
+server_alias: string | null
+```
+
+## `McpAppContextUpdate` (interface)
+
+```ts
+content: string
+expected_revision: string | null
+request_id: string
+```
+
+## `McpAppData` (interface)
+
+```ts
+mimeType: string
+resourceMeta: Record<string, unknown>
+resourceUri: string
+sourceId: string
+toolInput: Record<string, unknown>
+toolResult: Record<string, unknown>
+```
+
+## `McpAppMessage` (interface)
+
+```ts
+content: string
+label: string
+sessionId: string
+sourceId: string
+```
+
 ## `MemoryRef` (interface)
 
 ```ts
@@ -1174,6 +1381,12 @@ skill_name: string | null | undefined
 
 ```ts
 MemoryRefsHint: ({ refs }: { refs: MemoryRefInfo[]; }) => JSX.Element
+```
+
+## `mergeConnectorItems` (function)
+
+```ts
+mergeConnectorItems: (sessionPlugins: SessionPlugin[], catalog: PluginCatalogEntry[] | null) => PluginConnectorItem[]
 ```
 
 ## `MessageContent` (type)
@@ -1269,6 +1482,12 @@ userText: string
 parsePlanUpdate: (argumentsJson: string) => PlanUpdateData | null
 ```
 
+## `parseQueueAck` (function)
+
+```ts
+parseQueueAck: (response: unknown, fallbackSessionId: string) => QueueOperationResult
+```
+
 ## `parseWhatIfPrompt` (function)
 
 ```ts
@@ -1334,6 +1553,89 @@ services: Partial<Record<"agent" | "os" | "hub" | "oauth" | "llmGateway" | "gite
 export type PlatformServiceName = (typeof PLATFORM_SERVICE_NAMES)[number]
 ```
 
+## `PluginCatalogEntry` (interface)
+
+```ts
+display_name: string | null
+icon: string | null
+installed: boolean
+name: string
+```
+
+## `PluginConnectorItem` (interface)
+
+```ts
+active: boolean
+config: SessionPluginConfigSummary | undefined
+display_name: string | null
+icon: string | null
+iconSource: "account" | "session"
+installed: boolean | null
+name: string
+projected: boolean
+reason: string | null | undefined
+status: string
+```
+
+## `PluginConnectorList` (function)
+
+```ts
+PluginConnectorList: ({ client, sessionId, items, inFlight, busy, mutationError, onToggle, onRetry, onEditConfig, configuring, onConfigSaved, onConfigClose, disabledReason, unavailableText, emptyText, draft, }: PluginConnectorListProps) => JSX.Element
+```
+
+## `PluginConnectorListProps` (interface)
+
+```ts
+busy: boolean
+client: BladeClient
+configuring: ConfiguringPlugin | null
+disabledReason: string | null | undefined
+draft: boolean | undefined
+emptyText: string
+inFlight: Record<string, true>
+items: PluginConnectorItem[]
+mutationError: boolean
+onConfigClose: () => void
+onConfigSaved: (state: SessionPluginConfigState) => void
+onEditConfig: (item: PluginConnectorItem) => void
+onRetry: (item: PluginConnectorItem) => void
+onToggle: (item: PluginConnectorItem, next: boolean) => void
+sessionId: string | null
+unavailableText: string | null | undefined
+```
+
+## `PluginConnectorSelection` (interface)
+
+```ts
+displayName: string | null
+icon: string | null
+iconSource: "account" | "session"
+name: string
+```
+
+## `PluginsResource` (class)
+
+```ts
+catalog: (init?: RequestInit) => Promise<{ plugins: PluginCatalogEntry[]; }>
+fetchIcon: (name: string) => Promise<Blob>
+iconUrl: (name: string) => string
+```
+
+## `PluginTriggerStack` (function)
+
+```ts
+PluginTriggerStack: ({ client, sessionId, summary, className }: PluginTriggerStackProps) => JSX.Element | null
+```
+
+## `PluginTriggerStackProps` (interface)
+
+```ts
+className: string | undefined
+client: BladeClient
+sessionId: string | null
+summary: TriggerSummary
+```
+
 ## `PollingBackoff` (class)
 
 ```ts
@@ -1378,6 +1680,15 @@ kind: "prepared"
 prependOlder: (current: TurnProjection[], page: TurnProjection[]) => TurnProjection[]
 ```
 
+## `PreviewToolUiCardEntry` (interface)
+
+```ts
+blocks: ContentBlock[]
+card: ToolUiCard
+key: string
+toolCall: ToolCallInfo
+```
+
 ## `PrimarySkillParallelMode` (interface)
 
 ```ts
@@ -1411,6 +1722,60 @@ providers: { name: string; authorize_url: string; }[]
 export type PublishedSolutionRef =
   | { source: "builtin"; name: string }
   | { source: "hub"; org: string; name: string }
+```
+
+## `QueueAck` (interface)
+
+```ts
+items: QueuedMessage[] | undefined
+message: string | null | undefined
+pause_reason: string | null | undefined
+paused: boolean | undefined
+revision: number | undefined
+running: boolean | undefined
+session_id: string | undefined
+status: "error" | "ok" | "conflict" | "queued"
+```
+
+## `QueuedMessage` (interface)
+
+```ts
+content: string
+created_at: string
+error: string | undefined
+id: string
+position: number
+status: QueuedMessageStatus
+target_run_id: string | undefined
+updated_at: string
+version: number
+```
+
+## `QueuedMessageStatus` (type)
+
+```ts
+export type QueuedMessageStatus = "pending" | "delivering" | "claimed" | "consumed" | "cancelled"
+```
+
+## `queuedMessageStatusLabel` (function)
+
+```ts
+queuedMessageStatusLabel: (status: QueuedMessageStatus) => string
+```
+
+## `QueueOperationResult` (interface)
+
+```ts
+conflict: boolean
+message: string | null
+ok: boolean
+snapshot: SessionQueueSnapshot | null
+```
+
+## `queuePauseReasonLabel` (function)
+
+```ts
+queuePauseReasonLabel: (reason: string | null | undefined) => string | null
 ```
 
 ## `RawEvent` (interface)
@@ -1516,6 +1881,12 @@ status: "replay" | "autonomous" | undefined
 resolveServiceUrl: (endpoints: PlatformEndpoints, name: PlatformServiceName, path?: string) => string | null
 ```
 
+## `resolveToolUiCardContent` (function)
+
+```ts
+resolveToolUiCardContent: (card: ToolUiCard) => { type: ToolUiCardContentType; content: string; } | null
+```
+
 ## `ResultFeedback` (interface)
 
 ```ts
@@ -1583,6 +1954,12 @@ SDK_NAME: "agent-client"
 SDK_VERSION: string
 ```
 
+## `selectionFromItem` (function)
+
+```ts
+selectionFromItem: (item: PluginConnectorItem) => PluginConnectorSelection
+```
+
 ## `SendOptions` (interface)
 
 ```ts
@@ -1590,6 +1967,7 @@ askUserAnswer: Record<string, unknown> | undefined
 kbIds: number[] | undefined
 mode: string | undefined
 model: string | undefined
+queueWhenRunning: boolean | undefined
 replayDecision: "keep_replay" | "continue_replay" | undefined
 thinkingOverride: boolean | undefined
 whatif: { from_step: number; quotes: Array<Record<string, unknown>>; deprecate_entry_ids: string[]; } | undefined
@@ -1663,7 +2041,7 @@ agent_runtime_id: string | null | undefined
 ba_version: string | null | undefined
 biz_role_id: string | null | undefined
 bound_skill_id: string | null | undefined
-chat_project_id: string | null | undefined
+chat_group_id: string | null | undefined
 created_at: string
 daemon_id: string | null | undefined
 disable_tools: (string[] & string[]) | undefined
@@ -1759,7 +2137,7 @@ SessionInfo = type({
   "workspace_path?": "string | null",
   "ba_version?": "string | null",
   "sandbox_version?": "string | null",
-  "chat_project_id?": "string | null",
+  "chat_group_id?": "string | null",
   "match?": "unknown",
 })
 ```
@@ -1789,6 +2167,9 @@ sessionId: string
 
 ```ts
 active: boolean
+config: SessionPluginConfigSummary | undefined
+display_name: string | null | undefined
+icon: string | null | undefined
 installed: boolean | null
 name: string
 projected: boolean
@@ -1801,6 +2182,123 @@ status: string
 
 ```ts
 export type SessionPluginActivation = Pick<SessionPlugin, "name" | "active" | "status" | "reason">
+```
+
+## `SessionPluginConfigDialog` (function)
+
+```ts
+SessionPluginConfigDialog: ({ client, sessionId, plugin, ...props }: SessionPluginConfigDialogProps) => JSX.Element
+```
+
+## `SessionPluginConfigDialogProps` (interface)
+
+```ts
+client: BladeClient
+onClose: () => void
+onSaved: ((state: SessionPluginConfigState) => void) | undefined
+plugin: Pick<SessionPlugin, "name" | "display_name" | "icon">
+sessionId: string
+```
+
+## `SessionPluginConfigDraft` (interface)
+
+```ts
+remove: string[]
+set: SessionPluginConfigSet[]
+```
+
+## `SessionPluginConfigError` (interface)
+
+```ts
+message: string
+path: string
+```
+
+## `SessionPluginConfigForm` (function)
+
+```ts
+SessionPluginConfigForm: ({ config, submitting, errors, failure, onSubmit, onCancel, }: SessionPluginConfigFormProps) => JSX.Element
+```
+
+## `SessionPluginConfigFormProps` (interface)
+
+```ts
+config: SessionPluginConfigState
+errors: SessionPluginConfigError[]
+failure: string | null
+onCancel: () => void
+onSubmit: (draft: SessionPluginConfigDraft) => void
+submitting: boolean
+```
+
+## `SessionPluginConfigSet` (interface)
+
+```ts
+path: string
+value: unknown
+```
+
+## `SessionPluginConfigState` (interface)
+
+```ts
+errors: SessionPluginConfigError[]
+reason: string | null
+revision: string | null
+schema: Record<string, unknown> | null
+state: SessionPluginConfigStateName
+values: Record<string, unknown>
+write_only: string[]
+```
+
+## `SessionPluginConfigStateName` (type)
+
+```ts
+export type SessionPluginConfigStateName = "not_required" | "required" | "configured" | "error"
+```
+
+## `SessionPluginConfigSummary` (type)
+
+```ts
+export type SessionPluginConfigSummary =
+  | SessionPluginConfigStateName
+  | "unchecked"
+```
+
+## `SessionPluginConfigUpdate` (interface)
+
+```ts
+expected_revision: string | null | undefined
+remove: string[] | undefined
+set: SessionPluginConfigSet[] | undefined
+```
+
+## `SessionPluginIcon` (function)
+
+```ts
+SessionPluginIcon: ({ client, sessionId, plugin, size, shape, className }: SessionPluginIconProps) => JSX.Element
+```
+
+## `SessionPluginIconProps` (interface)
+
+```ts
+className: string | undefined
+client: BladeClient
+plugin: Pick<SessionPlugin, "name" | "icon">
+sessionId: string | null
+shape: "rounded" | "circle" | undefined
+size: number | undefined
+```
+
+## `sessionPluginLabel` (function)
+
+```ts
+sessionPluginLabel: (plugin: Pick<SessionPlugin, "name" | "display_name">) => string
+```
+
+## `SessionPluginLabelProps` (interface)
+
+```ts
+plugin: Pick<SessionPlugin, "name" | "display_name">
 ```
 
 ## `SessionPluginSelector` (function)
@@ -1838,6 +2336,38 @@ model: string | undefined
 solution: SolutionRef | undefined
 ```
 
+## `SessionQueuePanel` (function)
+
+```ts
+SessionQueuePanel: ({ snapshot, canDeliver, pendingItemId, notice, onResume, onCancel, onEdit, onRequeue, onMove, onReorder, onDeliver, }: SessionQueuePanelProps) => JSX.Element | null
+```
+
+## `SessionQueuePanelProps` (interface)
+
+```ts
+canDeliver: boolean
+notice: string | null | undefined
+onCancel: (item: QueuedMessage) => void
+onDeliver: (item: QueuedMessage) => void
+onEdit: (item: QueuedMessage, content: string) => boolean | undefined | Promise<boolean>
+onMove: (item: QueuedMessage, delta: -1 | 1) => void
+onReorder: (orderedIds: string[]) => void
+onRequeue: ((content: string) => Promise<boolean>) | undefined
+onResume: () => void
+pendingItemId: string | null | undefined
+snapshot: SessionQueueSnapshot
+```
+
+## `SessionQueueSnapshot` (interface)
+
+```ts
+items: QueuedMessage[]
+pause_reason: string | null
+paused: boolean
+revision: number
+session_id: string
+```
+
 ## `SessionSetupError` (class)
 
 ```ts
@@ -1859,6 +2389,7 @@ export type SessionSetupStage = "solution" | "session" | "skill" | "connection"
 
 ```ts
 attachAppCli: (sessionId: string, definition: AppCliDefinition) => Promise<AppCliAttachment>
+callMcpApp: (sessionId: string, sourceId: string, request: { request_id: string; name: string; arguments: Record<string, unknown>; }, init?: RequestInit) => Promise<{ response: Record<string, unknown>; replayed: boolean; }>
 checkoutSession: (sessionId: string, checkpointId: string, position: "before" | "turn_end", mode?: "both" | "conversation" | "code", linear?: boolean) => Promise<{ id: string; content: string; position: string; mode?: string; files_restored?: boolean; linear?: boolean; }>
 connect: (sessionId: string) => Promise<AgentSession>
 copyFile: (sessionId: string, filePath: string) => Promise<{ path: string; }>
@@ -1872,13 +2403,17 @@ deleteFile: (sessionId: string, filePath: string) => Promise<void>
 deleteSession: (sessionId: string, options?: { deleteWorkspace?: boolean; }) => Promise<{ deleted: boolean; workspace_deleted?: boolean; }>
 downloadFile: (sessionId: string, filePath: string, downloadName?: string) => Promise<void>
 exportSession: (sessionId: string) => Promise<void>
+fetchSessionPluginIcon: (sessionId: string, name: string) => Promise<Blob>
 getBackgroundTask: (sessionId: string, taskId: string, tail?: number, init?: RequestInit) => Promise<BackgroundTask>
 getDownloadDirUrl: (sessionId: string, dirPath: string) => string
+getMcpApp: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppArchive>
+getMcpAppContext: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppContextState>
 getReplayPreview: (sessionId: string) => Promise<ReplayPreview>
 getSession: (sessionId: string, init?: RequestInit) => Promise<SessionDetail>
 getSessionCheckpoints: (sessionId: string, init?: RequestInit) => Promise<{ nodes: CheckpointNode[]; leaf_id: string | null; }>
 getSessionContextStats: (sessionId: string, init?: RequestInit) => Promise<SessionContextStats>
 getSessionHistory: (sessionId: string, init?: RequestInit) => Promise<SessionHistory>
+getSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 getSessionTasks: (sessionId: string) => Promise<Task[]>
 getSessionTurnCommands: (sessionId: string) => Promise<HistoricalCommand[]>
 getSessionTurns: (sessionId: string) => Promise<TurnProjection[]>
@@ -1890,9 +2425,11 @@ listDir: (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>
 listSessionPlugins: (sessionId: string, init?: RequestInit) => Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean; }>
 listSessions: (template_id_prefix?: string, solution_id?: string) => Promise<SessionInfo[]>
-listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; chat_project_id?: string; }) => Promise<PaginatedSessionsResult>
+listSessionsPaginated: (params: { limit: number; offset: number; template_id_prefix?: string; solution_id?: string; solution_registry_id?: string; q?: string; chat_group_id?: string; }) => Promise<PaginatedSessionsResult>
 listSessionsWithSkillData: () => Promise<SkillDevSession[]>
+onMcpAppChanged: (sessionId: string, sourceId: string, listener: () => void) => () => void
 pinSession: (sessionId: string, pinned: boolean) => Promise<SessionInfo>
+prepareSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 previewImport: (file: File) => Promise<ImportPreview>
 probeSessionUrl: (sessionId: string, url: string) => Promise<{ reachable: boolean; requires_proxy: boolean; }>
 putResultFeedback: (sessionId: string, assistantEntryId: string, feedback: { helpful: boolean; reason?: ResultFeedbackReason | null; }) => Promise<ResultFeedback>
@@ -1900,6 +2437,7 @@ renameFile: (sessionId: string, filePath: string, newName: string) => Promise<{ 
 revokeShare: (sessionId: string, token: string) => Promise<{ revoked: boolean; }>
 rewindSession: (sessionId: string, checkpointId: string) => Promise<{ id: string; content: string; }>
 searchOwnedContent: (params: { q: string; limit?: number; }) => Promise<GlobalSearchResult>
+sessionPluginIconUrl: (sessionId: string, name: string) => string
 setSessionEnv: (sessionId: string, env: Record<string, string>) => Promise<SessionDetail>
 setSessionPluginActivation: (sessionId: string, name: string, active: boolean, init?: RequestInit) => Promise<{ plugin: SessionPluginActivation; sync_version: number; }>
 shareFile: (sessionId: string, sourcePath: string, linkName?: string, shareFolder?: string) => Promise<{ path: string; target: string; }>
@@ -1908,9 +2446,11 @@ stopBackgroundTask: (sessionId: string, taskId: string) => Promise<BackgroundTas
 switchBranch: (sessionId: string, checkpointId: string) => Promise<{ id: string; leaf_id: string; }>
 tokenizeMessages: (messages: Array<Record<string, unknown>>, options?: { model?: string; add_generation_prompt?: boolean; enable_thinking?: boolean | null; tools?: Array<Record<string, unknown>>; }) => Promise<TokenizeResult>
 tokenizePrompt: (prompt: string, model?: string) => Promise<TokenizeResult>
+updateMcpAppContext: (sessionId: string, sourceId: string, body: McpAppContextUpdate, init?: RequestInit) => Promise<{ status: "accepted"; revision: string; }>
 updateReplaySession: (sessionId: string, payload: { speed?: ReplaySpeed; status?: "autonomous"; }) => Promise<{ replay_state: SessionInfo["replay_state"]; }>
-updateSession: (sessionId: string, payload: { intent?: string; chat_project_id?: string | null; }) => Promise<SessionDetail>
+updateSession: (sessionId: string, payload: { intent?: string; chat_group_id?: string | null; }) => Promise<SessionDetail>
 updateSessionMemory: (sessionId: string, memoryEnabled: boolean) => Promise<{ memory_enabled: boolean; }>
+updateSessionPluginConfig: (sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 updateSharing: (sessionId: string, shared: boolean) => Promise<{ shared: boolean; }>
 uploadFiles: (sessionId: string, dirPath: string, files: FileList | File[] | UploadFileEntry[], options?: UploadFilesOptions) => Promise<{ uploaded: string[]; failed: string[]; }>
 writeFile: (sessionId: string, filePath: string, content: string) => Promise<{ success: boolean; }>
@@ -1929,6 +2469,7 @@ loadingOlder: boolean
 messages: ChatMessage[]
 mode: "planning" | "executing" | null
 nextBefore: string | null
+queue: SessionQueueSnapshot
 replay: ReplaySnapshot | null
 sessionId: string
 status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
@@ -1958,6 +2499,30 @@ turns: TurnProjection[]
 expires_at: string | null
 token: string
 url: string
+```
+
+## `shouldApplySnapshot` (function)
+
+```ts
+shouldApplySnapshot: (current: SessionQueueSnapshot | undefined, next: SessionQueueSnapshot) => boolean
+```
+
+## `SiteVisitsResource` (class)
+
+```ts
+record: () => Promise<SiteVisitsSummary>
+summary: () => Promise<SiteVisitsSummary>
+```
+
+## `SiteVisitsSummary` (interface)
+
+```ts
+as_of: string
+date: string
+timezone: string
+today_pv: number
+today_uv: number
+total_pv: number
 ```
 
 ## `SkillDefinition` (interface)
@@ -2129,6 +2694,31 @@ status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefin
 export type ToolCallRenderer = (info: ToolCallInfo) => ReactNode | null
 ```
 
+## `ToolUiCard` (interface)
+
+```ts
+archived: boolean | undefined
+height: number
+mcpApp: McpAppData | undefined
+resourceHTML: string | undefined
+resourceUri: string | undefined
+resourceURI: string | undefined
+target: "inline" | "preview"
+title: string | undefined
+```
+
+## `ToolUiCardContentType` (type)
+
+```ts
+export type ToolUiCardContentType = "resource-html" | "resource-uri"
+```
+
+## `ToolUiCardView` (function)
+
+```ts
+ToolUiCardView: ({ card, sessionId }: { card: ToolUiCard; sessionId?: string; }) => JSX.Element | null
+```
+
 ## `toReplaySnapshot` (function)
 
 ```ts
@@ -2139,6 +2729,26 @@ toReplaySnapshot: (raw: ReplayState | null | undefined) => ReplaySnapshot | null
 
 ```ts
 transformSlashCommand: (skillName: string, rawInput: string, { local, installed }?: SkillMentionAvailability) => string
+```
+
+## `TRIGGER_ICON_LIMIT` (const)
+
+```ts
+TRIGGER_ICON_LIMIT: 3
+```
+
+## `triggerSummary` (function)
+
+```ts
+triggerSummary: (items: Array<Pick<PluginConnectorSelection, "name" | "displayName" | "icon" | "iconSource">>) => TriggerSummary
+```
+
+## `TriggerSummary` (interface)
+
+```ts
+overflow: number
+total: number
+visible: Pick<PluginConnectorSelection, "name" | "iconSource" | "icon" | "displayName">[]
 ```
 
 ## `TurnProjection` (interface)
@@ -2161,11 +2771,12 @@ context_revision: string | null | undefined
 context_window: number | undefined
 display_summary: string | null | undefined
 display_title: string | null | undefined
-duration_ms: number | undefined
+duration_ms: number | null | undefined
 failure_reason: string | null | undefined
 fallback_applied: boolean | null | undefined
 first_token_delivery_ms: number | null | undefined
 first_token_ms: number | null | undefined
+has_reported_timing: boolean | undefined
 id: string
 kind: "message" | "context" | "compaction" | undefined
 loop_id: string
@@ -2317,6 +2928,30 @@ id: string
 is_admin: boolean | undefined
 token: string
 username: string
+```
+
+## `useSessionPluginActivation` (function)
+
+```ts
+useSessionPluginActivation: ({ client, sessionId, onChange, }: { client: BladeClient; sessionId: string; onChange?: (plugin: SessionPluginActivation) => void; }) => UseSessionPluginActivationResult
+```
+
+## `UseSessionPluginActivationResult` (interface)
+
+```ts
+busy: boolean
+configuring: ConfiguringPlugin | null
+editConfig: (item: PluginConnectorItem) => void
+inFlight: Record<string, true>
+items: PluginConnectorItem[]
+listError: boolean
+loading: boolean
+mutationError: boolean
+onConfigClose: () => void
+onConfigSaved: (state: SessionPluginConfigState) => void
+reload: () => void
+retry: (item: PluginConnectorItem) => void
+toggle: (item: PluginConnectorItem, next: boolean) => void
 ```
 
 ## `useTypewriterReveal` (function)

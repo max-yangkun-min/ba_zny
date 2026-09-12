@@ -35,8 +35,8 @@ class _RecordingPromptBuilder:
         self.calls.append(kwargs)
         return self._builder.build_prompt(**kwargs)
 
-    async def assemble(self, context: Any):
-        return await self._builder.assemble(context)
+    async def assemble_contexts(self, load_context: Any, *, system: Any):
+        return await self._builder.assemble_contexts(load_context, system=system)
 
 
 class _ToolRegistryStub:

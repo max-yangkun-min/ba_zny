@@ -187,3 +187,37 @@ func TestControlAndTransportShapesAreExact(t *testing.T) {
 		}
 	}
 }
+
+// A preview page's hot-reload socket stays open for as long as the page does.
+// Charging it to the ordinary pool would let a few idle preview tabs consume a
+// user's whole per-user budget, so these belong with the other long-lived
+// streams in the transport pool — while an ordinary request to the same path
+// stays ordinary.
+func TestSandboxPortUpgradesUseTheTransportPool(t *testing.T) {
+	upgrade := httptest.NewRequest(http.MethodGet, "/proxy/session-1/3000/hmr", nil)
+	upgrade.Header.Set("Upgrade", "websocket")
+	upgrade.Header.Set("Connection", "Upgrade")
+	if group := requestGroup(upgrade); group != 2 {
+		t.Fatalf("a preview upgrade is in group %q, want transport", groupName(group))
+	}
+
+	// Only the upgrade is a stream; the page and its assets stay ordinary, so
+	// they keep the per-user bound that protects other users from one tab.
+	plain := httptest.NewRequest(http.MethodGet, "/proxy/session-1/3000/index.html", nil)
+	if group := requestGroup(plain); group != 0 {
+		t.Fatalf("a plain preview request is in group %q, want ordinary", groupName(group))
+	}
+
+	// The header decides, not the path: an upgrade elsewhere is unaffected.
+	elsewhere := httptest.NewRequest(http.MethodGet, "/api/sessions/s1/messages", nil)
+	elsewhere.Header.Set("Upgrade", "websocket")
+	if group := requestGroup(elsewhere); group != 0 {
+		t.Fatalf("an upgrade outside the preview proxy is in group %q, want ordinary", groupName(group))
+	}
+
+	// The transport pool has no per-user cap, which is why idle sockets cannot
+	// starve their owner's ordinary requests.
+	if New().limits[2].perUser != 0 {
+		t.Fatal("the transport pool must not carry a per-user cap")
+	}
+}

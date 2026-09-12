@@ -860,6 +860,42 @@ async def test_streaming_command_prefers_sandbox_daemon() -> None:
 
 
 @pytest.mark.asyncio
+async def test_daemon_command_refreshes_session_env_after_container_ensure() -> None:
+    events: list[object] = []
+
+    class FakeDaemon:
+        async def execute_command(self, command: str, **kwargs: object) -> dict[str, object]:
+            events.append(("execute", kwargs["env"]))
+            return {"output": "ok", "exit_code": 0, "timed_out": False}
+
+    class Provider(docker_exec_module.DockerExecMixin):
+        _max_output_bytes = 1024
+        _config = SimpleNamespace(pip_index_url="", npm_config_registry="")
+
+        async def _maybe_get_daemon_client(self) -> FakeDaemon:
+            events.append("ensure-container")
+            return FakeDaemon()
+
+        async def _refresh_appmirrord_session_token_env(self, env, sandbox_type):
+            events.append("refresh-token")
+            return {**dict(env or {}), "BLADE_APPMIRRORD_SESSION_TOKEN": "fresh"}
+
+    result = await Provider().execute_command(
+        "computer launch app", cwd="/work", timeout=5, env={"KEEP": "yes"}
+    )
+
+    assert result.exit_code == 0
+    assert events == [
+        "ensure-container",
+        "refresh-token",
+        (
+            "execute",
+            {"KEEP": "yes", "BLADE_APPMIRRORD_SESSION_TOKEN": "fresh"},
+        ),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_daemon_command_failure_is_not_replayed_with_docker_exec() -> None:
     class FailingDaemon:
         async def execute_command(

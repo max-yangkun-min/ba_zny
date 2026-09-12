@@ -25,6 +25,7 @@
 - **Web / DB 客户端**：httpx, asyncpg, sqlalchemy, redis, pymongo
 - **AI / NLP**：tiktoken, chromadb, faiss-cpu, jieba, edge-tts
 - **MCP / API 转 CLI**：`mcp2cli`——把 MCP server / OpenAPI / GraphQL 端点直接当命令行调用（用法见 mcp2cli 技能）
+- **MCP Python SDK**：默认 `python3` 是 mcp 2.x；1.x 兼容层在 `/opt/blade/pysdk/mcp1`。遇到 `No module named 'mcp.server.fastmcp'` 的 server，直接跑用 `PYTHONPATH=/opt/blade/pysdk/mcp1 python3 <server.py>`，交给 mcp2cli 连接时用 `--env PYTHONPATH=...`（`--mcp-stdio` 里不要内联赋值），不要改作者的代码（详见 mcp2cli 技能）
 - **本地 LangChain Tool 转 CLI**：`langchain2cli`——直接列举和调用可信 Python 文件导出的 LangChain Tool；先运行 `langchain2cli <tools.py> --list` 发现工具，再用 `langchain2cli <tools.py> <tool_name> --args '<JSON>'` 调用
 - **字体（出图与文档）**：中文（思源 / 文泉驿）+ 西文（DejaVu / MS core）已装齐；matplotlib 已默认配置 CJK 字体，直接用 `plt.title("中文标题")` / `plt.xlabel("中文")` 可正常出图，生成图像前不要重置 `font.family` / `font.sans-serif` 到 DejaVu-only
 - **网页字体**：如果目标是断网交付，从 `/opt/blade/fonts` 备的中文 5 套 + 西文 6 套子集化 woff2 中选择，先读 `/opt/blade/fonts/MANIFEST.md`，再把家族目录整个拷进项目、随应用一起打包。上面那些系统字体只服务于出图和文档转换，**不会随网页发到最终用户的浏览器**——网页里写 `font-family: "Noto Sans CJK SC"` 在用户机器上会悄悄回退成别的字体；目标部署可访问公网时，再按产品需求决定是否使用在线字体或 CDN。

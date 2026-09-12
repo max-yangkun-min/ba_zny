@@ -17,10 +17,12 @@ from blade_agent.server.deps import (
     get_background_sessions,
     get_engine,
     get_registry_pat_for_user_async,
+    get_session_message_queue,
     resolve_session_model,
     get_socketio_server,
     validate_model_selection,
 )
+from blade_agent.server.session_message_queue import PAUSE_REASON_USER_STOP
 router = APIRouter(prefix="/api/browser-extension", tags=["browser-extension-chat"])
 log = logging.getLogger(__name__)
 
@@ -246,6 +248,10 @@ async def stop_extension_chat(session_id: str, request: Request) -> JSONResponse
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for session")
     if not _is_browser_extension_session(session):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session is not a browser assistant session")
+    # 主动停止同时暂停队列：停止之后的调度尝试一律不再领取下一条。
+    await get_session_message_queue().pause_if_active(
+        session_id, reason=PAUSE_REASON_USER_STOP
+    )
     stopped = engine.stop(session_id)
     task = get_background_sessions().get(session_id)
     if task is not None and not task.done():

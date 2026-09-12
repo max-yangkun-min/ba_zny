@@ -305,6 +305,8 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
                     "usage": {"total_tokens": 12},
                     "first_token_ms": 300,
                     "stream_duration_ms": 1_700,
+                    "started_at": "2026-01-01T00:00:00.000000+00:00",
+                    "duration_ms": 5_800,
                     "tool_calls": [
                         {
                             "id": "call_1",
@@ -342,7 +344,9 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
     end = realized[6]
     assert isinstance(end, TurnProjection)
     assert end.status == "completed"
-    assert end.duration_ms == 6000
+    # 模型时长来自生产者的真实请求区间，不再用事件时间差冒充（#2581 A1/I1）。
+    assert end.duration_ms == 5_800
+    assert end.started_at == "2026-01-01T00:00:00.000000+00:00"
     assert end.model == "gpt-5"
     assert end.usage == {"total_tokens": 12}
     assert end.first_token_ms == 300

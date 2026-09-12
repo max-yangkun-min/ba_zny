@@ -23,6 +23,11 @@ from blade_agent.host.orchestrator import (
     PromptBuilder,
     WorkspaceRuntimeContext,
 )
+from blade_agent.host.prompting.types import (
+    AssembledPrompt,
+    AssemblyTrace,
+    ContextLoadContext,
+)
 from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
 from blade_agent.host.sessions.modes import ToolFilter
 from blade_agent.host.solutions import SolutionRegistry
@@ -302,19 +307,61 @@ class _RecordingToolRegistry:
 
 
 class _RecordingPromptBuilder:
+    """Records snapshot kwargs and the per-run Context load.
+
+    Dynamic contexts (workspace tree, user profile, …) no longer ride on
+    ``build_prompt``; they load once per run through ``ContextServices``. The
+    snapshot itself still comes from the real builder so the orchestrator gets
+    a genuine ``AssembleContext``, while the rendered system prompt stays the
+    deterministic stub the tests assert on.
+    """
+
     def __init__(self) -> None:
         self.build_calls: list[dict[str, Any]] = []
+        self.load_contexts: list[ContextLoadContext] = []
+        self.assemblies: list[AssembledPrompt] = []
+        self._delegate = PromptBuilder()
+        self._system = AssembledPrompt(
+            system_prompt="system-prompt",
+            contexts=(),
+            trace=AssemblyTrace(system_sections=(), contexts=()),
+        )
 
     def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
         self.build_calls.append(kwargs)
-        workspace_tree = kwargs.get("workspace_tree")
-        system_prompt = "system-prompt"
-        if workspace_tree:
-            system_prompt += f"\n\n# 工作区目录结构\n{workspace_tree}"
+        snapshot = self._delegate.build_prompt(**kwargs)
         return PromptBuildResult(
-            system_prompt=system_prompt,
-            user_message_injections=("inject-1", "inject-2"),
+            system_prompt=self._system.system_prompt,
+            assembly=self._system,
+            assemble_context=snapshot.assemble_context,
         )
+
+    async def assemble_contexts(
+        self,
+        load_context: ContextLoadContext,
+        *,
+        system: AssembledPrompt,
+    ) -> AssembledPrompt:
+        self.load_contexts.append(load_context)
+        # Run the orchestrator-wired loaders (memory recall, skill
+        # recommendations, …) so their side effects still happen, but keep the
+        # stubbed empty Context projection the assertions rely on.
+        self.assemblies.append(
+            await self._delegate.assemble_contexts(load_context, system=system)
+        )
+        return system
+
+
+async def _loaded_context_value(
+    prompt_builder: _RecordingPromptBuilder,
+    source: str,
+) -> Any:
+    """Run the orchestrator-wired fetcher for one dynamic Context source."""
+
+    load_context = prompt_builder.load_contexts[0]
+    fetcher = getattr(load_context.services, source)
+    assert fetcher is not None, f"orchestrator did not wire {source}"
+    return await fetcher(load_context)
 
 
 def test_submit_result_spec_injects_err_msg_for_schema() -> None:
@@ -670,9 +717,10 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert captured["system_prompt"].startswith("system-prompt")
     assert captured["first_system_prompt"] == captured["system_prompt"]
     assert captured["second_system_prompt"] == captured["system_prompt"]
+    # 用户 entry 就是用户原话：记忆和技能推荐已迁入 Context，不再改写这条消息。
     assert captured["history"] == [
         {"role": "assistant", "content": "existing-history"},
-        {"role": "user", "content": "inject-1\n\ninject-2\n\nhello"},
+        {"role": "user", "content": "hello"},
     ]
     assert captured["llm_config"].model == "override-model"
     assert captured["llm_config"].enable_thinking is False
@@ -696,14 +744,10 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert history_entries[1] == {
         "kind": "message",
         "loop_name": "root",
-        # 注入（记忆 / 技能提醒）跟着发给 LLM 的那份一起落进 _runtime_content：
-        # 历史重建出来的内容要和当轮真正发出去的一致，前缀缓存才不会失效。
-        # content / _display_content 仍是干净的用户原文，界面上看不到注入。
         "message": {
             "role": "user",
             "content": "hello",
             "_display_content": "hello",
-            "_runtime_content": "inject-1\n\ninject-2\n\nhello",
         },
     }
     assert history_entries[2]["kind"] == "memory_inject"
@@ -739,7 +783,6 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
                 "role": "user",
                 "content": "hello",
                 "_display_content": "hello",
-                "_runtime_content": "inject-1\n\ninject-2\n\nhello",
             },
         },
         "branch-root",
@@ -768,12 +811,29 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert prompt_builder.build_calls[0]["template"] is None
     assert prompt_builder.build_calls[0]["solution"].id == "general_chat"
     assert prompt_builder.build_calls[0]["mode"].id == ModeId.EXECUTING
-    assert "brief.txt" in prompt_builder.build_calls[0]["workspace_tree"]
-    assert "brief.txt" in prompt_builder.build_calls[1]["workspace_tree"]
+    # 动态 Context 每次 run 只加载一次，并交给同一次快照的 ContextServices。
+    assert len(prompt_builder.load_contexts) == 1
+    workspace_scan = await _loaded_context_value(prompt_builder, "workspace_tree")
+    assert "brief.txt" in workspace_scan.tree
     assert prompt_builder.build_calls[0]["skills"] == ["skill-a"]
     assert prompt_builder.build_calls[0]["request_origin"] == "https://agent.example.com:8443"
-    assert "法务" in prompt_builder.build_calls[0]["user_profile"]
+    assert "法务" in await _loaded_context_value(prompt_builder, "user_profile")
     assert "法务" not in repr(captured["history"])
+    # 记忆召回和 Hub 技能推荐现在作为独立 Context 交给本轮快照，
+    # 不再拼进用户消息；用户 entry 保持原话。
+    memory_recall = await _loaded_context_value(prompt_builder, "memory_recall")
+    assert [item["content"] for item in memory_recall["injected"]] == ["memory"]
+    recommendations = await _loaded_context_value(
+        prompt_builder, "skill_recommendations"
+    )
+    assert [skill.skill_id for skill in recommendations] == ["remote-skill"]
+    recalled = {
+        item.name: str(item.result.value.content)
+        for item in prompt_builder.assemblies[0].contexts
+        if item.name in {"memory", "skill-recommendations"}
+    }
+    assert "memory" in recalled["memory"]
+    assert "remote-skill" in recalled["skill-recommendations"]
     assert len(prompt_builder.build_calls) == 2
     assert "builtin/demo" not in prompt_builder.build_calls[0]["skills"]
     assert builtin_resolver_calls == ["session-1"]
@@ -839,7 +899,7 @@ async def test_chat_orchestrator_headless_wires_tools_and_result(
     assert captured["on_no_tool_call"] is not None
     assert captured["tool_approval"].__class__.__name__ == "AutoApproveToolApproval"
     assert prompt_builder.build_calls[0]["headless"] is True
-    assert "最终实现效果" in prompt_builder.build_calls[0]["user_profile"]
+    assert "最终实现效果" in await _loaded_context_value(prompt_builder, "user_profile")
     tool_names = [tool.name for tool in prompt_builder.build_calls[0]["tools"]]
     assert "submit_result" in tool_names
     assert "headless:submit_result" not in tool_names
@@ -1077,6 +1137,11 @@ async def test_chat_orchestrator_skips_auto_search_when_registry_disabled(
     session_manager.index._session_info.template_id = None
     solution = SimpleNamespace(
         id="custom_solution",
+        name="custom_solution",
+        version="",
+        layout_type="standard",
+        source_dir=tmp_path,
+        imported_skills=(),
         ref=None,
         skill_tools_enabled=False,
         compiled_template=None,
@@ -1101,8 +1166,8 @@ async def test_chat_orchestrator_skips_auto_search_when_registry_disabled(
 
     await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
 
-    build_call = prompt_builder.build_calls[0]
-    assert build_call["auto_search_skills"] == []
+    # registry 关闭时不再向本轮快照注入技能推荐 Context。
+    assert prompt_builder.load_contexts[0].services.skill_recommendations is None
 
 
 @pytest.mark.asyncio

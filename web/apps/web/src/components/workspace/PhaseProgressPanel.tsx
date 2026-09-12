@@ -1,4 +1,4 @@
-import { apiFetchText, cn } from "@/agent"
+import { apiFetchText, cn, useSessionStore } from "@/agent"
 import { BladeApiError } from "@blade-hq/agent-client"
 import { useQuery } from "@tanstack/react-query"
 
@@ -200,10 +200,15 @@ interface PhaseProgressPanelProps {
 }
 
 export function PhaseProgressPanel({ sessionId, className }: PhaseProgressPanelProps) {
+  // PHASE.json 只有 ship-attack 会话会产出；普通会话（如 app-dev 项目）没有这个文件，
+  // 无条件请求只会拿到 404。按会话模板 gate，非 ship-attack 会话不再发这次请求。
+  const isShipAttack = useSessionStore(
+    (s) => s.sessions.find((session) => session.id === sessionId)?.template_id === "ship_attack",
+  )
   const { data } = useQuery({
     queryKey: ["session-file", sessionId, "PHASE.json"],
     queryFn: ({ signal }) => fetchPhaseProgress(sessionId!, signal),
-    enabled: Boolean(sessionId),
+    enabled: Boolean(sessionId) && isShipAttack,
     staleTime: 5_000,
   })
 

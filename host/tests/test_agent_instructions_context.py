@@ -25,6 +25,8 @@ from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.prompting.types import (
     Absent,
     AssembledContext,
+    ContextLoadContext,
+    ContextServices,
     Present,
     Unavailable,
 )
@@ -72,8 +74,17 @@ _INSTRUCTION_ATOMS = (
 )
 
 
+def _constant_fetcher(value: Any) -> Any:
+    """把一个静态值包成 #2540 的 async ContextServices fetcher。"""
+
+    async def fetch(_context: ContextLoadContext) -> Any:
+        return value
+
+    return fetch
+
+
 @pytest.mark.asyncio
-async def test_project_instructions_and_skills_are_independent_contexts(
+async def test_group_instructions_and_skills_are_independent_contexts(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -100,19 +111,25 @@ async def test_project_instructions_and_skills_are_independent_contexts(
                 source_kind="container",
             ),
         ),
-        project_instruction=("project-1", "所有交付物使用中文。"),
     )
 
     assert result.assemble_context is not None
-    assembly = await builder.assemble(result.assemble_context)
+    assembly = await builder.assemble(
+        result.assemble_context,
+        services=ContextServices(
+            group_instruction=_constant_fetcher(
+                ("project-1", "所有交付物使用中文。")
+            ),
+        ),
+    )
     contexts = {item.name: item.result for item in assembly.contexts}
 
     assert isinstance(contexts["skill-catalog"], Present)
     assert "hub/document-editor" in contexts["skill-catalog"].value.content
-    assert isinstance(contexts["agent-instructions-chat-project"], Present)
+    assert isinstance(contexts["agent-instructions-chat-group"], Present)
     assert (
         "所有交付物使用中文。"
-        in contexts["agent-instructions-chat-project"].value.content
+        in contexts["agent-instructions-chat-group"].value.content
     )
     assert isinstance(contexts["agent-instructions-workspace"], Unavailable)
     assert isinstance(contexts["agent-instructions-workspace-files"], Unavailable)
@@ -379,11 +396,15 @@ async def test_home_instructions_and_sandbox_description_coexist(tmp_path: Path)
     prompt = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         instruction_config=config,
-        sandbox_agents_md="BAKED SANDBOX BODY",
     )
     assert prompt.assemble_context is not None
 
-    assembly = await builder.assemble(prompt.assemble_context)
+    assembly = await builder.assemble(
+        prompt.assemble_context,
+        services=ContextServices(
+            sandbox_agents_md=_constant_fetcher("BAKED SANDBOX BODY"),
+        ),
+    )
     by_name = {item.name: item.result for item in assembly.contexts}
 
     instructions = by_name["agent-instructions-home"]
@@ -424,11 +445,15 @@ async def test_home_read_failure_is_not_masked_by_sandbox_description(
     prompt = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         instruction_config=config,
-        sandbox_agents_md="BAKED SANDBOX BODY",
     )
     assert prompt.assemble_context is not None
 
-    assembly = await builder.assemble(prompt.assemble_context)
+    assembly = await builder.assemble(
+        prompt.assemble_context,
+        services=ContextServices(
+            sandbox_agents_md=_constant_fetcher("BAKED SANDBOX BODY"),
+        ),
+    )
     by_name = {item.name: item.result for item in assembly.contexts}
 
     # 只有 home 这个原子失败，其它 scope 的说明和沙盒说明都不受牵连。
@@ -944,11 +969,15 @@ async def test_workspace_failure_is_not_covered_by_sandbox_description(
     prompt = builder.build_prompt(
         mode=MODES[ModeId.EXECUTING],
         instruction_config=config,
-        sandbox_agents_md="UNRELATED SANDBOX BODY",
     )
     assert prompt.assemble_context is not None
 
-    assembly = await builder.assemble(prompt.assemble_context)
+    assembly = await builder.assemble(
+        prompt.assemble_context,
+        services=ContextServices(
+            sandbox_agents_md=_constant_fetcher("UNRELATED SANDBOX BODY"),
+        ),
+    )
     context = _merged_instructions(assembly)
 
     assert isinstance(context.result, Unavailable)
@@ -1154,7 +1183,7 @@ async def test_agent_instructions_tool_change_waits_for_next_user_input(
     )
     agents.write_text("AFTER TOOL", encoding="utf-8")
 
-    async def assemble_changed():
+    async def assemble_changed(_load_context: ContextLoadContext) -> Any:
         result = builder.build_prompt(
             mode=MODES[ModeId.EXECUTING],
             instruction_config=_config(workspace),

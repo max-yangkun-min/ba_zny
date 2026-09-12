@@ -1,19 +1,17 @@
-export interface UiMeta {
-  resourceUri?: string
-  resourceURI?: string
-  resourceHTML?: string
-  target: "inline" | "preview"
-  height: number
-  title?: string
-}
+import {
+  isAppDevToolUiCard,
+  isToolUiCard,
+  type ToolUiCard,
+} from "@blade-hq/agent-client"
+
+// 卡片判定（实例、守卫、可见性、身份、终态）统一由 @blade-hq/agent-client 的
+// shared/tool-ui-card 提供，本文件只保留浏览器特有的地址改写。判定逻辑不许各写一份。
+export type UiMeta = ToolUiCard
+
+export const isUiMeta: (value: unknown) => value is UiMeta = isToolUiCard
 
 export function isAppDevApplicationPreview(ui: UiMeta, isAppDev: boolean): boolean {
-  return (
-    isAppDev &&
-    ui.target === "preview" &&
-    !ui.resourceHTML &&
-    Boolean(ui.resourceUri || ui.resourceURI)
-  )
+  return isAppDevToolUiCard(ui, isAppDev)
 }
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
@@ -31,36 +29,4 @@ export function resolveBrowserResourceUri(
   } catch {
     return value
   }
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0
-}
-
-function isPositiveNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-}
-
-export function isUiMeta(value: unknown): value is UiMeta {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false
-  }
-  const raw = value as Record<string, unknown>
-  if (raw.target !== "inline" && raw.target !== "preview") {
-    return false
-  }
-  if (!isPositiveNumber(raw.height)) {
-    return false
-  }
-  if (
-    !isNonEmptyString(raw.resourceHTML) &&
-    !isNonEmptyString(raw.resourceUri) &&
-    !isNonEmptyString(raw.resourceURI)
-  ) {
-    return false
-  }
-  if (raw.title != null && !isNonEmptyString(raw.title)) {
-    return false
-  }
-  return true
 }

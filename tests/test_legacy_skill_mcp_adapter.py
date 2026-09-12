@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mcp import ClientSession
-from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp import Client
+from mcp.client.stdio import StdioServerParameters
 
 
 class _BladeAPIHandler(BaseHTTPRequestHandler):
@@ -77,19 +77,17 @@ async def test_adapter_exposes_legacy_skill_as_standard_mcp() -> None:
         },
     )
     try:
-        async with stdio_client(params) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                listed = await session.list_tools()
-                called = await session.call_tool("lookup", {"city": "上海"})
+        async with Client(params) as client:
+            listed = await client.list_tools()
+            called = await client.call_tool("lookup", {"city": "上海"})
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
 
     assert [tool.name for tool in listed.tools] == ["lookup"]
-    assert called.isError is False
-    assert called.structuredContent == {"city": "上海", "ok": True}
+    assert called.is_error is False
+    assert called.structured_content == {"city": "上海", "ok": True}
     assert [item[0] for item in _BladeAPIHandler.calls] == [
         "/api/sessions/session-1/skills:mcp-tools",
         "/api/sessions/session-1/skills:run-tool",

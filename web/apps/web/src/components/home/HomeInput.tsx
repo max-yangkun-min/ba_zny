@@ -66,7 +66,6 @@ import {
   FolderUp,
   Lightbulb,
   Mic,
-  MicOff,
   Paperclip,
   Plus,
   Sparkles,
@@ -78,7 +77,9 @@ import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { ComposerAttachmentViewport } from "../../agent/components/chat/ComposerAttachmentViewport"
 import { ConnectButton } from "../../agent/components/chat/ConnectButton"
-import { useSearch } from "wouter"
+import { usePendingConnectorsStore } from "./pending-connectors"
+import type { CreateSessionOutcome } from "./use-create-session"
+import { useLocation, useSearch } from "wouter"
 
 interface HomeInputProps {
   onSend: (
@@ -92,7 +93,7 @@ interface HomeInputProps {
     reasoningLevel?: string,
     onUploadProgress?: (progress: number) => void,
     extras?: HomeSendExtras,
-  ) => Promise<void> | void
+  ) => Promise<CreateSessionOutcome | undefined> | undefined
   value?: string
   onValueChange?: (text: string) => void
   isAppDevMode?: boolean
@@ -745,15 +746,18 @@ export function HomeInput({
   // ASR 语音输入
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
+  const pendingPlugins = usePendingConnectorsStore((state) => state.pendingPlugins)
+  const setPendingPlugins = usePendingConnectorsStore((state) => state.setPendingPlugins)
+  const pendingComputers = usePendingConnectorsStore((state) => state.pendingComputers)
+  const setPendingComputers = usePendingConnectorsStore((state) => state.setPendingComputers)
+  const [, navigate] = useLocation()
+  const [connectMenuOpen, setConnectMenuOpen] = useState(false)
   const voice = useTiptapVoiceInput({
     editorRef,
     workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
     onError: showVoiceInputErrorToast,
   })
   const { isRecording, level: voiceLevel } = voice
-  const handleMicDisabledClick = () =>
-    toast.info("语音输入功能未开启，请联系管理员配置")
-
   useEffect(() => {
     if (lite) setIsPlanningMode(false)
   }, [lite])
@@ -788,7 +792,7 @@ export function HomeInput({
     setIsSubmitting(true)
     setUploadProgress(attachments.length > 0 ? 0 : null)
     try {
-      await onSend(
+      const outcome = await onSend(
         text,
         attachments,
         lite ? false : isPlanningMode,
@@ -800,6 +804,12 @@ export function HomeInput({
         (progress) => setUploadProgress(progress),
         kbIds.length > 0 ? { kbIds } : undefined,
       )
+      if (outcome?.status === "deferred") {
+        // 缺必填配置、用户还没填完：首条消息没有发出。输入、附件、已建好的会话都留着，
+        // 用户处理完待选项可以直接再点发送，不会再建一个会话。
+        toast.info("先完成待选插件的配置，再发送")
+        return
+      }
       if (text) {
         inputHistory.addEntry(text, kbMentions)
       }
@@ -996,7 +1006,23 @@ export function HomeInput({
               </PopoverPrimitive.Portal>
             </PopoverPrimitive.Root>
 
-            <ConnectButton sessionId={null} />
+            <ConnectButton
+              sessionId={null}
+              open={connectMenuOpen}
+              onOpenChange={(open) => {
+                setConnectMenuOpen(open)
+                if (open) setActionMenuOpen(false)
+              }}
+              pendingPlugins={pendingPlugins}
+              onPendingPluginsChange={setPendingPlugins}
+              // 软件工厂会先建项目并启动任务，没有"配置完再发首条消息"的位置：
+              // 与其静默丢掉待选项，不如在这里说清楚它这次用不上。
+              pendingPluginsDisabledReason={
+                isAppDevMode ? "软件工厂会先启动项目，本次用不了待选插件" : null
+              }
+              pendingComputers={pendingComputers}
+              onPendingComputersChange={setPendingComputers}
+            />
 
             {!lite && isPlanningMode && (
               <div className="home-input-status-chip home-input-mode-chip flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
@@ -1015,10 +1041,15 @@ export function HomeInput({
             )}
 
             {!lite && skillStoreConnected ? (
-              <span className="home-input-status-chip hidden shrink-0 items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))]/60 px-2.5 text-xs text-[hsl(var(--muted-foreground))] sm:inline-flex">
+              <button
+                type="button"
+                onClick={() => navigate("/skills")}
+                title="查看已安装的技能"
+                className="hidden h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[hsl(var(--border))] px-3 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] sm:inline-flex"
+              >
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
                 已安装 {skillStats.installed_skill_count} 个技能
-              </span>
+              </button>
             ) : null}
 
             {!lite && isAppDevMode && (
@@ -1055,27 +1086,24 @@ export function HomeInput({
 
           <div className="flex items-center gap-2">
             {/* 跟 ChatInput.tsx 同一个产品行为：空着是麦克风、有内容是发送，
-                两个组件各自维护一份 UI，这里也要跟着改，不然只改一边下次又漏。 */}
-            {isRecording || !(editorText.trim() || attachments.length > 0) ? (
+                两个组件各自维护一份 UI，这里也要跟着改，不然只改一边下次又漏。
+
+                语音未配置时完全不渲染这个槽位：不留禁用图标、不留斜线、不留点击提示。
+                配置问题该由部署消化，不该让用户点一下才知道自己不能用。 */}
+            {asrEnabled && (isRecording || !(editorText.trim() || attachments.length > 0)) ? (
               <button
                 type="button"
-                onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
+                onClick={voice.toggle}
                 disabled={isSubmitting}
-                aria-label={
-                  !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
-                }
-                title={!asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"}
+                aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
+                title={isRecording ? "停止语音输入" : "语音输入"}
                 className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:cursor-not-allowed disabled:opacity-50 ${
-                  !asrEnabled
-                    ? "h-10 w-10 bg-[hsl(213_94%_60%/0.08)] text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(213_94%_60%/0.14)] hover:text-[hsl(var(--muted-foreground))]"
-                    : isRecording
-                      ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                      : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
+                  isRecording
+                    ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
+                    : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
                 }`}
               >
-                {!asrEnabled ? (
-                  <MicOff size={18} aria-hidden="true" />
-                ) : isRecording ? (
+                {isRecording ? (
                   <VoiceWaveform level={voiceLevel} size={22} />
                 ) : (
                   <Mic size={18} aria-hidden="true" />

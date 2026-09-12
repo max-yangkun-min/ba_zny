@@ -108,7 +108,7 @@ func BuildContextTurn(entry map[string]any, sequence int, fallbackTurnID func() 
 		ID: entryID, Sequence: sequence, TurnID: entryID, LoopID: loopID,
 		Kind: KindContext, Role: RoleSystem, Status: StatusCompleted,
 		Blocks: []ContentBlock{}, ToolCalls: []ToolCallProjection{},
-		DurationMS: 0, ContextKind: stringPtr(contextKind),
+		DurationMS: nil, ContextKind: stringPtr(contextKind),
 		ContextKey: stringPtr(contextKey), ContextName: stringPtr(contextName),
 		ContextOrder: &contextOrder, ContextAction: &action,
 		ContextRevision: stringPtr(contextRevision), ContextContent: contextContent,
@@ -248,7 +248,9 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 				Status:        ToolPending,
 				Result:        nil,
 				DurationMS:    nil,
+				StartedAt:     nil,
 				RanInParallel: false,
+				SubagentRuns:  []RunTiming{},
 			})
 		}
 	}
@@ -277,6 +279,15 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 	if rawUsage := mapValue(message["_usage"]); rawUsage != nil {
 		usage = cloneMapDeep(rawUsage)
 	}
+	// Real timing wins: a persisted `_started_at` is the provider-request
+	// start.  options.StartedAt is only the legacy session fallback (the entry
+	// persistence time) and must not impersonate the real start (#2581 A1).
+	startedAt := options.StartedAt
+	reportedTiming := false
+	if value, ok := message["_started_at"].(string); ok && value != "" {
+		startedAt = &value
+		reportedTiming = true
+	}
 	turn := TurnProjection{
 		ID:                   options.EntryID,
 		Sequence:             options.Sequence,
@@ -289,11 +300,12 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 		ToolCalls:            toolCalls,
 		Model:                model,
 		Usage:                usage,
-		DurationMS:           roundedNonNegativeInt(message["_duration_ms"]),
+		DurationMS:           roundedNonNegativeIntPtr(message["_duration_ms"]),
 		FirstTokenMS:         roundedNonNegativeIntPtr(message["_first_token_ms"]),
 		StreamDurationMS:     roundedNonNegativeIntPtr(message["_stream_duration_ms"]),
 		ParentForkToolCallID: asOptional(message["_parent_fork_tool_call_id"]),
-		StartedAt:            options.StartedAt,
+		StartedAt:            startedAt,
+		HasReportedTiming:    reportedTiming,
 	}
 	return turn
 }
@@ -463,8 +475,8 @@ func resolveHistoryDisplayName(base func(string) string, name string) string {
 // AttachToolResultToProjection updates the matching call and upserts one
 // result block.  Repeated done/delta events replace the existing block rather
 // than producing duplicate UI rows.
-func AttachToolResultToProjection(projection *TurnProjection, toolCallID string, result any, durationMS *int, ranInParallel *bool, isError bool) {
-	AttachToolResultToProjectionWithSource(projection, toolCallID, result, durationMS, ranInParallel, isError, nil)
+func AttachToolResultToProjection(projection *TurnProjection, toolCallID string, result any, durationMS *int, ranInParallel *bool, isError bool, startedAt *string) {
+	AttachToolResultToProjectionWithSource(projection, toolCallID, result, durationMS, ranInParallel, isError, nil, startedAt)
 }
 
 // AttachToolResultToProjectionWithSource is the history-aware form of
@@ -472,7 +484,7 @@ func AttachToolResultToProjection(projection *TurnProjection, toolCallID string,
 // source_loop object in Python; keeping the optional source here lets the
 // history reducer use the same enrichment as the live path without changing
 // the long-standing helper signature used by other slices.
-func AttachToolResultToProjectionWithSource(projection *TurnProjection, toolCallID string, result any, durationMS *int, ranInParallel *bool, isError bool, sourceLoop map[string]string) {
+func AttachToolResultToProjectionWithSource(projection *TurnProjection, toolCallID string, result any, durationMS *int, ranInParallel *bool, isError bool, sourceLoop map[string]string, startedAt *string) {
 	if projection == nil {
 		return
 	}
@@ -499,6 +511,10 @@ func AttachToolResultToProjectionWithSource(projection *TurnProjection, toolCall
 		if ranInParallel != nil {
 			call.RanInParallel = *ranInParallel
 		}
+		if startedAt != nil {
+			v := *startedAt
+			call.StartedAt = &v
+		}
 		toolName, displayName = call.ToolName, call.DisplayName
 		break
 	}
@@ -506,7 +522,7 @@ func AttachToolResultToProjectionWithSource(projection *TurnProjection, toolCall
 }
 
 // ApplyToolResult is the state equivalent of AttachToolResultToProjection.
-func ApplyToolResult(state *TurnState, toolCallID string, result any, status ToolCallStatus, durationMS *int, ranInParallel *bool) {
+func ApplyToolResult(state *TurnState, toolCallID string, result any, status ToolCallStatus, durationMS *int, ranInParallel *bool, startedAt *string) {
 	if state == nil {
 		return
 	}
@@ -524,6 +540,10 @@ func ApplyToolResult(state *TurnState, toolCallID string, result any, status Too
 		}
 		if ranInParallel != nil {
 			call.RanInParallel = *ranInParallel
+		}
+		if startedAt != nil {
+			v := *startedAt
+			call.StartedAt = &v
 		}
 		toolName, displayName = call.ToolName, call.DisplayName
 		break
@@ -659,7 +679,7 @@ func upsertToolCall(state *TurnState, toolCallID, toolName, arguments string, di
 		upsertToolUseBlock(state, toolCallID, toolName, shown, call.Arguments)
 		return
 	}
-	state.ToolCalls = append(state.ToolCalls, ToolCallProjection{ID: toolCallID, ToolName: toolName, DisplayName: shown, Arguments: arguments, Status: ToolPending})
+	state.ToolCalls = append(state.ToolCalls, ToolCallProjection{ID: toolCallID, ToolName: toolName, DisplayName: shown, Arguments: arguments, Status: ToolPending, SubagentRuns: []RunTiming{}})
 	upsertToolUseBlock(state, toolCallID, toolName, shown, arguments)
 }
 
@@ -768,7 +788,7 @@ func historyMarker(turnID string, sequence int, loopID string, blockType Content
 		v := *toolCallID
 		block.ToolCallID = &v
 	}
-	return TurnProjection{ID: turnID, Sequence: sequence, TurnID: turnID, LoopID: loopID, Kind: KindMessage, Role: RoleAssistant, Status: StatusCompleted, Blocks: []ContentBlock{block}, ToolCalls: []ToolCallProjection{}, DurationMS: 0}
+	return TurnProjection{ID: turnID, Sequence: sequence, TurnID: turnID, LoopID: loopID, Kind: KindMessage, Role: RoleAssistant, Status: StatusCompleted, Blocks: []ContentBlock{block}, ToolCalls: []ToolCallProjection{}, DurationMS: nil}
 }
 
 // HistoryMarker and EmitMarker are small compatibility helpers used by the

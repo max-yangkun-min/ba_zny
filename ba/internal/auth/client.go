@@ -31,10 +31,39 @@ func (e *UpstreamError) Error() string {
 
 func (e *UpstreamError) Unwrap() error { return e.Cause }
 
-type Client struct {
-	baseURL string
-	http    *http.Client
+// IdentityResolver performs the complete local authentication chain that
+// replaces the Python whoami bridge: credential selection and verification,
+// local revocation, BA user resolution, verified-user admission and license.
+//
+// Client keeps both paths behind one method so the cut-over (#2466, gated on
+// the #2467 acceptance) is a single change at assembly instead of an edit in
+// every middleware and handler.
+type IdentityResolver interface {
+	ResolveUserID(ctx context.Context, r *http.Request, allowQueryToken bool) (string, error)
 }
+
+// CredentialResolver is the optional richer form of IdentityResolver. A route
+// that has to act on the caller's behalf against another service needs the
+// credential itself, not just the resulting BA id. Only the local chain can
+// provide it: the Python bridge answers with an id and nothing else.
+//
+// Nothing receives the credential implicitly. There is no context key for it,
+// so a handler that does not call UserIDWithCredential cannot reach it by
+// accident.
+type CredentialResolver interface {
+	ResolveCredential(ctx context.Context, r *http.Request, allowQueryToken bool) (string, Credential, error)
+}
+
+type Client struct {
+	baseURL  string
+	http     *http.Client
+	identity IdentityResolver
+}
+
+// UseIdentityResolver switches this client off the Python bridge. The resolver
+// owns AdmitVerifiedUser from that point on: the bridge call below registers
+// the verified user itself, and exactly one of the two paths must do it.
+func (c *Client) UseIdentityResolver(resolver IdentityResolver) { c.identity = resolver }
 
 func NewClient(baseURL string, httpClient *http.Client, ttl time.Duration) (*Client, error) {
 	u, err := url.Parse(strings.TrimRight(baseURL, "/"))
@@ -47,6 +76,19 @@ func NewClient(baseURL string, httpClient *http.Client, ttl time.Duration) (*Cli
 	return &Client{baseURL: u.String(), http: httpClient}, nil
 }
 
+// UserIDWithCredential returns the caller's BA id together with the credential
+// that established it. The credential is empty when identity came from the
+// Python bridge, which happens only if the local chain is switched off; a
+// caller that needs it must treat the empty value as "unavailable" rather than
+// falling back to an unauthenticated request.
+func (c *Client) UserIDWithCredential(ctx context.Context, r *http.Request) (string, Credential, error) {
+	if resolver, ok := c.identity.(CredentialResolver); ok {
+		return resolver.ResolveCredential(ctx, r, false)
+	}
+	userID, err := c.userID(ctx, r, false)
+	return userID, Credential{}, err
+}
+
 func (c *Client) UserID(ctx context.Context, r *http.Request) (string, error) {
 	return c.userID(ctx, r, false)
 }
@@ -57,6 +99,9 @@ func (c *Client) UserIDWithQueryToken(ctx context.Context, r *http.Request) (str
 }
 
 func (c *Client) userID(ctx context.Context, r *http.Request, allowQueryToken bool) (string, error) {
+	if c.identity != nil {
+		return c.identity.ResolveUserID(ctx, r, allowQueryToken)
+	}
 	r = WithoutAppDomainCookies(r)
 	auth, cookie := r.Header.Get("Authorization"), r.Header.Get("Cookie")
 	query := r.URL.Query().Get("token")

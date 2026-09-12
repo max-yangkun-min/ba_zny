@@ -64,7 +64,9 @@ func TestProjectionBuilderOrdinaryStreamAndToolResult(t *testing.T) {
 	if !ok {
 		t.Fatalf("tool result should finalize ordinary turn, got %#v", result)
 	}
-	if turn.Status != StatusCompleted || turn.Model == nil || *turn.Model != "gpt-test" || turn.DurationMS != 4000 {
+	// No llm:*:done payload carried a real span, so duration_ms stays null
+	// instead of being derived from the event timestamps (#2581 A1).
+	if turn.Status != StatusCompleted || turn.Model == nil || *turn.Model != "gpt-test" || turn.DurationMS != nil {
 		t.Fatalf("unexpected final turn: %#v", turn)
 	}
 	if got, want := []ContentBlockType{ContentThinking, ContentText, ContentToolUse, ContentToolResult}, []ContentBlockType{turn.Blocks[0].Type, turn.Blocks[1].Type, turn.Blocks[2].Type, turn.Blocks[3].Type}; !reflect.DeepEqual(got, want) {
@@ -373,5 +375,200 @@ func TestProjectionBuilderRejectsNonFiniteTimingAnnotation(t *testing.T) {
 	}
 	if _, err := json.Marshal(turns); err != nil {
 		t.Fatalf("projection must remain serializable: %v", err)
+	}
+}
+
+func TestProjectionBuilderModelTimingComesFromDonePayload(t *testing.T) {
+	start := time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)
+	zero := time.Duration(0)
+	b := NewBuilder(BuilderOptions{DeltaFlushInterval: &zero})
+	b.OnEvent(testEvent("loop:turn", start, map[string]any{"loop_name": "root", "turn_id": "t1"}))
+	// Keep the turn open so the done event syncs instead of finalizing.
+	b.OnEvent(testEvent("llm:tool_call:created", start, map[string]any{
+		"id": "call-1", "function": map[string]any{"name": "Bash", "arguments": "{}"},
+	}))
+	result := b.OnEvent(testEvent("llm:response:done", start.Add(time.Second), map[string]any{
+		"content":     "done",
+		"started_at":  "2026-09-05T10:00:00.250000+00:00",
+		"duration_ms": json.Number("1234.4"),
+	}))
+	turn, ok := result.(PatchEnvelope)
+	if !ok {
+		t.Fatalf("response done should sync, got %#v", result)
+	}
+	synced, _ := turn.Data["turn"].(TurnProjection)
+	if synced.DurationMS == nil || *synced.DurationMS != 1234 {
+		t.Fatalf("payload duration not projected: %#v", synced.DurationMS)
+	}
+	if synced.StartedAt == nil || *synced.StartedAt != "2026-09-05T10:00:00.250000+00:00" {
+		t.Fatalf("payload started_at not projected: %#v", synced.StartedAt)
+	}
+	// llm:stream:reset clears only the stream metrics; the model span stays.
+	reset := b.OnEvent(testEvent("llm:stream:reset", start.Add(2*time.Second), map[string]any{"loop_name": "root"}))
+	resetPatch, ok := reset.(PatchEnvelope)
+	if !ok {
+		t.Fatalf("reset should sync, got %#v", reset)
+	}
+	after, _ := resetPatch.Data["turn"].(TurnProjection)
+	if after.DurationMS == nil || *after.DurationMS != 1234 || after.StartedAt == nil || *after.StartedAt != "2026-09-05T10:00:00.250000+00:00" {
+		t.Fatalf("reset must not clear model timing: %#v", after)
+	}
+}
+
+func TestProjectionBuilderLiveSubagentRunAttachesToParentCall(t *testing.T) {
+	start := time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)
+	zero := time.Duration(0)
+	b := NewBuilder(BuilderOptions{DeltaFlushInterval: &zero})
+	b.OnEvent(testEvent("loop:turn", start, map[string]any{"loop_name": "root", "turn_id": "t1"}))
+	b.OnEvent(testEvent("llm:tool_call:created", start, map[string]any{
+		"id": "call-fork", "function": map[string]any{"name": "Agent", "arguments": "{}"},
+	}))
+	b.OnEvent(testEvent("agent:start", start.Add(time.Second), map[string]any{
+		"loop_name": "agent:child", "description": "child", "parent_fork_tool_call_id": "call-fork",
+		"run_id": "run-1", "started_at": "2026-09-05T10:00:01.000000+00:00",
+	}))
+	b.OnEvent(testEvent("agent:end", start.Add(3*time.Second), map[string]any{
+		"loop_name": "agent:child", "ok": true, "parent_fork_tool_call_id": "call-fork",
+		"run_duration_ms": 2000, "run_status": "completed",
+	}))
+	latest := b.LatestTurns["root"]
+	if latest == nil || len(latest.ToolCalls) != 1 {
+		t.Fatalf("latest turn=%#v", latest)
+	}
+	runs := latest.ToolCalls[0].SubagentRuns
+	if len(runs) != 1 {
+		t.Fatalf("subagent runs=%#v", runs)
+	}
+	run := runs[0]
+	if run.RunID != "run-1" || run.Scope != "subagent" || run.LoopID != "agent:child" || run.Status != "completed" {
+		t.Fatalf("run=%#v", run)
+	}
+	if run.StartedAt == nil || *run.StartedAt != "2026-09-05T10:00:01.000000+00:00" || run.DurationMS == nil || *run.DurationMS != 2000 {
+		t.Fatalf("run timing=%#v", run)
+	}
+}
+
+func TestProjectionBuilderHistoryRunTimingAnnotation(t *testing.T) {
+	store := struct {
+		Entries     []map[string]any
+		Annotations []map[string]any
+	}{
+		Entries: []map[string]any{{
+			"id": "a1", "kind": "message", "loop_name": "root", "timestamp": "2026-09-05T10:00:00+00:00",
+			"message": map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{
+				"id": "call-fork", "function": map[string]any{"name": "Agent", "arguments": "{}"},
+			}}},
+		}},
+		Annotations: []map[string]any{
+			{"kind": "run_timing", "loop_name": "agent:child", "data": map[string]any{
+				"run_id": "run-1", "scope": "subagent", "parent_fork_tool_call_id": "call-fork",
+				"started_at": "2026-09-05T10:00:01+00:00", "duration_ms": json.Number("250"), "status": "completed",
+			}},
+			{"kind": "run_timing", "loop_name": "root", "data": map[string]any{
+				"run_id": "chat-1", "scope": "chat", "parent_fork_tool_call_id": "call-fork",
+				"duration_ms": 99, "status": "completed",
+			}},
+		},
+	}
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory(store)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("history=%#v err=%v", turns, err)
+	}
+	runs := turns[0].ToolCalls[0].SubagentRuns
+	// Only the subagent-scope span enters the projection; the chat span is
+	// statistics-only.
+	if len(runs) != 1 {
+		t.Fatalf("runs=%#v", runs)
+	}
+	if runs[0].RunID != "run-1" || runs[0].LoopID != "agent:child" || runs[0].DurationMS == nil || *runs[0].DurationMS != 250 {
+		t.Fatalf("run=%#v", runs[0])
+	}
+}
+
+func TestProjectionBuilderToolStartedAtLiveAndHistory(t *testing.T) {
+	start := time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)
+	zero := time.Duration(0)
+	live := NewBuilder(BuilderOptions{DeltaFlushInterval: &zero})
+	live.OnEvent(testEvent("loop:turn", start, map[string]any{"loop_name": "root", "turn_id": "t1"}))
+	live.OnEvent(testEvent("llm:tool_call:created", start, map[string]any{
+		"id": "call-1", "function": map[string]any{"name": "Bash", "arguments": "{}"},
+	}))
+	result := live.OnEvent(testEvent("tool:result:done", start.Add(time.Second), map[string]any{
+		"tool_call_id": "call-1", "content": `{"ok":true}`, "duration_ms": 5,
+		"started_at": "2026-09-05T10:00:00.100000+00:00",
+	}))
+	liveTurn, ok := result.(TurnProjection)
+	if !ok || liveTurn.ToolCalls[0].StartedAt == nil || *liveTurn.ToolCalls[0].StartedAt != "2026-09-05T10:00:00.100000+00:00" {
+		t.Fatalf("live tool started_at=%#v", result)
+	}
+	history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{
+		{"id": "a1", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "assistant", "content": "", "tool_calls": []any{map[string]any{
+				"id": "call-1", "function": map[string]any{"name": "Bash", "arguments": "{}"},
+			}},
+		}},
+		{"id": "t1", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "tool", "tool_call_id": "call-1", "content": `{"ok":true}`,
+			"_duration_ms": 5, "_started_at": "2026-09-05T10:00:00.200000+00:00",
+		}},
+	})
+	if err != nil || len(history) != 1 || history[0].ToolCalls[0].StartedAt == nil || *history[0].ToolCalls[0].StartedAt != "2026-09-05T10:00:00.200000+00:00" {
+		t.Fatalf("history tool started_at=%#v err=%v", history, err)
+	}
+}
+
+func TestProjectionBuilderFoldPrefersReportedTimingAndKeepsEarlierDuration(t *testing.T) {
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{
+		{"id": "native-tools", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "assistant", "content": "", "_started_at": "2026-09-05T10:00:00.000000+00:00", "_duration_ms": 3000,
+			"tool_calls": []any{map[string]any{
+				"id": "call-1", "provider": "native", "function": map[string]any{"name": "Bash", "arguments": "{}"},
+			}},
+		}},
+		{"id": "native-final", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "assistant", "content": "完成", "_model": "model-x",
+			"_started_at": "2026-09-05T10:00:05.000000+00:00",
+		}},
+	})
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("folded turns=%#v err=%v", turns, err)
+	}
+	turn := turns[0]
+	// Every entry reports real timing, so the terminal request's start wins —
+	// the same value the live reducer keeps from the last llm:response:done.
+	if turn.StartedAt == nil || *turn.StartedAt != "2026-09-05T10:00:05.000000+00:00" {
+		t.Fatalf("fold must prefer the last reported started_at: %#v", turn.StartedAt)
+	}
+	// The terminal entry has no measurement, so the earlier real span stays.
+	if turn.DurationMS == nil || *turn.DurationMS != 3000 {
+		t.Fatalf("fold duration=%#v", turn.DurationMS)
+	}
+}
+
+func TestProjectionBuilderFoldRejectsPersistenceFallbackStart(t *testing.T) {
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{
+		// Native tool entry carries no producer timing: only the entry
+		// persistence timestamp would be available as a fallback.
+		{"id": "native-tools", "kind": "message", "loop_name": "root", "timestamp": "2026-09-05T10:00:09.000000+00:00", "message": map[string]any{
+			"role": "assistant", "content": "",
+			"tool_calls": []any{map[string]any{
+				"id": "call-1", "provider": "native", "function": map[string]any{"name": "Bash", "arguments": "{}"},
+			}},
+		}},
+		{"id": "native-final", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "assistant", "content": "完成", "_model": "model-x",
+			"_started_at": "2026-09-05T10:00:00.250000+00:00", "_duration_ms": 1800,
+		}},
+	})
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("folded turns=%#v err=%v", turns, err)
+	}
+	turn := turns[0]
+	// The bookkeeping timestamp of the first entry must not pin the folded turn.
+	if turn.StartedAt == nil || *turn.StartedAt != "2026-09-05T10:00:00.250000+00:00" {
+		t.Fatalf("fold must use the reported start, got %#v", turn.StartedAt)
+	}
+	if !turns[0].HasReportedTiming {
+		t.Fatalf("folded turn must be marked as producer-reported: %#v", turns[0])
 	}
 }

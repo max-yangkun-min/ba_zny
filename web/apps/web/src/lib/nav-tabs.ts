@@ -90,8 +90,7 @@ export const NAV_TABS: NavTabDef[] = [
     defaultIcon: CalendarClock,
     href: "/scheduled",
     matchPaths: ["/scheduled"],
-    description: "定时让智能体自动执行的任务（全屏页面）",
-    defaultOpenMode: "window",
+    description: "定时让智能体自动执行的任务",
   },
 ]
 

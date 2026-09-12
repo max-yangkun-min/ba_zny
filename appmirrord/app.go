@@ -359,5 +359,9 @@ func handleRegisterSessionToken(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"ok": true}})
+	// boot_id 与登记结果在同一个 daemon 响应中返回，让宿主能把 token 原子绑定
+	// 到真正接受它的实例；不能依赖登记前的 /health，因为两次请求之间进程可能重启。
+	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{
+		"ok": true, "boot_id": bootID,
+	}})
 }

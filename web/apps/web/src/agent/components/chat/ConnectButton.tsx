@@ -2,8 +2,18 @@ import { FolderGit2, MessageSquare, Plug } from "lucide-react"
 import { Popover as PopoverPrimitive } from "radix-ui"
 import { useState } from "react"
 import * as sessionsApi from "../../api/sessions"
+import {
+  ConnectorPanel,
+  PluginTriggerStack,
+  selectionFromItem,
+  triggerSummary,
+  type PluginConnectorItem,
+  type PluginConnectorSelection,
+} from "@blade-hq/agent-react"
 import type { ConnectionProvider } from "../../lib/connection-prompts"
+import { getClient } from "../../api/client"
 import { ComputerPickerPanel } from "./ComputerPickerPanel"
+import { useConnectorActions } from "./connector-actions"
 
 type Connector = {
   id: string
@@ -55,24 +65,59 @@ function connectionSessionUrl(sessionId: string, provider: ConnectionProvider): 
 }
 
 /**
- * 输入框工具条的「连接」入口。
+ * 输入框工具条的「连接器」入口。
+ *
+ * 一处入口、一个面板：电脑 / 插件 / 外部账号分区，底部是添加与管理。插件列表与
+ * 启用判定来自 `@blade-hq/agent-react` 的共享组件，内置 Web 不各写一份。
  *
  * 实现上刻意只用 `agent/` 内部依赖（Radix 原语 + 相对路径 import）：这一层同时被
  * `apps/web` 和 `browser-extension` 消费，后者的 `#blade-agent-ui` 别名只映射到
- * `src/agent/`，反向依赖 `@/components/` 会让扩展编译不过。
+ * `src/agent/`，反向依赖 `@/components/` 会让扩展编译不过。需要宿主能力的动作
+ * （打开设置、跳市场与技能页）一律走回调。
  *
- * 手机端整个入口隐藏（`hidden md:block`，断点与 `useIsMobile` 的 767px 对齐）。
+ * 手机端不再隐藏：窄屏下面板宽度受视口约束，入口本身照常可用。
  */
 export function ConnectButton({
   sessionId,
   open,
   onOpenChange,
+  onConnectComputer: onConnectComputerProp,
+  pendingPlugins,
+  onPendingPluginsChange,
+  pendingPluginsDisabledReason,
+  pendingComputers,
+  onPendingComputersChange,
+  onPluginsChanged,
 }: {
   sessionId: string | null
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** 打开设置里的「设备与连接」；不传时从宿主上下文读，仍没有就不渲染该入口。 */
+  onConnectComputer?: () => void
+  /** 首页待选插件：只记下本次输入的待选，不激活任何东西。 */
+  pendingPlugins?: PluginConnectorSelection[]
+  onPendingPluginsChange?: (next: PluginConnectorSelection[]) => void
+  pendingPluginsDisabledReason?: string | null
+  /** 首页待选电脑：待会话创建后再通过会话接口提交。 */
+  pendingComputers?: string[]
+  onPendingComputersChange?: (ids: string[]) => void
+  onPluginsChanged?: () => void
 }) {
   const isBrowserExtension = window.location.protocol.endsWith("-extension:")
+  const hostActions = useConnectorActions()
+  // 宿主不传 open/onOpenChange 时也要能自己开合：面板里的「连接电脑」「添加连接器」
+  // 都要求先收起弹层，只转发给宿主的话，未受控的接入方点完会留下一个悬在设置弹窗
+  // 上面的面板。
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const isOpen = open ?? uncontrolledOpen
+  const setOpen = (next: boolean) => {
+    setUncontrolledOpen(next)
+    onOpenChange?.(next)
+  }
+  const onConnectComputer = onConnectComputerProp ?? hostActions.onConnectComputer
+  // 触发器要显示「选了哪几个、几个」。会话内的启用状态只有面板知道，所以这里收下
+  // 面板的汇报；面板收起后（它在关闭动画结束时卸载）这份结果继续留着。
+  const [selectedItems, setSelectedItems] = useState<PluginConnectorItem[]>([])
   const [connectionError, setConnectionError] = useState<string | null>(null)
   const [openingProvider, setOpeningProvider] = useState<ConnectionProvider | null>(null)
 
@@ -96,7 +141,7 @@ export function ConnectButton({
         runtime_type: "sandbox",
       })
       nextTab.location.replace(connectionSessionUrl(newSessionId, provider))
-      onOpenChange?.(false)
+      setOpen(false)
     } catch {
       nextTab.close()
       setConnectionError("连接会话创建失败，请稍后重试")
@@ -105,92 +150,158 @@ export function ConnectButton({
     }
   }
 
-  const renderConnectorGroup = (title: string, connectors: Connector[], Icon: typeof FolderGit2) => (
-    <div className="flex items-center gap-1 px-3 py-1">
-      <div className="flex shrink-0 items-center gap-1.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-        <Icon size={14} aria-hidden="true" />
-        <span>{title}</span>
-      </div>
-      <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
-        {connectors.map((connector) => {
-          const available = Boolean(connector.provider)
-          const busy = connector.provider === openingProvider
-          const tooltip = available ? "打开新页面连接" : "敬请期待"
-          return (
-            <button
-              key={connector.id}
-              type="button"
-              title={tooltip}
-              aria-label={`${connector.label}：${tooltip}`}
-              aria-disabled={!available}
-              disabled={available && Boolean(openingProvider)}
-              onClick={() => connector.provider && void openConnectionSession(connector.provider)}
-              className={`flex size-8 shrink-0 items-center justify-center rounded-md p-1 transition-colors ${
-                available
-                  ? "cursor-pointer hover:bg-[hsl(var(--accent))] disabled:cursor-wait"
-                  : "cursor-default opacity-55 grayscale"
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className="flex size-5 items-center justify-center text-[9px] font-bold"
-                style={{ color: connector.color }}
+  const renderConnectorGroup = (
+    title: string,
+    connectors: Connector[],
+    Icon: typeof FolderGit2,
+    query: string,
+  ) => {
+    const needle = query.trim().toLowerCase()
+    const visible = needle
+      ? connectors.filter((connector) => connector.label.toLowerCase().includes(needle))
+      : connectors
+    if (visible.length === 0) return null
+    return (
+      // 标题一行、入口一行，不并排：并排时上面那行是 `shrink-0`+`justify-end`，
+      // 三个入口（「连接 / 管理」81px、「敬请期待」72px）在 294px 内容宽里放不下，
+      // 溢出方向朝左，直接压在标题上——不报错，只是图标盖住「办公应用」的字。
+      // 入口行允许换行，窄面板（手机）下也只是多一行，不会再互相压。
+      <div className="px-3 py-1">
+        <div className="flex items-center gap-1.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+          <Icon size={14} aria-hidden="true" />
+          <span>{title}</span>
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-1">
+          {visible.map((connector) => {
+            const available = Boolean(connector.provider)
+            const busy = connector.provider === openingProvider
+            // 这三个固定显示「连接 / 管理」：不显示登录状态，也不假装有开关。
+            // 账号是否已在第三方生效，平台不探测、不缓存、不承诺。
+            const label = available ? "连接 / 管理" : "敬请期待"
+            return (
+              <button
+                key={connector.id}
+                type="button"
+                title={`${connector.label}：${label}`}
+                aria-label={`${connector.label}：${label}`}
+                aria-disabled={!available}
+                disabled={available && Boolean(openingProvider)}
+                onClick={() => connector.provider && void openConnectionSession(connector.provider)}
+                className={`flex h-6 shrink-0 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-1.5 transition-colors ${
+                  available
+                    ? "cursor-pointer hover:bg-[hsl(var(--accent))] disabled:cursor-wait"
+                    : "cursor-default opacity-55 grayscale"
+                }`}
               >
-                {busy ? (
-                  "…"
-                ) : connector.path ? (
-                  <svg viewBox="0 0 24 24" className="size-3.5 fill-current" role="img" aria-label={connector.label}>
-                    <path d={connector.path} />
-                  </svg>
-                ) : connector.iconUrl ? (
-                  <img src={connector.iconUrl} alt="" className="size-3.5" />
-                ) : (
-                  connector.shortLabel
-                )}
-              </span>
-            </button>
-          )
-        })}
+                <span
+                  aria-hidden="true"
+                  className="flex size-3.5 items-center justify-center text-[9px] font-bold"
+                  style={{ color: connector.color }}
+                >
+                  {busy ? (
+                    "…"
+                  ) : connector.path ? (
+                    <svg viewBox="0 0 24 24" className="size-3 fill-current" role="img" aria-label={connector.label}>
+                      <path d={connector.path} />
+                    </svg>
+                  ) : connector.iconUrl ? (
+                    <img src={connector.iconUrl} alt="" className="size-3" />
+                  ) : (
+                    connector.shortLabel
+                  )}
+                </span>
+                <span className="text-[10px] text-[hsl(var(--muted-foreground))]">{label}</span>
+              </button>
+            )
+          })}
+        </div>
       </div>
-    </div>
-  )
+    )
+  }
+
+  // 首页的待选是宿主持有的草稿，不必等面板汇报：第一眼（还没打开过面板）就要能看到
+  // 自己选了什么。会话内的启用状态只有面板知道，用它的汇报。
+  const triggerItems: PluginConnectorSelection[] =
+    sessionId === null ? pendingPlugins ?? [] : selectedItems.map(selectionFromItem)
+  const summary = triggerSummary(triggerItems)
+  // 输入框工具条上这三个入口（「+」「连接器」「已安装 N 个技能」）是同一套观感：
+  // h-9、rounded-full、1px `--border` 描边、无底色（露出输入卡的白底）——基准是
+  // 左边的「+」。连接器只在选中后变宽（头像摆得下），高与描边始终一致。
+  const triggerCls =
+    summary.total === 0
+      ? "w-9 p-0 text-[hsl(var(--muted-foreground))]"
+      : summary.total === 1
+        ? "w-9 p-0"
+        : "px-1"
+  const selectedLabels = (sessionId === null
+    ? (pendingPlugins ?? []).map((item) => item.displayName?.trim() || item.name)
+    : selectedItems.map((item) => item.display_name?.trim() || item.name))
 
   return (
-    <div className="hidden md:block">
-      <PopoverPrimitive.Root open={open} onOpenChange={onOpenChange}>
-        <PopoverPrimitive.Trigger asChild>
-          <button
-            type="button"
-            aria-label="连接"
-            title="连接"
-            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
-          >
-            <Plug size={14} />
-          </button>
-        </PopoverPrimitive.Trigger>
+    <PopoverPrimitive.Root open={isOpen} onOpenChange={setOpen}>
+      <PopoverPrimitive.Trigger asChild>
+        <button
+          type="button"
+          aria-label={summary.total > 0 ? `连接器：已选 ${summary.total} 个插件` : "连接器"}
+          title={selectedLabels.length > 0 ? `连接器：${selectedLabels.join("、")}` : "连接器"}
+          className={`flex h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[hsl(var(--border))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] ${triggerCls}`}
+        >
+          {/* 未选中是一个通用连接器图标；选中后交给共享的头像堆叠（前三枚 +
+              `+N`），没有图标的插件用显示名首字占一枚圆——入口上就能看出选过什么，
+              不用每次开面板确认。 */}
+          {summary.total === 0 ? (
+            <Plug size={14} aria-hidden="true" />
+          ) : (
+            <PluginTriggerStack client={getClient()} sessionId={sessionId} summary={summary} />
+          )}
+        </button>
+      </PopoverPrimitive.Trigger>
 
-        <PopoverPrimitive.Portal>
-          <PopoverPrimitive.Content
-            side="top"
-            align="start"
-            sideOffset={8}
-            className="z-50 w-[min(340px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
-          >
-            <div className="px-3 pt-1 pb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
-              我的电脑
-            </div>
-            <ComputerPickerPanel sessionId={sessionId} />
-
-            {!isBrowserExtension ? (
-              <div className="mt-1 border-[hsl(var(--border))] border-t">
-                {renderConnectorGroup("连接外部代码仓库", REPOSITORY_CONNECTORS, FolderGit2)}
-                {renderConnectorGroup("连接外部办公应用", OFFICE_CONNECTORS, MessageSquare)}
-                {connectionError ? <div className="px-3 pb-2 text-[10px] text-red-500">{connectionError}</div> : null}
-              </div>
-            ) : null}
-          </PopoverPrimitive.Content>
-        </PopoverPrimitive.Portal>
-      </PopoverPrimitive.Root>
-    </div>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          side="top"
+          align="start"
+          sideOffset={8}
+          className="z-50 w-[min(320px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
+        >
+          <div className="max-h-[min(70vh,32rem)] overflow-y-auto">
+            <ConnectorPanel
+              client={getClient()}
+              sessionId={sessionId}
+              pendingPlugins={pendingPlugins}
+              onPendingPluginsChange={onPendingPluginsChange}
+              pendingDisabledReason={pendingPluginsDisabledReason}
+              onPluginsChanged={onPluginsChanged}
+              onSelectedChange={setSelectedItems}
+              // 宿主没有「打开设置」的能力时（浏览器扩展、第三方接入方）整个电脑分区
+              // 都不渲染：电脑清单只有配上「怎么连接一台新电脑」才构成完整动作。
+              renderComputerSection={onConnectComputer ? (query) => (
+                <ComputerPickerPanel
+                  sessionId={sessionId}
+                  query={query}
+                  pendingSelection={pendingComputers}
+                  onPendingSelectionChange={onPendingComputersChange}
+                  onConnectComputer={() => {
+                    // 关掉弹层再打开设置：否则旧 Popover 的自动焦点恢复会把焦点抢回去。
+                    setOpen(false)
+                    onConnectComputer()
+                  }}
+                />
+              ) : undefined}
+              // 扩展里没有内置相对路由，也就不生成指向扩展内假路径的入口。
+              renderExternalAccounts={isBrowserExtension ? undefined : (query) => (
+                <div className="pb-0.5">
+                  {renderConnectorGroup("代码仓库", REPOSITORY_CONNECTORS, FolderGit2, query)}
+                  {renderConnectorGroup("办公应用", OFFICE_CONNECTORS, MessageSquare, query)}
+                  {connectionError ? (
+                    <div className="px-3 pb-1 text-[10px] text-[hsl(var(--destructive))]">{connectionError}</div>
+                  ) : null}
+                </div>
+              )}
+            />
+          </div>
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
   )
 }

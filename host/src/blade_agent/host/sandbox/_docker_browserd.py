@@ -312,7 +312,9 @@ class DockerBrowserdMixin:
         resolver = getattr(self, "_browser_auth_resolver", None)
         if not callable(resolver):
             return
-        raw = resolver()
+        # resolver 还会为 appmirrord 登记 session token，最坏包含一次有超时的
+        # HTTP 请求；浏览器认证刷新同样不能把这段同步 IO 留在事件循环里。
+        raw = await to_thread(resolver)
         if not isinstance(raw, Mapping):
             return
         token = str(raw.get("token") or "").strip()

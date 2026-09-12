@@ -21,19 +21,12 @@ from fastapi import (
 from starlette.background import BackgroundTask
 from starlette.responses import HTMLResponse, Response, StreamingResponse
 
-from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host.app_domain import host_from_header, is_app_host
 from blade_agent.server.api_key_middleware import SDK_PAT_COOKIE_NAME
 from blade_agent.server.api_keys import KEY_PREFIX
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request, extract_bearer_credential, get_auth
-from blade_agent.server.deps import (
-    get_engine,
-    get_publish_service,
-    get_sandbox_port_pool,
-    get_session_runtime_index,
-)
-from blade_agent.server.routes.sessions_helpers import _get_owned_session
+from blade_agent.server.deps import get_publish_service
 from blade_agent.server.session_route_proxy import HOP_BY_HOP_HEADERS, _forward_headers, _response_headers
 
 logger = logging.getLogger(__name__)
@@ -68,17 +61,6 @@ async def close_proxy_client() -> None:
     await _client.aclose()
 
 
-def _is_daemon_session(session_id: str) -> bool:
-    try:
-        # A closing binding must still stay on the daemon path. Treating the
-        # lifecycle exception from ``get`` as "sandbox" would proxy a stale
-        # daemon session to an unrelated local container.
-        binding = get_session_runtime_index().get_including_closed(session_id)
-    except Exception:
-        return False
-    return binding is not None and is_daemon_backed(getattr(binding, "runtime_type", ""))
-
-
 def _strip_auth_query(raw_query: str) -> str:
     if not raw_query:
         return ""
@@ -107,22 +89,6 @@ def _as_websocket_url(url: str) -> str:
     if url.startswith("https://"):
         return "wss://" + url[len("https://") :]
     return "ws://" + url[len("http://") :]
-
-
-def _require_owned_sandbox_port(
-    session_id: str, port: int, auth: AuthenticatedUser
-) -> None:
-    if not 1 <= port <= 65535:
-        raise HTTPException(404, "端口不存在")
-    if _is_daemon_session(session_id):
-        raise HTTPException(404, "该会话没有沙盒端口")
-    session = _get_owned_session(get_engine(), session_id, auth.user_id)
-    user_ports = {
-        binding.host_port
-        for binding in get_sandbox_port_pool().list_user_block(session.user_id)
-    }
-    if port not in user_ports:
-        raise HTTPException(403, "端口不属于当前会话用户的沙盒")
 
 
 def _scheme_and_port_from_service_url(service_url: str) -> tuple[str, int] | None:
@@ -499,93 +465,6 @@ async def _forward_http(
     )
     _append_app_set_cookie_headers(response, resp.headers)
     return response
-
-
-async def _proxy_sandbox(
-    request: Request, session_id: str, port: int, path: str
-) -> Response:
-    visitor, challenge = await _proxy_gate(request, _external_url(request, path))
-    if challenge is not None:
-        return challenge
-    assert visitor is not None  # gate 放行时一定有身份
-    _require_owned_sandbox_port(session_id, port, visitor.auth)
-    return await _forward_http(
-        request, port, path, strip_authorization=visitor.platform_bearer
-    )
-
-
-@router.api_route("/proxy/{session_id}/{port}", methods=_PROXY_METHODS)
-async def proxy_sandbox_port_root(
-    request: Request,
-    session_id: str,
-    port: int,
-) -> Response:
-    return await _proxy_sandbox(request, session_id, port, "")
-
-
-@router.api_route("/proxy/{session_id}/{port}/{path:path}", methods=_PROXY_METHODS)
-async def proxy_sandbox_port_path(
-    request: Request,
-    session_id: str,
-    port: int,
-    path: str,
-) -> Response:
-    return await _proxy_sandbox(request, session_id, port, path)
-
-
-@router.websocket("/proxy/{session_id}/{port}")
-async def proxy_sandbox_port_websocket_root(
-    websocket: WebSocket,
-    session_id: str,
-    port: int,
-) -> None:
-    await _proxy_websocket(websocket, session_id, port, "")
-
-
-@router.websocket("/proxy/{session_id}/{port}/{path:path}")
-async def proxy_sandbox_port_websocket_path(
-    websocket: WebSocket,
-    session_id: str,
-    port: int,
-    path: str,
-) -> None:
-    await _proxy_websocket(websocket, session_id, port, path)
-
-
-async def _proxy_websocket(
-    websocket: WebSocket,
-    session_id: str,
-    port: int,
-    path: str,
-) -> None:
-    try:
-        visitor = await _authenticate_app_visitor(websocket)  # type: ignore[arg-type]
-        _require_owned_sandbox_port(session_id, port, visitor.auth)
-    except HTTPException as exc:
-        await websocket.close(code=1008, reason=str(exc.detail))
-        return
-    target = _as_websocket_url(_target_url(port, path, websocket.url.query))
-    await websocket.accept()
-    try:
-        async with websockets.connect(
-            target,
-            max_size=None,
-            open_timeout=10,
-            additional_headers=_websocket_headers(
-                websocket, strip_authorization=visitor.platform_bearer
-            ),
-            ssl=_INSECURE_WSS_CONTEXT if target.startswith("wss://") else None,
-        ) as upstream:
-            await _pump_websocket(websocket, upstream)
-    except (OSError, websockets.WebSocketException) as exc:
-        logger.warning(
-            "sandbox port websocket proxy failed: session=%s port=%s path=/%s error=%s",
-            session_id,
-            port,
-            path,
-            exc,
-        )
-        await _safe_close(websocket, 1011, "sandbox port unavailable")
 
 
 async def _pump_websocket(client: WebSocket, upstream) -> None:

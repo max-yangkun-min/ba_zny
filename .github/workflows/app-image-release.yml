@@ -432,13 +432,28 @@ jobs:
           name: browser-extension-dist
           path: browser-extension/dist
 
+      # build-push-action 的 secrets 输入按行解析，多行私钥只会留下第一行
+      # （"-----BEGIN OPENSSH PRIVATE KEY-----"），容器里 ssh 报 error in libcrypto。
+      # 所以先落盘成文件，再用 secret-files 传；顺手用 ssh-keygen 验证密钥可用。
+      - name: Write blade-oauth deploy key
+        shell: bash
+        env:
+          BLADE_OAUTH_READ_SSH_KEY: ${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "${RUNNER_TEMP}/secrets"
+          key="${RUNNER_TEMP}/secrets/blade_oauth_ssh_key"
+          printf '%s\n' "${BLADE_OAUTH_READ_SSH_KEY}" > "${key}"
+          chmod 600 "${key}"
+          ssh-keygen -l -f "${key}"
+
       - name: Build and push image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: cicd/Dockerfile.release
-          secrets: |
-            "blade_oauth_ssh_key=${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}"
+          secret-files: |
+            "blade_oauth_ssh_key=${{ runner.temp }}/secrets/blade_oauth_ssh_key"
           platforms: ${{ matrix.platform }}
           push: true
           tags: |
@@ -467,7 +482,7 @@ jobs:
             BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
             PYTHON_IMAGE=python:3.12-slim
             DOCKER_CLI_IMAGE=docker:27-cli
-            GOLANG_IMAGE=golang:1.23-alpine
+            GOLANG_IMAGE=golang:1.24-alpine
             SOURCE_DATE_EPOCH=1704067200
 
   publish-manifest:

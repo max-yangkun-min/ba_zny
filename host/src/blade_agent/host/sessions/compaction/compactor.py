@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -43,7 +44,28 @@ class Compactor:
         self._token_counter = token_counter or RoughMessageTokenCounter(
             supports_vision=config.supports_vision
         )
+        # compaction_id → (UTC ISO 起点, monotonic 起点)，用于结算持久化区间。
+        self._run_starts: dict[str, tuple[str, float]] = {}
+        # 归档路径先采样起点、拿到 compaction_id 之后再登记，避免两条路径分叉。
+        self._run_starts_pending: float | None = None
         self._state_path = archiver.session_dir / "compaction_state.json"
+
+    def _run_timing(self, compaction_id: str) -> tuple[str | None, int | None]:
+        """结算并清除该次压缩的 (started_at, duration_ms)；未记录时为 None。"""
+        return self._peek_run_timing(compaction_id, pop=True)
+
+    def _peek_run_timing(
+        self, compaction_id: str, *, pop: bool = False
+    ) -> tuple[str | None, int | None]:
+        start = (
+            self._run_starts.pop(compaction_id, None)
+            if pop
+            else self._run_starts.get(compaction_id)
+        )
+        if start is None:
+            return None, None
+        started_at, started_monotonic = start
+        return started_at, max(0, round((time.monotonic() - started_monotonic) * 1000))
 
     @property
     def enabled(self) -> bool:
@@ -75,6 +97,10 @@ class Compactor:
         if not self._config.enabled:
             raise CompactionSkipped("compaction disabled")
 
+        # 压缩总区间包含归档与 token 计算，起点在进入 run 时采样；用 monotonic
+        # 计时、wall clock 定位，两者同一执行边界（#2581 I2/A2）。
+        run_started_at_monotonic = time.monotonic()
+        run_started_at = datetime.now(timezone.utc).isoformat()
         entries = self._history_store.entries(branch_tip=branch_tip)
         if _planning_active(entries):
             raise CompactionSkipped("planning mode active")
@@ -96,6 +122,7 @@ class Compactor:
         )
         tokens_before = await self._count_tokens_async(messages)
         compaction_id = uuid4().hex
+        self._run_starts[compaction_id] = (run_started_at, run_started_at_monotonic)
         inline_result = None
         if tokens_before > self._config.trigger_threshold and (
             _is_single_user_turn(messages) or _has_large_regular_tool_result(messages)
@@ -195,6 +222,9 @@ class Compactor:
             compaction_id=compaction_id,
             tokens_before=tokens_before,
             trigger=trigger,
+            # 起点在进入 run 时已采样：进行中的压缩在时间模式下也要有真实起点，
+            # 不能等到 end 才补上（#2581 A2）。
+            started_at=run_started_at,
         )
 
         try:
@@ -217,6 +247,9 @@ class Compactor:
                 active_context_messages,
             )
             tokens_after = await self._count_tokens_async(post_history)
+            compaction_started_at, compaction_duration_ms = self._run_timing(
+                compaction_id
+            )
             entry = {
                 "kind": "compaction",
                 "loop_name": "root",
@@ -230,6 +263,10 @@ class Compactor:
                     "tokens_after": tokens_after,
                     "saved_ratio": 0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
                     "trigger": trigger,
+                    # 压缩总区间含归档与 token 计算，单列为"上下文压缩"，不混入
+                    # assistant 模型请求平均（#2581 A2/I8）。
+                    "started_at": compaction_started_at,
+                    "duration_ms": compaction_duration_ms,
                 },
             }
             new_branch_tip = self._history_store.append(entry, branch_tip=branch_tip)
@@ -246,6 +283,8 @@ class Compactor:
                 archived_count=len(archived_files),
                 trigger=trigger,
                 content=content,
+                started_at=compaction_started_at,
+                duration_ms=compaction_duration_ms,
             )
             return CompactionResult(
                 compaction_id=compaction_id,
@@ -258,12 +297,15 @@ class Compactor:
         except asyncio.CancelledError:
             if txn is not None:
                 self._archiver.rollback(txn)
+            abort_started_at, abort_duration_ms = self._run_timing(compaction_id)
             emit(
                 self._event_handler,
                 "compaction:abort",
                 session_id=session_id,
                 compaction_id=compaction_id,
                 reason="user_cancel",
+                started_at=abort_started_at,
+                duration_ms=abort_duration_ms,
             )
             raise
         except Exception:
@@ -303,6 +345,7 @@ class Compactor:
                 compaction_id,
                 exc_info=True,
             )
+            error_started_at, error_duration_ms = self._run_timing(compaction_id)
             emit(
                 self._event_handler,
                 "compaction:error",
@@ -310,6 +353,8 @@ class Compactor:
                 compaction_id=compaction_id,
                 reason=f"摘要生成失败（第 {next_failures} 次），稍后会自动重试",
                 fallback_applied=False,
+                started_at=error_started_at,
+                duration_ms=error_duration_ms,
             )
             raise
 
@@ -324,6 +369,9 @@ class Compactor:
         if not self._config.enabled:
             return None
 
+        # 这条路径也要登记起点，否则它写下的持久化区间是 null，刷新后与 live 不一致。
+        self._run_starts_pending = time.monotonic()
+        archive_started_at = datetime.now(timezone.utc).isoformat()
         messages = _canonical_messages(
             self._context_builder,
             context_entries,
@@ -337,6 +385,12 @@ class Compactor:
             return None
 
         compaction_id = uuid4().hex
+        if self._run_starts_pending is not None:
+            self._run_starts[compaction_id] = (
+                archive_started_at,
+                self._run_starts_pending,
+            )
+            self._run_starts_pending = None
         inline_result = self._archiver.inline_archive_messages(messages, compaction_id)
         if not inline_result.archived_tool_calls:
             return None
@@ -378,6 +432,9 @@ class Compactor:
             tokens_after = await self._count_tokens_async(
                 [{"role": "user", "content": placeholder}]
             )
+            compaction_started_at, compaction_duration_ms = self._run_timing(
+                compaction_id
+            )
             new_branch_tip = self._history_store.append(
                 {
                     "kind": "compaction",
@@ -393,6 +450,8 @@ class Compactor:
                         "saved_ratio": 0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
                         "trigger": trigger,
                         "fallback_applied": True,
+                        "started_at": compaction_started_at,
+                        "duration_ms": compaction_duration_ms,
                         # 只放给业务用户看的脱敏说明。这份 data 会经
                         # /api/share/{token} 原样返回给分享链接的查看者，
                         # 异常原文一律不进来
@@ -414,6 +473,8 @@ class Compactor:
             compaction_id=compaction_id,
             reason=reason,
             fallback_applied=True,
+            started_at=compaction_started_at,
+            duration_ms=compaction_duration_ms,
         )
         emit(
             self._event_handler,
@@ -426,6 +487,8 @@ class Compactor:
             archived_count=0,
             trigger=trigger,
             content=placeholder,
+            started_at=compaction_started_at,
+            duration_ms=compaction_duration_ms,
         )
         return CompactionResult(
             compaction_id=compaction_id,
@@ -454,6 +517,7 @@ class Compactor:
             compaction_id=compaction_id,
             tokens_before=tokens_before,
             trigger=trigger,
+            started_at=self._run_starts.get(compaction_id, (None, 0.0))[0],
         )
         try:
             new_branch_tip = self._append_tool_result_archive_entry(
@@ -469,6 +533,7 @@ class Compactor:
                 self._archiver.commit(inline_result.txn)
             self._reset_failure_count()
             content = _inline_archive_summary(len(inline_result.archived_files))
+            inline_started_at, inline_duration_ms = self._run_timing(compaction_id)
             emit(
                 self._event_handler,
                 "compaction:end",
@@ -480,6 +545,8 @@ class Compactor:
                 archived_count=len(inline_result.archived_files),
                 trigger=trigger,
                 content=content,
+                started_at=inline_started_at,
+                duration_ms=inline_duration_ms,
             )
             return CompactionResult(
                 compaction_id=compaction_id,
@@ -511,6 +578,7 @@ class Compactor:
         tokens_after: int,
         trigger: str,
     ) -> str:
+        archive_started_at, archive_duration_ms = self._peek_run_timing(compaction_id)
         return self._history_store.append(
             {
                 "kind": "tool_result_archive",
@@ -525,6 +593,8 @@ class Compactor:
                     "saved_ratio": 0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
                     "trigger": trigger,
                     "strategy": "inline_archive",
+                    "started_at": archive_started_at,
+                    "duration_ms": archive_duration_ms,
                 },
             },
             branch_tip=branch_tip,

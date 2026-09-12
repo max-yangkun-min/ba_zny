@@ -1418,6 +1418,64 @@ describe("AgentSession + SessionHub", () => {
     expect(handler).toHaveBeenCalledTimes(1)
   })
 
+  it("MCP App 预览在流式和历史保留相同来源、参数和安全元数据", async () => {
+    const app = {
+      sourceId: "saved-source", resourceUri: "ui://demo/card.html",
+      mimeType: "text/html;profile=mcp-app",
+      resourceMeta: { ui: { csp: { connectDomains: [] } } },
+      toolInput: { rows: [1, 2] }, toolResult: { content: [] },
+    }
+    const turn = makeTurn({
+      turn_id: "app-turn", sequence: 1,
+      blocks: [{ type: "tool_ui", tool_call_id: "app-call", content: {
+        target: "preview", resourceHTML: "<main>card</main>", height: 240, mcpApp: app,
+      } }],
+    })
+    const liveSocket = new FakeSocket()
+    const live = await new SessionHub(makeClient(liveSocket)).connect("s1")
+    const onPreview = vi.fn()
+    live.on("toolPreview", onPreview)
+    liveSocket.fire("turn:start", { ...turn, session_id: "s1" })
+    liveSocket.fire("turn:end", { ...turn, session_id: "s1" })
+    expect(onPreview).toHaveBeenCalledTimes(1)
+    expect(onPreview.mock.calls[0][0].mcpApp).toEqual(app)
+
+    const historical = await new SessionHub(makeClient(new FakeSocket(), { s1: [turn] })).connect("s1")
+    const block = historical.getState().turns[0].blocks[0]
+    expect(block.content).toEqual(turn.blocks[0].content)
+  })
+
+  it("畸形 tool_ui 卡片不发 toolPreview，与界面可见性一致降级", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const onPreview = vi.fn()
+    session.on("toolPreview", onPreview)
+
+    const malformed = makeTurn({
+      turn_id: "bad-ui", sequence: 1,
+      blocks: [
+        // 缺 height：渲染守卫同样不收，事件层不得单独放行
+        { type: "tool_ui", tool_call_id: "c1", content: { target: "preview", resourceHTML: "<p>x</p>" } },
+        // target 非法
+        { type: "tool_ui", tool_call_id: "c2", content: { target: "sidebar", height: 240, resourceHTML: "<p>x</p>" } },
+        // mcpApp 来源身份残缺
+        { type: "tool_ui", tool_call_id: "c3", content: { target: "preview", height: 240, resourceHTML: "<p>x</p>", mcpApp: { sourceId: "x" } } },
+      ],
+    })
+    socket.fire("turn:start", { ...malformed, session_id: "s1" })
+    expect(onPreview).not.toHaveBeenCalled()
+
+    const valid = makeTurn({
+      turn_id: "good-ui", sequence: 2,
+      blocks: [{ type: "tool_ui", tool_call_id: "c4", content: { target: "preview", height: 240, resourceHTML: "<p>ok</p>" } }],
+    })
+    socket.fire("turn:start", { ...valid, session_id: "s1" })
+    expect(onPreview).toHaveBeenCalledTimes(1)
+    expect(onPreview.mock.calls[0][0]).toMatchObject({
+      toolCallId: "c4", type: "resource-html", content: "<p>ok</p>",
+    })
+  })
+
   it("onCommand 注册前到达的指令被缓冲补投", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
@@ -1651,7 +1709,7 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
-  it("send 在 isStreaming 时被拒并注入错误消息", async () => {
+  it("运行中提交由服务端改道排队：撤回乐观消息并装上权威快照", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)
     const hub = new SessionHub(client)
@@ -1660,12 +1718,172 @@ describe("AgentSession + SessionHub", () => {
     socket.fire("chat:start", { session_id: "s1" })
     expect(session.getState().isStreaming).toBe(true)
 
-    await session.send("插不进去的话")
+    socket.ackResponses["chat:send"] = {
+      status: "queued",
+      // 服务端判定时确实有运行在跑：客户端据此保持流式标记。
+      running: true,
+      session_id: "s1",
+      revision: 3,
+      paused: false,
+      pause_reason: null,
+      items: [
+        {
+          id: "qm_1",
+          content: "插不进去的话",
+          position: 0,
+          version: 1,
+          status: "pending",
+          created_at: "2026-09-11T00:00:00Z",
+          updated_at: "2026-09-11T00:00:00Z",
+        },
+      ],
+    }
+
+    const accepted = await session.send("插不进去的话", { queueWhenRunning: true })
+
+    expect(accepted).toBe(true)
+    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+    expect(socket.emittedEvents("chat:send")[0].data).toMatchObject({
+      message: "插不进去的话",
+      queue_when_running: true,
+    })
+    // 乐观消息撤回：正文只出现在队列面板，不伪装成已发送的聊天记录。
+    expect(
+      session.getState().turns.some(
+        (turn) => turn.role === "user" && turn.turn_id.startsWith("local-user-"),
+      ),
+    ).toBe(false)
+    expect(session.getState().queue.items.map((item) => item.content)).toEqual(["插不进去的话"])
+    // 流式标记取自服务端的权威运行状态。
+    expect(session.getState().isStreaming).toBe(true)
+  })
+
+  it("改道排队但服务端没有运行（队列暂停）时不留流式标记", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    socket.ackResponses["chat:send"] = {
+      status: "queued",
+      running: false,
+      session_id: "s1",
+      revision: 4,
+      paused: true,
+      pause_reason: "user_stop",
+      items: [
+        {
+          id: "qm_2",
+          content: "暂停期间这条",
+          position: 0,
+          version: 1,
+          status: "pending",
+          created_at: "2026-09-11T00:00:00Z",
+          updated_at: "2026-09-11T00:00:00Z",
+        },
+      ],
+    }
+
+    await expect(session.send("暂停期间这条", { queueWhenRunning: true })).resolves.toBe(true)
+
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().queue.paused).toBe(true)
+    expect(session.getState().queue.items.map((item) => item.content)).toEqual([
+      "暂停期间这条",
+    ])
+  })
+
+  it("没有声明 queueWhenRunning 时运行中提交仍在本地被拒，不打扰服务端", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    socket.fire("chat:start", { session_id: "s1" })
+    expect(session.getState().isStreaming).toBe(true)
+
+    await expect(session.send("不声明的提交")).resolves.toBe(false)
 
     expect(socket.emittedEvents("chat:send")).toHaveLength(0)
-    const last = session.getState().messages.at(-1)
-    expect(last?.role).toBe("error")
-    expect(last?.content).toContain("尚未结束")
+    expect(session.getState().messages.at(-1)).toMatchObject({ role: "error" })
+    expect(session.getState().isStreaming).toBe(true)
+  })
+
+  it("运行中提交不会触发上一轮收尾的停止逻辑", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    // 上一轮刚结束（3 秒窗口内）→ 队列紧接着起下一轮，客户端知道有运行在跑。
+    socket.fire("chat:start", { session_id: "s1" })
+    socket.fire("chat:end", { session_id: "s1", status: "completed" })
+    socket.fire("chat:start", { session_id: "s1" })
+
+    await expect(session.send("运行中这条", { queueWhenRunning: true })).resolves.toBe(true)
+
+    // 这段"修好上一轮收尾"的等待会发 chat:stop，那会取消正在跑的一轮并暂停队列。
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+  })
+
+  it("排队 ack 的 running 不会把已经结束的运行重新置为流式中", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    socket.fire("chat:start", { session_id: "s1" })
+    socket.ackResponses["chat:send"] = {
+      status: "queued",
+      running: true,
+      session_id: "s1",
+      revision: 5,
+      paused: true,
+      pause_reason: "user_stop",
+      items: [
+        {
+          id: "qm_9",
+          content: "运行中这条",
+          position: 0,
+          version: 1,
+          status: "pending",
+          created_at: "2026-09-11T00:00:00Z",
+          updated_at: "2026-09-11T00:00:00Z",
+        },
+      ],
+    }
+    socket.deferAcks = true
+    const sending = session.send("运行中这条", { queueWhenRunning: true })
+    await vi.waitFor(() => expect(socket.emittedEvents("chat:send")).toHaveLength(1))
+    // 服务端判定之后、ack 到达之前，这一轮结束了：ack 里的 running 已经过期。
+    socket.fire("chat:end", { session_id: "s1", status: "interrupted" })
+    expect(session.getState().isStreaming).toBe(false)
+
+    socket.flushNextAck()
+    await expect(sending).resolves.toBe(true)
+
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().queue.paused).toBe(true)
+  })
+
+  it("运行中提交被服务端接受时保留乐观消息", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    socket.fire("chat:start", { session_id: "s1" })
+
+    const accepted = await session.send("直接执行这条", { queueWhenRunning: true })
+
+    expect(accepted).toBe(true)
+    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+    expect(
+      session.getState().turns.some(
+        (turn) => turn.role === "user" && turn.turn_id.startsWith("local-user-"),
+      ),
+    ).toBe(true)
+    expect(session.getState().queue.items).toHaveLength(0)
   })
 
   it("system:error 置为 failed 并注入错误消息、触发 error 事件", async () => {

@@ -185,6 +185,18 @@ def _llm_context_names(
     ]
 
 
+def _profile_context_text(messages: list[dict[str, Any]]) -> str:
+    """返回请求里 user-profile Context 消息的正文；缺失或多条都算迁移回归。"""
+    matches = [
+        str(message.get("content") or "")
+        for message in messages
+        if message.get("_context") is True
+        and "<user-profile>" in str(message.get("content") or "")
+    ]
+    assert len(matches) == 1, matches
+    return matches[0]
+
+
 def _assert_child_context_order(text: str) -> None:
     """子智能体的 Context 段落顺序必须与注册 order 一致：慢变化在前，快变化在后。"""
     positions = [
@@ -215,7 +227,7 @@ def _bind_native_workspace(
 
 
 @pytest.mark.asyncio
-async def test_root_tool_round_uses_profile_saved_after_first_llm_request(
+async def test_root_tool_round_keeps_profile_frozen_within_run(
     tmp_path: Path,
 ) -> None:
     profile = {"work_identity": "旧资料"}
@@ -280,9 +292,22 @@ async def test_root_tool_round_uses_profile_saved_after_first_llm_request(
     result = await engine.chat(session_id, "开始")
 
     assert result.output == "done"
-    assert "旧资料" in llm.complete_calls[0][0]["content"]
-    assert "新资料" in llm.complete_calls[1][0]["content"]
-    assert "旧资料" not in llm.complete_calls[1][0]["content"]
+    first_request = _profile_context_text(llm.complete_calls[0])
+    second_request = _profile_context_text(llm.complete_calls[1])
+    # 运行启动时读取一次：首轮请求已经带上旧资料。
+    assert "旧资料" in first_request
+    # 同一运行内冻结：工具中途保存的新资料不改变本次运行的 Context。
+    assert "旧资料" in second_request
+    assert "新资料" not in second_request
+    # 用户偏好只作为 Context 投影，不再进入 system prompt。
+    for messages in (llm.complete_calls[0], llm.complete_calls[1]):
+        system_content = next(
+            str(message.get("content") or "")
+            for message in messages
+            if message.get("role") == "system"
+        )
+        assert "旧资料" not in system_content
+        assert "新资料" not in system_content
 
 
 @pytest.mark.asyncio
@@ -364,6 +389,8 @@ async def test_fork_pause_resume_completes_child_then_parent(
             if message.get("role") == "user" and "# 你的任务" in str(message.get("content"))
         )
     )
+    reads_before_resume = len(profile_read_threads)
+    assert reads_before_resume >= 1
     profile["work_identity"] = "新资料"
     profile_provider.invalidate("user-1")
     session_llm_calls: list[tuple[str, str | None]] = []
@@ -393,19 +420,23 @@ async def test_fork_pause_resume_completes_child_then_parent(
     assert session_llm_calls[0] == (session_id, "override-model")
 
     child_resume_history = llm.complete_calls[2]
-    _assert_child_context_order(
-        next(
-            str(message.get("content") or "")
-            for message in child_resume_history
-            if message.get("role") == "user" and "# 你的任务" in str(message.get("content"))
-        )
+    child_resume_prompt = next(
+        str(message.get("content") or "")
+        for message in child_resume_history
+        if message.get("role") == "user" and "# 你的任务" in str(message.get("content"))
     )
-    assert "新资料" in child_resume_history[0]["content"]
+    _assert_child_context_order(child_resume_prompt)
+    # 子智能体续跑沿用派生时冻结的 Context：旧资料仍在，中途保存的新资料不出现。
+    assert "旧资料" in child_resume_prompt
+    assert "新资料" not in child_resume_prompt
     assert child_resume_history[-1]["role"] == "tool"
     assert child_resume_history[-1]["content"] == answer_message
 
     parent_resume_history = llm.complete_calls[3]
-    assert "新资料" in parent_resume_history[0]["content"]
+    parent_profile = _profile_context_text(parent_resume_history)
+    # 父级续跑同属一次运行：Context 从历史 full_content 重建，不重新读取偏好。
+    assert "旧资料" in parent_profile
+    assert "新资料" not in parent_profile
     parent_non_context = [
         message for message in parent_resume_history if message.get("_context") is not True
     ]
@@ -417,9 +448,21 @@ async def test_fork_pause_resume_completes_child_then_parent(
     )
 
     entries = engine.session_manager.history_store(session_id).all_entries()
-    assert "旧资料" not in repr(entries)
-    assert "新资料" not in repr(entries)
-    assert len(profile_read_threads) == 2
+    profile_entries = [
+        entry
+        for entry in entries
+        if entry.get("data", {}).get("contribution_name") == "user-profile"
+    ]
+    assert len(profile_entries) == 1
+    assert "旧资料" in profile_entries[0]["data"]["full_content"]
+    # 中途保存的新资料不进入历史；旧资料只活在它自己的 Context entry 里。
+    assert not any("新资料" in repr(entry) for entry in entries)
+    assert not any(
+        "旧资料" in repr(entry)
+        for entry in entries
+        if entry.get("data", {}).get("contribution_name") != "user-profile"
+    )
+    assert len(profile_read_threads) == reads_before_resume
     assert all(thread_id != event_loop_thread for thread_id in profile_read_threads)
     child_loop_name = paused.pause_tool["source_loop"]["name"]
     assert any(
@@ -439,6 +482,9 @@ async def test_fork_pause_resume_completes_child_then_parent(
         "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
+        "memory",
+        "skill-recommendations",
+        "user-profile",
     ]
     assert {entry.get("loop_name") for entry in durable_contexts} == {"root"}
     context_events = [event for event in handler.events if event.type == "context:entry"]
@@ -452,6 +498,9 @@ async def test_fork_pause_resume_completes_child_then_parent(
         "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
+        "memory",
+        "skill-recommendations",
+        "user-profile",
     ]
     assert {event.payload.get("loop_name") for event in context_events} == {"root"}
     assert any(
@@ -906,8 +955,9 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
     assert resumed.output == "rewind completed"
     visible_entries = engine.session_manager.history_store(session_id).entries()
     context_names = _llm_context_names(llm.complete_calls[2], visible_entries)
-    # rewind 后只有说明文件真的改了，所以只有 agent-instructions 重新发布；
-    # 目录树没变，拆分前那次多余的 workspace-context 重发已经消失。
+    # rewind 后说明文件真的改了，agent-instructions 重新发布；目录树没变，
+    # 拆分前那次多余的 workspace-context 重发已经消失。记忆/技能推荐按 query
+    # 召回，新的用户输入改变了 query，因此同样重新发布一次。
     assert context_names == [
         "platform-network-reach",
         "date-info",
@@ -916,7 +966,11 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
         "agent-instructions-workspace-files",
         "skill-catalog",
         "workspace-directory-tree",
+        "memory",
+        "skill-recommendations",
         "agent-instructions-workspace-files",
+        "memory",
+        "skill-recommendations",
     ]
     instruction_context_messages = [
         message
@@ -931,7 +985,11 @@ async def test_fork_pause_resume_clears_registry_after_rewind(
     assert [
         event.payload["entry"]["data"]["contribution_name"]
         for event in changed_events
-    ] == ["agent-instructions-workspace-files"]
+    ] == [
+        "agent-instructions-workspace-files",
+        "memory",
+        "skill-recommendations",
+    ]
     assert {
         event.payload["entry"]["data"]["action"] for event in changed_events
     } == {"published"}

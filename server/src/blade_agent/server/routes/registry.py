@@ -138,6 +138,19 @@ async def list_knowledge_bases(
     )
 
 
+# 必须注册在 /kb/{kb_id} 之前：两者都是两段路径，先注册的 {kb_id} 会拿 "platforms"
+# 去转 int 并直接 422，请求到不了这里。
+@router.get("/api-registry/kb/platforms")
+@router.get("/api/registry/kb/platforms")
+async def list_knowledge_base_platforms(
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """建库时可选的外部知识库平台（bh 只返回管理员登记并探测通过的，且已脱敏）。
+
+    没有登记任何平台时返回空数组，前端据此不显示「存放位置」。"""
+    return await _proxy("kb/platforms", registry_token=await _registry_token(auth))
+
+
 @router.get("/api-registry/kb/{kb_id}")
 @router.get("/api/registry/kb/{kb_id}")
 async def get_knowledge_base(
@@ -243,10 +256,12 @@ async def delete_knowledge_base_document(
     doc_id: int,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    # 外部库删文档同样要等平台侧确认删除，理由同删库。
     await _proxy_write(
         "DELETE",
         f"kb/{kb_id}/documents/{doc_id}",
         registry_token=await _registry_token(auth),
+        timeout=_UPLOAD_TIMEOUT_SECONDS,
     )
     return {"ok": True}
 
@@ -287,12 +302,17 @@ async def create_knowledge_base(
     payload: dict[str, Any] = Body(...),
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    """新建知识库——透传 bh POST /api/kb（字段校验交给 bh，409=重名）。"""
+    """新建知识库——透传 bh POST /api/kb（字段校验交给 bh，409=重名）。
+
+    建到外部平台的库（payload 带 platform_id）bh 会同步在远端建库，WeKnora 单次
+    请求就允许 30 秒，默认的 10 秒会让我们先超时——而 bh 那边库已经建好并落了库，
+    用户看到"创建失败"，再试一次报重名。这条路按慢转发给足时间。"""
     return await _proxy_json_write(
         "POST",
         "kb",
         registry_token=await _registry_token(auth),
         json_body=payload,
+        timeout=_UPLOAD_TIMEOUT_SECONDS if payload.get("platform_id") else _TIMEOUT_SECONDS,
     )
 
 
@@ -320,11 +340,16 @@ async def delete_knowledge_base(
     kb_id: int,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    """删除整个知识库（级联文档与索引）——透传 bh DELETE /api/kb/{id}，204。"""
+    """删除整个知识库（级联文档与索引）——透传 bh DELETE /api/kb/{id}，204。
+
+    外部库的删除是同步的：bh 要等平台侧真的删掉才返回（WeKnora 会一直轮询到远端
+    404，上限 20s）。这里拿不到库的引擎，统一按慢转发给足时间——本机删除本来就快，
+    超时只是上限。提前 504 的后果是 bh 那边已经删了、页面还留着这个库。"""
     return await _proxy_json_write(
         "DELETE",
         f"kb/{kb_id}",
         registry_token=await _registry_token(auth),
+        timeout=_UPLOAD_TIMEOUT_SECONDS,
     )
 
 
@@ -417,11 +442,15 @@ async def reindex_knowledge_base_document(
     """用本地已有的文件重建单个文档的索引（202）。
 
     注意 bh 的 documents/{id}/refresh 已改为"从网盘重拉"，对手动上传的
-    文档会 409——上传件的重建索引必须走这条 reindex。"""
+    文档会 409——上传件的重建索引必须走这条 reindex。
+
+    外部库的重建要先等平台侧删掉旧的那份（否则重传会撞 MD5 去重拿回同一个 id），
+    和删除一样按慢转发处理。"""
     return await _proxy_json_write(
         "POST",
         f"kb/{kb_id}/documents/{doc_id}/reindex",
         registry_token=await _registry_token(auth),
+        timeout=_UPLOAD_TIMEOUT_SECONDS,
     )
 
 
@@ -555,14 +584,18 @@ async def _proxy_json_write(
 
 
 async def _proxy_write(
-    method: str, target: str, *, registry_token: str | None = None
+    method: str,
+    target: str,
+    *,
+    registry_token: str | None = None,
+    timeout: float = _TIMEOUT_SECONDS,
 ) -> None:
     """写操作透传（POST/DELETE，上游 204 无响应体）。"""
     registry_url = normalized_registry_url()
     if not registry_enabled(registry_url):
         raise HTTPException(503, "skill registry disabled")
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(_TIMEOUT_SECONDS)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
             headers = (
                 {"Authorization": f"Bearer {registry_token}"}
                 if registry_token

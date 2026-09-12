@@ -42,21 +42,6 @@ def message_text_for_memory(message: Any) -> str:
     return str(message or "")
 
 
-def inject_user_message(message: Any | None, injections: tuple[str, ...]) -> Any | None:
-    if message is None:
-        return None
-    if not injections:
-        return message
-    prefix = "\n\n".join(item for item in injections if item)
-    if not prefix:
-        return message
-    if isinstance(message, str):
-        return f"{prefix}\n\n{message}"
-    if isinstance(message, list):
-        return [{"type": "text", "text": prefix}, *message]
-    return f"{prefix}\n\n{message}"
-
-
 def message_preview(message: Any | None) -> str:
     if message is None:
         return ""

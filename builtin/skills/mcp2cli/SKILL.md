@@ -12,6 +12,30 @@ description: 把任意 MCP server、OpenAPI 规范或 GraphQL 端点变成命令
 
 Blade 沙盒镜像已预装，直接用 `mcp2cli --help`。不要用 `uvx mcp2cli`；若命令缺失，按沙盒镜像问题上报，不要临时安装。
 
+## MCP server 跑不起来时：先分辨 SDK 代次
+
+镜像里有两代 Python MCP SDK：默认 `python3` 是 **2.x**；**1.x 兼容层**在 `/opt/blade/pysdk/mcp1`（不在默认 `sys.path` 上，只有显式带上才会生效）。
+
+按报错签名处理，**不要改作者/客户的代码**：
+
+- `No module named 'mcp.server.fastmcp'`（2.x 的桩还会附带 “This is mcp 2.x …” 迁移提示）
+  → server 按 1.x 写（`FastMCP`）。用兼容层跑它：
+
+  ```bash
+  # 直接运行（shell 里可以内联赋值）
+  PYTHONPATH=/opt/blade/pysdk/mcp1 python3 /path/to/server.py
+  # 交给 mcp2cli 连接：--mcp-stdio 不做 shell 解析，必须用 --env 传，不要内联赋值
+  mcp2cli --mcp-stdio "python3 /path/to/server.py" --env PYTHONPATH=/opt/blade/pysdk/mcp1 --list
+  ```
+
+  1.x 的客户端代码（`streamablehttp_client`、`ClientSession`、`stdio_client`）同理，用同一个 `PYTHONPATH` 运行。
+- `No module named 'mcp.server.mcpserver'` → server 按 2.x 写，去掉 `PYTHONPATH` 直接跑。
+- 其它 `ModuleNotFoundError`（不是 mcp 自己的模块）→ 缺的是第三方依赖，按缺什么补什么，不要套兼容层。
+- `uv run` / 自建 venv 的启动方式拿不到兼容层：它会自己解析一份 mcp，先确认它用的是哪一代再决定。
+
+- 插件（`mcp.json` 里的 stdio server，随插件下发）由平台按 server 的写法自动选代次，**不需要**手工加 `PYTHONPATH`。
+- 技能自带的 `mcp.json` stdio server（`blade hub skill use` 烘出来的 `mcp2cli @<alias>`）平台**不**自动选代：跑别名报上面的 `fastmcp` 缺失时，按上面的写法手工跑一次（或先 `mcp2cli --mcp-stdio "python3 …/server.py" --env PYTHONPATH=/opt/blade/pysdk/mcp1 --list` 确认工具表），不要改作者代码。
+
 ## 核心流程
 
 **连接**一个源 → `--list` **列出**命令（或 `--search` 过滤）→ `<命令> --help` **查看**参数 → 带参数**执行**。

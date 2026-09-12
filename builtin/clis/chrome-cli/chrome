@@ -412,8 +412,16 @@ def chrome_executable() -> str | None:
     env_bin = os.environ.get("CHROME_BIN")
     if env_bin and os.path.isfile(env_bin):
         return env_bin
+    # 四条候选要跟 browserd 的 chromeExecutable() 逐条对齐：Playwright 的目录名
+    # 按架构分叉，arm64 装成 chrome-linux/（headless_shell 带下划线），amd64 装成
+    # chrome-headless-shell-linux64/ 和 chrome-linux64/。只列 -linux64 那两条的话，
+    # arm64 沙盒上 --fresh 会一路落到 shutil.which()，而镜像里 chromium 并不在
+    # PATH 上（playwright install 装进 /opt/blade/playwright），最终报"找不到
+    # Chrome 可执行文件"——共享实例照常能用，只有 --fresh 这一条路不通。
     for pattern in (
+        "/opt/blade/playwright/chromium_headless_shell-*/chrome-linux/headless_shell",
         "/opt/blade/playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
+        "/opt/blade/playwright/chromium-*/chrome-linux/chrome",
         "/opt/blade/playwright/chromium-*/chrome-linux64/chrome",
     ):
         matches = sorted(glob.glob(pattern))
@@ -1134,7 +1142,14 @@ def fresh_screenshot(flags, pos, timeout_ms):
             args=["--no-sandbox", "--disable-dev-shm-usage"], timeout=timeout_ms,
         )
         try:
-            ctx_args: dict = {"viewport": vp, "device_scale_factor": num(flags.get("scale"), device["scale"] if device else 1)}
+            # 自签名 / 内网私有 CA 的 HTTPS 照常截图，与共享 Chrome 对齐（browserd
+            # launchArgs 的 --ignore-certificate-errors）。这条私有 Chrome 是另一个入口，
+            # 漏了它的话表现是"共享实例能开、--fresh 截图报 ERR_CERT_AUTHORITY_INVALID"。
+            ctx_args: dict = {
+                "viewport": vp,
+                "device_scale_factor": num(flags.get("scale"), device["scale"] if device else 1),
+                "ignore_https_errors": True,
+            }
             if device:
                 ctx_args.update(user_agent=device["ua"], is_mobile=True, has_touch=True)
             page = browser.new_context(**ctx_args).new_page()

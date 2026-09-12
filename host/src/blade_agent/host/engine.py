@@ -81,7 +81,15 @@ from .orchestrator import (
     load_tasks_from_plan_yaml,
 )
 from .paths import to_display_cwd
-from .resources.plugin_mcp_runtime import PluginMCPRuntime
+from .resources.mcp_app_context import MCPAppContextStore
+from .resources.mcp_apps import MCPAppResources, MCPAppToolCalls
+from .resources.plugin_catalog import PluginCatalog
+from .resources.plugin_mcp_prompt import render_plugin_mcp_capabilities_prompt
+from .resources.plugin_config import SandboxUserHomeChannel
+from .resources.plugin_mcp_runtime import (
+    PluginMCPRuntime,
+    PluginMCPUnsupportedRuntimeError,
+)
 from .resources.runtime import ResourceRuntime
 from .projections import ProjectionBuilder
 
@@ -94,7 +102,7 @@ from .sessions import (
     SessionManager,
     is_daemon_backed,
 )
-from .sessions.chat_projects import ChatProjectStore
+from .sessions.chat_groups import ChatGroupStore
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
 from .skills.builtin_source import builtin_skill_metas
@@ -192,7 +200,7 @@ class Engine(
         self._session_manager = session_manager or SessionManager(
             self._workspace, default_model=profile.config_id or profile.model
         )
-        self._chat_project_store = ChatProjectStore(self._workspace)
+        self._chat_group_store = ChatGroupStore(self._workspace)
         self._payload_log_store = PayloadLogStore.for_workspace(self._workspace)
         mark_stage("session_and_payload_stores")
         self._llm = llm_client or self._build_runtime_llm()
@@ -270,6 +278,11 @@ class Engine(
             prepare_session=self._prepare_plugin_session,
             prepare_mcp=lambda sid, name, package: self._plugin_mcp.prepare_plugin(sid, name, package),
             forget_mcp=lambda sid: self._plugin_mcp.forget_session(sid),
+            plugin_config_channel=self._plugin_config_channel,
+            plugin_config_lock_root=self._plugin_config_lock_root,
+            plugin_catalog=PluginCatalog(
+                cache_root_for=self._plugin_catalog_cache_root,
+            ),
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
             spawn_fork=self._spawn_fork_agent,
             invalidate_skills=self._skill_registry.invalidate_session_skills,
@@ -281,6 +294,21 @@ class Engine(
             runtime_root=self._session_plugin_runtime_root,
             state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "plugin-mcp",
             mutation=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
+        )
+        self._mcp_app_resources = MCPAppResources(
+            mcp_runtime=self._plugin_mcp,
+            state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "mcp-apps",
+            mutate_state=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
+        )
+        self.mcp_app_tool_calls = MCPAppToolCalls(
+            mcp_runtime=self._plugin_mcp,
+            state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "mcp-apps",
+            mutate_state=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
+        )
+        self._mcp_app_context = MCPAppContextStore(
+            state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "mcp-apps-context",
+            mutate_state=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
+            card=self._mcp_app_resources.card,
         )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
@@ -436,6 +464,8 @@ class Engine(
             workspace_context_resolver=self._workspace_context_for_session,
             workspace_runtime_rebinder=self.rebind_session_workspace,
             session_skill_root_resolver=self._session_manager.sandbox_skill_root,
+            plugin_skill_names_resolver=self._resources.plugin_skill_names,
+            pending_plugin_config_resolver=self._resources.pending_plugin_config,
             session_skill_display_root_resolver=self._session_skill_display_root,
             user_profile_provider=self._user_profile_provider,
             user_profile_subject_resolver=self._resolve_user_profile_subject,
@@ -444,11 +474,17 @@ class Engine(
             hook_runner_factory=self._resources.hook_runner_for,
             pre_chat_hook=self._pre_chat_resource_sync,
             kb_citation_range_allocator=self.allocate_kb_citation_range,
-            project_instruction_resolver=self._project_instruction_for_session,
+            group_instruction_resolver=self._group_instruction_for_session,
         )
         if chat_orchestrator is None:
             self._chat_orchestrator.set_knowledge_bases_resolver(
                 self.render_session_knowledge_bases
+            )
+            self._chat_orchestrator.set_plugin_mcp_capabilities_resolver(
+                self.render_session_plugin_mcp_capabilities
+            )
+            self._chat_orchestrator.set_mcp_app_context_resolver(
+                self.render_session_mcp_app_context
             )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
@@ -481,21 +517,21 @@ class Engine(
         )
         return runtime if callable(getattr(runtime, "run_command", None)) else None
 
-    def _project_instruction_for_session(
+    def _group_instruction_for_session(
         self, session_id: str
     ) -> tuple[str, str] | None:
         info = self._session_manager.index.get(session_id)
-        project_id = (
-            getattr(info, "chat_project_id", None) if info is not None else None
+        group_id = (
+            getattr(info, "chat_group_id", None) if info is not None else None
         )
-        if not project_id:
+        if not group_id:
             return None
-        project = self._chat_project_store.get(
-            str(project_id), getattr(info, "user_id", None)
+        group = self._chat_group_store.get(
+            str(group_id), getattr(info, "user_id", None)
         )
-        if project is None:
+        if group is None:
             return None
-        return project.id, project.instructions
+        return group.id, group.instructions
 
     @property
     def resources(self) -> ResourceRuntime:
@@ -504,6 +540,52 @@ class Engine(
     @property
     def plugin_mcp(self) -> PluginMCPRuntime:
         return self._plugin_mcp
+
+    @property
+    def mcp_app_context(self) -> MCPAppContextStore:
+        return self._mcp_app_context
+
+    def render_session_mcp_app_context(self, session_id: str) -> str | None:
+        """给 ChatOrchestrator 的 mcp_app_context_resolver。
+
+        App 保存的状态是参考数据，不是指令；没有保存过任何状态的会话返回 None，
+        投影器按 Absent 处理。读取失败不伪装成空状态。
+        """
+        return self._mcp_app_context.snapshot(session_id) or None
+
+    def render_session_plugin_mcp_capabilities(self, session_id: str) -> str | None:
+        """给 ChatOrchestrator 的 plugin_mcp_capabilities_resolver。
+
+        数据源只有两个：会话数据库的插件选择 + 沙盒 MCP snapshot(#2276)。
+        daemon-backed session 不投影任何入口（沙盒-only 执行后端门禁，见
+        ``PluginMCPRuntime._sandbox_runtime``），选择为空或没有对应 state 时
+        返回 ``None`` 让投影器按 Absent 处理。瞬时读不到 snapshot（执行环境
+        短暂不可用）返回 unavailable 哨兵，投影器保留上一版而不写 removal；
+        选择本身失败只静默降级为空，绝不让提示词构造把插件状态异常放大成
+        聊天错误。
+        """
+        if self._is_daemon_session(session_id):
+            return None
+        if self._resources is None:
+            return None
+        try:
+            selected = self._resources.selected_plugins(session_id)
+        except (RuntimeError, KeyError, ValueError):
+            # 含会话行不存在（get_plugin_selection 的 ValueError）：静默降级为空。
+            return None
+        if not selected:
+            return None
+        try:
+            states = self._plugin_mcp.snapshot(session_id)
+        except PluginMCPUnsupportedRuntimeError:
+            # 运行时不支持插件 MCP：不投影入口，也不回落到别的执行后端。
+            return None
+        except ValueError:
+            # 执行环境不可用等瞬时问题：保留上一版投影，不当作“已取消”。
+            from .prompting.builtin.plugin_mcp import _PLUGIN_MCP_UNAVAILABLE
+
+            return _PLUGIN_MCP_UNAVAILABLE
+        return render_plugin_mcp_capabilities_prompt(states, selected=selected)
 
     def _session_plugin_runtime_root(self, session_id: str) -> str:
         from pathlib import PurePosixPath, PureWindowsPath
@@ -667,6 +749,42 @@ class Engine(
         if not user_id:
             raise ValueError("会话不存在")
         await self.ensure_user_home_async(user_id)
+
+    def _plugin_config_channel(self, session_id: str) -> SandboxUserHomeChannel | None:
+        """The session's real Home file channel, or None when it has none.
+
+        Plugin configuration lives in the user's Home as the *sandbox* sees it:
+        a container-absolute path through the session runtime works whether that
+        Home is a host bind mount or a persistent volume, and never falls back
+        to a same-named host directory the container cannot see.
+        """
+        runtime_index = getattr(self, "_session_runtime_index", None)
+        binding = runtime_index.get(session_id) if runtime_index is not None else None
+        if binding is not None and is_daemon_backed(binding.runtime_type):
+            # 插件 MCP 本身在 daemon 会话上就是 unsupported,配置沿用同一结论。
+            return None
+        try:
+            runtime = self._execution_runtime.runtime_for_session(session_id)
+        except Exception:
+            logger.warning(
+                "plugin config channel unavailable for session %s", session_id, exc_info=True
+            )
+            return None
+        return SandboxUserHomeChannel(runtime)
+
+    def _plugin_config_lock_root(self, session_id: str) -> Path | None:
+        user_id = self._resolve_session_user_id(session_id)
+        if not user_id:
+            return None
+        return self._session_manager.index.user_plugin_lock_root(user_id)
+
+    def _plugin_catalog_cache_root(self, user_id: str) -> Path:
+        """账号级插件包缓存根:目录不依赖会话,所以按用户 Home 归置。
+
+        catalog 只用它的缓存侧(``plugin_cache_root``),不会解析会话 store、
+        不会启动沙盒或读用户配置。
+        """
+        return self._session_manager.local_user_home(user_id) / ".blade" / "plugin-cache"
 
     async def _pre_chat_resource_sync(self, session_id: str) -> None:
         """每轮开始触发账号资源同步。

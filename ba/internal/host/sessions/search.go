@@ -685,7 +685,7 @@ func historySignatureMatches(path, indexed string) bool {
 			return false
 		}
 		kind, _ := entry["kind"].(string)
-		if kind != "post_chat_followup" && kind != "turn_timing" {
+		if kind != "post_chat_followup" && kind != "turn_timing" && kind != "run_timing" {
 			return false
 		}
 	}
@@ -773,7 +773,7 @@ func scanHistoryForQuery(ctx context.Context, workspace, sessionID, q string) (s
 			}
 			continue
 		}
-		if kind == "session_header" || kind == "post_chat_followup" || kind == "turn_timing" {
+		if kind == "session_header" || kind == "post_chat_followup" || kind == "turn_timing" || kind == "run_timing" {
 			continue
 		}
 		id, _ := raw["id"].(string)

@@ -355,6 +355,14 @@ func launchArgs(exe, profile string) []string {
 		"--disable-blink-features=AutomationControlled",
 		"--user-agent=" + envOr("BROWSERD_UA",
 			"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"),
+		// 自签名 / 内网私有 CA 签发的 HTTPS 证书照常打开。私有化部署的客户内网
+		// （OA、ERP、自建管理后台，以及本平台自己发布出去的应用）用自签名证书是
+		// 常态，而无头 Chrome 没有"仍要继续"那张拦截页可点：navigate 直接以
+		// net::ERR_CERT_AUTHORITY_INVALID 失败，标签页停在一片空白，用户只看到
+		// "打不开"、拿不到任何原因。后端自己的 HTTP 客户端早已默认不校验证书
+		// （llm/config.py 的 get_ssl_verify，SSL_VERIFY 默认 false，LLM、技能仓库、
+		// 知识库都走它），浏览器是这条线上唯一还在拦的一环，这里对齐它。
+		"--ignore-certificate-errors",
 	}
 	// headless_shell 二进制本身即无头（--headless 兼容无害）；完整版 Chrome 需要 --headless=new
 	if strings.Contains(exe, "headless-shell") {

@@ -8,29 +8,19 @@ import {
   useSessionStore,
   useUiStore,
 } from "@/agent"
-import { extractLatestPlanMessages, type SkillCatalogItem } from "@/agent/components/plan"
+import { extractLatestPlanMessages, PlanVisualization, type SkillCatalogItem } from "@/agent/components/plan"
+import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
 import { useQuery } from "@tanstack/react-query"
 import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
-import type { ComponentType } from "react"
-import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
+import { useCallback, useEffect, useMemo } from "react"
 import { SkillExistingResources } from "../skill-editor/SkillExistingResources"
 import { DetailPanel } from "../skill-editor/DetailPanel"
+import { FlowView as SkillVisualization } from "../skill-editor/FlowView"
+import { TextEditor } from "../editor/TextEditor"
+import { SkillTestPanel } from "./SkillTestPanel"
 import { useSkillCreatorStore } from "../../stores/skill-creator-store"
 
 const EMPTY_MESSAGES: never[] = []
-
-function lazyNamed<TName extends string>(
-  // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
-  loader: () => Promise<Record<TName, ComponentType<any>>>,
-  name: TName,
-) {
-  return lazy(async () => ({ default: (await loader())[name] }))
-}
-
-const PlanVisualization = lazyNamed(() => import("@/agent/components/plan"), "PlanVisualization")
-const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
-const TextEditor = lazyNamed(() => import("../editor/TextEditor"), "TextEditor")
-const SkillVisualization = lazyNamed(() => import("../skill-editor/FlowView"), "FlowView")
 
 function TabBar(
   {
@@ -156,9 +146,7 @@ export function SkillCreatorPanel() {
       <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
       <div className="min-h-0 flex-1">
         {effectiveTab === "text-editor" ? workspaceSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载编辑器中..." />}>
-            <TextEditor sessionId={workspaceSessionId} defaultFilePath="skill_data/SKILL.md" />
-          </Suspense>
+          <TextEditor sessionId={workspaceSessionId} defaultFilePath="skill_data/SKILL.md" />
         ) : (
           <EmptyState
             icon={PanelRightOpen}
@@ -166,9 +154,7 @@ export function SkillCreatorPanel() {
             description="选择左侧文件进行编辑。"
           />
         ) : effectiveTab === "visualization" ? activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载可视化视图中..." />}>
-            <SkillVisualization sessionId={activeSessionId} onSelectResource={handleSelectResource} />
-          </Suspense>
+          <SkillVisualization sessionId={activeSessionId} onSelectResource={handleSelectResource} />
         ) : (
           <EmptyState
             icon={PanelRightOpen}
@@ -176,9 +162,7 @@ export function SkillCreatorPanel() {
             description="选择左侧文件查看可视化视图。"
           />
         ) : effectiveTab === "skill-test" ? (
-          <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
-            <SkillTestPanel />
-          </Suspense>
+          <SkillTestPanel />
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />
         ) : (
@@ -213,7 +197,7 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const allSkillNames: SkillCatalogItem[] = []
   const onAnswer = useCallback(
-    (message: string, toolCallId: string, answerData: Record<string, unknown>) => {
+    (message: string, toolCallId: string, answerData: AskUserAnswerData) => {
       getSocket().send(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
     },
     [mode, sessionId],
@@ -239,23 +223,13 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
           {mode === "planning" ? "嵌入式规划视图" : "最新计划"}
         </div>
       </div>
-      <Suspense fallback={<PanelLoading label="加载规划视图中..." />}>
-        <PlanVisualization
-          messages={planMessages}
-          allSkillNames={allSkillNames}
-          onAnswer={onAnswer}
-          sessionStatus={sessionStatus}
-          isStreaming={isStreaming}
-        />
-      </Suspense>
-    </div>
-  )
-}
-
-function PanelLoading({ label }: { label: string }) {
-  return (
-    <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
-      <p>{label}</p>
+      <PlanVisualization
+        messages={planMessages}
+        allSkillNames={allSkillNames}
+        onAnswer={onAnswer}
+        sessionStatus={sessionStatus}
+        isStreaming={isStreaming}
+      />
     </div>
   )
 }

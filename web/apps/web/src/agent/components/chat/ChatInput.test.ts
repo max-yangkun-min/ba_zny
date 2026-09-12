@@ -1,30 +1,9 @@
 import { describe, expect, it } from "vitest"
 import {
-  buildAppendPayload,
   isSubmittedComposerStillCurrent,
   mergeSubmittedAttachmentUpdates,
   type ComposerAttachment,
 } from "./ChatInput"
-
-describe("buildAppendPayload", () => {
-  it("includes an uploaded image in a steer message", () => {
-    const attachments: ComposerAttachment[] = [
-      {
-        id: "image-1",
-        kind: "file",
-        name: "chart.png",
-        size: 128,
-        mimeType: "image/png",
-        status: "uploaded",
-        uploadedPath: "uploads/chart.png",
-      },
-    ]
-
-    expect(buildAppendPayload("请看这张图", attachments)).toBe(
-      "请看这张图\n\n[附件: chart.png] 已上传到工作区路径: uploads/chart.png",
-    )
-  })
-})
 
 describe("isSubmittedComposerStillCurrent", () => {
   const editorJson = { type: "doc", content: [{ type: "paragraph" }] }

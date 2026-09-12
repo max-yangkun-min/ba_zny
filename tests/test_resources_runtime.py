@@ -200,6 +200,41 @@ def test_plugin_projection_uses_only_the_recorded_direct_skill_inventory(store: 
     assert not (store.skill_root() / "demo" / ".hidden").exists()
 
 
+def test_plugin_skill_names_use_host_inventory_not_sandbox_marker(
+    store: ResourceStore,
+):
+    package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    store.install("plugins", "demo", "d1", package)
+    marker = store.skill_root() / "demo" / ".plugin-owner"
+    marker.unlink()
+
+    assert store.plugin_skill_names() == {"demo"}
+
+
+def test_plugin_skill_names_migrates_legacy_marker_after_publication_removed(
+    store: ResourceStore,
+):
+    namespace = store.skill_root() / "demo" / "greet"
+    namespace.mkdir(parents=True)
+    (namespace / "SKILL.md").write_text("legacy", encoding="utf-8")
+    (namespace.parent / ".plugin-owner").touch()
+    store.set_plugin_status("demo", "missing")
+
+    assert store.plugin_skill_names() == {"demo"}
+    assert (store.meta_root / "plugin-ownership" / "demo.json").is_file()
+
+
+def test_plugin_skill_names_fails_closed_for_unknown_mcp_namespace(
+    store: ResourceStore,
+):
+    skill = store.skill_root() / "unknown" / "greet"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("unknown", encoding="utf-8")
+    (skill / "mcp.json").write_text("{}", encoding="utf-8")
+
+    assert store.plugin_skill_names() == {"unknown"}
+
+
 def test_plugin_publication_completes_missing_package_files_without_repairing_published_files(store: ResourceStore):
     package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
     runtime_package = store.dir("plugins", "demo")
@@ -253,6 +288,47 @@ def test_plugin_missing_status_write_is_best_effort(store: ResourceStore, monkey
     monkeypatch.setattr(store, "_set_plugin_status", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
     store.uninstall("plugins", "demo")
     assert store.get("plugins", "demo") is None
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "O_TMPFILE") or os.name != "posix",
+    reason="unnamed-inode publication is a Linux path",
+)
+def test_unnamed_publish_does_not_require_extra_capabilities(tmp_path: Path):
+    """跨设备发布必须走不需要 CAP_DAC_READ_SEARCH 的路径。
+
+    `linkat(fd, "", …, AT_EMPTY_PATH)` 在没有该 capability 的容器里返回 ENOENT，
+    插件包发布会因此静默失败；`/proc/self/fd` 路线在普通容器里可用，且同样只把
+    最终的完整文件暴露出来。
+    """
+    target = tmp_path / "target"
+    target.mkdir()
+    descriptor_dir = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+    source = tmp_path / "payload.bin"
+    source.write_bytes(b"plugin-package")
+    try:
+        descriptor = os.open(
+            ".", os.O_WRONLY | os.O_TMPFILE, 0o644, dir_fd=descriptor_dir
+        )
+        try:
+            os.write(descriptor, source.read_bytes())
+            assert ResourceStore._link_unnamed(descriptor, "plugin.json", descriptor_dir) is True
+        finally:
+            os.close(descriptor)
+        assert (target / "plugin.json").read_bytes() == b"plugin-package"
+        assert sorted(path.name for path in target.iterdir()) == ["plugin.json"]
+
+        descriptor = os.open(
+            ".", os.O_WRONLY | os.O_TMPFILE, 0o644, dir_fd=descriptor_dir
+        )
+        try:
+            os.write(descriptor, b"other")
+            assert ResourceStore._link_unnamed(descriptor, "plugin.json", descriptor_dir) is False
+        finally:
+            os.close(descriptor)
+        assert (target / "plugin.json").read_bytes() == b"plugin-package"
+    finally:
+        os.close(descriptor_dir)
 
 
 def test_plugin_staging_failure_keeps_visible_targets_and_cleans_only_private_staging(
@@ -402,7 +478,7 @@ def test_status_records_do_not_collide_with_a_plugin_named_status(store: Resourc
     }))
 
     store.install("plugins", "demo.status", "d1", package)
-    store.set_plugin_status("demo.status", "valid")  # daemon activated acknowledgement
+    store.set_plugin_status("demo.status", "valid")  # host-side readiness status
 
     assert store.get("plugins", "demo.status") is not None
     assert store.meta("plugins", "demo.status")["state"] == "published"
@@ -678,6 +754,9 @@ async def test_account_sync_cancel_stops_inflight_run_now(store: ResourceStore):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert task.cancelled()
+    sync.forget("s1")
+    sync.forget("s1")
+    assert "s1" not in sync._sessions
 
 
 @pytest.mark.asyncio
@@ -730,9 +809,9 @@ async def test_account_sync_no_token_is_noop(store: ResourceStore):
 
 
 @pytest.mark.asyncio
-async def test_account_sync_retries_activation_notification(store: ResourceStore):
-    pkg = store.cache_put("plugins", "demo", "d", _zip(PLUGIN))
-    store.install("plugins", "demo", "d", pkg)
+async def test_account_sync_retries_non_plugin_projection_notification(store: ResourceStore):
+    pkg = store.cache_put("workflows", "flow", "d", _zip(WORKFLOW))
+    store.install("workflows", "flow", "d", pkg)
     calls = 0
 
     async def flaky(*args):
@@ -743,8 +822,8 @@ async def test_account_sync_retries_activation_notification(store: ResourceStore
 
     sync = AccountSync(lambda sid: store, _token_none, on_change=flaky)
     st = sync.state("s1")
-    await sync._notify("s1", "plugins", "demo", "activated", st)
-    assert st.dirty_notify == {("plugins", "demo"): "activated"}
+    await sync._notify("s1", "workflows", "flow", "installed", st)
+    assert st.dirty_notify == {("workflows", "flow"): "installed"}
     assert not await sync.run_now("s1")
     assert calls == 2
     assert not st.dirty_notify

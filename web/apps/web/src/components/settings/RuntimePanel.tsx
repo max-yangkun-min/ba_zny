@@ -1,6 +1,6 @@
 import { apiFetch, userPreferencesApi } from "@/agent"
 import { copyToClipboard } from "@/agent/lib/utils"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import {
   Check,
@@ -89,6 +89,21 @@ interface SandboxLimitsResponse extends SandboxLimits {
 }
 
 const agentCliWindows = new Map<string, Window>()
+
+/**
+ * 账号电脑清单：首页与对话详情的连接器菜单复用这同一份 react-query 缓存，
+ * key 由那边定义，这里只负责在设备集合/在线状态变化后让它失效。
+ */
+const ACCOUNT_COMPUTERS_QUERY_KEY = ["account-computers"]
+
+/**
+ * 设备变更后统一失效电脑相关缓存：设置里的「设备与连接」列表，以及账号电脑清单。
+ * 后者不失效的话，用户连接/移除电脑后要刷新页面才能在各处菜单看到变化。
+ */
+function invalidateComputerCaches(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })
+  void queryClient.invalidateQueries({ queryKey: ACCOUNT_COMPUTERS_QUERY_KEY })
+}
 
 export function RuntimePanel({
   backendUrl,
@@ -188,7 +203,7 @@ export function RuntimePanel({
   const generateKeyMutation = useMutation({
     mutationFn: () => apiFetch<{ key: string }>("/api/daemon/key", { method: "POST" }),
     onSuccess: (data) => {
-      void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })
+      invalidateComputerCaches(queryClient)
       void copyToClipboard(data.key).then((copied) => {
         toast[copied ? "success" : "error"](copied ? "密钥已生成并复制到剪贴板" : "密钥已生成，请手动复制")
       })
@@ -198,7 +213,7 @@ export function RuntimePanel({
   const revokeKeyMutation = useMutation({
     mutationFn: () => apiFetch("/api/daemon/key", { method: "DELETE" }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })
+      invalidateComputerCaches(queryClient)
       toast.success("密钥已作废，所有已连接电脑将断开")
     },
   })
@@ -207,7 +222,7 @@ export function RuntimePanel({
     mutationFn: (daemonId: string) =>
       apiFetch(`/api/daemon/instances/${daemonId}/runtime-inventory`, { method: "POST" }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })
+      invalidateComputerCaches(queryClient)
       toast.success("智能体检测完成")
     },
     onError: (error: Error) => toast.error(error.message || "智能体检测失败"),
@@ -349,7 +364,7 @@ export function RuntimePanel({
               // 点电脑卡片只是展开它，**不改运行时**。切换默认电脑和智能体、
               // 检测智能体都只在上面那张卡片右上角的入口里做——点一下就把默认
               // 运行时换掉太容易误触，查看和切换是两件事。
-              onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
+              onRefresh={() => invalidateComputerCaches(queryClient)}
               onOpenCli={() => openAgentCliSession(inst.id, getDefaultShellRuntime(inst.os))}
               onOpenRoam={supportsRoam(inst.os) ? () => openRoam(inst.id) : undefined}
             />

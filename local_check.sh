@@ -51,6 +51,11 @@ uv run --no-sync pytest -q -n 0 --timeout=30 \
 # 标记为 process，不在默认 pytest 集合中执行，因此在双栈本地校验里显式补跑。
 uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
   tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection
+# 插件 MCP 入口脚本的 SDK 代次判定/1.x 通道注入靠真实子进程验证；该文件整体
+# 标记 process，不在默认集合里执行。为保证 CI 步骤数不增长，这里只在本机校验补跑
+# （手动跑：uv run pytest --run-process tests/test_plugin_mcp_command.py）。
+uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
+  tests/test_plugin_mcp_command.py
 
 cd web
 # 包名写错会静默跳过（pnpm 只提示 "No projects matched"），SDK 类型漂移就要等 CI 才暴露。

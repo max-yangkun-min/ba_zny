@@ -78,7 +78,7 @@ func requestRouteFamily(r *http.Request) string {
 	}
 	if len(parts) >= 2 && parts[0] == "api" {
 		switch parts[1] {
-		case "observability", "search", "sessions", "agent-board", "auth", "version", "chat-projects", "projects", "daemon", "scheduled-tasks":
+		case "observability", "search", "sessions", "agent-board", "auth", "version", "chat-groups", "projects", "daemon", "scheduled-tasks":
 			return parts[1]
 		}
 	}
@@ -91,7 +91,7 @@ func requestGroup(r *http.Request) int {
 		return 1
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if IsSessionTransport(r) {
+	if IsSessionTransport(r) || isSandboxPortUpgrade(r) {
 		return 2
 	}
 	// Keep these owner-routable control shapes aligned with Python's
@@ -117,6 +117,26 @@ func requestGroup(r *http.Request) int {
 func IsSessionTransport(r *http.Request) bool {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	return r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "api" && parts[1] == "sessions" && (parts[3] == "browser" || parts[3] == "app-mirror") && parts[4] == "stream"
+}
+
+// isSandboxPortUpgrade reports a WebSocket upgrade to a sandbox preview port.
+//
+// These connections are long-lived — a dev server's hot-reload socket stays
+// open for as long as the page does — and the proxy holds its lease for the
+// whole connection. Charging them to the ordinary pool would let a handful of
+// idle preview tabs consume a user's entire per-user budget and turn their
+// ordinary requests into 429s, which is the kind of failure that only appears
+// under real use.
+//
+// Python takes no admission lease at all for a WebSocket scope, so bounding
+// these is new rather than equivalent. The transport pool is where the other
+// long-lived streams already live, and it has no per-user cap.
+func isSandboxPortUpgrade(r *http.Request) bool {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	return len(parts) >= 3 && parts[0] == "proxy"
 }
 
 func groupName(group int) string {

@@ -1,38 +1,28 @@
 import type { PreviewTarget } from "@/agent"
 import { useUiStore } from "@/agent"
 import { X } from "lucide-react"
-import type { ComponentType } from "react"
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
+import { AudioPreview } from "./AudioPreview"
+import { CapturePreview } from "./CapturePreview"
+import { CardPreview } from "./CardPreview"
+import { CsvPreview } from "./CsvPreview"
+import { DiffPreview } from "./DiffPreview"
+import { DocxPreview } from "./DocxPreview"
+import { DownloadPreview } from "./DownloadPreview"
+import { ExcelPreview } from "./ExcelPreview"
+import { FilePreview } from "./FilePreview"
+import { HtmlPreview } from "./HtmlPreview"
+import { IframePreview } from "./IframePreview"
+import { ImagePreview } from "./ImagePreview"
+import { PdfPreview } from "./PdfPreview"
+import { PptPreview } from "./PptPreview"
+import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
+import { ResourceUriPreview } from "./ResourceUriPreview"
+import { SqlitePreview } from "./SqlitePreview"
+import { TextArtifactView } from "./TextArtifactView"
 import type { TextArtifactDraftState } from "./TextArtifactView"
-
-// biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
-function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName extends keyof TModule>(
-  loader: () => Promise<TModule>,
-  name: TName,
-) {
-  return lazy(async () => ({ default: (await loader())[name] }))
-}
-
-const CardPreview = lazyNamed(() => import("./CardPreview"), "CardPreview")
-const CapturePreview = lazyNamed(() => import("./CapturePreview"), "CapturePreview")
-const CsvPreview = lazyNamed(() => import("./CsvPreview"), "CsvPreview")
-const SqlitePreview = lazyNamed(() => import("./SqlitePreview"), "SqlitePreview")
-const DiffPreview = lazyNamed(() => import("./DiffPreview"), "DiffPreview")
-const DocxPreview = lazyNamed(() => import("./DocxPreview"), "DocxPreview")
-const FilePreview = lazyNamed(() => import("./FilePreview"), "FilePreview")
-const HtmlPreview = lazyNamed(() => import("./HtmlPreview"), "HtmlPreview")
-const IframePreview = lazyNamed(() => import("./IframePreview"), "IframePreview")
-const DownloadPreview = lazyNamed(() => import("./DownloadPreview"), "DownloadPreview")
-const ImagePreview = lazyNamed(() => import("./ImagePreview"), "ImagePreview")
-const ExcelPreview = lazyNamed(() => import("./ExcelPreview"), "ExcelPreview")
-const PdfPreview = lazyNamed(() => import("./PdfPreview"), "PdfPreview")
-const VideoPreview = lazyNamed(() => import("./VideoPreview"), "VideoPreview")
-const AudioPreview = lazyNamed(() => import("./AudioPreview"), "AudioPreview")
-const PptPreview = lazyNamed(() => import("./PptPreview"), "PptPreview")
-const ResourceHtmlPreview = lazyNamed(() => import("./ResourceHtmlPreview"), "ResourceHtmlPreview")
-const ResourceUriPreview = lazyNamed(() => import("./ResourceUriPreview"), "ResourceUriPreview")
-const TextArtifactView = lazyNamed(() => import("./TextArtifactView"), "TextArtifactView")
+import { VideoPreview } from "./VideoPreview"
 
 function isTextArtifact(target: PreviewTarget) {
   // html 也算文本产物：代码页签下它走 TextArtifactView 可编辑，
@@ -187,15 +177,7 @@ function PreviewContent({
     }
   })()
 
-  return <Suspense fallback={<PreviewLoading />}>{content}</Suspense>
-}
-
-function PreviewLoading() {
-  return (
-    <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
-      <p>加载预览中...</p>
-    </div>
-  )
+  return content
 }
 
 interface Props {

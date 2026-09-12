@@ -38,12 +38,18 @@ function formatSize(bytes: number | null | undefined): string {
 export function NetdiskFilePicker({
   open,
   busy,
+  supportedExt,
   onClose,
   onConfirm,
 }: {
   open: boolean
   /** 导入请求进行中：确认按钮转圈并锁住弹窗。 */
   busy: boolean
+  /**
+   * 这个库能收的扩展名，收不了的文件不列出来（对齐 bh BosFilePicker）。
+   * 外部平台的能力表和本机解析器不一样，选了也会被 bh 拒。空数组=这一侧没给限制，全列。
+   */
+  supportedExt?: string[]
   onClose: () => void
   onConfirm: (paths: string[]) => void
 }) {
@@ -64,7 +70,15 @@ export function NetdiskFilePicker({
     enabled: open,
     staleTime: 30_000,
   })
-  const items = useMemo(() => listing.data?.items ?? [], [listing.data])
+  const items = useMemo(() => {
+    const all = listing.data?.items ?? []
+    if (!supportedExt?.length) return all
+    // 目录照列（勾目录是递归导入，由 bh 自己按扩展名筛里面的文件）
+    return all.filter(
+      (item) =>
+        item.is_dir || supportedExt.some((ext) => item.name.toLowerCase().endsWith(ext.toLowerCase())),
+    )
+  }, [listing.data, supportedExt])
   const pickedSet = useMemo(() => new Set(picked), [picked])
 
   const toggle = (item: NetdiskFileItem) => {
@@ -132,7 +146,10 @@ export function NetdiskFilePicker({
               </button>
             </div>
           ) : items.length === 0 ? (
-            <p className="py-10 text-center text-sm text-[hsl(var(--muted-foreground))]">这个目录是空的</p>
+            <p className="py-10 text-center text-sm text-[hsl(var(--muted-foreground))]">
+              {/* 目录本身不空、只是里面没有这个库收得了的格式时，别说成"空目录" */}
+              {listing.data?.items?.length ? "这个目录里没有可加入的文件" : "这个目录是空的"}
+            </p>
           ) : (
             items.map((item) => {
               const checked = pickedSet.has(item.path)

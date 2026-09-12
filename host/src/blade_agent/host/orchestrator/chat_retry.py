@@ -47,13 +47,19 @@ class CompactionRetryLLMClient:
         try:
             return await self._inner.complete(messages, **kwargs)
         except ContextLengthExceeded as exc:
-            branch_tip = latest_branch_tip(self._history_store, self._branch_tip_ref[0])
-            retry_branch_tip = await run_forced_retry_compaction(
-                compactor=self._compactor,
-                session_id=self._session_id,
-                branch_tip=branch_tip,
-                event_handler=self._event_handler,
-            )
+            # 强制压缩发生在同一次逻辑模型请求中间。通知 core 把这段非
+            # provider 区间从请求时长里扣除，同时保留请求起点（#2581 A1）。
+            self._signal_timing_gap(kwargs, start=True)
+            try:
+                branch_tip = latest_branch_tip(self._history_store, self._branch_tip_ref[0])
+                retry_branch_tip = await run_forced_retry_compaction(
+                    compactor=self._compactor,
+                    session_id=self._session_id,
+                    branch_tip=branch_tip,
+                    event_handler=self._event_handler,
+                )
+            finally:
+                self._signal_timing_gap(kwargs, start=False)
             if retry_branch_tip is None:
                 raise RuntimeError("当前对话超出模型上下文限制，请开启新会话") from exc
             self._branch_tip_ref[0] = retry_branch_tip
@@ -63,6 +69,13 @@ class CompactionRetryLLMClient:
                 return await self._inner.complete(retry_messages, **kwargs)
             except ContextLengthExceeded as retry_exc:
                 raise RuntimeError("上下文整理后仍超出模型限制，请开启新会话") from retry_exc
+
+    @staticmethod
+    def _signal_timing_gap(kwargs: dict[str, Any], *, start: bool) -> None:
+        on_delta = kwargs.get("on_delta")
+        if not callable(on_delta):
+            return
+        on_delta({"_timing_gap_start": True} if start else {"_timing_gap_end": True})
 
     def take_repaired_messages(self) -> list[dict[str, Any]] | None:
         repaired = self._repaired_messages

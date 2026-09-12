@@ -5,6 +5,8 @@ description: 为新功能撰写需求、设计和任务拆分文档。当需要�
 
 # 需求与设计工作流
 
+涉及开发 issue / sub-issue 的创建或重整时，同时读 `.claude/skills/design-issues/SKILL.md`：任务边界、默认一个子任务一个实现 commit / 整体一个 PR、代码设计与验收证据按该 skill。本文件负责仓库内 spec 的文档约定，不要求把每个任务单独开 PR。
+
 仅在用户明确要求先写 spec，或任务涉及重大产品边界、公开协议、数据迁移、跨模块架构变化或不可逆行为时使用完整 spec。所有 spec 文档一律用**中文**撰写，放在 `docs/specs/YYMMDD-feature-name/` 下。
 
 ## 0. 覆盖面自查

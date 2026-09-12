@@ -55,7 +55,7 @@ type History struct {
 func (h History) ActiveBranchEntries() []Entry {
 	entries := historyBranch(h.Entries, h.ActiveBranch)
 	for _, entry := range h.Entries {
-		if entry.Kind == "post_chat_followup" || entry.Kind == "turn_timing" {
+		if entry.Kind == "post_chat_followup" || entry.Kind == "turn_timing" || entry.Kind == "run_timing" {
 			entries = append(entries, entry)
 		}
 	}
@@ -457,7 +457,7 @@ func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents histo
 			continue
 		case "rewind_marker":
 			history.ActiveBranch = entry.TargetID
-		case "post_chat_followup", "turn_timing":
+		case "post_chat_followup", "turn_timing", "run_timing":
 			continue
 		default:
 			if entry.ID != "" && entry.ActivateBranch != nil && !*entry.ActivateBranch {
