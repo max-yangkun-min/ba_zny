@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import time
@@ -105,7 +106,6 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
     assert "~^1:(https|http)$ $1;" in template
 
     for prefix in (
-        "/api/",
         "/frontend_config/",
         "/socket.io/",
         "/proxy/",
@@ -117,6 +117,13 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
         # prefix one, so without it the SPA location below would take /api/ and
         # answer every JSON endpoint with the app shell.
         assert f"location ^~ {prefix}" in template
+
+    # /api/ is the exception: `ba routes --nginx` writes one regex location per
+    # migrated route into the include above, and `^~` outranks every regex. A
+    # `^~ /api/` therefore sends each migrated path back to Python, silently.
+    assert "location ^~ /api/ {" not in template
+    assert "location /api/ {" in template
+    assert "include /etc/nginx/blade-agent-go-routes.conf;" in template
 
     assert "proxy_set_header Host $http_host;" in proxy
     assert "proxy_set_header X-Forwarded-Proto $blade_agent_forwarded_proto;" in proxy
@@ -161,7 +168,6 @@ def test_runtime_nginx_checks_files_before_the_spa_gateway() -> None:
 
     # Dynamic prefixes own their paths whatever a future build contains.
     for prefix in (
-        "/api/",
         "/frontend_config/",
         "/static/",
         "/socket.io/",
@@ -176,6 +182,51 @@ def test_runtime_nginx_checks_files_before_the_spa_gateway() -> None:
     entrypoint = RUNTIME_ENTRYPOINT.read_text(encoding="utf-8")
     assert 'readonly spa_upstream="http://blade_agent_go"' in entrypoint
     assert "${BLADE_AGENT_SPA_UPSTREAM}" in entrypoint
+
+
+def test_runtime_nginx_lets_go_route_regexes_own_api() -> None:
+    """`/api/` must stay a plain prefix, or the Go cutover stops working.
+
+    `ba routes --nginx` emits one regex location per migrated route into the
+    include before `location /api/`. nginx ranks a `^~` prefix above *every*
+    regex, so a `^~ /api/` sends all of them back to Python at once: paths
+    Python still serves look healthy, paths it dropped answer 404, and nothing
+    in the logs says which backend should have answered.
+
+    Dropping the modifier makes the prefix outranked by regexes instead, so the
+    same defect reappears the moment an unrelated regex claims /api/*. That is
+    what this test pins: no regex location in the template may match an /api/
+    path.
+    """
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+
+    server = _location_block(template, "    server {")
+    assert "location /api/ {" in server
+
+    # Every regex location the template declares, matched the way nginx does.
+    samples = [
+        "/api/version",
+        "/api/user/preferences/ui.hide_todo",
+        "/api/.agents/file",
+        "/api/internal/bridge",
+    ]
+    regex_openers = [
+        line.strip()
+        for line in server.splitlines()
+        if line.strip().startswith("location ~")
+    ]
+    assert regex_openers, "模板不再有任何 regex location，断言需要重写"
+    for opener in regex_openers:
+        expression = opener[len("location ~") :].strip().rstrip("{").strip()
+        pattern = re.compile(expression)
+        for sample in samples:
+            assert not pattern.search(sample), f"{opener} 会抢走 {sample}"
+
+    # A `^~` on /api/ is the other half of the same defect.
+    assert "location ^~ /api/ {" not in template
+    # The internal bridge stays explicitly blocked, and stays a `^~` so that no
+    # future regex can expose it.
+    assert "location ^~ /api/internal/ { return 404; }" in template
 
 
 def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:

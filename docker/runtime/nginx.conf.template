@@ -105,13 +105,23 @@ http {
         include /etc/nginx/blade-agent-go-routes.conf;
         # Go's auth bridge is private to the container network.
         location ^~ /api/internal/ { return 404; }
-        location ^~ /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        # /api/ must stay a plain prefix location: `ba routes --nginx` writes
+        # one regex location per migrated route into the include above, and a
+        # `^~` here outranks every regex, which silently sends each migrated
+        # path back to Python. The failure is invisible for paths Python still
+        # serves and a 404 for the ones it dropped, so nothing errors out.
+        #
+        # The plain prefix is outranked by regex locations, which is safe only
+        # while no other regex claims /api/*. The hidden-file rule below
+        # excludes /api(?:/|$) for exactly that reason, and
+        # tests/test_cluster_nginx_config.py pins both properties.
+        location /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /socket.io/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
-        # The sandbox port proxy is served by Go. `^~` is load-bearing here: the
-        # SPA regex location below would otherwise win over this prefix. The Go
-        # route table owns these paths but generates no location for them, so
-        # this line is the whole switch.
+        # The sandbox port proxy is served by Go. `^~` keeps this prefix ahead
+        # of the go-routes regex locations included above, which must not claim
+        # /proxy/*. The Go route table owns these paths but generates no
+        # location for them, so this line is the whole switch.
         location ^~ /proxy/ { proxy_pass http://blade_agent_go; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /app-proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /ws/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
