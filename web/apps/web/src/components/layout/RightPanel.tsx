@@ -20,6 +20,8 @@ import {
   isAgentComputerToolCall,
 } from "@/agent/lib/agent-computer-command"
 import { isAppMirrorPopupOpen } from "@/components/app-mirror/popup-registry"
+import { ChunkErrorBoundary } from "@/components/common/ChunkErrorBoundary"
+import { requireChunkModule, withChunkLoadTimeout } from "@/lib/stale-chunk-reload"
 import {
   BROWSER_HEALTH_RETRY_LIMIT,
   browserHealthRetryable,
@@ -29,7 +31,6 @@ import {
 import { extractLatestPlanMessages, PlanVisualization } from "@/agent/components/plan"
 import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
 import { revealWorkspaceArtifact } from "@/agent/lib/artifact-reveal"
-import { AppMirrorViewer } from "../app-mirror/AppMirrorViewer"
 import { BrowserMirror } from "../browser/BrowserMirror"
 import { PreviewPanel } from "../preview/PreviewPanel"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
@@ -49,7 +50,7 @@ import {
   Users,
 } from "lucide-react"
 import type { ComponentType, ReactNode } from "react"
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { BladeApiError, PollingBackoff } from "@blade-hq/agent-client"
 import {
@@ -58,6 +59,15 @@ import {
 } from "./app-dev-board-project"
 import { buildProjectFileArtifact } from "./project-file-artifact"
 import type { ProjectMessageContext } from "@/lib/project-message-context"
+
+// 「电脑镜像」用 noVNC（`@novnc/novnc`），只有用户在右侧面板点开这个页签才需要。
+// 静态 import 会把它拉进普通对话页的入口依赖图，所以必须是动态 import——这里的
+// 信息不是「模块在哪」，而是「什么时候下载」。
+const LazyAppMirrorViewer = lazy(async () => ({
+  default: requireChunkModule(
+    await withChunkLoadTimeout(import("../app-mirror/AppMirrorViewer"), "AppMirrorViewer"),
+  ).AppMirrorViewer,
+}))
 
 export interface ExtraTab {
   id: string
@@ -1052,7 +1062,11 @@ export function RightPanel({
           ) : activePlainTab === "browser" ? (
             <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
           ) : activePlainTab === "app-mirror" ? (
-            <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
+            <ChunkErrorBoundary label="电脑镜像">
+              <Suspense fallback={<PanelLoading label="正在加载电脑镜像..." />}>
+                <LazyAppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
+              </Suspense>
+            </ChunkErrorBoundary>
           ) : (
             <FilePreviewTab
               sessionId={activeSessionId}
@@ -1105,7 +1119,11 @@ export function RightPanel({
         ) : effectiveTab === "browser" && activeSessionId ? (
           <BrowserMirror key={activeSessionId} sessionId={activeSessionId} />
         ) : effectiveTab === "app-mirror" && activeSessionId ? (
-          <AppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
+          <ChunkErrorBoundary label="电脑镜像">
+            <Suspense fallback={<PanelLoading label="正在加载电脑镜像..." />}>
+              <LazyAppMirrorViewer key={activeSessionId} sessionId={activeSessionId} />
+            </Suspense>
+          </ChunkErrorBoundary>
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>
             {extraTabs.find((t) => t.id === effectiveTab)!.render()}

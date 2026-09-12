@@ -1,18 +1,19 @@
 import type { PreviewTarget } from "@/agent"
+import { Suspense } from "react"
 import { AudioPreview } from "./AudioPreview"
+import { ChunkErrorBoundary } from "../common/ChunkErrorBoundary"
 import { CardPreview } from "./CardPreview"
 import { CsvPreview } from "./CsvPreview"
 import { DiffPreview } from "./DiffPreview"
-import { DocxPreview } from "./DocxPreview"
 import { DownloadPreview } from "./DownloadPreview"
-import { ExcelPreview } from "./ExcelPreview"
 import { FilePreview } from "./FilePreview"
 import { HtmlPreview } from "./HtmlPreview"
 import { IframePreview } from "./IframePreview"
 import { ImagePreview } from "./ImagePreview"
 import { MarkdownPreview } from "./MarkdownPreview"
 import { PdfPreview } from "./PdfPreview"
-import { PptPreview } from "./PptPreview"
+import { PreviewLoading } from "./PreviewLoading"
+import { LazyDocxPreview, LazyExcelPreview, LazyPptPreview } from "./preview-loaders"
 import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
 import { ResourceUriPreview } from "./ResourceUriPreview"
 import { SqlitePreview } from "./SqlitePreview"
@@ -51,7 +52,7 @@ export function ReadOnlyPreview({ target, className, sessionId }: Props) {
         return <AudioPreview src={target.content} title={target.title} />
       case "ppt":
         return (
-          <PptPreview
+          <LazyPptPreview
             fileUrl={target.content}
             sourceUrl={target.sourceUrl}
             title={target.title}
@@ -60,9 +61,9 @@ export function ReadOnlyPreview({ target, className, sessionId }: Props) {
           />
         )
       case "docx":
-        return <DocxPreview src={target.content} />
+        return <LazyDocxPreview src={target.content} />
       case "excel":
-        return <ExcelPreview src={target.content} title={target.title} />
+        return <LazyExcelPreview src={target.content} title={target.title} />
       case "csv":
         return <CsvPreview content={target.content} title={target.title} />
       case "sqlite":
@@ -90,7 +91,10 @@ export function ReadOnlyPreview({ target, className, sessionId }: Props) {
 
   return (
     <div className={`overflow-auto ${className ?? "h-full"}`}>
-      {content}
+      {/* 重预览器按需下载；外壳保持不动，只有内容区显示局部等待或局部失败提示 */}
+      <ChunkErrorBoundary label="预览">
+        <Suspense fallback={<PreviewLoading />}>{content}</Suspense>
+      </ChunkErrorBoundary>
     </div>
   )
 }

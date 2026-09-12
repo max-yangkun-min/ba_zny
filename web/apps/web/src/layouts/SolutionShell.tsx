@@ -184,6 +184,9 @@ function AppDevProjectRedirect({
     <>
       <AppDevRewriteMarker />
       <Redirect to={`/p/${projectQuery.data.id}/chat/${sessionId}`} />
+      {/* 重定向自己渲染不出内容；目标项目页是懒加载的，骨架留在原地，
+          否则等待它的 chunk 期间整屏空白（这一跳只有一跳，Redirect 不会重复触发）。 */}
+      <RouteLoading />
     </>
   )
 }

@@ -53,6 +53,8 @@ import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-q
 import { ProjectMembersPanel } from "@/components/agent-board/ProjectMembers"
 import { MyTodosView } from "@/components/agent-board/MyTodosView"
 import { ProjectTasksView } from "@/components/agent-board/ProjectTasksView"
+import { ChunkErrorBoundary } from "@/components/common/ChunkErrorBoundary"
+import { LazyMonacoCodeView } from "@/components/preview/preview-loaders"
 import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
 import {
   ArrowUpRight,
@@ -77,7 +79,7 @@ import {
   Users,
   X,
 } from "lucide-react"
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute, useSearch } from "wouter"
 import {
   FileTree,
@@ -108,9 +110,6 @@ import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessio
 const API = "/api/agent-board"
 const APP_DEV_SOLUTION_ID = "app-dev"
 const PROJECT_BRIDGE_KEY_PREFIX = "agent-board-project-session-init"
-const MonacoCodeView = lazy(async () => ({
-  default: (await import("@/components/preview/MonacoCodeView")).MonacoCodeView,
-}))
 
 interface AgentBoardProject {
   id: number
@@ -2535,19 +2534,21 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
               }}
             />
           ) : (
-            <Suspense
-              fallback={
-                <div className="flex h-full items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
-                  加载代码视图中...
-                </div>
-              }
-            >
-              <MonacoCodeView
-                content={activeTab.content}
-                filePath={activeTab.path}
-                placeholder="文件内容为空"
-              />
-            </Suspense>
+            <ChunkErrorBoundary label="代码视图">
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
+                    加载代码视图中...
+                  </div>
+                }
+              >
+                <LazyMonacoCodeView
+                  content={activeTab.content}
+                  filePath={activeTab.path}
+                  placeholder="文件内容为空"
+                />
+              </Suspense>
+            </ChunkErrorBoundary>
           )}
         </div>
         </section>

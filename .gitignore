@@ -77,6 +77,9 @@ docs/specs/260715-frontend-ui-optimization/*.jpeg
 # superpowers 本地执行草稿（不入库）
 .superpowers/
 
+# 构建时写出的首屏依赖报告，只给 scripts/check-first-screen-size.mjs 读
+web/apps/web/first-screen-report.json
+
 # browserd 的默认 go build 产物（正式产物在 browserd/dist/，镜像里从源码重建）
 browserd/browserd
 

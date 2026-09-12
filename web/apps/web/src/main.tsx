@@ -1,9 +1,7 @@
-import { useConfigStore } from "@/stores/config-store"
 import { useEditorStore } from "@/stores/editor-store"
 import * as Sentry from "@sentry/react"
 import {
   BladeClientProvider,
-  attachClientToStores,
   bootstrapBladeClient,
   getSocket,
   resolveEffectiveTheme,
@@ -15,6 +13,7 @@ import {
   getActiveQueryClient,
 } from "@/agent/lib/auth-query-cache"
 import "@/agent/cards/register"
+import { holdSocketConnection } from "@/agent/sockets/startup-connection-gate"
 import { QueryClient } from "@tanstack/react-query"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -23,6 +22,7 @@ import { App } from "./App"
 import "./app.css"
 import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 import { appDevBoardProjectQueryKey } from "./components/layout/app-dev-board-project"
+import { startAppBootstrap } from "./lib/bootstrap-app"
 import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
 import { APP_VERSION } from "./lib/app-version"
 import { setupNativeShell } from "./lib/native-shell"
@@ -35,46 +35,26 @@ registerStaleChunkReload()
 // 原生壳内：长时间后台后回前台重载，避免一直挂在旧版前端。浏览器里是空操作
 setupNativeShell()
 
-// Embed mode: accept backend_url from URL params
-const params = new URLSearchParams(location.search)
-const embeddedBackendUrl = params.get("backend_url")
-const fallbackBackendUrl = import.meta.env.VITE_BACKEND_URL ?? ""
+// 内置 Web 固定连接当前站点的后端：地址就是同源，没有可选、可覆盖的入口。
+// 开发者要换代理目标在 Vite 进程侧决定（见 vite.config.ts），浏览器始终请求同源。
+//
+// 先扣住启动连接：构造器只登记「需要连接」，等 lib/bootstrap-app.ts 确认身份后再连，
+// 避免用 localStorage 里的旧 token 连一次、认证完成又重连一次。
+holdSocketConnection()
 
-function resolveBackendUrl(configBackendUrl: string) {
-  if (embeddedBackendUrl) {
-    return embeddedBackendUrl
-  }
-
-  if (configBackendUrl) {
-    return configBackendUrl
-  }
-
-  return fallbackBackendUrl
-}
-
-let currentBackendUrl = resolveBackendUrl(useConfigStore.getState().backendUrl)
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 })
 
 ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
 
-const client = bootstrapBladeClient({ baseUrl: currentBackendUrl })
+const client = bootstrapBladeClient({ baseUrl: "" })
 getSocket().setStreamTokens(useRenderModeStore.getState().renderMode !== "lite")
 
 useRenderModeStore.subscribe((state, previous) => {
   if (state.renderMode === previous.renderMode) return
   getSocket().setStreamTokens(state.renderMode !== "lite")
 })
-
-function applyBackendUrl(nextUrl: string) {
-  if (nextUrl === currentBackendUrl) {
-    return
-  }
-  currentBackendUrl = nextUrl
-  client.setBaseUrl(nextUrl)
-  attachClientToStores(client)
-}
 
 window.addEventListener("blade:workspace-files-changed", (event) => {
   const { filePath, sessionId, workspacePath } = (
@@ -100,28 +80,7 @@ window.addEventListener("blade:workspace-files-changed", (event) => {
   }
 })
 
-// Wait for WebDAV config to resolve before checking auth,
-// so checkAuth hits the correct backend URL.
-function waitForConfig(): Promise<void> {
-  const state = useConfigStore.getState()
-  if (state.initialized) return Promise.resolve()
-
-  return new Promise<void>((resolve) => {
-    const unsubscribe = useConfigStore.subscribe((next) => {
-      if (next.initialized) {
-        unsubscribe()
-        const nextUrl = resolveBackendUrl(next.backendUrl)
-        applyBackendUrl(nextUrl)
-        resolve()
-      }
-    })
-  })
-}
-
-let runtimeConfigGeneration = 0
-
-async function loadRuntimeConfig(baseUrl: string) {
-  const generation = ++runtimeConfigGeneration
+async function loadRuntimeConfig() {
   try {
     const {
       sentryDsn,
@@ -154,8 +113,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       hubEnabled?: boolean
       osEnabled?: boolean
       siteVisitsVisible?: boolean
-    }>("GET", `${baseUrl.replace(/\/$/, "")}/api/config`)
-    if (generation !== runtimeConfigGeneration) return
+    }>("GET", "/api/config")
     if (sentryDsn) {
       Sentry.init({
         dsn: sentryDsn,
@@ -181,18 +139,13 @@ async function loadRuntimeConfig(baseUrl: string) {
   }
 }
 
-waitForConfig()
-  .then(() => {
-    void loadRuntimeConfig(currentBackendUrl)
-  })
-  .finally(() => {
-    useConfigStore.subscribe((state) => {
-      const nextUrl = resolveBackendUrl(state.backendUrl)
-      if (nextUrl === currentBackendUrl) return
-      applyBackendUrl(nextUrl)
-      void loadRuntimeConfig(nextUrl)
-    })
-  })
+// 启动协调：确认身份 → 放行 socket 连接 → 并行预取资料与页面模块。
+// 幂等，且不挂在组件生命周期上——StrictMode 的挂载/清理取消不了它。
+void startAppBootstrap()
+
+// 运行期配置与平台服务表都是后台任务：拿不到只是少了对应入口，不该让挂载等它们。
+void loadRuntimeConfig()
+void initializePlatformEndpoints()
 
 const OVERSIZED_FILE_TOASTER_ID = "oversized-file-toast"
 
@@ -221,8 +174,7 @@ function AppToaster() {
   )
 }
 
-async function mountApp() {
-  await initializePlatformEndpoints()
+function mountApp() {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <BladeClientProvider client={client}>
@@ -243,4 +195,4 @@ async function mountApp() {
   }
 }
 
-void mountApp()
+mountApp()

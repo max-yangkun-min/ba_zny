@@ -1,5 +1,4 @@
 export interface FrontendConfig {
-  backendUrl: string
   browserUrl: string
 }
 
@@ -7,7 +6,6 @@ const CONFIG_URL = "/frontend_config/settings.json"
 const LOCAL_STORAGE_KEY = "blade-agent.frontend-config"
 
 export const DEFAULT_FRONTEND_CONFIG: FrontendConfig = {
-  backendUrl: "",
   browserUrl: "",
 }
 
@@ -15,12 +13,11 @@ function isBrowser() {
   return typeof window !== "undefined" && typeof window.localStorage !== "undefined"
 }
 
+// 只保留仍在使用中的字段。历史 settings.json / localStorage 里可能还有已下线的
+// backendUrl，这里既不读取也不迁移：下次正常保存时它自然消失，也不会因此清掉
+// 同一份配置里仍然有效的 browserUrl。
 function normalizeConfig(config: Partial<FrontendConfig> | null | undefined): FrontendConfig {
   return {
-    backendUrl:
-      typeof config?.backendUrl === "string"
-        ? config.backendUrl.trim()
-        : DEFAULT_FRONTEND_CONFIG.backendUrl,
     browserUrl:
       typeof config?.browserUrl === "string"
         ? config.browserUrl.trim()

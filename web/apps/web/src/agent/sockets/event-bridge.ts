@@ -38,6 +38,10 @@ import { useGisStore } from "../stores/gis-store"
 import { useTaskStore } from "../stores/task-store"
 import { useUiBridgeStore } from "../stores/ui-bridge-store"
 import { type PreviewTarget, useUiStore } from "../stores/ui-store"
+import {
+  isSocketConnectionHeld,
+  onSocketConnectionReleased,
+} from "./startup-connection-gate"
 import { agentSocket, setAgentSocket } from "./socket-state"
 import { isPlanUpdateTool, parsePlanUpdate } from "../components/chat/PlanUpdateBlock"
 
@@ -576,6 +580,10 @@ export class AgentSocket {
   private readonly authBusyReconnect = new AuthBusyReconnect()
   private streamTokens: boolean
   private desiredStreamTokens: boolean
+  /** 启动门控扣住期间只记录「需要连接」，不真的建连接。 */
+  private startupGateHeld = isSocketConnectionHeld()
+  private connectDeferred = false
+  private detachStartupGate: (() => void) | null = null
 
   constructor(private client: BladeClient) {
     this.streamTokens = internalStreamTokenPreferences.get(client) ?? true
@@ -591,13 +599,41 @@ export class AgentSocket {
       }
       this.unsubscribe()
     })
-    // Cookie-authenticated sessions have `user` without a persisted bearer token.
+    // Cookie 认证的会话只有 user、没有持久 bearer token，两种都算已认证。
+    if (this.startupGateHeld) {
+      this.detachStartupGate = onSocketConnectionReleased(() => this.openStartupGate())
+    }
     if (hasAuthenticatedSession(this.client)) {
-      useConnectionStore.getState().markConnecting()
-      this.socket.connect()
+      this._requestConnect()
     } else {
       useConnectionStore.getState().markDisconnected()
     }
+  }
+
+  /**
+   * 请求建立连接。启动门控还没打开时只登记需求——身份确认后门控打开会补一次连接，
+   * 避免「构造器用旧 token 连一次、认证完成又重连一次」的两次握手。
+   */
+  private _requestConnect() {
+    if (this.startupGateHeld) {
+      this.connectDeferred = true
+      useConnectionStore.getState().markDisconnected()
+      return
+    }
+    useConnectionStore.getState().markConnecting()
+    this.socket.connect()
+  }
+
+  private openStartupGate() {
+    this.startupGateHeld = false
+    this.detachStartupGate?.()
+    this.detachStartupGate = null
+    if (!this.connectDeferred) return
+    this.connectDeferred = false
+    if (this.socket.connected || this.socket.active) return
+    if (!hasAuthenticatedSession(this.client)) return
+    useConnectionStore.getState().markConnecting()
+    this.socket.connect()
   }
 
   private _ensureConnected() {
@@ -607,8 +643,7 @@ export class AgentSocket {
     if (!hasAuthenticatedSession(this.client)) {
       return
     }
-    useConnectionStore.getState().markConnecting()
-    this.socket.connect()
+    this._requestConnect()
   }
 
   private _resolveSessionId(data?: { session_id?: string | null }): string | null {
@@ -1303,8 +1338,7 @@ export class AgentSocket {
         if (this.socket.connected || this.socket.active || !hasAuthenticatedSession(this.client)) {
           return
         }
-        useConnectionStore.getState().markConnecting()
-        this.socket.connect()
+        this._requestConnect()
       })) {
         console.warn("[agent-socket] authentication busy, retry scheduled")
         return
@@ -2352,8 +2386,7 @@ export class AgentSocket {
   reconnect() {
     this.authBusyReconnect.cancel()
     this.socket.disconnect()
-    useConnectionStore.getState().markConnecting()
-    this.socket.connect()
+    this._requestConnect()
   }
 
   disconnect() {
@@ -2364,6 +2397,10 @@ export class AgentSocket {
 
   destroy() {
     this.authBusyReconnect.cancel()
+    this.detachStartupGate?.()
+    this.detachStartupGate = null
+    this.startupGateHeld = false
+    this.connectDeferred = false
     this.socket.removeAllListeners()
     this.socket.disconnect()
     useConnectionStore.getState().markDisconnected()

@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/stores/config-store", () => ({
   useConfigStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      backendUrl: "http://localhost:8020",
       browserUrl: "",
       saveConfig: mocks.saveConfig,
       loading: false,

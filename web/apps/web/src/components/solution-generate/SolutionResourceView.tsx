@@ -18,7 +18,7 @@ import {
   Upload,
 } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
-import { platformServiceUrl } from "@/lib/platform-endpoints"
+import { usePlatformServiceUrl } from "@/lib/platform-endpoints"
 import { useSolutionGenerateStore, type SkillManagerTab } from "../../stores/solution-generate-store"
 import { parseSkillFrontmatter } from "./solution-utils"
 
@@ -746,7 +746,7 @@ type BladeHubSkill = {
 }
 
 function BladeHubTab({ sessionId }: { sessionId: string }) {
-  const hubUrl = platformServiceUrl("hub")
+  const hubUrl = usePlatformServiceUrl("hub")
   const [searchQuery, setSearchQuery] = useState("")
   const [importing, setImporting] = useState<string | null>(null)
   // 切到其他 tab 时 BladeHubTab 会卸载，importedSkills 必须放在 store 里才能跨 tab 保留

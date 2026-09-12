@@ -8,12 +8,9 @@ import {
   useUiStore,
 } from "@/agent"
 import { Loader2, MessageSquareQuote, Pencil, Save } from "lucide-react"
-import { Suspense, lazy, useEffect, useEffectEvent, useRef } from "react"
+import { Suspense, useEffect, useEffectEvent, useRef } from "react"
 import { toast } from "sonner"
-
-const MonacoCodeView = lazy(async () => ({
-  default: (await import("./MonacoCodeView")).MonacoCodeView,
-}))
+import { LazyMonacoCodeView } from "./preview-loaders"
 
 export interface TextArtifactDraftState {
   draftContent: string
@@ -135,7 +132,7 @@ function CodeArtifactPreview({
         </div>
       }
     >
-      <MonacoCodeView
+      <LazyMonacoCodeView
         content={content}
         filePath={filePath}
         placeholder={placeholder}

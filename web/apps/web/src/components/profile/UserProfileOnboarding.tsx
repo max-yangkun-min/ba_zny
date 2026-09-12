@@ -8,14 +8,10 @@ import {
   serializeUserProfileForm,
   UserProfileForm,
 } from "./UserProfileForm"
-import { profileActionError, userProfileQueryKey } from "./user-profile-query"
+import { profileActionError, userProfileQueryKey, userProfileQueryOptions } from "./user-profile-query"
 
 export function UserProfileGate({ userId, children }: { userId: string; children: ReactNode }) {
-  const profileQuery = useQuery({
-    queryKey: userProfileQueryKey(userId),
-    queryFn: userProfileApi.getUserProfile,
-    staleTime: 30_000,
-  })
+  const profileQuery = useQuery(userProfileQueryOptions(userId))
 
   if (profileQuery.isPending) {
     return (

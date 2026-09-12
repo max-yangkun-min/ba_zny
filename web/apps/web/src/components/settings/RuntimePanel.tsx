@@ -105,15 +105,11 @@ function invalidateComputerCaches(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: ACCOUNT_COMPUTERS_QUERY_KEY })
 }
 
-export function RuntimePanel({
-  backendUrl,
-  children,
-}: {
-  backendUrl: string
-  children?: ReactNode
-}) {
+export function RuntimePanel({ children }: { children?: ReactNode }) {
   const queryClient = useQueryClient()
-  const serverOrigin = backendUrl || window.location.origin
+  // 内置 Web 固定连本站后端：设备命令和下载链接都用当前站点来源，避免 API 已经
+  // 同源、提示用户复制的命令却还指着旧地址。
+  const serverOrigin = window.location.origin
 
   const listQuery = useQuery({
     queryKey: ["daemon-list"],

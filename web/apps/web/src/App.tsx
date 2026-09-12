@@ -1,6 +1,5 @@
 import { useSceneBranding } from "@/hooks/use-scene-branding"
 import { usePageViewTracking } from "@/hooks/use-page-view-tracking"
-import { useConfigStore } from "@/stores/config-store"
 import { useSettingsDialogStore } from "@/components/settings/settings-dialog-store"
 import {
   ConnectorActionsProvider,
@@ -10,61 +9,64 @@ import { syncRenderModeFromUrl } from "@/stores/render-mode-store"
 import { sessionsApi, useAuthStore, useSessionStore } from "@/agent"
 import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
 import { useQuery } from "@tanstack/react-query"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { Redirect, Route, Switch, useLocation, useParams, useSearch } from "wouter"
 import { WeChatBrowserGuide } from "./components/browser-guard/WeChatBrowserGuide"
 import { ChatRouteBridge } from "./components/layout/ChatRouteBridge"
 import { PageLoadingSkeleton } from "./components/layout/PageLoadingSkeleton"
+import { RouteTransition } from "./components/layout/RouteTransition"
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
-import { AppDevPage } from "./components/studio/app-dev/AppDevPage"
-import { LLMObservationPage } from "./components/studio/llm-observation/LLMObservationPage"
-import { ProdAgentPage } from "./components/studio/prod-agent/ProdAgentPage"
-import { ProdSolutionPage } from "./components/studio/prod-solution/ProdSolutionPage"
-import { ProdUserPage } from "./components/studio/prod-user/ProdUserPage"
-import { SkillsPage } from "./components/studio/skills/SkillsPage"
-import { SkillEditorLanding as SolutionsGeneratePage } from "./components/studio/solutions/SolutionsGeneratePage"
-import { SolutionShell } from "./layouts/SolutionShell"
 import {
-  SolutionAppCreateRoute,
-  SolutionAppListRoute,
-} from "./layouts/solution-app/SolutionAppLayout"
+  adminPageRoute,
+  agentBoardPageRoute,
+  agentBoardProjectPageRoute,
+  agentCliPageRoute,
+  agentMonitorPageRoute,
+  appDevPageRoute,
+  appMirrorPageRoute,
+  appsMarketPageRoute,
+  chatDevPageRoute,
+  chatGroupPageRoute,
+  debugLogPageRoute,
+  eliteDesignStudioPageRoute,
+  envPageRoute,
+  gisLandingPageRoute,
+  gisSessionPageRoute,
+  historyPageRoute,
+  knowledgeBaseDetailPageRoute,
+  knowledgeBasesPageRoute,
+  llmObservationPageRoute,
+  memoriesPageRoute,
+  openSolutionRoute,
+  planDevPageRoute,
+  prodAgentPageRoute,
+  prodSolutionPageRoute,
+  prodUserPageRoute,
+  projectEliteDesignStudioPageRoute,
+  publishedAppsPageRoute,
+  roamPageRoute,
+  scheduledTasksPageRoute,
+  sessionsConsolePageRoute,
+  shipAttackPageRoute,
+  skillEditorPageRoute,
+  skillTestPageRoute,
+  skillsCatalogPageRoute,
+  solutionAppCreateRoute,
+  solutionAppListRoute,
+  solutionEliteDesignStudioPageRoute,
+  solutionShellRoute,
+  solutionsGeneratePageRoute,
+  solutionsPageRoute,
+  routeElements,
+} from "./lib/route-loaders"
+import { useAppReady } from "./lib/bootstrap-app"
 import { solutionIdFromRoute } from "./lib/solution-route"
-import { AdminPage } from "./pages/AdminPage"
-import { AgentBoardPage } from "./pages/AgentBoardPage"
-import { AgentBoardProjectPage } from "./pages/AgentBoardProjectPage"
-import { AgentCliPage } from "./pages/AgentCliPage"
-import { AgentMonitorPage } from "./pages/AgentMonitorPage"
-import { AppMirrorPage } from "./pages/AppMirrorPage"
-import { AppsMarketPage } from "./pages/AppsMarketPage"
-import { ChatDevPage } from "./pages/ChatDevPage"
-import { ChatGroupPage } from "./pages/ChatGroupPage"
-import { DebugLogPage } from "./pages/DebugLogPage"
-import EliteDesignStudioPage from "./pages/EliteDesignStudioPage"
 import { EmbedView } from "./pages/EmbedView"
-import { EnvPage } from "./pages/EnvPage"
-import {
-  GisLandingRoute as GisLandingRouteComponent,
-  GisSessionRoute as GisSessionRouteComponent,
-} from "./pages/GisPage"
-import { HistoryPage } from "./pages/HistoryPage"
 import { HomePage } from "./pages/HomePage"
-import { KnowledgeBaseDetailPage } from "./pages/KnowledgeBaseDetailPage"
-import { KnowledgeBasesPage } from "./pages/KnowledgeBasesPage"
 import { LoginPage } from "./pages/LoginPage"
-import { MemoriesPage } from "./pages/MemoriesPage"
-import { OpenSolutionRoute } from "./pages/OpenSolutionRoute"
-import { PlanDevPage } from "./pages/PlanDevPage"
-import { PublishedAppsPage } from "./pages/PublishedAppsPage"
-import { RoamPage } from "./pages/RoamPage"
-import { ScheduledTasksPage } from "./pages/ScheduledTasksPage"
-import { SessionsConsolePage } from "./pages/SessionsConsolePage"
 import { SharePage } from "./pages/SharePage"
-import { ShipAttackPage } from "./pages/ShipAttackPage"
-import { SkillTestPage } from "./pages/SkillTestPage"
-import { SkillsCatalogPage } from "./pages/SkillsCatalogPage"
-import { SolutionsPage } from "./pages/SolutionsPage"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -80,7 +82,60 @@ const LEGACY_PROJECT_TAB_PATHS: Record<string, string> = {
   services: "publish",
 }
 
-const isSharePath = location.pathname.startsWith("/share/")
+
+// 路由表顺序是 `<Switch>` 的匹配顺序。下面的分组只为了摆下夹在中间的重定向，不是
+// 匹配规则的一部分，因为模式都带 `$` 锚定、彼此不重叠。
+//
+// 分组的唯一硬约束：`AppDevPage` 同时服务 `/studio/app-dev` 和 `/projects/*`，必须
+// 排在 `/studio/*` 这条兜底重定向之前，否则 `/studio/app-dev` 会被重定向吃掉。
+const SHELL_PAGE_ROUTES = [
+  planDevPageRoute,
+  chatDevPageRoute,
+  projectEliteDesignStudioPageRoute,
+  eliteDesignStudioPageRoute,
+  solutionEliteDesignStudioPageRoute,
+]
+
+const MAIN_PAGE_ROUTES = [
+  sessionsConsolePageRoute,
+  memoriesPageRoute,
+  publishedAppsPageRoute,
+  skillEditorPageRoute,
+  solutionsGeneratePageRoute,
+  prodAgentPageRoute,
+  prodUserPageRoute,
+  prodSolutionPageRoute,
+  appDevPageRoute,
+  llmObservationPageRoute,
+  adminPageRoute,
+  agentCliPageRoute,
+  roamPageRoute,
+  shipAttackPageRoute,
+  skillTestPageRoute,
+  envPageRoute,
+  agentBoardProjectPageRoute,
+  agentMonitorPageRoute,
+  agentBoardPageRoute,
+  historyPageRoute,
+  solutionsPageRoute,
+  scheduledTasksPageRoute,
+  knowledgeBasesPageRoute,
+  knowledgeBaseDetailPageRoute,
+  skillsCatalogPageRoute,
+  appsMarketPageRoute,
+  debugLogPageRoute,
+  appMirrorPageRoute,
+  gisSessionPageRoute,
+  gisLandingPageRoute,
+  openSolutionRoute,
+  solutionAppCreateRoute,
+  solutionAppListRoute,
+  solutionShellRoute,
+  chatGroupPageRoute,
+]
+
+// 过渡宿主和意图预热共用的完整表：两层路由都在这一份里，宿主按 pathname 决定要等哪些模块。
+const PAGE_ROUTES = [...SHELL_PAGE_ROUTES, ...MAIN_PAGE_ROUTES]
 
 export function App() {
   useSceneBranding()
@@ -93,10 +148,14 @@ export function App() {
     [openSettings],
   )
   const search = useSearch()
-  const configInitialized = useConfigStore((s) => s.initialized)
-  const hydrateFromCookie = useAuthStore((s) => s.hydrateFromCookie)
-  const [bootstrapped, setBootstrapped] = useState(false)
-  const bootStartedRef = useRef(false)
+  const appReady = useAppReady()
+  const user = useAuthStore((s) => s.user)
+
+  // 未登录（或 embed）时内层路由渲染的是登录页/嵌入视图，等页面模块只会白下载：
+  // 深链 /admin 会在登录页出现前把 AdminPage 和它背后的 recharts 拉下来。外层路由
+  // 与登录状态无关（/plan-dev、/chat-dev、elite-design 未登录也能直接进），照常等。
+  const gateMainRoutes = Boolean(user) && !isEmbed
+  const routeLoaders = gateMainRoutes ? PAGE_ROUTES : SHELL_PAGE_ROUTES
 
   // 全站访问统计的唯一入口：首屏加载与客户端导航共用；不等登录 bootstrap，
   // 分享页、登录页这类入口也必须计入。
@@ -106,30 +165,6 @@ export function App() {
     syncRenderModeFromUrl(search)
   }, [search])
 
-  useEffect(() => {
-    if (!configInitialized || bootStartedRef.current) {
-      return
-    }
-    bootStartedRef.current = true
-    let active = true
-    if (isSharePath) {
-      setBootstrapped(true)
-      return () => {
-        active = false
-      }
-    }
-    void hydrateFromCookie()
-      .then(() => useConfigStore.getState().hydratePersistentDefault())
-      .finally(() => {
-        if (active) {
-          setBootstrapped(true)
-        }
-      })
-    return () => {
-      active = false
-    }
-  }, [configInitialized, hydrateFromCookie])
-
   return (
     // 连接器面板里的「连接电脑 / 添加连接器」需要宿主的路由和设置弹窗：面板本身
     // 在 agent/ 里，扩展也编译同一份代码，不能反向 import Web 路由。挂在这里，
@@ -137,19 +172,14 @@ export function App() {
     <ConnectorActionsProvider value={connectorActions}>
       {/* 挂在路由外层,分享页等所有入口都能提示换用 Chrome / Edge */}
       <WeChatBrowserGuide />
-      {bootstrapped ? (
-        <Switch>
-          <Route path="/share/:token" component={ShareRoute} />
-          <Route path="/plan-dev" component={PlanDevPage} />
-          <Route path="/chat-dev" component={ChatDevPage} />
-          <Route
-            path="/p/:projectId/elite-design/:sessionId"
-            component={EliteDesignStudioPage}
-          />
-          <Route path="/elite-design/:sessionId" component={EliteDesignStudioPage} />
-          <Route path="/sol/elite-design/sess/:sessionId" component={EliteDesignStudioPage} />
-          <Route>{() => <MainApp />}</Route>
-        </Switch>
+      {appReady ? (
+        <RouteTransition loaders={routeLoaders}>
+          <Switch>
+            <Route path="/share/:token" component={ShareRoute} />
+            {routeElements(SHELL_PAGE_ROUTES)}
+            <Route>{() => <MainApp />}</Route>
+          </Switch>
+        </RouteTransition>
       ) : (
         <AppLoading />
       )}
@@ -157,6 +187,58 @@ export function App() {
       <SettingsDialogHost />
     </ConnectorActionsProvider>
   )
+}
+
+/**
+ * 重定向路由自己渲染不出内容（wouter 的 `<Redirect>` 返回 null）。骨架留在原地，
+ * 否则等待跳转目标的 chunk 期间整屏是空白——「深链首次访问无旧内容时用骨架」这条
+ * 就是在这里被满足的。`Redirect` 是挂载时跳一次，反复重渲染不会重复跳。
+ */
+function RedirectRoute({ to }: { to: string }) {
+  return (
+    <>
+      <Redirect to={to} />
+      <PageLoadingSkeleton label="正在加载页面" />
+    </>
+  )
+}
+
+function StudioFallbackRoute() {
+  return <RedirectRoute to="/studio/prod_solution" />
+}
+
+function ProjectPublishRedirectRoute({ params }: { params: { projectId?: string } }) {
+  return <RedirectRoute to={`/p/${params.projectId}/publish`} />
+}
+
+function LegacyProjectChatRoute({ params }: { params: Record<string, string | undefined> }) {
+  return (
+    <RedirectRoute
+      to={`/p/${params.projectId}/chat/${params.sessionId}${window.location.search}`}
+    />
+  )
+}
+
+function LegacyProjectTabRoute({ params }: { params: Record<string, string | undefined> }) {
+  const tab = LEGACY_PROJECT_TAB_PATHS[params.tab ?? ""] ?? "chat"
+  return <RedirectRoute to={`/p/${params.projectId}/${tab}${window.location.search}`} />
+}
+
+function LegacyProjectRoute({ params }: { params: { projectId?: string } }) {
+  return <RedirectRoute to={`/p/${params.projectId}/chat${window.location.search}`} />
+}
+
+function HistoryRedirectRoute() {
+  return <RedirectRoute to="/chat" />
+}
+
+function ChatProjectRedirectRoute({ params }: { params: { projectId?: string } }) {
+  return <RedirectRoute to={`/chat/groups/${params.projectId}${window.location.search}`} />
+}
+
+// 保留查询串：blade-os 用 `/?kb=<id>` 跳过来预填 @知识库。
+function RootRedirectRoute() {
+  return <RedirectRoute to={`/chat${window.location.search}`} />
 }
 
 function ShareRoute() {
@@ -201,115 +283,26 @@ function MainApp() {
 
   const routes = (
     <Switch>
-      <Route path="/sessions" component={SessionsConsolePage} />
-      <Route path="/memories" component={MemoriesPage} />
-      <Route path="/apps" component={PublishedAppsPage} />
-      <Route path="/studio/skill-editor" component={SkillsPage} />
-      <Route path="/studio/solution-generate" component={SolutionsGeneratePage} />
-      <Route path="/studio/prod_agents/:agentId" component={ProdAgentPage} />
-      <Route path="/studio/prod_agents" component={ProdAgentPage} />
-      <Route path="/studio/prod_users" component={ProdUserPage} />
-      <Route path="/studio/prod_solution/:prodSolutionId" component={ProdSolutionPage} />
-      <Route path="/studio/prod_solution" component={ProdSolutionPage} />
-      <Route path="/studio/app-dev" component={AppDevPage} />
-      <Route path="/settings/llm-obs" component={LLMObservationPage} />
-      <Route path="/admin" component={AdminPage} />
-      <Route path="/agent-cli/:daemonId/:runtimeId" component={AgentCliPage} />
-      <Route path="/agent-cli/:daemonId" component={AgentCliPage} />
-      <Route path="/roam/:daemonId" component={RoamPage} />
-      <Route path="/studio">
-        <Redirect to="/studio/prod_solution" />
-      </Route>
-      <Route path="/studio/*">
-        <Redirect to="/studio/prod_solution" />
-      </Route>
-      <Route path="/ship-attack" component={ShipAttackPage} />
-      <Route path="/skill_test" component={SkillTestPage} />
-      <Route path="/env" component={EnvPage} />
-      <Route path="/projects/new" component={AppDevPage} />
-      {/* 模板 id 是 BH 下发的不透明键（当前形如 owner/slug），路由只做转运，
-          形状真值与验证方法见 server/.../routes/app_dev_templates.py 模块文档字符串 */}
-      <Route path="/projects/templates/:owner/:slug" component={AppDevPage} />
-      <Route path="/projects/templates" component={AppDevPage} />
-      <Route path="/projects/list" component={AppDevPage} />
-      <Route path="/projects" component={AppDevPage} />
-      <Route path="/p/:projectId/tasks/:taskId" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/tasks" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/members" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/my-todos" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/chat/:sessionId" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/chat" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/git" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/files" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/agent_monitor" component={AgentMonitorPage} />
-      <Route path="/p/:projectId/service">
-        {(params) => <Redirect to={`/p/${params.projectId}/publish`} />}
-      </Route>
-      <Route path="/p/:projectId/services">
-        {(params) => <Redirect to={`/p/${params.projectId}/publish`} />}
-      </Route>
-      <Route path="/p/:projectId/publish" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId" component={AgentBoardProjectPage} />
-      {/* 老版项目路由：全部重定向到 /p/:projectId 规范路由，保留 query 参数 */}
-      <Route path="/agent-board/:projectId/chat/:sessionId">
-        {(params) => (
-          <Redirect
-            to={`/p/${params.projectId}/chat/${params.sessionId}${window.location.search}`}
-          />
-        )}
-      </Route>
-      <Route path="/agent-board/:projectId/:tab">
-        {(params) => (
-          <Redirect
-            to={`/p/${params.projectId}/${LEGACY_PROJECT_TAB_PATHS[params.tab ?? ""] ?? "chat"}${window.location.search}`}
-          />
-        )}
-      </Route>
-      <Route path="/agent-board/:projectId">
-        {(params) => <Redirect to={`/p/${params.projectId}/chat${window.location.search}`} />}
-      </Route>
-      <Route path="/agent-board" component={AgentBoardPage} />
-      <Route path="/history">
-        <Redirect to="/chat" />
-      </Route>
-      <Route path="/history/:sessionId" component={HistoryPage} />
-      <Route path="/solutions" component={SolutionsPage} />
-      <Route path="/scheduled" component={ScheduledTasksPage} />
-      <Route path="/knowledge" component={KnowledgeBasesPage} />
-      <Route path="/knowledge/:id" component={KnowledgeBaseDetailPage} />
-      <Route path="/skills" component={SkillsCatalogPage} />
-      <Route path="/app-market" component={AppsMarketPage} />
-      <Route path="/debug/:sessionId" component={DebugLogPage} />
-      {/* 「电脑镜像」独立窗口：从 RightPanel 标签页里"拿出来"单独开一个浏览器
-          窗口/标签页，可以拖到另一块显示器全屏看，不受聊天侧边栏宽度限制——
-          见 AppMirrorPage.tsx 头注释。 */}
-      <Route path="/app-mirror/:sessionId" component={AppMirrorPage} />
-      <Route path="/gis/:sessionId" component={GisSessionRoute} />
-      <Route path="/gis" component={GisLandingRouteComponent} />
+      {routeElements(MAIN_PAGE_ROUTES)}
+      {/* 回放入口按 URL 里的一次性 sourceSessionId 建会话再跳转，没有独立页面模块 */}
       <Route
         path="/sol/:solutionId/sess/:sourceSessionId/replay/new"
         component={SolutionReplayRoute}
       />
       <Route path="/sess/:sourceSessionId/replay/new" component={DefaultReplayRoute} />
-      {/* 深链:给 solution_id 即「建会话 + 进对话页」(外部入口/桌面图标用)。
-          路径段 = 本地 id;`?id=<org>/<name>` = 从 skill_registry 下载注册后再进。 */}
-      <Route path="/open-solution/:solutionId" component={OpenSolutionRoute} />
-      <Route path="/open-solution" component={OpenSolutionRoute} />
-      <Route path="/sol/:solutionId/new" component={SolutionAppCreateRoute} />
-      <Route path="/sol/:solutionId/sess/:sessionId" component={SolutionShell} />
-      <Route path="/sol/:solutionId" component={SolutionAppListRoute} />
-      <Route path="/chat/groups/:groupId" component={ChatGroupPage} />
-      <Route path="/chat/projects/:projectId">
-        {(params) => (
-          <Redirect to={`/chat/groups/${params.projectId}${window.location.search}`} />
-        )}
-      </Route>
+      <Route path="/studio" component={StudioFallbackRoute} />
+      <Route path="/studio/*" component={StudioFallbackRoute} />
+      <Route path="/p/:projectId/service" component={ProjectPublishRedirectRoute} />
+      <Route path="/p/:projectId/services" component={ProjectPublishRedirectRoute} />
+      {/* 老版项目路由：全部重定向到 /p/:projectId 规范路由，保留 query 参数 */}
+      <Route path="/agent-board/:projectId/chat/:sessionId" component={LegacyProjectChatRoute} />
+      <Route path="/agent-board/:projectId/:tab" component={LegacyProjectTabRoute} />
+      <Route path="/agent-board/:projectId" component={LegacyProjectRoute} />
+      <Route path="/history" component={HistoryRedirectRoute} />
+      <Route path="/chat/projects/:projectId" component={ChatProjectRedirectRoute} />
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePage} />
-      <Route path="/">
-        {/* 保留查询串：blade-os 用 `/?kb=<id>` 跳过来预填 @知识库。 */}
-        <Redirect to={`/chat${window.location.search}`} />
-      </Route>
+      <Route path="/" component={RootRedirectRoute} />
       <Route component={NotFoundPage} />
     </Switch>
   )
@@ -338,16 +331,6 @@ function ChatSessionRoute() {
   }
 
   return <ChatRouteBridge sessionId={sessionId} />
-}
-
-function GisSessionRoute() {
-  const { sessionId } = useParams<{ sessionId: string }>()
-
-  if (!sessionId) {
-    return <Redirect to="/chat" />
-  }
-
-  return <GisSessionRouteComponent />
 }
 
 type ReplaySpeed = 1 | 2 | 5
@@ -399,12 +382,22 @@ function ReplayRouteBridge({
 
   if (replaySessionQuery.data) {
     const nextPath = getSolutionSessionRoute(solutionId, replaySessionQuery.data.session_id)
-    return <Redirect to={nextPath} />
+    // 目标会话页是懒加载的：跳转期间保留卡片，否则等待它的 chunk 时整屏空白。
+    return (
+      <>
+        <Redirect to={nextPath} />
+        <ReplayStatusCard error={null} />
+      </>
+    )
   }
 
   const error =
     replaySessionQuery.error instanceof Error ? replaySessionQuery.error.message : null
 
+  return <ReplayStatusCard error={error} />
+}
+
+function ReplayStatusCard({ error }: { error: string | null }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-[hsl(var(--foreground))]">
       <div className="w-full max-w-sm rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-center shadow-sm">

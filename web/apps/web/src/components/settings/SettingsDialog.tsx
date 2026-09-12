@@ -56,7 +56,6 @@ export function SettingsDialog({
   tab: requestedTab,
   focusNonce,
 }: SettingsDialogProps) {
-  const backendUrl = useConfigStore((state) => state.backendUrl)
   const browserUrl = useConfigStore((state) => state.browserUrl)
   const saveConfig = useConfigStore((state) => state.saveConfig)
   const configLoading = useConfigStore((state) => state.loading)
@@ -66,7 +65,6 @@ export function SettingsDialog({
   const setRenderMode = useRenderModeStore((state) => state.setRenderMode)
 
   const [tab, setTab] = useState<SettingsTab>("general")
-  const [backendUrlDraft, setBackendUrlDraft] = useState("")
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
   const [hideTodo, setHideTodo] = useState(false)
@@ -96,7 +94,6 @@ export function SettingsDialog({
 
   useEffect(() => {
     if (!open) return
-    setBackendUrlDraft(backendUrl)
     setBrowserUrlDraft(browserUrl)
     setRenderModeDraft(currentRenderMode)
     void userPreferencesApi
@@ -105,15 +102,12 @@ export function SettingsDialog({
     void userPreferencesApi
       .getUserPreference(HIDE_TODO_PREFERENCE_KEY)
       .then((value) => setHideTodo(value === "true"))
-  }, [open, backendUrl, browserUrl, currentRenderMode])
+  }, [open, browserUrl, currentRenderMode])
 
   const handleSavePreferences = async () => {
     setIsSavingConfig(true)
     try {
-      await saveConfig({
-        backendUrl,
-        browserUrl: browserUrlDraft.trim(),
-      })
+      await saveConfig({ browserUrl: browserUrlDraft.trim() })
       // 显示模式只写入浏览器本地状态，不应被服务端偏好保存失败阻塞。
       setRenderMode(renderModeDraft)
       await userPreferencesApi.setUserPreference(
@@ -125,19 +119,6 @@ export function SettingsDialog({
         hideTodo ? "true" : "false",
       )
       await queryClient.invalidateQueries({ queryKey: HIDE_TODO_QUERY_KEY })
-      onOpenChange(false)
-    } finally {
-      setIsSavingConfig(false)
-    }
-  }
-
-  const handleSaveServiceAddress = async () => {
-    setIsSavingConfig(true)
-    try {
-      await saveConfig({
-        backendUrl: backendUrlDraft.trim(),
-        browserUrl,
-      })
       onOpenChange(false)
     } finally {
       setIsSavingConfig(false)
@@ -301,9 +282,8 @@ export function SettingsDialog({
             {tab === "api-keys" && <ApiKeysPanel active={tab === "api-keys"} />}
             {tab === "env-buckets" && <EnvBucketsPanel active={tab === "env-buckets"} />}
             {tab === "runtime" && (
-              <RuntimePanel backendUrl={backendUrl}>
+              <RuntimePanel>
                 <ComputerMaintenancePanel
-                  configLoading={configLoading}
                   isSavingConfig={isSavingConfig}
                   resettingComputer={resettingComputer}
                   restartingSandbox={restartingSandbox}
@@ -316,13 +296,7 @@ export function SettingsDialog({
                   }}
                 />
                 <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2"><div><div className="text-sm">会话控制台</div><div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">查看当前账号的运行会话</div></div><button type="button" onClick={() => { onOpenChange(false); navigate("/sessions") }} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs"><ExternalLink size={13} />打开</button></div>
-                <ConnectionPanel
-                  backendUrlDraft={backendUrlDraft}
-                  setBackendUrlDraft={setBackendUrlDraft}
-                  configLoading={configLoading}
-                  isSavingConfig={isSavingConfig}
-                  onSave={() => void handleSaveServiceAddress()}
-                />
+                <ConnectionPanel />
               </RuntimePanel>
             )}
             {tab === "advanced" && (
@@ -775,7 +749,6 @@ function DisplayModeSettings({
 }
 
 function ComputerMaintenancePanel({
-  configLoading,
   isSavingConfig,
   resettingComputer,
   restartingSandbox,
@@ -784,7 +757,6 @@ function ComputerMaintenancePanel({
   onRequestRestartSandbox,
   onRequestUpgradeComputer,
 }: {
-  configLoading: boolean
   isSavingConfig: boolean
   resettingComputer: boolean
   restartingSandbox: boolean
@@ -817,7 +789,7 @@ function ComputerMaintenancePanel({
         <button
           type="button"
           onClick={onRequestRestartSandbox}
-          disabled={configLoading || isSavingConfig || restartingSandbox}
+          disabled={isSavingConfig || restartingSandbox}
           className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--primary))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
         >
           {restartingSandbox ? <Loader2 size={13} className="animate-spin" /> : null}
@@ -835,7 +807,6 @@ function ComputerMaintenancePanel({
           type="button"
           onClick={() => onRequestUpgradeComputer(upgradeStatus?.target_version ?? null)}
           disabled={
-            configLoading ||
             isSavingConfig ||
             upgradingComputer ||
             upgradeStatusQuery.isLoading ||
@@ -857,7 +828,7 @@ function ComputerMaintenancePanel({
         <button
           type="button"
           onClick={onRequestResetComputer}
-          disabled={configLoading || isSavingConfig || resettingComputer}
+          disabled={isSavingConfig || resettingComputer}
           className="shrink-0 rounded-md border border-[hsl(var(--destructive))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
         >
           重置
@@ -886,30 +857,10 @@ interface SystemInfoResponse {
   startup_env: Record<string, string>
 }
 
-function ConnectionPanel({
-  backendUrlDraft,
-  setBackendUrlDraft,
-  configLoading,
-  isSavingConfig,
-  onSave,
-}: {
-  backendUrlDraft: string
-  setBackendUrlDraft: (value: string) => void
-  configLoading: boolean
-  isSavingConfig: boolean
-  onSave: () => void
-}) {
+function ConnectionPanel() {
   return (
     <div className="mt-4 space-y-3">
       <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">服务连接与浏览器</div>
-      <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
-        <label htmlFor="backend-url-input" className="block text-sm">Blade Agent 服务地址</label>
-        <div className="mt-2 flex gap-2">
-          <input id="backend-url-input" type="url" value={backendUrlDraft} onChange={(event) => setBackendUrlDraft(event.target.value)} placeholder="http://localhost:8020" disabled={configLoading || isSavingConfig} className="min-w-0 flex-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm" />
-          <button type="button" onClick={onSave} disabled={configLoading || isSavingConfig} className="shrink-0 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))]">保存</button>
-        </div>
-        <div className="mt-1.5 text-xs text-[hsl(var(--muted-foreground))]">仅在连接独立部署的 Blade Agent 服务时填写；留空使用当前站点。</div>
-      </div>
       <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
         <div className="flex items-center justify-between gap-3">
           <div>

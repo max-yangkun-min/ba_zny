@@ -1,5 +1,5 @@
 import { apiFetchResponse } from "@/agent"
-import { platformServiceUrl } from "@/lib/platform-endpoints"
+import { platformServiceUrl, usePlatformServiceUrl } from "@/lib/platform-endpoints"
 
 export interface OnlineServicesSummary {
   configured: boolean
@@ -17,6 +17,8 @@ const DEFAULT_ONLINE_SUMMARY: OnlineServicesSummary = {
   total: 0,
   onlineProjectIds: [],
 }
+
+const SERVICE_MANAGER_PATH = "/#open-app?id=service-manager"
 
 // 项目列表页（统计栏、项目卡片小绿点）、侧边栏"项目"导航项都用同一份数据——
 // react-query 按 queryKey 去重，几处各自 useQuery 也只会真正发一次请求。
@@ -38,8 +40,17 @@ export async function fetchOnlineServicesSummary(): Promise<OnlineServicesSummar
   }
 }
 
+/**
+ * 服务表异步到位，入口地址必须跟着变；用同步快照会永久停在「未配置」，
+ * 用户刷新前都看不到这个入口。
+ */
+export function useBladeOsServiceManagerUrl(): string | null {
+  return usePlatformServiceUrl("os", SERVICE_MANAGER_PATH)
+}
+
+/** 命令式打开：点击时同步读一次最新快照。 */
 export function bladeOsServiceManagerUrl(): string | null {
-  return platformServiceUrl("os", "/#open-app?id=service-manager")
+  return platformServiceUrl("os", SERVICE_MANAGER_PATH)
 }
 
 export function openBladeOsServiceManager(url = bladeOsServiceManagerUrl()): boolean {

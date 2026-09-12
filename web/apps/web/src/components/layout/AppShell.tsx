@@ -15,6 +15,7 @@ import {
   PanelGroup,
 } from "react-resizable-panels"
 import { ResizeHandle } from "./ResizeHandle"
+import { useLiveLocation } from "./RouteTransition"
 import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
 import { SessionTitleBar } from "./SessionTitleBar"
@@ -117,17 +118,20 @@ export function AppShell() {
     [search],
   )
   // 用户手动点页签 → 写回 URL（replace，保留其它 query），刷新和分享都能回到同一处。
+  // 地址必须取浏览器当前值：等待新页面期间展示的还是旧页面，用旧地址拼目标会把用户
+  // 刚发起的导航覆盖掉（见 RouteTransition.useLiveLocation）。
+  const liveLocation = useLiveLocation()
   const handleManualTabChange = useCallback(
     (tabId: string) => {
-      const params = new URLSearchParams(search)
+      const params = new URLSearchParams(liveLocation.search)
       const alias = Object.entries(RIGHT_PANEL_TAB_ALIASES).find(
         ([, internal]) => internal === tabId,
       )?.[0]
       params.set("right_panel", alias ?? tabId)
       const query = params.toString()
-      navigate(query ? `${location}?${query}` : location, { replace: true })
+      navigate(query ? `${liveLocation.path}?${query}` : liveLocation.path, { replace: true })
     },
-    [location, navigate, search],
+    [liveLocation.path, liveLocation.search, navigate],
   )
   const rightCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)

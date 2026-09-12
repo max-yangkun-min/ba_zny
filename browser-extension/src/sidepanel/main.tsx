@@ -40,7 +40,8 @@ async function boot() {
   // socket，避免任务/绑定期间反复掐断连接导致流式中断：
   // 1) 服务器地址真的变了：setBaseUrl 只会断开并清空 client 自己的 socket 引用，已有的
   //    AgentSocket 仍持有旧的、已断开无监听的 socket，不会迁移到新地址。必须重建（新地址造新
-  //    socket），对齐 web app 的 applyBackendUrl。
+  //    socket），也就是重新走一遍 attachClientToStores 的 socket 替换路径。内置 Web 已下线
+  //    后端地址选择，这里保留的是扩展自己的服务器配置能力。
   // 2) 登出/令牌被撤销（hasAuth 由 true 变 false）：AgentSocket 只在连接时解析一次 token，光刷新
   //    缓存 token 不会让已建立的 Socket.IO 失效，侧边栏会继续以上一个用户身份收会话事件。重建时
   //    新 AgentSocket 无 token → 不连接，同时 destroy 掉旧的已鉴权连接。

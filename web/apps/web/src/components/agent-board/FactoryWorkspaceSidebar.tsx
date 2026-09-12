@@ -22,10 +22,10 @@ import { PortalContainerProvider } from "@/lib/portal-container"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { SOFTWARE_FACTORY_SCENE } from "@/lib/app-scene"
 import {
-  bladeOsServiceManagerUrl,
   fetchOnlineServicesSummary,
   ONLINE_SERVICES_QUERY_KEY,
   openBladeOsServiceManager,
+  useBladeOsServiceManagerUrl,
 } from "@/lib/blade-os-services"
 import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
@@ -480,7 +480,7 @@ function FactoryWorkspaceSidebarImpl({
     refetchInterval: 30_000,
   })
   const onlineSummary = onlineSummaryQuery.data
-  const serviceManagerUrl = bladeOsServiceManagerUrl()
+  const serviceManagerUrl = useBladeOsServiceManagerUrl()
   const draftsQuery = useQuery({
     queryKey: ["agent-board", "drafts"],
     queryFn: fetchFactoryDrafts,

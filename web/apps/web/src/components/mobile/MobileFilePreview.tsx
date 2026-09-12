@@ -1,9 +1,11 @@
 import { useSessionStore, useUiStore } from "@/agent"
+import { ChunkErrorBoundary } from "@/components/common/ChunkErrorBoundary"
 import { HtmlPreview } from "@/components/preview/HtmlPreview"
-import { MonacoCodeView } from "@/components/preview/MonacoCodeView"
+import { PreviewLoading } from "@/components/preview/PreviewLoading"
+import { LazyMonacoCodeView } from "@/components/preview/preview-loaders"
 import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
 import { X } from "lucide-react"
-import { useEffect } from "react"
+import { Suspense, useEffect } from "react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 interface MobileFilePreviewProps {
@@ -60,27 +62,35 @@ export function MobileFilePreview({ onClose }: MobileFilePreviewProps = {}) {
           <DialogPrimitive.Title className="sr-only">{active.title ?? "文件预览"}</DialogPrimitive.Title>
           <div className="min-h-0 flex-1">
             {/* 代码/文本文件用只读 Monaco（VSCode 观感：行号、缩进线、等宽字体）；
-                其余类型（图片/PDF/Markdown 渲染等）走 ReadOnlyPreview。 */}
-            {active.type === "file" ? (
-              <MonacoCodeView
-                content={active.content}
-                filePath={active.title || active.key || "file.txt"}
-                placeholder="文件为空"
-              />
-            ) : active.type === "html" ? (
-              // 只有带显式 servePath 的会话 HTML 才通过 /serve/ 解析同级资源；
-              // 流式项目预览没有落盘路径，继续使用 srcDoc 中的内存内容。
-              <div className="h-full overflow-auto">
-                <HtmlPreview
+                其余类型（图片/PDF/Markdown 渲染等）走 ReadOnlyPreview。
+
+                Monaco 只能按需加载：静态 import 会把它（含语言 worker）拉进入口的
+                静态依赖图，桌面端访问聊天页也会白下载几 MB。标题栏和关闭按钮留在
+                外面，等待期间不出现空白主体。 */}
+            <ChunkErrorBoundary label="预览">
+              <Suspense fallback={<PreviewLoading />}>
+              {active.type === "file" ? (
+                <LazyMonacoCodeView
                   content={active.content}
-                  filePath={active.servePath}
-                  fileKey={active.key}
-                  title={active.title}
+                  filePath={active.title || active.key || "file.txt"}
+                  placeholder="文件为空"
                 />
-              </div>
-            ) : (
-              <ReadOnlyPreview target={active} sessionId={activeSessionId ?? undefined} />
-            )}
+              ) : active.type === "html" ? (
+                // 只有带显式 servePath 的会话 HTML 才通过 /serve/ 解析同级资源；
+                // 流式项目预览没有落盘路径，继续使用 srcDoc 中的内存内容。
+                <div className="h-full overflow-auto">
+                  <HtmlPreview
+                    content={active.content}
+                    filePath={active.servePath}
+                    fileKey={active.key}
+                    title={active.title}
+                  />
+                </div>
+              ) : (
+                <ReadOnlyPreview target={active} sessionId={activeSessionId ?? undefined} />
+              )}
+              </Suspense>
+            </ChunkErrorBoundary>
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

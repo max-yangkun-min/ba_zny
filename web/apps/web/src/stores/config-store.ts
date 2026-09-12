@@ -8,15 +8,13 @@ import { userPreferencesApi } from "@/agent"
 import { create } from "zustand"
 
 interface ConfigState {
-  backendUrl: string
   browserUrl: string
   persistentDefault: boolean
   persistentDefaultLoaded: boolean
   loading: boolean
   initialized: boolean
   loadConfig: () => Promise<void>
-  saveConfig: (config: { backendUrl: string; browserUrl: string }) => Promise<void>
-  setBackendUrl: (backendUrl: string) => Promise<void>
+  saveConfig: (config: { browserUrl: string }) => Promise<void>
   hydratePersistentDefault: () => Promise<void>
   setPersistentDefault: (enabled: boolean) => Promise<void>
 }
@@ -24,7 +22,6 @@ interface ConfigState {
 const initialConfig = getStoredConfigSnapshot()
 
 export const useConfigStore = create<ConfigState>((set, get) => ({
-  backendUrl: initialConfig.backendUrl,
   browserUrl: initialConfig.browserUrl,
   persistentDefault: true,
   persistentDefaultLoaded: false,
@@ -41,14 +38,12 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
     try {
       const config = await readConfig()
       set({
-        backendUrl: config.backendUrl,
         browserUrl: config.browserUrl,
         loading: false,
         initialized: true,
       })
     } catch {
       set({
-        backendUrl: get().backendUrl || DEFAULT_FRONTEND_CONFIG.backendUrl,
         browserUrl: get().browserUrl || DEFAULT_FRONTEND_CONFIG.browserUrl,
         loading: false,
         initialized: true,
@@ -58,7 +53,6 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
 
   saveConfig: async (config) => {
     const nextConfig = {
-      backendUrl: config.backendUrl.trim(),
       browserUrl: config.browserUrl.trim(),
     }
     set(nextConfig)
@@ -68,20 +62,13 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
     set({ initialized: true })
   },
 
-  setBackendUrl: async (backendUrl) => {
-    await get().saveConfig({
-      backendUrl,
-      browserUrl: get().browserUrl,
-    })
-  },
-
   hydratePersistentDefault: async () => {
     try {
       const persistentDefault = await userPreferencesApi.getPersistentDefault()
       set({ persistentDefault, persistentDefaultLoaded: true })
     } catch {
-      // 不标 loaded —— 让 auth 完成后调用方有机会重试。
-      // 持久失败的最坏后果是 toggle 显示默认值 false（临时模式），可以接受。
+      // 不标 loaded —— 拉取失败时不假装已经拿到服务端偏好，调用方还有机会重试。
+      // 初值是 true（持久模式），所以失败时界面显示的是「未确认」而不是某个具体值。
     }
   },
 
@@ -102,6 +89,6 @@ if (typeof window !== "undefined") {
       void loadConfig()
     }
     // 注意：persistentDefault 的拉取不放这里 —— 它依赖 cookie 鉴权，
-    // 必须等 App.tsx 的 hydrateFromCookie 完成后再触发。
+    // 由 lib/bootstrap-app.ts 在身份确认后再触发。
   })
 }

@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/stores/config-store", () => ({
   useConfigStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      backendUrl: "http://localhost:8020",
       browserUrl: "",
       saveConfig: mocks.saveConfig,
       loading: false,
@@ -134,7 +133,9 @@ describe("普通设置的配置归属", () => {
     expect(document.body.textContent).toContain("个人电脑配置")
     expect(document.body.textContent).toContain("云电脑维护")
     expect(document.body.textContent).toContain("会话控制台")
-    expect(document.body.textContent).toContain("Blade Agent 服务地址")
+    // 内置 Web 固定连本站后端：地址选择已下线，不允许再出现在设置里
+    expect(document.body.textContent).not.toContain("Blade Agent 服务地址")
+    expect(document.body.querySelector("#backend-url-input")).toBeNull()
     expect(document.body.textContent).toContain("Blade Browser Agent")
     expect(document.body.textContent).not.toContain("沙盒资源限制")
   })
@@ -151,19 +152,6 @@ describe("普通设置的配置归属", () => {
     expect(document.body.textContent).not.toContain("联网检索")
     expect(document.body.textContent).not.toContain("语音识别")
     expect(document.body.textContent).not.toContain("Sentry")
-  })
-
-  it("保存服务地址时不改写隐藏的个人偏好", async () => {
-    clickTab("设备与连接")
-    const saveButton = Array.from(document.body.querySelectorAll("button")).find(
-      (button) => button.textContent?.trim() === "保存",
-    )
-    if (!saveButton) throw new Error("save button not found")
-
-    await act(async () => saveButton.click())
-
-    expect(mocks.saveConfig).toHaveBeenCalled()
-    expect(mocks.setUserPreference).not.toHaveBeenCalled()
   })
 
   it("不向普通用户展示管理员页面跳转", () => {

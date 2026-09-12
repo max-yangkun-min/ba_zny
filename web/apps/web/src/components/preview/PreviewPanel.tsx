@@ -1,22 +1,22 @@
 import type { PreviewTarget } from "@/agent"
 import { useUiStore } from "@/agent"
 import { X } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
+import { ChunkErrorBoundary } from "../common/ChunkErrorBoundary"
 import { AudioPreview } from "./AudioPreview"
 import { CapturePreview } from "./CapturePreview"
 import { CardPreview } from "./CardPreview"
 import { CsvPreview } from "./CsvPreview"
 import { DiffPreview } from "./DiffPreview"
-import { DocxPreview } from "./DocxPreview"
 import { DownloadPreview } from "./DownloadPreview"
-import { ExcelPreview } from "./ExcelPreview"
 import { FilePreview } from "./FilePreview"
 import { HtmlPreview } from "./HtmlPreview"
 import { IframePreview } from "./IframePreview"
 import { ImagePreview } from "./ImagePreview"
 import { PdfPreview } from "./PdfPreview"
-import { PptPreview } from "./PptPreview"
+import { PreviewLoading } from "./PreviewLoading"
+import { LazyDocxPreview, LazyExcelPreview, LazyPptPreview } from "./preview-loaders"
 import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
 import { ResourceUriPreview } from "./ResourceUriPreview"
 import { SqlitePreview } from "./SqlitePreview"
@@ -138,7 +138,7 @@ function PreviewContent({
         return <AudioPreview src={target.content} title={target.title} />
       case "ppt":
         return (
-          <PptPreview
+          <LazyPptPreview
             fileUrl={target.content}
             sourceUrl={target.sourceUrl}
             title={target.title}
@@ -147,9 +147,9 @@ function PreviewContent({
           />
         )
       case "docx":
-        return <DocxPreview src={target.content} />
+        return <LazyDocxPreview src={target.content} />
       case "excel":
-        return <ExcelPreview src={target.content} title={target.title} />
+        return <LazyExcelPreview src={target.content} title={target.title} />
       case "csv":
         return <CsvPreview content={target.content} title={target.title} />
       case "sqlite":
@@ -177,7 +177,11 @@ function PreviewContent({
     }
   })()
 
-  return content
+  return (
+    <ChunkErrorBoundary label="预览">
+      <Suspense fallback={<PreviewLoading />}>{content}</Suspense>
+    </ChunkErrorBoundary>
+  )
 }
 
 interface Props {
