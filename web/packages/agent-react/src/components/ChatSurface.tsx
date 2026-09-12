@@ -92,6 +92,13 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   }
   /** 连接状态条下方的横幅（回放模式条用）。不传时不渲染任何节点。 */
   banner?: ReactNode
+  /**
+   * 打字机式显示节流是否还没追平目标全文——调用方需要跟 isStreaming 做
+   * `||` 判断输入框"运行中"状态。
+   */
+  onRevealingChange?: (revealing: boolean) => void
+  /** 是否正在回放（演示 / 彩排）而非真正的实时直播——透传给 MessageList。 */
+  isReplay?: boolean
 }
 
 /**
@@ -131,6 +138,8 @@ export function ChatSurface({
   planRevealRevision = 0,
   historyPaging,
   banner,
+  onRevealingChange,
+  isReplay,
 }: ChatSurfaceProps) {
   const [pending, setPending] = useState<Array<McpAppMessage & { sessionId: string; id: string }>>([])
   const currentPending = pending.filter((item) => item.sessionId === sessionId)
@@ -181,6 +190,9 @@ export function ChatSurface({
         emptyState={slots?.emptyState}
         className={classNames?.messageList}
         sessionId={sessionId}
+        isStopping={isStopping}
+        onRevealingChange={onRevealingChange}
+        isReplay={isReplay}
         isViewer={isViewer}
         resultFeedbackByEntry={resultFeedbackByEntry}
         onResultFeedbackSaved={onResultFeedbackSaved}

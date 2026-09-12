@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { chatErrorForDisplay, type QueuedMessage, type ResultFeedback } from "@blade-hq/agent-client"
 import { SessionQueuePanel } from "@blade-hq/agent-react"
 import { useChat } from "../../hooks/use-chat"
+import { useSessionReplay } from "../../hooks/use-session-replay"
 import { useIsSessionHistoryLoading } from "../../hooks/use-session-history"
 import type { MessageContent } from "../../schemas/message"
 import type { TurnProjection } from "../../schemas/projection"
@@ -125,7 +126,17 @@ export function ChatView({
     deliverQueuedMessage,
     resumeQueue,
   } = useChat(sessionId)
+  const [isRevealing, setIsRevealing] = useState(false)
+  // 服务端已经说完了（isStreaming 已经是 false），但打字机式显示节流还没把
+  // 已到达的内容播完时，输入框也要继续保持"运行中"——不能只看 isStreaming，
+  // 否则输入框会先于文字完成而翻回可输入状态，跟屏幕上"还在打字"的观感
+  // 不一致。只影响输入框展示，FullMessageList 内部的实时判断不受影响。
+  const isStreamingDisplay = isStreaming || isRevealing
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
+  // 回放期间即使内容在增长也不进入打字机式节流，直接整段显示：这是"流式
+  // 与历史必须产生相同结果"这条硬规则的一部分，节流只在真正的实时直播里
+  // 生效。判定规则跟 SessionReplayBar 共用同一个 useSessionReplay。
+  const { isReplay } = useSessionReplay(session ?? null)
   const errorMessage = useSessionStore((s) => s.errorMessages[sessionId])
   const isLoadingHistory = useIsSessionHistoryLoading(sessionId)
   const nextBefore = useSessionStore((s) => s.historyNextBefore[sessionId] ?? null)
@@ -304,6 +315,9 @@ export function ChatView({
           onResultFeedbackSaved={handleResultFeedbackSaved}
           onAnswer={isViewer ? undefined : (msg, toolCallId, answerData) =>
             send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
+          isStopping={isStopping}
+          onRevealingChange={setIsRevealing}
+          isReplay={isReplay}
         />
       ) : lite ? (
         <LiteMessageList
@@ -339,6 +353,9 @@ export function ChatView({
           isLoadingHistory={isLoadingHistory}
           onLoadOlder={onLoadOlder}
           historyLoadRevision={historyLoadRevision}
+          isStopping={isStopping}
+          onRevealingChange={setIsRevealing}
+          isReplay={isReplay}
         />
       )}
       {isViewer && !lite ? (
@@ -369,7 +386,7 @@ export function ChatView({
           <Composer
             onSend={sendNewUserMessage}
             onStop={stop}
-            isStreaming={isStreaming}
+            isStreaming={isStreamingDisplay}
             queueWhileRunning
             isCompacting={isCompacting}
             isStopping={isStopping}

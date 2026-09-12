@@ -27,6 +27,17 @@ describe("addUserMessage / upsertTurn 乐观更新", () => {
     expect(state.messages[0]).toMatchObject({ role: "user", content: "你好" })
   })
 
+  it("乐观 turn 创建时就自带 render_id，不用等服务端确认才有值", () => {
+    // 回归用例：确认前 render_id 是 undefined、确认后才被 reconciliation 补上
+    // 一个新值——这个"从无到有"的跳变本身就会被下游消费者（如
+    // MessageList.tsx 的顶置逻辑）误判成"目标换了"。乐观创建时就自赋，
+    // 确认前后才是同一个字符串，不是"从无到有"。
+    const state = addUserMessage(createInitialSessionState("s1"), "你好")
+    const optimisticTurnId = state.turns[0].turn_id
+    expect(state.turns[0].client_render_id).toBe(optimisticTurnId)
+    expect(state.messages[0].render_id).toBe(optimisticTurnId)
+  })
+
   it("服务端 user turn 到达时保留乐观消息的渲染 ID", () => {
     let state = addUserMessage(createInitialSessionState("s1"), "你好")
     const optimisticTurnId = state.turns[0].turn_id

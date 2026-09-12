@@ -703,6 +703,10 @@ export function addUserMessage(
     id: turnId,
     sequence: Math.max(0, ...state.turns.map((turn) => turn.sequence)) + 1,
     turn_id: turnId,
+    // 乐观态就自赋，跟服务端确认后 reconcileUserTurns 补上的
+    // client_render_id（= 乐观 turn 自己的 turn_id）保持同一个值，
+    // 消费方才能拿它当"确认前后不变"的稳定标识使用。
+    client_render_id: turnId,
     loop_id: "root",
     role: "user",
     status: "streaming",

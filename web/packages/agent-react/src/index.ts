@@ -8,6 +8,8 @@ export type { ReplayMismatch, UseReplayResult } from "./hooks/use-replay"
 export { useLlmChat } from "./hooks/use-llm-chat"
 export { useMessagePin } from "./hooks/use-message-pin"
 export type { UseMessagePinOptions } from "./hooks/use-message-pin"
+export { useTypewriterReveal } from "./hooks/use-typewriter-reveal"
+export type { UseTypewriterRevealResult } from "./hooks/use-typewriter-reveal"
 export type {
   ChatCompletionTool,
   LlmChatOptions,

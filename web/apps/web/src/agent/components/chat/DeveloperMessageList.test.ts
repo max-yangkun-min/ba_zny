@@ -732,3 +732,379 @@ describe("开发者模式消息块", () => {
     expect(detailsWithSummary(html, "提问 · 等待回答")?.open).toBe(true)
   })
 })
+
+describe("开发者模式新发言顶置", () => {
+  function defineScrollGeometry(
+    element: HTMLElement,
+    initial: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  ) {
+    let scrollTop = initial.scrollTop
+    let scrollHeight = initial.scrollHeight
+    Object.defineProperty(element, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value
+      },
+    })
+    Object.defineProperty(element, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    })
+    Object.defineProperty(element, "clientHeight", {
+      configurable: true,
+      value: initial.clientHeight,
+    })
+    return { setScrollHeight: (value: number) => { scrollHeight = value } }
+  }
+
+  it("顶置期间 onScroll 的几何判定不会把 followBottom 悄悄改回 true", () => {
+    const scrollIntoViewSpy = vi.fn()
+    const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy
+
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    try {
+      const optimisticUserTurn = turn({
+        turn_id: "local-user-1",
+        role: "user",
+        status: "streaming",
+        blocks: [{ type: "text", content: "解释一下 electron 怎么和后端通信的" }],
+      })
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-pin",
+            turns: [optimisticUserTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      const scrollElement = container.querySelector(".overflow-y-auto") as HTMLDivElement | null
+      expect(scrollElement).not.toBeNull()
+      if (!scrollElement) return
+
+      // 发消息那一刻内容还很短——"贴在顶部"和"贴在底部"在几何上几乎重合，
+      // scrollHeight - scrollTop - clientHeight 天然小于 120。
+      const geometry = defineScrollGeometry(scrollElement, {
+        scrollTop: 0,
+        scrollHeight: 200,
+        clientHeight: 600,
+      })
+
+      // 模拟 scrollIntoView 平滑滚动动画途中、或者乐观消息被服务端确认后
+      // 重新顶置那一次触发的 scroll 事件——顶置期间这些事件不该改写 followBottom。
+      act(() => {
+        scrollElement.dispatchEvent(new Event("scroll"))
+      })
+
+      // 服务端确认：乐观 turn_id 换成正式 turn_id，回复开始生成，内容变长。
+      const confirmedUserTurn = turn({
+        ...optimisticUserTurn,
+        turn_id: "turn-42",
+        id: "turn-42",
+        status: "completed",
+      })
+      const assistantTurn = turn({
+        turn_id: "assistant-42",
+        id: "assistant-42",
+        sequence: 2,
+        role: "assistant",
+        status: "streaming",
+        blocks: [{ type: "text", content: "Electron 用 Node.js + Chromium……" }],
+      })
+      geometry.setScrollHeight(400)
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-pin",
+            turns: [confirmedUserTurn, assistantTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      // 顶置还在生效（isStreaming 仍为 true），"贴底跟随"不该把视口拉到新的
+      // scrollHeight——否则就是这次要修的"顶到顶部又弹回去"。
+      expect(scrollElement.scrollTop).toBe(0)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+      window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+    }
+  })
+
+  it("上面已经有大量历史时，顶置期间同样不会被拉回去（这个组件没有虚拟列表，历史长度不影响这条防护）", () => {
+    const scrollIntoViewSpy = vi.fn()
+    const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy
+
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    try {
+      // 模拟"上面已经有很多回复了"——60 轮历史对话。
+      const historyTurns: TurnProjection[] = []
+      for (let i = 0; i < 30; i += 1) {
+        historyTurns.push(
+          turn({
+            turn_id: `history-user-${i}`,
+            id: `history-user-${i}`,
+            sequence: i * 2 + 1,
+            role: "user",
+            blocks: [{ type: "text", content: `历史问题 ${i}` }],
+          }),
+        )
+        historyTurns.push(
+          turn({
+            turn_id: `history-assistant-${i}`,
+            id: `history-assistant-${i}`,
+            sequence: i * 2 + 2,
+            role: "assistant",
+            blocks: [{ type: "text", content: `历史回复 ${i}`.repeat(20) }],
+          }),
+        )
+      }
+
+      const optimisticUserTurn = turn({
+        turn_id: "local-user-1",
+        role: "user",
+        status: "streaming",
+        sequence: 1000,
+        blocks: [{ type: "text", content: "解释一下 electron 怎么和后端通信的" }],
+      })
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-pin-long-history",
+            turns: [...historyTurns, optimisticUserTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      const scrollElement = container.querySelector(".overflow-y-auto") as HTMLDivElement | null
+      expect(scrollElement).not.toBeNull()
+      if (!scrollElement) return
+
+      // 长历史场景下，发消息那一刻实际内容（scrollHeight）本来就很大——不是
+      // 靠"顶部/底部几何重合"这个巧合去防护，直接给一个跟"贴底"完全不沾边
+      // 的初始滚动状态，验证防护不依赖这个巧合。
+      const geometry = defineScrollGeometry(scrollElement, {
+        scrollTop: 0,
+        scrollHeight: 8000,
+        clientHeight: 600,
+      })
+
+      act(() => {
+        scrollElement.dispatchEvent(new Event("scroll"))
+      })
+
+      const confirmedUserTurn = turn({
+        ...optimisticUserTurn,
+        turn_id: "turn-1000",
+        id: "turn-1000",
+        status: "completed",
+      })
+      const assistantTurn = turn({
+        turn_id: "assistant-1000",
+        id: "assistant-1000",
+        sequence: 1001,
+        role: "assistant",
+        status: "streaming",
+        blocks: [{ type: "text", content: "Electron 用 Node.js + Chromium……" }],
+      })
+      geometry.setScrollHeight(8200)
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-pin-long-history",
+            turns: [...historyTurns, confirmedUserTurn, assistantTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      expect(scrollElement.scrollTop).toBe(0)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+      window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+    }
+  })
+
+  it("回复长到超出一屏后顶置真正释放——不再没完没了地把手动滚动纠正回去", () => {
+    // 回归用例：真实场景是一张很长的表格（生成耗时十几秒），内容早早超出
+    // 一屏。旧实现的漂移纠正 effect 只要 isBusy 还是 true、pinnedAnchorIdRef
+    // 还在，就会在 [isBusy, turns] 每次变化时把 scrollTop 拽回锚点位置——
+    // 回复一旦比一屏长，这个强制回位会一直触发到整轮结束，用户想手动往下滚
+    // 看后面还在生成的内容会被立刻纠正回去，观感就是"生成过程中滑不下去、
+    // 也不跟着生成节奏走"。这里验证：锚点下方内容一旦已经填满/超出一屏，
+    // 即使 isBusy 还是 true、内容还在继续增长，也不会再把用户手动设置的
+    // scrollTop 纠正回去。
+    const scrollIntoViewSpy = vi.fn()
+    const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy
+    const originalGetBoundingClientRect = window.HTMLElement.prototype.getBoundingClientRect
+
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    try {
+      const userTurn = turn({
+        turn_id: "turn-user-1",
+        role: "user",
+        status: "completed",
+        blocks: [{ type: "text", content: "给我一张很长的表格" }],
+      })
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-overflow",
+            turns: [userTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      const scrollElement = container.querySelector(".overflow-y-auto") as HTMLDivElement | null
+      expect(scrollElement).not.toBeNull()
+      if (!scrollElement) return
+
+      // 锚点距文档顶端 100px（模拟发消息那一刻上面还有一点点边距/历史）；
+      // 容器本身固定在视口 top=0。两者的 rect 都要跟着当前 scrollTop 实时算，
+      // 才能真实反映"纠正 scrollTop 之后，锚点会不会真的贴到顶部"。
+      const ANCHOR_ABS_TOP = 100
+      window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this === scrollElement) {
+          return { top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600, x: 0, y: 0, toJSON() {} }
+        }
+        if (this.id === "developer-entry-turn-user-1") {
+          const top = ANCHOR_ABS_TOP - scrollElement.scrollTop
+          return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON() {} }
+        }
+        return originalGetBoundingClientRect.call(this)
+      }
+
+      const geometry = defineScrollGeometry(scrollElement, {
+        scrollTop: 0,
+        scrollHeight: 300,
+        clientHeight: 600,
+      })
+
+      // 第一轮：回复刚开始，内容还很短——锚点下方空间不够填满一屏，纠正
+      // effect 应该把 scrollTop 拽到锚点位置（drift=100）。
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-overflow",
+            turns: [
+              userTurn,
+              turn({
+                turn_id: "assistant-1",
+                id: "assistant-1",
+                sequence: 2,
+                role: "assistant",
+                status: "streaming",
+                blocks: [{ type: "text", content: "第一行" }],
+              }),
+            ],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+      expect(scrollElement.scrollTop).toBe(100)
+
+      // 第二轮：表格长成一张大表格，一下子超出一屏——顶置这轮任务完成，
+      // 应该真正释放（不能只是这一帧刚好没纠正，之后必须永久放手）。
+      geometry.setScrollHeight(1400)
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-overflow",
+            turns: [
+              userTurn,
+              turn({
+                turn_id: "assistant-1",
+                id: "assistant-1",
+                sequence: 2,
+                role: "assistant",
+                status: "streaming",
+                blocks: [{ type: "text", content: "第一行\n第二行\n第三行……很长很长的表格" }],
+              }),
+            ],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      // 用户手动往下滚，看后面还在生成的内容。
+      scrollElement.scrollTop = 500
+
+      // 内容继续增长（还在流式生成，isStreaming 仍是 true），但顶置应该已经
+      // 真正释放——不能把用户刚才的手动滚动纠正回去。
+      geometry.setScrollHeight(2000)
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-overflow",
+            turns: [
+              userTurn,
+              turn({
+                turn_id: "assistant-1",
+                id: "assistant-1",
+                sequence: 2,
+                role: "assistant",
+                status: "streaming",
+                blocks: [{ type: "text", content: "第一行\n第二行\n第三行\n第四行……表格继续长" }],
+              }),
+            ],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      expect(scrollElement.scrollTop).toBe(500)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+      window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+      window.HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
+    }
+  })
+})

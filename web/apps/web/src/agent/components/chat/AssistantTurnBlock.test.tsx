@@ -89,6 +89,41 @@ describe("AssistantTurnBlock 流式思考", () => {
     expect(html).toContain("正在思考")
   })
 
+  it("isReasoningRevealing=false 时即使 isStreaming 仍为 true 也显示已思考", () => {
+    // 正文通常比思考过程晚播完很多：isStreaming 这个 turn 级别的信号可能因为
+    // 正文的打字机节流还没追平而继续保持 true 好一阵子，但思考过程自己已经
+    // 播完了。isReasoningRevealing 就是给这种情况用的独立信号，"正在思考"/
+    // "已思考" 只该看它，不该被广义的 isStreaming 拖着。
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="turn-1"
+        sessionId="session-1"
+        messages={messages}
+        isStreaming
+        isReasoningRevealing={false}
+        forceExpanded
+      />,
+    )
+
+    expect(html).toContain("已思考")
+    expect(html).not.toContain("正在思考")
+  })
+
+  it("isReasoningRevealing 缺省时保持旧行为（等同于跟着 isStreaming 走）", () => {
+    const html = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="turn-1"
+        sessionId="session-1"
+        messages={messages}
+        isStreaming
+        forceExpanded
+      />,
+    )
+
+    expect(html).not.toContain(">已思考<")
+    expect(html).toContain("正在思考")
+  })
+
   it("执行结束后常规模式不显示已思考", () => {
     const completedMessages = messages.map((message) => ({
       ...message,

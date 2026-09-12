@@ -57,6 +57,8 @@ export interface AssistantTurnComponentProps {
   sessionId: string
   messages: ChatMessage[]
   isStreaming?: boolean
+  /** 打字机式显示节流下思考过程自己的追平状态，跟 isStreaming 不是一回事。 */
+  isReasoningRevealing?: boolean
   isLastTurn?: boolean
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void

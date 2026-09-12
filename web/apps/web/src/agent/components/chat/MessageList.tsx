@@ -19,6 +19,7 @@ import {
 import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback } from "@blade-hq/agent-client"
+import { useTypewriterReveal } from "@blade-hq/agent-react"
 import { useChatStore } from "../../stores/chat-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
@@ -154,6 +155,24 @@ interface Props {
   isLoadingHistory?: boolean
   onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
   historyLoadRevision?: number
+  /**
+   * 用户点了停止（还没等服务端确认）——打字机式显示节流要在这一刻立刻整段
+   * 显示已到达内容，不能等 chat:stop 的服务端回包才响应。跟 sessionIsStreaming
+   * 翻转成 false 不是一回事：那个信号来得晚，点击到服务端确认之间有一段
+   * 网络往返，这段时间里节流动画不该继续播。
+   */
+  isStopping?: boolean
+  /**
+   * 打字机式显示节流是否还没追平目标全文——调用方需要跟 isStreaming 做
+   * `||` 判断输入框"运行中"状态，否则输入框会先于文字播完就翻回可输入。
+   */
+  onRevealingChange?: (revealing: boolean) => void
+  /**
+   * 是否正在回放（演示 / 彩排）而非真正的实时直播——回放期间即使内容在
+   * 增长也不进入打字机式节流，直接整段显示：这是"流式与历史必须产生相同
+   * 结果"这条硬规则的一部分，节流只在真正的实时直播里生效。
+   */
+  isReplay?: boolean
 }
 
 export function MessageList({
@@ -172,6 +191,9 @@ export function MessageList({
   isLoadingHistory = false,
   onLoadOlder,
   historyLoadRevision = 0,
+  isStopping = false,
+  onRevealingChange,
+  isReplay = false,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
@@ -181,11 +203,79 @@ export function MessageList({
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
 
+  // 打字机式显示节流：服务端到达速率天然不均匀（一次推 5 个字、一次推 20
+  // 个字），直接原样渲染会显得忽快忽慢。只对"当前最新一条助手消息"生效——
+  // 历史里更早的消息内容早就定型了，不会再变化，谈不上节流的必要。子 loop
+  // 的消息（buildMessageListBlocks 会按 loop_name 过滤掉，不进主时间线）
+  // 要排除，否则可能选中一条根本不会渲染在这里的消息，真正在渲染的那条
+  // 反而没人管。
+  const latestAssistantIndex = (() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const candidate = messages[i]
+      if (candidate.role === "assistant" && (candidate.loop_name ?? "root") === "root") return i
+    }
+    return -1
+  })()
+  const latestAssistantMessage = latestAssistantIndex >= 0 ? messages[latestAssistantIndex] : undefined
+  const revealTargetKey =
+    latestAssistantMessage != null
+      ? (latestAssistantMessage.entry_id ??
+        latestAssistantMessage.render_id ??
+        `assistant-index-${latestAssistantIndex}`)
+      : null
+  const revealContentText =
+    typeof latestAssistantMessage?.content === "string" ? latestAssistantMessage.content : ""
+  const revealReasoningText = latestAssistantMessage?.reasoning ?? ""
+  const isRevealLive = latestAssistantMessage != null && !isReplay
+  const contentReveal = useTypewriterReveal(revealContentText, isRevealLive, revealTargetKey)
+  const reasoningReveal = useTypewriterReveal(revealReasoningText, isRevealLive, revealTargetKey)
+  const isRevealingAny = contentReveal.isRevealing || reasoningReveal.isRevealing
+
+  useEffect(() => {
+    onRevealingChange?.(isRevealingAny)
+  }, [isRevealingAny, onRevealingChange])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: flushNow 引用稳定（useCallback 空依赖），只在 isStopping 变化时触发即可。
+  useEffect(() => {
+    // 用户点了停止：立刻整段显示已到达内容，不等 chat:stop 的服务端回包。
+    if (isStopping) {
+      contentReveal.flushNow()
+      reasoningReveal.flushNow()
+    }
+  }, [isStopping])
+
+  const revealedMessages = useMemo(() => {
+    if (!latestAssistantMessage) return messages
+    return messages.map((message) => {
+      if (message !== latestAssistantMessage) return message
+      const content = typeof message.content === "string" ? contentReveal.displayedText : message.content
+      const reasoning = message.reasoning != null ? reasoningReveal.displayedText : message.reasoning
+      // 同一条助手消息可以既有正文又带 tool_calls（比如问答卡片）——tool_calls
+      // 不走这层节流，一到达就整段渲染。模型只会在写完正文之后才发起工具
+      // 调用，如果正文还没播完就把 tool_calls 原样透出去，会出现"正文还在
+      // 慢慢打字，工具卡片却已经完整弹出来"这种跟生成顺序倒挂的观感。这里
+      // 不是把正文强行贴平去迁就 tool_calls（那样闪一大段更难看），而是反过来
+      // 按住 tool_calls，等正文/推理都按正常节奏播完了再放出来。
+      const toolCalls = isRevealingAny ? undefined : message.tool_calls
+      return { ...message, content, reasoning, tool_calls: toolCalls }
+    })
+  }, [
+    messages,
+    latestAssistantMessage,
+    contentReveal.displayedText,
+    reasoningReveal.displayedText,
+    isRevealingAny,
+  ])
+
   const renderBlocks = useMemo(() => {
     const blocks = buildMessageListBlocks({
-      messages,
+      messages: revealedMessages,
       agentLoopNames: agentLoopNameSet,
-      sessionIsStreaming,
+      // 服务端可能已经说完了（sessionIsStreaming 变 false），但打字机节流
+      // 还没把最后这点内容追平——block.isStreaming 驱动一大批"完成态"展示
+      // 逻辑（折叠/展开、思考过程是否显示等），提前关掉会出现"字还没打完，
+      // 这堆状态已经按完成态收起来了"这种跟视觉进度对不上的观感。
+      sessionIsStreaming: sessionIsStreaming || isRevealingAny,
       showContexts: false,
     })
     for (const block of blocks) {
@@ -214,7 +304,7 @@ export function MessageList({
     }
 
     return blocks
-  }, [agentLoopNameSet, messages, sessionIsStreaming])
+  }, [agentLoopNameSet, revealedMessages, sessionIsStreaming, isRevealingAny])
 
   const hasInterruptedTurn = useMemo(
     () =>
@@ -270,6 +360,15 @@ export function MessageList({
     return null
   }, [renderBlocks])
   const latestUserAnchorId = latestUserBlock?.anchorId ?? null
+  // anchorId 是 `chat-entry-${entry_id}`——乐观发言被服务端确认时 entry_id 会
+  // 从 local-user-xxx 换成正式 ID，anchorId（连带它对应的 DOM id）跟着变,这是
+  // 故意的（下面 DOM 查找需要跟着这个变化去找同一行现在的新 id）。但"这一轮
+  // 顶置的目标是不是还是同一条发言"这件事不能用会变的 anchorId 判断,要用
+  // render_id——它是这一行消息的稳定标识,乐观态和确认态之间不会变
+  // （跟 SDK 的 useMessagePin targetKey、这个文件里 revealTargetKey 用的是
+  // 同一个稳定性假设）。用 anchorId 兜底只是为了纯 LLM 消息这种没有 render_id
+  // 的场景。
+  const latestUserStableId = latestUserBlock?.message.render_id ?? latestUserAnchorId
   const latestUserIsOptimistic = latestUserBlock?.message.entry_id?.startsWith("local-user-") ?? false
   const effectiveNewUserMessageKey = latestUserIsOptimistic
     ? latestUserBlock?.key ?? latestUserAnchorId
@@ -323,6 +422,16 @@ export function MessageList({
   const appliedNewUserMessageKeyRef = useRef<string | null>(null)
   const observedLatestUserAnchorRef = useRef<string | null>(
     latestUserIsOptimistic ? null : latestUserAnchorId,
+  )
+  // 专门跟踪"这一轮顶置的目标发言，本身有没有真的换成另一条"——不能复用
+  // observedLatestUserAnchorRef，那个存的是会随 entry_id 确认而改变的 anchorId，
+  // 乐观态确认成服务端态这个完全正常的过程本身就会让它"看起来变了"，导致
+  // 下面 acknowledgedSameTarget 的判断把"确认"误判成"回滚/换了新发言"，
+  // 顶置在发言刚被服务端确认的那一刻（往往在助手还没开始生成任何内容之前）
+  // 就被提前释放掉——这正是"发出去顶到最上面、确认成功后又弹回去"这个 bug
+  // 的根因。
+  const observedLatestUserStableIdRef = useRef<string | null>(
+    latestUserIsOptimistic ? null : latestUserStableId,
   )
   const [activeTurnId, setActiveTurnId] = useState<string | null>(lastTurnId)
   const [virtualScrollMargin, setVirtualScrollMargin] = useState(0)
@@ -379,6 +488,10 @@ export function MessageList({
   )
 
   const followupTurnId = useMemo(() => {
+    // 跟 tool_calls 一样：本轮小结是"这轮说完之后"才有意义的东西，正文还在
+    // 打字的时候就冒出来，会显得比正文本身先说完，等正文/推理都追平了再放
+    // 出来。
+    if (isRevealingAny) return null
     if (!postChatFollowup) return null
     if (postChatFollowup.assistant_entry_id) {
       const exactBlock = renderBlocks.find(
@@ -391,7 +504,7 @@ export function MessageList({
       if (exactBlock) return exactBlock.anchorId
     }
     return lastTurnId
-  }, [lastTurnId, postChatFollowup, renderBlocks])
+  }, [lastTurnId, postChatFollowup, renderBlocks, isRevealingAny])
 
   const captureBoundaryAnchor = useCallback(() => {
     const scrollContainer = scrollContainerRef.current
@@ -751,11 +864,24 @@ export function MessageList({
       if (stick?.state.isAtBottom) stick.stopScroll()
       heldStickToBottomRef.current = true
     } else if (heldStickToBottomRef.current) {
-      // 空白收完说明回复已经填满屏幕，顶置这轮的空白维护结束——但不再主动把
-      // 页面弹去底部：那一下跳动就是"顶到最上面又弹下来"的来源。就地交还
-      // 控制权，用户停在哪就停在哪，之后新增内容要不要跟着滚交给用户自己
-      // 滚动/或者 use-stick-to-bottom 原生的贴底判定决定。
+      // 空白从"有"收到"没有"——回复内容已经长到填满/超出一屏，顶置这轮的
+      // 任务完成，真正释放顶置（releaseNewTurnPin），不能只清
+      // heldStickToBottomRef：调用方 scheduleNewTurnSpacerUpdate 在打字机
+      // 节流的每一帧都会重新调用这个函数，只要 newTurnPinActiveRef 还是
+      // true 就会继续把 targetScrollTop 算出来并强制 scrollTo 回锚点位置——
+      // 回复一旦比一屏长（比如一张大表格），空白早早收完之后这个强制回位
+      // 每帧都在触发，用户想手动往下滚看后面的内容会被立刻纠正回去，观感
+      // 就是"生成过程中滑不下去、也不跟着生成节奏走"。真正释放之后
+      // newTurnPinActiveRef 变 false，scheduleNewTurnSpacerUpdate 下一次调用
+      // 会在最前面直接短路，不再打扰用户接下来的手动滚动——用户停在哪就
+      // 停在哪，之后新增内容要不要跟着滚交给用户自己滚动/或者
+      // use-stick-to-bottom 原生的贴底判定决定。
+      // 只在这个"曾经顶住、现在收完"的转折点触发一次，不能只看
+      // "spacerHeight 当前是不是 0"：刚建立顶置的第一帧，历史内容本来就
+      // 可能已经让整份文档够长（spacerHeight 天然就是 0），这时候还没有
+      // 真的把新发言滚上去过，不能提前放弃这一次的落位。
       heldStickToBottomRef.current = false
+      releaseNewTurnPin()
     }
     return { container, targetScrollTop }
   })
@@ -769,7 +895,17 @@ export function MessageList({
     }
     newTurnSpacerFrameRef.current = window.requestAnimationFrame(() => {
       newTurnSpacerFrameRef.current = null
-      updateNewTurnSpacer(anchorId)
+      // 这里不能只调 updateNewTurnSpacer——那个只负责收缩锚点"下方"的尾部
+      // spacer，补偿的是"回复内容变多了"这种增长。锚点"上方"如果还压着一大段
+      // 虚拟压缩的历史（stablePrefix，用 estimateSize 估算高度占位、还没真实
+      // 挂载测量过），一旦顶置把锚点滚到视口顶部附近、这些历史行的边界几行
+      // 因为落进 overscan 范围而第一次真实挂载测量，估算值被修正，虚拟列表
+      // 总高度一变，锚点在容器里的真实位置也会跟着挪——这时候只收尾部 spacer
+      // 完全没用，因为问题出在锚点上方，不是下方。必须重新用 placeLatestUserAtTop
+      // 找锚点当前的真实位置、重新把滚动条钉过去；锚点位置没变时这就是个
+      // 无害的空操作（目标值等于当前值），不会在正常的尾部内容增长时多余地
+      // 重新滚动或播放动画。
+      placeLatestUserAtTop(anchorId)
     })
   })
 
@@ -992,6 +1128,7 @@ export function MessageList({
     if (hadPending) {
       appliedNewUserMessageKeyRef.current = null
       observedLatestUserAnchorRef.current = null
+      observedLatestUserStableIdRef.current = null
     }
   }, [])
 
@@ -1036,28 +1173,40 @@ export function MessageList({
   // biome-ignore lint/correctness/useExhaustiveDependencies: placeLatestUserAtTop 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
     if (!effectiveNewUserMessageKey) {
-      // 服务端确认会把 local-user 行替换成同一个 render_id 的服务端行。
-      // 只要锚点没有消失或换成另一行，就继续维护已有顶置；真正回滚时
-      // latestUserAnchorId 会退回上一行，才释放 spacer。
+      // 服务端确认会把 local-user 行替换成同一个 render_id 的服务端行，但
+      // anchorId（`chat-entry-${entry_id}`）本身会跟着 entry_id 一起变——用
+      // anchorId 判断"是不是同一条发言"，会把"确认"误判成"回滚/换了新发言"：
+      // 这个判断要用 render_id（latestUserStableId），确认前后不变；真正回滚
+      // 时 latestUserStableId 才会退回上一行，才释放 spacer。
       const acknowledgedSameTarget =
         newTurnPinActiveRef.current &&
-        latestUserAnchorId != null &&
-        observedLatestUserAnchorRef.current === latestUserAnchorId
+        latestUserStableId != null &&
+        observedLatestUserStableIdRef.current === latestUserStableId
+      observedLatestUserStableIdRef.current = latestUserStableId
       observedLatestUserAnchorRef.current = latestUserAnchorId
       // 用户发言被服务端确认/替换的时机跟"回复是不是还在生成"是两条独立的时间线——
       // 之前只看前者，回复其实还在流式往下写的时候就把顶置释放掉了：spacer 被
       // 一下子清零，use-stick-to-bottom 发现自己"在底部"，对接下来还在涌入的
       // 内容直接跟着往下弹，就是"顶到最上面又弹下去"这个 bug。
       //
-      // 锚点还没被回滚（acknowledgedSameTarget 为真）且回复仍在流式生成时才继续
-      // 保持顶置；只要锚点真的变了（回滚），或者回复已经生成完，就该释放——写成
-      // && 会让锚点没回滚的正常场景（哪怕回复早就生成完了）永远进不了释放分支，
-      // 顶置泄漏到下一轮，正常结束的短回复反而滚不回底部。
-      if (!acknowledgedSameTarget || !sessionIsStreaming) releaseNewTurnPin()
+      // 加了打字机式显示节流之后，"回复是不是还在生成"这件事本身也拆成了两条
+      // 独立时间线：sessionIsStreaming 是服务端真的有没有在生成，isRevealingAny
+      // 是打字机节流有没有追平已到达的内容——服务端可能已经说完了
+      // （sessionIsStreaming 变 false），但节流还在慢慢播最后那点差量。这时候
+      // releaseNewTurnPin 照样会把 spacer 立刻清零，跟上面同一个 bug 又犯了一遍，
+      // 只是触发条件从"服务端还在吐字"变成了"节流还没追平"。两个信号都要等到
+      // 熄灭才能真正算"这轮彻底显示完了"。
+      //
+      // 锚点还没被回滚（acknowledgedSameTarget 为真）且回复仍在生成/追平中时
+      // 才继续保持顶置；只要锚点真的变了（回滚），或者两个信号都熄灭了，就该
+      // 释放——写成 && 会让锚点没回滚的正常场景（哪怕回复早就生成完了）永远
+      // 进不了释放分支，顶置泄漏到下一轮，正常结束的短回复反而滚不回底部。
+      if (!acknowledgedSameTarget || (!sessionIsStreaming && !isRevealingAny)) releaseNewTurnPin()
       return
     }
     if (appliedNewUserMessageKeyRef.current === effectiveNewUserMessageKey) {
       observedLatestUserAnchorRef.current = latestUserAnchorId
+      observedLatestUserStableIdRef.current = latestUserStableId
       return
     }
     if (!latestUserAnchorId || observedLatestUserAnchorRef.current === latestUserAnchorId) return
@@ -1066,6 +1215,7 @@ export function MessageList({
     cancelPendingNewTurnScroll()
     appliedNewUserMessageKeyRef.current = effectiveNewUserMessageKey
     observedLatestUserAnchorRef.current = latestUserAnchorId
+    observedLatestUserStableIdRef.current = latestUserStableId
     newTurnPinActiveRef.current = true
     newTurnScrollFrameRef.current = window.requestAnimationFrame(() => {
       newTurnScrollFrameRef.current = null
@@ -1078,7 +1228,9 @@ export function MessageList({
   }, [
     cancelPendingNewTurnScroll,
     effectiveNewUserMessageKey,
+    isRevealingAny,
     latestUserAnchorId,
+    latestUserStableId,
     releaseNewTurnPin,
     sessionIsStreaming,
   ])
@@ -1094,6 +1246,19 @@ export function MessageList({
       }
     }
   }, [layoutSignature])
+
+  // 打字机式显示节流按帧推进正文/推理，是逐字增量、不改变换行前的行高——上面
+  // 那个 ResizeObserver 只在真正换行/展开时才触发（layoutSignature 同理，故意
+  // 不跟着逐字增量变，避免每个 delta 都重测整段虚拟列表）。这导致 spacer 只有
+  // 在内容真正长出新的一行时才收缩一次，追不上节流本身"每帧一点点"的视觉增长
+  // 节奏，顶置的发言看起来会随着下面内容变高而慢慢往上漂。这里单独接一路，只
+  // 在顶置生效期间跟着节流的每一帧重新收一次 spacer，不去碰 layoutSignature，
+  // 不影响虚拟列表的测量频率。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scheduleNewTurnSpacerUpdate 是 Effect Event。
+  useEffect(() => {
+    if (!newTurnPinActiveRef.current) return
+    scheduleNewTurnSpacerUpdate()
+  }, [contentReveal.displayedText, reasoningReveal.displayedText])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scrollToSessionStart 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
@@ -1298,7 +1463,7 @@ export function MessageList({
       ref={containerRef}
       className={`relative min-h-0 flex-1 ${customization?.classNames?.messageListRoot ?? ""}`}
     >
-      {sessionIsStreaming ? (
+      {sessionIsStreaming || isRevealingAny ? (
         <output className="sr-only">正在生成回复</output>
       ) : null}
       {turnNavItems.length > 1 ? (
@@ -1333,6 +1498,7 @@ export function MessageList({
             renderBlocks={renderBlocks}
             sessionId={sessionId}
             sessionStatus={sessionStatus}
+            isReasoningRevealing={reasoningReveal.isRevealing}
             customization={customization}
             followupTurnId={followupTurnId}
             postChatFollowup={postChatFollowup}
@@ -1367,6 +1533,7 @@ function MessageListContent({
   renderBlocks,
   sessionId,
   sessionStatus,
+  isReasoningRevealing,
   customization,
   followupTurnId,
   postChatFollowup,
@@ -1392,6 +1559,7 @@ function MessageListContent({
   renderBlocks: RenderBlock[]
   sessionId: string
   sessionStatus?: string
+  isReasoningRevealing: boolean
   customization?: ChatViewCustomization
   followupTurnId: string | null
   postChatFollowup: PostChatFollowup | null
@@ -1489,6 +1657,7 @@ function MessageListContent({
                 sessionId={sessionId}
                 messages={block.messages}
                 isStreaming={block.isStreaming}
+                isReasoningRevealing={isReasoningRevealing}
                 isLastTurn={block.anchorId === lastTurnId}
                 askAnswers={askAnswers}
                 onAnswer={onAnswer}
@@ -1501,6 +1670,7 @@ function MessageListContent({
                 sessionId={sessionId}
                 messages={block.messages}
                 isStreaming={block.isStreaming}
+                isReasoningRevealing={isReasoningRevealing}
                 isLastTurn={block.anchorId === lastTurnId}
                 askAnswers={askAnswers}
                 onAnswer={onAnswer}
