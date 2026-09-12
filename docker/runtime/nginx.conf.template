@@ -108,7 +108,11 @@ http {
         location ^~ /api/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /socket.io/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
-        location ^~ /proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        # The sandbox port proxy is served by Go. `^~` is load-bearing here: the
+        # SPA regex location below would otherwise win over this prefix. The Go
+        # route table owns these paths but generates no location for them, so
+        # this line is the whole switch.
+        location ^~ /proxy/ { proxy_pass http://blade_agent_go; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /app-proxy/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /ws/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /static/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }

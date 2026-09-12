@@ -31,6 +31,13 @@ const (
 	sandboxPortProxyDeepPath = "/proxy/{session_id}/{port}/{path...}"
 )
 
+// sandboxPortProxyMethods mirrors _PROXY_METHODS in Python: a preview serves a
+// whole application, so every ordinary method reaches it.
+var sandboxPortProxyMethods = []string{
+	http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch,
+	http.MethodDelete, http.MethodHead, http.MethodOptions,
+}
+
 // platformKeyPrefix marks a credential as belonging to the platform. Such a
 // credential failing verification is a rejection, never a reason to try another
 // identity. Mirrors api_keys.KEY_PREFIX.

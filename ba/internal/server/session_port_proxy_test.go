@@ -72,13 +72,17 @@ func newPortProxyFixture(t *testing.T, upstream http.HandlerFunc) *portProxyFixt
 			created_at TEXT, updated_at TEXT, shared INTEGER)`,
 		`CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, display_name TEXT)`,
 		`CREATE TABLE session_runtime (session_id TEXT PRIMARY KEY, runtime_type TEXT, daemon_id TEXT,
-			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT)`,
+			agent_runtime_id TEXT, provider_thread_id TEXT, blade_home TEXT, bound_at TEXT,
+			runtime_generation INTEGER, runtime_state TEXT)`,
 		`CREATE TABLE sandbox_port_pool (host_id TEXT, host_port INTEGER, user_id TEXT,
 			allocated_at REAL, released_at REAL, PRIMARY KEY(host_id, host_port))`,
 		`INSERT INTO sessions(id,user_id,intent,shared) VALUES('owned','user-1','预览应用',0)`,
 		`INSERT INTO sessions(id,user_id,intent,shared) VALUES('desktop','user-1','桌面会话',0)`,
+		`INSERT INTO sessions(id,user_id,intent,shared) VALUES('closing','user-1','正在关闭的桌面会话',0)`,
 		`INSERT INTO users(id,username,display_name) VALUES('user-1','alice','爱丽丝')`,
 		`INSERT INTO session_runtime(session_id,runtime_type,bound_at) VALUES('desktop','daemon','2026-01-01T00:00:00Z')`,
+		`INSERT INTO session_runtime(session_id,runtime_type,bound_at,runtime_state)
+			VALUES('closing','daemon','2026-01-01T00:00:00Z','closing')`,
 		`INSERT INTO sandbox_port_pool(host_id,host_port,user_id) VALUES('test-host',30001,'user-1')`,
 	} {
 		if _, err := database.Exec(statement); err != nil {
@@ -269,11 +273,14 @@ func TestPortProxyOwnership(t *testing.T) {
 		wantStatus int
 		wantBody   string
 	}{
-		"unknown session":   {"missing", "", "platform-pat", "", http.StatusNotFound, "Session not found"},
-		"desktop session":   {"desktop", "", "platform-pat", "", http.StatusNotFound, "该会话没有沙盒端口"},
-		"port out of range": {"owned", "99999", "platform-pat", "", http.StatusNotFound, "端口不存在"},
-		"another user":      {"owned", "", "other-user", "", http.StatusForbidden, "Access denied"},
-		"port not in block": {"owned", "30999", "platform-pat", "", http.StatusForbidden, "端口不属于当前会话用户的沙盒"},
+		"unknown session": {"missing", "", "platform-pat", "", http.StatusNotFound, "Session not found"},
+		"desktop session": {"desktop", "", "platform-pat", "", http.StatusNotFound, "该会话没有沙盒端口"},
+		// A closing daemon session keeps its daemon identity. Reading it as a
+		// sandbox would proxy a desktop session to an unrelated local container.
+		"closing desktop session": {"closing", "", "platform-pat", "", http.StatusNotFound, "该会话没有沙盒端口"},
+		"port out of range":       {"owned", "99999", "platform-pat", "", http.StatusNotFound, "端口不存在"},
+		"another user":            {"owned", "", "other-user", "", http.StatusForbidden, "Access denied"},
+		"port not in block":       {"owned", "30999", "platform-pat", "", http.StatusForbidden, "端口不属于当前会话用户的沙盒"},
 		"denied page for a browser": {"owned", "", "other-user", "text/html",
 			http.StatusForbidden, "该页面是爱丽丝的测试环境"},
 	} {
@@ -766,5 +773,48 @@ func TestPortProxyLeavesNonUTF8PagesAlone(t *testing.T) {
 	}
 	if got := response.Header().Get("Content-Type"); got != "text/html; charset=gbk" {
 		t.Fatalf("Content-Type = %q, want the upstream's own", got)
+	}
+}
+
+// The cut-over itself: the Go router owns these paths, and nginx dispatches
+// them through the template's hand-written prefix rather than a generated
+// location. Both halves have to hold — owning the path without the nginx line
+// changes nothing in production, and generating a location here would emit one
+// that can never win against the template's `^~` prefix.
+func TestSandboxPortProxyRoutesAreOwnedButNotGenerated(t *testing.T) {
+	for _, target := range []string{
+		"/proxy/session-1/3000",
+		"/proxy/session-1/3000/",
+		"/proxy/session-1/3000/index.html",
+		"/proxy/session-1/3000/assets/app.js",
+	} {
+		request := httptest.NewRequest(http.MethodGet, target, nil)
+		if !ownsRoute(request) {
+			t.Fatalf("%s is not owned by the Go router; the development fallback would still hand it to Python", target)
+		}
+	}
+	// A published application is a different route family and stays on Python.
+	if ownsRoute(httptest.NewRequest(http.MethodGet, "/app-proxy/my-app-k3m9/index.html", nil)) {
+		t.Fatal("/app-proxy/ must stay with Python until the publish chain migrates")
+	}
+
+	for _, candidate := range routes {
+		if candidate.path != sandboxPortProxyPath && candidate.path != sandboxPortProxyDeepPath {
+			continue
+		}
+		if !candidate.templateOwned {
+			t.Fatalf("%s must be excluded from nginx generation", candidate.path)
+		}
+	}
+}
+
+// Every method an application can receive reaches Go. A method that fell
+// through to Python would hit a route that no longer exists.
+func TestSandboxPortProxyOwnsEveryProxiedMethod(t *testing.T) {
+	for _, method := range sandboxPortProxyMethods {
+		request := httptest.NewRequest(method, "/proxy/session-1/3000/api/items", nil)
+		if !ownsRoute(request) {
+			t.Fatalf("%s is not routed to Go", method)
+		}
 	}
 }

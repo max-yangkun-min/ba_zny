@@ -158,7 +158,12 @@ class _CorsOptions(TypedDict):
     expose_headers: list[str]
 
 
-_SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
+# "proxy" is here because the sandbox port proxy moved to Go: without it a
+# request that reaches uvicorn directly would be answered with the app shell
+# instead of a 404, which reads as "the preview works" while nothing is
+# proxied. The list stays narrower than the Go router's because nginx has an
+# explicit prefix location for every other dynamic path.
+_SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static", "proxy"}
 _FRONTEND_HTML_CACHE_CONTROL = "no-store"
 _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 # 非 hash 命名的前端静态文件（fonts/、images/、tailwindcss.js 等）：短缓存 + ETag 复验

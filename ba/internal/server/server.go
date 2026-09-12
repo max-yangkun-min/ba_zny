@@ -19,11 +19,14 @@ import (
 	"syscall"
 	"time"
 
+	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
+
 	"github.com/blade-hq/blade-agent/ba/internal/admission"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/config"
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
@@ -132,6 +135,11 @@ type route struct {
 	// A few Python endpoints deliberately register both slash spellings. Those
 	// routes must not be canonicalized by the generic trailing-slash redirect.
 	acceptTrailingSlash bool
+	// templateOwned marks a route whose nginx location is written by hand in
+	// docker/runtime/nginx.conf.template rather than generated here. Generating
+	// one as well would emit a second, unreachable location: the template's
+	// `^~` prefix wins over any regex this generator can produce.
+	templateOwned bool
 	// A catch-all action route (for example files/{path...}/rename) overlaps
 	// the generic files route in nginx. Its location must dispatch the generic
 	// route's read/write methods as well, while Go still chooses the precise
@@ -216,6 +224,18 @@ var routes = []route{
 	// Effective user configuration is proxied from blade-oauth rather than read
 	// from this deployment's database; see user_config.go.
 	{name: "user_config", path: userConfigPath, methods: []string{http.MethodGet}},
+	// The sandbox development port proxy. Its nginx location is the template's
+	// hand-written `^~ /proxy/` prefix, so nothing is generated for these two;
+	// the entries exist so the Go router owns the paths and the development
+	// fallback stops handing them to Python.
+	{
+		name: "sandbox_port_proxy", path: sandboxPortProxyPath,
+		methods: sandboxPortProxyMethods, templateOwned: true,
+	},
+	{
+		name: "sandbox_port_proxy_path", path: sandboxPortProxyDeepPath,
+		methods: sandboxPortProxyMethods, templateOwned: true,
+	},
 	// The anonymous statistics endpoint is registered here for one reason: it
 	// makes nginx dispatch the path to Go instead of Python. The request itself
 	// is answered by visits.Gateway in front of owner routing, admission and the
@@ -243,9 +263,10 @@ var routes = []route{
 	// client sees HTML where it expects JSON. The list therefore stands on its
 	// own; nothing outside this file mirrors it.
 	{
-		name:    "spa_fallback",
-		path:    SPAFallbackPath,
-		methods: []string{http.MethodGet, http.MethodHead},
+		name:          "spa_fallback",
+		path:          SPAFallbackPath,
+		methods:       []string{http.MethodGet, http.MethodHead},
+		templateOwned: true,
 		excludedPrefixes: []string{
 			"/api", "/frontend_config", "/static", "/socket.io",
 			"/proxy", "/app-proxy", "/ws", "/docs", "/assets",
@@ -762,6 +783,11 @@ func Run(args []string) error {
 	// the caller's behalf against blade-oauth then have no credential either,
 	// and answer 502 instead of calling an unknown host.
 	var oauthEndpoint string
+	// oauthConfig stays zero when the switch is reverted. The only thing read
+	// from it below is the platform cookie family, and the SDK accessors then
+	// return their documented defaults — which strips more than a deployment's
+	// custom names would, never less.
+	var oauthConfig bladeauth.Config
 	if useLocalAuthChain {
 		chain, oauth, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver)
 		if chainErr != nil {
@@ -770,6 +796,7 @@ func Run(args []string) error {
 		defer closeChain()
 		authClient.UseIdentityResolver(chain)
 		oauthEndpoint = oauth.OAuth.InternalEndpoint
+		oauthConfig = oauth
 	}
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
 	// User settings share the gateway's database handle; the store only reads
@@ -779,6 +806,9 @@ func Run(args []string) error {
 	envHandlers := NewUserEnvHandlers(userSettingsStore, authClient)
 	userConfigHandler := NewUserConfigHandler(authClient, oauthEndpoint)
 	sessionReader := sessions.NewReader(database, driver)
+	portProxy := NewSandboxPortProxy(
+		authClient, database, sessionReader,
+		sandboxports.NewStore(database, driver == sessions.PostgreSQL), oauthConfig)
 	versionResolver, err := newSessionVersionPathResolver(sessionReader, configuration.Workspace)
 	if err != nil {
 		return fmt.Errorf("configure history version resolver: %w", err)
@@ -1046,6 +1076,8 @@ func Run(args []string) error {
 			}
 		case userConfigPath:
 			activeRoutes[i].handler = userConfigHandler.Handler()
+		case sandboxPortProxyPath, sandboxPortProxyDeepPath:
+			activeRoutes[i].handler = portProxy.Handler()
 		}
 	}
 	sessionOwnerProxy, err := newSessionOwnerProxy(database, driver)
@@ -1192,7 +1224,7 @@ func generateNginxLocations() error {
 		// well, so it would answer every static asset with the app shell. The
 		// template owns the fallback itself, as a named location that only the
 		// try_files chain reaches; see docker/runtime/nginx.conf.template.
-		if route.path == SPAFallbackPath {
+		if route.templateOwned {
 			continue
 		}
 		location, err := nginxLocationForRoute(route)
@@ -1219,10 +1251,10 @@ func generateNginxLocations() error {
 func generateNginxMaps() error {
 	methodVariables := make(map[string][]string)
 	for _, candidate := range mergedNginxRoutes() {
-		// Keep the maps aligned with the generated locations: the SPA route is
-		// served by the template's own location, so a method map for it would be
+		// Keep the maps aligned with the generated locations: a template-owned
+		// route has no generated location, so a method map for it would be
 		// emitted and never referenced.
-		if candidate.path == SPAFallbackPath {
+		if candidate.templateOwned {
 			continue
 		}
 		methodVariable := nginxMethodVariable(candidate)
