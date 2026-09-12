@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"gopkg.in/yaml.v3"
 )
@@ -468,19 +469,19 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	items, err := h.reader.List(ctx, options)
 	if err != nil {
-		writeReaderError(w, err)
+		writeReaderError(w, r, "", err)
 		return
 	}
 	total, err := h.reader.Count(ctx, options)
 	if err != nil {
-		writeReaderError(w, err)
+		writeReaderError(w, r, "", err)
 		return
 	}
 	payload := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		itemPayload, payloadErr := h.sessionPayload(ctx, item, userID, false)
 		if payloadErr != nil {
-			writeReaderError(w, payloadErr)
+			writeReaderError(w, r, item.ID, payloadErr)
 			return
 		}
 		payload = append(payload, itemPayload)
@@ -503,7 +504,7 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	ctx := r.Context()
 	session, err := h.reader.Get(ctx, id)
 	if err != nil {
-		writeReaderError(w, err)
+		writeReaderError(w, r, id, err)
 		return
 	}
 	if session == nil {
@@ -512,7 +513,7 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	}
 	readable, err := h.reader.Readable(ctx, id, userID)
 	if err != nil {
-		writeReaderError(w, err)
+		writeReaderError(w, r, id, err)
 		return
 	}
 	if !readable {
@@ -521,11 +522,11 @@ func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id 
 	}
 	payload, payloadErr := h.sessionPayload(ctx, *session, userID, true)
 	if payloadErr != nil {
-		writeReaderError(w, payloadErr)
+		writeReaderError(w, r, id, payloadErr)
 		return
 	}
 	if err := h.addDetailMetadata(ctx, payload, *session, userID); err != nil {
-		writeReaderError(w, err)
+		writeReaderError(w, r, id, err)
 		return
 	}
 	writeSessionJSON(w, http.StatusOK, payload)
@@ -1318,11 +1319,15 @@ func valueOr(values map[string]any, key string, fallback any) any {
 	return fallback
 }
 
-func writeReaderError(w http.ResponseWriter, err error) {
+// writeReaderError answers a session reader failure. Every cause other than a
+// version conflict collapses into an opaque 500, so the original error is
+// reported to diag first — otherwise it leaves no trace anywhere.
+func writeReaderError(w http.ResponseWriter, r *http.Request, sessionID string, err error) {
 	if errors.Is(err, sessions.ErrWorkspaceVersionTooNew) {
 		writeProblem(w, http.StatusConflict, err.Error())
 		return
 	}
+	diag.Report("session_reader", err, diag.FromRequest(r, sessionID))
 	writeProblem(w, http.StatusInternalServerError, "Internal Server Error")
 }
 

@@ -16,6 +16,7 @@ import (
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
@@ -183,6 +184,10 @@ func (p *SandboxPortProxy) authorize(ctx context.Context, sessionID string, port
 		return &proxyError{http.StatusNotFound, "Session not found"}
 	}
 	if err != nil {
+		// Same opaque body as the auth middleware, so the error only survives here.
+		diag.Report("port_proxy_owner_lookup", err, diag.Fields{
+			Route: "/proxy/", SessionID: sessionID, UserID: userID,
+		})
 		return &proxyError{http.StatusInternalServerError, "Internal Server Error"}
 	}
 	if !owner.Valid || owner.String != userID {
@@ -190,6 +195,9 @@ func (p *SandboxPortProxy) authorize(ctx context.Context, sessionID string, port
 	}
 	owns, err := p.ports.OwnsPort(ctx, owner.String, port)
 	if err != nil {
+		diag.Report("port_proxy_port_ownership", err, diag.Fields{
+			Route: "/proxy/", SessionID: sessionID, UserID: userID,
+		})
 		return &proxyError{http.StatusInternalServerError, "Internal Server Error"}
 	}
 	if !owns {

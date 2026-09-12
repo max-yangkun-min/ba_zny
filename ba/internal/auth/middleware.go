@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/blade-hq/blade-agent/ba/internal/diag"
 )
 
 type contextKey string
@@ -116,6 +118,11 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 			return
 		}
 		if err != nil {
+			// The response body is deliberately opaque, so this is the only
+			// place the real failure is still available.
+			diag.Report("session_owner_lookup", err, diag.Fields{
+				Route: r.URL.Path, SessionID: sessionID, UserID: userID,
+			})
 			writeAuthError(w, http.StatusInternalServerError, "Internal Server Error")
 			return
 		}
@@ -129,6 +136,9 @@ func requireSessionWithQueryToken(client *Client, database *sql.DB, next http.Ha
 				var member int
 				err = database.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM agent_board_project_member m JOIN agent_board_session s ON s.project_id = m.project_id WHERE s.session_id = $1 AND m.user_id = $2`, sessionID, userID).Scan(&member)
 				if err != nil {
+					diag.Report("session_project_member_lookup", err, diag.Fields{
+						Route: r.URL.Path, SessionID: sessionID, UserID: userID,
+					})
 					writeAuthError(w, http.StatusInternalServerError, "Internal Server Error")
 					return
 				}

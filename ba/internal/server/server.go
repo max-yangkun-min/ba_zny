@@ -25,6 +25,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/config"
 	"github.com/blade-hq/blade-agent/ba/internal/db"
+	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -737,6 +738,9 @@ func Run(args []string) error {
 		return fmt.Errorf("open database %s: %w", db.RedactURL(configuration.DatabaseURL), err)
 	}
 	defer database.Close()
+	// Every Go-served route takes a connection from this pool, so its counters
+	// are the cheapest evidence available when the gateway fails as a whole.
+	go diag.WatchDBPool(ctx, database, "sessions")
 	pythonPort := os.Getenv("BLADE_AGENT_INTERNAL_PORT")
 	if pythonPort == "" {
 		pythonPort = "18020"
