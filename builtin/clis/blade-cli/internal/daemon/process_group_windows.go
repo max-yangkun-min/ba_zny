@@ -35,6 +35,14 @@ type processGroupHandle struct {
 func configureCommandProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: createNewProcessGroup | createSuspended,
+		// daemon 自己没有控制台（DETACHED_PROCESS 启动），子进程若不安上
+		// 这个标志，系统会给它新分配一个控制台窗口，用户桌面上就闪一下。
+		//
+		// 所有被跟踪的进程都从这里过（execute_command 的 shell 命令、native
+		// provider 会话、执行 argv 的路径），所以标志统一加在这一处。不要在
+		// 调用点用 hideConsole 设：这个函数是整个重写 SysProcAttr 的，会把
+		// 调用点设好的值（包括 HideWindow）抹掉。
+		HideWindow: true,
 	}
 }
 
@@ -105,7 +113,7 @@ func signalCommandProcessGroup(
 	if force {
 		args = append(args, "/F")
 	}
-	return exec.Command("taskkill", args...).Run()
+	return hideConsole(exec.Command("taskkill", args...)).Run()
 }
 
 func closeCommandProcessGroup(group processGroupHandle) {

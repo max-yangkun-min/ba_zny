@@ -25,7 +25,7 @@ type windowsCaptureRow struct {
 }
 
 func listCaptureWindows() ([]captureWindow, error) {
-	output, err := exec.Command("powershell.exe", "-NoProfile", "-EncodedCommand", encodePowerShell(windowsListScript)).Output()
+	output, err := hideConsole(exec.Command("powershell.exe", "-NoProfile", "-EncodedCommand", encodePowerShell(windowsListScript))).Output()
 	if err != nil {
 		return nil, fmt.Errorf("列出 Windows 窗口失败: %w", err)
 	}
@@ -65,7 +65,7 @@ func captureWindowPNG(ctx context.Context, windowID int) ([]byte, error) {
 		path,
 		windowsCaptureScript,
 	)
-	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-EncodedCommand", encodePowerShell(script))
+	cmd := hideConsole(exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-EncodedCommand", encodePowerShell(script)))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("捕获 Windows 窗口失败: %s", strings.TrimSpace(string(output)))
 	}

@@ -664,7 +664,7 @@ func (s *Server) roamStatus() map[string]any {
 		return map[string]any{"installed": false, "running": false, "platform": runtime.GOOS, "arch": runtime.GOARCH}
 	}
 	version := ""
-	if out, vErr := exec.Command(path, "--version").Output(); vErr == nil {
+	if out, vErr := hideConsole(exec.Command(path, "--version")).Output(); vErr == nil {
 		version = strings.TrimSpace(string(out))
 	}
 	running := false
@@ -706,7 +706,7 @@ func (s *Server) startRoam(params roamStartParams) response {
 	if port < 1024 || port > 65535 {
 		return response{OK: false, Error: "Roam 端口无效", Code: "invalid_port"}
 	}
-	cmd := exec.Command(path, "-addr", fmt.Sprintf("127.0.0.1:%d", port))
+	cmd := hideConsole(exec.Command(path, "-addr", fmt.Sprintf("127.0.0.1:%d", port)))
 	cmd.Dir = s.workspace
 	if err := cmd.Start(); err != nil {
 		return errorResponse(err)

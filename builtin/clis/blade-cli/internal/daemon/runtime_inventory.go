@@ -56,7 +56,7 @@ func discoverAgentRuntimes(home string) []AgentRuntime {
 		}
 		runtime := AgentRuntime{ID: spec.id, Provider: spec.provider, Protocol: spec.protocol, DisplayName: spec.display, Status: "ready", Capabilities: spec.capabilities}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		output, probeErr := exec.CommandContext(ctx, path, "--version").Output()
+		output, probeErr := hideConsole(exec.CommandContext(ctx, path, "--version")).Output()
 		cancel()
 		if probeErr != nil {
 			runtime.Status = "degraded"
@@ -84,7 +84,7 @@ func refreshShellPath(home string) error {
 	const marker = "__BLADE_DAEMON_PATH__="
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, shell, "-ilc", `if [ -r "$HOME/.profile" ]; then . "$HOME/.profile"; fi; printf '%s\n' "__BLADE_DAEMON_PATH__=$PATH"`)
+	cmd := hideConsole(exec.CommandContext(ctx, shell, "-ilc", `if [ -r "$HOME/.profile" ]; then . "$HOME/.profile"; fi; printf '%s\n' "__BLADE_DAEMON_PATH__=$PATH"`))
 	cmd.Env = shellEnv(home)
 	output, err := cmd.Output()
 	if err != nil {
@@ -117,7 +117,7 @@ func refreshWindowsShellPath(home string) error {
 	const marker = "__BLADE_DAEMON_PATH__="
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `if (Test-Path -LiteralPath $PROFILE) { . $PROFILE }; Write-Output "__BLADE_DAEMON_PATH__=$env:PATH"`)
+	cmd := hideConsole(exec.CommandContext(ctx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `if (Test-Path -LiteralPath $PROFILE) { . $PROFILE }; Write-Output "__BLADE_DAEMON_PATH__=$env:PATH"`))
 	cmd.Env = shellEnv(home)
 	output, err := cmd.Output()
 	if err != nil {

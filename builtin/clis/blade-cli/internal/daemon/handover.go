@@ -157,7 +157,7 @@ func reclaimRecord(cfg ClientConfig) {
 
 // probeStagedBinary 跑一次新二进制的 version，确认它至少能执行。
 func probeStagedBinary(staged string) (string, error) {
-	cmd := exec.Command(staged, "version")
+	cmd := hideConsole(exec.Command(staged, "version"))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("%v: %s", err, trimOutput(out))
