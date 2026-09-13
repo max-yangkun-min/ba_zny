@@ -84,6 +84,8 @@ from .routes import (
     authoring_validation,
     api_keys,
     blade_os_deploy,
+    chat_room_agent_api,
+    chat_rooms,
     config,
     chat_groups,
     daemon,
@@ -1128,6 +1130,8 @@ def create_app(
     app.include_router(app_dev_templates.router)
     app.include_router(agent_board_favorites.router)
     app.include_router(agent_board.router)
+    app.include_router(chat_rooms.router)
+    app.include_router(chat_room_agent_api.router)
     app.include_router(agent_board_file_ops.router)
     app.include_router(agent_board_git.router)
     app.include_router(registry.router)

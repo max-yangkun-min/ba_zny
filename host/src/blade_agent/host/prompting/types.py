@@ -97,6 +97,9 @@ class ContextServices:
     application_runtime: ContextFetcher | None = None
     knowledge_base_notes: ContextFetcher | None = None
     mcp_app_context: ContextFetcher | None = None
+    # 协同空间房间现场（房间标识、成员名单、说话方式）。内置智能体被房间叫醒时由
+    # 调用方注入；不在协同空间里的会话保持 None，这一条整体 Absent。
+    chat_room: ContextFetcher | None = None
 
 
 @dataclass(frozen=True, slots=True)

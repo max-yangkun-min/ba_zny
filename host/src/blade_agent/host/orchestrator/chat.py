@@ -441,6 +441,7 @@ class ChatOrchestrator:
         memory_commit_ref: list[Callable[[], None]] | None = None,
         app_runtime_note: str | None = None,
         kb_note: str | None = None,
+        room_note: str | None = None,
         runtime_notes_active: bool = False,
     ) -> ContextServices:
         """Expose the host's domain reads to Context loaders, once per run.
@@ -583,6 +584,15 @@ class ChatOrchestrator:
             services = replace(
                 services, knowledge_base_notes=load_kb_notes
             )
+
+        # 房间现场不随 runtime_notes_active 走：它只在协同空间叫醒智能体时才有值，
+        # 不是一个「本轮注不注运行时说明」的开关问题。
+        if room_note is not None:
+
+            async def load_chat_room(_ctx: ContextLoadContext) -> str | None:
+                return room_note
+
+            services = replace(services, chat_room=load_chat_room)
         return services
 
     def _resolve_env_keys(self, session_id: str) -> list[str]:
@@ -1260,6 +1270,7 @@ class ChatOrchestrator:
                 memory_commit_ref=memory_commit_ref,
                 app_runtime_note=request.app_runtime_note,
                 kb_note=request.kb_note,
+                room_note=request.room_note,
                 runtime_notes_active=runtime_notes_active,
             ),
             shared=prompt.assemble_context.shared,

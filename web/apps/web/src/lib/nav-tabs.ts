@@ -41,9 +41,11 @@ export interface NavTabDef {
   matchPaths: string[]
   /** 管理员配置里展示的一句话介绍，说明这个页签是干什么的。 */
   description: string
-  /** 默认打开方式：panel=右侧切换（同页路由），window=新开浏览器标签。
-   * 全屏形态、会离开聊天布局的页面默认 window。管理员可改。 */
+  /** 全屏形态、会离开聊天布局的页面默认 window。管理员可改。 */
   defaultOpenMode?: NavTabOpenMode
+  /** 默认是否展示。未配置过的页签（升级后新增、还没被管理员碰过）用它做默认。
+   * 缺省为 true——新页签默认出现在导航里，由管理员决定要不要收起来。 */
+  defaultVisible?: boolean
   /** 页签依赖的平台能力。所在部署没接入时页签不渲染（管理员配置里会标注）。 */
   requires?: "hub"
 }
@@ -83,6 +85,16 @@ export const NAV_TABS: NavTabDef[] = [
     matchPaths: ["/projects", "/projects/new", "/studio/app-dev"],
     description: "让智能体帮你把想法做成软件的工作台（全屏页面）",
     defaultOpenMode: "window",
+  },
+  {
+    id: "group-chat",
+    defaultName: "协同",
+    defaultIcon: Users,
+    href: "/group-chat",
+    matchPaths: ["/group-chat"],
+    description: "多人与多个智能体在同一个空间里协作的群聊",
+    // 还在验证阶段，默认不出现在导航里；管理员在导航配置里打开后才展示。
+    defaultVisible: false,
   },
   {
     id: "scheduled",
@@ -231,6 +243,7 @@ export function resolveNavTabs(
   }
   for (const def of NAV_TABS) {
     if (seen.has(def.id) || !capabilityMet(def, capabilities)) continue
+    if (def.defaultVisible === false) continue
     result.push(resolveOne(def, undefined))
   }
   return result

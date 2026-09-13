@@ -291,3 +291,8 @@ export const solutionShellRoute = createRouteLoader(["/sol/:solutionId/sess/:ses
 
 export const chatGroupPageRoute = createRouteLoader(["/chat/groups/:groupId"], () => import("@/pages/ChatGroupPage"), "ChatGroupPage",
 )
+
+export const groupChatPageRoute = createRouteLoader(
+  ["/group-chat/:roomId", "/group-chat"],
+  () => import("@/pages/GroupChatPage"), "GroupChatPage",
+)

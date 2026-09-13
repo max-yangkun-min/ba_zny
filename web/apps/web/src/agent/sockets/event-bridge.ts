@@ -573,6 +573,7 @@ export class AgentSocket {
   private readonly recentChatEndAt = new Map<string, number>()
   private readonly pendingChatRequestIds = new Map<string, string>()
   private readonly boardProjectRefCounts = new Map<number, number>()
+  private readonly chatRoomRefCounts = new Map<string, number>()
   private frontendTelemetryCounter = 0
   private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
   private patchFlushCancel: (() => void) | null = null
@@ -1330,6 +1331,13 @@ export class AgentSocket {
       if (batchItems.length > 0) {
         this.socket.emit("session:subscribe_batch", { sessions: batchItems })
       }
+      // 协同空间同理：重连后新 sid 不在任何 ``chat-room:<id>`` 里。
+      // 不能靠 refCount 从 0 变 1 触发——房间页一直挂着，计数始终非零，
+      // 不补订阅的话断线重连后就再也收不到房间事件（除非导航或刷新）。
+      // 服务和 session 一样用 emit 重订阅，让服务端把新 sid 放进 room。
+      for (const roomId of this.chatRoomRefCounts.keys()) {
+        this.socket.emit("room:subscribe", { room_id: roomId })
+      }
     })
 
     this.socket.on("connect_error", (err: Error) => {
@@ -1822,6 +1830,62 @@ export class AgentSocket {
       this.socket.emit("agent-board:project:unsubscribe", { project_id: id })
     } else {
       this.boardProjectRefCounts.set(id, prev - 1)
+    }
+  }
+
+  /**
+   * 订阅一个群聊房间的实时广播。
+   *
+   * 和看板项目一样做引用计数：同一个房间可能被列表和房间视图同时订阅，先退出的
+   * 那个不该把另一个的广播一起掐掉。
+   */
+  subscribeChatRoom(roomId: string) {
+    this._ensureConnected()
+    const prev = this.chatRoomRefCounts.get(roomId) ?? 0
+    this.chatRoomRefCounts.set(roomId, prev + 1)
+    if (prev === 0) {
+      this.socket.emit("room:subscribe", { room_id: roomId })
+    }
+  }
+
+  unsubscribeChatRoom(roomId: string) {
+    const prev = this.chatRoomRefCounts.get(roomId) ?? 0
+    if (prev <= 1) {
+      this.chatRoomRefCounts.delete(roomId)
+      this.socket.emit("room:unsubscribe", { room_id: roomId })
+    } else {
+      this.chatRoomRefCounts.set(roomId, prev - 1)
+    }
+  }
+
+  onChatRoomMessage(handler: (data: { room_id?: string }) => void) {
+    this.socket.on("room:message", handler)
+    return () => {
+      this.socket.off("room:message", handler)
+    }
+  }
+
+  onChatRoomStage(
+    handler: (data: { room_id?: string; stage?: unknown }) => void,
+  ) {
+    this.socket.on("room:stage", handler)
+    return () => {
+      this.socket.off("room:stage", handler)
+    }
+  }
+
+  onChatRoomMembersChanged(handler: (data: { room_id?: string }) => void) {
+    this.socket.on("room:members_changed", handler)
+    return () => {
+      this.socket.off("room:members_changed", handler)
+    }
+  }
+
+  /** 自己被移出协同空间。服务端同时会把我们的 sid 踢出实时房间。 */
+  onChatRoomEvicted(handler: (data: { room_id?: string }) => void) {
+    this.socket.on("room:evicted", handler)
+    return () => {
+      this.socket.off("room:evicted", handler)
     }
   }
 

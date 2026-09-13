@@ -187,7 +187,7 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
         for column in ("ba_version", "sandbox_version"):
             if column not in session_columns:
                 conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN {column} TEXT")
-        # Keep the console query indexes present on existing SQLite deployments.
+
         # ``create_all`` does not reliably add indexes when only the table already
         # exists, while CREATE INDEX IF NOT EXISTS is cheap and idempotent.
         if {"user_id", "updated_at"}.issubset(session_columns):
@@ -211,6 +211,100 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
         for column in ("analysis_start", "analysis_end"):
             if column not in ops_batch_columns:
                 conn.exec_driver_sql(f"ALTER TABLE ops_batch ADD COLUMN {column} TEXT")
+    # 群消息的附件引用列是在 chat_room_message 建出来之后才加的。同理：SQLite 的
+    # create_all 不会给已存在的表补列，老库上发一条消息就直接
+    # "table chat_room_message has no column named attachments_json"，整个群聊
+    # 发不出话。
+    with engine.begin() as conn:
+        room_message_columns = {
+            str(row[1])
+            for row in conn.exec_driver_sql(
+                "PRAGMA table_info(chat_room_message)"
+            ).fetchall()
+        }
+        if room_message_columns and "attachments_json" not in room_message_columns:
+            conn.exec_driver_sql(
+                "ALTER TABLE chat_room_message "
+                "ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'"
+            )
+    # chat_room_member.icon 同样是后加的列。老库上加智能体会报
+    # "table chat_room_member has no column named icon"。
+    with engine.begin() as conn:
+        member_columns = {
+            str(row[1])
+            for row in conn.exec_driver_sql(
+                "PRAGMA table_info(chat_room_member)"
+            ).fetchall()
+        }
+        for column in ("icon", "source_name"):
+            if member_columns and column not in member_columns:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE chat_room_member ADD COLUMN {column} "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
+    # chat_room 的共享大屏三列也是后加的，老库上任何一次上屏都会报 no such column。
+    with engine.begin() as conn:
+        room_columns = {
+            str(row[1])
+            for row in conn.exec_driver_sql("PRAGMA table_info(chat_room)").fetchall()
+        }
+        for column in ("stage_file", "stage_holder_member_id", "stage_since"):
+            if room_columns and column not in room_columns:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE chat_room ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                )
+        if room_columns and "agent_turn_limit" not in room_columns:
+            conn.exec_driver_sql(
+                "ALTER TABLE chat_room ADD COLUMN agent_turn_limit "
+                "INTEGER NOT NULL DEFAULT 20"
+            )
+    # 活跃成员的两条唯一不变量也要给老库补上。 ``create_all`` 在表已存在时不会
+    # 新建索引，而这两条是多 worker 下真正的兵底——缺了它们，两个 worker 同时邀请
+    # 同一个人的竞态又敢回来了。老库里已经有重复时先清掉，不然建索引会直接失败。
+    with engine.begin() as conn:
+        member_indexes = {
+            str(row[1])
+            for row in conn.exec_driver_sql(
+                "PRAGMA index_list(chat_room_member)"
+            ).fetchall()
+        }
+        if member_indexes:
+            conn.exec_driver_sql(
+                "DELETE FROM chat_room_member WHERE kind = 'user' "
+                "AND removed_at IS NULL AND id NOT IN ("
+                "  SELECT keep.id FROM ("
+                "    SELECT id, ROW_NUMBER() OVER ("
+                "      PARTITION BY room_id, user_id ORDER BY joined_at, id"
+                "    ) AS rn FROM chat_room_member"
+                "    WHERE kind = 'user' AND removed_at IS NULL"
+                "  ) AS keep WHERE keep.rn = 1"
+                ")"
+            )
+            conn.exec_driver_sql(
+                "DELETE FROM chat_room_member WHERE removed_at IS NULL "
+                "AND id NOT IN ("
+                "  SELECT keep.id FROM ("
+                "    SELECT id, ROW_NUMBER() OVER ("
+                "      PARTITION BY room_id, display_name ORDER BY joined_at, id"
+                "    ) AS rn FROM chat_room_member"
+                "    WHERE removed_at IS NULL"
+                "  ) AS keep WHERE keep.rn = 1"
+                ")"
+            )
+            if "uq_chat_room_member_active_user" not in member_indexes:
+                conn.exec_driver_sql(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS "
+                    "uq_chat_room_member_active_user "
+                    "ON chat_room_member (room_id, user_id) "
+                    "WHERE removed_at IS NULL AND kind = 'user'"
+                )
+            if "uq_chat_room_member_active_name" not in member_indexes:
+                conn.exec_driver_sql(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS "
+                    "uq_chat_room_member_active_name "
+                    "ON chat_room_member (room_id, display_name) "
+                    "WHERE removed_at IS NULL"
+                )
     _cleanup_sqlite_fk_orphans(engine)
     _SQLITE_SCHEMA_READY.add(url)
 

@@ -49,6 +49,7 @@ class ChatService:
         start_reason: str = "user",
         app_runtime_note: str | None = None,
         kb_note: str | None = None,
+        room_note: str | None = None,
     ) -> ChatResult:
         return await self._engine._chat(
             session_id,
@@ -71,6 +72,7 @@ class ChatService:
             start_reason=start_reason,
             app_runtime_note=app_runtime_note,
             kb_note=kb_note,
+            room_note=room_note,
         )
 
     def emit_partner_skill_installed(

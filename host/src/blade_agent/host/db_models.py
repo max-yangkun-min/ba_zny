@@ -997,3 +997,160 @@ class OpsSettings(Base):
     id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
     auto_enabled = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
     run_at_utc = sa.Column(sa.Text, nullable=False, server_default="19:00")
+
+
+# ---------------------------------------------------------------------------
+# chat_rooms/store.py :: 群聊房间（docs/specs/260901-chat-rooms/）
+# ---------------------------------------------------------------------------
+
+
+class ChatRoom(Base):
+    __tablename__ = "chat_room"
+    __table_args__ = (
+        sa.Index("idx_chat_room_created_by", "created_by", "created_at"),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    name = sa.Column(sa.Text, nullable=False)
+    created_by = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+    archived_at = sa.Column(sa.Text, nullable=True)
+    # 共享大屏：当前上屏的协同文件、谁放上去的、什么时候。
+    # 1:1 于房间，所以直接落在这张表上，不另开一张只有一行的表。
+    # 三个字段同生同灭：空文件名 = 没人在演示。
+    stage_file = sa.Column(sa.Text, nullable=False, server_default="")
+    stage_holder_member_id = sa.Column(sa.Text, nullable=False, server_default="")
+    stage_since = sa.Column(sa.Text, nullable=False, server_default="")
+    # 自上一条人类消息之后，允许智能体连续发多少条。到顶就停止自动唤醒，直到
+    # 有人说话。防的是几个智能体互相接话无限跑下去。
+    #
+    # 做成房间级配置而不是全局常量：一次纯人的讨论里 5 条就该警觉，而一场全靠
+    # 智能体轮转的推演（裁判发情报 → 双方提计划 → 裁判裁决）一轮就四五条，
+    # 同一个数字没法同时服务这两种用法。
+    agent_turn_limit = sa.Column(sa.Integer, nullable=False, server_default="20")
+
+
+class ChatRoomMember(Base):
+    """房间成员：人或智能体。
+
+    ``display_name`` / ``avatar_url`` 是**加入时的快照**，不是来源配置的引用。
+    智能体的来源（AgentBizRole）改名后，历史消息的署名不应该跟着变。
+
+    移除是软删（``removed_at``）：权限立即失效，但历史消息与提及记录仍能解析出
+    这个成员是谁。
+    """
+
+    __tablename__ = "chat_room_member"
+    __table_args__ = (
+        sa.Index("idx_chat_room_member_room", "room_id"),
+        sa.Index("idx_chat_room_member_user", "user_id"),
+        # 两条不变量必须由数据库兑现，不能只靠插入前查一次。
+        #
+        # ``self._lock`` 是**进程内**的（multiprocessing 部署下每个 worker 各持一把），
+        # 所以两个 worker 同时邀请同一个人时都能通过预查，然后都提交——结果同一个人
+        # 在成员表里有两行活跃记录。移除只软删一行，另一行还留着，被“移除”的人仍然
+        # 有权限；名册里也会出现两个同名成员。
+        #
+        # 成员是**软删**（``removed_at`` 可空），所以只能建部分唯一索引：只约束活跃
+        # 行。同一形状的先例见 \`idx_user_api_keys_hash_active\`。
+        sa.Index(
+            "uq_chat_room_member_active_user",
+            "room_id",
+            "user_id",
+            unique=True,
+            sqlite_where=sa.text("removed_at IS NULL AND kind = 'user'"),
+            postgresql_where=sa.text("removed_at IS NULL AND kind = 'user'"),
+        ),
+        sa.Index(
+            "uq_chat_room_member_active_name",
+            "room_id",
+            "display_name",
+            unique=True,
+            sqlite_where=sa.text("removed_at IS NULL"),
+            postgresql_where=sa.text("removed_at IS NULL"),
+        ),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    room_id = sa.Column(
+        sa.Text, sa.ForeignKey("chat_room.id", ondelete="CASCADE"), nullable=False
+    )
+    kind = sa.Column(sa.Text, nullable=False)  # "user" | "agent"
+    # kind="user" 时是这个人的 user id；kind="agent" 时是这个智能体的归属者，
+    # 用于解析它的运行资源（会话建在归属者名下）。
+    user_id = sa.Column(sa.Text, nullable=False)
+    # kind="agent"：来源智能体标识（AgentBizRole id）。kind="user" 时为空。
+    agent_ref = sa.Column(sa.Text, nullable=False, server_default="")
+    # kind="agent"：为这个成员在本房间开的会话。
+    session_id = sa.Column(sa.Text, nullable=True)
+    display_name = sa.Column(sa.Text, nullable=False)
+    # 头像图片地址。**只放 URL。** 智能体配的是图标名（sparkles / briefcase 之类），
+    # 那是另一回事，放下面的 icon 列——混在一起前端会把图标名当图片地址去加载，
+    # 显示成一个碎图。
+    avatar_url = sa.Column(sa.Text, nullable=False, server_default="")
+    # 图标名，来自智能体配置里那组预设（见前端的 AGENT_ICON_OPTIONS）。人类成员为空。
+    icon = sa.Column(sa.Text, nullable=False, server_default="")
+    # 来源名：智能体自己配置里的名字，加入时的快照。人类成员为空——他们的原始名
+    # 实时从用户表取，改了账号名成员栏里就该跟着变。
+    #
+    # 和 display_name 分开是因为它们回答的是两个问题：display_name 是"这个协同
+    # 空间里大家怎么称呼它"（可改，对话里用），source_name 是"它本来是谁"
+    # （成员栏里显示，好认出改了名之后到底是哪一个）。
+    source_name = sa.Column(sa.Text, nullable=False, server_default="")
+    # "duty" 全部推送 | "mention_only" 仅被提及 | "muted" 不推送。人类成员忽略此列。
+    delivery_mode = sa.Column(sa.Text, nullable=False, server_default="duty")
+    # 该成员自己的唤醒判定提示词；空表示用默认。平台不解释它的内容。
+    wake_prompt = sa.Column(sa.Text, nullable=False, server_default="")
+    added_by = sa.Column(sa.Text, nullable=False)
+    joined_at = sa.Column(sa.Text, nullable=False)
+    removed_at = sa.Column(sa.Text, nullable=True)
+
+
+class ChatRoomMessage(Base):
+    """群消息流——房间的唯一事实源，人和智能体读的是同一份。
+
+    ``seq`` 在房间内单调递增，是平台对消费方的**唯一保证**：重复拉到同一批消息由
+    消费方自己按 seq 去重。平台不为任何成员保存读取游标。
+    """
+
+    __tablename__ = "chat_room_message"
+    __table_args__ = (
+        sa.UniqueConstraint("room_id", "seq", name="uq_chat_room_message_seq"),
+        sa.Index("idx_chat_room_message_room_seq", "room_id", "seq"),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    room_id = sa.Column(
+        sa.Text, sa.ForeignKey("chat_room.id", ondelete="CASCADE"), nullable=False
+    )
+    seq = sa.Column(sa.Integer, nullable=False)
+    author_member_id = sa.Column(sa.Text, nullable=False)
+    text = sa.Column(sa.Text, nullable=False, server_default="")
+    # [{"kind": "user"|"agent", "member_id": "..."}]
+    mentions_json = sa.Column(sa.Text, nullable=False, server_default="[]")
+    # 群文件引用：[{"name": "...", "size": 123, "content_type": "..."}]
+    # 文件本身在房间的共享存储里，这里只留引用——消息流因此是自描述的，
+    # 实时广播和历史拉取拿到的是同一份形状。
+    attachments_json = sa.Column(sa.Text, nullable=False, server_default="[]")
+    # 智能体发言时它读到哪个位置。人类消息为空。
+    in_reply_to_seq = sa.Column(sa.Integer, nullable=True)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# 内置智能体适配器自己的状态。**不属于房间领域**——房间对智能体的契约里平台不为
+# 任何成员保存读取游标，那是它自己的事。内置适配器恰好跑在同一个进程里，于是把
+# 它自己的游标落在这张独立的表上，而不是塞进 chat_room_member。将来换掉内置适配
+# 器，删这张表即可，房间三张表一行不动。
+# ---------------------------------------------------------------------------
+
+
+class ChatRoomBuiltinAgentState(Base):
+    __tablename__ = "chat_room_builtin_agent_state"
+
+    member_id = sa.Column(sa.Text, primary_key=True)
+    # 已经写进这个智能体会话的最大群消息 seq。它沉默期间的消息不推进这个值——
+    # 等它真决定开口时，从这里往后一次性补齐，否则一张嘴就缺前因后果。
+    last_ingested_seq = sa.Column(sa.Integer, nullable=False, server_default="0")
+    updated_at = sa.Column(sa.Text, nullable=False)

@@ -33,6 +33,7 @@ from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
 from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.agent_board import AgentBoardStore
+from blade_agent.host.chat_rooms import ChatRoomFileStore, ChatRoomStore
 from blade_agent.services.app_publish import PublishService
 from blade_agent.services.blade_os_client import BladeOsClient
 from blade_agent.services.multica import AgentPlatformService
@@ -102,6 +103,8 @@ _user_db: UserDB | None = None
 _user_profile_provider: UserProfileProvider | None = None
 _quick_scenario_store: QuickScenarioStore | None = None
 _agent_board_store: AgentBoardStore | None = None
+_chat_room_store: ChatRoomStore | None = None
+_chat_room_file_store: ChatRoomFileStore | None = None
 _api_key_store: ApiKeyStore | None = None
 _sdk_authorization_store: SdkAuthorizationStore | None = None
 _daemon_store: DaemonStore | None = None
@@ -405,6 +408,7 @@ def init_deps(
         _user_profile_provider, \
         _quick_scenario_store, \
         _agent_board_store
+    global _chat_room_store, _chat_room_file_store
     global _runtime_env_store, _session_access_host_store, _session_service_route_store
     global _session_message_queue
     global _prod_solution_store
@@ -525,6 +529,9 @@ def init_deps(
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
     agent_board_store = AgentBoardStore(workspace / ".sessions.db")
     _agent_board_store = agent_board_store
+    _chat_room_store = ChatRoomStore(workspace / ".sessions.db")
+    # 群文件归群，和会话工作区分开放，删房间时整个目录一起清掉。
+    _chat_room_file_store = ChatRoomFileStore(workspace / "rooms")
     engine.set_user_profile_subject_resolver(
         _make_user_profile_subject_resolver(engine, agent_board_store)
     )
@@ -848,6 +855,16 @@ def resolve_session_model(model_id: str, user_id: str | None = None) -> str:
 def get_quick_scenario_store() -> QuickScenarioStore:
     assert _quick_scenario_store is not None, "QuickScenarioStore not initialized"
     return _quick_scenario_store
+
+
+def get_chat_room_file_store() -> ChatRoomFileStore:
+    assert _chat_room_file_store is not None, "ChatRoomFileStore not initialized"
+    return _chat_room_file_store
+
+
+def get_chat_room_store() -> ChatRoomStore:
+    assert _chat_room_store is not None, "ChatRoomStore not initialized"
+    return _chat_room_store
 
 
 def get_agent_board_store() -> AgentBoardStore:

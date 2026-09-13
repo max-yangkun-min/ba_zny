@@ -54,6 +54,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newHubCmd())
 	root.AddCommand(newKbCmd())
 	root.AddCommand(newKanbanCmd())
+	root.AddCommand(newRoomCmd())
 	root.AddCommand(newBrowserCmd())
 	root.AddCommand(newPortCmd())
 	root.AddCommand(newUiCmd())

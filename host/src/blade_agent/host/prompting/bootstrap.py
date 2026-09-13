@@ -14,6 +14,9 @@ def build_prompt_registry(
     from blade_agent.host.prompting.builtin.application_runtime import (
         register_prompt_sections as register_application_runtime_sections,
     )
+    from blade_agent.host.prompting.builtin.chat_room import (
+        register_prompt_sections as register_chat_room_sections,
+    )
     from blade_agent.host.prompting.builtin.headless import (
         register_prompt_sections as register_headless_sections,
     )
@@ -84,6 +87,7 @@ def build_prompt_registry(
     register_sandbox_description_sections(registry)
     register_retired_context_sections(registry)
     register_application_runtime_sections(registry)
+    register_chat_room_sections(registry)
     register_knowledge_base_notes_sections(registry)
     register_mcp_app_context_sections(registry)
     register_memory_sections(registry)

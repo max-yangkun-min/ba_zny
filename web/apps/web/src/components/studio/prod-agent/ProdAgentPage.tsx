@@ -7,31 +7,11 @@ import {
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  BookOpen,
-  Bot,
-  Briefcase,
-  Bug,
   ChevronDown,
-  Code2,
-  Cpu,
-  Database,
-  FlaskConical,
-  Globe,
-  GraduationCap,
-  Hammer,
-  Lightbulb,
-  Megaphone,
-  Palette,
-  Plane,
   Play,
   RefreshCw,
-  Shield,
-  ShieldCheck,
   Sparkles,
-  Stethoscope,
   Trash2,
-  type LucideIcon,
-  Wrench,
   X,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -40,6 +20,7 @@ import { StudioSharedSidebar } from "../StudioSharedSidebar"
 import { SkillsPage } from "../skills/SkillsPage"
 import { ProdAgentDesignPage } from "./ProdAgentDesignPage"
 import { STUDIO_LAYOUT_TYPES, getSupportedStudioLayoutType } from "./layout-types"
+import { AGENT_ICON_OPTIONS } from "@/lib/agent-icons"
 
 const DEFAULT_AGENT_TEMPLATE = `你是智能体
 
@@ -50,32 +31,7 @@ const DEFAULT_AGENT_TEMPLATE = `你是智能体
 ## 注意事项`
 
 type SkillInputMode = "external" | "raw"
-type CustomIconOption = { value: string; label: string; icon: LucideIcon }
 type AgentDetailTab = "info" | "definition" | "run"
-
-const CUSTOM_ICON_OPTIONS: CustomIconOption[] = [
-  { value: "sparkles", label: "通用", icon: Sparkles },
-  { value: "briefcase", label: "办公", icon: Briefcase },
-  { value: "shield-check", label: "合规", icon: ShieldCheck },
-  { value: "shield", label: "安全", icon: Shield },
-  { value: "database", label: "数据", icon: Database },
-  { value: "code-2", label: "开发", icon: Code2 },
-  { value: "cpu", label: "AI", icon: Cpu },
-  { value: "bot", label: "助手", icon: Bot },
-  { value: "bug", label: "排障", icon: Bug },
-  { value: "flask-conical", label: "实验", icon: FlaskConical },
-  { value: "stethoscope", label: "诊断", icon: Stethoscope },
-  { value: "globe", label: "信息", icon: Globe },
-  { value: "megaphone", label: "运营", icon: Megaphone },
-  { value: "graduation-cap", label: "学习", icon: GraduationCap },
-  { value: "book-open", label: "文档", icon: BookOpen },
-  { value: "lightbulb", label: "创意", icon: Lightbulb },
-  { value: "palette", label: "设计", icon: Palette },
-  { value: "plane", label: "出行", icon: Plane },
-  { value: "hammer", label: "工程", icon: Hammer },
-  { value: "wrench", label: "运维", icon: Wrench },
-]
-
 function normalizeSkillList(items: string[]): string[] {
   const normalized: string[] = []
   const seen = new Set<string>()
@@ -861,7 +817,7 @@ export function ProdAgentPage() {
                         >
                           {icon ? (
                             (() => {
-                              const found = CUSTOM_ICON_OPTIONS.find((item) => item.value === icon)
+                              const found = AGENT_ICON_OPTIONS.find((item) => item.value === icon)
                               const Icon = found?.icon ?? Sparkles
                               return <Icon size={16} />
                             })()
@@ -882,7 +838,7 @@ export function ProdAgentPage() {
                             >
                               ×
                             </button>
-                            {CUSTOM_ICON_OPTIONS.map((item) => {
+                            {AGENT_ICON_OPTIONS.map((item) => {
                               const Icon = item.icon
                               return (
                                 <button

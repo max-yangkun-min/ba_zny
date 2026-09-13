@@ -62,7 +62,10 @@ function buildDraft(configured: NavTabSetting[]): DraftTab[] {
       draft.push({
         def,
         id: def.id,
-        visible: true,
+        // 未配置过的页签跟侧栏一样用注册表默认：默认不展示的（如还在验证
+        // 阶段的协同）在面板里也应该是关着的，否则一打开面板就显示成
+        // “展示”，保存一下反而把它打开了。
+        visible: def.defaultVisible !== false,
         name: "",
         icon: "",
         openMode: def.defaultOpenMode ?? "panel",

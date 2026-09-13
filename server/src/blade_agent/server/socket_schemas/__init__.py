@@ -89,6 +89,14 @@ class AgentBoardProjectUnsubscribe(BaseModel):
     project_id: int
 
 
+class ChatRoomSubscribe(BaseModel):
+    room_id: str = Field(min_length=1, max_length=64)
+
+
+class ChatRoomUnsubscribe(BaseModel):
+    room_id: str = Field(min_length=1, max_length=64)
+
+
 class AgentBoardBoardTaskChanged(_AllowExtraModel):
     project_id: int
     action: Literal["created", "updated", "deleted"]

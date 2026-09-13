@@ -2,11 +2,28 @@ import { describe, expect, it } from "vitest"
 import { NAV_TABS, resolveNavTabs } from "./nav-tabs"
 
 describe("resolveNavTabs", () => {
-  it("空配置回落到注册表默认：全部展示、默认名", () => {
+  it("空配置回落到注册表默认：默认展示的页签按注册表顺序出现、用默认名", () => {
     const tabs = resolveNavTabs([])
+    const expected = NAV_TABS.filter((def) => def.defaultVisible !== false)
 
-    expect(tabs.map((tab) => tab.id)).toEqual(NAV_TABS.map((def) => def.id))
-    expect(tabs.map((tab) => tab.name)).toEqual(NAV_TABS.map((def) => def.defaultName))
+    expect(tabs.map((tab) => tab.id)).toEqual(expected.map((def) => def.id))
+    expect(tabs.map((tab) => tab.name)).toEqual(expected.map((def) => def.defaultName))
+  })
+
+  it("defaultVisible: false 的页签未配置时不出现在导航里，管理员打开后才展示", () => {
+    // 协同还在验证阶段，默认不进导航；管理员在导航配置里打开后才出现。
+    expect(NAV_TABS.find((def) => def.id === "group-chat")!.defaultVisible).toBe(false)
+    expect(resolveNavTabs([]).some((tab) => tab.id === "group-chat")).toBe(false)
+
+    const opened = resolveNavTabs([{ id: "group-chat", visible: true }])
+    expect(opened.some((tab) => tab.id === "group-chat")).toBe(true)
+
+    // 显式隐藏与默认隐藏对配置里的其他页签没有影响。
+    const openedLast = resolveNavTabs([
+      { id: "group-chat", visible: true },
+      { id: "skills", visible: false },
+    ])
+    expect(openedLast.map((tab) => tab.id)).toEqual(["group-chat", "knowledge", "apps", "factory", "scheduled"])
   })
 
   it("按配置隐藏、改名、换图标、排序", () => {
@@ -21,7 +38,7 @@ describe("resolveNavTabs", () => {
   })
 
   it("打开方式：全屏页默认新开标签，聊天壳内的页面默认切换，配置可覆盖", () => {
-    const defaults = resolveNavTabs([])
+    const defaults = resolveNavTabs([{ id: "group-chat", visible: true }])
     expect(defaults.find((tab) => tab.id === "factory")!.openMode).toBe("window")
     expect(defaults.find((tab) => tab.id === "skills")!.openMode).toBe("panel")
     // 定时任务页在聊天壳内渲染，左侧导航常驻，所以默认也是切换。
@@ -79,7 +96,7 @@ describe("resolveNavTabs", () => {
     expect(tabs.some((tab) => tab.id === "factory")).toBe(true)
   })
 
-  it("忽略未知 id 和未知图标，配置里缺的页签默认展示", () => {
+  it("忽略未知 id 和未知图标，配置里缺的页签按注册表默认处理", () => {
     const tabs = resolveNavTabs([
       { id: "not-a-tab", visible: true },
       { id: "factory", visible: true, icon: "not-an-icon", name: "  " },

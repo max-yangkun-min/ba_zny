@@ -73,7 +73,18 @@ function resolveTextArtifactState(
   }
 }
 
-function PreviewContent({
+/**
+ * 一个 PreviewTarget → 对应的 previewer。
+ *
+ * 导出是给协同空间的大屏复用的（`components/chat-room/RoomFilePreview.tsx`）：
+ * PDF / Excel / Word / PPT / CSV / SQLite / 视频 / 音频 这些格式的边角已经在各自
+ * previewer 里处理过了，不该再写第二套。
+ *
+ * 注意 `file` / `markdown` 走的 `TextArtifactView` **绑着 activeSessionId**，
+ * 编辑后往会话的文件接口存盘。不属于任何会话的内容（比如群文件）不要走这两个
+ * 类型，改用 MarkdownPreview / FilePreview。
+ */
+export function PreviewContent({
   target,
   textState,
   onTextStateChange,

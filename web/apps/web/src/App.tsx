@@ -34,6 +34,7 @@ import {
   envPageRoute,
   gisLandingPageRoute,
   gisSessionPageRoute,
+  groupChatPageRoute,
   historyPageRoute,
   knowledgeBaseDetailPageRoute,
   knowledgeBasesPageRoute,
@@ -132,11 +133,11 @@ const MAIN_PAGE_ROUTES = [
   solutionAppListRoute,
   solutionShellRoute,
   chatGroupPageRoute,
+  groupChatPageRoute,
 ]
 
 // 过渡宿主和意图预热共用的完整表：两层路由都在这一份里，宿主按 pathname 决定要等哪些模块。
 const PAGE_ROUTES = [...SHELL_PAGE_ROUTES, ...MAIN_PAGE_ROUTES]
-
 export function App() {
   useSceneBranding()
   const openSettings = useSettingsDialogStore((state) => state.openSettings)

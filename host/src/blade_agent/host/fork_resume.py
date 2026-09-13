@@ -72,6 +72,7 @@ class ForkResumeMixin:
         kb_infos: dict[int, KnowledgeBaseInfo] | None = None,
         start_reason: str = "user",
         app_runtime_note: str | None = None,
+        room_note: str | None = None,
         kb_note: str | None = None,
     ) -> ChatResult:
         self.ensure_daemon_session_path(session_id)
@@ -248,6 +249,7 @@ class ForkResumeMixin:
                         else start_reason
                     ),
                     app_runtime_note=app_runtime_note,
+                    room_note=room_note,
                     kb_note=kb_note,
                 ),
                 event_handler=event_handler,

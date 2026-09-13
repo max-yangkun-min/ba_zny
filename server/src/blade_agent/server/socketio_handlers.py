@@ -30,6 +30,7 @@ from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.server.asr.settings import AsrSettingsStore
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
+from blade_agent.server.chat_room_socket import register_chat_room_socket_handlers
 from blade_agent.server.api_keys import KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
 from blade_agent.server.auth_setup import AuthRefreshBusy, extract_socket_token, get_auth, require_current_user_key, verify_and_provision
@@ -1065,6 +1066,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         await workspace_watchers.unsubscribe(sid, session_id)
 
     register_agent_board_socket_handlers(sio, validate_socket_payload)
+    register_chat_room_socket_handlers(sio, validate_socket_payload)
     chat_send = register_chat_send_handler(sio)
     # 队列调度用同一个 chat:send 处理器在无连接（sid=None）下启动下一轮，
     # 运行生命周期只有这一份实现。
