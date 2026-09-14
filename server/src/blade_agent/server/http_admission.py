@@ -16,6 +16,10 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 _DETAIL = "request capacity is busy; retry later"
 _HEADERS = {"Retry-After": "1", "Cache-Control": "no-store"}
 _STATE_KEY = "_http_execution_lease"
+# 与 platform_config_fanout.RELOAD_PATH 同一个值。那边 import 本模块的
+# worker_count()，这里反向 import 会成环，所以两处各写一份并互相注释；
+# tests/test_platform_config_fanout.py 盯着它们一致。
+PLATFORM_CONFIG_RELOAD_PATH = "/internal/platform-config/reload"
 logger = logging.getLogger(__name__)
 
 
@@ -94,6 +98,12 @@ def request_class(scope: Scope) -> str | None:
         return "control"
     if path == "/api/internal/whoami":
         return None  # B1 has its own independent authentication pool.
+    if path == PLATFORM_CONFIG_RELOAD_PATH:
+        # 同容器另一个 worker 发来的配置重载通知，不是用户流量。落进 ordinary
+        # 池的话，高负载下它会先被 429 掉，而发送方只记日志、不重试，那个 worker
+        # 就一直停在旧配置上——恰恰是这套扇出要解决的问题。低频、且 nginx 对
+        # /internal/ 一律 404，容器外发不进来。
+        return None
     if _is_socketio_path(path):
         return "transport"
     if path == "/api/auth" or path.startswith("/api/auth/"):

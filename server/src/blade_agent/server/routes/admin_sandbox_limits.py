@@ -15,6 +15,10 @@ from blade_agent.host.sandbox import SandboxResourceLimits
 from blade_agent.host.sandbox.io_limits import SandboxIOLimits
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.platform_config_fanout import (
+    config_apply_lock,
+    publish_reload,
+)
 from blade_agent.server.runtime_sandbox_limits import (
     MAX_CPU_CORES,
     MAX_PIDS_LIMIT,
@@ -83,13 +87,19 @@ def write_sandbox_limits(
     store: RuntimeSandboxLimitsStore = Depends(deps.get_runtime_sandbox_limits_store),
     engine: Engine = Depends(deps.get_engine),
 ) -> SandboxLimitsResponse:
+    # 和收到的重载共用一把锁：本进程里所有会改动这类配置的路径都要拿它，
+    # 否则一个还在进行中的重载可能把旧值装在这次保存之后（见 config_apply_lock）。
     try:
-        saved = store.save_limits(
-            body.to_limits(), preserve_io="io_limits" not in body.model_fields_set
-        )
+        with config_apply_lock("sandbox_limits"):
+            saved = store.save_limits(
+                body.to_limits(), preserve_io="io_limits" not in body.model_fields_set
+            )
+            # 存盘之后立刻装进引擎：新建的沙盒马上按新值来，已经在跑的持久容器
+            # 下次复用时由 _ensure_persistent_resource_limits 补齐，管理员不需要
+            # 重启后端。
+            engine.apply_sandbox_limits(saved)
     except SandboxLimitsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    # 存盘之后立刻装进引擎：新建的沙盒马上按新值来，已经在跑的持久容器下次复用时
-    # 由 _ensure_persistent_resource_limits 补齐，管理员不需要重启后端。
-    engine.apply_sandbox_limits(saved)
+    # 多 worker 下其余进程仍按旧上限建沙盒，见 #1645。投递放在锁外。
+    publish_reload("sandbox_limits")
     return SandboxLimitsResponse.of(saved)

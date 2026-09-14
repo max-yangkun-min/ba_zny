@@ -148,6 +148,10 @@ from .daemon_registry import DaemonDisconnected, DaemonVersionError
 from .socketio_daemon import daemon_websocket_handler
 from .socketio_handlers import register_handlers
 from .chat_room_socket import chat_room_socket_room
+from .platform_config_fanout import (
+    PlatformConfigReloadPayload,
+    apply_reload as apply_platform_config_reload,
+)
 from .room_fanout import FORWARDED_ROOM_EVENTS, RoomFanoutPayload
 from .session_route_proxy import SessionRouteProxy
 from .session_service_routes import current_service_url_from_env
@@ -1220,6 +1224,31 @@ def create_app(
             payload.payload,
             room=chat_room_socket_room(payload.room_id),
         )
+        return JSONResponse({"ok": True})
+
+    @app.post("/internal/platform-config/reload", include_in_schema=False)
+    async def internal_platform_config_reload(
+        payload: PlatformConfigReloadPayload,
+    ) -> JSONResponse:
+        """其他 worker 告知某类平台级配置已变更，本进程回库里重新加载。
+
+        与 ``/internal/rooms/fanout`` 同类：nginx 对 ``/internal/`` 直接 404，
+        容器外到不了这里。但同容器里还有沙盒等别的进程，所以**类别走白名单**——
+        handler 会照着它去调 Engine 的 apply_*，不限制就成了一个能让任意进程
+        触发任意配置重放的入口。白名单是 payload 的字段类型，非法类别进不到这里。
+
+        重新加载会读库、并且可能去模型服务拉一次目录，都是同步 IO，所以整段
+        丢到线程池里跑，不能压在事件循环上。
+
+        收到后不再往外转：源头那一跳已经发给了全部 worker。
+        """
+        try:
+            await asyncio.to_thread(apply_platform_config_reload, payload.kind)
+        except Exception:
+            logger.warning(
+                "platform config reload failed: kind=%s", payload.kind, exc_info=True
+            )
+            return JSONResponse(status_code=500, content={"detail": "reload failed"})
         return JSONResponse({"ok": True})
 
     async def api_not_found(full_path: str) -> JSONResponse:
