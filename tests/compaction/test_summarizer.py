@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from blade_agent.host.llm.errors import ProviderLLMError
 from blade_agent.host.sessions.compaction.summarizer import (
     _extract_text,
     _preview_text,
@@ -16,6 +17,15 @@ from blade_agent.host.sessions.compaction.summarizer import (
 from blade_agent.host.sessions.compaction.types import ArchivedFile, SummarizerError
 
 from .conftest import FakeLLMClient
+
+
+class _FakeProviderError(RuntimeError):
+    """现场那种上游 400：正文里带模型名之类的 provider 原文。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.status_code = 400
+        self.body = {"error": {"message": message}}
 
 
 @pytest.mark.asyncio
@@ -70,16 +80,54 @@ async def test_summarizer_sends_exact_system_prompt_and_user_payload() -> None:
 
 
 @pytest.mark.asyncio
-async def test_summarizer_retries_three_times_then_raises() -> None:
-    llm = FakeLLMClient([RuntimeError("boom"), RuntimeError("boom"), RuntimeError("boom")])
+async def test_summarizer_does_not_replay_provider_failure() -> None:
+    """provider 请求失败由客户端自己重试；摘要层原样重放只会放大成 N 次上游请求。"""
+    failure = _FakeProviderError(
+        "Unsupported value: 'none' is not supported with the 'gpt-6-astra' model."
+    )
+    llm = FakeLLMClient([failure, failure, failure])
     summarizer = Summarizer(llm)
-    with pytest.raises(SummarizerError):
+    with pytest.raises(SummarizerError) as excinfo:
         await summarizer.summarize(
             [{"role": "user", "content": "内容", "_serialize_index": 0}],
             [],
             cancel_event=asyncio.Event(),
         )
-    assert len(llm.calls) == 3
+    assert len(llm.calls) == 1
+    assert excinfo.value.__cause__ is failure
+    # 只打了一次就不能声称重试了三次（#2695 的错误文案要求）。
+    assert "after 3 attempts" not in str(excinfo.value)
+    assert "gpt-6-astra" not in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_summarizer_reports_normalized_provider_category() -> None:
+    failure = ProviderLLMError("invalid_request", "raw provider body", model="gpt-6-astra")
+    llm = FakeLLMClient([failure])
+    summarizer = Summarizer(llm)
+    with pytest.raises(SummarizerError) as excinfo:
+        await summarizer.summarize(
+            [{"role": "user", "content": "内容", "_serialize_index": 0}],
+            [],
+            cancel_event=asyncio.Event(),
+        )
+    assert len(llm.calls) == 1
+    assert "invalid_request" in str(excinfo.value)
+    assert "raw provider body" not in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_summarizer_propagates_cancellation_from_provider() -> None:
+    """补丁必须保持的行为：取消立即透传，不被包装成失败。"""
+    llm = FakeLLMClient([asyncio.CancelledError()])
+    summarizer = Summarizer(llm)
+    with pytest.raises(asyncio.CancelledError):
+        await summarizer.summarize(
+            [{"role": "user", "content": "内容", "_serialize_index": 0}],
+            [],
+            cancel_event=asyncio.Event(),
+        )
+    assert len(llm.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -98,7 +146,22 @@ async def test_summarizer_honors_cancel_event_before_call() -> None:
 
 
 @pytest.mark.asyncio
+async def test_summarizer_retries_empty_summary_until_non_empty() -> None:
+    """补丁必须保持的行为（不是 no-replay 的证据）：内容为空仍有界重试。"""
+    llm = FakeLLMClient(["", "   ", "## 用户目标\n- 完成整理"])
+    summarizer = Summarizer(llm)
+    summary = await summarizer.summarize(
+        [{"role": "user", "content": "内容", "_serialize_index": 0}],
+        [],
+        cancel_event=asyncio.Event(),
+    )
+    assert summary == "## 用户目标\n- 完成整理"
+    assert len(llm.calls) == 3
+
+
+@pytest.mark.asyncio
 async def test_summarizer_treats_empty_response_as_failure() -> None:
+    """补丁必须保持的行为（不是 no-replay 的证据）：空摘要重试有界。"""
     llm = FakeLLMClient(["", "", ""])
     summarizer = Summarizer(llm)
     with pytest.raises(SummarizerError):
@@ -107,6 +170,7 @@ async def test_summarizer_treats_empty_response_as_failure() -> None:
             [],
             cancel_event=asyncio.Event(),
         )
+    assert len(llm.calls) == 3
 
 
 def test_summarizer_helpers_cover_tool_calls_and_non_string_content() -> None:

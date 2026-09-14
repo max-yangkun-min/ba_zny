@@ -6,8 +6,15 @@ from typing import Any
 
 from blade_agent.core.runtime.types import LLMRequestConfig
 
+from ...llm.errors import ProviderLLMError
 from .archive import _archive_payload, _build_tool_name_map
 from .types import ArchivedFile, SummarizerError
+
+# 只在"模型成功返回但摘要文本为空"时重试。provider 请求失败不走这个预算：
+# 客户端已经为它支持的瞬时错误跑过自己的退避，摘要层再原样重放同一个请求，
+# 只会把一次确定性失败（参数非法、鉴权、模型不存在）放大成 N 次上游请求
+# （#2695 现场：每次压缩 3 次 400，上游按非法请求风控）。
+_MAX_EMPTY_SUMMARY_ATTEMPTS = 3
 
 SUMMARIZATION_SYSTEM_PROMPT = """\
 你是一个对话上下文压缩助手。
@@ -88,27 +95,45 @@ class Summarizer:
         *,
         cancel_event: asyncio.Event,
     ) -> str:
+        """生成摘要。
+
+        传输层的重试归 LLM 客户端（瞬时错误退避、断流、空响应、档位自愈都在
+        ``llm/client.py`` 里，预算用尽后它抛出的 ``ProviderLLMError`` 仍是
+        ``retryable=True``）。这一层只对"调用成功但没有摘要文本"做有界重试：
+        这里无从判断客户端是否已经重试过，原样重放只会把一次确定性失败放大成
+        N 次上游请求（#2695），而对已经用完预算的瞬时失败则是重跑整套预算。
+        """
         prompt_text = self.build_user_payload(to_summarize, archived_files)
         messages = [
             {"role": "system", "content": SUMMARIZATION_SYSTEM_PROMPT},
             {"role": "user", "content": prompt_text},
         ]
         last_error: Exception | None = None
-        for _ in range(3):
+        attempts = 0
+        for _ in range(_MAX_EMPTY_SUMMARY_ATTEMPTS):
             if cancel_event.is_set():
                 raise asyncio.CancelledError
+            attempts += 1
             try:
                 response = await self._llm.complete(messages, config=self._llm_config)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                last_error = exc
-                continue
+                # 原样重放同一个请求不会让确定性失败变成成功，只会在上游留下
+                # 一串重复的非法请求。原始异常留在 __cause__ 里，调用方的
+                # exc_info 日志仍然能拿到完整堆栈。
+                raise SummarizerError(
+                    f"LLM summary generation failed after {attempts} "
+                    f"attempt(s): {_failure_reason(exc)}"
+                ) from exc
             text = _extract_text(response)
             if text.strip():
                 return text
             last_error = SummarizerError("LLM returned empty response")
-        raise SummarizerError("LLM summary generation failed after 3 attempts") from last_error
+        raise SummarizerError(
+            f"LLM summary generation failed after {attempts} attempts: "
+            "模型返回了空摘要"
+        ) from last_error
 
     def build_user_payload(
         self,
@@ -228,3 +253,14 @@ def _extract_text(response: dict[str, Any]) -> str:
             if isinstance(part, dict) and part.get("type") == "text"
         )
     return str(content or "")
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """给失败摘要留一行可诊断、可分享的原因。
+
+    只保留异常类型和已归一化过的说明；provider 原文留在 ``__cause__`` 的堆栈里，
+    不外流的口径与 ``compactor.py`` 里那条一致。
+    """
+    if isinstance(exc, ProviderLLMError):
+        return f"{exc.category}: {exc.user_message}"
+    return type(exc).__name__

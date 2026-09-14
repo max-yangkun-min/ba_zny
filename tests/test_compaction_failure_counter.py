@@ -236,8 +236,6 @@ async def test_success_resets_failure_counter_to_zero(tmp_path: Path) -> None:
         tmp_path,
         responses=[
             RuntimeError("boom"),
-            RuntimeError("boom"),
-            RuntimeError("boom"),
             "## 用户目标\n- 成功整理",
         ],
     )

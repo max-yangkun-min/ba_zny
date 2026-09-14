@@ -89,10 +89,15 @@ def build_compactor_factory(
         effective_profile = (
             profile_resolver(model) if callable(profile_resolver) else profile
         )
+        # 会话没写开关时用平台默认 profile 的开关 —— 与主聊天同一条回退
+        # （chat_llm_config 的 default_enable_thinking 就是它，两者取的是同一个
+        # profile 快照）。压缩不自己决定要不要思考：它曾经硬编码关闭，于是在
+        # "主聊天正常"的会话上发 reasoning_effort=none 被上游确定性 400（#2695）。
+        # 档位仍按压缩目标模型来（主聊天没写单轮档位时也是这么取的），不跨模型混用。
         enable_thinking = (
             session_config.enable_thinking
             if session_config.enable_thinking is not None
-            else effective_profile.enable_thinking
+            else profile.enable_thinking
         )
         rough_counter = RoughMessageTokenCounter(
             supports_vision=effective_profile.supports_vision,
@@ -173,7 +178,11 @@ def build_compactor_factory(
                 effective_llm,
                 llm_config=LLMRequestConfig(
                     model=model,
-                    enable_thinking=False,
+                    # 不再硬编码 False：思考开关用上面解析好的会话级值（压缩曾经自己
+                    # 关思考，在只认档位值的方言上落成 reasoning_effort=none，被上游
+                    # 确定性 400，#2695）。档位不在这里写，由客户端解析出的目标 profile
+                    # 继承；上面的 token 计数器用的是同一个 enable_thinking。
+                    enable_thinking=enable_thinking,
                     context_window=compaction_window,
                     extra_headers=build_eval_headers(session_id, call_role="compaction") or None,
                 ),
