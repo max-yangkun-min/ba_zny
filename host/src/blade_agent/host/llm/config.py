@@ -158,13 +158,20 @@ def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    payload = json.dumps({
-        "model": model,
-        "messages": [{"role": "user", "content": "Use AskUserQuestion to ask which task: A, B, or C."}],
-        "tools": _TOOL_CALL_CHECK_TOOLS,
-        "tool_choice": "auto",
-        "temperature": 0,
-    })
+    payload = json.dumps(
+        {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "Use AskUserQuestion to ask which task: A, B, or C.",
+                }
+            ],
+            "tools": _TOOL_CALL_CHECK_TOOLS,
+            "tool_choice": "auto",
+            "temperature": 0,
+        }
+    )
 
     url = f"{base_url.rstrip('/')}/chat/completions"
     try:
@@ -177,9 +184,13 @@ def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
         )
         response.raise_for_status()
         data = response.json()
-        tool_calls = (data.get("choices") or [{}])[0].get("message", {}).get("tool_calls")
+        tool_calls = (
+            (data.get("choices") or [{}])[0].get("message", {}).get("tool_calls")
+        )
         if not tool_calls:
-            logger.warning("Tool call verification: model did not return any tool calls")
+            logger.warning(
+                "Tool call verification: model did not return any tool calls"
+            )
             _tool_call_verified[cache_key] = False
             return False
         for tc in tool_calls:
@@ -225,6 +236,9 @@ class LLMProfile:
     # 统一推理档位；空表示只用 enable_thinking 的开/关语义。
     reasoning_level: str = ""
     reasoning_effort_map: dict[str, str | None] = field(default_factory=dict)
+    # 关闭思考的方式；空表示按方言推导。探测出服务端强制思考时写 "unsupported"，
+    # 使读取方不再向该模型发送关闭参数。
+    thinking_off_mode: str = ""
     supports_developer_role: bool | None = None
     supports_reasoning_effort: bool | None = None
     # None 表示跟随方言默认；False 表示服务拒绝 stream_options.include_usage。
@@ -275,8 +289,12 @@ class EngineConfig(BaseSettings):
 
     model: str = Field(default="", validation_alias=AliasChoices("MODEL_ID", "model"))
     model_config_id: str = Field(default="", validation_alias="model_config_id")
-    api_key: str = Field(default="", validation_alias=AliasChoices("API_KEY", "api_key"))
-    base_url: str = Field(default="", validation_alias=AliasChoices("BASE_URL", "base_url"))
+    api_key: str = Field(
+        default="", validation_alias=AliasChoices("API_KEY", "api_key")
+    )
+    base_url: str = Field(
+        default="", validation_alias=AliasChoices("BASE_URL", "base_url")
+    )
     provider_headers: dict[str, str] = Field(
         default_factory=dict,
         description="Provider 级公共请求头。",
@@ -435,7 +453,9 @@ class EngineConfig(BaseSettings):
             "user_message=追加 user message（OpenAI 兼容默认值）, "
             "disabled=仅返回文本占位。"
         ),
-        validation_alias=AliasChoices("TOOL_RESULT_IMAGE_MODE", "tool_result_image_mode"),
+        validation_alias=AliasChoices(
+            "TOOL_RESULT_IMAGE_MODE", "tool_result_image_mode"
+        ),
     )
     dialect: str = Field(
         default="auto",
@@ -451,6 +471,11 @@ class EngineConfig(BaseSettings):
         default_factory=dict,
         description="应用内思考档位到 Provider 实际取值的覆盖映射。",
         validation_alias="reasoning_effort_map",
+    )
+    thinking_off_mode: str = Field(
+        default="",
+        description="关闭思考的方式（disable/effort_none/omit/unsupported）；空表示按方言推导。",
+        validation_alias="thinking_off_mode",
     )
     supports_developer_role: bool | None = Field(
         default=None,
@@ -624,7 +649,9 @@ class EngineConfig(BaseSettings):
                 or (isinstance(m, str) and m.strip())
             )
             if all_ids:
-                logger.info("MODEL_ID=auto resolved to '%s' (first available)", all_ids[0])
+                logger.info(
+                    "MODEL_ID=auto resolved to '%s' (first available)", all_ids[0]
+                )
                 return all_ids[0]
         except Exception:
             logger.debug("Auto model discovery failed", exc_info=True)
@@ -724,6 +751,7 @@ class EngineConfig(BaseSettings):
             "dialect": self.dialect,
             "reasoning_level": self.reasoning_level,
             "reasoning_effort_map": dict(self.reasoning_effort_map),
+            "thinking_off_mode": self.thinking_off_mode,
             "supports_developer_role": self.supports_developer_role,
             "supports_reasoning_effort": self.supports_reasoning_effort,
             "supports_stream_usage": self.supports_stream_usage,
@@ -759,7 +787,9 @@ class EngineConfig(BaseSettings):
         # 按快速模型自动解析，避免把 DeepSeek 专属参数发给 Qwen 这类错配。
         same_target = self.fast_model == self.model and fast_base == self.base_url
         request_params: dict[str, Any] = (
-            {**self._request_param_fields(), "reasoning_level": ""} if same_target else {}
+            {**self._request_param_fields(), "reasoning_level": ""}
+            if same_target
+            else {}
         )
         return LLMProfile(
             model=self.fast_model,

@@ -62,8 +62,22 @@ class ReasoningDecision:
     wire_value: str | None = None
 
 
-def _reasoning_decision(profile: LLMProfile, compat: OpenAICompat | None = None) -> ReasoningDecision:
+def _reasoning_decision(
+    profile: LLMProfile, compat: OpenAICompat | None = None
+) -> ReasoningDecision:
     level = normalize_reasoning_level(profile.reasoning_level)
+    # ``off`` 是开关语义，不是强度档位：它不需要出现在 reasoning_effort_map 里。
+    # 早期实现把它当普通档位查表，map 里没有就报「不支持该档位」，导致管理页
+    # 填了关闭也无法关掉思考。
+    if level == "off":
+        # 服务端根本不能关时不能放行：``unsupported`` 会确定性 400，
+        # ``omit`` 没有可发送的开关（静默不发字段，用户以为关了）。
+        # 两者都按「不支持该档位」处理，让调用方回退到可用档位。
+        if compat is not None and not compat.off_supported:
+            raise LLMError(
+                f"模型 {profile.model} 不支持关闭思考，请重新选择可用档位。"
+            )
+        return ReasoningDecision("off")
     if level == "minimal" and not profile.reasoning_effort_map:
         # Keep the portable request when this dialect can translate it to its
         # nearest native effort (for example DeepSeek/Z.AI ``high``).  Only
@@ -73,11 +87,15 @@ def _reasoning_decision(profile: LLMProfile, compat: OpenAICompat | None = None)
             return ReasoningDecision(None)
     if level is None or not profile.reasoning_effort_map:
         return ReasoningDecision(level)
-    if level not in profile.reasoning_effort_map or profile.reasoning_effort_map[level] is None:
+    if (
+        level not in profile.reasoning_effort_map
+        or profile.reasoning_effort_map[level] is None
+    ):
         raise LLMError(
             f"模型 {profile.model} 当前不支持思考档位 {level}，请重新选择可用档位。"
         )
     return ReasoningDecision(level, profile.reasoning_effort_map[level])
+
 
 # 错误类型在 errors.py 定义，这里保留导出，调用方无需关心内部拆分。
 __all__ = [
@@ -218,9 +236,10 @@ def _stream_field(value: Any, field: str, default: Any = None) -> Any:
 
 
 def _is_provider_empty_stream_error(exc: BaseException) -> bool:
-    return isinstance(exc, APIError) and "provider returned an empty response" in str(
-        exc
-    ).lower()
+    return (
+        isinstance(exc, APIError)
+        and "provider returned an empty response" in str(exc).lower()
+    )
 
 
 def _result_from_non_stream_completion(
@@ -422,6 +441,7 @@ def _resolve_dialect_for(
         thinking_request_format=profile.thinking_request_format,
         supports_vision_override=supports_vision,
         tool_result_image_mode=profile.tool_result_image_mode,
+        thinking_off_mode=profile.thinking_off_mode or None,
     )
     compat = resolution.compat
     overrides = list(resolution.overrides)
@@ -434,9 +454,7 @@ def _resolve_dialect_for(
             compat,
             supports_developer_role=profile.supports_developer_role,
         )
-        overrides.append(
-            f"supports_developer_role={profile.supports_developer_role}"
-        )
+        overrides.append(f"supports_developer_role={profile.supports_developer_role}")
     if profile.supports_reasoning_effort is False and not has_manual_reasoning_levels:
         if compat.thinking_request_format in {
             "openai_reasoning_effort",
@@ -499,7 +517,7 @@ def _build_request_kwargs(
     if profile.top_p is not None:
         kwargs["top_p"] = profile.top_p
 
-    decision = reasoning or _reasoning_decision(profile)
+    decision = reasoning or _reasoning_decision(profile, compat)
     if decision.level is not None and decision.wire_value is not None:
         extra_body, thinking_kwargs = compat.build_thinking_params(
             profile.enable_thinking,
@@ -526,7 +544,9 @@ _UNSUPPORTED_REASONING_LEVEL_RE = re.compile(
 )
 
 
-def _reasoning_fallback(profile: LLMProfile, exc: Exception) -> ReasoningDecision | None:
+def _reasoning_fallback(
+    profile: LLMProfile, exc: Exception
+) -> ReasoningDecision | None:
     if not profile.enable_thinking:
         return None
     body = getattr(exc, "body", "")
@@ -550,13 +570,20 @@ def _reasoning_fallback(profile: LLMProfile, exc: Exception) -> ReasoningDecisio
     # separates the two sentences.
     raw_list = re.split(r"(?<=[.!?])\s+(?=[A-Za-z])", raw_list, maxsplit=1)[0]
     advertised: list[str] = []
-    entries = [part for entry in raw_list.split(",") for part in re.split(r"\s+(?:and|or)\s+", entry, flags=re.IGNORECASE)]
+    entries = [
+        part
+        for entry in raw_list.split(",")
+        for part in re.split(r"\s+(?:and|or)\s+", entry, flags=re.IGNORECASE)
+    ]
     for entry in entries:
         value = entry.strip().strip("'\"").strip(".!?")
         value = re.sub(r"^(?:and|or)\s+", "", value, flags=re.IGNORECASE)
         if value.lower() in {"", "and", "or"}:
             continue
-        if normalize_reasoning_level(value) is None and value not in profile.reasoning_effort_map.values():
+        if (
+            normalize_reasoning_level(value) is None
+            and value not in profile.reasoning_effort_map.values()
+        ):
             continue
         advertised.append(value)
     reverse_map = {
@@ -564,7 +591,9 @@ def _reasoning_fallback(profile: LLMProfile, exc: Exception) -> ReasoningDecisio
         for level, value in profile.reasoning_effort_map.items()
         if value and (normalized_level := normalize_reasoning_level(level)) is not None
     }
-    levels = [reverse_map.get(item) or normalize_reasoning_level(item) for item in advertised]
+    levels = [
+        reverse_map.get(item) or normalize_reasoning_level(item) for item in advertised
+    ]
     allowed = [
         (level, value)
         for level, value in zip(levels, advertised)
@@ -572,12 +601,10 @@ def _reasoning_fallback(profile: LLMProfile, exc: Exception) -> ReasoningDecisio
     ]
     if not allowed:
         return None
+    # 这里只用来取某个被拒的值作对比；off 不参与档位回退（在
+    # _reasoning_decision 里已处理），因此不传 compat 也无影响。
     rejected_wire = _reasoning_decision(profile).wire_value
-    candidates = [
-        (level, value)
-        for level, value in allowed
-        if value != rejected_wire
-    ]
+    candidates = [(level, value) for level, value in allowed if value != rejected_wire]
     if not candidates:
         return None
     target = REASONING_LEVELS.index(requested)
@@ -648,9 +675,7 @@ def _validate_current_user_auth(profile: LLMProfile) -> None:
         "",
     )
     if not profile.api_key.strip() or not user_id:
-        raise RuntimeError(
-            "当前用户身份模型请求必须同时携带访问令牌和 X-User-ID"
-        )
+        raise RuntimeError("当前用户身份模型请求必须同时携带访问令牌和 X-User-ID")
 
 
 class OpenAICompatLLMClient(LLMClientProtocol):
@@ -705,7 +730,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         compat = resolution.compat
         repairs: list[Repair] = []
         request_decision_trace = _internal_decision_trace(messages)
-        prepared_messages = prepare_messages_for_request(messages, compat, repairs, for_send=True)
+        prepared_messages = prepare_messages_for_request(
+            messages, compat, repairs, for_send=True
+        )
         reasoning = _reasoning_decision(profile, compat)
         kwargs, request_options = _build_request_kwargs(
             profile,
@@ -731,7 +758,11 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         for attempt in range(1 + self._RESPONSE_MAX_RETRIES):
             try:
                 result = await self._do_stream(
-                    profile, compat, kwargs, request_options, prepared_messages,
+                    profile,
+                    compat,
+                    kwargs,
+                    request_options,
+                    prepared_messages,
                     on_delta=on_delta,
                     on_reasoning_delta=on_reasoning_delta,
                     on_tool_call_created=on_tool_call_created,
@@ -742,7 +773,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             except IncompleteStreamError as exc:
                 capture_provider_response(None, str(exc))
                 if attempt < self._RESPONSE_MAX_RETRIES:
-                    delay = 2 ** attempt
+                    delay = 2**attempt
                     logger.warning(
                         "LLM stream ended without finish_reason, retry %d/%d after %ds. "
                         "model=%s",
@@ -773,7 +804,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 )
                 if normalized is not None:
                     if normalized.retryable and attempt < self._RESPONSE_MAX_RETRIES:
-                        delay = 2 ** attempt
+                        delay = 2**attempt
                         logger.warning(
                             "Transient LLM provider error (%s), retry %d/%d after %ds. model=%s",
                             normalized.category,
@@ -795,10 +826,13 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             if result is not None:
                 return result
             if attempt < self._RESPONSE_MAX_RETRIES:
-                delay = 2 ** attempt
+                delay = 2**attempt
                 logger.warning(
                     "LLM returned empty response, retry %d/%d after %ds. model=%s",
-                    attempt + 1, self._RESPONSE_MAX_RETRIES, delay, profile.model,
+                    attempt + 1,
+                    self._RESPONSE_MAX_RETRIES,
+                    delay,
+                    profile.model,
                 )
                 await asyncio.sleep(delay)
 
@@ -848,11 +882,14 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             client = AsyncOpenAI(
                 api_key=profile.api_key or "EMPTY",
                 base_url=profile.api_base or None,
-                default_headers=_session_affinity_headers(profile.extra_headers) or None,
+                default_headers=_session_affinity_headers(profile.extra_headers)
+                or None,
                 http_client=http_client,
             )
             try:
-                async with _chat_completion_stream(client, kwargs, request_options) as stream:
+                async with _chat_completion_stream(
+                    client, kwargs, request_options
+                ) as stream:
                     async for chunk in stream:
                         # A buffered SSE stream may satisfy ``__anext__`` without
                         # suspending.  Explicitly re-queue this chat task so health,
@@ -874,15 +911,20 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                             finish_reason = str(choice_finish_reason)
 
                         reasoning_text = _extract_reasoning(delta, compat)
-                        chunk_reasoning_details = _extract_reasoning_details(delta, compat)
+                        chunk_reasoning_details = _extract_reasoning_details(
+                            delta, compat
+                        )
                         if chunk_reasoning_details:
                             reasoning_details = merge_reasoning_detail_fragments(
                                 reasoning_details, chunk_reasoning_details
                             )
                             if not reasoning_text:
-                                reasoning_text = _reasoning_text_from_details(
-                                    chunk_reasoning_details
-                                ) or None
+                                reasoning_text = (
+                                    _reasoning_text_from_details(
+                                        chunk_reasoning_details
+                                    )
+                                    or None
+                                )
                         if reasoning_text:
                             reasoning_parts.append(reasoning_text)
                             if on_reasoning_delta:
@@ -916,16 +958,16 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                 function_name = _stream_field(function, "name")
                                 if function_name:
                                     acc["name"] = str(function_name)
-                                function_arguments = _stream_field(function, "arguments")
+                                function_arguments = _stream_field(
+                                    function, "arguments"
+                                )
                                 if function_arguments:
                                     arguments_delta = str(function_arguments)
                                     acc["arguments"] += arguments_delta
-                                    acc["pending_argument_deltas"].append(arguments_delta)
-                            if (
-                                not acc["created"]
-                                and acc["id"]
-                                and acc["name"]
-                            ):
+                                    acc["pending_argument_deltas"].append(
+                                        arguments_delta
+                                    )
+                            if not acc["created"] and acc["id"] and acc["name"]:
                                 if on_tool_call_created:
                                     on_tool_call_created(
                                         ChoiceDeltaToolCall(
@@ -941,7 +983,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                 acc["created"] = True
                             if acc["created"]:
                                 if on_tool_call_created:
-                                    for arguments_delta in acc["pending_argument_deltas"]:
+                                    for arguments_delta in acc[
+                                        "pending_argument_deltas"
+                                    ]:
                                         on_tool_call_created(
                                             {
                                                 "index": index,
@@ -1005,7 +1049,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             empty_response: dict[str, Any] = {"_finish_reason": finish_reason}
             if usage:
                 empty_response["_usage"] = (
-                    usage if isinstance(usage, dict) else usage.model_dump(exclude_none=True)
+                    usage
+                    if isinstance(usage, dict)
+                    else usage.model_dump(exclude_none=True)
                 )
             from .payload_log import capture_provider_response
 
@@ -1055,7 +1101,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             result["_blocks"] = blocks
         if usage:
             result["_usage"] = (
-                usage if isinstance(usage, dict) else usage.model_dump(exclude_none=True)
+                usage
+                if isinstance(usage, dict)
+                else usage.model_dump(exclude_none=True)
             )
         if finish_reason:
             result["_finish_reason"] = finish_reason

@@ -13,12 +13,24 @@ export type ThinkingRequestFormat =
 
 export type ModelAuthMode = "current_user" | "fixed_key" | "none"
 
+/**
+ * 「关掉思考」在各方言里不是同一个请求，必须区分开：
+ * - disable：发送明确关闭开关，是真关（如 `thinking.type=disabled`）
+ * - effort_none：接口仍开着，只要求最低强度，服务端可能仍输出思考
+ * - omit：没有任何可发送的开关，无法保证关闭
+ * - unsupported：服务端强制思考，不应提供关闭选项
+ */
+export type ThinkingOffMode = "disable" | "effort_none" | "omit" | "unsupported"
+
 export interface RuntimeModelService {
   name: string
   base_url: string
   api_key_configured: boolean
   thinking_request_format: ThinkingRequestFormat
   effective_thinking_request_format: Exclude<ThinkingRequestFormat, "auto">
+  thinking_off_mode: ThinkingOffMode
+  thinking_off_mode_label: string
+  thinking_off_supported: boolean
   auth_mode: ModelAuthMode
   /** 服务级方言只是新增模型条目时的默认值，模型级选择优先。 */
   dialect: string
@@ -33,6 +45,9 @@ export interface DialectOption {
   id: string
   label: string
   thinking_request_format: string
+  thinking_off_mode: ThinkingOffMode
+  thinking_off_mode_label: string
+  thinking_off_supported: boolean
   supported_reasoning_levels: string[]
   reasoning_effort_map: Record<string, string | null>
 }
@@ -60,6 +75,10 @@ export interface RuntimeModelDetails {
   reasoning_level: string
   reasoning_effort_map: Record<string, string | null>
   effective_reasoning_effort_map: Record<string, string | null>
+  /** "" 表示跟随方言推导；探测出服务端强制思考时为 "unsupported"。 */
+  thinking_off_mode: string
+  /** 后端解析后的关闭方式，已包含 Provider 级的 format 覆盖。 */
+  effective_thinking_off_mode: ThinkingOffMode
   supports_developer_role: boolean
   supports_reasoning_effort: boolean
   supports_stream_usage: boolean

@@ -5,6 +5,7 @@ import {
   type RuntimeModelConfig,
   type RuntimeModelConfigCollection,
   type RuntimeProviderConfig,
+  type ThinkingOffMode,
   type ThinkingRequestFormat,
   type UpdateRuntimeModelConfig,
   type UpdateRuntimeProvider,
@@ -123,6 +124,21 @@ const EMPTY_MODEL_FORM: ModelFormState = {
 
 const REASONING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const
 
+/** 「关」在各方言下实际发送到请求里的内容，供管理员核对。 */
+const OFF_MODE_REQUEST_SUMMARY: Record<ThinkingOffMode, string> = {
+  disable: "thinking: disabled",
+  effort_none: "effort: none",
+  omit: "（不发送）",
+  unsupported: "（不提供）",
+}
+
+/** 「关」在各方言下的实际含义，用于把区别直接标在界面上。 */
+const OFF_MODE_NOTICES: Record<ThinkingOffMode, string> = {
+  disable: "关闭：向服务端发送明确的关闭指令。",
+  effort_none: "关闭：仅请求最低思考强度，部分服务仍可能输出思考内容。",
+  omit: "该服务没有可用的关闭开关，选择关闭也无法保证生效。",
+  unsupported: "该服务强制开启思考，无法关闭。",
+}
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value)
   useEffect(() => {
@@ -158,6 +174,26 @@ export function resolveReasoningEffortMap(
   if (Object.keys(explicit).length > 0) return serializeReasoningEffortMap(explicit)
   if (inherited && Object.keys(inherited).length > 0) return { ...inherited }
   return { ...(dialect || {}) }
+}
+
+/**
+ * 「关」是开关语义，不是思考强度档位。
+ *
+ * 它能不能选、选下去发什么，取决于方言的 `thinking_off_mode`，与
+ * `thinking_level_map` 无关——后者只描述开启思考后的各档强度。
+ * 早期实现按「映射值非空」过滤，导致所有方言的「关」都被隐藏，
+ * 管理员只能选最低档强度，看上去就像关不掉思考。
+ */
+export function resolveThinkingOffPresentation(
+  offMode: ThinkingOffMode | undefined,
+): { mode: ThinkingOffMode; selectable: boolean; notice: string; requestSummary: string } {
+  const mode: ThinkingOffMode = offMode ?? "omit"
+  return {
+    mode,
+    selectable: mode !== "omit" && mode !== "unsupported",
+    notice: OFF_MODE_NOTICES[mode],
+    requestSummary: OFF_MODE_REQUEST_SUMMARY[mode],
+  }
 }
 
 interface ModelAvailabilityPresentation {
@@ -891,11 +927,25 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
         : undefined
   const effectiveDialectId =
     modelForm.params.dialect || selected?.model.effective_dialect || "default"
+  const effectiveDialectOption = query.data.dialects.find(
+    (item) => item.id === effectiveDialectId,
+  )
   const effectiveReasoningEffortMap = resolveReasoningEffortMap(
     modelForm.reasoningEffortMap,
     selected?.model.effective_reasoning_effort_map,
-    query.data.dialects.find((item) => item.id === effectiveDialectId)?.reasoning_effort_map,
+    effectiveDialectOption?.reasoning_effort_map,
   )
+  // 「关」不是普通档位：能不能关、关下去发什么，由后端解析出的 off_mode 决定，
+  // 与 thinking_level_map 无关。旧逻辑按映射是否非空来过滤，导致所有方言
+  // 的「关」都被隐藏，用户只能选最低档强度，看起来就像关不掉。
+  //
+  // 优先用模型级的 effective_thinking_off_mode：Provider 覆盖了
+  // thinking_request_format 时，它会与服务级方言不同（如 DeepSeek 方言配了
+  // none 覆盖），只读方言静态值会和后端实际发出的请求不一致。
+  const offPresentation = resolveThinkingOffPresentation(
+    selected?.model.effective_thinking_off_mode ?? effectiveDialectOption?.thinking_off_mode,
+  )
+  const offSelectable = offPresentation.selectable
   const buildEffectiveConfig = (form: ModelFormState) => {
     const dialectId = form.params.dialect || selected?.model.effective_dialect || "default"
     const reasoningMap = resolveReasoningEffortMap(
@@ -1385,25 +1435,36 @@ export function ModelConfigPanel({ active = true, compactAtAdmin = false }: { ac
             <div>
               <Card title="每次请求的默认值" description="会话可以临时覆盖；这里定义当前模型的起始值。">
                 <div className="grid gap-5 sm:grid-cols-2">
-                  <SelectField label="默认思考强度" value={modelForm.params.reasoningLevel} onChange={(reasoningLevel) => updateParams(setModelForm, { reasoningLevel })} options={[{ value: "", label: "跟随服务默认" }, ...REASONING_LEVELS.filter((level) => {
+                  <SelectField label="默认思考强度" value={modelForm.params.reasoningLevel} onChange={(reasoningLevel) => updateParams(setModelForm, { reasoningLevel })} options={[{ value: "", label: "跟随服务默认" }, ...(offSelectable ? [{ value: "off", label: reasoningLevelLabel("off") }] : []), ...REASONING_LEVELS.filter((level) => {
+                    // 「关」不参与映射表过滤，它由方言 off_mode 决定（见上）。
+                    if (level === "off") return false
                     const mapped = effectiveReasoningEffortMap[level]
                     return typeof mapped === "string" && mapped.trim() && mapped.trim().toLowerCase() !== "null"
                   }).map((value) => ({ value, label: reasoningLevelLabel(value) }))]} />
-                  <TextField label="最大回复长度" value={modelForm.params.maxTokens} inputMode="numeric" onChange={(maxTokens) => updateParams(setModelForm, { maxTokens })} />
+                    <TextField label="最大回复长度" value={modelForm.params.maxTokens} inputMode="numeric" onChange={(maxTokens) => updateParams(setModelForm, { maxTokens })} />
                   <TextField label="Temperature" value={modelForm.params.temperature} inputMode="decimal" placeholder="留空：不发送" onChange={(temperature) => updateParams(setModelForm, { temperature })} />
                   <TextField label="Top P" value={modelForm.params.topP} inputMode="decimal" placeholder="留空：不发送" onChange={(topP) => updateParams(setModelForm, { topP })} />
                   <SelectField label="工具选择" value={modelForm.params.toolChoice} onChange={(toolChoice) => updateParams(setModelForm, { toolChoice: toolChoice as RequestParamsFormState["toolChoice"] })} options={[{ value: "omit", label: "不发送（默认）" }, { value: "auto", label: "auto" }, { value: "required", label: "required" }, { value: "none", label: "none" }]} />
                 </div>
+                <p className={`mt-4 rounded-lg border px-3 py-2 text-xs ${offSelectable ? "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]" : "border-[hsl(var(--destructive)/0.4)] text-[hsl(var(--destructive))]"}`} data-testid="off-mode-notice">
+                  <b className="font-medium">关闭思考的方式：</b>
+                  {offPresentation.notice}
+                </p>
                 <label className="mt-5 block space-y-1.5 text-xs font-medium">
                   额外请求体 JSON
                   <textarea value={modelForm.params.extraBody} rows={5} onChange={(event) => updateParams(setModelForm, { extraBody: event.target.value })} className="w-full rounded-lg border border-[hsl(var(--border))] bg-transparent p-3 font-mono text-xs" />
                   <span className="block text-[10px] font-normal text-[hsl(var(--muted-foreground))]">用于兼容代理自定义参数；与标准字段冲突时，以标准表单字段为准。</span>
                 </label>
               </Card>
-              <Card title="思考强度映射" description="只有填写了实际发送值的档位才会提供给用户；留空表示该模型不支持。">
+              <Card title="思考强度映射" description="只有填写了实际发送值的档位才会提供给用户；留空表示该模型不支持。这里只描述开启思考后的档位，「关」由上面的关闭思考方式决定。">
                 <div className="grid grid-cols-3 gap-3 px-3 pb-2 text-[10px] font-bold uppercase text-[hsl(var(--muted-foreground))]"><span>应用档位</span><span>发送给 API</span><span>运行结果</span></div>
                 <div className="divide-y divide-[hsl(var(--border))] overflow-hidden rounded-xl border border-[hsl(var(--border))]">
-                  {REASONING_LEVELS.map((level) => {
+                  <div className="grid grid-cols-3 items-center gap-3 bg-[hsl(var(--accent)/0.4)] p-3" data-testid="off-mode-row">
+                    <span className="text-xs"><b>{reasoningLevelLabel("off")}</b><span className="ml-1.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">off</span></span>
+                    <span className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">{offPresentation.requestSummary}</span>
+                    <span className="text-xs text-[hsl(var(--muted-foreground))]">{offSelectable ? "用户可选择" : "用户不可选择"}</span>
+                  </div>
+                  {REASONING_LEVELS.filter((level) => level !== "off").map((level) => {
                     const customized = Object.hasOwn(modelForm.reasoningEffortMap, level)
                     const mapped = effectiveReasoningEffortMap[level] ?? ""
                     const unavailable = !mapped || mapped.trim().toLowerCase() === "null"
@@ -1829,6 +1890,21 @@ const THINKING_OPTIONS: Array<{ value: ThinkingRequestFormat; label: string; hel
   },
 ]
 
+/** 与后端 OpenAICompat.off_mode 的推导规则保持一致（见 host/llm/compat.py）。 */
+const THINKING_FORMAT_OFF_MODE: Record<
+  Exclude<ThinkingRequestFormat, "auto">,
+  ThinkingOffMode
+> = {
+  none: "omit",
+  openai_reasoning_effort: "effort_none",
+  openrouter_reasoning: "effort_none",
+  deepseek_thinking: "disable",
+  together_reasoning: "disable",
+  zai_thinking: "disable",
+  qwen_enable_thinking: "disable",
+  sglang_chat_template: "disable",
+}
+
 function ThinkingFormatField({
   value,
   effectiveValue,
@@ -1840,6 +1916,17 @@ function ThinkingFormatField({
 }) {
   const effective = THINKING_OPTIONS.find((item) => item.value === effectiveValue)
   const selected = THINKING_OPTIONS.find((item) => item.value === value)
+  // 所选格式决定了「关」是怎么关的，这里直接标出来，避免管理员以为
+  // 所有格式的关闭效果都一样。
+  //
+  // 优先用待保存的 value（管理员刚选的），只在 value 是 auto 时才回退到
+  // effectiveValue：后者在保存/重拉完成前仍是旧值，否则把 OpenRouter 改成
+  // 不发送开关时会继续显示旧的关闭方式。
+  const offModeSource = value === "auto" ? effective?.value : value
+  const effectiveOffMode =
+    offModeSource && offModeSource !== "auto"
+      ? THINKING_FORMAT_OFF_MODE[offModeSource]
+      : undefined
   return (
     <label className="block space-y-1.5 text-xs font-medium">
       思考接口格式
@@ -1859,6 +1946,11 @@ function ThinkingFormatField({
           ? `当前识别为：${effective.label}；${effective.help}`
           : selected?.help}
       </span>
+      {effectiveOffMode ? (
+        <span className="block text-[11px] font-normal text-[hsl(var(--muted-foreground))]" data-testid="format-off-mode">
+          关闭思考：{OFF_MODE_NOTICES[effectiveOffMode]}
+        </span>
+      ) : null}
     </label>
   )
 }

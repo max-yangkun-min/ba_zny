@@ -6,6 +6,7 @@ import {
   isModelEnabledForDisplay,
   modelFormFromConfig,
   resolveReasoningEffortMap,
+  resolveThinkingOffPresentation,
   runtimeProvidersFromCollection,
   serializeReasoningEffortMap,
   toggleProviderExpanded,
@@ -125,6 +126,42 @@ describe("resolveReasoningEffortMap", () => {
       high: "HIGH",
       xhigh: null,
     })
+  })
+})
+
+describe("resolveThinkingOffPresentation", () => {
+  it("offers off for dialects that send an explicit disable switch", () => {
+    const off = resolveThinkingOffPresentation("disable")
+
+    expect(off.selectable).toBe(true)
+    expect(off.notice).toContain("明确的关闭指令")
+  })
+
+  it("offers off for effort-only dialects but warns thinking may still appear", () => {
+    const off = resolveThinkingOffPresentation("effort_none")
+
+    // 关键区别：开关可选，但必须告诉管理员它不是真正的关闭。
+    expect(off.selectable).toBe(true)
+    expect(off.notice).toContain("仍可能输出思考内容")
+    expect(off.requestSummary).toBe("effort: none")
+  })
+
+  it("hides off when the dialect has no switch to send", () => {
+    const off = resolveThinkingOffPresentation("omit")
+
+    expect(off.selectable).toBe(false)
+    expect(off.notice).toContain("无法保证生效")
+  })
+
+  it("hides off when the service forces thinking on", () => {
+    const off = resolveThinkingOffPresentation("unsupported")
+
+    expect(off.selectable).toBe(false)
+    expect(off.notice).toContain("强制开启思考")
+  })
+
+  it("treats a missing off mode as omit rather than offering an unsafe off", () => {
+    expect(resolveThinkingOffPresentation(undefined).selectable).toBe(false)
   })
 })
 

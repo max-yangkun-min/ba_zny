@@ -51,6 +51,7 @@ export type {
   RuntimeModelDetails,
   RuntimeModelService,
   RuntimeProviderConfig,
+  ThinkingOffMode,
   ThinkingRequestFormat,
   UpdateModelDetails,
   UpdateRuntimeModelService,

@@ -18,7 +18,11 @@ from pydantic import BaseModel, Field, field_validator
 from pydantic import ValidationError as PydanticValidationError
 
 from blade_agent.host import Engine
-from blade_agent.host.llm.client import _build_request_kwargs, _resolve_dialect_for, _reasoning_decision
+from blade_agent.host.llm.client import (
+    _build_request_kwargs,
+    _resolve_dialect_for,
+    _reasoning_decision,
+)
 from blade_agent.host.llm.messages import prepare_messages_for_request
 from blade_agent.host.llm.probes import ModelProbeRunner
 from blade_agent.host.llm.repair import Repair
@@ -69,6 +73,8 @@ class ProbeApplyRequest(BaseModel):
     supports_reasoning: bool | None = None
     supports_stream_usage: bool | None = None
     reasoning_effort_map: dict[str, str | None] | None = None
+    # 探测出服务端强制思考时由建议带上，使结论能落库并在请求编译时生效。
+    thinking_off_mode: str = ""
     chat_availability: Literal["available", "unsupported", "unhealthy"] | None = None
     summary: Annotated[str, Field(max_length=500)] = ""
 
@@ -147,9 +153,7 @@ def _probe_auth(
     provider = settings.get_provider(provider_id)
     if provider is None:
         raise HTTPException(status_code=404, detail="Provider 不存在")
-    api_key, headers = _catalog_auth(
-        provider.auth_mode, provider.service_config, auth
-    )
+    api_key, headers = _catalog_auth(provider.auth_mode, provider.service_config, auth)
     return api_key, {**provider.headers, **headers}
 
 
@@ -329,9 +333,13 @@ def dry_run_model_request(
         else:
             params[key] = value
     try:
-        config = merge_model_config(provider.service_config, {"model": wire_model, **params})
+        config = merge_model_config(
+            provider.service_config, {"model": wire_model, **params}
+        )
     except PydanticValidationError as exc:
-        raise HTTPException(status_code=422, detail="参数草稿无效，请检查数值字段") from exc
+        raise HTTPException(
+            status_code=422, detail="参数草稿无效，请检查数值字段"
+        ) from exc
     # 只是展示请求体，绝不能触网：固定密钥模式下探测会真实计费，
     # 而按用户令牌模式在请求之外根本没有可用凭据。
     profile = config.create_profile(probe_service=False)
@@ -343,7 +351,10 @@ def dry_run_model_request(
         repairs,
     )
     kwargs, options = _build_request_kwargs(
-        profile, messages, None, resolution.compat,
+        profile,
+        messages,
+        None,
+        resolution.compat,
         _reasoning_decision(profile, resolution.compat),
     )
     request_body = {**kwargs, **(options.get("extra_body") or {})}
@@ -431,15 +442,12 @@ def apply_probe_suite(
             if body.reasoning_effort_map is not None
             else existing.reasoning_effort_map
         ),
+        thinking_off_mode=body.thinking_off_mode or existing.thinking_off_mode,
         enabled=False if system_disabled else existing.enabled,
         chat_availability=availability,
         chat_availability_reason=(body.summary if availability != "available" else ""),
         disabled_by=(
-            "admin"
-            if keep_admin_disabled
-            else "system"
-            if system_disabled
-            else None
+            "admin" if keep_admin_disabled else "system" if system_disabled else None
         ),
         disabled_reason=(
             existing.disabled_reason
@@ -475,7 +483,10 @@ def apply_probe_suite(
         ),
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         required_provider_ids={catalog_item.provider_id},
     )

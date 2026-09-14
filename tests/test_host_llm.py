@@ -62,14 +62,20 @@ def test_reasoning_fallback_ignores_metadata_after_advertised_levels() -> None:
 
 def test_reasoning_fallback_accepts_list_conjunctions() -> None:
     profile = LLMProfile(
-        model="model-conjunction-levels", api_base="https://example.test", reasoning_level="max"
+        model="model-conjunction-levels",
+        api_base="https://example.test",
+        reasoning_level="max",
     )
-    assert _reasoning_fallback(profile, Exception("Valid levels: low, medium, or high")) == ReasoningDecision("high", "high")
+    assert _reasoning_fallback(
+        profile, Exception("Valid levels: low, medium, or high")
+    ) == ReasoningDecision("high", "high")
 
 
 def test_reasoning_fallback_stops_at_sentence_metadata() -> None:
     profile = LLMProfile(
-        model="model-sentence-levels", api_base="https://example.test", reasoning_level="max"
+        model="model-sentence-levels",
+        api_base="https://example.test",
+        reasoning_level="max",
     )
     assert _reasoning_fallback(
         profile,
@@ -92,7 +98,9 @@ def test_reasoning_fallback_handles_case_insensitive_metadata_and_keys() -> None
 
 def test_reasoning_fallback_uses_implicit_medium_request() -> None:
     profile = LLMProfile(
-        model="model-implicit-level", api_base="https://example.test", enable_thinking=True
+        model="model-implicit-level",
+        api_base="https://example.test",
+        enable_thinking=True,
     )
     assert _reasoning_fallback(
         profile, Exception("Valid levels: low, high. received: medium")
@@ -101,7 +109,9 @@ def test_reasoning_fallback_uses_implicit_medium_request() -> None:
 
 def test_reasoning_decision_keeps_minimal_for_dialects_with_native_mapping() -> None:
     profile = LLMProfile(
-        model="deepseek-chat", api_base="https://api.deepseek.com", reasoning_level="minimal"
+        model="deepseek-chat",
+        api_base="https://api.deepseek.com",
+        reasoning_level="minimal",
     )
     compat = resolve_compat(profile.model, profile.api_base, profile.backend)
     assert _reasoning_decision(profile, compat) == ReasoningDecision("minimal")
@@ -136,7 +146,12 @@ def test_reasoning_fallback_excludes_all_rejected_wire_aliases() -> None:
     [
         (401, {"error": {"message": "token expired"}}, "authentication", False),
         (402, {"error": {"message": "Insufficient Balance"}}, "billing", False),
-        (404, {"error": {"code": "model_not_found", "message": "missing"}}, "model_not_found", False),
+        (
+            404,
+            {"error": {"code": "model_not_found", "message": "missing"}},
+            "model_not_found",
+            False,
+        ),
         (429, {"error": {"message": "model_cooldown"}}, "rate_limit", True),
         (503, {"error": {"message": "auth_unavailable"}}, "upstream_unavailable", True),
     ],
@@ -328,7 +343,9 @@ def _install_fake_async_client(monkeypatch: pytest.MonkeyPatch) -> None:
         async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
             return None
 
-    monkeypatch.setattr("blade_agent.host.llm.client.httpx.AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(
+        "blade_agent.host.llm.client.httpx.AsyncClient", FakeAsyncClient
+    )
 
 
 async def _fake_supports_image_input_async(profile: LLMProfile) -> bool:
@@ -378,7 +395,9 @@ async def test_chat_completion_stream_posts_prepared_body_directly() -> None:
     ]
 
 
-def test_prepare_messages_openrouter_replays_reasoning_content_with_tool_calls() -> None:
+def test_prepare_messages_openrouter_replays_reasoning_content_with_tool_calls() -> (
+    None
+):
     """OpenRouter + thinking 要求历史中 assistant tool_calls 消息带 reasoning_content。"""
     compat = resolve_compat(
         "deepseek/deepseek-chat-v3-0324",
@@ -446,7 +465,9 @@ def test_resolve_compat_deepseek_official_base_enables_reasoning_replay() -> Non
     assert c.replay_assistant_reasoning_content is True
 
 
-def test_explicit_thinking_format_overrides_detection_without_losing_replay_rules() -> None:
+def test_explicit_thinking_format_overrides_detection_without_losing_replay_rules() -> (
+    None
+):
     c = resolve_compat(
         "deepseek-chat",
         "https://api.deepseek.com/v1",
@@ -648,7 +669,9 @@ def test_prepare_messages_moonshot_official_replays_reasoning_content() -> None:
     assert prepared[0]["reasoning_content"] == "think"
 
 
-def test_prepare_messages_zai_replays_reasoning_content_for_preserved_thinking() -> None:
+def test_prepare_messages_zai_replays_reasoning_content_for_preserved_thinking() -> (
+    None
+):
     compat = resolve_compat("glm-4.7", "https://api.z.ai/api/paas/v4")
     prepared = _prepare_messages_for_request(
         [
@@ -683,7 +706,9 @@ def test_prepare_history_replays_reasoning_for_provider_override() -> None:
             "role": "assistant",
             "content": "final answer",
             "_reasoning": "hidden thought",
-            "_reasoning_details": [{"type": "reasoning.text", "text": "hidden thought"}],
+            "_reasoning_details": [
+                {"type": "reasoning.text", "text": "hidden thought"}
+            ],
             "_usage": {"total_tokens": 1},
         }
     ]
@@ -727,7 +752,9 @@ def test_prepare_history_sanitizes_failed_partial_assistant_for_next_turn() -> N
     ]
 
 
-def test_prepare_history_sanitizes_interrupted_partial_assistant_for_next_turn() -> None:
+def test_prepare_history_sanitizes_interrupted_partial_assistant_for_next_turn() -> (
+    None
+):
     client = OpenAICompatLLMClient(
         LLMProfile(model="openai/gpt-5", api_base="https://api.example.com")
     )
@@ -808,31 +835,43 @@ def test_prepare_history_uses_runtime_text_only_override_to_strip_images() -> No
             "_image_part_indices": [1],
             "content": [
                 {"type": "text", "text": "describe"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAA"},
+                },
             ],
         }
     ]
 
     prepared = client.prepare_history(messages)
 
-    assert prepared == [{"role": "user", "content": [{"type": "text", "text": "describe"}]}]
+    assert prepared == [
+        {"role": "user", "content": [{"type": "text", "text": "describe"}]}
+    ]
 
 
-def test_prepare_history_does_not_fetch_model_capabilities(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_prepare_history_does_not_fetch_model_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     model_capabilities.clear_model_capability_overrides()
     client = OpenAICompatLLMClient(
         LLMProfile(model="vision-model", api_base="https://api.example.com/v1")
     )
     monkeypatch.setattr(
         "blade_agent.host.llm.client.fetch_model_capabilities",
-        lambda **kwargs: pytest.fail("prepare_history must not fetch model capabilities"),
+        lambda **kwargs: pytest.fail(
+            "prepare_history must not fetch model capabilities"
+        ),
     )
     messages = [
         {
             "role": "user",
             "content": [
                 {"type": "text", "text": "describe"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAA"},
+                },
             ],
         }
     ]
@@ -971,14 +1010,15 @@ def test_build_request_kwargs_maps_provider_specific_thinking() -> None:
     assert request_options["extra_body"] == {"reasoning": {"effort": "medium"}}
 
 
-def test_build_request_kwargs_accepts_off_only_when_model_map_enables_it() -> None:
+def test_build_request_kwargs_off_uses_dialect_off_mode_not_the_level_map() -> None:
+    """``off`` 是开关语义：不查档位映射表，按方言自己的关法发请求。"""
     profile = LLMProfile(
         model="model-a",
         api_base="https://openrouter.ai/api/v1",
         dialect="openrouter",
         enable_thinking=True,
         reasoning_level="off",
-        reasoning_effort_map={"off": "none", "low": "low", "high": "high"},
+        reasoning_effort_map={"low": "low", "high": "high"},
     )
 
     _kwargs, request_options = _build_request_kwargs(
@@ -988,10 +1028,33 @@ def test_build_request_kwargs_accepts_off_only_when_model_map_enables_it() -> No
         resolve_compat(profile.model, profile.api_base, profile.backend),
     )
 
+    # OpenRouter 只有 effort 一个旋钮，因此关 = effort none（即使映射表里没有 off）。
     assert request_options["extra_body"] == {"reasoning": {"effort": "none"}}
 
 
-@pytest.mark.parametrize("level", ["off", "medium", "xhigh"])
+def test_build_request_kwargs_off_sends_explicit_disable_for_boolean_dialects() -> None:
+    """DeepSeek 这类有明确关闭开关的方言，关掉时发送 disabled 而不是 effort。"""
+    profile = LLMProfile(
+        model="deepseek-v4-flash",
+        api_base="https://api.deepseek.com",
+        dialect="deepseek-official",
+        enable_thinking=True,
+        reasoning_level="off",
+        reasoning_effort_map={"high": "high", "max": "max"},
+    )
+
+    kwargs, request_options = _build_request_kwargs(
+        profile,
+        [{"role": "user", "content": "hi"}],
+        None,
+        resolve_compat(profile.model, profile.api_base, profile.backend),
+    )
+
+    assert request_options["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert "reasoning_effort" not in kwargs
+
+
+@pytest.mark.parametrize("level", ["medium", "xhigh"])
 def test_build_request_kwargs_rejects_null_or_unmapped_model_level(level: str) -> None:
     profile = LLMProfile(
         model="model-a",
@@ -1011,6 +1074,57 @@ def test_build_request_kwargs_rejects_null_or_unmapped_model_level(level: str) -
         )
 
 
+def test_build_request_kwargs_rejects_off_when_probe_found_thinking_mandatory() -> None:
+    """探测确认服务端强制思考后，选「关」不得发出被拒绝的关闭参数。
+
+    这是 ``off`` 绕过映射表后必须补上的保护：结论落在模型级
+    ``thinking_off_mode=unsupported`` 上，请求编译要据此拒绝。
+    """
+    profile = LLMProfile(
+        model="deepseek-v4-flash",
+        api_base="https://api.deepseek.com",
+        dialect="deepseek-official",
+        enable_thinking=True,
+        reasoning_level="off",
+        thinking_off_mode="unsupported",
+    )
+
+    with pytest.raises(RuntimeError, match="不支持关闭思考"):
+        _build_request_kwargs(
+            profile,
+            [{"role": "user", "content": "hi"}],
+            None,
+            resolve_compat(
+                profile.model,
+                profile.api_base,
+                profile.backend,
+                thinking_off_mode=profile.thinking_off_mode,
+            ),
+        )
+
+
+def test_build_request_kwargs_rejects_off_for_dialects_without_a_closing_switch() -> None:
+    """无法发送关闭开关的方言（omit）也不能静默接受 off。
+
+    否则请求体里什么都不发，用户以为关了思考，实际服务端默认行为照旧。
+    """
+    profile = LLMProfile(
+        model="model-a",
+        api_base="https://unknown-proxy.example/v1",
+        dialect="default",
+        enable_thinking=True,
+        reasoning_level="off",
+    )
+
+    with pytest.raises(RuntimeError, match="不支持关闭思考"):
+        _build_request_kwargs(
+            profile,
+            [{"role": "user", "content": "hi"}],
+            None,
+            resolve_compat(profile.model, profile.api_base, profile.backend),
+        )
+
+
 def test_prepare_messages_strips_images_for_non_vision_models() -> None:
     compat = OpenAICompat(supports_image_input=False)
     messages = [
@@ -1018,7 +1132,10 @@ def test_prepare_messages_strips_images_for_non_vision_models() -> None:
             "role": "user",
             "content": [
                 {"type": "text", "text": "describe"},
-                {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.com/a.png"},
+                },
             ],
         }
     ]
@@ -1036,7 +1153,10 @@ def test_prepare_messages_strips_images_by_recorded_indices_for_text_models() ->
             "_image_part_indices": [1],
             "content": [
                 {"type": "text", "text": "describe"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAA"},
+                },
                 {"type": "text", "text": "after"},
             ],
         }
@@ -1063,14 +1183,19 @@ def test_prepare_messages_falls_back_to_scan_when_image_indices_are_stale() -> N
             "_image_part_indices": [0],
             "content": [
                 {"type": "text", "text": "describe"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAA"},
+                },
             ],
         }
     ]
 
     prepared = _prepare_messages_for_request(messages, compat)
 
-    assert prepared == [{"role": "user", "content": [{"type": "text", "text": "describe"}]}]
+    assert prepared == [
+        {"role": "user", "content": [{"type": "text", "text": "describe"}]}
+    ]
 
 
 def test_prepare_messages_removes_image_indices_for_vision_models() -> None:
@@ -1081,7 +1206,10 @@ def test_prepare_messages_removes_image_indices_for_vision_models() -> None:
             "_image_part_indices": [1],
             "content": [
                 {"type": "text", "text": "describe"},
-                {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.com/a.png"},
+                },
             ],
         }
     ]
@@ -1093,7 +1221,10 @@ def test_prepare_messages_removes_image_indices_for_vision_models() -> None:
             "role": "user",
             "content": [
                 {"type": "text", "text": "describe"},
-                {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.com/a.png"},
+                },
             ],
         }
     ]
@@ -1133,13 +1264,20 @@ def test_prepare_messages_user_message_mode_keeps_tool_results_contiguous() -> N
         tool_result_image_mode="user_message",
     )
     messages = [
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1"}, {"id": "call-2"}]},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call-1"}, {"id": "call-2"}],
+        },
         {
             "role": "tool",
             "tool_call_id": "call-1",
             "content": [
                 {"type": "text", "text": "tool-1 done"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAA"},
+                },
             ],
         },
         {
@@ -1147,7 +1285,10 @@ def test_prepare_messages_user_message_mode_keeps_tool_results_contiguous() -> N
             "tool_call_id": "call-2",
             "content": [
                 {"type": "text", "text": "tool-2 done"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBB"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,BBB"},
+                },
             ],
         },
         {"role": "assistant", "content": "final"},
@@ -1155,7 +1296,13 @@ def test_prepare_messages_user_message_mode_keeps_tool_results_contiguous() -> N
 
     prepared = _prepare_messages_for_request(messages, compat)
 
-    assert [msg["role"] for msg in prepared] == ["assistant", "tool", "tool", "user", "assistant"]
+    assert [msg["role"] for msg in prepared] == [
+        "assistant",
+        "tool",
+        "tool",
+        "user",
+        "assistant",
+    ]
     assert prepared[1]["tool_call_id"] == "call-1"
     assert prepared[1]["content"] == "tool-1 done"
     assert prepared[2]["tool_call_id"] == "call-2"
@@ -1170,7 +1317,9 @@ def test_prepare_messages_user_message_mode_keeps_tool_results_contiguous() -> N
     ]
 
 
-def test_prepare_messages_user_message_mode_marks_trailing_tool_image_as_observation() -> None:
+def test_prepare_messages_user_message_mode_marks_trailing_tool_image_as_observation() -> (
+    None
+):
     compat = OpenAICompat(
         supports_image_input=True,
         tool_result_image_mode="user_message",
@@ -1183,14 +1332,22 @@ def test_prepare_messages_user_message_mode_marks_trailing_tool_image_as_observa
             "tool_call_id": "call-verify",
             "content": [
                 {"type": "text", "text": "已读取图片: verify_001.jpg"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAA"},
+                },
             ],
         },
     ]
 
     prepared = _prepare_messages_for_request(messages, compat)
 
-    assert [msg["role"] for msg in prepared] == ["assistant", "assistant", "tool", "user"]
+    assert [msg["role"] for msg in prepared] == [
+        "assistant",
+        "assistant",
+        "tool",
+        "user",
+    ]
     assert prepared[-1]["content"][0] == {
         "type": "text",
         "text": TOOL_IMAGE_OBSERVATION_REMINDER,
@@ -1260,7 +1417,9 @@ async def test_complete_uses_per_request_config_without_cross_session_leak(
     _install_fake_openai(
         monkeypatch,
         [
-            _fake_chunk(content="hello", finish_reason="stop", usage=FakeUsage(total_tokens=3)),
+            _fake_chunk(
+                content="hello", finish_reason="stop", usage=FakeUsage(total_tokens=3)
+            ),
         ],
         create_calls,
         client_headers,
@@ -1310,7 +1469,9 @@ async def test_complete_offloads_image_capability_lookup(
     _install_fake_openai(
         monkeypatch,
         [
-            _fake_chunk(content="hello", finish_reason="stop", usage=FakeUsage(total_tokens=3)),
+            _fake_chunk(
+                content="hello", finish_reason="stop", usage=FakeUsage(total_tokens=3)
+            ),
         ],
         create_calls,
         client_headers,
@@ -1375,13 +1536,13 @@ async def test_complete_preserves_reasoning_details_for_tool_call_replay(
     result = await client.complete([{"role": "user", "content": "hi"}])
 
     assert result["_reasoning"] == "think"
-    assert result["_reasoning_details"] == [
-        {"type": "reasoning.text", "text": "think"}
-    ]
+    assert result["_reasoning_details"] == [{"type": "reasoning.text", "text": "think"}]
     assert result["_blocks"][0] == {"type": "thinking", "thinking": "think"}
 
 
-def test_prepare_messages_replays_openrouter_reasoning_details_without_rewriting() -> None:
+def test_prepare_messages_replays_openrouter_reasoning_details_without_rewriting() -> (
+    None
+):
     compat = resolve_compat(
         "anthropic/claude-sonnet-4.5",
         "https://openrouter.ai/api/v1",
@@ -1639,7 +1800,7 @@ async def test_complete_consumes_dict_stream_without_model_construction(
                             {
                                 "index": 0,
                                 "id": "call-fast",
-                                "function": {"name": "Write", "arguments": "{\"path\":"},
+                                "function": {"name": "Write", "arguments": '{"path":'},
                             }
                         ]
                     },
@@ -1653,7 +1814,7 @@ async def test_complete_consumes_dict_stream_without_model_construction(
                 {
                     "delta": {
                         "tool_calls": [
-                            {"index": 0, "function": {"arguments": "\"demo.py\"}"}}
+                            {"index": 0, "function": {"arguments": '"demo.py"}'}}
                         ]
                     },
                     "finish_reason": "tool_calls",
@@ -1711,7 +1872,11 @@ async def test_complete_consumes_dict_stream_without_model_construction(
     assert parsed_types == [llm_client._DictChatCompletionStream]
     assert fairness_yields == [0, 0]
     assert result["tool_calls"][0]["function"]["arguments"] == '{"path":"demo.py"}'
-    assert result["_usage"] == {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
+    assert result["_usage"] == {
+        "prompt_tokens": 2,
+        "completion_tokens": 3,
+        "total_tokens": 5,
+    }
 
 
 @pytest.mark.asyncio
@@ -1807,9 +1972,7 @@ async def test_complete_retries_when_stream_ends_without_finish_reason(
     assert prepare_calls == 1
     assert len(create_calls) == 2
     assert create_calls[0]["messages"] == create_calls[1]["messages"]
-    assert create_calls[0]["messages"] == [
-        {"role": "user", "content": "context\n\nhi"}
-    ]
+    assert create_calls[0]["messages"] == [{"role": "user", "content": "context\n\nhi"}]
     assert decision_traces[0]["assembly"] == "trace-1"
     assert observed_deltas[1] == {"_stream_reset": True}
     assert result["content"] == "已恢复"
@@ -1867,7 +2030,9 @@ async def test_complete_falls_back_to_non_stream_after_provider_empty_stream(
         async def __anext__(self):
             raise APIError(
                 "Provider returned an empty response",
-                request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+                request=httpx.Request(
+                    "POST", "https://openrouter.ai/api/v1/chat/completions"
+                ),
                 body=None,
             )
 
@@ -2057,7 +2222,9 @@ def test_app_identity_headers_are_ascii_safe(monkeypatch: pytest.MonkeyPatch) ->
     assert headers["HTTP-Referer"] == "https://desktop.bladeai.com"
 
 
-def test_app_identity_referer_uses_version_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_app_identity_referer_uses_version_when_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from blade_agent.host.llm import app_identity
 
     monkeypatch.setenv("BLADE_AGENT_VERSION", "1.2.3")

@@ -35,6 +35,25 @@ ThinkingRequestFormatSetting = Literal[
 ]
 ReplayReasoningMode = Literal["keep", "textify", "drop"]
 
+# 关闭思考有四种互不相同的语义，必须在配置里显式区分，否则「关掉了还在思考」
+# 无法从配置上判断是服务端行为还是我们没关。
+#
+# - ``disable``：发送明确的关闭开关（``thinking.type=disabled``、
+#   ``enable_thinking=false`` 等）。服务端被告知不要思考，是真关。
+# - ``effort_none``：接口仍处于开启状态，只是请求最低强度（``effort=none``）。
+#   服务端可以合法地继续返回 reasoning，强制思考的服务会直接拒绝。
+# - ``omit``：不发送任何思考相关字段。服务端默认是什么就是什么，无法保证关闭。
+# - ``unsupported``：服务端明确拒绝关闭（例如强制思考的端点）。不应提供关闭选项。
+ThinkingOffMode = Literal["disable", "effort_none", "omit", "unsupported"]
+
+# 面向管理员的业务说明，用于界面标记「关」到底关掉了什么。
+THINKING_OFF_MODE_LABELS: dict[ThinkingOffMode, str] = {
+    "disable": "关闭（服务端收到明确关闭指令）",
+    "effort_none": "关闭（仅请求最低思考强度，可能仍有思考）",
+    "omit": "不发送关闭参数（无法保证关闭）",
+    "unsupported": "服务端强制思考，无法关闭",
+}
+
 ReasoningLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 # Ordered from the shallowest to the deepest reasoning request.
@@ -66,6 +85,9 @@ def normalize_reasoning_level(value: Any) -> ReasoningLevel | None:
 class OpenAICompat:
     family: str = "default"
     thinking_request_format: ThinkingRequestFormat = "none"
+    # 与 thinking_request_format 不同：它描述「关」这一侧的行为，而不是开启时用哪套格式。
+    # 空值表示沿用 thinking_request_format 推导出的默认关法（见 off_mode）。
+    thinking_off_mode: ThinkingOffMode | None = None
     reasoning_fields: tuple[str, ...] = (
         "reasoning",
         "reasoning_content",
@@ -115,7 +137,9 @@ class OpenAICompat:
         mapping = dict(self.thinking_levels)
         if level in mapping:
             return mapping[level]
-        supported = [item for item in self.supported_reasoning_levels() if item != "off"]
+        supported = [
+            item for item in self.supported_reasoning_levels() if item != "off"
+        ]
         if not supported:
             return None
         target = REASONING_LEVELS.index(level)
@@ -128,6 +152,45 @@ class OpenAICompat:
             ),
         )
         return mapping[nearest]
+
+    @property
+    def off_mode(self) -> ThinkingOffMode:
+        """How this dialect turns thinking off, independent of how it turns it on.
+
+        Derived from the request format when not set explicitly, so existing
+        dialect definitions keep working while gaining a readable answer for
+        "did we actually tell the service to stop thinking?".
+        """
+        if self.thinking_off_mode is not None:
+            return self.thinking_off_mode
+        # 发布尔/枚举开关的格式是真关。
+        if self.thinking_request_format in {
+            "deepseek_thinking",
+            "zai_thinking",
+            "together_reasoning",
+            "qwen_enable_thinking",
+            "sglang_chat_template",
+        }:
+            return "disable"
+        # 只有 effort 一个旋钮的格式，关就是要求最低强度。
+        if self.thinking_request_format in {
+            "openai_reasoning_effort",
+            "openrouter_reasoning",
+        }:
+            return "effort_none"
+        # 没有可用的开关参数，只能不表态。
+        return "omit"
+
+    @property
+    def off_supported(self) -> bool:
+        """Whether a "turn thinking off" option can be offered to users.
+
+        只有真能发出关闭指令的模式才算支持：``omit`` 不发送任何字段，
+        用户会以为关了而服务端行为照旧；``unsupported`` 是服务端拒绝。
+        直接看 ``off_mode`` 而不是再判 ``thinking_request_format``，否则
+        显式配了 ``thinking_off_mode="omit"`` 的模型级覆盖会被漏掉。
+        """
+        return self.off_mode in {"disable", "effort_none"}
 
     def build_thinking_params(
         self,
@@ -154,6 +217,16 @@ class OpenAICompat:
         else:
             effort = self.effort_for(level) if enabled else None
 
+        # 关闭请求先按 off_mode 分开，再套各格式的字段名。这样「真关」和
+        # 「仅最低强度」不会因为共用一段 if-else 而被写成同一个请求。
+        if not enabled:
+            if self.off_mode == "disable":
+                self._apply_disable_switch(extra_body)
+            elif self.off_mode == "effort_none":
+                self._apply_effort_none(extra_body, kwargs)
+            # omit / unsupported：不发送任何思考字段。
+            return extra_body, kwargs
+
         if self.thinking_request_format == "openrouter_reasoning":
             extra_body["reasoning"] = {
                 "effort": (effort or "medium") if enabled else "none"
@@ -164,9 +237,7 @@ class OpenAICompat:
             "deepseek_thinking",
             "zai_thinking",
         }:
-            extra_body["thinking"] = {
-                "type": "enabled" if enabled else "disabled"
-            }
+            extra_body["thinking"] = {"type": "enabled" if enabled else "disabled"}
             if enabled and self.thinking_request_format == "zai_thinking":
                 extra_body["thinking"]["clear_thinking"] = False
             if effort:
@@ -182,6 +253,31 @@ class OpenAICompat:
             kwargs["reasoning_effort"] = (effort or "medium") if enabled else "none"
 
         return extra_body, kwargs
+
+    def _apply_disable_switch(self, extra_body: dict[str, Any]) -> None:
+        """Send the dialect's explicit "do not think" switch."""
+        if self.thinking_request_format in {"deepseek_thinking", "zai_thinking"}:
+            extra_body["thinking"] = {"type": "disabled"}
+        elif self.thinking_request_format == "together_reasoning":
+            extra_body["reasoning"] = {"enabled": False}
+        elif self.thinking_request_format == "qwen_enable_thinking":
+            extra_body["enable_thinking"] = False
+        elif self.thinking_request_format == "sglang_chat_template":
+            extra_body["chat_template_kwargs"] = {
+                "enable_thinking": False,
+                "preserve_thinking": True,
+            }
+
+    def _apply_effort_none(
+        self,
+        extra_body: dict[str, Any],
+        kwargs: dict[str, Any],
+    ) -> None:
+        """Ask for the lowest effort. The service may still return reasoning."""
+        if self.thinking_request_format == "openrouter_reasoning":
+            extra_body["reasoning"] = {"effort": "none"}
+        else:
+            kwargs["reasoning_effort"] = "none"
 
 
 _OPENAI_LEVELS: tuple[tuple[ReasoningLevel, str], ...] = (
@@ -425,7 +521,9 @@ def suggest_dialect(
         candidate = model_lower
         if rule.strip_model_prefix:
             candidate = candidate.removeprefix(rule.strip_model_prefix)
-        if rule.model_excludes and any(item in candidate for item in rule.model_excludes):
+        if rule.model_excludes and any(
+            item in candidate for item in rule.model_excludes
+        ):
             continue
         if rule.model_prefixes and not candidate.startswith(rule.model_prefixes):
             continue
@@ -466,6 +564,8 @@ class DialectResolution:
             "evidence": self.match.evidence,
             "overrides": list(self.overrides),
             "thinking_request_format": self.compat.thinking_request_format,
+            "thinking_off_mode": self.compat.off_mode,
+            "thinking_off_supported": self.compat.off_supported,
             "max_tokens_field": self.compat.max_tokens_field,
             "supports_tool_choice": self.compat.supports_tool_choice,
             "requires_reasoning_replay": self.compat.requires_reasoning_replay,
@@ -486,6 +586,7 @@ def resolve_dialect(
     thinking_request_format: ThinkingRequestFormatSetting = "auto",
     supports_vision_override: bool | None = None,
     tool_result_image_mode: str = "user_message",
+    thinking_off_mode: ThinkingOffMode | str | None = None,
 ) -> DialectResolution:
     """Resolve one request's dialect, recording why it was chosen."""
     overrides: list[str] = []
@@ -504,6 +605,12 @@ def resolve_dialect(
             if compat is DEFAULT_COMPAT
             else replace(compat, thinking_request_format=thinking_request_format)
         )
+
+    # 模型级关闭方式（探测结论或管理员配置）优先于方言推导。放在
+    # thinking_request_format 之后，因为关闭方式看的是最终生效的格式。
+    if thinking_off_mode in ("disable", "effort_none", "omit", "unsupported"):
+        compat = replace(compat, thinking_off_mode=thinking_off_mode)  # type: ignore[arg-type]
+        overrides.append(f"thinking_off_mode={thinking_off_mode}")
 
     supports_image = (
         supports_vision_override if supports_vision_override is not None else True
@@ -526,6 +633,7 @@ def resolve_compat(
     thinking_request_format: ThinkingRequestFormatSetting = "auto",
     supports_vision_override: bool | None = None,
     tool_result_image_mode: str = "user_message",
+    thinking_off_mode: ThinkingOffMode | str | None = None,
 ) -> OpenAICompat:
     return resolve_dialect(
         model,
@@ -535,4 +643,5 @@ def resolve_compat(
         thinking_request_format=thinking_request_format,
         supports_vision_override=supports_vision_override,
         tool_result_image_mode=tool_result_image_mode,
+        thinking_off_mode=thinking_off_mode,
     ).compat

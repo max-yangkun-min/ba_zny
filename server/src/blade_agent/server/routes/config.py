@@ -17,7 +17,11 @@ from blade_agent.server.asr.settings import AsrSettings, AsrSettingsStore
 from blade_agent.server import deps
 from blade_agent.host.checkpoints import is_file_checkpoints_enabled
 from blade_agent.host.llm.config import EngineConfig, LLMProfile
-from blade_agent.host.llm.compat import REASONING_LEVELS, resolve_compat, resolve_dialect
+from blade_agent.host.llm.compat import (
+    REASONING_LEVELS,
+    resolve_compat,
+    resolve_dialect,
+)
 from blade_agent.host.llm.model_capabilities import (
     ExtractedModels,
     clear_model_capability_overrides,
@@ -384,7 +388,8 @@ def _build_runtime_models_config(
         label
         for label, count in Counter(
             item.display_name or item.wire_model
-            for item in catalog.models if item.chat_available
+            for item in catalog.models
+            if item.chat_available
         ).items()
         if count > 1
     }
@@ -406,12 +411,13 @@ def _build_runtime_models_config(
                 thinking_request_format=profile.thinking_request_format,
                 supports_vision_override=profile.supports_vision,
                 tool_result_image_mode=profile.tool_result_image_mode,
+                # 探测出服务端强制思考时不能把「关」当作可选档位。
+                thinking_off_mode=profile.thinking_off_mode or None,
             )
             manual_reasoning_levels = bool(
                 profile.reasoning_effort_map
                 and any(
-                    value is not None
-                    for value in profile.reasoning_effort_map.values()
+                    value is not None for value in profile.reasoning_effort_map.values()
                 )
             )
             thinking_available = bool(
@@ -421,19 +427,33 @@ def _build_runtime_models_config(
                     or manual_reasoning_levels
                 )
             )
-            if thinking_available and profile.reasoning_effort_map:
+            if thinking_available:
                 # 只有探测或 Provider 目录明确给出的映射才进入用户能力列表。
                 # 不再用方言的完整能力表把 xhigh 映射到 high 后冒充独立档位。
                 reasoning_levels = [
                     level
                     for level in REASONING_LEVELS
-                    if profile.reasoning_effort_map.get(level) is not None
+                    if level != "off"
+                    and profile.reasoning_effort_map.get(level) is not None
                 ]
+                # 「关」是开关语义，不在映射表里：只要方言（或模型级探测结论）
+                # 能真正关掉思考，就应该作为选项提供给用户，否则新的开关语义
+                # 到不了普通用户，他们只能选最低档强度。
+                #
+                # 但只有「关」可选时不下发：前端 HomeInput/ChatInput 在无默认
+                # 档位时会回退到 reasoningLevels[0]，那会把「关」变成隐式默认，
+                # 让用户在不知情的情况下失去思考能力。强度档位全不可用时选择器
+                # 本身也没有意义，与「无可用档位则不展示」的既有契约一致。
+                if reasoning_levels and resolution.compat.off_supported:
+                    reasoning_levels = ["off", *reasoning_levels]
             if profile.reasoning_level in reasoning_levels:
                 default_reasoning_level = profile.reasoning_level
             elif reasoning_levels:
                 # 未配置时使用中间档（medium）；模型不支持时取最近的可用档位。
-                default_reasoning_level = _default_reasoning_level(reasoning_levels)
+                # 「关」不参与选默认值：把「关」当默认会让用户在不知情时失去思考能力。
+                default_reasoning_level = _default_reasoning_level(
+                    [level for level in reasoning_levels if level != "off"]
+                )
             # 思考档位只决定思考下拉框里的选项，不能决定模型是否能聊天。
             # 管理员关闭思考能力，或把全部档位设为不可用时，模型仍应保留
             # 在文本聊天目录中，只是不向用户展示思考档位。
@@ -452,9 +472,7 @@ def _build_runtime_models_config(
                 defaultReasoningLevel=default_reasoning_level,
                 # 别的 provider 有自己的地址，它们的模型不在 baseUrl 上
                 serviceModelId=(
-                    item.wire_model
-                    if item.provider_id == service_provider_id
-                    else ""
+                    item.wire_model if item.provider_id == service_provider_id else ""
                 ),
             )
         )
@@ -482,7 +500,10 @@ def _build_runtime_models_config(
         thinkingAvailable=any(item.thinkingAvailable for item in options),
         models=options,
         unavailableProviderIds=sorted(catalog.unavailable_provider_ids) or None,
-        unavailableModelIds=sorted(item.id for item in catalog.models if not item.chat_available) or None,
+        unavailableModelIds=sorted(
+            item.id for item in catalog.models if not item.chat_available
+        )
+        or None,
     )
 
 
@@ -572,7 +593,9 @@ def _service_model_id(
     if not service_base_url.strip():
         return ""
     profile_base = (profile.api_base or "").strip() if profile is not None else ""
-    if profile_base and profile_base.rstrip("/") != service_base_url.strip().rstrip("/"):
+    if profile_base and profile_base.rstrip("/") != service_base_url.strip().rstrip(
+        "/"
+    ):
         return ""
     return model_id
 

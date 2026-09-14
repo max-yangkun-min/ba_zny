@@ -684,7 +684,9 @@ def test_runtime_model_uses_explicit_dialect_for_thinking_levels() -> None:
     option = result.models[0]
 
     assert option.thinkingAvailable is True
-    assert option.reasoningLevels == ["xhigh", "max"]
+    # 「关」现在由 off_mode 提供（openai-reasoning 为 effort_none），不再靠
+    # 映射表里的 off 键；它排在档位之前。
+    assert option.reasoningLevels == ["off", "xhigh", "max"]
     # 未配置时选择距离 medium 最近的可用档位，避免 fallback 到不支持的 minimal。
     assert option.defaultReasoningLevel == "xhigh"
 
@@ -707,7 +709,8 @@ def test_explicit_reasoning_map_overrides_disabled_effort_capability() -> None:
     result = config._build_runtime_models_config(route_id, catalog, (profile,))
 
     assert result.models[0].thinkingAvailable is True
-    assert result.models[0].reasoningLevels == ["low", "max"]
+    # openrouter 方言的关是 effort_none，因此「关」可选；强度档位仍只来自映射。
+    assert result.models[0].reasoningLevels == ["off", "low", "max"]
 
 
 def test_manual_reasoning_map_enables_levels_after_no_thinking_detection() -> None:
@@ -732,11 +735,11 @@ def test_manual_reasoning_map_enables_levels_after_no_thinking_detection() -> No
 
 
 @pytest.mark.parametrize(
-    ("level_map", "expected"),
+    ("level_map", "off_mode_setting", "expected"),
     [
+        # 「关」由 off_mode 提供，不再靠映射里的 off 键。
         (
             {
-                "off": "none",
                 "minimal": None,
                 "low": "low",
                 "medium": None,
@@ -744,11 +747,12 @@ def test_manual_reasoning_map_enables_levels_after_no_thinking_detection() -> No
                 "xhigh": None,
                 "max": None,
             },
+            "",
             ["off", "low", "high"],
         ),
+        # 服务端强制思考（off_mode=unsupported）时不得提供「关」。
         (
             {
-                "off": None,
                 "minimal": None,
                 "low": "low",
                 "medium": "medium",
@@ -756,12 +760,14 @@ def test_manual_reasoning_map_enables_levels_after_no_thinking_detection() -> No
                 "xhigh": "xhigh",
                 "max": None,
             },
+            "unsupported",
             ["low", "medium", "high", "xhigh"],
         ),
     ],
 )
 def test_user_reasoning_levels_are_non_null_model_map_keys(
     level_map: dict[str, str | None],
+    off_mode_setting: str,
     expected: list[str],
 ) -> None:
     route_id = "provider-local/model"
@@ -772,6 +778,7 @@ def test_user_reasoning_levels_are_non_null_model_map_keys(
         dialect="openrouter",
         enable_thinking=True,
         reasoning_effort_map=level_map,
+        thinking_off_mode=off_mode_setting,
     )
     catalog = EffectiveModelCatalog(
         models=(EffectiveModel(id=route_id, model_id="model", provider_name="服务"),)
@@ -800,7 +807,11 @@ def test_model_with_all_reasoning_levels_disabled_remains_available() -> None:
 
     assert len(result.models) == 1
     assert result.models[0].id == route_id
+    # 所有强度档位都不可用时不下发「关」：前端在没有默认档位时会回退到
+    # reasoningLevels[0]，那会把「关」变成隐式默认，让用户在不知情时
+    # 失去思考能力。选择器隐藏，与「无可用档位则不展示」的契约一致。
     assert result.models[0].reasoningLevels == []
+    assert result.models[0].defaultReasoningLevel == ""
     assert result.default == route_id
 
 
@@ -835,7 +846,9 @@ def test_models_config_survives_a_non_numeric_port(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_models_route_hides_gateway_address_from_anonymous_callers(monkeypatch) -> None:
+async def test_models_route_hides_gateway_address_from_anonymous_callers(
+    monkeypatch,
+) -> None:
     """这个接口鉴权失败会退回匿名，但内网模型服务地址不该匿名可读。"""
     monkeypatch.setenv("MODEL_ID", "env-model")
     monkeypatch.setenv("BASE_URL", "http://gateway.internal:31000/v1")
@@ -936,7 +949,9 @@ def test_model_label_omits_provider_name_when_the_model_is_unambiguous() -> None
     assert [option.label for option in result.models] == ["blade-pro", "fast"]
 
 
-def test_model_label_does_not_prefix_provider_id_for_provider_namespaced_model() -> None:
+def test_model_label_does_not_prefix_provider_id_for_provider_namespaced_model() -> (
+    None
+):
     """Provider IDs are routing metadata, not part of a model's display name.
 
     A gateway may legitimately advertise a namespaced model such as
@@ -1132,41 +1147,59 @@ def test_saved_model_display_name_reaches_chat_options(display_name: str) -> Non
 
 
 def test_model_label_disambiguates_display_names_instead_of_wire_ids() -> None:
-    catalog = EffectiveModelCatalog(models=(
-        EffectiveModel(id="one", display_name="助手", provider_name="服务一"),
-        EffectiveModel(id="two", display_name="助手", provider_name="服务二"),
-        EffectiveModel(id="p::one", model_id="one", display_name="分析师", provider_name="服务三"),
-    ))
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(id="one", display_name="助手", provider_name="服务一"),
+            EffectiveModel(id="two", display_name="助手", provider_name="服务二"),
+            EffectiveModel(
+                id="p::one",
+                model_id="one",
+                display_name="分析师",
+                provider_name="服务三",
+            ),
+        )
+    )
 
     result = config._build_runtime_models_config("one", catalog, ())
 
     assert [option.label for option in result.models] == [
-        "助手 · 服务一", "助手 · 服务二", "分析师",
+        "助手 · 服务一",
+        "助手 · 服务二",
+        "分析师",
     ]
 
 
 @pytest.mark.parametrize("provider_name", ["同一服务", ""])
-def test_model_label_distinguishes_duplicate_names_within_provider(provider_name: str) -> None:
-    catalog = EffectiveModelCatalog(models=tuple(
-        EffectiveModel(id=model_id, display_name="助手", provider_name=provider_name)
-        for model_id in ("one", "two")
-    ))
+def test_model_label_distinguishes_duplicate_names_within_provider(
+    provider_name: str,
+) -> None:
+    catalog = EffectiveModelCatalog(
+        models=tuple(
+            EffectiveModel(
+                id=model_id, display_name="助手", provider_name=provider_name
+            )
+            for model_id in ("one", "two")
+        )
+    )
 
     result = config._build_runtime_models_config("one", catalog, ())
 
     base_label = "助手 · 同一服务" if provider_name else "助手"
     assert [option.label for option in result.models] == [
-        f"{base_label} (one)", f"{base_label} (two)",
+        f"{base_label} (one)",
+        f"{base_label} (two)",
     ]
     assert [option.id for option in result.models] == ["one", "two"]
 
 
 def test_model_label_avoids_collision_with_configured_id_suffix() -> None:
-    catalog = EffectiveModelCatalog(models=(
-        EffectiveModel(id="one", display_name="助手"),
-        EffectiveModel(id="two", display_name="助手"),
-        EffectiveModel(id="three", display_name="助手 (one)"),
-    ))
+    catalog = EffectiveModelCatalog(
+        models=(
+            EffectiveModel(id="one", display_name="助手"),
+            EffectiveModel(id="two", display_name="助手"),
+            EffectiveModel(id="three", display_name="助手 (one)"),
+        )
+    )
 
     result = config._build_runtime_models_config("one", catalog, ())
 

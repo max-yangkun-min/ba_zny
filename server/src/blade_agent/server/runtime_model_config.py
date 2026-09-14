@@ -35,6 +35,7 @@ MODEL_REQUEST_FIELDS = (
     "dialect",
     "reasoning_level",
     "reasoning_effort_map",
+    "thinking_off_mode",
     "supports_developer_role",
     "supports_reasoning_effort",
     "supports_stream_usage",
@@ -78,6 +79,9 @@ class RuntimeModelOverride:
     dialect: str | None = None
     reasoning_level: str | None = None
     reasoning_effort_map: dict[str, str | None] | None = None
+    # 关闭思考的方式。探测出服务端强制思考（unsupported）时必须能落库，
+    # 否则读取方会退回方言默认的关闭方式并发出被拒绝的关闭参数。
+    thinking_off_mode: str | None = None
     supports_developer_role: bool | None = None
     supports_reasoning_effort: bool | None = None
     supports_stream_usage: bool | None = None
@@ -114,8 +118,7 @@ class RuntimeModelOverride:
     def request_params(self) -> dict[str, Any]:
         """Only the fields this model actually overrides."""
         values = {
-            field_name: getattr(self, field_name)
-            for field_name in MODEL_REQUEST_FIELDS
+            field_name: getattr(self, field_name) for field_name in MODEL_REQUEST_FIELDS
         }
         return {key: value for key, value in values.items() if value is not None}
 
@@ -173,7 +176,10 @@ class RuntimeModelSettings:
         # 现有单 Provider 更新路径仍写顶层字段；在多 Provider API 完成前，
         # 把它同步回当前 Provider，保证保存连接不会产生两份不同真相。
         active = next(item for item in providers if item.id == self.active_provider_id)
-        if active.service_config != self.service_config or active.auth_mode != self.auth_mode:
+        if (
+            active.service_config != self.service_config
+            or active.auth_mode != self.auth_mode
+        ):
             providers = tuple(
                 replace(
                     item,
@@ -189,9 +195,9 @@ class RuntimeModelSettings:
         route_ids = [item.route_id for item in self.model_overrides]
         if len(route_ids) != len(set(route_ids)):
             raise ValueError("每个模型路由只能保存一条配置")
-        unknown = {
-            item.provider_id for item in self.model_overrides
-        } - set(provider_ids)
+        unknown = {item.provider_id for item in self.model_overrides} - set(
+            provider_ids
+        )
         if unknown:
             raise ValueError("模型引用了不存在的 Provider")
 
@@ -217,7 +223,9 @@ class RuntimeModelSettings:
             None,
         )
 
-    def get_provider(self, provider_id: str | None = None) -> RuntimeProviderSpec | None:
+    def get_provider(
+        self, provider_id: str | None = None
+    ) -> RuntimeProviderSpec | None:
         wanted = provider_id or self.active_provider_id
         return next((item for item in self.providers if item.id == wanted), None)
 
@@ -454,7 +462,9 @@ def _provider_from_payload(
     )
 
 
-def _override_from_payload(route_id: str, value: dict[str, Any]) -> RuntimeModelOverride:
+def _override_from_payload(
+    route_id: str, value: dict[str, Any]
+) -> RuntimeModelOverride:
     extra_body = value.get("extra_body")
     model_id = _optional_str(value.get("model_id")) or route_id
     return RuntimeModelOverride(
@@ -494,13 +504,14 @@ def _override_from_payload(route_id: str, value: dict[str, Any]) -> RuntimeModel
             if value.get("supports_reasoning") is not None
             else None
         ),
-        reasoning_capability_probed=bool(value.get("reasoning_capability_probed", False)),
+        reasoning_capability_probed=bool(
+            value.get("reasoning_capability_probed", False)
+        ),
         custom=bool(value.get("custom", False)),
         dialect=_optional_str(value.get("dialect")),
         reasoning_level=_optional_str(value.get("reasoning_level")),
-        reasoning_effort_map=_optional_reasoning_map(
-            value.get("reasoning_effort_map")
-        ),
+        reasoning_effort_map=_optional_reasoning_map(value.get("reasoning_effort_map")),
+        thinking_off_mode=_optional_str(value.get("thinking_off_mode")),
         supports_developer_role=(
             bool(value["supports_developer_role"])
             if value.get("supports_developer_role") is not None
@@ -521,7 +532,9 @@ def _override_from_payload(route_id: str, value: dict[str, Any]) -> RuntimeModel
         ),
         max_tokens_field=_optional_str(value.get("max_tokens_field")),
         temperature=(
-            float(value["temperature"]) if value.get("temperature") is not None else None
+            float(value["temperature"])
+            if value.get("temperature") is not None
+            else None
         ),
         top_p=float(value["top_p"]) if value.get("top_p") is not None else None,
         send_tool_choice=(

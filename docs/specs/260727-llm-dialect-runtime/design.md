@@ -1,5 +1,28 @@
 # 技术设计
 
+> **2026-09 更新：「关」不再是普通档位**
+>
+> 本文档早期把 `off` 定义为 `thinking_level_map` 里的普通键，并明确要求
+> 「`off` 与其他档位遵循同一规则，不再拥有独立开关语义」。实施后发现问题：
+> 各方言关闭思考发出的**根本不是同一个请求**，而映射表无法表达这个区别。
+>
+> - `deepseek_thinking` / `zai_thinking` 发 `thinking.type=disabled`，是**真关**；
+> - `openai_reasoning_effort` / `openrouter_reasoning` 只能发 `effort=none`，
+>   接口仍开着，服务端可以合法地继续输出思考；
+> - `none` 方言**没有任何可发送的开关**，关闭与否完全不可控。
+>
+> 三者都写成 `off`，导致管理页无法回答「这个『关』到底关了什么」，也无法
+> 判断「关了还在思考」是服务端行为还是我们没关。同时 `_reasoning_decision`
+> 把 `off` 当普通档位查表，映射里没有 `off` 就报「不支持该档位」，
+> 使关闭通路在整个平台上不可达。
+>
+> 现在 `off` 恢复为**开关语义**，由 `OpenAICompat.off_mode` 表达关闭方式：
+> `disable` / `effort_none` / `omit` / `unsupported`。`off` 不再参与
+> `thinking_level_map` 的查表，也不再用 `off: null` 表达「不支持关闭」——
+> 那个写法在新实现下会继续报错，应改用 `off_mode="unsupported"`。
+>
+> 下文凡与本节冲突的表述，以本节为准。
+
 ## 设计目标
 
 本设计在现有模型方言、运行时参数、自动探针和历史自愈能力之上，完成以下改造：
@@ -248,11 +271,12 @@ Provider 的目录健康状态按连接隔离。保存模型、应用检测结�
 
 统一显示键保持为 `off/minimal/low/medium/high/xhigh/max`，但用户界面不再提供独立的“关闭思考”开关。思考能力统一由一个下拉选择表达。
 
-模型配置使用 `thinking_level_map: dict[str, str | None]`：
+> 以下规则中涉及 `off` 的条目已按文首更新修正：`off` 是开关语义，不是普通档位。
+
+模型配置使用 `thinking_level_map: dict[str, str | None]`。注意它表达的是**开启状态下各档位的映射**，`off` 不在此表内（由 `off_mode` 表达）：
 
 ```json
 {
-  "off": null,
   "minimal": null,
   "low": "low",
   "medium": "medium",
@@ -264,14 +288,14 @@ Provider 的目录健康状态按连接隔离。保存模型、应用检测结�
 
 规则如下：
 
-1. 下拉选项来自模型当前生效的 `thinking_level_map`，只有值不为 `null` 的键才展示；`off` 与其他档位遵循同一规则，不再拥有独立开关语义。
+1. 下拉选项来自模型当前生效的 `thinking_level_map`，只有值不为 `null` 的键才展示。`off` **不适用**这条规则：它由方言的 `off_mode` 决定是否可选，不看映射表（详见文首更新）。
 2. 显示名称使用业务语言（如“低”“中”“高”），请求值使用映射后的 Provider effort。
 3. 方言默认映射只用于管理员首次配置和生成检测候选，不直接作为已验证的用户选项。检测通过并进入普通用户目录的思考模型必须保存完整模型级映射；已有模型级映射时不得再用方言默认值补回其中为 `null` 的档位。
    如果自动检测曾保守地判定思考格式为 `none`，管理员后来手动开启思考并保存至少一个非 `null` 的模型级映射，则人工配置覆盖旧检测结论。已选择方言时按该方言发送；未知代理仍为通用方言时，使用 OpenAI `reasoning_effort` 作为人工 effort 映射的默认承载格式。
 4. `null` 表示该模型明确不支持该档位，不表示“关闭后使用默认值”。
    管理表单在提交前将空字符串和大小写不敏感的字符串 `null` 统一归一化为 JSON `null`，服务端输入校验再次执行相同归一化。
 5. 用户偏好保存统一档位 key，并以 `model_config_id` 隔离；加载偏好时如果档位不再存在于当前映射或映射值为 `null`，回退到 `default_thinking_level`。
-6. 支持关闭思考时使用非空映射，例如 `off: "none"`；不支持关闭时使用 `off: null`。请求编译器只接受映射中值不为 `null` 的档位，旧的独立关闭开关不得静默改写为其他档位。
+6. 支持关闭思考时由方言的 `off_mode` 决定请求形状，不再用映射值表达：`disable` 发送明确关闭开关，`effort_none` 发送最低强度，`omit` 不发送任何字段，`unsupported` 不提供关闭选项。请求编译器只对非 `off` 档位校验映射值不为 `null`；`off` 不做查表，因此旧配置里缺失或为 `null` 的 `off` 键不会再造成报错。
 7. 如果映射没有任何可用值，模型仍按基础文本聊天探针的结论进入普通用户模型列表，但不展示思考档位；思考能力和档位配置不得改变模型的文本聊天资格。
 8. `verified_thinking_levels` 不再单独维护第二份真相，而是始终由 `thinking_level_map` 中值不为 `null` 的键按标准顺序派生。
 
@@ -279,7 +303,6 @@ Provider 的目录健康状态按连接隔离。保存模型、应用检测结�
 
 ```json
 {
-  "off": "none",
   "minimal": null,
   "low": "low",
   "medium": null,
@@ -289,11 +312,10 @@ Provider 的目录健康状态按连接隔离。保存模型、应用检测结�
 }
 ```
 
-用户只看到“关、低、高”。强制思考且支持低、中、高、超高的模型配置为：
+用户只看到“关、低、高”（“关”是否可选由方言 `off_mode` 决定）。强制思考且支持低、中、高、超高的模型配置为：
 
 ```json
 {
-  "off": null,
   "minimal": null,
   "low": "low",
   "medium": "medium",
@@ -310,7 +332,7 @@ Provider 的目录健康状态按连接隔离。保存模型、应用检测结�
 思考格式验证成功后，探针继续在同一个 Provider 路由、相同模型和真实流式聊天条件下验证 `off/minimal/low/medium/high/xhigh/max`：
 
 1. 对开启档位，请求成功且 SSE 正常结束即可证明该档位可用于聊天；响应中是否实际出现推理内容作为独立效果证据记录。自适应思考模型本次没有输出可观察推理，不等价于 effort 参数不受支持。
-2. 对 `off`，只有请求成功、SSE 正常结束且响应中不再出现推理内容，才保存为 `off: "none"`。
+2. 对 `off`，只有请求成功、SSE 正常结束且响应中不再出现推理内容，才认为关闭有效。检测结果写入 `off_mode`：能真正去掉推理的记为 `disable`（若方言只有 effort 旋钮则记 `effort_none` 并标注“可能仍有思考”），参数被接受但推理仍出现的记 `unsupported`。检测不再写 `off: "none"` 这类映射键。
 3. 方言没有候选值或服务明确以稳定 HTTP 400/422 拒绝档位参数时保存为 `null`；鉴权、路由和临时状态错误不能据此删除档位。
 4. 限流、超时、5xx、HTTP 200 空流或流未正常结束属于临时或无法归因的失败。探针重试一次；仍失败时在证据中记为 `inconclusive`，但完整模型级映射保存为 `null`。方言候选值只保留在检测证据中，不能成为用户可选档位。
 5. 宽松后端的成功响应只能证明请求可完成，不能证明不同 effort 具有不同实际深度。报告应把这种档位标为可用，同时明确展示 `reasoning_returned=false` 的效果限制。
@@ -331,7 +353,7 @@ OpenRouter 的 `reasoning_details` 是 Provider 返回的可回放协议数据�
 5. 完整 detail 通过 `_reasoning_details` 内部字段保存，请求时只转换回 `reasoning_details`；可读 `_reasoning` 只用于界面展示，不参与签名构造。
 6. 非流式响应中的完整 detail 数组直接保存。任何路径都不得解析、伪造或根据正文重算 Provider 签名。
 
-Socket `chat:send.reasoning_level` 与 `REASONING_LEVELS` 使用同一组标准键，包括 `off`。模型是否向用户展示 `off` 仍完全由模型级映射是否为非 `null` 决定；Socket 接受该键不代表所有模型都支持关闭，请求编译器仍执行模型能力校验。
+Socket `chat:send.reasoning_level` 与 `REASONING_LEVELS` 使用同一组标准键，包括 `off`。模型是否向用户展示 `off` 由方言 `off_mode` 决定（`omit` / `unsupported` 不展示，详见文首更新）；Socket 接受该键不代表所有模型都支持关闭，请求编译器仍执行方言能力校验。
 
 ### 工具选择
 

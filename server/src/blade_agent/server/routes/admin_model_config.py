@@ -17,7 +17,9 @@ from blade_agent.host.llm.compat import (
     DIALECT_LABELS,
     DIALECTS,
     REASONING_LEVELS,
+    THINKING_OFF_MODE_LABELS,
     OpenAICompat,
+    ThinkingOffMode,
     ThinkingRequestFormat,
     ThinkingRequestFormatSetting,
     normalize_reasoning_level,
@@ -80,6 +82,11 @@ class ModelServiceResponse(BaseModel):
     api_key_configured: bool
     thinking_request_format: ThinkingRequestFormatSetting
     effective_thinking_request_format: ThinkingRequestFormat
+    # 关闭思考的语义分类（disable / effort_none / omit / unsupported），
+    # 用于界面明确标出「关」到底关掉了什么。
+    thinking_off_mode: ThinkingOffMode
+    thinking_off_mode_label: str
+    thinking_off_supported: bool
     auth_mode: ModelAuthMode
     # 服务级方言只是新增模型条目时的默认值，模型级选择优先。
     dialect: str = "auto"
@@ -111,6 +118,9 @@ class ModelDetailsResponse(BaseModel):
     reasoning_level: str = ""
     reasoning_effort_map: dict[str, str | None] = Field(default_factory=dict)
     effective_reasoning_effort_map: dict[str, str | None] = Field(default_factory=dict)
+    # "" 表示跟随方言推导。探测出服务端强制思考时保存 "unsupported"。
+    thinking_off_mode: str = ""
+    effective_thinking_off_mode: ThinkingOffMode = "omit"
     supports_developer_role: bool = True
     supports_reasoning_effort: bool = True
     supports_stream_usage: bool = True
@@ -130,6 +140,9 @@ class DialectOptionResponse(BaseModel):
     id: str
     label: str
     thinking_request_format: str
+    thinking_off_mode: ThinkingOffMode
+    thinking_off_mode_label: str
+    thinking_off_supported: bool
     supported_reasoning_levels: list[str]
     reasoning_effort_map: dict[str, str | None]
 
@@ -214,6 +227,7 @@ class ModelDetailsInput(BaseModel):
     dialect: str = ""
     reasoning_level: str = ""
     reasoning_effort_map: dict[str, str | None] = Field(default_factory=dict)
+    thinking_off_mode: str = ""
     supports_developer_role: bool | None = None
     supports_reasoning_effort: bool | None = None
     supports_stream_usage: bool | None = None
@@ -325,6 +339,13 @@ class ModelCandidatesResponse(BaseModel):
     models: list[str]
 
 
+def _as_off_mode(value: str | None) -> ThinkingOffMode | None:
+    """把存储层的自由字符串收窄为已知的关闭方式，避免把脏值当成配置。"""
+    if value in ("disable", "effort_none", "omit", "unsupported"):
+        return value  # type: ignore[return-value]
+    return None
+
+
 def _compat(config: EngineConfig):
     return resolve_compat(
         config.model,
@@ -344,6 +365,9 @@ def _dialect_options() -> list[DialectOptionResponse]:
             id=dialect_id,
             label=DIALECT_LABELS.get(dialect_id, dialect_id),
             thinking_request_format=compat.thinking_request_format,
+            thinking_off_mode=compat.off_mode,
+            thinking_off_mode_label=THINKING_OFF_MODE_LABELS[compat.off_mode],
+            thinking_off_supported=compat.off_supported,
             supported_reasoning_levels=list(compat.supported_reasoning_levels()),
             reasoning_effort_map=_reasoning_effort_map(compat),
         )
@@ -393,6 +417,9 @@ def _service_response(
         api_key_configured=bool(config.api_key),
         thinking_request_format=config.thinking_request_format,
         effective_thinking_request_format=compat.thinking_request_format,
+        thinking_off_mode=compat.off_mode,
+        thinking_off_mode_label=THINKING_OFF_MODE_LABELS[compat.off_mode],
+        thinking_off_supported=compat.off_supported,
         auth_mode=auth_mode,
         dialect=config.dialect,
         suggested_dialect=suggestion.dialect,
@@ -408,12 +435,16 @@ def _entry_response(
 ) -> ModelConfigResponse:
     override = settings.get_override(item.id)
     provider = settings.get_provider(item.provider_id)
-    service = provider.service_config if provider is not None else settings.service_config
+    service = (
+        provider.service_config if provider is not None else settings.service_config
+    )
     resolution = resolve_dialect(
         item.wire_model,
         service.base_url,
         service.llm_backend,
-        dialect=(override.dialect if override and override.dialect else service.dialect),
+        dialect=(
+            override.dialect if override and override.dialect else service.dialect
+        ),
         thinking_request_format=service.thinking_request_format,
     )
     detected_reasoning_map = (
@@ -462,7 +493,9 @@ def _entry_response(
             dialect_evidence=resolution.match.evidence,
             supported_reasoning_levels=supported_reasoning_levels,
             reasoning_level=(
-                override.reasoning_level if override and override.reasoning_level else ""
+                override.reasoning_level
+                if override and override.reasoning_level
+                else ""
             ),
             reasoning_effort_map=(
                 override.reasoning_effort_map
@@ -470,6 +503,15 @@ def _entry_response(
                 else {}
             ),
             effective_reasoning_effort_map=detected_reasoning_map,
+            thinking_off_mode=(
+                override.thinking_off_mode
+                if override is not None and override.thinking_off_mode
+                else ""
+            ),
+            effective_thinking_off_mode=_as_off_mode(
+                override.thinking_off_mode if override is not None else None
+            )
+            or resolution.compat.off_mode,
             supports_developer_role=(
                 override.supports_developer_role
                 if override is not None and override.supports_developer_role is not None
@@ -488,13 +530,17 @@ def _entry_response(
             ),
             max_tokens=override.max_tokens if override else None,
             max_tokens_field=(
-                override.max_tokens_field if override and override.max_tokens_field else ""
+                override.max_tokens_field
+                if override and override.max_tokens_field
+                else ""
             ),
             effective_max_tokens_field=resolution.compat.max_tokens_field,
             temperature=override.temperature if override else None,
             top_p=override.top_p if override else None,
             send_tool_choice=override.send_tool_choice if override else None,
-            tool_choice=(override.tool_choice if override and override.tool_choice else "omit"),
+            tool_choice=(
+                override.tool_choice if override and override.tool_choice else "omit"
+            ),
             extra_body=override.extra_body if override else None,
             probed_at=override.probed_at if override else None,
             probe_summary=override.probe_summary if override else None,
@@ -611,7 +657,9 @@ def _model_override_from_body(
     settings_without_model = replace(
         current,
         model_overrides=tuple(
-            item for item in current.model_overrides if item.route_id != resolved_config_id
+            item
+            for item in current.model_overrides
+            if item.route_id != resolved_config_id
         ),
     )
     # 判定“目录模型还是自定义模型”要用与页面加载一致的凭据读目录，
@@ -703,12 +751,15 @@ def _model_override_from_body(
         reasoning_capability_probed=(
             body.reasoning_capability_probed
             if body.reasoning_capability_probed is not None
-            else existing.reasoning_capability_probed if existing else False
+            else existing.reasoning_capability_probed
+            if existing
+            else False
         ),
         custom=custom,
         dialect=body.dialect or None,
         reasoning_level=body.reasoning_level or None,
         reasoning_effort_map=body.reasoning_effort_map or None,
+        thinking_off_mode=body.thinking_off_mode or None,
         supports_developer_role=body.supports_developer_role,
         supports_reasoning_effort=body.supports_reasoning_effort,
         supports_stream_usage=body.supports_stream_usage,
@@ -972,7 +1023,10 @@ def create_provider_config(
     )
     updated = replace(current, providers=(*current.providers, provider))
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         register_provider_ids={provider_id},
     )
@@ -1010,14 +1064,19 @@ def update_provider_config(
             else current.auth_mode
         ),
         service_overridden=(
-            True if provider_id == current.active_provider_id else current.service_overridden
+            True
+            if provider_id == current.active_provider_id
+            else current.service_overridden
         ),
         providers=tuple(
             provider if item.id == provider_id else item for item in current.providers
         ),
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         register_provider_ids={provider_id},
     )
@@ -1036,7 +1095,10 @@ def sync_provider_config(
     if current.get_provider(provider_id) is None:
         raise HTTPException(status_code=404, detail="Provider 不存在")
     updated, catalog = _save_and_apply(
-        current, store=store, engine=engine, catalog_service=catalog_service,
+        current,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         register_provider_ids={provider_id},
     )
@@ -1060,7 +1122,10 @@ def sync_all_provider_configs(
         ),
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         register_provider_ids={item.id for item in updated.providers},
     )
@@ -1107,11 +1172,7 @@ def delete_provider_config(
             None,
         )
         replacement = next(
-            (
-                item
-                for item in remaining_providers
-                if item.id == default_provider_id
-            ),
+            (item for item in remaining_providers if item.id == default_provider_id),
             next(
                 (item for item in remaining_providers if item.enabled),
                 remaining_providers[0],
@@ -1130,7 +1191,10 @@ def delete_provider_config(
         model_overrides=remaining_overrides,
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
     )
     return _collection_response(updated, catalog, source="saved")
@@ -1162,7 +1226,10 @@ def update_model_service(
         service_overridden=True,
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         register_provider_ids={updated.active_provider_id},
     )
@@ -1197,7 +1264,10 @@ def create_model_config(
         model_overrides=(*current.model_overrides, new_override),
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         required_provider_ids={provider_id},
     )
@@ -1257,7 +1327,10 @@ def update_model_config(
         ),
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         required_provider_ids={existing.provider_id},
     )
@@ -1282,7 +1355,10 @@ def delete_model_config(
         ),
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
     )
     return _collection_response(updated, catalog, source="saved")
@@ -1311,7 +1387,10 @@ def set_default_model_config(
         admin_default_model_id=model_id,
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
         required_provider_ids={provider.id},
     )
@@ -1330,7 +1409,10 @@ def clear_default_model_config(
         admin_default_model_id=None,
     )
     updated, catalog = _save_and_apply(
-        updated, store=store, engine=engine, catalog_service=catalog_service,
+        updated,
+        store=store,
+        engine=engine,
+        catalog_service=catalog_service,
         user_auth=_user_catalog_auth(auth),
     )
     return _collection_response(updated, catalog, source="saved")

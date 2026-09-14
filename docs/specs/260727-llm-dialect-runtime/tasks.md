@@ -207,15 +207,15 @@
   - _需求：问题四、验收标准 1–2_
 
 - [ ] 24. 增加强制思考与模型级档位能力
-  - 增加模型级思考能力与 `thinking_level_map`，由 `off: null` 表示不展示关闭选项
-  - 自动检测识别“Reasoning is mandatory”并生成结构化建议
+  - 增加模型级思考能力与 `thinking_level_map`，表达**开启状态下各档位**的映射
+  - 关闭思考由方言 `off_mode` 表达：`disable` / `effort_none` / `omit` / `unsupported`
+  - 自动检测识别“Reasoning is mandatory”并把 `off_mode` 标为 `unsupported`，不再用 `off: null`
   - 统一外部配置字段为 `thinking_level_map`，请求编译时再生成 Provider effort
-  - 思考统一改为 Select，选项来自映射中值不为 `null` 的键
-  - 自动检测确认不支持关闭时生成 `thinking_level_map.off=null` 建议，由管理员确认后保存
+  - 思考统一改为 Select，选项来自映射中值不为 `null` 的键（`off` 除外，见下）
+  - `off` 参开关语义而非档位，不参与映射表查表
   - 自动检测生成全部标准键的完整模型级映射，用户选项严格等于其中值不为 `null` 的键
-  - 支持关闭时使用 `off: "none"`，不支持关闭时使用 `off: null`
   - 将模型默认值字段统一为 `default_thinking_level`
-  - 请求编译前拒绝非法 `none/xhigh/max` 和已废弃的独立关闭开关
+  - 请求编译前拒绝非法 `none/xhigh/max`；`off` 不得因映射缺失而被拒绝
   - _需求：问题一、问题二、验收标准 3–4_
 
 - [x] 25. 优化思考格式探针

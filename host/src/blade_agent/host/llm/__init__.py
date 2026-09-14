@@ -17,6 +17,8 @@ from .compat import (
     OpenAICompat,
     ReasoningLevel,
     REASONING_LEVELS,
+    THINKING_OFF_MODE_LABELS,
+    ThinkingOffMode,
     ThinkingRequestFormat,
     ThinkingRequestFormatSetting,
     normalize_reasoning_level,
@@ -24,7 +26,14 @@ from .compat import (
     resolve_dialect,
     suggest_dialect,
 )
-from .config import EngineConfig, LLMProfile, ToolResultImageMode, detect_backend, get_ssl_verify, verify_tool_call
+from .config import (
+    EngineConfig,
+    LLMProfile,
+    ToolResultImageMode,
+    detect_backend,
+    get_ssl_verify,
+    verify_tool_call,
+)
 from .payload_log import PayloadLoggingLLMClient
 
 __all__ = [
@@ -50,6 +59,8 @@ __all__ = [
     "ReasoningLevel",
     "resolve_dialect",
     "suggest_dialect",
+    "THINKING_OFF_MODE_LABELS",
+    "ThinkingOffMode",
     "ThinkingRequestFormat",
     "ThinkingRequestFormatSetting",
     "RuntimeLLMClient",

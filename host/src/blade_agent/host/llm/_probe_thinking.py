@@ -51,7 +51,11 @@ class ThinkingProbeMixin:
 
         candidates = thinking_candidates(self._dialect_hint)
         hinted = next(
-            (candidate for candidate in candidates if candidate[1] == self._dialect_hint),
+            (
+                candidate
+                for candidate in candidates
+                if candidate[1] == self._dialect_hint
+            ),
             None,
         )
 
@@ -146,9 +150,7 @@ class ThinkingProbeMixin:
             name, dialect_id, compat = candidate
             extra_body, kwargs = compat.build_thinking_params(True)
             async with semaphore:
-                call = await self._post(
-                    client, self._thinking_body(extra_body, kwargs)
-                )
+                call = await self._post(client, self._thinking_body(extra_body, kwargs))
             return name, dialect_id, call
 
         candidate_results = list(
@@ -236,6 +238,7 @@ class ThinkingProbeMixin:
                             "thinking_request_format": name,
                             "reasoning_field": stream_reasoning_field(call.body),
                             "dialect": dialect_id,
+                            "thinking_off_mode": "unsupported",
                             **self._verified_reasoning_suggestions(level_map),
                         },
                         thinking_off_supported=False,
@@ -250,7 +253,7 @@ class ThinkingProbeMixin:
                 status="pass",
                 conclusion=f"命中 {name}：开启后出现推理，关闭后推理消失",
                 detail=(
-                        f"推理字段：{stream_reasoning_field(call.body)}；建议方言：{dialect_id}。"
+                    f"推理字段：{stream_reasoning_field(call.body)}；建议方言：{dialect_id}。"
                     + (
                         f"注意：{len(producers)} 种格式都返回了推理内容"
                         "（该模型默认就在思考），因此命中是靠关掉后推理是否消失验证的，"
@@ -266,7 +269,7 @@ class ThinkingProbeMixin:
                 response=call.summary(),
                 suggests={
                     "thinking_request_format": name,
-                        "reasoning_field": stream_reasoning_field(call.body),
+                    "reasoning_field": stream_reasoning_field(call.body),
                     "dialect": dialect_id,
                     **self._verified_reasoning_suggestions(level_map),
                 },
@@ -410,21 +413,31 @@ class ThinkingProbeMixin:
         ) -> tuple[ReasoningLevel, str | None, dict[str, Any], ProbeCall | None]:
             if level == "off":
                 if not off_supported:
-                    return level, None, {
-                        "level": level,
-                        "status": "unsupported",
-                        "reason": "模型拒绝关闭思考",
-                    }, None
+                    return (
+                        level,
+                        None,
+                        {
+                            "level": level,
+                            "status": "unsupported",
+                            "reason": "模型拒绝关闭思考",
+                        },
+                        None,
+                    )
                 provider_value = "none"
                 extra_body, kwargs = compat.build_thinking_params(False)
             else:
                 provider_value = provider_values.get(level)
                 if provider_value is None:
-                    return level, None, {
-                        "level": level,
-                        "status": "unsupported",
-                        "reason": "当前请求格式没有该档位",
-                    }, None
+                    return (
+                        level,
+                        None,
+                        {
+                            "level": level,
+                            "status": "unsupported",
+                            "reason": "当前请求格式没有该档位",
+                        },
+                        None,
+                    )
                 extra_body, kwargs = compat.build_thinking_params(
                     True, level, provider_value
                 )
@@ -447,8 +460,7 @@ class ThinkingProbeMixin:
             reason = ""
             if supported and level != "off" and not reasoning_returned:
                 reason = (
-                    "请求已正常完成；模型本次未输出可观察推理，"
-                    "可能使用了自适应思考"
+                    "请求已正常完成；模型本次未输出可观察推理，可能使用了自适应思考"
                 )
             elif inconclusive:
                 reason = "服务临时失败，本次无法确认；保留该候选档位"
@@ -461,16 +473,21 @@ class ThinkingProbeMixin:
                 if inconclusive
                 else "unsupported"
             )
-            return level, provider_value if supported else None, {
-                "level": level,
-                "provider_value": provider_value,
-                "status": status,
-                "attempt_count": 1,
-                "request_completed": request_completed,
-                "reasoning_returned": reasoning_returned,
-                "reason": reason,
-                "response": call.summary(),
-            }, call
+            return (
+                level,
+                provider_value if supported else None,
+                {
+                    "level": level,
+                    "provider_value": provider_value,
+                    "status": status,
+                    "attempt_count": 1,
+                    "request_completed": request_completed,
+                    "reasoning_returned": reasoning_returned,
+                    "reason": reason,
+                    "response": call.summary(),
+                },
+                call,
+            )
 
         results = list(
             await asyncio.gather(*(probe_level(level) for level in REASONING_LEVELS))
@@ -531,7 +548,12 @@ class ThinkingProbeMixin:
                     conclusion="该模型必须开启思考，已建议移除关闭选项",
                     detail=message,
                     response=call.summary(),
-                    suggests={"reasoning_effort_map": {"off": None}},
+                    # 不能只写 ``off: None``：关闭通路已改为开关语义，该键不再被
+                    # 查表。把结论落在 off_mode 上，请求编译才能真正不发关闭参数。
+                    suggests={
+                        "thinking_off_mode": "unsupported",
+                        "reasoning_effort_map": {"off": None},
+                    },
                 )
             return ProbeResult(
                 id="thinking_off",
@@ -549,6 +571,10 @@ class ThinkingProbeMixin:
                 conclusion="发送了关闭参数，模型仍在输出推理",
                 detail="代理层可能忽略了该参数，关闭思考的设置不会真正生效。",
                 response=call.summary(),
+                # 服务接受了关闭参数但仍输出推理，等于关闭不可用。不落结论
+                # 的话，请求编译会继续用方言的 disable/effort_none，并因此
+                # 向用户提供「关」这个实际上无效的选项。
+                suggests={"thinking_off_mode": "unsupported"},
             )
         return ProbeResult(
             id="thinking_off",
