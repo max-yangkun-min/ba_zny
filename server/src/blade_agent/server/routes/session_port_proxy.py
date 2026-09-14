@@ -27,6 +27,10 @@ from blade_agent.server.api_keys import KEY_PREFIX
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request, extract_bearer_credential, get_auth
 from blade_agent.server.deps import get_publish_service
+from blade_agent.server.internal_http import (
+    internal_async_client,
+    internal_websocket,
+)
 from blade_agent.server.session_route_proxy import HOP_BY_HOP_HEADERS, _forward_headers, _response_headers
 
 logger = logging.getLogger(__name__)
@@ -37,19 +41,18 @@ _PROXY_HOST = os.environ.get("BLADE_SANDBOX_PORT_PROXY_HOST", "127.0.0.1")
 _TIMEOUT = httpx.Timeout(connect=5.0, read=None, write=30.0, pool=5.0)
 _LIMITS = httpx.Limits(max_connections=512, max_keepalive_connections=128)
 # 这个 client 只连 _PROXY_HOST（loopback/内网代理目标，见 _target_url），从不用于
-# 真正对外的请求——即使上游用 https（health_check 声明过），证书也是签给应用
-# 真实域名的，拿它去验证 127.0.0.1 这个连接目标必然主机名不匹配，握手直接失败
-# （Codex review 指出的真实问题）。跳过证书校验对这条内部 loopback 链路是安全的：
+# 真正对外的请求，所以走 internal_async_client（不读环境代理，见那边的说明）。
+# verify=False 是这条链路额外需要的：即使上游用 https（health_check 声明过），
+# 证书也是签给应用真实域名的，拿它去验证 127.0.0.1 这个连接目标必然主机名不匹配，
+# 握手直接失败（Codex review 指出的真实问题）。跳过证书校验在这里是安全的：
 # 风险模型是"进程内到同宿主机另一个端口"，不是"经公网连未知服务器"。
-_client = httpx.AsyncClient(
+_client = internal_async_client(
     timeout=_TIMEOUT,
     limits=_LIMITS,
-    follow_redirects=False,
-    trust_env=False,
     verify=False,
 )
-# websockets.connect() 走 wss 时同理，需要显式给一个不校验证书的 SSLContext，
-# 不给的话它会用默认上下文（校验主机名/证书链），对 loopback 目标同样会失败。
+# 走 wss 的长连接同理，需要显式给一个不校验证书的 SSLContext，不给的话它会用
+# 默认上下文（校验主机名/证书链），对 loopback 目标同样会失败。
 _INSECURE_WSS_CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 _INSECURE_WSS_CONTEXT.check_hostname = False
 _INSECURE_WSS_CONTEXT.verify_mode = ssl.CERT_NONE
@@ -590,7 +593,7 @@ async def _proxy_published_app_websocket(
     target = _as_websocket_url(_target_url(port, path, websocket.url.query, scheme=scheme))
     await websocket.accept()
     try:
-        async with websockets.connect(
+        async with internal_websocket(
             target,
             max_size=None,
             open_timeout=10,

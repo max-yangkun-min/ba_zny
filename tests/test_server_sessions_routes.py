@@ -801,7 +801,7 @@ def test_probe_session_url_accepts_domain_access_url(
         "_allowed_preview_ports",
         lambda _session_id, _session: {21000},
     )
-    monkeypatch.setattr(sessions_routes.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sessions_routes, "internal_urlopen", fake_urlopen)
 
     result = sessions_routes.probe_session_url(
         "session-1",
@@ -857,7 +857,7 @@ def test_probe_session_url_probes_https_domain_over_plain_http(
         "_allowed_preview_ports",
         lambda _session_id, _session: {21040},
     )
-    monkeypatch.setattr(sessions_routes.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sessions_routes, "internal_urlopen", fake_urlopen)
 
     result = sessions_routes.probe_session_url(
         "session-1",
@@ -897,7 +897,7 @@ def test_probe_session_url_rejects_unassigned_loopback_port(
         "_allowed_preview_ports",
         lambda _session_id, _session: {21000},
     )
-    monkeypatch.setattr(sessions_routes.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sessions_routes, "internal_urlopen", fake_urlopen)
 
     with pytest.raises(HTTPException) as exc_info:
         sessions_routes.probe_session_url(

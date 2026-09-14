@@ -34,6 +34,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from .http_admission import worker_count
+from .internal_http import internal_async_client
 from .session_service_routes import current_service_url_from_env
 
 logger = logging.getLogger(__name__)
@@ -133,7 +134,7 @@ class RoomFanout:
             return
 
         body = {"room_id": room_id, "event": event, "payload": payload}
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        async with internal_async_client(timeout=self._timeout) as client:
             for url in sorted(targets):
                 try:
                     response = await client.post(f"{url}{FANOUT_PATH}", json=body)

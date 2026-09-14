@@ -39,6 +39,7 @@ import httpx
 from pydantic import BaseModel
 
 from .http_admission import worker_count
+from .internal_http import internal_client
 from .session_service_routes import current_service_url_from_env
 
 logger = logging.getLogger(__name__)
@@ -131,7 +132,7 @@ def publish_reload(kind: PlatformConfigKind) -> None:
     # ALL_PROXY 而没把 127.0.0.1 写进 NO_PROXY 时，httpx 默认会把这些请求送进代理，
     # 代理够不着容器内部端口，于是每一次投递都静默失败，这个修复等于没做。
     # 同 session_route_proxy / session_port_proxy 的内部客户端。
-    with httpx.Client(timeout=_RELOAD_TIMEOUT_SECONDS, trust_env=False) as client:
+    with internal_client(timeout=_RELOAD_TIMEOUT_SECONDS) as client:
         with ThreadPoolExecutor(max_workers=len(targets)) as pool:
             # httpx.Client 是线程安全的，可以共用一个连接池。
             for _ in pool.map(lambda url: _deliver(client, url, kind), targets):

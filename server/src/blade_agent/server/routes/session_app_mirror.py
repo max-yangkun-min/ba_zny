@@ -44,6 +44,10 @@ from blade_agent.host.sandbox._docker_appmirrord import (
     rotate_appmirrord_token,
 )
 from blade_agent.host.sessions import is_daemon_backed
+from blade_agent.server.internal_http import (
+    internal_async_client,
+    internal_websocket,
+)
 from blade_agent.server.auth_setup import authenticate_request
 from blade_agent.server.deps import (
     get_current_user_id,
@@ -132,7 +136,7 @@ async def _passthrough(
 ) -> Response:
     body = await request.body() if request is not None else None
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with internal_async_client(timeout=_TIMEOUT) as client:
             resp = await client.request(method, url, content=body, headers=headers)
     except httpx.HTTPError as exc:
         return ProbeError(502, f"appmirrord 不可达: {exc}").to_response()
@@ -276,7 +280,7 @@ async def _appmirrord_target_running(
     "session 参数缺省"的默认桶，在多会话场景下查到别的会话或者查不到任何东西。
     """
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with internal_async_client(timeout=_TIMEOUT) as client:
             resp = await client.get(
                 f"{base}/internal/status",
                 params={"session": session_id},
@@ -350,7 +354,7 @@ async def app_mirror_stream(websocket: WebSocket, session_id: str) -> None:
 
     await websocket.accept()
     try:
-        async with websockets.connect(
+        async with internal_websocket(
             ws_url, max_size=None, open_timeout=10, additional_headers=headers
         ) as upstream:
             await pump_bidirectional(websocket, upstream)
@@ -383,7 +387,7 @@ async def app_mirror_stream(websocket: WebSocket, session_id: str) -> None:
     try:
         base, headers = _appmirrord_base(engine, session_id, auth.user_id)
         retry_url = _appmirrord_ws_url(base, session_id, raw_query)
-        async with websockets.connect(
+        async with internal_websocket(
             retry_url, max_size=None, open_timeout=10, additional_headers=headers
         ) as upstream:
             await pump_bidirectional(websocket, upstream)

@@ -69,6 +69,10 @@ from blade_agent.host.solutions.remote_sync import (
     RemoteSolutionManifestError,
 )
 from blade_agent.server.auth import AuthenticatedUser, resolve_admin
+from blade_agent.server.internal_http import (
+    internal_async_client,
+    internal_urlopen,
+)
 from blade_agent.server.bridge import (
     broadcast_user_session_created,
     create_socket_bridge,
@@ -599,14 +603,14 @@ def _probe_local_host_port(host_port: int, path: str = "/") -> bool:
         req = urllib.request.Request(
             f"http://127.0.0.1:{host_port}{path}", method="HEAD"
         )
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with internal_urlopen(req, timeout=2) as resp:
             return resp.status < 500
     except Exception:
         try:
             req = urllib.request.Request(
                 f"http://127.0.0.1:{host_port}{path}", method="GET"
             )
-            with urllib.request.urlopen(req, timeout=2) as resp:
+            with internal_urlopen(req, timeout=2) as resp:
                 return resp.status < 500
         except Exception:
             return False
@@ -2121,15 +2125,13 @@ async def _close_session_browser_tabs(session_id: str, user_id: str) -> None:
             return
         if endpoint is None:
             return
-        import httpx
-
         base = f"http://{_PROXY_HOST}:{endpoint.host_port}"
         q = f"session={quote(session_id, safe='')}"
         # 必须带 browserd 鉴权 token：经宿主发布端口的连接对 browserd 是非 loopback 来源，
         # 不带 token 会被 403，tab 关不掉、Chrome 标签泄漏在共享持久浏览器里（与代理路径
         # session_browser._browserd_base 同源推导端点）。
         headers = {"X-Browserd-Token": endpoint.token} if endpoint.token else {}
-        async with httpx.AsyncClient(timeout=httpx.Timeout(5.0)) as client:
+        async with internal_async_client(timeout=5.0) as client:
             resp = await client.get(f"{base}/tabs?{q}", headers=headers)
             tabs = (resp.json() or {}).get("data") or []
             for tab in tabs:
@@ -2676,7 +2678,7 @@ def probe_session_url(
     requires_proxy = False
     try:
         req = urllib.request.Request(target, method="HEAD")
-        with urllib.request.urlopen(req, timeout=3) as resp:
+        with internal_urlopen(req, timeout=3) as resp:
             reachable = resp.status < 500
             parent_origin = request.headers.get("origin")
             if not parent_origin and (referer := request.headers.get("referer")):

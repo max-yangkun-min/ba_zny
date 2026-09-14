@@ -12,6 +12,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
+from .internal_http import internal_async_client
 from .session_service_routes import (
     SessionServiceRouteStore,
     current_service_url_from_env,
@@ -38,11 +39,9 @@ class SessionRouteProxy:
     def __init__(self, store: SessionServiceRouteStore | None) -> None:
         self._store = store
         self._current_service_url = current_service_url_from_env()
-        self._client = httpx.AsyncClient(
+        self._client = internal_async_client(
             timeout=httpx.Timeout(connect=5.0, read=None, write=30.0, pool=5.0),
             limits=httpx.Limits(max_connections=512, max_keepalive_connections=128),
-            follow_redirects=False,
-            trust_env=False,
         )
 
     @property

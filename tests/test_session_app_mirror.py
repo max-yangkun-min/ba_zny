@@ -305,7 +305,7 @@ def _patch_appmirrord_http(
 ) -> None:
     monkeypatch.setattr(
         "blade_agent.server.routes.session_app_mirror.httpx.AsyncClient",
-        lambda timeout: _FakeAppmirrordClient(responses),
+        lambda **_kwargs: _FakeAppmirrordClient(responses),
     )
 
 
@@ -622,7 +622,7 @@ def test_app_mirror_health_running_defaults_false_when_status_query_fails(
 
     monkeypatch.setattr(
         "blade_agent.server.routes.session_app_mirror.httpx.AsyncClient",
-        lambda timeout: _FailingStatusClient(
+        lambda **_kwargs: _FailingStatusClient(
             {"/health": _FakeAppmirrordResponse(200, {"data": {"ok": True}})}
         ),
     )

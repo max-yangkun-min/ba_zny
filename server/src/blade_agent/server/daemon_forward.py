@@ -21,6 +21,8 @@ from collections.abc import Sequence
 
 import httpx
 
+from .internal_http import internal_async_client
+
 logger = logging.getLogger(__name__)
 
 # daemon worker 上暴露的内部端点。非 daemon worker 通过它们转发。
@@ -67,7 +69,7 @@ async def forward_online(daemon_id: str, timeout: float = 10.0) -> bool:
     if not url:
         return False
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with internal_async_client(timeout=timeout) as client:
             response = await client.get(f"{url}{ONLINE_PATH}", params={"daemon_id": daemon_id})
     except httpx.HTTPError as exc:
         logger.warning("daemon online probe failed: id=%s error=%s", daemon_id, exc)
@@ -107,7 +109,7 @@ async def _forward_online_chunk(
 ) -> dict[str, bool]:
     url = daemon_worker_url()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with internal_async_client(timeout=timeout) as client:
             response = await client.get(
                 f"{url}{ONLINE_BATCH_PATH}", params={"daemon_ids": ",".join(ids)}
             )
@@ -147,7 +149,9 @@ async def forward_rpc(
         "timeout": timeout,
     }
     try:
-        async with httpx.AsyncClient(timeout=timeout + _TRANSPORT_MARGIN_SECONDS) as client:
+        async with internal_async_client(
+            timeout=timeout + _TRANSPORT_MARGIN_SECONDS
+        ) as client:
             response = await client.post(f"{url}{RPC_PATH}", json=payload)
     except httpx.TimeoutException as exc:
         raise DaemonForwardTimeout(f"daemon RPC timeout: {method}") from exc

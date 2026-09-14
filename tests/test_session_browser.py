@@ -1145,7 +1145,7 @@ async def test_passthrough_returns_502_without_http_exception(monkeypatch) -> No
 
     monkeypatch.setattr(
         "blade_agent.server.routes.session_browser.httpx.AsyncClient",
-        lambda timeout: _Client(),
+        lambda **_kwargs: _Client(),
     )
     response = await _passthrough("GET", "http://127.0.0.1:9/health", None, {})
     assert response.status_code == 502
