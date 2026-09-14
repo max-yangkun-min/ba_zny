@@ -41,6 +41,15 @@ class ContextBuilder:
     def __init__(self, store: HistoryStore) -> None:
         self._store = store
 
+    def branch_entries(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
+        """Raw branch entries before folding, including ones the model no longer sees.
+
+        Callers that decide state from history rather than from the visible
+        slice (Context projection) need the pre-fold view: a compacted-away
+        Context entry still counts as already published.
+        """
+        return self._store.entries(branch_tip=branch_tip)
+
     def build_llm_context(
         self,
         *,

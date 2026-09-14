@@ -806,7 +806,6 @@ class ChatOrchestrator:
         """清理 session 关联的内存状态，由 Engine._cleanup_session_state 调用。"""
         self._paused_root_dynamic_tools.pop(session_id, None)
         self._compaction_tasks.pop(session_id, None)
-        self._context_projector.clear_session(session_id)
 
     def reset_environment_context(self, session_id: str) -> None:
         """Reset the dynamic baseline after a history branch move."""

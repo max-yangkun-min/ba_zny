@@ -12,6 +12,7 @@ from blade_agent.host.prompting.types import (
     Absent,
     AssembledContext,
     ContextSource,
+    ContextUpdateReason,
     ContextValue,
     MessageContent,
     Present,
@@ -30,6 +31,15 @@ PUBLISHED_DIFF_PREFIX = (
     "If no +/- markers are present, this is a complete baseline: reconcile the "
     "key set exactly, including removing keys not listed."
 )
+# Model-visible wording for every reason that republishes a source. The model
+# gets one short line saying why it is seeing this source again; the same
+# decision is recorded machine-readably on the history entry and trace.
+PUBLISHED_REASON_LINES = {
+    "initial": "this context key is provided for the first time",
+    "changed": "the previous snapshot for this context key no longer applies",
+    "rehydrated": "the previous snapshot is no longer in the visible history",
+    "restored": "the source was explicitly removed earlier and is provided again",
+}
 REMOVED_CONTEXT_TEMPLATE = (
     "This context ({kind} / {key}) has been removed. "
     "Earlier snapshots with the same context "
@@ -76,6 +86,11 @@ class PriorContextState:
     by_contribution: Mapping[str, dict[str, Any]] = field(default_factory=dict)
     values: Mapping[str, PriorContext] = field(default_factory=dict)
     usable_revisions: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    # Source identities present anywhere on the branch, including entries that
+    # compaction folded out of the model-visible slice. Derived from history so a
+    # restarted process classifies a restored source exactly like the process
+    # that published it.
+    history_identities: frozenset[tuple[str, str]] = frozenset()
 
     def for_contribution(self, name: str) -> PriorContext:
         return self.values.get(name, PriorContext())
@@ -121,19 +136,24 @@ def context_revision(source: ContextSource | dict[str, Any], content: Any) -> st
     return f"sha256:{digest}"
 
 
-def _published_content(content: Any, *, is_diff: bool = False) -> Any:
-    if isinstance(content, str):
-        prefix = PUBLISHED_DIFF_PREFIX if is_diff else PUBLISHED_CONTEXT_PREFIX
-        return f"{prefix}\n\n{content}"
+def _published_prefix(reason: ContextUpdateReason, *, is_diff: bool) -> str:
+    base = PUBLISHED_DIFF_PREFIX if is_diff else PUBLISHED_CONTEXT_PREFIX
+    line = PUBLISHED_REASON_LINES.get(reason)
+    if line is None:
+        return base
+    return f"Refresh reason: {line}.\n{base}"
+
+
+def _published_content(
+    content: Any,
+    *,
+    reason: ContextUpdateReason,
+    is_diff: bool = False,
+) -> Any:
+    prefix = _published_prefix(reason, is_diff=is_diff)
     if isinstance(content, list):
-        return [
-            {
-                "type": "text",
-                "text": PUBLISHED_DIFF_PREFIX if is_diff else PUBLISHED_CONTEXT_PREFIX,
-            },
-            *content,
-        ]
-    return f"{PUBLISHED_CONTEXT_PREFIX}\n\n{content}"
+        return [{"type": "text", "text": prefix}, *content]
+    return f"{prefix}\n\n{content}"
 
 
 def _source_identity(
@@ -236,6 +256,24 @@ def _index_context_entries(
     return by_identity, by_contribution
 
 
+def _raw_branch_entries(
+    context_builder: Any | None,
+    *,
+    branch_tip: str | None,
+) -> list[dict[str, Any]] | None:
+    """Read branch history before folding, when the builder can provide it.
+
+    The projector must classify a source that left the visible slice without
+    keeping per-process memory; ``ContextBuilder.branch_entries`` is that
+    pre-fold read. Builders without it degrade to visible-only history.
+    """
+    reader = getattr(context_builder, "branch_entries", None)
+    if not callable(reader):
+        return None
+    entries = reader(branch_tip=branch_tip)
+    return entries if isinstance(entries, list) else None
+
+
 def prior_context_state(
     *,
     context_builder: Any | None = None,
@@ -246,10 +284,11 @@ def prior_context_state(
     """Scan the active branch for the latest Context state of each source.
 
     Visibility (what the model can currently see) comes from the LLM-visible
-    slice; diff baselines come from raw history so a compacted-away entry still
-    yields its complete ``full_content``. The two differ after compaction, and
-    conflating them would either lose the baseline or wrongly retain a source
-    the model can no longer see.
+    slice; diff baselines and source identity history come from raw history so a
+    compacted-away entry still yields its complete ``full_content`` and still
+    counts as already published. The two differ after compaction, and conflating
+    them would either lose the baseline or wrongly retain a source the model can
+    no longer see.
     """
     if context_builder is None and raw_entries is None:
         return PriorContextState()
@@ -260,9 +299,15 @@ def prior_context_state(
     )
     by_identity, by_contribution = _index_context_entries(visible_entries, loop_name)
     if raw_entries is None:
+        raw_entries = _raw_branch_entries(context_builder, branch_tip=branch_tip)
+    if raw_entries is None:
         baseline_by_contribution = by_contribution
+        history_identities = frozenset(by_identity)
     else:
-        _, baseline_by_contribution = _index_context_entries(raw_entries, loop_name)
+        raw_by_identity, baseline_by_contribution = _index_context_entries(
+            raw_entries, loop_name
+        )
+        history_identities = frozenset(raw_by_identity)
     values = {
         name: _context_value_from_entry(entry)
         for name, entry in baseline_by_contribution.items()
@@ -292,6 +337,7 @@ def prior_context_state(
         by_contribution=by_contribution,
         values=values,
         usable_revisions=usable_revisions,
+        history_identities=history_identities,
     )
 
 
@@ -303,7 +349,9 @@ def frozen_contexts_from_values(
     Used by AskUser/child continuations so they reuse the state loaded at the
     original run start instead of loading again. Sources without a recoverable
     complete state are dropped. An empty frozen set is valid and must not
-    trigger a fresh load during continuation.
+    trigger a fresh load during continuation. These values never come from a
+    loader, so the injection policy cannot change their projection outcome and
+    the placeholder default stays harmless.
     """
     items: list[AssembledContext] = []
     for name, state in prior.items():
@@ -352,13 +400,14 @@ def _unified_diff(
 
 
 class ContextProjector:
-    """Three-action Context state machine backed only by visible history."""
+    """Three-action Context state machine backed only by branch history.
 
-    def __init__(self) -> None:
-        self._seen_by_session: dict[str, set[tuple[str, str]]] = {}
-
-    def clear_session(self, session_id: str) -> None:
-        self._seen_by_session.pop(session_id, None)
+    The projector holds no per-session state: every published/retained/removed
+    decision comes from the history it is handed, so a restarted process, a
+    sibling worker or a concurrent loop reaches the same verdict for the same
+    branch tip. ``session_id`` stays in the call contract for callers, not as a
+    memory key.
+    """
 
     def prior_state(
         self,
@@ -396,16 +445,18 @@ class ContextProjector:
                 loop_name=loop_name,
                 raw_entries=raw_entries,
             )
-        seen = self._seen_by_session.setdefault(session_id, set())
-        for identity in prior.by_identity:
-            seen.add(identity)
 
         projected: list[ProjectedContext] = []
         history_entries: list[dict[str, Any]] = []
         errors: list[ContextProjectionError] = []
+        # Identities this same loop already published. Two contributions can
+        # claim one source identity, and ``once`` must still hand the model a
+        # single snapshot even before either entry exists in history.
+        published_identities: dict[tuple[str, str], str] = {}
         for assembled in sorted(expected, key=lambda item: (item.order, item.name)):
             result = assembled.result
-            if isinstance(result, Unavailable):
+            load_failed = isinstance(result, Unavailable)
+            if load_failed:
                 errors.append(
                     ContextProjectionError(
                         name=assembled.name,
@@ -413,28 +464,24 @@ class ContextProjector:
                     )
                 )
                 if assembled.retained_value is not None:
+                    # A failed load never clears the last good value; the next
+                    # logical loop may still retry because nothing was consumed.
                     assembled = replace(assembled, result=Present(assembled.retained_value))
-            visible = self._visible_for_result(assembled, prior=prior)
-            source = visible.get("source") if visible is not None else None
-            baseline_visible = (
-                isinstance(source, dict)
-                and prior.usable_revisions.get(_source_identity(source))
-                == _entry_data(visible).get("revision")
-            )
             item, history_entry = self._project_one(
-                session_id=session_id,
                 assembled=assembled,
-                visible=visible,
-                prior=prior.for_contribution(assembled.name),
-                baseline_visible=baseline_visible,
+                prior_state=prior,
                 loop_name=loop_name,
+                load_failed=load_failed,
+                published_identities=published_identities,
             )
             if item is not None:
                 projected.append(item)
             if history_entry is not None:
                 history_entries.append(history_entry)
-            if isinstance(result, Present):
-                seen.add(_source_identity(result.value.source))
+                if item is not None and item.action == "published":
+                    published_identities[_source_identity(history_entry["source"])] = (
+                        item.revision
+                    )
 
         return ContextProjection(
             projected=tuple(projected),
@@ -456,30 +503,33 @@ class ContextProjector:
     def _project_one(
         self,
         *,
-        session_id: str,
         assembled: AssembledContext,
-        visible: dict[str, Any] | None,
-        prior: PriorContext,
-        baseline_visible: bool,
+        prior_state: PriorContextState,
         loop_name: str,
+        load_failed: bool,
+        published_identities: Mapping[tuple[str, str], str],
     ) -> tuple[ProjectedContext | None, dict[str, Any] | None]:
         result = assembled.result
+        visible = self._visible_for_result(assembled, prior=prior_state)
+        prior = prior_state.for_contribution(assembled.name)
         visible_id = _entry_id(visible)
         visible_data = _entry_data(visible)
         visible_revision = str(visible_data.get("revision") or "")
         visible_removed = visible_data.get("action") == "removed"
+        visible_source = visible.get("source") if isinstance(visible, dict) else None
+        baseline_visible = (
+            isinstance(visible_source, dict)
+            and prior_state.usable_revisions.get(_source_identity(visible_source))
+            == visible_data.get("revision")
+        )
 
         if isinstance(result, Unavailable):
             return (
-                ProjectedContext(
-                    name=assembled.name,
-                    order=assembled.order,
-                    action="retained",
-                    reason="",
+                _retained_projection(
+                    assembled,
+                    reason="unavailable",
                     revision=visible_revision,
-                    message=None,
                     visible_entry_id=visible_id,
-                    supersedes_entry_id=None,
                 ),
                 None,
             )
@@ -489,37 +539,31 @@ class ContextProjector:
                 return None, None
             if visible_removed:
                 return (
-                    ProjectedContext(
-                        name=assembled.name,
-                        order=assembled.order,
-                        action="retained",
-                        reason="",
+                    _retained_projection(
+                        assembled,
+                        reason="already-removed",
                         revision=visible_revision,
-                        message=None,
                         visible_entry_id=visible_id,
-                        supersedes_entry_id=None,
                     ),
                     None,
                 )
-            source = visible.get("source")
-            if not isinstance(source, dict):
+            if not isinstance(visible_source, dict):
                 return None, None
-            removed_content = _removed_context_content(source)
+            removed_content = _removed_context_content(visible_source)
             message = {"role": "user", "content": removed_content}
-            revision = context_revision(source, removed_content)
             projected = ProjectedContext(
                 name=assembled.name,
                 order=assembled.order,
                 action="removed",
-                reason="",
-                revision=revision,
+                reason="removed",
+                revision=context_revision(visible_source, removed_content),
                 message=message,
                 visible_entry_id=visible_id,
                 supersedes_entry_id=visible_id,
             )
             return projected, _history_entry(
                 assembled=assembled,
-                source=source,
+                source=visible_source,
                 display=_visible_display(visible_data),
                 projected=projected,
                 loop_name=loop_name,
@@ -528,23 +572,67 @@ class ContextProjector:
         value = result.value
         full_content = value.content
         revision = context_revision(value.source, full_content)
-        if baseline_visible and visible is not None and not visible_removed and visible_revision == revision:
+        identity = _source_identity(value.source)
+        if visible is not None and not visible_removed:
+            if load_failed:
+                # The visible value is what the model keeps; naming it
+                # "unchanged" would hide that this run's load failed.
+                return (
+                    _retained_projection(
+                        assembled,
+                        reason="unavailable",
+                        revision=visible_revision,
+                        visible_entry_id=visible_id,
+                    ),
+                    None,
+                )
+            if baseline_visible and visible_revision == revision:
+                return (
+                    _retained_projection(
+                        assembled,
+                        reason="unchanged",
+                        revision=visible_revision,
+                        visible_entry_id=visible_id,
+                    ),
+                    None,
+                )
+            if assembled.injection_policy == "once":
+                # The model already holds the first successful state of this
+                # source identity; a later load must not inject it again.
+                return (
+                    _retained_projection(
+                        assembled,
+                        reason="once-consumed",
+                        revision=visible_revision,
+                        visible_entry_id=visible_id,
+                    ),
+                    None,
+                )
+        elif (
+            assembled.injection_policy == "once"
+            and identity in published_identities
+        ):
+            # A sibling contribution in this same loop already published this
+            # identity. ``once`` keeps that first snapshot instead of stacking
+            # a second one the model would have to reconcile.
             return (
-                ProjectedContext(
-                    name=assembled.name,
-                    order=assembled.order,
-                    action="retained",
-                    reason="",
-                    revision=revision,
-                    message=None,
+                _retained_projection(
+                    assembled,
+                    reason="once-consumed",
+                    revision=published_identities[identity],
                     visible_entry_id=visible_id,
-                    supersedes_entry_id=None,
                 ),
                 None,
             )
 
+        reason = _publish_reason(
+            visible=visible,
+            visible_removed=visible_removed,
+            identity=identity,
+            history_identities=prior_state.history_identities,
+        )
         published_format = "snapshot"
-        published_content = _published_content(full_content)
+        published_content = _published_content(full_content, reason=reason)
         baseline_revision: str | None = None
         # 只有当前模型上下文里仍能看到基线时才发 patch；压缩把基线移出可见
         # 切片后必须恢复全量，否则模型会拿着一个它已经没有的基线去应用差异。
@@ -569,18 +657,10 @@ class ContextProjector:
             )
             if patch is not None:
                 published_format = "diff"
-                published_content = _published_content(patch, is_diff=True)
+                published_content = _published_content(
+                    patch, reason=reason, is_diff=True
+                )
 
-        identity = _source_identity(value.source)
-        reason = (
-            "changed"
-            if visible is not None
-            else (
-                "rehydrated"
-                if identity in self._seen_by_session.setdefault(session_id, set())
-                else "initial"
-            )
-        )
         message = {"role": "user", "content": published_content}
         projected = ProjectedContext(
             name=assembled.name,
@@ -602,6 +682,45 @@ class ContextProjector:
             published_format=published_format,
             baseline_revision=baseline_revision,
         )
+
+
+def _retained_projection(
+    assembled: AssembledContext,
+    *,
+    reason: ContextUpdateReason,
+    revision: str,
+    visible_entry_id: str | None,
+) -> ProjectedContext:
+    """Keep the entry the model already sees, only naming why nothing changed."""
+    return ProjectedContext(
+        name=assembled.name,
+        order=assembled.order,
+        action="retained",
+        reason=reason,
+        revision=revision,
+        message=None,
+        visible_entry_id=visible_entry_id,
+        supersedes_entry_id=None,
+    )
+
+
+def _publish_reason(
+    *,
+    visible: dict[str, Any] | None,
+    visible_removed: bool,
+    identity: tuple[str, str],
+    history_identities: frozenset[tuple[str, str]],
+) -> ContextUpdateReason:
+    """Name why this source is being handed to the model again."""
+    if visible is not None:
+        # An explicit removal the model can see makes this a fresh appearance
+        # rather than an update of a snapshot it still holds.
+        return "restored" if visible_removed else "changed"
+    if identity in history_identities:
+        # Published earlier on this branch, then folded out of the visible
+        # slice. History, not process memory, decides this.
+        return "rehydrated"
+    return "initial"
 
 
 def _entry_id(entry: dict[str, Any] | None) -> str | None:

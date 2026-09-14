@@ -130,6 +130,7 @@ class PromptAssembler:
                         if isinstance(result, Unavailable)
                         else None
                     ),
+                    injection_policy=contribution.injection_policy,
                 )
             )
             traces.append(
@@ -142,6 +143,7 @@ class PromptAssembler:
                     source_form=source.form if source is not None else None,
                     source_key=source.key if source is not None else None,
                     error_code=error_code,
+                    injection_policy=contribution.injection_policy,
                 )
             )
         return AssembledPrompt(

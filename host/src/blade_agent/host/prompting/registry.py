@@ -2,20 +2,31 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 from blade_agent.host.prompting.types import (
+    INJECTION_POLICIES,
+    UPDATE_FORMATS,
     ContextContribution,
     ContextLoader,
     ContextRenderer,
+    InjectionPolicy,
     SystemRenderer,
     SystemSection,
+    UpdateFormat,
 )
 
 
 def _validate_order(order: int) -> None:
     if isinstance(order, bool) or not isinstance(order, int):
         raise TypeError("prompt contribution order must be a finite integer")
+
+
+def _validate_choice(name: str, field: str, value: str, allowed: tuple[str, ...]) -> None:
+    # A caller misspelling a policy would otherwise be accepted silently and the
+    # projector would fall back to its own default, so the registry rejects it.
+    if value not in allowed:
+        raise ValueError(
+            f"User Context {name} {field} must be one of {allowed}, got {value!r}"
+        )
 
 
 class PromptRegistry:
@@ -48,10 +59,13 @@ class PromptRegistry:
         order: int,
         render: ContextRenderer | None = None,
         load: ContextLoader | None = None,
-        update_format: Literal["snapshot", "diff"] = "snapshot",
+        update_format: UpdateFormat = "snapshot",
+        injection_policy: InjectionPolicy = "refresh",
     ) -> ContextContribution:
         self._ensure_mutable()
         _validate_order(order)
+        _validate_choice(name, "update_format", update_format, UPDATE_FORMATS)
+        _validate_choice(name, "injection_policy", injection_policy, INJECTION_POLICIES)
         if (render is None) == (load is None):
             raise ValueError(
                 f"User Context {name} must register exactly one of render or load"
@@ -64,6 +78,7 @@ class PromptRegistry:
             render=render,
             load=load,
             update_format=update_format,
+            injection_policy=injection_policy,
         )
         self._contexts[name] = contribution
         return contribution

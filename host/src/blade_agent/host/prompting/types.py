@@ -179,6 +179,35 @@ class Unavailable:
 ContextResult: TypeAlias = Present | Absent | Unavailable
 ContextAction: TypeAlias = Literal["published", "retained", "removed"]
 
+# Registration vocabulary. The registry validates against these tuples, so a
+# misspelled value is rejected instead of silently falling back to the default.
+UpdateFormat: TypeAlias = Literal["snapshot", "diff"]
+UPDATE_FORMATS: tuple[UpdateFormat, ...] = ("snapshot", "diff")
+
+# How often one source may be injected again:
+#   refresh - re-project whenever this run's complete state differs from the
+#             state the model can still see.
+#   once    - publish the first successful state per source identity and stay
+#             quiet until that entry leaves the visible history or the source is
+#             explicitly removed.
+InjectionPolicy: TypeAlias = Literal["refresh", "once"]
+INJECTION_POLICIES: tuple[InjectionPolicy, ...] = ("refresh", "once")
+
+# Machine-readable reason kept in history metadata and traces for every
+# projection decision. Published reasons explain why the model is being handed
+# the source again; the rest explain why nothing new was written.
+ContextUpdateReason: TypeAlias = Literal[
+    "initial",
+    "changed",
+    "rehydrated",
+    "restored",
+    "unchanged",
+    "once-consumed",
+    "already-removed",
+    "unavailable",
+    "removed",
+]
+
 
 @dataclass(frozen=True, slots=True)
 class ContextContribution:
@@ -189,7 +218,8 @@ class ContextContribution:
     # How the model should read the source's full state: a complete snapshot or
     # a unified diff against the previous full state. Sources always return the
     # complete state; the projector derives the diff.
-    update_format: Literal["snapshot", "diff"] = "snapshot"
+    update_format: UpdateFormat = "snapshot"
+    injection_policy: InjectionPolicy = "refresh"
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,9 +227,13 @@ class AssembledContext:
     name: str
     order: int
     result: ContextResult
-    update_format: Literal["snapshot", "diff"] = "snapshot"
+    update_format: UpdateFormat = "snapshot"
     # Freeze the last successful value even when this run's load failed.
     retained_value: ContextValue | None = None
+    # Carried from the registry by the assembler. Frozen continuations rebuild
+    # this from history without a loader, so their placeholder default cannot
+    # change the projection outcome.
+    injection_policy: InjectionPolicy = "refresh"
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,7 +241,7 @@ class ProjectedContext:
     name: str
     order: int
     action: ContextAction
-    reason: str
+    reason: ContextUpdateReason
     revision: str
     message: dict[str, Any] | None
     visible_entry_id: str | None
@@ -237,6 +271,7 @@ class ContextTrace:
     source_form: str | None = None
     source_key: str | None = None
     error_code: str | None = None
+    injection_policy: InjectionPolicy = "refresh"
 
 
 @dataclass(frozen=True, slots=True)

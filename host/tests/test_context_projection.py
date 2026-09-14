@@ -411,6 +411,7 @@ def test_projector_state_machine_and_context_history_shape(tmp_path: Path) -> No
         {
             "role": "user",
             "content": (
+                "Refresh reason: this context key is provided for the first time.\n"
                 "Current context snapshot. This snapshot supersedes earlier "
                 "snapshots with the same context key.\n\n版本一"
             ),
@@ -510,16 +511,24 @@ def test_context_internal_marker_is_not_sent_to_provider() -> None:
 
 
 def test_projector_queries_visible_history_once_per_projection(tmp_path: Path) -> None:
-    delegate = ContextBuilder(JsonlHistoryStore(tmp_path / "session"))
+    store = JsonlHistoryStore(tmp_path / "session")
+    delegate = ContextBuilder(store)
 
     class CountingContextBuilder:
         calls = 0
+        branch_calls = 0
 
         def build_llm_context_entries(
             self, *, branch_tip: str | None = None
         ) -> list[dict[str, Any]]:
             self.calls += 1
             return delegate.build_llm_context_entries(branch_tip=branch_tip)
+
+        def branch_entries(
+            self, *, branch_tip: str | None = None
+        ) -> list[dict[str, Any]]:
+            self.branch_calls += 1
+            return delegate.branch_entries(branch_tip=branch_tip)
 
     builder = CountingContextBuilder()
     ContextProjector().project(
@@ -551,6 +560,8 @@ def test_projector_queries_visible_history_once_per_projection(tmp_path: Path) -
     )
 
     assert builder.calls == 1
+    # 原始分支历史每次投影也只读一次，与来源数量无关。
+    assert builder.branch_calls == 1
 
 
 def test_projector_distinguishes_same_key_with_different_kinds(tmp_path: Path) -> None:
@@ -666,6 +677,8 @@ def test_projector_rehydrates_only_from_visible_history_and_respects_branch_tip(
     )
     assert rehydrated.projected[0].reason == "rehydrated"
 
+    # 换个从未见过这个 session 的 projector（进程重启 / 另一个 worker 等价），
+    # 结论必须一样：恢复判定只来自历史，不来自进程内记忆。
     cold_projector = ContextProjector()
     cold = cold_projector.project(
         session_id="session-1",
@@ -673,7 +686,7 @@ def test_projector_rehydrates_only_from_visible_history_and_respects_branch_tip(
         expected=_expected(Present(_value("旧值"))),
         branch_tip=compaction_tip,
     )
-    assert cold.projected[0].reason == "initial"
+    assert cold.projected[0].reason == "rehydrated"
 
     rewound = projector.project(
         session_id="session-1",
@@ -1042,6 +1055,7 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
                     "source_form": "snapshot",
                     "source_key": "test-baseline",
                     "error_code": None,
+                    "injection_policy": "refresh",
                 }
             ],
         },
