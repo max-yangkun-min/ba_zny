@@ -56,6 +56,8 @@ export function SessionStatsSlot({ sessionId }: { sessionId: string }) {
 
   return (
     <SessionStatsBadge
+      sessionId={sessionId}
+      isStreaming={isStreaming}
       stats={data}
       loading={loading}
       stale={stale}

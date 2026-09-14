@@ -140,9 +140,19 @@ export function ChatView({
   const errorMessage = useSessionStore((s) => s.errorMessages[sessionId])
   const isLoadingHistory = useIsSessionHistoryLoading(sessionId)
   const nextBefore = useSessionStore((s) => s.historyNextBefore[sessionId] ?? null)
+  // 往前翻页时列表顶部要有反馈：`loadOlderHistory` 只是把 olderHistoryRequests
+  // 里的 ref 置位，不触发任何渲染——用户看到的是"列表不动了"，像是卡住。
+  const historyLoadingOlder = useSessionStore(
+    (s) => s.historyLoadingOlder[sessionId] ?? false,
+  )
   const historyLoadRevision = useSessionStore(
     (s) => s.historyWindowRevision[sessionId] ?? 0,
   )
+  // 队列面板自己上报它是否占位。不能用 isQueuePanelVisible 在宿主侧复算：
+  // 面板还有本地 editing 状态（编辑到一半、那条等待消息被服务端拿走时仍要
+  // 留在原地保住草稿），宿主看不到它，复算会在那个窗口把输入框上角恢复成
+  // 圆角、接缝上露出尖角。
+  const [queuePanelVisible, setQueuePanelVisible] = useState(false)
   const loadOlder = useCallback(
     (beforeCommit?: () => void) =>
       useSessionStore.getState().loadOlderHistory(sessionId, { beforeCommit }),
@@ -307,6 +317,7 @@ export function ChatView({
           isViewer={isViewer}
           isLoadingHistory={isLoadingHistory}
           onLoadOlder={onLoadOlder}
+          isLoadingOlder={historyLoadingOlder}
           historyLoadRevision={historyLoadRevision}
           isStreaming={isStreaming}
           sessionStatus={sessionStatus}
@@ -382,6 +393,19 @@ export function ChatView({
             onMove={moveQueuedMessage}
             onReorder={(orderedIds) => void reorderQueuedMessages(queue.revision, orderedIds)}
             onDeliver={(item) => void deliverQueuedMessage(item.id, item.version)}
+            // 中间夹着 banner 时面板下两角不该切平：那段横线渲染在面板与圆角框
+            // 之间，两者并不相接。判据和下面输入框的 mergesWithPanelAbove 同源。
+            mergesWithInputBelow={!composerBanner}
+            // 宽度必须跟下面输入框是同一个来源：输入框内层是
+            // `mx-auto ${maxWidthClassName} ${innerClassName}`，其中
+            // maxWidthClassName 默认 max-w-3xl、软件工厂通过 chatInputInner
+            // 覆盖成 max-w-[748px]!。这里把同一个组合传下去，队列就不再自己
+            // 猜宽度——写死一个值的话，只有一种布局是对的。
+            contentWidthClassName={cn("max-w-3xl", classNames?.chatInputInner)}
+            // 面板的左右内边距必须跟输入框根节点一致（默认 px-5）。软件工厂把
+            // 输入框改成了 px-10! / px-2!，由它在这里重设变量来对齐。
+            rootClassName={classNames?.queuePanelRoot}
+            onVisibleChange={setQueuePanelVisible}
           />
           <Composer
             onSend={sendNewUserMessage}
@@ -405,6 +429,14 @@ export function ChatView({
                 />
               ) : null
             }
+            maxWidthClassName={cn("max-w-3xl", classNames?.chatInputInner)}
+            // 队列面板此刻占位时，输入框上两角改直角，跟它拼成一条完整轮廓。
+            // 用面板自己上报的状态，不在宿主侧复算。
+            //
+            // 必须真的**相邻**才算：`composerBanner`（走 statusBarAddon）渲染在
+            // 面板与圆角框之间，两张卡片并不挨着，这时去掉圆角只会让输入框看起来
+            // 缺了个角，却没有东西跟它对上。
+            mergesWithPanelAbove={queuePanelVisible && !composerBanner}
             className={classNames?.chatInputRoot}
             innerClassName={classNames?.chatInputInner}
             SkillStatusBarComponent={SkillStatus}

@@ -1,0 +1,184 @@
+// @vitest-environment jsdom
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+/**
+ * 分组标题的点击行为：一次点击要同时开合和跳转。
+ *
+ * 之前标题是个 `<Link>`，点它只跳走、不会开合，想开合只能去够左边那个
+ * 28px 的箭头按钮——点击面积太小，用户够不着。
+ */
+
+const navigate = vi.hoisted(() => vi.fn())
+const locationRef = vi.hoisted(() => ({ value: "/chat" }))
+
+vi.mock("wouter", () => ({
+  Link: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+  useLocation: () => [locationRef.value, navigate],
+}))
+
+const groups = [
+  { id: "g1", name: "BA 开发", session_count: 4 },
+  { id: "g2", name: "营销推广", session_count: 1 },
+]
+
+vi.mock("@/agent", () => ({
+  useAuthStore: (selector: (state: { user: { id: string } | null }) => unknown) =>
+    selector({ user: { id: "user-1" } }),
+  useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
+    selector({
+      sessions: [],
+      patchSession: vi.fn(),
+      pinSession: vi.fn(),
+      deleteSession: vi.fn(),
+    }),
+  sessionsApi: {
+    listSessionsPaginated: async () => ({ items: [], total: 0 }),
+  },
+  chatGroupsApi: { listChatGroups: async () => groups },
+  chatGroupSidebarSessionsQueryKey: (groupId: string) => ["chat-group-sessions", groupId],
+}))
+
+vi.mock("@/lib/nav-tabs", () => ({ useNavTabs: () => [] }))
+vi.mock("react-intersection-observer", () => ({
+  useInView: () => ({ ref: vi.fn(), inView: false }),
+}))
+vi.mock("../session/useSessionImport", () => ({ useSessionImport: () => ({}) }))
+vi.mock("../session/SessionSearchDialog", () => ({ SessionSearchDialog: () => null }))
+vi.mock("../layout/SidebarBrandMark", () => ({ SidebarBrandMark: () => null }))
+vi.mock("../layout/SidebarUserFooter", () => ({ SidebarUserFooter: () => null }))
+vi.mock("../home/HomeSessionItem", () => ({ HomeSessionItem: () => null }))
+vi.mock("../layout/BrandLogos", () => ({ BrandLogos: () => null }))
+vi.mock("../chat-groups/create-chat-group", () => ({ CreateChatGroupDialog: () => null }))
+vi.mock("../session/session-list-utils", () => ({
+  filterSessionsBySelectedSolution: (sessions: unknown[]) => sessions,
+  groupSessionsByTime: () => [],
+}))
+
+import { UnifiedSidebar } from "./UnifiedSidebar"
+
+let root: Root | null = null
+let host: HTMLDivElement | null = null
+
+beforeEach(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  locationRef.value = "/chat"
+  navigate.mockClear()
+  // 展开状态存在 localStorage 里（readExpandedGroupIds），不清的话上一条用例
+  // 展开过的分组会带进下一条，开局就不是"全部收起"。
+  window.localStorage.clear()
+})
+
+afterEach(() => {
+  if (root) act(() => root?.unmount())
+  root = null
+  host?.remove()
+  host = null
+})
+
+async function renderSidebar() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  host = document.createElement("div")
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => {
+    root?.render(
+      <QueryClientProvider client={queryClient}>
+        <UnifiedSidebar variant="home" />
+      </QueryClientProvider>,
+    )
+  })
+  // 分组列表来自 useQuery，要等它 resolve 后重新渲染出来才能点到标题。
+  await act(async () => {
+    await queryClient.refetchQueries()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  return host
+}
+
+/**
+ * 按 aria-label 找分组标题按钮。
+ *
+ * 每次从 `document` 现查，不用 render 时抓到的引用：分组是异步渲染出来的，
+ * 抓早了会拿到一个还没长出这一行的旧快照。
+ */
+function groupTitleButton(name: string) {
+  return [...document.querySelectorAll("button")].find((button) =>
+    button.getAttribute("aria-label")?.includes(`分组 ${name}，并查看分组详情`),
+  )
+}
+
+/**
+ * 读分组的展开状态。
+ *
+ * 用 `aria-expanded` 判断开合，不靠会话区里的文案：那块文案取决于 sessions
+ * 查询是否 resolve（"加载中…" / "暂无会话" / "加载失败"），拿它当断言会把
+ * 用例绑死在异步时机上。
+ */
+function groupExpanded(name: string): string | null {
+  const arrow = [...document.querySelectorAll("button")].find((button) =>
+    button.getAttribute("aria-label")?.endsWith(`分组 ${name}`),
+  )
+  return arrow?.getAttribute("aria-expanded") ?? null
+}
+
+describe("侧栏分组标题点击", () => {
+  it("点标题既展开分组又跳转到分组详情", async () => {
+    await renderSidebar()
+    expect(groupExpanded("BA 开发")).toBe("false")
+
+    await act(async () => {
+      groupTitleButton("BA 开发")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      await Promise.resolve()
+    })
+
+    // 一次点击同时做两件事：开合 + 跳转。
+    expect(groupExpanded("BA 开发")).toBe("true")
+    expect(navigate).toHaveBeenCalledWith("/chat/groups/g1")
+  })
+
+  it("再点一次收起分组，但仍会跳转到分组详情", async () => {
+    await renderSidebar()
+    const clickTitle = async () => {
+      await act(async () => {
+        groupTitleButton("BA 开发")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+        await Promise.resolve()
+      })
+    }
+
+    await clickTitle()
+    expect(groupExpanded("BA 开发")).toBe("true")
+
+    navigate.mockClear()
+    await clickTitle()
+
+    // 收起
+    expect(groupExpanded("BA 开发")).toBe("false")
+    // 但标题点击依然要跳转——用户点的就是"这个分组"
+    expect(navigate).toHaveBeenCalledWith("/chat/groups/g1")
+  })
+
+  it("折叠箭头仍然只开合、不跳转", async () => {
+    await renderSidebar()
+    const arrow = [...document.querySelectorAll("button")].find((button) =>
+      button.getAttribute("aria-label") === "展开分组 BA 开发",
+    )
+    expect(arrow).toBeTruthy()
+
+    await act(async () => {
+      arrow?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      await Promise.resolve()
+    })
+
+    expect(groupExpanded("BA 开发")).toBe("true")
+    // 箭头只负责开合，不该顺手把用户带走
+    expect(navigate).not.toHaveBeenCalled()
+  })
+})

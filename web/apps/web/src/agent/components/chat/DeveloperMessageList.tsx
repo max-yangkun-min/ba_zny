@@ -806,6 +806,7 @@ export function DeveloperMessageList({
   onResultFeedbackSaved,
   onAnswer,
   onLoadOlder,
+  isLoadingOlder = false,
   historyLoadRevision = 0,
   isStopping = false,
   onRevealingChange,
@@ -822,6 +823,13 @@ export function DeveloperMessageList({
   onResultFeedbackSaved?: (feedback: SavedResultFeedback) => void
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
+  /**
+   * 正在往前取更早的记录。
+   *
+   * `loadOlderHistory` 只把 store 里的标志置位，本身不触发渲染；顶部不显示
+   * 反馈时，用户看到的是"滚到顶了但列表不动"，像是卡住。
+   */
+  isLoadingOlder?: boolean
   historyLoadRevision?: number
   /** 用户点了停止（还没等服务端确认）——打字机式显示节流要立刻整段显示已到达内容。 */
   isStopping?: boolean
@@ -1085,6 +1093,11 @@ export function DeveloperMessageList({
       <TurnNavRail items={promptNavItems} activeTurnId={null} onSelectTurn={handleSelectPrompt} />
       <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain px-5 py-6">
       <div className="mx-auto w-full max-w-3xl">
+        {isLoadingOlder ? (
+          <div className="mb-2 flex h-6 items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
+            正在加载更早的记录…
+          </div>
+        ) : null}
         <LatencyWaterfall
           sessionId={sessionId}
           turns={turns}

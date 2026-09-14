@@ -166,6 +166,10 @@ function ChatSessionView({
   const [inputText, setInputText] = useState("")
   const [queueNotice, setQueueNotice] = useState<string | null>(null)
   const [queuePendingItemId, setQueuePendingItemId] = useState<string | null>(null)
+  // 面板自己上报它是否占位；输入框上两角据此改直角跟它拼成一条轮廓。
+  // 不能用"传了 queuePanel 节点"代替——面板在空队列时自己返回 null，
+  // 而编辑到一半、那条等待消息被服务端拿走时它仍要显示（保住草稿）。
+  const [queuePanelVisible, setQueuePanelVisible] = useState(false)
   const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
   const resolvedSessionId = session?.sessionId
   const isViewer = state?.viewerRole === "viewer"
@@ -392,9 +396,11 @@ function ChatSessionView({
                 target.deliverQueuedMessage(item.id, item.version),
               )
             }
+            onVisibleChange={setQueuePanelVisible}
           />
         ) : undefined
       }
+      queuePanelVisible={queuePanelVisible}
       historyPaging={session && state ? {
         hasOlder: session.hasOlderHistory,
         loading: state.loadingOlder,

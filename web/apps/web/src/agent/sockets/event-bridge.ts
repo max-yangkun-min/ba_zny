@@ -6,6 +6,12 @@ import { contentPreview } from "../lib/chat"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { toSessionRelativeFilePath } from "../lib/session-file-preview"
+import {
+  endLoopResponse,
+  recordStreamTokens,
+  resetTurnTokens,
+  takeEstimatedTokens,
+} from "../../lib/token-speed"
 import { isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
 import {
   acceptedPostChatFollowupCompletesLatestRun,
@@ -299,6 +305,174 @@ function parseCaptureResult(result: unknown): { stream_id: string; title?: strin
     if (label) title = `运行窗口捕获：${label}`
   }
   return { stream_id: streamId, title }
+}
+
+/**
+ * 把一批事件里输出的文本片段折成 token 数喂进实时窗口。
+ *
+ * 只统计真正在解码的片段：正文、思考、以及工具调用的参数都是模型逐块吐出来
+ * 的输出，服务端的 `completion_tokens` 也把三者都算进去。工具执行本身不是
+ * 解码，不进这里——`llm:response:done` 会把批次起点清掉，那段等待自然被排除。
+ */
+/**
+ * 按一批事件里的 `loop:turn` 更新"该 loop 当前在哪一段"。
+ *
+ * 重放批也要跑：断线期间如果下一轮响应已经开始，它的 `loop:turn` 只在重放缓冲
+ * 里；不更新的话映射会停在被中断的那一段，重连后真实 delta 与 reset 都会被
+ * 记到旧的段上——那时一次重试会删掉旧段的有效样本。
+ */
+function applyTurnBoundaries(sessionId: string, events: RawEvent[]): void {
+  for (const event of events) {
+    if (event.type !== "loop:turn") continue
+    const loopName = typeof event.payload?.loop_name === "string" ? event.payload.loop_name : ""
+    const id = typeof event.payload?.turn_id === "string" ? event.payload.turn_id : ""
+    if (!id) continue
+    currentTurnIdByLoop.set(`${sessionId}\u0001${loopName}`, id)
+  }
+}
+
+/**
+ * 各会话里每个 loop 当前正在产出的 turn_id。
+ *
+ * 只有 `loop:turn` 带 `turn_id`（见 `core/runtime/loop.py`：delta / reset /
+ * done 都只带 `loop_name`），所以要在收到它时把映射记下来，后面的 delta 才
+ * 能知道自己属于哪一段。留着不清理：同一个 loop 上后一次请求会用 `loop:turn`
+ * 覆盖它，旧值自然过期。
+ */
+const currentTurnIdByLoop = new Map<string, string>()
+
+/** 某一批里刚见到的 `loop:turn`，本批要按它把 turn key 解析出来。 */
+function turnKeyFor(sessionId: string, loopName: string, batchTurns: Map<string, string>): string {
+  return batchTurns.get(loopName) ?? currentTurnIdByLoop.get(`${sessionId}\u0001${loopName}`) ?? loopName
+}
+
+function recordStreamTokensFromEvents(sessionId: string, events: RawEvent[]): void {
+  // 先按事件类型把片段拼起来再估算，不能逐片段估完再相加：`estimateTokenCount`
+  // 内部会 ROUND，拉丁文按 4 字符≈1 token 折算，单字符片段的商是 0.25、四舍五入
+  // 成 0。provider 逐字符吐拉丁文时（8 个单字符片段）逐个估会得到 0，而把
+  // "abcdefgh" 当一整段估是 2——显示出来的速度会变成"取决于分片边界"。
+  // 按 **turn** 分桶，不是按 loop：同一个 loop 上会有多次模型请求，而
+  // `llm:stream:reset` 清的是它所属那一次的输出（投影层按 `loop:turn` 建 state，
+  // reset 只 `state.blocks = []` 当前 turn）。按 loop 分的话，一次重试会把该
+  // loop 上一次已完成响应的有效吞吐一起撤掉——那些 token 真实产出过。
+  //
+  // 键取 `loop:turn` 的 `turn_id`（每次模型请求一个；只有它带这个字段），
+  // 见 `turnKeyFor`。
+  const perTurn = new Map<string, Map<string, string>>()
+  /**
+   * 把一段已累计的片段结算进窗口（按段分别记），并清空桶。
+   *
+   * `done` 要"到此为止"：同一批里它之后可能还有新一段 delta
+   * （工具很快、服务端 200ms 一批就会把上一次响应与下一响应装进同一批）。
+   * 攒到最后统一结算的话，新一段会拿上一段的起点算跨度——那段等待本该排除；
+   * 而且结算完自己的起点又被清掉，后续批只能退回人工的 100ms 兜底。
+   *
+   * `reset` 不走这里：那一段整个作废，直接在遇到它时就地丢掉（见主循环）。
+   */
+  const flushSegments = (onlyTurnKey?: string) => {
+    if (perTurn.size === 0) return
+    const now = Date.now()
+    for (const [turnKey, bucket] of [...perTurn]) {
+      // 边界只属于它那一轮：root 与子智能体并行时，一批里可能是
+      // "child delta → root 的 done → child delta"，把 child 也一起结算的话，
+      // child 那两段会被拆成两个同时间戳的批，后一段退回 100ms 兜底——一个
+      // 与它无关的 root 边界会拉低 child 的读数，还取决于跨 loop 的事件顺序。
+      if (onlyTurnKey !== undefined && turnKey !== onlyTurnKey) continue
+      let turnTokens = 0
+      for (const [type, text] of bucket) {
+        // 零头按"会话 + turn + 类型"跨批次攒：服务端周期性 flush，一次可能只带
+        // 一两个字符，各自取整会一路得 0。累计与取整的口径都在 lib/token-speed 里。
+        turnTokens += takeEstimatedTokens(`${sessionId}\u0001${turnKey}\u0001${type}`, text)
+      }
+      // 凑不出整 token 也一样要调：这批文本确实到达了，零头的起点得跟着它定下来，
+      // 否则下一次凑整只能从更晚的一批起算。`tokens <= 0` 时它只记起点。
+      recordStreamTokens(sessionId, turnKey, turnTokens, now)
+      perTurn.delete(turnKey)
+    }
+  }
+  // 按事件顺序在线解析 turn：**不能**先整批扫一遍 `loop:turn`。同一批里可能是
+  // "turn A 的收尾 delta → A 的 done → turn B 的 loop:turn"，预先应用 B 的话，
+  // A 的尾巴会被记进 B 的窗口——B 若随后重试，那段有效吞吐就跟着被撤掉。
+  const batchTurns = new Map<string, string>()
+  for (const event of events) {
+    const loopName = typeof event.payload?.loop_name === "string" ? event.payload.loop_name : ""
+    // 只有 `loop:turn` 带 `turn_id`（`core/runtime/loop.py` 的 emit 就是这样），
+    // 收到它就切换该 loop 的当前段；其余事件按当前段归属。
+    if (event.type === "loop:turn") {
+      const id = typeof event.payload?.turn_id === "string" ? event.payload.turn_id : ""
+      if (id) {
+        batchTurns.set(loopName, id)
+        currentTurnIdByLoop.set(`${sessionId}\u0001${loopName}`, id)
+      }
+      continue
+    }
+    const turnKey = turnKeyFor(sessionId, loopName, batchTurns)
+    // 同一个 loop 上会有多次模型请求：`core/runtime/loop.py` 在工具执行之前、
+    // 下一个 turn 之前发这个事件。它是"这一轮请求的输出结束了"，不是"作废"——
+    // 先结算已累计的片段（它们属于这一轮），再清该段的批次起点，让下一段
+    // 不会把工具执行与首 token 等待算成解码时间。
+    if (event.type === "llm:response:done") {
+      flushSegments(turnKey)
+      endLoopResponse(sessionId, turnKey)
+      continue
+    }
+    // provider 重试：这一段输出作废（投影层清掉当前 turn 已产出的文本块），
+    // 已累计的也要一起作废。按事件顺序处理而不是先整体扫一遍——reset 与随后的
+    // delta 可能同批，顺序决定谁作废谁。
+    if (event.type === "llm:stream:reset") {
+      // 这段输出作废，不结算；该段已累计的片段、已进窗口的 token、零头与
+      // 批次起点全部丢掉。**立刻**丢，不能攒到批末：同一批里 reset 之后
+      // 还会有重试成功的 delta，先记进窗口再被批末的清理一起删掉，那批有效
+      // 输出就白记了（读数直接掉到"还没攒够"）。
+      perTurn.delete(turnKey)
+      resetTurnTokens(sessionId, turnKey)
+      continue
+    }
+    if (
+      event.type !== "llm:content:delta" &&
+      event.type !== "llm:thinking:delta" &&
+      event.type !== "llm:tool_call:arguments:delta" &&
+      event.type !== "llm:tool_call:created"
+    ) {
+      continue
+    }
+    // 回放模式（`_replay_assistant_message`）逐块重发历史正文，块间 `await
+    // asyncio.sleep(0.35 / speed)`——它带的是**事件级** `replayed`，不是订阅
+    // 重放那层订阅级标记，所以会混在实时 envelope 里进来。不排除的话回放内容
+    // 会被当成新解码的 token，显示的"实时"速度随回放倍速变化（1x 慢、5x 快），
+    // 而那根本不是模型解码速度。
+    if (event.payload?.replayed === true) continue
+    // 工具调用的参数也是模型逐块解码出来的（`_on_tool_call_created` 把
+    // `arguments_delta` 一份一份发出来），服务端的 `completion_tokens` 同样
+    // 把它计进去。不算的话，只回工具调用的轮次完全没有读数，混合轮次也会偏低。
+    //
+    // 两种载荷二选一：有增量时发 `arguments:delta`（带 `arguments_delta`），
+    // 没有增量时才发 `tool_call:created`（完整参数在 `function.arguments`）。
+    // 按同一个类型桶累计即可，不必区分——它们不会同时出现。
+    if (event.type === "llm:tool_call:created") {
+      const fn = event.payload?.function
+      const args = (fn as { arguments?: unknown } | undefined)?.arguments
+      if (typeof args !== "string") continue
+      const bucket = perTurn.get(turnKey) ?? new Map<string, string>()
+      bucket.set(event.type, (bucket.get(event.type) ?? "") + args)
+      perTurn.set(turnKey, bucket)
+      continue
+    }
+    if (event.type === "llm:tool_call:arguments:delta") {
+      const args = event.payload?.arguments_delta
+      if (typeof args !== "string") continue
+      const bucket = perTurn.get(turnKey) ?? new Map<string, string>()
+      bucket.set(event.type, (bucket.get(event.type) ?? "") + args)
+      perTurn.set(turnKey, bucket)
+      continue
+    }
+    const content = event.payload?.content
+    if (typeof content !== "string") continue
+    const bucket = perTurn.get(turnKey) ?? new Map<string, string>()
+    bucket.set(event.type, (bucket.get(event.type) ?? "") + content)
+    perTurn.set(turnKey, bucket)
+  }
+  flushSegments()
 }
 
 export function setOnWorkspaceFilesChanged(
@@ -823,6 +997,25 @@ export class AgentSocket {
       }
       const isReconnectReplay =
         data.replayed === true && this.reconnectingSessions.has(sessionId)
+      // 回放到达的 delta 不是"此刻正在生成"，喂进窗口会让速度瞬间虚高。
+      //
+      // 判据只看 `replayed`，不能复用 isReconnectReplay：服务端**任何**订阅
+      // 都会把当前轮的事件缓冲整段重放（bridge.py 调 replay_and_subscribe，
+      // 每条都打 `replayed: true`），不只是断线重连。最常见的路径"打开一个正在
+      // 生成的会话"就走这条——按重连判定的话，整段历史 token 会被压进一个时间戳，
+      // 下一秒采样时分母是"距那次 burst 的毫秒数"，显示出一个虚高的实时值。
+      if (data.replayed !== true) {
+        recordStreamTokensFromEvents(sessionId, data.events)
+      } else {
+        // 重放批整批不喂进窗口（整段历史压进一个时间戳会刷出虚高值），其中的
+        // `llm:stream:reset` 也不重新处理：它是**断线前就收到过**的事件，当时
+        // 已经生效；重放缓冲里 reset 之后还可能有重试成功的 delta，那些 token
+        // 断线前已经记进窗口了，再 reset 一次会把有效输出删掉。
+        //
+        // 但 `loop:turn` 要认：断线期间开始的那一轮只在这里出现它的段号，不更新
+        // 的话重连后的真实 delta 与 reset 都会落到被中断的旧段上。
+        applyTurnBoundaries(sessionId, data.events)
+      }
       markStartedRuns(sessionId, data.events)
       applyWorkflowEvents(sessionId, data.events)
       const terminalChatEndStatus = extractTerminalChatEndStatus(data.events)

@@ -20,6 +20,12 @@ export type ChatViewClassNames = Partial<{
   toolCall: string
   chatInputRoot: string
   chatInputInner: string
+  /**
+   * 队列面板根节点。软件工厂把输入框根节点的左右内边距改成了 px-10! / px-2!，
+   * 面板必须跟着同一个值，否则两者相接的那条缝上会一边宽一边窄。在这里重设
+   * `--blade-chat-queue-gutter` 即可（面板默认值对应 px-5）。
+   */
+  queuePanelRoot: string
   skillStatusBarRoot: string
   skillStatusBarInner: string
 }>

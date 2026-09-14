@@ -1,10 +1,21 @@
 /**
  * 输入框底部的全会话统计（开发者视图专用）。
  *
- * 概要用次要色紧凑展示，点开看主/子拆分、样本数与覆盖情况。文案只用业务语言。
+ * 概要用次要色紧凑展示，点「详情」在弹窗里看主/子拆分、样本数与覆盖情况。
+ * 弹窗固定高度、正文自己滚动——详情条目多且长，撑开会把输入框顶出视口。
+ * 文案只用业务语言。
  */
 
-import { useState } from "react"
+import { XIcon } from "lucide-react"
+import { useEffect, useState } from "react"
+import { readLiveTokensPerSecond } from "@/lib/token-speed"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import type {
   SessionStats,
   SessionStatsGroup,
@@ -131,28 +142,69 @@ function GroupDetails({ title, group }: { title: string; group: SessionStatsGrou
 }
 
 export function SessionStatsBadge({
+  sessionId,
+  isStreaming,
   stats,
   loading,
   stale,
   unavailable,
 }: {
+  sessionId: string
+  isStreaming: boolean
   stats: SessionStats | undefined
   loading: boolean
   stale: boolean
   unavailable: boolean
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const [open, setOpen] = useState(false)
+  // 流式期间每秒采一次窗口速度：窗口本身按 delta 写入（在 event-bridge 里），
+  // 这里只负责按节奏重渲染。空闲不跑定时器。
+  //
+  // 注意 tick 只用来**触发重渲**，取值时必须现读 `Date.now()`：这个组件在两次
+  // tick 之间还会因为消息/打字机更新而重渲，而那时窗口里已经有比 `clock` 更新的
+  // 事件。拿旧时间戳去读，那些事件就成了"未来"的，跨度会被算成负数或不断缩小，
+  // 速度于是瞬间虚高/消失/掉回历史均值，直到下一次 tick 才对。
+  // 这个 state 只用来触发重渲（值本身不用）：窗口速度会随时间衰减，没有新
+  // delta 时也得定期把显示拉回真实值。用 `void` 显式表明"读到它就是为了建
+  // 依赖"，而不是漏了使用。
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    if (!isStreaming) return
+    const timer = window.setInterval(() => setTick((value) => value + 1), 1_000)
+    return () => window.clearInterval(timer)
+  }, [isStreaming])
+  void tick
+  const liveTps = isStreaming ? readLiveTokensPerSecond(sessionId, Date.now()) : null
 
+  // 历史统计取不到 ≠ 实时速度取不到：后者是在前端按 delta 自己算的，跟 /stats
+  // 没关系。`/stats` 那一条请求失败（或这轮还没结算）时不能把实时值一起藏掉，
+  // 那正好是它最有用的时候。只有连实时值都没有时才显示"暂不可用"。
   if (unavailable) {
+    if (liveTps === null) {
+      return (
+        <p className="text-[11px] text-[hsl(var(--muted-foreground))]">统计暂不可用</p>
+      )
+    }
     return (
-      <p className="text-[11px] text-[hsl(var(--muted-foreground))]">统计暂不可用</p>
+      <div className="text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+        <span>实时 {liveTps.toFixed(0)} tok/s</span>
+      </div>
     )
   }
+  // 首轮还没结算过时 stats 是空对象/undefined，但实时速度此刻已经能算了 —
+  // 不能因为历史统计没数据就把这个数字也藏起来，那正好是它最有用的时候。
   if (!stats) {
+    if (liveTps === null) {
+      return (
+        <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
+          {loading ? "正在统计本次会话…" : "统计暂不可用"}
+        </p>
+      )
+    }
     return (
-      <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
-        {loading ? "正在统计本次会话…" : "统计暂不可用"}
-      </p>
+      <div className="text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+        <span>实时 {liveTps.toFixed(0)} tok/s</span>
+      </div>
     )
   }
 
@@ -160,22 +212,30 @@ export function SessionStatsBadge({
   const requests = total.model_requests
   const hasDurations = hasDurationSamples(total)
   const hasUsage = total.total_tokens.sample_count > 0
+  // 流式期间显示当前窗口速度，空闲回落到历史平均：两者口径不同（实时是
+  // 最近 1s，历史是全会话 Σtokens/Σdecode_ms），混在一起会让人看不懂
+  // 为什么数字会跳。用同一个位置、同一串文案，只在流式时换成实时值。
+  const decodeTps = liveTps ?? total.decode_tokens_per_second.value
   return (
     <div className="text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-        {hasDurations ? (
+        {hasDurations || liveTps !== null ? (
           <>
-            <span>{requests.sample_count} 次模型请求</span>
-            <span aria-hidden="true">·</span>
+            {requests.sample_count > 0 ? (
+              <>
+                <span>{requests.sample_count} 次模型请求</span>
+                <span aria-hidden="true">·</span>
+              </>
+            ) : null}
+            {total.ttft_ms.value !== null ? (
+              <>
+                <span>首 token 平均 {formatDuration(total.ttft_ms.value)}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            ) : null}
             <span>
-              首 token 平均{" "}
-              {total.ttft_ms.value === null ? "—" : formatDuration(total.ttft_ms.value)}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {total.decode_tokens_per_second.value === null
-                ? "解码速度 —"
-                : `${total.decode_tokens_per_second.value.toFixed(0)} tok/s`}
+              {liveTps !== null ? "实时 " : ""}
+              {decodeTps === null ? "解码速度 —" : `${decodeTps.toFixed(0)} tok/s`}
             </span>
           </>
         ) : (
@@ -195,20 +255,39 @@ export function SessionStatsBadge({
         {stale ? <span className="opacity-70">（上次结果，正在刷新）</span> : null}
         <button
           type="button"
-          onClick={() => setExpanded((current) => !current)}
+          onClick={() => setOpen(true)}
           className="rounded border border-[hsl(var(--border))] px-1.5"
+          aria-haspopup="dialog"
         >
-          {expanded ? "收起" : "详情"}
+          详情
         </button>
       </div>
-      {expanded ? (
-        <div className="mt-1 space-y-1 border-t border-[hsl(var(--border))] pt-1">
-          <p>耗时为累加口径，并行和嵌套可能重复覆盖同一墙钟时间。</p>
-          <GroupDetails title="主对话" group={stats.main} />
-          <GroupDetails title="子智能体" group={stats.subagents} />
-          <GroupDetails title="合计" group={stats.total} />
-        </div>
-      ) : null}
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent
+          showCloseButton={false}
+          className="m-0 flex max-h-[min(560px,calc(100vh-64px))] w-[min(760px,calc(100vw-48px))] flex-col gap-0 overflow-hidden p-0 text-left"
+        >
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-2">
+            <DialogTitle className="text-xs font-medium text-[hsl(var(--muted-foreground))]">
+              会话统计详情
+            </DialogTitle>
+            <DialogClose
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+              aria-label="关闭会话统计详情"
+            >
+              <XIcon size={14} aria-hidden="true" />
+            </DialogClose>
+          </div>
+          <div className="min-h-0 flex-1 space-y-1 overflow-auto px-4 py-3 text-[13px] leading-6 text-[hsl(var(--muted-foreground))]">
+            <DialogDescription className="text-[hsl(var(--muted-foreground))]">
+              耗时为累加口径，并行和嵌套可能重复覆盖同一墙钟时间。
+            </DialogDescription>
+            <GroupDetails title="主对话" group={stats.main} />
+            <GroupDetails title="子智能体" group={stats.subagents} />
+            <GroupDetails title="合计" group={stats.total} />
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

@@ -96,7 +96,7 @@ export { McpAppCard } from "./components/McpAppCard"
 export type { McpAppMessage } from "./components/McpAppCard"
 export { SessionMemoryToggle } from "./components/SessionMemoryToggle"
 export type { SessionMemoryToggleProps } from "./components/SessionMemoryToggle"
-export { SessionQueuePanel } from "./components/SessionQueuePanel"
+export { SessionQueuePanel, isQueuePanelVisible } from "./components/SessionQueuePanel"
 export type { SessionQueuePanelProps } from "./components/SessionQueuePanel"
 
 // ============================== 判定逻辑（不许各写一份） ==============================

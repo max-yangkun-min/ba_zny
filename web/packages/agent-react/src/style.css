@@ -309,8 +309,14 @@
 
 /* 左右内边距和消息区共用同一个 gutter，否则输入框与消息文字左边缘对不齐。 */
 .blade-chat-input {
-  border-top: 1px solid hsl(var(--border));
-  padding: 0.75rem var(--blade-chat-gutter);
+  /* 队列面板占位时组件会加上 border-t-0 收起这条线，所以这里不能写死：写死会
+     盖过那个切换。用变量保留默认值，外层仍按原样渲染一条分隔线。 */
+  border-top: var(--blade-chat-input-top-border, 1px solid hsl(var(--border)));
+  /* 上下留白由组件上的 py-3 / pt-0 给：队列面板贴在它上方时要把上留白去掉，
+     写死在这里会盖掉那个切换（内置 Web 的输入框外层同样是 pt-0）。
+     左右留白仍走 gutter 变量，跟队列面板共用同一份。 */
+  padding-left: var(--blade-chat-gutter);
+  padding-right: var(--blade-chat-gutter);
 }
 
 .blade-chat-input-inner {
@@ -321,8 +327,18 @@
   max-width: 748px;
   border: 1px solid hsl(var(--border));
   background: hsl(var(--card));
-  border-radius: 1rem;
+  /* 圆角由组件上的 rounded-2xl / rounded-b-2xl 给：队列面板贴在它上方时
+     上两角要变直角，写死在这里会盖掉那个切换。 */
   padding: 0.5rem 0.75rem;
+}
+
+/* 队列面板的外层左右留白：必须跟下面输入框一致，两边各自居中才不会错位。
+ * 默认跟随本包输入框用的同一个 gutter 变量；宿主输入框用别的留白时（内置 Web
+ * 的输入框外层是 px-5），在自己的样式里覆盖 --blade-chat-queue-gutter 即可。 */
+.blade-chat-queue {
+  --blade-chat-queue-gutter: var(--blade-chat-gutter, 1rem);
+  padding-left: var(--blade-chat-queue-gutter);
+  padding-right: var(--blade-chat-queue-gutter);
 }
 
 .blade-chat-textarea {

@@ -9,6 +9,7 @@ import { CircleAlert } from "lucide-react"
 import { useState, type ReactNode } from "react"
 import { X } from "lucide-react"
 import { randomId } from "../lib/random-id"
+import { QueuePanelAdjacencyContext } from "./queue-panel-adjacency"
 import { McpAppMessageContext, type McpAppMessage } from "./McpAppCard"
 import { cn } from "../lib/utils"
 import { ChatInput } from "./ChatInput"
@@ -80,6 +81,14 @@ interface ChatSurfaceProps extends ChatPresentationProps {
   beforeInput?: ReactNode
   /** 输入框上方的会话队列面板（智能体模式用）。不传时不渲染任何节点。 */
   queuePanel?: ReactNode
+  /**
+   * 队列面板此刻是否真的占位（由面板的 `onVisibleChange` 上报）。
+   *
+   * 不能用 `queuePanel != null` 代替：面板有本地编辑态（编辑到一半、那条等待
+   * 消息被服务端拿走时仍留在原地保住草稿），这时它显示但 snapshot 里没有条目，
+   * 光看节点是否存在判不出来，输入框上两角就会在面板还开着的时候恢复成圆角。
+   */
+  queuePanelVisible?: boolean
   /** 仅 Agent 模式启用 Blade 的 update_plan 面板。 */
   showPlanUpdates?: boolean
   /** 仅实时成功的 update_plan 递增；历史 hydration 不得改变。 */
@@ -134,6 +143,7 @@ export function ChatSurface({
   onFollowupInteraction,
   beforeInput,
   queuePanel,
+  queuePanelVisible,
   showPlanUpdates = false,
   planRevealRevision = 0,
   historyPaging,
@@ -209,7 +219,11 @@ export function ChatSurface({
         />
       ) : null}
       {beforeInput}
-      {queuePanel}
+      {/* 面板下两角要不要切平，取决于它下面紧挨着什么——这段由本组件管，
+          而面板节点是宿主建好传进来的，所以用 context 递下去。 */}
+      <QueuePanelAdjacencyContext.Provider value={currentPending.length === 0}>
+        {queuePanel}
+      </QueuePanelAdjacencyContext.Provider>
       {currentPending.map((item) => <div key={item.id} style={{ display: "flex", gap: 8, padding: "8px 16px" }}>
         <details style={{ flex: 1, minWidth: 0 }}><summary>{item.label}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.content}</pre></details>
         <button type="button" aria-label="移除待发送内容" title="移除" onClick={() => setPending((items) => items.filter((other) => other.id !== item.id))}><X size={16} /></button>
@@ -223,6 +237,15 @@ export function ChatSurface({
         isStreaming={isStreaming}
         isStopping={isStopping}
         queueWhileRunning={queuePanel != null}
+        // 面板占位时输入框上两角改直角，跟它拼成一条完整轮廓；否则面板比输入框
+        // 窄，上角的圆弧会从两侧露出来形成尖角。
+        //
+        // 必须真的**相邻**才算：MCP 应用暂存的内容（`currentPending`）渲染在
+        // 面板与输入框之间，两张卡片并不挨着，这时去掉圆角只会让输入框看起来
+        // 缺了个角，却没有东西跟它对上。
+        mergesWithPanelAbove={
+          (queuePanelVisible ?? queuePanel != null) && currentPending.length === 0
+        }
         placeholder={placeholder}
         queueKey={sessionId}
         className={classNames?.chatInput}

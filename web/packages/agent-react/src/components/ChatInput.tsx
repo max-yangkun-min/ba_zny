@@ -1,5 +1,5 @@
 import { ArrowUp, Loader2, Square } from "lucide-react"
-import { useRef, useState, type KeyboardEvent } from "react"
+import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react"
 import { cn } from "../lib/utils"
 
 interface Props {
@@ -15,6 +15,13 @@ interface Props {
    * 比明确提示用户等一等更糟。ChatSurface 按 queuePanel 是否存在传入。
    */
   queueWhileRunning?: boolean
+  /**
+   * 上方紧贴着一个比自己窄的面板（队列面板）时置 true：上两角改直角。
+   *
+   * 面板比输入框窄一圈，输入框上角留圆弧的话，那两段弧会从面板两侧露出来，
+   * 看着就是两个尖角。跟内置 Web 的 ChatInput 是同一个判据。
+   */
+  mergesWithPanelAbove?: boolean
   placeholder?: string
   className?: string
   queueKey?: string
@@ -54,6 +61,7 @@ export function ChatInput({
   isStreaming,
   isStopping = false,
   queueWhileRunning = false,
+  mergesWithPanelAbove = false,
   placeholder = "输入消息…",
   className,
   queueKey,
@@ -100,8 +108,29 @@ export function ChatInput({
   }
 
   return (
-    <div className={cn("blade-chat-input border-t border-[hsl(var(--border))] py-3", className)}>
-      <div className="blade-chat-input-inner mx-auto flex max-w-[748px] items-end gap-2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+    <div
+      // 占位时收起全宽上边框走内联 CSS 变量，不是 Tailwind 的 `border-t-0`：
+      // 生成的 style.full.css 里 Tailwind 工具类在 `@layer utilities`，而
+      // style.css 的 `.blade-chat-input { border-top }` 没有 layer——无 layer 的
+      // 作者规则无条件赢过分层规则，`border-t-0` 在 SDK 接入方那里根本不生效
+      // （内置 Web 自己编译 Tailwind，与 style.css 同层，所以看不出问题）。
+      // 内联变量优先级最高，两种加载方式下都对。
+      style={
+        mergesWithPanelAbove
+          ? ({ "--blade-chat-input-top-border": "0" } as CSSProperties)
+          : undefined
+      }
+      className={cn(
+        "blade-chat-input border-t border-[hsl(var(--border))] py-3",
+        // 上留白没有这个问题：它是 Tailwind 的 `py-3`，与 `pt-0` 同在 utilities 层，
+        // 按源码顺序后者胜。
+        mergesWithPanelAbove && "pt-0",
+        className,
+      )}
+    >
+      {/* 上方有队列面板时，上两角改直角并与面板同宽收口；圆角取 1.375rem(22px)
+          与面板卡片的 rounded-t-[22px] 对齐，两者才是同一条轮廓。 */}
+      <div className={`blade-chat-input-inner mx-auto flex max-w-[748px] items-end gap-2 border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 ${mergesWithPanelAbove ? "rounded-b-[22px]" : "rounded-2xl"}`}>
         <textarea
           value={value}
           onChange={(event) => onValueChange(event.target.value)}

@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 323 个公开声明。
+共 324 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -1134,6 +1134,12 @@ isMcpAppData: (value: unknown) => value is McpAppData
 
 ```ts
 isPlanUpdateTool: (toolCall: Pick<ToolCallInfo, "name">) => boolean
+```
+
+## `isQueuePanelVisible` (function)
+
+```ts
+isQueuePanelVisible: (snapshot: Pick<SessionQueueSnapshot, "items" | "paused">, notice: string | null | undefined, editing?: boolean) => boolean
 ```
 
 ## `isSessionQueueSnapshot` (function)
@@ -2339,13 +2345,15 @@ solution: SolutionRef | undefined
 ## `SessionQueuePanel` (function)
 
 ```ts
-SessionQueuePanel: ({ snapshot, canDeliver, pendingItemId, notice, onResume, onCancel, onEdit, onRequeue, onMove, onReorder, onDeliver, }: SessionQueuePanelProps) => JSX.Element | null
+SessionQueuePanel: ({ snapshot, canDeliver, pendingItemId, notice, onResume, onCancel, onEdit, onRequeue, onMove, onReorder, onDeliver, contentWidthClassName, rootClassName, onVisibleChange, mergesWithInputBelow: mergesWithInputBelowProp, }: SessionQueuePanelProps) => JSX.Element | null
 ```
 
 ## `SessionQueuePanelProps` (interface)
 
 ```ts
 canDeliver: boolean
+contentWidthClassName: string | undefined
+mergesWithInputBelow: boolean | undefined
 notice: string | null | undefined
 onCancel: (item: QueuedMessage) => void
 onDeliver: (item: QueuedMessage) => void
@@ -2354,7 +2362,9 @@ onMove: (item: QueuedMessage, delta: -1 | 1) => void
 onReorder: (orderedIds: string[]) => void
 onRequeue: ((content: string) => Promise<boolean>) | undefined
 onResume: () => void
+onVisibleChange: ((visible: boolean) => void) | undefined
 pendingItemId: string | null | undefined
+rootClassName: string | undefined
 snapshot: SessionQueueSnapshot
 ```
 

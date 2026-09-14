@@ -750,6 +750,41 @@ async def test_run_replay_slice_emits_replayed_marker_events(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_replay_assistant_message_marks_every_event_replayed() -> None:
+    """回放重发的输出事件都要带 `replayed`。
+
+    前端靠这个标记把回放内容排除在"实时解码速度"之外；漏掉任何一类
+    （正文、工具调用、响应结束）都会让那一类被当成新解码的 token，显示的
+    速度由回放节奏决定。
+    """
+    from blade_agent.host.orchestrator.replay import _replay_assistant_message
+
+    handler = _CollectingHandler()
+    await _replay_assistant_message(
+        session_id="s1",
+        message={
+            "role": "assistant",
+            "content": "带工具调用的回复",
+            "tool_calls": [
+                {"id": "call_1", "function": {"name": "read_file", "arguments": "{}"}}
+            ],
+        },
+        speed=1000,
+        event_handler=handler,
+    )
+
+    emitted = [
+        event
+        for event in handler.events
+        if event.type
+        in {"llm:content:delta", "llm:tool_call:created", "llm:response:done"}
+    ]
+    assert emitted, "至少要发出输出类事件"
+    for event in emitted:
+        assert event.payload.get("replayed") is True, event.type
+
+
+@pytest.mark.asyncio
 async def test_run_replay_slice_emits_workspace_changed_for_replayed_tools(tmp_path: Path) -> None:
     manager = SessionManager(tmp_path)
     _create_session(manager, "source")

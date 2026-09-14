@@ -83,6 +83,7 @@ import {
   type OversizedFileInfo,
 } from "../../lib/attachment-upload"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
+import { estimateTokenCount } from "../../../lib/token-speed"
 import { isImageFile } from "../../lib/image-input-availability"
 import type { MessageContent, MessageContentPart } from "../../schemas/message"
 import { skillDisplayName } from "../../schemas/skill"
@@ -217,6 +218,14 @@ interface Props {
   }
   /** Tailwind class for the inner max-width wrapper. Defaults to `max-w-3xl`. */
   maxWidthClassName?: string
+  /**
+   * 上方紧贴着一个比自己窄的面板（队列面板）时置 true：上两角改成直角。
+   *
+   * 面板比输入框窄一圈，输入框上角若还是 22px 圆弧，那两段弧会从面板两侧
+   * 露出来，看着就是两个尖角。判据用 SDK 的 isQueuePanelVisible，不要在
+   * 这里重写一份"队列非空"的判断。
+   */
+  mergesWithPanelAbove?: boolean
   className?: string
   innerClassName?: string
   SkillStatusBarComponent?: ComponentType<SkillStatusBarComponentProps>
@@ -510,13 +519,6 @@ export function mergeSubmittedAttachmentUpdates(
       ? (updatedById.get(attachment.id) ?? attachment)
       : attachment,
   )
-}
-
-function estimateTokenCount(text: string): number {
-  const cjkCount = (text.match(/[\u3400-\u9FFF]/g) ?? []).length
-  const visibleCount = text.replace(/\s/g, "").length
-  const otherCount = Math.max(0, visibleCount - cjkCount)
-  return Math.max(0, Math.round(cjkCount * 1.2 + otherCount / 4))
 }
 
 function formatTokenK(text: string): string {
@@ -1009,6 +1011,7 @@ export function ChatInput({
   externalDraft,
   externalAttachments,
   maxWidthClassName = "max-w-3xl",
+  mergesWithPanelAbove = false,
   className,
   innerClassName,
   SkillStatusBarComponent = SkillStatusBar,
@@ -2233,7 +2236,11 @@ export function ChatInput({
             }}
           >
             <div
-              className={`overflow-visible rounded-[22px] border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
+              className={`overflow-visible border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
+                // 上方贴着队列面板时上两角改直角：面板比输入框窄一圈，上角留着
+                // 22px 圆弧的话，这两段弧会从面板两侧露出来，就是截图里的尖角。
+                mergesWithPanelAbove ? "rounded-b-[22px]" : "rounded-[22px]"
+              } ${
                 isRecording
                   ? "border-[hsl(var(--swf-success))]!"
                   : isPlanning
@@ -2248,7 +2255,7 @@ export function ChatInput({
               }`}
             >
             {dragging && (
-              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-[hsl(var(--primary)/0.06)]">
+              <div className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[hsl(var(--primary)/0.06)] ${mergesWithPanelAbove ? "rounded-b-[22px]" : "rounded-2xl"}`}>
                 <span className="rounded-full bg-[hsl(var(--primary)/0.12)] px-4 py-2 text-sm font-medium text-[hsl(var(--primary))]">
                   松手引用文件
                 </span>

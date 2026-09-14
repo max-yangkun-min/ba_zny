@@ -88,6 +88,9 @@ interface SidebarProject {
   name: string
   description: string
   user_id?: string
+  /** 创建者展示名/登录名。列表接口已经在下发，用来标"谁邀请的"。 */
+  owner_display_name?: string | null
+  owner_username?: string | null
   workspace_path?: string
   is_favorite?: boolean
   created_at: string
@@ -292,6 +295,73 @@ async function deleteProject(projectId: number): Promise<void> {
 
 export function canDeleteFactoryProject(ownerUserId?: string, currentUserId?: string) {
   return Boolean(ownerUserId && currentUserId && ownerUserId === currentUserId)
+}
+
+/**
+ * 这个项目是不是"别人建好、邀请我加入"的。
+ *
+ * 项目列表接口只返回我有成员身份的项目（owner 或 member），所以创建者不是我
+ * 就等于我是被邀请进来的。判据跟 `canDeleteFactoryProject` 同源，都只比
+ * `user_id`——两者分开写会漂移，出现"标签说别人邀请、删除入口却给我"之类
+ * 自相矛盾的界面。
+ */
+export function isInvitedFactoryProject(ownerUserId?: string, currentUserId?: string) {
+  return Boolean(ownerUserId && currentUserId && ownerUserId !== currentUserId)
+}
+
+/**
+ * 标签上写谁邀请的。
+ *
+ * 优先展示名，其次登录名，都取不到才退回"他人"——列表接口偶尔拿不到用户资料
+ * （账号已删、user 表查不到）时不能让标签空成"邀请"两个字。跟 AppDevPage 上
+ * 「创建者：X」的兜底顺序保持一致，同一份数据别在两处呈现成不同的人。
+ */
+/**
+ * 项目**创建者**的展示名。
+ *
+ * 注意它拿到的只有 owner，拿不到"是谁把我加进来的"：台账里成员记录有
+ * `added_by`，但项目列表接口不下发。所以这个值只能用来描述创建者，
+ * 不要拿去说"某某邀请了你"——同一个项目里任何成员都能加人，Bob 把 Charlie
+ * 加进 Alice 的项目时，Charlie 看到的创建者是 Alice，而"邀请人"是 Bob。
+ */
+export function factoryProjectOwnerLabel(project: {
+  owner_display_name?: string | null
+  owner_username?: string | null
+}): string {
+  return project.owner_display_name?.trim() || project.owner_username?.trim() || "他人"
+}
+
+/**
+ * 「<创建者>的项目」标签。
+ *
+ * 侧栏有三个入口能列到项目：主列表、收起态的「历史项目」悬浮层、搜索结果。
+ * 三处都要标，漏一处就会出现"同一个项目在主列表说别人邀请、在搜索里跟自己的
+ * 项目长得一样"——判据和样式都收在这里，别在各入口各写一份。
+ *
+ * `size` 区分主列表（`xs`，跟对话名同级）和另外两个入口（`sm`，项目名更大）。
+ */
+export function InvitedProjectBadge({
+  project,
+  currentUserId,
+  size = "xs",
+}: {
+  project: { user_id?: string | null; owner_display_name?: string | null; owner_username?: string | null }
+  currentUserId?: string | null
+  size?: "xs" | "sm"
+}) {
+  if (!isInvitedFactoryProject(project.user_id ?? undefined, currentUserId ?? undefined)) return null
+  return (
+    <span
+      className={[
+        // 用 -ml 抵掉父级 gap：标签跟名字是一体的，那段空隙会把它推得像另一个列。
+        "shrink-0 truncate rounded-full bg-[hsl(var(--swf-info-soft))] font-medium text-[hsl(var(--swf-info))]",
+        size === "xs" ? "-ml-1.5 max-w-[8rem] px-1.5 py-0.5 text-[10px]" : "max-w-[9rem] px-1.5 py-0.5 text-[11px]",
+      ].join(" ")}
+      title={`这个项目由 ${factoryProjectOwnerLabel(project)} 创建，你以协作成员身份加入`}
+    >
+      {factoryProjectOwnerLabel(project)}的项目
+    </span>
+  )
 }
 
 export function isFactoryProjectQuery(queryKey: readonly unknown[], projectId: number) {
@@ -1142,6 +1212,11 @@ function FactoryWorkspaceSidebarImpl({
                             <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
                               {project.name}
                             </span>
+                            <InvitedProjectBadge
+                              project={project}
+                              currentUserId={currentUserId}
+                              size="sm"
+                            />
                           </button>
                         </div>
                         {expanded ? (
@@ -1223,12 +1298,19 @@ function FactoryWorkspaceSidebarImpl({
                   (item) =>
                     item.session_id === activeSessionId || activeAncestors.has(item.session_id),
                 )
+            // 项目行的底色只表达「选中」，不表达「展开」。展开由左侧箭头的
+            // 旋转表达；两者共用 bg-sidebar-item-active 的话，停在
+            // /p/:id/chat/:sessionId 时当前项目默认展开、当前会话又选中，
+            // 同一时刻会有两行亮着，看不出到底选中了谁。
+            // 项目本身被选中 = 它就是当前项目、且当前没有选中它底下的会话
+            // （草稿也走同一个 activeSessionId，一并覆盖）。
+            const projectSelected = project.id === currentProject?.id && !activeSessionId
             return (
               <div key={project.id}>
                 <div
                   className={cn(
                     "hover-row group/project flex items-center rounded-[8px] hover:bg-sidebar-item-hover hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]",
-                    expanded &&
+                    projectSelected &&
                       "bg-sidebar-item-active [--hover-row-surface:hsl(var(--sidebar-item-active))]",
                   )}
                 >
@@ -1267,6 +1349,12 @@ function FactoryWorkspaceSidebarImpl({
                       {expanded ? <FolderOpen size={18} /> : <Folder size={18} />}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-xs">{project.name}</span>
+                    {/* 别人创建、邀请我加入的项目标一下来源：列表里"我的"和"别人拉我进来的"
+                        混在一起，不标的话点进去才发现不是自己的，权限差异要事后才暴露。
+                        窄栏（collapsed）下整行只剩一个图标，标签没地方放也不该放。 */}
+                    {!collapsed ? (
+                      <InvitedProjectBadge project={project} currentUserId={currentUserId} />
+                    ) : null}
                   </button>
                   {!collapsed ? (
                     <div
@@ -1586,6 +1674,7 @@ function FactoryWorkspaceSidebarImpl({
                         <Folder size={18} />
                       </span>
                       <span className="min-w-0 flex-1 truncate text-sm font-medium">{project.name}</span>
+                      <InvitedProjectBadge project={project} currentUserId={currentUserId} size="sm" />
                     </button>
                   ))}
                 </div>

@@ -436,6 +436,11 @@ async def _replay_assistant_message(
             loop_name="root",
             id=str(tool_call.get("id") or ""),
             function=tool_call.get("function") or {},
+            # 和上面的正文 delta、下面的 response:done 一样标出来：这一支发的
+            # 也是重放的历史内容，前端靠它把回放排除在"实时解码速度"之外。
+            # 漏掉的话，工具调用多的历史消息回放时，输入框会显示一个由回放节奏
+            # 决定的速度。
+            replayed=True,
         )
         if delay:
             await asyncio.sleep(delay)

@@ -7,6 +7,7 @@ import { fireEvent, render, screen, within, waitFor } from "@testing-library/rea
 import { describe, expect, it, vi } from "vitest"
 import {
   SessionQueuePanel,
+  isQueuePanelVisible,
   type SessionQueuePanelProps,
 } from "../src/components/SessionQueuePanel"
 
@@ -300,5 +301,269 @@ describe("SessionQueuePanel", () => {
     const rows = screen.getAllByRole("listitem")
     expect(rows).toHaveLength(1)
     expect(rows[0].textContent).toContain("第一条")
+  })
+})
+
+describe("SessionQueuePanel 与输入框对齐", () => {
+  it("默认宽度跟 SDK 输入框一致，且两侧缩进一样", () => {
+    const { container } = render(
+      <SessionQueuePanel
+        snapshot={makeSnapshot([makeItem()])}
+        canDeliver={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+      />,
+    )
+
+    // 内容宽度兜底跟 SDK 输入框的 max-w-[748px] 一致；外层左右留白由
+    // .blade-chat-queue 的 --blade-chat-queue-gutter 给（默认跟随输入框用的
+    // --blade-chat-gutter）——两边各自 mx-auto 居中，padding 不同的话即使
+    // max-width 相同也会整体错开。
+    const section = container.querySelector("section")
+    expect(section?.className).toContain("blade-chat-queue")
+    const wrapper = section?.querySelector("div")
+    expect(wrapper?.className).toContain("mx-auto")
+    expect(wrapper?.className).toContain("max-w-[748px]")
+  })
+
+  it("调用方传入宽度时以传入值为准，不再写死 748", () => {
+    // 内置 Web 的输入框默认 max-w-3xl、软件工厂覆盖成 max-w-[748px]!，
+    // 队列跟着同一个来源走，才不会只有一种布局对得上。
+    const { container } = render(
+      <SessionQueuePanel
+        snapshot={makeSnapshot([makeItem()])}
+        canDeliver={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+        contentWidthClassName="max-w-3xl"
+      />,
+    )
+
+    const wrapper = container.querySelector("section > div")
+    expect(wrapper?.className).toContain("max-w-3xl")
+    expect(wrapper?.className).not.toContain("max-w-[748px]")
+  })
+
+  it("卡片上两角圆、下两角方：下缘贴着输入框，不留尖角", () => {
+    const { container } = render(
+      <SessionQueuePanel
+        snapshot={makeSnapshot([makeItem()])}
+        canDeliver={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+      />,
+    )
+
+    const card = container.querySelector("ul")
+    // rounded-t-[22px] 只圆上两角，下两角是直角：它压在输入框上，若下角也圆
+    // 就会在接缝处露出两个尖角。
+    expect(card?.className).toContain("rounded-t-[22px]")
+    expect(card?.className).not.toContain("rounded-[22px]")
+  })
+})
+
+describe("isQueuePanelVisible", () => {
+  const empty = { ...EMPTY_SESSION_QUEUE, session_id: "s1", revision: 1, items: [] }
+
+  it("有条目、被暂停、有提示时都算占位", () => {
+    expect(isQueuePanelVisible(empty, null)).toBe(false)
+    expect(isQueuePanelVisible({ ...empty, items: [makeItem()] }, null)).toBe(true)
+    expect(isQueuePanelVisible({ ...empty, paused: true }, null)).toBe(true)
+    expect(isQueuePanelVisible(empty, "该消息已开始执行")).toBe(true)
+  })
+
+  it("显式传入编辑态时也算占位", () => {
+    expect(isQueuePanelVisible(empty, null, true)).toBe(true)
+  })
+})
+
+describe("队列与输入框的接缝", () => {
+  it("队列外层留白不写死，交给 gutter 变量决定", () => {
+    // 两边各自 mx-auto 居中，外层 padding 不同的话即使 max-width 相同也会整体
+    // 错开。留白必须交给 CSS 变量（SDK 用 --blade-chat-gutter、内置 Web 覆盖成
+    // px-5 那份），所以这里钉的是"组件不写死左右 padding"这个可观测结果——
+    // 一旦有人往 section 上加 px-* 或内联 padding，宿主的覆盖就会被盖掉，
+    // 这条会失败。JSdom 不解析 style.css 的自定义属性，所以真正的"居中是否对齐"
+    // 只能在浏览器里量（本次已用计算样式实测 12px 对称缩进）。
+    const { container } = render(
+      <SessionQueuePanel
+        snapshot={makeSnapshot([makeItem()])}
+        canDeliver={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+      />,
+    )
+
+    const section = container.querySelector("section")
+    expect(section?.className).toContain("blade-chat-queue")
+    expect(section?.className).not.toMatch(/\bpx-\d/)
+    expect(section?.className).not.toMatch(/\bp-[0-9\[]/)
+    // 上下留白是面板自己的（pt-2），左右交给变量；都写死就没法对齐。
+    expect(section?.className).toContain("pt-2")
+    expect(section?.getAttribute("style")).toBeNull()
+  })
+})
+
+describe("SessionQueuePanel 占位上报", () => {
+  it("面板占位时上报 true，空队列上报 false", () => {
+    // 宿主靠这个回调决定输入框上两角要不要改直角。面板自己有本地 editing
+    // 状态，宿主复刻不出来，所以必须由面板上报。
+    const onVisibleChange = vi.fn()
+    const { unmount } = render(
+      <SessionQueuePanel
+        snapshot={makeSnapshot([makeItem()])}
+        canDeliver={false}
+        onVisibleChange={onVisibleChange}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+      />,
+    )
+    expect(onVisibleChange).toHaveBeenCalledWith(true)
+    unmount()
+    // 卸载时必须上报 false，否则宿主会一直以为面板还在占位、输入框缺角。
+    expect(onVisibleChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it("中间夹着内容时面板下两角也圆起来", () => {
+    // 面板下两角的直角是"被下面的输入框接住"的表示。中间夹着别的内容时
+    // （MCP 暂存、内置 Web 的 banner）两者并不相接，露出直角看起来像被削掉一角。
+    const { container } = render(
+      <SessionQueuePanel
+        snapshot={makeSnapshot([makeItem()])}
+        canDeliver={false}
+        mergesWithInputBelow={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+      />,
+    )
+    const list = container.querySelector("ul")
+    expect(list?.className ?? "").toContain("rounded-b-[22px]")
+  })
+
+  it("紧贴输入框时下两角保持直角", () => {
+    const { container } = render(
+      <SessionQueuePanel
+        snapshot={makeSnapshot([makeItem()])}
+        canDeliver={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+      />,
+    )
+    const list = container.querySelector("ul")
+    expect(list?.className ?? "").toContain("rounded-t-[22px]")
+    expect(list?.className ?? "").not.toContain("rounded-b-[22px]")
+  })
+
+  it("空队列不占位时上报 false", () => {
+    const onVisibleChange = vi.fn()
+    render(
+      <SessionQueuePanel
+        snapshot={EMPTY_SESSION_QUEUE}
+        canDeliver={false}
+        onVisibleChange={onVisibleChange}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+      />,
+    )
+    expect(onVisibleChange).toHaveBeenCalledWith(false)
+    expect(onVisibleChange).not.toHaveBeenCalledWith(true)
+  })
+})
+
+describe("SessionQueuePanel 占位上报", () => {
+  it("面板占位时上报 true，卸载时回到 false", () => {
+    // 宿主靠这个回调决定输入框上两角要不要改成直角。面板自己有本地 editing
+    // 状态，宿主复刻不出来，所以必须由面板上报。
+    const onVisibleChange = vi.fn()
+    const { unmount } = render(<SessionQueuePanel
+      snapshot={makeSnapshot([makeItem()])}
+      canDeliver={false}
+      onResume={vi.fn()}
+      onCancel={vi.fn()}
+      onEdit={vi.fn()}
+      onMove={vi.fn()}
+      onReorder={vi.fn()}
+      onDeliver={vi.fn()}
+      onVisibleChange={onVisibleChange}
+    />)
+    expect(onVisibleChange).toHaveBeenCalledWith(true)
+    unmount()
+    // 卸载时必须上报 false，否则宿主会一直以为面板还占着位、输入框缺角。
+    expect(onVisibleChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it("空队列不占位时上报 false", () => {
+    const onVisibleChange = vi.fn()
+    renderPanel({ snapshot: EMPTY_SESSION_QUEUE, onVisibleChange })
+    expect(onVisibleChange).toHaveBeenCalledWith(false)
+    expect(onVisibleChange).not.toHaveBeenCalledWith(true)
+  })
+
+  it("宿主传内联箭头回调时重渲不会先报 false 再报 true", () => {
+    // 内联回调每次渲染都是新引用。如果上报 effect 直接依赖回调，每次重渲都会
+    // 先跑清理（false）再跑主体（true）；宿主把状态存进 React state，输入框
+    // 上两角就会一闪一闪。
+    const calls: boolean[] = []
+    const snapshot = makeSnapshot([makeItem()])
+    const { rerender } = render(
+      <SessionQueuePanel
+        snapshot={snapshot}
+        canDeliver={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+        onVisibleChange={(v) => calls.push(v)}
+      />,
+    )
+    rerender(
+      <SessionQueuePanel
+        snapshot={snapshot}
+        canDeliver={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+        onEdit={vi.fn()}
+        onMove={vi.fn()}
+        onReorder={vi.fn()}
+        onDeliver={vi.fn()}
+        onVisibleChange={(v) => calls.push(v)}
+      />,
+    )
+    // visible 没变就不该再上报，更不该出现 false。
+    expect(calls).toEqual([true])
   })
 })

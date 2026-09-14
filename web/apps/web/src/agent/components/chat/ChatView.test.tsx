@@ -11,7 +11,17 @@ import { ChatView, nextQueuedOrder } from "./ChatView"
 const mockBladeClient = vi.hoisted(() => ({
   sessions: {
     listResultFeedback: () => new Promise<never>(() => {}),
+    // ChatView 挂载时会拉一次全量目录（画"消息历史"侧栏）。不 stub 的话会走到
+    // 真实 SDK 客户端，在没 bootstrap 的测试环境里直接抛错。
   },
+}))
+
+// 会话 store 的取数走 agent/api/client.ts → bootstrap 的单例客户端（不是
+// provider），所以这里要单独把这个单例换成桩，否则任何会发请求的 action
+// （例如新加的 loadTurnIndex）都会抛 "bootstrapBladeClient() must be called"。
+vi.mock("../../bootstrap", () => ({
+  getBootstrappedClient: () => mockBladeClient,
+  bootstrapBladeClient: () => mockBladeClient,
 }))
 
 const liteListState = vi.hoisted(() => ({
@@ -110,6 +120,27 @@ let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
+  // developer 视图里的耗时瀑布用 use-stick-to-bottom，它会 new ResizeObserver；
+  // jsdom 没有这个 API，不补就会在渲染阶段直接抛。
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return []
+      }
+    },
+  )
   useChatStore.setState({ turns: {} })
   useSessionStore.setState({ historyNextBefore: {}, historyWindowRevision: {} })
   liteListState.onLoadOlder = undefined
@@ -251,6 +282,34 @@ describe("ChatView 队列面板", () => {
     expect(container.textContent).toContain("已暂停")
   })
 
+  it("有等待消息时输入框上两角改直角，跟队列拼起来", () => {
+    chatQueue.snapshot = {
+      session_id: "queue-session",
+      revision: 3,
+      paused: false,
+      pause_reason: null,
+      items: [
+        {
+          id: "item-1",
+          content: "补一条日志",
+          position: 0,
+          version: 1,
+          status: "pending",
+          created_at: "2026-09-10T00:00:00Z",
+          updated_at: "2026-09-10T00:00:00Z",
+        },
+      ],
+    }
+
+    act(() => root.render(<ChatView sessionId="queue-session" renderMode="lite" />))
+
+    // 队列面板比输入框窄一圈，贴在上面；输入框上角若还是圆弧，那两段弧会从
+    // 面板两侧露出来，就是用户看到的两个尖角。
+    expect(chatWiring.inputProps?.mergesWithPanelAbove).toBe(true)
+    // 队列内容和输入框必须用同一个宽度来源，否则两种布局里总有一种对不齐。
+    expect(chatWiring.inputProps?.maxWidthClassName).toContain("max-w-3xl")
+  })
+
   it("输入框提交声明运行中排队（这个宿主渲染了队列面板）", async () => {
     act(() => root.render(<ChatView sessionId="queue-session" renderMode="lite" />))
 
@@ -283,5 +342,7 @@ describe("ChatView 队列面板", () => {
     act(() => root.render(<ChatView sessionId="queue-session" renderMode="lite" />))
 
     expect(container.textContent).not.toContain("待执行")
+    // 上面没面板时输入框要守住原来四个圆角，不能无缘无故缺了上两角。
+    expect(chatWiring.inputProps?.mergesWithPanelAbove).toBe(false)
   })
 })

@@ -63,6 +63,9 @@ interface GroupSidebarItemProps {
 function GroupSidebarItem({ group, expanded, onToggle, onDropSession, active, renderSession }: GroupSidebarItemProps) {
   const [draggingOver, setDraggingOver] = useState(false)
   const [loading, setLoading] = useState(false)
+  // 标题本身要"开合 + 跳转"两件事一起做，不能再用 <a>/<Link> 包住文字：
+  // 那样点标题只会跳走，想开合只能去够左边那个 28px 的箭头。
+  const [, navigate] = useLocation()
   const sessionsQuery = useInfiniteQuery({
     queryKey: chatGroupSidebarSessionsQueryKey(group.id),
     queryFn: ({ pageParam }) => sessionsApi.listSessionsPaginated({ limit: 20, offset: pageParam, chat_group_id: group.id }),
@@ -78,7 +81,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, active, re
     <div>
       <div
         className={cn(
-          "hover-row flex min-w-0 items-center rounded-[9px] text-[13px] transition-colors",
+          "hover-row flex min-w-0 items-center gap-1 rounded-[9px] text-[13px] transition-colors",
           active ? "bg-sidebar-item-active" : "hover:bg-sidebar-item-hover",
           draggingOver && "bg-sidebar-item-active ring-1 ring-[hsl(var(--ring))]",
           "[--hover-row-surface:hsl(var(--sidebar-item-hover))]",
@@ -105,11 +108,22 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, active, re
         <button type="button" onClick={onToggle} aria-label={expanded ? `收起分组 ${group.name}` : `展开分组 ${group.name}`} aria-expanded={expanded} className="grid h-8 w-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-item-active">
           <ChevronRight size={13} className={cn("transition-transform", expanded && "rotate-90")} />
         </button>
-        <Link href={`/chat/groups/${group.id}`} className="flex min-w-0 flex-1 items-center gap-2 px-1 py-2">
+        <button
+          type="button"
+          onClick={() => {
+            // 点标题 = 开合 + 跳转。先开合再跳转：跳转要走路由，开合是本地
+            // 状态，顺序反过来也不会丢，但先开合能让原地展开的动画立刻响应，
+            // 不用等路由切完。
+            onToggle()
+            void navigate(`/chat/groups/${group.id}`)
+          }}
+          aria-label={`${expanded ? "收起" : "展开"}分组 ${group.name}，并查看分组详情`}
+          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left hover:bg-sidebar-item-active"
+        >
           <Folder size={15} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{group.name}</span>
           <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">{group.session_count}</span>
-        </Link>
+        </button>
       </div>
       {expanded ? <div className="ml-5 mt-0.5 space-y-0.5 border-l border-sidebar-border pl-1">
         {sessionsQuery.isPending ? <div className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">加载中…</div> : null}

@@ -10,6 +10,7 @@ import {
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { formatToolName } from "../components/chat/display-utils"
 import { normalizeMessageContent } from "../lib/chat"
+import { endStream } from "../../lib/token-speed"
 import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
 import type {
   ContentBlock,
@@ -781,6 +782,10 @@ export const useChatStore = create<ChatState>()((set) => ({
   },
 
   setStreaming: (sessionId, streaming) => {
+    // 一轮结束就在这里清窗口：`isStreaming` 是唯一权威信号，8 个结束点
+    // （chat:end、失败、取消、发送被拒、重连补数…）都汇到这里。逐个入口
+    // 去清会漏，漏掉的话下一轮开头会把上一轮的 token 一起算进窗口。
+    if (!streaming) endStream(sessionId)
     set((state) => ({
       isStreaming: { ...state.isStreaming, [sessionId]: streaming },
     }))

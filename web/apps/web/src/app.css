@@ -626,6 +626,24 @@ select:not(:disabled) {
   position: relative;
 }
 
+/* 队列面板（SDK 的 SessionQueuePanel）在输入框上方，比输入框窄一圈。
+   它的外层左右留白必须跟下面输入框一致，否则两边各自居中时会整体错开。
+
+   这里必须把 padding 一起写上，不能只定义变量：SDK 包里那条
+   `.blade-chat-queue { padding: … }` 在 apps/web 中**根本没有被加载**
+   （main.tsx 只 import ./app.css，SDK 样式表只有 dev 的 mcp-apps 页面引用），
+   只定义变量的话面板会完全没有左右留白、反倒在输入框两侧各突出 8px。
+
+   内置 Web 的输入框外层是 px-5（20px），SDK 默认跟随 --blade-chat-gutter
+   （1rem）——这里按内置 Web 的值写，两边才对得齐。 */
+.blade-chat-queue {
+  /* 默认跟随内置 Web 输入框外层的 px-5（20px）；软件工厂把输入框根节点改成
+     px-10! / px-2!，那里会在自己的根上重设这个变量，否则面板比输入框窄/宽一截，
+     正好在两者相接的缝上露出来。SDK 默认跟随 --blade-chat-gutter（1rem）。 */
+  padding-left: var(--blade-chat-queue-gutter, 1.25rem);
+  padding-right: var(--blade-chat-queue-gutter, 1.25rem);
+}
+
 .hover-row-actions {
   position: absolute;
   inset-block: 0;
