@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 import json
 import re
@@ -133,7 +134,16 @@ class TerminalSessionPollResponse(BaseModel):
 
 # --------------- helpers ---------------
 
-def _to_response(inst, registry: DaemonRegistry) -> DaemonInstanceResponse:  # noqa: ANN001
+async def _to_response(  # noqa: ANN001
+    inst, registry: DaemonRegistry, *, online: bool | None = None
+) -> DaemonInstanceResponse:
+    # ``online`` 必须走跨 worker 判定：多 worker 部署下连接表是进程内的，
+    # 而 /api/ 只落到 HTTP worker，daemon 连接却在 daemon worker 手里，
+    # 本地查连接表会把在线的电脑一律显示成离线（见 daemon_forward）。
+    # 列表调用方一次批量问完再传进来，避免逐台扇出。
+    if online is None:
+        online = await registry.is_online_async(inst.id)
+    # 下面这几个字段是连接上的实时值，转发路径拿不到，只在本地命中时采用。
     conn = registry.get(inst.id)
     return DaemonInstanceResponse(
         id=inst.id,
@@ -144,7 +154,7 @@ def _to_response(inst, registry: DaemonRegistry) -> DaemonInstanceResponse:  # n
         arch=inst.arch,
         blade_home=conn.blade_home if conn else inst.blade_home,
         workspace=conn.workspace if conn else inst.workspace,
-        online=conn is not None,
+        online=online,
         allowed_paths=inst.allowed_paths,
         agent_runtimes=inst.agent_runtimes,
         daemon_version=(conn.daemon_version if conn else inst.daemon_version) or "legacy",
@@ -216,16 +226,26 @@ async def revoke_key(
 # --------------- 实例列表 + 修改 ---------------
 
 @router.get("/instances")
-def list_instances(
+async def list_instances(
     user_id: str = Depends(deps.get_current_user_id),
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> DaemonListResponse:
-    key = store.get_key(user_id)
-    instances = store.list_instances(user_id)
+    # 这两次都是同步 DB 读，而本处理器是 async def：直接调用会把阻塞 IO 压到
+    # event loop 上（改成 async 之前它是同步处理器，FastAPI 跑在线程池里）。
+    # 显式挪进线程，保持与改前相同的隔离。
+    key = await asyncio.to_thread(store.get_key, user_id)
+    instances = await asyncio.to_thread(store.list_instances, user_id)
+    # 一次批量问完所有电脑：逐台转发会让内部连接数随设备数扇出，而这个
+    # 接口被前端每 5 秒轮询一次。
+    online = await registry.online_ids_async([inst.id for inst in instances])
+    responses = [
+        await _to_response(inst, registry, online=online.get(inst.id, False))
+        for inst in instances
+    ]
     return DaemonListResponse(
         key=key if key else None,
-        instances=[_to_response(inst, registry) for inst in instances],
+        instances=responses,
     )
 
 
@@ -259,7 +279,7 @@ async def update_instance(
     updated = store.get_instance(instance_id)
     if updated is None:
         raise HTTPException(404, "daemon instance not found")
-    return _to_response(updated, registry)
+    return await _to_response(updated, registry)
 
 
 @router.delete("/instances/{instance_id}", status_code=204)

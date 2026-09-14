@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 
 import httpx
 
@@ -25,6 +26,10 @@ logger = logging.getLogger(__name__)
 # daemon worker 上暴露的内部端点。非 daemon worker 通过它们转发。
 RPC_PATH = "/internal/daemon/rpc"
 ONLINE_PATH = "/internal/daemon/online"
+ONLINE_BATCH_PATH = "/internal/daemon/online-batch"
+#: 批量在线查询单次能带的最大 id 数。查询串是 GET，得防着超长 URL：
+#: 设备数远超这个值时分批问，仍然比逐台一次连接便宜得多。
+ONLINE_BATCH_MAX_IDS = 200
 
 # RPC 本身的 timeout 由调用方给出；这里只给协议层留一点余量，避免客户端
 # 比服务端更早放弃导致服务端继续等一个已经没人要的结果。
@@ -76,6 +81,52 @@ async def forward_online(daemon_id: str, timeout: float = 10.0) -> bool:
         logger.warning("daemon online probe returned invalid JSON: id=%s", daemon_id)
         return False
     return bool(payload.get("online"))
+
+
+async def forward_online_many(
+    daemon_ids: Sequence[str], timeout: float = 10.0
+) -> dict[str, bool]:
+    """一次问完多台电脑的在线状态，返回 ``{daemon_id: online}``。
+
+    列表页每 5 秒轮询一次，逐台转发会让内部连接数随设备数无界扇出：
+    每次 ``forward_online`` 都新建 client 和连接。这里一次问完，无论多少台
+    电脑都只占一个连接。查询失败一律按不在线处理，与单台版语义一致；
+    未出现在结果里的 id 由调用方按“不在线”处理。
+    """
+    ids = [item for item in dict.fromkeys(daemon_ids) if item]
+    if not ids or not daemon_worker_url():
+        return {}
+    result: dict[str, bool] = {}
+    for start in range(0, len(ids), ONLINE_BATCH_MAX_IDS):
+        result.update(await _forward_online_chunk(ids[start : start + ONLINE_BATCH_MAX_IDS], timeout))
+    return result
+
+
+async def _forward_online_chunk(
+    ids: list[str], timeout: float
+) -> dict[str, bool]:
+    url = daemon_worker_url()
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(
+                f"{url}{ONLINE_BATCH_PATH}", params={"daemon_ids": ",".join(ids)}
+            )
+    except httpx.HTTPError as exc:
+        logger.warning("daemon online probe failed: ids=%s error=%s", ids, exc)
+        return {}
+    if response.status_code != 200:
+        logger.warning("daemon online probe rejected: ids=%s status=%s", ids, response.status_code)
+        return {}
+    try:
+        payload = response.json()
+    except ValueError:
+        logger.warning("daemon online probe returned invalid JSON: ids=%s", ids)
+        return {}
+    online = payload.get("online") if isinstance(payload, dict) else None
+    if not isinstance(online, dict):
+        logger.warning("daemon online probe returned an unexpected body: ids=%s", ids)
+        return {}
+    return {str(key): bool(value) for key, value in online.items()}
 
 
 async def forward_rpc(

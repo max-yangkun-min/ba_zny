@@ -22,6 +22,9 @@ class FakeRegistry:
     def is_online(self, instance_id: str) -> bool:
         return True
 
+    async def is_online_async(self, instance_id: str) -> bool:
+        return self.is_online(instance_id)
+
     def get(self, instance_id: str):  # noqa: ANN201
         return object()
 

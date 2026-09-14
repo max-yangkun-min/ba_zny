@@ -11,6 +11,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
+from collections.abc import Sequence
+
 from starlette.websockets import WebSocket
 
 from . import daemon_forward
@@ -171,6 +173,23 @@ class DaemonRegistry:
         if not daemon_forward.is_forwarding_enabled():
             return False
         return await daemon_forward.forward_online(daemon_id)
+
+    async def online_ids_async(self, daemon_ids: Sequence[str]) -> dict[str, bool]:
+        """批量跨 worker 在线判定，返回 ``{daemon_id: online}``。
+
+        列表类调用方应当用它而不是逐台 ``is_online_async``：后者每台一次
+        跨 worker 往返并新建连接，设备数一多就成了无界扇出。未出现在结果
+        里的 id 按不在线处理。
+        """
+        ids = [item for item in dict.fromkeys(daemon_ids) if item]
+        result = {i: True for i in ids if i in self._connections}
+        pending = [i for i in ids if i not in result]
+        if pending and daemon_forward.is_forwarding_enabled():
+            forwarded = await daemon_forward.forward_online_many(pending)
+            result.update({i: bool(forwarded.get(i, False)) for i in pending})
+        else:
+            result.update({i: False for i in pending})
+        return result
 
     def get_user_online_daemons(self, user_id: str) -> list[str]:
         return list(self._user_daemons.get(user_id, set()))

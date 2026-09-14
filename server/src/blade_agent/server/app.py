@@ -1186,6 +1186,14 @@ def create_app(
         # 不需要也不能再转一次（那会形成环路）。
         return JSONResponse({"online": get_daemon_registry().is_online(daemon_id)})
 
+    @app.get("/internal/daemon/online-batch", include_in_schema=False)
+    async def internal_daemon_online_batch(daemon_ids: str) -> JSONResponse:
+        # 列表页要一次判定多台电脑，而又每 5 秒轮询一次。逐台转发会让内部
+        # 连接数随设备数无界扇出，这里一次问完。
+        registry = get_daemon_registry()
+        ids = [item for item in daemon_ids.split(",") if item]
+        return JSONResponse({"online": {i: registry.is_online(i) for i in ids}})
+
     async def api_not_found(full_path: str) -> JSONResponse:
         del full_path
         return JSONResponse(status_code=404, content={"detail": "Not Found"})

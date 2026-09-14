@@ -286,6 +286,58 @@ async def test_online_probe_failure_reads_as_offline(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
+async def test_online_ids_async_probes_everything_in_one_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """批量在线判定只发一次内部请求。
+
+    列表接口被前端每 5 秒轮询，逐台转发（每次都新建 client 和连接）会让
+    内部连接数随设备数无界扇出。
+    """
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
+    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"online": {"d-1": True, "d-2": False}})
+
+    patch_async_client(monkeypatch, httpx.MockTransport(handler))
+    registry = DaemonRegistry()
+
+    result = await registry.online_ids_async(["d-1", "d-2", "d-3"])
+
+    assert result == {"d-1": True, "d-2": False, "d-3": False}
+    assert len(seen) == 1
+    assert seen[0].url.path == "/internal/daemon/online-batch"
+    assert seen[0].url.params["daemon_ids"] == "d-1,d-2,d-3"
+
+
+@pytest.mark.asyncio
+async def test_online_ids_async_short_circuits_local_connections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 本地命中的不算转发；只剩未命中的那些才问 daemon worker。
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon-worker")
+    monkeypatch.delenv("BLADE_AGENT_IS_DAEMON_WORKER", raising=False)
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"online": {"d-2": True}})
+
+    patch_async_client(monkeypatch, httpx.MockTransport(handler))
+    registry = DaemonRegistry()
+    registry._connections["local"] = object()  # 只验证短路，不构造完整连接
+
+    result = await registry.online_ids_async(["local", "d-2"])
+
+    assert result == {"local": True, "d-2": True}
+    assert len(seen) == 1
+    assert seen[0].url.params["daemon_ids"] == "d-2"
+
+
+@pytest.mark.asyncio
 async def test_one_user_is_not_throttled_to_a_quarter_of_the_deployment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
