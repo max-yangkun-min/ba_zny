@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,12 +18,47 @@ import (
 const BusyDetail = "request capacity is busy; retry later"
 
 // Ordinary requests leave capacity for another user and for public/control calls.
+//
+// ordinaryTotal is this gateway's concurrency gate for ordinary traffic. Python
+// runs its own ordinary pool on top of it (deployment total 512, divided by its
+// worker count), so the two layers only stay out of each other's way while the
+// gateway stays the tighter bound. Keep this below
+// 512/python_workers, otherwise Python becomes the binding gate for some worker
+// counts and tuning this value alone stops having any effect.
+//
+// Keep it above ordinaryUser, otherwise one user's own allowance can exhaust
+// the pool and 429 everyone, including themselves.
+//
+// Override with BLADE_AGENT_HTTP_ADMISSION_LIMITS (for example
+// "ordinary=256,control=16"); unset keeps the defaults below.
 const (
-	ordinaryTotal  = 64
+	ordinaryTotal  = 128
 	ordinaryUser   = 20
 	controlTotal   = 8
 	controlUser    = 2
 	transportTotal = 64
+)
+
+// limitsEnvName is shared with Python's http_admission so a single deployment
+// value sizes both gates.
+const limitsEnvName = "BLADE_AGENT_HTTP_ADMISSION_LIMITS"
+
+// OrdinaryTotal reports the effective ordinary-pool concurrency budget.
+//
+// Exported so capacity tests can size their own load from the configured value
+// instead of repeating it: a hardcoded request count stops reaching the limit
+// the moment this budget changes, and the test then fails on a timeout rather
+// than on the behaviour it means to check.
+func OrdinaryTotal() int { return envLimits()[groupOrdinary].total }
+
+// OrdinaryUser reports the effective per-user cap for ordinary traffic.
+func OrdinaryUser() int { return envLimits()[groupOrdinary].perUser }
+
+const (
+	groupOrdinary = 0
+	groupControl  = 1
+	// groupTransport has no per-user cap; see AdmitVerifiedUser.
+	groupTransport = 2
 )
 
 type limits struct{ total, perUser int }
@@ -47,9 +84,45 @@ type Budgets struct {
 
 func New() *Budgets {
 	return &Budgets{
-		limits: [3]limits{{ordinaryTotal, ordinaryUser}, {controlTotal, controlUser}, {transportTotal, 0}},
+		limits: envLimits(),
 		users:  make(map[userKey]int),
 	}
+}
+
+// envLimits applies BLADE_AGENT_HTTP_ADMISSION_LIMITS over the defaults.
+//
+// Only the totals are overridable: the per-user caps are a product decision,
+// not a sizing knob. Malformed entries are ignored rather than fatal, so a typo
+// degrades to the default instead of refusing to serve traffic.
+func envLimits() [3]limits {
+	limits := [3]limits{
+		{ordinaryTotal, ordinaryUser},
+		{controlTotal, controlUser},
+		{transportTotal, 0},
+	}
+	raw := strings.TrimSpace(os.Getenv(limitsEnvName))
+	if raw == "" {
+		return limits
+	}
+	byName := map[string]int{
+		"ordinary":  groupOrdinary,
+		"control":   groupControl,
+		"transport": groupTransport,
+	}
+	for _, item := range strings.Split(raw, ",") {
+		name, value, found := strings.Cut(item, "=")
+		group, known := byName[strings.TrimSpace(name)]
+		if !found || !known {
+			continue
+		}
+		total, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || total < 1 {
+			log.Printf("admission: ignoring %s limit %q", strings.TrimSpace(name), value)
+			continue
+		}
+		limits[group].total = total
+	}
+	return limits
 }
 
 type requestKey struct{}

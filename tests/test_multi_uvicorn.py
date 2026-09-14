@@ -40,12 +40,12 @@ def test_limits_are_unchanged_for_a_single_worker(monkeypatch: pytest.MonkeyPatc
     monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
     assert worker_count() == 1
     assert scaled_limits() == {
-        "ordinary": Limits(64, 20),
+        "ordinary": Limits(512, 32),
         "control": Limits(8, 2),
         "auth": Limits(20, None),
         "transport": Limits(64, None),
     }
-    assert HTTPBudgets().limits["ordinary"] == Limits(64, 20)
+    assert HTTPBudgets().limits["ordinary"] == Limits(512, 32)
 
 
 def test_pool_totals_are_divided_across_workers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -53,7 +53,8 @@ def test_pool_totals_are_divided_across_workers(monkeypatch: pytest.MonkeyPatch)
     assert worker_count() == 4
     limits = scaled_limits()
     # 池总量是部署级容量，每个进程各持一份，必须均分才不会放大 N 倍。
-    assert limits["ordinary"].total == 16
+    # ordinary 是部署级总量 512，同样按 worker 数均分（4 worker 下每进程 128）。
+    assert limits["ordinary"].total == 128
     assert limits["control"].total == 2
     assert limits["auth"].total == 5
     assert limits["transport"].total == 16
@@ -69,7 +70,7 @@ def test_per_user_limits_survive_the_split(monkeypatch: pytest.MonkeyPatch) -> N
     """
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "4")
     limits = scaled_limits()
-    assert limits["ordinary"].per_user == _DEFAULT_LIMITS["ordinary"].per_user == 20
+    assert limits["ordinary"].per_user == _DEFAULT_LIMITS["ordinary"].per_user == 32
     assert limits["control"].per_user == _DEFAULT_LIMITS["control"].per_user == 2
     assert limits["auth"].per_user is None
     assert limits["transport"].per_user is None
@@ -91,7 +92,67 @@ def test_invalid_worker_count_falls_back_to_single(monkeypatch: pytest.MonkeyPat
     # 非法值不能把配额压成 0；退回单 worker 语义，并对非数字值给出日志。
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", raw)
     assert worker_count() == 1
-    assert scaled_limits()["ordinary"] == Limits(64, 20)
+    assert scaled_limits()["ordinary"] == Limits(512, 32)
+
+
+def test_admission_limits_env_overrides_pool_totals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """部署可用 env 调池总量，不设即用默认值。"""
+    monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
+    monkeypatch.setenv("BLADE_AGENT_HTTP_ADMISSION_LIMITS", "ordinary=1024,control=16")
+
+    limits = scaled_limits()
+
+    assert limits["ordinary"].total == 1024
+    assert limits["control"].total == 16
+    # 未列出的池不受影响。
+    assert limits["auth"].total == 20
+    assert limits["transport"].total == 64
+    # 每用户上限是产品决策，不能被总量覆盖改掉。
+    assert limits["ordinary"].per_user == 32
+    assert limits["control"].per_user == 2
+
+
+def test_admission_limits_env_ignores_unusable_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """写错的值不能把限流搞死，只能退回默认。"""
+    monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
+    monkeypatch.setenv(
+        "BLADE_AGENT_HTTP_ADMISSION_LIMITS",
+        "ordinary=abc,control=0,nope=5,transport=-1",
+    )
+
+    limits = scaled_limits()
+
+    assert limits["ordinary"].total == 512
+    assert limits["control"].total == 8
+    assert limits["transport"].total == 64
+
+
+def test_admission_limits_keep_room_above_the_per_user_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """在支持的 worker 范围内，全局闸门必须比单用户配额宽。
+
+    线上实测就是这个关系反了：ordinary 总量被均分成 16，而 per_user 是 20，
+    于是单个用户能占满整个部署的闸门，把自己和所有人的请求都变成 429。
+
+    边界：ordinary 部署级总量 512、per_user 32，所以 16 worker 时两者相等
+    （512/16 = 32），17 worker 起 total 会小于 per_user。超过 16 worker 必须
+    同步调大 BLADE_AGENT_HTTP_ADMISSION_LIMITS 的 ordinary，否则旧缺陷重现。
+    """
+    ordinary = _DEFAULT_LIMITS["ordinary"]
+    assert ordinary.per_user is not None
+    for workers in (1, 2, 4, 8):
+        monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", str(workers))
+        scaled = scaled_limits()["ordinary"]
+        assert scaled.per_user == ordinary.per_user
+        assert scaled.total > scaled.per_user, (workers, scaled)
+    # 已知边界：16 worker 时相等，此时仍能拦住单用户占满全局。
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "16")
+    assert scaled_limits()["ordinary"].total == ordinary.per_user
 
 
 # --------------------------------------------------------------------------
@@ -338,33 +399,41 @@ async def test_online_ids_async_short_circuits_local_connections(
 
 
 @pytest.mark.asyncio
-async def test_one_user_is_not_throttled_to_a_quarter_of_the_deployment(
+async def test_one_user_is_bounded_by_its_own_allowance_not_the_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A hash-pinned user keeps the full per-user allowance on their worker.
+    """Python 侧只拦单用户配额，不拦普通请求总量。
 
-    Reproduces the production symptom: on 192.168.120.73 with four workers a
-    single browser opening one project page was answered with
-    "request capacity is busy; retry later", because per_user had been divided
-    down to 5 while the page fans out well past that. The pool total still
-    binds, which is the backstop that keeps one user from taking the process.
+    历史症状：192.168.130.220 上 4 worker 时 ordinary 总量被均分成 16，
+    per_user 却是 20，单个用户能占满整个部署的闸门，把自己和别人的请求
+    全变成 429。现在普通请求的总量闸门交给 Go 网关（那边不按 worker 缩放），
+    Python 只保留每用户上限，两层不再叠出一个比单用户配额还小的值。
     """
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "4")
     pools = HTTPBudgets()
-    ceiling = pools.limits["ordinary"].total  # 16: the surviving backstop
-    assert pools.limits["ordinary"].per_user == 20
+    per_user = pools.limits["ordinary"].per_user
+    assert per_user == 32
+    assert pools.limits["ordinary"].total == 128
 
     leases = []
-    for _ in range(ceiling):
+    for _ in range(per_user):
         lease = pools.begin("ordinary", route_family="agent-board")
-        assert lease is not None, "the pool total must not reject below its own limit"
-        assert lease.admit("u1"), "per_user must not reject a single user before then"
+        assert lease is not None
+        assert lease.admit("u1"), "配额内不应被拒"
         leases.append(lease)
 
-    # Beyond the pool total the request is refused -- by total, not per_user.
-    # Rejection arms a flush timer, so this half needs a running loop.
-    assert pools.begin("ordinary", route_family="agent-board") is None
+    # 第 per_user+1 个请求被自己的配额拦住（不是全局闸门）。
+    lease = pools.begin("ordinary", route_family="agent-board")
+    assert lease is not None, "总量不应在这时就拒"
+    assert not lease.admit("u1"), "超过 per_user 应被单用户配额拒"
+    lease.close()
+
+    # 另一个用户仍有配额。
+    other = pools.begin("ordinary", route_family="agent-board")
+    assert other is not None
+    assert other.admit("u2")
+    other.close()
+
     pools.flush_rejections()
-    for lease in leases:
-        lease.close()
-    assert pools.begin("ordinary", route_family="agent-board") is not None
+    for item in leases:
+        item.close()

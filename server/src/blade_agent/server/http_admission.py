@@ -31,12 +31,47 @@ class Limits:
 
 # 这些池的总量和每用户上限都是部署级容量：多 worker 时必须均分，
 # 否则每个进程各拿一整份，实际容量静默放大 N 倍。
+#
+# ``total`` 必须始终大于 ``per_user``：多 worker 下 total 会被均分而
+# per_user 不会（见 scaled_limits），两者大小关系反了就会出现「单个用户
+# 自己就能占满全局闸门」，把包括他自己在内的后续请求全部 429。
+# ordinary 的 512 是部署级总量，4 worker 下每进程 128；per_user 保持 32，
+# 所以不变量在 16 worker（512/16 = 32）以内成立。再往上需要同步调大 total，
+# 否则会重新出现单用户占满全局。
 _DEFAULT_LIMITS = {
-    "ordinary": Limits(64, 20),
+    "ordinary": Limits(512, 32),
     "control": Limits(8, 2),
     "auth": Limits(20, None),
     "transport": Limits(64, None),
 }
+
+# 部署级覆盖，形如 ``ordinary=512,control=16``。只改总量，不改每用户上限。
+# 不设即用 _DEFAULT_LIMITS，因此现有部署行为不变。
+_ADMISSION_LIMITS_ENV = "BLADE_AGENT_HTTP_ADMISSION_LIMITS"
+
+
+def _env_limit_overrides() -> dict[str, int]:
+    """解析 ``<pool>=<total>`` 列表；非法项忽略并记日志，不阻断启动。"""
+    raw = (os.environ.get(_ADMISSION_LIMITS_ENV) or "").strip()
+    if not raw:
+        return {}
+    overrides: dict[str, int] = {}
+    for item in raw.split(","):
+        name, _, value = item.partition("=")
+        name = name.strip()
+        if name not in _DEFAULT_LIMITS:
+            logger.warning("ignoring unknown admission pool %r", name)
+            continue
+        try:
+            total = int(value.strip())
+        except ValueError:
+            logger.warning("ignoring non-numeric admission limit for %r", name)
+            continue
+        if total < 1:
+            logger.warning("ignoring non-positive admission limit for %r", name)
+            continue
+        overrides[name] = total
+    return overrides
 
 
 def worker_count() -> int:
@@ -75,11 +110,16 @@ def scaled_limits(workers: int | None = None) -> dict[str, Limits]:
     不需要额外裁剪。
     """
     count = workers if workers is not None else worker_count()
+    overrides = _env_limit_overrides()
+    base = {
+        name: Limits(overrides.get(name, limit.total), limit.per_user)
+        for name, limit in _DEFAULT_LIMITS.items()
+    }
     if count <= 1:
-        return dict(_DEFAULT_LIMITS)
+        return base
     return {
         name: Limits(total=max(1, limit.total // count), per_user=limit.per_user)
-        for name, limit in _DEFAULT_LIMITS.items()
+        for name, limit in base.items()
     }
 
 

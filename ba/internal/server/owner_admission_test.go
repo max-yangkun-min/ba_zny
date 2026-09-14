@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/admission"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
 
@@ -58,7 +59,11 @@ func TestOwnerRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 			}
 			owner := &sessionOwnerProxy{db: database, driver: sessions.SQLite, currentURL: "http://source:8020"}
 			handler := routerWithOwner([]route{{path: "/api/sessions/{session_id}/work", methods: []string{"GET"}, handler: blocking}}, nil, false, owner)
-			completed := make(chan struct{}, 64)
+			// 按当前 ordinary 预算填满，不写死数量：预算变了的话，写死的循环数
+			// 不再能撞到上限，测试会以超时而不是断言失败收场。缓冲必须同尺寸：
+			// 响应结束时往里写，缓冲满了会把请求本身堵死。
+			ordinaryBudget := admission.OrdinaryTotal()
+			completed := make(chan struct{}, ordinaryBudget)
 			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("X-Test-Held") == "true" {
 					defer func() { completed <- struct{}{} }()
@@ -74,7 +79,7 @@ func TestOwnerRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 					_ = resp.Body.Close()
 				}
 			}()
-			for i := 0; i < 64; i++ {
+			for i := 0; i < ordinaryBudget; i++ {
 				id := "remote-a"
 				if i == 0 {
 					id = "local"
@@ -138,7 +143,7 @@ func TestOwnerRoutingSharesGlobalBudgetAndReleasesFullResponse(t *testing.T) {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
-			for i := 0; i < 64; i++ {
+			for i := 0; i < ordinaryBudget; i++ {
 				select {
 				case <-completed:
 				case <-time.After(2 * time.Second):
