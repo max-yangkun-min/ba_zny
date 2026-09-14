@@ -30,7 +30,10 @@ from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.server.asr.settings import AsrSettingsStore
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
-from blade_agent.server.chat_room_socket import register_chat_room_socket_handlers
+from blade_agent.server.chat_room_socket import (
+    register_chat_room_socket_handlers,
+    release_sid_subscriptions,
+)
 from blade_agent.server.api_keys import KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
 from blade_agent.server.auth_setup import AuthRefreshBusy, extract_socket_token, get_auth, require_current_user_key, verify_and_provision
@@ -798,6 +801,20 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         )
         await _socket_session_route_proxy.disconnect(sid)
         await workspace_watchers.disconnect(sid)
+        # 协同空间的订阅登记要跟着收：Socket.IO 在这之前已经把这个 sid 从房间
+        # 里踢出去了（basic_disconnect），所以“它订阅过哪些”只能从本进程的记录
+        # 里读，见 chat_room_socket.release_sid_subscriptions。
+        if isinstance(socket_session, dict):
+            room_user_id = socket_session.get("user_id")
+            if isinstance(room_user_id, str):
+                try:
+                    await release_sid_subscriptions(sid=sid, user_id=room_user_id)
+                except Exception:
+                    log.warning(
+                        "room subscription release on disconnect failed: sid=%s",
+                        sid,
+                        exc_info=True,
+                    )
         entry = _asr_bridges.pop(sid, None)
         if entry is not None:
             try:

@@ -147,6 +147,8 @@ from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
 from .daemon_registry import DaemonDisconnected, DaemonVersionError
 from .socketio_daemon import daemon_websocket_handler
 from .socketio_handlers import register_handlers
+from .chat_room_socket import chat_room_socket_room
+from .room_fanout import FORWARDED_ROOM_EVENTS, RoomFanoutPayload
 from .session_route_proxy import SessionRouteProxy
 from .session_service_routes import current_service_url_from_env
 
@@ -1193,6 +1195,32 @@ def create_app(
         registry = get_daemon_registry()
         ids = [item for item in daemon_ids.split(",") if item]
         return JSONResponse({"online": {i: registry.is_online(i) for i in ids}})
+
+    @app.post("/internal/rooms/fanout", include_in_schema=False)
+    async def internal_room_fanout(payload: RoomFanoutPayload) -> JSONResponse:
+        """接收其他 worker 转来的房间事件，在本进程内广播。
+
+        与 ``/internal/daemon/rpc`` 同类：nginx 对 ``/internal/`` 直接 404
+        （见 docker/runtime/nginx.conf.template），所以容器外到不了这里。
+
+        但“只可能来自内部”不足以放任：同容器内还有沙盒等其它进程，所以
+        **事件名走白名单**。这个 handler 会把事件名原样 emit 给该房间的所有连接，
+        不限制就变成一个“能向任意客户端报任意事件”的反射面。
+
+        收到后仍然只做**本进程**的 emit，不再转给其他 worker——登记表里已经
+        包含所有 worker，源头那一跳已经覆盖了它们，再转一次会放大成 N²。
+        """
+        if payload.event not in FORWARDED_ROOM_EVENTS:
+            return JSONResponse(
+                status_code=400,
+                content={"detail": f"event not forwarded: {payload.event}"},
+            )
+        await sio.emit(
+            payload.event,
+            payload.payload,
+            room=chat_room_socket_room(payload.room_id),
+        )
+        return JSONResponse({"ok": True})
 
     async def api_not_found(full_path: str) -> JSONResponse:
         del full_path

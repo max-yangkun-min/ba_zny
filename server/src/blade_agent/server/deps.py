@@ -61,6 +61,7 @@ from .operations_analytics_runner import OperationsAnalyticsRunner
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
 from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
+from .room_subscriptions import RoomSubscriptionRegistry
 from .session_service_routes import (
     SessionServiceRouteStore,
     current_service_url_from_env,
@@ -240,6 +241,7 @@ def _connected_computers_diff(session_id: str) -> str | None:
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
 _session_service_route_store: SessionServiceRouteStore | None = None
+_room_subscription_registry: RoomSubscriptionRegistry | None = None
 _socketio_server: "socketio.AsyncServer | None" = None
 _runtime_model_config_store: RuntimeModelSettingsStore | None = None
 _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
@@ -409,7 +411,11 @@ def init_deps(
         _quick_scenario_store, \
         _agent_board_store
     global _chat_room_store, _chat_room_file_store
-    global _runtime_env_store, _session_access_host_store, _session_service_route_store
+    global \
+        _runtime_env_store, \
+        _session_access_host_store, \
+        _session_service_route_store, \
+        _room_subscription_registry
     global _session_message_queue
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
@@ -516,6 +522,7 @@ def init_deps(
     runtime_env_store = RuntimeEnvStore()
     session_access_host_store = SessionAccessHostStore()
     session_service_route_store = SessionServiceRouteStore(workspace / ".sessions.db")
+    room_subscription_registry = RoomSubscriptionRegistry(workspace / ".sessions.db")
     session_message_queue = SessionMessageQueueService(
         SessionMessageQueueStore(workspace / ".sessions.db")
     )
@@ -525,6 +532,7 @@ def init_deps(
     _runtime_env_store = runtime_env_store
     _session_access_host_store = session_access_host_store
     _session_service_route_store = session_service_route_store
+    _room_subscription_registry = room_subscription_registry
     _session_message_queue = session_message_queue
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
     agent_board_store = AgentBoardStore(workspace / ".sessions.db")
@@ -936,6 +944,10 @@ def get_session_access_host_store() -> SessionAccessHostStore:
 
 def get_session_service_route_store() -> SessionServiceRouteStore | None:
     return _session_service_route_store
+
+
+def get_room_subscription_registry() -> RoomSubscriptionRegistry | None:
+    return _room_subscription_registry
 
 
 def get_session_message_queue() -> "SessionMessageQueueService":

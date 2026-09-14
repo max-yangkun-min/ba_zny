@@ -217,6 +217,36 @@ class SessionServiceRoute(Base):
     updated_at = sa.Column(sa.Text, nullable=False)
 
 
+class RoomSubscription(Base):
+    """哪个 worker 上有人在订阅某个协同空间。
+
+    房间事件用 Socket.IO 的进程内 room 广播，所以 nginx 把同一个房间的不同人
+    分到不同 worker 时，对方收不到。这张表记录「哪个 worker 上有这个房间的
+    订阅者」，让广播方把事件转给其余 worker（见
+    ``docs/specs/260913-cross-worker-room-fanout/design.md``）。
+
+    和 ``SessionServiceRoute`` 同一类东西——都是跨实例路由信息，都放共享库。
+    区别在于那张表按 ``session_id`` 记会话归属（智能体成员有会话），这张表按
+    ``user_id`` 记人（人类成员没有会话）。
+    """
+
+    __tablename__ = "room_subscriptions"
+    __table_args__ = (
+        sa.Index("idx_room_subscriptions_room", "room_id"),
+        # 清理过期行时按心跳扫描。
+        sa.Index("idx_room_subscriptions_heartbeat", "heartbeat_at"),
+    )
+
+    room_id = sa.Column(sa.Text, primary_key=True)
+    user_id = sa.Column(sa.Text, primary_key=True)
+    # 一个用户可能同时开着多个标签页、落在多个 worker 上，所以同一
+    # (room_id, user_id) 可以有多行，各记一个 worker。
+    service_url = sa.Column(sa.Text, primary_key=True)
+    heartbeat_at = sa.Column(sa.Text, nullable=False)
+    """最后一次心跳时间。超过 TTL 视为该 worker 已不在线。"""
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
 # ---------------------------------------------------------------------------
 # memory/store.py :: MemoryStore（工作包 02）
 # ---------------------------------------------------------------------------
