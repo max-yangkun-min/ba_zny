@@ -337,6 +337,17 @@ def _reject_platform_state_workspace(
         raise HTTPException(422, "项目文件夹不能放在内置技能目录中")
 
 
+def _session_runtime_blocks_board_tasks(session_id: str) -> bool:
+    """这个对话的运行环境是否装得下后台任务。
+
+    看板的运行时绑定只存 (runtime_type, daemon_id)，装不下原生运行时的
+    agent_runtime_id / provider_thread_id。这里只读绑定表，不走 session_runtime
+    ——探测路径必须避开运行时解析和 daemon 往返，否则轮询又回到了重活上。
+    """
+    binding = get_session_runtime_index().get(session_id)
+    return bool(binding is not None and binding.agent_runtime_id)
+
+
 async def _canonical_daemon_directory(
     runtime: ProjectRuntime,
     workspace_path: str,
@@ -970,6 +981,7 @@ async def get_session_board_project(
 async def get_session_task_container(
     session_id: str,
     create: bool = Query(True),
+    probe: bool = Query(False),
     user_id: str = Depends(get_current_user_id),
 ):
     """Where this conversation's board tasks live, creating it on first use.
@@ -979,6 +991,12 @@ async def get_session_task_container(
     container so it can dispatch and track sub-tasks the same way. The container
     shares the conversation's own workspace, so whatever a task produces shows
     up in the chat's files.
+
+    ``probe=true`` 是界面探测专用的纯读路径：界面靠轮询这个接口才知道看板第一
+    次出现，而下面那条对齐链路每次都会解析运行时、必要时还会 UPDATE 工作区，把
+    它整个跑在轮询上等于让"只是看一眼"持续产生写入和 daemon 往返。探测只需要
+    "有没有"，不需要"对齐好没有"——对齐留给真正要派任务的调用（`create=true`
+    和 CLI 解析看板 ID）。
     """
     engine = get_engine()
     session = engine.session_manager.index.get(session_id)
@@ -996,6 +1014,19 @@ async def get_session_task_container(
         raise HTTPException(403, "无权访问该会话的任务")
 
     existing = store.get_by_owner_session(session_id)
+    if probe:
+        # 只读探测到此为止：命中就返回已有行，不碰运行时也不做对齐。容器的工作
+        # 区/运行时绑定在真正派任务前一定会被对齐一次，所以这里读到旧值也不会让
+        # 任务跑错目录。
+        if existing is None:
+            raise HTTPException(404, "当前对话还没有任务看板")
+        if _session_runtime_blocks_board_tasks(session_id):
+            # 原生运行时不支持后台任务，页签必须和创建路径一样不出现。这里只查
+            # 绑定表，不走 session_runtime——那正是探测要避开的重活。
+            # session_runtime 只在绑定是 daemon-backed（daemon/native）时才带着
+            # agent_runtime_id，所以两者判定的是同一件事。
+            raise HTTPException(409, "当前对话的运行环境暂不支持后台任务")
+        return asdict(existing)
     if existing is None and not create:
         # 界面用的只读探测：看板页签只该出现在真的派过任务的对话上，不能因为谁
         # 打开了一次右侧面板就给每个对话建一条容器。
@@ -1008,10 +1039,12 @@ async def get_session_task_container(
     runtime = await session_runtime(session_id, user_id)
     workspace_path = engine.session_manager.workspace_display_path(session_id)
     _reject_platform_state_workspace(runtime, workspace_path)
-    if runtime.agent_runtime_id and store.get_by_owner_session(session_id) is None:
+    if runtime.agent_runtime_id and existing is None:
         # 看板的运行时绑定只存 (runtime_type, daemon_id)，装不下原生运行时的
         # agent_runtime_id / provider_thread_id。派出去的任务会被当成普通 daemon
         # 会话起来、走不进原生执行路径——与其安静地降级，不如明说不支持。
+        # 探测路径用 _session_runtime_blocks_board_tasks 判定同一件事，只是它
+        # 只读绑定表、不解析运行时；两者都只认绑定里的 agent_runtime_id。
         raise HTTPException(409, "当前对话的运行环境暂不支持后台任务")
     # 建好之后每次也要对一遍：对话可以自己换工作目录（cd），容器必须跟着走，
     # 否则之后派的任务会悄悄跑在换目录之前的那个文件夹里。

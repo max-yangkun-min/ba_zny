@@ -382,7 +382,7 @@ def test_probe_does_not_create_a_board(tmp_path: Path) -> None:
     _new_session("chat-14")
 
     probe = client.get(
-        "/api/agent-board/sessions/chat-14/task-container?create=false",
+        "/api/agent-board/sessions/chat-14/task-container?create=false&probe=true",
         headers=_auth(),
     )
 
@@ -390,17 +390,68 @@ def test_probe_does_not_create_a_board(tmp_path: Path) -> None:
     assert get_agent_board_store().get_by_owner_session("chat-14") is None
 
     # 智能体真的派了任务之后（CLI 走的是会创建的那条），探测就能看到它。
-    created = client.get(
-        "/api/agent-board/sessions/chat-14/task-container", headers=_auth()
+    store = get_agent_board_store()
+    container = store.get_or_create_session_container(
+        "chat-14",
+        user_id="u1",
+        name="合同审阅",
+        workspace_path=get_engine().session_manager.workspace_display_path("chat-14"),
     )
-    assert created.status_code == 200
     assert (
         client.get(
-            "/api/agent-board/sessions/chat-14/task-container?create=false",
+            "/api/agent-board/sessions/chat-14/task-container?create=false&probe=true",
             headers=_auth(),
         ).json()["id"]
-        == created.json()["id"]
+        == container.id
     )
+
+
+def test_probe_is_read_only_and_does_not_align_the_container(tmp_path: Path) -> None:
+    """探测必须是纯读：不解析运行时、不写回容器。
+
+    界面靠轮询这个接口才知道看板第一次出现，而创建路径每次都会解析运行时（沙盒要
+    确保用户 home，daemon 要往返一次）并对齐容器的工作区。把它整个跑在轮询上，等于
+    让"只是看一眼"持续产生写入和 daemon 往返。工作区的对齐留给真正要派任务的调用，
+    所以探测读到旧值是对的。
+    """
+    client = _make_client(tmp_path)
+    _new_session("chat-16")
+    store = get_agent_board_store()
+    container = store.get_or_create_session_container(
+        "chat-16", user_id="u1", name="合同审阅", workspace_path="/root/合同审阅"
+    )
+
+    # 对话自己 cd 了。
+    get_engine().session_manager.index.update_workspace_path(
+        "chat-16", "/root/合同审阅-二季度"
+    )
+
+    probe = client.get(
+        "/api/agent-board/sessions/chat-16/task-container?create=false&probe=true",
+        headers=_auth(),
+    )
+
+    assert probe.status_code == 200, probe.text
+    assert probe.json()["id"] == container.id
+    # 探测没有把工作区对齐过去——对齐是创建路径的责任（见下面的同名用例）。
+    assert probe.json()["workspace_path"] == "/root/合同审阅"
+    assert store.get(container.id).workspace_path == "/root/合同审阅"
+
+
+def test_probe_rejects_another_user(tmp_path: Path) -> None:
+    """探测不能绕开跨用户隔离：别人的对话不该被探出看板。"""
+    client = _make_client(tmp_path)
+    _new_session("chat-17")
+    get_agent_board_store().get_or_create_session_container(
+        "chat-17", user_id="u1", name="合同审阅", workspace_path="/root/合同审阅"
+    )
+
+    response = client.get(
+        "/api/agent-board/sessions/chat-17/task-container?create=false&probe=true",
+        headers=_auth("u2"),
+    )
+
+    assert response.status_code == 403
 
 
 def test_container_refuses_new_members(tmp_path: Path) -> None:

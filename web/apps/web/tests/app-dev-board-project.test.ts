@@ -29,6 +29,18 @@ describe("fetchAppDevBoardProject", () => {
     await expect(fetchAppDevBoardProject("session-1")).resolves.toBeNull()
   })
 
+  it("probes with the read-only path so polling never writes", async () => {
+    // 这个查询在调用方是轮询的。不带 probe 时服务端每次都会解析运行时
+    // （沙盒要确保用户 home，daemon 要往返一次）并对齐容器的工作区。
+    apiFetch.mockResolvedValue({ id: 7 })
+
+    await fetchAppDevBoardProject("session-1")
+
+    expect(apiFetch).toHaveBeenCalledWith(
+      "/api/agent-board/sessions/session-1/task-container?create=false&probe=true",
+    )
+  })
+
   it("accepts a 404 status carried by a response from another client bundle", async () => {
     apiFetch.mockRejectedValue({ response: { status: 404 } })
 
