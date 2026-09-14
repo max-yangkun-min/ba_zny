@@ -70,6 +70,21 @@ metadata:
    ```
    要批量建表就写**一个**幂等脚本（一次拿 token、按依赖顺序建、relation 字段直接用建表返回的 id），别搓一堆脚本 + 把 token/collection ID 落 `/tmp` 中转。
 
+   **`created`/`updated` 不会自动加上，必须显式声明**（沙盒这版 `pocketbase@0.27.0` 经
+   `POST /api/collections` 建的 base 表，不像后台点出来的那样自带这两个系统字段）：漏了
+   它们，`getFullList()`/`getList()` 默认的 `sort:'-created'` 直接报 400，前端读
+   `record.created` 永远是 `null`（`new Date(null)` 是 `Invalid Date`，界面上显示成
+   `NaN`/空白——这个坑已经在不止一个项目里重复出现过）。建表请求的 `fields` 数组里带上：
+   ```json
+   { "name": "created", "type": "autodate", "system": true, "onCreate": true, "onUpdate": false },
+   { "name": "updated", "type": "autodate", "system": true, "onCreate": true, "onUpdate": true }
+   ```
+   如果表已经建好、已经有数据才发现漏了：补上这两个字段后，历史记录这两列仍是空的，
+   且这些记录真实的创建时间已经无法找回——**不要为了让页面不再显示空白就直接编一个
+   值写回数据库**，那样呈现的是编出来的假历史，比显示"未知"更误导人。这些历史记录
+   要不要紧、能不能接受一直空着、还是有其他可信时间来源可以带入，需要用户决定，
+   不是能替他们拍板的事。
+
 3. **接前端（离线）**：沙盒已烘焙并校验 `pocketbase@0.27.0` 的本地
    tarball。先把它复制到项目 `vendor/`，再用相对路径安装；别访问 registry、别引 CDN：
    ```bash
