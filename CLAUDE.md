@@ -18,12 +18,14 @@ server (FastAPI + Socket.IO 传输层与投影层)
   ↕ REST + WebSocket
 web (React 19 + Vite)
 
-cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用 server)
+ba (Go 服务：8020 公网入口与网关，路由正从 Python 逐条切流进来，未迁移的转发给本机 uvicorn)
+builtin/clis/blade-cli (Go CLI，编译进沙盒镜像，智能体在沙盒里通过 REST 调用 server)
+另有两个沙盒内 Go daemon：browserd（Chrome 画面镜像）、appmirrord（任意 GUI 软件镜像）
 ```
 
 三个 Python 模块通过 namespace package `blade_agent` 共享命名空间——`blade_agent/` 目录下**没有** `__init__.py`，这是故意的，不要补。
 
-内置资源统一放仓库根目录的 `builtin/`（`builtin/skills/`、`builtin/clis/`、`builtin/templates/`）；以后要加内置插件也放这里，与 `builtin/skills/` 平级，不要藏进 `host/` 的深层包目录。
+内置资源统一放仓库根目录的 `builtin/`（`builtin/skills/`、`builtin/clis/`、`builtin/templates/`）。内置插件机制已整体删除（#2641），插件来源只有商店一条，不要重建内置插件或内置来源分支。
 
 - **目标用户是财务、法务、市场、产品经理等非技术人员**。UI、功能命名、提示文案一律用业务语言，不要技术术语和开发者视角。
 - **支持两类部署环境：离线断网的计划部署，以及可访问公网的联网部署。** 产品核心运行链路不得默认依赖公网；需要联网的能力（例如用户行为埋点）应支持按部署环境启用或关闭，且不能影响离线部署。
@@ -69,7 +71,7 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 
 - **平台提供通道，不改写用户和开发者的东西。** 端口按原样映射，不注入 env 文件、不包装开发服务器命令（#1457）；开发者的业务 CLI 用他们自己声明的命令名装进沙盒 `PATH`，不包装成 `blade` 子命令（#1424）；Git SSH 地址原样传给 `git clone`，凭据由用户自己配（#1383）。这也是"`blade` CLI 该不该收这个能力"的判据——平台自己的能力可以进，把用户或开发者的东西包一层不行。
 - **发现"改了一个入口漏了另一个"时，回到领域概念统一贯通，不要逐入口打补丁。** #1467 就是因为逐入口补丁被整个关闭，由 #1468 从同一组领域概念重做。这和 `coverage-scan` 是一体两面：扫出遗漏之后，正确反应是收敛概念而不是补第 N 个入口。
-- **聊天界面的能力先进 SDK，内置 Web 消费它，不要各写一份。** 现状是数据层共用 `agent-client`、UI 层完全分叉：`apps/web` 一处都没引用 `@blade-hq/agent-react`，两边有一批同名的聊天组件各自演进。#1597 的 bug 就长在这道裂缝里——内置 Web 给提问卡片加了个兜底、SDK 没有，于是历史投影算错的状态被内置端盖住，只有 SDK 用户点不动选项，而那条兜底自己又会把答过的旧提问变回可作答。据此：
+- **聊天界面的能力先进 SDK，内置 Web 消费它，不要各写一份。** 现状是数据层共用 `agent-client`、UI 层仍有两套并存：`apps/web` 已开始引用 `@blade-hq/agent-react`，但两边仍各有一批同名聊天组件各自演进，收敛尚未完成。#1597 的 bug 就长在这道裂缝里——内置 Web 给提问卡片加了个兜底、SDK 没有，于是历史投影算错的状态被内置端盖住，只有 SDK 用户点不动选项，而那条兜底自己又会把答过的旧提问变回可作答。据此：
   - **判定逻辑不许各写一份。**"什么状态下该显示成什么"要么共享，要么两处同名同签名并互相注释指明；样式和排版可以各自实现。
   - **改内置 Web 的聊天行为时必须同时查 `agent-react` 有没有同样的问题，反之亦然。** 这是 `coverage-scan` 在这道裂缝上的具体化。
   - **新增的共享能力先做进 SDK 再让内置 Web 用**，不要在 `apps/web` 实现完再考虑要不要同步——#1361 的兜底就是这么漏掉的。
@@ -83,23 +85,23 @@ cli (Go module，编译进沙盒镜像，智能体在沙盒里通过 REST 调用
 
 这些是踩过的坑。共同点是：**违反之后不会报错，只会安静地不工作。**
 
-- **不区分用户的共享路径，只能由一个 worker 准备**。单容器跑多个 uvicorn 时每个进程都会走完启动链路，凡是按 workspace 而非 user/session 分目录的资源（`.builtin-skills/`、`.sandbox-skill-sources/`、共享缓存与挂载），多进程同时"删了重建"会互相删掉对方正在写的内容——worker 因此崩在 `FileNotFoundError`、绑不上端口，entrypoint 判定启动失败后循环重启，**nginx 永远等不到所以整个容器不服务**，而日志里只有一条看似无关的文件错误。约定与实现见 `host/worker_roles.py`：**单点准备归 daemon worker，其余 worker 用 `prepare_once()` 等它发布的 ready 标记**，等待有超时兜底（超时宁可自己准备也不卡住）。相反，按 `user_id` / `session_id` 分目录的路径天然隔离，不需要协调。
+- **不区分用户的共享路径，只能由一个 worker 准备**。单容器跑多个 uvicorn 时每个进程都会走完启动链路，凡是按 workspace 而非 user/session 分目录的资源（`.builtin-skills/`、`.sandbox-skill-sources/`、共享缓存与挂载），多进程同时"删了重建"会互相删掉对方正在写的内容——worker 因此崩在 `FileNotFoundError`、绑不上端口，entrypoint 判定启动失败后循环重启，**nginx 永远等不到所以整个容器不服务**，而日志里只有一条看似无关的文件错误。约定与实现见 `host/src/blade_agent/host/worker_roles.py`：**单点准备归 daemon worker，其余 worker 用 `prepare_once()` 等它发布的 ready 标记**，等待有超时兜底（超时宁可自己准备也不卡住）。相反，按 `user_id` / `session_id` 分目录的路径天然隔离，不需要协调。
 
   **这条同样适用于不区分用户的共享表，"是数据库"不等于安全。** 启动期回填/迁移如果对同一批行并发写，PostgreSQL 会行级互锁直接死锁（实测 `agent_board_project` 的 `workspace_key` 回填，5 个 worker 21 次 `DeadlockDetected`、容器重启 4 次）。SQLite 掩盖了这一点——它的写是全局串行的，所以**这类缺陷只在 PG 上炸，SQLite 环境怎么测都测不出来**，而生产是 PG。判据不是"路径还是表"，是"这个资源区分用户吗"；不区分就走 `prepare_once()`。
 
   写回填时还要让它真的只填缺口：值没变就不要 UPDATE。全量重写在单 worker 下只是浪费，多 worker 下就是死锁的来源。
 
   **`threading.Lock` 在多 worker 下不再是单点保证。** 每个进程各持一把，跨进程等于没有。既有代码里用 `self._lock` 保护共享写的地方，多 worker 之后语义都变了，不能想当然沿用。
-- **内置 SKILL.md 必须控制在 Read 的 20000 字符阈值内**。`host/tool_host/_file_read_guidance.py` 的 `_LARGE_TEXT_THRESHOLD = 20_000` 按 **Unicode 字符数**计（一个汉字和一个字母都算 1），且比较的是**加了行号前缀之后**的输出（每行多 7 字符）。超标时智能体永远拿不到正文，只会收到"文件较大请用 rg 查询"。写内置技能文档时用中文更省字符。目前 `user-browser`（23236）仍然超标。
+- **内置 SKILL.md 必须控制在 Read 的 20000 字符阈值内**。`host/src/blade_agent/host/tool_host/_file_read_guidance.py` 的 `_LARGE_TEXT_THRESHOLD = 20_000` 按 **Unicode 字符数**计（一个汉字和一个字母都算 1），且比较的是**加了行号前缀之后**的输出（每行多 7 字符）。超标时智能体永远拿不到正文，只会收到"文件较大请用 rg 查询"。写内置技能文档时用中文更省字符。目前 `user-browser`（36631）和 `sandbox-browser`（23968）仍然超标。
 - **`GET /api/version` 不能动，也不能挪到鉴权后面**。`connect-blade-agent-frontend` 技能要求智能体先读它的 `version`，再按这个号装 `@blade-hq/agent-client` 并在 `package.json` 里钉死（NPM 的 `latest` 常落后于 Server）。改字段名、下线接口或加上鉴权，智能体都不会报错，只会装错版本，等接入方跑起来才暴露。它在鉴权白名单里，保持公开可读。
 - **流式与历史必须产生相同结果**。WebSocket 流式输出与 REST 历史加载要产出相同的事件序列和渲染结果，唯一例外是流式时 LLM token 逐字到达、历史加载时合并为完整消息。新增任何前端事件路径，两个通道都要验证。这是本仓库返工最多的一类缺陷。
 - **调 blade-agent 后端 API 必须走 `BladeClient`**（`@blade-hq/agent-client`），它会带 bearer token。`apps/web` 里用 `@/agent` 导出的 `apiFetch` / `apiFetchText` / `apiFetchResponse`——它们只是 `BladeClient` 的薄封装，带 token 的是 `BladeClient` 而不是这层封装。原生 `fetch` 只靠浏览器 cookie，token 用户和 cookie 用户不一致时后端会按错误的 user_id 处理，返回 403/404，线上曾因此导致项目创建、导出、删除接连失败。例外只有两类：`packages/agent-client` 自身（它就是那个客户端的实现），以及非 blade-agent 的外部请求（如 `probePort`）。
 - **悬停才出现的行内操作按钮不能占布局宽度**。`opacity-0` 的按钮照样撑开盒子，把同一行的名字挤成截断，而那块空间在不悬停时永远是空的——软件工厂侧栏的项目名就这么被吃掉了小半行，看上去只是"名字有点长"，不会有任何报错。用 `web/apps/web/src/app.css` 里的 `.hover-row` / `.hover-row-actions`：操作条绝对定位浮在行右端，下面垫一层同色渐变盖住文字。行背景不是侧栏底色时，在行容器上覆盖 `--hover-row-surface`。
 - **正式产品运行路径不得强依赖外部 CDN 或互联网资源**，以保证离线断网计划部署仍可用。字体放 `web/apps/web/public/fonts/`，Tailwind 用本地 `web/apps/web/public/tailwindcss.js`。联网部署可以接入外部服务（例如用户行为埋点），但必须可配置启停、失败可降级，不能阻塞核心功能；新增任何 HTML/CSS 外部 URL 前仍先确认有本地替代。例外：纯研发内部查看的中间 HTML（调研报告、方案草稿），不进产品运行路径的可以用 CDN。
-- **`host/tool_host/` 下禁止直接 IO 和进程调用**：不要 `import subprocess`、内建 `open()`、`Path.read_*/write_*`、`asyncio.create_subprocess_*`。路径解析用 `host/paths.py` 的 `resolve_tool_path()`，文件读写用 `ctx.runtime.file_system`，命令执行用 `ctx.runtime.command_runner`。注意这是**分层约束不是路径白名单**——智能体的运行时路径限制已在 #1446 取消，它可以访问进程权限范围内的任意绝对路径。`_document_readers.py` 因调用 LibreOffice/antiword 是临时例外。
+- **`host/src/blade_agent/host/tool_host/` 下禁止直接 IO 和进程调用**：不要 `import subprocess`、内建 `open()`、`Path.read_*/write_*`、`asyncio.create_subprocess_*`。路径解析用 `host/src/blade_agent/host/paths.py` 的 `resolve_tool_path()`，文件读写用 `ctx.runtime.file_system`，命令执行用 `ctx.runtime.command_runner`。注意这是**分层约束不是路径白名单**——智能体的运行时路径限制已在 #1446 取消，它可以访问进程权限范围内的任意绝对路径。`_document_readers.py` 因调用 LibreOffice/antiword 是临时例外。
 - **「调试日志」（`/debug/:sessionId`）是内部工具**，相关 REST client 和 schema 必须留在 `web/apps/web/src/` 内，禁止进 `web/packages/` 下的 SDK 包（`agent-client` / `agent-react`），否则会泄露给第三方接入方。后端 endpoint 也不对外宣传。
 - **`/plan-dev` 和 `/chat-dev` 是独立开发调试页，不要删**。它们看起来像废弃页面，实际是迭代和 debug 用的。
-- **`SessionTemplate` 已废弃**，只保留 `ship_attack`，禁止再往注册表加条目。新顶层包一律用 Solution 形态实现（见 `host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。
+- **`SessionTemplate` 已废弃**，只保留 `ship_attack`，禁止再往注册表加条目。新顶层包一律用 Solution 形态实现（见 `host/src/blade_agent/host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。
 - **LLM 工具参数里的长度限制写"词数"不写"字数"**。模型通过 tokenizer 理解文本，没有字数概念。写"5 词以内"，不写"10 字以内"。
 - **术语**：`rewind` 是历史回溯/检查点恢复，`replay` 是按历史会话回放，两者不是一个功能。
 - **正式镜像会把 Python 源码编译成原生扩展**。`core/src`、`host/src`、`server/src` 的常规模块都会编译；依赖源码路径、AST 或子进程复制的文件由 `scripts/build_native_extensions.py` 显式保留——不要在这些保留文件里放核心算法或密钥。
@@ -165,7 +167,7 @@ uv run python scripts/check_test_shards.py
 - **线上 Codex 自动 code review 的意见按它自己的分级来：`[P1]` 必修，`[P2]` 选修。** 这轮 review 最大的噪音是引导过度设计：把静态竞争、极端 corner case 写成必修项，围绕它加状态机、状态位、长期并存的分支。看到这类意见先问一句"这个时序在真实使用里会发生吗"——"用户在 0.5 秒内连点多个按钮"这种场景正常用户不会触发，不值得为它把维护成本永久留在代码里。**确实要处理时用引导解决，不要用状态机解决**：连点就给按钮加 loading 态告诉用户"正在处理"，他点不到第二次就够了。`[P2]` 可以不改，但必须在 PR 里回复说明为什么；不要因为意见连续多轮、措辞像必修，就一路升级实现复杂度。
 - **Codex review 意见数（不含作者自己的回复）超过 20 条，不再逐条打补丁，先停下来重新审视架构、必要时重写这部分改动。** 意见数这么多通常说明问题出在设计层面，逐条按评论修只是在一个不合适的架构上不断打补丁，改的越多、结构越乱，用不了多久就会垮掉；这时候该做的是回到设计本身重新想一遍，而不是继续对着 20+ 条意见一条条改。
 - **`rebase`、`reset --hard`、打 tag、release、部署仍需用户明确指示**；merge 不再默认需要确认。
-- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。线上 babysit 和合并门槛全部满足后自主合并；用户明确要求保持 OPEN、不要合并或只观察时除外。
+- **所有 PR 用 squash merge**：`gh pr merge <PR编号> --squash`。是否自主合并按 `.claude/skills/babysit-pr/SKILL.md` 的门槛判断；用户明确要求保持 OPEN、不要合并或只观察时除外。
 - **所有 GitHub 操作走本地 `gh` CLI**，不要用 Codex 内置的 GitHub 工具或连接器——多人可能共用同一个 Codex 账号，内置工具可能以错误的 GitHub 身份执行。直接执行命令即可，不要预先检查 `gh` 是否安装或登录，等它真的失败了再处理。
 - **PR 描述里写明"本 PR 不做什么"**。未修复 review 意见的第一大原因（24.8%）是"真问题但超出本 PR 范围"，提前划清范围能省掉一轮拉扯。
 - **创建 PR 前必须先检查相关 GitHub issue**：除确实没有产品 issue 的纯文档、依赖升级、CI/构建和内部工具维护外，优先复用已有 issue；找不到合适的 issue 时先创建，再提交 PR。PR body 必须明确列出本次工作的 issue 关联：完整解决的 issue 使用 GitHub closing keyword（`Closes #N`、`Fixes #N` 或 `Resolves #N`），相关但未完全解决的 issue 使用 `Related to #N`（或等价的非关闭表述），不能只放普通链接。
@@ -189,6 +191,3 @@ uv run python scripts/check_test_shards.py
 
 “不要让非技术用户回答技术问题”只适用于 Blade Agent 面向终端用户的产品交互；本仓库开发者和 coding agent 是技术用户，可以直接讨论代码、架构、测试、Git、PR 和部署。
 
-## 自动合并门槛
-
-线上 Codex review 完成后，满足以下条件即可自主 squash merge：base 为 main；当前 head 的 CI 全绿、状态为 MERGEABLE 且无冲突；Codex 对当前 head 已终审通过；unresolved review threads 为 0；changed files 不超过 8 个、净新增不超过 300 行、threads 不超过 10、review 轮次不超过 3；且不涉及认证/凭据/密钥、sandbox/Docker/exec、数据库/迁移/schema、部署/nginx/镜像/release/manifest、fixtures/redaction、大规模删除或重命名等高风险领域。超出门槛时继续 babysit 和报告，不自动合并；review 意见超过 20 条时先做架构审计。

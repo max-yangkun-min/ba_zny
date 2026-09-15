@@ -21,7 +21,6 @@ Claude 作为产品架构师，Codex 作为独立工程师。根据变更规模�
 ## 工具规范
 
 - **Codex MCP**：`mcp__codex__codex`（新任务）/ `mcp__codex__codex-reply`（同会话追加）。sandbox: `danger-full-access`，approval-policy: `never`
-- **Pencil MCP**：涉及 UI 时，在 Codex prompt 中指定 `.pen` 文件路径和节点 ID
 - **降级**：Codex 不可用时 Claude 自行完成
 - **文件持久化**：每阶段产出先 Write 写入文件。文档路径：`docs/specs/YYMMDD-{feature-name}/`
 - **提问**：只有产品目标、公开契约、安全边界、数据语义或不可逆操作不明确时才使用 `AskUserQuestion`；普通实现细节自行判断。

@@ -22,7 +22,7 @@ user-invocable: true
 
 - 生成的 REST 类型：`cd web/packages/agent-client && pnpm gen:types:check`（CI 会跑）
 - 两个 SDK：`web/packages/agent-client/src/`、`agent-kit-python/src/blade_agent_kit/payloads.py`
-- 聊天 UI 有**两份平行实现**：`apps/web/src/agent/components/chat/` 与 `packages/agent-react/src/components/`，一批同名组件各自演进，内置 Web 完全没引用 SDK（#1597）
+- 聊天 UI 有**两份平行实现**：`apps/web/src/agent/components/chat/` 与 `packages/agent-react/src/components/`，一批同名组件各自演进；内置 Web 已开始引用 `@blade-hq/agent-react` 但收敛未完成（#1597）
 - `apps/web/src/agent/` 还有**第三个消费者**：`browser-extension` 用 `#blade-agent-ui`（映射 `src/agent/`）和 `@/`（映射 `apps/web/src/`）两个别名直接编译这棵源码树（#2734 起 `@/` 也可用）。别名之外只按物理路径解析 bare 依赖，宿主 App 里其余的路径写法在扩展里会挂；**Tailwind 也只扫描 `agent/`、`components/ui/`、`agent-react/src`**（`agent/style.css` 的 `@source`），新 UI 从别处取样式类不会报错，只是那些类的 CSS 不生成
 - 流式与历史**两条通道**
 - 提示词和 Skill 文档里写死的工具名

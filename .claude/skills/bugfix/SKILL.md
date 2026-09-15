@@ -56,9 +56,8 @@ hooks:
 Claude 跑项目的全部自动化检查：
 
 ```bash
-# Python
-uv run ruff check core/src/ host/src/ server/src/ tests/
-uv run pytest
+# Python（含 ruff / pyright / pytest 并行分片约定）
+bash local_check.sh
 
 # Web（如果改了前端）
 cd web && pnpm lint && pnpm typecheck
@@ -164,11 +163,8 @@ PR body 必须写清需求背景、实现方案、验证方式和本 PR 不做�
 
 **第二步：提交 + 创建 PR**
 
-1. 创建 PR 前检查相关 GitHub issue：纯文档、依赖升级、CI/构建和内部工具维护等确实没有产品 issue 的例外可以不创建，但必须在 body 说明原因；其他情况优先复用已有 issue，如果用户描述或错误日志没有现成 issue，先用 `gh issue create` 创建一个，再继续创建 PR。
-2. 提交所有变更，推送到远程
-3. 使用 `gh pr create` 创建 PR（用 `--body-file` 或 heredoc 避免换行符问题）。PR body 必须逐条列出关联 issue：完整解决使用 `Closes #N`、`Fixes #N` 或 `Resolves #N`，相关但未完全解决使用 `Related to #N`；多个 issue 分别列出。
-4. BIG issue / 子 issue 场景中，使用 `Related to #N` 追踪尚未完成的主 issue，只用 closing keyword 关闭本 PR 实际完成的子 issue，并说明剩余进度。不得为了自动关闭而错误关闭未完成 issue。
-5. PR 创建后如发现遗漏，立即用 `gh pr edit` 补充关联；仅在确实没有产品 issue 的纯文档、依赖升级、CI/构建或内部工具维护 PR 中例外，并在 body 说明原因。
+1. 提交所有变更，推送到远程
+2. 使用 `gh pr create` 创建 PR（用 `--body-file` 或 heredoc 避免换行符问题）。issue 关联规则（closing keyword / `Related to` 语义、BIG 与子 issue 区分、例外范围与事后补充）以仓库 CLAUDE.md「Git 与 PR」一节为准，不在这里重复。
 
 **第三步：babysit**
 

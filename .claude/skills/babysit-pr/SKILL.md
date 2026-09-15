@@ -68,7 +68,7 @@ description: 持续监控 PR 的 review、CI 和合并状态，判断反馈、�
 
 ### 4. 自动合并与架构审计
 
-线上 Codex review 完成后，满足项目规则中的自动合并门槛即可直接 squash merge；用户明确要求保持 OPEN、不要合并或只观察时除外。超出门槛时继续处理并报告，不自动合并。
+线上 Codex review 完成后，满足以下门槛即可自主 squash merge：base 为 main；当前 head 的 CI 全绿、状态为 MERGEABLE 且无冲突；Codex 对当前 head 已终审通过；unresolved review threads 为 0；changed files 不超过 8 个、净新增不超过 300 行、threads 不超过 10、review 轮次不超过 3；且不涉及认证/凭据/密钥、sandbox/Docker/exec、数据库/迁移/schema、部署/nginx/镜像/release/manifest、fixtures/redaction、大规模删除或重命名等高风险领域。超出门槛时继续处理并报告，不自动合并；用户明确要求保持 OPEN、不要合并或只观察时除外。
 
 ### 5. Codex review 意见超过 20 条先停
 
