@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 
 export interface TurnNavItem {
@@ -10,6 +10,25 @@ interface TurnNavRailProps {
   items: TurnNavItem[]
   activeTurnId: string | null
   onSelectTurn: (turnId: string) => void
+  /** 正在请求定位的目标；null / 不传表示没有在途定位（开发者列表不传）。 */
+  loadingTurnId?: string | null
+  /** 定位失败提示。 */
+  error?: string | null
+  /** 定位失败的那条发言；重试按钮就再点它一次。 */
+  failedTurnId?: string | null
+}
+
+/** 展开面板的高度上限（px）：约 14 行，与内置样式里的 `min(28rem, 60vh)` 一致。 */
+const PANEL_MAX_HEIGHT = 448
+/** 面板与聊天区上下边留的余量（px）。 */
+const PANEL_MARGIN = 16
+
+/** 最近的、会裁剪内容的祖先（聊天区就是 `overflow: hidden`）。 */
+function clippingAncestor(element: HTMLElement | null): HTMLElement | null {
+  for (let node = element?.parentElement ?? null; node; node = node.parentElement) {
+    if (getComputedStyle(node).overflowY !== "visible") return node
+  }
+  return null
 }
 
 /** 纵向刻度轨封顶高度 max-h-80（320px），约容纳 20 条、由 max-h-80 与刻度高共同决定。
@@ -26,12 +45,16 @@ export function TurnNavRail({
   items,
   activeTurnId,
   onSelectTurn,
+  loadingTurnId = null,
+  error = null,
+  failedTurnId = null,
 }: TurnNavRailProps) {
   /** 悬停在哪个导航刻度上，联动列表里的对应行加背景。 */
   const [hoveredTurnId, setHoveredTurnId] = useState<string | null>(null)
   /** 鼠标进入导航区（刻度或列表）时展示完整发言列表。 */
   const [panelOpen, setPanelOpen] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
+
   /** 可滚动的刻度轨容器，鼠标靠近上下边缘时自动滚动它。 */
   const markerRef = useRef<HTMLDivElement | null>(null)
   /** 每次鼠标移动更新的纵向相对位置（0 顶 … 1 底）。 */
@@ -53,6 +76,7 @@ export function TurnNavRail({
 
   // 当前视口所在轮次的刻度保持可见：除非贴着首尾（夹在边缘），否则把活动刻度
   // 滚到刻度轨垂直中间，让“正在看哪一轮”一目了然。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: items 不是 effect 里读的值，而是"目录变了"的信号——全量目录异步到位时活动刻度会被挤到视口外，必须重新居中。（agent-react 那份轨道组件同样依赖这两个值。）
   useEffect(() => {
     const rail = markerRef.current
     if (!rail || !activeTurnId) return
@@ -71,7 +95,45 @@ export function TurnNavRail({
     if (Math.abs(rail.scrollTop - target) > 1) {
       rail.scrollTo({ top: target, behavior: "auto" })
     }
-  }, [activeTurnId])
+    // 依赖里要有目录本身：全量目录是异步到位的，它一到就把更早的条目插到前面，
+    // 活动刻度会被挤出可视范围——只盯着 activeTurnId 的话它到下一次导航才会回来。
+  }, [activeTurnId, items])
+
+  // 展开时把面板压进**聊天区**能在它身上露出来的高度里：面板与刻度轨同心，而刻度轨本身不高、
+  // 纯 CSS 也拿不到外层高度；聊天区是 overflow: hidden，面板高过它时下面几行既看不见也滚不到
+  // （列表以为自己有完整高度）。找"会裁剪内容的祖先"，再按轨中心在两边的余量算可用高度。
+  // agent-react 的轨道组件里有同一份实现（packages/agent-react/src/components/TurnNavRail.tsx）。
+  const clampPanel = useCallback(() => {
+    const list = listRef.current
+    const rail = markerRef.current
+    const container = clippingAncestor(rail)
+    if (!list || !container || !rail) return
+    const containerRect = container.getBoundingClientRect()
+    const railRect = rail.getBoundingClientRect()
+    if (!railRect.height) return
+    const center = railRect.top + railRect.height / 2
+    const available =
+      2 * Math.min(center - containerRect.top, containerRect.bottom - center) - PANEL_MARGIN
+    list.style.maxHeight =
+      available > 0 ? `${Math.round(Math.min(available, PANEL_MAX_HEIGHT))}px` : ""
+  }, [])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: items 只是"目录变了，重新量一次"的信号。
+  useLayoutEffect(() => {
+    if (!panelOpen) return
+    clampPanel()
+  }, [panelOpen, items, clampPanel])
+
+  // 展开期间外层缩小（窗口缩放、周边布局变化）要重新量：内联的 max-height 会盖住 CSS 那条
+  // 响应式上限，不重算就又会超出去被裁掉，列表还以为自己有完整高度、滚都滚不到。
+  useEffect(() => {
+    if (!panelOpen) return
+    const container = clippingAncestor(markerRef.current)
+    if (!container || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => clampPanel())
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [panelOpen, clampPanel])
 
   const stopAutoScroll = useCallback(() => {
     if (rafRef.current != null) cancelAnimationFrame(rafRef.current)
@@ -203,13 +265,39 @@ export function TurnNavRail({
           })}
           <span aria-hidden className="mb-auto shrink-0" />
         </div>
+        {/* 定位的进度与失败必须不展开也看得见：面板只在悬停/聚焦时出现，
+            把提示关在里面等于点了没反应。 */}
+        {error ? (
+          <div
+            role="alert"
+            className="absolute right-full top-1/2 mr-2 flex -translate-y-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2.5 py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]"
+          >
+            <span>{error}</span>
+            {failedTurnId ? (
+              <button
+                type="button"
+                className="cursor-pointer text-[hsl(var(--primary))] underline"
+                onClick={() => onSelectTurn(failedTurnId)}
+              >
+                重试
+              </button>
+            ) : null}
+          </div>
+        ) : loadingTurnId ? (
+          <output className="absolute right-full top-1/2 mr-2 -translate-y-1/2 whitespace-nowrap rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2.5 py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]">
+            正在定位到这条发言…
+          </output>
+        ) : null}
         {panelOpen ? (
           // pr-2 让刻度与列表之间的空隙也算悬停区域，鼠标横穿时面板不会关闭。
-          <div className="absolute right-full top-0 pr-2">
+          // 与刻度轨同心：顶对齐会让接近上限高度的面板整条往下长，聊天区是 overflow: hidden，
+          // 视口矮一点下面的条目就被裁掉、滚也滚不到。高度同时受视口约束。
+          <div className="absolute right-full top-1/2 -translate-y-1/2 pr-2">
             <div
               ref={listRef}
-              // 高度随条数增长，上限约 14 行（14 × 2rem），超出后列表内滚动。
-              className="flex max-h-[28rem] w-80 flex-col overflow-y-auto rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-[var(--swf-shadow-overlay)]"
+              // 高度随条数增长，上限约 14 行（14 × 2rem），超出后列表内滚动；
+              // 再受视口约束，短视口里整体缩进去而不是被聊天区的 overflow: hidden 裁掉。
+              className="flex max-h-[min(28rem,60vh)] w-80 flex-col overflow-y-auto rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-[var(--swf-shadow-overlay)]"
             >
               {items.map((item, index) => {
                 const isActive = item.id === activeTurnId

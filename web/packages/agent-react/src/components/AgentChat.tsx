@@ -24,6 +24,7 @@ import { ReplayMismatchPrompt } from "./ReplayMismatchPrompt"
 import { isPlanUpdateTool, parsePlanUpdate } from "./PlanUpdateBlock"
 import { cn } from "../lib/utils"
 import { ChatSurface, themeAttr, type ChatPresentationProps } from "./ChatSurface"
+import { latestUserSpeechEntryId, turnNavItemsFromMessages } from "../hooks/use-turn-navigation"
 import type { FollowupInteractionEvent } from "./PostChatFollowupBlock"
 
 export interface AgentChatProps extends ChatPresentationProps {
@@ -171,6 +172,9 @@ function ChatSessionView({
   // 而编辑到一半、那条等待消息被服务端拿走时它仍要显示（保住草稿）。
   const [queuePanelVisible, setQueuePanelVisible] = useState(false)
   const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
+  // rewind / checkout 会把 timeline 整体换掉：目录里那些 entry id 可能已经不在
+  // 新的 timeline 上了，导航条目必须当场作废（而不是等新目录回来才换）。
+  const [timelineRewrite, setTimelineRewrite] = useState(0)
   const resolvedSessionId = session?.sessionId
   const isViewer = state?.viewerRole === "viewer"
   // 只读身份既看不到队列面板，也不该声明"运行中排队"：两处必须同源，别各写一份。
@@ -236,9 +240,15 @@ function ChatSessionView({
     const offInsert = session.on("insertTextRequested", ({ text }) => {
       setInputText((prev) => prev + text)
     })
+    // rewind / checkout 会整体替换 timeline：目录里那些 entry id 可能已经不在
+    // 新的 timeline 上了，导航条目必须当场作废，而不是等新目录回来才换。
+    const offRewind = session.on("rewind", () => {
+      setTimelineRewrite((current) => current + 1)
+    })
     return () => {
       offAttach()
       offInsert()
+      offRewind()
     }
   }, [session])
 
@@ -401,6 +411,19 @@ function ChatSessionView({
         ) : undefined
       }
       queuePanelVisible={queuePanelVisible}
+      turnNavigation={session ? {
+        // 目录的刷新信号是最新一条用户发言：往前翻页补进的更早发言不改变目录的
+        // 结尾，不该把正在进行的定位判成过期。
+        reloadKey: latestUserSpeechEntryId(state?.turns ?? []),
+        rewriteKey: timelineRewrite,
+        loadTurnIndex: () => session.loadTurnIndex(),
+        locateEntry: (entryId) => session.locateEntry(entryId),
+        cancelPendingLocate: () => session.cancelPendingLocate(),
+        // 只有静态历史（分享页 / `AgentSession.fromTurns`）才拿已加载窗口兜底：它没有目录接口。
+        // 真实会话的 timeline 被重写后窗口里还是旧分支的发言，拿它兜底会把失效的 entry id
+        // 重新摆上轨道（内置 Web 同样不给真实会话兜底）。
+        fallbackItems: session.isStatic ? turnNavItemsFromMessages(state?.messages ?? []) : undefined,
+      } : undefined}
       historyPaging={session && state ? {
         hasOlder: session.hasOlderHistory,
         loading: state.loadingOlder,

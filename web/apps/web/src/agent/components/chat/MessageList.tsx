@@ -19,7 +19,13 @@ import {
 import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback } from "@blade-hq/agent-client"
-import { useTypewriterReveal } from "@blade-hq/agent-react"
+import {
+  turnNavItemsFromMessages,
+  useTurnNavigation,
+  useTypewriterReveal,
+} from "@blade-hq/agent-react"
+import { useSessionStore } from "../../stores/session-store"
+import * as sessionsApi from "../../api/sessions"
 import { useChatStore } from "../../stores/chat-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
@@ -44,12 +50,9 @@ import {
   NEW_TURN_SCROLL_DURATION_MS,
   calculateAnchoredScrollTop,
   calculateAnimatedScrollTop,
-  calculateNavScrollDuration,
   calculateStickyAwareMargin,
   calculateTrailingSpacerHeight,
   normalizeScrollEntryKey,
-  SETTLE_CREEP_PX,
-  SETTLE_STEP_MS,
   shouldAnimateNewTurnScroll,
 } from "./scroll-anchor"
 import {
@@ -60,6 +63,7 @@ import {
   buildMessageListBlocks,
   findStablePrefixEnd,
   getRenderBlockPersistentId,
+  latestUserSpeechEntryId,
   selectActiveTurnAtViewportPosition,
 } from "./message-list-blocks"
 
@@ -155,6 +159,8 @@ interface Props {
   isLoadingHistory?: boolean
   onLoadOlder?: (beforeCommit?: () => void) => Promise<boolean>
   historyLoadRevision?: number
+  /** 外部改写 timeline（rewind / checkout / 修复重载）的次数：导航目录据此作废。 */
+  historyRewriteRevision?: number
   /**
    * 用户点了停止（还没等服务端确认）——打字机式显示节流要在这一刻立刻整段
    * 显示已到达内容，不能等 chat:stop 的服务端回包才响应。跟 sessionIsStreaming
@@ -191,6 +197,7 @@ export function MessageList({
   isLoadingHistory = false,
   onLoadOlder,
   historyLoadRevision = 0,
+  historyRewriteRevision = 0,
   isStopping = false,
   onRevealingChange,
   isReplay = false,
@@ -325,15 +332,13 @@ export function MessageList({
     return null
   }, [renderBlocks])
 
-  const turnNavItems = useMemo<TurnNavItem[]>(
-    () =>
-      renderBlocks
-        .filter((block): block is AssistantTurnRenderBlock => block.type === "assistant_turn")
-        .map((block) => ({
-          id: block.anchorId,
-          title: block.railTitle,
-        })),
-    [renderBlocks],
+  // 分享页用的是 token 伪会话（share:<token>），服务端没有它的会话目录，而它的
+  // 历史本来就是整份加载的：导航条目直接由已加载窗口推出来。长会话不能这么推——
+  // 窗口外的发言根本没有来源，那正是要目录接口的原因。
+  const isSharedSession = sessionId.startsWith("share:")
+  const sharedNavItems = useMemo<TurnNavItem[]>(
+    () => (isSharedSession ? turnNavItemsFromMessages(messages) : []),
+    [isSharedSession, messages],
   )
 
   const stickyTurn = useMemo(
@@ -469,6 +474,67 @@ export function MessageList({
     overscan: 6,
     scrollMargin: virtualScrollMargin,
   })
+
+  // 跨页定位的时序（点已加载的直接滚、点未加载的先定位再滚）由 agent-react 的
+  // 共享 hook 负责，内置 Web 与 SDK 用同一份；这里只提供数据源、虚拟列表的挂载
+  // 动作，以及定位前"先停掉自动滚动"的钩子。
+  const {
+    items: turnNavItems,
+    activeEntryId: activeNavEntryId,
+    loadingEntryId: navLoadingEntryId,
+    error: navError,
+    failedEntryId: navFailedEntryId,
+    selectEntry: selectNavEntry,
+  } = useTurnNavigation({
+    sessionId,
+    // 目录只在最新一条用户发言变化时重拉：往上翻页补进更早的发言、助手继续输出都
+    // 不改目录，却会把正在进行的定位误判成过期。窗口被整段替换是另一回事，见 rewriteKey。
+    reloadKey: latestUserSpeechEntryId(messages),
+    rewriteKey: historyRewriteRevision,
+    loadTurnIndex: isSharedSession
+      ? undefined
+      : () => sessionsApi.getSessionTurnIndex(sessionId).then((index) => index.items),
+    fallbackItems: sharedNavItems,
+    locateEntry: (entryId) =>
+      useSessionStore.getState().locateHistoryWindow(sessionId, entryId),
+    // 改选一条已加载的发言时不发定位请求，前一次在途的定位得在这里作废。
+    cancelPendingLocate: () =>
+      useSessionStore.getState().cancelPendingLocate(sessionId),
+    getLoadedEntryElement: (entryId) => {
+      const root = containerRef.current
+      return root ? findEntryAnchor(root, entryId) : null
+    },
+    // 已加载窗口里有这条发言就算"已加载"，哪怕它的行还在虚拟前缀的挂载范围之外：
+    // 那些发言该由宿主挂出来再滚，不该发定位请求（分享页更没有定位接口）。
+    isEntryLoaded: (entryId) => entryIdToBlockIndex.has(entryId),
+    revealEntry: (entryId) => {
+      // 目标落在虚拟前缀里时行还没挂出来：借虚拟器把它滚进视口，下一帧就能查到。
+      const blockIndex = entryIdToBlockIndex.get(entryId)
+      if (blockIndex === undefined || blockIndex >= stablePrefixEnd) return
+      virtualizer.scrollToIndex(blockIndex, { align: "start" })
+    },
+    beforeSeek: () => {
+      // 与旧导航一致：定位期间不能让"新轮置顶动画"和"跟随到底"继续写 scrollTop，
+      // 它们会把视口从目标行上拽走。
+      stopNewTurnScrollAnimation()
+      stickContextRef.current?.stopScroll()
+    },
+  })
+
+  // 视口跟踪给出的是助手轮的 anchorId，导航条目是用户发言的 entry id：换成它所属
+  // 的那条发言，刻度轨的"正在看哪一轮"才对得上。
+  const activeViewportEntryId = useMemo(() => {
+    if (!activeTurnId) return null
+    const blockIndex = turnIdToBlockIndex.get(activeTurnId)
+    const block = blockIndex === undefined ? undefined : renderBlocks[blockIndex]
+    if (block?.type === "assistant_turn") return block.userEntryId
+    if (block?.type === "message" && isUserMessage(block.message)) {
+      return block.message.entry_id ?? null
+    }
+    return null
+  }, [activeTurnId, renderBlocks, turnIdToBlockIndex])
+
+  const lastNavTurnId = turnNavItems.at(-1)?.id ?? null
 
   const layoutSignature = useMemo(
     () =>
@@ -983,113 +1049,6 @@ export function MessageList({
     },
   )
 
-  /** 导航跳转到虚拟前缀里的旧发言：先用估算偏移做自绘 rAF 平滑滚动，
-   *  每帧用已挂载目标行或重新取到的虚拟器偏移收敛；落定后再逐段上爬
-   *  确保目标行真正挂载、精确吸附，避免 estimateSize 低估差一轮。 */
-  const animateScrollToTurn = useEffectEvent(
-    (
-      container: HTMLElement,
-      targetBlockIndex: number,
-      targetElementId: string,
-      initialTargetScrollTop: number,
-    ) => {
-      stopNewTurnScrollAnimation()
-      // 导航期间按住“跟随到底”库，否则它会每帧覆盖 scrollTop 抢滚动。
-      stickContextRef.current?.stopScroll()
-      const fromScrollTop = container.scrollTop
-      const startedAt = performance.now()
-      isAnimatingNewTurnRef.current = true
-
-      const abortByUser = () => stopNewTurnScrollAnimation()
-      container.addEventListener("wheel", abortByUser, { passive: true })
-      container.addEventListener("touchstart", abortByUser, { passive: true })
-      newTurnAnimationCleanupRef.current = () => {
-        container.removeEventListener("wheel", abortByUser)
-        container.removeEventListener("touchstart", abortByUser)
-      }
-      // 清理：动画/收敛期间留下的 timeout 一并清掉。
-      const pendingTimeouts = new Set<ReturnType<typeof setTimeout>>()
-      const trackTimeout = (fn: () => void, ms: number) => {
-        const id = setTimeout(fn, ms)
-        pendingTimeouts.add(id)
-        return id
-      }
-      const prevCleanup = newTurnAnimationCleanupRef.current
-      newTurnAnimationCleanupRef.current = () => {
-        prevCleanup?.()
-        container.removeEventListener("wheel", abortByUser)
-        container.removeEventListener("touchstart", abortByUser)
-        for (const id of pendingTimeouts) clearTimeout(id)
-        pendingTimeouts.clear()
-      }
-
-      const duration = calculateNavScrollDuration(Math.abs(initialTargetScrollTop - fromScrollTop))
-      if (duration <= 0) {
-        // 距离太近（小于一屏判断的最小值），直接落位后吸附真实元素。
-        container.scrollTop = initialTargetScrollTop
-        document.getElementById(targetElementId)?.scrollIntoView({ block: "start" })
-        stopNewTurnScrollAnimation()
-        return
-      }
-
-      const step = (now: number) => {
-        newTurnAnimationFrameRef.current = null
-        // 目标行一旦挂载，就用它当下的精确落点；否则每帧从虚拟器重新取
-        // 偏移（滚动途中新测的行越多，估算越接近真实），逐步收敛到位。
-        const el = document.getElementById(targetElementId)
-        const elRect = el?.getBoundingClientRect()
-        const containerRect = container.getBoundingClientRect()
-        const realTarget = el && elRect ? Math.max(0, container.scrollTop + elRect.top - containerRect.top) : null
-        const freshEstimate = virtualizer.getOffsetForIndex(targetBlockIndex, "start")?.[0]
-        const targetScrollTop = realTarget ?? freshEstimate ?? initialTargetScrollTop
-        const elapsedMs = now - startedAt
-        container.scrollTop = calculateAnimatedScrollTop({
-          fromScrollTop,
-          targetScrollTop,
-          elapsedMs,
-          durationMs: duration,
-        })
-        if (elapsedMs < duration) {
-          newTurnAnimationFrameRef.current = window.requestAnimationFrame(step)
-          return
-        }
-        settleToTarget()
-      }
-
-      // 动画落定后收敛到精确位置：对齐后校验几何，若被虚拟器重排偏移则重吸附；
-      // 目标未挂载则逐段向上爬令其挂载，直到对齐。这样即便 estimateSize 严重
-      // 低估也能落到正确轮次，而不是差一轮。
-      let settleTries = 0
-      const settleToTarget = () => {
-        settleTries += 1
-        const el = document.getElementById(targetElementId)
-        if (el) {
-          el.scrollIntoView({ block: "start" })
-          // 校验吸附是否真的对齐（虚拟器可能下一帧重排把它拉开）。
-          const elRect = el.getBoundingClientRect()
-          const containerRect = container.getBoundingClientRect()
-          if (Math.abs(elRect.top - containerRect.top) <= 2 || settleTries >= 8) {
-            stopNewTurnScrollAnimation()
-            return
-          }
-          trackTimeout(settleToTarget, 16)
-          return
-        }
-        if (settleTries >= 30) {
-          stopNewTurnScrollAnimation()
-          return
-        }
-        // 目标未挂载：向上分段爬，令虚拟器逐段挂载，直到目标出现。
-        const fresh = virtualizer.getOffsetForIndex(targetBlockIndex, "start")?.[0]
-        const aim = fresh ?? initialTargetScrollTop
-        container.scrollTop = Math.min(container.scrollTop, Math.max(0, aim - settleTries * SETTLE_CREEP_PX))
-        trackTimeout(settleToTarget, SETTLE_STEP_MS)
-      }
-
-      newTurnAnimationFrameRef.current = window.requestAnimationFrame(step)
-    },
-  )
-
   const placeLatestUserAtTop = useEffectEvent((anchorId: string) => {
     const placement = updateNewTurnSpacer(anchorId)
     if (!placement) return false
@@ -1404,60 +1363,6 @@ export function MessageList({
     virtualizer,
   ])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: animateScrollToTurn 是 Effect Event，React 要求不放进依赖数组。
-  const handleSelectTurn = useCallback((turnId: string) => {
-    const turnBlockIndex = turnIdToBlockIndex.get(turnId)
-    if (turnBlockIndex === undefined) return
-    // 导航条条目以用户发言命名，跳转也落到用户发言上；找不到对应用户
-    // 发言（开场即智能体发言等）时回退到回复块自身。
-    const turnBlock = renderBlocks[turnBlockIndex]
-    const userEntryId =
-      turnBlock?.type === "assistant_turn" ? turnBlock.userEntryId : null
-    const userBlockIndex =
-      userEntryId != null ? entryIdToBlockIndex.get(userEntryId) : undefined
-    const targetBlockIndex = userBlockIndex ?? turnBlockIndex
-    const targetElementId =
-      userBlockIndex !== undefined && userEntryId != null
-        ? `chat-entry-${userEntryId}`
-        : turnId
-
-    stopNewTurnScrollAnimation()
-    const container = scrollContainerRef.current ?? findScrollContainer(containerRef.current)
-    if (!container) return
-    // 先把高亮给到目标轮，不等滚动落定，消除延迟感。
-    setActiveTurnId(turnId)
-
-    // 目标在实时区（未进压缩前缀）内，行已挂载：直接原生平滑滚到元素上。
-    // 这也是“向下跳很丝滑”的来源，保留。
-    if (targetBlockIndex >= stablePrefixEnd) {
-      document
-        .getElementById(targetElementId)
-        ?.scrollIntoView({ behavior: "smooth", block: "start" })
-      return
-    }
-
-    // 目标在虚拟压缩前缀里，行还没挂载。不能只靠瞬时 scrollToIndex（会闪），
-    // 用估算偏移 + 自绘 rAF 平滑滚动：滚动过程中让行逐帧挂载并逐步校准落点。
-    const estimatedTarget = virtualizer.getOffsetForIndex(targetBlockIndex, "start")?.[0]
-    if (estimatedTarget === undefined) return
-    if (prefersReducedMotion()) {
-      // 用户偏好减少动画：瞬时定位，再用真实元素吸附一次误差。
-      virtualizer.scrollToIndex(targetBlockIndex, { align: "start" })
-      window.requestAnimationFrame(() => {
-        document.getElementById(targetElementId)?.scrollIntoView({ block: "start" })
-      })
-      return
-    }
-    animateScrollToTurn(container, targetBlockIndex, targetElementId, estimatedTarget)
-  }, [
-    entryIdToBlockIndex,
-    renderBlocks,
-    stablePrefixEnd,
-    stopNewTurnScrollAnimation,
-    turnIdToBlockIndex,
-    virtualizer,
-  ])
-
   return (
     <div
       ref={containerRef}
@@ -1469,8 +1374,12 @@ export function MessageList({
       {turnNavItems.length > 1 ? (
         <TurnNavRail
           items={turnNavItems}
-          activeTurnId={activeTurnId ?? lastTurnId}
-          onSelectTurn={handleSelectTurn}
+          // 视口所在的那一轮优先；没有测量结果时（还没滚动过、或正在定位）用选中/最后一条。
+          activeTurnId={activeViewportEntryId ?? activeNavEntryId ?? lastNavTurnId}
+          onSelectTurn={selectNavEntry}
+          loadingTurnId={navLoadingEntryId}
+          error={navError}
+          failedTurnId={navFailedEntryId}
         />
       ) : null}
       <StickToBottom

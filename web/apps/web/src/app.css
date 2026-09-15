@@ -1612,3 +1612,30 @@ html[data-panel-resize-active] body::before {
   font-family: "Noto Serif SC Hero", Georgia, "Times New Roman", serif;
   font-weight: 400;
 }
+
+/* ------------------------------------------------------------ 消息导航轨 */
+
+/* 定位到某条发言后的短暂高亮。类名由 agent-react 的 useTurnNavigation 加上、
+   到点摘掉；SDK 侧的同名规则在 agent-react/src/style.css，两边必须一起改：
+   内置 Web 只加载这份 app.css。 */
+.blade-turn-nav-flash {
+  animation: blade-turn-nav-flash 1.6s ease-out both;
+  border-radius: 0.5rem;
+}
+
+/* 减少动效：保留高亮但不动画，用户仍然看得见"定位到哪一条"。 */
+@media (prefers-reduced-motion: reduce) {
+  .blade-turn-nav-flash {
+    animation: none;
+    background-color: hsl(var(--accent) / 0.75);
+  }
+}
+
+@keyframes blade-turn-nav-flash {
+  from {
+    background-color: hsl(var(--accent) / 0.75);
+  }
+  to {
+    background-color: transparent;
+  }
+}

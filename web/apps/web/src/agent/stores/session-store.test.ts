@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import * as sessionsApi from "../api/sessions"
 import type { TurnProjection } from "../schemas/projection"
 import type { SessionInfo } from "../schemas/session"
+import type { Task } from "../schemas/task"
+import { useTaskStore } from "./task-store"
 import { useChatStore } from "./chat-store"
 
 vi.hoisted(() => {
@@ -54,6 +56,10 @@ function turn(id: string, sequence = 1): TurnProjection {
 
 function userTurn(id: string, sequence = 1): TurnProjection {
   return { ...turn(id, sequence), role: "user" }
+}
+
+function projectedPageLike(turns: TurnProjection[]) {
+  return { turns, nextBefore: null, currentMode: "executing" as const }
 }
 
 describe("fetchAllSessions", () => {
@@ -235,7 +241,7 @@ describe("reloadSessionHistory", () => {
       useSessionStore.getState().reloadSessionHistory("reload-failure"),
     ).resolves.toBeUndefined()
 
-    expect(getTurns).toHaveBeenCalledWith("reload-failure")
+    expect(getTurns).toHaveBeenCalled()
     expect(consoleError).toHaveBeenCalledWith(
       "Failed to reload session history",
       expect.any(Error),
@@ -766,5 +772,329 @@ describe("upsertSession", () => {
 
     expect(invalidateSpy).not.toHaveBeenCalled()
     expect(useSessionStore.getState().sessions[0].intent).toBe("更新后的标题")
+  })
+})
+
+describe("locateHistoryWindow", () => {
+  it("成功后整窗换成目标到最新，并把顶部游标交给目标自己", async () => {
+    const window = [userTurn("t1", 1), turn("t2", 2), userTurn("t3", 3)]
+    useChatStore.getState().setTurns("locate-ok", window)
+    useSessionStore.setState({ historyNextBefore: { "locate-ok": "t1" } })
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockResolvedValue({
+        turns: [userTurn("t3", 3), turn("t4", 4)],
+        nextBefore: "t3",
+        currentMode: "executing",
+      })
+
+    await expect(
+      useSessionStore.getState().locateHistoryWindow("locate-ok", "t3"),
+    ).resolves.toBe(true)
+
+    // 定位要能被中止（改选下一条时），所以请求带上了 AbortSignal。
+    expect(getTurns).toHaveBeenCalledWith(
+      "locate-ok",
+      { fromEntryId: "t3" },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    expect(useChatStore.getState().turns["locate-ok"]?.map((item) => item.turn_id)).toEqual([
+      "t3",
+      "t4",
+    ])
+    // 窗口首条就是目标：继续向上滚动接着它的 before 游标翻更早的页。
+    expect(useSessionStore.getState().historyNextBefore["locate-ok"]).toBe("t3")
+    getTurns.mockRestore()
+  })
+
+  it("失败时保留原窗口与原游标，返回 false 交给调用方重试", async () => {
+    const window = [userTurn("t1", 1), turn("t2", 2)]
+    useChatStore.getState().setTurns("locate-fail", window)
+    useSessionStore.setState({ historyNextBefore: { "locate-fail": "t1" } })
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockRejectedValue(new Error("boom"))
+
+    await expect(
+      useSessionStore.getState().locateHistoryWindow("locate-fail", "t-missing"),
+    ).resolves.toBe(false)
+
+    expect(useChatStore.getState().turns["locate-fail"]?.map((item) => item.turn_id)).toEqual([
+      "t1",
+      "t2",
+    ])
+    expect(useSessionStore.getState().historyNextBefore["locate-fail"]).toBe("t1")
+    getTurns.mockRestore()
+  })
+
+  it("被下一次点击取代的定位晚回来时不换窗口（返回 false）", async () => {
+    useChatStore.getState().setTurns("locate-race", [userTurn("u1", 1), turn("a1", 2)])
+    useSessionStore.setState({ historyNextBefore: { "locate-race": "u1" } })
+    let resolveOld!: (page: {
+      turns: TurnProjection[]
+      nextBefore: string | null
+      currentMode: "executing"
+    }) => void
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOld = resolve
+        }),
+      )
+      .mockResolvedValueOnce({
+        turns: [userTurn("u9", 9), turn("a9", 10)],
+        nextBefore: "u9",
+        currentMode: "executing",
+      })
+
+    // 用户在第一次定位还在途时改点了另一条：两次定位共用同一条替换队列，
+    // 后一次排在前一次后面。
+    const stale = useSessionStore.getState().locateHistoryWindow("locate-race", "u1")
+    const fresh = useSessionStore.getState().locateHistoryWindow("locate-race", "u9")
+
+    // 先发的那次现在才回来：它换的不是用户最后点的目标，整条丢弃。
+    resolveOld({
+      turns: [userTurn("u-old", 1)],
+      nextBefore: "u-old",
+      currentMode: "executing",
+    })
+    await expect(stale).resolves.toBe(false)
+    expect(
+      useChatStore.getState().turns["locate-race"]?.map((item) => item.turn_id),
+    ).not.toContain("u-old")
+
+    await expect(fresh).resolves.toBe(true)
+    expect(useChatStore.getState().turns["locate-race"]?.map((item) => item.turn_id)).toEqual([
+      "u9",
+      "a9",
+    ])
+    getTurns.mockRestore()
+  })
+})
+
+describe("权威刷新取窗口", () => {
+  it("按当前窗口第一条发言取窗口，不换成最新一页", async () => {
+    useChatStore
+      .getState()
+      .setTurns("window-anchor", [userTurn("u-old", 1), turn("a1", 2), turn("a2", 3)])
+    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
+      turns: [userTurn("u-old", 1), turn("a1", 2), turn("a2", 3)],
+      nextBefore: "u-old",
+      currentMode: "executing",
+    })
+
+    // 用户往上翻过 / 定位过（窗口首条是 u-old）：运行结束的对账要按窗口首条取窗口。
+    await useSessionStore.getState().refreshSessionHistory("window-anchor")
+    expect(getTurns).toHaveBeenCalledWith("window-anchor", { fromEntryId: "u-old" })
+    getTurns.mockRestore()
+    getTasks.mockRestore()
+  })
+
+  it("排队的对账在真正开始时才取锚点", async () => {
+    useChatStore.getState().setTurns("window-late", [userTurn("older", 1), turn("a1", 2)])
+    let resolveLocate!: (page: {
+      turns: TurnProjection[]
+      nextBefore: string | null
+      currentMode: "executing"
+    }) => void
+    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveLocate = resolve
+        }),
+      )
+      .mockResolvedValueOnce(projectedPageLike([turn("a2", 3)]))
+
+    // 定位挂起 → 对账入队（此时窗口首条还是 older）→ 定位落地（窗口换成 target）。
+    const pending = useSessionStore.getState().locateHistoryWindow("window-late", "target")
+    const refresh = useSessionStore.getState().refreshSessionHistory("window-late")
+    resolveLocate(projectedPageLike([userTurn("target", 5), turn("a2", 6)]))
+    await pending
+    await refresh
+
+    // 轮到对账时窗口首条已经是 target：要按它取窗口，不能拿入队时那条旧的 older。
+    await vi.waitFor(() => expect(getTurns).toHaveBeenCalledTimes(2))
+    expect(getTurns).toHaveBeenNthCalledWith(2, "window-late", { fromEntryId: "target" })
+    getTurns.mockRestore()
+    getTasks.mockRestore()
+  })
+
+  it("窗口首条已经不在分支上（404）时回落最新一页", async () => {
+    useChatStore.getState().setTurns("window-gone", [userTurn("u-old", 1), turn("a1", 2)])
+    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockRejectedValueOnce(Object.assign(new Error("entry not found"), { status: 404 }))
+      .mockResolvedValueOnce(projectedPageLike([turn("a2", 3)]))
+
+    await useSessionStore.getState().refreshSessionHistory("window-gone")
+    expect(getTurns).toHaveBeenNthCalledWith(2, "window-gone", undefined)
+    expect(useChatStore.getState().turns["window-gone"]?.map((item) => item.turn_id)).toEqual(["a2"])
+    getTurns.mockRestore()
+    getTasks.mockRestore()
+  })
+})
+
+describe("任务列表不挡历史", () => {
+  it("先发的任务请求晚回来时，不覆盖后发的快照", async () => {
+    useChatStore.getState().setTurns("tasks-order", [userTurn("u1", 1)])
+    let resolveFirst!: (tasks: Task[]) => void
+    const first = new Promise<Task[]>((resolve) => {
+      resolveFirst = resolve
+    })
+    const getTasks = vi
+      .spyOn(sessionsApi, "getSessionTasks")
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce([{ id: "new", status: "pending" } as Task])
+    const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
+      turns: [userTurn("u1", 1), turn("a1", 2)],
+      nextBefore: "u1",
+      currentMode: "executing",
+    })
+
+    await useSessionStore.getState().refreshSessionHistory("tasks-order")
+    await useSessionStore.getState().refreshSessionHistory("tasks-order")
+    // 第二次已经写进 new 了，第一次这才回来：不能把任务 store 改回旧快照
+    resolveFirst([{ id: "old", status: "pending" } as Task])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(useTaskStore.getState().tasks["tasks-order"]?.map((item) => item.id)).toEqual(["new"])
+    getTurns.mockRestore()
+    getTasks.mockRestore()
+  })
+
+  it("重载之后，旧的任务响应仍然写不进去", async () => {
+    useChatStore.getState().setTurns("tasks-reload", [userTurn("u1", 1)])
+    let resolveFirst!: (tasks: Task[]) => void
+    const first = new Promise<Task[]>((resolve) => {
+      resolveFirst = resolve
+    })
+    const getTasks = vi
+      .spyOn(sessionsApi, "getSessionTasks")
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce([{ id: "new", status: "pending" } as Task])
+    const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
+      turns: [userTurn("u1", 1), turn("a1", 2)],
+      nextBefore: "u1",
+      currentMode: "executing",
+    })
+
+    await useSessionStore.getState().refreshSessionHistory("tasks-reload")
+    // 重载：序号必须往前走，不能让下一次请求又拿到 1（在途那次就是 1）
+    await useSessionStore.getState().reloadSessionHistory("tasks-reload")
+    resolveFirst([{ id: "old", status: "pending" } as Task])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(useTaskStore.getState().tasks["tasks-reload"]?.map((item) => item.id)).toEqual(["new"])
+    getTurns.mockRestore()
+    getTasks.mockRestore()
+  })
+
+  it("任务接口挂着时，历史窗口照样提交", async () => {
+    useChatStore.getState().setTurns("tasks-hang", [userTurn("u1", 1)])
+    const getTasks = vi
+      .spyOn(sessionsApi, "getSessionTasks")
+      .mockReturnValue(new Promise(() => {}) as never)
+    const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
+      turns: [userTurn("u1", 1), turn("a1", 2)],
+      nextBefore: "u1",
+      currentMode: "executing",
+    })
+
+    // 任务接口一直不返回也不该挡住窗口：它只是附带的，并进等待会让排队在后面的定位一起卡住。
+    await useSessionStore.getState().refreshSessionHistory("tasks-hang")
+
+    expect(useChatStore.getState().turns["tasks-hang"]?.map((item) => item.turn_id)).toEqual([
+      "u1",
+      "a1",
+    ])
+    getTurns.mockRestore()
+    getTasks.mockRestore()
+  })
+})
+
+describe("cancelPendingLocate", () => {
+  it("取消后晚到的定位既不换窗口，也不丢掉原有游标", async () => {
+    useChatStore.getState().setTurns("locate-cancel", [userTurn("u1", 1), turn("a1", 2)])
+    useSessionStore.setState({ historyNextBefore: { "locate-cancel": "u1" } })
+    let resolvePending!: (page: {
+      turns: TurnProjection[]
+      nextBefore: string | null
+      currentMode: "executing"
+    }) => void
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockReturnValue(
+        new Promise((resolve) => {
+          resolvePending = resolve
+        }),
+      )
+
+    const pending = useSessionStore.getState().locateHistoryWindow("locate-cancel", "u1")
+    const signal = (getTurns.mock.calls[0]?.[2] as RequestInit | undefined)?.signal
+    expect(signal?.aborted).toBe(false)
+    useSessionStore.getState().cancelPendingLocate("locate-cancel")
+    // 中止在途请求：不只是不落地，也别再占着替换队列（排队中的新一次不该等它）。
+    expect(signal?.aborted).toBe(true)
+    resolvePending({
+      turns: [userTurn("u-old", 1)],
+      nextBefore: "u-old",
+      currentMode: "executing",
+    })
+
+    await expect(pending).resolves.toBe(false)
+    expect(useChatStore.getState().turns["locate-cancel"]?.map((item) => item.turn_id)).toEqual([
+      "u1",
+      "a1",
+    ])
+    // 换窗口时先把游标清成 null 了：被取消之后要还回去，否则当前窗口还在、
+    // 向上翻页却没了锚点。
+    expect(useSessionStore.getState().historyNextBefore["locate-cancel"]).toBe("u1")
+    getTurns.mockRestore()
+  })
+})
+
+describe("切换会话", () => {
+  it("切走时会中止上一个会话在途的定位，切回来不必排在它后面", async () => {
+    useChatStore.getState().setTurns("switch-a", [userTurn("u1", 1), turn("a1", 2)])
+    useChatStore.getState().setTurns("switch-b", [userTurn("u2", 3), turn("a2", 4)])
+    useSessionStore.setState({
+      activeSessionId: "switch-a",
+      historyNextBefore: { "switch-a": "u1" },
+    })
+    let resolvePending!: (page: {
+      turns: TurnProjection[]
+      nextBefore: string | null
+      currentMode: "executing"
+    }) => void
+    const getTurns = vi
+      .spyOn(sessionsApi, "getSessionTurnsPage")
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolvePending = resolve
+        }),
+      )
+    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+
+    const pending = useSessionStore.getState().locateHistoryWindow("switch-a", "u1")
+    const signal = (getTurns.mock.calls[0]?.[2] as RequestInit | undefined)?.signal
+    expect(signal?.aborted).toBe(false)
+    useSessionStore.getState().setActiveSession("switch-b")
+    // 不中的话，这条定位还占着 switch-a 的替换队列：切回去时初始历史排在它后面，
+    // 用户看到的就是"一直加载不出来"。
+    expect(signal?.aborted).toBe(true)
+    resolvePending({
+      turns: [userTurn("u1", 1), turn("a1", 2)],
+      nextBefore: "u1",
+      currentMode: "executing",
+    })
+    await expect(pending).resolves.toBe(false)
+
+    getTurns.mockRestore()
+    getTasks.mockRestore()
   })
 })

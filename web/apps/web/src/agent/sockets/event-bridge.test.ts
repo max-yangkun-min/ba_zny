@@ -11,6 +11,7 @@ import {
   useChatStore,
 } from "../stores/chat-store"
 import { useSessionStore } from "../stores/session-store"
+import * as sessionsApi from "../api/sessions"
 import { useUiStore } from "../stores/ui-store"
 import { registerAppMirrorPopup } from "../../components/app-mirror/popup-registry"
 import { endStream, readLiveTokensPerSecond } from "../../lib/token-speed"
@@ -961,6 +962,54 @@ describe("AgentSocket running state recovery", () => {
     expect(
       timedEmits.mock.calls.filter(([event]) => event === "chat:stop"),
     ).toHaveLength(0)
+  })
+
+  it("用户刚定位过时，运行结束的对账只发一次请求，并按那条发言取窗口", async () => {
+    const sessionId = "session-anchor-sync"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const turnsPage = vi.fn(async () => ({
+      turns: [],
+      nextBefore: null,
+      currentMode: "executing" as const,
+    }))
+    const base = fakeClient(async () => [], false, undefined, handlers)
+    const client = {
+      ...base,
+      sessions: { ...base.sessions, getSessionTurnsPage: turnsPage },
+    } as unknown as BladeClient
+    new AgentSocket(client)
+
+    // 先让用户定位一次：窗口换成「目标到最新」，首条就是那条发言。
+    const located = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
+      turns: [
+        {
+          id: "u1",
+          sequence: 1,
+          turn_id: "u1",
+          loop_id: "root",
+          role: "user",
+          status: "completed",
+          blocks: [{ type: "text", content: "问一句" }],
+          tool_calls: [],
+          model: null,
+          usage: null,
+          duration_ms: 0,
+        },
+      ],
+      nextBefore: "u1",
+      currentMode: "executing",
+    })
+    await expect(
+      useSessionStore.getState().locateHistoryWindow(sessionId, "u1"),
+    ).resolves.toBe(true)
+
+    handlers.get("chat:end")?.({ session_id: sessionId, status: "completed" })
+
+    // 对账按**当前窗口第一条发言**取窗口（这条规则同时管运行结束、重连和翻页之后），
+    // 而且只发一次：bridge 不能先按"最新一页"发一个请求、再让 store 换成带锚点的那次。
+    await vi.waitFor(() => expect(turnsPage).toHaveBeenCalledTimes(1))
+    expect(turnsPage).toHaveBeenCalledWith(sessionId, { fromEntryId: "u1" })
+    located.mockRestore()
   })
 
   it("排队 ack 的 running 不会把已经结束的运行重新置为流式中", async () => {

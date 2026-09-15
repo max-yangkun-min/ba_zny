@@ -364,6 +364,14 @@ class ProjectionBuilder:
                     if isinstance(payload.get("client_request_id"), str)
                     else None
                 ),
+                # 这条标记在消息列表里是一条用户发言：别让它比别的发言少一个时间戳，
+                # 否则同一条回答在实时渲染、历史加载、定位之后三种路径下时间时有时无。
+                # 格式与 _TurnState.snapshot 一致。
+                started_at=(
+                    event.timestamp.isoformat()
+                    if isinstance(event.timestamp, datetime)
+                    else event.timestamp
+                ),
             )
             if updates is None:
                 return marker
@@ -1139,6 +1147,7 @@ class ProjectionBuilder:
         content: Any = "",
         tool_call_id: str | None = None,
         client_request_id: str | None = None,
+        started_at: str | None = None,
     ) -> TurnProjection:
         return _history_marker_helper(
             turn_id=turn_id,
@@ -1148,6 +1157,7 @@ class ProjectionBuilder:
             content=content,
             tool_call_id=tool_call_id,
             client_request_id=client_request_id,
+            started_at=started_at,
         )
 
     @staticmethod

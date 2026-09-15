@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 341 个公开声明。
+共 354 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -100,6 +100,7 @@ toolCallId: string
 ```ts
 attach: (label: string, data: unknown) => void
 attachApp: (options: AttachAppOptions) => Promise<AppCliAttachment | null>
+cancelPendingLocate: () => void
 cancelQueuedMessage: (itemId: string, expectedVersion?: number) => Promise<QueueOperationResult>
 compact: () => Promise<Record<string, unknown>>
 countFiles: (dirPath?: string) => Promise<number>
@@ -111,8 +112,11 @@ getState: () => SessionState
 hasOlderHistory: boolean
 insertText: (text: string) => void
 isDisposed: boolean
+isStatic: boolean
 listDir: (dirPath?: string) => Promise<FileEntry[]>
 loadOlderHistory: (options?: { beforeCommit?: () => void; }) => Promise<void>
+loadTurnIndex: () => Promise<SessionTurnIndexItem[]>
+locateEntry: (entryId: string) => Promise<boolean>
 off: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => void
 on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionEvents[K]) => void) => () => void
 onCommand: (action: string, handler: CommandHandler) => () => void
@@ -1126,6 +1130,12 @@ isAppDevToolUiCard: (card: ToolUiCard, isAppDev: boolean) => boolean
 isCommandEnvelope: (value: unknown) => value is CommandEnvelope
 ```
 
+## `isEntryGoneError` (function)
+
+```ts
+isEntryGoneError: (error: unknown) => boolean
+```
+
 ## `isHiddenInternalMessage` (function)
 
 ```ts
@@ -1178,6 +1188,12 @@ isToolUiCard: (value: unknown) => value is ToolUiCard
 
 ```ts
 latestPostChatFollowup: (turns: TurnProjection[]) => PostChatFollowup | null
+```
+
+## `latestUserSpeechEntryId` (function)
+
+```ts
+latestUserSpeechEntryId: (turns: TurnProjection[]) => string | null
 ```
 
 ## `LayoutType` (enum)
@@ -2497,8 +2513,9 @@ getSessionHistory: (sessionId: string, init?: RequestInit) => Promise<SessionHis
 getSessionPluginConfig: (sessionId: string, name: string, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 getSessionTasks: (sessionId: string) => Promise<Task[]>
 getSessionTurnCommands: (sessionId: string) => Promise<HistoricalCommand[]>
+getSessionTurnIndex: (sessionId: string) => Promise<SessionTurnIndex>
 getSessionTurns: (sessionId: string) => Promise<TurnProjection[]>
-getSessionTurnsPage: (sessionId: string, options?: { limit?: number; before?: string; }) => Promise<SessionTurnsPage>
+getSessionTurnsPage: (sessionId: string, options?: SessionTurnsQuery, init?: RequestInit) => Promise<SessionTurnsPage>
 getSharedSession: (token: string) => Promise<TurnProjection[]>
 importSession: (file: File, name?: string, solutionOverride?: string | null | ImportSessionOptions) => Promise<{ session_id: string; }>
 listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<BackgroundTask[]>
@@ -2573,12 +2590,35 @@ session_id: string
 status: string
 ```
 
+## `SessionTurnIndex` (interface)
+
+```ts
+items: SessionTurnIndexItem[]
+sessionId: string
+```
+
+## `SessionTurnIndexItem` (interface)
+
+```ts
+createdAt: string | null
+entryId: string
+preview: string
+```
+
 ## `SessionTurnsPage` (interface)
 
 ```ts
 currentMode: "planning" | "executing"
 nextBefore: string | null
 turns: TurnProjection[]
+```
+
+## `SessionTurnsQuery` (interface)
+
+```ts
+before: string | undefined
+fromEntryId: string | undefined
+limit: number | undefined
 ```
 
 ## `ShareLinkResult` (interface)
@@ -2904,6 +2944,73 @@ total: number
 visible: Pick<PluginConnectorSelection, "name" | "iconSource" | "icon" | "displayName">[]
 ```
 
+## `TURN_NAV_HIGHLIGHT_CLASS` (const)
+
+```ts
+TURN_NAV_HIGHLIGHT_CLASS: "blade-turn-nav-flash"
+```
+
+## `TurnNavigationOptions` (interface)
+
+```ts
+beforeSeek: ((entryId: string) => void) | undefined
+cancelPendingLocate: (() => void) | undefined
+fallbackItems: TurnNavItem[] | undefined
+getLoadedEntryElement: (entryId: string) => HTMLElement | null
+isEntryLoaded: ((entryId: string) => boolean) | undefined
+loadTurnIndex: (() => Promise<SessionTurnIndexItem[]>) | undefined
+locateEntry: (entryId: string) => Promise<boolean>
+reloadKey: string | number | null | undefined
+revealEntry: ((entryId: string) => void) | undefined
+rewriteKey: string | number | null | undefined
+sessionId: string | null | undefined
+```
+
+## `TurnNavigationResult` (interface)
+
+```ts
+activeEntryId: string | null
+error: string | null
+failedEntryId: string | null
+items: TurnNavItem[]
+loadingEntryId: string | null
+selectEntry: (entryId: string) => void
+```
+
+## `TurnNavigationSource` (interface)
+
+```ts
+cancelPendingLocate: (() => void) | undefined
+fallbackItems: TurnNavItem[] | undefined
+loadTurnIndex: (() => Promise<SessionTurnIndexItem[]>) | undefined
+locateEntry: (entryId: string) => Promise<boolean>
+reloadKey: string | number | null | undefined
+rewriteKey: string | number | null | undefined
+```
+
+## `turnNavItemsFromMessages` (function)
+
+```ts
+turnNavItemsFromMessages: (messages: ChatMessage[]) => TurnNavItem[]
+```
+
+## `TurnNavRail` (function)
+
+```ts
+TurnNavRail: ({ items, activeTurnId, loadingTurnId, error, failedTurnId, onSelectTurn, }: TurnNavRailProps) => JSX.Element | null
+```
+
+## `TurnNavRailProps` (interface)
+
+```ts
+activeTurnId: string | null
+error: string | null | undefined
+failedTurnId: string | null | undefined
+items: TurnNavItem[]
+loadingTurnId: string | null | undefined
+onSelectTurn: (entryId: string) => void
+```
+
 ## `TurnProjection` (interface)
 
 ```ts
@@ -3105,6 +3212,12 @@ onConfigSaved: (state: SessionPluginConfigState) => void
 reload: () => void
 retry: (item: PluginConnectorItem) => void
 toggle: (item: PluginConnectorItem, next: boolean) => void
+```
+
+## `useTurnNavigation` (function)
+
+```ts
+useTurnNavigation: ({ sessionId, getLoadedEntryElement, isEntryLoaded, locateEntry, cancelPendingLocate, loadTurnIndex, fallbackItems, revealEntry, beforeSeek, reloadKey, rewriteKey, }: TurnNavigationOptions) => TurnNavigationResult
 ```
 
 ## `useTypewriterReveal` (function)

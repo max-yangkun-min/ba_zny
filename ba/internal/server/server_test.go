@@ -83,6 +83,13 @@ func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
 		{name: "session import special route", method: http.MethodGet, path: "/api/sessions/import", want: false},
 		{name: "session import preview special route", method: http.MethodGet, path: "/api/sessions/preview-import", want: false},
 		{name: "skill data special route", method: http.MethodGet, path: "/api/sessions/with-skill-data", want: false},
+		// 定位参数只有 Python 那份实现认得：Go 认领会按"没有这个参数"返回最新一页，
+		// 用户点窗口外的发言看起来毫无反应。
+		{name: "turns default page", method: http.MethodGet, path: "/api/sessions/session-1/turns?limit=2", want: true},
+		{name: "turns older page", method: http.MethodGet, path: "/api/sessions/session-1/turns?before=t2", want: true},
+		{name: "turns locate", method: http.MethodGet, path: "/api/sessions/session-1/turns?from_entry_id=t2", want: false},
+		{name: "turns locate without value", method: http.MethodGet, path: "/api/sessions/session-1/turns?from_entry_id", want: false},
+		{name: "turns locate encoded name", method: http.MethodGet, path: "/api/sessions/session-1/turns?from%5Fentry_id=t2", want: false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -91,6 +98,60 @@ func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
 				t.Fatalf("ownsRoute(%s %s)=%v want %v", test.method, test.path, got, test.want)
 			}
 		})
+	}
+}
+
+// Turn index 只有 Python 一份实现（server/.../routes/sessions.py 的
+// GET /{session_id}/turn-index）。这条路径必须整条落在 Go 拥有的路由之外，
+// 否则 nginx 会把 GET 交给 Go，而 Go 没有对应 handler，请求以 JSON 404 结束，
+// Python 那份实现根本收不到——现象只是「目录没数据」，不会报错。
+func TestRouterLeavesTurnIndexToPython(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/sessions/session-1/turn-index", nil)
+	if ownsRouteIn(routes, request) {
+		t.Fatal("turn-index must not be claimed by a Go route")
+	}
+	// 对照组：紧邻的 /turns 仍归 Go，证明上面的判定不是因为匹配整体失效。
+	if !ownsRouteIn(routes, httptest.NewRequest(http.MethodGet, "/api/sessions/session-1/turns", nil)) {
+		t.Fatal("turns route must stay Go-owned")
+	}
+	var got string
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer python.Close()
+	proxy, _, err := fallbackTarget(python.URL, "18020")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	router(proxy).ServeHTTP(rec, request)
+	if rec.Code != http.StatusTeapot || got != "/api/sessions/session-1/turn-index" {
+		t.Fatalf("status=%d path=%q body=%s", rec.Code, got, rec.Body.String())
+	}
+}
+
+// 定位请求（带 from_entry_id）必须整条送到 Python，且查询串原样保留——Python
+// handler 靠它找切片起点。开发网关（ba serve）与 nginx 生成的路由都由
+// route.pythonQueryParam 推出来，这条用例钉的是"改路由表时别把它弄丢"。
+func TestRouterForwardsTurnsLocateToPython(t *testing.T) {
+	var got string
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.RequestURI()
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer python.Close()
+	proxy, _, err := fallbackTarget(python.URL, "18020")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	router(proxy).ServeHTTP(
+		rec,
+		httptest.NewRequest(http.MethodGet, "/api/sessions/session-1/turns?from_entry_id=t2", nil),
+	)
+	if rec.Code != http.StatusTeapot || got != "/api/sessions/session-1/turns?from_entry_id=t2" {
+		t.Fatalf("status=%d uri=%q body=%s", rec.Code, got, rec.Body.String())
 	}
 }
 
@@ -172,6 +233,28 @@ func TestNginxLocationRendersSessionPatterns(t *testing.T) {
 	}
 }
 
+// 没有 Python 回落的生产入口（entrypoint 不带 --dev-fallback）也要认这条规则：
+// 带 from_entry_id 的请求既不该被 Go handler 处理（它会静默忽略参数、返回最新一页），
+// 也不该被当成别的路由。这里的期望是明确的 404，而不是一个看起来正常但内容错的窗口。
+func TestRouterWithoutFallbackRefusesLocateRequests(t *testing.T) {
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/api/sessions/session-1/turns?from_entry_id=t2",
+		nil,
+	)
+	if ownsRouteIn(routes, request) {
+		t.Fatal("a locate request must not be owned by Go")
+	}
+	if !ownsRouteIn(routes, httptest.NewRequest(http.MethodGet, "/api/sessions/session-1/turns?limit=2", nil)) {
+		t.Fatal("a plain turns request must still be owned by Go")
+	}
+	rec := httptest.NewRecorder()
+	router(nil).ServeHTTP(rec, request)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestGenerateNginxMapsUsesHttpContextAndMethodFallback(t *testing.T) {
 	output := captureStdout(t, generateNginxMaps)
 	for _, want := range []string{
@@ -187,6 +270,36 @@ func TestGenerateNginxMapsUsesHttpContextAndMethodFallback(t *testing.T) {
 	}
 	if strings.Contains(output, " if (") || strings.Contains(output, "proxy_pass http://blade_agent_go") {
 		t.Fatalf("map output contains server-context dispatch: %s", output)
+	}
+}
+
+func TestGenerateNginxRoutesLocateRequestsToPython(t *testing.T) {
+	turns := routeByName(t, "sessions_turns")
+	upstream := nginxUpstreamVariable(turns)
+	if upstream != "$ba_sessions_turns" {
+		t.Fatalf("turns upstream=%q want a dedicated query-aware variable", upstream)
+	}
+	location, err := nginxLocationForRoute(turns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locations := captureStdout(t, generateNginxLocations)
+	if !strings.Contains(locations, location+" {\n    proxy_pass $ba_sessions_turns;") {
+		t.Fatalf("turns location does not proxy through %s: %s", upstream, locations)
+	}
+	// 其余 GET 路由不该被卷进这个变量：turns 的定位是唯一按查询串分流的路径。
+	if strings.Count(locations, "proxy_pass $ba_sessions_turns;") != 1 {
+		t.Fatalf("locate variable used by more than the turns location: %s", locations)
+	}
+
+	maps := captureStdout(t, generateNginxMaps)
+	want := "map $args $ba_sessions_turns {\n" +
+		"    default http://blade_agent_uvicorn;\n" +
+		`    "" $ba_get;` + "\n" +
+		"    ~^(?!.*%)(?!.*from_entry_id).*$ $ba_get;\n" +
+		"}\n"
+	if !strings.Contains(maps, want) {
+		t.Fatalf("generated map does not route locate requests to Python:\n%s", maps)
 	}
 }
 

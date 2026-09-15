@@ -1237,6 +1237,28 @@ def test_projection_builder_from_history_reconstructs_ask_user_answer_entries() 
     assert block.content == {"tool_call_id": "tc-ask", "selections": {"0": [1]}, "custom": {"1": "其他"}}
 
 
+def test_projection_builder_from_history_keeps_answer_timestamp() -> None:
+    """回答标记也是消息列表里的一条**用户**发言，历史里记着它的时间，别在这一步丢掉。
+
+    丢了的话下游（长会话目录、时间线）只剩 null——而这条发言在界面上就是一条用户消息。
+    """
+    history = FakeHistoryStore(
+        [
+            {
+                "id": "ask1",
+                "kind": "ask_user_answer",
+                "loop_name": "root",
+                "timestamp": "2026-09-14T10:05:00Z",
+                "data": {"tool_call_id": "tc-ask", "answer": "用 B 方案"},
+            }
+        ]
+    )
+
+    turns = ProjectionBuilder().from_history(history)
+
+    assert turns[0].started_at == "2026-09-14T10:05:00Z"
+
+
 def test_projection_builder_from_history_keeps_assistant_messages_as_distinct_turns() -> None:
     history = FakeHistoryStore(
         [

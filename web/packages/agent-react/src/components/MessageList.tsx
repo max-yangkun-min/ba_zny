@@ -6,8 +6,22 @@ import type {
 } from "@blade-hq/agent-client"
 import { isHiddenInternalMessage } from "@blade-hq/agent-client"
 import { ChevronDown, Layers, Lightbulb, MessageSquare } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
+import {
+  useTurnNavigation,
+  type TurnNavItem,
+  type TurnNavigationSource,
+} from "../hooks/use-turn-navigation"
+import { TurnNavRail } from "./TurnNavRail"
 import { cn } from "../lib/utils"
 import { useMessagePin } from "../hooks/use-message-pin"
 import { useTypewriterReveal } from "../hooks/use-typewriter-reveal"
@@ -96,6 +110,11 @@ interface Props {
     loadOlder: (beforeCommit?: () => void) => Promise<boolean>
   }
   /**
+   * 消息导航的数据源（目录 + 定位）。不传就没有导航轨道，也不会请求目录——
+   * 纯 LLM 会话与自带入口的宿主都属于这种。
+   */
+  turnNavigation?: TurnNavigationSource
+  /**
    * 用户点了停止（还没等服务端确认）——打字机式显示节流要在这一刻立刻整段
    * 显示已到达内容，不能等 chat:stop 的服务端回包才响应。跟 isStreaming
    * 翻转成 false 不是一回事：那个信号来得晚，点击到服务端确认之间有一段
@@ -137,6 +156,7 @@ export function MessageList({
   resultFeedbackByEntry = new Map(),
   onResultFeedbackSaved,
   historyPaging,
+  turnNavigation,
   isStopping = false,
   onRevealingChange,
   isReplay = false,
@@ -311,9 +331,50 @@ export function MessageList({
     return blocks
   }, [revealedMessages, isStreaming, isRevealingAny])
 
+  const rootRef = useRef<HTMLDivElement>(null)
+  // 「跟随到底」与"新发言顶置"会继续写 scrollTop，把视口从目标行上拽走：
+  // 定位一开始就先让它们松手。句柄由 StickToBottom 子树里的桥接组件填进来。
+  const stopAutoScrollRef = useRef<(() => void) | null>(null)
+  const {
+    items: turnNavItems,
+    activeEntryId: activeNavTurnId,
+    loadingEntryId: navLoadingTurnId,
+    error: turnNavError,
+    failedEntryId: navFailedTurnId,
+    selectEntry,
+  } = useTurnNavigation({
+    sessionId,
+    ...turnNavigation,
+    // 没有导航数据源的宿主不会渲染轨道，也就点不到；给个不会成功的空实现，
+    // 免得任何调用路径把它当成可选。
+    locateEntry: turnNavigation?.locateEntry ?? (() => Promise.resolve(false)),
+    cancelPendingLocate: turnNavigation?.cancelPendingLocate,
+    getLoadedEntryElement: (entryId) => findEntryRow(rootRef.current, entryId),
+    // SDK 的列表不做虚拟化：行没挂出来就是消息不在窗口里。
+    isEntryLoaded: (entryId) => findEntryRow(rootRef.current, entryId) !== null,
+    beforeSeek: () => stopAutoScrollRef.current?.(),
+  })
+  // 视口所在的轮（由下面那个桥接组件按滚动位置报上来）优先——用户手动滚到别处后，刻度要跟着走，
+  // 不能一直停在刚才定位/选中的那条；测量还没出来时退回 hook 里的活动目标，最后才是最新一条发言。
+  // 内置 Web 同样以自己测出来的视口为准。
+  const [viewportNavTurnId, setViewportNavTurnId] = useState<string | null>(null)
+  const latestNavTurnId = turnNavItems.at(-1)?.id ?? null
+
   return (
-    <div className={cn("blade-chat-messages relative min-h-0 flex-1", className)}>
+    <div
+      ref={rootRef}
+      className={cn("blade-chat-messages relative min-h-0 flex-1", className)}
+    >
       {isStreaming || isRevealingAny ? <output className="sr-only">正在生成回复</output> : null}
+      {/* 刻度轨绝对定位在列表右侧，不占消息宽度；少于两条发言时它自己不渲染。 */}
+      <TurnNavRail
+        items={turnNavItems}
+        activeTurnId={viewportNavTurnId ?? activeNavTurnId ?? latestNavTurnId}
+        loadingTurnId={navLoadingTurnId}
+        error={turnNavError}
+        failedTurnId={navFailedTurnId}
+        onSelectTurn={selectEntry}
+      />
       <StickToBottom
         key={sessionId ?? "no-session"}
         className="h-full overflow-y-hidden"
@@ -442,6 +503,12 @@ export function MessageList({
           }
         />
         <ScrollToBottomButton />
+        <StopAutoScrollBridge stopRef={stopAutoScrollRef} />
+        <ViewportTurnBridge
+          rootRef={rootRef}
+          items={turnNavItems}
+          onActiveChange={setViewportNavTurnId}
+        />
       </StickToBottom>
     </div>
   )
@@ -675,4 +742,103 @@ function PlanningDivider({ kind }: { kind: "enter" | "exit" }) {
       <div className="h-px flex-1 bg-gradient-to-r from-transparent via-amber-400/40 to-transparent" />
     </div>
   )
+}
+
+/** 行上的 `data-entry-id` 是稳定 id：用户发言就是它自己的 entry_id，据此找目标行。 */
+function findEntryRow(root: HTMLElement | null, entryId: string): HTMLElement | null {
+  if (!root) return null
+  for (const row of root.querySelectorAll<HTMLElement>("[data-entry-id]")) {
+    if (row.dataset.entryId === entryId) return row
+  }
+  return null
+}
+
+/**
+ * 把 StickToBottom 的 `stopScroll` 交给列表外层：定位前要先停掉自动滚动，
+ * 否则它会在滚动过程中把视口拽回底部。只在 StickToBottom 子树里才拿得到这个句柄。
+ */
+/**
+ * 滚动时报告"视口最上面那条用户发言"，供刻度轨标记当前所在轮。
+ *
+ * 少了它，用户手动往回滚之后刻度还停在刚才定位的那条——明明已经看到别处了，轨道却指着旧位置
+ * （内置 Web 由自己的滚动测量给出同一个口径）。
+ */
+function ViewportTurnBridge({
+  rootRef,
+  items,
+  onActiveChange,
+}: {
+  rootRef: RefObject<HTMLElement | null>
+  items: TurnNavItem[]
+  onActiveChange: (entryId: string | null) => void
+}) {
+  const { scrollRef } = useStickToBottomContext()
+  const itemsRef = useRef(items)
+  const updateRef = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    itemsRef.current = items
+    // 目录是异步到的：用户可能在它到位之前就滚过了（那次测量拿的是空列表）。到位后要按
+    // 当前位置重新量一次，否则刻度会一直停在"最新一条发言"上，直到用户再滚一下。
+    updateRef.current?.()
+  }, [items])
+
+  useEffect(() => {
+    const scroller = scrollRef.current
+    const root = rootRef.current
+    if (!scroller || !root) return
+    let frame = 0
+    const update = () => {
+      frame = 0
+      const viewportTop = scroller.getBoundingClientRect().top
+      // 每次更新只扫一遍挂载中的行、按 entry id 建表：长会话里目录和消息行都可能有几千条，
+      // 逐条 querySelectorAll 会让滚动变成平方级 DOM 操作。
+      const rowsByEntry = new Map<string, HTMLElement>()
+      for (const row of root.querySelectorAll<HTMLElement>("[data-entry-id]")) {
+        const entryId = row.dataset.entryId
+        if (entryId) rowsByEntry.set(entryId, row)
+      }
+      let active: string | null = null
+      let firstVisible: string | null = null
+      for (const item of itemsRef.current) {
+        const row = rowsByEntry.get(item.id)
+        if (!row) continue
+        // 已经滚出视口上方的那一条就是"正在看的那一轮"；贴边留一点余量。
+        if (row.getBoundingClientRect().top - viewportTop <= VIEWPORT_ACTIVE_OFFSET) {
+          active = item.id
+        } else if (firstVisible === null) {
+          firstVisible = item.id
+        }
+      }
+      // 一条都没越过上沿（滚到最顶上、首行被内边距顶下去）时用第一条可见的，
+      // 否则会退回"最新一条发言"，刻度在最顶上突然跳到最后一轮。
+      onActiveChange(active ?? firstVisible)
+    }
+    const onScroll = () => {
+      if (frame) return
+      frame = requestAnimationFrame(update)
+    }
+    updateRef.current = update
+    update()
+    scroller.addEventListener("scroll", onScroll, { passive: true })
+    return () => {
+      updateRef.current = null
+      scroller.removeEventListener("scroll", onScroll)
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [scrollRef, rootRef, onActiveChange])
+  return null
+}
+
+/** 判定"这一轮已经滚过视口上沿"的余量（px）。 */
+const VIEWPORT_ACTIVE_OFFSET = 8
+
+function StopAutoScrollBridge({ stopRef }: { stopRef: RefObject<(() => void) | null> }) {
+  const { stopScroll } = useStickToBottomContext()
+  useEffect(() => {
+    stopRef.current = stopScroll
+    return () => {
+      stopRef.current = null
+    }
+  }, [stopRef, stopScroll])
+  return null
 }

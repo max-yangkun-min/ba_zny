@@ -245,6 +245,39 @@ export interface SessionTurnsPage {
   currentMode: "planning" | "executing"
 }
 
+/** `getSessionTurnsPage` 的取数参数：向后翻页（before）或从某条发言定位（fromEntryId）。 */
+export interface SessionTurnsQuery {
+  limit?: number
+  before?: string
+  /**
+   * 从这条用户发言开始、一直到最新。服务端按当前分支校验它，命中不了不会回空页
+   * （`entry_not_found` / `entry_not_in_branch`），窗口首条就是这条发言，它的
+   * `nextBefore` 可以继续当 `before` 往上翻。
+   */
+  fromEntryId?: string
+}
+
+/**
+ * 服务端明确说这条发言不在当前分支上（`entry_not_found` / `entry_not_in_branch`），
+ * 和"这次没取到"（网络 / 5xx / 鉴权）分开：前者说明这个定位目标已经没了，后者只说明这次失败。
+ */
+export function isEntryGoneError(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status
+  return status === 404 || status === 409
+}
+
+/** 侧栏「消息历史」的一条：只有 id、标题和时间，没有消息体。 */
+export interface SessionTurnIndexItem {
+  entryId: string
+  preview: string
+  createdAt: string | null
+}
+
+export interface SessionTurnIndex {
+  sessionId: string
+  items: SessionTurnIndexItem[]
+}
+
 export interface HistoricalCommand {
   deliveryId: string
   toolCallId?: string
@@ -742,21 +775,46 @@ export class SessionsResource {
 
   async getSessionTurnsPage(
     sessionId: string,
-    options: { limit?: number; before?: string } = {},
+    options: SessionTurnsQuery = {},
+    init: RequestInit = {},
   ): Promise<SessionTurnsPage> {
     const query = new URLSearchParams()
     if (options.limit !== undefined) query.set("limit", String(options.limit))
     if (options.before !== undefined) query.set("before", options.before)
+    if (options.fromEntryId !== undefined) query.set("from_entry_id", options.fromEntryId)
     const suffix = query.size ? `?${query}` : ""
-    const page = await this.client.json<{
+    // 走 jsonFromInit 而不是 json：定位要能在用户改选下一条时中止在途请求
+    // （排队中的新一次不该等着它），所以这里要把调用方的 AbortSignal 带下去。
+    const page = await this.client.jsonFromInit<{
       turns: TurnProjection[]
       next_before: string | null
       current_mode: "planning" | "executing"
-    }>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/turns${suffix}`)
+    }>(`/api/sessions/${encodeURIComponent(sessionId)}/turns${suffix}`, init)
     return {
       turns: page.turns,
       nextBefore: page.next_before,
       currentMode: page.current_mode,
+    }
+  }
+
+  /**
+   * 当前分支上可导航的用户发言目录（消息导航侧栏）。
+   *
+   * 只回 id、标题和时间：侧栏要列的是**整条会话**的发言，而窗口外的发言 id 只能
+   * 从服务端拿；消息体仍然走 `/turns`。
+   */
+  async getSessionTurnIndex(sessionId: string): Promise<SessionTurnIndex> {
+    const index = await this.client.json<{
+      session_id: string
+      items: Array<{ entry_id: string; preview: string; created_at: string | null }>
+    }>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/turn-index`)
+    return {
+      sessionId: index.session_id,
+      items: index.items.map((item) => ({
+        entryId: item.entry_id,
+        preview: item.preview,
+        createdAt: item.created_at,
+      })),
     }
   }
 

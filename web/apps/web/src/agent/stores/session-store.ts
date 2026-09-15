@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query"
-import { BladeApiError, prependOlder, replaceWindow } from "@blade-hq/agent-client"
+import { BladeApiError, isEntryGoneError, prependOlder, replaceWindow } from "@blade-hq/agent-client"
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
@@ -30,6 +30,15 @@ interface SessionState extends ClientAwareState {
   historyLoadingOlder: Record<string, boolean>
   /** Increments after an authoritative history window is committed. */
   historyWindowRevision: Record<string, number>
+  /**
+   * 外部改写 timeline 的次数（rewind / checkout / 409 修复 / 会话被清空）。
+   * 消息导航目录据此当场作废：旧条目里的 entry id 可能已经不在新的 timeline 上了。
+   * 定位自己换窗口不算——它走的是 `queueHistoryReplace`，目录仍然是刚用过的那一份。
+   *
+   * 真值存在模块级 map 里（见 `historyRewriteRevisionCounts`）：invalidate 与 set 不在
+   * 同一处，靠 set 回调读上一份会读到已经被作废的那份。这里只放当次要写进去的快照。
+   */
+  historyRewriteRevision: Record<string, number>
   /** Session IDs that were just created and haven't had their first history load yet */
   _freshSessions: Set<string>
 
@@ -47,11 +56,26 @@ interface SessionState extends ClientAwareState {
   /** 终态或重连后的权威窗口修复；与其它修复串行，后发失败不淘汰旧成功。 */
   refreshSessionHistory: (
     id: string,
-    loadPage?: () => Promise<SessionHistoryData>,
+    loadPage?: (context: HistoryLoadContext) => Promise<SessionHistoryData>,
   ) => Promise<void>
   /** 历史被 rewind / checkout 改写后重新加载：作废在途的旧结果，强制重新请求。 */
   reloadSessionHistory: (id: string) => Promise<void>
   loadOlderHistory: (id: string, options?: { beforeCommit?: () => void }) => Promise<boolean>
+  /**
+   * 定位到一条窗口外的历史发言：让服务端按 entry_id 返回"从它到最新"的窗口，
+   * 成功后整窗替换（游标换成这条发言，继续向上滚动仍走原有 before 分页）。
+   * 失败时当前窗口与游标保持原样，返回 false 由调用方提示重试。
+   */
+  locateHistoryWindow: (id: string, entryId: string) => Promise<boolean>
+  /**
+   * 取消在途定位：它换的不是用户最后选的那条发言，窗口不该再被它替换。
+   * 用户改点一条已加载的发言时也会走到这里（那次点击不发定位请求）。
+   */
+  cancelPendingLocate: (id: string) => void
+  /**
+   * 把窗口起点记成这条**已加载**的发言（不发请求）。点已加载的旧发言时用：下一次权威刷新
+   * 会按它取窗口，而不是按上一次定位的目标——后者更新的话，用户刚点开的那段会被挤出去。
+   */
   clearActiveSession: () => void
   deleteSession: (id: string, options?: { deleteWorkspace?: boolean }) => Promise<void>
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
@@ -146,6 +170,27 @@ const historyLiveRevisions = new Map<string, Map<string, number>>()
 const historyModeRevision = new Map<string, number>()
 const olderHistoryGenerations = new Map<string, number>()
 const olderHistoryRequests = new Map<string, Promise<boolean>>()
+const historyLocateTokens = new Map<string, number>()
+/**
+ * 在途定位的请求句柄。改选下一条时就地中止：被作废的那次请求既不该再换窗口，也不该继续
+ * 占着替换队列——排在它后面的最新一次不然要等它跑完（用户看到的是"点了新目标一直转圈"）。
+ */
+const historyLocateRequests = new Map<string, AbortController>()
+/** 外部改写次数的真值：`invalidateSessionHistory` 在远离 store 的地方被调用，见字段注释。 */
+const historyRewriteRevisionCounts = new Map<string, number>()
+
+/** 把"外部改写过"这件事同步进 store：计数真值在模块级 map 里，set 时取当时的值。 */
+function rewriteRevisionPatch(
+  state: SessionState,
+  sessionId: string,
+): Pick<SessionState, "historyRewriteRevision"> {
+  return {
+    historyRewriteRevision: {
+      ...state.historyRewriteRevision,
+      [sessionId]: historyRewriteRevisionCounts.get(sessionId) ?? 0,
+    },
+  }
+}
 const historyReplaceQueues = new Map<string, Promise<void>>()
 // 详情请求按「会话 + 世代」复用：同一世代里重复的 setActiveSession 不该各发一次。
 const sessionDetailInFlight = new Map<string, { generation: number; task: Promise<void> }>()
@@ -164,6 +209,17 @@ function advanceHistoryGeneration(sessionId: string): number {
   return generation
 }
 
+/**
+ * 定位请求的流水号：每次 `locateHistoryWindow` 推进一格。被作废的那次定位（用户改选
+ * 了下一条）晚回来时，提交前会发现号旧了就整条丢弃——它换的不是当前目标的窗口。
+ * 与 older 分页那条流水同构，只是用途不同。
+ */
+function advanceLocateToken(sessionId: string): number {
+  const token = (historyLocateTokens.get(sessionId) ?? 0) + 1
+  historyLocateTokens.set(sessionId, token)
+  return token
+}
+
 function invalidateOlderHistory(sessionId: string) {
   olderHistoryGenerations.set(
     sessionId,
@@ -172,14 +228,80 @@ function invalidateOlderHistory(sessionId: string) {
   olderHistoryRequests.delete(sessionId)
 }
 
+/**
+ * 作废在途的那次定位：推进流水号（晚回来的响应不再提交窗口）并中止它自己的请求。
+ *
+ * **只**碰定位自己的 controller：权威刷新（运行结束 / 重连补数 / 切换会话的加载）不共用它，
+ * 否则"运行刚结束时点一下侧栏"会把终态对账一起中止，流式与历史对不上。
+ */
+function invalidateLocate(sessionId: string) {
+  historyLocateTokens.set(sessionId, (historyLocateTokens.get(sessionId) ?? 0) + 1)
+  historyLocateRequests.get(sessionId)?.abort()
+  historyLocateRequests.delete(sessionId)
+}
+
+/**
+ * 每个会话最近一次任务请求的序号：只让最新的那次写进任务 store。
+ *
+ * 任务不在替换屏障里（它可能慢、还可能挂住），所以两次刷新可能同时在路上；不判序号的话，
+ * 先发的那次晚回来会把新的快照盖成旧的。会话被清理时**递增**这条（不是删掉）：删掉会让下一次
+ * 请求重新从 1 开始，在途的那次恰好也是 1，两道检查都过，旧快照照样写得进去。
+ */
+const taskRequestSeqs = new Map<string, number>()
+
 function invalidateSessionHistory(sessionId: string) {
+  taskRequestSeqs.set(sessionId, (taskRequestSeqs.get(sessionId) ?? 0) + 1)
   advanceHistoryGeneration(sessionId)
+  invalidateLocate(sessionId)
+  // 重写后的 timeline 上，锚点那条发言可能已经不存在了。
+  // 这一条覆盖所有"timeline 被外部改写"的入口：rewind / checkout（都走 reloadSessionHistory）、
+  // 409 游标失效后的整窗修复、会话不可读后的清理。导航目录据此当场作废——旧条目里的
+  // entry id 可能已经不在新的 timeline 上了。
+  historyRewriteRevisionCounts.set(
+    sessionId,
+    (historyRewriteRevisionCounts.get(sessionId) ?? 0) + 1,
+  )
   historyLiveRevision.delete(sessionId)
   historyLiveRevisions.delete(sessionId)
   historyModeRevision.delete(sessionId)
   invalidateOlderHistory(sessionId)
   // 新身份/新 timeline 不能排在旧身份尚未结束的网络请求后面。
   historyReplaceQueues.delete(sessionId)
+}
+
+/**
+ * 这次取数要哪种窗口：`fromEntryId` 是窗口起点（不传就是最新一页）。权威刷新按当前窗口第一条
+ * 发言取它，定位则按用户点的那条。
+ */
+interface HistoryLoadContext {
+  fromEntryId?: string
+}
+
+/**
+ * 默认取数：一次历史窗口。
+ *
+ * 任务列表**不在**这次替换的等待里：它可能慢、还可能一直挂住（没有取消），并进 `Promise.all` 会让
+ * 排队在后面的定位跟着卡住——用户点了没反应。它单独拉、拿到就写进任务 store；失败不影响消息展示。
+ */
+function defaultHistoryLoader(
+  sessionId: string,
+  context: HistoryLoadContext = {},
+): Promise<SessionHistoryData> {
+  const seq = (taskRequestSeqs.get(sessionId) ?? 0) + 1
+  taskRequestSeqs.set(sessionId, seq)
+  void sessionsApi
+    .getSessionTasks(sessionId)
+    .then((tasks) => {
+      if (taskRequestSeqs.get(sessionId) !== seq) return
+      useTaskStore.getState().setTasks(sessionId, tasks)
+    })
+    .catch(() => undefined)
+  return sessionsApi
+    .getSessionTurnsPage(
+      sessionId,
+      context.fromEntryId ? { fromEntryId: context.fromEntryId } : undefined,
+    )
+    .then((page) => ({ page, tasks: null }))
 }
 
 interface SessionHistoryData {
@@ -207,14 +329,9 @@ async function loadSessionHistory(
   loadPage?: () => Promise<SessionHistoryData>,
   liveRevisionAtStart = historyLiveRevision.get(sessionId) ?? 0,
   modeRevisionAtStart = historyModeRevision.get(sessionId) ?? 0,
-): Promise<void> {
-  const load = loadPage ?? (async (): Promise<SessionHistoryData> => {
-    const [page, tasks] = await Promise.all([
-      sessionsApi.getSessionTurnsPage(sessionId),
-      sessionsApi.getSessionTasks(sessionId).catch(() => null),
-    ])
-    return { page, tasks }
-  })
+  isStale?: () => boolean,
+): Promise<"committed" | "discarded" | "abandoned"> {
+  const load = loadPage ?? (() => defaultHistoryLoader(sessionId))
   const queryClient = getQueryClient()
   const history = queryClient
     ? await queryClient.fetchQuery({
@@ -223,8 +340,11 @@ async function loadSessionHistory(
         gcTime: 0,
       })
     : await load()
-  // 历史在加载期间被改写（rewind / checkout），这份结果已经过期
-  if (currentHistoryGeneration(sessionId) !== generation) return
+  // 历史在加载期间被改写（rewind / checkout）：什么都没提交，交给改写那条路径收尾。
+  if (currentHistoryGeneration(sessionId) !== generation) return "abandoned"
+  // 这次定位已被更新的点击取代：整条丢弃，当前窗口保持原样。调用方要把这次替换开始时
+  // 清掉的顶部游标还回去——窗口还在，游标不能丢。
+  if (isStale?.()) return "discarded"
   applySessionHistory(
     set,
     get,
@@ -233,6 +353,7 @@ async function loadSessionHistory(
     liveRevisionAtStart,
     modeRevisionAtStart,
   )
+  return "committed"
 }
 
 export function recordLiveTurnRevision(sessionId: string, turnId: string) {
@@ -252,6 +373,7 @@ function queueHistoryReplace(
   sessionId: string,
   generation: number,
   loadPage?: () => Promise<SessionHistoryData>,
+  isStale?: () => boolean,
 ): Promise<void> {
   // 请求在队列外即可启动；freshness 边界也必须在此同步采样，不能等前序
   // replace 结束后才采样，否则排队期间的 live update 会被旧 snapshot 覆盖。
@@ -259,6 +381,7 @@ function queueHistoryReplace(
   const modeRevisionAtStart = historyModeRevision.get(sessionId) ?? 0
   const operation = async () => {
     if (currentHistoryGeneration(sessionId) !== generation) return
+    if (isStale?.()) return
     // The cursor belongs to the currently visible authoritative window.
     // Release any older-page ownership when this replacement actually starts,
     // then restore that window's cursor if the replacement fails. Sampling at
@@ -271,7 +394,7 @@ function queueHistoryReplace(
       historyLoadingOlder: { ...state.historyLoadingOlder, [sessionId]: false },
     }))
     try {
-      await loadSessionHistory(
+      const outcome = await loadSessionHistory(
         set,
         get,
         sessionId,
@@ -279,7 +402,19 @@ function queueHistoryReplace(
         loadPage,
         liveRevisionAtStart,
         modeRevisionAtStart,
+        isStale,
       )
+      // 被更新的定位取代时窗口没换，但游标在本次替换开始时已经被清成 null：
+      // 还回去，否则当前窗口还在、向上翻页却没了锚点。
+      if (outcome === "discarded" && currentHistoryGeneration(sessionId) === generation) {
+        set((state) => ({
+          historyNextBefore: {
+            ...state.historyNextBefore,
+            [sessionId]: previousNextBefore,
+          },
+          historyLoadingOlder: { ...state.historyLoadingOlder, [sessionId]: false },
+        }))
+      }
     } catch (error) {
       if (currentHistoryGeneration(sessionId) === generation) {
         set((state) => ({
@@ -305,19 +440,17 @@ function queueHistoryReplace(
   return tracked
 }
 
-function startHistoryLoad(
-  set: SessionSet,
-  get: () => SessionState,
-  sessionId: string,
-  generation: number,
-): void {
-  void queueHistoryReplace(set, get, sessionId, generation).catch((error) => {
-    if (isSessionAccessRevoked(error)) {
-      handleUnreadableSession(set, get, sessionId)
-      return
-    }
-    console.error("Failed to load session data", error)
-  })
+/** 权威历史刷新（切换会话 / 重新激活）：与运行结束、重连补数同一条锚点路径，错误处理和初始加载一致。 */
+function startHistoryRefresh(set: SessionSet, get: () => SessionState, sessionId: string): void {
+  void get()
+    .refreshSessionHistory(sessionId)
+    .catch((error) => {
+      if (isSessionAccessRevoked(error)) {
+        handleUnreadableSession(set, get, sessionId)
+        return
+      }
+      console.error("Failed to refresh session data", error)
+    })
 }
 
 /**
@@ -397,6 +530,9 @@ function pruneSessionState(state: SessionState, sessionId: string) {
   const { [sessionId]: _loadingOlder, ...historyLoadingOlder } = state.historyLoadingOlder
   const { [sessionId]: _windowRevision, ...historyWindowRevision } =
     state.historyWindowRevision
+  const { [sessionId]: _rewriteRevision, ...historyRewriteRevision } =
+    state.historyRewriteRevision
+  historyRewriteRevisionCounts.delete(sessionId)
 
   return {
     sessions: state.sessions.filter((session) => session.id !== sessionId),
@@ -406,6 +542,7 @@ function pruneSessionState(state: SessionState, sessionId: string) {
     historyNextBefore,
     historyLoadingOlder,
     historyWindowRevision,
+    historyRewriteRevision,
     _freshSessions: nextFresh,
   }
 }
@@ -619,6 +756,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   historyNextBefore: {},
   historyLoadingOlder: {},
   historyWindowRevision: {},
+  historyRewriteRevision: {},
   _freshSessions: new Set(),
 
   fetchAllSessions: async () => {
@@ -765,6 +903,14 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   setActiveSession: (id) => {
     const switching = get().activeSessionId !== id
+    if (switching) {
+      // 上一个会话的在途定位要当场中止：它的请求还占着那个会话的替换队列，
+      // 切回去时初始历史加载会排在它后面，看起来就是"一直加载不出来"。
+      const previous = get().activeSessionId
+      if (previous) {
+        invalidateLocate(previous)
+      }
+    }
     const generation = currentHistoryGeneration(id)
     set((state) => ({
       activeSessionId: id,
@@ -777,21 +923,43 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     }))
     onSessionChange?.(id)
     refreshSessionDetail(set, id, generation)
-    startHistoryLoad(set, get, id, generation)
+    // 两种都是**权威刷新**，都按用户的窗口意图取窗口、都挂在导航那条可中止的路径上：
+    // 切回一个有缓存的旧会话时，目录可能先到位、用户先点了一条还在缓存里的发言，
+    // 而这次加载还在路上——裸的"最新一页"载入晚回来就会把用户刚选中的那条挤出去
+    // （重连等同一个会话重新激活同理，见 startAnchoredHistoryRefresh）。
+    startHistoryRefresh(set, get, id)
   },
 
   refreshSessionHistory: (id, loadPage) => {
     const generation = currentHistoryGeneration(id)
+    const load = loadPage ?? ((context: HistoryLoadContext) => defaultHistoryLoader(id, context))
+    // **按当前窗口第一条发言取窗口**，不另记"用户想看哪段"：窗口本身就是它（首屏是最新一页，
+    // 向上翻页 / 定位之后首条就是用户滚到的位置）。运行结束、重连补数、切换会话的加载、翻页
+    // 之后的对账都是同一条规则。窗口首条已经不在分支上（404 / 409）时回落到最新一页——
+    // 否则每次对账都会撞同一堵墙，旧分支的窗口也一直留在屏幕上。
+    //
+    // 采样放在 loader 里（这次替换真正开始时）：排队期间用户可能刚定位过，那时的窗口首条才是
+    // 他要的位置；提前采样会把刚定位到的窗口换成旧的。
+    const loader = () => {
+      const anchor = useChatStore.getState().turns[id]?.[0]?.turn_id
+      if (!anchor) return load({})
+      return load({ fromEntryId: anchor }).catch((error) => {
+        if (!isEntryGoneError(error)) throw error
+        return load({})
+      })
+    }
     refreshSessionDetail(set, id, generation)
-    return queueHistoryReplace(set, get, id, generation, loadPage)
+    return queueHistoryReplace(set, get, id, generation, loader)
   },
 
   reloadSessionHistory: (id) => {
+    // invalidateSessionHistory 顺手推进了 rewrite 计数（导航目录据此作废）。
     invalidateSessionHistory(id)
     const generation = currentHistoryGeneration(id)
     set((state) => ({
       historyNextBefore: { ...state.historyNextBefore, [id]: null },
       historyLoadingOlder: { ...state.historyLoadingOlder, [id]: false },
+      ...rewriteRevisionPatch(state, id),
     }))
     refreshSessionDetail(set, id, generation)
     return queueHistoryReplace(set, get, id, generation).catch((error) => {
@@ -801,6 +969,50 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       }
       console.error("Failed to reload session history", error)
     })
+  },
+
+  locateHistoryWindow: (id, entryId) => {
+    const generation = currentHistoryGeneration(id)
+    // 每次定位领一个号：用户改选下一条时，先前那次晚回来的响应不再换窗口
+    // （验收要求「点了另一条发言 → 在途结果不得覆盖当前窗口」）。
+    const token = advanceLocateToken(id)
+    const isStale = () => (historyLocateTokens.get(id) ?? 0) !== token
+    historyLocateRequests.get(id)?.abort()
+    const controller = new AbortController()
+    historyLocateRequests.set(id, controller)
+    // 起手就记成锚点：运行结束的对账可能在这条定位**还在途**时入队，等提交后再记就晚了。
+    // 记的是"这次定位"的产物（token 归属），不是这个字符串。
+    // 不复用初始加载那套 403/404 处理：定位的 404 是"这条发言找不到"
+    // （entry_not_found），不是会话不可读，按那套处理会把用户踢出正常会话。
+    return queueHistoryReplace(
+      set,
+      get,
+      id,
+      generation,
+      async () => ({
+        page: await sessionsApi.getSessionTurnsPage(id, { fromEntryId: entryId }, {
+          signal: controller.signal,
+        }),
+        tasks: null,
+      }),
+      isStale,
+    )
+      .then(() => {
+        // 这次定位真的落地了吗：世代被推进、或已经被更新的点击取代时，窗口并没有换。
+        // 报 true 会让 hook 白白等 20 帧再给一句"没定位到"。
+        return currentHistoryGeneration(id) === generation && !isStale()
+      })
+      .catch(() => false)
+      .finally(() => {
+        if (historyLocateRequests.get(id) === controller) {
+          historyLocateRequests.delete(id)
+        }
+      })
+  },
+
+  /** 取消在途定位：推进流水号并中止它自己的请求。权威刷新不共用这个 controller。 */
+  cancelPendingLocate: (id) => {
+    invalidateLocate(id)
   },
 
   loadOlderHistory: (id, options = {}) => {
@@ -843,6 +1055,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         set((state) => ({
           historyNextBefore: { ...state.historyNextBefore, [id]: null },
           historyLoadingOlder: { ...state.historyLoadingOlder, [id]: false },
+          ...rewriteRevisionPatch(state, id),
         }))
         void queueHistoryReplace(set, get, id, currentHistoryGeneration(id)).catch(() => {})
         return false

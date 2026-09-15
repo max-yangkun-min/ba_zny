@@ -195,8 +195,9 @@ export class SessionHub {
             })
         }),
       ensureConnected: () => this.ensureConnected(),
-      fetchTurnsPage: (sessionId, before) =>
-        this.client.sessions.getSessionTurnsPage(sessionId, { before }),
+      fetchTurnsPage: (sessionId, query, init) =>
+        this.client.sessions.getSessionTurnsPage(sessionId, query, init),
+      fetchTurnIndex: (sessionId) => this.client.sessions.getSessionTurnIndex(sessionId),
       fetchCommands: (sessionId) => this.client.sessions.getSessionTurnCommands(sessionId),
       fetchSessionInfo: (sessionId) => this.client.sessions.getSession(sessionId),
       updateReplay: (sessionId, payload) =>

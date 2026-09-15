@@ -106,6 +106,7 @@ function makeClient(socket: QueueSocket, turns: TurnProjection[] = []): BladeCli
   return {
     socket: () => socket,
     sessions: {
+      getSessionTurnIndex: vi.fn(async () => ({ sessionId: "s1", items: [] })),
       getSessionTurnsPage: vi.fn(async () => ({
         turns,
         nextBefore: null,
@@ -123,6 +124,7 @@ function makeRuntime(overrides: Partial<SessionRuntime> = {}): SessionRuntime {
     emitEvent: vi.fn(),
     emitWithAck: vi.fn(async () => ({})),
     ensureConnected: vi.fn(),
+    fetchTurnIndex: vi.fn(async (sessionId: string) => ({ sessionId, items: [] })),
     fetchTurnsPage: vi.fn(async () => ({
       turns: [],
       nextBefore: null,

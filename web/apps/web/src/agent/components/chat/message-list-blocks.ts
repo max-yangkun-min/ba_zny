@@ -316,6 +316,27 @@ export function findStablePrefixEnd(
   return recentStart
 }
 
+/**
+ * 目录刷新信号：窗口里**最后一条**用户发言的稳定 entry id。
+ *
+ * 与 SDK 的 `latestUserSpeechEntryId`（agent-react 的 use-turn-navigation.ts）同一
+ * 判据、同一名称，输入不同：那边拿投影轮，这边拿渲染好的消息。两边都只认"最新
+ * 一条"，因为往前翻页补进的更早发言不改变目录的结尾，用"窗口里全部发言"当信号
+ * 会把正在进行的定位判成过期。
+ *
+ * AskUserQuestion 的回答在列表里也渲染成用户发言（entry id 就是它自己），所以算一条。
+ */
+export function latestUserSpeechEntryId(messages: ChatMessage[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if ((message.loop_name ?? "root") !== "root") continue
+    // AskUserQuestion 的回答在这里就是一条 role=user 的消息（entry id 是那一轮的
+    // turn_id），不用另判块类型。
+    if (message.role === "user") return message.entry_id ?? null
+  }
+  return null
+}
+
 export function buildMessageListBlockIndexes(blocks: RenderBlock[]) {
   const entryIdToBlockIndex = new Map<string, number>()
   const turnIdToBlockIndex = new Map<string, number>()

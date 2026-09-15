@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shutil
 import urllib.request
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from blade_agent.host.agent_board import (
 from blade_agent.host._engine_helpers import short_session_id
 from blade_agent.host.sessions import SessionStatus, TemplateId, is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
+from blade_agent.host.sessions.history import FILE_REF_PREFIX
 from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
@@ -125,6 +127,25 @@ log = logging.getLogger(__name__)
 _DEFAULT_TURN_PAGE_SIZE = 40
 _MAX_TURN_PAGE_SIZE = 100
 
+# 消息导航目录要跳过内部提示。这套判据与 agent-client `schemas/message-utils.ts` 的
+# `isHiddenInternalMessage` 同名同语义，两边必须一起改：客户端决定「这条渲染不渲染」，
+# 服务端决定「这条进不进目录」，只改一边就会出现点了没有对应行的死条目，或者把内部
+# 提示原文当标题露给用户。
+_SYSTEM_REMINDER_RE = re.compile(
+    r"^<system-reminder>\s*[\s\S]*?\s*</system-reminder>$", re.I
+)
+_SYSTEM_NOTIFICATION_RE = re.compile(
+    r"^<system-notification>\s*[\s\S]*?\s*</system-notification>$", re.I
+)
+_LEGACY_FORK_CONTEXT_MARKERS = (
+    "父智能体在派生你之前已经完成了一些操作。",
+    "可通过 `read_file` 读取。",
+    "# 你的任务",
+)
+
+#: 目录条目的标题长度上限，与前端 `contentPreview` 的口径保持一致。
+_TURN_PREVIEW_MAX_LEN = 80
+
 _resolve_import_target = _session_import_target
 
 
@@ -132,6 +153,23 @@ class SessionTurnsPage(BaseModel):
     turns: list[dict[str, Any]]
     next_before: str | None
     current_mode: Literal["planning", "executing"]
+
+
+class SessionTurnIndexItem(BaseModel):
+    """侧栏「消息历史」的一条：只够画目录和定位，不带消息体。"""
+
+    #: 用户发言的 entry id，与 `/turns` 的 turn_id 同源，可直接当 before 锚点。
+    entry_id: str
+    preview: str
+    #: 用户发言的墙钟起点；旧会话没有就留空，不拿落盘时刻冒充。
+    created_at: str | None = None
+
+
+class SessionTurnIndex(BaseModel):
+    """当前分支上可导航的用户发言目录。"""
+
+    session_id: str
+    items: list[SessionTurnIndexItem]
 
 
 class HistoricalCommand(BaseModel):
@@ -144,9 +182,18 @@ class HistoricalCommand(BaseModel):
 class _ReadableHistoryView:
     """Projection-only view that removes private context before materialization."""
 
-    def __init__(self, store: Any, *, include_context_content: bool) -> None:
+    def __init__(
+        self,
+        store: Any,
+        *,
+        include_context_content: bool,
+        materialize_external: bool = True,
+    ) -> None:
         self._store = store
         self._include_context_content = include_context_content
+        #: False 时只回 `__FILE__:` 引用，不读工具结果文件。只看元数据的调用方
+        #: （消息导航目录）不该为整份历史的工具结果付 IO。
+        self._materialize_external = materialize_external
 
     def _safe(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
@@ -171,12 +218,15 @@ class _ReadableHistoryView:
         return self._safe(
             self._store.entries(
                 branch_tip=branch_tip,
-                materialize_external=materialize_external,
+                materialize_external=materialize_external
+                and self._materialize_external,
             )
         )
 
     def all_entries(self) -> list[dict[str, Any]]:
-        return self._safe(self._store.all_entries())
+        if self._materialize_external:
+            return self._safe(self._store.all_entries())
+        return self._safe(self._store.all_entries(materialize_external=False))
 
     def annotations(self) -> list[dict[str, Any]]:
         return self._store.annotations()
@@ -2163,8 +2213,19 @@ def get_session_turns_page(
     session_id: str,
     limit: int = Query(_DEFAULT_TURN_PAGE_SIZE, ge=1, le=_MAX_TURN_PAGE_SIZE),
     before: str | None = Query(None),
+    from_entry_id: str | None = Query(None),
     user_id: str = Depends(get_current_user_id),
 ) -> SessionTurnsPage:
+    """历史窗口。``before`` 向后翻页，``from_entry_id`` 从某条发言定位到最新。
+
+    定位只改变切片起点，复用同一份分支投影和响应类型：``from_entry_id`` 命中的
+    turn_id 就是目录里那条发言的 entry_id，窗口从它往后取。`next_before` 仍然是目标本身，
+    所以接下来往上翻页和普通窗口一样。
+
+    窗口必须**包含目标及其后的最新消息**（验收要求）：定位后无需再点一次就能滚到目标，列表
+    也不会在目标之后留一段取不到的空白。`limit` 不参与定位窗口；一次定位的响应因此可能比一页大，
+    这是这条接口的既定取舍。
+    """
     engine = get_engine()
     session = _get_readable_session(engine, session_id, user_id)
     store = engine.session_manager.history_store(session_id)
@@ -2180,21 +2241,38 @@ def get_session_turns_page(
         branch_tip=branch_tip,
     )
     end = len(turns)
-    if before is not None:
+    if from_entry_id is not None:
+        if before is not None:
+            raise HTTPException(
+                400,
+                detail={
+                    "code": "invalid_history_query",
+                    "message": "before and from_entry_id cannot be combined",
+                },
+            )
         anchor = next(
-            (index for index, turn in enumerate(turns) if turn.turn_id == before),
+            (index for index, turn in enumerate(turns) if turn.turn_id == from_entry_id),
             None,
         )
         if anchor is None:
-            raise HTTPException(
-                409,
-                detail={
-                    "code": "cursor_invalid",
-                    "message": "History cursor is no longer valid",
-                },
+            raise _unlocatable_entry_error(store, from_entry_id)
+        start = anchor
+    else:
+        if before is not None:
+            anchor = next(
+                (index for index, turn in enumerate(turns) if turn.turn_id == before),
+                None,
             )
-        end = anchor
-    start = max(0, end - limit)
+            if anchor is None:
+                raise HTTPException(
+                    409,
+                    detail={
+                        "code": "cursor_invalid",
+                        "message": "History cursor is no longer valid",
+                    },
+                )
+            end = anchor
+        start = max(0, end - limit)
     page = turns[start:end]
     return SessionTurnsPage(
         turns=[turn.model_dump(mode="json") for turn in page],
@@ -2203,6 +2281,343 @@ def get_session_turns_page(
             Literal["planning", "executing"],
             str(engine.get_mode(session_id, branch_tip=branch_tip)),
         ),
+    )
+
+
+def _unlocatable_entry_error(store: Any, entry_id: str) -> HTTPException:
+    """定位目标不在当前分支时，区分「历史里根本没有」和「属于被丢弃的分支」。
+
+    两者对客户端是两件事：后者说明目录已经过期（rewind / checkout 换了分支），
+    客户端该重新拉目录再让用户点；前者说明这个 id 本身不存在。都不回空窗口——
+    空窗口会被前端当成"这段历史就是空的"。
+    """
+    exists = getattr(store, "entry_exists", None)
+    if callable(exists) and exists(entry_id):
+        return HTTPException(
+            409,
+            detail={
+                "code": "entry_not_in_branch",
+                "message": "Entry is not on the current branch",
+            },
+        )
+    return HTTPException(
+        404,
+        detail={
+            "code": "entry_not_found",
+            "message": "Entry not found in this session",
+        },
+    )
+
+
+def _text_from_content(content: Any) -> str:
+    """把一条发言的 content 压成纯文本，口径对齐前端 ``getTextContent``。
+
+    带上下文卡片 / 附件发出的消息，content 存的是 ``MessageContentPart[]``
+    （``[{"type": "text", "text": ...}, {"type": "image_url", ...}]``），不是字符串。
+    前端只取 ``type == "text"`` 的 part 拼接，所以这类发言在时间线里渲染得出来，
+    这里若只认 str，目录就会凭空少一条、用户点不回去。
+    """
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    texts: list[str] = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "text":
+            continue
+        text = part.get("text")
+        if isinstance(text, str):
+            texts.append(text)
+    return "".join(texts)
+
+
+def _turn_plain_text(turn: Any, store: Any, *, materialize: bool = True) -> str:
+    """这条发言投影成消息时的正文原文（**不**折叠空白），口径对齐前端 ``getTextContent``。
+
+    内部提示判据与它在客户端是同一个函数（`isHiddenInternalMessage`）：客户端只做
+    ``trim()`` + ``includes()``，中间的空白是判据的一部分。这里若先折叠空白再判，
+    会把客户端照旧渲染的发言从目录里抹掉（例如旧版 fork 上下文标记中间多一个空格）。
+    引用（``__FILE__:``）读回原文：客户端拿到的是 ``/turns`` 物化后的正文。只有可能进目录、
+    或者要拿来做相邻比较的轮才需要物化（``materialize=False`` 直接返回引用本身）——助手轮的
+    长回答也会被外部化，但它们永远进不了目录，为它们读盘会把这条"轻量"接口拖重。
+    """
+    text = "".join(
+        _text_from_content(getattr(block, "content", None))
+        for block in turn.blocks or []
+        if getattr(block, "type", None) == "text"
+    )
+    return _materialized_text(store, text) if materialize else text
+
+
+def _turn_text(turn: Any) -> str:
+    """整条发言的正文（未截断、空白已折叠）。
+
+    拼接**全部**文本块而不是只取第一块：内部提示判据要按整条发言匹配（正则带
+    ``^...$``），只取首块会漏判被拆成多块的那种。
+    """
+    parts: list[str] = []
+    for block in turn.blocks or []:
+        text = _text_from_content(getattr(block, "content", None))
+        if text.strip():
+            parts.append(text.strip())
+    return " ".join(" ".join(parts).split())
+
+
+def _materialized_text(store: Any, text: str) -> str:
+    """外部化的正文读回原文；读不回来（文件不在）就当没有正文。不是引用就原样返回。"""
+    if not text.startswith(FILE_REF_PREFIX):
+        return text
+    return store.read_externalized(text) or ""
+
+
+def _turn_preview(text: str, max_len: int = _TURN_PREVIEW_MAX_LEN) -> str:
+    """把正文变成目录标题（标题是单行展示，空白折叠掉）。
+
+    正文在 :func:`_projected_message` 那一步已经物化过（引用读回原文、读不回来就是空串），
+    所以这里不再需要挡 ``__FILE__:``：真正的引用到不了这里，而**字面量**以它开头的回答
+    是用户自己写的正文，得照常当标题显示。
+    """
+    if not text:
+        return ""
+    normalized = " ".join(text.split())
+    if len(normalized) <= max_len:
+        return normalized
+    return f"{normalized[:max_len]}…"
+
+
+def _ask_user_answer_text(turn: Any) -> str:
+    """助手轮里的"用户回答"（AskUserQuestion 的回答）正文，逐字返回不裁剪。
+
+    这类回答在消息列表里渲染成一条**用户**消息（agent-client ``projectionToMessage``
+    就是这么映射的），entry id 用的是这一轮的 turn_id——目录要按用户发言一样列，
+    否则用户点不回去自己答过的那一问。
+    """
+    for block in turn.blocks or []:
+        if getattr(block, "type", None) != "ask_user_answer":
+            continue
+        content = getattr(block, "content", None)
+        if not isinstance(content, dict):
+            continue
+        answer = content.get("answer")
+        if isinstance(answer, str) and answer.strip():
+            return answer
+    return ""
+
+
+def _is_hidden_internal_message(text: str) -> bool:
+    """这条用户发言是不是不该露出来的内部提示。
+
+    与前端 ``isHiddenInternalMessage`` 同一判据：平台自己往里写的
+    ``<system-reminder>`` / ``<system-notification>``，以及旧版 fork 上下文模板。
+    它们在消息列表里都被过滤掉，目录也不该列——列进去就是点了没反应的死条目，
+    还会把内部提示原文当标题暴露给用户。
+    """
+    normalized = text.strip()
+    if _SYSTEM_REMINDER_RE.match(normalized) or _SYSTEM_NOTIFICATION_RE.match(
+        normalized
+    ):
+        return True
+    # 旧版 fork 上下文：三个标记同时出现才算。
+    return all(marker in normalized for marker in _LEGACY_FORK_CONTEXT_MARKERS)
+
+
+@dataclass(frozen=True)
+class _ProjectedTurn:
+    """一条轮投影成消息后的样子（见 :func:`_projected_message`）。"""
+
+    role: str
+    content: str | None
+    text: str
+
+
+def _projected_message(turn: Any, store: Any) -> _ProjectedTurn | None:
+    """这条轮投影成消息后的样子，逐字对齐 agent-client 的 ``projectionToMessage``。
+
+    返回 ``None`` 表示它根本不进消息序列（没有正文、也没有工具调用的 ``system`` 轮，例如
+    ``bg:started`` 这类系统通知）。
+
+    分支顺序也照抄那支函数：context / compaction / mode_change|plan_status / ask_user_answer
+    都**先于**角色判断被投影出来（服务端这边它们可能是 ``role == "system"``）。目录的相邻去重
+    和条目筛选都按这个口径走——客户端先投影成消息、再做相邻去重、最后才在 UI 里过滤子循环，
+    服务端必须同序同判据，否则会把客户端明明去重掉的那条标记留在目录里（点过去只有
+    "没能滚动到它"），或者反过来把还画着的那行从目录里抹掉。
+
+    ``content`` 是客户端拿来比较的那个值（``None`` 表示结构化 content，按引用比较永不等于
+    字符串）；``text`` 是 ``getTextContent`` 口径的原文，可见性判据与预览用它。引用
+    （``__FILE__:``）只在这里读回一次，三处共用——目录每次刷新都会扫完整段历史，同一条
+    发言不该读两遍盘。
+    """
+    kind = getattr(turn, "kind", None)
+    if kind == "context":
+        # 客户端给 context 投影出的正文是空串，永远不等于一条回答。
+        return _ProjectedTurn(role="assistant", content="", text="")
+    if kind == "compaction" and getattr(turn, "compaction_id", None):
+        preview = getattr(turn, "summary_preview", None)
+        text = preview if isinstance(preview, str) else ""
+        return _ProjectedTurn(role="assistant", content=text, text=text)
+    blocks = list(turn.blocks or [])
+    planning = next(
+        (
+            block
+            for block in blocks
+            if getattr(block, "type", None) in ("mode_change", "plan_status")
+        ),
+        None,
+    )
+    if planning is not None:
+        content = getattr(planning, "content", None)
+        role = "tool" if getattr(planning, "type", None) == "plan_status" else "assistant"
+        # 结构化内容不模拟 JS 的 JSON.stringify 格式（那是客户端才有的细节）：它不是字符串，
+        # 也就永远不等于一条回答正文，对去重来说"按不等处理"就够了。这一轮也不会进目录
+        # （目录只收渲染成用户发言的根循环轮）。
+        return _ProjectedTurn(
+            role=role,
+            content=content if isinstance(content, str) else None,
+            text=content if isinstance(content, str) else "",
+        )
+    answer = _ask_user_answer_text(turn)
+    if answer:
+        # 回答标记在消息列表里是一条**用户**消息，内容就是回答正文本身。
+        # 回答正文**不会**被外部化（JsonlHistoryStore 只外部化消息正文）：不能因为它的字面量
+        # 恰好以 `__FILE__:` 开头就当引用去读文件——读不到会把可见的回答变成空标题，读到同名的
+        # 别的文件更糟（拿无关内容去比、把客户端还画着的标记去重掉）。
+        return _ProjectedTurn(role="user", content=answer, text=answer)
+    # 只有会渲染成**用户**消息的轮才需要正文：它们可能是目录条目，也是相邻去重要比较的那一侧。
+    # 助手轮的正文（可能被外部化成引用）永远进不了目录，读回它只是白付 IO。
+    materialize = turn.role == "user"
+    text = _turn_plain_text(turn, store, materialize=materialize)
+    if turn.role == "system" and not turn.tool_calls and not text:
+        # workspace_change 通知是唯一会被渲染成正文的 system 通知。
+        for block in blocks:
+            if getattr(block, "type", None) != "system_notification":
+                continue
+            content = getattr(block, "content", None)
+            if (
+                isinstance(content, dict)
+                and content.get("notification_type") == "workspace_change"
+            ):
+                break
+        else:
+            return None
+    return _ProjectedTurn(
+        role="assistant" if turn.role == "system" else str(turn.role),
+        # 非用户轮的 content 只可能被"相邻去重"拿去比较，而那一侧要求 role == "user"：
+        # 这里给它一个不参与比较的值就够（未物化的引用也不会被当成回答正文）。
+        content=None if _has_structured_text(blocks) else text,
+        text=text,
+    )
+
+
+def _has_structured_text(blocks: list[Any]) -> bool:
+    """文本块里有没有 ``MessageContentPart[]`` 这类结构化 content。
+
+    客户端那边数组按引用比较、永不等于字符串；多块时它把非字符串块 JSON.stringify 后拼接，
+    拼出来的串也不可能等于一条回答正文——两种情况都按"不等于"处理。
+    """
+    texts = [block for block in blocks if getattr(block, "type", None) == "text"]
+    if len(texts) > 1:
+        return any(not isinstance(getattr(block, "content", None), str) for block in texts)
+    return bool(texts) and not isinstance(getattr(texts[0], "content", None), str)
+
+
+def _navigable_turn_items(
+    turns: list[Any],
+    store: Any,
+) -> list[SessionTurnIndexItem]:
+    """把投影出的当前分支历史压成"能画出来、且能定位"的用户发言目录。
+
+    覆盖两种在消息列表里渲染成用户发言的轮：根循环的 ``role == "user"`` 轮，以及
+    AskUserQuestion 的回答标记轮。子循环的发言不在根时间线上，不进目录。
+    """
+    # 第一趟按渲染顺序把"消息轮"排出来：用户发言、用户回答，以及位于两者之间的其它轮
+    # （它们本身不进目录，但会打断"相邻"这个判据）。**不**在这一趟里筛子循环：客户端的
+    # 相邻去重跑在 UI 过滤子循环之前，夹在中间的子循环消息在那边就是会打断相邻，这里也得一样，
+    # 否则会把客户端留着的那一行从目录里抹掉。根循环的筛选放到生成条目那一趟。
+    rendered: list[tuple[Any, _ProjectedTurn, bool]] = []
+    for turn in turns:
+        projected = _projected_message(turn, store)
+        if projected is None:
+            continue
+        # 判据必须跑在**未截断、也未折叠空白**的原文上：两个正则都带 ^...$，先截成 80 字会让
+        # 长一点的内部提示匹配不上（后台任务完成提醒就有 130+ 字）；折叠空白会让"标记中间
+        # 多一些空白"那种发言被判成内部提示，而客户端照旧渲染它——目录少一条、点不到。
+        is_answer = turn.role != "user"
+        rendered.append((turn, projected, is_answer))
+
+    items: list[SessionTurnIndexItem] = []
+    for index, (turn, projected, is_answer) in enumerate(rendered):
+        if turn.loop_id != "root":
+            # 子循环的发言不在根时间线上，不进目录；但它在上面那一趟里参与过相邻判定。
+            continue
+        if projected.role != "user":
+            # 渲染得出来但不是用户发言（普通助手轮）：不进目录，只打断相邻关系。
+            continue
+        text = projected.text
+        if is_answer:
+            following = rendered[index + 1] if index + 1 < len(rendered) else None
+            # 非原生恢复路径会把同一个回答同时写成 ask_user_answer 标记和紧随其后的
+            # 一条用户消息；消息列表只留后者（agent-client / chat-store 的 materialize()
+            # 相邻去重），目录也不能两条都列——标记那条没有对应的行，点了只会报加载失败。
+            # 判据必须**逐字**对齐客户端：只差空白时客户端两行都渲染，这里也得两条都列。
+            # 客户端的相邻去重查的是"下一条**投影出来的消息**是不是 user 角色"：
+            # 这里同样只看紧随那条是不是用户发言。拿"不是回答标记"当用户角色的替身会漏掉
+            # 紧随其后的助手消息——客户端留着那一行，目录里却没有它，点了只会报加载失败。
+            following_message = following[1] if following is not None else None
+            if (
+                following_message is not None
+                and following_message.role == "user"
+                and following_message.content is not None
+                and following_message.content == text
+            ):
+                continue
+        # 只排除内部提示，**不**排除"没有文字"的发言：只发一张图的发言在时间线里
+        # 渲染得出来，丢掉的话导航会凭空少一条、用户点不回去。
+        if text and _is_hidden_internal_message(text):
+            continue
+        items.append(
+            SessionTurnIndexItem(
+                entry_id=turn.turn_id,
+                preview=_turn_preview(text),
+                created_at=turn.started_at,
+            )
+        )
+    return items
+
+
+@router.get("/{session_id}/turn-index", response_model=SessionTurnIndex)
+def get_session_turn_index(
+    session_id: str,
+    user_id: str = Depends(get_current_user_id),
+) -> SessionTurnIndex:
+    """只列用户发言的轻量目录，供消息导航一次拿全。
+
+    导航侧栏原先是从前端已加载窗口里推出来的，看不到还没翻页加载的旧发言；真要看
+    全只能一页页把消息体拉回来，长会话代价很大。"有哪些用户发言"是纯元数据问题，
+    单独给一条只回 entry id + 摘要的接口，客户端就能一次把目录画全，点哪条再用
+    ``/turns?from_entry_id=`` 定位到哪条。
+
+    与 ``/turns`` 共用同一份分支投影，两者的 turn_id 因此一致——这里的 entry_id
+    可以原样当 ``before`` 游标用。
+    """
+    engine = get_engine()
+    session = _get_readable_session(engine, session_id, user_id)
+    store = engine.session_manager.history_store(session_id)
+    # 投影与分支必须看同一条 timeline：构造期间发生 rewind 时也不能串。
+    branch_tip = store.active_branch
+    readable_store = _ReadableHistoryView(
+        store,
+        include_context_content=session.user_id == user_id,
+        # 目录只要发言的标题和 id：不要把每条外部化的工具结果都读进内存，
+        # 长会话里那是整份历史的 IO，跟"轻量索引"正好相反。
+        materialize_external=False,
+    )
+    turns = ProjectionBuilder(engine.display_name_for_tool).from_history(
+        readable_store,
+        branch_tip=branch_tip,
+    )
+    return SessionTurnIndex(
+        session_id=session_id,
+        items=_navigable_turn_items(turns, store),
     )
 
 

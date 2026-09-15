@@ -20,6 +20,8 @@ APP_LOCALHOST_NGINX_CONFIG = (
     REPO_ROOT / "docker" / "nginx" / "app-localhost.conf.example"
 )
 RUNTIME_NGINX_TEMPLATE = REPO_ROOT / "docker" / "runtime" / "nginx.conf.template"
+RUNTIME_GO_ROUTES = REPO_ROOT / "docker" / "runtime" / "blade-agent-go-routes.conf"
+RUNTIME_GO_ROUTE_MAPS = REPO_ROOT / "docker" / "runtime" / "blade-agent-go-route-maps.conf"
 RUNTIME_PROXY_CONFIG = REPO_ROOT / "docker" / "runtime" / "blade-agent-proxy.conf"
 RUNTIME_ENTRYPOINT = REPO_ROOT / "docker" / "runtime" / "entrypoint.sh"
 RUNTIME_HEALTHCHECK = REPO_ROOT / "docker" / "runtime" / "healthcheck.sh"
@@ -301,8 +303,42 @@ def test_direct_python_workers_keep_history_and_extra_info_fallback() -> None:
         "/{session_id}/messages",
         "/{session_id}/turns",
         "/{session_id}/history",
+        # 消息导航目录只有 Python 一份实现（Go 侧没有对应 handler），直连 uvicorn 的
+        # 部署必须自己注册它。
+        "/{session_id}/turn-index",
     ):
         assert f'@router.get("{path}"' in sessions_source
+
+
+def test_runtime_gateway_sends_history_locate_requests_to_python() -> None:
+    """带 from_entry_id 的定位请求必须整条落到 Python。
+
+    nginx 的 location 只按路径匹配：/turns 归 Go，而"从某条发言定位到最新"的切片
+    只有 Python 那份实现。生成的路由若把它交给 Go，Go 会按"没有这个参数"返回最新
+    一页——用户点了窗口外的发言看起来毫无反应，也不会报错。
+    """
+    locations = RUNTIME_GO_ROUTES.read_text(encoding="utf-8")
+    maps = RUNTIME_GO_ROUTE_MAPS.read_text(encoding="utf-8")
+
+    turns_location = re.search(
+        r"location ~ \^/api/sessions/\[\^/\]\+/turns/\?\$ \{(.*?)\n\}",
+        locations,
+        re.S,
+    )
+    assert turns_location is not None, "turns 的 location 不在 Go 路由表里"
+    assert "proxy_pass $ba_sessions_turns;" in turns_location.group(1)
+
+    assert "map $args $ba_sessions_turns {" in maps
+    turns_map = re.search(r"map \$args \$ba_sessions_turns \{(.*?)\n\}", maps, re.S)
+    assert turns_map is not None
+    assert "default http://blade_agent_uvicorn;" in turns_map.group(1)
+    # 只有"没有百分号编码、也没有 from_entry_id"的参数才回 Go；其余（含任意编码
+    # 写法）留在 Python——nginx 解析不了查询串，猜错就等于把定位请求交回 Go。
+    assert "~^(?!.*%)(?!.*from_entry_id).*$ $ba_get;" in turns_map.group(1)
+
+    # 目录接口没有 Go 实现，整条走 nginx 的 /api/ 前缀；一旦被 Go 路由表认领，请求
+    # 会以 Go 自己的 JSON 404 结束，Python 那份实现收不到。
+    assert "/turn-index" not in locations
 
 
 def _write_executable(path: Path, content: str) -> None:

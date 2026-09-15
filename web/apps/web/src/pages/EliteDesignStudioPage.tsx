@@ -171,7 +171,7 @@ export default function EliteDesignStudioPage() {
 
   // 让这个会话在本 app 实例里“活起来”：注册进会话列表 + 设为活动会话。
   // setActiveSession 会触发三件事——onSessionChange 让 socket 订阅该会话（流式生效）、
-  // refreshSessionDetail 拉会话详情、startHistoryLoad 灌历史，与主聊天页完全一致。
+  // refreshSessionDetail 拉会话详情、setActiveSession 灌历史，与主聊天页完全一致。
   // 直接打开的既有会话先 registerCreatedSession({ fresh: false }) 补进 sessions 列表，
   // 否则 ChatView 内部 sessions.find 会短暂落空。本页是独立 app 实例（iframe 内），
   // 设活动会话不会影响父/主会话。

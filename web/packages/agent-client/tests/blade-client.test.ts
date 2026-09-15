@@ -104,3 +104,38 @@ describe("BladeClient 鉴权通道", () => {
     )
   })
 })
+
+describe("会话历史定位接口", () => {
+  it("fromEntryId 走 from_entry_id，目录回驼峰字段", async () => {
+    const urls: string[] = []
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      urls.push(url)
+      if (url.includes("/turn-index")) {
+        return Response.json({
+          session_id: "s1",
+          items: [
+            { entry_id: "e1", preview: "第一问", created_at: "2026-09-14T10:00:00Z" },
+            { entry_id: "e2", preview: "", created_at: null },
+          ],
+        })
+      }
+      return Response.json({ turns: [], next_before: "e2", current_mode: "planning" })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+
+    await expect(
+      client.sessions.getSessionTurnsPage("s1", { fromEntryId: "e2" }),
+    ).resolves.toEqual({ turns: [], nextBefore: "e2", currentMode: "planning" })
+    await expect(client.sessions.getSessionTurnIndex("s1")).resolves.toEqual({
+      sessionId: "s1",
+      items: [
+        { entryId: "e1", preview: "第一问", createdAt: "2026-09-14T10:00:00Z" },
+        { entryId: "e2", preview: "", createdAt: null },
+      ],
+    })
+
+    expect(urls[0]).toBe("https://blade.example.com/api/sessions/s1/turns?from_entry_id=e2")
+    expect(urls[1]).toBe("https://blade.example.com/api/sessions/s1/turn-index")
+  })
+})

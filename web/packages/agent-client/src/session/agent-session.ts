@@ -14,7 +14,10 @@ import type {
   AppCliDefinition,
   FileEntry,
   HistoricalCommand,
+  SessionTurnIndex,
+  SessionTurnIndexItem,
   SessionTurnsPage,
+  SessionTurnsQuery,
 } from "../resources/sessions"
 import { prependOlder, replaceWindow } from "./history-page"
 import {
@@ -23,6 +26,7 @@ import {
   parseQueueAck,
   type QueueOperationResult,
 } from "./queue"
+import { isEntryGoneError } from "../resources/sessions"
 import { isRecord } from "../shared/type-guards"
 import {
   buildToolUiCardKey,
@@ -55,7 +59,12 @@ export interface SessionRuntime {
     timeoutMs: number,
   ): Promise<Record<string, unknown> | undefined>
   ensureConnected(): void
-  fetchTurnsPage(sessionId: string, before?: string): Promise<SessionTurnsPage>
+  fetchTurnsPage(
+    sessionId: string,
+    query?: SessionTurnsQuery,
+    init?: RequestInit,
+  ): Promise<SessionTurnsPage>
+  fetchTurnIndex(sessionId: string): Promise<SessionTurnIndex>
   fetchCommands(sessionId: string): Promise<HistoricalCommand[]>
   /** 会话详情，目前只用来取回放状态。 */
   fetchSessionInfo(
@@ -245,6 +254,10 @@ export class AgentSession {
   private subscriptionQueue: Promise<unknown> = Promise.resolve()
   private replaceQueue: Promise<unknown> = Promise.resolve()
   private timelineEpoch = 0
+  /** 定位请求的流水号：被后一次选择取代的那次定位不再提交窗口（见 locateEntry）。 */
+  private locateToken = 0
+  /** 在途那次定位的请求句柄。**只**服务定位：权威刷新不共用它（见 cancelPendingLocate）。 */
+  private locateAbort: AbortController | null = null
   private pagingGeneration = 0
   private liveRevision = 0
   private modeRevision = 0
@@ -282,11 +295,25 @@ export class AgentSession {
   private readonly finishedToolCallIds = new Set<string>()
   private readonly emittedMessageTurnIds = new Set<string>()
 
-  constructor(sessionId: string, runtime: SessionRuntime, connection: ConnectionStatus) {
+  constructor(
+    sessionId: string,
+    runtime: SessionRuntime,
+    connection: ConnectionStatus,
+    options: { staticHistory?: boolean } = {},
+  ) {
     this.sessionId = sessionId
     this.runtime = runtime
     this.state = { ...createInitialSessionState(sessionId), connection }
+    this.isStatic = options.staticHistory === true
   }
+
+  /**
+   * 静态历史（分享页 / `fromTurns`）：没有目录接口，也**没有**"目录还没到位"这个中间态。
+   *
+   * 宿主据此决定要不要拿已加载窗口当兜底条目——真实会话在 timeline 被重写后，窗口里还是
+   * 旧分支的发言，拿它兜底会把已经失效的 entry id 重新摆到轨道上，点了必然找不到。
+   */
+  readonly isStatic: boolean
 
   /** 从一份静态 turn 快照构造只展示历史的会话（例如公开分享页）。 */
   static fromTurns(sessionId: string, turns: TurnProjection[]): AgentSession {
@@ -300,6 +327,8 @@ export class AgentSession {
         emitWithAck: async () => readonlyError(),
         ensureConnected: readonlyError,
         fetchTurnsPage: async () => ({ turns, nextBefore: null, currentMode: "executing" }),
+        // 静态会话（分享页）没有会话目录接口，宿主用已加载的历史兜底条目。
+        fetchTurnIndex: async () => ({ sessionId, items: [] }),
         fetchCommands: async () => [],
         // 静态历史没有回放身份可言，给个空详情即可，不要抛错——_bootstrap
         // 不会跑到这里，但保持只读语义一致。
@@ -312,6 +341,7 @@ export class AgentSession {
         onDispose: () => true,
       },
       "connected",
+      { staticHistory: true },
     )
     session.state = {
       ...withTurns(session.state, turns),
@@ -348,7 +378,7 @@ export class AgentSession {
     const generation = this.pagingGeneration
     this.update((state) => ({ ...state, loadingOlder: true }))
     const request = this.runtime
-      .fetchTurnsPage(this.sessionId, before)
+      .fetchTurnsPage(this.sessionId, { before })
       .then((page) => {
         if (
           epoch !== this.timelineEpoch ||
@@ -362,15 +392,16 @@ export class AgentSession {
           loadingOlder: false,
         }))
       })
-      .catch((error) => {
+      .catch(async (error) => {
         if (
           isCursorInvalidError(error) &&
           epoch === this.timelineEpoch &&
           generation === this.pagingGeneration &&
           this.state.nextBefore === before
         ) {
-          this.timelineEpoch += 1
-          return this.replaceFromHistory()
+          this.invalidateTimeline()
+          await this.replaceFromHistory()
+          return
         }
         // Keep the current window and cursor. A later sentinel entry or an
         // explicit caller retry can safely try the same stable anchor again.
@@ -382,6 +413,68 @@ export class AgentSession {
       })
     this.olderPending = request
     return request
+  }
+
+  /**
+   * 定位到一条窗口外的历史发言：请服务端返回"从这条发言到最新"的窗口并整窗替换。
+   *
+   * 返回 false 表示这次定位没有落地（请求失败，或期间 timeline 被重写、会话已释放），
+   * 当前窗口保持不变，调用方可以原样重试。已加载的发言不要走这里——宿主直接滚动，
+   * 一次网络请求都不该发。
+   */
+  async locateEntry(entryId: string): Promise<boolean> {
+    const token = ++this.locateToken
+    const controller = new AbortController()
+    this.locateAbort?.abort()
+    this.locateAbort = controller
+    try {
+      return await this.replaceFromHistory({
+        suppressErrors: false,
+        fromEntryId: entryId,
+        signal: controller.signal,
+        isStale: () => this.locateToken !== token,
+      })
+    } catch {
+      return false
+    } finally {
+      if (this.locateAbort === controller) this.locateAbort = null
+    }
+  }
+
+  /**
+   * 取消在途定位：用户改选了另一条发言（哪怕那条已经加载、不需要请求），
+   * 先前那次定位既不该再落地，也不该继续占着替换队列——排队中的下一次定位
+   * 不然要等它跑完（用户看到的是"点了新目标一直转圈"）。
+   *
+   * **只**中止定位自己的请求：权威刷新（运行结束 / 重连补数）不共用这个 controller，
+   * 否则"运行刚结束时点一下侧栏"就会把终态对账一起中止，流式与历史对不上。
+   */
+  cancelPendingLocate(): void {
+    this.locateToken += 1
+    this.locateAbort?.abort()
+    this.locateAbort = null
+  }
+
+  /**
+   * timeline 被整体改写（rewind / checkout / 释放）：推进纪元，并把在途定位请求一并中止
+   * ——它已经属于旧 timeline，却还占着替换队列，会让改写后的权威窗口排在后面等它跑完。
+   * 作废号仍然保留：中止只是让它更早结束。
+   */
+  private invalidateTimeline(): void {
+    this.timelineEpoch += 1
+    this.locateAbort?.abort()
+    this.locateAbort = null
+  }
+
+  /**
+   * 拉取当前分支的用户发言目录（消息导航侧栏用）。
+   *
+   * 不在这里缓存：什么时候该刷新只有调用方知道（会话切换、历史被替换、新发言），
+   * 缓存只会让旧条目在 rewind 之后继续可点。
+   */
+  async loadTurnIndex(): Promise<SessionTurnIndexItem[]> {
+    const index = await this.runtime.fetchTurnIndex(this.sessionId)
+    return index.items
   }
 
   /** 订阅状态变化。返回取消订阅函数。 */
@@ -887,7 +980,7 @@ export class AgentSession {
     if (this.disposed) return
     if (!this.runtime.onDispose(this)) return
     this.disposed = true
-    this.timelineEpoch += 1
+    this.invalidateTimeline()
     this.invalidateOlderPaging()
     this.state = { ...this.state, nextBefore: null, loadingOlder: false }
     this.cancelPatchFlush()
@@ -929,7 +1022,9 @@ export class AgentSession {
   _rejoinAfterReconnect(): Promise<void> {
     // 边界快照必须在收到 connect 时同步取得。队列实际开始前到达的 live turn
     // 也属于本次重连后的新变化，历史补数不能把它清掉。
-    this.timelineEpoch += 1
+    //
+    // **不推进 timeline 纪元**：重连不是 timeline 被改写（分支没变，只是补一次数），推进了
+    // 在途定位的结果就会被丢掉——用户点了没反应。补数本来就按它落地后的窗口取窗口。
     this.invalidateOlderPaging()
     this.update((state) => ({ ...state, nextBefore: null, loadingOlder: false }))
     const reconnectLiveRevision = this.liveRevision
@@ -949,7 +1044,7 @@ export class AgentSession {
         // 回放状态和历史一起补：断线期间错过的 session:updated（别处退出了回放、
         // 改了倍速）不补的话，快照会一直停在旧值。
         await Promise.all([
-          this.replaceFromHistory({
+          this.refreshAuthoritativeHistory({
             liveRevisionAtStart: reconnectLiveRevision,
             modeRevisionAtStart: reconnectModeRevision,
           }),
@@ -1156,7 +1251,7 @@ export class AgentSession {
 
   /** @internal */
   _handleRewind(checkpointId: string): void {
-    this.timelineEpoch += 1
+    this.invalidateTimeline()
     this.invalidateOlderPaging()
     this.update((s) => ({
       ...s,
@@ -1280,7 +1375,9 @@ export class AgentSession {
       this.update((s) => ({ ...s, status: "running", isStreaming: true }))
     } else if (this.state.isStreaming) {
       this.update((s) => ({ ...s, isStreaming: false }))
-      void this.replaceFromHistory({ liveRevisionAtStart: liveRevisionAtJoin })
+      // 这也是一次权威刷新（"我看它还在跑，其实已经结束了"）：同样要按用户的窗口意图取窗口，
+      // 否则它排在重连补数前面先把窗口换成最新一页，把用户正在看的那段挤出去。
+      void this.refreshAuthoritativeHistory({ liveRevisionAtStart: liveRevisionAtJoin })
     }
   }
 
@@ -1305,7 +1402,8 @@ export class AgentSession {
   private completeChat(status: string): void {
     this.finishStreaming(status)
     this.recentChatEndAt = Date.now()
-    void this.replaceFromHistory()
+    // 运行结束的对账不能把用户刚定位到的那段历史挤出去（见 refreshAuthoritativeHistory）。
+    void this.refreshAuthoritativeHistory()
     this.emitter.emit("chatEnd", { status })
   }
 
@@ -1533,12 +1631,51 @@ export class AgentSession {
     this.emitter.emit("sandboxOom", { toolCallId: key })
   }
 
+  /**
+   * 权威刷新（运行结束 / 重连补数）：**按当前窗口第一条发言取窗口**，不再另记"用户想看哪段"。
+   *
+   * 窗口本身就是"用户在看哪段"：首屏就是最新一页，向上翻页 / 定位之后首条就是用户滚到的位置。
+   * 直接拿 `from_entry_id = 当前窗口第一条 turn_id` 去取，运行结束、重连补数、翻页之后的对账
+   * 是同一条规则，不需要意图、锚点、已落地锚点这些状态；窗口首条已经不在分支上（404 / 409）时
+   * 回落到最新一页。
+   */
+  private refreshAuthoritativeHistory(options: {
+    liveRevisionAtStart?: number
+    modeRevisionAtStart?: number
+  } = {}): Promise<boolean> {
+    let entryGone = false
+    const locateTokenAtStart = this.locateToken
+    return this.replaceFromHistory({
+      ...options,
+      // 锚点在**这次操作真正开始**时采样：排队期间用户可能刚定位过，那时窗口首条才是他要的。
+      fromEntryId: () => this.state.turns[0]?.turn_id,
+      onError: (error) => {
+        entryGone = isEntryGoneError(error)
+      },
+    }).then((located) => {
+      if (located || !entryGone) return located
+      // 期间用户又点了别的（流水号变了）：这次回落不再插队——队列里已经有新的定位，
+      // 它提交之后我再拿最新一页盖上去，用户那次点击就白点了。
+      if (this.locateToken !== locateTokenAtStart) return false
+      // 窗口首条已经不在当前分支上了（rewind / checkout 换了分支）：回落到最新一页。
+      return this.replaceFromHistory(options)
+    })
+  }
+
   private replaceFromHistory(options: {
     suppressErrors?: boolean
     liveRevisionAtStart?: number
     modeRevisionAtStart?: number
-  } = {}): Promise<void> {
-    if (this.disposed) return Promise.resolve()
+    /** 按这条发言定位：服务端返回"从它到最新"的窗口，而不是最新一页。传函数则在实际取数时求值。 */
+    fromEntryId?: string | (() => string | undefined)
+    /** 这次替换是否已被取代（用户改选了别的发言）；返回 true 时整条丢弃。 */
+    isStale?: () => boolean
+    /** 中止在途请求（用户改选下一条时用）；中止后同样整条丢弃。 */
+    signal?: AbortSignal
+    /** 取数失败时上报原始错误（调用方要区分"目标没了"和"这次没取到"）。 */
+    onError?: (error: unknown) => void
+  } = {}): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false)
     const operationEpoch = this.timelineEpoch
     const liveRevisionAtStart = options.liveRevisionAtStart ?? this.liveRevision
     const modeRevisionAtStart = options.modeRevisionAtStart ?? this.modeRevision
@@ -1547,18 +1684,45 @@ export class AgentSession {
     // dedupe ownership before a repaired cursor can become visible.
     this.invalidateOlderPaging()
     this.replaceInFlight += 1
-    const operation = async () => {
+    const operation = async (): Promise<boolean> => {
       let previousNextBefore: string | null = null
+      // 这次替换被作废（会话已释放 / timeline 被重写 / 被更新的定位取代）时，游标在下面
+      // 已经被清成 null：还回去，否则窗口还在、向上翻页却没了锚点。
+      const restoreCursor = () => {
+        if (this.disposed || previousNextBefore === null) return
+        this.update((state) => ({
+          ...state,
+          nextBefore: previousNextBefore,
+          loadingOlder: false,
+        }))
+      }
       try {
-        if (this.disposed || operationEpoch !== this.timelineEpoch) return
+        if (this.disposed || operationEpoch !== this.timelineEpoch) return false
+        if (options.isStale?.()) return false
         // A previous queued replace may have committed after this replace was
         // requested. Re-establish the boundary when this operation actually
         // starts so its window cannot leak an older request into this one.
         this.invalidateOlderPaging()
         previousNextBefore = this.state.nextBefore
         this.update((state) => ({ ...state, nextBefore: null, loadingOlder: false }))
-        const page = await this.runtime.fetchTurnsPage(this.sessionId)
-        if (this.disposed || operationEpoch !== this.timelineEpoch) return
+        const signal = options.signal
+        const fromEntryId =
+          typeof options.fromEntryId === "function" ? options.fromEntryId() : options.fromEntryId
+        const page = await this.runtime.fetchTurnsPage(
+          this.sessionId,
+          fromEntryId ? { fromEntryId } : undefined,
+          signal ? { signal } : undefined,
+        )
+        // 定位期间 timeline 被重写（rewind / checkout）时这份窗口已经属于旧分支：
+        // 丢掉它，当前列表保持原样。用户在途中改选了别的发言同理。
+        if (this.disposed || operationEpoch !== this.timelineEpoch) {
+          restoreCursor()
+          return false
+        }
+        if (options.isStale?.()) {
+          restoreCursor()
+          return false
+        }
         if (!this.joined) this.seedToolCallDeliveryBaseline(page.turns)
         this.update((state) => {
           const next = withTurns(
@@ -1580,7 +1744,9 @@ export class AgentSession {
         })
         this.pruneOptimisticLiveRevisions()
         this.projectionBuilder._seedTurns(this.state.turns)
+        return true
       } catch (error) {
+        options.onError?.(error)
         if (!this.disposed && operationEpoch === this.timelineEpoch) {
           this.update((state) => ({
             ...state,
@@ -1591,6 +1757,7 @@ export class AgentSession {
         if (options.suppressErrors === false) throw error
         // Keep the visible snapshot. Reconnect, terminal repair, or explicit
         // reload will enqueue another authoritative replace.
+        return false
       } finally {
         this.replaceInFlight -= 1
       }

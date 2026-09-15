@@ -1859,11 +1859,14 @@ export class AgentSocket {
 
   private async _syncSessionTurnsFromHistory(sessionId: string) {
     try {
-      // 先从本 AgentSocket 持有的 client 启动请求，再交给 store 串行提交；
-      // 这样不依赖全局 bootstrap client，也不会让队列调度延迟网络窗口。
-      const pageRequest = this.client.sessions.getSessionTurnsPage(sessionId)
-      await useSessionStore.getState().refreshSessionHistory(sessionId, async () => ({
-        page: await pageRequest,
+      // 用本 AgentSocket 持有的 client（不依赖全局 bootstrap client）。请求在 store 真的取数时
+      // 才发：取哪种窗口由 store 决定（权威刷新按当前窗口首条），提前发就白发了——而且没人
+      // await，失败还会变成 unhandled rejection。
+      await useSessionStore.getState().refreshSessionHistory(sessionId, async ({ fromEntryId }) => ({
+        page: await this.client.sessions.getSessionTurnsPage(
+          sessionId,
+          fromEntryId ? { fromEntryId } : undefined,
+        ),
         tasks: null,
       }))
     } catch {

@@ -18,6 +18,7 @@ from blade_agent.host.solutions import (
     SolutionSourceFilter,
 )
 from blade_agent.host.sandbox.listener_probe import PortListener
+from blade_agent.host.projections.types import ContentBlock, TurnProjection
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.routes import sessions as sessions_routes
 from blade_agent.server.routes import solution_name as solution_name_routes
@@ -28,6 +29,8 @@ from blade_agent.server.routes.sessions import (
     _resolve_import_target,
     _session_host_port_map,
     _session_to_dict,
+    _turn_preview,
+    _turn_text,
 )
 
 
@@ -1402,3 +1405,703 @@ def test_replay_preview_rejects_unsupported_source(monkeypatch) -> None:
 
     assert result["supported"] is False
     assert "并行" in result["reason"]
+
+
+# ---------------------------------------------------------------------------
+# 消息导航：GET /api/sessions/{id}/turn-index 与 /turns?from_entry_id=
+# ---------------------------------------------------------------------------
+
+
+def _patch_session_history(
+    monkeypatch: pytest.MonkeyPatch,
+    projected: list[SimpleNamespace],
+    store: object | None = None,
+) -> None:
+    """把 turns / turn-index 两个 handler 依赖的引擎与会话读取换成桩。"""
+    history_store = store if store is not None else SimpleNamespace(active_branch="main")
+    engine = SimpleNamespace(
+        display_name_for_tool=lambda name: name,
+        session_manager=SimpleNamespace(history_store=lambda _sid: history_store),
+        get_mode=lambda *_args, **_kwargs: "executing",
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        sessions_routes,
+        "_get_readable_session",
+        lambda *_args, **_kwargs: SimpleNamespace(user_id="u1"),
+    )
+    monkeypatch.setattr(
+        sessions_routes.ProjectionBuilder,
+        "from_history",
+        lambda self, *_args, **_kwargs: projected,
+    )
+
+
+def _projected_turn(
+    turn_id: str,
+    role: str,
+    loop_id: str,
+    content: str,
+    started_at: str | None = None,
+) -> TurnProjection:
+    return TurnProjection(
+        id=turn_id,
+        sequence=0,
+        turn_id=turn_id,
+        loop_id=loop_id,
+        role=role,
+        status="completed",
+        blocks=[ContentBlock(type="text", content=content)],
+        started_at=started_at,
+    )
+
+
+def test_turn_index_preview_collapses_whitespace_and_truncates() -> None:
+    """导航标题的取文本口径：折叠空白、截 80 字，与前端 contentPreview 一致。"""
+    wrapped = SimpleNamespace(
+        blocks=[SimpleNamespace(content="  先 commit。\n 另外线上没有持久化数据库吗？  ")]
+    )
+    assert _turn_preview(_turn_text(wrapped)) == "先 commit。 另外线上没有持久化数据库吗？"
+
+    long_text = SimpleNamespace(blocks=[SimpleNamespace(content="x" * 200)])
+    assert _turn_preview(_turn_text(long_text)) == f"{'x' * 80}…"
+
+
+def test_turn_index_preview_reads_part_array_content() -> None:
+    """带上下文卡片 / 附件发出的消息，content 存的是 part 数组而不是字符串。"""
+    with_context = SimpleNamespace(
+        blocks=[
+            SimpleNamespace(
+                content=[
+                    {"type": "text", "text": "看看这个"},
+                    {"type": "image_url", "image_url": {"url": "data:..."}},
+                    {"type": "text", "text": " 再帮我改改"},
+                ]
+            )
+        ]
+    )
+    assert _turn_preview(_turn_text(with_context)) == "看看这个 再帮我改改"
+
+    only_image = SimpleNamespace(
+        blocks=[SimpleNamespace(content=[{"type": "image_url", "image_url": {"url": "x"}}])]
+    )
+    assert _turn_preview(_turn_text(only_image)) == ""
+
+    # 数组里混进非 dict（历史脏数据）也不能抛。
+    malformed = SimpleNamespace(
+        blocks=[SimpleNamespace(content=["裸字符串", {"type": "text", "text": "有效"}])]
+    )
+    assert _turn_preview(_turn_text(malformed)) == "有效"
+
+
+def test_turn_index_lists_navigable_user_speeches_in_order(monkeypatch) -> None:
+    """目录只收根循环里渲染成用户发言的轮，顺序即历史顺序，entry_id 可直接当游标。"""
+    long_reminder = (
+        "<system-reminder>\n以下后台任务已完成：\n"
+        "- task-abc123: 部署到预发环境\n- task-def456: 跑完整回归\n"
+        "日志: /root/blade/runtime/2026-09-12/run.log\n</system-reminder>"
+    )
+    assert len(long_reminder) > 80, "用例前提：这条内部提示必须比截断阈值长"
+
+    # 只发一张图、没有正文的多模态发言：时间线里渲染得出来，目录不能丢掉它。
+    image_only = SimpleNamespace(
+        turn_id="t-image",
+        role="user",
+        loop_id="root",
+        started_at=None,
+        blocks=[
+            SimpleNamespace(
+                type="text",
+                content=[
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}
+                ],
+            )
+        ],
+    )
+    # AskUserQuestion 的回答以助手轮落盘，但在消息列表里渲染成一条用户消息。
+    answered = SimpleNamespace(
+        turn_id="t-answer",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:05:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": "用 B 方案"})],
+    )
+    # 非原生恢复路径会把同一个回答写成"标记 + 紧随其后一条**逐字**相同的用户消息"，
+    # 消息列表只留后者（客户端 materialize() 是逐字比较）。
+    paired_answer = "按 A 方案\n补充：先跑一遍回归"
+    paired_marker = SimpleNamespace(
+        turn_id="t-paired-marker",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:06:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": paired_answer})],
+    )
+    paired_message = _projected_turn(
+        "t-paired-message", "user", "root", paired_answer, "2026-09-14T10:06:01Z"
+    )
+    # 只差空白的另一种形态：客户端逐字比较时两行都渲染，目录就必须两条都列，
+    # 否则那一条点不到。
+    spaced_answer = "按 B 方案\n补充：这次多一个换行\n"
+    spaced_marker = SimpleNamespace(
+        turn_id="t-spaced-marker",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:07:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": spaced_answer})],
+    )
+    spaced_message = _projected_turn(
+        "t-spaced-message", "user", "root", "按 B 方案 补充：这次多一个换行", "2026-09-14T10:07:01Z"
+    )
+    # 标记后面跟的是**助手**消息、正文恰好逐字相同：客户端的相邻去重只在"下一条投影消息
+    # 是 user 角色"时才丢标记，这一行照样画得出来，目录里就不能少它（少了点过去只报加载失败）。
+    echoed_answer = "同一条正文"
+    echoed_marker = SimpleNamespace(
+        turn_id="t-echoed-marker",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:08:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": echoed_answer})],
+    )
+    echoed_reply = _projected_turn(
+        "t-echoed-reply", "assistant", "root", echoed_answer, "2026-09-14T10:08:01Z"
+    )
+    # 带附件 / 上下文卡片发出的发言存的是 MessageContentPart[]：客户端那两行都渲染
+    # （`next.content === message.content` 是数组和字符串，永不相等），目录也得两条都列。
+    parts_answer = "看图，这条是重点"
+    parts_marker = SimpleNamespace(
+        turn_id="t-parts-marker",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:09:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": parts_answer})],
+    )
+    # 子循环消息夹在标记和它那条重复的用户消息之间：客户端那边相邻去重跑在 UI 过滤子循环
+    # 之前，子循环消息会把相邻打断、两行都渲染；目录也得两条都列。
+    child_broken_marker = SimpleNamespace(
+        turn_id="t-child-broken-marker",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:10:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": "中间隔了子循环"})],
+    )
+    child_between = _projected_turn(
+        "t-child-between", "user", "child-1", "子循环里的一句", "2026-09-14T10:10:01Z"
+    )
+    child_broken_message = _projected_turn(
+        "t-child-broken-message", "user", "root", "中间隔了子循环", "2026-09-14T10:10:02Z"
+    )
+    # 标记和它那条重复的用户消息之间夹着一条**不渲染**的 system 通知（bg:started）：
+    # 客户端 materialize() 根本不为它产生消息，相邻没被打断，两行合成一行——目录也得只留一条，
+    # 否则点标记那条只会走到"没能滚动到它"。
+    silent_marker = SimpleNamespace(
+        turn_id="t-silent-marker",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:11:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": "中间隔了不渲染的通知"})],
+    )
+    silent_notification = SimpleNamespace(
+        turn_id="t-silent-notification",
+        role="system",
+        loop_id="root",
+        started_at="2026-09-14T10:11:01Z",
+        tool_calls=[],
+        blocks=[
+            SimpleNamespace(
+                type="system_notification",
+                content={"notification_type": "bg:started", "title": "后台任务已启动"},
+            )
+        ],
+    )
+    silent_message = _projected_turn(
+        "t-silent-message", "user", "root", "中间隔了不渲染的通知", "2026-09-14T10:11:02Z"
+    )
+    # 标记和它那条重复的用户消息之间夹着一条 **context** 投影：客户端先把它投影成消息、
+    # 之后才做相邻去重，所以相邻被打断、两行都渲染。这类轮在服务端可能是 system 角色，
+    # 但（和 compaction / plan_status 一样）照样会渲染，不能当成"不渲染的轮"筛掉。
+    context_marker = SimpleNamespace(
+        turn_id="t-context-marker",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:12:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": "中间隔了 context"})],
+    )
+    context_between = SimpleNamespace(
+        turn_id="t-context-between",
+        role="system",
+        loop_id="root",
+        kind="context",
+        started_at="2026-09-14T10:12:01Z",
+        tool_calls=[],
+        blocks=[],
+    )
+    context_message = _projected_turn(
+        "t-context-message", "user", "root", "中间隔了 context", "2026-09-14T10:12:02Z"
+    )
+    # 两问同答：两条**连着**的回答标记内容逐字相同。客户端那边第二条也投影成一条用户消息，
+    # 于是第一条命中相邻去重、列表里不留它；目录里留着它才是点不到（点过去只有"没能滚动到它"）。
+    repeated_first = SimpleNamespace(
+        turn_id="t-repeat-first",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:13:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": "是"})],
+    )
+    repeated_second = SimpleNamespace(
+        turn_id="t-repeat-second",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:13:01Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": "是"})],
+    )
+    repeated_tail = _projected_turn(
+        "t-repeat-tail", "user", "root", "还有别的吗", "2026-09-14T10:13:02Z"
+    )
+    parts_message = SimpleNamespace(
+        turn_id="t-parts-message",
+        role="user",
+        loop_id="root",
+        started_at="2026-09-14T10:09:01Z",
+        blocks=[
+            SimpleNamespace(
+                type="text",
+                content=[
+                    {"type": "text", "text": parts_answer},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}},
+                ],
+            )
+        ],
+    )
+
+    projected = [
+        _projected_turn("t-reminder", "user", "root", long_reminder),
+        _projected_turn("t-real", "user", "root", "帮我看下这个报错", "2026-09-14T10:00:00Z"),
+        _projected_turn("t-subagent", "user", "child-1", "子循环里的发言"),
+        _projected_turn("t-reply", "assistant", "root", "回复不算用户发言"),
+        answered,
+        paired_marker,
+        paired_message,
+        spaced_marker,
+        spaced_message,
+        echoed_marker,
+        echoed_reply,
+        parts_marker,
+        parts_message,
+        child_broken_marker,
+        child_between,
+        child_broken_message,
+        silent_marker,
+        silent_notification,
+        silent_message,
+        context_marker,
+        context_between,
+        context_message,
+        repeated_first,
+        repeated_second,
+        repeated_tail,
+        image_only,
+    ]
+    _patch_session_history(monkeypatch, projected)
+
+    result = sessions_routes.get_session_turn_index("s1", user_id="u1")
+
+    assert [item.entry_id for item in result.items] == [
+        "t-real",
+        "t-answer",
+        "t-paired-message",
+        "t-spaced-marker",
+        "t-spaced-message",
+        "t-echoed-marker",
+        "t-parts-marker",
+        "t-parts-message",
+        "t-child-broken-marker",
+        "t-child-broken-message",
+        "t-silent-message",
+        "t-context-marker",
+        "t-context-message",
+        "t-repeat-second",
+        "t-repeat-tail",
+        "t-image",
+    ]
+    assert result.items[0].preview == "帮我看下这个报错"
+    assert result.items[0].created_at == "2026-09-14T10:00:00Z"
+    assert result.items[1].preview == "用 B 方案"
+    # 配对的那两条只留用户消息这一条，标记不进目录（标记那条没有对应的行）。
+    assert result.items[2].preview == "按 A 方案 补充：先跑一遍回归"
+    # 只差空白的那一对：两条都在（客户端两行都渲染）。
+    assert result.items[3].preview == "按 B 方案 补充：这次多一个换行"
+    assert result.items[4].preview == "按 B 方案 补充：这次多一个换行"
+    # 后面跟助手消息的那条标记留着（客户端不去重）。
+    assert result.items[5].preview == "同一条正文"
+    # 结构化 content 的那一对也两条都留：客户端那边数组永远不等于字符串。
+    assert result.items[6].preview == "看图，这条是重点"
+    assert result.items[7].preview == "看图，这条是重点"
+    # 中间夹了子循环消息的那一对：两条都留（客户端那边相邻被打断）。
+    assert result.items[8].preview == "中间隔了子循环"
+    assert result.items[9].preview == "中间隔了子循环"
+    # 中间隔了不渲染的 system 通知的那一对：标记被去重掉，只留用户消息那条。
+    assert result.items[10].preview == "中间隔了不渲染的通知"
+    # 中间夹着 context 投影的那一对：两条都留（相邻被打断）。
+    assert result.items[11].preview == "中间隔了 context"
+    assert result.items[12].preview == "中间隔了 context"
+    # 两问同答：只留第二条（第一条在列表里已经被去重掉了）。
+    assert result.items[13].entry_id == "t-repeat-second"
+    assert result.items[14].preview == "还有别的吗"
+    # 纯图片发言保留，空标题由前端兜底。
+    assert result.items[15].preview == ""
+
+
+def test_turn_index_reads_back_externalized_user_speech(monkeypatch, tmp_path) -> None:
+    """超长的用户发言被外部化后，目录仍要判得出它是不是内部提示。
+
+    后台任务完成提醒可以有十几 KB，落盘时就是一个 `__FILE__:` 引用：只看引用的话
+    判据等于没跑，这条内部提示会变成一条空白、点过去也没有对应行的死条目。
+    """
+    from blade_agent.host.sessions.history import JsonlHistoryStore
+
+    session_root = tmp_path / "session"
+    store = JsonlHistoryStore(session_root)
+    store.create_header(session_id="s1")
+    reminder = (
+        "<system-reminder>\n以下后台任务已完成：\n"
+        + "日志: /root/blade/runtime/2026-09-12/run.log\n" * 400
+        + "</system-reminder>"
+    )
+    store.append({"kind": "message", "message": {"role": "user", "content": reminder}})
+    store.append(
+        {"kind": "message", "message": {"role": "user", "content": "帮我看看这个报错"}}
+    )
+    reloaded = JsonlHistoryStore(session_root)
+    persisted = (session_root / ".blade" / "history" / "session.jsonl").read_text()
+    assert "__FILE__:" in persisted, "用例前提：这条内部提示必须被外部化"
+
+    engine = SimpleNamespace(
+        display_name_for_tool=lambda name: name,
+        session_manager=SimpleNamespace(history_store=lambda _sid: reloaded),
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        sessions_routes,
+        "_get_readable_session",
+        lambda *_args, **_kwargs: SimpleNamespace(user_id="u1"),
+    )
+
+    result = sessions_routes.get_session_turn_index("s1", user_id="u1")
+
+    assert [item.preview for item in result.items] == ["帮我看看这个报错"]
+
+
+def test_turn_index_dedupes_externalized_duplicate_of_answer(monkeypatch, tmp_path) -> None:
+    """回答标记后面那条重复的用户消息被外部化时，仍然要按**物化后的原文**去重。
+
+    客户端比较的是 `/turns` 物化出来的原文；拿 `__FILE__:` 引用去比永远不同，标记那条
+    会被留在目录里——而它在消息列表里根本没有对应的行，点过去只能走到"没能滚动到它"。
+    """
+    from blade_agent.host.sessions.history import JsonlHistoryStore
+
+    session_root = tmp_path / "session"
+    store = JsonlHistoryStore(session_root)
+    store.create_header(session_id="s1")
+    long_answer = "按 A 方案\n" + "补充：先跑一遍回归，再看后台任务。\n" * 200
+    store.append({"kind": "message", "message": {"role": "user", "content": long_answer}})
+    reloaded = JsonlHistoryStore(session_root)
+    persisted = (session_root / ".blade" / "history" / "session.jsonl").read_text()
+    assert "__FILE__:" in persisted, "用例前提：这条用户消息必须被外部化"
+
+    marker = SimpleNamespace(
+        turn_id="t-marker",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:20:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": long_answer})],
+    )
+    externalized_message = SimpleNamespace(
+        turn_id="t-externalized",
+        role="user",
+        loop_id="root",
+        started_at="2026-09-14T10:20:01Z",
+        blocks=[SimpleNamespace(type="text", content="__FILE__:placeholder")],
+    )
+    # 投影里那条用户消息存的是引用，原文由 history store 读回。
+    externalized_ref = next(
+        entry["message"]["content"]
+        for entry in reloaded.all_entries(materialize_external=False)
+        if isinstance(entry.get("message", {}).get("content"), str)
+        and entry["message"]["content"].startswith("__FILE__:")
+    )
+    externalized_message.blocks[0].content = externalized_ref
+
+    _patch_session_history(monkeypatch, [marker, externalized_message], store=reloaded)
+
+    result = sessions_routes.get_session_turn_index("s1", user_id="u1")
+
+    assert [item.entry_id for item in result.items] == ["t-externalized"]
+
+
+def test_turn_index_keeps_literal_file_ref_answer(monkeypatch, tmp_path) -> None:
+    """回答正文以 ``__FILE__:`` 开头时也不能当引用去读盘。
+
+    回答正文不会被外部化（只有消息正文会）：读不到会把可见的回答变成空标题；读到同名的别的
+    文件更糟——拿无关内容去比，会把客户端还画着的标记去重掉。
+    """
+    from blade_agent.host.sessions.history import JsonlHistoryStore
+
+    session_root = tmp_path / "session"
+    store = JsonlHistoryStore(session_root)
+    store.create_header(session_id="s1")
+    literal = "__FILE__:history/not-a-real-file.txt"
+    store.append({"kind": "message", "message": {"role": "user", "content": "参考这个文件"}})
+    # 落一个同名的外部化文件：判据要是真去读，就会拿它的内容去比。
+    externalized_dir = session_root / ".blade" / "history"
+    externalized_dir.mkdir(parents=True, exist_ok=True)
+    (externalized_dir / "not-a-real-file.txt").write_text("别的内容")
+    reloaded = JsonlHistoryStore(session_root)
+    marker = SimpleNamespace(
+        turn_id="t-literal-answer",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:40:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": literal})],
+    )
+    _patch_session_history(monkeypatch, [marker], store=reloaded)
+
+    result = sessions_routes.get_session_turn_index("s1", user_id="u1")
+
+    assert [item.entry_id for item in result.items] == ["t-literal-answer"]
+    assert result.items[0].preview == literal
+
+
+def test_turn_index_reads_each_externalized_turn_once(monkeypatch, tmp_path) -> None:
+    """目录每次刷新都会扫完整段历史：同一条外部化发言不该为判据、去重、预览各读一遍盘。"""
+    from blade_agent.host.sessions.history import JsonlHistoryStore
+
+    session_root = tmp_path / "session"
+    store = JsonlHistoryStore(session_root)
+    store.create_header(session_id="s1")
+    long_answer = "按 A 方案\n" + "补充：先跑一遍回归。\n" * 400
+    store.append({"kind": "message", "message": {"role": "user", "content": long_answer}})
+    reloaded = JsonlHistoryStore(session_root)
+    assert "__FILE__:" in (session_root / ".blade" / "history" / "session.jsonl").read_text(), (
+        "用例前提：这条用户消息必须被外部化"
+    )
+    reads: list[str] = []
+    original_read = reloaded.read_externalized
+
+    def counting_read(reference: str) -> str | None:
+        reads.append(reference)
+        return original_read(reference)
+
+    monkeypatch.setattr(reloaded, "read_externalized", counting_read)
+    externalized_ref = next(
+        entry["message"]["content"]
+        for entry in reloaded.all_entries(materialize_external=False)
+        if isinstance(entry.get("message", {}).get("content"), str)
+        and entry["message"]["content"].startswith("__FILE__:")
+    )
+    marker = SimpleNamespace(
+        turn_id="t-marker",
+        role="assistant",
+        loop_id="root",
+        started_at="2026-09-14T10:30:00Z",
+        blocks=[SimpleNamespace(type="ask_user_answer", content={"answer": long_answer})],
+    )
+    externalized_message = SimpleNamespace(
+        turn_id="t-externalized-once",
+        role="user",
+        loop_id="root",
+        started_at="2026-09-14T10:30:01Z",
+        blocks=[SimpleNamespace(type="text", content=externalized_ref)],
+    )
+    _patch_session_history(monkeypatch, [marker, externalized_message], store=reloaded)
+
+    result = sessions_routes.get_session_turn_index("s1", user_id="u1")
+
+    assert [item.entry_id for item in result.items] == ["t-externalized-once"]
+    assert reads == [externalized_ref]
+
+
+def test_turn_index_does_not_read_externalized_assistant_turns(monkeypatch, tmp_path) -> None:
+    """助手轮的长回答也会被外部化，但它们永远进不了目录：不为它们读盘。
+
+    目录每次刷新都会扫完整段历史，长会话里每个长回答读一次，这条"轻量"接口就被拖重了。
+    """
+    from blade_agent.host.sessions.history import JsonlHistoryStore
+
+    session_root = tmp_path / "session"
+    store = JsonlHistoryStore(session_root)
+    store.create_header(session_id="s1")
+    long_reply = "好的，下面是详细说明。\n" + "补充说明。\n" * 2000
+    store.append({"kind": "message", "message": {"role": "assistant", "content": long_reply}})
+    store.append({"kind": "message", "message": {"role": "user", "content": "继续说"}})
+    reloaded = JsonlHistoryStore(session_root)
+    assert "__FILE__:" in (session_root / ".blade" / "history" / "session.jsonl").read_text(), (
+        "用例前提：这条助手消息必须被外部化"
+    )
+    reads: list[str] = []
+    original_read = reloaded.read_externalized
+
+    def counting_read(reference: str) -> str | None:
+        reads.append(reference)
+        return original_read(reference)
+
+    monkeypatch.setattr(reloaded, "read_externalized", counting_read)
+    assistant_ref = next(
+        entry["message"]["content"]
+        for entry in reloaded.all_entries(materialize_external=False)
+        if isinstance(entry.get("message", {}).get("content"), str)
+        and entry["message"]["content"].startswith("__FILE__:")
+    )
+    projected = [
+        SimpleNamespace(
+            turn_id="t-long-assistant",
+            role="assistant",
+            loop_id="root",
+            started_at="2026-09-14T10:50:00Z",
+            blocks=[SimpleNamespace(type="text", content=assistant_ref)],
+        ),
+        _projected_turn("t-user", "user", "root", "继续说", "2026-09-14T10:50:01Z"),
+    ]
+    _patch_session_history(monkeypatch, projected, store=reloaded)
+
+    result = sessions_routes.get_session_turn_index("s1", user_id="u1")
+
+    assert [item.entry_id for item in result.items] == ["t-user"]
+    assert reads == [], "助手轮的引用不该被读回"
+
+
+def test_turn_index_does_not_materialize_externalized_results(monkeypatch, tmp_path) -> None:
+    """目录不读外部化的工具结果，也不把 `__FILE__:` 引用当标题露出去。"""
+    from blade_agent.host.sessions.history import JsonlHistoryStore
+
+    session_root = tmp_path / "session"
+    store = JsonlHistoryStore(session_root)
+    store.create_header(session_id="s1")
+
+    def fail_if_materialized(self, message):  # noqa: ANN001
+        raise AssertionError("目录不该物化外部化消息")
+
+    monkeypatch.setattr(
+        JsonlHistoryStore, "_maybe_internalize_message", fail_if_materialized
+    )
+
+    store.append(
+        {
+            "kind": "message",
+            "message": {"role": "assistant", "content": "工具输出" * 4000},
+        }
+    )
+    # 用户发言本身也可能被外部化（贴了一大段文本）：标题要取 _display_content。
+    store.append(
+        {
+            "kind": "message",
+            "message": {
+                "role": "user",
+                "content": "贴了一大段日志" * 2000,
+                "_display_content": "帮我看下这个报错",
+            },
+        }
+    )
+    reloaded = JsonlHistoryStore(session_root)
+    persisted = (session_root / ".blade" / "history" / "session.jsonl").read_text()
+    assert "__FILE__:" in persisted, "用例前提：这两条消息都必须被外部化"
+
+    engine = SimpleNamespace(
+        display_name_for_tool=lambda name: name,
+        session_manager=SimpleNamespace(history_store=lambda _sid: reloaded),
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        sessions_routes,
+        "_get_readable_session",
+        lambda *_args, **_kwargs: SimpleNamespace(user_id="u1"),
+    )
+
+    result = sessions_routes.get_session_turn_index("s1", user_id="u1")
+
+    assert [item.preview for item in result.items] == ["帮我看下这个报错"]
+
+
+def test_turns_from_entry_id_returns_window_through_latest(monkeypatch) -> None:
+    """定位窗口从目标发言一直到最新，并给出能继续向上翻页的 next_before。"""
+    projected = [
+        _projected_turn("t1", "user", "root", "第一问"),
+        _projected_turn("t2", "assistant", "root", "第一答"),
+        _projected_turn("t3", "user", "root", "第二问"),
+        _projected_turn("t4", "assistant", "root", "第二答"),
+    ]
+    _patch_session_history(monkeypatch, projected)
+
+    page = sessions_routes.get_session_turns_page(
+        "s1", limit=40, before=None, from_entry_id="t3", user_id="u1"
+    )
+
+    assert [turn["turn_id"] for turn in page.turns] == ["t3", "t4"]
+    # 窗口首条就是目标本身：再往上滚时 `before=t3` 能无缝接回原有分页语义。
+    assert page.next_before == "t3"
+    assert page.current_mode == "executing"
+
+
+def test_turns_from_entry_id_at_session_start_has_no_older_cursor(monkeypatch) -> None:
+    """目标是会话第一条发言时没有更早的历史，next_before 必须是 None。"""
+    projected = [
+        _projected_turn("t1", "user", "root", "第一问"),
+        _projected_turn("t2", "assistant", "root", "第一答"),
+    ]
+    _patch_session_history(monkeypatch, projected)
+
+    page = sessions_routes.get_session_turns_page(
+        "s1", limit=40, before=None, from_entry_id="t1", user_id="u1"
+    )
+
+    assert [turn["turn_id"] for turn in page.turns] == ["t1", "t2"]
+    assert page.next_before is None
+
+
+def test_turns_from_entry_id_rejects_unknown_entry(monkeypatch) -> None:
+    """目标不在当前分支、历史里也没有时是 404，不能回一个空窗口。"""
+    _patch_session_history(monkeypatch, [_projected_turn("t1", "user", "root", "问题")])
+
+    with pytest.raises(HTTPException) as excinfo:
+        sessions_routes.get_session_turns_page(
+            "s1", limit=40, before=None, from_entry_id="missing", user_id="u1"
+        )
+
+    assert excinfo.value.status_code == 404
+    assert excinfo.value.detail["code"] == "entry_not_found"
+
+
+def test_turns_from_entry_id_reports_entry_left_on_discarded_branch(monkeypatch) -> None:
+    """发言还在历史文件里、但已不在当前分支时是 409：目录过期，客户端该重拉。"""
+
+    class _BranchingStore:
+        active_branch = "cur"
+
+        def entry_exists(self, entry_id: str) -> bool:
+            return entry_id == "t-old"
+
+    _patch_session_history(
+        monkeypatch,
+        [_projected_turn("t1", "user", "root", "当前分支的问题")],
+        _BranchingStore(),
+    )
+
+    with pytest.raises(HTTPException) as excinfo:
+        sessions_routes.get_session_turns_page(
+            "s1", limit=40, before=None, from_entry_id="t-old", user_id="u1"
+        )
+
+    assert excinfo.value.status_code == 409
+    assert excinfo.value.detail["code"] == "entry_not_in_branch"
+
+
+def test_turns_rejects_before_combined_with_from_entry_id(monkeypatch) -> None:
+    """向后翻页与定位是两种语义，混在一起是调用错误。"""
+    _patch_session_history(monkeypatch, [_projected_turn("t1", "user", "root", "问题")])
+
+    with pytest.raises(HTTPException) as excinfo:
+        sessions_routes.get_session_turns_page(
+            "s1", limit=40, before="t1", from_entry_id="t1", user_id="u1"
+        )
+
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.detail["code"] == "invalid_history_query"

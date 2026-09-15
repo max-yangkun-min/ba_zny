@@ -6,7 +6,44 @@ import { BladeProvider } from "../src/context"
 import { resolveAskQuestionState, ToolCallBlock } from "../src/components/ToolCallBlock"
 import { makeFakeClient, makeTurn, renderWithClient } from "./helpers"
 
+/** 真实会话（不是 `fromTurns` 的静态历史）用的最小 runtime：只有历史这一次取数有内容。 */
+function realSessionWithWindow(turns: ReturnType<typeof makeTurn>[]): AgentSession {
+  const runtime = {
+    emitEvent: () => {},
+    emitWithAck: async () => ({ ok: true, is_running: false }),
+    ensureConnected: async () => {},
+    fetchTurnsPage: async () => ({ turns, nextBefore: null, currentMode: "executing" }),
+    fetchTurnIndex: async (sessionId: string) => ({ sessionId, items: [] }),
+    fetchCommands: async () => [],
+    fetchSessionInfo: async () => ({ replay_state: null }),
+    updateReplay: async () => null,
+    listDir: async () => [],
+    countFiles: async () => 0,
+    downloadFile: async () => undefined,
+    attachAppCli: async () => ({ command: "x", runtime: "local", digest: "d" }),
+    onDispose: () => true,
+  } as unknown as ConstructorParameters<typeof AgentSession>[1]
+  return new AgentSession("real-session", runtime, "connected")
+}
+
 describe("ChatView", () => {
+  it("真实会话不拿已加载窗口当轨道兜底条目", async () => {
+    const turns = [
+      makeTurn({ role: "user", blocks: [{ type: "text", content: "第一问" }] }),
+      makeTurn({ role: "user", blocks: [{ type: "text", content: "第二问" }] }),
+    ]
+    const session = realSessionWithWindow(turns)
+    // 真实会话要先走一次首屏加载（假 client 的 hub 不像真 client 那样替我们做）。
+    await session._bootstrap()
+    const client = makeFakeClient({ session })
+    renderWithClient(<ChatView sessionId="real-session" />, client)
+
+    await waitFor(() => expect(screen.getByText("第一问")).toBeTruthy())
+    // 目录是空的（真实会话只有目录接口说了算）：窗口里那两条用户发言不该被摆上轨道——
+    // rewind / checkout 之后窗口里正是旧分支的发言，那些 entry id 已经点不到了。
+    expect(document.querySelectorAll("[data-nav-entry-id]")).toHaveLength(0)
+  })
+
   it("未登录时渲染登录引导卡片", () => {
     const client = makeFakeClient({ hasToken: false })
     renderWithClient(<ChatView sessionId="s1" />, client)

@@ -273,12 +273,27 @@ class JsonlHistoryStore(HistoryStore):
     def annotations(self) -> list[Entry]:
         return [dict(entry) for entry in self._annotations]
 
-    def all_entries(self) -> list[Entry]:
+    def all_entries(self, *, materialize_external: bool = True) -> list[Entry]:
+        """全部节点（含子循环），按落盘顺序。
+
+        ``materialize_external=False`` 时只回 `__FILE__:` 引用、不读工具结果文件：
+        只要元数据的调用方（消息导航目录）不该为成千上万条工具结果付 IO。
+        """
         entries = [
-            self._materialize_entry(self._by_id[entry_id])
+            self._materialize_entry(
+                self._by_id[entry_id], materialize_external=materialize_external
+            )
             for entry_id in self._ordered_ids
         ]
         return entries + [dict(entry) for entry in self._annotations]
+
+    def entry_exists(self, entry_id: str) -> bool:
+        """这条 id 是否出现在本会话的历史里（任意分支）。
+
+        用来区分「这条发言根本不存在」和「它在被丢弃的分支上」：只查内存索引，
+        不读文件。
+        """
+        return entry_id in self._by_id
 
     def list_history(self) -> dict[str, Any]:
         """Return all nodes with token usage and diff for history visualization."""
@@ -780,16 +795,26 @@ class JsonlHistoryStore(HistoryStore):
         return result
 
     def _maybe_internalize_message(self, message: dict[str, Any]) -> dict[str, Any]:
-        content = message.get("content", "")
-        if not isinstance(content, str) or not content.startswith(FILE_REF_PREFIX):
-            return message
-        filename = content[len(FILE_REF_PREFIX) :]
-        path = self._tool_results_dir / filename
-        if not path.exists():
+        text = self.read_externalized(message.get("content", ""))
+        if text is None:
             return message
         result = dict(message)
-        result["content"] = path.read_text(encoding="utf-8")
+        result["content"] = text
         return result
+
+    def read_externalized(self, content: Any) -> str | None:
+        """把 ``__FILE__:`` 引用读回正文；不是引用、或文件已不在时返回 None。
+
+        ``entries(materialize_external=False)`` 是为整份历史的 IO 省钱；确实要判
+        某一条正文的调用方（目录判"这条超长用户发言是不是内部提示"）可以按单条
+        读回，不必因此把整条时间线都物化。
+        """
+        if not isinstance(content, str) or not content.startswith(FILE_REF_PREFIX):
+            return None
+        path = self._tool_results_dir / content[len(FILE_REF_PREFIX) :]
+        if not path.exists():
+            return None
+        return path.read_text(encoding="utf-8")
 
     def _is_checkpoint(
         self,

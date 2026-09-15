@@ -148,6 +148,11 @@ export function ChatView({
   const historyLoadRevision = useSessionStore(
     (s) => s.historyWindowRevision[sessionId] ?? 0,
   )
+  // 外部改写 timeline（rewind / checkout / 修复重载）只推进这个计数：消息导航目录
+  // 要据此当场作废，而定位自己换窗口不算改写。
+  const historyRewriteRevision = useSessionStore(
+    (s) => s.historyRewriteRevision[sessionId] ?? 0,
+  )
   // 队列面板自己上报它是否占位。不能用 isQueuePanelVisible 在宿主侧复算：
   // 面板还有本地 editing 状态（编辑到一半、那条等待消息被服务端拿走时仍要
   // 留在原地保住草稿），宿主看不到它，复算会在那个窗口把输入框上角恢复成
@@ -364,6 +369,7 @@ export function ChatView({
           isLoadingHistory={isLoadingHistory}
           onLoadOlder={onLoadOlder}
           historyLoadRevision={historyLoadRevision}
+          historyRewriteRevision={historyRewriteRevision}
           isStopping={isStopping}
           onRevealingChange={setIsRevealing}
           isReplay={isReplay}

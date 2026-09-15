@@ -56,6 +56,7 @@ function runtime(
     emitWithAck: vi.fn(async () => ({ ok: true, is_running: false })),
     ensureConnected: vi.fn(),
     fetchTurnsPage,
+    fetchTurnIndex: vi.fn(async (sessionId: string) => ({ sessionId, items: [] })),
     fetchCommands: vi.fn(async () => []),
     fetchSessionInfo: vi.fn(async () => ({ replay_state: null })),
     updateReplay: vi.fn(async () => null),
@@ -122,8 +123,8 @@ describe("projected history page reducer", () => {
 
 describe("AgentSession projected paging", () => {
   it("loads recent first and prepends older exactly once", async () => {
-    const fetch = vi.fn(async (_sessionId: string, before?: string) =>
-      before === "t3"
+    const fetch = vi.fn(async (_sessionId: string, query?: { before?: string }) =>
+      query?.before === "t3"
         ? { turns: [turn("t1", 1), turn("t2", 2)], nextBefore: null, currentMode: "planning" as const }
         : { turns: [turn("t3", 3), turn("t4", 4)], nextBefore: "t3", currentMode: "planning" as const },
     )
@@ -174,7 +175,7 @@ describe("AgentSession projected paging", () => {
 
     const repairedRequest = session.loadOlderHistory()
     await vi.waitFor(() =>
-      expect(fetch).toHaveBeenNthCalledWith(4, "s1", "cursor-b"),
+      expect(fetch).toHaveBeenNthCalledWith(4, "s1", { before: "cursor-b" }),
     )
 
     resolveStaleOlder(projectedPage([turn("stale", 1)]))
@@ -225,12 +226,11 @@ describe("AgentSession projected paging", () => {
       nextBefore: "cursor-b",
       currentMode: "executing",
     })
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
 
     const carriedSentinel = session.loadOlderHistory()
     rejectFinalRepair(new Error("temporary repair failure"))
     await vi.waitFor(() =>
-      expect(fetch).toHaveBeenNthCalledWith(4, "s1", "cursor-b"),
+      expect(fetch).toHaveBeenNthCalledWith(4, "s1", { before: "cursor-b" }),
     )
     await carriedSentinel
 
@@ -238,6 +238,274 @@ describe("AgentSession projected paging", () => {
       "older",
       "repaired",
     ])
+  })
+
+  it("locateEntry 按 entry_id 换窗口，timeline 被重写时不落地", async () => {
+    type Page = SessionTurnsPage
+    let resolveLate!: (page: Page) => void
+    const late = new Promise<Page>((resolve) => {
+      resolveLate = resolve
+    })
+    const fetch = vi
+      .fn<SessionRuntime["fetchTurnsPage"]>()
+      .mockResolvedValueOnce(projectedPage([turn("recent", 3)]))
+      .mockResolvedValueOnce({
+        turns: [turn("target", 1), turn("live", 2)],
+        nextBefore: "target",
+        currentMode: "executing",
+      })
+      .mockReturnValueOnce(late)
+      .mockResolvedValueOnce(projectedPage([turn("rewound", 9)]))
+    const session = new AgentSession("s1", runtime(fetch), "connected")
+    await session._bootstrap()
+
+    await expect(session.locateEntry("target")).resolves.toBe(true)
+    // 定位要能被中止（用户改选下一条时），所以请求带上了 AbortSignal。
+    expect(fetch).toHaveBeenLastCalledWith(
+      "s1",
+      { fromEntryId: "target" },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["target", "live"])
+    // 窗口首条就是目标：继续往上滚时接着它的 before 游标翻更早的页。
+    expect(session.getState().nextBefore).toBe("target")
+
+    // 定位在途（请求已经发出）时 timeline 被重写：这份响应属于旧时间线，
+    // 不能换掉 rewind 之后那份窗口。
+    const pending = session.locateEntry("target")
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    session._handleRewind("checkpoint-1")
+    resolveLate(projectedPage([turn("stale", 1)]))
+    await expect(pending).resolves.toBe(false)
+    expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["rewound"])
+  })
+
+  it("cancelPendingLocate 让在途定位不再提交，窗口保持原样", async () => {
+    type Page = SessionTurnsPage
+    let resolveLate!: (page: Page) => void
+    const late = new Promise<Page>((resolve) => {
+      resolveLate = resolve
+    })
+    const fetch = vi
+      .fn<SessionRuntime["fetchTurnsPage"]>()
+      .mockResolvedValueOnce(
+        projectedPage([turn("recent", 3)], { nextBefore: "older-anchor" }),
+      )
+      .mockReturnValueOnce(late)
+    const session = new AgentSession("s1", runtime(fetch), "connected")
+    await session._bootstrap()
+
+    const pending = session.locateEntry("target")
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    const signal = (fetch.mock.calls[1]?.[2] as RequestInit | undefined)?.signal
+    expect(signal?.aborted).toBe(false)
+    // 用户改选了另一条发言（哪怕它已经加载、不需要请求）：先前的定位不该再落地，
+    // 也不该继续占着替换队列——排队中的新一次不然要等它跑完。
+    session.cancelPendingLocate()
+    expect(signal?.aborted).toBe(true)
+    resolveLate(projectedPage([turn("target", 1)]))
+
+    await expect(pending).resolves.toBe(false)
+    expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["recent"])
+    // 作废的定位在开始时把游标清成了 null：要还回去，否则向上翻页没了锚点。
+    expect(session.getState().nextBefore).toBe("older-anchor")
+  })
+
+  it("rewind 会中止在途定位，改写后的窗口不必等它跑完", async () => {
+    type Page = SessionTurnsPage
+    let rejectStalled!: (error: Error) => void
+    const stalled = new Promise<Page>((_resolve, reject) => {
+      rejectStalled = reject
+    })
+    const fetch = vi
+      .fn<SessionRuntime["fetchTurnsPage"]>()
+      .mockResolvedValueOnce(projectedPage([turn("recent", 3)]))
+      .mockReturnValueOnce(stalled)
+      .mockResolvedValueOnce(projectedPage([turn("rewound", 9)]))
+    const session = new AgentSession("s1", runtime(fetch), "connected")
+    await session._bootstrap()
+
+    void session.locateEntry("target")
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    const signal = (fetch.mock.calls[1]?.[2] as RequestInit | undefined)?.signal
+    // 真 fetch 收到中止会 reject；桩也照做，否则替换队列永远等在这里。
+    signal?.addEventListener("abort", () => rejectStalled(new Error("aborted")))
+
+    // rewind 把在途定位中止掉：它已经属于旧 timeline，不该继续占着替换队列，
+    // 否则改写后的权威窗口要排在后面等它。
+    session._handleRewind("checkpoint-1")
+
+    expect(signal?.aborted).toBe(true)
+    await vi.waitFor(() =>
+      expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["rewound"]),
+    )
+  })
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  it("权威刷新按当前窗口第一条发言取窗口", async () => {
+    const fetch = vi
+      .fn<SessionRuntime["fetchTurnsPage"]>()
+      .mockResolvedValueOnce(projectedPage([turn("older", 1), turn("recent", 9)]))
+      .mockResolvedValueOnce({
+        turns: [turn("older", 1), turn("recent", 9), turn("latest", 10)],
+        nextBefore: "older",
+        currentMode: "executing",
+      })
+    const session = new AgentSession("s1", runtime(fetch), "connected")
+    await session._bootstrap()
+
+    // 用户往上翻过（窗口首条是 older）：运行结束的对账要按窗口首条取窗口，
+    // 不能换成"最新一页"把用户正在看的那段挤掉。这是唯一一条规则，没有额外状态。
+    session._handleChatEnd("completed")
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(fetch).toHaveBeenNthCalledWith(2, "s1", { fromEntryId: "older" }, undefined)
+    await vi.waitFor(() =>
+      expect(session.getState().turns.map((item) => item.turn_id)).toEqual([
+        "older",
+        "recent",
+        "latest",
+      ]),
+    )
+  })
+
+  it("窗口首条已经不在分支上（404）时回落最新一页", async () => {
+    const fetch = vi
+      .fn<SessionRuntime["fetchTurnsPage"]>()
+      .mockResolvedValueOnce(projectedPage([turn("older", 1), turn("recent", 9)]))
+      .mockRejectedValueOnce(Object.assign(new Error("entry not found"), { status: 404 }))
+      .mockResolvedValueOnce(projectedPage([turn("latest", 10)]))
+    const session = new AgentSession("s1", runtime(fetch), "connected")
+    await session._bootstrap()
+
+    session._handleChatEnd("completed")
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(fetch).toHaveBeenNthCalledWith(3, "s1", undefined, undefined)
+    await vi.waitFor(() =>
+      expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["latest"]),
+    )
+  })
+
+  it("重连不打断在途定位：补数按定位落地后的窗口取窗口", async () => {
+    type Page = SessionTurnsPage
+    let resolveLocate!: (page: Page) => void
+    const targetPage: Page = {
+      turns: [turn("target", 2), turn("recent", 9)],
+      nextBefore: "target",
+      currentMode: "executing",
+    }
+    const fetch = vi.fn<SessionRuntime["fetchTurnsPage"]>(async (_id, params) => {
+      if (params?.fromEntryId === "target") {
+        return new Promise<Page>((resolve) => {
+          resolveLocate = resolve
+        })
+      }
+      return projectedPage([turn("older", 1), turn("recent", 9)])
+    })
+    const session = new AgentSession("s1", runtime(fetch), "connected")
+    await session._bootstrap()
+
+    const pending = session.locateEntry("target")
+    await vi.waitFor(() => expect(resolveLocate).toBeTypeOf("function"))
+    // 重连：定位既不中止也不作废（用户不是改了主意），补数排在它后面。
+    void session._rejoinAfterReconnect()
+    resolveLocate(targetPage)
+
+    // 定位照常落地：窗口留在 target 那一段，没有被重连作废掉。
+    await expect(pending).resolves.toBe(true)
+    expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["target", "recent"])
+  })
+
+  it("排队的对账在真正开始时才取锚点：刚定位过的窗口不会被换回旧的", async () => {
+    type Page = SessionTurnsPage
+    let resolveLocate!: (page: Page) => void
+    const slowLocate = new Promise<Page>((resolve) => {
+      resolveLocate = resolve
+    })
+    const fetch = vi
+      .fn<SessionRuntime["fetchTurnsPage"]>()
+      .mockResolvedValueOnce(projectedPage([turn("older", 1), turn("recent", 9)]))
+      .mockReturnValueOnce(slowLocate)
+      .mockResolvedValueOnce({
+        turns: [turn("target", 2), turn("recent", 9)],
+        nextBefore: "target",
+        currentMode: "executing",
+      })
+    const session = new AgentSession("s1", runtime(fetch), "connected")
+    await session._bootstrap()
+
+    // 定位还在途时运行结束：对账排在它后面。
+    const pending = session.locateEntry("target")
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    session._handleChatEnd("completed")
+    resolveLocate({
+      turns: [turn("target", 2), turn("recent", 9)],
+      nextBefore: "target",
+      currentMode: "executing",
+    })
+    await expect(pending).resolves.toBe(true)
+
+    // 轮到对账时，窗口首条已经是 target：要按**它**取窗口，不能拿入队时那条旧的 older。
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(fetch).toHaveBeenNthCalledWith(3, "s1", { fromEntryId: "target" }, undefined)
+  })
+
+  it("404 回落不覆盖用户刚点的定位", async () => {
+    type Page = SessionTurnsPage
+    let rejectAnchor!: (error: unknown) => void
+    const fetch = vi.fn<SessionRuntime["fetchTurnsPage"]>(async (_id, params) => {
+      if (params?.fromEntryId === "gone") {
+        return new Promise<Page>((_resolve, reject) => {
+          rejectAnchor = reject
+        })
+      }
+      if (params?.fromEntryId === "target") {
+        return {
+          turns: [turn("target", 2), turn("recent", 9)],
+          nextBefore: "target",
+          currentMode: "executing",
+        }
+      }
+      return projectedPage([turn("gone", 1), turn("recent", 9)])
+    })
+    const session = new AgentSession("s1", runtime(fetch), "connected")
+    await session._bootstrap()
+    const plainFetches = () =>
+      fetch.mock.calls.filter(([, params]) => !params?.fromEntryId).length
+    expect(plainFetches()).toBe(1)
+
+    // 运行结束触发对账：按窗口首条 gone 取窗口 -> 404，正准备回落到最新一页
+    session._handleChatEnd("completed")
+    await vi.waitFor(() => expect(rejectAnchor).toBeTypeOf("function"))
+    // 期间用户点了 target：它排在队列里，404 之后的回落不该再插到它后面把窗口盖回最新一页
+    const pending = session.locateEntry("target")
+    rejectAnchor(Object.assign(new Error("entry not found"), { status: 404 }))
+    await expect(pending).resolves.toBe(true)
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(session.getState().turns.map((item) => item.turn_id)).toEqual(["target", "recent"])
+    // 一次"回落最新一页"都没发：那次回落被跳过，没有抢在新定位后面盖掉窗口
+    expect(plainFetches()).toBe(1)
   })
 
   it("dispose invalidates an in-flight older page before commit", async () => {
@@ -792,6 +1060,6 @@ describe("AgentSession projected paging", () => {
   })
 })
 
-function projectedPage(turns: TurnProjection[]) {
-  return { turns, nextBefore: null, currentMode: "executing" as const }
+function projectedPage(turns: TurnProjection[], options: { nextBefore?: string | null } = {}) {
+  return { turns, nextBefore: options.nextBefore ?? null, currentMode: "executing" as const }
 }

@@ -15,6 +15,7 @@ import { cn } from "../lib/utils"
 import { ChatInput } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { MessageList } from "./MessageList"
+import type { TurnNavigationSource } from "../hooks/use-turn-navigation"
 import type { ToolCallRenderer } from "./ToolCallBlock"
 import type { FollowupInteractionEvent } from "./PostChatFollowupBlock"
 import type { ResultFeedback } from "@blade-hq/agent-client"
@@ -99,6 +100,8 @@ interface ChatSurfaceProps extends ChatPresentationProps {
     /** Resolves true only when the paging cursor advanced. */
     loadOlder: (beforeCommit?: () => void) => Promise<boolean>
   }
+  /** 消息导航的数据源（目录 + 定位）；不传就没有导航轨道。 */
+  turnNavigation?: TurnNavigationSource
   /** 连接状态条下方的横幅（回放模式条用）。不传时不渲染任何节点。 */
   banner?: ReactNode
   /**
@@ -147,6 +150,7 @@ export function ChatSurface({
   showPlanUpdates = false,
   planRevealRevision = 0,
   historyPaging,
+  turnNavigation,
   banner,
   onRevealingChange,
   isReplay,
@@ -208,6 +212,7 @@ export function ChatSurface({
         onResultFeedbackSaved={onResultFeedbackSaved}
         onFollowupInteraction={onFollowupInteraction}
         historyPaging={historyPaging}
+        turnNavigation={turnNavigation}
       />
       {showPlanUpdates ? (
         <CurrentPlanPanel

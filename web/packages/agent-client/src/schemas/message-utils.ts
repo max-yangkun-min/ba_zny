@@ -74,6 +74,14 @@ export function isLegacyForkContextText(text: string): boolean {
   return LEGACY_FORK_CONTEXT_MARKERS.every((marker) => normalized.includes(marker))
 }
 
+/**
+ * 平台自己写进去、不该露给用户的内部提示。
+ *
+ * 服务端的消息导航目录有一份同名同语义的 Python 实现
+ * （`server/.../routes/sessions.py` 的 `_is_hidden_internal_message`）：客户端靠它决定
+ * 渲染不渲染，服务端靠它决定进不进目录。改这里必须同时改那边，否则目录会列出没有对应
+ * 行的死条目，或者把内部提示原文当标题露出去。
+ */
 export function isHiddenInternalMessage(
   message: Pick<ChatMessage, "role" | "content">,
   options: { includeLegacyForkContext?: boolean } = {},

@@ -664,6 +664,12 @@ func (b *ProjectionBuilder) handleAskUserAnswer(loopID string, event Event) (Pro
 	}
 	marker := HistoryMarker(entryID, b.nextSequence(), loopID, ContentAskUserAnswer, answer, stringPointerOrNil(toolCallID))
 	marker.ClientRequestID = clientRequestID
+	// 这条标记在消息列表里是一条用户发言：带上事件时间，别让同一条回答在实时、历史、
+	// 定位三种路径下时间时有时无。格式与通知、时间线其它地方一致。
+	if !event.Timestamp.IsZero() {
+		started := event.Timestamp.Format("2006-01-02T15:04:05.000000-07:00")
+		marker.StartedAt = &started
+	}
 	if updates == nil {
 		return marker, nil
 	}
@@ -1645,6 +1651,10 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			marker := HistoryMarker(markerID, b.nextSequence(), loopID, ContentAskUserAnswer, content, stringPointerOrNil(toolID))
 			if entry["client_request_id"] != nil {
 				marker.ClientRequestID = optionalStringValue(entry["client_request_id"])
+			}
+			// 落盘时间也要带下去：这条标记在消息列表里就是一条用户发言。
+			if timestamp := asString(entry["timestamp"]); timestamp != "" {
+				marker.StartedAt = &timestamp
 			}
 			projections = append(projections, marker)
 			continue

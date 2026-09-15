@@ -271,7 +271,7 @@ export class BladeClient {
     })
 
     if (response.status === 401 && !isRetry && this.shouldRefreshFor401(url)) {
-      const refreshed = await this.tryRefresh()
+      const refreshed = await this.tryRefreshUnlessAborted(init.signal)
       if (refreshed) {
         return this.fetch(method, path, init, true)
       }
@@ -338,6 +338,28 @@ export class BladeClient {
 
   private hasExplicitBearerToken(): boolean {
     return Boolean(this.resolveRestToken())
+  }
+
+  /**
+   * 等一次令牌刷新，但调用方中止请求时不再等下去。
+   *
+   * 刷新本身是共享的（`refreshPromise`，别的请求也在等它），这里只是让这次已被取消的
+   * 请求尽早结束——否则它会一直挂在调用方（定位）的串行队列里，用户改选的新目标要等到
+   * 刷新结束才轮得到。
+   */
+  private async tryRefreshUnlessAborted(signal?: AbortSignal | null): Promise<boolean> {
+    if (!signal) return this.tryRefresh()
+    if (signal.aborted) throw new DOMException("The operation was aborted.", "AbortError")
+    let onAbort: (() => void) | undefined
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(new DOMException("The operation was aborted.", "AbortError"))
+      signal.addEventListener("abort", onAbort, { once: true })
+    })
+    try {
+      return await Promise.race([this.tryRefresh(), aborted])
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort)
+    }
   }
 
   private async tryRefresh(): Promise<boolean> {

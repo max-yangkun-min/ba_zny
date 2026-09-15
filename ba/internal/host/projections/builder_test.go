@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +78,32 @@ func TestProjectionBuilderOrdinaryStreamAndToolResult(t *testing.T) {
 	}
 	if turn.ToolCalls[0].DurationMS == nil || *turn.ToolCalls[0].DurationMS != 13 {
 		t.Fatalf("duration should use Python round-to-even: %#v", turn.ToolCalls[0].DurationMS)
+	}
+}
+
+func TestAskUserAnswerMarkerKeepsTimestamp(t *testing.T) {
+	// 这条标记在消息列表里是一条用户发言：历史与实时两条投影路径都要带上时间，
+	// 否则同一条回答在不同渲染路径下时间时有时无（长会话目录也跟着丢）。
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{
+		"kind": "ask_user_answer", "id": "ask-history", "loop_name": "root",
+		"timestamp": "2026-09-14T10:05:01Z",
+		"data":      map[string]any{"tool_call_id": "tc-ask", "answer": "用 B 方案"},
+	}})
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("history turns=%#v err=%v", turns, err)
+	}
+	if turns[0].StartedAt == nil || *turns[0].StartedAt != "2026-09-14T10:05:01Z" {
+		t.Fatalf("history marker lost timestamp: %#v", turns[0].StartedAt)
+	}
+
+	start := time.Date(2026, 9, 14, 10, 5, 0, 0, time.UTC)
+	b := NewBuilder(BuilderOptions{})
+	result := b.OnEvent(testEvent("loop:ask_user_answer", start, map[string]any{
+		"loop_name": "root", "entry_id": "ask-live", "answer_data": map[string]any{"answer": "用 B 方案"},
+	}))
+	marker, ok := result.(TurnProjection)
+	if !ok || marker.StartedAt == nil || !strings.HasPrefix(*marker.StartedAt, "2026-09-14T10:05:00") {
+		t.Fatalf("live marker lost timestamp: %#v", result)
 	}
 }
 

@@ -2,6 +2,7 @@
 export { BladeClient } from "./blade-client"
 export type { BladeClientOptions, UploadProgress } from "./blade-client"
 export { BladeApiError } from "./rest"
+export { isEntryGoneError } from "./resources/sessions"
 export { PollingBackoff } from "./polling-backoff"
 export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"
 export {
@@ -146,6 +147,9 @@ export type {
   SessionContextStats,
   SessionHistory,
   SessionTurnsPage,
+  SessionTurnsQuery,
+  SessionTurnIndex,
+  SessionTurnIndexItem,
   ShareLinkResult,
   UploadFileEntry,
   UploadFilesOptions,

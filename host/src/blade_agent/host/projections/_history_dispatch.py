@@ -287,6 +287,11 @@ def build_turns_from_history(
                         if isinstance(entry.get("client_request_id"), str)
                         else None
                     ),
+                    # 回答标记在消息列表里是一条**用户**发言：历史里记着它的时间，
+                    # 不能在这一步丢掉（丢了下游的目录、时间线都只剩 null）。
+                    started_at=(
+                        str(entry["timestamp"]) if isinstance(entry.get("timestamp"), str) else None
+                    ),
                 )
             )
             continue

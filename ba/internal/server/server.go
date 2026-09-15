@@ -133,6 +133,13 @@ type route struct {
 	excludedPrefixes []string
 	queryFallback    bool
 	publicSharing    bool
+	// pythonQueryParam names a query parameter that only the Python handler
+	// understands. A request carrying it must reach Python even though Go
+	// "owns" the path: nginx matches query strings only for routes with their
+	// own map, and Go's handler would silently ignore the parameter and answer
+	// as if the caller had asked for the default page. Both `ba serve` and the
+	// generated nginx include derive the decision from this one field.
+	pythonQueryParam string
 	// A few Python endpoints deliberately register both slash spellings. Those
 	// routes must not be canonicalized by the generic trailing-slash redirect.
 	acceptTrailingSlash bool
@@ -191,7 +198,15 @@ var routes = []route{
 		},
 	},
 	{path: "/api/sessions/{session_id}/messages", methods: []string{http.MethodGet}},
-	{path: "/api/sessions/{session_id}/turns", methods: []string{http.MethodGet}},
+	{
+		name:    "sessions_turns",
+		path:    "/api/sessions/{session_id}/turns",
+		methods: []string{http.MethodGet},
+		// 从某条发言定位到最新的历史窗口（导航点窗口外的发言）只有 Python 一份
+		// 实现，Go 不再复制一遍切片与校验。带 from_entry_id 的请求因此整条交给
+		// Python，按既有做法走 nginx 的 /api/ 前缀。
+		pythonQueryParam: "from_entry_id",
+	},
 	{path: "/api/sessions/{session_id}/history", methods: []string{http.MethodGet}},
 	{path: "/api/search", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/ls", methods: []string{http.MethodGet}, acceptTrailingSlash: true},
@@ -382,12 +397,27 @@ func ownsRoute(r *http.Request) bool {
 	return ownsRouteIn(routes, r)
 }
 
+// routeServesRequest reports whether a route entry owns this request.  Two
+// kinds of route hand a matching request back to Python: the search fallback on
+// the session list, and a route whose parameter only the Python handler
+// understands.  Both the ownership decision and the handler lookup must agree,
+// or a request that "belongs to Python" still reaches the Go handler.
+func routeServesRequest(candidate route, r *http.Request) bool {
+	if !routeMatches(candidate, r.URL.Path) {
+		return false
+	}
+	if candidate.queryFallback && sessionListUsesSearch(r) {
+		return false
+	}
+	if candidate.pythonQueryParam != "" && r.URL.Query().Has(candidate.pythonQueryParam) {
+		return false
+	}
+	return true
+}
+
 func ownsRouteIn(table []route, r *http.Request) bool {
 	for _, candidate := range table {
-		if !routeMatches(candidate, r.URL.Path) {
-			continue
-		}
-		if candidate.queryFallback && sessionListUsesSearch(r) {
+		if !routeServesRequest(candidate, r) {
 			continue
 		}
 		for _, method := range candidate.methods {
@@ -472,11 +502,11 @@ func goHandler(r *http.Request) http.Handler {
 
 func goHandlerIn(table []route, r *http.Request) http.Handler {
 	for _, candidate := range table {
-		values, ok := matchRoute(candidate, r.URL.Path)
-		if !ok {
+		if !routeServesRequest(candidate, r) {
 			continue
 		}
-		if candidate.queryFallback && sessionListUsesSearch(r) {
+		values, ok := matchRoute(candidate, r.URL.Path)
+		if !ok {
 			continue
 		}
 		for _, method := range candidate.methods {
@@ -1345,6 +1375,50 @@ func generateNginxMaps() error {
 			return err
 		}
 	}
+
+	// A route whose Python-only query parameter is present must go to Python,
+	// even though its method map would otherwise send it to Go: the generated
+	// location matches on path alone and cannot see the query string. The Go
+	// handler would answer from its own projection and silently ignore the
+	// parameter, which reads as "clicking the entry did nothing".
+	//
+	// Arguments containing a percent escape stay on Python. nginx cannot tell
+	// %66rom_entry_id from an unrelated argument, and guessing wrong would hand
+	// the request back to Go, which ignores it — the failure this map exists to
+	// prevent. Python answers both spellings identically.
+	for _, candidate := range mergedNginxRoutes() {
+		if candidate.pythonQueryParam == "" {
+			continue
+		}
+		if !firstBlock {
+			if _, err := fmt.Fprintln(os.Stdout); err != nil {
+				return err
+			}
+		}
+		firstBlock = false
+		methodVariable := nginxMethodVariable(candidate)
+		param := regexp.QuoteMeta(candidate.pythonQueryParam)
+		if _, err := fmt.Fprintf(os.Stdout, "map $args %s {\n", nginxUpstreamVariable(candidate)); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(os.Stdout, "    default http://blade_agent_uvicorn;"); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(os.Stdout, "    \"\" %s;\n", methodVariable); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(
+			os.Stdout,
+			"    ~^(?!.*%%)(?!.*%s).*$ %s;\n",
+			param,
+			methodVariable,
+		); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(os.Stdout, "}"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1440,7 +1514,9 @@ func nginxDispatchMethods(candidate route) []string {
 }
 
 func nginxUpstreamVariable(candidate route) string {
-	if candidate.queryFallback {
+	// 查询串参与分流的路由必须有自己的变量名：按方法名共用的话，同一个
+	// $ba_get 不可能既是 Go 又是 Python。
+	if candidate.queryFallback || candidate.pythonQueryParam != "" {
 		return "$ba_" + routeVariableName(candidate)
 	}
 	return nginxMethodVariable(candidate)

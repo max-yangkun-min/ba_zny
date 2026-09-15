@@ -322,6 +322,7 @@ def history_marker(
     content: Any = "",
     tool_call_id: str | None = None,
     client_request_id: str | None = None,
+    started_at: str | None = None,
 ) -> TurnProjection:
     return TurnProjection(
         id=turn_id,
@@ -342,6 +343,7 @@ def history_marker(
         usage=None,
         duration_ms=0,
         client_request_id=client_request_id,
+        started_at=started_at,
     )
 
 

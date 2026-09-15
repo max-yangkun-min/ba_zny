@@ -28,6 +28,8 @@ export function makeTurn(overrides: Partial<TurnProjection> = {}): TurnProjectio
 interface FakeClientOptions {
   hasToken?: boolean
   turns?: TurnProjection[]
+  /** 换成自建的会话（例如带 runtime 的真实会话），不用默认的静态会话。 */
+  session?: AgentSession
   login?: () => Promise<unknown>
   buildAuthedUrl?: (path: string) => string
   downloadFile?: (sessionId: string, path: string, name?: string) => Promise<void>
@@ -42,6 +44,7 @@ interface FakeClientOptions {
 export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
   const {
     hasToken = true,
+    session: explicitSession,
     turns = [],
     login,
     buildAuthedUrl,
@@ -87,7 +90,7 @@ export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
         sessionId: string,
         options?: { setup?: (session: AgentSession) => void },
       ) => {
-        const session = AgentSession.fromTurns(sessionId, turns)
+        const session = explicitSession ?? AgentSession.fromTurns(sessionId, turns)
         options?.setup?.(session)
         return session
       },

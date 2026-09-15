@@ -10,6 +10,19 @@ export { useMessagePin } from "./hooks/use-message-pin"
 export type { UseMessagePinOptions } from "./hooks/use-message-pin"
 export { useTypewriterReveal } from "./hooks/use-typewriter-reveal"
 export type { UseTypewriterRevealResult } from "./hooks/use-typewriter-reveal"
+export {
+  latestUserSpeechEntryId,
+  TURN_NAV_HIGHLIGHT_CLASS,
+  turnNavItemsFromMessages,
+  useTurnNavigation,
+} from "./hooks/use-turn-navigation"
+export type {
+  TurnNavigationOptions,
+  TurnNavigationResult,
+  TurnNavigationSource,
+} from "./hooks/use-turn-navigation"
+export { TurnNavRail } from "./components/TurnNavRail"
+export type { TurnNavRailProps } from "./components/TurnNavRail"
 export type {
   ChatCompletionTool,
   LlmChatOptions,

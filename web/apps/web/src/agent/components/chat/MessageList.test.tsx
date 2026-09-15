@@ -17,6 +17,27 @@ import type { ChatMessage } from "../../schemas/message"
 import type { ResultFeedback } from "@blade-hq/agent-client"
 import type { ChatViewCustomization } from "./customization"
 
+// MessageList 挂载时会拉一次消息导航目录（右侧刻度轨的条目就是它）。测试里换成桩：
+// 不 stub 就会走到真实 SDK 客户端，在没 bootstrap 的测试环境里直接抛错。
+// 默认目录为空——刻度轨不渲染，只关心消息区的用例不用管它；要覆盖刻度轨的用例
+// 往 turnIndexSource.items 里塞条目。
+const turnIndexSource = vi.hoisted(() => ({
+  items: [] as Array<{ entryId: string; preview: string }>,
+  calls: 0,
+}))
+
+vi.mock("../../bootstrap", () => ({
+  getBootstrappedClient: () => ({
+    sessions: {
+      getSessionTurnIndex: async (sessionId: string) => {
+        turnIndexSource.calls += 1
+        return { sessionId, items: turnIndexSource.items }
+      },
+    },
+  }),
+  bootstrapBladeClient: () => undefined,
+}))
+
 vi.hoisted(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   const values = new Map<string, string>()
@@ -139,7 +160,13 @@ vi.mock("../plan/PlanSummaryCard", () => ({
 
 import { MessageList } from "./MessageList"
 import { useChatStore } from "../../stores/chat-store"
+import { useSessionStore } from "../../stores/session-store"
 import { NEW_TURN_SCROLL_DURATION_MS } from "./scroll-anchor"
+
+// 跨页定位是 store 的动作，MessageList 每次调用都现取 getState()：测试里换成 spy，
+// 才能断言"点已加载的发言一次请求都不发""点窗口外的发言只发一次"。
+const realLocateHistoryWindow = useSessionStore.getState().locateHistoryWindow
+const locateHistoryWindow = vi.fn<(sessionId: string, entryId: string) => Promise<boolean>>()
 
 class FakeIntersectionObserver implements IntersectionObserver {
   static instances: FakeIntersectionObserver[] = []
@@ -257,6 +284,23 @@ function completeTurns(count: number): ChatMessage[] {
   ]).flat()
 }
 
+/** 目录桩：条目 id 就是用户发言的 entry id，与 MessageList 的目录口径一致。 */
+function turnIndexFrom(messages: ChatMessage[]) {
+  return messages
+    .filter((item) => item.role === "user" && item.entry_id)
+    .map((item) => ({ entryId: item.entry_id as string, preview: String(item.content) }))
+}
+
+/** 刻度轨上的导航刻度；定位失败时的"重试"按钮不在其中。 */
+function railMarkers(container: HTMLElement) {
+  return Array.from(container.querySelectorAll<HTMLButtonElement>("nav button[data-nav-id]"))
+}
+
+/** 目录桩是异步的：等它落地并提交一次，刻度轨才会有条目。 */
+async function flushAsyncWork() {
+  await act(async () => {})
+}
+
 const customization: ChatViewCustomization = {
   components: {
     UserMessage: ({ message: item }) => (
@@ -302,6 +346,12 @@ let mountedRoots: Array<{ root: Root; container: HTMLElement }> = []
 
 beforeEach(() => {
   vi.useFakeTimers()
+  turnIndexSource.items = []
+  turnIndexSource.calls = 0
+  locateHistoryWindow.mockReset()
+  // 默认按"定位失败"收尾：漏改的用例不会悄悄走到真实 store 动作上打网络。
+  locateHistoryWindow.mockResolvedValue(false)
+  useSessionStore.setState({ locateHistoryWindow })
   virtualState.indexes = []
   virtualState.scrollToIndex.mockReset()
   virtualState.getOffsetForIndex.mockReset()
@@ -336,6 +386,7 @@ afterEach(() => {
   }
   mountedRoots = []
   useChatStore.setState({ isStreaming: {} })
+  useSessionStore.setState({ locateHistoryWindow: realLocateHistoryWindow })
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -462,21 +513,16 @@ describe("MessageList hybrid rendering", () => {
     expect(view.container.querySelectorAll("[data-plan-card='true']")).toHaveLength(2)
   })
 
-  it("后续 assistant entry 与 TurnNav 都先按全局 blockIndex 粗定位", () => {
+  it("深链 ?turn= 指向后续 assistant entry 时先按全局 blockIndex 粗定位", () => {
     virtualState.indexes = [0]
     const messages = completeTurns(10)
     messages.splice(2, 0, message("assistant", "assistant-1-followup"))
     const view = renderMessageList(messages, { scrollToEntryKey: "assistant-1-followup" })
     mountedRoots.push(view)
 
+    // 深链要跳的发言落在虚拟前缀里：先按全局 blockIndex 粗定位，再把那一行挂出来。
+    // 刻度轨点击是另一条路径（目录 + 跨页定位），不在这里。
     expect(virtualState.scrollToIndex).toHaveBeenCalledWith(1, { align: "start" })
-    virtualState.scrollToIndex.mockClear()
-    virtualState.getOffsetForIndex.mockClear()
-    const firstTurnButton = view.container.querySelector("nav button") as HTMLButtonElement
-    act(() => firstTurnButton.click())
-    // 点击 TurnNav 跳转虚拟前缀：改用 getOffsetForIndex 估算 + 自绘平滑，而非瞬时 scrollToIndex。
-    // 首轮的用户发言在 block 0，粗定位到 0。
-    expect(virtualState.getOffsetForIndex).toHaveBeenCalledWith(0, "start")
   })
 
   it("滚动元素后挂载时仍能粗定位虚拟前缀锚点", () => {
@@ -673,8 +719,12 @@ describe("MessageList active turn observer", () => {
     expect(onLoadOlder.mock.calls[0]?.[0]).toEqual(expect.any(Function))
   })
 
-  it("连续滚动时保持 15% 语义，并在虚拟项卸载时注销旧元素", () => {
+  it("连续滚动时保持 15% 语义，并在虚拟项卸载时注销旧元素", async () => {
     virtualState.indexes = [0, 1, 2, 3]
+    // 刻度轨条目是服务端目录里的用户发言 entry id，而视口测量给出的是助手轮的
+    // anchorId：高亮要对得上，靠的是把后者换算成它所属的那条发言。
+    const messages = completeTurns(10)
+    turnIndexSource.items = turnIndexFrom(messages)
     const positions = new Map([
       ["chat-turn-1", rect(-400, 700)],
       ["chat-turn-2", rect(210, 900)],
@@ -687,8 +737,9 @@ describe("MessageList active turn observer", () => {
       return (turnId && positions.get(turnId)) || rect(2000, 2100)
     })
 
-    const view = renderMessageList(completeTurns(10))
+    const view = renderMessageList(messages)
     mountedRoots.push(view)
+    await flushAsyncWork()
     act(() => vi.runAllTimers())
     const scrollContainer = view.container.querySelector(
       "[data-test-scroll-container='true']",
@@ -1219,5 +1270,145 @@ describe("MessageList resident-to-virtual anchor", () => {
     act(() => vi.runAllTimers())
 
     expect(Math.abs(scrollContainer.scrollTop - (500 + offsetChange))).toBeLessThanOrEqual(1)
+  })
+})
+
+describe("MessageList 刻度轨跨页定位", () => {
+  it("刻度轨条目来自服务端目录，窗口外的发言也在轨上", async () => {
+    turnIndexSource.items = turnIndexFrom(completeTurns(10))
+    const view = renderMessageList(completeTurns(3))
+    mountedRoots.push(view)
+    await flushAsyncWork()
+
+    // 已加载窗口只有 3 条用户发言，轨上却有 10 条：多出来的只能来自目录——
+    // 窗口外的发言在本地推不出来。
+    expect(railMarkers(view.container).map((button) => button.dataset.navId)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `user-${index + 1}`),
+    )
+    expect(view.container.querySelector("[data-entry-id='user-9']")).toBeNull()
+    expect(turnIndexSource.calls).toBe(1)
+  })
+
+  it("点击已加载的发言不发请求，直接滚动并高亮那一行", async () => {
+    const messages = completeTurns(3)
+    turnIndexSource.items = turnIndexFrom(messages)
+    const view = renderMessageList(messages)
+    mountedRoots.push(view)
+    await flushAsyncWork()
+
+    const marker = railMarkers(view.container).find((button) => button.dataset.navId === "user-2")
+    act(() => marker?.click())
+
+    // 目标行已经挂出来了：定位请求一次都不该发，目录也不用重拉。
+    expect(locateHistoryWindow).not.toHaveBeenCalled()
+    expect(turnIndexSource.calls).toBe(1)
+    const row = view.container.querySelector("[data-entry-id='user-2']") as HTMLElement
+    expect(row.classList.contains("blade-turn-nav-flash")).toBe(true)
+    expect(vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts).toContain(row)
+  })
+
+  it("点击窗口外的发言只发一次定位请求，并显示正在定位", async () => {
+    turnIndexSource.items = turnIndexFrom(completeTurns(10))
+    // 定位还挂在网上：这正是"正在定位"提示该出现的时刻。
+    locateHistoryWindow.mockImplementation(() => new Promise<boolean>(() => {}))
+    const view = renderMessageList(completeTurns(3))
+    mountedRoots.push(view)
+    await flushAsyncWork()
+
+    const marker = railMarkers(view.container).find((button) => button.dataset.navId === "user-9")
+    act(() => marker?.click())
+
+    expect(locateHistoryWindow).toHaveBeenCalledTimes(1)
+    expect(locateHistoryWindow).toHaveBeenCalledWith("message-list-test", "user-9")
+    expect(view.container.textContent).toContain("正在定位到这条发言…")
+    // 窗口还没到、行也不在：这一帧先别滚，滚错位置比不滚更糟。
+    expect(vi.mocked(HTMLElement.prototype.scrollIntoView)).not.toHaveBeenCalled()
+  })
+
+  it("定位失败时提示可重试、窗口原样保留，重试再发一次请求", async () => {
+    turnIndexSource.items = turnIndexFrom(completeTurns(10))
+    const view = renderMessageList(completeTurns(3))
+    mountedRoots.push(view)
+    await flushAsyncWork()
+
+    act(() =>
+      railMarkers(view.container).find((button) => button.dataset.navId === "user-9")?.click(),
+    )
+    await flushAsyncWork()
+
+    expect(locateHistoryWindow).toHaveBeenCalledTimes(1)
+    expect(view.container.textContent).toContain("没能定位到这条发言，请重试。")
+    const retry = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>("nav button"),
+    ).find((button) => button.textContent === "重试")
+    expect(retry).toBeDefined()
+    // 失败不动滚动，也不换窗口：已经加载的发言还在原处。
+    expect(vi.mocked(HTMLElement.prototype.scrollIntoView)).not.toHaveBeenCalled()
+    expect(view.container.querySelector("[data-entry-id='user-1']")).not.toBeNull()
+    expect(view.container.querySelector("[data-entry-id='user-3']")).not.toBeNull()
+
+    act(() => retry?.click())
+    await flushAsyncWork()
+
+    expect(locateHistoryWindow).toHaveBeenCalledTimes(2)
+    expect(locateHistoryWindow).toHaveBeenLastCalledWith("message-list-test", "user-9")
+  })
+
+  it("定位成功后窗口换成目标到最新，目标行滚动并高亮，无需再点一次", async () => {
+    turnIndexSource.items = turnIndexFrom(completeTurns(10))
+    let resolveLocate!: (value: boolean) => void
+    locateHistoryWindow.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveLocate = resolve
+        }),
+    )
+    // 初始窗口只有最后两轮：目标 user-2 不在窗口里，轨上也点得到它。
+    const view = renderMessageList(completeTurns(10).slice(16))
+    mountedRoots.push(view)
+    await flushAsyncWork()
+
+    act(() =>
+      railMarkers(view.container).find((button) => button.dataset.navId === "user-2")?.click(),
+    )
+    expect(locateHistoryWindow).toHaveBeenCalledTimes(1)
+
+    // 定位提交 = 服务端把窗口换成「user-2 到最新」：这里用一次重渲染模拟这次提交，
+    // 目标行（虚拟前缀里的第一条）随后真的挂出来。
+    virtualState.indexes = [0]
+    act(() => {
+      view.render(completeTurns(10).slice(2))
+      vi.runAllTimers()
+    })
+    await act(async () => {
+      resolveLocate(true)
+    })
+    await flushAsyncWork()
+    // 只推进几帧（rAF ≈16ms/帧）。不能用 runAllTimers：那会把 1.6s 后的
+    // 高亮褪色定时器也一起跑掉，用例就再也看不到高亮类名了。
+    act(() => vi.advanceTimersByTime(48))
+    await flushAsyncWork()
+
+    const row = view.container.querySelector("[data-entry-id='user-2']") as HTMLElement
+    expect(row).not.toBeNull()
+    expect(row.classList.contains("blade-turn-nav-flash")).toBe(true)
+    expect(vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts).toContain(row)
+    // 全程只有那一次定位请求：窗口不是被外部改写的，目录不用重拉。
+    expect(locateHistoryWindow).toHaveBeenCalledTimes(1)
+    expect(turnIndexSource.calls).toBe(1)
+  })
+
+  it("分享会话不请求目录，刻度轨条目由已加载发言推出", () => {
+    const view = renderMessageList(completeTurns(3), { sessionId: "share:token" })
+    mountedRoots.push(view)
+
+    // 分享页是 token 伪会话，服务端没有它的目录接口；它的历史本来就是整份加载的，
+    // 才推得出窗口里这几条。
+    expect(turnIndexSource.calls).toBe(0)
+    expect(railMarkers(view.container).map((button) => button.dataset.navId)).toEqual([
+      "user-1",
+      "user-2",
+      "user-3",
+    ])
   })
 })
