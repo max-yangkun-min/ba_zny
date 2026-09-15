@@ -8,6 +8,9 @@ import { startMockServer } from "../mock-server.mjs"
 const here = dirname(fileURLToPath(import.meta.url))
 const fixtures = join(here, "..", "fixtures")
 const embedArtifact = join(here, "..", "..", "apps", "web", "public", "sdk", "blade-agent.js")
+// build:embed 生成的那份（src/style.full.css，会 gitignore）。别用 dist/——那是
+// 完整 build 里 copy-styles.mjs 才拷的，只跑 build:embed 的机器上没有这个文件。
+const styleArtifact = join(here, "..", "..", "packages", "agent-react", "src", "style.full.css")
 
 const BACKEND_PORT = 8631
 const PAGE_PORT = 8632
@@ -22,6 +25,7 @@ test.beforeAll(async () => {
   // vue vendor 拷自本地 node_modules（离线约束：不依赖外部 CDN）
   await mkdir(join(fixtures, "sdk"), { recursive: true })
   await cp(embedArtifact, join(fixtures, "sdk", "blade-agent.js"))
+  await cp(styleArtifact, join(fixtures, "sdk", "style.full.css"))
   await mkdir(join(fixtures, "vendor"), { recursive: true })
   const vueDist = dirname(fileURLToPath(import.meta.resolve("vue/package.json")))
   await cp(
@@ -315,4 +319,76 @@ test("样式定制：语义锚点、::part 与内嵌 <style> 都能压过 SDK �
   // part 不是只加在少数几个元素上：接入方要能选到每个主要区块
   expect(styles.partCount).toBeGreaterThan(8)
   expect(styles.anchorCount).toBeGreaterThan(8)
+})
+
+test("层序：宿主先加载的普通 CSS 也能压过 SDK 兜底（不需要 !important）", async ({ page }) => {
+  await page.goto(`${backendOrigin}/layer-override.html`)
+
+  const styles = await page.evaluate(() => {
+    const scroll = getComputedStyle(document.querySelector(".blade-chat-messages-scroll") as Element)
+    const bubble = getComputedStyle(document.querySelector(".blade-chat-user-bubble") as Element)
+    return {
+      // style.css 的兜底（components 层）让位给宿主的普通规则
+      scrollPaddingLeft: scroll.paddingLeft,
+      // 组件自带的 Tailwind 工具类（utilities 层）同样让位
+      bubbleBackground: bubble.backgroundColor,
+      // SDK 自己的工具类仍然生效：宿主没覆盖的圆角还是组件的
+      bubbleRadius: bubble.borderTopLeftRadius,
+    }
+  })
+
+  expect(styles.scrollPaddingLeft).toBe("3px")
+  expect(styles.bubbleBackground).toBe("rgb(255, 0, 0)")
+  expect(styles.bubbleRadius).toBe("20px")
+})
+
+test("层序：SDK 自己那几条要压过工具类的规则仍然生效", async ({ page }) => {
+  await page.goto(`${backendOrigin}/layer-override.html`)
+
+  const styles = await page.evaluate(() => {
+    const narrow = document.querySelector("#narrow") as HTMLElement
+    const col = narrow.querySelector(".blade-chat-user-col") as HTMLElement
+    const code = narrow.querySelector(".blade-chat-codeblock-body code") as HTMLElement
+    const pre = narrow.querySelector(".blade-chat-codeblock-body") as HTMLElement
+    return {
+      containerWidth: narrow.clientWidth,
+      // 窄容器里放宽用户消息：必须压过 max-w-[72%]
+      colMaxWidth: getComputedStyle(col).maxWidth,
+      // 围栏代码块里的 <code> 不带内联 code 的留白（streamdown 给的 px-1.5 py-0.5 必须被压掉），
+      // 字号继承 prose 的 0.9em
+      codePaddingLeft: getComputedStyle(code).paddingLeft,
+      codeFontSize: getComputedStyle(code).fontSize,
+      codeBackground: getComputedStyle(code).backgroundColor,
+      preFontSize: getComputedStyle(pre).fontSize,
+    }
+  })
+
+  expect(styles.containerWidth).toBeLessThan(480)
+  // 组件真实带着 max-w-[72%]（fixture 里也照抄了这个类），所以这条只有在
+  // blade-chat-overrides 排在 utilities 之后时才成立
+  expect(styles.colMaxWidth).toBe("88%")
+  expect(styles.codePaddingLeft).toBe("0px")
+  expect(styles.codeBackground).toBe("rgba(0, 0, 0, 0)")
+  expect(styles.preFontSize).toBe("13.5px")
+  expect(styles.codeFontSize).toBe("12.15px")
+})
+
+test("层序：移动端聚焦不缩放的守卫压过 text-sm", async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  })
+  const page = await context.newPage()
+  await page.goto(`${backendOrigin}/layer-override.html`)
+
+  const size = await page.evaluate(() => {
+    const textarea = document.querySelector("#narrow .blade-chat-textarea") as HTMLElement
+    // 组件上带的 text-sm 是 14px，低于 iOS 的 16px 聚焦缩放阈值
+    return { fontSize: getComputedStyle(textarea).fontSize, coarse: matchMedia("(hover: none) and (pointer: coarse)").matches }
+  })
+
+  expect(size.coarse).toBe(true)
+  expect(size.fontSize).toBe("16px")
+  await context.close()
 })

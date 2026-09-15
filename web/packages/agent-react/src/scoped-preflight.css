@@ -9,9 +9,16 @@
  * 两个优先级前提，改这个文件前先确认还成立：
  * - 必须放在 style.css **之前**。`.blade-chat *` 和 style.css 里的 .blade-chat-xxx
  *   同为 (0,1,0)，靠先后顺序分胜负；放后面会把输入框边框这类兜底样式抹掉。
- * - 必须包在 @layer base 里。style.css 是无层样式，优先级高于任何 @layer；这里如果
- *   也不分层，就会盖住 @layer utilities 里的 Tailwind 工具类，组件的 p-4、gap-2 全部失效。 */
-@layer theme, base, components, utilities;
+ * - 必须包在 @layer base 里。分层规则永远输给不分层的作者样式；这里如果
+ *   也不分层，就会盖住 @layer utilities 里的 Tailwind 工具类，组件的 p-4、gap-2 全部失效。
+ *
+ * 层序在这里定一次：这份文件排在最前面，它的 @layer 声明就是三份产物共用的顺序。
+ * properties 是 Tailwind 的 --tw-* 初始值层，排在最前（见 style.css 顶部说明）。
+ * blade-chat-overrides 排在 utilities 之后——SDK 里那些必须压过自己工具类的规则
+ * （窄容器放宽、iOS 聚焦缩放守卫、Markdown 与代码块排版）都写在 style.css 的那一层里。
+ * 名字带 SDK 前缀：宿主样式表里先声明过一个同名的通用层时，全局层序由那次声明定，
+ * SDK 的规则就会掉到 utilities 之前、守卫全部失效。 */
+@layer properties, theme, base, components, utilities, blade-chat-overrides;
 
 @layer base {
   /* preflight 是在 html 上设 line-height 的，组件内所有排版都按它算。不补这一条，

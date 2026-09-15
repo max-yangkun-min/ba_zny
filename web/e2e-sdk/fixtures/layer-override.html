@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>宿主普通 CSS 覆盖 SDK 兜底</title>
+  <style>
+    /* 宿主样式表故意排在 SDK 样式之前，不加 !important、不堆权重。
+       SDK 的兜底在 @layer components 里，Tailwind 工具类在 @layer utilities 里，
+       这条未分层的普通规则按层序必须胜出——它是 R2「接入方覆盖必胜」的最小复现。 */
+    .blade-chat-messages-scroll { padding-left: 3px; }
+    .blade-chat-user-bubble { background: rgb(255, 0, 0); }
+  </style>
+  <link rel="stylesheet" href="/sdk/style.full.css" />
+</head>
+<body>
+  <!-- 骨架用组件真实的类名：这里验的是产物 CSS 的层序，不是组件行为。 -->
+  <div class="blade-chat">
+    <div class="blade-chat-messages-scroll px-4">
+      <div class="blade-chat-user-row flex justify-end">
+        <div class="blade-chat-user-col flex max-w-[72%] flex-col items-end gap-3">
+          <div class="blade-chat-user-bubble max-w-full rounded-[20px] rounded-br-[6px] border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-[18px] py-[13px] text-sm leading-[1.65] text-[hsl(var(--user-msg-fg))]">hi</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <!-- 窄容器 + 代码块：overrides 层里那几条要压过组件自己的工具类，才不会被 utilities 层吃掉 -->
+  <div class="blade-chat" id="narrow" style="width: 320px">
+    <div class="blade-chat-user-row flex justify-end">
+      <div class="blade-chat-user-col flex max-w-[72%] flex-col items-end gap-3">
+        <div class="blade-chat-user-bubble">窄</div>
+      </div>
+    </div>
+    <div class="blade-chat-prose">
+      <pre class="blade-chat-codeblock-body m-0 overflow-x-auto"><code class="px-1.5 py-0.5 text-sm">fenced</code></pre>
+    </div>
+    <textarea class="blade-chat-textarea text-sm" aria-label="窄容器输入"></textarea>
+  </div>
+</body>
+</html>

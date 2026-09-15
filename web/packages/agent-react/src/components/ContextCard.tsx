@@ -15,7 +15,7 @@ export function ContextCard({ context, className }: ContextCardProps) {
   const display = getContextDisplayState(context)
   return (
     <details
-      className={`blade-chat-context-card group/context-card rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-sm ${className ?? ""}`}
+      className={`blade-chat-context-card group/context-card overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-sm ${className ?? ""}`}
     >
       <summary className="blade-chat-context-summary flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 [&::-webkit-details-marker]:hidden">
         <Layers3
@@ -33,7 +33,10 @@ export function ContextCard({ context, className }: ContextCardProps) {
         </span>
         <ChevronDown
           size={14}
-          className="blade-chat-context-chevron shrink-0 text-[hsl(var(--muted-foreground))] transition-transform group-open/context-card:rotate-180"
+          // 180ms + cubic-bezier(0.25,0.1,0.25,1)：跟 apps/web 同名组件的
+          // --motion-duration-base / --motion-ease-enter 数值保持一致（这个包独立发布，
+          // 没有内部 app 的 CSS 变量可用，只能各自写字面量）。
+          className="blade-chat-context-chevron shrink-0 text-[hsl(var(--muted-foreground))] transition-transform duration-[180ms] ease-[cubic-bezier(0.25,0.1,0.25,1)] group-open/context-card:rotate-180"
           aria-hidden="true"
         />
       </summary>
@@ -62,7 +65,7 @@ export function ContextGroupCard({ contexts, className }: ContextGroupCardProps)
   const single = contexts.length === 1 ? getContextDisplayState(contexts[0]) : null
   const group = single ? null : getContextGroupDisplayState(contexts)
   return (
-    <details className={`blade-chat-context-card group/context-group rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-sm ${className ?? ""}`}>
+    <details className={`blade-chat-context-card group/context-group overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-sm ${className ?? ""}`}>
       <summary className="blade-chat-context-summary flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 [&::-webkit-details-marker]:hidden">
         <Layers3
           size={15}
@@ -79,7 +82,7 @@ export function ContextGroupCard({ contexts, className }: ContextGroupCardProps)
         </span>
         <ChevronDown
           size={14}
-          className="blade-chat-context-chevron shrink-0 text-[hsl(var(--muted-foreground))] transition-transform group-open/context-group:rotate-180"
+          className="blade-chat-context-chevron shrink-0 text-[hsl(var(--muted-foreground))] transition-transform duration-[180ms] ease-[cubic-bezier(0.25,0.1,0.25,1)] group-open/context-group:rotate-180"
           aria-hidden="true"
         />
       </summary>

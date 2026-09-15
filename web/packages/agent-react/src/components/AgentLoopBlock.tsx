@@ -33,7 +33,7 @@ export function AgentLoopBlock({ toolCall, className }: Props) {
   )
 
   return (
-    <div part="agent-loop" className={cn("blade-chat-agent-loop text-xs leading-[22px]", className)}>
+    <div part="agent-loop" className={cn("blade-chat-agent-loop ml-4 text-xs leading-[22px]", className)}>
       <button
         type="button"
         onClick={() => hasResult && setExpanded(!expanded)}

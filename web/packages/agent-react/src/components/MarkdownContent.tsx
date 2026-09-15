@@ -61,7 +61,7 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
           type="button"
           onClick={handleCopy}
           className={cn(
-            "flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors",
+            "flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors",
             copied
               ? "text-[hsl(var(--primary))]"
               : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",

@@ -117,6 +117,34 @@ function sourceFiles(dir) {
   })
 }
 
+// 层序也要在这里守住。Tailwind 的 --tw-* 初始值层（properties）必须排在 utilities 之前：
+// 缺了它时层序由第一次声明决定，properties 会被追加到最后，在缺 @property 支持的浏览器里
+// 用 `* { --tw-translate-x: 0 }` 把工具类设的 translate / ring / shadow 变量初始化掉。
+// 这条没法用 Chromium 端到端跑出来（新版浏览器走 @property 分支、@supports 不成立），
+// 所以直接校验产物里的第一条 @layer 声明。
+const REQUIRED_LAYERS = ["properties", "theme", "base", "components", "utilities"]
+
+function checkLayerOrder(name, text) {
+  const declared = text.match(/@layer ([a-z, -]+);/)?.[1]
+  if (!declared) return [`${name} 里找不到 @layer 顺序声明`]
+  const order = declared.split(",").map((layer) => layer.trim())
+  const failures = []
+  for (const required of REQUIRED_LAYERS) {
+    if (!order.includes(required)) failures.push(`${name} 的层序里缺 ${required}`)
+  }
+  const at = (layer) => order.indexOf(layer)
+  for (const [before, after] of [
+    ["properties", "utilities"],
+    ["components", "utilities"],
+    ["utilities", "blade-chat-overrides"],
+  ]) {
+    if (at(before) >= 0 && at(after) >= 0 && at(before) > at(after)) {
+      failures.push(`${name} 的层序把 ${before} 排在 ${after} 之后`)
+    }
+  }
+  return failures
+}
+
 const products = [
   ["src/style.css", base],
   ["src/style.full.css", readFileSync(join(pkgDir, "src", "style.full.css"), "utf8")],
@@ -134,6 +162,7 @@ if (!declared) {
       failures.push(`${file} 用了锚点 ${anchor}，但 src/style.css 的清单里没有登记`)
     }
   }
+  for (const [name, text] of products) failures.push(...checkLayerOrder(name, text))
   for (const anchor of declared) {
     if (!source.has(anchor)) {
       failures.push(`src/style.css 的清单登记了 ${anchor}，但源码里没有元素带这个类`)

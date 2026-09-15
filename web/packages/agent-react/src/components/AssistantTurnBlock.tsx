@@ -63,7 +63,7 @@ function ThinkingBlock({
   if (!isStreaming) return null
 
   return (
-    <div part="thinking" className={cn("blade-chat-thinking text-xs", className)}>
+    <div part="thinking" className={cn("blade-chat-thinking ml-4 text-xs", className)}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
