@@ -36,7 +36,6 @@ from .prompting.diagnostics import assembly_trace_as_dict
 from .prompting.diagnostics import context_projection_trace_as_dict
 from .prompting.context_projector import ContextProjector, PriorContextState
 from .prompting.query import user_query
-from .prompting.context_projector import ContextProjector
 from .prompting.types import ContextLoadContext, ContextServices
 from .projections._context import emit_context_entry
 from .sessions import TEMPLATES, TemplateId
