@@ -1,15 +1,3 @@
-import { type } from "arktype"
-
-export const TaskStatus = type("'pending' | 'in_progress' | 'done' | 'failed' | 'skipped'")
-export type TaskStatus = typeof TaskStatus.infer
-
-export const Task = type({
-  id: "string",
-  goal: "string",
-  skills: "string[]",
-  depends_on: "string[]",
-  status: TaskStatus,
-  result_summary: "string",
-  number: "string",
-})
-export type Task = typeof Task.infer
+// agent-client 的 schemas/task 是唯一来源（#2726）：本文件只做转出，
+// 保留 `@/agent/schemas/task` 这个导入路径给消费者用，不再有第二份定义。
+export { Task, TaskStatus } from "@blade-hq/agent-client"

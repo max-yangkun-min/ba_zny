@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 324 个公开声明。
+共 341 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -396,6 +396,13 @@ function: { name: string; description?: string; parameters?: Record<string, unkn
 type: "function"
 ```
 
+## `ChatEnd` (interface)
+
+```ts
+duration_ms: number
+status: string
+```
+
 ## `chatErrorForDisplay` (function)
 
 ```ts
@@ -651,6 +658,13 @@ display_name: string | null | undefined
 tool_call_id: string | null | undefined
 tool_name: string | null | undefined
 type: "text" | "thinking" | "tool_use" | "tool_result" | "tool_ui" | "tool_bridge" | "system_notification" | "mode_change" | "plan_status" | "ask_user_answer"
+```
+
+## `ContentDelta` (interface)
+
+```ts
+content: string
+loop_name: string | undefined
 ```
 
 ## `contentPreview` (function)
@@ -1074,6 +1088,12 @@ direction: "host-to-agent"
 payload: unknown
 ```
 
+## `inferToolStatus` (function)
+
+```ts
+inferToolStatus: (resultStr: string) => "done" | "error" | "cancelled"
+```
+
 ## `InlineToolUiCardEntry` (interface)
 
 ```ts
@@ -1255,6 +1275,16 @@ tools: ChatCompletionTool[] | undefined
 apiKey: string | undefined
 baseURL: string | undefined
 model: string | undefined
+```
+
+## `LlmResponseDone` (interface)
+
+```ts
+content: string | null | undefined
+loop_name: string | undefined
+reasoning: string | null | undefined
+role: string
+tool_calls: { id: string; function: { name: string; arguments: string; }; }[] | undefined
 ```
 
 ## `LlmToolCall` (interface)
@@ -1510,6 +1540,14 @@ sequence: number
 turn_id: string
 ```
 
+## `PendingQuestionRef` (interface)
+
+```ts
+child_loop_name: string
+child_tool_call_id: string
+description: string | null | undefined
+```
+
 ## `pickCurrentPlanStep` (function)
 
 ```ts
@@ -1713,6 +1751,21 @@ skill_id: string
 stages: PrimarySkillStageSpec[]
 title: string
 version: number
+```
+
+## `PrimarySkillStageSpec` (interface)
+
+```ts
+id: string
+name: string
+steps: PrimarySkillStepSpec[]
+```
+
+## `PrimarySkillStepSpec` (interface)
+
+```ts
+label: string
+n: number
 ```
 
 ## `ProvidersResponse` (interface)
@@ -1937,6 +1990,17 @@ chatRunId: string | undefined
 events: unknown[]
 result: unknown
 sessionId: string
+```
+
+## `RunTiming` (interface)
+
+```ts
+duration_ms: number | null | undefined
+loop_id: string
+run_id: string
+scope: "chat" | "subagent"
+started_at: string | null | undefined
+status: "completed" | "paused" | "failed" | "cancelled" | "incomplete"
 ```
 
 ## `RunTrace` (interface)
@@ -2378,6 +2442,13 @@ revision: number
 session_id: string
 ```
 
+## `SessionSearchMatch` (interface)
+
+```ts
+field: "title" | "content"
+snippet: { role: string; text: string; } | null
+```
+
 ## `SessionSetupError` (class)
 
 ```ts
@@ -2495,6 +2566,13 @@ SessionStatus = type(
 )
 ```
 
+## `SessionStatusEvent` (interface)
+
+```ts
+session_id: string
+status: string
+```
+
 ## `SessionTurnsPage` (interface)
 
 ```ts
@@ -2540,6 +2618,12 @@ total_pv: number
 ```ts
 files: TextFile[]
 name: string
+```
+
+## `SkillEditorTemplateId` (type)
+
+```ts
+export type SkillEditorTemplateId = "skill_editor"
 ```
 
 ## `SkillMentionAvailability` (interface)
@@ -2625,6 +2709,12 @@ export type SolutionRef = ExistingSolutionRef | PreparedSolutionAsset
 sortComputers: (computers: SessionComputer[]) => SessionComputer[]
 ```
 
+## `SystemError` (interface)
+
+```ts
+message: string
+```
+
 ## `Task` (type)
 
 ```ts
@@ -2685,6 +2775,25 @@ action: string
 payload: unknown
 ```
 
+## `ToolCallArgumentsDelta` (interface)
+
+```ts
+arguments_delta: string
+function: { name: string; }
+id: string
+index: number
+loop_name: string | undefined
+```
+
+## `ToolCallCreated` (interface)
+
+```ts
+function: { name: string; arguments: string; }
+id: string
+index: number
+loop_name: string | undefined
+```
+
 ## `ToolCallInfo` (interface)
 
 ```ts
@@ -2698,10 +2807,44 @@ result: unknown
 status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefined
 ```
 
+## `ToolCallProjection` (interface)
+
+```ts
+arguments: string
+display_name: string
+duration_ms: number | null | undefined
+id: string
+pending_question_ref: PendingQuestionRef | null | undefined
+ran_in_parallel: boolean | undefined
+result: unknown
+started_at: string | null | undefined
+status: string
+subagent_runs: RunTiming[] | undefined
+tool_name: string
+```
+
 ## `ToolCallRenderer` (type)
 
 ```ts
 export type ToolCallRenderer = (info: ToolCallInfo) => ReactNode | null
+```
+
+## `ToolResultDelta` (interface)
+
+```ts
+content: string
+loop_name: string | undefined
+stream: "stdout" | "stderr" | undefined
+tool_call_id: string
+```
+
+## `ToolResultDone` (interface)
+
+```ts
+content: string
+function: { name: string; }
+loop_name: string | undefined
+tool_call_id: string
 ```
 
 ## `ToolUiCard` (interface)

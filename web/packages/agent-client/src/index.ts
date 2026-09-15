@@ -166,6 +166,18 @@ export type {
   ToolBridgeContent,
   ToolCallInfo,
 } from "./schemas/message"
+export { inferToolStatus } from "./schemas/message"
+export type {
+  ChatEnd,
+  ContentDelta,
+  LlmResponseDone,
+  SessionStatusEvent,
+  SystemError,
+  ToolCallArgumentsDelta,
+  ToolCallCreated,
+  ToolResultDelta,
+  ToolResultDone,
+} from "./schemas/event"
 export {
   buildMessageContent,
   chatErrorForDisplay,
@@ -203,7 +215,10 @@ export type {
   FinalArtifact,
   MemoryRef,
   PatchEnvelope,
+  PendingQuestionRef,
   PostChatFollowup,
+  RunTiming,
+  ToolCallProjection,
   TurnProjection,
 } from "./schemas/projection"
 export { latestPostChatFollowup } from "./schemas/projection-utils"
@@ -232,12 +247,16 @@ export type {
   ModeId,
   PrimarySkillParallelMode,
   PrimarySkillSnapshot,
+  PrimarySkillStageSpec,
+  PrimarySkillStepSpec,
+  PublishedSolutionRef,
   ReplayPreview,
   ReplaySpeed,
   ReplayState,
   SessionDetail,
   SessionPortMapping,
-  PublishedSolutionRef,
+  SessionSearchMatch,
+  SkillEditorTemplateId,
   TemplateId,
 } from "./schemas/session"
 export { LayoutType } from "./schemas/solution"
