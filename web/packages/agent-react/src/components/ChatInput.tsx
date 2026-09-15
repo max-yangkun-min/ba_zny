@@ -24,6 +24,12 @@ interface Props {
   mergesWithPanelAbove?: boolean
   placeholder?: string
   className?: string
+  /** 输入框卡片（`.blade-chat-input-inner`）：边框、圆角、底色在这里。 */
+  innerClassName?: string
+  /** 文本输入框（`.blade-chat-textarea`）。 */
+  textareaClassName?: string
+  /** 右侧按钮组（`.blade-chat-input-toolbar`）。 */
+  toolbarClassName?: string
   queueKey?: string
   hasAttachments?: boolean
 }
@@ -64,6 +70,9 @@ export function ChatInput({
   mergesWithPanelAbove = false,
   placeholder = "输入消息…",
   className,
+  innerClassName,
+  textareaClassName,
+  toolbarClassName,
   queueKey,
   hasAttachments = false,
 }: Props) {
@@ -120,6 +129,7 @@ export function ChatInput({
           ? ({ "--blade-chat-input-top-border": "0" } as CSSProperties)
           : undefined
       }
+      part="input"
       className={cn(
         "blade-chat-input border-t border-[hsl(var(--border))] py-3",
         // 上留白没有这个问题：它是 Tailwind 的 `py-3`，与 `pt-0` 同在 utilities 层，
@@ -130,7 +140,14 @@ export function ChatInput({
     >
       {/* 上方有队列面板时，上两角改直角并与面板同宽收口；圆角取 1.375rem(22px)
           与面板卡片的 rounded-t-[22px] 对齐，两者才是同一条轮廓。 */}
-      <div className={`blade-chat-input-inner mx-auto flex max-w-[748px] items-end gap-2 border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 ${mergesWithPanelAbove ? "rounded-b-[22px]" : "rounded-2xl"}`}>
+      <div
+        part="input-inner"
+        className={cn(
+          "blade-chat-input-inner mx-auto flex max-w-[748px] items-end gap-2 border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2",
+          mergesWithPanelAbove ? "rounded-b-[22px]" : "rounded-2xl",
+          innerClassName,
+        )}
+      >
         <textarea
           value={value}
           onChange={(event) => onValueChange(event.target.value)}
@@ -144,27 +161,35 @@ export function ChatInput({
           rows={1}
           placeholder={placeholder}
           aria-label="聊天输入"
-          className="blade-chat-textarea max-h-48 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-sm leading-6 text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.6)]"
+          part="textarea"
+          className={cn(
+            "blade-chat-textarea max-h-48 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-sm leading-6 text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.6)]",
+            textareaClassName,
+          )}
         />
-        {isStreaming ? (
-          <>
-            {queueWhileRunning ? (
-              <button type="button" onClick={handleSend} disabled={!canSend} aria-label="加入排队" title="加入排队" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-40"><ArrowUp size={15} /></button>
-            ) : null}
-            <button type="button" onClick={onStop} disabled={isStopping} aria-label={isStopping ? "正在停止" : "停止回复"} title={isStopping ? "正在停止" : "停止回复"} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] transition-opacity hover:opacity-90 disabled:opacity-60">{isStopping ? <Loader2 size={14} className="animate-spin" /> : <Square size={12} fill="currentColor" />}</button>
-          </>
-        ) : (
-          <button
-            type="button"
-            onClick={handleSend}
-            disabled={!canSend}
-            aria-label="发送消息"
-            title="发送消息"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <ArrowUp size={15} />
-          </button>
-        )}
+        {/* 发送/停止按钮的容器。它只是给这一组按钮一个锚点，多包一层不改变布局：
+            外层 items-end 对齐的仍是 32px 高的按钮，内外两层 gap 都是 0.5rem。 */}
+        <div part="input-toolbar" className={cn("blade-chat-input-toolbar flex shrink-0 items-center gap-2", toolbarClassName)}>
+          {isStreaming ? (
+            <>
+              {queueWhileRunning ? (
+                <button type="button" onClick={handleSend} disabled={!canSend} aria-label="加入排队" title="加入排队" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] disabled:opacity-40"><ArrowUp size={15} /></button>
+              ) : null}
+              <button type="button" onClick={onStop} disabled={isStopping} aria-label={isStopping ? "正在停止" : "停止回复"} title={isStopping ? "正在停止" : "停止回复"} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] transition-opacity hover:opacity-90 disabled:opacity-60">{isStopping ? <Loader2 size={14} className="animate-spin" /> : <Square size={12} fill="currentColor" />}</button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSend}
+              disabled={!canSend}
+              aria-label="发送消息"
+              title="发送消息"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ArrowUp size={15} />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )

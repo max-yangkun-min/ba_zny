@@ -6,6 +6,7 @@ import { formatToolResult } from "./display-utils"
 
 interface Props {
   toolCall: ToolCallInfo
+  className?: string
 }
 
 function parseAgentDescription(argumentsJson: string): string {
@@ -20,7 +21,7 @@ function parseAgentDescription(argumentsJson: string): string {
 }
 
 /** SDK 没有第一方子循环消息流，只保留轻量意图行和可展开的最终结果。 */
-export function AgentLoopBlock({ toolCall }: Props) {
+export function AgentLoopBlock({ toolCall, className }: Props) {
   const [expanded, setExpanded] = useState(false)
   const description = parseAgentDescription(toolCall.arguments)
   const running = toolCall.status === "pending" || toolCall.status === "awaiting_answer"
@@ -32,7 +33,7 @@ export function AgentLoopBlock({ toolCall }: Props) {
   )
 
   return (
-    <div className="blade-chat-agent-loop text-xs leading-[22px]">
+    <div part="agent-loop" className={cn("blade-chat-agent-loop text-xs leading-[22px]", className)}>
       <button
         type="button"
         onClick={() => hasResult && setExpanded(!expanded)}

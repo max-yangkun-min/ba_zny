@@ -2,6 +2,7 @@ import type { AskUserAnswerData, ToolCallInfo } from "@blade-hq/agent-client"
 import { Check, ChevronRight, Loader2, MessageSquareMore, X } from "lucide-react"
 import { useState, type ReactNode } from "react"
 import { cn } from "../lib/utils"
+import type { ChatViewClassNames, ChatViewRenderers } from "./ChatSurface"
 import {
   AskUserQuestionBlock,
   parseAskUserQuestion,
@@ -27,7 +28,10 @@ interface Props {
   answerData?: AskUserAnswerData
   sessionStatus?: string
   isActiveQuestion?: boolean
-  renderer?: ToolCallRenderer
+  /** 各可见区块的 className 落点；键与元素上的 `blade-chat-*` 锚点一一对应。 */
+  classNames?: ChatViewClassNames
+  /** 区块级渲染器；返回 null 走默认渲染。 */
+  renderers?: ChatViewRenderers
 }
 
 /**
@@ -77,16 +81,21 @@ export function ToolCallBlock({
   answerData,
   sessionStatus,
   isActiveQuestion,
-  renderer,
+  classNames,
+  renderers,
 }: Props) {
   const [expanded, setExpanded] = useState(false)
   const normalizedName = formatToolName(toolCall.name)
 
-  if (renderer) {
-    const custom = renderer(toolCall)
-    if (custom !== null && custom !== undefined) {
-      return <>{custom}</>
-    }
+  // 提问卡：专属渲染器优先。两个渲染器都配了时，通用的 toolCall 不能先把提问吞掉
+  // ——它拿不到作答回调，接入方会看到一张点不动的卡片。
+  // 没配 askUserQuestion 时仍走通用 toolCall：那是这个口子存在之前接入方唯一的入口，
+  // 不能因为新增了专属回调就把提问从他们手里收走。
+  const customQuestion = normalizedName === "AskUserQuestion" ? renderers?.askUserQuestion : undefined
+  const customToolCall =
+    normalizedName === "AskUserQuestion" && customQuestion ? null : renderers?.toolCall?.(toolCall)
+  if (customToolCall !== null && customToolCall !== undefined) {
+    return <>{customToolCall}</>
   }
 
   // AskUserQuestion：渲染成可作答的提问卡片
@@ -104,20 +113,37 @@ export function ToolCallBlock({
     })
     const canAnswer = questionState.awaitingAnswer && Boolean(onAnswer)
     if (askData) {
+      const answerProps = {
+        data: askData,
+        answered: questionState.answered,
+        toolCallId: toolCall.id,
+        sessionStatus: sessionStatus ?? "",
+        answerData,
+        onAnswer: canAnswer ? onAnswer : undefined,
+      }
+      const customAsk = customQuestion?.(answerProps)
+      if (customAsk !== null && customAsk !== undefined) {
+        return <>{customAsk}</>
+      }
       return (
         <AskUserQuestionBlock
-          data={askData}
-          answered={questionState.answered}
-          toolCallId={toolCall.id}
-          sessionStatus={sessionStatus ?? ""}
-          answerData={answerData}
-          onAnswer={canAnswer ? onAnswer : undefined}
+          {...answerProps}
+          className={classNames?.askCard}
+          optionClassName={classNames?.askOption}
         />
       )
     }
+    // 提问卡的加载态与出错态也是"提问卡"：锚点、part 与槽位保持一致，
+    // 否则接入方在提问还没就绪时看到的是一张没被定制过的卡（review 指出）。
     if (toolCall.status === "pending") {
       return (
-        <div className="ml-4 flex max-w-lg items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-sm text-[hsl(var(--muted-foreground))]">
+        <div
+          part="ask-card"
+          className={cn(
+            "blade-chat-ask-card ml-4 flex max-w-lg items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-sm text-[hsl(var(--muted-foreground))]",
+            classNames?.askCard,
+          )}
+        >
           <Loader2 size={14} className="animate-spin" />
           <span>正在准备问题…</span>
         </div>
@@ -127,7 +153,13 @@ export function ToolCallBlock({
       typeof toolCall.result === "string" ? toolCall.result : null,
     )
     return (
-      <div className="ml-4 max-w-lg rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-sm text-[hsl(var(--foreground))]">
+      <div
+        part="ask-card"
+        className={cn(
+          "blade-chat-ask-card ml-4 max-w-lg rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-sm text-[hsl(var(--foreground))]",
+          classNames?.askCard,
+        )}
+      >
         <div className="font-semibold">选择题内容暂时无法显示</div>
         <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
           {errorDetail?.message ?? "收到的交互数据不完整。请让智能体重新提问。"}
@@ -174,7 +206,7 @@ export function ToolCallBlock({
           : "text-[hsl(var(--primary))]"
 
   return (
-    <div className="blade-chat-tool ml-4 text-xs">
+    <div className="ml-4 text-xs">
       <div className={cn("border-l-[3px] flex items-center gap-2 px-3 py-2", toneClass)}>
         <button
           type="button"
@@ -204,7 +236,7 @@ export function ToolCallBlock({
         )}
       </div>
       {expanded && (
-        <div className="blade-chat-tool-detail ml-4 mt-1 rounded-xl bg-[hsl(var(--card))] px-3 py-3">
+        <div className="ml-4 mt-1 rounded-xl bg-[hsl(var(--card))] px-3 py-3">
           <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
             工具
           </div>

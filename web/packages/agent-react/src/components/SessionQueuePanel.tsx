@@ -218,7 +218,7 @@ export function SessionQueuePanel({
     // 容器查询下还会变），内置 Web 输入框外层是 px-5（20px）；调用方按
     // .blade-chat-queue 覆盖 --blade-chat-queue-gutter 即可对齐，两边共用
     // 同一套机制。
-    <section className={cn("blade-chat-queue shrink-0 pt-2", rootClassName)} aria-label="待执行消息">
+    <section part="queue" className={cn("blade-chat-queue shrink-0 pt-2", rootClassName)} aria-label="待执行消息">
       <div className={cn("mx-auto", contentWidthClassName)}>
         {/* 常驻的标题行去掉了：队列本身就是输入框后面那一层卡片，摆一行「待执行 · N
             拖动左侧手柄调整顺序」只是噪声。只有暂停与折叠这两件事需要落点时，才

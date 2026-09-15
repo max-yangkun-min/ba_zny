@@ -108,11 +108,13 @@ export function PlanUpdateBlock({
   toolCall,
   running = false,
   autoReveal = false,
+  className,
 }: {
   toolCall: ToolCallInfo
   running?: boolean
   /** 实时收到的新进度短暂展开；加载历史时保持默认收起。 */
   autoReveal?: boolean
+  className?: string
 }) {
   const updateKey = `${toolCall.id}:${toolCall.arguments}`
   const revealKey = autoReveal ? updateKey : null
@@ -143,7 +145,7 @@ export function PlanUpdateBlock({
   const pausedAtCurrentStep = !running && currentStep?.status === "in_progress"
 
   return (
-    <section className="overflow-hidden">
+    <section part="plan-block" className={cn("blade-chat-plan-block overflow-hidden", className)}>
       <button
         type="button"
         aria-expanded={!collapsed}
@@ -254,7 +256,7 @@ export function CurrentPlanPanel({
   if (!current && !updating) return null
 
   return (
-    <div className={cn("blade-chat-plan mx-auto w-full max-w-[748px] px-4", className)}>
+    <div part="plan" className={cn("blade-chat-plan mx-auto w-full max-w-[748px] px-4", className)}>
       {updating ? (
         <div className="mb-2 flex items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
           <Loader2 size={14} className="shrink-0 animate-spin" />

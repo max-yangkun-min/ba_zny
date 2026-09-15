@@ -1,8 +1,22 @@
 import { clsx, type ClassValue } from "clsx"
+import { twMerge } from "tailwind-merge"
 
-/** 合并 className（SDK 内不引入 tailwind-merge，按序拼接即可）。 */
+/**
+ * 合并 className：clsx 处理条件写法，twMerge 消掉互相冲突的 Tailwind 工具类。
+ *
+ * tailwind-merge 用 3.x：本包的样式由 Tailwind 4 编译，2.x 只认 3.x 的类名词表，
+ * v4 新增或改过语义的类（`outline-hidden`、`rounded-4xl`、`size-*`）它看不出冲突，
+ * 会两条都留下、再交给 CSS 输出顺序决定——那正是 cn 要消掉的东西。
+ *
+ * 只有 clsx 时，接入方传进来的 `p-0` 与组件内部的 `p-4` 会同时落在元素上，
+ * 谁生效取决于 CSS 输出顺序——SDK 自己编译的那份里 p-4 在前、宿主的那份里
+ * 又反过来，同一个类名组合在不同宿主里表现不一致。twMerge 按"后者胜"在
+ * 类名层就定下来，接入方的类于是稳定覆盖 SDK 默认样式。
+ *
+ * 因此 SDK 内所有 className 拼接都必须走 cn，且接入方的类放在最后一个参数。
+ */
 export function cn(...inputs: ClassValue[]): string {
-  return clsx(inputs)
+  return twMerge(clsx(inputs))
 }
 
 /** 复制文本到剪贴板，返回是否成功。

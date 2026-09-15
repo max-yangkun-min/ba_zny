@@ -77,7 +77,7 @@ export function ConnectionBanner({ connection, className }: Props) {
   const firstConnection = !hasConnectedRef.current
 
   return (
-    <div className={cn("blade-chat-banner bg-[hsl(var(--background))] px-5 pt-3", className)}>
+    <div part="banner" className={cn("blade-chat-banner bg-[hsl(var(--background))] px-5 pt-3", className)}>
       <div
         className={cn(
           "mx-auto flex max-w-3xl items-start gap-3 rounded-2xl border px-4 py-3",

@@ -11,9 +11,9 @@
 // 改用 scoped-preflight.css 把必要的 reset 限定在 .blade-chat 子树内。详见这两个文件。
 import { execFileSync } from "node:child_process"
 import { createRequire } from "node:module"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const pkgDir = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -53,5 +53,116 @@ writeFileSync(
 writeFileSync(
   join(pkgDir, "src", "style.full.css"),
   `${header}${scopedPreflight}\n${base}\n\n/* ---- Tailwind 编译产物（无 preflight） ---- */\n${reactTailwind}`,
+)
+
+// ------------------------------------------------------------------ 锚点校验
+// 语义锚点（blade-chat-*）是 README 里写明的公开契约，也是接入方写覆盖样式的唯一
+// 稳定抓手。两类静默事故都在这里拦下来：
+//   1. 组件里新加了锚点但没登记进 style.css 顶部的清单——没人知道它可以被选中，
+//      到了 R1 收敛兜底样式时又会被当成无主 class 删掉；
+//   2. 清单里的锚点在某份产物里找不到——生成步骤坏了（比如漏拼 base），三份产物
+//      里有一份静默变成空壳。
+// 所以删掉任何一个锚点（组件里的类，或清单里的一行）都必须让构建失败。
+const ANCHOR_MARKER = "@blade-chat-anchors"
+const PART_PATTERN = /part="([a-z0-9-]+)"/g
+const QUOTED = /"([^"\\\n]*)"|'([^'\\\n]*)'|`([^`\\\n]*)`/g
+const ANCHOR_TOKEN = /^blade-chat(?:-[a-z0-9]+)*$/
+
+/**
+ * 源码（.ts/.tsx）里真正落在元素上的锚点。
+ *
+ * 只认字符串字面量里**独立成词**的锚点：注释里的 `blade-chat-*`（一个通配写法）、
+ * 模块路径 `./blade-chat-element`、自定义元素标签 `<blade-chat>` 都不算——它们
+ * 长得像锚点但没有任何元素带这个类，登记进来反而是假契约。
+ */
+function collectSourceAnchors() {
+  const found = new Map()
+  for (const file of sourceFiles(join(pkgDir, "src"))) {
+    const label = relative(pkgDir, file)
+    // 先去掉注释：文档里用反引号写的锚点名（`.blade-chat-tool-header`）不是 DOM 上的类，
+    // 留着会让"这个锚点还在"变成假象，校验也就白设了。
+    const text = readFileSync(file, "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/[^\n]*/g, "")
+    for (const match of text.matchAll(QUOTED)) {
+      const literal = match[1] ?? match[2] ?? match[3] ?? ""
+      for (const token of literal.split(/\s+/)) {
+        if (ANCHOR_TOKEN.test(token) && !found.has(token)) found.set(token, label)
+      }
+    }
+  }
+  return found
+}
+
+/** style.css 顶部清单登记的锚点（只认标记之后、注释结束之前的那些行）。 */
+function collectDeclaredAnchors(css) {
+  const start = css.indexOf(ANCHOR_MARKER)
+  if (start < 0) return null
+  const end = css.indexOf("*/", start)
+  return new Set(
+    css
+      .slice(start + ANCHOR_MARKER.length, end < 0 ? undefined : end)
+      .split("\n")
+      .map((line) => line.trim().replace(/^\*\s*/, ""))
+      .filter((line) => /^blade-chat[a-z0-9-]*$/.test(line)),
+  )
+}
+
+function sourceFiles(dir) {
+  const entries = readdirSync(dir, { withFileTypes: true })
+  return entries.flatMap((entry) => {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) return sourceFiles(full)
+    return /\.tsx?$/.test(entry.name) ? [full] : []
+  })
+}
+
+const products = [
+  ["src/style.css", base],
+  ["src/style.full.css", readFileSync(join(pkgDir, "src", "style.full.css"), "utf8")],
+  ["src/embed/embed-styles.css", readFileSync(join(pkgDir, "src", "embed", "embed-styles.css"), "utf8")],
+]
+const declared = collectDeclaredAnchors(base)
+const failures = []
+
+if (!declared) {
+  failures.push(`src/style.css 里找不到锚点清单标记 ${ANCHOR_MARKER}`)
+} else {
+  const source = collectSourceAnchors()
+  for (const [anchor, file] of source) {
+    if (!declared.has(anchor)) {
+      failures.push(`${file} 用了锚点 ${anchor}，但 src/style.css 的清单里没有登记`)
+    }
+  }
+  for (const anchor of declared) {
+    if (!source.has(anchor)) {
+      failures.push(`src/style.css 的清单登记了 ${anchor}，但源码里没有元素带这个类`)
+    }
+    for (const [name, text] of products) {
+      if (!text.includes(anchor)) failures.push(`${name} 里找不到锚点 ${anchor}`)
+    }
+  }
+  // part 名和锚点必须是同一套名字：接入方按文档从锚点推 part 名，漂了就只能干看着。
+  // 根容器的锚点是 blade-chat，去掉前缀不剩什么，约定用 root。
+  for (const file of sourceFiles(join(pkgDir, "src"))) {
+    const text = readFileSync(file, "utf8")
+    for (const [, part] of text.matchAll(PART_PATTERN)) {
+      const anchor = part === "root" ? "blade-chat" : `blade-chat-${part}`
+      if (!declared.has(anchor)) {
+        failures.push(
+          `${relative(pkgDir, file)} 里的 part="${part}" 对不上锚点 ${anchor}（part 名 = 锚点去掉 blade-chat- 前缀，根容器固定用 root）`,
+        )
+      }
+    }
+  }
+}
+
+if (failures.length > 0) {
+  console.error("[agent-react] 语义锚点校验失败：")
+  for (const failure of failures) console.error(`  - ${failure}`)
+  process.exit(1)
+}
+console.log(
+  `[agent-react] 语义锚点校验通过（${declared.size} 个锚点，三份产物齐全）`,
 )
 console.log("[agent-react] embed-styles.css / style.full.css 已生成")

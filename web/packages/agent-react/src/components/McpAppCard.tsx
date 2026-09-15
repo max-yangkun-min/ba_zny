@@ -243,7 +243,8 @@ export function McpAppCard({ sessionId, sourceId, client: suppliedClient, onMess
   return <dialog ref={panel} onCancel={() => {
     setExpanded(false)
     bridgeRef.current?.setHostContext({ displayMode: "inline" })
-  }} className="blade-mcp-app" style={expanded ? {
+  }} className="blade-chat-mcp-app blade-mcp-app"
+      part="mcp-app" style={expanded ? {
     position: "fixed", top: 0, right: 0, bottom: 0, left: "auto", margin: 0, padding: 0, border: 0,
     width: "min(100vw, 760px)", height: "100%", maxWidth: "none", maxHeight: "none", zIndex: 80,
     background: "white", boxShadow: "-4px 0 20px #0002", display: "flex", flexDirection: "column",

@@ -61,9 +61,10 @@ export class BladeChatElement extends HTMLElement {
 
   /**
    * 自定义样式口子：<blade-chat> 的直接 <style> 子元素会被拷入 Shadow DOM，
-   * 排在内置样式之后（同优先级时后者胜）。配合内置的 .blade-chat-* 类名
-   * 与 CSS 变量（--primary / --background 等，页面直接对 blade-chat 元素
-   * 设置即可穿透），无需构建工具即可深度定制。
+   * 排在内置样式之后（同优先级时后者胜）。配合内置的 .blade-chat-* 类名、
+   * ::part()（每个可见区块都带与锚点同名的 part，如
+   * blade-chat::part(user-bubble)）与 CSS 变量（--primary / --background 等，
+   * 页面直接对 blade-chat 元素设置即可穿透），无需构建工具即可深度定制。
    */
   private adoptUserStyles(): void {
     if (!this.shadow) return

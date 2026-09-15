@@ -275,3 +275,44 @@ test("attach：把业务数据注入输入框，可随消息发送", async ({ pa
   await input.press("Enter")
   await expect(chat.getByText(/echo:.*选中点位/)).toBeVisible({ timeout: 10_000 })
 })
+
+test("样式定制：语义锚点、::part 与内嵌 <style> 都能压过 SDK 默认样式", async ({ page }) => {
+  await seedToken(page, backendOrigin)
+  await page.goto(`${backendOrigin}/customize.html`)
+  await waitChatReady(page)
+
+  const chat = chatLocator(page)
+  const input = chat.locator("textarea")
+  await input.fill("样式")
+  // 点发送按钮而不是回车：按钮组在 .blade-chat-input-toolbar 这一层容器里，
+  // 顺手证明外面多包的一层没有挡住点击。
+  await page.locator("blade-chat").first().locator('[part="input-toolbar"] button').click()
+  await expect(chat.getByText("echo: 样式")).toBeVisible({ timeout: 10_000 })
+
+  const styles = await page.evaluate(() => {
+    const shadow = (document.querySelector("blade-chat") as Element & { shadowRoot: ShadowRoot })
+      .shadowRoot
+    const pick = (part: string, property: string) => {
+      const node = shadow.querySelector(`[part="${part}"]`)
+      return node ? getComputedStyle(node).getPropertyValue(property) : null
+    }
+    return {
+      // ::part()：页面外层的样式生效
+      assistantTextSize: pick("assistant-text", "font-size"),
+      toolbarGap: pick("input-toolbar", "gap"),
+      // 内嵌 <style>：用锚点写的普通 CSS 生效
+      assistantTextColor: pick("assistant-text", "color"),
+      inputInnerBorder: pick("input-inner", "border-top-color"),
+      partCount: shadow.querySelectorAll("[part]").length,
+      anchorCount: shadow.querySelectorAll("[class*='blade-chat']").length,
+    }
+  })
+
+  expect(styles.assistantTextSize).toBe("30px")
+  expect(styles.toolbarGap).toBe("20px")
+  expect(styles.assistantTextColor).toBe("rgb(0, 128, 0)")
+  expect(styles.inputInnerBorder).toBe("rgb(0, 0, 255)")
+  // part 不是只加在少数几个元素上：接入方要能选到每个主要区块
+  expect(styles.partCount).toBeGreaterThan(8)
+  expect(styles.anchorCount).toBeGreaterThan(8)
+})

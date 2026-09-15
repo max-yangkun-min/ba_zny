@@ -12,6 +12,10 @@ import { makeFakeClient, makeTurn } from "./helpers"
  * 样式，结构一动他们的页面就歪，而这类回归在单测里看不出来——所以在这里钉死。
  *
  * 快照变了就要停下来想清楚：是真的必须改，还是把改动挪进新模式里去。
+ *
+ * 已核可的改动（issue #2739，样式契约）：元素上多了 `blade-chat-*` 语义锚点与同名的
+ * `part` 属性，输入框的发送/停止按钮外面套了一层 `.blade-chat-input-toolbar`
+ * 容器——这些都不改元素层级与布局，只让接入方能选中它们。
  */
 describe("智能体模式的 DOM 兼容基线", () => {
   const turns = [

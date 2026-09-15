@@ -73,6 +73,8 @@ interface Props {
   sessionStatus: string
   answerData?: AskUserAnswerData | undefined
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  className?: string
+  optionClassName?: string
 }
 
 /** 提问选项卡片：单选/多选 + 自定义输入，回答通过 onAnswer 回调交还 ChatView。 */
@@ -83,6 +85,8 @@ export function AskUserQuestionBlock({
   sessionStatus,
   answerData,
   onAnswer,
+  className,
+  optionClassName,
 }: Props) {
   // 每个问题独立的选择状态：选项下标集合或自定义文本
   const [selections, setSelections] = useState<Map<number, Set<number>>>(new Map())
@@ -212,11 +216,13 @@ export function AskUserQuestionBlock({
 
   return (
     <div
+      part="ask-card"
       className={cn(
         "blade-chat-ask-card ml-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]",
         answered
           ? "max-w-2xl space-y-3 p-3 text-xs text-[hsl(var(--muted-foreground))] opacity-80"
           : "max-w-lg space-y-5 p-4 text-sm",
+        className,
       )}
     >
       {data.source_loop?.description && (
@@ -236,6 +242,7 @@ export function AskUserQuestionBlock({
           onToggle={toggleOption}
           onCustomFocus={handleCustomFocus}
           onCustomChange={setCustomText}
+          optionClassName={optionClassName}
         />
       ))}
 
@@ -281,6 +288,7 @@ function QuestionCard({
   onToggle,
   onCustomFocus,
   onCustomChange,
+  optionClassName,
 }: {
   question: QuestionItem
   qIdx: number
@@ -291,6 +299,7 @@ function QuestionCard({
   onToggle: (qIdx: number, optIdx: number, multi: boolean) => void
   onCustomFocus: (qIdx: number) => void
   onCustomChange: (qIdx: number, text: string) => void
+  optionClassName?: string
 }) {
   const multi = question.multiSelect ?? false
   const customTextareaRef = useAutoResizeTextarea(customText)
@@ -319,10 +328,11 @@ function QuestionCard({
             <button
               key={opt.label}
               type="button"
+              part="ask-option"
               disabled={answered}
               onClick={() => onToggle(qIdx, optIdx, multi)}
               className={cn(
-                "flex items-start gap-2.5 rounded-lg border text-left transition-all",
+                "blade-chat-ask-option flex items-start gap-2.5 rounded-lg border text-left transition-all",
                 answered ? "px-2.5 py-1.5" : "px-3 py-2.5",
                 isSel && !answered
                   ? "border-[hsl(var(--primary)/0.8)] bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
@@ -333,6 +343,7 @@ function QuestionCard({
                   !isSel &&
                   "hover:border-[hsl(var(--ring)/0.4)] hover:bg-[hsl(var(--accent))]",
                 answered && "cursor-default opacity-70",
+                optionClassName,
               )}
             >
               {multi && (

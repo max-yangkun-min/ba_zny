@@ -32,7 +32,7 @@ import {
   PostChatFollowupBlock,
   type FollowupInteractionEvent,
 } from "./PostChatFollowupBlock"
-import type { ToolCallRenderer } from "./ToolCallBlock"
+import type { ChatViewClassNames, ChatViewRenderers } from "./ChatSurface"
 import {
   ErrorMessageBlock,
   UserMessageBubble,
@@ -93,10 +93,13 @@ interface Props {
   sessionStatus?: string
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
-  toolCallRenderer?: ToolCallRenderer
   hidePlanUpdateTools?: boolean
+  /** 无消息时替换默认空状态。 */
   emptyState?: ReactNode
-  className?: string
+  /** 各可见区块的 className 落点；键与元素上的 `blade-chat-*` 锚点一一对应。 */
+  classNames?: ChatViewClassNames
+  /** 区块级渲染器；返回 null 走默认渲染。 */
+  renderers?: ChatViewRenderers
   /** 会话 id；传给助手消息的统一上下文。 */
   sessionId?: string
   isViewer?: boolean
@@ -146,10 +149,10 @@ export function MessageList({
   sessionStatus,
   askAnswers,
   onAnswer,
-  toolCallRenderer,
   hidePlanUpdateTools = false,
   emptyState,
-  className,
+  classNames,
+  renderers,
   sessionId,
   isViewer = false,
   onFollowupInteraction,
@@ -363,7 +366,8 @@ export function MessageList({
   return (
     <div
       ref={rootRef}
-      className={cn("blade-chat-messages relative min-h-0 flex-1", className)}
+      part="messages"
+      className={cn("blade-chat-messages relative min-h-0 flex-1", classNames?.messageList)}
     >
       {isStreaming || isRevealingAny ? <output className="sr-only">正在生成回复</output> : null}
       {/* 刻度轨绝对定位在列表右侧，不占消息宽度；少于两条发言时它自己不渲染。 */}
@@ -381,15 +385,15 @@ export function MessageList({
         initial="instant"
         resize="instant"
       >
-        <StickToBottom.Content className="blade-chat-messages-scroll">
-          <div className="blade-chat-messages-content mx-auto max-w-[748px]">
+        <StickToBottom.Content part="messages-scroll" className={cn("blade-chat-messages-scroll", classNames?.messagesScroll)}>
+          <div part="messages-content" className={cn("blade-chat-messages-content mx-auto max-w-[748px]", classNames?.messagesContent)}>
             {historyPaging && (historyPaging.hasOlder || historyPaging.loading)
               ? <LoadOlderSentinel {...historyPaging} />
               : null}
             <div className="flex min-w-0 flex-col">
               {renderBlocks.length === 0
                 ? (emptyState ?? (
-                    <div className="blade-chat-empty">
+                    <div part="empty" className={cn("blade-chat-empty", classNames?.empty)}>
                       <MessageSquare size={40} strokeWidth={1.5} />
                       <span className="text-base font-medium">开始对话</span>
                       <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
@@ -400,9 +404,16 @@ export function MessageList({
                       return (
                         <div key={block.key} data-entry-id={block.message.entry_id}>
                           {isUserMessage(block.message) ? (
-                            <UserMessageBubble message={block.message} />
+                            <UserMessageBubble
+                              message={block.message}
+                              classNames={classNames}
+                              renderers={renderers}
+                            />
                           ) : isErrorMessage(block.message) ? (
-                            <ErrorMessageBlock message={block.message} />
+                            <ErrorMessageBlock
+                              message={block.message}
+                              className={classNames?.errorMessage}
+                            />
                           ) : null}
                         </div>
                       )
@@ -439,7 +450,8 @@ export function MessageList({
                               askAnswers={askAnswers}
                               onAnswer={onAnswer}
                               sessionStatus={sessionStatus}
-                              toolCallRenderer={toolCallRenderer}
+                              classNames={classNames}
+                              renderers={renderers}
                               hidePlanUpdateTools={hidePlanUpdateTools}
                               sessionId={sessionId}
                             />
@@ -455,6 +467,8 @@ export function MessageList({
                                 onInteraction={onFollowupInteraction}
                                 savedFeedback={blockFeedback}
                                 onFeedbackSaved={onResultFeedbackSaved}
+                                className={classNames?.followup}
+                                suggestionClassName={classNames?.followupAction}
                               />
                             ) : null}
                           </RenderErrorBoundary>
@@ -502,7 +516,7 @@ export function MessageList({
             (latestUserMessage ? `user:${userMessages.length}` : null)
           }
         />
-        <ScrollToBottomButton />
+        <ScrollToBottomButton className={classNames?.scrollToBottom} />
         <StopAutoScrollBridge stopRef={stopAutoScrollRef} />
         <ViewportTurnBridge
           rootRef={rootRef}
@@ -671,7 +685,7 @@ function PinLatestUserMessage({
   return null
 }
 
-function ScrollToBottomButton() {
+function ScrollToBottomButton({ className }: { className?: string }) {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext()
   const [visible, setVisible] = useState(false)
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -722,7 +736,11 @@ function ScrollToBottomButton() {
       type="button"
       onClick={handleClick}
       aria-label="滚动到底部"
-      className="blade-chat-scroll-bottom absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+      part="scroll-bottom"
+      className={cn(
+        "blade-chat-scroll-bottom absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
+        className,
+      )}
     >
       <ChevronDown size={14} />
       {/* 窄容器里这行字会横跨近半个宽度，收起来只留图标；可访问名由 aria-label 保住。 */}

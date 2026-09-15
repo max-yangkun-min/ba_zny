@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import type { ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { AssistantTurnBlock } from "../src/components/AssistantTurnBlock"
 
 function reasoningMessage(
@@ -639,7 +639,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
           },
         ]}
         isStreaming
-        toolCallRenderer={renderer}
+        renderers={{ toolCall: renderer }}
       />,
     )
 
@@ -699,7 +699,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
           },
         ]}
         hidePlanUpdateTools
-        toolCallRenderer={renderer}
+        renderers={{ toolCall: renderer }}
       />,
     )
 
@@ -708,5 +708,134 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.getByText("malformed-plan")).toBeTruthy()
     expect(screen.getByText("stale-pending-plan")).toBeTruthy()
     expect(screen.queryByText("live-pending-plan")).toBeNull()
+  })
+})
+
+// 提问工具既可以从专区渲染器出去，也可能被通用工具渲染器接管——两者的优先级是
+// 公开契约（README 写明），配错会让接入方拿到一张点不动的提问卡。
+describe("AssistantTurnBlock 渲染器分派", () => {
+  const questionTurn: ChatMessage[] = [
+    {
+      role: "assistant",
+      content: "",
+      entry_id: "sdk-dispatch-question",
+      status: "paused",
+      tool_calls: [
+        {
+          id: "sdk-dispatch-ask",
+          name: "AskUserQuestion",
+          arguments: JSON.stringify({
+            questions: [{ question: "请选择格式", options: [{ label: "PDF" }] }],
+          }),
+          status: "awaiting_answer",
+        },
+      ],
+    },
+  ]
+
+  it("配了 askUserQuestion 时，提问工具走专属渲染器而不是通用 toolCall", () => {
+    const toolCall = vi.fn(() => <div data-testid="generic-tool" />)
+    const askUserQuestion = vi.fn(() => <div data-testid="ask-renderer" />)
+
+    render(
+      <AssistantTurnBlock
+        messages={questionTurn}
+        sessionId="sdk-dispatch-1"
+        sessionStatus="waiting_for_input"
+        renderers={{ toolCall, askUserQuestion }}
+      />,
+    )
+
+    expect(screen.getByTestId("ask-renderer")).toBeTruthy()
+    expect(askUserQuestion).toHaveBeenCalledTimes(1)
+    expect(toolCall).not.toHaveBeenCalled()
+  })
+
+  it("只配 toolCall 时，提问工具仍从通用渲染器出去", () => {
+    const toolCall = vi.fn(() => <div data-testid="generic-tool" />)
+
+    render(
+      <AssistantTurnBlock
+        messages={questionTurn}
+        sessionId="sdk-dispatch-2"
+        sessionStatus="waiting_for_input"
+        renderers={{ toolCall }}
+      />,
+    )
+
+    expect(screen.getByTestId("generic-tool")).toBeTruthy()
+    expect(toolCall).toHaveBeenCalledWith(expect.objectContaining({ name: "AskUserQuestion" }))
+  })
+
+  it("classNames.toolRow 落在执行过程的工具行上", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            role: "assistant",
+            content: "读完了",
+            entry_id: "sdk-tool-row",
+            status: "completed",
+            tool_calls: [
+              { id: "sdk-tool-row-read", name: "Read", arguments: '{"path":"a.md"}', status: "done" },
+            ],
+          },
+        ]}
+        sessionId="sdk-tool-row-session"
+        classNames={{ toolRow: "my-tool-row" }}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
+    const row = document.querySelector('.blade-chat-tool-row[part="tool-row"].my-tool-row')
+    expect(row).not.toBeNull()
+  })
+})
+
+describe("提问卡的加载与出错态", () => {
+  const base = {
+    role: "assistant" as const,
+    content: "",
+    entry_id: "sdk-ask-fallback",
+    status: "streaming" as const,
+  }
+
+  it("加载态带提问卡的锚点、part 与槽位", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            ...base,
+            tool_calls: [
+              { id: "ask-loading", name: "AskUserQuestion", arguments: "", status: "pending" },
+            ],
+          },
+        ]}
+        sessionId="sdk-ask-fallback-1"
+        isStreaming
+        classNames={{ askCard: "my-ask-card" }}
+      />,
+    )
+
+    expect(document.querySelector('.blade-chat-ask-card[part="ask-card"].my-ask-card')).not.toBeNull()
+  })
+
+  it("解析失败时同样带这些钩子", () => {
+    render(
+      <AssistantTurnBlock
+        messages={[
+          {
+            ...base,
+            tool_calls: [
+              { id: "ask-broken", name: "AskUserQuestion", arguments: "{", result: "坏数据", status: "done" },
+            ],
+          },
+        ]}
+        sessionId="sdk-ask-fallback-2"
+        classNames={{ askCard: "my-ask-card" }}
+      />,
+    )
+
+    expect(document.querySelector('.blade-chat-ask-card[part="ask-card"].my-ask-card')).not.toBeNull()
   })
 })

@@ -28,8 +28,9 @@ export function ReplayBar({
 
   return (
     <div
+      part="replay-bar"
       className={cn(
-        "flex flex-wrap items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-4 py-2 text-xs",
+        "blade-chat-replay-bar flex flex-wrap items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-4 py-2 text-xs",
         className,
       )}
     >

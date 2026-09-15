@@ -363,9 +363,22 @@ SDK 的 ChatView / `<blade-chat>` 不内置模型选择器（默认用后端配�
 blade-chat { --primary: 262 83% 58%; height: 640px; }
 ```
 
-3. **classNames props**（React）：`ChatView` 的 `classNames` 把自定义 class（含你自己构建的 Tailwind 工具类）挂到根节点、消息区、输入区等关键节点上，见 `ChatViewClassNames`。
+3. **classNames props**（React）：`ChatView` 的 `classNames` 把自定义 class（含你自己构建的 Tailwind 工具类）挂到各个区块上，见 `ChatViewClassNames`。SDK 内部用 `cn`（clsx + tailwind-merge）拼接，你传的类在最后一个参数，所以 `classNames={{ chatInput: "p-0" }}` 会直接盖掉组件内部的 `py-3`，与 CSS 加载顺序无关：
 
-4. **内嵌 `<style>`（纯 HTML / Vue）**：`<blade-chat>` 的直接 `<style>` 子元素会被注入 Shadow DOM、排在内置样式之后，可用 `.blade-chat-*` 类名做任意深度定制：
+```tsx
+<ChatView
+  sessionId={id}
+  classNames={{
+    root: "h-[640px] rounded-2xl border",
+    userBubble: "bg-sky-100 text-sky-900",
+    assistantText: "text-[15px] leading-7",
+    chatInput: "px-2",
+    inputInner: "bg-white shadow-sm",
+  }}
+/>
+```
+
+4. **内嵌 `<style>` 与 `::part`（纯 HTML / Vue）**：`<blade-chat>` 的直接 `<style>` 子元素会被注入 Shadow DOM、排在内置样式之后，可用 `.blade-chat-*` 类名做任意深度定制；每个主要区块同时带一个与锚点同名的 `part`（`blade-chat-user-bubble` → `part="user-bubble"`），页面外层用 `::part()` 也能选到它：
 
 ```html
 <blade-chat base-url="...">
@@ -375,6 +388,71 @@ blade-chat { --primary: 262 83% 58%; height: 640px; }
   </style>
 </blade-chat>
 ```
+
+```css
+blade-chat::part(user-bubble) { background: #eef2ff; }
+blade-chat::part(input-toolbar) { gap: 12px; }
+```
+
+### classNames 覆盖哪些区块
+
+区块与锚点一一对应（键名 = 锚点名去掉 `blade-chat-` 前缀）：
+
+| `classNames` 键 | 锚点 | 落点 |
+| --- | --- | --- |
+| `root` | `.blade-chat` | 聊天根容器 |
+| `banner` | `.blade-chat-banner` | 连接状态条 |
+| `errorBar` | `.blade-chat-error-bar` | 顶部出错条 |
+| `messageList` | `.blade-chat-messages` | 消息区 |
+| `messagesScroll` | `.blade-chat-messages-scroll` | 消息区滚动内容（内边距） |
+| `messagesContent` | `.blade-chat-messages-content` | 消息内容列（居中、最大宽度） |
+| `empty` | `.blade-chat-empty` | 空状态 |
+| `scrollToBottom` | `.blade-chat-scroll-bottom` | 「滚动到底部」按钮 |
+| `userMessage` | `.blade-chat-user-row` | 用户消息行 |
+| `userBubble` | `.blade-chat-user-bubble` | 用户气泡 |
+| `fileCard` | `.blade-chat-file-card` | 消息里的文件附件 |
+| `errorMessage` | `.blade-chat-error-row` | 消息流里的出错块 |
+| `assistantTurn` | `.blade-chat-assistant-turn` | 一轮助手回复 |
+| `thinking` | `.blade-chat-thinking` | 思考过程 |
+| `assistantText` | `.blade-chat-assistant-text` | 助手正文 |
+| `memoryRefs` | `.blade-chat-memory-refs` | 记忆引用 |
+| `toolRow` | `.blade-chat-tool-row` | 执行过程里的工具行（智能体模式下工具调用都走这条路径） |
+| `agentLoop` | `.blade-chat-agent-loop` | 子智能体行 |
+| `askCard` | `.blade-chat-ask-card` | 提问卡 |
+| `askOption` | `.blade-chat-ask-option` | 提问卡的每个选项 |
+| `planPanel` | `.blade-chat-plan` | 输入框上方的计划面板 |
+| `queuePanel` | `.blade-chat-queue` | 会话队列面板 |
+| `followup` | `.blade-chat-followup` | 本轮小结与跟进区 |
+| `followupAction` | `.blade-chat-followup-action` | 跟进建议按钮 |
+| `chatInput` | `.blade-chat-input` | 输入区外层 |
+| `inputInner` | `.blade-chat-input-inner` | 输入框卡片（边框、圆角、底色） |
+| `textarea` | `.blade-chat-textarea` | 输入框 |
+| `inputToolbar` | `.blade-chat-input-toolbar` | 输入框右侧按钮组 |
+
+同一批锚点也是普通 CSS 的抓手：锚点只负责「可被选中」，视觉规则不在它身上，所以对你的锚点写 `.blade-chat-user-bubble { ... }` 不会被 SDK 的样式盖掉。锚点清单见 style.css 顶部的登记块。
+
+### 区块级渲染器（renderers）
+
+`classNames` 换不掉整个区块时用 `renderers`：每个渲染器拿到一个描述该区块的对象，返回 `ReactNode`；返回 `null` 走 SDK 默认渲染。
+
+```tsx
+<ChatView
+  sessionId={id}
+  renderers={{
+    toolCall: (toolCall) => <MyToolCard toolCall={toolCall} />,
+    userMessage: ({ message }) => <MyBubble message={message} />,
+    assistantText: ({ message, streaming, compact }) => (compact ? null : <MyMarkdown text={message.content} />),
+    askUserQuestion: ({ data, answered, onAnswer }) => <MyQuestions data={data} answered={answered} onAnswer={onAnswer} />,
+    planUpdate: ({ plan, running }) => <MyPlanSteps plan={plan} running={running} />,
+  }}
+/>
+```
+
+- `toolCall`：`(toolCall: ToolCallInfo) => ReactNode | null`，见 `ToolCallRenderer`。
+- `userMessage`：`UserMessageRendererProps`——只替换用户消息气泡，消息行（`.blade-chat-user-row`）与图片/文件附件仍由 SDK 渲染；消息顶置依赖那个行容器，替换掉它新消息就不会被顶到视口顶部。
+- `assistantText`：`AssistantTextRendererProps`——只替换助手正文，思考块、工具卡、附件照旧。
+- `askUserQuestion`：`AskUserQuestionRendererProps`——`data` 是 `AskUserQuestionData`，`onAnswer` 与默认卡片同一个回调契约；照常作答才算完成这次提问。**提问工具优先走这个渲染器**，只有没配它时才回落到 `toolCall`（避免 `toolCall` 先拿到提问、而它没有作答回调）。
+- `planUpdate`：`PlanUpdateRendererProps`——`plan` 是最近一次成功 `update_plan` 的解析结果；还没有解析出计划时渲染器不会被调用，回落到默认面板的「正在更新任务进度…」。
 
 ## 自定义消息列表滚动
 

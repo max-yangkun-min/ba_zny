@@ -4,9 +4,13 @@ import type { LlmAdvancedSettings, LlmOverride } from "./LlmAdvancedSettings"
 import type { LlmChatOptions } from "../hooks/use-llm-chat"
 
 export type {
+  AssistantTextRendererProps,
+  AskUserQuestionRendererProps,
   ChatViewClassNames,
   ChatViewRenderers,
   ChatViewSlots,
+  PlanUpdateRendererProps,
+  UserMessageRendererProps,
 } from "./ChatSurface"
 export type { FollowupInteractionEvent } from "./PostChatFollowupBlock"
 

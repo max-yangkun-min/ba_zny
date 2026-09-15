@@ -33,11 +33,15 @@ export type {
 // ============================== 聊天界面 ==============================
 export { ChatView } from "./components/ChatView"
 export type {
+  AssistantTextRendererProps,
+  AskUserQuestionRendererProps,
   ChatViewClassNames,
   ChatViewProps,
   ChatViewRenderers,
   ChatViewSlots,
   FollowupInteractionEvent,
+  PlanUpdateRendererProps,
+  UserMessageRendererProps,
 } from "./components/ChatView"
 // 下层组件：已经确定要哪种模式的可以直接用，不必经 ChatView 分流
 export { ConnectorPanel } from "./components/ConnectorPanel"
@@ -105,6 +109,7 @@ export { ContextCard, ContextGroupCard } from "./components/ContextCard"
 export type { ContextCardProps, ContextGroupCardProps } from "./components/ContextCard"
 export { collectMemoryRefs, MemoryRefsHint } from "./components/AssistantTurnBlock"
 export { ToolUiCardView } from "./components/ToolUiCardView"
+export type { AskUserQuestionData } from "./components/AskUserQuestionBlock"
 export { McpAppCard } from "./components/McpAppCard"
 export type { McpAppMessage } from "./components/McpAppCard"
 export { SessionMemoryToggle } from "./components/SessionMemoryToggle"

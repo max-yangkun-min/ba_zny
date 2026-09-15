@@ -101,6 +101,7 @@ export function AgentChat(props: AgentChatProps) {
     return (
       <div
         data-theme={themeAttr(props.theme)}
+        part="root"
         className={cn("blade-chat flex min-h-0 flex-1 flex-col", props.classNames?.root)}
       >
         <LoginCard
@@ -387,6 +388,7 @@ function ChatSessionView({
         canUseQueue ? (
           <SessionQueuePanel
             key={resolvedSessionId}
+            rootClassName={classNames?.queuePanel}
             snapshot={state?.queue ?? EMPTY_SESSION_QUEUE}
             canDeliver={isStreaming}
             pendingItemId={queuePendingItemId}

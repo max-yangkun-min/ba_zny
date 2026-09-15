@@ -85,6 +85,21 @@ export async function startMockServer({ port, staticDir }) {
       const id = path.split("/")[3]
       return json(res, sessions.get(id)?.turns ?? [], 200, req)
     }
+    // 权威投影分页接口（#2043）：SDK 连接会话时按这个接口水合历史，缺了它
+    // 每个走真实连接的用例都会停在"未就绪"。mock 一次给完，没有更早的一页。
+    if (/^\/api\/sessions\/[^/]+\/turns$/.test(path) && req.method === "GET") {
+      const id = path.split("/")[3]
+      return json(
+        res,
+        { turns: sessions.get(id)?.turns ?? [], next_before: null, current_mode: "executing" },
+        200,
+        req,
+      )
+    }
+    if (/^\/api\/sessions\/[^/]+\/turn-commands$/.test(path) && req.method === "GET") {
+      // 历史指令重放：mock 不产生指令，返回空列表。
+      return json(res, [], 200, req)
+    }
     if (/^\/api\/sessions\/[^/]+$/.test(path) && req.method === "GET") {
       const id = path.split("/")[3]
       return json(res, { id, status: "completed", title: "mock", viewer_role: "owner" }, 200, req)
@@ -154,6 +169,18 @@ export async function startMockServer({ port, staticDir }) {
     // 服务端 ack 直接传响应对象；客户端 socket.timeout().emit 的回调收到 (err, response)
     socket.on("session:subscribe", (_payload, ack) => ack?.({ ok: true, is_running: false }))
     socket.on("session:unsubscribe", () => undefined)
+    // 连接时 AgentSession 会拉一次队列快照；不回 ack 就要等满客户端 10s 超时，
+    // 用例的 15s 就绪预算会被吃掉。mock 永远是空队列。
+    socket.on("chat:queue:list", (payload, ack) =>
+      ack?.({
+        status: "ok",
+        session_id: payload?.session_id ?? null,
+        revision: 0,
+        paused: false,
+        pause_reason: null,
+        items: [],
+      }),
+    )
     socket.on("chat:stop", (_payload, ack) => ack?.({ ok: true, status: "stopped" }))
     socket.on("chat:send", (payload) => {
       const sessionId = payload?.session_id

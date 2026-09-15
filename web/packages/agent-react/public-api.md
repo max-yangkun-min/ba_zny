@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 354 个公开声明。
+共 359 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -206,6 +206,24 @@ note: string | undefined
 selections: Record<number, number[]>
 ```
 
+## `AskUserQuestionData` (interface)
+
+```ts
+questions: QuestionItem[]
+source_loop: SourceLoopInfo | null | undefined
+```
+
+## `AskUserQuestionRendererProps` (interface)
+
+```ts
+answerData: AskUserAnswerData | undefined
+answered: boolean
+data: AskUserQuestionData
+onAnswer: ((answer: string, toolCallId: string, answerData: AskUserAnswerData) => void) | undefined
+sessionStatus: string
+toolCallId: string
+```
+
 ## `AsrAudioPayload` (type)
 
 ```ts
@@ -213,6 +231,15 @@ export type AsrAudioPayload =
   | ArrayBuffer
   | Uint8Array
   | { pcm: ArrayBuffer | Uint8Array; request_id?: string }
+```
+
+## `AssistantTextRendererProps` (interface)
+
+```ts
+compact: boolean
+message: ChatMessage
+sessionId: string | undefined
+streaming: boolean
 ```
 
 ## `AttachAppOptions` (interface)
@@ -463,10 +490,34 @@ ChatView: (props: ChatViewProps) => JSX.Element
 ## `ChatViewClassNames` (interface)
 
 ```ts
+agentLoop: string | undefined
+askCard: string | undefined
+askOption: string | undefined
+assistantText: string | undefined
+assistantTurn: string | undefined
 banner: string | undefined
 chatInput: string | undefined
+empty: string | undefined
+errorBar: string | undefined
+errorMessage: string | undefined
+fileCard: string | undefined
+followup: string | undefined
+followupAction: string | undefined
+inputInner: string | undefined
+inputToolbar: string | undefined
+memoryRefs: string | undefined
 messageList: string | undefined
+messagesContent: string | undefined
+messagesScroll: string | undefined
+planPanel: string | undefined
+queuePanel: string | undefined
 root: string | undefined
+scrollToBottom: string | undefined
+textarea: string | undefined
+thinking: string | undefined
+toolRow: string | undefined
+userBubble: string | undefined
+userMessage: string | undefined
 ```
 
 ## `ChatViewProps` (interface)
@@ -492,7 +543,11 @@ theme: "light" | "dark" | undefined
 ## `ChatViewRenderers` (interface)
 
 ```ts
+askUserQuestion: ((props: AskUserQuestionRendererProps) => ReactNode | null) | undefined
+assistantText: ((props: AssistantTextRendererProps) => ReactNode | null) | undefined
+planUpdate: ((props: PlanUpdateRendererProps) => ReactNode | null) | undefined
 toolCall: ToolCallRenderer | undefined
+userMessage: ((props: UserMessageRendererProps) => ReactNode | null) | undefined
 ```
 
 ## `ChatViewSlots` (interface)
@@ -1432,7 +1487,7 @@ skill_name: string | null | undefined
 ## `MemoryRefsHint` (function)
 
 ```ts
-MemoryRefsHint: ({ refs }: { refs: MemoryRefInfo[]; }) => JSX.Element
+MemoryRefsHint: ({ refs, className }: { refs: MemoryRefInfo[]; className?: string; }) => JSX.Element
 ```
 
 ## `mergeConnectorItems` (function)
@@ -1585,7 +1640,7 @@ export type PlanStepStatus = "pending" | "in_progress" | "completed"
 ## `PlanUpdateBlock` (function)
 
 ```ts
-PlanUpdateBlock: ({ toolCall, running, autoReveal, }: { toolCall: ToolCallInfo; running?: boolean; autoReveal?: boolean; }) => JSX.Element | null
+PlanUpdateBlock: ({ toolCall, running, autoReveal, className, }: { toolCall: ToolCallInfo; running?: boolean; autoReveal?: boolean; className?: string; }) => JSX.Element | null
 ```
 
 ## `PlanUpdateData` (interface)
@@ -1599,6 +1654,14 @@ plan: { step: string; status: PlanStepStatus; }[]
 ```ts
 current: ToolCallInfo | null
 updating: boolean
+```
+
+## `PlanUpdateRendererProps` (interface)
+
+```ts
+plan: PlanUpdateData
+running: boolean
+sessionId: string | undefined
 ```
 
 ## `PlatformEndpoints` (interface)
@@ -3188,6 +3251,12 @@ id: string
 is_admin: boolean | undefined
 token: string
 username: string
+```
+
+## `UserMessageRendererProps` (interface)
+
+```ts
+message: ChatMessage
 ```
 
 ## `useSessionPluginActivation` (function)

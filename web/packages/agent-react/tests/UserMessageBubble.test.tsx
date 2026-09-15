@@ -92,3 +92,75 @@ describe("ChatSurface error banner", () => {
   })
 })
 import { render, screen } from "@testing-library/react"
+
+describe("userMessage 渲染器的边界", () => {
+  const message = {
+    role: "user",
+    content: [
+      { type: "text", text: "看图" },
+      { type: "file", name: "报表.xlsx", data: "ZGF0YQ==" },
+    ],
+  } as UserChatMessage
+
+  it("只替换气泡：消息行与附件仍由 SDK 渲染", () => {
+    // 行容器是消息顶置（PinLatestUserMessage）的选择器，替换掉它新消息就不会被顶到顶部。
+    const html = renderToStaticMarkup(
+      <UserMessageBubble
+        message={message}
+        renderers={{ userMessage: () => <div data-testid="custom-bubble">自定义气泡</div> }}
+      />,
+    )
+
+    expect(html).toContain('part="user-row"')
+    expect(html).toContain('part="file-card"')
+    expect(html).toContain("custom-bubble")
+    expect(html).not.toContain("blade-chat-user-bubble")
+  })
+
+  it("不传渲染器时仍渲染默认气泡", () => {
+    const html = renderToStaticMarkup(<UserMessageBubble message={message} />)
+    expect(html).toContain("blade-chat-user-bubble")
+  })
+})
+
+describe("canonical 引用消息的气泡钩子", () => {
+  const canonical = {
+    role: "user",
+    content: [
+      "以下消息和 step 产物标记为 deprecated_by_rerun，请基于最新用户假设从 step2 开始完整重新推演，不要复用旧结论。",
+      "",
+      "[引用]",
+      "[步骤2 · 文件: 任务一.md]",
+      "任务一正文",
+      "",
+      "[用户输入]",
+      "重跑",
+    ].join("\n"),
+  } as UserChatMessage
+
+  it("与普通用户气泡用同一套锚点、part 与 classNames 槽位", () => {
+    const html = renderToStaticMarkup(
+      <UserMessageBubble message={canonical} classNames={{ userBubble: "my-bubble" }} />,
+    )
+
+    expect(html).toContain('part="user-bubble"')
+    expect(html).toContain("blade-chat-user-bubble")
+    expect(html).toContain("my-bubble")
+  })
+
+  it("自定义气泡直接替掉气泡，和普通消息同一层结构", () => {
+    const html = renderToStaticMarkup(
+      <UserMessageBubble
+        message={canonical}
+        classNames={{ userBubble: "my-bubble" }}
+        renderers={{ userMessage: () => <div data-testid="custom-bubble">自定义</div> }}
+      />,
+    )
+
+    expect(html).toContain("custom-bubble")
+    // 自定义内容不再被套上 SDK 的气泡壳：否则同一份内容会因为"是不是 canonical"
+    // 而多出默认边框、槽位类与 part
+    expect(html).not.toContain("blade-chat-user-bubble")
+    expect(html).not.toContain('part="user-bubble"')
+  })
+})

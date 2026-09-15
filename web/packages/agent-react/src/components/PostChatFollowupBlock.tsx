@@ -1,6 +1,7 @@
 import type { FinalArtifact, PostChatFollowup, ResultFeedback as SavedResultFeedback, ResultFeedbackReason } from "@blade-hq/agent-client"
 import { ArrowRight, ArrowUpRight, ChevronDown, Globe, Sparkles } from "lucide-react"
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
+import { cn } from "../lib/utils"
 import { useBladeClient } from "../context"
 
 export type FollowupInteractionEvent =
@@ -341,6 +342,8 @@ export function PostChatFollowupBlock({
   onInteraction,
   savedFeedback,
   onFeedbackSaved,
+  className,
+  suggestionClassName,
 }: {
   followup: PostChatFollowup
   sessionId?: string
@@ -349,6 +352,10 @@ export function PostChatFollowupBlock({
   onInteraction?: (event: FollowupInteractionEvent) => void
   savedFeedback?: SavedResultFeedback
   onFeedbackSaved?: (feedback: SavedResultFeedback) => void
+  /** 追加到跟进区根节点的类（`ChatViewClassNames.followup`）。 */
+  className?: string
+  /** 追加到每个「下一步」建议按钮的类（`ChatViewClassNames.followupAction`）。 */
+  suggestionClassName?: string
 }) {
   const [expanded, setExpanded] = useState(false)
   const adopted = useRef(new Set<number>())
@@ -410,7 +417,13 @@ export function PostChatFollowupBlock({
     return null
 
   return (
-    <div className="mt-3 flex w-fit max-w-full flex-col gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.28)] p-3 sm:max-w-[680px]">
+    <div
+      part="followup"
+      className={cn(
+        "blade-chat-followup mt-3 flex w-fit max-w-full flex-col gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.28)] p-3 sm:max-w-[680px]",
+        className,
+      )}
+    >
       {followup.recaption || artifacts.length > 0 ? (
         <section aria-label="本轮小结" className="flex flex-col gap-2">
           <div className="flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--muted-foreground))]">
@@ -455,6 +468,7 @@ export function PostChatFollowupBlock({
             <button
               key={suggestion}
               type="button"
+              part="followup-action"
               disabled={isViewer}
               onClick={() => {
                 if (!adopted.current.has(suggestionIndex)) {
@@ -468,7 +482,10 @@ export function PostChatFollowupBlock({
                 }
                 onSuggestion?.(suggestion)
               }}
-              className="group flex items-center gap-2 rounded-xl bg-[hsl(var(--muted)/0.62)] px-3 py-2 text-left text-[13px] disabled:cursor-default disabled:opacity-60"
+              className={cn(
+                "blade-chat-followup-action group flex items-center gap-2 rounded-xl bg-[hsl(var(--muted)/0.62)] px-3 py-2 text-left text-[13px] disabled:cursor-default disabled:opacity-60",
+                suggestionClassName,
+              )}
             >
               <span>{suggestion}</span>
               <ArrowRight size={14} className="ml-auto shrink-0" />

@@ -25,7 +25,8 @@ import { cn } from "../lib/utils"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import { MarkdownContent } from "./MarkdownContent"
 import { Shimmer } from "./Shimmer"
-import { ToolCallBlock, type ToolCallRenderer } from "./ToolCallBlock"
+import { ToolCallBlock } from "./ToolCallBlock"
+import type { ChatViewClassNames, ChatViewRenderers } from "./ChatSurface"
 import { ToolUiCardView } from "./ToolUiCardView"
 import { isPlanUpdateTool, parsePlanUpdate } from "./PlanUpdateBlock"
 import { formatToolName } from "./display-utils"
@@ -36,7 +37,10 @@ interface Props {
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
-  toolCallRenderer?: ToolCallRenderer
+  /** 各可见区块的 className 落点；键与元素上的 `blade-chat-*` 锚点一一对应。 */
+  classNames?: ChatViewClassNames
+  /** 区块级渲染器；返回 null 走默认渲染。 */
+  renderers?: ChatViewRenderers
   /** Agent 模式把 update_plan 收口到输入框上方的任务面板；纯 LLM 同名工具照常展示。 */
   hidePlanUpdateTools?: boolean
   /** 会话 id；传给 Markdown 渲染的统一上下文。 */
@@ -46,12 +50,20 @@ interface Props {
 export type TurnDisplayMode = "compact" | "detail"
 
 /** 流式期间显示思考过程；执行完成后不显示“已思考”。 */
-function ThinkingBlock({ reasoning, isStreaming }: { reasoning: string; isStreaming: boolean }) {
+function ThinkingBlock({
+  reasoning,
+  isStreaming,
+  className,
+}: {
+  reasoning: string
+  isStreaming: boolean
+  className?: string
+}) {
   const [open, setOpen] = useState(false)
   if (!isStreaming) return null
 
   return (
-    <div className="blade-chat-thinking text-xs">
+    <div part="thinking" className={cn("blade-chat-thinking text-xs", className)}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -331,7 +343,13 @@ function executionToolIntent(toolCall: ToolCallInfo) {
   if (normalizedName === "FinishTask") return getString("title")
   return ""
 }
-function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
+function ExecutionToolRow({
+  toolCall,
+  className,
+}: {
+  toolCall: ToolCallInfo
+  className?: string
+}) {
   const normalizedName = formatToolName(toolCall.name)
   const typeLabel = executionToolTypeLabel(toolCall)
   const intent = executionToolIntent(toolCall)
@@ -365,7 +383,12 @@ function ExecutionToolRow({ toolCall }: { toolCall: ToolCallInfo }) {
     failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
   )
   return (
-    <div data-testid="execution-tool-intent" className={rowClassName} title={label}>
+    <div
+      data-testid="execution-tool-intent"
+      part="tool-row"
+      className={cn(rowClassName, "blade-chat-tool-row", className)}
+      title={label}
+    >
       {icon}
       <span className="min-w-0 truncate">{label}</span>
     </div>
@@ -379,7 +402,8 @@ export function AssistantTurnBlock({
   askAnswers,
   onAnswer,
   sessionStatus,
-  toolCallRenderer,
+  classNames,
+  renderers,
   hidePlanUpdateTools = false,
   sessionId,
 }: Props) {
@@ -475,9 +499,12 @@ export function AssistantTurnBlock({
     return (
       <div
         aria-busy={isStreaming || undefined}
-        className="blade-chat-assistant-turn flex flex-col gap-3"
+        part="assistant-turn"
+        className={cn("blade-chat-assistant-turn flex flex-col gap-3", classNames?.assistantTurn)}
       >
-        {memoryRefs.length > 0 ? <MemoryRefsHint refs={memoryRefs} /> : null}
+        {memoryRefs.length > 0 ? (
+          <MemoryRefsHint refs={memoryRefs} className={classNames?.memoryRefs} />
+        ) : null}
         {hasInterrupted && (
           <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
             已中断
@@ -498,6 +525,8 @@ export function AssistantTurnBlock({
                 message={message}
                 sessionId={sessionId}
                 streaming={isStreaming && index === messages.length - 1}
+                classNames={classNames}
+                renderers={renderers}
               />
             </div>
           ) : null
@@ -516,9 +545,12 @@ export function AssistantTurnBlock({
   return (
     <div
       aria-busy={isStreaming || undefined}
-      className="blade-chat-assistant-turn flex flex-col gap-3"
+      part="assistant-turn"
+      className={cn("blade-chat-assistant-turn flex flex-col gap-3", classNames?.assistantTurn)}
     >
-      {memoryRefs.length > 0 ? <MemoryRefsHint refs={memoryRefs} /> : null}
+      {memoryRefs.length > 0 ? (
+          <MemoryRefsHint refs={memoryRefs} className={classNames?.memoryRefs} />
+        ) : null}
       {hasInterrupted && (
         <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
           已中断
@@ -596,7 +628,11 @@ export function AssistantTurnBlock({
                 className="flex flex-col gap-3"
               >
                 {showReasoning && message.reasoning ? (
-                  <ThinkingBlock reasoning={message.reasoning} isStreaming={streamingThis && !text} />
+                  <ThinkingBlock
+                    reasoning={message.reasoning}
+                    isStreaming={streamingThis && !text}
+                    className={classNames?.thinking}
+                  />
                 ) : null}
                 {orderedParts.length > 0 ? orderedParts.map((part) =>
                   part.type === "text" ? (
@@ -606,17 +642,23 @@ export function AssistantTurnBlock({
                       sessionId={sessionId}
                       streaming={streamingThis}
                       compact
+                      classNames={classNames}
+                      renderers={renderers}
                     />
                   ) : (
                     <div key={part.key} className="flex flex-col gap-0.5">
                       {part.toolCalls.map((toolCall) => {
-                        const custom = toolCallRenderer?.(toolCall)
+                        const custom = renderers?.toolCall?.(toolCall)
                         return custom !== null && custom !== undefined ? (
                           <div key={toolCall.id}>{custom}</div>
                         ) : formatToolName(toolCall.name) === "Agent" ? (
-                          <AgentLoopBlock key={toolCall.id} toolCall={toolCall} />
+                          <AgentLoopBlock key={toolCall.id} toolCall={toolCall} className={classNames?.agentLoop} />
                         ) : (
-                          <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
+                          <ExecutionToolRow
+                            key={toolCall.id}
+                            toolCall={toolCall}
+                            className={classNames?.toolRow}
+                          />
                         )
                       })}
                     </div>
@@ -627,18 +669,24 @@ export function AssistantTurnBlock({
                     sessionId={sessionId}
                     streaming={streamingThis}
                     compact
+                    classNames={classNames}
+                    renderers={renderers}
                   />
                 ) : null}
                 {orderedParts.length === 0 && toolCalls.length > 0 ? (
                   <div className="flex flex-col gap-0.5">
                     {toolCalls.map((toolCall) => {
-                      const custom = toolCallRenderer?.(toolCall)
+                      const custom = renderers?.toolCall?.(toolCall)
                       return custom !== null && custom !== undefined ? (
                         <div key={toolCall.id}>{custom}</div>
                       ) : formatToolName(toolCall.name) === "Agent" ? (
-                        <AgentLoopBlock key={toolCall.id} toolCall={toolCall} />
+                        <AgentLoopBlock key={toolCall.id} toolCall={toolCall} className={classNames?.agentLoop} />
                       ) : (
-                        <ExecutionToolRow key={toolCall.id} toolCall={toolCall} />
+                        <ExecutionToolRow
+                          key={toolCall.id}
+                          toolCall={toolCall}
+                          className={classNames?.toolRow}
+                        />
                       )
                     })}
                   </div>
@@ -665,6 +713,8 @@ export function AssistantTurnBlock({
             message={finalMessage}
             sessionId={sessionId}
             streaming={isStreaming && finalMessage === messages[messages.length - 1]}
+            classNames={classNames}
+            renderers={renderers}
           />
         </div>
       ) : null}
@@ -677,7 +727,8 @@ export function AssistantTurnBlock({
           answered={sessionStatus !== "waiting_for_input"}
           sessionStatus={sessionStatus}
           isActiveQuestion={toolCall.id === activeQuestionId}
-          renderer={toolCallRenderer}
+          classNames={classNames}
+          renderers={renderers}
         />
       ))}
     </div>
@@ -692,11 +743,11 @@ export function collectMemoryRefs(messages: ChatMessage[]): MemoryRefInfo[] {
   return [...refs.values()]
 }
 
-export function MemoryRefsHint({ refs }: { refs: MemoryRefInfo[] }) {
+export function MemoryRefsHint({ refs, className }: { refs: MemoryRefInfo[]; className?: string }) {
   const [expanded, setExpanded] = useState(false)
   const label = refs.some((ref) => ref.skill_name) ? "参考了该技能的历史经验" : "参考了历史经验"
   return (
-    <div className="blade-chat-memory-refs ml-1 w-full max-w-[680px]">
+    <div part="memory-refs" className={cn("blade-chat-memory-refs ml-1 w-full max-w-[680px]", className)}>
       <button type="button" onClick={() => setExpanded((value) => !value)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[hsl(var(--primary)/0.22)] bg-[hsl(var(--primary)/0.07)] px-3 text-xs font-medium text-[hsl(var(--primary))]">
         <BookOpen size={12} /><span>{label}（{refs.length}）</span><ChevronRight size={10} className={cn("transition-transform", expanded && "rotate-90")} />
       </button>
@@ -712,11 +763,15 @@ function AssistantMessageContent({
   sessionId,
   streaming,
   compact = false,
+  classNames,
+  renderers,
 }: {
   message: ChatMessage
   sessionId?: string
   streaming: boolean
   compact?: boolean
+  classNames?: ChatViewClassNames
+  renderers?: ChatViewRenderers
 }) {
   const text = getMessageText(message)
   const imageParts = getImageParts(message.content)
@@ -727,23 +782,29 @@ function AssistantMessageContent({
       生成失败
     </div>
   ) : null
+  const customText =
+    text ? renderers?.assistantText?.({ message, streaming, compact, sessionId }) : undefined
   const textContent = text ? (
-    <div
-      className={cn(
-        "blade-chat-assistant-text",
-        compact
-          ? "text-xs leading-[22px] text-[hsl(var(--foreground))]"
-          : "text-[15px] leading-8 text-[hsl(var(--foreground))]",
-      )}
-    >
-      <MarkdownContent
-        mode={streaming ? "streaming" : "static"}
-        className="blade-chat-prose"
-        sessionId={sessionId}
+    customText ?? (
+      <div
+        part="assistant-text"
+        className={cn(
+          "blade-chat-assistant-text",
+          compact
+            ? "text-xs leading-[22px] text-[hsl(var(--foreground))]"
+            : "text-[15px] leading-8 text-[hsl(var(--foreground))]",
+          classNames?.assistantText,
+        )}
       >
-        {text}
-      </MarkdownContent>
-    </div>
+        <MarkdownContent
+          mode={streaming ? "streaming" : "static"}
+          className="blade-chat-prose"
+          sessionId={sessionId}
+        >
+          {text}
+        </MarkdownContent>
+      </div>
+    )
   ) : null
 
   if (imageParts.length === 0 && fileParts.length === 0) {
@@ -776,11 +837,15 @@ function AssistantMessageContent({
           {fileParts.map((part) => (
             <div
               key={`${part.name}-${part.data.slice(0, 32)}`}
-              className="flex min-w-0 items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.3)] px-2.5 py-1.5 text-xs text-[hsl(var(--muted-foreground))]"
+              part="file-card"
+              className={cn(
+                "blade-chat-file-card flex min-w-0 items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.3)] px-2.5 py-1.5 text-xs text-[hsl(var(--muted-foreground))]",
+                classNames?.fileCard,
+              )}
               title={part.name}
             >
-              <FileText size={12} className="shrink-0" />
-              <span className="max-w-56 truncate">{part.name}</span>
+              <FileText size={12} className="blade-chat-file-card-icon shrink-0" />
+              <span className="blade-chat-file-card-name max-w-56 truncate">{part.name}</span>
             </div>
           ))}
         </div>

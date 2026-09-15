@@ -6,6 +6,78 @@
  * 保证聊天界面开箱可用。所有颜色经由 CSS 变量，宿主可整体换肤。
  */
 
+/* ------------------------------------------------------------ 语义锚点清单
+ *
+ * 公开契约：每个可见区块的根元素固定带一个 blade-chat-* 类，接入方用普通 CSS
+ * 选它即可覆盖 SDK 默认样式（README「样式定制」第 4 层），不需要 !important，
+ * 也不需要跟着 SDK 的构建顺序走。
+ *
+ * 锚点只承担「可被选中」职责，不承载视觉规则——同一视觉效果只在一处定义
+ * （Tailwind 工具类，或本文件里 Tailwind 覆盖不到的兜底规则）。
+ *
+ * scripts/gen-embed-styles.mjs 会校验这份清单的两件事：源码里出现的每个锚点都
+ * 必须在这里登记；清单里的每个锚点都必须出现在三份 CSS 产物中。新增可见区块时
+ * 先在这里登记锚点，再让元素带上它。
+ *
+ * @blade-chat-anchors
+ * blade-chat
+ * blade-chat-advanced
+ * blade-chat-agent-loop
+ * blade-chat-ask-card
+ * blade-chat-ask-option
+ * blade-chat-assistant-text
+ * blade-chat-assistant-turn
+ * blade-chat-banner
+ * blade-chat-codeblock
+ * blade-chat-codeblock-body
+ * blade-chat-codeblock-header
+ * blade-chat-context-card
+ * blade-chat-context-chevron
+ * blade-chat-context-copy
+ * blade-chat-context-detail
+ * blade-chat-context-group-items
+ * blade-chat-context-icon
+ * blade-chat-context-status
+ * blade-chat-context-summary
+ * blade-chat-context-title
+ * blade-chat-empty
+ * blade-chat-error-bar
+ * blade-chat-error-block
+ * blade-chat-error-row
+ * blade-chat-file-card
+ * blade-chat-file-card-icon
+ * blade-chat-file-card-name
+ * blade-chat-followup
+ * blade-chat-followup-action
+ * blade-chat-host
+ * blade-chat-input
+ * blade-chat-input-inner
+ * blade-chat-input-toolbar
+ * blade-chat-login
+ * blade-chat-markdown
+ * blade-chat-mcp-app
+ * blade-chat-memory-refs
+ * blade-chat-messages
+ * blade-chat-messages-content
+ * blade-chat-messages-scroll
+ * blade-chat-plan
+ * blade-chat-plan-block
+ * blade-chat-prose
+ * blade-chat-queue
+ * blade-chat-queue-item
+ * blade-chat-queue-notice
+ * blade-chat-render-error
+ * blade-chat-replay-bar
+ * blade-chat-scroll-bottom
+ * blade-chat-scroll-bottom-label
+ * blade-chat-textarea
+ * blade-chat-thinking
+ * blade-chat-tool-row
+ * blade-chat-user-bubble
+ * blade-chat-user-col
+ * blade-chat-user-row
+ */
+
 :root,
 :host {
   --background: 0 0% 100%;
@@ -181,17 +253,9 @@
   }
 }
 
-.blade-chat-user-bubble {
-  max-width: 100%;
-  border: 1px solid hsl(var(--user-msg-border));
-  background: hsl(var(--user-msg-bg));
-  color: hsl(var(--user-msg-fg));
-  border-radius: 20px;
-  border-bottom-right-radius: 6px;
-  padding: 13px 18px;
-  font-size: 0.875rem;
-  line-height: 1.65;
-}
+/* 用户气泡的视觉只在组件上的 Tailwind 类里定义（R1：一个视觉效果只在一处定义）。
+   这里不再重复一份：重复的语义类会盖掉工具类，也会让"锚点只承担可被选中"
+   这件事落空——canonical 引用消息复用同一个锚点时就会连带套上普通气泡的壳。 */
 
 .blade-chat-assistant-turn {
   display: flex;
@@ -374,69 +438,6 @@
 .blade-chat-input-inner button {
   cursor: pointer;
   border: 0;
-}
-
-/* ------------------------------------------------------------ 文件下载卡片 */
-
-.blade-chat-file-card {
-  display: inline-flex;
-  max-width: 100%;
-  margin: 0.25rem 0.5rem 0.25rem 0;
-  align-items: center;
-  gap: 0.5rem;
-  vertical-align: middle;
-}
-
-.blade-chat-file-card button {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 0.375rem;
-  cursor: pointer;
-  border: 1px solid hsl(var(--border));
-  border-radius: 0.375rem;
-  background: hsl(var(--card));
-  color: hsl(var(--card-foreground));
-  padding: 0.375rem 0.625rem;
-  font-size: 0.75rem;
-  font-weight: 500;
-  line-height: 1.25rem;
-  text-align: left;
-}
-
-.blade-chat-file-card button:hover:not(:disabled) {
-  background: hsl(var(--accent) / 0.45);
-  border-color: hsl(var(--primary) / 0.45);
-}
-
-.blade-chat-file-card button:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
-.blade-chat-file-card-icon {
-  display: inline-flex;
-  flex-shrink: 0;
-  color: hsl(var(--primary));
-}
-
-/* 窄容器里文件名不能写死上限，否则短名字留白、长名字仍然顶宽。 */
-.blade-chat-file-card-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 15rem;
-  max-width: min(15rem, 60cqi);
-}
-
-.blade-chat-file-card-action {
-  flex-shrink: 0;
-  color: hsl(var(--muted-foreground));
-}
-
-.blade-chat-file-card-error {
-  font-size: 0.6875rem;
-  color: hsl(var(--destructive));
 }
 
 /* ---------------------------------------------------------------- 工具块 */
