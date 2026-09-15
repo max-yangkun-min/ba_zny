@@ -12,6 +12,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
  * 28px 的箭头按钮——点击面积太小，用户够不着。
  */
 
+// 侧栏分组行的「新建会话」把 use-create-session 拉进了 UnifiedSidebar 的依赖链，
+// 那条链会读系统主题偏好，而 jsdom 里没有 matchMedia。
+vi.hoisted(() => {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: (media: string) => ({
+      matches: false,
+      media,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  })
+})
+
 const navigate = vi.hoisted(() => vi.fn())
 const locationRef = vi.hoisted(() => ({ value: "/chat" }))
 

@@ -25,6 +25,7 @@ import { useNavTabs } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
+import { toast } from "sonner"
 import { SidebarBrandMark } from "../layout/SidebarBrandMark"
 import {
   filterSessionsBySelectedSolution,
@@ -33,6 +34,7 @@ import {
 import { SessionSearchDialog } from "../session/SessionSearchDialog"
 import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "../home/HomeSessionItem"
+import { createSessionInGroupAndEnter } from "../home/use-create-session"
 import { SidebarUserFooter } from "./SidebarUserFooter"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
@@ -56,13 +58,20 @@ interface GroupSidebarItemProps {
   expanded: boolean
   onToggle: () => void
   onDropSession: (sessionId: string) => Promise<void>
+  /** 正在这个分组下建会话的分组 id，null 表示没有在建的。建会话要等一次请求
+   *  再跳转，同一时刻只放一行出去——两行同时在飞会各建出一个空会话，两个完成
+   *  回调还会抢着把用户带走。 */
+  creatingGroupId: string | null
+  onCreateSession: () => Promise<void>
   active: boolean
   renderSession: (session: SessionInfo) => ReactNode
 }
 
-function GroupSidebarItem({ group, expanded, onToggle, onDropSession, active, renderSession }: GroupSidebarItemProps) {
+function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGroupId, onCreateSession, active, renderSession }: GroupSidebarItemProps) {
   const [draggingOver, setDraggingOver] = useState(false)
   const [loading, setLoading] = useState(false)
+  const creating = creatingGroupId === group.id
+  const createDisabled = creatingGroupId !== null
   // 标题本身要"开合 + 跳转"两件事一起做，不能再用 <a>/<Link> 包住文字：
   // 那样点标题只会跳走，想开合只能去够左边那个 28px 的箭头。
   const [, navigate] = useLocation()
@@ -84,7 +93,12 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, active, re
           "hover-row flex min-w-0 items-center gap-1 rounded-[9px] text-[13px] transition-colors",
           active ? "bg-sidebar-item-active" : "hover:bg-sidebar-item-hover",
           draggingOver && "bg-sidebar-item-active ring-1 ring-[hsl(var(--ring))]",
-          "[--hover-row-surface:hsl(var(--sidebar-item-hover))]",
+          // 操作条底下的渐变要跟这一行当前的底色是同一个面：选中态和拖入态是
+          // active，其余情况只在悬停时才是 hover——所以非选中态要把面也挂在
+          // hover 上（见 app.css 里 .hover-row 的用法）。
+          active || draggingOver
+            ? "[--hover-row-surface:hsl(var(--sidebar-item-active))]"
+            : "hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]",
         )}
         onDragOver={(event) => {
           if (event.dataTransfer.types.includes(SESSION_DRAG_TYPE)) {
@@ -124,6 +138,24 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, active, re
           <span className="min-w-0 flex-1 truncate">{group.name}</span>
           <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">{group.session_count}</span>
         </button>
+        {/* 悬停才出现的行内操作，浮在标题右端（见 app.css 的 .hover-row）。 */}
+        <div className="hover-row-actions group-create-action pr-1" data-visible={creating ? "true" : undefined}>
+          <button
+            type="button"
+            disabled={createDisabled}
+            onClick={() => {
+              if (createDisabled) return
+              void onCreateSession().catch((error) =>
+                toast.error(`新建会话失败：${error instanceof Error ? error.message : "请稍后再试"}`),
+              )
+            }}
+            className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] disabled:opacity-60"
+            title="在此分组新建会话"
+            aria-label={`在分组 ${group.name} 中新建会话`}
+          >
+            {creating ? <Loader2 size={14} className="animate-spin" /> : <MessageSquarePlus size={14} />}
+          </button>
+        </div>
       </div>
       {expanded ? <div className="ml-5 mt-0.5 space-y-0.5 border-l border-sidebar-border pl-1">
         {sessionsQuery.isPending ? <div className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">加载中…</div> : null}
@@ -192,6 +224,7 @@ export function UnifiedSidebar({
   )
   const expandedGroupIds = controlledExpandedGroupIds ?? internalExpandedGroupIds
   const setExpandedGroupIds = onExpandedGroupIdsChange ?? setInternalExpandedGroupIds
+  const [creatingGroupId, setCreatingGroupId] = useState<string | null>(null)
   useEffect(() => {
     if (controlledExpandedGroupIds) return
     writeExpandedGroupIds(getBrowserLocalStorage(), expandedGroupIds)
@@ -334,6 +367,21 @@ export function UnifiedSidebar({
     const session = sessionStoreSessions.find((item) => item.id === sessionId)
     if (session?.chat_group_id === groupId) return
     await moveSessionToGroup(sessionId, groupId)
+  }
+
+  async function handleCreateSessionInGroup(groupId: string) {
+    // 建会话要等一次请求再跳转，同一时刻只放一行出去：两行同时在飞会各建出
+    // 一个空会话，两个完成回调还会抢着把用户带走。锁在模块级的 store 里——
+    // 它得比这份侧栏活得久（见 stores/group-session-create-store）。
+    if (creatingGroupId) return
+    setCreatingGroupId(groupId)
+    try {
+      await createSessionInGroupAndEnter(groupId, (sessionId) => {
+        void navigate(`/chat/${sessionId}`)
+      })
+    } finally {
+      setCreatingGroupId(null)
+    }
   }
 
   function renderGroupSession(session: SessionInfo) {
@@ -551,7 +599,7 @@ export function UnifiedSidebar({
       </div>
 
       <nav className="mb-2.5 space-y-0.5 px-1">
-        <div className="hover-row flex items-center rounded-[9px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] [--hover-row-surface:hsl(var(--sidebar-item-hover))]">
+        <div className="hover-row flex items-center rounded-[9px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
           <Link
             href="/chat"
             className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
@@ -654,6 +702,8 @@ export function UnifiedSidebar({
               return next
             })}
             onDropSession={(sessionId) => handleDropSession(sessionId, group.id)}
+            creatingGroupId={creatingGroupId}
+            onCreateSession={() => handleCreateSessionInGroup(group.id)}
             active={location === `/chat/groups/${group.id}`}
             renderSession={renderGroupSession}
           />)}

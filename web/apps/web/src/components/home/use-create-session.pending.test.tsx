@@ -31,6 +31,11 @@ const createSessionWithRequest = vi.hoisted(() => vi.fn())
 const prepareSessionPluginConfig = vi.hoisted(() => vi.fn())
 const setSessionPluginActivation = vi.hoisted(() => vi.fn())
 const setEnabled = vi.hoisted(() => vi.fn())
+const sessionStore = vi.hoisted(() => ({
+  registerCreatedSession: vi.fn(),
+  updateSessionIntent: vi.fn(),
+  setMode: vi.fn(),
+}))
 
 vi.mock("@/agent", () => ({
   apiFetch,
@@ -38,12 +43,10 @@ vi.mock("@/agent", () => ({
   getSocket: () => ({ send: socketSend }),
   sessionsApi: { createSessionWithRequest, writeFile: vi.fn(async () => undefined) },
   uploadFiles,
-  useSessionStore: <T,>(selector: (state: Record<string, unknown>) => T) =>
-    selector({
-      registerCreatedSession: vi.fn(),
-      updateSessionIntent: vi.fn(),
-      setMode: vi.fn(),
-    }),
+  useSessionStore: Object.assign(
+    <T,>(selector: (state: Record<string, unknown>) => T) => selector(sessionStore),
+    { getState: () => sessionStore },
+  ),
 }))
 
 vi.mock("@/agent/api/client", () => ({
@@ -56,8 +59,9 @@ vi.mock("@/agent/api/client", () => ({
 vi.mock("../../agent/stores/session-store", () => ({ invalidateChatGroupQueries: vi.fn() }))
 vi.mock("wouter", () => ({ useLocation: () => ["/", navigate] }))
 
-import { useCreateSession } from "./use-create-session"
+import { createSessionInGroup, createSessionInGroupAndEnter, useCreateSession } from "./use-create-session"
 import { usePendingConnectorsStore, finishPluginConfig } from "./pending-connectors"
+import { invalidateChatGroupQueries } from "../../agent/stores/session-store"
 
 /** 等弹窗真的摆出来；prepare 链路里有多个 await，固定次数的微任务不够可靠。 */
 async function waitForDialog(): Promise<void> {
@@ -79,6 +83,8 @@ function Harness() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // 进入前会比对路径，用例之间必须从同一个位置开始。
+  window.history.replaceState({}, "", "/chat")
   usePendingConnectorsStore.setState({
     pendingPlugins: [],
     pendingComputers: [],
@@ -264,5 +270,80 @@ describe("首页待选插件在首条消息前落地", () => {
     expect(prepareSessionPluginConfig).not.toHaveBeenCalled()
     expect(setSessionPluginActivation).not.toHaveBeenCalled()
     expect(socketSend).toHaveBeenCalledTimes(1)
+  })
+})
+
+/**
+ * 侧栏分组行的「新建会话」：这条路没有首条消息，但会话必须先落在正确的分组里。
+ * 请求里漏掉 chat_group_id 不会报错，只会安静地建出一个不属于任何分组的会话。
+ */
+describe("分组下开新会话", () => {
+  it("建会话时带上分组归属，并登记进本地会话列表、刷新分组缓存", async () => {
+    let sessionId: string | undefined
+    await act(async () => {
+      sessionId = await createSessionInGroup("g1")
+    })
+
+    expect(sessionId).toBe("s-new")
+    expect(apiFetch).toHaveBeenCalledWith(
+      "/api/sessions",
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"chat_group_id":"g1"'),
+      }),
+    )
+    expect(sessionStore.registerCreatedSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "s-new", chat_group_id: "g1" }),
+    )
+    // 侧栏那个分组下面的会话列表要能看到它
+    expect(invalidateChatGroupQueries).toHaveBeenCalledWith("g1")
+    // 这条路只建会话，不发首条消息
+    expect(socketSend).not.toHaveBeenCalled()
+  })
+
+
+
+})
+
+/** 「进入」这一步的决定只在共享 helper 里做一次，桌面侧栏和移动端抽屉都走它。 */
+describe("建完分组会话之后要不要进去", () => {
+  it("用户还停在原地：进入新会话", async () => {
+    const enter = vi.fn()
+    await act(async () => {
+      await createSessionInGroupAndEnter("g1", enter)
+    })
+
+    expect(enter).toHaveBeenCalledWith("s-new")
+  })
+
+  it("请求还没回来时用户已经走开：不进入，但会话已经建在该分组下", async () => {
+    // tsconfig 的 lib 还没到 es2024，拿不到 Promise.withResolvers。
+    let resolveCreate: ((value: { session_id: string }) => void) | undefined
+    apiFetch.mockImplementation(
+      () =>
+        new Promise<{ session_id: string }>((resolve) => {
+          resolveCreate = resolve
+        }),
+    )
+    const enter = vi.fn()
+
+    let pending: Promise<void> | undefined
+    await act(async () => {
+      pending = createSessionInGroupAndEnter("g1", enter)
+      await Promise.resolve()
+    })
+    // 等待期间用户从别的入口走了：换路由会把发起它的那份侧栏/抽屉换掉
+    window.history.pushState({}, "", "/app-market")
+
+    await act(async () => {
+      resolveCreate?.({ session_id: "s-new" })
+      await pending
+    })
+
+    expect(enter).not.toHaveBeenCalled()
+    // 会话本身留着：它已经建在这个分组下，用户回头能看见
+    expect(sessionStore.registerCreatedSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "s-new", chat_group_id: "g1" }),
+    )
   })
 })

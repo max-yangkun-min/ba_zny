@@ -1,11 +1,12 @@
 import { chatGroupsApi, sessionsApi, useAuthStore, useSessionStore } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { Folder, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
+import { Folder, Loader2, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
 import { useNavTabs } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Dialog as DialogPrimitive } from "radix-ui"
+import { toast } from "sonner"
 import { useLocation } from "wouter"
 import {
   filterSessionsBySelectedSolution,
@@ -14,6 +15,7 @@ import {
 } from "../session/session-list-utils"
 import { useSettingsDialog } from "../settings/settings-dialog-store"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
+import { createSessionInGroupAndEnter } from "../home/use-create-session"
 
 const DRAWER_SESSION_PAGE_SIZE = 30
 
@@ -29,6 +31,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const { openSettings } = useSettingsDialog()
+  const [creatingGroupId, setCreatingGroupId] = useState<string | null>(null)
   const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const [movingSessionIds, setMovingSessionIds] = useState<Set<string>>(new Set())
   const { data: chatGroups = [], isPending: groupsPending, isError: groupsError, refetch: refetchGroups } = useQuery({
@@ -159,9 +162,34 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             {groupsPending ? <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">加载分组中…</p> : groupsError ? (
               <div className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]"><p>分组加载失败</p><button type="button" onClick={() => void refetchGroups()} className="mt-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[hsl(var(--foreground))]">重试</button></div>
             ) : chatGroups.length ? chatGroups.map((group) => (
-              <button key={group.id} type="button" onClick={() => go(`/chat/groups/${group.id}`)} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[hsl(var(--foreground))] active:bg-[hsl(var(--accent))]">
-                <Folder size={14} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{group.name}</span><span className="text-[11px] text-[hsl(var(--muted-foreground))]">{group.session_count}</span>
-              </button>
+              <div key={group.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-[hsl(var(--accent))]">
+                <button type="button" onClick={() => go(`/chat/groups/${group.id}`)} className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-[13px] text-[hsl(var(--foreground))]">
+                  <Folder size={14} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{group.name}</span><span className="text-[11px] text-[hsl(var(--muted-foreground))]">{group.session_count}</span>
+                </button>
+                {/* 跟桌面侧栏分组行同一个动作：在这个分组下开一个空会话并进去。 */}
+                <button
+                  type="button"
+                  aria-label={`在分组 ${group.name} 中新建会话`}
+                  title="在此分组新建会话"
+                  disabled={creatingGroupId !== null}
+                  onClick={() => {
+                    if (creatingGroupId) return
+                    setCreatingGroupId(group.id)
+                    // 这里不用 go()：它的导航延到下一帧，而请求可能正好在这一帧
+                    // 里结束——用户刚点的目的地会排在我们后面，被我们抢走。直接
+                    // 关抽屉 + 导航，用户后来的选择永远排在后面、最终说了算。
+                    void createSessionInGroupAndEnter(group.id, (sessionId) => {
+                      onOpenChange(false)
+                      navigate(`/chat/${sessionId}`)
+                    })
+                      .catch((error) => toast.error(`新建会话失败：${error instanceof Error ? error.message : "请稍后再试"}`))
+                      .finally(() => setCreatingGroupId(null))
+                  }}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] disabled:opacity-60"
+                >
+                  {creatingGroupId === group.id ? <Loader2 size={16} className="animate-spin" /> : <MessageSquarePlus size={16} />}
+                </button>
+              </div>
             )) : <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">暂无分组</p>}
           </div>
 

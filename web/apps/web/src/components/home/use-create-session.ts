@@ -74,6 +74,53 @@ function createBladeFrontendSession(request: InternalCreateSessionRequest) {
   })
 }
 
+/**
+ * 在指定分组下开一个还没有首条消息的会话，返回会话 id。
+ *
+ * 侧栏分组行的「新建会话」走这条路：用户先落在新会话里，再决定说什么。建会话的
+ * 请求字段跟发送那条路共用 `createBladeFrontendSession`，两处不会在 Solution、
+ * 分组归属上分叉。
+ */
+export async function createSessionInGroup(groupId: string): Promise<string> {
+  const { session_id: sessionId } = await createBladeFrontendSession({
+    intent: "",
+    model: null,
+    solution_id: GENERAL_CHAT_SOLUTION_ID,
+    chat_group_id: groupId,
+  })
+  const now = new Date().toISOString()
+  useSessionStore.getState().registerCreatedSession({
+    id: sessionId,
+    intent: "",
+    status: "created",
+    created_at: now,
+    updated_at: now,
+    is_persistent: true,
+    solution_id: GENERAL_CHAT_SOLUTION_ID,
+    chat_group_id: groupId,
+  })
+  invalidateChatGroupQueries(groupId)
+  return sessionId
+}
+
+/**
+ * 建一个分组会话并进入它。
+ *
+ * 「进入」这一步由调用方给（桌面侧栏要顺手展开分组、移动端抽屉要先关抽屉），
+ * 但**要不要**进入只在这一处判断：请求在飞的这段时间里用户可能已经从别的入口
+ * 走掉了，换路由会把发起它的那份侧栏/抽屉整个换掉，这时候再导航就是把人从他
+ * 刚去的地方拽回来。
+ */
+export async function createSessionInGroupAndEnter(
+  groupId: string,
+  enter: (sessionId: string) => void,
+): Promise<void> {
+  const startedPath = window.location.pathname
+  const sessionId = await createSessionInGroup(groupId)
+  if (window.location.pathname !== startedPath) return
+  enter(sessionId)
+}
+
 function renderScenarioPrompt(scenario: QuickScenario | null, userInput: string): string {
   if (!scenario) return userInput
   const input = userInput.trim()
