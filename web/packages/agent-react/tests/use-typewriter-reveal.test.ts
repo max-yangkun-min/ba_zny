@@ -130,6 +130,70 @@ describe("useTypewriterReveal", () => {
     expect(result.current.isRevealing).toBe(false)
   })
 
+  it("到达速率快过一帧时不会反复取消重排导致彻底卡住——回归用例，真实长会话里复现过卡住不吐字、之后一次性吐一大段的问题", () => {
+    // 真实 rAF 路径（不是测试环境常用的 setTimeout 降级路径）才会复现这个
+    // 竞态：旧代码的调度 effect 把 targetText 放进依赖数组、cleanup 无条件
+    // 调用 stopTicking，服务端到达间隔一旦比一帧还密，后一次到达总会在前
+    // 一次排的 rAF 真正触发之前把它取消掉重排——tick 永远轮不上执行。这里
+    // 用完全可控的 rAF mock（不主动执行任何排队中的回调），模拟"到达速率
+        // 快过一帧"这个条件。
+    const rafQueue = new Map<number, (ts: number) => void>()
+    let nextHandle = 1
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const handle = nextHandle++
+        rafQueue.set(handle, cb)
+        return handle
+      })
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((handle: number) => {
+        rafQueue.delete(handle)
+      })
+
+    const { result, rerender } = renderHook(
+      ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),
+      { initialProps: { text: "第" } },
+    )
+    expect(result.current.displayedText).toBe("第")
+
+    // 模拟服务端连续推来 50 次 delta，每次都比一帧还密——中途从不执行排队
+    // 中的 rAF 回调，只是不断 rerender。每次单独 act()，让 effect 在每次
+    // rerender 后都真正 flush 一次（真实场景里这 50 次到达也是各自独立的
+    // WS 消息任务，不会被合并成一次渲染）。
+    let text = "第"
+    for (let i = 0; i < 50; i += 1) {
+      text += `第${i}段`
+      act(() => {
+        rerender({ text })
+      })
+    }
+
+    // 没有因为每次到达都取消重排——排队中的 tick 全程只有最初那一个，
+    // 从没被取消过。旧代码这里会是 requestAnimationFrame 50 次、
+    // cancelAnimationFrame 49 次。
+    expect(rafSpy).toHaveBeenCalledTimes(1)
+    expect(cancelSpy).not.toHaveBeenCalled()
+    // 到达速率快过一帧的这段时间里，显示内容原地不动是预期的（还没到
+    // 让排队中的 tick 真正执行的时机）——不是"卡死"，是还没轮到它跑。
+    expect(result.current.displayedText).toBe("第")
+
+    // 到达间隔终于慢下来：让排队中的这一个 tick 真正执行一次。
+    act(() => {
+      const [[handle, cb]] = rafQueue
+      rafQueue.delete(handle)
+      cb(1000)
+    })
+
+    // 没有永久卡死：一旦轮到执行，确实往前推进了显示内容。
+    expect(result.current.displayedText.length).toBeGreaterThan(1)
+    expect(result.current.displayedText).not.toBe("第")
+
+    rafSpy.mockRestore()
+    cancelSpy.mockRestore()
+  })
+
   it("组件卸载时停止播放循环，不残留定时器", async () => {
     const { result, rerender, unmount } = renderHook(
       ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),

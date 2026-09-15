@@ -36,6 +36,7 @@ import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { CompactionCard } from "./CompactionCard"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
 import { contentPreview } from "../../lib/chat"
+import { MANUAL_SCROLL_TOLERANCE_PX } from "./scroll-anchor"
 import {
   buildDeveloperRowIndex,
   filterDeveloperRows,
@@ -377,6 +378,10 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
    *  转折点才该释放顶置，不能只看"这一帧算出来要不要挪"：详见下面纠正
    *  effect 里的说明。 */
   const pinDriftHeldRef = useRef(false)
+  /** 顶置期间我们自己最近一次把 scrollTop 纠正成了什么，用来在 onScroll 里
+   *  区分"这次 scroll 事件是不是我们自己刚才那次纠正的回声"——不是的话就是
+   *  用户在拖滚动条/键盘翻页，见下面 onScroll 里的说明。 */
+  const pinnedScrollTopRef = useRef<number | null>(null)
   const latestTurn = turns.at(-1)
   useLayoutEffect(() => {
     if (!isBusy || !latestTurn || latestTurn.role !== "user") return
@@ -393,6 +398,7 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     lastUserTurnIdRef.current = stableId
     followBottom.current = false
     pinDriftHeldRef.current = false
+    pinnedScrollTopRef.current = null
     document
       .getElementById(`developer-entry-${latestTurn.turn_id}`)
       ?.scrollIntoView({ behavior: "smooth", block: "start" })
@@ -427,6 +433,7 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     if (spaceBelowAnchor < container.clientHeight) {
       pinDriftHeldRef.current = true
       if (Math.abs(drift) > 4) container.scrollTop += drift
+      pinnedScrollTopRef.current = container.scrollTop
       return
     }
     if (!pinDriftHeldRef.current) return
@@ -435,12 +442,14 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     // 在最前面短路，不用等到 isBusy 变 false 才停手。
     pinDriftHeldRef.current = false
     pinnedAnchorIdRef.current = null
+    pinnedScrollTopRef.current = null
   }, [isBusy, turns])
   useEffect(() => {
     if (!isBusy) {
       followBottom.current = true
       pinnedAnchorIdRef.current = null
       pinDriftHeldRef.current = false
+      pinnedScrollTopRef.current = null
     }
   }, [isBusy])
   useLayoutEffect(() => {
@@ -457,7 +466,24 @@ function useDeveloperScroll(turns: TurnProjection[], isBusy: boolean) {
     // 下一次 turns 变化（哪怕只是新增一个"参考了历史经验"）就会被下面那个
     // "贴底跟随" effect 拉走，观感上就是"顶到顶部又弹回去"。isBusy 期间只信
     // 顶置自己的判断，不接受这里的被动几何推断。
-    if (isBusy) return
+    if (isBusy) {
+      // 但"只信顶置自己的判断"不代表要把用户的手动滚动也吞掉——上面纠正
+      // effect 只在内容变化时触发（ResizeObserver/turns 变化），拖滚动条、
+      // 键盘翻页这些不改变内容、只改变 scrollTop 的操作，纠正 effect 根本
+      // 不会重新跑一次去发现它。这里用 pinnedScrollTopRef（我们自己最近一次
+      // 纠正成的值）比对：如果当前 scrollTop 跟它对不上，说明这次 scroll
+      // 事件不是我们自己纠正的回声，而是用户在自己滚——当场让位，不用等到
+      // 回复长到填满一屏那个转折点才有退出通道。
+      if (!pinnedAnchorIdRef.current || pinnedScrollTopRef.current == null) return
+      const element = scrollRef.current
+      if (!element) return
+      if (Math.abs(element.scrollTop - pinnedScrollTopRef.current) > MANUAL_SCROLL_TOLERANCE_PX) {
+        pinDriftHeldRef.current = false
+        pinnedAnchorIdRef.current = null
+        pinnedScrollTopRef.current = null
+      }
+      return
+    }
     const element = scrollRef.current
     if (!element) return
     followBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120

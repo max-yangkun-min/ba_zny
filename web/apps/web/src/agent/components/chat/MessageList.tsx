@@ -251,32 +251,19 @@ export function MessageList({
     }
   }, [isStopping])
 
-  const revealedMessages = useMemo(() => {
-    if (!latestAssistantMessage) return messages
-    return messages.map((message) => {
-      if (message !== latestAssistantMessage) return message
-      const content = typeof message.content === "string" ? contentReveal.displayedText : message.content
-      const reasoning = message.reasoning != null ? reasoningReveal.displayedText : message.reasoning
-      // 同一条助手消息可以既有正文又带 tool_calls（比如问答卡片）——tool_calls
-      // 不走这层节流，一到达就整段渲染。模型只会在写完正文之后才发起工具
-      // 调用，如果正文还没播完就把 tool_calls 原样透出去，会出现"正文还在
-      // 慢慢打字，工具卡片却已经完整弹出来"这种跟生成顺序倒挂的观感。这里
-      // 不是把正文强行贴平去迁就 tool_calls（那样闪一大段更难看），而是反过来
-      // 按住 tool_calls，等正文/推理都按正常节奏播完了再放出来。
-      const toolCalls = isRevealingAny ? undefined : message.tool_calls
-      return { ...message, content, reasoning, tool_calls: toolCalls }
-    })
-  }, [
-    messages,
-    latestAssistantMessage,
-    contentReveal.displayedText,
-    reasoningReveal.displayedText,
-    isRevealingAny,
-  ])
-
+  // 顶层结构（哪些消息分到哪个 block、分隔线、导航条目……）只应该在服务端
+  // 真的推来新内容时才重算——打字机节流每一帧都会变的只是"最新这条助手
+  // 消息显示到第几个字"，不该牵动整个历史。以前这里用 revealedMessages（把
+  // 已经吐出来的文字套回 messages 数组）喂给 buildMessageListBlocks，等于
+  // 节流每推进一帧、就要对全部历史重新 filter/group/build 一遍——历史越长
+  // 单帧越贵，长会话下这就是"打字卡一下吐一坨"、连带顶置纠正/滚动帧被
+  // 挤掉产生抖动的根子。现在 renderBlocks 直接建在稳定的 messages 上，
+  // 真正逐帧变化的显示文字改成只在渲染这一条助手消息时才现算现用（见
+  // MessageListContent 的 revealTargetMessage/revealedContentText 等 prop），
+  // 不再经过这条 useMemo 链路。
   const renderBlocks = useMemo(() => {
     const blocks = buildMessageListBlocks({
-      messages: revealedMessages,
+      messages,
       agentLoopNames: agentLoopNameSet,
       // 服务端可能已经说完了（sessionIsStreaming 变 false），但打字机节流
       // 还没把最后这点内容追平——block.isStreaming 驱动一大批"完成态"展示
@@ -311,7 +298,7 @@ export function MessageList({
     }
 
     return blocks
-  }, [agentLoopNameSet, revealedMessages, sessionIsStreaming, isRevealingAny])
+  }, [agentLoopNameSet, messages, sessionIsStreaming, isRevealingAny])
 
   const hasInterruptedTurn = useMemo(
     () =>
@@ -417,6 +404,15 @@ export function MessageList({
   const isAnimatingNewTurnRef = useRef(false)
   /** 顶置期间是否按住了滚动库的跟随到底，用来在空白收完时交还一次。 */
   const heldStickToBottomRef = useRef(false)
+  /**
+   * 顶置期间我们自己最近一次把 scrollTop 写成了什么。原生 "scroll" 事件不
+   * 区分谁写的——我们自己的 scrollTo/rAF 动画会触发它，用户拖滚动条/键盘
+   * 翻页/触控板惯性也会触发它。拿当前 scrollTop 跟这个值比对，偏离超过
+   * 容差就是别人动了它（真实的手动滚动，需要让位）；没偏离就只是自己刚才
+   * 那次写入的回声，顺手再按一次 stopScroll 防止 use-stick-to-bottom 在
+   * 这个间隙里抢跑（见下面 handlePinScrollEcho 的说明）。
+   */
+  const pinnedScrollTopRef = useRef<number | null>(null)
   /**
    * 本轮“最新发言顶置”是否仍在生效。用户点“滚动到底部”是明确放弃顶置，
    * 置 false 后 spacer 维护停止，否则它会在流式期间每帧 stopScroll 掉滚动库的
@@ -839,7 +835,17 @@ export function MessageList({
         if (!target) return false
         const currentOffset =
           target.getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top
-        scrollContainer.scrollTop += currentOffset - anchor.viewportOffset
+        const drift = currentOffset - anchor.viewportOffset
+        scrollContainer.scrollTop += drift
+        // 顶置还生效时，这次写入也要更新 pinnedScrollTopRef——不然下面那个
+        // 监听原生 scroll 事件的 effect 会把这次"锚点上方漂移修正"误判成
+        // "用户在自己手动滚动"，当场把顶置释放掉；释放后下一个打字机节流帧
+        // 又会重新建立顶置、再触发一次跳转，来回拉扯就是抖动。这个误判只有
+        // 锚点上方真的压着历史内容时才会触发——第一条发言前面没有历史，
+        // stablePrefixEnd 不会变化，这个 effect 根本不会跑；第二条及以后
+        // 前面已经有真实历史，才会命中，这也是抖动只在第二条发言之后出现
+        // 的原因。
+        if (newTurnPinActiveRef.current) pinnedScrollTopRef.current = scrollContainer.scrollTop
         return true
       }
 
@@ -1018,6 +1024,8 @@ export function MessageList({
       }
 
       let latestTarget = targetScrollTop
+      let currentFrom = fromScrollTop
+      let currentStartedAt = startedAt
       let writtenScrollTop: number | null = null
       const step = (now: number) => {
         newTurnAnimationFrameRef.current = null
@@ -1030,15 +1038,29 @@ export function MessageList({
           stopNewTurnScrollAnimation()
           return
         }
-        latestTarget = updateNewTurnSpacer(anchorId)?.targetScrollTop ?? latestTarget
-        const elapsedMs = now - startedAt
+        const nextTarget = updateNewTurnSpacer(anchorId)?.targetScrollTop ?? latestTarget
+        // 目标锚点位置中途大幅挪动时（典型场景：虚拟列表把锚点上方一段还在用
+        // estimateSize 估算高度的历史行第一次真实挂载测量，估算值被修正，总
+        // 高度一变锚点跟着挪），不能直接拿新目标去套用"从最初位置起算"的缓动
+        // 曲线——那样等于在原本快走完的进度上强行叠加一大截新距离，缓出曲线
+        // 后段本来就接近终点、对新距离几乎不再有平滑效果，观感就是一帧内
+        // 直接"贴"过去，跟真的瞬间跳变没区别。目标一旦挪动超过容差，就把这
+        // 一帧写入前的当前位置当成新起点、现在这一刻当成新的开始时间，让缓动
+        // 重新从"这里"平滑地走到新目标，而不是从"动画最初的起点"硬套。
+        if (Math.abs(nextTarget - latestTarget) > MANUAL_SCROLL_TOLERANCE_PX) {
+          currentFrom = writtenScrollTop ?? container.scrollTop
+          currentStartedAt = now
+        }
+        latestTarget = nextTarget
+        const elapsedMs = now - currentStartedAt
         container.scrollTop = calculateAnimatedScrollTop({
-          fromScrollTop,
+          fromScrollTop: currentFrom,
           targetScrollTop: latestTarget,
           elapsedMs,
         })
         // 读回真实值：浏览器会按物理像素取整，也可能把目标夹到可滚动范围内。
         writtenScrollTop = container.scrollTop
+        pinnedScrollTopRef.current = writtenScrollTop
         if (elapsedMs < NEW_TURN_SCROLL_DURATION_MS) {
           newTurnAnimationFrameRef.current = window.requestAnimationFrame(step)
           return
@@ -1067,6 +1089,7 @@ export function MessageList({
       return true
     }
     stopNewTurnScrollAnimation()
+    pinnedScrollTopRef.current = targetScrollTop
     container.scrollTo({ top: targetScrollTop, behavior: "auto" })
     return true
   })
@@ -1088,6 +1111,7 @@ export function MessageList({
       appliedNewUserMessageKeyRef.current = null
       observedLatestUserAnchorRef.current = null
       observedLatestUserStableIdRef.current = null
+      pinnedScrollTopRef.current = null
     }
   }, [])
 
@@ -1115,8 +1139,28 @@ export function MessageList({
     }
     stopNewTurnScrollAnimation()
     heldStickToBottomRef.current = false
+    pinnedScrollTopRef.current = null
     const spacer = newTurnSpacerRef.current
-    if (spacer) spacer.style.height = "0px"
+    if (spacer) {
+      const currentHeight = spacer.getBoundingClientRect().height
+      if (currentHeight > 0) {
+        // 回复很短、还没等到内容自然长满一屏、spacer 还很大就说完了（比如
+        // 服务端很快就返回 chat:end）——这时候直接把 spacer 瞬间归零，
+        // scrollHeight 会在同一帧里骤降这么多，浏览器会把 scrollTop 硬夹回
+        // 新的可滚动范围内，观感就是页面"哗"一下弹走（真实长会话里实测到
+        // 这个瞬间弹跳能有好几千像素）。给这一次归零单独套一个短暂的 CSS
+        // 过渡，让浏览器的夹紧跟着这个过渡逐帧发生，看起来是平滑地收下去，
+        // 不是瞬间跳走。过渡结束后清掉 transition，不影响生成期间
+        // updateNewTurnSpacer 每一帧直接赋值高度的正常路径。
+        spacer.style.transition = "height 220ms ease-out"
+        spacer.style.height = "0px"
+        window.setTimeout(() => {
+          if (newTurnSpacerRef.current === spacer) spacer.style.transition = ""
+        }, 240)
+      } else {
+        spacer.style.height = "0px"
+      }
+    }
   }, [stopNewTurnScrollAnimation])
 
   useEffect(
@@ -1126,6 +1170,43 @@ export function MessageList({
     },
     [cancelPendingNewTurnScroll, stopNewTurnScrollAnimation],
   )
+
+  // 顶置整段生效期间（不只是发言那一下的跳转动画）持续监听原生 scroll 事件，
+  // 解决两个问题：
+  //
+  // 1）"生成到一定程度之前拖不动滚动条"——旧代码只在 animateNewTurnScroll
+  //    那次一次性跳转动画里挂了 wheel/touchstart 的让位监听，动画一结束
+  //    （或者根本没走动画分支）就没人再听用户的手动滚动了；只要 spacer 还没
+  //    收完，updateNewTurnSpacer 每一帧都会把 scrollTop 强制纠正回锚点，用户
+  //    拖滚动条这种不发 wheel/touchstart、只体现为 scrollTop 被改的操作,
+  //    完全没有退出通道。这里用 pinnedScrollTopRef 记录"我们自己刚写成了
+  //    什么"，一旦观测到的 scrollTop 跟这个值对不上（容差之外）,不管是滚轮、
+  //    触控板惯性还是拖滚动条,一律当场释放顶置。
+  //
+  // 2）"上下抖动"——use-stick-to-bottom 内部的 handleScroll 是异步的
+  //    （scroll 事件到 isAtBottom 重新被掰回 true 之间隔着一个 1ms 的
+  //    setTimeout），跟我们自己在 updateNewTurnSpacer 里"只在偶尔几个时机
+  //    调 stopScroll"的节奏对不上：这个间隙里它把 isAtBottom 掰回 true 后,
+  //    下一次内容增长它会用自己的弹簧动画抢着滚到底,我们要等到自己下一次
+  //    rAF 才发现、纠正回去——来回拉扯就是抖动。这里只要观测到的 scrollTop
+  //    没有偏离我们自己写的值（说明这次 scroll 事件就是我们自己那次写入的
+  //    回声，不是真实的手动滚动），就顺手再按一次 stopScroll，把重新武装的
+  //    窗口从"等我们自己下一次调度"缩短到"下一个 scroll 事件"，不给它可乘之机。
+  useEffect(() => {
+    const container = scrollContainerElement
+    if (!container) return
+    const handleScroll = () => {
+      if (!newTurnPinActiveRef.current) return
+      if (pinnedScrollTopRef.current == null) return
+      if (Math.abs(container.scrollTop - pinnedScrollTopRef.current) > MANUAL_SCROLL_TOLERANCE_PX) {
+        releaseNewTurnPin()
+        return
+      }
+      stickContextRef.current?.stopScroll()
+    }
+    container.addEventListener("scroll", handleScroll, { passive: true })
+    return () => container.removeEventListener("scroll", handleScroll)
+  }, [scrollContainerElement, releaseNewTurnPin])
 
   // 这里不能带 cleanup：重渲染会在滚动帧执行前把它取消掉，新发言就永远停在原地。
   // 待执行的帧统一由 cancelPendingNewTurnScroll 在下一次发言和卸载时清理。
@@ -1408,6 +1489,10 @@ export function MessageList({
             sessionId={sessionId}
             sessionStatus={sessionStatus}
             isReasoningRevealing={reasoningReveal.isRevealing}
+            revealTargetMessage={latestAssistantMessage}
+            revealedContentText={contentReveal.displayedText}
+            revealedReasoningText={reasoningReveal.displayedText}
+            isRevealingAny={isRevealingAny}
             customization={customization}
             followupTurnId={followupTurnId}
             postChatFollowup={postChatFollowup}
@@ -1443,6 +1528,10 @@ function MessageListContent({
   sessionId,
   sessionStatus,
   isReasoningRevealing,
+  revealTargetMessage,
+  revealedContentText,
+  revealedReasoningText,
+  isRevealingAny,
   customization,
   followupTurnId,
   postChatFollowup,
@@ -1469,6 +1558,12 @@ function MessageListContent({
   sessionId: string
   sessionStatus?: string
   isReasoningRevealing: boolean
+  /** 打字机节流当前作用的目标助手消息（引用等值）——只有它需要在渲染时
+   *  现套显示文字，其余历史消息原样使用 renderBlocks 里已经算好的内容。 */
+  revealTargetMessage?: ChatMessage
+  revealedContentText: string
+  revealedReasoningText: string
+  isRevealingAny: boolean
   customization?: ChatViewCustomization
   followupTurnId: string | null
   postChatFollowup: PostChatFollowup | null
@@ -1488,6 +1583,24 @@ function MessageListContent({
   ) => (element: HTMLDivElement | null) => void
   getTurnElementRef: (turnId: string) => (element: HTMLDivElement | null) => void
 }) {
+  // 只对"打字机节流当前目标"这一条消息现套显示文字，O(这一个 turn 里的
+  // 消息数)，不碰其余历史——真正的性能修复点在调用方（renderBlocks 不再
+  // 依赖每帧变化的显示文字），这里只是把套用逻辑从"喂给 buildMessageListBlocks
+  // 之前"挪到"渲染这一条时才做"。
+  const applyReveal = (message: ChatMessage): ChatMessage => {
+    if (message !== revealTargetMessage) return message
+    const content = typeof message.content === "string" ? revealedContentText : message.content
+    const reasoning = message.reasoning != null ? revealedReasoningText : message.reasoning
+    // 同一条助手消息可以既有正文又带 tool_calls（比如问答卡片）——tool_calls
+    // 不走这层节流，一到达就整段渲染。模型只会在写完正文之后才发起工具
+    // 调用，如果正文还没播完就把 tool_calls 原样透出去，会出现"正文还在
+    // 慢慢打字，工具卡片却已经完整弹出来"这种跟生成顺序倒挂的观感。这里
+    // 不是把正文强行贴平去迁就 tool_calls（那样闪一大段更难看），而是反过来
+    // 按住 tool_calls，等正文/推理都按正常节奏播完了再放出来。
+    const toolCalls = isRevealingAny ? undefined : message.tool_calls
+    return { ...message, content, reasoning, tool_calls: toolCalls }
+  }
+
   const RenderBlockView = (block: RenderBlock, globalBlockIndex: number) => {
     if (block.type === "message") {
       return (
@@ -1526,9 +1639,15 @@ function MessageListContent({
     }
 
     if (block.type === "assistant_turn") {
+      // 只有包含当前打字机节流目标的那个 turn 才需要现套一遍：block.messages
+      // 大概率只有一两条消息（O(这个 turn) 而不是 O(全部历史)），不包含目标时
+      // 直接复用原数组引用，连这次遍历本身都省掉分配。
+      const displayMessages = revealTargetMessage && block.messages.includes(revealTargetMessage)
+        ? block.messages.map(applyReveal)
+        : block.messages
       // 必须使用全局索引；局部虚拟索引会把规划退出卡与错误的 nextBlock 配对。
       const nextBlock = renderBlocks[globalBlockIndex + 1]
-      const hasExitPlan = block.messages.some((message) =>
+      const hasExitPlan = displayMessages.some((message) =>
         message.tool_calls?.some(
           (toolCall) =>
             formatToolName(toolCall.name) === "ExitPlanMode" &&
@@ -1542,7 +1661,7 @@ function MessageListContent({
         (hasExitPlan || isFollowedByPlanningExit) &&
         onConfirmPlan &&
         sessionStatus === "waiting_for_input"
-      const blockFeedback = block.messages
+      const blockFeedback = displayMessages
         .map((message) => message.entry_id && resultFeedbackByEntry.get(message.entry_id))
         .find((feedback): feedback is ResultFeedback => feedback != null)
       const isActiveFollowup = block.anchorId === followupTurnId
@@ -1558,13 +1677,13 @@ function MessageListContent({
           <RenderErrorBoundary
             label="助手消息"
             details={block.key}
-            resetKey={getMessagesResetSignature(block.messages)}
+            resetKey={getMessagesResetSignature(displayMessages)}
           >
             {customization?.components?.AssistantTurn ? (
               <customization.components.AssistantTurn
                 turnKey={block.key}
                 sessionId={sessionId}
-                messages={block.messages}
+                messages={displayMessages}
                 isStreaming={block.isStreaming}
                 isReasoningRevealing={isReasoningRevealing}
                 isLastTurn={block.anchorId === lastTurnId}
@@ -1577,7 +1696,7 @@ function MessageListContent({
               <AssistantTurnBlock
                 turnKey={block.key}
                 sessionId={sessionId}
-                messages={block.messages}
+                messages={displayMessages}
                 isStreaming={block.isStreaming}
                 isReasoningRevealing={isReasoningRevealing}
                 isLastTurn={block.anchorId === lastTurnId}

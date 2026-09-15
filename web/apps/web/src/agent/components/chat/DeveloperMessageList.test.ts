@@ -1107,4 +1107,131 @@ describe("开发者模式新发言顶置", () => {
       window.HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
     }
   })
+
+  it("空白还没收完（仍在撑住）期间，拖动滚动条也要立刻让位，不用等回复填满一屏", () => {
+    // 回归用例：上一个用例覆盖的是"回复已经超出一屏、顶置转折点释放"这条
+    // 路径；这里专门覆盖更早的窗口——锚点下方内容还远没有填满一屏（一直
+    // 处于"需要纠正 effect 撑住"的状态），用户这时候拖滚动条，旧实现完全
+    // 没有退出通道：纠正 effect 只在内容变化（ResizeObserver/turns 变化）
+    // 时才会重新跑一次去发现"漂移变了"，拖滚动条这种不改变内容、只改变
+    // scrollTop 的操作，纠正 effect 根本不知道发生过，下一次内容变化触发
+    // 纠正时就会把用户刚拖到的位置直接拽回锚点——观感就是"生成到一定
+    // 程度之前拖不动滚动条"。这里把 scrollHeight 钉死在一个远小于一屏的
+    // 常量，确保空白全程不会自然收完，专门验证 onScroll 里新增的这条
+    // "手动滚动随时能让位"防护。
+    const scrollIntoViewSpy = vi.fn()
+    const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy
+    const originalGetBoundingClientRect = window.HTMLElement.prototype.getBoundingClientRect
+
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    try {
+      const userTurn = turn({
+        turn_id: "turn-user-1",
+        role: "user",
+        status: "completed",
+        blocks: [{ type: "text", content: "给我一张很长的表格" }],
+      })
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-drag-mid-hold",
+            turns: [userTurn],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      const scrollElement = container.querySelector(".overflow-y-auto") as HTMLDivElement | null
+      expect(scrollElement).not.toBeNull()
+      if (!scrollElement) return
+
+      const ANCHOR_ABS_TOP = 100
+      window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this === scrollElement) {
+          return { top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600, x: 0, y: 0, toJSON() {} }
+        }
+        if (this.id === "developer-entry-turn-user-1") {
+          const top = ANCHOR_ABS_TOP - scrollElement.scrollTop
+          return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON() {} }
+        }
+        return originalGetBoundingClientRect.call(this)
+      }
+
+      // 固定不变——锚点下方空间（300 - 100 = 200）远小于一屏（600），
+      // 全程处于"需要纠正 effect 撑住"的状态，排除"填满一屏后转折点释放"
+      // 这条已有路径的干扰。
+      defineScrollGeometry(scrollElement, { scrollTop: 0, scrollHeight: 300, clientHeight: 600 })
+
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-drag-mid-hold",
+            turns: [
+              userTurn,
+              turn({
+                turn_id: "assistant-1",
+                id: "assistant-1",
+                sequence: 2,
+                role: "assistant",
+                status: "streaming",
+                blocks: [{ type: "text", content: "第一行" }],
+              }),
+            ],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+      expect(scrollElement.scrollTop).toBe(100)
+
+      // 拖滚动条：不发 wheel/touchstart，只体现为 scrollTop 被改动 + 原生
+      // scroll 事件（onScroll 就是绑在这个事件上的）。
+      act(() => {
+        scrollElement.scrollTop = 40
+        scrollElement.dispatchEvent(new Event("scroll", { bubbles: true }))
+      })
+
+      // 回复继续增长（还在流式生成），但顶置应该已经让位——下一次内容变化
+      // 触发的纠正不应该把用户刚才拖到的位置纠正回去。
+      act(() => {
+        root.render(
+          createElement(DeveloperMessageList, {
+            sessionId: "session-drag-mid-hold",
+            turns: [
+              userTurn,
+              turn({
+                turn_id: "assistant-1",
+                id: "assistant-1",
+                sequence: 2,
+                role: "assistant",
+                status: "streaming",
+                blocks: [{ type: "text", content: "第一行\n第二行" }],
+              }),
+            ],
+            isViewer: false,
+            isLoadingHistory: false,
+            sessionStatus: "running",
+            isStreaming: true,
+          }),
+        )
+      })
+
+      expect(scrollElement.scrollTop).toBe(40)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+      window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+      window.HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
+    }
+  })
 })

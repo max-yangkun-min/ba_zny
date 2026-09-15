@@ -91,9 +91,18 @@ export function useMessagePin({
       if (targetScrollTop == null) return
       const previousSpacerHeight = getSpacerHeight()
       const baseScrollHeight = scroll.scrollHeight - previousSpacerHeight
+      // +1：use-stick-to-bottom 内部把"底部"定义成
+      // `scrollHeight - 1 - clientHeight`（见它源码 state.targetScrollTop 的
+      // getter），比这里"scrollHeight - clientHeight"少 1px。scrollTop 钉在
+      // targetScrollTop 上之后，它内部一个不受 isAtBottom 影响、每次内容
+      // resize 都会跑一次的防御性 clamp（`if (scrollTop > targetScrollTop)
+      // scrollTop = targetScrollTop`），少这 1px 就会让这个 clamp 判定"当前
+      // 位置比它认为的底部还低"，把 scrollTop 硬掰回去 1px，下一帧又纠正
+      // 回来——高频的 ±1px 抖动。多算这 1px 空白，让它自己算出来的"底部"
+      // 跟这里的目标位置完全对齐，这个 clamp 就不会再触发。
       const nextSpacerHeight = Math.max(
         0,
-        targetScrollTop + scroll.clientHeight - baseScrollHeight,
+        targetScrollTop + scroll.clientHeight - baseScrollHeight + 1,
       )
       setSpacerHeightRef.current(nextSpacerHeight)
       pinnedTargetScrollTopRef.current = targetScrollTop

@@ -2622,7 +2622,15 @@ export function ChatInput({
                   <BackgroundTasksPill sessionId={activeSessionId} />
                 ) : null}
               </div>
-              <div className="flex items-center gap-1.5">
+              {/* min-h-10 对齐发送/麦克风按钮（h-10）：没有输入内容、语音又未
+                  配置时，这个插槽一个按钮都不渲染，右侧会塌缩成 0 高——这一行
+                  的高度这时候完全由左侧 36px（h-9）的图标撑起；一旦输入内容
+                  出现，40px 的发送按钮把这个插槽顶到 40px，成了行内最高的
+                  元素，整行跟着变高 4px。把 min-h-10 钉在这个插槽本身（而不是
+                  外层整行——外层本来就因为 padding 早就超过 40px，min-height
+                  在那个层级压根不生效），让它在没有任何按钮时也先占住这份
+                  高度，输入前后不再跳动。 */}
+              <div className="flex min-h-10 items-center gap-1.5">
                 {slotBeforeSend}
                 {/* 没在流式/整理/录音时，输入框空着就是麦克风、有内容就是发送——
                     跟麦克风合并成一个槽位，不常驻两个按钮并排。

@@ -164,12 +164,20 @@ export function MessageList({
   onRevealingChange,
   isReplay = false,
 }: Props) {
-  const visibleRootMessages = messages.filter((message) => {
-    if ((message.loop_name ?? "root") !== "root") return false
-    if (isHiddenInternalMessage(message)) return false
-    if (message.kind === "context") return false
-    return message.role !== "tool" || getPlanningDividerKind(message) !== null
-  })
+  // messages 只在服务端真的推来新内容时才变——记成 useMemo 而不是每次渲染
+  // 直接 filter，是为了让下面 renderBlocks 的 useMemo 能在打字机节流逐帧
+  // 推进（只有 contentReveal.displayedText 变化）时正确判定"结构没变，不用
+  // 重算"，不然这里每次都是新数组，renderBlocks 的依赖判断形同虚设。
+  const visibleRootMessages = useMemo(
+    () =>
+      messages.filter((message) => {
+        if ((message.loop_name ?? "root") !== "root") return false
+        if (isHiddenInternalMessage(message)) return false
+        if (message.kind === "context") return false
+        return message.role !== "tool" || getPlanningDividerKind(message) !== null
+      }),
+    [messages],
+  )
 
   // 打字机式显示节流：服务端到达速率天然不均匀（一次推 5 个字、一次推 20
   // 个字），直接原样渲染会显得忽快忽慢。只对"当前最新一条助手消息"生效——
@@ -214,9 +222,14 @@ export function MessageList({
     }
   }, [isStopping])
 
-  const revealedMessages = useMemo(() => {
-    if (!latestAssistantMessage) return visibleRootMessages
-    return visibleRootMessages.map((message) => {
+  // 打字机内容覆盖只在渲染这一帧的 JSX 里对当前活跃消息现算现用（见下面
+  // applyReveal），不再经过这条 useMemo 链路。之前这里把每帧变化的
+  // displayedText 烤进 revealedMessages 数组、再喂给 renderBlocks，等于
+  // 节流每推进一帧就要对全部历史重新分组一遍——历史越长单帧越贵，长会话下
+  // 就是"打字卡一下吐一坨"的根子。renderBlocks 现在直接建在结构稳定的
+  // visibleRootMessages 上，只有服务端真的推来新内容时才重算。
+  const applyReveal = useCallback(
+    (message: ChatMessage): ChatMessage => {
       if (message !== latestAssistantMessage) return message
       const content = typeof message.content === "string" ? contentReveal.displayedText : message.content
       const reasoning = message.reasoning != null ? reasoningReveal.displayedText : message.reasoning
@@ -228,16 +241,11 @@ export function MessageList({
       // 按住 tool_calls，等正文/推理都按正常节奏播完了再放出来。
       const toolCalls = isRevealingAny ? undefined : message.tool_calls
       return { ...message, content, reasoning, tool_calls: toolCalls }
-    })
-  }, [
-    visibleRootMessages,
-    latestAssistantMessage,
-    contentReveal.displayedText,
-    reasoningReveal.displayedText,
-    isRevealingAny,
-  ])
+    },
+    [latestAssistantMessage, contentReveal.displayedText, reasoningReveal.displayedText, isRevealingAny],
+  )
 
-  const userMessages = revealedMessages.filter((message) => isUserMessage(message))
+  const userMessages = visibleRootMessages.filter((message) => isUserMessage(message))
   const latestUserMessage = userMessages.at(-1)
   // AgentSession 的真实发送会先插入 local-user 乐观消息；历史加载是服务端 ID，
   // 仍应落到底部。纯 LLM 消息没有 entry_id，永远等不到"服务端确认"这个释放
@@ -249,9 +257,7 @@ export function MessageList({
       ? isStreaming
       : latestUserMessage.entry_id.startsWith("local-user-"))
   const renderBlocks = useMemo(() => {
-    // revealedMessages 已经是 visibleRootMessages 过滤过、只是把最新一条助手
-    // 消息的内容替换成打字机式节流当前显示到的那一段——不需要再重新过滤一遍。
-    const visible = revealedMessages
+    const visible = visibleRootMessages
 
     const blocks: RenderBlock[] = []
     let assistantBuffer: ChatMessage[] = []
@@ -332,7 +338,7 @@ export function MessageList({
     }
 
     return blocks
-  }, [revealedMessages, isStreaming, isRevealingAny])
+  }, [visibleRootMessages, isStreaming, isRevealingAny])
 
   const rootRef = useRef<HTMLDivElement>(null)
   // 「跟随到底」与"新发言顶置"会继续写 scrollTop，把视口从目标行上拽走：
@@ -420,7 +426,14 @@ export function MessageList({
                     }
 
                     if (block.type === "assistant_turn") {
-                      const blockFeedback = block.messages
+                      // 只有包含当前活跃消息的这一个 block 才需要现算打字机
+                      // 覆盖；其余 block 的 messages 引用保持不变，不会因为
+                      // 别的 block 在吐字就跟着重新渲染。
+                      const displayMessages =
+                        latestAssistantMessage && block.messages.includes(latestAssistantMessage)
+                          ? block.messages.map(applyReveal)
+                          : block.messages
+                      const blockFeedback = displayMessages
                         .map((message) =>
                           message.entry_id
                             ? resultFeedbackByEntry.get(message.entry_id)
@@ -433,19 +446,19 @@ export function MessageList({
                       const hasActiveFollowup = Boolean(
                         !isRevealingAny &&
                           postChatFollowup &&
-                          block.messages.some(
+                          displayMessages.some(
                             (message) => message.entry_id === postChatFollowup.assistant_entry_id,
                           ),
                       )
                       return (
-                        <div key={block.key} data-entry-id={block.messages[0]?.entry_id}>
+                        <div key={block.key} data-entry-id={displayMessages[0]?.entry_id}>
                           <RenderErrorBoundary
                             label="助手消息"
                             details={block.key}
-                            resetKey={getMessageResetSignature(block.messages)}
+                            resetKey={getMessageResetSignature(displayMessages)}
                           >
                             <AssistantTurnBlock
-                              messages={block.messages}
+                              messages={displayMessages}
                               isStreaming={block.isStreaming}
                               askAnswers={askAnswers}
                               onAnswer={onAnswer}
@@ -651,11 +664,31 @@ function PinLatestUserMessage({
   const getSpacerHeight = useCallback(() => spacerHeightRef.current, [])
   const setSpacerHeight = useCallback(
     (height: number) => {
+      const previousHeight = spacerHeightRef.current
       spacerHeightRef.current = height
       const content = contentRef.current
       if (!content) return
-      if (height > 0) content.style.setProperty("--blade-chat-pin-spacer", `${height}px`)
-      else content.style.removeProperty("--blade-chat-pin-spacer")
+      if (height > 0) {
+        content.style.setProperty("--blade-chat-pin-spacer", `${height}px`)
+        return
+      }
+      if (previousHeight > 0) {
+        // 回复很短、还没等到空白自然收完就说完时，直接把这个 CSS 变量瞬间
+        // 清零会让它撑着的 padding-bottom 在同一帧骤降，scrollHeight 跟着
+        // 骤降，浏览器会把 scrollTop 硬夹到新的可滚动范围，观感是页面"哗"
+        // 一下弹走（跟内置 Web 版本的 releaseNewTurnPin 是同一个 bug）。
+        // 自定义属性本身不能直接 transition（未注册的 CSS 变量不支持插值），
+        // 改成给消费它的 padding-bottom 补一个一次性过渡——浏览器发现
+        // padding-bottom 的计算值在这次变化前后不同、又有 transition 声明，
+        // 会按这个过渡逐帧动画，不需要变量本身可动画。
+        content.style.transition = "padding-bottom 220ms ease-out"
+        content.style.removeProperty("--blade-chat-pin-spacer")
+        window.setTimeout(() => {
+          if (contentRef.current === content) content.style.transition = ""
+        }, 240)
+        return
+      }
+      content.style.removeProperty("--blade-chat-pin-spacer")
     },
     [contentRef],
   )

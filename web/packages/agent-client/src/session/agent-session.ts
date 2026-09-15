@@ -872,11 +872,16 @@ export class AgentSession {
     this.pendingReplayMode = undefined
     this.pendingReplayKbIds = undefined
     this.update((current) => {
+      // withTurns 第一个参数要传已经去掉这条乐观 turn 的 current（而不是原始
+      // current）：withTurns 内部会把"这批 incoming 没认领的本地乐观 turn"
+      // 保留下来（应对真正的全量快照场景），如果这里传原始 current，它会把
+      // 我们刚刚主动要撤回的这条乐观 turn 当成"还没被认领"重新拼回去，等于
+      // 撤回失败。
+      const filtered = optimisticTurnId
+        ? current.turns.filter((turn) => turn.turn_id !== optimisticTurnId)
+        : current.turns
       let next = optimisticTurnId
-        ? withTurns(
-            current,
-            current.turns.filter((turn) => turn.turn_id !== optimisticTurnId),
-          )
+        ? withTurns({ ...current, turns: filtered }, filtered)
         : current
       const toolCallId =
         askUserAnswer && typeof askUserAnswer.tool_call_id === "string"

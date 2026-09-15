@@ -162,6 +162,7 @@ import { MessageList } from "./MessageList"
 import { useChatStore } from "../../stores/chat-store"
 import { useSessionStore } from "../../stores/session-store"
 import { NEW_TURN_SCROLL_DURATION_MS } from "./scroll-anchor"
+import * as messageListBlocksModule from "./message-list-blocks"
 
 // 跨页定位是 store 的动作，MessageList 每次调用都现取 getState()：测试里换成 spy，
 // 才能断言"点已加载的发言一次请求都不发""点窗口外的发言只发一次"。
@@ -937,6 +938,141 @@ describe("MessageList 新发言滚动", () => {
     expect(scrollContainer.scrollTop).toBe(200)
   })
 
+  it("顶置动画进行到一半时锚点因虚拟列表重新估算大幅挪动——重新起算缓动，不在一帧内瞬间跳变", () => {
+    // 回归用例：真实长会话里，锚点上方一段历史行原本用 estimateSize 估算高度
+    // 占位，顶置把新发言滚到视口顶部附近时这些行第一次落进 overscan 被真实
+    // 挂载测量，估算被修正，锚点在文档里的绝对位置随之大幅挪动。旧代码里
+    // animateNewTurnScroll 每帧只重新算 targetScrollTop，却始终拿动画最初的
+    // fromScrollTop/startedAt 去套缓出曲线——一旦这次挪动发生在动画快结束、
+    // 缓出曲线进度已经接近 1 的时候，几乎不再对新增的距离做平滑，表现就是
+    // 一帧内直接瞬间跳变（跟用户观察到的"抖着抖着直接弹下来"是同一路径）。
+    virtualState.indexes = []
+    let frameClock = 0
+    let anchorAbsoluteTop = 1000
+    vi.spyOn(performance, "now").mockImplementation(() => frameClock)
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      window.setTimeout(() => {
+        frameClock += 16
+        callback(frameClock)
+      }, 16),
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 800)
+      if (this.dataset.entryId === "local-user-1") {
+        const scrollTop =
+          (document.querySelector("[data-test-scroll-container='true']") as HTMLElement | null)
+            ?.scrollTop ?? 0
+        return rect(anchorAbsoluteTop - scrollTop, anchorAbsoluteTop + 100 - scrollTop)
+      }
+      return rect(2000, 2100)
+    })
+
+    const view = renderMessageList([...completeTurns(3), message("user", "local-user-1")], {}, {})
+    mountedRoots.push(view)
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 3000 })
+
+    // 跑到动画接近尾声：缓出曲线进度已经很高，几乎贴平原目标（976）。
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS - 32))
+    const beforeRetarget = scrollContainer.scrollTop
+    expect(beforeRetarget).toBeGreaterThan(800)
+
+    // 锚点绝对位置大幅下移，新目标比原目标多出约 2000px。
+    anchorAbsoluteTop = 3000
+
+    act(() => vi.advanceTimersByTime(16))
+    const singleFrameJump = Math.abs(scrollContainer.scrollTop - beforeRetarget)
+    // 没有重新起算：这一帧几乎会把新增的 2000px 距离直接吃掉。
+    // 重新起算后，这一帧只应该走完新一轮缓动曲线最初一小段。
+    expect(singleFrameJump).toBeLessThan(400)
+
+    // 继续推进，最终仍应平滑地落到新目标位置。
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 32))
+    expect(Math.round(scrollContainer.scrollTop)).toBe(2976)
+  })
+
+  it("空白还没收完（仍在撑住）期间，拖动滚动条也要立刻让位，不用等空白收完", () => {
+    // 回归用例：旧代码只在 animateNewTurnScroll 那次一次性跳转动画里挂了
+    // wheel/touchstart 的让位监听，动画一结束就没人再听用户的手动滚动了；
+    // 只要 spacer 还没收完（回复还没长到填满一屏），updateNewTurnSpacer 会在
+    // 打字机节流的每一帧把 scrollTop 强制纠正回锚点位置，用户拖滚动条这种
+    // 不发 wheel/touchstart、只体现为 scrollTop 被改动的操作，在"动画已结束
+    // 但空白还没收完"这段窗口期完全没有退出通道——观感就是"生成到一定
+    // 程度之前拖不动滚动条"。这里刻意把 scrollHeight 钉死在一个常量（不像
+    // "打字机式显示节流逐帧推进时"那个用例那样让它随时间增长），确保空白
+    // 全程不会自然收完——排除掉"空白收完后释放"那条已有防护，只验证这条
+    // 新增的"手动滚动随时能让位"防护本身。
+    virtualState.indexes = []
+    let frameClock = 0
+    vi.spyOn(performance, "now").mockImplementation(() => frameClock)
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      window.setTimeout(() => {
+        frameClock += 16
+        callback(frameClock)
+      }, 16),
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 800)
+      if (this.dataset.entryId === "local-user-1") {
+        const scrollTop =
+          (document.querySelector("[data-test-scroll-container='true']") as HTMLElement | null)
+            ?.scrollTop ?? 0
+        return rect(1000 - scrollTop, 1100 - scrollTop)
+      }
+      return rect(2000, 2100)
+    })
+
+    const longReply = "回".repeat(400)
+    const view = renderMessageList([
+      ...completeTurns(3),
+      message("user", "local-user-1"),
+      message("assistant", "a1", { content: "第", status: "streaming" }),
+    ])
+    mountedRoots.push(view)
+    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    act(() => {
+      view.render([
+        ...completeTurns(3),
+        message("user", "local-user-1"),
+        message("assistant", "a1", { content: longReply, status: "streaming" }),
+      ])
+    })
+
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
+    // 固定不变——spacer 全程保持正数（976 + 800 - 1200 = 576），不会自然
+    // 收完，排除掉"空白收完后释放"这条已有路径的干扰。
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1200 })
+
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
+    const spacer = view.container.querySelector(
+      "[data-test-scroll-content='true'] > [aria-hidden='true']",
+    ) as HTMLElement
+    expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
+    expect(scrollContainer.scrollTop).toBe(ANCHORED_SCROLL_TOP)
+
+    // 拖滚动条：不发 wheel/touchstart，只体现为 scrollTop 被改动 + 原生
+    // scroll 事件。
+    scrollContainer.scrollTop = 200
+    act(() => scrollContainer.dispatchEvent(new Event("scroll")))
+
+    // 回复还在继续生成（打字机节流还在逐帧追赶），但顶置应该已经让位——
+    // 后续的纠正调度不应该把用户刚才拖到的位置纠正回去。
+    for (let i = 0; i < 5; i += 1) {
+      act(() => vi.advanceTimersByTime(300))
+      expect(scrollContainer.scrollTop).toBe(200)
+    }
+  })
+
   it("用户关闭动效时直接落位", () => {
     vi.stubGlobal("matchMedia", (media: string) => ({ matches: true, media }))
     const { scrollContainer } = setupNewUserMessage()
@@ -962,6 +1098,75 @@ describe("MessageList 新发言滚动", () => {
 
     expect(spacer.style.height).toBe("0px")
     expect(scrollContainer.scrollTop).toBeLessThanOrEqual(ANCHORED_SCROLL_TOP)
+  })
+
+  it("释放顶置时空白还很大，归零要过渡而不是瞬间夹紧滚动条——回归用例，真实长会话里复现过几千像素的弹跳", () => {
+    // 回归用例：真实场景是回复很短，还没等到内容自然长满一屏、spacer 还很
+    // 大就说完了（服务端确认 + sessionIsStreaming/isRevealingAny 同时变
+    // false，走 confirm-branch 的"彻底结束"释放分支）。旧实现无条件
+    // `spacer.style.height = "0px"`，scrollHeight 在同一帧里骤降 spacer
+    // 那么多，浏览器会把 scrollTop 硬夹回新的可滚动范围——真实长会话里
+    // 实测到这个瞬间弹跳能有好几千像素，就是用户说的"抖动之后直接弹下去
+    // 了"。这里验证：spacer 还很大时释放，归零要走一个短暂的 CSS 过渡
+    // （而不是瞬间赋值），过渡结束后再清掉 transition，不影响生成期间
+    // 正常的逐帧赋值路径。
+    virtualState.indexes = []
+    let frameClock = 0
+    vi.spyOn(performance, "now").mockImplementation(() => frameClock)
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      window.setTimeout(() => {
+        frameClock += 16
+        callback(frameClock)
+      }, 16),
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 800)
+      if (this.dataset.entryId === "local-user-1" || this.dataset.entryId === "server-user-1") {
+        const scrollTop =
+          (document.querySelector("[data-test-scroll-container='true']") as HTMLElement | null)
+            ?.scrollTop ?? 0
+        return rect(1000 - scrollTop, 1100 - scrollTop)
+      }
+      return rect(2000, 2100)
+    })
+
+    const view = renderMessageList(
+      [...completeTurns(3), message("user", "local-user-1", { render_id: "stable-render-1" })],
+    )
+    mountedRoots.push(view)
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1200 })
+
+    act(() => vi.advanceTimersByTime(NEW_TURN_SCROLL_DURATION_MS + 64))
+    const spacer = view.container.querySelector(
+      "[data-test-scroll-content='true'] > [aria-hidden='true']",
+    ) as HTMLElement
+    expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
+    expect(spacer.style.transition).toBe("")
+
+    // 回复很短，直接说完：服务端确认（entry_id 换正式 ID，render_id 不变）
+    // 且这一轮彻底结束（sessionIsStreaming 变 false）——此时 spacer 依然
+    // 很大，因为回复内容从没长到需要它自然收缩。
+    act(() => useChatStore.getState().setStreaming("message-list-test", false))
+    view.render([
+      ...completeTurns(3),
+      message("user", "server-user-1", { render_id: "stable-render-1" }),
+    ])
+    act(() => vi.advanceTimersByTime(16))
+
+    expect(spacer.style.height).toBe("0px")
+    // 释放这一刻不是瞬间归零，套了一个过渡，浏览器的夹紧会跟着这个过渡
+    // 逐帧发生，不是同一帧里骤降。
+    expect(spacer.style.transition).not.toBe("")
+
+    // 过渡结束后清掉 transition，不留尾巴影响下一轮正常的逐帧赋值路径。
+    act(() => vi.advanceTimersByTime(300))
+    expect(spacer.style.transition).toBe("")
   })
 
   it("乐观用户消息被服务端确认（entry_id 变化但 render_id 不变）时不释放顶置——回归用例，真实浏览器复现过这个 bug", () => {
@@ -1019,6 +1224,82 @@ describe("MessageList 新发言滚动", () => {
 
     expect(Number.parseFloat(spacer.style.height)).toBeGreaterThan(0)
     expect(scrollContainer.scrollTop).toBeGreaterThan(0)
+  })
+
+  it("打字机节流逐帧推进期间不重新构建全部历史的 render block——长会话下每帧全量重算是卡顿的根因", () => {
+    // 回归用例：真实长会话（几十条历史消息）里实测到，打字机节流每一帧都会
+    // 触发 buildMessageListBlocks 对全部历史消息重新 filter/group/build 一遍
+    // （因为旧代码把 revealedMessages——套了当前显示文字的消息数组——喂给它，
+    // 这个数组每帧都是新引用），历史越长单帧越贵，实测长会话下出现
+    // 150ms+ 的掉帧（正常应 ~16.7ms），表现为"吐字卡一下吐好多"，也给
+    // use-stick-to-bottom 内部的自动跟随重新武装开了竞态窗口，间接导致
+    // "顶置抖动后弹到底部"。
+    //
+    // 这里验证修复：buildMessageListBlocks 只应该在 messages 这个 prop 真的
+    // 变化时调用（对应服务端真实推送新数据，频率远低于 60fps），不应该跟着
+    // 打字机节流的每一帧重新调用——不管会话历史有多长，每帧的开销都应该
+    // 只取决于"当前正在显示的这一条消息"，不取决于历史总量。
+    virtualState.indexes = []
+    let frameClock = 0
+    vi.spyOn(performance, "now").mockImplementation(() => frameClock)
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      window.setTimeout(() => {
+        frameClock += 16
+        callback(frameClock)
+      }, 16),
+    )
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testScrollContainer === "true") return rect(0, 800)
+      if (this.dataset.entryId === "local-user-1") {
+        const scrollTop =
+          (document.querySelector("[data-test-scroll-container='true']") as HTMLElement | null)
+            ?.scrollTop ?? 0
+        return rect(1000 - scrollTop, 1100 - scrollTop)
+      }
+      return rect(2000, 2100)
+    })
+
+    const buildSpy = vi.spyOn(messageListBlocksModule, "buildMessageListBlocks")
+
+    const longReply = "回".repeat(400)
+    const view = renderMessageList([
+      ...completeTurns(3),
+      message("user", "local-user-1"),
+      message("assistant", "a1", { content: "第", status: "streaming" }),
+    ])
+    mountedRoots.push(view)
+    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    act(() => {
+      view.render([
+        ...completeTurns(3),
+        message("user", "local-user-1"),
+        message("assistant", "a1", { content: longReply, status: "streaming" }),
+      ])
+    })
+
+    const scrollContainer = view.container.querySelector(
+      "[data-test-scroll-container='true']",
+    ) as HTMLElement
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 800 })
+    Object.defineProperty(scrollContainer, "scrollHeight", {
+      configurable: true,
+      get: () => 1200 + Math.min(frameClock, 5000) * 0.3,
+    })
+
+    buildSpy.mockClear()
+    // 推进几十帧，纯靠打字机节流本身的每帧推进（不重新 render messages）。
+    for (let i = 0; i < 30; i += 1) {
+      act(() => vi.advanceTimersByTime(16))
+    }
+
+    // 这几十帧里 messages 这个 prop 从未变化过——buildMessageListBlocks
+    // 不应该被重新调用；调用一次都不该有，因为 renderBlocks 的 useMemo
+    // 依赖里根本不包含每帧都变的显示文字。
+    expect(buildSpy).not.toHaveBeenCalled()
+
+    buildSpy.mockRestore()
   })
 
   it("打字机式显示节流逐帧推进时，spacer 跟着每一帧收缩，不用等到真正换行才更新", () => {

@@ -26,13 +26,15 @@ describe("聊天消息滚动锚点", () => {
   })
 
   it("为无法滚到顶部的新消息补足尾部空白", () => {
+    // 多出的 1px 是跟 use-stick-to-bottom 内部"底部 = scrollHeight - 1 -
+    // clientHeight"这个定义对齐，见 calculateTrailingSpacerHeight 里的说明。
     expect(
       calculateTrailingSpacerHeight({
         targetScrollTop: 760,
         scrollHeight: 1200,
         clientHeight: 600,
       }),
-    ).toBe(160)
+    ).toBe(161)
   })
 
   it("内容高度足够时不增加空白", () => {
@@ -47,7 +49,8 @@ describe("聊天消息滚动锚点", () => {
 
   it("空白不会收到把当前滚动位置挤出可滚动范围", () => {
     // 内容高 1200、视口 600，最多滚到 600；当前已经滚到 700，
-    // 空白至少要留 100，否则浏览器会把页面拽回去。
+    // 空白至少要留 100（+1 是跟 use-stick-to-bottom 的"-1"定义对齐），
+    // 否则浏览器会把页面拽回去。
     expect(
       calculateTrailingSpacerHeight({
         targetScrollTop: 0,
@@ -55,7 +58,7 @@ describe("聊天消息滚动锚点", () => {
         clientHeight: 600,
         currentScrollTop: 700,
       }),
-    ).toBe(100)
+    ).toBe(101)
   })
 
   it("空白收完时按用户所在位置决定要不要交还跟随", () => {

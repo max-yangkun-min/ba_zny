@@ -146,51 +146,73 @@ export function useTypewriterReveal(
 
   // 真正的匀速追赶：目标全文继续增长、且已经显示过至少一个字——这部分本来
   // 就是异步、跨帧的动画，放在 effect 里没有"渲染期间调整"那种一闪的问题。
+  //
+  // tick 的实现放进 ref、调度效果不返回取消函数，是为了绕开一个真实复现过
+  // 的竞态：这个效果原本以 targetText 作为依赖项，且 cleanup 无条件调用
+  // stopTicking。服务端到达间隔一旦比一帧（~16ms）还密——多条 WS delta
+  // 挤在相邻的宏任务里各自触发一次 store 更新和重渲染——后一次到达总会
+  // 在前一次排的那个 requestAnimationFrame 真正触发之前，被这次 effect
+  // 重跑的 cleanup 取消掉再重新排一个。只要到达速率一直快过一帧，这个
+  // tick 就永远轮不上执行：displayedText 死死卡住不动，直到某次到达间隔
+  // 恰好慢过一帧，才终于跑成一次——这时候 dt 已经攒了好几秒，一次性把
+  // 积压内容大段追平，表现正是"卡一下吐好多"。
+  //
+  // 修法：调度效果只负责"当前没有排队中的 tick、且还有内容没追平时，排一个"，
+  // 不再因为 targetText 变化就取消已经排队、还没来得及执行的 tick——那个
+  // tick 靠 targetTextRef 读最新内容，不需要被重新调度也能追上。真正的
+  // 停止交给下面单独两个只在 isLive 变化/组件卸载时才触发的 effect。
+  const tickRef = useRef<((ts: number) => void) | null>(null)
+  tickRef.current = (ts: number) => {
+    cancelRef.current = null
+    const currentTargetLen = targetTextRef.current.length
+    const dt = lastTickTsRef.current == null ? 16 : Math.max(1, ts - lastTickTsRef.current)
+    const arrived = Math.max(0, currentTargetLen - priorTargetLenRef.current)
+    if (arrived > 0) {
+      // 分母必须是"距上一次真正到达新内容过了多久"，不能用 dt（距上一次
+      // rAF 帧过了多久）——服务端大约 200ms 才推一次，rAF 却是每 ~16ms
+      // 跑一次，多数帧 arrived 都是 0，只有推送到达那一帧才会跳好几个字。
+      // 首次到达没有更早的时间戳可比，跳过这一次的速度估算，只记录时间戳。
+      if (lastArrivalTsRef.current != null) {
+        const arrivalDt = Math.max(1, ts - lastArrivalTsRef.current)
+        const instantCps = (arrived / arrivalDt) * 1000
+        emaCpsRef.current = emaCpsRef.current + REVEAL_EMA_ALPHA * (instantCps - emaCpsRef.current)
+      }
+      lastArrivalTsRef.current = ts
+    }
+    priorTargetLenRef.current = currentTargetLen
+    lastTickTsRef.current = ts
+
+    const cps = clamp(emaCpsRef.current, REVEAL_MIN_CPS, REVEAL_MAX_CPS)
+    const advance = Math.max(1, Math.round((cps * REVEAL_DISPLAY_RATIO * dt) / 1000))
+    revealedLenRef.current = Math.min(currentTargetLen, revealedLenRef.current + advance)
+    const revealed = revealedLenRef.current >= currentTargetLen
+    setState((s) => ({
+      ...s,
+      displayedText: targetTextRef.current.slice(0, revealedLenRef.current),
+      revealedLen: revealedLenRef.current,
+      isRevealing: !revealed,
+    }))
+
+    if (!revealed) {
+      cancelRef.current = scheduleAnimationFrame((nextTs) => tickRef.current?.(nextTs))
+    }
+  }
+
   useEffect(() => {
     if (!isLive) return
     if (revealedLenRef.current === 0) return // 上面渲染期间那条分支会处理，这里不用重复处理首批内容
     if (revealedLenRef.current >= targetText.length) return
-    if (cancelRef.current != null) return
+    if (cancelRef.current != null) return // 已经排着一个还没执行的 tick，它自己会读到最新内容，不用重排
 
     setState((s) => (s.isRevealing ? s : { ...s, isRevealing: true }))
-    const tick = (ts: number) => {
-      cancelRef.current = null
-      const dt = lastTickTsRef.current == null ? 16 : Math.max(1, ts - lastTickTsRef.current)
-      const currentTargetLen = targetTextRef.current.length
-      const arrived = Math.max(0, currentTargetLen - priorTargetLenRef.current)
-      if (arrived > 0) {
-        // 分母必须是"距上一次真正到达新内容过了多久"，不能用 dt（距上一次
-        // rAF 帧过了多久）——服务端大约 200ms 才推一次，rAF 却是每 ~16ms
-        // 跑一次，多数帧 arrived 都是 0，只有推送到达那一帧才会跳好几个字。
-        // 首次到达没有更早的时间戳可比，跳过这一次的速度估算，只记录时间戳。
-        if (lastArrivalTsRef.current != null) {
-          const arrivalDt = Math.max(1, ts - lastArrivalTsRef.current)
-          const instantCps = (arrived / arrivalDt) * 1000
-          emaCpsRef.current = emaCpsRef.current + REVEAL_EMA_ALPHA * (instantCps - emaCpsRef.current)
-        }
-        lastArrivalTsRef.current = ts
-      }
-      priorTargetLenRef.current = currentTargetLen
-      lastTickTsRef.current = ts
+    cancelRef.current = scheduleAnimationFrame((ts) => tickRef.current?.(ts))
+  }, [targetText, isLive])
 
-      const cps = clamp(emaCpsRef.current, REVEAL_MIN_CPS, REVEAL_MAX_CPS)
-      const advance = Math.max(1, Math.round((cps * REVEAL_DISPLAY_RATIO * dt) / 1000))
-      revealedLenRef.current = Math.min(currentTargetLen, revealedLenRef.current + advance)
-      const revealed = revealedLenRef.current >= currentTargetLen
-      setState((s) => ({
-        ...s,
-        displayedText: targetTextRef.current.slice(0, revealedLenRef.current),
-        revealedLen: revealedLenRef.current,
-        isRevealing: !revealed,
-      }))
-
-      if (!revealed) {
-        cancelRef.current = scheduleAnimationFrame(tick)
-      }
-    }
-    cancelRef.current = scheduleAnimationFrame(tick)
-    return stopTicking
-  }, [targetText, isLive, stopTicking])
+  // isLive 变为 false（切到历史/回放）时立即停止播放循环——跟上面调度效果
+  // 分开成单独一个 effect，避免它的 cleanup 被复用去处理 targetText 变化。
+  useEffect(() => {
+    if (!isLive) stopTicking()
+  }, [isLive, stopTicking])
 
   // 标签页切到后台时，浏览器会暂停/严重限流 requestAnimationFrame——内容其实
   // 还在正常从服务端到达，只是"播放"这个动作被浏览器挂起了，回来一看像是

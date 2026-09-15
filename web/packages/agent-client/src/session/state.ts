@@ -507,7 +507,7 @@ export function reconcileOptimisticUserTurns(
   currentTurns: TurnProjection[],
   incomingTurns: TurnProjection[],
 ): TurnProjection[] {
-  return reconcileUserTurns(currentTurns, incomingTurns, true)
+  return reconcileUserTurns(currentTurns, incomingTurns, true, false)
 }
 
 /** Reconcile a bulk authoritative window only by an echoed request identity.
@@ -516,13 +516,21 @@ export function reconcileHistoricalUserTurns(
   currentTurns: TurnProjection[],
   incomingTurns: TurnProjection[],
 ): TurnProjection[] {
-  return reconcileUserTurns(currentTurns, incomingTurns, false)
+  // keepUnclaimedOptimistic=true：这批全量快照可能是在本地刚发出一条新
+  // 乐观发言之前就拍下的，还不知道它的存在。只按 incomingTurns 重建整个
+  // 列表会把这条还没被任何一批快照/事件认领过的本地发言直接丢掉，直到
+  // 下一次增量事件到达才重新出现——这段"消失又出现"的窗口期会让消费方
+  // （比如 MessageList.tsx 的"新发言顶置"）把"最新用户发言"短暂退回上一条，
+  // 误判成锚点回滚而提前释放顶置。没被这批快照认领的本地乐观发言应该原样
+  // 保留在结果里，等真正的确认/回滚事件到达时再处理。
+  return reconcileUserTurns(currentTurns, incomingTurns, false, true)
 }
 
 function reconcileUserTurns(
   currentTurns: TurnProjection[],
   incomingTurns: TurnProjection[],
   allowLiveFallback: boolean,
+  keepUnclaimedOptimistic: boolean,
 ): TurnProjection[] {
   const preservedTurns = preserveClientRenderIds(currentTurns, incomingTurns)
   const optimisticUserTurns = currentTurns.filter(
@@ -568,9 +576,23 @@ function reconcileUserTurns(
     }
     return turn
   })
-  return claimedOptimisticIds.size === 0
-    ? reconciled
-    : reconciled.filter((turn) => !claimedOptimisticIds.has(turn.turn_id))
+  const result =
+    claimedOptimisticIds.size === 0
+      ? reconciled
+      : reconciled.filter((turn) => !claimedOptimisticIds.has(turn.turn_id))
+  if (!keepUnclaimedOptimistic) return result
+  // 只补回真正从结果里缺席的乐观 turn——claimedOptimisticIds 只覆盖"这次调用
+  // 里用 client_request_id/位置兜底重新认领过"的情况，reconcile 一个已经
+  // 包含这条乐观 turn 本身的列表（比如 upsertTurn 认领替换完之后，
+  // withTurns 内部拿最终列表对自己再 reconcile 一遍）时，它既没被这次调用
+  // 认领、也已经原样出现在 result 里，不能再重复拼一份。
+  const resultIds = new Set(result.map((turn) => turn.turn_id))
+  const unclaimedOptimisticTurns = optimisticUserTurns.filter(
+    (turn) => !claimedOptimisticIds.has(turn.turn_id) && !resultIds.has(turn.turn_id),
+  )
+  return unclaimedOptimisticTurns.length === 0
+    ? result
+    : orderTurns([...result, ...unclaimedOptimisticTurns])
 }
 
 function isUserConfirmation(turn: TurnProjection): boolean {
@@ -732,7 +754,14 @@ export function upsertTurn(state: SessionState, turn: TurnProjection): SessionSt
   } else {
     existing.push(nextTurn)
   }
-  return withTurns(state, existing)
+  // 传 { ...state, turns: existing } 而不是原始 state：上面已经把这条乐观
+  // turn 从 existing 里认领/替换掉了，但 state.turns 本身还留着旧的那条。
+  // withTurns 内部会用 reconcileHistoricalUserTurns 把"没被这批 incoming
+  // 认领的本地乐观 turn"保留下来（针对真正的全量快照场景，见该函数注释）；
+  // 如果这里传原始 state，它会把 state.turns 里这条已经被上面处理过、但
+  // 这次传的 incoming（existing）里已查不到匹配 client_request_id 的旧乐观
+  // turn 误判成"还没被认领"，重新拼回去，造成同一条发言重复两份。
+  return withTurns({ ...state, turns: existing }, existing)
 }
 
 export function applyTurnPatch(state: SessionState, patch: PatchEnvelope): SessionState {

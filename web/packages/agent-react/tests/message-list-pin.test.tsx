@@ -295,7 +295,10 @@ describe("SDK MessageList 新发言顶置", () => {
     })
     act(() => vi.runAllTimers())
 
-    expect(content.style.getPropertyValue("--blade-chat-pin-spacer")).toBe("300px")
+    // 301px 而不是 300px：跟 use-stick-to-bottom 内部"底部 = scrollHeight - 1
+    // - clientHeight"的定义对齐，见 use-message-pin.ts 里 nextSpacerHeight 的
+    // 注释。
+    expect(content.style.getPropertyValue("--blade-chat-pin-spacer")).toBe("301px")
     expect(scroller.scrollTop).toBe(800)
     expect(
       content.querySelectorAll<HTMLElement>(".blade-chat-user-row").item(4)
@@ -376,10 +379,67 @@ describe("SDK MessageList 新发言顶置", () => {
       ),
     )
     act(() => vi.runAllTimers())
-    expect(content.style.getPropertyValue("--blade-chat-pin-spacer")).toBe("300px")
+    expect(content.style.getPropertyValue("--blade-chat-pin-spacer")).toBe("301px")
     expect(
       content.querySelector<HTMLElement>(".blade-chat-user-row")?.getBoundingClientRect().top,
     ).toBe(24)
 
+  })
+
+  it("释放顶置时空白还很大，归零要过渡而不是瞬间夹紧滚动条——回归用例，内置 Web 版本真实长会话里复现过几千像素的弹跳", () => {
+    // render_id 全程保持不变（乐观态自赋、确认后延续），是判断"目标没有
+    // 回滚、可以正常释放"的关键——用 entry_id 判断会把"确认"误判成"换了
+    // 新发言"。见 use-message-pin.ts targetKey 的取值逻辑。
+    const optimisticMessage = {
+      ...message("user", "local-user-pin-release", "新的一句"),
+      render_id: "local-user-pin-release",
+    }
+    const view = render(
+      <MessageList sessionId="release-transition" messages={[optimisticMessage]} isStreaming />,
+    )
+    const content = view.container.querySelector(".blade-chat-messages-scroll") as HTMLElement
+    const scroller = content.parentElement as HTMLElement
+    // 故意比 clientHeight 小：内容还没长到填满一屏，顶置需要补空白才能把
+    // 目标行推到顶部，跟真实场景里"短回复刚说完、空白还没被自然收完"一致。
+    const baseScrollHeight = 350
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 })
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () =>
+        baseScrollHeight +
+        (Number.parseFloat(content.style.getPropertyValue("--blade-chat-pin-spacer")) || 0),
+    })
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) return new DOMRect(0, 0, 320, 400)
+      if (this.classList.contains("blade-chat-user-row")) return new DOMRect(0, 24, 320, 80)
+      return new DOMRect(0, 0, 320, 80)
+    })
+
+    act(() => vi.runAllTimers())
+    expect(Number.parseFloat(content.style.getPropertyValue("--blade-chat-pin-spacer"))).toBeGreaterThan(0)
+    expect(content.style.transition).toBe("")
+
+    // 回复很短，说完了（服务端确认 + isStreaming 变 false）但空白还没被内容
+    // 自然长满收完。entry_id 换成服务端 ID，但 render_id 延续不变。
+    const confirmedMessage = {
+      ...message("user", "confirmed-pin-release", "新的一句"),
+      render_id: "local-user-pin-release",
+    }
+    act(() => {
+      view.rerender(
+        <MessageList
+          sessionId="release-transition"
+          messages={[confirmedMessage]}
+          isStreaming={false}
+        />,
+      )
+    })
+    expect(content.style.transition).toBe("padding-bottom 220ms ease-out")
+    expect(content.style.getPropertyValue("--blade-chat-pin-spacer")).toBe("")
+
+    act(() => vi.advanceTimersByTime(240))
+    expect(content.style.transition).toBe("")
   })
 })
