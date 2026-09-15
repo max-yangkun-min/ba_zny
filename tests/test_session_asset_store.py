@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from blade_agent.host import session_asset_store
+from blade_agent.host.solutions import SolutionLoadError
 from blade_agent.host.session_asset_store import (
     ASSET_TTL,
     AssetMetadata,
@@ -96,6 +97,35 @@ async def test_upload_text_files_loads_solution(store: SessionAssetStore) -> Non
     assert metadata.file_count == 3
     assert metadata.size_bytes == sum(len(content.encode("utf-8")) for _, content in files)
     assert store.load_solution(USER_ID, metadata.asset_id).id == "demo_solution"
+
+
+@pytest.mark.asyncio
+async def test_uploaded_solution_rejects_invisible_prefill_skill(
+    store: SessionAssetStore,
+) -> None:
+    metadata = await store.upload_solution_files(
+        USER_ID,
+        [
+            ("solution.yaml", _solution_yaml()),
+            (
+                "roles/default/role.yaml",
+                "\n".join(
+                    [
+                        "id: default",
+                        "name: Default",
+                        "version: 0.1.0",
+                        "local_skills: []",
+                        "imported_skills: []",
+                        "prefill_skills:",
+                        "  - hidden",
+                    ]
+                ),
+            ),
+        ],
+    )
+
+    with pytest.raises(SolutionLoadError, match="not visible to the role"):
+        store.load_solution(USER_ID, metadata.asset_id)
 
 
 @pytest.mark.asyncio

@@ -129,7 +129,14 @@ def load_test_session_solution_only(
             "solution-test: strict load failed (%s); falling back to lenient",
             strict_exc,
         )
-    solution = load_user_solution_lenient(source_solution)
+    try:
+        solution = load_user_solution_lenient(
+            source_solution,
+            validate_prefills=True,
+        )
+    except Exception as exc:
+        log.warning("solution-test: invalid lenient solution: %s", exc)
+        return None
     if solution is None:
         log.warning("solution-test: lenient load also failed for %s", source_solution)
         return None

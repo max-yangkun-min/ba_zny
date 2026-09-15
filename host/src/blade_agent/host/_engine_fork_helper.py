@@ -32,8 +32,11 @@ from .orchestrator.chat_solution_setup import (
 )
 from .paths import with_home_alias
 from .prompting.diagnostics import assembly_trace_as_dict
+from .prompting.diagnostics import context_projection_trace_as_dict
+from .prompting.context_projector import ContextProjector, PriorContextState
 from .prompting.query import user_query
 from .prompting.types import ContextLoadContext, ContextServices
+from .projections._context import emit_context_entry
 from .sessions import TEMPLATES, TemplateId
 from .solutions import resolve_for_db
 from .user_profile import UserProfileProvider, resolve_user_profile_prompt
@@ -132,24 +135,6 @@ def _build_parent_history_summary(history: list[dict[str, Any]]) -> str:
     )
 
 
-def _child_context_texts(assembly: Any) -> list[str]:
-    texts: list[str] = []
-    for item in getattr(assembly, "contexts", ()):
-        value = getattr(getattr(item, "result", None), "value", None)
-        content = getattr(value, "content", None)
-        if isinstance(content, str) and content.strip():
-            texts.append(content.strip())
-        elif isinstance(content, list):
-            text = "\n".join(
-                str(part.get("text") or "")
-                for part in content
-                if isinstance(part, dict) and part.get("type") == "text"
-            ).strip()
-            if text:
-                texts.append(text)
-    return texts
-
-
 async def spawn_fork_agent(
     *,
     request: Any,
@@ -192,7 +177,8 @@ async def spawn_fork_agent(
     # 持久 session 在容器里的 cwd 必须与运行期 root resolver 保持一致，
     # 否则 sandbox runtime 会拒绝 cwd outside root。
     user_workspace = session_manager.sandbox_workspace_for_session(session_id)
-    parent_llm_history = session_manager.context_builder(session_id).build_llm_context()
+    context_builder = session_manager.context_builder(session_id)
+    parent_llm_history = context_builder.build_llm_context()
     parent_history_summary = _build_parent_history_summary(parent_llm_history)
 
     resolved = resolve_for_db(
@@ -239,6 +225,8 @@ async def spawn_fork_agent(
             prompt_biz_role_id = virtual_biz_role_id
 
     skill_layer = None
+    active_skill_id = request.skill_id or None
+    active_skill_aliases = (request.skill_id,) if request.skill_id else ()
     if request.skill_id:
         if resolved_kind == "solution":
             meta = _find_session_skill(
@@ -251,6 +239,8 @@ async def spawn_fork_agent(
                     output=f"skill '{request.skill_id}' is not available in this solution",
                     is_error=True,
                 )
+            active_skill_id = meta.skill_id
+            active_skill_aliases = meta.aliases()
             skill_body = Path(meta.md_path).read_text(encoding="utf-8")
         else:
             try:
@@ -418,11 +408,16 @@ async def spawn_fork_agent(
             runtime_home=request.context.runtime_home,
             path_namespace=request.context.path_namespace,
             user_workspace=user_workspace,
+            session_skill_root=(
+                Path(get_skill_root(session_id)) if callable(get_skill_root) else None
+            ),
             sandbox_ports=sandbox_ports,
             request_origin=build_access_origin(access_host),
             is_child_agent=True,
             loop_name=loop_name,
             child_skill_layer=skill_layer,
+            active_skill_id=active_skill_id,
+            active_skill_aliases=active_skill_aliases,
             instruction_config=instruction_config,
             instruction_inline_sources=instruction_inline_sources,
         )
@@ -448,6 +443,21 @@ async def spawn_fork_agent(
             shared=assemble_context.shared,
         )
         assembly = await assemble_contexts(child_load_context, system=assembly)
+    projection = None
+    child_context_messages: list[dict[str, Any]] = []
+    if assembly is not None:
+        projection = await asyncio.to_thread(
+            ContextProjector().project,
+            session_id=session_id,
+            context_builder=context_builder,
+            expected=assembly.contexts,
+            branch_tip=None,
+            loop_name=loop_name,
+            prior=PriorContextState(),
+        )
+        child_context_messages = [
+            item.message for item in projection.projected if item.message is not None
+        ]
     system_prompt = (
         assembly.system_prompt if assembly is not None else prompt.system_prompt
     )
@@ -457,17 +467,17 @@ async def spawn_fork_agent(
         # 不在这里每个工具往返重新读取。
         return system_prompt
 
-    child_decision_trace = (
-        {"assembly": assembly_trace_as_dict(assembly.trace)}
-        if assembly is not None
-        else {}
-    )
+    child_decision_trace: dict[str, Any] = {}
+    if assembly is not None:
+        child_decision_trace["assembly"] = assembly_trace_as_dict(assembly.trace)
+    if projection is not None:
+        child_decision_trace["projection"] = context_projection_trace_as_dict(
+            projection
+        )
 
     user_prompt_parts: list[str] = []
     if parent_history_summary:
         user_prompt_parts.append(parent_history_summary)
-    if assembly is not None:
-        user_prompt_parts.extend(_child_context_texts(assembly))
     user_prompt_parts.append(f"# 你的任务\n\n{request.prompt}")
     user_prompt = "\n\n---\n\n".join(user_prompt_parts)
 
@@ -549,20 +559,34 @@ async def spawn_fork_agent(
 
     def _capture_child_entry(entry: dict[str, Any]) -> str:
         nonlocal first_child_entry_id
+        persisted_entry = _with_parent_fork_tool_call_id(
+            entry, request.parent_tool_call_id
+        )
         entry_id = on_entry(  # type: ignore[misc]
             loop_name,
-            _with_parent_fork_tool_call_id(entry, request.parent_tool_call_id),
+            persisted_entry,
         )
+        if entry.get("kind") == "context" and isinstance(entry_id, str) and entry_id:
+            emit_context_entry(
+                handler,
+                session_id=session_id,
+                entry_id=entry_id,
+                entry={**persisted_entry, "loop_name": loop_name},
+            )
         if not first_child_entry_id and isinstance(entry_id, str) and entry_id:
             first_child_entry_id = entry_id
         return entry_id
+
+    if projection is not None and on_entry is not None:
+        for entry in projection.history_entries:
+            _capture_child_entry(entry)
 
     try:
         result = await agent_loop(
             llm=llm,
             llm_config=llm_config,
             system_prompt=system_prompt,
-            history=[{"role": "user", "content": user_prompt}],
+            history=[*child_context_messages, {"role": "user", "content": user_prompt}],
             get_tool_specs=request.tool_registry.to_llm_schema,
             call_tool=request.tool_registry.call_tool,
             resolve_tool_name=request.tool_registry.resolve_from_llm,

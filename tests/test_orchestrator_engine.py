@@ -368,7 +368,7 @@ async def test_batch_runtime_instructions_reach_root_refresh_and_child(
     child_result = await engine._spawn_fork_agent(request)
 
     assert child_result.output == "child done"
-    child_prompt = str(child_capture["history"][-1]["content"])
+    child_prompt = json.dumps(child_capture["history"], ensure_ascii=False)
     assert "RUNTIME HOME INSTRUCTION" in child_prompt
     assert "WORKSPACE AFTER TOOL" in child_prompt
     assert "WORKSPACE BEFORE TOOL" not in child_prompt
@@ -705,7 +705,8 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     assert [skill.skill_id for skill in prompt_build_kwargs["skills"]] == ["blade-cli"]
     # 用户偏好现在是 Context：随子 agent 的 Context 快照拼进它的用户消息，
     # 不再作为 build_prompt 的 kwargs 进入 system prompt。
-    assert "我不写代码" in captured["history"][-1]["content"]
+    assert "我不写代码" not in captured["history"][-1]["content"]
+    assert any("我不写代码" in message["content"] for message in captured["history"][:-1])
     assert callable(captured["system_prompt_resolver"])
     assert refreshed_system_prompts == ["system prompt"]
     # 每次派生只加载一次 Context 快照：用户偏好和 prompt 构建都在线程池里跑，
@@ -716,7 +717,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     assert all(thread_id != event_loop_thread for thread_id in prompt_build_threads)
     assert result.output == "child summary"
     assert result.metadata == {"finish_reason": "max_turns"}
-    assert child_entries == []
+    assert any(entry.get("kind") == "context" for _, entry in child_entries)
 
 
 @pytest.mark.asyncio

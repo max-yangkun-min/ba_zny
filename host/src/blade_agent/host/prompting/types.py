@@ -53,6 +53,8 @@ class AssembleContext:
     network_env: NetworkEnv
     services: tuple[ServiceInfo, ...]
     current_date: date
+    active_skill_id: str | None = None
+    active_skill_aliases: tuple[str, ...] = ()
     request_origin: str = ""
     internal_services: tuple[tuple[str, str], ...] = ()
     public_services: tuple[tuple[str, str], ...] = ()
@@ -109,6 +111,7 @@ class PriorContext:
     value: ContextValue | None = None
     content: MessageContent | None = None
     baseline_available: bool = False
+    model_visible: bool = False
     order: int | None = None
     update_format: str = "snapshot"
 
@@ -192,6 +195,7 @@ UPDATE_FORMATS: tuple[UpdateFormat, ...] = ("snapshot", "diff")
 #             explicitly removed.
 InjectionPolicy: TypeAlias = Literal["refresh", "once"]
 INJECTION_POLICIES: tuple[InjectionPolicy, ...] = ("refresh", "once")
+UnavailableRetention: TypeAlias = Literal["baseline", "visible"]
 
 # Machine-readable reason kept in history metadata and traces for every
 # projection decision. Published reasons explain why the model is being handed
@@ -220,6 +224,7 @@ class ContextContribution:
     # complete state; the projector derives the diff.
     update_format: UpdateFormat = "snapshot"
     injection_policy: InjectionPolicy = "refresh"
+    unavailable_retention: UnavailableRetention = "baseline"
 
 
 @dataclass(frozen=True, slots=True)

@@ -10,6 +10,8 @@ import jinja2
 
 from .ref import SolutionRef
 
+MAX_PREFILL_SKILLS = 16
+
 
 @dataclass(frozen=True, slots=True)
 class BizRole:
@@ -24,6 +26,7 @@ class BizRole:
     preview: dict[str, str] | None = None
     local_skills: tuple[str, ...] = ()
     imported_skills: tuple[str, ...] = ()
+    prefill_skills: tuple[str, ...] = ()
     private_skills_enabled: bool = True
     compiled_template: jinja2.Template | None = None
 
@@ -40,6 +43,7 @@ class BizRoleManifest:
     preview: dict[str, str] | None = None
     local_skills: tuple[str, ...] = ()
     imported_skills: tuple[str, ...] = ()
+    prefill_skills: tuple[str, ...] = ()
     private_skills_enabled: bool = True
 
 
@@ -88,6 +92,7 @@ class Solution:
                 preview=self.preview,
                 local_skills=(),
                 imported_skills=self.imported_skills,
+                prefill_skills=(),
                 compiled_template=self.compiled_template,
             )
         for role in self.roles:

@@ -223,6 +223,7 @@ class SolutionRegistry:
             for role in roles:
                 _validate_imported_skills(role.imported_skills, skill_registry)
         _validate_local_skill_refs(solution_dir, roles, manifest_version=manifest.manifest_version)
+        validate_prefill_skills(manifest.imported_skills, roles)
         _validate_skill_collisions(solution_dir, manifest.imported_skills, roles)
 
         prompt_path = solution_dir / "AGENTS.md.j2"
@@ -311,12 +312,26 @@ def _load_roles(
                 preview=role_manifest.preview,
                 local_skills=role_manifest.local_skills,
                 imported_skills=role_manifest.imported_skills,
+                prefill_skills=role_manifest.prefill_skills,
                 private_skills_enabled=role_manifest.private_skills_enabled,
                 setup_dir=setup_dir,
                 compiled_template=compile_template(prompt_source, name=str(prompt_path)),
             )
         )
     return tuple(roles)
+
+
+def validate_prefill_skills(
+    solution_imported: tuple[str, ...], roles: tuple[BizRole, ...]
+) -> None:
+    for role in roles:
+        visible = set(solution_imported) | set(role.local_skills) | set(role.imported_skills)
+        unknown = [skill_id for skill_id in role.prefill_skills if skill_id not in visible]
+        if unknown:
+            raise SolutionLoadError(
+                f"role {role.id!r} prefill_skills contains skills not visible to the role: "
+                f"{', '.join(unknown)}"
+            )
 
 
 def _validate_imported_skills(imported_skills: tuple[str, ...], skill_registry: Any | None) -> None:

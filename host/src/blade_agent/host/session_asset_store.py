@@ -21,6 +21,7 @@ from blade_agent.host.solutions.prompt_renderer import compile_template
 from blade_agent.host.solutions.registry import (
     _load_roles,
     _validate_local_skill_refs,
+    validate_prefill_skills,
     _validate_skill_collisions,
 )
 
@@ -377,6 +378,7 @@ class SessionAssetStore:
         manifest = load_manifest(solution_dir)
         roles = _load_roles(solution_dir, manifest.roles)
         _validate_local_skill_refs(solution_dir, roles, manifest_version=manifest.manifest_version)
+        validate_prefill_skills(manifest.imported_skills, roles)
         _validate_skill_collisions(solution_dir, manifest.imported_skills, roles)
 
         prompt_path = solution_dir / "AGENTS.md.j2"

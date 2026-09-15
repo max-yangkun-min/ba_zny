@@ -173,9 +173,9 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
     child_user_prompt = next(
         message["content"]
         for message in llm.complete_calls[1]
-        if message.get("role") == "user"
+        if message.get("role") == "user" and "# 你的任务" in message["content"]
     )
-    # Resume must rebuild the exact complete first user message sent at spawn.
+    # Resume keeps the direct task message; Context is restored from child history.
     assert pause_state.initial_user_prompt == child_user_prompt
     assert "# 你的任务" in pause_state.initial_user_prompt
     assert "请确认订单编号" in pause_state.initial_user_prompt

@@ -76,9 +76,10 @@ flowchart TD
 
 把 `SKILL.md` 放到 `solution_name/skills/<skill_id>/` 只是在 Solution 中定义了这个技能；要让某个角色在会话中使用它，必须在该角色的 `role.yaml` 中声明 `local_skills`。
 
-在 `solution_name/roles/<role_id>/role.yaml` 里维护两个列表：
+在 `solution_name/roles/<role_id>/role.yaml` 里维护三个列表：
 
 - `local_skills`：指向本 Solution 内 `solution_name/skills/<skill_id>/` 的技能（通常写 skill_id）
+- `prefill_skills`：从该角色已经可用的 Skill 中选择少量关键项，在首次运行时直接提供正文；普通 Skill 不会自动预加载
 - `imported_skills`：指向从 BladeHub 导入的技能（通常写其 skill_id；如果你有全局命名规范，也可写 org/skill_id）
 
 ```yaml

@@ -308,10 +308,16 @@ def prior_context_state(
             raw_entries, loop_name
         )
         history_identities = frozenset(raw_by_identity)
-    values = {
-        name: _context_value_from_entry(entry)
-        for name, entry in baseline_by_contribution.items()
-    }
+    values = {}
+    for name, entry in baseline_by_contribution.items():
+        visible_entry = by_contribution.get(name)
+        values[name] = replace(
+            _context_value_from_entry(entry),
+            model_visible=(
+                visible_entry is not None
+                and _entry_data(visible_entry).get("action") != "removed"
+            ),
+        )
     # A surviving patch is not a baseline unless its entire chain is visible.
     usable_revisions: dict[tuple[str, str], str] = {}
     for entry in visible_entries:

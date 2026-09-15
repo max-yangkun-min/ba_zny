@@ -46,6 +46,9 @@ def build_virtual_solution_from_session_setup_snapshot(
         id=biz_role_id,
         name=biz_role_name,
         setup_dir=setup_dir,
+        local_skills=tuple(snapshot.get("local_skills") or ()),
+        imported_skills=tuple(snapshot.get("imported_skills") or ()),
+        prefill_skills=tuple(snapshot.get("prefill_skills") or ()),
         compiled_template=compile_template(
             prompt_source,
             name=f"session:{session_id}:virtual-setup",
@@ -107,6 +110,9 @@ def apply_session_setup_snapshot(
             if isinstance(snapshot.get("initial_message"), str)
             else None
         ),
+        local_skills=tuple(snapshot.get("local_skills") or ()),
+        imported_skills=tuple(snapshot.get("imported_skills") or ()),
+        prefill_skills=tuple(snapshot.get("prefill_skills") or ()),
         compiled_template=compile_template(
             prompt_source,
             name=f"session:{session_id}:setup",

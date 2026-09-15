@@ -259,6 +259,8 @@ class PromptBuilder:
         request_origin: str | None = None,
         loop_name: str = "root",
         child_skill_layer: str | None = None,
+        active_skill_id: str | None = None,
+        active_skill_aliases: Sequence[str] = (),
         instruction_config: InstructionDiscoveryConfig | None = None,
         instruction_inline_sources: Sequence[InlineInstructionSource] = (),
     ) -> PromptBuildResult:
@@ -289,6 +291,8 @@ class PromptBuilder:
             session_skill_root=session_skill_root,
             session_skill_display_root=session_skill_display_root,
             child_skill_layer=child_skill_layer,
+            active_skill_id=active_skill_id,
+            active_skill_aliases=tuple(active_skill_aliases),
             compaction_enabled=compaction_enabled,
             headless=headless,
             output_schema=output_schema,
@@ -370,7 +374,15 @@ class PromptBuilder:
             services=services or ContextServices(),
             shared=context.shared,
         )
-        return await self._assembler.assemble_contexts(load_context, system=system)
+        from blade_agent.host.skills.prompt_contribution import (
+            skill_prefill_contributions,
+        )
+
+        return await self._assembler.assemble_contexts(
+            load_context,
+            system=system,
+            extra_contributions=skill_prefill_contributions(context, prior=prior or {}),
+        )
 
     async def assemble_contexts(
         self,
@@ -378,4 +390,14 @@ class PromptBuilder:
         *,
         system: AssembledPrompt,
     ) -> AssembledPrompt:
-        return await self._assembler.assemble_contexts(load_context, system=system)
+        from blade_agent.host.skills.prompt_contribution import (
+            skill_prefill_contributions,
+        )
+
+        return await self._assembler.assemble_contexts(
+            load_context,
+            system=system,
+            extra_contributions=skill_prefill_contributions(
+                load_context.snapshot, prior=load_context.prior
+            ),
+        )

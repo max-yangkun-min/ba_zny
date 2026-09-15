@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from .model import BizRoleManifest, SolutionManifest
+from .model import MAX_PREFILL_SKILLS, BizRoleManifest, SolutionManifest
 
 logger = logging.getLogger(__name__)
 
@@ -266,6 +266,9 @@ def _parse_role_manifest(raw: Mapping[str, Any], manifest_path: Path) -> BizRole
         preview=_optional_preview(raw.get("preview"), manifest_path),
         local_skills=_string_tuple(raw.get("local_skills"), "local_skills", manifest_path),
         imported_skills=_string_tuple(raw.get("imported_skills"), "imported_skills", manifest_path),
+        prefill_skills=_unique_string_tuple(
+            raw.get("prefill_skills"), "prefill_skills", manifest_path
+        ),
         private_skills_enabled=False,
     )
 
@@ -294,6 +297,15 @@ def _string_tuple(value: object, field: str, manifest_path: Path) -> tuple[str, 
             raise SolutionLoadError(f"{manifest_path} field {field} must be a list of strings")
         result.append(item.strip())
     return tuple(result)
+
+
+def _unique_string_tuple(value: object, field: str, manifest_path: Path) -> tuple[str, ...]:
+    result = tuple(dict.fromkeys(_string_tuple(value, field, manifest_path)))
+    if len(result) > MAX_PREFILL_SKILLS:
+        raise SolutionLoadError(
+            f"{manifest_path} field {field} supports at most {MAX_PREFILL_SKILLS} skills"
+        )
+    return result
 
 
 def _optional_mapping(value: object, field: str, manifest_path: Path) -> dict[str, Any] | None:

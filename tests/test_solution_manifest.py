@@ -14,6 +14,8 @@ from blade_agent.host.solutions import (
     sync_solution_skills,
     validate_session_solution_skills,
 )
+from blade_agent.host.solutions.manifest import load_role_manifest
+from blade_agent.host.solutions.user_solution import load_user_solution_lenient
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires directory symlinks")
@@ -197,6 +199,9 @@ def test_solution_registry_loads_v3_role_yaml_and_local_skills(tmp_path: Path) -
                 "local_skills:",
                 "  - draft",
                 "imported_skills: []",
+                "prefill_skills:",
+                "  - draft",
+                "  - draft",
             ]
         ),
         encoding="utf-8",
@@ -213,8 +218,89 @@ def test_solution_registry_loads_v3_role_yaml_and_local_skills(tmp_path: Path) -
     assert role.initial_message == "请开始写作。"
     assert role.preview == {"url": "/writer-preview", "title": "写作预览"}
     assert role.local_skills == ("draft",)
+    assert role.prefill_skills == ("draft",)
     assert solution.effective_layout_type("writer") == "skill-editor"
     assert solution.effective_preview("writer") == {"url": "/writer-preview", "title": "写作预览"}
+
+
+def test_solution_rejects_prefill_skill_not_visible_to_role(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    _write_manifest(solution_dir, "\n".join(["manifest_version: 3", "roles:", "  - writer"]))
+    role_dir = solution_dir / "roles" / "writer"
+    role_dir.mkdir(parents=True)
+    (role_dir / "role.yaml").write_text(
+        "\n".join(
+            [
+                "id: writer",
+                "name: 写作者",
+                "version: 0.1.0",
+                "local_skills: []",
+                "imported_skills: []",
+                "prefill_skills:",
+                "  - hidden",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    registry = SolutionRegistry()
+    registry.scan(tmp_path, skill_registry=None)
+
+    assert "demo" not in registry
+    assert "not visible to the role" in registry.list_invalid()["demo"]
+
+
+def test_lenient_solution_ignores_malformed_prefill_items(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "friendly-name"
+    _write_manifest(solution_dir, "")
+    role_path = solution_dir / "roles" / "default" / "role.yaml"
+    role_path.write_text(
+        "\n".join(
+            [
+                "id: default",
+                "name: Default",
+                "version: 0.1.0",
+                "prefill_skills:",
+                "  - valid",
+                "  - [nested]",
+                "  - valid",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    solution = load_user_solution_lenient(solution_dir)
+
+    assert solution is not None
+    assert solution.role("default").prefill_skills == ("valid",)
+
+
+def test_lenient_solution_can_validate_prefill_visibility(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "friendly-name"
+    _write_manifest(solution_dir, "")
+    role_path = solution_dir / "roles" / "default" / "role.yaml"
+    role_path.write_text(
+        "id: default\nname: Default\nversion: 0.1.0\n"
+        "prefill_skills:\n  - missing\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SolutionLoadError, match="not visible to the role"):
+        load_user_solution_lenient(solution_dir, validate_prefills=True)
+
+
+def test_solution_rejects_too_many_prefill_skills(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    _write_manifest(solution_dir)
+    role_path = solution_dir / "roles" / "default" / "role.yaml"
+    role_path.write_text(
+        "id: default\nname: Default\nversion: 0.1.0\nprefill_skills:\n"
+        + "\n".join(f"  - skill-{index}" for index in range(17)),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SolutionLoadError, match="supports at most 16 skills"):
+        load_role_manifest(solution_dir / "roles" / "default")
 
 
 def test_solution_skill_sync_only_copies_role_declared_local_skills(tmp_path: Path) -> None:

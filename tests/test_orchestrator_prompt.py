@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,11 +16,17 @@ from blade_agent.host.prompting.types import (
     Absent,
     ContextLoadContext,
     ContextServices,
+    ContextSource,
+    ContextValue,
+    Present,
+    PriorContext,
 )
 from blade_agent.host.sessions import MODES, ModeId
 from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
+from blade_agent.host.skills import SkillMeta
 from blade_agent.host.skills.prompt_contribution import build_skills_prompt
-from blade_agent.host.solutions import Solution, SolutionRegistry, compile_template
+from blade_agent.host.skills.prompt_contribution import MAX_PREFILL_SKILL_CHARS
+from blade_agent.host.solutions import BizRole, Solution, SolutionRegistry, compile_template
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host.prompt_contribution import build_tool_guidance
 
@@ -270,6 +278,227 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
     assert "$HOME/智能助手工作空间/session-1" in instructions
     assert "21000" in instructions
     assert "21000" not in result.system_prompt
+
+
+def test_solution_skill_prefill_is_separate_once_context(
+    tmp_path: Path, monkeypatch
+) -> None:
+    skill_path = tmp_path / "skills" / "draft" / "SKILL.md"
+    skill_path.parent.mkdir(parents=True)
+    skill_path.write_text("---\nname: draft\ndescription: 写草稿\n---\n\n先列提纲。", encoding="utf-8")
+    role = BizRole(
+        id="writer",
+        name="写作者",
+        setup_dir=tmp_path,
+        local_skills=("draft",),
+        prefill_skills=("draft",),
+        private_skills_enabled=False,
+    )
+    solution = Solution(
+        manifest_id="demo",
+        name="演示",
+        version="1",
+        layout_type="default",
+        source_dir=tmp_path,
+        compiled_template=compile_template("", name="test"),
+        roles=(role,),
+    )
+    builder = PromptBuilder()
+    result = builder.build_prompt(
+        solution=solution,
+        biz_role_id="writer",
+        mode=MODES[ModeId.EXECUTING],
+        skills=[
+            SkillMeta(
+                skill_id="draft",
+                description="写草稿",
+                md_path="/root/.agents/skills/draft/SKILL.md",
+                source_kind="container",
+            )
+        ],
+        session_skill_root=tmp_path / "skills",
+    )
+
+    assembly = asyncio.run(builder.assemble(result.assemble_context))
+    catalog = next(item for item in assembly.contexts if item.name == "skill-catalog")
+    prefill = next(item for item in assembly.contexts if item.name == "skill-prefill/draft")
+
+    assert isinstance(catalog.result, Present)
+    assert isinstance(prefill.result, Present)
+    assert prefill.injection_policy == "once"
+    assert prefill.result.value.source.key == "draft"
+    assert "先列提纲" in prefill.result.value.content
+
+    without_prefill = replace(
+        result.assemble_context,
+        solution=replace(solution, roles=(replace(role, prefill_skills=()),)),
+    )
+    removed = asyncio.run(
+        builder.assemble(
+            without_prefill,
+            prior={
+                "skill-prefill/draft": PriorContext(
+                    value=prefill.result.value,
+                    content=prefill.result.value.content,
+                    baseline_available=True,
+                    model_visible=True,
+                )
+            },
+        )
+    )
+    removed_prefill = next(
+        item for item in removed.contexts if item.name == "skill-prefill/draft"
+    )
+    assert isinstance(removed_prefill.result, Absent)
+    after_removal = asyncio.run(
+        builder.assemble(
+            without_prefill,
+            prior={"skill-prefill/draft": PriorContext(model_visible=False)},
+        )
+    )
+    assert all(item.name != "skill-prefill/draft" for item in after_removal.contexts)
+
+    active_role = replace(
+        role,
+        local_skills=("draft", "review"),
+        prefill_skills=("draft", "review"),
+    )
+    active_child = builder.build_prompt(
+        solution=replace(solution, roles=(active_role,)),
+        biz_role_id="writer",
+        mode=MODES[ModeId.EXECUTING],
+        # The merged catalog may retain a colliding built-in and omit the
+        # resolved session Skill whose display-name alias started the child.
+        skills=[
+            SkillMeta(
+                skill_id="draft",
+                display_name="review",
+                md_path=str(skill_path),
+            )
+        ],
+        session_skill_root=tmp_path / "skills",
+        is_child_agent=True,
+        child_skill_layer="先列提纲。",
+        active_skill_id="draft",
+        active_skill_aliases=("draft", "写草稿"),
+    )
+    child_assembly = asyncio.run(builder.assemble(active_child.assemble_context))
+    assert all(
+        item.name != "skill-prefill/draft" for item in child_assembly.contexts
+    )
+    assert any(
+        item.name == "skill-prefill/review" for item in child_assembly.contexts
+    )
+
+    skill_path.write_text("x" * (MAX_PREFILL_SKILL_CHARS + 1), encoding="utf-8")
+    read_sizes: list[int] = []
+    original_open = Path.open
+
+    class TrackedText(StringIO):
+        def read(self, size: int = -1) -> str:
+            read_sizes.append(size)
+            return super().read(size)
+
+    def tracked_open(path: Path, *args, **kwargs):
+        if path == skill_path:
+            return TrackedText("x" * (MAX_PREFILL_SKILL_CHARS + 1))
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracked_open)
+    oversized = builder.build_prompt(
+        solution=solution,
+        biz_role_id="writer",
+        mode=MODES[ModeId.EXECUTING],
+        skills=[SkillMeta(skill_id="draft", source_kind="container")],
+        session_skill_root=tmp_path / "skills",
+    )
+    oversized_prefill = _context_item(
+        builder, oversized, "skill-prefill/draft"
+    )
+    assert oversized_prefill.result.error_code == "skill-prefill-too-large"
+    assert read_sizes == [MAX_PREFILL_SKILL_CHARS + 1]
+
+
+def test_rejected_prefill_does_not_consume_later_skill_budget(tmp_path: Path) -> None:
+    sizes = (19_500, 19_500, 19_500, 2_000, 1_500)
+    skills = []
+    for index, size in enumerate(sizes):
+        path = tmp_path / f"skill-{index}.md"
+        path.write_text("x" * size, encoding="utf-8")
+        skills.append(SkillMeta(skill_id=f"skill-{index}", md_path=str(path)))
+    role = BizRole(
+        id="default",
+        name="默认",
+        setup_dir=tmp_path,
+        local_skills=tuple(skill.skill_id for skill in skills),
+        prefill_skills=tuple(skill.skill_id for skill in skills),
+    )
+    solution = Solution(
+        manifest_id="demo",
+        name="演示",
+        version="1",
+        layout_type="default",
+        source_dir=tmp_path,
+        compiled_template=compile_template("", name="test"),
+        roles=(role,),
+    )
+    builder = PromptBuilder()
+    result = builder.build_prompt(
+        solution=solution,
+        mode=MODES[ModeId.EXECUTING],
+        skills=skills,
+    )
+    Path(skills[0].md_path).unlink()
+    prior_value = ContextValue(
+        content="old",
+        source=ContextSource(
+            kind="skill-prefill",
+            form="snapshot",
+            key="skill-0",
+            data={"body_chars": 19_500},
+        ),
+        display={"title": "旧预加载"},
+    )
+    assembly = asyncio.run(
+        builder.assemble(
+            result.assemble_context,
+            prior={
+                "skill-prefill/skill-0": PriorContext(
+                    value=prior_value,
+                    content=prior_value.content,
+                    baseline_available=True,
+                    model_visible=True,
+                )
+            },
+        )
+    )
+    prefills = {
+        item.name: item.result
+        for item in assembly.contexts
+        if item.name.startswith("skill-prefill/")
+    }
+
+    assert prefills["skill-prefill/skill-3"].error_code == "skill-prefill-total-too-large"
+    assert isinstance(prefills["skill-prefill/skill-4"], Present)
+
+    compacted = asyncio.run(
+        builder.assemble(
+            result.assemble_context,
+            prior={
+                "skill-prefill/skill-0": PriorContext(
+                    value=prior_value,
+                    content=prior_value.content,
+                    baseline_available=True,
+                    model_visible=False,
+                )
+            },
+        )
+    )
+    compacted_first = next(
+        item for item in compacted.contexts if item.name == "skill-prefill/skill-0"
+    )
+    assert compacted_first.result.error_code == "skill-prefill-read-failed"
+    assert compacted_first.retained_value is None
 
 
 def test_solution_app_ui_protocol_gated_to_root_executing_agent() -> None:

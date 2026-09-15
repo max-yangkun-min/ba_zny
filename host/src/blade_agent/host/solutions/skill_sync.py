@@ -126,6 +126,26 @@ def session_solution_managed_skill_paths(
     )
 
 
+def session_solution_prefill_paths(
+    solution: Solution,
+    biz_role_id: str | None,
+    skill_ids: tuple[str, ...],
+) -> dict[str, str]:
+    """Map declared prefill ids without enumerating every role-visible Skill."""
+    role = solution.role(biz_role_id)
+    local = set(role.local_skills)
+    imported = set(solution.imported_skills) | set(role.imported_skills)
+    return {
+        skill_id: (
+            _local_skill_snapshot_id(solution.id, skill_id)
+            if skill_id in local
+            else canonical_to_disk(skill_id)
+        )
+        for skill_id in skill_ids
+        if skill_id in local or skill_id in imported
+    }
+
+
 def remove_session_managed_skills(
     target_root: Path,
     relative_paths: set[str],

@@ -21,13 +21,16 @@ from typing import Any
 
 import yaml
 
-from .model import BizRole, Solution
+from .model import MAX_PREFILL_SKILLS, BizRole, Solution
 from .prompt_renderer import compile_template
+from .registry import validate_prefill_skills
 
 logger = logging.getLogger(__name__)
 
 
-def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
+def load_user_solution_lenient(
+    solution_dir: Path, *, validate_prefills: bool = False
+) -> Solution | None:
     """不校验的 solution 加载：直接读 manifest + 各 role 的 AGENTS.md.j2。
 
     只用于编辑中的用户 solution;builtin 仍走 ``SolutionRegistry._load_solution``
@@ -63,7 +66,7 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
         if isinstance(raw.get("initial_message"), str)
         else None
     )
-    imported_skills = tuple(raw.get("imported_skills") or ())
+    imported_skills = _lenient_string_tuple(raw.get("imported_skills"))
     skill_tools_enabled = bool(raw.get("skill_tools_enabled", True))
     discoverable = bool(raw.get("discoverable", True))
     data = raw.get("data") if isinstance(raw.get("data"), dict) else None
@@ -159,8 +162,11 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
                     else None
                 ),
                 initial_message=role_initial_message,
-                local_skills=tuple(role_dict.get("local_skills") or ()),
-                imported_skills=tuple(role_dict.get("imported_skills") or ()),
+                local_skills=_lenient_string_tuple(role_dict.get("local_skills")),
+                imported_skills=_lenient_string_tuple(role_dict.get("imported_skills")),
+                prefill_skills=_lenient_string_tuple(role_dict.get("prefill_skills"))[
+                    :MAX_PREFILL_SKILLS
+                ],
                 private_skills_enabled=bool(
                     role_dict.get("private_skills_enabled", True)
                 ),
@@ -190,6 +196,9 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
             )
         )
 
+    if validate_prefills:
+        validate_prefill_skills(imported_skills, tuple(roles))
+
     return Solution(
         manifest_id=solution_id,
         name=solution_name,
@@ -205,4 +214,12 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
         data=data,
         source_dir=solution_dir.resolve(),
         compiled_template=compile_template(top_prompt_source, name=str(top_prompt_path)),
+    )
+
+
+def _lenient_string_tuple(value: object) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(
+        dict.fromkeys(item.strip() for item in value if isinstance(item, str) and item.strip())
     )

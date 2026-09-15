@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import shlex
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from html import escape
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -14,15 +15,23 @@ from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
     AssembleContext,
+    ContextContribution,
+    ContextLoadContext,
     ContextSource,
     ContextValue,
     Present,
+    PriorContext,
     Unavailable,
 )
+
 from blade_agent.host.skills.mcp_runtime import native_mcp2cli_command
 from blade_agent.host.skills.registry import SkillMeta
+from blade_agent.host.solutions.skill_sync import session_solution_prefill_paths
 
 logger = logging.getLogger(__name__)
+
+MAX_PREFILL_SKILL_CHARS = 20_000
+MAX_PREFILL_TOTAL_CHARS = 60_000
 
 
 def build_skills_prompt(
@@ -176,6 +185,169 @@ def render_skill_catalog(
 
 def render_child_skill_layer(context: AssembleContext) -> str | None:
     return context.child_skill_layer if context.is_child_agent else None
+
+
+def skill_prefill_contributions(
+    context: AssembleContext,
+    *,
+    prior: Mapping[str, PriorContext] | None = None,
+) -> tuple[ContextContribution, ...]:
+    """Build one traceable, once-only Context source per role-declared Skill."""
+    requested: tuple[str, ...] = ()
+    if context.solution is not None:
+        try:
+            role = context.solution.role(context.biz_role_id)
+        except KeyError:
+            pass
+        else:
+            requested = getattr(role, "prefill_skills", ())
+    if context.is_child_agent and context.active_skill_id:
+        active_aliases = {
+            context.active_skill_id,
+            *context.active_skill_aliases,
+        }
+        if not context.active_skill_aliases:
+            for skill in context.skills:
+                aliases = set(skill.aliases())
+                if context.active_skill_id in aliases:
+                    active_aliases.update(aliases)
+                    break
+        requested = tuple(
+            skill_id for skill_id in requested if skill_id not in active_aliases
+        )
+    prefix = "skill-prefill/"
+    prior_contexts = prior or {}
+    removed = tuple(
+        sorted(
+            name.removeprefix(prefix)
+            for name, previous in prior_contexts.items()
+            if name.startswith(prefix)
+            and name.removeprefix(prefix) not in requested
+            and previous.model_visible
+        )
+    )
+    contribution_ids = (*requested, *removed)
+    if not contribution_ids:
+        return ()
+
+    state: dict[
+        str,
+        asyncio.Task[tuple[dict[str, str | ContextValue], dict[str, str]]] | None,
+    ] = {"task": None}
+
+    async def load_all(
+        load_context: ContextLoadContext,
+    ) -> tuple[dict[str, str | ContextValue], dict[str, str]]:
+        def read() -> tuple[dict[str, str | ContextValue], dict[str, str]]:
+            by_id: dict[str, SkillMeta] = {}
+            pending_ids = set(requested)
+            for skill in context.skills:
+                aliases = pending_ids.intersection(skill.aliases())
+                for alias in aliases:
+                    by_id[alias] = skill
+            contents: dict[str, str | ContextValue] = {}
+            errors: dict[str, str] = {}
+            total = 0
+            for skill_id in requested:
+                prior = load_context.prior.get(f"skill-prefill/{skill_id}")
+                if prior is None or not prior.model_visible or prior.value is None:
+                    continue
+                value = prior.value.source.data.get("body_chars", 0)
+                body_chars = value if isinstance(value, int) else 0
+                total += body_chars
+                contents[skill_id] = prior.value
+
+            pending = tuple(skill_id for skill_id in requested if skill_id not in contents)
+            snapshot_paths: dict[str, Path] = {}
+            if (
+                pending
+                and context.session_skill_root is not None
+                and context.solution is not None
+            ):
+                root = context.session_skill_root.resolve()
+                for skill_id, relative_path in session_solution_prefill_paths(
+                    context.solution, context.biz_role_id, pending
+                ).items():
+                    path = (root / relative_path / "SKILL.md").resolve()
+                    try:
+                        path.relative_to(root)
+                    except ValueError:
+                        continue
+                    snapshot_paths[skill_id] = path
+            for skill_id in pending:
+                skill = by_id.get(skill_id)
+                path = snapshot_paths.get(skill_id)
+                if path is None and skill is not None and skill.source_kind == "host" and skill.md_path:
+                    path = Path(skill.md_path)
+                if path is None:
+                    errors[skill_id] = "skill-prefill-unavailable"
+                    continue
+                try:
+                    with path.open(encoding="utf-8") as skill_file:
+                        content = skill_file.read(MAX_PREFILL_SKILL_CHARS + 1)
+                except (OSError, UnicodeError):
+                    errors[skill_id] = "skill-prefill-read-failed"
+                    continue
+                if len(content) > MAX_PREFILL_SKILL_CHARS:
+                    errors[skill_id] = "skill-prefill-too-large"
+                    continue
+                if total + len(content) > MAX_PREFILL_TOTAL_CHARS:
+                    errors[skill_id] = "skill-prefill-total-too-large"
+                    continue
+                total += len(content)
+                contents[skill_id] = content
+            return contents, errors
+
+        return await asyncio.to_thread(read)
+
+    def contribution(skill_id: str) -> ContextContribution:
+        async def load(_load_context: ContextLoadContext):
+            if skill_id not in requested:
+                return Absent()
+            task = state["task"]
+            if task is None:
+                task = asyncio.create_task(load_all(_load_context))
+                state["task"] = task
+            try:
+                contents, errors = await asyncio.shield(task)
+            except Exception:
+                logger.exception("failed to prefill Solution Skills")
+                return Unavailable(error_code="skill-prefill-read-failed")
+            loaded = contents.get(skill_id)
+            if loaded is None:
+                return Unavailable(
+                    error_code=errors.get(skill_id, "skill-prefill-unavailable")
+                )
+            if isinstance(loaded, ContextValue):
+                return Present(loaded)
+            content = loaded
+            return Present(
+                ContextValue(
+                    content=(
+                        f'<prefilled_skill id="{escape(skill_id, quote=True)}">\n'
+                        "以下是该 Skill 的规则与参考资料；路径和工具用法仍以 "
+                        "<available_skills> 中同 id 条目为准。\n\n"
+                        f"{content}\n</prefilled_skill>"
+                    ),
+                    source=ContextSource(
+                        kind="skill-prefill",
+                        form="snapshot",
+                        key=skill_id,
+                        data={"body_chars": len(content)},
+                    ),
+                    display={"title": f"预加载能力：{skill_id}"},
+                )
+            )
+
+        return ContextContribution(
+            name=f"skill-prefill/{skill_id}",
+            order=535,
+            load=load,
+            injection_policy="once",
+            unavailable_retention="visible",
+        )
+
+    return tuple(contribution(skill_id) for skill_id in contribution_ids)
 
 
 def register_prompt_sections(registry: PromptRegistry) -> None:

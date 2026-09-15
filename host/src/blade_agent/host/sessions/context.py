@@ -145,12 +145,25 @@ class ContextBuilder:
             and str(entry.get("kind") or "message")
             in LLM_CONTEXT_KINDS
         ]
+        child_context_entries = [
+            entry for entry in child_entries if entry.get("kind") == "context"
+        ]
+        child_interaction_entries = [
+            entry for entry in child_entries if entry.get("kind") != "context"
+        ]
+        child_context_messages = self._entries_to_messages(
+            child_context_entries,
+            include_non_root_synthetic=True,
+        )
         child_messages = self._entries_to_messages(
-            self._apply_tool_result_archives([*child_entries, *archive_entries]),
+            self._apply_tool_result_archives(
+                [*child_interaction_entries, *archive_entries]
+            ),
             include_non_root_synthetic=True,
         )
         merged = [
             *[dict(message) for message in parent_history_snapshot],
+            *child_context_messages,
             {"role": "user", "content": initial_user_prompt},
             *child_messages,
         ]

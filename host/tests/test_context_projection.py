@@ -28,6 +28,7 @@ from blade_agent.host.prompting.context_projector import (
     canonical_json,
     context_revision,
     latest_visible_context_entries,
+    prior_context_state,
 )
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
@@ -668,6 +669,14 @@ def test_projector_rehydrates_only_from_visible_history_and_respects_branch_tip(
         for entry in builder.build_llm_context_entries(branch_tip=compaction_tip)
     )
     assert any(entry.get("kind") == "context" for entry in store.all_entries())
+    assert prior_context_state(
+        context_builder=builder, branch_tip=old_tip
+    ).for_contribution("test-context").model_visible
+    compacted_prior = prior_context_state(
+        context_builder=builder, branch_tip=compaction_tip
+    ).for_contribution("test-context")
+    assert compacted_prior.baseline_available
+    assert not compacted_prior.model_visible
 
     rehydrated = projector.project(
         session_id="session-1",

@@ -203,6 +203,7 @@ def _assert_child_context_order(text: str) -> None:
         text.find("<network-reach>"),
         text.find("CHILD PARITY INSTRUCTIONS"),
         text.find("<available_skills>"),
+        text.find("# 你的任务"),
     ]
     assert positions == sorted(positions)
     assert positions[0] >= 0
@@ -381,14 +382,13 @@ async def test_fork_pause_resume_completes_child_then_parent(
         message.get("_context") is True
         for message in pause_state.parent_llm_history_snapshot
     )
-    _assert_child_context_order(pause_state.initial_user_prompt)
-    _assert_child_context_order(
-        next(
-            str(message.get("content") or "")
-            for message in llm.complete_calls[1]
-            if message.get("role") == "user" and "# 你的任务" in str(message.get("content"))
-        )
+    assert "CHILD PARITY INSTRUCTIONS" not in pause_state.initial_user_prompt
+    initial_child_text = "\n".join(
+        str(message.get("content") or "")
+        for message in llm.complete_calls[1]
+        if message.get("role") == "user"
     )
+    _assert_child_context_order(initial_child_text)
     reads_before_resume = len(profile_read_threads)
     assert reads_before_resume >= 1
     profile["work_identity"] = "新资料"
@@ -420,10 +420,10 @@ async def test_fork_pause_resume_completes_child_then_parent(
     assert session_llm_calls[0] == (session_id, "override-model")
 
     child_resume_history = llm.complete_calls[2]
-    child_resume_prompt = next(
+    child_resume_prompt = "\n".join(
         str(message.get("content") or "")
         for message in child_resume_history
-        if message.get("role") == "user" and "# 你的任务" in str(message.get("content"))
+        if message.get("role") == "user"
     )
     _assert_child_context_order(child_resume_prompt)
     # 子智能体续跑沿用派生时冻结的 Context：旧资料仍在，中途保存的新资料不出现。
@@ -453,9 +453,12 @@ async def test_fork_pause_resume_completes_child_then_parent(
         for entry in entries
         if entry.get("data", {}).get("contribution_name") == "user-profile"
     ]
-    assert len(profile_entries) == 1
-    assert "旧资料" in profile_entries[0]["data"]["full_content"]
-    # 中途保存的新资料不进入历史；旧资料只活在它自己的 Context entry 里。
+    assert {entry.get("loop_name") for entry in profile_entries} == {
+        "root",
+        pause_state.child_loop_name,
+    }
+    assert all("旧资料" in entry["data"]["full_content"] for entry in profile_entries)
+    # 中途保存的新资料不进入历史；每个 loop 各自保留冻结的旧 Context。
     assert not any("新资料" in repr(entry) for entry in entries)
     assert not any(
         "旧资料" in repr(entry)
@@ -471,7 +474,11 @@ async def test_fork_pause_resume_completes_child_then_parent(
         and entry.get("data", {}).get("answer") == answer_message
         for entry in entries
     )
-    durable_contexts = [entry for entry in entries if entry.get("kind") == "context"]
+    durable_contexts = [
+        entry
+        for entry in entries
+        if entry.get("kind") == "context" and entry.get("loop_name") == "root"
+    ]
     assert [
         entry.get("data", {}).get("contribution_name") for entry in durable_contexts
     ] == [
@@ -486,10 +493,26 @@ async def test_fork_pause_resume_completes_child_then_parent(
         "skill-recommendations",
         "user-profile",
     ]
+    child_context_names = {
+        entry.get("data", {}).get("contribution_name")
+        for entry in entries
+        if entry.get("kind") == "context"
+        and entry.get("loop_name") == pause_state.child_loop_name
+    }
+    assert {
+        "platform-network-reach",
+        "agent-instructions-workspace-files",
+        "skill-catalog",
+        "user-profile",
+    } <= child_context_names
     assert {entry.get("loop_name") for entry in durable_contexts} == {"root"}
     context_events = [event for event in handler.events if event.type == "context:entry"]
+    root_context_events = [
+        event for event in context_events if event.payload.get("loop_name") == "root"
+    ]
     assert [
-        event.payload["entry"]["data"]["contribution_name"] for event in context_events
+        event.payload["entry"]["data"]["contribution_name"]
+        for event in root_context_events
     ] == [
         "platform-network-reach",
         "date-info",
@@ -502,7 +525,15 @@ async def test_fork_pause_resume_completes_child_then_parent(
         "skill-recommendations",
         "user-profile",
     ]
-    assert {event.payload.get("loop_name") for event in context_events} == {"root"}
+    child_context_events = [
+        event
+        for event in context_events
+        if event.payload.get("loop_name") == pause_state.child_loop_name
+    ]
+    assert {
+        event.payload["entry"]["data"]["contribution_name"]
+        for event in child_context_events
+    } == child_context_names
     assert any(
         entry.get("kind") == "child_pause"
         and entry.get("data", {}).get("child_pause_tool_call_id") == "ask-child-1"
@@ -526,7 +557,9 @@ async def test_fork_pause_resume_completes_child_then_parent(
     turns = ProjectionBuilder(engine.display_name_for_tool).from_history(
         engine.session_manager.history_store(session_id)
     )
-    child_turn = next(turn for turn in turns if turn.loop_id == child_loop_name)
+    child_turn = next(
+        turn for turn in turns if turn.loop_id == child_loop_name and turn.tool_calls
+    )
     assert child_turn.tool_calls[0].status == "done"
 
 
@@ -672,10 +705,15 @@ async def test_fork_resume_repause_refreshes_dynamic_tool_snapshot(
     assert first_pause.status == "paused"
     first_pause_state = engine._get_fork_pause_state("ask-child-1")
     assert first_pause_state is not None
-    assert "<web-capabilities>" in first_pause_state.initial_user_prompt
-    assert first_pause_state.initial_user_prompt.index(
-        "<web-capabilities>"
-    ) < first_pause_state.initial_user_prompt.index("# 你的任务")
+    assert "<web-capabilities>" not in first_pause_state.initial_user_prompt
+    initial_child_text = "\n".join(
+        str(message.get("content") or "")
+        for message in llm.complete_calls[1]
+        if message.get("role") == "user"
+    )
+    assert initial_child_text.index("<web-capabilities>") < initial_child_text.index(
+        "# 你的任务"
+    )
 
     async def _repause_agent_loop(**kwargs: Any):
         registry = kwargs["context"].tool_registry
@@ -826,7 +864,9 @@ async def test_fork_pause_resume_keeps_answer_and_child_result_on_visible_histor
         for entry in visible_entries
     )
     turns = ProjectionBuilder(engine.display_name_for_tool).from_history(history_store)
-    child_turn = next(turn for turn in turns if turn.loop_id == child_loop_name)
+    child_turn = next(
+        turn for turn in turns if turn.loop_id == child_loop_name and turn.tool_calls
+    )
     assert child_turn.tool_calls[0].status == "done"
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import replace
 from inspect import iscoroutinefunction
 
@@ -103,6 +104,7 @@ class PromptAssembler:
         load_context: ContextLoadContext,
         *,
         system: AssembledPrompt,
+        extra_contributions: Sequence[ContextContribution] = (),
     ) -> AssembledPrompt:
         """Load every Context concurrently, then emit in fixed ``(order, name)`` order.
 
@@ -110,7 +112,12 @@ class PromptAssembler:
         One failing or slow source degrades to ``Unavailable`` and never cancels
         its siblings.
         """
-        contributions = self._registry.contexts()
+        contributions = tuple(
+            sorted(
+                (*self._registry.contexts(), *extra_contributions),
+                key=lambda item: (item.order, item.name),
+            )
+        )
         loaded = await asyncio.gather(
             *(self._load_one(contribution, load_context) for contribution in contributions)
         )
@@ -119,17 +126,23 @@ class PromptAssembler:
         for contribution, result in loaded:
             source = result.value.source if isinstance(result, Present) else None
             error_code = result.error_code if isinstance(result, Unavailable) else None
+            prior = load_context.prior.get(contribution.name, PriorContext())
+            retained_value = (
+                prior.value
+                if isinstance(result, Unavailable)
+                and (
+                    contribution.unavailable_retention == "baseline"
+                    or prior.model_visible
+                )
+                else None
+            )
             contexts.append(
                 AssembledContext(
                     name=contribution.name,
                     order=contribution.order,
                     result=result,
                     update_format=contribution.update_format,
-                    retained_value=(
-                        load_context.prior.get(contribution.name, PriorContext()).value
-                        if isinstance(result, Unavailable)
-                        else None
-                    ),
+                    retained_value=retained_value,
                     injection_policy=contribution.injection_policy,
                 )
             )
@@ -154,7 +167,6 @@ class PromptAssembler:
                 contexts=tuple(traces),
             ),
         )
-
     async def _load_one(
         self,
         contribution: ContextContribution,

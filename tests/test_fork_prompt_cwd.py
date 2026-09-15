@@ -167,7 +167,9 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert len(prompt_builder.calls) == 1
     prompt_kwargs = prompt_builder.calls[0]
     assert prompt_kwargs["cwd"] == "$HOME/智能助手工作空间/session-1"
-    child_user_prompt = captured["history"][0]["content"]
+    child_user_prompt = "\n".join(
+        str(message.get("content") or "") for message in captured["history"]
+    )
     assert "<workspace-info>" in child_user_prompt
     assert "当前工作目录: $HOME/智能助手工作空间/session-1" in child_user_prompt
     assert "Docker 沙盒" in child_user_prompt
@@ -334,7 +336,9 @@ async def test_spawn_fork_agent_uses_session_setup_snapshot_prompt(
     assert len(inline) == 1
     assert inline[0].scope == "solution-role"
     assert inline[0].content == "snapshot frontend prompt"
-    child_user_prompt = captured["history"][0]["content"]
+    child_user_prompt = "\n".join(
+        str(message.get("content") or "") for message in captured["history"]
+    )
     assert "snapshot frontend prompt" in child_user_prompt
     assert "live frontend prompt" not in child_user_prompt
     assert child_user_prompt.index("snapshot frontend prompt") < child_user_prompt.index(
@@ -472,7 +476,9 @@ async def test_fork_agent_puts_memory_in_user_message_not_system_prompt(
 
     assert result.output == "done"
     assert "报销单先看发票抬头" not in captured["system_prompt"]
-    user_message = captured["history"][0]["content"]
+    user_message = "\n".join(
+        str(message.get("content") or "") for message in captured["history"]
+    )
     assert "<system-reminder>" in user_message
     assert "报销单先看发票抬头" in user_message
     assert user_message.index("报销单先看发票抬头") < user_message.index("# 你的任务")
