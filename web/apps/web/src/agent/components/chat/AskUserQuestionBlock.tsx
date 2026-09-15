@@ -1,7 +1,7 @@
 import type { AskUserAnswerData } from "@blade-hq/agent-client"
 import { Check, Loader2, MessageSquareMore } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 
 export type { AskUserAnswerData }

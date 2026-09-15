@@ -1,5 +1,5 @@
 import { useConfigStore } from "@/stores/config-store"
-import { copyToClipboard } from "@/agent/lib/utils"
+import { copyToClipboard } from "@/lib/utils"
 import {
   apiFetch,
   userPreferencesApi,

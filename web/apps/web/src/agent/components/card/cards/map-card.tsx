@@ -1,7 +1,7 @@
 import { MapPin, Navigation } from "lucide-react"
 import { useMemo } from "react"
 import type { CardComponentProps } from "../../../lib/card-registry"
-import { cn } from "../../../lib/utils"
+import { cn } from "@/lib/utils"
 
 // TODO: Leaflet map integration can be added later for interactive map rendering.
 // This initial version renders map data (units, regions, strikes) as formatted tables.

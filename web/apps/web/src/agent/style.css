@@ -8,6 +8,10 @@
 @import "../design-tokens.css";
 @plugin "@tailwindcss/typography";
 @source "./**/*.{ts,tsx}";
+/* agent/ 树的 shadcn 原语已改用 @/components/ui（#2734）。消费这份样式入口的宿主
+   （browser-extension）只显式扫描 agent/ 与 agent-react，这里不带上就会静默丢掉
+   dialog 的动效与阴影类——CSS 类名生成不出来时不会报错，只是弹层变成瞬时。 */
+@source "../components/ui";
 @source "../../../../packages/agent-react/src";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));

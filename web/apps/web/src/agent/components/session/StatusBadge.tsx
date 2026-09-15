@@ -1,4 +1,4 @@
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 
 const statusConfig: Record<string, { className: string; label: string }> = {
   created: {

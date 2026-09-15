@@ -1,6 +1,6 @@
 import { BookOpen, GitBranch, Search } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { ChatMessage } from "../../schemas/message"
 import { AskUserQuestionBlock, type AskUserAnswerData } from "../chat/AskUserQuestionBlock"
 import { parsePlanMessages } from "./parse-plan-messages"

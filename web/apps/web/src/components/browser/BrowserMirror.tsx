@@ -6,7 +6,7 @@
 //   收 二进制帧 [w:u16][h:u16][seq:u16][jpeg] | {type:'level'|'pong'|'error'|'newtab'|'copied'}
 //   发 {type:'nav'|'ping'|'ack'|'mouse'|'wheel'|'key'|'emulate'|'quality'|'refresh'|'copy'|'paste'}
 import { apiFetch, getAuthedUrl, useChatStore } from "@/agent"
-import { copyToClipboard } from "@/agent/lib/utils"
+import { copyToClipboard } from "@/lib/utils"
 import {
   BROWSER_DORMANT_RECHECK_INTERVAL_MS,
   BROWSER_POLL_FAIL_LIMIT,

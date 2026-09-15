@@ -7,7 +7,7 @@ import {
 } from "@blade-hq/agent-client"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
 import { isAppDevApplicationPreview, isUiMeta } from "../../lib/ui-meta"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock } from "../../schemas/projection"
 import { useAnswerCallbackStore } from "../../stores/answer-callback-store"

@@ -2,7 +2,7 @@ import { Ban, Bot, Check, ChevronRight, FileText, Loader2, MessageSquareMore, X 
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { collectInlineToolUiCards } from "@blade-hq/agent-client"
 import { isUiMeta } from "../../lib/ui-meta"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
 import {

@@ -1,7 +1,7 @@
 import { Check, ChevronDown, Copy, MoreHorizontal, X } from "lucide-react"
 import { useCallback, useState } from "react"
 import { createPortal } from "react-dom"
-import { copyToClipboard } from "@/agent/lib/utils"
+import { copyToClipboard } from "@/lib/utils"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { detectCurrentWeChatEnvironment, shouldShowWeChatGuide } from "@/lib/wechat-browser"
 

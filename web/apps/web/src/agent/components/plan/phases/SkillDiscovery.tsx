@@ -1,6 +1,6 @@
 import { CheckCircle2, Search, Sparkles } from "lucide-react"
 import { useMemo } from "react"
-import { cn } from "../../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { SkillCatalogItem, SkillInfo } from "../types"
 
 interface Props {

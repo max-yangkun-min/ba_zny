@@ -1,6 +1,6 @@
 import { useState } from "react"
 import type { CardComponentProps } from "../../../lib/card-registry"
-import { cn } from "../../../lib/utils"
+import { cn } from "@/lib/utils"
 
 interface DiffCardPayload {
   oldContent: string

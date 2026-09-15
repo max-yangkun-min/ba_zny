@@ -146,7 +146,7 @@ export {
   useToolProviders,
 } from "./hooks/use-registry"
 // Utilities
-export { cn, copyToClipboard } from "./lib/utils"
+export { cn, copyToClipboard } from "@/lib/utils"
 export {
   buildStepRanges,
   deriveDeprecateEntryIds,

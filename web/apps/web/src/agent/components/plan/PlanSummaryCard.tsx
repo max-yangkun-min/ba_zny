@@ -1,6 +1,6 @@
 import { CheckCircle2, ChevronRight, PencilLine, Play, Sparkles } from "lucide-react"
 import { useMemo, useState } from "react"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { ChatMessage } from "../../schemas/message"
 import { useUiStore } from "../../stores/ui-store"
 import { parsePlanMessages } from "./parse-plan-messages"

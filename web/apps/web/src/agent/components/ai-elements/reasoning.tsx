@@ -5,8 +5,8 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "../ui/collapsible"
-import { cn } from "../../lib/utils"
+} from "@/components/ui/collapsible"
+import { cn } from "@/lib/utils"
 import { cjk } from "@streamdown/cjk"
 import { math } from "@streamdown/math"
 import { lazyMermaidPlugin } from "../../lib/lazy-mermaid"
@@ -26,7 +26,7 @@ import { Streamdown } from "streamdown"
 
 import { Shimmer } from "./shimmer"
 import { CardCodeBlock } from "../card/CardCodeBlock"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "../ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 interface ReasoningContextValue {
   isStreaming: boolean

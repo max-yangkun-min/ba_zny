@@ -1,6 +1,6 @@
 import { ChevronRight, Loader2, Workflow } from "lucide-react"
 import { useMemo, useState, type ReactNode } from "react"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import {
   type AgentLoopInfo,

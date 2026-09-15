@@ -1,6 +1,6 @@
 import { Check, Copy } from "lucide-react"
 import { useState } from "react"
-import { cn, copyToClipboard } from "../../lib/utils"
+import { cn, copyToClipboard } from "@/lib/utils"
 
 interface Props {
   content: string

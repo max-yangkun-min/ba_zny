@@ -46,7 +46,7 @@ import {
 import { toast } from "sonner"
 
 import { reasoningLevelLabel } from "@/agent/lib/reasoning-levels"
-import { copyToClipboard } from "@/agent/lib/utils"
+import { copyToClipboard } from "@/lib/utils"
 import { filterModelCandidates } from "./model-candidate-search"
 import { diffLines } from "./json-line-diff"
 import {

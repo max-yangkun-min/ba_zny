@@ -1,5 +1,5 @@
 import { ExternalLink, FileText, Folder, Globe2 } from "lucide-react"
-import { cn } from "../../../lib/utils"
+import { cn } from "@/lib/utils"
 import { formatToolName } from "../display-utils"
 import type { ToolRendererProps } from "./registry"
 import {

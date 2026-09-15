@@ -1,5 +1,5 @@
 import { BookOpen, ExternalLink } from "lucide-react"
-import { cn } from "../../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { ToolRendererProps } from "./registry"
 import { parseKbSearchResult } from "./kb-search-result"
 import { extractErrorMessage, getResultText, getStringValue, isPlainObject, parseJsonValue } from "./shared"

@@ -11,7 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown, ChevronRight, Copy, Download, Edit2, Plus, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
-import { copyToClipboard } from "@/agent/lib/utils"
+import { copyToClipboard } from "@/lib/utils"
 import { useRoute } from "wouter"
 
 const MESSAGE_TRUNCATE_LIMIT = 32 * 1024

@@ -1,5 +1,5 @@
 import { Loader2 } from "lucide-react"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { SessionInfo } from "../../schemas/session"
 import { StatusBadge } from "./StatusBadge"
 import { getDisplaySessionStatus, getSessionLabel, isReplaySession } from "./session-utils"

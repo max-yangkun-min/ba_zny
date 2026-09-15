@@ -13,7 +13,7 @@ import {
 } from "lucide-react"
 import { Fragment, useState } from "react"
 import type { CardComponentProps } from "../../../lib/card-registry"
-import { cn } from "../../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { F2T2EACard } from "./kill-chain-types"
 
 const getPriorityColor = (priority?: number): string => {

@@ -1,5 +1,5 @@
 import * as sessionsApi from "../../api/sessions"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import { useChatStore } from "../../stores/chat-store"
 import { useSessionStore } from "../../stores/session-store"
 import * as Tooltip from "@radix-ui/react-tooltip"

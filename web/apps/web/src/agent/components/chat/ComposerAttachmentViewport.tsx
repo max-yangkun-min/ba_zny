@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 
 /** Keep large attachment sets scrollable without pushing the editor off screen. */
 export function ComposerAttachmentViewport({

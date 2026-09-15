@@ -70,10 +70,10 @@ function connectionSessionUrl(sessionId: string, provider: ConnectionProvider): 
  * 一处入口、一个面板：电脑 / 插件 / 外部账号分区，底部是添加与管理。插件列表与
  * 启用判定来自 `@blade-hq/agent-react` 的共享组件，内置 Web 不各写一份。
  *
- * 实现上刻意只用 `agent/` 内部依赖（Radix 原语 + 相对路径 import）：这一层同时被
- * `apps/web` 和 `browser-extension` 消费，后者的 `#blade-agent-ui` 别名只映射到
- * `src/agent/`，反向依赖 `@/components/` 会让扩展编译不过。需要宿主能力的动作
- * （打开设置、跳市场与技能页）一律走回调。
+ * 实现上只用 `agent/` 内部依赖（Radix 原语 + 相对路径 import）：这一层同时被
+ * `apps/web` 和 `browser-extension` 消费，扩展只为 `#blade-agent-ui` 和 `@/` 配了
+ * 别名，其余宿主路径解析不到。需要宿主能力的动作（打开设置、跳市场与技能页）
+ * 一律走回调。
  *
  * 手机端不再隐藏：窄屏下面板宽度受视口约束，入口本身照常可用。
  */

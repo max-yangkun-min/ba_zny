@@ -1,6 +1,6 @@
 import { Archive, File, FileCode2, FileText, Film, Music } from "lucide-react"
 import type { FileContentPart } from "../../schemas/message"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 
 function getFileIcon(fileName: string) {
   const lowerName = fileName.toLowerCase()

@@ -2,7 +2,7 @@ import {
   getCodeLanguageFromFilename,
   useHighlightedCodeHtml,
 } from "../../../lib/code-highlight"
-import { cn } from "../../../lib/utils"
+import { cn } from "@/lib/utils"
 
 /**
  * 从工具结果中提取纯文本。如果 result 是多模态 list 则提取 text parts；

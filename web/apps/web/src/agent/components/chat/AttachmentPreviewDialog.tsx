@@ -1,6 +1,6 @@
 import { Download, X } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "../ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 
 /**

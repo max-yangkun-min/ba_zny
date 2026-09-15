@@ -11,7 +11,7 @@ import {
 } from "react"
 import { uploadFiles } from "../../api/sessions"
 import { isUiMeta } from "../../lib/ui-meta"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import type { PreviewTarget } from "../../stores/ui-store"
 import { useChatStore } from "../../stores/chat-store"
 import { useUiStore } from "../../stores/ui-store"

@@ -1,5 +1,5 @@
 import { X } from "lucide-react"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "../ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { ATTACHMENT_SIZE_LIMIT_BYTES, formatFileSize, type OversizedFileInfo } from "../../lib/attachment-upload"
 
 interface Props {

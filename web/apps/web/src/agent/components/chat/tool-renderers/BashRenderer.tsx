@@ -1,4 +1,4 @@
-import { cn } from "../../../lib/utils"
+import { cn } from "@/lib/utils"
 import { formatToolName } from "../display-utils"
 import type { ToolRendererProps } from "./registry"
 import {

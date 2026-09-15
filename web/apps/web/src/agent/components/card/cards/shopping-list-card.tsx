@@ -1,5 +1,5 @@
 import type { CardComponentProps } from "../../../lib/card-registry"
-import { cn } from "../../../lib/utils"
+import { cn } from "@/lib/utils"
 
 interface ShoppingItem {
   name: string

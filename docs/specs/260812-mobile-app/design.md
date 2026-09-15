@@ -98,7 +98,7 @@ day:19000 callback → day:8020 callback`；如果只放行 Blade 域名，飞�
 
 | 能力 | 现状 | 结论 |
 |---|---|---|
-| 剪贴板 | `agent/lib/utils.ts` 的 `copyToClipboard()` 已有 `document.execCommand("copy")` 兜底，注释写明是为 insecure context 准备的 | **无需处理**，团队已解决 |
+| 剪贴板 | `apps/web/src/lib/utils.ts` 的 `copyToClipboard()` 已有 `document.execCommand("copy")` 兜底（#2734 前在 `agent/lib/utils.ts`），注释写明是为 insecure context 准备的 | **无需处理**，团队已解决 |
 | 语音输入 | 走流式架构（`asr:start` → 持续 `asr:audio` PCM 帧 → `asr:final`），后端只有流式 provider。原生录音插件只能给整段文件，拿不到实时 PCM 流 | **本期不做**，HTTPS 上线后 `getUserMedia` 自动可用，现有代码不用改 |
 | 文件选择 | WKWebView 原生支持；Android 需 `onShowFileChooser` | Capacitor 默认已处理 |
 | `blob:` 下载 | Android `DownloadListener` 抓不到 `blob:` URL。**这一项与 HTTPS 无关，切换后依然存在** | **本期不做**，见「已知限制」 |

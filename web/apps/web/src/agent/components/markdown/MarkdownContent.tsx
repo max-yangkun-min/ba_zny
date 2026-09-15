@@ -13,9 +13,9 @@ import { Tooltip as TooltipPrimitive } from "radix-ui"
 import { getAuthedUrl } from "../../api/client"
 import { lazyMermaidPlugin } from "../../lib/lazy-mermaid"
 import type { CitationEntry } from "../../lib/citations"
-import { cn, copyToClipboard } from "../../lib/utils"
+import { cn, copyToClipboard } from "@/lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "../ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 export { normalizeAdjacentUrlFormatting }
 

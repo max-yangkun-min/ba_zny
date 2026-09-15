@@ -1,6 +1,6 @@
 import { AlertTriangle, LoaderCircle } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import { useConnectionStore } from "../../stores/connection-store"
 
 const CONNECTION_NOTICE_DELAY_MS = 3_000

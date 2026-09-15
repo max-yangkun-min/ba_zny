@@ -4,8 +4,8 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "../ui/collapsible"
-import { cn } from "../../lib/utils"
+} from "@/components/ui/collapsible"
+import { cn } from "@/lib/utils"
 import {
   ChevronRightIcon,
   FileIcon,

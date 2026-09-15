@@ -8,7 +8,7 @@ import { useIsSessionHistoryLoading } from "../../hooks/use-session-history"
 import type { MessageContent } from "../../schemas/message"
 import type { TurnProjection } from "../../schemas/projection"
 import { useSessionStore } from "../../stores/session-store"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import {
   latestPostChatFollowup,
   useChatStore,

@@ -1,4 +1,4 @@
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 import { useSessionStore } from "../../stores/session-store"
 import { Play } from "lucide-react"
 import { REPLAY_SPEED_OPTIONS, useSessionReplay } from "../../hooks/use-session-replay"

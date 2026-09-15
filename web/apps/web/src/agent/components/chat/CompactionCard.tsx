@@ -3,7 +3,7 @@ import { useState } from "react"
 import { getSocket } from "../../api/socket"
 import type { ArchivedFileInfo, ArchivedToolCallInfo, CompactionInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
-import { cn } from "../../lib/utils"
+import { cn } from "@/lib/utils"
 
 const PERCENT_FORMATTER = new Intl.NumberFormat("zh-CN", {
   style: "percent",

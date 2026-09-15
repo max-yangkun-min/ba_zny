@@ -6,7 +6,7 @@ export function cn(...inputs: ClassValue[]): string {
 }
 
 /** 复制文本到剪贴板，返回是否成功。
- * 与 apps/web/src/agent/lib/utils.ts 保持同名同签名和相同降级语义。
+ * 与 apps/web/src/lib/utils.ts 保持同名同签名和相同降级语义。
  */
 export async function copyToClipboard(text: string): Promise<boolean> {
   const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined

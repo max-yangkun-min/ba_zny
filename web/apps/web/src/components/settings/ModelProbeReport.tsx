@@ -13,7 +13,7 @@ import { useMutation, useQuery } from "@tanstack/react-query"
 import { AlertTriangle, Check, Copy, Loader2, Minus, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-import { copyToClipboard } from "@/agent/lib/utils"
+import { copyToClipboard } from "@/lib/utils"
 
 const STATUS_STYLES = {
   pass: { icon: Check, className: "text-[hsl(var(--swf-success))]", label: "通过" },
