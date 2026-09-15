@@ -1,20 +1,10 @@
-import { AsrCard } from "@/components/settings/AsrCard"
-import { PlatformEnvPanel } from "@/components/settings/EnvBucketsPanel"
-import { ModelConfigPanel } from "@/components/settings/ModelConfigPanel"
-import { SandboxLimitsPanel } from "@/components/settings/RuntimePanel"
-import { SentryCard } from "@/components/settings/SentryCard"
-import { WebAccessCard } from "@/components/settings/WebAccessCard"
 import { useAuthStore } from "@/agent"
 import { apiFetch } from "@/agent/api/client"
-import { NavConfigPanel } from "@/components/settings/NavConfigPanel"
-import { SiteVisitsCard } from "@/components/settings/SiteVisitsCard"
+import { requireChunkModule, withChunkLoadTimeout } from "@/lib/stale-chunk-reload"
 import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft, LayoutDashboard, TrendingUp } from "lucide-react"
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useLocation, useSearch } from "wouter"
-import { SessionsConsolePage } from "./SessionsConsolePage"
-import { OpsDashboard } from "@/components/admin/OpsDashboard"
-import { AdminOverviewPage } from "./AdminOverviewPage"
-import { AdminTrendsPage } from "./AdminTrendsPage"
 
 type Section = "overview" | "trends" | "models" | "env" | "runtime" | "capabilities" | "nav" | "sessions" | "admins" | "ops" | "insights"
 
@@ -67,18 +57,56 @@ export function AdminPage() {
   )
 }
 
+// 每个页签按需加载：运营中心任一页签都不该下载其他页签的实现——趋势页背后的 recharts
+// 就有 300 KB。加载失败与超时走和路由 chunk 同一条路径（stale-chunk-reload），不另写一套。
+function loadSection(exportName: string, load: () => Promise<Record<string, unknown>>) {
+  return lazy(() =>
+    withChunkLoadTimeout(load().then(requireChunkModule), exportName).then((module) => ({
+      default: module[exportName] as ComponentType<Record<string, unknown>>,
+    })),
+  )
+}
+
+const AdminOverviewSection = loadSection("AdminOverviewPage", () => import("./AdminOverviewPage"))
+const AdminTrendsSection = loadSection("AdminTrendsPage", () => import("./AdminTrendsPage"))
+const ModelConfigSection = loadSection("ModelConfigPanel", () => import("@/components/settings/ModelConfigPanel"))
+const PlatformEnvSection = loadSection("PlatformEnvPanel", () => import("@/components/settings/EnvBucketsPanel"))
+const SandboxLimitsSection = loadSection("SandboxLimitsPanel", () => import("@/components/settings/RuntimePanel"))
+const NavConfigSection = loadSection("NavConfigPanel", () => import("@/components/settings/NavConfigPanel"))
+const WebAccessSection = loadSection("WebAccessCard", () => import("@/components/settings/WebAccessCard"))
+const AsrSection = loadSection("AsrCard", () => import("@/components/settings/AsrCard"))
+const SentrySection = loadSection("SentryCard", () => import("@/components/settings/SentryCard"))
+const SiteVisitsSection = loadSection("SiteVisitsCard", () => import("@/components/settings/SiteVisitsCard"))
+const SessionsConsoleSection = loadSection("SessionsConsolePage", () => import("./SessionsConsolePage"))
+const OpsDashboardSection = loadSection("OpsDashboard", () => import("@/components/admin/OpsDashboard"))
+
 function SectionContent({ section }: { section: Section }) {
-  if (section === "overview") return <AdminOverviewPage />
-  if (section === "models") return <ModelConfigPanel compactAtAdmin />
-  if (section === "sessions") return <SessionsConsolePage />
-  if (section === "env") return <div className="mx-auto max-w-3xl p-4"><PlatformEnvPanel active /></div>
-  if (section === "runtime") return <div className="mx-auto max-w-3xl p-4"><SandboxLimitsPanel /></div>
-  if (section === "capabilities") return <div className="mx-auto max-w-3xl space-y-4 p-4"><WebAccessCard /><AsrCard /><SentryCard /><SiteVisitsCard /></div>
-  if (section === "nav") return <div className="mx-auto max-w-3xl p-6"><NavConfigPanel /></div>
-  if (section === "trends") return <AdminTrendsPage />
-  if (section === "insights") return <OpsDashboard />
+  const [shown, setShown] = useState(section)
+  // 目标页签的 chunk 就绪前继续显示已显示的那个页签，切换时不出现空白闪烁；
+  // 只有首次深链（没有旧内容）才用骨架。和路由过渡同一套行为，见 CLAUDE.md 首屏与切换连续性。
+  return <Suspense fallback={shown === section ? <SectionSkeleton /> : sectionPanel(shown)}><SectionCommit section={section} onReady={setShown} /></Suspense>
+}
+
+/** 页面渲染成功（Suspense 已就绪）之后 effect 才会跑，所以这里可以把「已显示」推到目标页签。 */
+function SectionCommit({ section, onReady }: { section: Section; onReady: (section: Section) => void }) {
+  useEffect(() => { onReady(section) }, [section, onReady])
+  return <>{sectionPanel(section)}</>
+}
+
+function sectionPanel(section: Section) {
+  if (section === "overview") return <AdminOverviewSection />
+  if (section === "trends") return <AdminTrendsSection />
+  if (section === "models") return <ModelConfigSection compactAtAdmin />
+  if (section === "sessions") return <SessionsConsoleSection />
+  if (section === "env") return <div className="mx-auto max-w-3xl p-4"><PlatformEnvSection active /></div>
+  if (section === "runtime") return <div className="mx-auto max-w-3xl p-4"><SandboxLimitsSection /></div>
+  if (section === "capabilities") return <div className="mx-auto max-w-3xl space-y-4 p-4"><WebAccessSection /><AsrSection /><SentrySection /><SiteVisitsSection /></div>
+  if (section === "nav") return <div className="mx-auto max-w-3xl p-6"><NavConfigSection /></div>
+  if (section === "insights") return <OpsDashboardSection />
   return <AdminsPanel />
 }
+
+function SectionSkeleton() { return <div className="p-4 sm:p-6 lg:p-8"><div className="h-72 animate-pulse rounded-xl bg-[hsl(var(--muted)/0.45)]" /></div> }
 
 function AdminsPanel() {
   const query = useQuery({ queryKey: ["admin-list"], queryFn: () => apiFetch<{ items: Array<{ user_id: string; username: string | null; display_name: string | null; source: string; created_at: string }> }>("/api/admin/admins") })

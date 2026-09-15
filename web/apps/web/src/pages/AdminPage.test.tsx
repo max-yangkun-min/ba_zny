@@ -1,4 +1,5 @@
-import { renderToStaticMarkup } from "react-dom/server"
+import { Writable } from "node:stream"
+import { renderToPipeableStream } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const routeState = vi.hoisted(() => ({ isAdmin: true, search: "" }))
@@ -29,7 +30,7 @@ vi.mock("@/components/settings/NavConfigPanel", () => ({
 vi.mock("./AdminOverviewPage", () => ({
   AdminOverviewPage: () => <p>管理员总览内容</p>,
 }))
-vi.mock("./SessionsConsolePage", () => ({ SessionsConsolePage: () => <p>运行会话</p> }))
+vi.mock("./SessionsConsolePage", () => ({ SessionsConsolePage: () => <p>运行会话内容</p> }))
 vi.mock("wouter", () => ({
   Redirect: ({ to }: { to: string }) => <p>redirect:{to}</p>,
   useLocation: () => ["/admin", vi.fn()],
@@ -38,8 +39,24 @@ vi.mock("wouter", () => ({
 
 import { AdminPage } from "./AdminPage"
 
-function renderPage() {
-  return renderToStaticMarkup(<AdminPage />)
+/**
+ * 页签内容是按需加载的，同步渲染只看得到骨架。用流式渲染等 Suspense 落地，
+ * 断言仍然落在「这个页签渲染出了什么」上。
+ */
+async function renderPage(): Promise<string> {
+  const chunks: string[] = []
+  const sink = new Writable({
+    write(chunk, _encoding, done) {
+      chunks.push(String(chunk))
+      done()
+    },
+  })
+  renderToPipeableStream(<AdminPage />).pipe(sink)
+  await new Promise<void>((resolve, reject) => {
+    sink.on("finish", resolve)
+    sink.on("error", reject)
+  })
+  return chunks.join("")
 }
 
 beforeEach(() => {
@@ -48,69 +65,68 @@ beforeEach(() => {
 })
 
 describe("运营中心页面", () => {
-  it("普通用户只能访问自己的运行会话", () => {
+  it("普通用户只能访问自己的运行会话", async () => {
     routeState.isAdmin = false
 
-    const html = renderPage()
+    const html = await renderPage()
 
     expect(html).toContain("运行会话")
     expect(html).not.toContain("模型服务配置")
     expect(html).not.toContain("Sentry DSN 配置")
   })
 
-  it("由管理员页面独占渲染平台配置", () => {
+  it("由管理员页面独占渲染平台配置", async () => {
     routeState.search = "tab=capabilities"
-    const capabilities = renderPage()
+    const capabilities = await renderPage()
     expect(capabilities).toContain("联网检索配置")
     expect(capabilities).toContain("语音识别配置")
     expect(capabilities).toContain("Sentry DSN 配置")
     expect(capabilities).toContain("访问统计展示配置")
 
     routeState.search = "tab=env"
-    expect(renderPage()).toContain("平台环境变量配置")
+    expect(await renderPage()).toContain("平台环境变量配置")
 
     routeState.search = "tab=runtime"
-    expect(renderPage()).toContain("沙盒资源限制配置")
+    expect(await renderPage()).toContain("沙盒资源限制配置")
 
     routeState.search = "tab=nav"
-    expect(renderPage()).toContain("导航页签配置")
+    expect(await renderPage()).toContain("导航页签配置")
   })
 
-  it("普通用户看不到导航配置", () => {
+  it("普通用户看不到导航配置", async () => {
     routeState.isAdmin = false
     routeState.search = "tab=nav"
 
-    expect(renderPage()).not.toContain("导航页签配置")
+    expect(await renderPage()).not.toContain("导航页签配置")
   })
 
-  it("默认展示管理员总览和权限标识", () => {
-    const html = renderPage()
+  it("默认展示管理员总览和权限标识", async () => {
+    const html = await renderPage()
 
     expect(html).toContain("运营中心")
     expect(html).toContain("仅管理员")
     expect(html).toContain("管理员总览内容")
   })
 
-  it("左上角提供返回首页入口，普通用户也在", () => {
-    expect(renderPage()).toContain("返回首页")
+  it("左上角提供返回首页入口，普通用户也在", async () => {
+    expect(await renderPage()).toContain("返回首页")
 
     routeState.isAdmin = false
 
-    expect(renderPage()).toContain("返回首页")
+    expect(await renderPage()).toContain("返回首页")
   })
 
-  it("不复制普通设置中的个人观测和诊断入口", () => {
-    const html = renderPage()
+  it("不复制普通设置中的个人观测和诊断入口", async () => {
+    const html = await renderPage()
 
     expect(html).not.toContain("LLM 观测")
     expect(html).not.toContain("系统信息")
     expect(html).toContain("运行会话")
   })
 
-  it("旧的配置链接继续进入原页面", () => {
+  it("旧的配置链接继续进入原页面", async () => {
     routeState.search = "tab=models"
 
-    expect(renderPage()).toContain("模型服务配置")
+    expect(await renderPage()).toContain("模型服务配置")
   })
-
 })

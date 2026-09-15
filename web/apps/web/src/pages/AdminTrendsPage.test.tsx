@@ -14,19 +14,19 @@ beforeEach(() => { queryState.data = undefined; queryState.isPending = false; qu
 
 describe("管理员趋势页面", () => {
   it("消费单个趋势聚合接口并关闭自动轮询", async () => {
-    queryState.data = { data: { series: [] }, cache: { age_s: 0 } }
+    queryState.data = { data: { series: [] }, data_fresh_at: null }
     renderToStaticMarkup(<AdminTrendsPage />)
     const options = (useQueryMock.mock.calls as unknown as Array<[{ queryFn: () => Promise<unknown>; staleTime: number; refetchOnWindowFocus: boolean }]>)[0]?.[0]
     expect(options).toBeDefined()
     if (!options) return
-    expect(options.staleTime).toBe(300_000)
+    expect(options.staleTime).toBe(60_000)
     expect(options.refetchOnWindowFocus).toBe(false)
     await options.queryFn()
     expect(apiFetchMock).toHaveBeenCalledWith("/api/admin/dashboard/trends?range=90d&bucket=week")
   })
 
   it("无数据时提供可理解的空态", () => {
-    queryState.data = { data: { series: [] }, cache: { age_s: 0 } }
+    queryState.data = { data: { series: [] }, data_fresh_at: null }
     expect(renderToStaticMarkup(<AdminTrendsPage />)).toContain("还没有会话数据")
   })
 })

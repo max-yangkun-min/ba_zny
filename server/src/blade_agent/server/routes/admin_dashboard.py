@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from time import monotonic
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -14,7 +13,6 @@ from ..admin_dashboard.trends import METRICS, collect_trends
 from .admin_env import _require_admin
 
 router = APIRouter(prefix="/api/admin/dashboard", tags=["admin-dashboard"])
-_TRENDS_CACHE: dict[tuple[str, str, tuple[str, ...]], tuple[float, dict[str, Any]]] = {}
 
 
 def _sessionmaker() -> Any:
@@ -63,22 +61,11 @@ def trends(
 
         raise HTTPException(status_code=422, detail="metrics 必须是支持的逗号分隔指标")
     generated_at = datetime.now(timezone.utc)
-    cache_key = (range, bucket, tuple(selected))
-    cached = _TRENDS_CACHE.get(cache_key)
-    cache_age = monotonic() - cached[0] if cached else None
-    if cached and cache_age is not None and cache_age < 300:
-        data = cached[1]
-        cache_hit = True
-    else:
-        data = collect_trends(_sessionmaker(), range, bucket, selected)
-        cache_hit = False
-        cache_age = 0
-        if not any("error" in item for item in data["series"]):
-            _TRENDS_CACHE[cache_key] = (monotonic(), data)
+    data = collect_trends(_sessionmaker(), range, bucket, selected)
     return {
         "generated_at": generated_at.isoformat(),
         "tz": "Asia/Shanghai",
-        "cache": {"hit": cache_hit, "age_s": round(cache_age or 0)},
+        "data_fresh_at": data.pop("data_fresh_at", None),
         "degraded": any("error" in item for item in data["series"]),
         "data": data,
     }

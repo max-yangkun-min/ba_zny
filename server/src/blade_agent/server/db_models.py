@@ -421,3 +421,37 @@ class QueuedChatMessageRow(Base):
     error = sa.Column(sa.Text, nullable=True)
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# admin_dashboard/rollup.py（运营中心趋势预聚合）
+# ---------------------------------------------------------------------------
+
+
+class AdminTrendDaily(Base):
+    """一天的 LLM 调用汇总，供运营中心趋势页读取。
+
+    这是明细的派生缓存：删掉只会让下一轮对账重建，不影响任何真源数据。
+    ``latency_bins`` 是稀疏的 ``{桶序号: 计数}`` JSON——分位数不可加，直方图可以按桶相加，
+    于是「天 → 周/月」的合并既精确又与调用量无关。
+    """
+
+    __tablename__ = "admin_trend_daily"
+
+    day = sa.Column(sa.Text, primary_key=True)  # 北京时间日期 YYYY-MM-DD
+    calls = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    errors = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    latency_bins = sa.Column(sa.Text, nullable=False, server_default="{}")
+    built_at = sa.Column(sa.Text, nullable=False)
+
+
+class AdminTrendDailyUser(Base):
+    """某天发起过 LLM 调用的用户集合——周/月的活跃用户是并集去重，日计数不可相加。"""
+
+    __tablename__ = "admin_trend_daily_user"
+    __table_args__ = (
+        sa.Index("idx_admin_trend_daily_user_user", "user_id"),
+    )
+
+    day = sa.Column(sa.Text, primary_key=True)  # 北京时间日期 YYYY-MM-DD
+    user_id = sa.Column(sa.Text, primary_key=True)

@@ -53,6 +53,8 @@ _ALL_TABLES = (
     "prod_solution",
     "prod_workspace_assistant_session",
     "multica_user_token_map",
+    "admin_trend_daily",
+    "admin_trend_daily_user",
     # host 侧表（docs/specs/260710-host-pg-migration/）
     "sessions",
     "session_activity_lease",
@@ -1032,7 +1034,7 @@ def test_all_expected_tables_present_in_pg() -> None:
                 sa.text("select tablename from pg_tables where schemaname='public'")
             )
         }
-    assert len(_ALL_TABLES) == 37
+    assert len(_ALL_TABLES) == 39
     assert set(_ALL_TABLES) <= tables
 
 

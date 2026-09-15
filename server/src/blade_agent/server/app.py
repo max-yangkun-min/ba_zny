@@ -39,6 +39,7 @@ from blade_agent.host.sandbox import run_sandbox_preflight
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 from blade_agent.services.license_client import close_license_client
 
+from .admin_dashboard import rollup as admin_trends_rollup
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
 from .backend_marker import BackendMarker
 from .auth_bridge_admission import AuthBridgeAdmission
@@ -787,6 +788,35 @@ def create_app(
         except Exception:
             logger.warning("startup session queue recovery failed (non-fatal)", exc_info=True)
         mark_lifespan_stage("session_queue_recovery")
+        # 运营中心趋势预聚合：启动时回填一次（有时间上限），随后交给后台循环。
+        # 多 worker 下只有 daemon worker 汇总，其余 worker 各算一遍没有意义。
+        trends_rollup_task: asyncio.Task[None] | None = None
+        if admin_trends_rollup.should_run_here():
+            trends_sessionmaker = engine.session_manager.index._sessionmaker
+            try:
+                # 墙钟上界：协作式的时间预算挡不住被锁或慢查询拖住的取数，而启动被拖住
+                # 会让入口脚本判定就绪失败、重启容器。超时就交给第一轮对账。
+                trends_reconciled = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        admin_trends_rollup.reconcile_window,
+                        trends_sessionmaker,
+                        time_budget_s=admin_trends_rollup.STARTUP_BUDGET_SECONDS,
+                    ),
+                    timeout=admin_trends_rollup.STARTUP_DEADLINE_SECONDS,
+                )
+            except TimeoutError:
+                logger.warning(
+                    "运营中心趋势预聚合启动回填超过 %.0f 秒，剩余部分交由后台循环补齐",
+                    admin_trends_rollup.STARTUP_DEADLINE_SECONDS,
+                )
+                trends_reconciled = False
+            mark_lifespan_stage("admin_trends_rollup_backfill")
+            trends_rollup_task = asyncio.create_task(
+                admin_trends_rollup.run_rollup_loop(
+                    trends_sessionmaker, freshly_reconciled=trends_reconciled
+                ),
+                name="admin-trends-rollup",
+            )
         # Recovery jobs may execute sandbox commands immediately. Establish the
         # process-wide registry snapshot before any background task can run.
         await engine._network_monitor.start()
@@ -895,6 +925,8 @@ def create_app(
             await _cancel_and_await(scheduler_task)
             await operations_analytics_scheduler.shutdown()
             await _cancel_and_await(operations_analytics_task)
+            if trends_rollup_task is not None:
+                await _cancel_and_await(trends_rollup_task)
             await _cancel_and_await(flush_task)
             await close_license_client()
             await close_auth()
