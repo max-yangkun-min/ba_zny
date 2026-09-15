@@ -155,7 +155,7 @@ export function collectKbMentions(node: EditorJSON | null | undefined): KbMentio
  * 输入历史（ArrowUp/ArrowDown 召回）只存了序列化后的纯文本——知识库药丸序列化
  * 成 `@库名` 就是普通文字，`kbId` 早就丢了。召回时如果只是把文字塞回编辑器，
  * 画面上看着还是 `@库名`，但已经是纯文本、不是真的 kbMention 节点，
- * `collectKbMentions` 找不到，`kb_search` 就退化成搜全部可见库。
+ * `collectKbMentions` 找不到，后端就不会收到这次显式的知识库 Context 声明。
  *
  * 这里按文字里 `@库名` 出现的位置，把召回时一并存下来的 `kbMentions` 换回真的
  * kbMention 节点，其余部分照旧当纯文本——只在能找到对应文字的地方才替换，

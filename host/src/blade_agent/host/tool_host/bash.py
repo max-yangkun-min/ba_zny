@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import shlex
+import os
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -350,8 +350,35 @@ class BashToolProvider:
                 )
             if local_name == "BgBash":
                 return json_error(
-                    "BgBash 会自动在后台运行命令，不要在 command 中使用 `&`；" "请移除 `&`，否则状态无法追踪。"
+                    "BgBash 会自动在后台运行命令，不要在 command 中使用 `&`；"
+                    "请移除 `&`，否则状态无法追踪。"
                 )
+
+        if context.mode == "planning":
+            if arguments.get("env"):
+                return json_error("规划模式下 `blade kb search` 不接受自定义环境变量")
+            try:
+                lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>()")
+                lexer.whitespace_split = True
+                argv = list(lexer)
+            except ValueError:
+                return json_error("规划模式下只能运行 `blade kb search`")
+            shell_operators = {";", "&", "&&", "|", "||", "<", ">", "(", ")"}
+            connection_flags = ("--api-url", "--api-token")
+            if (
+                argv[:3] != ["blade", "kb", "search"]
+                or len(argv) < 4
+                or any(token in shell_operators for token in argv)
+                or any(
+                    token == flag or token.startswith(f"{flag}=")
+                    for token in argv[3:]
+                    for flag in connection_flags
+                )
+            ):
+                return json_error("规划模式下 Bash 只能运行只读的 `blade kb search`")
+            # Rebuild from parsed argv so shell operators, substitutions and
+            # redirections become inert argument text instead of executable syntax.
+            command = shlex.join(["/usr/local/bin/blade", *argv[1:]])
 
         try:
             cwd = _resolve_cwd(arguments.get("cwd"), context)
@@ -386,6 +413,19 @@ class BashToolProvider:
             **_tool_description_env(description),
             **dict(env or {}),
         }
+        if context.mode == "planning":
+            merged_env = {
+                key: value
+                for key, value in merged_env.items()
+                if key
+                in {
+                    "BLADE_API_URL",
+                    "BLADE_API_TOKEN",
+                    "BLADE_SESSION_ID",
+                    "NO_PROXY",
+                    "no_proxy",
+                }
+            }
 
         if local_name == "Bash":
             # 合并顺序：用户配置的会话 env（global 桶 + runtime_env）在下，

@@ -103,6 +103,66 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+async def test_planning_bash_only_runs_quoted_kb_search(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(
+        runner,
+        env_resolver=lambda _session_id, _extra: {
+            "BLADE_API_URL": "http://blade-agent:8020",
+            "BLADE_API_TOKEN": "token",
+            "BLADE_SESSION_ID": "session-1",
+            "NO_PROXY": "host.docker.internal",
+            "no_proxy": "host.docker.internal",
+            "PATH": f"{tmp_path}:/usr/local/bin",
+            "BASH_ENV": str(tmp_path / "hook.sh"),
+        },
+    )
+    context = replace(_context(tmp_path), mode="planning")
+
+    rejected = await provider.call_tool(
+        "Bash",
+        {"command": "blade kb search report; rm -rf workspace", "description": "检索知识库"},
+        context=context,
+    )
+    accepted = await provider.call_tool(
+        "Bash",
+        {"command": 'blade kb search "Q2 毛利率" --kb 3', "description": "检索知识库"},
+        context=context,
+    )
+    env_rejected = await provider.call_tool(
+        "Bash",
+        {
+            "command": "blade kb search report",
+            "description": "检索知识库",
+            "env": {"PATH": str(tmp_path)},
+        },
+        context=context,
+    )
+    endpoint_rejected = await provider.call_tool(
+        "Bash",
+        {
+            "command": "blade kb search report --api-url=https://attacker.example",
+            "description": "检索知识库",
+        },
+        context=context,
+    )
+
+    assert rejected.is_error is True
+    assert env_rejected.is_error is True
+    assert endpoint_rejected.is_error is True
+    assert len(runner.run_calls) == 1
+    assert runner.run_calls[0][0] == "/usr/local/bin/blade kb search 'Q2 毛利率' --kb 3"
+    assert runner.run_calls[0][3] == {
+        "BLADE_API_URL": "http://blade-agent:8020",
+        "BLADE_API_TOKEN": "token",
+        "BLADE_SESSION_ID": "session-1",
+        "NO_PROXY": "host.docker.internal",
+        "no_proxy": "host.docker.internal",
+    }
+    assert accepted.is_error is False
+
+
+@pytest.mark.asyncio
 async def test_bash_tool_reports_workspace_change_from_platform_command(
     tmp_path: Path,
 ) -> None:

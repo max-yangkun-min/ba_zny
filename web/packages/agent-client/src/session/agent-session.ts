@@ -107,7 +107,7 @@ export interface SendOptions {
     deprecate_entry_ids: string[]
   }
   replayDecision?: "keep_replay" | "continue_replay"
-  /** 用户 @ 的知识库 id：后端先用原话在这些库里预检索，本轮 kb_search 也默认限定在这些库。 */
+  /** 用户显式选择的知识库 id；后端将元信息作为 once Context 提供给模型。 */
   kbIds?: number[]
   /**
    * 声明"会话在跑就把这条消息放进等待队列"。默认不排队、运行中直接报错：
@@ -788,7 +788,7 @@ export class AgentSession {
       whatif: options.whatif,
       replay_decision: options.replayDecision,
       app_context: appContext,
-      kb_ids: options.kbIds && options.kbIds.length > 0 ? options.kbIds : undefined,
+      kb_ids: options.kbIds,
       // 运行中提交不必由客户端挑命令：服务端按会话运行状态决定直接执行还是入队。
       queue_when_running: options.queueWhenRunning === true,
     }
@@ -1286,7 +1286,7 @@ export class AgentSession {
             message,
             mode,
             replay_decision: decision,
-            kb_ids: kbIds && kbIds.length > 0 ? kbIds : undefined,
+            kb_ids: kbIds,
           },
           30_000,
         )

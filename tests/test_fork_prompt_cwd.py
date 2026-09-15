@@ -12,6 +12,13 @@ import blade_agent.host._engine_fork_helper as fork_helper_module
 from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
 from blade_agent.host.memory import MemoryStore
 from blade_agent.host.orchestrator import PromptBuildResult, PromptBuilder
+from blade_agent.host.prompting.context_projector import ContextProjector
+from blade_agent.host.prompting.types import (
+    AssembledContext,
+    ContextSource,
+    ContextValue,
+    Present,
+)
 from blade_agent.host.sessions import SessionManager
 from blade_agent.host.solutions import (
     BizRole,
@@ -125,6 +132,33 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     )
     session_id = "session-1"
     session_manager.create_session(session_id, "intent", user_id="user-1")
+    kb_content = "用户当前选择了知识库 #3；检索时使用 `--kb 3`。"
+    kb_projection = ContextProjector().project(
+        session_id=session_id,
+        context_builder=session_manager.context_builder(session_id),
+        expected=(
+            AssembledContext(
+                name="knowledge-base-notes",
+                order=368,
+                result=Present(
+                    ContextValue(
+                        content=kb_content,
+                        source=ContextSource(
+                            kind="knowledge-base-notes",
+                            form="snapshot",
+                            key="selection:3",
+                            data={"kb_ids": [3], "replace_contribution": True},
+                        ),
+                        display={"title": "知识库选择"},
+                    )
+                ),
+                injection_policy="once",
+            ),
+        ),
+        branch_tip=None,
+    )
+    for entry in kb_projection.history_entries:
+        session_manager.history_store(session_id).append(entry)
     user_workspace = session_manager.user_workspace(session_id)
     prompt_builder = _RecordingPromptBuilder()
     tool_registry = _ToolRegistryStub()
@@ -173,6 +207,7 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert "<workspace-info>" in child_user_prompt
     assert "当前工作目录: $HOME/智能助手工作空间/session-1" in child_user_prompt
     assert "Docker 沙盒" in child_user_prompt
+    assert kb_content in child_user_prompt
     assert child_user_prompt.index("<workspace-info>") < child_user_prompt.index(
         "# 你的任务"
     )

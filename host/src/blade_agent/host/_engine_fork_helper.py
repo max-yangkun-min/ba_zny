@@ -23,6 +23,7 @@ from blade_agent.core.tracing import (
 
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
+from .knowledge_base import KnowledgeBaseSelection
 from .orchestrator.port_context import build_access_origin, build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
 from .orchestrator.run_timing import record_run_timing
@@ -35,6 +36,7 @@ from .prompting.diagnostics import assembly_trace_as_dict
 from .prompting.diagnostics import context_projection_trace_as_dict
 from .prompting.context_projector import ContextProjector, PriorContextState
 from .prompting.query import user_query
+from .prompting.context_projector import ContextProjector
 from .prompting.types import ContextLoadContext, ContextServices
 from .projections._context import emit_context_entry
 from .sessions import TEMPLATES, TemplateId
@@ -158,7 +160,6 @@ async def spawn_fork_agent(
     sandbox_agents_md_resolver: Callable[[str], Any] | None = None,
     hook_runner_resolver: Callable[[str, str], Any] | None = None,
     group_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
-    knowledge_bases_resolver: Callable[[str], str | None] | None = None,
     plugin_mcp_capabilities_resolver: Callable[[str], str | None] | None = None,
     plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
     pending_plugin_config_resolver: Callable[[str], set[str]] | None = None,
@@ -180,6 +181,34 @@ async def spawn_fork_agent(
     context_builder = session_manager.context_builder(session_id)
     parent_llm_history = context_builder.build_llm_context()
     parent_history_summary = _build_parent_history_summary(parent_llm_history)
+    context_builder = session_manager.context_builder(session_id)
+    root_prior = (
+        await asyncio.to_thread(
+            ContextProjector().prior_state,
+            context_builder=context_builder,
+            branch_tip=None,
+            loop_name="root",
+        )
+        if callable(getattr(context_builder, "build_llm_context_entries", None))
+        else None
+    )
+    root_kb_prior = (
+        root_prior.values.get("knowledge-base-notes")
+        if root_prior is not None
+        else None
+    )
+    root_kb_value = root_kb_prior.value if root_kb_prior is not None else None
+    root_kb_selection: KnowledgeBaseSelection | None = None
+    if root_kb_value is not None and isinstance(root_kb_value.content, str):
+        raw_ids = root_kb_value.source.data.get("kb_ids")
+        if isinstance(raw_ids, list) and all(
+            isinstance(item, int) and not isinstance(item, bool) and item > 0
+            for item in raw_ids
+        ):
+            root_kb_selection = KnowledgeBaseSelection(
+                kb_ids=tuple(raw_ids),
+                content=root_kb_value.content,
+            )
 
     resolved = resolve_for_db(
         solution_id=getattr(session_info, "solution_id", None),
@@ -352,17 +381,16 @@ async def spawn_fork_agent(
     async def _load_child_group_instruction(_ctx: Any) -> tuple[str, str] | None:
         return await asyncio.to_thread(group_instruction_resolver, session_id)
 
-    async def _load_child_knowledge_bases(_ctx: Any) -> str | None:
-        # 子智能体与父级共用 session_id：@ 的知识库范围 / agent_hint 同样投影给子智能体，
-        # 不然 kb_search 默认范围悄悄生效、子智能体却不知道该查哪个库。
-        return await asyncio.to_thread(knowledge_bases_resolver, session_id)
-
     async def _load_child_plugin_mcp(_ctx: Any) -> str | None:
         # 子智能体与父级在同一会话沙盒里，已启用插件的 MCP 工具索引同样投影。
         return await asyncio.to_thread(plugin_mcp_capabilities_resolver, session_id)
 
     async def _load_child_agents_md(_ctx: Any) -> str | None:
         return sandbox_agents_md
+
+    async def _load_child_knowledge_bases(_ctx: Any) -> KnowledgeBaseSelection:
+        assert root_kb_selection is not None
+        return root_kb_selection
 
     child_services = ContextServices(
         memory_recall=(
@@ -379,13 +407,13 @@ async def spawn_fork_agent(
             if group_instruction_resolver is not None
             else None
         ),
-        knowledge_bases=(
-            _load_child_knowledge_bases if knowledge_bases_resolver is not None else None
-        ),
         plugin_mcp_capabilities=(
             _load_child_plugin_mcp
             if plugin_mcp_capabilities_resolver is not None
             else None
+        ),
+        knowledge_base_notes=(
+            _load_child_knowledge_bases if root_kb_selection is not None else None
         ),
     )
 

@@ -201,7 +201,7 @@ def capabilities(
                         counter[name] += 1
                         session_set.add(row.session_id)
     # Keep known low/zero-use platform capabilities visible.
-    for name in ("mcp2cli", "knowledge:kb_search", "langchain2cli"):
+    for name in ("mcp2cli", "langchain2cli"):
         counter.setdefault(name, 0)
         sessions.setdefault(name, set())
     return {

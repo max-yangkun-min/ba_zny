@@ -14,9 +14,13 @@ import (
 )
 
 // 知识库（Blade Hub /api/kb）经 ba server 会话级代理：/api/sessions/{id}/hub/kb...
-// 检索型问答请优先用 kb_search 工具（有证据卡片和 [n] 角标）；CLI 负责增删改查和脚本化。
+// 知识库能力统一由沙盒里的 blade CLI 提供；Agent loop 不再注册专用搜索工具。
 
-const kbUploadTimeout = 10 * time.Minute
+const (
+	kbUploadTimeout = 10 * time.Minute
+	kbSearchTimeout = 65 * time.Second
+	kbSearchMaxTopK = 80
+)
 
 type kbCollection struct {
 	ID          int    `json:"id"`
@@ -51,10 +55,11 @@ type kbSearchRequest struct {
 
 type kbHit struct {
 	N          int            `json:"n"`
+	KbID       *int           `json:"kb_id"`
 	KbName     string         `json:"kb_name"`
 	Title      string         `json:"title"`
 	Score      float64        `json:"score"`
-	Text       string         `json:"text"`
+	Text       *string        `json:"text"`
 	Meta       map[string]any `json:"meta"`
 	PreviewURL string         `json:"preview_url"`
 }
@@ -80,8 +85,8 @@ func newKbCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "kb",
 		Short: "知识库：建库、传文档、检索、上架、安装（Blade Hub 托管）",
-		Long: `管理用户在 Blade Hub 上的知识库。回答问题时优先用 kb_search 工具（结果带证据卡片和
-可点开原文的 [n] 角标）；这个命令组用于"改"和脚本化：
+		Long: `管理和检索用户在 Blade Hub 上的知识库。搜索结果带来源和原文地址，
+可直接作为回答证据：
 
   blade kb list                         # 我的库 + 我安装的库（对话默认检索范围）
   blade kb list --scope market          # 市场里已上架的库
@@ -322,9 +327,10 @@ func newKbSearchCmd() *cobra.Command {
 	var topK int
 	c := &cobra.Command{
 		Use:   "search <query>",
-		Short: "在知识库里检索（默认范围：我的 + 已安装；--kb 限定库）",
-		Long: `脚本化检索。对话里回答用户问题请优先用 kb_search 工具，那条路有证据卡片和角标；
-这里的输出只给人和脚本看。`,
+		Short: "在知识库里检索（--kb 显式限定库）",
+		Long: `检索知识库并输出来源、页码和原文地址。命中序号只用于定位当前命令的输出，
+回答引用时使用文档名、页码和原文地址，避免多次搜索的序号重复。需要限定用户选择的库时，
+必须显式传 --kb；省略时由 Hub 搜索当前用户可见的默认范围。--json 提供稳定结构化输出。`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.TrimSpace(args[0])
@@ -332,6 +338,7 @@ func newKbSearchCmd() *cobra.Command {
 				return client.NewInputError("query 不能为空")
 			}
 			var ids []int
+			seen := map[int]bool{}
 			for _, part := range strings.Split(kbs, ",") {
 				part = strings.TrimSpace(part)
 				if part == "" {
@@ -341,7 +348,13 @@ func newKbSearchCmd() *cobra.Command {
 				if err != nil {
 					return client.NewInputError("--kb 里的 %q 不是合法的 kb-id", part)
 				}
-				ids = append(ids, id)
+				if !seen[id] {
+					ids = append(ids, id)
+					seen[id] = true
+				}
+			}
+			if (cmd.Flags().Changed("top-k") && topK < 1) || topK > kbSearchMaxTopK {
+				return client.NewInputError("--top-k 必须在 1 到 %d 之间；省略时使用服务端默认值", kbSearchMaxTopK)
 			}
 			sessionID, err := currentSessionID()
 			if err != nil {
@@ -352,8 +365,16 @@ func newKbSearchCmd() *cobra.Command {
 				return err
 			}
 			var resp kbSearchResp
-			if err := cli.Post(kbBase(sessionID)+":search", kbSearchRequest{Query: query, TopK: topK, KbIDs: ids}, &resp); err != nil {
+			if err := cli.PostWithTimeout(kbBase(sessionID)+":search", kbSearchRequest{Query: query, TopK: topK, KbIDs: ids}, &resp, kbSearchTimeout); err != nil {
 				return err
+			}
+			if resp.Hits == nil {
+				return client.NewServerError("知识库返回了无法解析的结果：缺少 hits")
+			}
+			for _, hit := range resp.Hits {
+				if hit.KbID == nil || *hit.KbID <= 0 || hit.Text == nil {
+					return client.NewServerError("知识库返回了无法解析的命中")
+				}
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderKbSearch)
 		},
@@ -377,10 +398,10 @@ func newKbPublishCmd() *cobra.Command {
 func newKbInstallCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "install <kb-id>",
-		Short: "安装市场里已上架的库，之后对话默认检索范围包含它",
+		Short: "安装市场里的库，使其进入 Hub 的默认可见检索范围",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return kbSimplePost(args[0], "install", "已安装，对话里不 @ 也会搜到它")
+			return kbSimplePost(args[0], "install", "已安装，已进入 Hub 的默认可见检索范围")
 		},
 	}
 }
@@ -474,8 +495,8 @@ func renderKbSearch(data any) string {
 		if heading, ok := h.Meta["heading"].(string); ok && heading != "" {
 			where += " · " + heading
 		}
-		fmt.Fprintf(&b, "[%d] 《%s》%s（%s）\n", i+1, h.Title, where, h.KbName)
-		text := strings.TrimSpace(h.Text)
+		fmt.Fprintf(&b, "命中 %d · 《%s》%s（%s）\n", i+1, h.Title, where, h.KbName)
+		text := strings.TrimSpace(*h.Text)
 		if len([]rune(text)) > 300 {
 			text = string([]rune(text)[:300]) + "…"
 		}

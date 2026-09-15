@@ -12,14 +12,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from .knowledge_base import render_knowledge_bases_context
 from .sessions import SessionStatus
 from .skills import canonical_to_disk
 from .skills.builtin_source import builtin_skill_content
 from .skills.registry import _matches_query
 
 if TYPE_CHECKING:
-    from .knowledge_base import KnowledgeBaseInfo
     from .skills import SkillMeta
 
 logger = logging.getLogger(__name__)
@@ -31,9 +29,6 @@ class EngineSkillMixin:
     _SKILL_REF_RE = re.compile(r"\[\[([^\]]+)\]\]")
 
     _active_registry_tokens: dict[str, str]
-    _active_kb_scopes: dict[str, list[int]]
-    _last_kb_scopes: dict[str, list[int]]
-    _kb_citation_counters: dict[str, int]
 
     def run_session_skill_mutation(
         self,
@@ -86,84 +81,6 @@ class EngineSkillMixin:
                     self._active_registry_tokens.pop(session_id, None)
                 else:
                     self._active_registry_tokens[session_id] = previous
-
-    def _resolve_session_kb_scope(self, session_id: str) -> list[int] | None:
-        return self._active_kb_scopes.get(session_id)
-
-    def render_session_knowledge_bases(self, session_id: str) -> str | None:
-        """给 ChatOrchestrator 的 knowledge_bases_resolver：当前生效范围的库名 + agent_hint。"""
-        kb_ids = self._active_kb_scopes.get(session_id) or self._last_kb_scopes.get(session_id)
-        return render_knowledge_bases_context(
-            list(kb_ids or []), self._kb_infos.get(session_id)
-        )
-
-    @contextlib.contextmanager
-    def scoped_knowledge_bases(
-        self,
-        session_id: str,
-        kb_ids: list[int] | None,
-        *,
-        resume: bool = False,
-        infos: dict[int, KnowledgeBaseInfo] | None = None,
-    ) -> Iterator[None]:
-        """这一轮用户 @ 了哪些知识库：kb_search 不传 kb_ids 时默认限定在这些库里。
-
-        与 `_scoped_registry_token` 同一套生命周期——只在这轮对话运行期间有效，
-        退出时按身份归还，避免并发的两轮互相清掉对方的范围。
-
-        `resume=True`（回答 AskUserQuestion 之类的续跑）不算新的一轮：前端不会
-        重发 kb_ids，沿用这个会话上一条用户消息 @ 的库；一条不带 kb_ids 的新消息
-        才把范围清掉。但如果续跑这次答案里显式又 @ 了别的库（`kb_ids` 非空），
-        说明用户主动换了范围，"记住的"范围也要跟着更新成这次的，不能只在这一轮
-        生效、下次续跑又悄悄退回更早那次记住的范围——不然下一轮再暂停、且这次
-        答案没提任何 @ 时，会静默查错库。
-
-        引用编号计数器（`_kb_citation_counters`）不一样：无论 resume 与否，这里
-        每次被调用都对应服务端一次新的 `engine._chat()`、前端一条新的消息/新
-        turn_id（resume 续跑也会生成新 turn_id，只是复用同一份 kb 范围），所以
-        计数器在这里无条件清零——「同一轮」对编号连续性来说就是"这一次 _chat()
-        调用期间"，不跟着 kb 范围的续跑语义走。
-        """
-        self._kb_citation_counters.pop(session_id, None)
-        if infos:
-            # 库名 / agent_hint 跟着范围一起记住，供 render_session_knowledge_bases 投影。
-            self._kb_infos.setdefault(session_id, {}).update(infos)
-        if resume:
-            kb_ids = list(kb_ids or self._last_kb_scopes.get(session_id) or [])
-            if kb_ids:
-                self._last_kb_scopes[session_id] = list(kb_ids)
-        elif kb_ids:
-            self._last_kb_scopes[session_id] = list(kb_ids)
-        else:
-            self._last_kb_scopes.pop(session_id, None)
-        if not kb_ids:
-            yield
-            return
-        scope = list(kb_ids)
-        previous = self._active_kb_scopes.get(session_id)
-        self._active_kb_scopes[session_id] = scope
-        try:
-            yield
-        finally:
-            if self._active_kb_scopes.get(session_id) is scope:
-                if previous is None:
-                    self._active_kb_scopes.pop(session_id, None)
-                else:
-                    self._active_kb_scopes[session_id] = previous
-
-    def allocate_kb_citation_range(self, session_id: str, count: int) -> int:
-        """这次 kb_search 调用要用的起始引用编号；分配后立即前移计数器。
-
-        本轮（见 `scoped_knowledge_bases` 的重置时机）内多次 kb_search 调用的
-        命中编号连续累加、不重叠、不归零，模型在回答里写的每个 [n] 因此在这
-        一轮里全局唯一，前端才能放心把 [n] 渲染成指向确定证据的可交互角标，
-        不用再去猜 [n] 到底是哪次调用产出的。
-        """
-        if count <= 0:
-            return self._kb_citation_counters.get(session_id, 0) + 1
-        start = self._kb_citation_counters.get(session_id, 0) + 1
-        self._kb_citation_counters[session_id] = start + count - 1
-        return start
 
     def search_skills(
         self,

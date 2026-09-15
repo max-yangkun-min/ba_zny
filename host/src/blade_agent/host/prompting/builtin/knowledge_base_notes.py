@@ -7,6 +7,7 @@ user's own words.
 
 from __future__ import annotations
 
+from blade_agent.host.knowledge_base import KnowledgeBaseSelection
 from blade_agent.host.prompting.registry import PromptRegistry
 from blade_agent.host.prompting.types import (
     Absent,
@@ -18,6 +19,8 @@ from blade_agent.host.prompting.types import (
     Unavailable,
 )
 
+KNOWLEDGE_BASE_NOTES_ORDER = 368
+
 
 async def load_knowledge_base_notes(
     context: ContextLoadContext,
@@ -28,18 +31,25 @@ async def load_knowledge_base_notes(
             return Present(context.previous_value)
         return Absent()
     try:
-        content = await fetcher(context)
+        selection = await fetcher(context)
     except Exception:
         return Unavailable(error_code="knowledge-base-notes-failed")
-    if not content or not str(content).strip():
+    if not isinstance(selection, KnowledgeBaseSelection):
+        return Unavailable(error_code="knowledge-base-selection-invalid")
+    if not selection.content.strip():
         return Absent()
+    ids = ",".join(str(item) for item in selection.kb_ids)
     return Present(
         ContextValue(
-            content=str(content),
+            content=selection.content,
             source=ContextSource(
                 kind="knowledge-base-notes",
                 form="snapshot",
-                key="selection",
+                key=f"selection:{ids or 'none'}",
+                data={
+                    "kb_ids": list(selection.kb_ids),
+                    "replace_contribution": True,
+                },
             ),
             display={"title": "知识库选择"},
         )
@@ -49,6 +59,7 @@ async def load_knowledge_base_notes(
 def register_prompt_sections(registry: PromptRegistry) -> None:
     registry.context(
         name="knowledge-base-notes",
-        order=368,
+        order=KNOWLEDGE_BASE_NOTES_ORDER,
         load=load_knowledge_base_notes,
+        injection_policy="once",
     )

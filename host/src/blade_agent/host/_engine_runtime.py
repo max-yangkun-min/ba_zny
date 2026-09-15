@@ -27,7 +27,6 @@ from ._engine_helpers import build_sandbox_config, spawn_fork_agent
 from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
 from .sandbox import DockerSandboxProvider, SandboxCreateError, SandboxProvider
-from .skills.registry_url import normalized_registry_url, registry_enabled
 from .sandbox.daemon_provider import DaemonSandboxProvider
 from .tool_host.workflow import WorkflowToolProvider
 from .tool_host import (
@@ -36,7 +35,6 @@ from .tool_host import (
     FileToolProvider,
     ForkRequest,
     ForkToolProvider,
-    KnowledgeToolProvider,
     SearchToolProvider,
     SkillReadToolProvider,
     WebAccessConfig,
@@ -534,17 +532,6 @@ class EngineRuntimeMixin:
                 get_plan_tracker=self._get_plan_tracker,
             )
         )
-        # 知识库在 blade_hub 里，没接 Hub 的环境不注册：与其给一个必失败的工具，
-        # 不如让智能体从工具列表就知道这里没有知识库。
-        if registry_enabled():
-            self._tool_registry.register(
-                KnowledgeToolProvider(
-                    registry_token_resolver=self._resolve_session_registry_token,
-                    kb_scope_resolver=self._resolve_session_kb_scope,
-                    registry_url_provider=normalized_registry_url,
-                    citation_range_allocator=self.allocate_kb_citation_range,
-                )
-            )
         # 工作流:主智能体前台跑已安装工作流(子智能体看不到,见 fork._child_registry_scope)
         self._tool_registry.register(
             WorkflowToolProvider(self._resources.run_workflow, self._resources.list_workflows)
@@ -776,7 +763,6 @@ class EngineRuntimeMixin:
             # 会话级 hook 同样约束子智能体(fork:Agent 与工作流步骤都走这里)
             hook_runner_resolver=self._resources.hook_runner_for,
             group_instruction_resolver=self._group_instruction_for_session,
-            knowledge_bases_resolver=self.render_session_knowledge_bases,
             plugin_mcp_capabilities_resolver=self.render_session_plugin_mcp_capabilities,
             plugin_skill_names_resolver=self._resources.plugin_skill_names,
             pending_plugin_config_resolver=self._resources.pending_plugin_config,

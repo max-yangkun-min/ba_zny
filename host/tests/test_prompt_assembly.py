@@ -593,7 +593,6 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
             "agent-instructions-solution",
             "runtime-connected-computers",
             "runtime-plugin-mcp-capabilities",
-            "runtime-knowledge-bases",
             "chat-room",
             "knowledge-base-notes",
             "application-runtime",

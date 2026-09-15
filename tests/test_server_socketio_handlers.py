@@ -23,7 +23,6 @@ from blade_agent.server.bridge import (
 )
 from blade_agent.server import socketio_handlers
 from blade_agent.server import deps as deps_module
-from blade_agent.host.knowledge_base import KnowledgeBaseInfo
 from blade_agent.server import socketio_chat_handlers
 from blade_agent.server.deps import RuntimeEnvStore
 from blade_agent.server.session_message_queue import (
@@ -1932,7 +1931,7 @@ async def test_chat_send_while_waiting_for_input_keeps_older_queue_items(
 async def test_chat_send_while_running_rejects_what_the_queue_cannot_carry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """队列条目只存正文：带附件形态或知识库引用的消息仍然明确报错，不静默丢字段。"""
+    """队列条目只存正文：带附件形态或知识库声明的消息仍然明确报错，不静默丢字段。"""
 
     running = asyncio.get_running_loop().create_future()
     sio, engine, _sessions, emitted = _chat_send_harness(
@@ -1957,9 +1956,19 @@ async def test_chat_send_while_running_rejects_what_the_queue_cannot_carry(
             "queue_when_running": True,
         },
     )
+    with_kb_clear = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": "不再使用知识库",
+            "kb_ids": [],
+            "queue_when_running": True,
+        },
+    )
     running.cancel()
 
     assert with_kb == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
+    assert with_kb_clear == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
     assert with_parts == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
     assert queue_service.snapshot("session01").items == []
     assert engine.chat_calls == []
@@ -3610,19 +3619,10 @@ class _KbEngine(_FakeEngine):
         self.kb_calls.append(
             {
                 "message": message,
-                "kb_ids": kwargs.get("kb_ids"),
-                "kb_infos": kwargs.get("kb_infos"),
                 "kb_note": kwargs.get("kb_note"),
                 "askuser_answer": kwargs.get("askuser_answer"),
             }
         )
-
-    def scoped_knowledge_bases(self, *_args: object, **_kwargs: object):
-        raise AssertionError(
-            "kb 作用域必须开在 Engine._chat 内部（编号计数器要在预检索分配之前清零），"
-            "不能再由 server 层来开"
-        )
-
 
 async def _run_kb_chat_send(
     monkeypatch: pytest.MonkeyPatch,
@@ -3669,14 +3669,13 @@ async def _run_kb_chat_send(
 async def test_chat_send_prefixes_knowledge_note_for_a_new_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """新消息带 kb_ids：只把说明前置进发给模型的消息（检索由模型自己调 kb_search），
-    用户看到的仍是原话；kb_ids 照常传给 `_chat` 做默认范围。"""
+    """显式选择知识库只生成 Context；消息原文不变，也不向 Engine 传搜索范围。"""
     engine = _KbEngine()
     calls: list[dict[str, object]] = []
 
     async def fake_note(*, kb_ids, registry_token):
         calls.append({"kb_ids": kb_ids, "token": registry_token})
-        return "<knowledge_base_context>说明</knowledge_base_context>", {}
+        return "<knowledge_base_context>说明</knowledge_base_context>"
 
     monkeypatch.setattr(socketio_chat_handlers, "build_knowledge_note", fake_note)
 
@@ -3688,24 +3687,19 @@ async def test_chat_send_prefixes_knowledge_note_for_a_new_message(
 
     assert [call["kb_ids"] for call in calls] == [[3]]
     (chat_call,) = engine.kb_calls
-    assert chat_call["kb_ids"] == [3]
     # 用户消息保持原话，@KB 说明改由 knowledge-base-notes Context 承载。
     assert chat_call["message"] == "毛利率"
     assert str(chat_call["kb_note"]).startswith("<knowledge_base_context>")
 
 
 @pytest.mark.asyncio
-async def test_chat_send_does_not_prefix_knowledge_note_when_resuming(
+async def test_chat_send_projects_explicit_knowledge_selection_when_resuming(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """续跑（AskUser 作答）不重发消息，也不再挂说明；但答案里显式 @ 的库照样要拉库信息
-    （kb_infos）交给 Engine 投影，kb 范围（kb_ids）也照常传下去，`Engine._chat` 里的
-    `scoped_knowledge_bases` 会用 resume 语义把范围切成这次的。"""
+    """AskUser 续跑中的显式选择仍作为 Context 提交，不依赖进程内 scope。"""
     engine = _KbEngine()
-    infos = {3: KnowledgeBaseInfo(id=3, name="合同库", agent_hint="引用带条款号")}
-
     async def fake_note(*, kb_ids, registry_token):
-        return "<knowledge_base_context>说明</knowledge_base_context>", infos
+        return "<knowledge_base_context>说明</knowledge_base_context>"
 
     monkeypatch.setattr(socketio_chat_handlers, "build_knowledge_note", fake_note)
 
@@ -3721,11 +3715,30 @@ async def test_chat_send_does_not_prefix_knowledge_note_when_resuming(
     )
 
     (chat_call,) = engine.kb_calls
-    assert chat_call["kb_ids"] == [3]
     assert chat_call["askuser_answer"] == {
         "tool_call_id": "ask-1",
         "selections": {"0": [0]},
     }
     assert chat_call["message"] == "选 A"
-    assert chat_call.get("kb_note") is None
-    assert chat_call["kb_infos"] == infos
+    assert str(chat_call["kb_note"]).startswith("<knowledge_base_context>")
+
+
+@pytest.mark.asyncio
+async def test_chat_send_distinguishes_missing_selection_from_explicit_clear(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _KbEngine()
+
+    await _run_kb_chat_send(
+        monkeypatch,
+        engine,
+        {"session_id": "session01", "message": "不改变选择"},
+    )
+    await _run_kb_chat_send(
+        monkeypatch,
+        engine,
+        {"session_id": "session01", "message": "清除选择", "kb_ids": []},
+    )
+
+    assert engine.kb_calls[0]["kb_note"] is None
+    assert "已明确清除知识库选择" in str(engine.kb_calls[1]["kb_note"])

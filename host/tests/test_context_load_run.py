@@ -12,6 +12,7 @@ import pytest
 from blade_agent.core.events import Event
 from blade_agent.core.runtime.types import AgentLoopResult
 from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuilder
+from blade_agent.host.knowledge_base import KnowledgeBaseSelection
 from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.projections._context import emit_context_entry
 from blade_agent.host.prompting.assembler import PromptAssembler
@@ -408,6 +409,56 @@ async def test_continuation_reuses_frozen_contexts_without_loading(
         return
     context_entry = next(entry for entry in entries if entry["kind"] == "context")
     assert context_entry["data"]["action"] == "published"
+
+
+@pytest.mark.asyncio
+async def test_ask_user_resume_applies_explicit_kb_clear(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    session_manager = SessionManager(tmp_path / "workspace", default_model="test-model")
+    session_id = "session-kb-resume"
+    session_manager.create_session(session_id, "intent", user_id="user-1")
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": "done"})
+        return AgentLoopResult(output="done", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+    orchestrator = ChatOrchestrator(
+        llm=type("LLM", (), {"default_model": "test-model"})(),
+        session_manager=session_manager,
+        tool_registry=ToolRegistry(),
+        prompt_builder=PromptBuilder(),
+        solution_registry=SolutionRegistry.scan_builtin(),
+    )
+
+    await orchestrator.chat(
+        ChatRequest(
+            session_id=session_id,
+            message="先看知识库",
+            kb_note=KnowledgeBaseSelection(kb_ids=(3,), content="使用知识库 #3"),
+        )
+    )
+    await orchestrator.chat(
+        ChatRequest(
+            session_id=session_id,
+            message="不用知识库了",
+            start_reason="ask-user-resume",
+            kb_note=KnowledgeBaseSelection(kb_ids=(), content=""),
+        )
+    )
+
+    kb_entries = [
+        entry
+        for entry in session_manager.history_store(session_id).entries()
+        if entry.get("kind") == "context"
+        and entry.get("data", {}).get("contribution_name") == "knowledge-base-notes"
+    ]
+    assert [entry["data"]["action"] for entry in kb_entries] == [
+        "published",
+        "removed",
+    ]
 
 
 @pytest.mark.asyncio

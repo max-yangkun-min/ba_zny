@@ -89,7 +89,6 @@ class ContextServices:
     environment_keys: ContextFetcher | None = None
     workspace_tree: ContextFetcher | None = None
     connected_computers: ContextFetcher | None = None
-    knowledge_bases: ContextFetcher | None = None
     plugin_mcp_capabilities: ContextFetcher | None = None
     sandbox_agents_md: ContextFetcher | None = None
     group_instruction: ContextFetcher | None = None

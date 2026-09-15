@@ -35,6 +35,7 @@ from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 from .._engine_compaction import resolve_compaction_ratio
 from ..execution.workspace_lease import MovableWorkspaceLease, WorkspaceLeaseRegistry
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
+from ..knowledge_base import KnowledgeBaseSelection
 from ..memory import (
     MemoryInjectionCoordinator,
     MemoryService,
@@ -42,6 +43,10 @@ from ..memory import (
 )
 from ..paths import with_home_alias
 from ..prompting.assembler import load_context_for_snapshot
+from ..prompting.builtin.knowledge_base_notes import (
+    KNOWLEDGE_BASE_NOTES_ORDER,
+    load_knowledge_base_notes,
+)
 from ..prompting.context_projector import (
     ContextProjector,
     frozen_contexts_from_values,
@@ -53,6 +58,7 @@ from ..prompting.diagnostics import (
 )
 from ..prompting.types import (
     AssemblyTrace,
+    AssembledContext,
     AssembledPrompt,
     ContextLoadContext,
     ContextServices,
@@ -295,12 +301,10 @@ class ChatOrchestrator:
         hook_runner_factory: Callable[..., HookRunner | None] | None = None,
         pre_chat_hook: Callable[[str], None] | None = None,
         connected_computers_resolver: Callable[[str], str | None] | None = None,
-        knowledge_bases_resolver: Callable[[str], str | None] | None = None,
         plugin_mcp_capabilities_resolver: Callable[[str], str | None] | None = None,
         mcp_app_context_resolver: Callable[[str], str | None] | None = None,
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         environment_context_commit: Callable[[str], None] | None = None,
-        kb_citation_range_allocator: Callable[[str, int], int] | None = None,
         group_instruction_resolver: Callable[[str], tuple[str, str] | None]
         | None = None,
     ) -> None:
@@ -323,16 +327,11 @@ class ChatOrchestrator:
         # 每轮开始触发账号资源后台同步(去抖,立即返回)
         self._pre_chat_hook = pre_chat_hook
         self._connected_computers_resolver = connected_computers_resolver
-        self._knowledge_bases_resolver = knowledge_bases_resolver
         self._plugin_mcp_capabilities_resolver = plugin_mcp_capabilities_resolver
         self._mcp_app_context_resolver = mcp_app_context_resolver
         self._environment_context_resolver = environment_context_resolver
         self._environment_context_commit = environment_context_commit
         self._environment_context_reset: Callable[[str], None] | None = None
-        # 预检索命中要用的起始引用编号（`EngineSkillMixin.allocate_kb_citation_range`）。
-        # 计数器在 `Engine._chat` 进入 `scoped_knowledge_bases` 时清零，预检索是本轮
-        # 第一次分配，因此拿到最靠前的编号段；模型后续自己调 kb_search 接着往下排。
-        self._kb_citation_range_allocator = kb_citation_range_allocator
 
         self._profile = profile
         self._model_profile_resolver = model_profile_resolver
@@ -385,11 +384,6 @@ class ChatOrchestrator:
     ) -> None:
         self._connected_computers_resolver = resolver
 
-    def set_knowledge_bases_resolver(
-        self, resolver: Callable[[str], str | None] | None
-    ) -> None:
-        self._knowledge_bases_resolver = resolver
-
     def set_plugin_mcp_capabilities_resolver(
         self, resolver: Callable[[str], str | None] | None
     ) -> None:
@@ -440,7 +434,7 @@ class ChatOrchestrator:
         memory_state: dict[str, Any] | None = None,
         memory_commit_ref: list[Callable[[], None]] | None = None,
         app_runtime_note: str | None = None,
-        kb_note: str | None = None,
+        kb_note: KnowledgeBaseSelection | None = None,
         room_note: str | None = None,
         runtime_notes_active: bool = False,
     ) -> ContextServices:
@@ -477,13 +471,6 @@ class ChatOrchestrator:
                 return await asyncio.to_thread(connected, session_id)
 
             services = replace(services, connected_computers=load_connected)
-        knowledge = self._knowledge_bases_resolver
-        if knowledge is not None:
-
-            async def load_knowledge(_ctx: ContextLoadContext) -> str | None:
-                return await asyncio.to_thread(knowledge, session_id)
-
-            services = replace(services, knowledge_bases=load_knowledge)
         plugin_mcp = self._plugin_mcp_capabilities_resolver
         if plugin_mcp is not None:
 
@@ -578,12 +565,14 @@ class ChatOrchestrator:
                 services, application_runtime=load_app_runtime
             )
 
-            async def load_kb_notes(_ctx: ContextLoadContext) -> str | None:
+        if kb_note is not None:
+
+            async def load_kb_notes(
+                _ctx: ContextLoadContext,
+            ) -> KnowledgeBaseSelection:
                 return kb_note
 
-            services = replace(
-                services, knowledge_base_notes=load_kb_notes
-            )
+            services = replace(services, knowledge_base_notes=load_kb_notes)
 
         # 房间现场不随 runtime_notes_active 走：它只在协同空间叫醒智能体时才有值，
         # 不是一个「本轮注不注运行时说明」的开关问题。
@@ -629,10 +618,25 @@ class ChatOrchestrator:
                 trace=AssemblyTrace(system_sections=(), contexts=()),
             )
         if load_context is not None and _reuses_frozen_run_context(load_context):
-            frozen = frozen_contexts_from_values(load_context.prior)
+            frozen = list(frozen_contexts_from_values(load_context.prior))
+            # AskUser 的正文沿用原运行快照，但用户可在这次作答里重新声明或清空
+            # 知识库选择；这项显式输入必须覆盖冻结值并进入标准投影。
+            if load_context.services.knowledge_base_notes is not None:
+                frozen = [
+                    item for item in frozen if item.name != "knowledge-base-notes"
+                ]
+                frozen.append(
+                    AssembledContext(
+                        name="knowledge-base-notes",
+                        order=KNOWLEDGE_BASE_NOTES_ORDER,
+                        result=await load_knowledge_base_notes(load_context),
+                        injection_policy="once",
+                    )
+                )
+                frozen.sort(key=lambda item: (item.order, item.name))
             return AssembledPrompt(
                 system_prompt=system.system_prompt,
-                contexts=frozen,
+                contexts=tuple(frozen),
                 trace=AssemblyTrace(
                     system_sections=system.trace.system_sections,
                     contexts=(),

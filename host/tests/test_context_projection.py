@@ -1654,6 +1654,37 @@ async def test_successful_workspace_scan_retires_legacy_mixed_snapshot(
     assert "OLD PROJECT" not in workspace_files["message"]["content"]
 
 
+def test_latest_visible_context_entries_drops_superseded_identity() -> None:
+    selected = {
+        "id": "ctx-selected",
+        "kind": "context",
+        "source": {"kind": "knowledge-base-notes", "key": "selection:3"},
+        "data": {"contribution_name": "knowledge-base-notes"},
+    }
+    cleared = {
+        "id": "ctx-cleared",
+        "kind": "context",
+        "source": {"kind": "knowledge-base-notes", "key": "selection:none"},
+        "data": {
+            "contribution_name": "knowledge-base-notes",
+            "supersedes_entry_id": "ctx-selected",
+        },
+    }
+    selected_again = {
+        "id": "ctx-selected-again",
+        "kind": "context",
+        "source": {"kind": "knowledge-base-notes", "key": "selection:3"},
+        "data": {
+            "contribution_name": "knowledge-base-notes",
+            "supersedes_entry_id": "ctx-cleared",
+        },
+    }
+
+    latest = latest_visible_context_entries([selected, cleared, selected_again])
+
+    assert latest == {("knowledge-base-notes", "selection:3"): selected_again}
+
+
 @pytest.mark.asyncio
 async def test_retired_identities_produce_nothing_for_new_sessions(
     tmp_path: Path,

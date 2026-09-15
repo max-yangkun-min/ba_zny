@@ -179,13 +179,24 @@ def latest_visible_context_entries(
     machine or relying on a request-specific snapshot.
     """
     result: dict[tuple[str, str], dict[str, Any]] = {}
+    identity_by_entry_id: dict[str, tuple[str, str]] = {}
     for entry in visible_entries:
         if entry.get("kind") != "context":
             continue
         source = entry.get("source")
         if not isinstance(source, dict):
             continue
-        result[_source_identity(source)] = entry
+        data = _entry_data(entry)
+        superseded_id = data.get("supersedes_entry_id")
+        if isinstance(superseded_id, str):
+            superseded_identity = identity_by_entry_id.get(superseded_id)
+            if superseded_identity is not None:
+                result.pop(superseded_identity, None)
+        identity = _source_identity(source)
+        result[identity] = entry
+        entry_id = _entry_id(entry)
+        if entry_id:
+            identity_by_entry_id[entry_id] = identity
     return result
 
 
@@ -503,6 +514,8 @@ class ContextProjector:
     ) -> dict[str, Any] | None:
         if isinstance(assembled.result, Present):
             source = assembled.result.value.source
+            if source.data.get("replace_contribution") is True:
+                return prior.by_contribution.get(assembled.name)
             return prior.by_identity.get(_source_identity(source))
         return prior.by_contribution.get(assembled.name)
 
@@ -602,7 +615,12 @@ class ContextProjector:
                     ),
                     None,
                 )
-            if assembled.injection_policy == "once":
+            visible_identity = (
+                _source_identity(visible_source)
+                if isinstance(visible_source, dict)
+                else None
+            )
+            if assembled.injection_policy == "once" and visible_identity == identity:
                 # The model already holds the first successful state of this
                 # source identity; a later load must not inject it again.
                 return (

@@ -43,12 +43,12 @@ func TestKbSearchBodyShape(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
 		decodeJSON(t, r, &body)
-		writeJSON(t, w, kbSearchResp{TookMs: 4, Hits: []kbHit{{Title: "Q2.pdf", KbName: "库", Text: "毛利率下降", Meta: map[string]any{"page": 12.0}, PreviewURL: "http://hub/kb/1/docs/2/preview?page=12"}}})
+		writeJSON(t, w, map[string]any{"took_ms": 4, "hits": []map[string]any{{"kb_id": 1, "title": "Q2.pdf", "kb_name": "库", "text": "毛利率下降", "meta": map[string]any{"page": 12.0}, "preview_url": "http://hub/kb/1/docs/2/preview?page=12"}}})
 	}))
 	t.Cleanup(server.Close)
 	t.Setenv(envSessionID, "session-1")
 
-	out, err := runRootForTest(t, server.URL, "kb", "search", "毛利率", "--kb", "1, 7", "--top-k", "3")
+	out, err := runRootForTest(t, server.URL, "kb", "search", "毛利率", "--kb", "1, 7, 1", "--top-k", "3")
 	if err != nil {
 		t.Fatalf("kb search: %v", err)
 	}
@@ -58,10 +58,40 @@ func TestKbSearchBodyShape(t *testing.T) {
 	if body.Query != "毛利率" || body.TopK != 3 || len(body.KbIDs) != 2 || body.KbIDs[0] != 1 || body.KbIDs[1] != 7 {
 		t.Fatalf("body = %+v", body)
 	}
-	for _, want := range []string{"[1] 《Q2.pdf》 第 12 页", "毛利率下降", "原文: http://hub/kb/1/docs/2/preview?page=12"} {
+	for _, want := range []string{"命中 1 · 《Q2.pdf》 第 12 页", "毛利率下降", "原文: http://hub/kb/1/docs/2/preview?page=12"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q: %s", want, out)
 		}
+	}
+}
+
+func TestKbSearchRejectsMalformedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{"results": []any{}})
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv(envSessionID, "session-1")
+
+	_, err := runRootForTest(t, server.URL, "kb", "search", "毛利率")
+	if err == nil || !strings.Contains(err.Error(), "缺少 hits") {
+		t.Fatalf("expected malformed response error, got %v", err)
+	}
+}
+
+func TestKbSearchRejectsTopKAboveServerLimit(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv(envSessionID, "session-1")
+
+	_, err := runRootForTest(t, server.URL, "kb", "search", "毛利率", "--top-k", "81")
+	if err == nil || !strings.Contains(err.Error(), "1 到 80") {
+		t.Fatalf("expected top-k validation, got %v", err)
+	}
+	if called {
+		t.Fatal("server should not be called for invalid top-k")
 	}
 }
 

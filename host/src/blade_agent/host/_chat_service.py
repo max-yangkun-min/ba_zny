@@ -14,7 +14,7 @@ from .orchestrator import ChatResult
 if TYPE_CHECKING:
     from blade_agent.core.protocols.tool_host import ToolApproval
 
-    from .knowledge_base import KnowledgeBaseInfo
+    from .knowledge_base import KnowledgeBaseSelection
 
     from .engine import Engine
 
@@ -44,11 +44,9 @@ class ChatService:
         output_schema: dict[str, Any] | None = None,
         submit_result_validator: Any | None = None,
         compaction_ratio: float | None = None,
-        kb_ids: list[int] | None = None,
-        kb_infos: dict[int, KnowledgeBaseInfo] | None = None,
         start_reason: str = "user",
         app_runtime_note: str | None = None,
-        kb_note: str | None = None,
+        kb_note: KnowledgeBaseSelection | None = None,
         room_note: str | None = None,
     ) -> ChatResult:
         return await self._engine._chat(
@@ -67,8 +65,6 @@ class ChatService:
             output_schema=output_schema,
             submit_result_validator=submit_result_validator,
             compaction_ratio=compaction_ratio,
-            kb_ids=kb_ids,
-            kb_infos=kb_infos,
             start_reason=start_reason,
             app_runtime_note=app_runtime_note,
             kb_note=kb_note,

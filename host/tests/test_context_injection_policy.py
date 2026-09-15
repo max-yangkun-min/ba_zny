@@ -41,16 +41,28 @@ NAME = "skill-prefill"
 SESSION = "session-1"
 
 
-def _value(content: str, *, kind: str = NAME, key: str = "demo") -> ContextValue:
+def _value(
+    content: str,
+    *,
+    kind: str = NAME,
+    key: str = "demo",
+    data: dict[str, Any] | None = None,
+) -> ContextValue:
     return ContextValue(
         content=content,
-        source=ContextSource(kind=kind, form="snapshot", key=key),
+        source=ContextSource(kind=kind, form="snapshot", key=key, data=data or {}),
         display={"title": "预载资料"},
     )
 
 
-def _present(content: str, *, kind: str = NAME, key: str = "demo") -> Present:
-    return Present(_value(content, kind=kind, key=key))
+def _present(
+    content: str,
+    *,
+    kind: str = NAME,
+    key: str = "demo",
+    data: dict[str, Any] | None = None,
+) -> Present:
+    return Present(_value(content, kind=kind, key=key, data=data))
 
 
 def _expected(
@@ -439,6 +451,35 @@ def test_once_publishes_again_when_the_source_identity_changes(
     # 旧 identity 的条目不被误撤回，两条各自可见。
     assert len(_context_entries(store, tip)) == 2
     assert len(_visible_contexts(builder, tip)) == 2
+
+
+def test_once_replacement_source_supersedes_previous_contribution(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    builder = ContextBuilder(store)
+    projector = ContextProjector()
+    replacement = {"replace_contribution": True}
+
+    first, tip = _loop(
+        store,
+        builder,
+        projector,
+        _expected(_present("选择 A", key="a", data=replacement)),
+        tip=None,
+    )
+    second, tip = _loop(
+        store,
+        builder,
+        projector,
+        _expected(_present("选择 B", key="b", data=replacement)),
+        tip=tip,
+    )
+
+    assert _decisions(first) == [("published", "initial")]
+    assert _decisions(second) == [("published", "changed")]
+    assert second.projected[0].supersedes_entry_id is not None
+    visible = _visible_contexts(builder, tip)
+    assert len(visible) == 2
+    assert "选择 B" in visible[-1]
 
 
 def test_once_uniqueness_comes_from_branch_history_not_process_memory(

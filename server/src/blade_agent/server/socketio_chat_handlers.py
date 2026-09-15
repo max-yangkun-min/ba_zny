@@ -49,6 +49,7 @@ from blade_agent.server.routes.app_cli import (
     take_app_cli_generation,
     write_app_context,
 )
+from blade_agent.host.knowledge_base import build_clear_selection
 from blade_agent.server.knowledge_context import build_knowledge_note
 from blade_agent.server.session_message_queue import (
     active_chat_run_id,
@@ -449,6 +450,7 @@ def _queued_message_text(
     whatif: Any,
     replay_decision: Any,
     kb_ids: list[int],
+    kb_selection_declared: bool,
     runtime_env: Any,
     app_context: Any,
     output_schema: Any,
@@ -470,7 +472,7 @@ def _queued_message_text(
         return None
     if askuser_answer or whatif or replay_decision or runtime_env or app_context:
         return None
-    if output_schema or kb_ids:
+    if output_schema or kb_ids or kb_selection_declared:
         return None
     if not isinstance(message, str) or not message.strip():
         return None
@@ -522,6 +524,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             payload = await validate_socket_payload(sio, sid, ChatSend, data)
         if payload is None:
             return
+        kb_selection_declared = "kb_ids" in payload.model_fields_set
         data = payload.model_dump(mode="python", exclude_none=True)
         session_id = data.get("session_id", "")
         message = data.get("message", "")
@@ -870,6 +873,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     whatif=whatif,
                     replay_decision=replay_decision,
                     kb_ids=kb_ids,
+                    kb_selection_declared=kb_selection_declared,
                     runtime_env=runtime_env,
                     app_context=app_context,
                     output_schema=output_schema,
@@ -1266,27 +1270,20 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 if runtime_notes:
                     chat_kwargs["display_message"] = display_message
-                chat_kwargs["kb_ids"] = kb_ids
                 if kb_ids:
-                    # 用户 @ 了知识库：库信息（名字 + agent_hint）交给 Engine 投影进
-                    # 上下文——续跑（AskUser 作答）时显式 @ 了新库同样要拿，不然
-                    # 投影只剩 id。说明只在新消息前置（用户看到的仍是原话
-                    # display_message），续跑不重发消息，也就不再挂说明；检索由
-                    # 模型自己调 kb_search。
+                    # 显式选择是普通 once Context；搜索由模型通过 blade CLI 发起。
                     kb_started = time.monotonic()
-                    kb_note, kb_infos = await build_knowledge_note(
+                    chat_kwargs["kb_note"] = await build_knowledge_note(
                         kb_ids=kb_ids,
                         registry_token=chat_kwargs["registry_token"],
                     )
-                    chat_kwargs["kb_infos"] = kb_infos
-                    if not has_resume_payload:
-                        # @KB 说明同样作为 knowledge-base-notes Context，不再
-                        # 拼进用户消息。
-                        chat_kwargs["kb_note"] = kb_note
-                        chat_kwargs["display_message"] = display_message
+                    chat_kwargs["display_message"] = display_message
                     run_prestep_timing["kb_note_ms"] = (
                         time.monotonic() - kb_started
                     ) * 1000.0
+                elif kb_selection_declared:
+                    # 字段缺失表示继承；只有显式空数组表示清除。
+                    chat_kwargs["kb_note"] = build_clear_selection()
                 if isinstance(thinking_override, bool):
                     chat_kwargs["thinking_override"] = thinking_override
                 if isinstance(reasoning_level, str):
@@ -1310,8 +1307,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         store.set(session_id, cleaned_runtime_env)
                     else:
                         store.clear(session_id)
-                # kb 作用域（含引用编号计数器清零）现在开在 `Engine._chat` 内部：
-                # 预检索注入要在计数器清零之后分配编号，作用域留在这里就晚了。
                 try:
                     await engine._chat(
                         session_id,

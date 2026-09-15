@@ -184,8 +184,10 @@ async def test_application_runtime_reflects_explicit_clear() -> None:
 
 @pytest.mark.asyncio
 async def test_knowledge_base_notes_reflect_explicit_clear() -> None:
-    async def note(_ctx: ContextLoadContext) -> str | None:
-        return None
+    from blade_agent.host.knowledge_base import KnowledgeBaseSelection
+
+    async def note(_ctx: ContextLoadContext) -> KnowledgeBaseSelection:
+        return KnowledgeBaseSelection(kb_ids=(), content="")
 
     previous = _previous("old kb", "knowledge-base-notes", "selection")
     cleared = await load_knowledge_base_notes(

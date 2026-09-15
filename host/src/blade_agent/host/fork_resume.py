@@ -19,7 +19,7 @@ from ._engine_helpers import (
     extract_message_text,
 )
 from .fork_pause import ChildPauseState, build_child_pause_entry
-from .knowledge_base import KnowledgeBaseInfo
+from .knowledge_base import KnowledgeBaseSelection
 from .orchestrator import ChatRequest, ChatResult
 from .sessions import SessionStatus, is_daemon_backed
 from .tool_host import MutableLoopToolRegistry
@@ -68,12 +68,10 @@ class ForkResumeMixin:
         output_schema: dict[str, Any] | None = None,
         submit_result_validator: Any | None = None,
         compaction_ratio: float | None = None,
-        kb_ids: list[int] | None = None,
-        kb_infos: dict[int, KnowledgeBaseInfo] | None = None,
         start_reason: str = "user",
         app_runtime_note: str | None = None,
         room_note: str | None = None,
-        kb_note: str | None = None,
+        kb_note: KnowledgeBaseSelection | None = None,
     ) -> ChatResult:
         self.ensure_daemon_session_path(session_id)
         session = self._get_existing_modern_session(session_id)
@@ -138,19 +136,9 @@ class ForkResumeMixin:
         next_branch_tip = branch_tip
         activate = getattr(self._execution_runtime, "activate_session", None)
         ctx = activate(session_id) if activate is not None else contextlib.nullcontext()
-        # 本轮 kb_search 的默认范围：新消息按 kb_ids 设置（空则清掉），续跑
-        # （AskUser 作答）沿用上一条消息的范围。作用域必须开在这里而不是调用方，
-        # 因为进入时会清零引用编号计数器；库名 / agent_hint 也在这里记进会话，
-        # 由 ChatOrchestrator 的 knowledge_bases_resolver 投影进上下文。
         with (
             ctx,
             self._scoped_registry_token(session_id, registry_token),
-            self.scoped_knowledge_bases(
-                session_id,
-                kb_ids,
-                resume=normalized_askuser_answer is not None,
-                infos=kb_infos,
-            ),
         ):
             pre_chat_history = None
             if normalized_askuser_answer is not None:

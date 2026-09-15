@@ -17,6 +17,7 @@ PLANNING_MODE_PROMPT = """\
 ### 阶段 1: 理解需求
 - 分析用户意图，明确目标和约束
 - 使用 Read 了解工作区现有文件和上下文
+- 需要检索用户选择的知识库时，只可通过 Bash 运行只读的 `blade kb search`
 - 从系统提示词的 `<available_skills>` 选择候选，并用 ReadSkill 按准确 ID 读取
 - 如果需求不清晰，用 AskUserQuestion 向用户提问
 
@@ -82,7 +83,7 @@ PLANNING_MODE = ModeSpec(
                 "file_ops:Ls",
                 "file_ops:Grep",
                 "skill:ReadSkill",
-                "knowledge:kb_search",
+                "bash:Bash",
             }
         )
     ),

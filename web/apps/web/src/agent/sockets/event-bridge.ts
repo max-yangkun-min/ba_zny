@@ -2299,7 +2299,7 @@ export class AgentSocket {
         deprecate_entry_ids: string[]
       }
       replay_decision?: "keep_replay" | "continue_replay"
-      /** 用户 @ 的知识库；后端据此预检索并限定本轮 kb_search 的默认范围。 */
+      /** 用户显式选择的知识库；后端将元信息作为 once Context 提供给模型。 */
       kbIds?: number[]
       /**
        * 声明"会话在跑就把这条消息放进等待队列"。默认不排队、运行中直接报错：
@@ -2364,7 +2364,7 @@ export class AgentSocket {
       reasoning_level: extras?.reasoningLevel,
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
-      kb_ids: extras?.kbIds && extras.kbIds.length > 0 ? extras.kbIds : undefined,
+      kb_ids: extras?.kbIds,
       // 运行中提交不必由客户端挑命令：服务端按会话运行状态决定直接执行还是入队。
       queue_when_running: extras?.queueWhenRunning === true,
     }
