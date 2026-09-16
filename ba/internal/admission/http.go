@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/metrics"
 )
 
 const BusyDetail = "request capacity is busy; retry later"
@@ -229,6 +231,10 @@ func (b *Budgets) Handler(next http.Handler) http.Handler {
 		if b.active[group] >= b.limits[group].total {
 			b.recordRejectionLocked(group, "", family)
 			b.mu.Unlock()
+			// Published after the lock is released: a Prometheus observation takes
+			// its own lock, and holding this one across it would make every
+			// admission decision wait on the metrics registry.
+			metrics.ObserveAdmissionRejection(groupName(group), "global", family)
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Retry-After", "1")
 			w.Header().Set("Cache-Control", "no-store")
@@ -240,6 +246,8 @@ func (b *Budgets) Handler(next http.Handler) http.Handler {
 		b.active[group]++
 		lease := &requestLease{budgets: b, group: group, route: family}
 		b.mu.Unlock()
+		// A delta, not the captured count: see ObserveAdmissionActive.
+		metrics.ObserveAdmissionActive(groupName(group), 1)
 		defer lease.close()
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, lease)))
 	})
@@ -253,25 +261,38 @@ func AdmitVerifiedUser(ctx context.Context, userID string) bool {
 		return true
 	}
 	b := lease.budgets
+	group, family, rejected := b.admitLocked(lease, userID)
+	if rejected {
+		// Same reasoning as the global rejection above: the observation happens
+		// after b.mu is released, so a metrics lock never sits inside admission.
+		metrics.ObserveAdmissionRejection(groupName(group), "user", family)
+	}
+	return !rejected
+}
+
+// admitLocked performs the per-user reservation and reports a rejection for the
+// caller to publish. Returning the decision instead of observing inside keeps
+// the metrics call off the locked path.
+func (b *Budgets) admitLocked(lease *requestLease, userID string) (group int, family string, rejected bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if lease.closed || userID == "" {
-		return false
+		return lease.group, lease.route, true
 	}
 	if lease.user != "" {
-		return lease.user == userID
+		return lease.group, lease.route, lease.user != userID
 	}
 	if b.limits[lease.group].perUser == 0 {
-		return true // Transport has a global bound, without a second authentication.
+		return lease.group, lease.route, false // Transport has a global bound, without a second authentication.
 	}
 	key := userKey{lease.group, userID}
 	if b.users[key] >= b.limits[lease.group].perUser {
 		b.recordRejectionLocked(lease.group, userID, lease.route)
-		return false
+		return lease.group, lease.route, true
 	}
 	lease.user = userID
 	b.users[key]++
-	return true
+	return lease.group, lease.route, false
 }
 
 // A single timer batches counts and at most 32 user samples per window. No
@@ -332,8 +353,8 @@ func (b *Budgets) flushRejections() {
 func (r *requestLease) close() {
 	b := r.budgets
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if r.closed {
+		b.mu.Unlock()
 		return
 	}
 	r.closed = true
@@ -345,4 +366,9 @@ func (r *requestLease) close() {
 			delete(b.users, key)
 		}
 	}
+	b.mu.Unlock()
+	// The gauge tracks the live lease count, so it is released as well as
+	// acquired; a counter that only ever rose would not show capacity returning
+	// after a burst.
+	metrics.ObserveAdmissionActive(groupName(r.group), -1)
 }

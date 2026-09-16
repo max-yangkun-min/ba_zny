@@ -31,6 +31,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
+	"github.com/blade-hq/blade-agent/ba/internal/metrics"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
 )
 
@@ -265,6 +266,21 @@ var routes = []route{
 		path:         visits.Path,
 		methods:      []string{http.MethodGet, http.MethodPost},
 		nginxMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions},
+	},
+	// Prometheus scrape target. This route exists so nginx dispatches /metrics to
+	// the gateway rather than to the Python fallback: the gateway is the single
+	// exporter and folds Python's own body into its response. Without an entry
+	// here the path is not Go-owned, so a scrape would silently reach Python and
+	// the gateway's counters would never be collected at all.
+	//
+	// It is deliberately not in the admission pools. A scrape every 15-60s is
+	// negligible, and charging it to the control pool would make a busy gateway
+	// drop its own metrics exactly when they matter most. HEAD is included so a
+	// liveness probe can check the endpoint without pulling the body.
+	{
+		name:    "metrics",
+		path:    "/metrics",
+		methods: []string{http.MethodGet, http.MethodHead},
 	},
 	// SPA deep links (for example /chat/{session_id}) have no file on disk, so
 	// the gateway answers them with the built index.html and the application
@@ -770,11 +786,24 @@ func Run(args []string) error {
 	defer database.Close()
 	// Every Go-served route takes a connection from this pool, so its counters
 	// are the cheapest evidence available when the gateway fails as a whole.
+	// Published under the same name diag.WatchDBPool uses in the container log,
+	// so a log line and a Prometheus series can be lined up on the same clock.
 	go diag.WatchDBPool(ctx, database, "sessions")
+	go metrics.WatchDBPool(ctx, database, "sessions")
 	pythonPort := os.Getenv("BLADE_AGENT_INTERNAL_PORT")
 	if pythonPort == "" {
 		pythonPort = "18020"
 	}
+	// The metrics merge reads Python's exposition over the same loopback address
+	// every other Python-bound request uses. Built from the port rather than
+	// from the fallback URL: a development fallback may carry a path prefix,
+	// which would turn the scrape into a request for a prefixed /metrics path
+	// that Python does not serve.
+	//
+	// Every worker is scraped, not just the first. Each Python process owns its
+	// own registry, so a multi-worker deployment that only queried
+	// internalPort would silently report a fraction of its traffic.
+	pythonMetricsURLs := metrics.WorkerMetricsURLs("127.0.0.1", pythonPort, metrics.PythonWorkerCount())
 	// In local development the fallback may point at a non-default Python
 	// address.  Authentication must be delegated to that same upstream;
 	// otherwise a request can be proxied to one process while its identity is
@@ -1112,6 +1141,11 @@ func Run(args []string) error {
 			activeRoutes[i].handler = userConfigHandler.Handler()
 		case sandboxPortProxyPath, sandboxPortProxyDeepPath:
 			activeRoutes[i].handler = portProxy.Handler()
+		case "/metrics":
+			// The gateway is the deployment's only scrape target: this handler
+			// renders the Go registry and appends the Python server's own body, so
+			// Prometheus needs one job and never has to discover the uvicorn port.
+			activeRoutes[i].handler = metrics.Handler(pythonMetricsURLs...)
 		}
 	}
 	sessionOwnerProxy, err := newSessionOwnerProxy(database, driver)
@@ -1134,12 +1168,17 @@ func Run(args []string) error {
 		// Python fallback. The statistics endpoint is anonymous by design, and
 		// routing it through the authentication chain would make a page view
 		// depend on login state and on the OAuth SDK.
-		Handler: markBackend(gatewayCORS(
+		//
+		// metrics.Middleware wraps the whole chain, including visits and the
+		// Python fallback, so every request is counted exactly once no matter
+		// which layer answers it. Placing it inside the router would leave
+		// forwarded requests invisible on the Go side.
+		Handler: metrics.Middleware(markBackend(gatewayCORS(
 			visits.Gateway(
 				visitsService,
 				routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy),
 			),
-		)),
+		))),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

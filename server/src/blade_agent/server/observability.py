@@ -111,6 +111,39 @@ _pyroscope_enabled = Gauge(
     "Whether Pyroscope continuous profiling was configured successfully.",
     registry=_registry,
 )
+# HTTP layer. The Go gateway measures the same requests at its own boundary, so
+# these two series differ by exactly the gateway's own overhead: comparing them
+# separates "Python is slow" from "the hop to Python is slow".
+_http_requests_total = Counter(
+    "blade_agent_http_requests_total",
+    "Total HTTP requests served by the Python server.",
+    ["route", "method", "status"],
+    registry=_registry,
+)
+_http_request_duration = Histogram(
+    "blade_agent_http_request_duration_seconds",
+    "HTTP request duration in seconds as observed inside the Python server.",
+    ["route", "method"],
+    buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60),
+    registry=_registry,
+)
+_http_in_flight = Gauge(
+    "blade_agent_http_in_flight_requests",
+    "HTTP requests currently being served by the Python server.",
+    registry=_registry,
+)
+_http_rejected_total = Counter(
+    "blade_agent_http_admission_rejected_total",
+    "Requests rejected by the Python admission budgets.",
+    ["group", "kind", "route"],
+    registry=_registry,
+)
+_http_admission_active = Gauge(
+    "blade_agent_http_admission_active_requests",
+    "Requests currently holding a Python admission lease, by pool.",
+    ["group"],
+    registry=_registry,
+)
 
 _chat_starts: dict[str, float] = {}
 _pending_chat_sources: dict[str, str] = {}
@@ -248,6 +281,40 @@ def start_pyroscope_from_env() -> bool:
     _pyroscope_enabled.set(1)
     logger.info("Pyroscope profiling enabled: server=%s", server_address)
     return True
+
+
+def observe_http_request(route: str, method: str, status: int, duration_seconds: float) -> None:
+    """记录一次已完成的 HTTP 请求。
+
+    status 用整数而不是 "2xx" 这类聚合值：排障时要区分 404 和 403，而标签基数
+    由 route 限定，多出的状态码组合是有限且稳定的。
+    """
+    _http_requests_total.labels(route=route, method=method, status=str(status)).inc()
+    _http_request_duration.labels(route=route, method=method).observe(max(duration_seconds, 0.0))
+
+
+def observe_http_in_flight(delta: int) -> None:
+    """调整在途请求数。
+
+    用 inc/dec 而不是 set：多个 worker 各自持有自己的 gauge，set 会把并发量写成
+    最后一次观察到的值，看起来像并发被“重置”了。
+    """
+    if delta >= 0:
+        _http_in_flight.inc()
+    else:
+        # 计数器不允许为负；并发归零后多余的 dec 只可能是重复释放。
+        try:
+            _http_in_flight.dec()
+        except ValueError:
+            _http_in_flight.set(0)
+
+
+def observe_http_admission_rejection(group: str, kind: str, route: str) -> None:
+    _http_rejected_total.labels(group=group, kind=kind, route=route).inc()
+
+
+def observe_http_admission_active(group: str, active: int) -> None:
+    _http_admission_active.labels(group=group).set(active)
 
 
 def observability_status() -> dict[str, Any]:

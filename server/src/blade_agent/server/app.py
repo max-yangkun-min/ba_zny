@@ -44,6 +44,7 @@ from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
 from .backend_marker import BackendMarker
 from .auth_bridge_admission import AuthBridgeAdmission
 from .http_admission import HTTPAdmission, HTTPBudgets, overload_response
+from .http_metrics import HTTPMetrics
 from .app_domain_guard import AppDomainOriginGuard
 from .auth_setup import close_auth, get_auth, load_auth_config, resolve_session_secret
 from .deps import (
@@ -1333,6 +1334,10 @@ def create_app(
     # 应用子域页面发往平台主站的跨源请求(HTTP / WebSocket / Socket.IO)在这里剥掉 cookie,
     # 只剩 bearer 一条路(见 app_domain_guard 模块说明)。
     # BackendMarker 在最外层:HTTP 准入拒绝和 Socket.IO 轮询同样要带上后端标识。
-    return BackendMarker(AppDomainOriginGuard(HTTPAdmission(
+    #
+    # HTTPMetrics 也放在这一层,而不是 FastAPI 的 add_middleware:Socket.IO 的 HTTP
+    # 轮询由上面的 asgi_app 直接分发、根本不进 FastAPI 中间件链,注册在里层会把最繁忙的
+    # 一类长轮询流量整类漏掉,而接口本身不报错、只是数字偏小。放在最外层每种请求恰好记一次。
+    return BackendMarker(HTTPMetrics(AppDomainOriginGuard(HTTPAdmission(
         asgi_app, budgets=http_budgets, rejection_app=admission_rejection, socketio_only=True,
-    )))  # type: ignore[return-value]
+    ))))  # type: ignore[return-value]

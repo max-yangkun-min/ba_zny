@@ -234,6 +234,22 @@ def test_runtime_nginx_lets_go_route_regexes_own_api() -> None:
     assert "location ^~ /api/internal/ { return 404; }" in template
 
 
+def test_metrics_scrape_reaches_the_go_gateway() -> None:
+    """`/metrics` 必须落到 Go 网关，否则 Go 的指标一个都采不到。
+
+    Prometheus 抓的是网关地址。网关只回答 `ba routes` 里列出的路径，而
+    `/metrics` 不在那份清单里时，请求会沿着 nginx 的 `location /` 兜底打到
+    Python——暴露出来的只有 Python 那一半，Go 网关自己的计数永远采不到。
+
+    这条不会报错：HTTP 200、响应是一份合法的 exposition、Prometheus 显示
+    target 健康，只是少了一半指标。所以路由在这里钉住。
+    """
+    routes = RUNTIME_GO_ROUTES.read_text(encoding="utf-8")
+    assert re.search(r"^location ~ \^/metrics/\?\$ \{", routes, re.MULTILINE), (
+        "/metrics 不在 Go 路由表里，抓取会落到 Python，Go 指标全部丢失"
+    )
+
+
 def test_go_route_map_fallback_follows_the_worker_count() -> None:
     """Go 生成的 map 兜底不能写死单 worker upstream。
 

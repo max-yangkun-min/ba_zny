@@ -13,6 +13,8 @@ from fastapi import HTTPException, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .observability import observe_http_admission_active, observe_http_admission_rejection
+
 _DETAIL = "request capacity is busy; retry later"
 _HEADERS = {"Retry-After": "1", "Cache-Control": "no-store"}
 _STATE_KEY = "_http_execution_lease"
@@ -278,7 +280,12 @@ class HTTPBudgets:
     def rejected(
         self, group: str, user_id: str | None = None, *, route_family: str = "other"
     ) -> None:
-        key = f"{group}.{'user' if user_id is not None else 'global'}"
+        kind = "user" if user_id is not None else "global"
+        # Published here rather than at the call sites: every rejection path
+        # already funnels through this method, so a new caller cannot forget to
+        # count itself and silently under-report capacity problems.
+        observe_http_admission_rejection(group, kind, route_family)
+        key = f"{group}.{kind}"
         self._rejections[key] = self._rejections.get(key, 0) + 1
         if user_id is not None and len(user_id) > 128:
             user_id = "sha256:" + hashlib.sha256(user_id.encode()).hexdigest()
@@ -317,6 +324,7 @@ class HTTPBudgets:
             self.rejected(group, route_family=route_family)
             return None
         self.active[group] = self.active.get(group, 0) + 1
+        observe_http_admission_active(group, self.active[group])
         return _RequestLease(self, group, route_family)
 
 
@@ -349,6 +357,7 @@ class _RequestLease:
             return
         self.closed = True
         self.pools.active[self.group] -= 1
+        observe_http_admission_active(self.group, self.pools.active[self.group])
         if self.user_id is not None:
             key = (self.group, self.user_id)
             count = self.pools.users[key] - 1

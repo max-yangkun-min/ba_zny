@@ -152,6 +152,35 @@ def test_guard_wraps_socketio_on_full_app(
     workspace.mkdir()
     skills.mkdir()
     app = create_app(workspace=workspace, skills_path=skills)
-    # BackendMarker 只加一个响应头,守卫仍然在它里面直接包住 socket.io。
+    # 断言守卫在链路里的位置，而不是它与 BackendMarker 相邻：中间可以再插别名
+    # 只观察流量的中间件（HTTPMetrics 就是一个），守卫包住 socket.io 这个不变
+    # 量不受影响。按相邻关系断言会让任何新增中间件都失败，而那并不是本用例要
+    # 保护的行为。
+    assert _wraps(app, AppDomainOriginGuard), _chain_of(app)
+    # BackendMarker 仍然在最外层：它负责给每个响应（包括 Socket.IO 轮询和准入
+    # 拒绝）盖上后端标识。
     assert isinstance(app, BackendMarker)
-    assert isinstance(app.app, AppDomainOriginGuard)
+
+
+def _chain_of(app: object) -> str:
+    """把 ASGI 包装链渲染成可读的字符串，方便断言失败时定位。"""
+    names = []
+    seen = set()
+    current = app
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        names.append(type(current).__name__)
+        current = getattr(current, "app", None)
+    return " -> ".join(names)
+
+
+def _wraps(app: object, wrapper: type) -> bool:
+    """包装链里是否出现过 wrapper。"""
+    seen = set()
+    current = app
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, wrapper):
+            return True
+        current = getattr(current, "app", None)
+    return False

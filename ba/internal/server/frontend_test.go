@@ -185,8 +185,24 @@ func TestGeneratedNginxLocationsHaveNoCatchAll(t *testing.T) {
 	if strings.Contains(locations, "location ~ ^/.*") {
 		t.Fatalf("generated a catch-all location:\n%s", locations)
 	}
-	if strings.Contains(locations, nginxUpstreamVariable(routeByName(t, "spa_fallback"))) {
-		t.Fatalf("SPA fallback must not have a generated upstream variable")
+	// Asserted per route rather than on the whole output: several routes share
+	// an upstream variable (any GET+HEAD route resolves to $ba_get_head), so a
+	// blanket substring check reports a violation for whichever unrelated route
+	// happens to use the same methods. What must never appear is a generated
+	// location for the fallback itself.
+	fallback := routeByName(t, "spa_fallback")
+	fallbackLocation, err := nginxLocationForRoute(fallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback.templateOwned {
+		if strings.Contains(locations, fallbackLocation) {
+			t.Fatalf("SPA fallback must not have a generated location:\n%s", locations)
+		}
+		return
+	}
+	if !strings.Contains(locations, fallbackLocation+" {") {
+		t.Fatal("SPA fallback must have a generated location")
 	}
 }
 
